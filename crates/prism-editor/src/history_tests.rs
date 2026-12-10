@@ -1,15 +1,16 @@
 use super::*;
+use prism_core::ParamPath;
 use crate::masks::tests::{
     Rt, add, add_layer_of, adjust, done, drag, layer_ids, on_photo, rotate_photo, settled,
 };
 use crate::tests::{close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap};
-use crate::{PanelView, Seg, panel_view, set_param};
+use crate::{PanelView, Field, panel_view, set_param};
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;
 use prism_core::tool::ToolId;
 
-fn exposure() -> [Seg; 2] {
-    [Seg::Key("tone".into()), Seg::Key("exposure".into())]
+fn exposure() -> ParamPath {
+    ParamPath::from("tone.exposure")
 }
 
 fn stack(rt: &Rt) -> Vec<StackEntry> {
@@ -269,7 +270,7 @@ fn what_is_open_follows_what_is_there() {
         let now = s.clock;
         let field = value_entry::ValueField {
             id,
-            path: exposure().to_vec(),
+            path: Field::from(&exposure()),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
             units: value_entry::Units::PERCENT_OF_ONE,
@@ -312,7 +313,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
         _ => unreachable!(),
     };
     rt.update(|s, _| {
-        let path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+        let path = ParamPath::from("crop.rect");
         let half = prism_core::geom::Rect::from_size(0.5, 0.3);
         crate::set_param_value(s, id, &path, ParamValue::Rect(half), Quality::Final);
     });

@@ -78,7 +78,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
         set_param(
             s,
             id,
-            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            &ParamPath::from("tone.exposure"),
             1.5,
             Quality::Final,
         )
@@ -107,7 +107,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("tone.exposure"),
+            .at_as::<f32>(&prism_core::ParamPath::from("tone.exposure")),
         Some(1.5),
         "the edit value is kept"
     );
@@ -127,7 +127,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
         set_param(
             s,
             id,
-            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            &ParamPath::from("tone.exposure"),
             -0.5,
             Quality::Final,
         )
@@ -335,7 +335,7 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
         set_param_value(
             s,
             id,
-            &[Seg::Key("crop".into()), Seg::Key("rect".into())],
+            &ParamPath::from("crop.rect"),
             ParamValue::Rect(half),
             Quality::Final,
         )
@@ -579,7 +579,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
 #[test]
 fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     let mut rt = opened();
-    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let exp_path = ParamPath::from("tone.exposure");
 
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
@@ -658,7 +658,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
     rt.frame(0.5);
     let wb = rt.state.pending.as_ref().expect("pending White Balance").id;
-    let temp = [Seg::Key("temperature".into())];
+    let temp = ParamPath::from("temperature");
     tap(&mut rt, &format!("{}-value", param_key(wb, &temp)));
     assert_eq!(rt.state.value_text.text, "6500");
     type_value(&mut rt, "60000");

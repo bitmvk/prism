@@ -1,12 +1,13 @@
 use crate::value_entry::{self, Units, ValueField};
 use crate::{
-    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Seg, State, current_bool,
+    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Field, State, current_bool,
     current_scalar, current_value, param_key, set_param, set_param_value, slider_text,
 };
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::geom::{Mat3, Pt, Rect, Size};
 use prism_core::params::{
-    Curve, EnumOption, OptionKey, ParamKind, ParamSpec, ParamValue, RangeVal, Unit, WheelVal,
+    Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamValue, PathSeg, RangeVal, Unit,
+    WheelVal,
     option_index,
 };
 use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
@@ -273,7 +274,7 @@ pub(crate) enum SliderTrack {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider(
     id: InstanceId,
-    path: &[Seg],
+    path: &Field,
     label: &str,
     value: f32,
     default: f32,
@@ -291,7 +292,7 @@ pub(crate) fn slider(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider_picking(
     id: InstanceId,
-    path: &[Seg],
+    path: &Field,
     label: &str,
     value: f32,
     default: f32,
@@ -321,7 +322,7 @@ pub(crate) fn slider_picking(
 
 pub(crate) fn percent_slider(
     id: InstanceId,
-    path: &[Seg],
+    path: &Field,
     label: &str,
     value: f32,
     default: f32,
@@ -348,7 +349,7 @@ pub(crate) fn percent_slider(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider_with_track(
     id: InstanceId,
-    path: &[Seg],
+    path: &Field,
     label: &str,
     value: f32,
     default: f32,
@@ -415,10 +416,10 @@ pub(crate) fn slider_with_track(
         .a11y_hidden();
 
     let key = param_key(id, path);
-    let drag_path = path.to_vec();
-    let step_path = path.to_vec();
-    let limit_path = path.to_vec();
-    let set_path = path.to_vec();
+    let drag_path = path.clone();
+    let step_path = path.clone();
+    let limit_path = path.clone();
+    let set_path = path.clone();
     let kbd_step = if step > 0.0 && step.is_finite() {
         step
     } else {
@@ -600,7 +601,7 @@ pub(crate) fn slider_with_track(
                     value_label(
                         ValueField {
                             id,
-                            path: path.to_vec(),
+                            path: path.clone(),
                             label: label.to_string(),
                             range: (lo, hi),
                             units,
@@ -667,7 +668,7 @@ fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
 
 pub(crate) fn toggle(
     id: InstanceId,
-    path: &[Seg],
+    path: &ParamPath,
     label: &str,
     checked: bool,
     disabled: bool,
@@ -677,14 +678,14 @@ pub(crate) fn toggle(
     if disabled {
         return r;
     }
-    let toggle_path = path.to_vec();
+    let toggle_path = path.clone();
     r.on_press(move |s: &mut State| {
         let next = if current_bool(s, id, &toggle_path) {
             0.0
         } else {
             1.0
         };
-        set_param(s, id, &toggle_path, next, Quality::Final);
+        set_param(s, id, &Field::param(toggle_path.clone()), next, Quality::Final);
     })
 }
 
@@ -801,7 +802,7 @@ pub(crate) struct WheelEntry {
     pub label: String,
     pub value: WheelVal,
     pub default: WheelVal,
-    pub path: Vec<Seg>,
+    pub path: ParamPath,
 }
 
 pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
@@ -809,7 +810,7 @@ pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
     let mut global = Vec::new();
     for w in wheels.iter().cloned() {
         let is_global = w.label.eq_ignore_ascii_case("global")
-            || matches!(w.path.last(), Some(Seg::Key(k)) if k.eq_ignore_ascii_case("global"));
+            || matches!(w.path.segments().last(), Some(PathSeg::Key(k)) if k.eq_ignore_ascii_case("global"));
         if is_global {
             global.push(w);
         } else {
@@ -824,7 +825,7 @@ pub(crate) fn order_wheels(wheels: &mut [WheelEntry]) {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wheel(
     id: InstanceId,
-    path: &[Seg],
+    path: &ParamPath,
     label: &str,
     value: WheelVal,
     default: WheelVal,
@@ -833,12 +834,9 @@ pub(crate) fn wheel(
 ) -> El {
     let t = tok::theme(true);
     let size = wheel_size(width);
-    let mut hue_path = path.to_vec();
-    hue_path.push(Seg::Comp(0));
-    let mut sat_path = path.to_vec();
-    sat_path.push(Seg::Comp(1));
-    let mut lum_path = path.to_vec();
-    lum_path.push(Seg::Comp(2));
+    let hue_path = Field::param(path.clone()).comp(0);
+    let sat_path = Field::param(path.clone()).comp(1);
+    let lum_path = Field::param(path.clone()).comp(2);
     col()
         .w_full()
         .child(control_head(
@@ -892,14 +890,14 @@ pub(crate) fn wheel(
 pub(crate) fn wheel_group(
     state: &State,
     id: InstanceId,
-    parent: &[Seg],
+    parent: Option<&ParamPath>,
     wheels: &[WheelEntry],
     width: f32,
     scale: f32,
     room: f32,
 ) -> El {
     let t = tok::theme(true);
-    let group = crate::seg_path(parent);
+    let group = group_key(parent);
     let pick = state.wheel_pick(id, &group, wheels.len());
     let mut selector = row().w_full().gap(6.0).center_y().justify_center();
     for (i, entry) in wheels.iter().enumerate() {
@@ -956,12 +954,9 @@ pub(crate) fn wheel_group(
         selector = selector.child(tab);
     }
     let entry = &wheels[pick];
-    let mut hue_path = entry.path.clone();
-    hue_path.push(Seg::Comp(0));
-    let mut sat_path = entry.path.clone();
-    sat_path.push(Seg::Comp(1));
-    let mut lum_path = entry.path.clone();
-    lum_path.push(Seg::Comp(2));
+    let hue_path = Field::param(entry.path.clone()).comp(0);
+    let sat_path = Field::param(entry.path.clone()).comp(1);
+    let lum_path = Field::param(entry.path.clone()).comp(2);
     let sliders = |width: f32, track_h: f32| {
         [
             hue_slider(
@@ -1046,7 +1041,7 @@ pub(crate) fn wheel_group(
 
 fn hue_slider(
     id: InstanceId,
-    path: &[Seg],
+    path: &Field,
     value: WheelVal,
     default: f32,
     width: f32,
@@ -1095,8 +1090,8 @@ fn wheel_hue_track(width: f32, scale: f32) -> Pixels {
         .clone()
 }
 
-pub(crate) fn wheel_swatch_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
-    let group = crate::seg_path(parent);
+pub(crate) fn wheel_swatch_key(id: InstanceId, parent: Option<&ParamPath>, index: usize) -> String {
+    let group = group_key(parent);
     format!("wheel-{}-{group}-{index}", id.number())
 }
 
@@ -1106,7 +1101,7 @@ fn wheel_size(width: f32) -> f32 {
 
 fn wheel_disc(
     id: InstanceId,
-    path: &[Seg],
+    path: &ParamPath,
     label: &str,
     value: WheelVal,
     default: WheelVal,
@@ -1114,7 +1109,7 @@ fn wheel_disc(
     scale: f32,
 ) -> El {
     let key = param_key(id, path);
-    let disc_path = path.to_vec();
+    let disc_path = path.clone();
     let px = (size * scale.clamp(0.5, 6.0)).round().max(16.0) as u32;
     let puck = el()
         .absolute(0.0, 0.0)
@@ -1552,8 +1547,8 @@ pub(crate) fn band_hue_deg(name: &str, index: usize, count: usize) -> f32 {
     }
 }
 
-pub(crate) fn band_swatch_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
-    let group = crate::seg_path(parent);
+pub(crate) fn band_swatch_key(id: InstanceId, parent: &ParamPath, index: usize) -> String {
+    let group = parent.to_string();
     format!("band-{}-{group}-{index}", id.number())
 }
 
@@ -1575,7 +1570,7 @@ fn hsl_field_kind(key: &str, label: &str) -> Option<HslTrackKind> {
 pub(crate) fn band_group(
     state: &State,
     id: InstanceId,
-    parent: &[Seg],
+    parent: &ParamPath,
     names: &[String],
     fields: &[ParamSpec],
     items: &[ParamValue],
@@ -1588,7 +1583,7 @@ pub(crate) fn band_group(
     if n == 0 {
         return col();
     }
-    let group = crate::seg_path(parent);
+    let group = parent.to_string();
     let pick = state.band_pick(id, &group, n);
     let hues: Vec<f32> = (0..n)
         .map(|i| {
@@ -1700,9 +1695,7 @@ pub(crate) fn band_group(
         _ => None,
     };
     for f in fields.iter().filter(|f| !f.hidden) {
-        let mut field_path = parent.to_vec();
-        field_path.push(Seg::Index(pick));
-        field_path.push(Seg::Key(f.key.clone()));
+        let field_path = Field::param(parent.clone().index(pick).field(&f.key));
         let fv = map
             .and_then(|m| m.get(&f.key))
             .cloned()
@@ -1895,7 +1888,7 @@ pub(crate) struct CurveEntry {
     pub value: Curve,
     pub default: Curve,
     pub periodic: bool,
-    pub path: Vec<Seg>,
+    pub path: ParamPath,
 }
 
 #[derive(Clone, Copy)]
@@ -1948,20 +1941,20 @@ fn curve_style(key: &str, label: &str, periodic: bool) -> CurveStyle {
     }
 }
 
-pub(crate) fn curve_tab_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
-    let group = crate::seg_path(parent);
+pub(crate) fn curve_tab_key(id: InstanceId, parent: Option<&ParamPath>, index: usize) -> String {
+    let group = group_key(parent);
     format!("curve-{}-{group}-{index}", id.number())
 }
 
-pub(crate) fn curve_modified_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
-    let group = crate::seg_path(parent);
+pub(crate) fn curve_modified_key(id: InstanceId, parent: Option<&ParamPath>, index: usize) -> String {
+    let group = group_key(parent);
     format!("curve-modified-{}-{group}-{index}", id.number())
 }
 
 pub(crate) fn curve_group(
     state: &State,
     id: InstanceId,
-    parent: &[Seg],
+    parent: Option<&ParamPath>,
     curves: &[CurveEntry],
     width: f32,
     scale: f32,
@@ -1969,7 +1962,7 @@ pub(crate) fn curve_group(
 ) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
-    let group = crate::seg_path(parent);
+    let group = group_key(parent);
     let pick = state.curve_pick(id, &group, curves.len());
 
     let mut selector = row().w_full().gap(6.0).center_y();
@@ -2132,7 +2125,7 @@ pub(crate) fn default_point(c: &Curve, default: &Curve, i: usize) -> Option<Pt> 
 pub(crate) fn curve(
     state: &State,
     id: InstanceId,
-    path: &[Seg],
+    path: &ParamPath,
     label: &str,
     value: &Curve,
     default: &Curve,
@@ -2141,8 +2134,8 @@ pub(crate) fn curve(
     scale: f32,
 ) -> El {
     let t = tok::theme(true);
-    let key_name = match path.last() {
-        Some(Seg::Key(k)) => k.as_str(),
+    let key_name = match path.segments().last() {
+        Some(PathSeg::Key(k)) => k.as_str(),
         _ => label,
     };
     let hist_kind = curve_hist_kind(key_name, label, periodic);
@@ -2169,7 +2162,7 @@ pub(crate) fn curve(
 #[allow(clippy::too_many_arguments)]
 fn curve_with_style(
     id: InstanceId,
-    path: &[Seg],
+    path: &ParamPath,
     label: &str,
     value: &Curve,
     default: &Curve,
@@ -2183,7 +2176,7 @@ fn curve_with_style(
 ) -> El {
     let t = tok::theme(true);
     let height = frame.height;
-    let path = path.to_vec();
+    let path = path.clone();
     let default = default.clone();
     let neutral_y = flat_neutral_y(&default);
     let key = param_key(id, &path);
@@ -2351,7 +2344,7 @@ fn curve_with_style(
     out
 }
 
-fn current_curve(s: &State, id: InstanceId, path: &[Seg]) -> Option<Curve> {
+fn current_curve(s: &State, id: InstanceId, path: &ParamPath) -> Option<Curve> {
     match current_value(s, id, path) {
         Some(ParamValue::Curve(c)) => Some(c.clone()),
         _ => None,
@@ -2361,7 +2354,7 @@ fn current_curve(s: &State, id: InstanceId, path: &[Seg]) -> Option<Curve> {
 struct CurveEdit<'a> {
     state: &'a mut State,
     id: InstanceId,
-    path: &'a [Seg],
+    path: &'a ParamPath,
     rect: [f32; 4],
     periodic: bool,
     quality: Quality,
@@ -2696,7 +2689,7 @@ pub(crate) const RANGE_H: f32 = SLIDER_ROW_H * 2.0;
 
 pub(crate) fn range(
     id: InstanceId,
-    path: &[Seg],
+    path: &ParamPath,
     label: &str,
     value: RangeVal,
     default: RangeVal,
@@ -2705,7 +2698,7 @@ pub(crate) fn range(
 ) -> El {
     let t = tok::theme(true);
     let key = param_key(id, path);
-    let bar_path = path.to_vec();
+    let bar_path = path.clone();
     let bar = el()
         .key(format!("{key}-bar"))
         .size(width, SLIDER_HIT_H)
@@ -2815,8 +2808,7 @@ pub(crate) fn range(
                 }
             }
         });
-    let mut feather_path = path.to_vec();
-    feather_path.push(Seg::Comp(2));
+    let feather_path = Field::param(path.clone()).comp(2);
     col()
         .w_full()
         .child(
@@ -2954,7 +2946,7 @@ fn color_picker_height(width: f32) -> f32 {
 pub(crate) fn color(
     k: &Kit,
     id: InstanceId,
-    path: &[Seg],
+    path: &ParamPath,
     label: &str,
     value: [f32; 3],
     default: [f32; 3],
@@ -2969,7 +2961,7 @@ pub(crate) fn color(
         a: 1.0,
     };
     let hsv = Hsv::from_color(linear);
-    let change_path = path.to_vec();
+    let change_path = path.clone();
     let picker = ColorPicker::new(hsv)
         .size(width, color_picker_height(width))
         .on_change(move |s: &mut State, next: Hsv, _tx| {
@@ -2983,7 +2975,7 @@ pub(crate) fn color(
             );
         })
         .build(k);
-    let reset_path = path.to_vec();
+    let reset_path = path.clone();
     col()
         .w_full()
         .gap(8.0)
@@ -3048,7 +3040,7 @@ pub(crate) const MATRIX_H: f32 = CONTROL_LABEL_H + (MATRIX_GAP + MATRIX_CELL_H) 
 
 pub(crate) fn matrix3(
     id: InstanceId,
-    path: &[Seg],
+    path: &ParamPath,
     label: &str,
     value: Mat3,
     default: Mat3,
@@ -3071,7 +3063,7 @@ pub(crate) fn matrix3(
             let def_v = default.0[row_i][col_i];
             let modified = (value.0[row_i][col_i] - def_v).abs() > 1e-4;
             let comp = row_i * 3 + col_i;
-            let cell_path = path.to_vec();
+            let cell_path = path.clone();
             let cell_key = format!("{}-{comp}", param_key(id, path));
             let name = format!(
                 "{} from {}",
@@ -3171,8 +3163,7 @@ pub(crate) fn matrix3(
                                 return;
                             };
                             if !dragged && !moved {
-                                let mut cell = cell_path.clone();
-                                cell.push(Seg::Comp(comp));
+                                let cell = Field::param(cell_path.clone()).comp(comp);
                                 let field = ValueField {
                                     id,
                                     path: cell,
@@ -3280,10 +3271,10 @@ fn aspect_box_shape(
 pub(crate) fn aspect_picker(
     state: &State,
     id: InstanceId,
-    aspect_path: &[Seg],
+    aspect_path: &ParamPath,
     aspect_options: &[EnumOption],
     aspect_chosen: &OptionKey,
-    orient_path: &[Seg],
+    orient_path: &ParamPath,
     orient_options: &[EnumOption],
     orient_chosen: &OptionKey,
 ) -> El {
@@ -3333,7 +3324,7 @@ pub(crate) fn aspect_picker(
         .enumerate()
         .map(|(n, o)| {
             let selected = n == orient_idx;
-            let p = orient_path.to_vec();
+            let p = orient_path.clone();
             let key = format!("{}-{n}", param_key(id, orient_path));
             let option = ParamValue::Enum(o.key.clone());
             crate::segment_button(key, &o.label, selected)
@@ -3386,7 +3377,7 @@ pub(crate) fn aspect_picker(
                 .nowrap()
                 .a11y_hidden();
 
-            let p = aspect_path.to_vec();
+            let p = aspect_path.clone();
             let key = format!("{}-{idx}", param_key(id, aspect_path));
             let cell = col()
                 .key(key)
@@ -3455,4 +3446,8 @@ mod tests {
         }
         assert_eq!(RangeHandleDrag::from_drag_data(f32::NAN), None, "NaN marks a touch on a neighbouring label line");
     }
+}
+
+fn group_key(parent: Option<&ParamPath>) -> String {
+    parent.map(ToString::to_string).unwrap_or_default()
 }

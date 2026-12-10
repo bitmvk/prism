@@ -247,17 +247,13 @@ fn nested_param_path_lookup_reads_structs_and_lists() {
     let params = Params::default()
         .with("bands", ParamValue::List(vec![band(true, 0.2), band(false, 0.8)]))
         .with("enabled", ParamValue::Bool(true));
-    assert_eq!(params.get_at_as::<bool>("bands.0.enabled"), Some(true));
-    assert_eq!(params.get_at_as::<bool>("bands.1.enabled"), Some(false));
-    assert_eq!(params.get_at_as::<f32>("bands.1.sat"), Some(0.8));
-    assert_eq!(params.get_at_as::<bool>("enabled"), Some(true));
-    assert!(params.get_at("bands.9.enabled").is_none());
-    assert!(params.get_at("enabled.0").is_none());
-    assert!(params.get_at("").is_none());
-
-    let bands = params.get_at("bands").unwrap();
-    assert_eq!(bands.get_at("1.sat"), Some(&ParamValue::Float(0.8)));
-    assert!(bands.get_at("missing").is_none());
+    assert_eq!(params.at_as::<bool>(&prism_core::ParamPath::from("bands.0.enabled")), Some(true));
+    assert_eq!(params.at_as::<bool>(&prism_core::ParamPath::from("bands.1.enabled")), Some(false));
+    assert_eq!(params.at_as::<f32>(&prism_core::ParamPath::from("bands.1.sat")), Some(0.8));
+    assert_eq!(params.at_as::<bool>(&prism_core::ParamPath::from("enabled")), Some(true));
+    assert!(params.at(&prism_core::ParamPath::from("bands.9.enabled")).is_none());
+    assert!(params.at(&prism_core::ParamPath::from("enabled.0")).is_none());
+    assert!(params.at(&prism_core::ParamPath::from("bands.missing")).is_none());
 }
 
 #[test]

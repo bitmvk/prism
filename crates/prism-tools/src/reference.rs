@@ -261,7 +261,7 @@ fn color_grading_v1_to_v2(p: &mut Params) {
 }
 
 pub(crate) fn presence_halo(p: &Params, ctx: &Ctx) -> u32 {
-    let f = |k: &str| p.get_at_as::<f32>(k).unwrap_or(0.0);
+    let f = |k: &str| p.at_as::<f32>(&prism_core::ParamPath::from(k)).unwrap_or(0.0);
     let mut halo = 0u32;
     if f("presence.dehaze") != 0.0 {
         let r_min = (8.0 * ctx.scale * 0.25).round().clamp(1.0, 12.0);
@@ -520,7 +520,7 @@ pub(crate) struct Guide {
 }
 
 pub(crate) fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
-    let Some(ParamValue::List(items)) = p.get_at("geometry.guides") else {
+    let Some(ParamValue::List(items)) = p.at(&prism_core::ParamPath::from("geometry.guides")) else {
         return Vec::new();
     };
     let field = |v: &ParamValue, key: &str| match v {
@@ -843,7 +843,7 @@ pub(crate) fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
 
 pub(crate) fn geometry_is_untouched(p: &Params) -> bool {
     let g = GeomParams::from_params(p);
-    let scale_manual = p.get_at_as::<bool>("geometry.scale_manual").unwrap_or(false);
+    let scale_manual = p.at_as::<bool>(&prism_core::ParamPath::from("geometry.scale_manual")).unwrap_or(false);
     geometry_warps_default(&g) && !has_guides(p) && !scale_manual
 }
 
@@ -863,7 +863,7 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
             set_struct_field(p, group, key, v);
         }
     };
-    let get = |p: &Params, path: &str, d: f32| p.get_at_as::<f32>(path).unwrap_or(d);
+    let get = |p: &Params, path: &str, d: f32| p.at_as::<f32>(&prism_core::ParamPath::from(path)).unwrap_or(d);
 
     if changed.is("crop") {
         let v = get(p, "crop.straighten", 0.0);
@@ -976,7 +976,7 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
 }
 
 fn sync_straighten(p: &mut Params) {
-    let v = p.get_at_as::<f32>("geometry.rotate").unwrap_or(0.0);
+    let v = p.at_as::<f32>(&prism_core::ParamPath::from("geometry.rotate")).unwrap_or(0.0);
     set_struct_field(p, "crop", "straighten", ParamValue::Float(v));
 }
 
@@ -1067,7 +1067,7 @@ pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
 }
 
 fn saved_index(p: &Params, path: &str, keys: &[&str]) -> usize {
-    match p.get_at(path) {
+    match p.at(&prism_core::ParamPath::from(path)) {
         Some(ParamValue::Enum(chosen)) => keys.iter().position(|k| *chosen == **k).unwrap_or(0),
         Some(ParamValue::Int(index_the_schema_could_not_name)) => {
             usize::try_from(*index_the_schema_could_not_name).unwrap_or(0)
@@ -1078,8 +1078,8 @@ fn saved_index(p: &Params, path: &str, keys: &[&str]) -> usize {
 
 fn geometry_v1_to_v2(p: &Params) -> Params {
     {
-        let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
-        let b = |k: &str| p.get_at_as::<bool>(k).unwrap_or(false);
+        let f = |k: &str, d: f32| p.at_as::<f32>(&prism_core::ParamPath::from(k)).unwrap_or(d);
+        let b = |k: &str| p.at_as::<bool>(&prism_core::ParamPath::from(k)).unwrap_or(false);
         let aspect = saved_index(p, "crop.aspect", &ASPECT_KEYS).min(ASPECT_KEYS.len() - 1);
         let orientation = match (b("crop.portrait"), aspect) {
             (true, _) => 2,
@@ -1104,7 +1104,7 @@ fn geometry_v1_to_v2(p: &Params) -> Params {
         let crop = [
             (
                 "rect",
-                ParamValue::Rect(p.get_at_as("crop.rect").unwrap_or_else(default_crop_rect)),
+                ParamValue::Rect(p.at_as(&prism_core::ParamPath::from("crop.rect")).unwrap_or_else(default_crop_rect)),
             ),
             ("aspect", ParamValue::Enum(ASPECT_KEYS[aspect].into())),
             ("orientation", ParamValue::Enum(ORIENTATION_KEYS[orientation].into())),
@@ -1179,7 +1179,7 @@ fn geometry_v4_to_v5(p: &mut Params) {
 
 fn geometry_v5_to_v6(p: &mut Params) {
     let constrain = geometry_is_untouched(p)
-        || p.get_at_as::<bool>("geometry.constrain")
+        || p.at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain"))
             .unwrap_or(false);
     set_struct_field(
         p,

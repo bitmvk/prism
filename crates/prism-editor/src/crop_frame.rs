@@ -1,6 +1,6 @@
 use crate::{
     CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt,
-    Quality, Rect, Seg, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
+    Quality, Rect, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
 };
 use prism_core::edit::Instance;
 use prism_core::params::ParamPath;
@@ -41,19 +41,19 @@ pub(crate) fn write_crop_rect(s: &State, tool: &ToolId, params: &mut Params, rec
     let Some(ParamValue::Struct(_)) = params.value("crop") else {
         return None;
     };
-    def.params.write_result(params, &ParamPath::parse("crop.rect"), rect).ok()
+    def.params.write_result(params, &rect_path(), rect).ok()
 }
 
-pub(crate) fn shown_value(s: &State, id: InstanceId, path: &[Seg]) -> Option<ParamValue> {
-    if path == rect_path() {
-        return s.drawn_instance(id)?.params.get_at("crop.rect").cloned();
+pub(crate) fn shown_value(s: &State, id: InstanceId, path: &ParamPath) -> Option<ParamValue> {
+    if *path == rect_path() {
+        return s.drawn_instance(id)?.params.at(path).cloned();
     }
     crate::current_value(s, id, path).cloned()
 }
 
-pub(crate) fn draft_value<'a>(s: &'a State, id: InstanceId, path: &[Seg]) -> Option<&'a ParamValue> {
+pub(crate) fn draft_value<'a>(s: &'a State, id: InstanceId, path: &ParamPath) -> Option<&'a ParamValue> {
     let (d, rect) = s.crop_draft.as_ref()?;
-    (*d == id && path == rect_path()).then_some(rect)
+    (*d == id && *path == rect_path()).then_some(rect)
 }
 
 pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, rect: ParamValue) {
@@ -66,7 +66,7 @@ pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
         return false;
     };
     let shown = s.crop_view_params(id);
-    let stored = shown.as_ref().and_then(|p| p.get_at("crop.rect"));
+    let stored = shown.as_ref().and_then(|p| p.at(&rect_path()));
     let unchanged = match (stored, &rect) {
         (Some(ParamValue::Rect(a)), ParamValue::Rect(b)) => rects_equal_up_to_float_noise(a, b),
         (stored, rect) => stored == Some(rect),
@@ -99,7 +99,7 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     if prism_tools::geometry_constrain(&inst.params)
         && !prism_tools::geometry_crop_covered(&inst.params, &ctx)
     {
-        let path = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
+        let path = ParamPath::from("geometry.constrain");
         if !s.history.in_gesture() {
             s.history.join_last();
         }
@@ -276,8 +276,8 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     }
 }
 
-fn rect_path() -> [Seg; 2] {
-    [Seg::Key("crop".into()), Seg::Key("rect".into())]
+fn rect_path() -> ParamPath {
+    ParamPath::from("crop.rect")
 }
 
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {

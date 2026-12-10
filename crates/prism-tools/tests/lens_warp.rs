@@ -227,10 +227,10 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     );
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
-    eng.set_param(&mut rec, id, &ParamPath::parse("geometry.constrain"), on)
+    eng.set_param(&mut rec, id, &ParamPath::from("geometry.constrain"), on)
         .unwrap();
     let inst = rec.find(id).unwrap();
-    let scale = inst.params.get_at_as::<f32>("geometry.scale").unwrap();
+    let scale = inst.params.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")).unwrap();
     assert!(scale > 100.5, "fit scale {scale}");
     let out = render(&eng, &rec);
     let white = out
@@ -243,13 +243,13 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     let mut rec = record(&eng, "warp-constrain-none", Some(pincushion()));
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
-    eng.set_param(&mut rec, id, &ParamPath::parse("geometry.constrain"), on)
+    eng.set_param(&mut rec, id, &ParamPath::from("geometry.constrain"), on)
         .unwrap();
     let scale = rec
         .find(id)
         .unwrap()
         .params
-        .get_at_as::<f32>("geometry.scale")
+        .at_as::<f32>(&prism_core::ParamPath::from("geometry.scale"))
         .unwrap();
     assert_eq!(scale, 100.0);
 }

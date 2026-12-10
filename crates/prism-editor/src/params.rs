@@ -1,86 +1,111 @@
 use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Seg {
-    Key(String),
-    Index(usize),
-    Comp(usize),
+pub(crate) enum Field {
+    Param { path: ParamPath, comp: Option<usize> },
     Density,
 }
 
-pub(crate) fn set_at(v: &mut ParamValue, path: &[Seg], x: f32) {
+impl Field {
+    pub(crate) fn param(path: ParamPath) -> Self {
+        Self::Param { path, comp: None }
+    }
+
+    pub(crate) fn comp(self, comp: usize) -> Self {
+        match self {
+            Self::Param { path, comp: None } => Self::Param { path, comp: Some(comp) },
+            other => panic!("only a whole param value has components, not {other}"),
+        }
+    }
+
+    pub(crate) fn path(&self) -> Option<&ParamPath> {
+        match self {
+            Self::Param { path, .. } => Some(path),
+            Self::Density => None,
+        }
+    }
+
+    pub(crate) fn component(&self) -> Option<usize> {
+        match self {
+            Self::Param { comp, .. } => *comp,
+            Self::Density => None,
+        }
+    }
+}
+
+impl From<&Field> for Field {
+    fn from(field: &Field) -> Self {
+        field.clone()
+    }
+}
+
+impl From<&ParamPath> for Field {
+    fn from(path: &ParamPath) -> Self {
+        Self::param(path.clone())
+    }
+}
+
+impl From<&str> for Field {
+    fn from(dotted: &str) -> Self {
+        Self::param(ParamPath::from(dotted))
+    }
+}
+
+impl std::fmt::Display for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Param { path, comp: None } => write!(f, "{path}"),
+            Self::Param { path, comp: Some(c) } => write!(f, "{path}.{c}"),
+            Self::Density => f.write_str("#density"),
+        }
+    }
+}
+
+pub(crate) fn child(parent: Option<&ParamPath>, key: &str) -> ParamPath {
+    match parent {
+        Some(p) => p.clone().field(key),
+        None => ParamPath::key(key),
+    }
+}
+
+pub(crate) fn set_at(v: &mut ParamValue, comp: Option<usize>, x: f32) {
     use ParamValue as V;
-    match (v, path) {
-        (V::Float(f), []) => *f = x,
-        (V::Int(i), []) => *i = x.round() as i32,
-        (V::Bool(b), []) => *b = x > 0.5,
-        (V::Range(r), [Seg::Comp(c)]) => *[&mut r.lo, &mut r.hi, &mut r.feather][*c] = x,
-        (V::Wheel(w), [Seg::Comp(0)]) => w.hue = x.rem_euclid(360.0),
-        (V::Wheel(w), [Seg::Comp(c)]) => *[&mut w.hue, &mut w.sat, &mut w.lum][*c] = x,
-        (V::Color(c), [Seg::Comp(i)]) => c[*i] = x,
-        (V::Point(p), [Seg::Comp(c)]) => *[&mut p.x, &mut p.y][*c] = x,
-        (V::Rect(r), [Seg::Comp(c)]) => {
-            *[&mut r.min.x, &mut r.min.y, &mut r.max.x, &mut r.max.y][*c] = x
-        }
-        (V::Matrix3(m), [Seg::Comp(i)]) => m.0[*i / 3][*i % 3] = x as f64,
-        (V::Struct(map), [Seg::Key(k), rest @ ..]) => {
-            if let Some(v) = map.get_mut(k) {
-                set_at(v, rest, x)
-            }
-        }
-        (V::List(items), [Seg::Index(i), rest @ ..]) => {
-            if let Some(v) = items.get_mut(*i) {
-                set_at(v, rest, x)
-            }
-        }
+    match (v, comp) {
+        (V::Float(f), None) => *f = x,
+        (V::Int(i), None) => *i = x.round() as i32,
+        (V::Bool(b), None) => *b = x > 0.5,
+        (V::Range(r), Some(c)) => *[&mut r.lo, &mut r.hi, &mut r.feather][c] = x,
+        (V::Wheel(w), Some(0)) => w.hue = x.rem_euclid(360.0),
+        (V::Wheel(w), Some(c)) => *[&mut w.hue, &mut w.sat, &mut w.lum][c] = x,
+        (V::Color(c), Some(i)) => c[i] = x,
+        (V::Point(p), Some(c)) => *[&mut p.x, &mut p.y][c] = x,
+        (V::Rect(r), Some(c)) => *[&mut r.min.x, &mut r.min.y, &mut r.max.x, &mut r.max.y][c] = x,
+        (V::Matrix3(m), Some(i)) => m.0[i / 3][i % 3] = x as f64,
         _ => {}
     }
 }
 
-pub(crate) fn scalar_at(v: &ParamValue, path: &[Seg]) -> Option<f32> {
+pub(crate) fn scalar_at(v: &ParamValue, comp: Option<usize>) -> Option<f32> {
     use ParamValue as V;
-    match (v, path) {
-        (V::Float(f), []) => Some(*f),
-        (V::Int(i), []) => Some(*i as f32),
-        (V::Bool(b), []) => Some(if *b { 1.0 } else { 0.0 }),
-        (V::Range(r), [Seg::Comp(c)]) => [r.lo, r.hi, r.feather].get(*c).copied(),
-        (V::Wheel(w), [Seg::Comp(c)]) => [w.hue, w.sat, w.lum].get(*c).copied(),
-        (V::Color(c), [Seg::Comp(i)]) => c.get(*i).copied(),
-        (V::Point(p), [Seg::Comp(c)]) => [p.x, p.y].get(*c).copied(),
-        (V::Rect(r), [Seg::Comp(c)]) => [r.min.x, r.min.y, r.max.x, r.max.y].get(*c).copied(),
-        (V::Matrix3(m), [Seg::Comp(i)]) => m.0.get(*i / 3)?.get(*i % 3).map(|&x| x as f32),
-        (V::Struct(map), [Seg::Key(k), rest @ ..]) => scalar_at(map.get(k)?, rest),
-        (V::List(items), [Seg::Index(i), rest @ ..]) => scalar_at(items.get(*i)?, rest),
+    match (v, comp) {
+        (V::Float(f), None) => Some(*f),
+        (V::Int(i), None) => Some(*i as f32),
+        (V::Bool(b), None) => Some(if *b { 1.0 } else { 0.0 }),
+        (V::Range(r), Some(c)) => [r.lo, r.hi, r.feather].get(c).copied(),
+        (V::Wheel(w), Some(c)) => [w.hue, w.sat, w.lum].get(c).copied(),
+        (V::Color(c), Some(i)) => c.get(i).copied(),
+        (V::Point(p), Some(c)) => [p.x, p.y].get(c).copied(),
+        (V::Rect(r), Some(c)) => [r.min.x, r.min.y, r.max.x, r.max.y].get(c).copied(),
+        (V::Matrix3(m), Some(i)) => m.0.get(i / 3)?.get(i % 3).map(|&x| x as f32),
         _ => None,
     }
 }
 
-pub(crate) fn current_scalar(s: &State, id: InstanceId, path: &[Seg]) -> Option<f32> {
-    if let [Seg::Density] = path {
+pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>) -> Option<f32> {
+    let Field::Param { path, comp } = &field.into() else {
         return masks::layer(s.rec.as_ref()?, id).map(|(_, l)| l.density);
-    }
-    let [Seg::Key(key), rest @ ..] = path else {
-        return None;
     };
-    s.shown_params(id)?
-        .value(key)
-        .and_then(|v| scalar_at(v, rest))
-}
-
-pub(crate) fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
-    let n = path
-        .iter()
-        .position(|s| matches!(s, Seg::Comp(_)))
-        .unwrap_or(path.len());
-    let schema = path[..n]
-        .iter()
-        .filter_map(|s| match s {
-            Seg::Key(k) => Some(PathSeg::Key(k.clone())),
-            Seg::Index(i) | Seg::Comp(i) => Some(PathSeg::Index(*i)),
-            Seg::Density => None,
-        })
-        .collect();
-    (ParamPath(schema), &path[n..])
+    s.shown_params(id)?.at(path).and_then(|v| scalar_at(v, *comp))
 }
 
 pub(crate) fn geometry_follow_ups(
@@ -95,7 +120,7 @@ pub(crate) fn geometry_follow_ups(
         return;
     }
     let apply = |params: &mut Params, path: &str, v: ParamValue| {
-        let _ = def.apply_param(params, ctx, &ParamPath::parse(path), v);
+        let _ = def.apply_param(params, ctx, &ParamPath::from(path), v);
     };
     if quality != Quality::Interactive && is_scale_reset_under_constrain(params, schema) {
         apply(params, "geometry.constrain", ParamValue::Bool(true));
@@ -114,25 +139,25 @@ const MANUAL_CORRECTIONS_FIRST_GUIDE_ZEROES: [&str; 3] = [
 
 fn is_scale_reset_under_constrain(params: &Params, schema: &ParamPath) -> bool {
     schema.is("geometry.scale")
-        && params.get_at_as::<f32>("geometry.scale") == Some(100.0)
+        && params.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")) == Some(100.0)
         && prism_tools::geometry_constrain(params)
 }
 
 pub(crate) fn has_guides(p: &Params) -> bool {
-    matches!(p.get_at("geometry.guides"), Some(ParamValue::List(l)) if !l.is_empty())
+    matches!(p.at(&prism_core::ParamPath::from("geometry.guides")), Some(ParamValue::List(l)) if !l.is_empty())
 }
 
 pub(crate) fn write_param(
     s: &mut State,
     id: InstanceId,
-    path: &[Seg],
+    schema: &ParamPath,
     quality: Quality,
     edit: impl FnOnce(&mut ParamValue),
 ) {
     if let Some(p) = s.guides_pending.take() {
         pending_guides::apply(s, p.instance, &p.guides);
     }
-    let (schema, _) = split_path(path);
+    let schema = schema.clone();
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return;
     };
@@ -190,72 +215,31 @@ pub(crate) fn write_param(
     });
 }
 
-pub(crate) fn set_param(s: &mut State, id: InstanceId, path: &[Seg], x: f32, quality: Quality) {
-    if let [Seg::Density] = path {
+pub(crate) fn set_param(s: &mut State, id: InstanceId, field: impl Into<Field>, x: f32, quality: Quality) {
+    let Field::Param { path, comp } = field.into() else {
         return masks::set_density(s, id, x, quality);
-    }
-    let (_, comps) = split_path(path);
-    let comps = comps.to_vec();
-    write_param(s, id, path, quality, |v| set_at(v, &comps, x));
+    };
+    write_param(s, id, &path, quality, |v| set_at(v, comp, x));
 }
 
-pub(crate) fn set_param_value(s: &mut State, id: InstanceId, path: &[Seg], new: ParamValue, quality: Quality) {
-    debug_assert!(
-        split_path(path).1.is_empty(),
-        "set_param_value replaces whole leaves"
-    );
+pub(crate) fn set_param_value(s: &mut State, id: InstanceId, path: &ParamPath, new: ParamValue, quality: Quality) {
     write_param(s, id, path, quality, |v| *v = new);
 }
 
-pub(crate) fn value_at<'a>(v: &'a ParamValue, path: &[Seg]) -> Option<&'a ParamValue> {
-    match (v, path) {
-        (_, []) => Some(v),
-        (ParamValue::Struct(map), [Seg::Key(k), rest @ ..]) => value_at(map.get(k)?, rest),
-        (ParamValue::List(items), [Seg::Index(i), rest @ ..]) => value_at(items.get(*i)?, rest),
-        (_, [Seg::Comp(_), ..]) => Some(v),
-        _ => None,
-    }
-}
-
-pub(crate) fn current_value<'a>(s: &'a State, id: InstanceId, path: &[Seg]) -> Option<&'a ParamValue> {
+pub(crate) fn current_value<'a>(s: &'a State, id: InstanceId, path: &ParamPath) -> Option<&'a ParamValue> {
     if let Some(v) = crate::crop_frame::draft_value(s, id, path) {
         return Some(v);
     }
-    let [Seg::Key(key), rest @ ..] = path else {
-        return None;
-    };
-    s.find_instance(id)?
-        .params
-        .value(key)
-        .and_then(|v| value_at(v, rest))
+    s.find_instance(id)?.params.at(path)
 }
 
-pub(crate) fn param_key(id: InstanceId, path: &[Seg]) -> String {
-    let p: Vec<String> = path
-        .iter()
-        .map(|s| match s {
-            Seg::Key(k) => k.clone(),
-            Seg::Index(i) | Seg::Comp(i) => i.to_string(),
-            Seg::Density => "#density".into(),
-        })
-        .collect();
-    format!("p{}-{}", id.number(), p.join("."))
+pub(crate) fn param_key(id: InstanceId, path: &impl std::fmt::Display) -> String {
+    format!("p{}-{path}", id.number())
 }
 
-pub(crate) fn seg_path(path: &[Seg]) -> String {
-    path.iter()
-        .map(|s| match s {
-            Seg::Key(k) => k.clone(),
-            Seg::Index(i) | Seg::Comp(i) => i.to_string(),
-            Seg::Density => "#density".into(),
-        })
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-pub(crate) fn current_bool(s: &State, id: InstanceId, path: &[Seg]) -> bool {
+pub(crate) fn current_bool(s: &State, id: InstanceId, path: &ParamPath) -> bool {
     s.find_instance(id)
-        .and_then(|i| i.params.get_at_as::<bool>(&seg_path(path)))
+        .and_then(|i| i.params.at_as::<bool>(path))
         .unwrap_or(false)
 }
 
@@ -274,21 +258,21 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
     for id in ids {
         let manual = rec.find(id).and_then(|i| {
             i.params
-                .get_at_as::<bool>("geometry.scale_manual")
+                .at_as::<bool>(&prism_core::ParamPath::from("geometry.scale_manual"))
                 .filter(|m| *m)
-                .and_then(|_| i.params.get_at_as::<f32>("geometry.scale"))
+                .and_then(|_| i.params.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")))
         });
         let _ = eng.set_param(
             rec,
             id,
-            &ParamPath::parse("geometry.constrain"),
+            &ParamPath::from("geometry.constrain"),
             ParamValue::Bool(true),
         );
         let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(&i.tool)) else {
             continue;
         };
         let write = |i: &mut Instance, path: &str, v: ParamValue| {
-            let _ = def.params.write_result(&mut i.params, &ParamPath::parse(path), v);
+            let _ = def.params.write_result(&mut i.params, &ParamPath::from(path), v);
         };
         if let Ok(ctx) = eng.tool_ctx(rec, id)
             && let Some(i) = rec.find_mut(id)
@@ -299,7 +283,7 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
         }
         let refit = rec
             .find(id)
-            .and_then(|i| i.params.get_at_as::<f32>("geometry.scale"));
+            .and_then(|i| i.params.at_as::<f32>(&prism_core::ParamPath::from("geometry.scale")));
         if let (Some(scale), Some(refit)) = (manual, refit)
             && refit < scale
             && let Some(i) = rec.find_mut(id)

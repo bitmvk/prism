@@ -497,13 +497,13 @@ pub struct ToolDef {
     pub params: ParamSchema,
     pub identity_at_default: bool,
     pub option_icons: HashMap<String, Icon>,
-    pub icon_from: Option<String>,
+    pub icon_from: Option<ParamPath>,
     pub loop_budget: u32,
     pub luau: Option<LuauScript>,
     pub bake: Option<BakeMode>,
-    pub bake_params: Option<Vec<String>>,
-    pub probe_params: Option<Vec<String>>,
-    pub pick: Option<String>,
+    pub bake_params: Option<Vec<ParamPath>>,
+    pub probe_params: Option<Vec<ParamPath>>,
+    pub pick: Option<ParamPath>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
 }
@@ -556,7 +556,7 @@ impl ToolDef {
         match &self.probe_params {
             Some(keys) => {
                 let read: Vec<(&str, Option<&crate::params::ParamValue>)> =
-                    keys.iter().map(|k| (k.as_str(), params.value(k))).collect();
+                    keys.iter().map(|k| (k.top_key(), params.at(k))).collect();
                 read.content_hash()
             }
             None => params.content_hash(),
@@ -564,7 +564,7 @@ impl ToolDef {
     }
 
     pub fn bake_reads(&self, key: &str) -> bool {
-        self.bake_params.as_ref().is_none_or(|keys| keys.iter().any(|k| k == key))
+        self.bake_params.as_ref().is_none_or(|keys| keys.iter().any(|k| k.top_key() == key))
     }
 
     pub fn is_geometry(&self) -> bool {
@@ -576,17 +576,16 @@ impl ToolDef {
     }
 
     pub fn icon_file(&self, params: &Params) -> Option<&str> {
-        let key = self.icon_from.as_deref()?;
-        let spec = self.params.iter().find(|p| p.key == key)?;
+        let path = self.icon_from.as_ref()?;
         let ParamKind::Enum {
             default,
             options,
             icons,
-        } = &spec.kind
+        } = self.params.kind_at(path)?
         else {
             return None;
         };
-        let chosen = match params.value(key) {
+        let chosen = match params.at(path) {
             Some(ParamValue::Enum(k)) => k,
             _ => default,
         };

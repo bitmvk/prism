@@ -360,7 +360,7 @@ impl EditRecord {
         let baked: Vec<(ParamPath, ParamValue, Blob)> = blobs
             .into_iter()
             .map(|(key, blob)| {
-                let path = ParamPath::parse(&key);
+                let path = ParamPath::key(&key);
                 let value = ParamValue::Blob(Some(blob.content_ref()));
                 def.check_param(&path, &value).map(|()| (path, value, blob))
             })

@@ -360,23 +360,6 @@ pub enum ParamValue {
     List(Vec<ParamValue>),
 }
 
-impl ParamValue {
-    pub fn get_at(&self, path: &str) -> Option<&ParamValue> {
-        if path.is_empty() {
-            return Some(self);
-        }
-        let mut cur = self;
-        for seg in path.split('.') {
-            cur = match cur {
-                ParamValue::Struct(m) => m.get(seg)?,
-                ParamValue::List(items) => items.get(seg.parse::<usize>().ok()?)?,
-                _ => return None,
-            };
-        }
-        Some(cur)
-    }
-}
-
 impl ParamKind {
     pub fn default_value(&self) -> ParamValue {
         use ParamKind as K;
@@ -493,15 +476,6 @@ impl Params {
     pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut ParamValue> {
         self.0.values_mut()
     }
-    pub fn get_at(&self, path: &str) -> Option<&ParamValue> {
-        if !path.contains('.') {
-            return self.0.get(path);
-        }
-        self.at(&ParamPath::parse(path))
-    }
-    pub fn get_at_as<T: FromParam>(&self, path: &str) -> Option<T> {
-        self.get_at(path).and_then(T::from_param)
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -546,6 +520,10 @@ impl ParamSchema {
         Ok(out)
     }
 
+    pub fn kind_at(&self, path: &ParamPath) -> Option<&ParamKind> {
+        kind_at(&self.specs, path)
+    }
+
     pub(crate) fn check(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
         let kind = kind_at(&self.specs, path).ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
         check_value(kind, value, &path.to_string())
@@ -558,13 +536,11 @@ impl ParamSchema {
         value: ParamValue,
     ) -> Result<Replaced, ParamError> {
         let unknown = || ParamError::UnknownPath(path.to_string());
-        let [PathSeg::Key(head), ..] = path.0.as_slice() else {
-            return Err(unknown());
-        };
+        let head = path.top_key();
         let top_level_was_absent = !params.0.contains_key(head);
         if top_level_was_absent {
             let default = self.defaults.0.get(head).ok_or_else(unknown)?.clone();
-            params.0.insert(head.clone(), default);
+            params.0.insert(head.to_string(), default);
         }
         let Some(slot) = params.at_mut(path) else {
             if top_level_was_absent {
@@ -612,10 +588,7 @@ impl Replaced {
                     .expect("a rollback restores a value written at this path") = previous
             }
             None => {
-                let Some(PathSeg::Key(head)) = self.path.0.first() else {
-                    unreachable!("a replaced path starts at a top-level key")
-                };
-                params.0.remove(head);
+                params.0.remove(self.path.top_key());
             }
         }
     }
@@ -720,40 +693,96 @@ pub enum PathSeg {
     Index(usize),
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ParamPath(pub Vec<PathSeg>);
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ParamPath(Vec<PathSeg>);
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PathError {
+    #[error("a param path may not be empty")]
+    Empty,
+    #[error("`{0}` has an empty segment")]
+    EmptySegment(String),
+}
 
 impl ParamPath {
     pub fn key(key: &str) -> Self {
+        assert!(!key.is_empty(), "a param key is never empty");
         Self(vec![PathSeg::Key(key.to_string())])
     }
 
-    pub fn parse(dotted: &str) -> Self {
-        Self(
-            dotted
-                .split('.')
-                .enumerate()
-                .map(|(i, s)| match s.parse::<usize>() {
-                    Ok(n) if i > 0 => PathSeg::Index(n),
-                    _ => PathSeg::Key(s.to_string()),
-                })
-                .collect(),
-        )
+    pub fn parse(dotted: &str) -> Result<Self, PathError> {
+        if dotted.is_empty() {
+            return Err(PathError::Empty);
+        }
+        dotted
+            .split('.')
+            .enumerate()
+            .map(|(i, s)| match s.parse::<usize>() {
+                _ if s.is_empty() => Err(PathError::EmptySegment(dotted.to_string())),
+                Ok(n) if i > 0 => Ok(PathSeg::Index(n)),
+                _ => Ok(PathSeg::Key(s.to_string())),
+            })
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    pub fn field(mut self, key: &str) -> Self {
+        assert!(!key.is_empty(), "a field key is never empty");
+        self.0.push(PathSeg::Key(key.to_string()));
+        self
+    }
+
+    pub fn index(mut self, i: usize) -> Self {
+        self.0.push(PathSeg::Index(i));
+        self
+    }
+
+    pub fn segments(&self) -> &[PathSeg] {
+        &self.0
+    }
+
+    pub fn top_key(&self) -> &str {
+        match self.0.first() {
+            Some(PathSeg::Key(k)) => k,
+            _ => unreachable!("a param path starts at a top-level key"),
+        }
+    }
+
+    pub fn is_top_level(&self) -> bool {
+        self.0.len() == 1
+    }
+
+    pub fn names_a_field(&self) -> bool {
+        self.0.iter().all(|s| matches!(s, PathSeg::Key(_)))
     }
 
     pub fn is(&self, dotted: &str) -> bool {
-        *self == Self::parse(dotted)
+        *self == Self::from(dotted)
     }
 
     pub fn is_under(&self, dotted: &str) -> bool {
-        let prefix = Self::parse(dotted);
-        self.0.starts_with(&prefix.0)
+        self.0.starts_with(&Self::from(dotted).0)
+    }
+}
+
+impl TryFrom<String> for ParamPath {
+    type Error = PathError;
+
+    fn try_from(dotted: String) -> Result<Self, PathError> {
+        Self::parse(&dotted)
     }
 }
 
 impl From<&str> for ParamPath {
     fn from(dotted: &str) -> Self {
-        Self::parse(dotted)
+        Self::parse(dotted).unwrap_or_else(|e| panic!("a param path written in code is well formed: {e}"))
+    }
+}
+
+impl From<&String> for ParamPath {
+    fn from(dotted: &String) -> Self {
+        Self::from(dotted.as_str())
     }
 }
 
@@ -796,11 +825,8 @@ pub enum ParamError {
 }
 
 pub(crate) fn kind_at<'a>(specs: &'a [ParamSpec], path: &ParamPath) -> Option<&'a ParamKind> {
-    let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
-        return None;
-    };
-    let mut kind = &specs.iter().find(|s| &s.key == head)?.kind;
-    for seg in rest {
+    let mut kind = &specs.iter().find(|s| s.key == path.top_key())?.kind;
+    for seg in &path.0[1..] {
         kind = match (kind, seg) {
             (ParamKind::Struct { fields }, PathSeg::Key(k)) => {
                 &fields.iter().find(|f| &f.key == k)?.kind
@@ -908,11 +934,8 @@ pub(crate) fn check_value(kind: &ParamKind, v: &ParamValue, path: &str) -> Resul
 
 impl Params {
     pub fn at(&self, path: &ParamPath) -> Option<&ParamValue> {
-        let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
-            return None;
-        };
-        let mut cur = self.0.get(head)?;
-        for seg in rest {
+        let mut cur = self.0.get(path.top_key())?;
+        for seg in &path.0[1..] {
             cur = match (cur, seg) {
                 (ParamValue::Struct(m), PathSeg::Key(k)) => m.get(k)?,
                 (ParamValue::List(items), PathSeg::Index(i)) => items.get(*i)?,
@@ -922,12 +945,13 @@ impl Params {
         Some(cur)
     }
 
+    pub fn at_as<T: FromParam>(&self, path: &ParamPath) -> Option<T> {
+        self.at(path).and_then(T::from_param)
+    }
+
     pub(crate) fn at_mut(&mut self, path: &ParamPath) -> Option<&mut ParamValue> {
-        let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
-            return None;
-        };
-        let mut cur = self.0.get_mut(head)?;
-        for seg in rest {
+        let mut cur = self.0.get_mut(path.top_key())?;
+        for seg in &path.0[1..] {
             cur = match (cur, seg) {
                 (ParamValue::Struct(m), PathSeg::Key(k)) => m.get_mut(k)?,
                 (ParamValue::List(items), PathSeg::Index(i)) => items.get_mut(*i)?,

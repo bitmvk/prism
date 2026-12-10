@@ -1,6 +1,6 @@
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::LensWarp;
-use prism_core::params::{OptionKey, ParamPath, ParamSchema, ParamValue, PathSeg};
+use prism_core::params::{OptionKey, ParamPath, ParamSchema, ParamValue};
 use prism_core::registry::{Extension, RegisterError, Registry};
 use prism_core::tool::{Ctx, ToolDef};
 use prism_core::Params;
@@ -168,7 +168,7 @@ pub fn geometry_quarter_turns(p: &Params) -> usize {
 }
 
 fn option_index_at(p: &Params, path: &str, keys: &[&str]) -> usize {
-    (p.get_at_as::<OptionKey>(path))
+    (p.at_as::<OptionKey>(&prism_core::ParamPath::from(path)))
         .and_then(|chosen| keys.iter().position(|k| chosen == **k))
         .unwrap_or(0)
 }
@@ -210,16 +210,16 @@ impl GeomParams {
     }
 
     fn with_focal(p: &Params, focal: f32) -> Self {
-        let f = |k: &str, d: f32| p.get_at_as(k).unwrap_or(d);
+        let f = |k: &str, d: f32| p.at_as(&prism_core::ParamPath::from(k)).unwrap_or(d);
         Self {
             crop_rect: p
-                .get_at_as("crop.rect")
+                .at_as(&prism_core::ParamPath::from("crop.rect"))
                 .unwrap_or_else(|| Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
             crop_aspect: option_index_at(p, "crop.aspect", &ASPECT_KEYS),
             orientation: option_index_at(p, "crop.orientation", &ORIENTATION_KEYS),
             rotate90: option_index_at(p, "crop.rotate90", &TURN_KEYS),
-            flip_h: p.get_at_as("crop.flip_h").unwrap_or(false),
-            flip_v: p.get_at_as("crop.flip_v").unwrap_or(false),
+            flip_h: p.at_as(&prism_core::ParamPath::from("crop.flip_h")).unwrap_or(false),
+            flip_v: p.at_as(&prism_core::ParamPath::from("crop.flip_v")).unwrap_or(false),
             distortion: f("geometry.distortion", 0.0),
             vertical: f("geometry.vertical", 0.0),
             horizontal: f("geometry.horizontal", 0.0),
@@ -592,7 +592,7 @@ fn axis_crossings_inside(
 }
 
 pub fn geometry_constrain(p: &Params) -> bool {
-    p.get_at_as::<bool>("geometry.constrain").unwrap_or(true)
+    p.at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain")).unwrap_or(true)
 }
 
 pub fn geometry_can_constrain(p: &Params, ctx: &Ctx) -> bool {
@@ -606,7 +606,7 @@ fn set_struct_field(schema: &ParamSchema, p: &mut Params, group: &str, key: &str
     let Some(ParamValue::Struct(_)) = p.value(group) else {
         return false;
     };
-    let path = ParamPath(vec![PathSeg::Key(group.to_string()), PathSeg::Key(key.to_string())]);
+    let path = ParamPath::key(group).field(key);
     schema.write_result(p, &path, v).is_ok()
 }
 
@@ -641,7 +641,7 @@ fn without_constrain_scale(schema: &ParamSchema, p: &Params) -> Params {
 pub fn geometry_crop_view(schema: &ParamSchema, p: &Params, frame: Rect) -> Option<Params> {
     let g = GeomParams::from_params(p);
     let mut out = without_constrain_scale(schema, p);
-    let Some(ParamValue::Struct(_)) = p.get_at("crop") else {
+    let Some(ParamValue::Struct(_)) = p.at(&prism_core::ParamPath::from("crop")) else {
         return None;
     };
     if !geometry_constrain(p) || g.scale <= 100.0 {

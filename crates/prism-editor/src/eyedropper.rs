@@ -1,6 +1,6 @@
 use crate::masks::{self, Mapping, OverlayImage, full};
 use crate::{
-    Ctl, PREVIEW_LONG_EDGE, PanelView, Quality, Seg, StageLayout, State, ToastKind, current_value,
+    Ctl, PREVIEW_LONG_EDGE, PanelView, Quality, StageLayout, State, ToastKind, current_value,
     guard, history, input_record, panel_view, set_param_value, widgets,
 };
 use prism_core::Engine;
@@ -8,7 +8,7 @@ use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Mat3, Pt, Rect};
-use prism_core::params::{ParamKind, ParamValue, RangeVal};
+use prism_core::params::{ParamKind, ParamPath, ParamValue, RangeVal};
 use prism_core::tool::ToolId;
 use rune::tok;
 use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el};
@@ -22,7 +22,7 @@ const MIN_SECS_BETWEEN_PREVIEW_STARTS: f64 = 0.1;
 const BUTTON_TOUCH_AREA_PT: f32 = 48.0;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pick {
-    Param(Vec<Seg>),
+    Param(ParamPath),
     Hook,
 }
 
@@ -387,7 +387,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
         tx.wake_after(std::time::Duration::from_secs_f64(MIN_SECS_BETWEEN_PREVIEW_STARTS - since));
         return false;
     }
-    let (id, schema) = (a.id, crate::split_path(path).0);
+    let (id, schema) = (a.id, path.clone());
     let mut rec = rec.clone();
     let (lock, epochs, open_gens) = (
         s.render_lock.clone(),
@@ -463,7 +463,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     }
     match pick {
         Pick::Param(path) => {
-            let Some(value) = current_value(s, id, path).and_then(|v| picked(v, &working, rgb))
+            let Some(value) = crate::current_value(s, id, path).and_then(|v| picked(v, &working, rgb))
             else {
                 return;
             };
@@ -488,8 +488,8 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
     let mut last = None;
     for spec in &def.params {
         let want = new.value(&spec.key).cloned().unwrap_or_else(|| spec.kind.default_value());
-        let path = [Seg::Key(spec.key.clone())];
-        let now = current_value(s, id, &path).cloned().unwrap_or_else(|| spec.kind.default_value());
+        let path = ParamPath::key(&spec.key);
+        let now = crate::current_value(s, id, &path).cloned().unwrap_or_else(|| spec.kind.default_value());
         if want != now {
             set_param_value(s, id, &path, want.clone(), Quality::Interactive);
             last = Some((path, want));
@@ -577,18 +577,18 @@ impl Ctl<'_> {
         &self,
         label: &str,
         kind: &ParamKind,
-        path: &[Seg],
+        path: &ParamPath,
         size: Size,
     ) -> Option<El> {
         let s = self.state;
         let inst = s.find_instance(self.id)?;
         let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
-        let key = crate::seg_path(path);
+        let key = path.to_string();
         let label = format!("Pick {label} from the photo");
-        if def.callbacks.pick.is_some() && def.pick.as_deref() == Some(key.as_str()) {
+        if def.callbacks.pick.is_some() && def.pick.as_ref() == Some(path) {
             return Some(button(s, self.id, "#pick", &label, Pick::Hook, size));
         }
-        samples(kind).then(|| button(s, self.id, &key, &label, Pick::Param(path.to_vec()), size))
+        samples(kind).then(|| button(s, self.id, &key, &label, Pick::Param(path.clone()), size))
     }
 }
 

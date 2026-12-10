@@ -1,4 +1,4 @@
-use crate::{Quality, Seg, State, set_param_value};
+use crate::{Quality, State, set_param_value};
 use prism_core::edit::InstanceId;
 use prism_core::params::{EnumOption, OptionKey, ParamKind, ParamPath, ParamValue, Params};
 use prism_core::tool::{Ctx, ToolDef, ToolId};
@@ -79,7 +79,7 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
             let key = o.key.clone();
             b = b.on_press(move |s: &mut State| {
                 let mode = ParamValue::Enum(key.clone());
-                set_param_value(s, id, &[Seg::Key("mode".into())], mode, Quality::Final)
+                set_param_value(s, id, &ParamPath::from("mode"), mode, Quality::Final)
             });
         }
         b

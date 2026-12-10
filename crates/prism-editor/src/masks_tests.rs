@@ -226,7 +226,7 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
             eng.set_param(
                 rec,
                 id,
-                &ParamPath::parse("crop.straighten"),
+                &ParamPath::from("crop.straighten"),
                 ParamValue::Float(12.0),
             )
             .unwrap();
@@ -251,8 +251,8 @@ pub(crate) fn raise_geometry(rt: &mut Rt) {
     settled(rt);
 }
 
-fn exposure() -> [Seg; 2] {
-    [Seg::Key("tone".into()), Seg::Key("exposure".into())]
+fn exposure() -> ParamPath {
+    ParamPath::from("tone.exposure")
 }
 
 #[test]
@@ -493,9 +493,9 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
         Combine::Intersect
     );
 
-    rt.update(|s, _| crate::set_param(s, ids[0], &[Seg::Density], 0.4, Quality::Final));
+    rt.update(|s, _| crate::set_param(s, ids[0], &Field::Density, 0.4, Quality::Final));
     assert_eq!(
-        crate::current_scalar(&rt.state, ids[0], &[Seg::Density]),
+        crate::current_scalar(&rt.state, ids[0], &Field::Density),
         Some(0.4)
     );
     tap_off_name(&mut rt, &format!("mask-layer-open-{}", ids[0].number()));
@@ -660,7 +660,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     );
 
     let id = layer_of(&rt.state);
-    rt.update(|s, _| crate::set_param_value(s, id, &[Seg::Key("mode".into())], prism_core::ParamValue::Enum("erase".into()), Quality::Final));
+    rt.update(|s, _| crate::set_param_value(s, id, &ParamPath::from("mode"), prism_core::ParamValue::Enum("erase".into()), Quality::Final));
     let p = on_photo(&rt, [0.5, 0.5]);
     tap_at(&mut rt, p);
     settled(&mut rt);
@@ -781,7 +781,7 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     assert_eq!(steps(&rt.state), before_steps + 3);
 
     let id = layer_of(&rt.state);
-    rt.update(|s, _| crate::set_param(s, id, &[Seg::Key("feather".into())], 100.0, Quality::Final));
+    rt.update(|s, _| crate::set_param(s, id, &ParamPath::from("feather"), 100.0, Quality::Final));
     settled(&mut rt);
     let from = handle_at(&rt, "center");
     drag(&mut rt, from, (from.0 - 20.0, from.1 + 20.0));
@@ -1570,7 +1570,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     eng.set_param(
         &mut rec,
         gid,
-        &ParamPath::parse("crop.rect"),
+        &ParamPath::from("crop.rect"),
         ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(70.0, 80.0))),
     )
     .unwrap();
@@ -1644,7 +1644,7 @@ fn exports_include_the_mask() {
             eng.set_param(
                 rec,
                 id,
-                &ParamPath::parse("tone.exposure"),
+                &ParamPath::from("tone.exposure"),
                 ParamValue::Float(2.0),
             )
             .unwrap();
@@ -2565,8 +2565,8 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
     def.params
         .iter()
         .filter(|p| matches!(p.kind, ParamKind::Float { .. }))
-        .map(|p| crate::param_key(id, &[Seg::Key(p.key.clone())]))
-        .chain([crate::param_key(id, &[Seg::Density])])
+        .map(|p| crate::param_key(id, &ParamPath::key(&p.key)))
+        .chain([crate::param_key(id, &Field::Density)])
         .collect()
 }
 
@@ -2636,7 +2636,7 @@ fn packed_sliders_leave_the_controls_above_them_their_touches() {
             let track_h = crate::slider_track_h(&rt.state);
             let mut keys = Vec::new();
             for n in 0..2 {
-                let mode = format!("{}-{n}", crate::param_key(id, &[Seg::Key("mode".into())]));
+                let mode = format!("{}-{n}", crate::param_key(id, &ParamPath::from("mode")));
                 if has(&rt, &mode) {
                     keys.push(mode);
                 }
@@ -2779,13 +2779,13 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
         crate::panel_view(&rt.state),
         PanelView::MaskFeather(feather)
     );
-    let radius = crate::param_key(feather, &[Seg::Key("radius".into())]);
+    let radius = crate::param_key(feather, &ParamPath::from("radius"));
     element_rect(&rt, &radius);
     rt.update(|s, _| {
         crate::set_param(
             s,
             feather,
-            &[Seg::Key("radius".into())],
+            &ParamPath::from("radius"),
             0.3,
             Quality::Final,
         )
@@ -3121,7 +3121,7 @@ fn dragging_the_feather_keeps_the_pinned_overlay() {
     let feather = mask_of(&rt.state).mask.modifiers[0].id;
     let k = element_rect(
         &rt,
-        &crate::param_key(feather, &[Seg::Key("radius".into())]),
+        &crate::param_key(feather, &ParamPath::from("radius")),
     );
     let y = k[1] + k[3] * 0.5;
     rt.pointer_down(k[0] + k[2] * 0.5, y);

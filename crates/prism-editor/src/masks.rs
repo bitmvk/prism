@@ -1,6 +1,6 @@
 use crate::{
     Ctl, HEADER_H, PANEL_HEADER_H, RUNE_TOUCH_SLOP_PT, PREVIEW_LONG_EDGE,
-    PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg,
+    PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Field,
     StageLayout, State, ToastKind, close_panels, entry_button, entry_row, eyedropper,
     guard, header_button, history, icon, instance_header, instance_name, reorder_handle,
     reorder_row, segment_button, segmented_control, tool_label,
@@ -2098,7 +2098,7 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
     }
     let set = |s: &mut State, key: &str, v: ParamValue| {
         if let Some(id) = s.masks.open_layer() {
-            let path = [Seg::Key(key.into())];
+            let path = ParamPath::key(key);
             crate::set_param_value(s, id, &path, v, Quality::Final);
         }
     };

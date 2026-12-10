@@ -4,8 +4,8 @@ use crate::masks::tests::new_mask;
 
 const EXPOSURE: [&str; 2] = ["tone", "exposure"];
 
-fn exposure() -> Vec<Seg> {
-    EXPOSURE.iter().map(|k| Seg::Key((*k).into())).collect()
+fn exposure() -> ParamPath {
+    ParamPath::from(&EXPOSURE.join("."))
 }
 
 #[test]

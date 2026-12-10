@@ -480,7 +480,7 @@ fn white_balance_on_change() {
     let lua = def.callbacks.on_change.clone().expect("Luau on_change");
     let rust = rust::white_balance_on_change(&def);
     let mut rng = Rng(10);
-    let paths = ["mode", "temperature", "tint", "nothing"].map(prism_core::ParamPath::parse);
+    let paths = ["mode", "temperature", "tint", "nothing"].map(prism_core::ParamPath::from);
     for _ in 0..20_000 {
         let mut c = ctx(0.25);
         if !rng.chance(3) {
@@ -535,7 +535,7 @@ fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32
     use prism_core::color::{Cct, Primaries, WorkingSpace, rgb_matrix};
     let def = tool("builtin.white_balance");
     let pick = def.callbacks.pick.clone().expect("Luau pick");
-    assert_eq!(def.pick.as_deref(), Some("temperature"));
+    assert_eq!(def.pick, Some(prism_core::ParamPath::key("temperature")));
     let working = WorkingSpace::default();
     let to_xyz = working.to_xyz_d65();
     let to_709 = rgb_matrix(&working.primaries, &Primaries::REC709);
@@ -639,7 +639,7 @@ fn geometry_params(rng: &mut Rng, def: &ToolDef, frame: [f32; 2]) -> Params {
             slider(rng, key, -20.0, 20.0);
         }
     }
-    let straighten = p.get_at_as::<f32>("geometry.rotate").unwrap();
+    let straighten = p.at_as::<f32>(&prism_core::ParamPath::from("geometry.rotate")).unwrap();
     set_field(&mut p, "crop", "straighten", straighten);
     set_field(&mut p, "geometry", "constrain", !rng.chance(4));
     set_field(&mut p, "geometry", "scale_manual", rng.chance(4));
@@ -773,7 +773,7 @@ fn geometry_on_change() {
         "geometry.vertical", "geometry.horizontal", "geometry.aspect", "geometry.offset_x", "geometry.offset_y",
         "geometry.guides.0", "nothing",
     ]
-    .map(prism_core::ParamPath::parse);
+    .map(prism_core::ParamPath::from);
     let mut rng = Rng(22);
     let (mut inexact, mut loose, n) = (0, 0, 3000);
     for i in 0..n {
@@ -1194,7 +1194,7 @@ fn timings() {
     let (lua, rust) = (wb.callbacks.on_change.clone().unwrap(), rust::white_balance_on_change(&wb));
     let mut shot = c.clone();
     shot.as_shot = Some(prism_core::color::Cct { kelvin: 5200.0, tint: 8.0 });
-    let path = prism_core::ParamPath::parse("temperature");
+    let path = prism_core::ParamPath::from("temperature");
     let p = wb.default_params().with("mode", option(&WB_MODES, 1)).with("temperature", 4800.0f32);
     let mut q = p.clone();
     let t_rust = per_call(20_000, || run_on_change(&rust, &mut q, &shot, &path));
@@ -1298,7 +1298,7 @@ fn timings() {
     });
     show("geometry crop drag (handles + drag)", t_rust, t_lua);
     let on_change = cb.on_change.clone().unwrap();
-    let path = prism_core::ParamPath::parse("geometry.vertical");
+    let path = prism_core::ParamPath::from("geometry.vertical");
     let (mut q, mut r) = (p.clone(), p.clone());
     show(
         "geometry on_change (Constrain fit)",
@@ -1314,7 +1314,7 @@ fn timings() {
     let guides = guides.map(|(a, b)| guide(Pt::new(a.0, a.1), Pt::new(b.0, b.1), Some(true)));
     set_field(&mut p, "geometry", "guides", ParamValue::List(guides.to_vec()));
     let square = Ctx::new(0.25, Size::new(4000, 4000), Rect::from_size(1.0, 1.0));
-    let path = prism_core::ParamPath::parse("geometry.guides");
+    let path = prism_core::ParamPath::from("geometry.guides");
     show(
         "geometry on_change (guide solve, worst)",
         per_call(20, || rust::geometry_on_change(&mut p.clone(), &square, &path)),

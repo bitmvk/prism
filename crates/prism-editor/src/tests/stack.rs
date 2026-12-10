@@ -19,7 +19,7 @@ fn tapping_icons_adds_selects_and_edits() {
         set_param(
             s,
             id,
-            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            &ParamPath::from("tone.exposure"),
             1.5,
             Quality::Final,
         )
@@ -55,7 +55,7 @@ fn tapping_icons_adds_selects_and_edits() {
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("tone.exposure"),
+            .at_as::<f32>(&prism_core::ParamPath::from("tone.exposure")),
         Some(0.0)
     );
     tap(&mut rt, &format!("toggle-tool-{}", id.number()));
@@ -78,7 +78,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     assert!(rt.find(&format!("p{}-shadows-disc", first.number())).is_some());
     assert!(rt.find(&format!("p{}-midtones-disc", first.number())).is_none());
 
-    tap(&mut rt, &widgets::wheel_swatch_key(first, &[], 1));
+    tap(&mut rt, &widgets::wheel_swatch_key(first, None, 1));
     assert_eq!(rt.state.wheel_pick(first, "", 3), 1);
     rt.frame(0.0);
     assert!(
@@ -110,7 +110,7 @@ fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
 fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     let mut rt = opened();
     let tone = ToolId::new("builtin.tone");
-    let exp_path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let exp_path = ParamPath::from("tone.exposure");
 
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);

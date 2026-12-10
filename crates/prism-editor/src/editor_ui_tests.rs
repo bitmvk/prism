@@ -431,7 +431,7 @@ fn photo_taps_follow_the_photo_zoomed_panned_and_rotated() {
 
     let mut rt = opened();
     let id = crate::tests::open_geometry_tab(&mut rt);
-    let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
+    let rotate90 = ParamPath::from("crop.rotate90");
     rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Quality::Final));
     close_panels(&mut rt.state);
     settled(&mut rt);
@@ -673,7 +673,7 @@ fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "mixer", idle);
     let id = rt.state.selected.unwrap();
-    let path = [Seg::Key("matrix".into())];
+    let path = ParamPath::from("matrix");
     let cell = |rt: &Rt, i: usize| match current_value(&rt.state, id, &path) {
         Some(ParamValue::Matrix3(m)) => m.0[i / 3][i % 3],
         v => panic!("{v:?}"),
@@ -708,7 +708,7 @@ fn a_swipe_up_on_a_slider_leaves_its_value() {
         PanelView::Tool(id) => id,
         v => panic!("{v:?}"),
     };
-    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let path = ParamPath::from("tone.exposure");
     let key = param_key(id, &path);
     let before = current_scalar(&rt.state, id, &path);
     finger_drag(&mut rt, &key, 10.0, &THUMB_SWIPE_UP);
@@ -717,7 +717,7 @@ fn a_swipe_up_on_a_slider_leaves_its_value() {
         before,
         "the value stays"
     );
-    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let path = ParamPath::from("tone.contrast");
     let key = param_key(id, &path);
     let moves: Vec<(f32, f32)> = (1..=6).map(|i| (10.0 * i as f32, 1.0)).collect();
     finger_drag(&mut rt, &key, 20.0, &moves);
@@ -733,7 +733,7 @@ fn mixer(rt: &mut Rt) -> impl Fn(&Rt, usize) -> f64 + use<> {
     settle(rt, "mixer", idle);
     rt.frame(1.0);
     let id = rt.state.selected.unwrap();
-    move |rt: &Rt, i: usize| match current_value(&rt.state, id, &[Seg::Key("matrix".into())]) {
+    move |rt: &Rt, i: usize| match current_value(&rt.state, id, &ParamPath::from("matrix")) {
         Some(ParamValue::Matrix3(m)) => m.0[i / 3][i % 3],
         v => panic!("{v:?}"),
     }
@@ -741,7 +741,7 @@ fn mixer(rt: &mut Rt) -> impl Fn(&Rt, usize) -> f64 + use<> {
 
 fn mixer_cell(rt: &Rt, i: usize) -> String {
     let id = rt.state.selected.unwrap();
-    format!("{}-{i}", param_key(id, &[Seg::Key("matrix".into())]))
+    format!("{}-{i}", param_key(id, &ParamPath::from("matrix")))
 }
 
 #[test]
@@ -771,7 +771,7 @@ fn a_short_release_that_went_more_up_than_sideways_neither_drags_nor_steps() {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
     };
-    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let path = ParamPath::from("tone.contrast");
     let (x, y) = rt.find(&param_key(id, &path)).unwrap();
     let before = current_scalar(&rt.state, id, &path);
     finger_drag_at(&mut rt, (x - 60.0, y), 10.0, &[(7.0, 0.0), (7.0, 11.0)]);
@@ -1149,7 +1149,7 @@ fn a_brush_layer_keeps_its_taps() {
     .layers[0]
         .source
         .params
-        .get_at("strokes")
+        .at(&prism_core::ParamPath::from("strokes"))
         .cloned();
     assert!(
         matches!(strokes, Some(ParamValue::Strokes(ref l)) if l.len() == 1),
@@ -1364,7 +1364,7 @@ fn fling_tone_up(rt: &mut Rt) -> (InstanceId, String) {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
     };
-    let key = param_key(id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())]);
+    let key = param_key(id, &ParamPath::from("tone.exposure"));
     let (x, y) = rt.find(&key).unwrap();
     rt.frame(1.0);
     let mut t = 10.0;
@@ -1423,7 +1423,7 @@ fn a_swipe_up_on_a_slider_flings_the_panel_on() {
     assert!(steps[80..].iter().all(|d| d.abs() < 0.01), "stops: {steps:?}");
     assert!(!rt.state.panel_fling.running());
     assert_eq!(
-        current_scalar(&rt.state, id, &[Seg::Key("tone".into()), Seg::Key("exposure".into())]),
+        current_scalar(&rt.state, id, &ParamPath::from("tone.exposure")),
         Some(0.0),
         "the value stays"
     );
@@ -1451,7 +1451,7 @@ fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
     };
-    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let path = ParamPath::from("tone.contrast");
     let key = param_key(id, &path);
     let r = element_rect(&rt, &key);
     let (x, y) = (r[0] + r[2] * 0.25, r[1] + r[3] * 0.5);
@@ -1612,7 +1612,7 @@ fn the_desktop_layout_turns_off_the_phone_only_interactions() {
     settled(&mut rt);
     assert_eq!(rt.state.rec.as_ref().unwrap().stack, stack, "nothing written");
 
-    let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let path = ParamPath::from("tone.contrast");
     let key = param_key(id, &path);
     let before = current_scalar(&rt.state, id, &path);
     finger_drag(&mut rt, &key, 20.0, &THUMB_SWIPE_UP);

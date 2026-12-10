@@ -4,15 +4,16 @@ use crate::masks::tests::{Rt, drag as drag_on, settled};
 use crate::settings::PhotoDrag;
 use crate::tests::{close_panel, element_rect, opened, tap};
 use crate::{
-    DOUBLE_TAP_WINDOW_SECS, PanelView, Quality, Seg, crop_view, current_scalar, eyedropper,
-    panel_view, seg_path, set_param,
+    DOUBLE_TAP_WINDOW_SECS, PanelView, Quality, crop_view, current_scalar, eyedropper,
+    panel_view, set_param,
 };
 
+use prism_core::ParamPath;
 use prism_core::edit::InstanceId;
 use prism_core::params::{ParamKind, ParamSpec, Unit};
 
-fn tone(key: &str) -> [Seg; 2] {
-    [Seg::Key("tone".into()), Seg::Key(key.into())]
+fn tone(key: &str) -> ParamPath {
+    ParamPath::key("tone").field(key)
 }
 
 fn open_id(rt: &Rt) -> InstanceId {
@@ -22,7 +23,7 @@ fn open_id(rt: &Rt) -> InstanceId {
     }
 }
 
-fn value(rt: &Rt, path: &[Seg]) -> f32 {
+fn value(rt: &Rt, path: &ParamPath) -> f32 {
     current_scalar(&rt.state, open_id(rt), path).unwrap_or(0.0)
 }
 
@@ -389,7 +390,7 @@ fn only_float_sliders_that_did_not_opt_out_take_part() {
     };
     let specs = [float("a"), hidden, out_opt, group, list, wheel];
     let mut found = Vec::new();
-    collect(&specs, &[], &mut found);
-    let paths: Vec<String> = found.iter().map(|s| seg_path(&s.path)).collect();
+    collect(&specs, None, &mut found);
+    let paths: Vec<String> = found.iter().map(|s| s.path.to_string()).collect();
     assert_eq!(paths, ["a", "group.inner"]);
 }

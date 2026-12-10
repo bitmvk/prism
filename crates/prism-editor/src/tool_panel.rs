@@ -158,11 +158,11 @@ impl Ctl<'_> {
                         .get(&f.key)
                         .cloned()
                         .unwrap_or_else(|| f.kind.default_value());
-                    let path = vec![Seg::Key(tab.key.clone()), Seg::Key(f.key.clone())];
+                    let path = ParamPath::key(&tab.key).field(&f.key);
                     (f.label.clone(), f.kind.clone(), v, path)
                 })
                 .collect();
-            let mut out = self.children(&[Seg::Key(tab.key.clone())], items);
+            let mut out = self.children(Some(&ParamPath::key(&tab.key)), items);
             if tab.key == "geometry" {
                 out.insert(0, self.guided_row(inst));
             }
@@ -192,17 +192,17 @@ impl Ctl<'_> {
                     spec.label.clone(),
                     kind,
                     v,
-                    vec![Seg::Key(spec.key.clone())],
+                    ParamPath::key(&spec.key),
                 )
             })
             .collect();
-        self.children(&[], items)
+        self.children(None, items)
     }
 
     pub(crate) fn children(
         &self,
-        parent: &[Seg],
-        items: Vec<(String, ParamKind, ParamValue, Vec<Seg>)>,
+        parent: Option<&ParamPath>,
+        items: Vec<(String, ParamKind, ParamValue, ParamPath)>,
     ) -> Vec<El> {
         let t = tok::theme(true);
         let mut wheels: Vec<widgets::WheelEntry> = items
@@ -232,8 +232,8 @@ impl Ctl<'_> {
                 let ParamValue::Curve(c) = value else {
                     return None;
                 };
-                let key = match path.last() {
-                    Some(Seg::Key(k)) => k.clone(),
+                let key = match path.segments().last() {
+                    Some(PathSeg::Key(k)) => k.clone(),
                     _ => label.clone(),
                 };
                 Some(widgets::CurveEntry {
@@ -269,9 +269,10 @@ impl Ctl<'_> {
                 panel_room(self.state),
             ));
         }
-        let crop_aspect_pair = if matches!(parent, [Seg::Key(k)] if k == "crop") {
+        let names = |path: &ParamPath, key: &str| matches!(path.segments().last(), Some(PathSeg::Key(k)) if k == key);
+        let crop_aspect_pair = if parent.is_some_and(|p| p.is("crop")) {
             let aspect = items.iter().find_map(|(_, kind, value, path)| {
-                if matches!(path.last(), Some(Seg::Key(k)) if k == "aspect")
+                if names(path, "aspect")
                     && let (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) = (kind, value)
                 {
                     Some((path.clone(), options.clone(), chosen.clone()))
@@ -280,7 +281,7 @@ impl Ctl<'_> {
                 }
             });
             let orient = items.iter().find_map(|(_, kind, value, path)| {
-                if matches!(path.last(), Some(Seg::Key(k)) if k == "orientation")
+                if names(path, "orientation")
                     && let (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) = (kind, value)
                 {
                     Some((path.clone(), options.clone(), chosen.clone()))
@@ -300,19 +301,19 @@ impl Ctl<'_> {
                 continue;
             }
             if let Some(((ap, ao, ai), (op, oo, oi))) = &crop_aspect_pair {
-                if matches!(path.last(), Some(Seg::Key(k)) if k == "aspect") {
+                if names(&path, "aspect") {
                     out.push(widgets::aspect_picker(
                         self.state, self.id, ap, ao, ai, op, oo, oi,
                     ));
                     continue;
                 }
-                if matches!(path.last(), Some(Seg::Key(k)) if k == "orientation") {
+                if names(&path, "orientation") {
                     continue;
                 }
             }
             if matches!(kind, ParamKind::Struct { .. }) && !out.is_empty() {
                 out.push(
-                    el().key(format!("divider-{}-{}", self.id.number(), seg_path(&path)))
+                    el().key(format!("divider-{}-{}", self.id.number(), path))
                         .w_full()
                         .h(1.0)
                         .fill(t.separator)
@@ -324,7 +325,7 @@ impl Ctl<'_> {
         out
     }
 
-    pub(crate) fn value(&self, label: &str, kind: &ParamKind, v: &ParamValue, path: Vec<Seg>) -> El {
+    pub(crate) fn value(&self, label: &str, kind: &ParamKind, v: &ParamValue, path: ParamPath) -> El {
         use ParamKind as K;
         use ParamValue as V;
         let t = tok::theme(true);
@@ -341,7 +342,7 @@ impl Ctl<'_> {
                 V::Float(x),
             ) => widgets::slider_picking(
                 id,
-                &path,
+                &Field::param(path.clone()),
                 label,
                 *x,
                 *default,
@@ -354,7 +355,7 @@ impl Ctl<'_> {
             ),
             (K::Int { default, min, max }, V::Int(x)) => widgets::slider(
                 id,
-                &path,
+                &Field::param(path),
                 label,
                 *x as f32,
                 *default as f32,
@@ -453,12 +454,10 @@ impl Ctl<'_> {
                     .filter(|f| !f.hidden)
                     .filter_map(|f| {
                         let fv = map.get(&f.key)?.clone();
-                        let mut p = path.clone();
-                        p.push(Seg::Key(f.key.clone()));
-                        Some((f.label.clone(), f.kind.clone(), fv, p))
+                        Some((f.label.clone(), f.kind.clone(), fv, path.clone().field(&f.key)))
                     })
                     .collect();
-                self.group(label, self.children(&path, items))
+                self.group(label, self.children(Some(&path), items))
             }
             (K::List { item, .. }, V::List(items)) => {
                 let names = list_item_names(label, items.len());
@@ -474,12 +473,10 @@ impl Ctl<'_> {
                         .iter()
                         .enumerate()
                         .map(|(i, iv)| {
-                            let mut p = path.clone();
-                            p.push(Seg::Index(i));
-                            (names[i].clone(), (**item).clone(), iv.clone(), p)
+                            (names[i].clone(), (**item).clone(), iv.clone(), path.clone().index(i))
                         })
                         .collect();
-                    self.group(label, self.children(&path, items))
+                    self.group(label, self.children(Some(&path), items))
                 }
             }
             _ => text(format!("{label}: not editable on mobile yet"))
@@ -857,8 +854,8 @@ pub(crate) fn tool_panel(
     PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s)))
 }
 
-pub(crate) fn constrain_path() -> Vec<Seg> {
-    vec![Seg::Key("geometry".into()), Seg::Key("constrain".into())]
+pub(crate) fn constrain_path() -> ParamPath {
+    ParamPath::from("geometry.constrain")
 }
 
 pub(crate) fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {

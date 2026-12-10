@@ -1,4 +1,4 @@
-use crate::{Quality, Seg, State, current_value, set_at, set_param, split_path};
+use crate::{Quality, Field, State, current_value, set_at, set_param};
 use prism_core::ParamError;
 use prism_core::edit::InstanceId;
 use prism_core::params::Unit;
@@ -69,7 +69,7 @@ impl Units {
 #[derive(Clone, Debug)]
 pub(crate) struct ValueField {
     pub id: InstanceId,
-    pub path: Vec<Seg>,
+    pub path: Field,
     pub label: String,
     pub range: (f32, f32),
     pub units: Units,
@@ -103,9 +103,9 @@ pub(crate) fn apply(s: &mut State) {
     let current = crate::current_scalar(s, field.id, &field.path);
     let text_is_the_unedited_label = current.map(|c| field.units.number(c)).as_deref() == Some(s.value_text.text.trim());
     if !text_is_the_unedited_label {
-        let (_, comps) = split_path(&field.path);
-        let normalised_by_set_at = current_value(s, field.id, &field.path)
-            .filter(|_| !matches!(field.path[..], [Seg::Density]))
+        let comps = field.path.component();
+        let normalised_by_set_at = (field.path.path())
+            .and_then(|path| current_value(s, field.id, path))
             .cloned()
             .and_then(|mut value| {
                 set_at(&mut value, comps, v);
@@ -158,19 +158,19 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
         return Err(between(f.range.0, f.range.1));
     }
     let v = v.clamp(f.range.0, f.range.1);
-    if matches!(f.path[..], [Seg::Density]) {
+    let Field::Param { path: schema, comp: comps } = &f.path else {
         return Ok(v);
-    }
-    let (schema, comps) = split_path(&f.path);
+    };
+    let comps = *comps;
     let def = s
         .find_instance(f.id)
         .and_then(|i| s.engine.as_ref()?.registry().tool(&i.tool).cloned())
         .ok_or_else(|| "This tool is no longer open".to_string())?;
-    let mut value = current_value(s, f.id, &f.path)
+    let mut value = current_value(s, f.id, schema)
         .cloned()
         .ok_or_else(|| "This tool is no longer open".to_string())?;
     set_at(&mut value, comps, v);
-    match def.check_param(&schema, &value) {
+    match def.check_param(schema, &value) {
         Ok(()) => Ok(v),
         Err(ParamError::OutOfRange { min, max, .. }) => Err(between(min, max)),
         Err(ParamError::NotFinite { .. }) => Err("Enter a number".into()),
@@ -356,7 +356,7 @@ mod tests {
     fn signed_ranges_get_the_text_keyboard_because_the_decimal_keypad_has_no_minus() {
         let field = |range, whole| ValueField {
             id: InstanceId::for_test(0),
-            path: Vec::new(),
+            path: Field::Density,
             label: String::new(),
             range,
             units: Units::PERCENT_OF_ONE,

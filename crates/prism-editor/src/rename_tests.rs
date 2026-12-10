@@ -3,7 +3,7 @@ use crate::history::{self, Dir};
 use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
 use crate::masks::mask_title;
 use crate::tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
-use crate::{PanelView, Seg, add_tool, value_entry};
+use crate::{PanelView, Field, add_tool, value_entry};
 use prism_core::edit::{EditRecord, Mask, StackEntry};
 use prism_core::tool::ToolId;
 use rune::Runtime;
@@ -362,7 +362,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     rt.update(|s, _| {
         let field = value_entry::ValueField {
             id,
-            path: vec![Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            path: Field::from("tone.exposure"),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
             units: value_entry::Units::of_slider(prism_core::params::Unit::Stops, (-5.0, 5.0), 0.0),
@@ -421,7 +421,7 @@ fn a_short_landscape_window_keeps_the_buttons_and_title_in_view() {
     rt.update(|s, _| {
         let field = value_entry::ValueField {
             id,
-            path: vec![Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            path: Field::from("tone.exposure"),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
             units: value_entry::Units::of_slider(prism_core::params::Unit::Stops, (-5.0, 5.0), 0.0),

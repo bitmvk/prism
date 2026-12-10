@@ -184,7 +184,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     eng.set_param(
         &mut rec,
         clip_id,
-        &prism_core::ParamPath::parse("threshold"),
+        &prism_core::ParamPath::from("threshold"),
         ParamValue::Float(0.7),
     )
     .unwrap();
@@ -192,7 +192,7 @@ fn raw_block_instances_have_a_source_frame_context() {
         rec.find(clip_id)
             .unwrap()
             .params
-            .get_at_as::<f32>("threshold"),
+            .at_as::<f32>(&prism_core::ParamPath::from("threshold")),
         Some(0.7)
     );
     let seen = seen
@@ -1269,7 +1269,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys() {
     stack[2]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 2 });
 
     let opened = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
-    let key = |p: &prism_core::Params, path: &str| p.get_at_as::<prism_core::params::OptionKey>(path);
+    let key = |p: &prism_core::Params, path: &str| p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::from(path));
     let geometry = &opened.instances()[0].params;
     assert_eq!(key(geometry, "crop.aspect"), Some("4_5".into()));
     assert_eq!(key(geometry, "crop.rotate90"), Some("0".into()));

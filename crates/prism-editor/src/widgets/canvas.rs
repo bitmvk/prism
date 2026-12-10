@@ -3,7 +3,7 @@ use crate::crop_frame::shown_value;
 
 #[derive(Clone)]
 struct Target {
-    path: Vec<Seg>,
+    path: ParamPath,
     kind: TargetKind,
     default: ParamValue,
     value: ParamValue,
@@ -43,7 +43,7 @@ impl Target {
     }
 }
 
-fn collect_targets(specs: &[ParamSpec], params: &Params, base: &[Seg], out: &mut Vec<Target>) {
+fn collect_targets(specs: &[ParamSpec], params: &Params, out: &mut Vec<Target>) {
     for spec in specs {
         if spec.hidden {
             continue;
@@ -51,22 +51,20 @@ fn collect_targets(specs: &[ParamSpec], params: &Params, base: &[Seg], out: &mut
         let Some(v) = params.value(&spec.key) else {
             continue;
         };
-        let mut path = base.to_vec();
-        path.push(Seg::Key(spec.key.clone()));
-        collect_kind(&spec.kind, v, &path, out);
+        collect_kind(&spec.kind, v, &ParamPath::key(&spec.key), out);
     }
 }
 
-fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &[Seg], out: &mut Vec<Target>) {
+fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &ParamPath, out: &mut Vec<Target>) {
     match (kind, value) {
         (ParamKind::Point { .. }, ParamValue::Point(_)) => out.push(Target {
-            path: path.to_vec(),
+            path: path.clone(),
             kind: TargetKind::Point,
             default: kind.default_value(),
             value: value.clone(),
         }),
         (ParamKind::Rect { .. }, ParamValue::Rect(_)) => out.push(Target {
-            path: path.to_vec(),
+            path: path.clone(),
             kind: TargetKind::Rect,
             default: kind.default_value(),
             value: value.clone(),
@@ -77,17 +75,13 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &[Seg], out: &mut Ve
                     continue;
                 }
                 if let Some(fv) = map.get(&field.key) {
-                    let mut p = path.to_vec();
-                    p.push(Seg::Key(field.key.clone()));
-                    collect_kind(&field.kind, fv, &p, out);
+                    collect_kind(&field.kind, fv, &path.clone().field(&field.key), out);
                 }
             }
         }
         (ParamKind::List { item, .. }, ParamValue::List(items)) => {
             for (i, iv) in items.iter().enumerate() {
-                let mut p = path.to_vec();
-                p.push(Seg::Index(i));
-                collect_kind(item, iv, &p, out);
+                collect_kind(item, iv, &path.clone().index(i), out);
             }
         }
         _ => {}
@@ -105,7 +99,7 @@ pub(crate) fn on_canvas(
 ) -> Option<(El, El)> {
     let id = inst.id;
     let mut targets = Vec::new();
-    collect_targets(specs, &inst.params, &[], &mut targets);
+    collect_targets(specs, &inst.params, &mut targets);
     if targets.is_empty() {
         return None;
     }
@@ -429,7 +423,7 @@ fn apply_geometry_crop_drag(
     let tool = s.find_instance(id)?.tool.clone();
     crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
     drag_cb(&mut params, tool_ctx, crop_handle_id(cd.comp), p);
-    params.get_at("crop.rect").cloned()
+    params.at(&prism_core::ParamPath::from("crop.rect")).cloned()
 }
 
 fn crop_handle_id(comp: usize) -> &'static str {

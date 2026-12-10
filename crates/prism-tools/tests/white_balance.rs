@@ -42,7 +42,7 @@ fn source(eng: &Engine, name: &str, data: Vec<[f32; 4]>, as_shot: Option<Cct>) -
 }
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: ParamValue) {
-    eng.set_param(rec, id, &ParamPath::parse(key), v)
+    eng.set_param(rec, id, &ParamPath::from(key), v)
         .unwrap_or_else(|e| panic!("set {key}: {e}"));
 }
 

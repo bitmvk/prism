@@ -167,7 +167,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     rt.frame(1.0 / 60.0);
     let toggle_key = param_key(
         geom_id,
-        &[Seg::Key("geometry".into()), Seg::Key("constrain".into())],
+        &ParamPath::from("geometry.constrain"),
     );
     let toggle_el = rt
         .elements()

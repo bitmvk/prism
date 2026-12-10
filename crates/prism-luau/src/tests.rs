@@ -260,8 +260,8 @@ fn hooks_see_and_write_plain_values() {
     assert_eq!(p.get::<prism_core::params::OptionKey>("mode"), Some("custom".into()));
     assert_eq!(p.get::<f32>("amount"), Some(1.0));
     assert_eq!(p.get::<i32>("count"), Some(0));
-    assert_eq!(p.get_at_as::<f32>("band.hue"), Some(90.0));
-    assert_eq!(p.get_at_as::<f32>("stops.2"), Some(0.25));
+    assert_eq!(p.at_as::<f32>(&prism_core::ParamPath::from("band.hue")), Some(90.0));
+    assert_eq!(p.at_as::<f32>(&prism_core::ParamPath::from("stops.2")), Some(0.25));
     assert_eq!(p.get::<prism_core::params::Curve>("curve").unwrap().points.len(), 3);
 }
 

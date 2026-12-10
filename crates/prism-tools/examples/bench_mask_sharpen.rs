@@ -84,7 +84,7 @@ fn main() {
     eng.set_param(
         &mut rec,
         tone_id,
-        &ParamPath::parse("tone.exposure"),
+        &ParamPath::from("tone.exposure"),
         ParamValue::Float(0.7),
     )
     .unwrap();
@@ -95,7 +95,7 @@ fn main() {
         eng.set_param(
             rec,
             sharpen_id,
-            &ParamPath::parse("amount"),
+            &ParamPath::from("amount"),
             ParamValue::Float(v),
         )
         .unwrap();

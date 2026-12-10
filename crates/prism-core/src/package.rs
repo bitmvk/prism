@@ -1,4 +1,4 @@
-use crate::params::{ParamKind, ParamPath, ParamSpec, Params, Unit};
+use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, Params, Unit};
 use crate::tool::{
     Advisory, BakeMode, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
     InputKind, LuauScript, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
@@ -47,7 +47,7 @@ struct Manifest {
     #[serde(default)]
     params: Vec<ParamSpec>,
     #[serde(default)]
-    icon_from: Option<String>,
+    icon_from: Option<ParamPath>,
     #[serde(default)]
     halo: Option<HaloManifest>,
     #[serde(default)]
@@ -57,11 +57,11 @@ struct Manifest {
     #[serde(default)]
     bake: Option<BakeMode>,
     #[serde(default)]
-    bake_params: Option<Vec<String>>,
+    bake_params: Option<Vec<ParamPath>>,
     #[serde(default)]
-    probe_params: Option<Vec<String>>,
+    probe_params: Option<Vec<ParamPath>>,
     #[serde(default)]
-    pick: Option<String>,
+    pick: Option<ParamPath>,
     kind: KindManifest,
 }
 
@@ -76,7 +76,7 @@ struct LuauManifest {
 enum HaloManifest {
     Const(u32),
     Param {
-        param: String,
+        param: ParamPath,
         #[serde(default = "one")]
         factor: f32,
         #[serde(default)]
@@ -97,7 +97,7 @@ enum KindManifest {
         #[serde(default)]
         pixel_wgsl: Option<String>,
         #[serde(default)]
-        pixel_when_default: Vec<String>,
+        pixel_when_default: Vec<ParamPath>,
     },
     Demosaic {
         passes: Vec<PassManifest>,
@@ -120,7 +120,7 @@ struct PassManifest {
     reads: Vec<String>,
     writes: WriteManifest,
     #[serde(default)]
-    when: Vec<String>,
+    when: Vec<ParamPath>,
     #[serde(default)]
     fallback: Option<String>,
 }
@@ -306,16 +306,30 @@ fn option_icons(
     Ok(out)
 }
 
-fn names_param_or_struct_field(specs: &[ParamSpec], path: &str) -> bool {
-    let (key, rest) = path.split_once('.').map_or((path, None), |(k, r)| (k, Some(r)));
-    let Some(spec) = specs.iter().find(|s| s.key == key) else {
-        return false;
-    };
-    match (rest, &spec.kind) {
-        (None, _) => true,
-        (Some(rest), ParamKind::Struct { fields }) => names_param_or_struct_field(fields, rest),
-        _ => false,
+fn named_kind<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -> Result<&'a ParamKind, PackageError> {
+    schema
+        .kind_at(path)
+        .ok_or_else(|| PackageError::Invalid(format!("`{field}` names `{path}`, which is not a param of the tool")))
+}
+
+fn named_top_level<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -> Result<&'a ParamKind, PackageError> {
+    let kind = named_kind(schema, field, path)?;
+    if !path.is_top_level() {
+        return Err(PackageError::Invalid(format!(
+            "`{field}` names `{path}`, but it may only name a top-level param"
+        )));
     }
+    Ok(kind)
+}
+
+fn named_param_or_field<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -> Result<&'a ParamKind, PackageError> {
+    let kind = named_kind(schema, field, path)?;
+    if !path.names_a_field() {
+        return Err(PackageError::Invalid(format!(
+            "`{field}` names `{path}`, but it may only name a param or a field of a struct param"
+        )));
+    }
+    Ok(kind)
 }
 
 impl ToolDef {
@@ -327,6 +341,7 @@ impl ToolDef {
         };
         let wgsl = |name: &str| expand_wgsl(name, &text);
         let m: Manifest = toml::from_str(&text("tool.toml")?)?;
+        let schema = ParamSchema::new(m.params.clone());
         let load_icon = |name: &str| -> Result<Icon, PackageError> {
             Ok(if name.ends_with(".svg") {
                 Icon::Svg(text(name)?)
@@ -336,20 +351,23 @@ impl ToolDef {
         };
         let icon = load_icon(&m.icon)?;
         let option_icons = option_icons(&m.params, &load_icon)?;
-        if let Some(key) = &m.icon_from {
-            let ok = m.params.iter().any(|p| {
-                p.key == *key && matches!(&p.kind, ParamKind::Enum { icons, .. } if !icons.is_empty())
-            });
-            if !ok {
-                return Err(PackageError::Invalid(format!(
-                    "`icon_from` names `{key}`, which is not a top-level enum param with `icons`"
-                )));
-            }
+        if let Some(path) = &m.icon_from
+            && !matches!(named_top_level(&schema, "icon_from", path)?, ParamKind::Enum { icons, .. } if !icons.is_empty())
+        {
+            return Err(PackageError::Invalid(format!(
+                "`icon_from` names `{path}`, which is not an enum param with `icons`"
+            )));
         }
         let graph = |passes: Vec<PassManifest>,
                      pixel_wgsl: Option<String>,
-                     pixel_when_default: Vec<String>|
+                     pixel_when_default: Vec<ParamPath>|
          -> Result<FilterGraph, PackageError> {
+            for path in passes.iter().flat_map(|p| &p.when) {
+                named_kind(&schema, "when", path)?;
+            }
+            for path in &pixel_when_default {
+                named_kind(&schema, "pixel_when_default", path)?;
+            }
             let passes = passes
                 .into_iter()
                 .map(|p| {
@@ -362,7 +380,7 @@ impl ToolDef {
                             scale: p.writes.scale,
                             format: p.writes.format,
                         },
-                        when: p.when.iter().map(|w| ParamPath::parse(w)).collect(),
+                        when: p.when,
                         fallback: p.fallback.as_deref().map(tex_ref),
                     })
                 })
@@ -371,7 +389,7 @@ impl ToolDef {
             Ok(FilterGraph {
                 passes,
                 pixel_wgsl,
-                pixel_when_default: pixel_when_default.iter().map(|w| ParamPath::parse(w)).collect(),
+                pixel_when_default,
             })
         };
         let kind = match m.kind {
@@ -403,18 +421,16 @@ impl ToolDef {
             None => None,
             Some(HaloManifest::Const(n)) => Some(Arc::new(move |_: &Params, _: &Ctx| n)),
             Some(HaloManifest::Param { param, factor, add }) => {
-                let spec = m.params.iter().find(|p| p.key == param).ok_or_else(|| {
-                    PackageError::Invalid(format!("halo refers to unknown param `{param}`"))
-                })?;
+                let kind = named_top_level(&schema, "halo.param", &param)?;
                 let source_px = matches!(
-                    spec.kind,
+                    kind,
                     ParamKind::Float {
                         unit: Unit::SourcePixels,
                         ..
                     }
                 );
                 Some(Arc::new(move |p: &Params, ctx: &Ctx| {
-                    let v = p.get::<f32>(&param).unwrap_or(0.0)
+                    let v = p.at_as::<f32>(&param).unwrap_or(0.0)
                         * if source_px { ctx.scale } else { 1.0 };
                     (v * factor + add).max(0.0).ceil() as u32
                 }))
@@ -450,20 +466,14 @@ impl ToolDef {
         for (name, keys) in [("bake_params", &m.bake_params), ("probe_params", &m.probe_params)] {
             let Some(keys) = keys else { continue };
             for (i, key) in keys.iter().enumerate() {
-                if !m.params.iter().any(|p| &p.key == key) {
-                    return Err(PackageError::Invalid(format!("{name} names unknown param `{key}`")));
-                }
+                named_top_level(&schema, name, key)?;
                 if keys[..i].contains(key) {
                     return Err(PackageError::Invalid(format!("{name} lists `{key}` twice")));
                 }
             }
         }
-        if let Some(path) = &m.pick
-            && !names_param_or_struct_field(&m.params, path)
-        {
-            return Err(PackageError::Invalid(format!(
-                "pick names `{path}`, which is not a param or a field of a struct param"
-            )));
+        if let Some(path) = &m.pick {
+            named_param_or_field(&schema, "pick", path)?;
         }
         let callbacks = Callbacks {
             halo,
@@ -480,7 +490,7 @@ impl ToolDef {
             category: m.category,
             gesture: m.gesture,
             advisories: m.advisories,
-            params: m.params.into(),
+            params: schema,
             identity_at_default: m.identity_at_default,
             option_icons,
             icon_from: m.icon_from,
@@ -664,7 +674,7 @@ writes = { name = "out", format = "rgba32f" }
         assert!(one.bake_reads("amount") && !one.bake_reads("other"));
         assert!(with("bake_params = []").unwrap().bake_params.is_some_and(|k| k.is_empty()));
         let unknown = with("bake_params = [\"nope\"]").unwrap_err().to_string();
-        assert!(unknown.contains("unknown param `nope`"), "{unknown}");
+        assert!(unknown.contains("`bake_params` names `nope`, which is not a param"), "{unknown}");
         let twice = with("bake_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
         assert!(twice.contains("`amount` twice"), "{twice}");
         assert!(one.check_hooks().unwrap_err().contains("bake_params"), "bake_params needs a bake hook");
@@ -691,10 +701,33 @@ writes = { name = "out", format = "rgba32f" }
         assert_eq!(one.probe_key(&p(0.5, 0.0)), one.probe_key(&p(0.5, 1.0)));
         assert_ne!(one.probe_key(&p(0.5, 0.0)), one.probe_key(&p(0.25, 0.0)));
         let unknown = with("probe_params = [\"nope\"]").unwrap_err().to_string();
-        assert!(unknown.contains("probe_params names unknown param `nope`"), "{unknown}");
+        assert!(unknown.contains("`probe_params` names `nope`, which is not a param"), "{unknown}");
         let twice = with("probe_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
         assert!(twice.contains("`amount` twice"), "{twice}");
         assert!(one.check_hooks().unwrap_err().contains("probe_params"), "probe_params needs a probe hook");
+    }
+
+    #[test]
+    fn a_field_that_may_only_name_a_top_level_param_refuses_a_struct_field() {
+        let manifest = |line: &str| {
+            MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
+                + "[[params]]\nkey = \"band\"\nlabel = \"Band\"\n\
+                   kind = { struct = { fields = [{ key = \"hue\", label = \"Hue\", \
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } } }] } }\n"
+        };
+        let with = |line: &str| {
+            let manifest = manifest(line);
+            build(&[
+                ("tool.toml", manifest.as_str()),
+                ("icon.svg", "<svg/>"),
+                ("main.wgsl", "fn main() {}\n"),
+            ])
+        };
+        assert!(with("probe_params = [\"band\"]").is_ok());
+        let nested = with("probe_params = [\"band.hue\"]").unwrap_err().to_string();
+        assert!(nested.contains("may only name a top-level param"), "{nested}");
+        let malformed = with("probe_params = [\"band..hue\"]").unwrap_err().to_string();
+        assert!(malformed.contains("empty segment"), "{malformed}");
     }
 
     #[test]
@@ -714,7 +747,7 @@ writes = { name = "out", format = "rgba32f" }
         };
         assert_eq!(with("").unwrap().pick, None);
         let top = with("pick = \"amount\"").unwrap();
-        assert_eq!(top.pick.as_deref(), Some("amount"));
+        assert_eq!(top.pick, Some(ParamPath::key("amount")));
         assert!(with("pick = \"band.hue\"").is_ok());
         for bad in ["nope", "band.nope", "amount.x", "band"] {
             let r = with(&format!("pick = \"{bad}\""));
@@ -723,7 +756,7 @@ writes = { name = "out", format = "rgba32f" }
                 continue;
             }
             let e = r.unwrap_err().to_string();
-            assert!(e.contains(&format!("pick names `{bad}`")), "{e}");
+            assert!(e.contains(&format!("`pick` names `{bad}`")), "{e}");
         }
         assert!(top.check_hooks().unwrap_err().contains("`pick` in tool.toml"));
         let mut hook = with("").unwrap();
@@ -1004,7 +1037,7 @@ kind = { float = { default = 0.0, min = -10.0, max = 10.0 } }
             "defaults still include hidden params"
         );
         assert_eq!(
-            defaults.get_at_as::<f32>("group.internal"),
+            defaults.at_as::<f32>(&crate::params::ParamPath::from("group.internal")),
             Some(0.0),
             "defaults still include hidden struct fields"
         );

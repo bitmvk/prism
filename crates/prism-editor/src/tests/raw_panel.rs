@@ -360,7 +360,7 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("geometry.scale")
+            .at_as::<f32>(&prism_core::ParamPath::from("geometry.scale"))
             .unwrap()
     };
     let press = |rt: &mut Runtime<State>, key: &str| {
@@ -695,7 +695,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         rec.find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("geometry.scale")
+            .at_as::<f32>(&prism_core::ParamPath::from("geometry.scale"))
             .unwrap()
     };
     assert!(scale(auto) > 100.5, "untouched v5: refit to {}", scale(auto));

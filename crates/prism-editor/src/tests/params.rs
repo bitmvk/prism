@@ -49,13 +49,9 @@ fn nested_bool_params_toggle_on_and_off() {
         ],
     )]));
     s.rec = Some(rec);
-    let nested = vec![
-        Seg::Key("bands".into()),
-        Seg::Index(0),
-        Seg::Key("enabled".into()),
-    ];
-    let top = vec![Seg::Key("horizontal".into())];
-    let flip = |s: &mut State, path: &[Seg]| {
+    let nested = ParamPath::from("bands.0.enabled");
+    let top = ParamPath::from("horizontal");
+    let flip = |s: &mut State, path: &ParamPath| {
         let next = if current_bool(s, id, path) { 0.0 } else { 1.0 };
         set_param(s, id, path, next, Quality::Final);
     };
@@ -72,19 +68,3 @@ fn nested_bool_params_toggle_on_and_off() {
     assert!(current_bool(&s, id, &top), "top-level Bools keep working");
 }
 
-#[test]
-fn set_at_reaches_nested_values() {
-    let mut v = ParamValue::List(vec![ParamValue::Struct(
-        [("sat".to_string(), ParamValue::Float(0.0))]
-            .into_iter()
-            .collect(),
-    )]);
-    set_at(&mut v, &[Seg::Index(0), Seg::Key("sat".into())], 0.5);
-    let ParamValue::List(items) = &v else {
-        panic!()
-    };
-    let ParamValue::Struct(m) = &items[0] else {
-        panic!()
-    };
-    assert_eq!(m["sat"], ParamValue::Float(0.5));
-}

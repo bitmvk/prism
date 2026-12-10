@@ -1,11 +1,11 @@
 use crate::settings::PhotoDrag;
 use crate::{
-    PanelView, Quality, Seg, State, active_tab, crop_view, current_scalar, eyedropper,
-    has_canvas_targets, panel_view, seg_path, set_param, slider_text,
+    PanelView, Quality, Field, State, active_tab, child, crop_view, current_scalar, eyedropper,
+    has_canvas_targets, panel_view, set_param, slider_text,
     visible_specs,
 };
 use prism_core::edit::InstanceId;
-use prism_core::params::{ParamKind, ParamSpec, Unit};
+use prism_core::params::{ParamKind, ParamPath, ParamSpec, Unit};
 use rune::tok::{self, TextStyle, type_};
 use rune::{Color, Direction, Drag, El, Phase, Shadow, Tx, col, el, row, text};
 
@@ -16,7 +16,7 @@ const PICK_DOMINANCE: f32 = 1.5;
 
 #[derive(Clone, Debug)]
 struct Slider {
-    path: Vec<Seg>,
+    path: Field,
     label: String,
     range: (f32, f32),
     unit: Unit,
@@ -59,18 +59,17 @@ impl PhotoAdjust {
     }
 }
 
-fn collect(specs: &[ParamSpec], base: &[Seg], out: &mut Vec<Slider>) {
+fn collect(specs: &[ParamSpec], base: Option<&ParamPath>, out: &mut Vec<Slider>) {
     for spec in specs.iter().filter(|p| !p.hidden && p.gesture) {
-        let mut path = base.to_vec();
-        path.push(Seg::Key(spec.key.clone()));
+        let path = child(base, &spec.key);
         match &spec.kind {
             ParamKind::Float { min, max, unit, .. } => out.push(Slider {
-                path,
+                path: Field::param(path),
                 label: spec.label.clone(),
                 range: (*min, *max),
                 unit: *unit,
             }),
-            ParamKind::Struct { fields } => collect(fields, &path, out),
+            ParamKind::Struct { fields } => collect(fields, Some(&path), out),
             _ => {}
         }
     }
@@ -98,7 +97,7 @@ fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
         return None;
     }
     let mut sliders = Vec::new();
-    collect(specs, &[], &mut sliders);
+    collect(specs, None, &mut sliders);
     (!sliders.is_empty()).then_some((id, sliders))
 }
 
@@ -114,7 +113,7 @@ pub(crate) fn start(s: &mut State) -> bool {
         .pick
         .as_ref()
         .filter(|(pid, _)| *pid == id)
-        .and_then(|(_, p)| sliders.iter().position(|x| seg_path(&x.path) == *p))
+        .and_then(|(_, p)| sliders.iter().position(|x| x.path.to_string() == *p))
         .unwrap_or(0);
     let start_value = current_value(s, id, &sliders[picked]);
     s.photo_adjust.gesture = Some(Gesture {
@@ -214,7 +213,7 @@ pub(crate) fn end(s: &mut State) {
 
 fn finish(s: &mut State, g: Gesture, value: Option<f32>) {
     let slider = &g.sliders[g.active];
-    s.photo_adjust.pick = Some((g.id, seg_path(&slider.path)));
+    s.photo_adjust.pick = Some((g.id, slider.path.to_string()));
     if g.axis == Some(Axis::Value) {
         let v = value.unwrap_or_else(|| current_value(s, g.id, slider));
         set_param(s, g.id, &slider.path, v, Quality::Final);

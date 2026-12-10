@@ -97,7 +97,7 @@ fn main() {
     eng.set_param(
         &mut rec,
         exposure_id,
-        &ParamPath::parse("tone.exposure"),
+        &ParamPath::from("tone.exposure"),
         ParamValue::Float(1.0),
     )
     .unwrap();

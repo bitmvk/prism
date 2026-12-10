@@ -656,10 +656,10 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
     let r = brush_radius_pt(&l.source.params, &lay.baked, lay.size, lay.aspect);
     let id = l.source.id;
     let adjusting = [
-        vec![Seg::Key("size".into())],
-        vec![Seg::Key("feather".into())],
-        vec![Seg::Key("flow".into())],
-        vec![Seg::Density],
+        Field::from("size"),
+        Field::from("feather"),
+        Field::from("flow"),
+        Field::Density,
     ]
     .iter()
     .any(|path| s.drag_moved.contains(&crate::param_key(id, path)));
@@ -898,7 +898,7 @@ pub(crate) fn layer_panel(
         c = c.children(crate::bakes::status(s, def, id));
     }
     for spec in layer_specs(def) {
-        let path = vec![Seg::Key(spec.key.clone())];
+        let path = ParamPath::key(&spec.key);
         let value = l.source.params.value(&spec.key).cloned();
         let value = value.unwrap_or_else(|| spec.kind.default_value());
         c = c.child(match (&spec.kind, &value) {
@@ -910,7 +910,7 @@ pub(crate) fn layer_panel(
             ) if def.callbacks.stroke.is_some() && spec.key == "size" => {
                 widgets::slider_with_track(
                     id,
-                    &path,
+                    &Field::param(path),
                     &spec.label,
                     *x,
                     *default,
@@ -933,7 +933,7 @@ pub(crate) fn layer_panel(
     }
     c = c.child(widgets::percent_slider(
         id,
-        &[Seg::Density],
+        &Field::Density,
         "Layer strength",
         l.density,
         1.0,

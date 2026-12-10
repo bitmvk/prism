@@ -15,7 +15,7 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let path = ParamPath::from("tone.exposure");
     rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
@@ -214,7 +214,7 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
 fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     let mut rt = big_opened();
     let id = open_geometry_tab(&mut rt);
-    let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
+    let rotate90 = ParamPath::from("crop.rotate90");
 
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -265,14 +265,14 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
         set_param(
             s,
             id,
-            &[Seg::Key("crop".into()), Seg::Key("straighten".into())],
+            &ParamPath::from("crop.straighten"),
             6.0,
             Quality::Final,
         );
         set_param_value(
             s,
             id,
-            &[Seg::Key("crop".into()), Seg::Key("rect".into())],
+            &ParamPath::from("crop.rect"),
             ParamValue::Rect(Rect::new(Pt::new(0.3, 0.3), Pt::new(0.7, 0.7))),
             Quality::Final,
         );
@@ -346,7 +346,7 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let rotate90 = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
+    let rotate90 = ParamPath::from("crop.rotate90");
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom.stage_size();
@@ -471,8 +471,8 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
         .expect("pending geometry again")
         .id;
     assert_ne!(reopened, id, "a pending tool reserves a fresh id each time it opens");
-    let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
-    let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
+    let straighten = ParamPath::from("crop.straighten");
+    let rotate = ParamPath::from("geometry.rotate");
     assert_eq!(rt.state.tabs.get(&reopened).copied().unwrap_or(0), 0);
     assert!(rt.find(&param_key(reopened, &straighten)).is_some());
     assert!(
@@ -533,7 +533,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    let rect_path = ParamPath::from("crop.rect");
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
         .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
@@ -605,9 +605,9 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     rt.frame(0.0);
     settle(&mut rt, "uncropped base", idle);
     let id = rt.state.pending.as_ref().expect("pending geometry").id;
-    let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
-    let aspect_path = [Seg::Key("crop".into()), Seg::Key("aspect".into())];
-    let rot90_path = [Seg::Key("crop".into()), Seg::Key("rotate90".into())];
+    let rect_path = ParamPath::from("crop.rect");
+    let aspect_path = ParamPath::from("crop.aspect");
+    let rot90_path = ParamPath::from("crop.rotate90");
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
     let (pcx, pcy) = rt.find("preview").expect("preview centre");
@@ -738,9 +738,9 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     rt.frame(0.0);
     past_stage_motion(&mut rt);
     let id = rt.state.pending.as_ref().expect("pending geometry").id;
-    let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
-    let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
-    let scale = [Seg::Key("geometry".into()), Seg::Key("scale".into())];
+    let straighten = ParamPath::from("crop.straighten");
+    let rotate = ParamPath::from("geometry.rotate");
+    let scale = ParamPath::from("geometry.scale");
 
     assert!(rt.find(&param_key(id, &rotate)).is_none(), "crop & Rotate is the first tab: its Straighten slider shows, Geometry's sliders don't");
     let panel = element_rect(&rt, "panel");
@@ -785,7 +785,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     assert!(rt.find(&param_key(id, &straighten)).is_none());
     assert!(rt.find(&param_key(id, &rotate)).is_some(), "Rotate slider");
     settle(&mut rt, "left the crop view", idle);
-    let constrain = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
+    let constrain = ParamPath::from("geometry.constrain");
     assert_eq!(
         current_value(&rt.state, id, &constrain).cloned(),
         Some(ParamValue::Bool(false)),
@@ -811,7 +811,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     let id = rt.state.selected.expect("geometry selected");
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
     rt.update(|s, _| {
-        let path = |k: &str| [Seg::Key("crop".into()), Seg::Key(k.into())];
+        let path = |k: &str| ParamPath::key("crop").field(k);
         set_param(s, id, &path("straighten"), 10.0, Quality::Final);
         set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Quality::Final);
         set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Quality::Final);
@@ -849,7 +849,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     let Some(ParamValue::Rect(r)) = current_value(
         &rt.state,
         id,
-        &[Seg::Key("crop".into()), Seg::Key("rect".into())],
+        &ParamPath::from("crop.rect"),
     )
     .cloned() else {
         panic!("crop rect");
@@ -900,7 +900,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
         set_param(
             s,
             id,
-            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            &ParamPath::from("tone.exposure"),
             0.8,
             Quality::Interactive,
         );
@@ -916,7 +916,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
         set_param(
             s,
             id,
-            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            &ParamPath::from("tone.exposure"),
             1.1,
             Quality::Final,
         );
@@ -965,7 +965,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         set_param_value(
             s,
             geom_id,
-            &[Seg::Key("crop".into()), Seg::Key("rotate90".into())],
+            &ParamPath::from("crop.rotate90"),
             ParamValue::Enum("90".into()),
             Quality::Final,
         );
@@ -974,7 +974,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            &ParamPath::from("tone.exposure"),
             3.0,
             Quality::Final,
         );
@@ -1102,13 +1102,13 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    let rect_path = ParamPath::from("crop.rect");
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
     rt.update(|s, _| {
         set_param_value(
             s,
             id,
-            &[Seg::Key("crop".into()), Seg::Key("aspect".into())],
+            &ParamPath::from("crop.aspect"),
             ParamValue::Enum("free".into()),
             Quality::Final,
         );
@@ -1277,7 +1277,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         set_param(
             s,
             exp_id,
-            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            &ParamPath::from("tone.exposure"),
             1.2,
             Quality::Final,
         );
@@ -1470,7 +1470,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let rect_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    let rect_path = ParamPath::from("crop.rect");
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
         .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
@@ -1495,7 +1495,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
         set_param_value(
             s,
             id,
-            &[Seg::Key("crop".into()), Seg::Key("aspect".into())],
+            &ParamPath::from("crop.aspect"),
             ParamValue::Enum("free".into()),
             Quality::Final,
         );
@@ -2086,7 +2086,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry opened", idle);
     let gid = rt.state.selected.unwrap();
-    let crop_path = [Seg::Key("crop".into()), Seg::Key("rect".into())];
+    let crop_path = ParamPath::from("crop.rect");
     rt.update(|s, _| {
         set_param_value(
             s,
@@ -2313,7 +2313,7 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let id = rt.state.selected.unwrap();
-    let exposure = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let exposure = ParamPath::from("tone.exposure");
     settle(&mut rt, "tone", idle);
     rt.frame(0.5);
     let key = param_key(id, &exposure);
@@ -2537,7 +2537,7 @@ fn crop_rect_of(rt: &Runtime<State>, id: InstanceId) -> Rect {
     match crate::crop_frame::shown_value(
         &rt.state,
         id,
-        &[Seg::Key("crop".into()), Seg::Key("rect".into())],
+        &ParamPath::from("crop.rect"),
     ) {
         Some(ParamValue::Rect(r)) => r,
         v => panic!("crop rect: {v:?}"),
@@ -2570,7 +2570,7 @@ fn geometry_scale(rt: &Runtime<State>, id: InstanceId) -> f32 {
     current_scalar(
         &rt.state,
         id,
-        &[Seg::Key("geometry".into()), Seg::Key("scale".into())],
+        &ParamPath::from("geometry.scale"),
     )
     .expect("geometry.scale")
 }
@@ -2818,7 +2818,7 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
 fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     let mut rt = opened();
     let (id, _, _) = open_crop(&mut rt, test_frame());
-    let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
+    let path = |a: &str, b: &str| ParamPath::key(a).field(b);
     rt.update(|s, _| {
         set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Quality::Final);
     });
@@ -3084,7 +3084,7 @@ fn a_held_crop_panel_control_holds_the_sharp_tiles() {
     settle(&mut rt, "sharp tiles", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let key = param_key(id, &[Seg::Key("crop".into()), Seg::Key("straighten".into())]);
+    let key = param_key(id, &ParamPath::from("crop.straighten"));
     reveal_in_panel(&mut rt, &key);
     let (cx, cy) = rt.find(&key).expect("Straighten");
     rt.frame(1.0);
@@ -3149,7 +3149,7 @@ fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
     let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.5 * h, m + 0.5 * h));
     let (id, _, _) = open_crop(&mut rt, crop);
     rt.update(|s, _| {
-        let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
+        let path = |a: &str, b: &str| ParamPath::key(a).field(b);
         set_param_value(
             s,
             id,
@@ -3506,7 +3506,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     let m = 0.02 * h;
     let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.5 * h, m + 0.5 * h));
     let (id, _, _) = open_crop(&mut rt, crop);
-    let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
+    let path = |a: &str, b: &str| ParamPath::key(a).field(b);
     rt.update(|s, _| {
         set_param_value(
             s,
@@ -3563,7 +3563,7 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, origin, img) = open_crop(&mut rt, crop);
     let stored = |rt: &Runtime<State>| {
-        rt.state.rec.as_ref().unwrap().find(id).unwrap().params.get_at("crop.rect").cloned()
+        rt.state.rec.as_ref().unwrap().find(id).unwrap().params.at(&prism_core::ParamPath::from("crop.rect")).cloned()
     };
     let (rev, before) = (rt.state.edit_rev, stored(&rt));
     let done_before = crate::editor::history(&rt.state).done.len();
@@ -3614,7 +3614,7 @@ fn a_second_finger_that_never_pinches_still_commits_the_drag() {
     rt.frame(1.0);
     settle(&mut rt, "committed", |s| idle(s) && s.crop_draft.is_none());
     assert_eq!(done(&rt), before + 1, "one edit");
-    let stored = rt.state.rec.as_ref().unwrap().find(id).unwrap().params.get_at("crop.rect").cloned();
+    let stored = rt.state.rec.as_ref().unwrap().find(id).unwrap().params.at(&prism_core::ParamPath::from("crop.rect")).cloned();
     assert_eq!(stored, Some(ParamValue::Rect(moved)), "the drag's box was kept");
 }
 
@@ -3625,7 +3625,7 @@ fn a_constrained_corner_drag_refits_scale_only_on_release() {
     let m = 0.02 * h;
     let crop = Rect::new(Pt::new(m, m), Pt::new(m + 0.4 * h, m + 0.4 * h));
     let (id, _, _) = open_crop(&mut rt, crop);
-    let path = |a: &str, b: &str| [Seg::Key(a.into()), Seg::Key(b.into())];
+    let path = |a: &str, b: &str| ParamPath::key(a).field(b);
     rt.update(|s, _| {
         set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(crop), Quality::Final);
         set_param_value(s, id, &path("geometry", "constrain"), ParamValue::Bool(true), Quality::Final);

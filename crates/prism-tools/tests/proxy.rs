@@ -822,7 +822,7 @@ fn proxy_peak_bytes_50mp() {
         .find(geom)
         .unwrap()
         .params
-        .get_at_as::<Rect>("crop.rect")
+        .at_as::<Rect>(&prism_core::ParamPath::from("crop.rect"))
         .unwrap();
     set_field(
         &mut rec.find_mut(geom).unwrap().params,

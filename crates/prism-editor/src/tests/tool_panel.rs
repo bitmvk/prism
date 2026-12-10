@@ -297,7 +297,6 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
 fn double_tap_defaults_come_from_each_param_kind() {
     use ParamValue as V;
     let id = InstanceId::for_test(1);
-    let key = |k: &str| Seg::Key(k.into());
     let range = |lo, hi, feather| V::Range(RangeVal { lo, hi, feather });
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
 
@@ -335,7 +334,8 @@ fn double_tap_defaults_come_from_each_param_kind() {
     });
 
     let resets_at =
-        |rt: &mut Runtime<State>, element: &str, x: f32, y: f32, path: &[Seg], want: ParamValue| {
+        |rt: &mut Runtime<State>, element: &str, x: f32, y: f32, field: &Field, want: ParamValue| {
+            let path = field.path().expect("a param field");
             rt.frame(1.0);
             assert_ne!(
                 current_value(&rt.state, id, path),
@@ -360,33 +360,33 @@ fn double_tap_defaults_come_from_each_param_kind() {
             .unwrap_or_else(|| panic!("no element `{key}`"))
             .rect
     };
-    let at = |path: &[Seg]| param_key(id, path);
+    let at = |path: &Field| param_key(id, path);
 
     rt.frame(0.0);
     for (path, cur, (lo, hi), want) in [
         (
-            vec![key("temperature")],
+            Field::from("temperature"),
             4000.0f32,
             (2000.0f32, 50000.0f32),
             V::Float(6500.0),
         ),
-        (vec![key("float")], -4.0, (-10.0, 10.0), V::Float(2.5)),
-        (vec![key("int")], 8.0, (0.0, 9.0), V::Int(3)),
-        (vec![key("angle")], -90.0, (-180.0, 180.0), V::Float(12.0)),
+        (Field::from("float"), -4.0, (-10.0, 10.0), V::Float(2.5)),
+        (Field::from("int"), 8.0, (0.0, 9.0), V::Int(3)),
+        (Field::from("angle"), -90.0, (-180.0, 180.0), V::Float(12.0)),
         (
-            vec![key("nest"), key("inner")],
+            Field::from("nest.inner"),
             -4.0,
             (-10.0, 10.0),
             V::Float(2.5),
         ),
         (
-            vec![key("range"), Seg::Comp(2)],
+            Field::from("range").comp(2),
             0.3,
             (0.0, 0.5),
             range(0.4, 0.6, 0.1),
         ),
         (
-            vec![key("wheel"), Seg::Comp(2)],
+            Field::from("wheel").comp(2),
             0.5,
             (-1.0, 1.0),
             wheel(10.0, 0.9, -0.2),
@@ -399,7 +399,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         let cy = r[1] + r[3] * 0.5;
         resets_at(&mut rt, &k, thumb_x, cy, &path, want);
     }
-    let path = [key("range")];
+    let path = Field::from("range");
     let bar_k = format!("{}-bar", at(&path));
     let bar_r = elem_rect(&rt, &bar_k);
     let lo_x = bar_r[0] + 16.0 + 0.4 * (bar_r[2] - 32.0);
@@ -411,7 +411,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         &path,
         range(0.2, 0.8, 0.1),
     );
-    let path = [key("wheel")];
+    let path = Field::from("wheel");
     let disc_k = format!("{}-disc", at(&path));
     let disc_r = elem_rect(&rt, &disc_k);
     let radius = disc_r[2].min(disc_r[3]) * 0.5;
@@ -426,7 +426,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         &path,
         wheel(120.0, 0.4, -0.2),
     );
-    let path = [key("curve")];
+    let path = Field::from("curve");
     let graph_k = format!("{}-graph", at(&path));
     let (gx, gy) = rt.find(&graph_k).unwrap();
     resets_at(
@@ -437,7 +437,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         &path,
         V::Curve(Curve::flat(0.35)),
     );
-    let path = [key("matrix")];
+    let path = Field::from("matrix");
     let mat_k = format!("{}-4", at(&path));
     let (mx, my) = rt.find(&mat_k).unwrap();
     resets_at(
@@ -448,14 +448,14 @@ fn double_tap_defaults_come_from_each_param_kind() {
         &path,
         V::Matrix3(Mat3([[0.5, 0.5, 0.5], [0.5, 1.0, 0.5], [0.5, 0.5, 0.5]])),
     );
-    let mut resets = |element: String, offset: [f32; 2], path: &[Seg], want: ParamValue| {
+    let mut resets = |element: String, offset: [f32; 2], path: &Field, want: ParamValue| {
         let (x, y) = rt
             .find(&element)
             .unwrap_or_else(|| panic!("no element `{element}`"));
         resets_at(&mut rt, &element, x + offset[0], y + offset[1], path, want);
     };
     let centre = [0.0, 0.0];
-    let path = [key("color")];
+    let path = Field::from("color");
     resets(
         format!("{}-reset", at(&path)),
         centre,
@@ -466,13 +466,13 @@ fn double_tap_defaults_come_from_each_param_kind() {
     resets(
         format!("on-canvas-{}", id.number()),
         handle(point),
-        &[key("point")],
+        &Field::from("point"),
         V::Point(Pt::new(50.0, 50.0)),
     );
     resets(
         format!("on-canvas-{}", id.number()),
         handle(rect.min),
-        &[key("rect")],
+        &Field::from("rect"),
         V::Rect(Rect::new(Pt::new(60.0, 60.0), Pt::new(90.0, 90.0))),
     );
 }
@@ -777,8 +777,8 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let shadows = [Seg::Key("shadows".into())];
-    let hue = [Seg::Key("shadows".into()), Seg::Comp(0)];
+    let shadows = ParamPath::from("shadows");
+    let hue = Field::from("shadows").comp(0);
     let wheel = |rt: &Runtime<State>| match current_value(&rt.state, id, &shadows) {
         Some(ParamValue::Wheel(w)) => *w,
         v => panic!("shadows wheel: {v:?}"),
@@ -792,7 +792,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         set_param(
             s,
             id,
-            &[Seg::Key("shadows".into()), Seg::Comp(1)],
+            &Field::from("shadows").comp(1),
             0.4,
             Quality::Final,
         )
@@ -843,15 +843,15 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         set_param(
             s,
             id,
-            &[Seg::Key("shadows".into()), Seg::Comp(1)],
+            &Field::from("shadows").comp(1),
             0.0,
             Quality::Final,
         )
     });
     assert!((opacity(&mut rt) - widgets::HUE_IDLE_OPACITY).abs() < 1e-3);
 
-    tap(&mut rt, &widgets::wheel_swatch_key(id, &[], 1));
-    let mid_hue = [Seg::Key("midtones".into()), Seg::Comp(0)];
+    tap(&mut rt, &widgets::wheel_swatch_key(id, None, 1));
+    let mid_hue = Field::from("midtones").comp(0);
     assert!(rt.find(&param_key(id, &mid_hue)).is_some());
     assert!(rt.find(&param_key(id, &hue)).is_none());
 }
@@ -866,7 +866,7 @@ fn wheel_double_tap_resets_to_default() {
     let (cx, cy) = rt
         .find(&format!("p{}-shadows-disc", id.number()))
         .expect("shadows disc");
-    let path = [Seg::Key("shadows".into())];
+    let path = ParamPath::from("shadows");
     let (tx, ty) = (cx + 50.0, cy - 30.0);
     rt.pointer_down(tx, ty);
     rt.pointer_up(tx, ty);
@@ -948,7 +948,7 @@ fn slider_tap_on_the_thumb_does_nothing() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let path = ParamPath::from("tone.exposure");
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
     rt.frame(1.0);
@@ -995,7 +995,7 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
         label: l.into(),
         value: WheelVal::default(),
         default: WheelVal::default(),
-        path: vec![Seg::Key(k.into())],
+        path: ParamPath::key(k),
     };
     let mut wheels = vec![
         make("global", "Global"),
@@ -1016,7 +1016,7 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     let mut ys = Vec::new();
     for i in 0..4 {
         let (_, y) = rt
-            .find(&widgets::wheel_swatch_key(id, &[], i))
+            .find(&widgets::wheel_swatch_key(id, None, i))
             .unwrap_or_else(|| panic!("missing swatch {i}"));
         ys.push(y);
     }
@@ -1025,11 +1025,11 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
         "4 swatches sit neatly on one row: {ys:?}"
     );
 
-    tap(&mut rt, &widgets::wheel_swatch_key(id, &[], 3));
+    tap(&mut rt, &widgets::wheel_swatch_key(id, None, 3));
     rt.frame(0.0);
-    let global_path = [Seg::Key("global".into())];
-    let sat_path = [Seg::Key("global".into()), Seg::Comp(1)];
-    let lum_path = [Seg::Key("global".into()), Seg::Comp(2)];
+    let global_path = ParamPath::from("global");
+    let sat_path = Field::from("global").comp(1);
+    let lum_path = Field::from("global").comp(2);
     assert!(rt.find(&format!("p{}-global-disc", id.number())).is_some());
     assert!(rt.find(&param_key(id, &sat_path)).is_some());
     assert!(rt.find(&param_key(id, &lum_path)).is_some());
@@ -1099,7 +1099,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let path = |k: &str| [Seg::Key("geometry".into()), Seg::Key(k.into())];
+    let path = |k: &str| ParamPath::key("geometry").field(k);
     let extremes = [
         ("distortion", -100.0),
         ("vertical", -100.0),
@@ -1115,7 +1115,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
         }
     });
     settle(&mut rt, "uncoverable transform", idle);
-    let constrain = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
+    let constrain = ParamPath::from("geometry.constrain");
     assert!(
         !current_bool(&rt.state, id, &constrain),
         "Constrain is off for uncoverable settings"
@@ -1166,7 +1166,7 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
+    let path = ParamPath::from("tone.exposure");
     rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
@@ -1192,7 +1192,7 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
 #[test]
 fn range_drag_back_to_its_start_does_not_step_on_release() {
     let id = InstanceId::for_test(1);
-    let path = [Seg::Key("range".into())];
+    let path = ParamPath::from("range");
     let mut rec = record_with(id, "test.every_kind");
     rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
         "range",
@@ -1241,7 +1241,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
 #[test]
 fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let id = InstanceId::for_test(1);
-    let path = [Seg::Key("range".into())];
+    let path = ParamPath::from("range");
     let mut rec = record_with(id, "test.every_kind");
     rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
         "range",
@@ -1346,7 +1346,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         set_param(
             s,
             id,
-            &[Seg::Key("tone".into()), Seg::Key("exposure".into())],
+            &ParamPath::from("tone.exposure"),
             1.2,
             Quality::Final,
         )
@@ -1382,7 +1382,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             .find(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("tone.exposure"),
+            .at_as::<f32>(&prism_core::ParamPath::from("tone.exposure")),
         Some(0.0)
     );
 
@@ -1406,7 +1406,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             set_param(
                 s,
                 pid,
-                &[Seg::Key("presence".into()), Seg::Key(k.into())],
+                &ParamPath::key("presence").field(k),
                 v,
                 Quality::Final,
             );
@@ -1421,15 +1421,15 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         ]
     );
     let params = &rt.state.rec.as_ref().unwrap().find(pid).unwrap().params;
-    assert_eq!(params.get_at_as::<f32>("presence.texture"), Some(35.0));
-    assert_eq!(params.get_at_as::<f32>("presence.clarity"), Some(20.0));
-    assert_eq!(params.get_at_as::<f32>("presence.dehaze"), Some(40.0));
+    assert_eq!(params.at_as::<f32>(&prism_core::ParamPath::from("presence.texture")), Some(35.0));
+    assert_eq!(params.at_as::<f32>(&prism_core::ParamPath::from("presence.clarity")), Some(20.0));
+    assert_eq!(params.at_as::<f32>(&prism_core::ParamPath::from("presence.dehaze")), Some(40.0));
 }
 
 #[test]
 fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let id = InstanceId::for_test(1);
-    let fp = [Seg::Key("float".into())];
+    let fp = ParamPath::from("float");
     let mut rec = record_with(id, "test.every_kind");
     rec.find_mut(id).unwrap().params = Params::default()
         .with("float", ParamValue::Float(4.0))
@@ -1549,7 +1549,6 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
 fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     use ParamValue as V;
     let id = InstanceId::for_test(1);
-    let key = |k: &str| Seg::Key(k.into());
     let range = |lo, hi, feather| V::Range(RangeVal { lo, hi, feather });
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
 
@@ -1586,7 +1585,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
             .rect
     };
 
-    let fp = [key("float")];
+    let fp = ParamPath::from("float");
     let fk = param_key(id, &fp);
     let fr = elem_rect(&rt, &fk);
     let fcy = fr[1] + fr[3] * 0.5;
@@ -1639,7 +1638,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "on-thumb double-tap resets slider to default"
     );
 
-    let rp = [key("range")];
+    let rp = ParamPath::from("range");
     let rk = format!("{}-bar", param_key(id, &rp));
     let rr = elem_rect(&rt, &rk);
     let rcy = rr[1] + rr[3] * 0.5;
@@ -1672,7 +1671,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "on-handle double-tap resets range bar to default"
     );
 
-    let wp = [key("wheel")];
+    let wp = ParamPath::from("wheel");
     let wk = format!("{}-disc", param_key(id, &wp));
     let wr = elem_rect(&rt, &wk);
     let radius = wr[2].min(wr[3]) * 0.5;
@@ -1714,7 +1713,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     settle(&mut rt, "tone_curve added", idle);
     let id = rt.state.selected.unwrap();
 
-    let master_path = [Seg::Key("master".into())];
+    let master_path = ParamPath::from("master");
     rt.update(|s, _| {
         set_param_value(
             s,
@@ -1811,7 +1810,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
 
     rt.update(|s, _| s.select_curve(id, "", 6));
     rt.frame(0.0);
-    let hh_path = [Seg::Key("hue_hue".into())];
+    let hh_path = ParamPath::from("hue_hue");
     rt.update(|s, _| {
         set_param_value(
             s,
@@ -1910,11 +1909,11 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
     settle(&mut rt, "tone_curve added", idle);
     let id = rt.state.selected.unwrap();
-    let curve_of = |rt: &Runtime<State>, path: &[Seg]| match current_value(&rt.state, id, path) {
+    let curve_of = |rt: &Runtime<State>, path: &ParamPath| match current_value(&rt.state, id, path) {
         Some(ParamValue::Curve(c)) => c.clone(),
         other => panic!("expected curve, got {other:?}"),
     };
-    let graph = |rt: &mut Runtime<State>, path: &[Seg]| {
+    let graph = |rt: &mut Runtime<State>, path: &ParamPath| {
         let gk = format!("{}-graph", param_key(id, path));
         reveal_in_panel(rt, &gk);
         element_rect(rt, &gk)
@@ -1932,7 +1931,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
         }
         settle(rt, "double-tap", idle);
     };
-    let master = [Seg::Key("master".into())];
+    let master = ParamPath::from("master");
     let gr = graph(&mut rt, &master);
 
     let (x, y) = at(gr, 0.25, 0.9);
@@ -1981,7 +1980,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
 
     rt.update(|s, _| s.select_curve(id, "", 6));
     rt.frame(0.0);
-    let hue = [Seg::Key("hue_hue".into())];
+    let hue = ParamPath::from("hue_hue");
     let raised = Curve {
         points: vec![Pt::new(0.0, 0.8), Pt::new(1.0, 0.8), Pt::new(0.5, 0.3)],
     };
@@ -2005,7 +2004,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
 
     for i in 0..9 {
         assert!(
-            rt.find(&widgets::curve_tab_key(id, &[], i)).is_some(),
+            rt.find(&widgets::curve_tab_key(id, None, i)).is_some(),
             "curve tab {i} visible"
         );
     }
@@ -2016,9 +2015,9 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         .count();
     assert_eq!(graphs_at_start, 1, "only one curve editor shown at a time");
 
-    tap(&mut rt, &widgets::curve_tab_key(id, &[], 1));
+    tap(&mut rt, &widgets::curve_tab_key(id, None, 1));
     rt.frame(0.0);
-    let red_path = [Seg::Key("red".into())];
+    let red_path = ParamPath::from("red");
     assert!(
         rt.find(&format!("{}-graph", param_key(id, &red_path)))
             .is_some(),
@@ -2027,7 +2026,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
 
     rt.update(|s, _| s.select_curve(id, "", 7));
     rt.frame(0.0);
-    let hs_path = [Seg::Key("hue_sat".into())];
+    let hs_path = ParamPath::from("hue_sat");
     assert!(
         rt.find(&format!("{}-graph", param_key(id, &hs_path)))
             .is_some(),
@@ -2091,9 +2090,9 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     });
     crt.frame(0.0);
     for i in 0..3 {
-        assert!(crt.find(&widgets::curve_tab_key(cid, &[], i)).is_some());
+        assert!(crt.find(&widgets::curve_tab_key(cid, None, i)).is_some());
     }
-    assert!(crt.find(&widgets::curve_tab_key(cid, &[], 3)).is_none());
+    assert!(crt.find(&widgets::curve_tab_key(cid, None, 3)).is_none());
 }
 
 #[test]
@@ -2104,7 +2103,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     let id = rt.state.selected.unwrap();
     rt.frame(0.0);
 
-    let parent = [Seg::Key("bands".into())];
+    let parent = ParamPath::from("bands");
     for i in 0..8 {
         assert!(
             rt.find(&widgets::band_swatch_key(id, &parent, i)).is_some(),
@@ -2120,17 +2119,13 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     };
     assert_eq!(name_text(&rt).as_deref(), Some("Red"));
     for f in ["hue", "sat", "lum"] {
-        let p = [Seg::Key("bands".into()), Seg::Index(0), Seg::Key(f.into())];
+        let p = ParamPath::key("bands").index(0).field(f);
         assert!(
             rt.find(&param_key(id, &p)).is_some(),
             "Red {f} slider visible"
         );
     }
-    let green_hue = [
-        Seg::Key("bands".into()),
-        Seg::Index(3),
-        Seg::Key("hue".into()),
-    ];
+    let green_hue = ParamPath::from("bands.3.hue");
     assert!(
         rt.find(&param_key(id, &green_hue)).is_none(),
         "only selected band's sliders are mounted"
@@ -2205,7 +2200,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         s.rec = Some(rec);
     });
     brt.frame(0.0);
-    let bp = [Seg::Key("tones".into())];
+    let bp = ParamPath::from("tones");
     for i in 0..3 {
         assert!(brt.find(&widgets::band_swatch_key(cid, &bp, i)).is_some());
     }
@@ -2263,15 +2258,15 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
             .unwrap_or_else(|| panic!("no element {k}"))
             .rect
     };
-    let tab = rect_of(widgets::curve_tab_key(cid, &[], 0));
-    let dot = rect_of(widgets::curve_modified_key(cid, &[], 0));
+    let tab = rect_of(widgets::curve_tab_key(cid, None, 0));
+    let dot = rect_of(widgets::curve_modified_key(cid, None, 0));
     assert!(tab[2] > 48.5, "wide label must grow the tab: {tab:?}");
     assert!(
         (dot[0] - (tab[0] + tab[2] - 10.0)).abs() < 1.0 && (dot[1] - (tab[1] + 5.0)).abs() < 1.0,
         "modified dot must sit 5 pt from the tab's top-right, not at a fixed x: dot {dot:?} tab {tab:?}"
     );
     assert!(
-        crt.find(&widgets::curve_modified_key(cid, &[], 1))
+        crt.find(&widgets::curve_modified_key(cid, None, 1))
             .is_none(),
         "only modified tabs carry a dot"
     );
@@ -2346,7 +2341,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     assert!(
         crt.find(&widgets::band_swatch_key(
             cid,
-            &[Seg::Key("items".into())],
+            &ParamPath::from("items"),
             0
         ))
         .is_none(),
@@ -2354,11 +2349,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     );
     for i in 0..2 {
         for (field, key) in [("hue", "hue"), ("enabled", "enabled")] {
-            let p = [
-                Seg::Key("items".into()),
-                Seg::Index(i),
-                Seg::Key(key.into()),
-            ];
+            let p = ParamPath::key("items").index(i).field(key);
             assert!(
                 crt.find(&param_key(cid, &p)).is_some(),
                 "generic editor is missing item {i} field {field}"
@@ -2375,7 +2366,7 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "channel mixer added", idle);
     let id = rt.state.selected.expect("channel mixer selected");
-    let mat_path = [Seg::Key("matrix".into())];
+    let mat_path = ParamPath::from("matrix");
     let modified = Mat3([[1.4, 0.2, 0.0], [0.0, 0.6, 0.0], [0.0, 0.0, 1.0]]);
     rt.update(|s, _| {
         set_param_value(
@@ -2449,7 +2440,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
     let cg = rt.state.selected.expect("color grading");
-    let sat = [Seg::Key("shadows".into()), Seg::Comp(1)];
+    let sat = Field::from("shadows").comp(1);
     tap(&mut rt, &format!("{}-value", param_key(cg, &sat)));
     assert_eq!(rt.state.value_text.text, "0");
     type_value(&mut rt, "140");
@@ -2465,7 +2456,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
 
     let whole = value_entry::ValueField {
         id: cg,
-        path: sat.to_vec(),
+        path: Field::from(&sat),
         label: "Saturation".into(),
         range: (0.0, 1.0),
         units: value_entry::Units::PERCENT_OF_ONE,
@@ -2479,7 +2470,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "channel mixer", idle);
     let cm = rt.state.selected.expect("channel mixer");
-    let mat = [Seg::Key("matrix".into())];
+    let mat = ParamPath::from("matrix");
     let cell = format!("{}-1", param_key(cm, &mat));
     tap(&mut rt, &cell);
     assert!(
@@ -2562,7 +2553,7 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let id = rt.state.selected.unwrap();
-    let tone = |k: &str| [Seg::Key("tone".into()), Seg::Key(k.into())];
+    let tone = |k: &str| ParamPath::key("tone").field(k);
     rt.update(|s, _| {
         set_param(s, id, &tone("exposure"), 0.35, Quality::Final);
         set_param(s, id, &tone("contrast"), 22.0, Quality::Final);
@@ -2585,8 +2576,8 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let id = rt.state.selected.unwrap();
-    let exposure = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
-    let contrast = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
+    let exposure = ParamPath::from("tone.exposure");
+    let contrast = ParamPath::from("tone.contrast");
     rt.update(|s, _| {
         set_param(s, id, &exposure, 5.0, Quality::Final);
         set_param(s, id, &contrast, 100.0, Quality::Final);
@@ -2682,7 +2673,7 @@ fn constrain_switch_appears_only_in_geometry_section() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let constrain_path = [Seg::Key("geometry".into()), Seg::Key("constrain".into())];
+    let constrain_path = ParamPath::from("geometry.constrain");
     let toggle_key = param_key(id, &constrain_path);
 
     rt.frame(1.0 / 60.0);
@@ -2713,8 +2704,8 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let aspect_path = [Seg::Key("crop".into()), Seg::Key("aspect".into())];
-    let orient_path = [Seg::Key("crop".into()), Seg::Key("orientation".into())];
+    let aspect_path = ParamPath::from("crop.aspect");
+    let orient_path = ParamPath::from("crop.orientation");
     let aspect_base = param_key(id, &aspect_path);
     let orient_base = param_key(id, &orient_path);
 
@@ -2811,7 +2802,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
             .find_instance(id)
             .unwrap()
             .params
-            .get_at_as::<prism_core::params::OptionKey>("crop.aspect"),
+            .at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::from("crop.aspect")),
         Some("4_5".into())
     );
     let (_, _, st3) = a11y_node(&rt, &format!("{aspect_base}-3"));
@@ -2824,7 +2815,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
             .find_instance(id)
             .unwrap()
             .params
-            .get_at_as::<prism_core::params::OptionKey>("crop.orientation"),
+            .at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::from("crop.orientation")),
         Some("portrait".into())
     );
     let (_, _, stp) = a11y_node(&rt, &format!("{orient_base}-2"));
@@ -2892,24 +2883,24 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
     rt.frame(0.0);
 
     assert!(
-        rt.find(&param_key(cid, &[Seg::Key("visible_top".into())]))
+        rt.find(&param_key(cid, &ParamPath::from("visible_top")))
             .is_some()
     );
     assert!(
-        rt.find(&param_key(cid, &[Seg::Key("hidden_top".into())]))
+        rt.find(&param_key(cid, &ParamPath::from("hidden_top")))
             .is_none()
     );
     assert!(
         rt.find(&param_key(
             cid,
-            &[Seg::Key("grp".into()), Seg::Key("shown_field".into())]
+            &ParamPath::from("grp.shown_field")
         ))
         .is_some()
     );
     assert!(
         rt.find(&param_key(
             cid,
-            &[Seg::Key("grp".into()), Seg::Key("hidden_field".into())]
+            &ParamPath::from("grp.hidden_field")
         ))
         .is_none()
     );
@@ -2919,13 +2910,13 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
 fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
-    let toggle = param_key(id, &[Seg::Key("geometry".into()), Seg::Key("constrain".into())]);
+    let toggle = param_key(id, &ParamPath::from("geometry.constrain"));
     assert!(switch_on(&mut rt, &toggle), "on by default");
     tap(&mut rt, &toggle);
     settle(&mut rt, "off", idle);
     assert!(!switch_on(&mut rt, &toggle));
     rt.update(|s, _| {
-        let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
+        let straighten = ParamPath::from("crop.straighten");
         set_param(s, id, &straighten, 10.0, Quality::Final);
     });
     settle(&mut rt, "straighten", idle);
@@ -2934,11 +2925,11 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
             .find_instance(id)
             .unwrap()
             .params
-            .get_at_as::<f32>("geometry.scale")
+            .at_as::<f32>(&prism_core::ParamPath::from("geometry.scale"))
             .unwrap()
     };
     assert_eq!(scale(&rt), 100.0, "straighten leaves empty corners");
-    let vertical = [Seg::Key("geometry".into()), Seg::Key("vertical".into())];
+    let vertical = ParamPath::from("geometry.vertical");
     reveal_in_panel(&mut rt, &param_key(id, &vertical));
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &vertical)).expect("Vertical slider");
@@ -2952,8 +2943,8 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     settle(&mut rt, "vertical", idle);
     rt.frame(0.0);
     let p = &rt.state.find_instance(id).unwrap().params;
-    assert_ne!(p.get_at_as::<f32>("geometry.vertical"), Some(0.0), "Vertical moved");
-    assert_eq!(p.get_at_as::<bool>("geometry.constrain"), Some(false));
+    assert_ne!(p.at_as::<f32>(&prism_core::ParamPath::from("geometry.vertical")), Some(0.0), "Vertical moved");
+    assert_eq!(p.at_as::<bool>(&prism_core::ParamPath::from("geometry.constrain")), Some(false));
     assert_eq!(scale(&rt), 100.0);
     assert!(!switch_on(&mut rt, &toggle), "still off");
 }
@@ -2985,16 +2976,14 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         settle_frames(&mut rt);
         let id = open_id(&rt);
         for i in 0..4 {
-            let r = target(&rt, &widgets::wheel_swatch_key(id, &[], i));
+            let r = target(&rt, &widgets::wheel_swatch_key(id, None, i));
             inside(&rt, "a swatch", r[1], r[1] + r[3]);
         }
-        let shadows = [Seg::Key("shadows".into())];
+        let shadows = ParamPath::from("shadows");
         let disc = element_rect(&rt, &format!("{}-disc", param_key(id, &shadows)));
         inside(&rt, "the disc", disc[1], disc[1] + disc[3]);
         for c in 0..3 {
-            let mut path = shadows.to_vec();
-            path.push(Seg::Comp(c));
-            let key = param_key(id, &path);
+            let key = param_key(id, &Field::param(shadows.clone()).comp(c));
             let r = target(&rt, &key);
             let mid = r[1] + r[3] * 0.5;
             let knob = widgets::SLIDER_KNOB_D * 0.5;
@@ -3012,11 +3001,11 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
         tap(&mut rt, "tool-builtin.tone_curve");
         settle_frames(&mut rt);
         let id = open_id(&rt);
-        let r = target(&rt, &widgets::curve_tab_key(id, &[], 0));
+        let r = target(&rt, &widgets::curve_tab_key(id, None, 0));
         inside(&rt, "a curve tab", r[1], r[1] + r[3]);
         let graph = element_rect(
             &rt,
-            &format!("{}-graph", param_key(id, &[Seg::Key("master".into())])),
+            &format!("{}-graph", param_key(id, &ParamPath::from("master"))),
         );
         assert!(graph[3] >= 79.5, "{size:?}: graph {graph:?}");
         inside(&rt, "the graph", graph[1], graph[1] + graph[3]);
@@ -3025,15 +3014,14 @@ fn wheel_and_curve_groups_fit_a_third_of_phone_windows() {
 }
 
 fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
-    fn walk(id: InstanceId, specs: &[ParamSpec], path: &[Seg], out: &mut Vec<String>) {
+    fn walk(id: InstanceId, specs: &[ParamSpec], path: Option<&ParamPath>, out: &mut Vec<String>) {
         for p in specs.iter().filter(|p| !p.hidden) {
-            let mut at = path.to_vec();
-            at.push(Seg::Key(p.key.clone()));
+            let at = crate::child(path, &p.key);
             match &p.kind {
                 ParamKind::Float { .. } | ParamKind::Int { .. } => {
                     out.push(param_key(id, &at))
                 }
-                ParamKind::Struct { fields } => walk(id, fields, &at, out),
+                ParamKind::Struct { fields } => walk(id, fields, Some(&at), out),
                 _ => {}
             }
         }
@@ -3047,7 +3035,7 @@ fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
         .tool(&inst.tool)
         .unwrap();
     let mut out = Vec::new();
-    walk(id, &def.params, &[], &mut out);
+    walk(id, &def.params, None, &mut out);
     out
 }
 

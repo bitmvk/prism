@@ -2,7 +2,7 @@
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
     EnumOption, OptionKey,
-    ColorRamp, Curve, ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params,
+    ColorRamp, Curve, ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathError,
     RangeVal, Stroke, StrokePoint, WheelVal,
 };
 use prism_core::tool::{
@@ -175,7 +175,7 @@ fn ctx() -> Ctx {
 }
 
 fn path(s: &str) -> ParamPath {
-    ParamPath::parse(s)
+    ParamPath::from(s)
 }
 
 #[test]
@@ -184,10 +184,18 @@ fn param_paths_parse_and_print_in_dotted_form() {
     assert_eq!(p.to_string(), "bands.3.sat");
     assert!(p.is("bands.3.sat") && p.is_under("bands") && !p.is_under("band"));
     assert_eq!(
-        path("0").0,
-        vec![prism_core::PathSeg::Key("0".into())],
+        path("0").segments(),
+        [prism_core::PathSeg::Key("0".into())],
         "a numeric first segment is still a key, because top-level keys are names"
     );
+}
+
+#[test]
+fn a_param_path_with_an_empty_segment_does_not_parse() {
+    assert_eq!(ParamPath::parse(""), Err(PathError::Empty));
+    for dotted in ["a..b", ".a", "a."] {
+        assert_eq!(ParamPath::parse(dotted), Err(PathError::EmptySegment(dotted.into())), "{dotted}");
+    }
 }
 
 #[test]
@@ -248,9 +256,9 @@ fn apply_param_validates_against_the_schema() {
         .expect("range ends are included");
     def.apply_param(&mut p, &ctx(), &path("list.1"), ParamValue::Float(1.0))
         .unwrap();
-    assert_eq!(p.get_at_as::<f32>("a"), Some(-10.0));
-    assert_eq!(p.get_at_as::<f32>("list.1"), Some(1.0));
-    assert_eq!(p.get_at("b"), before.get_at("b"), "failed writes left the params alone");
+    assert_eq!(p.at_as::<f32>(&prism_core::ParamPath::from("a")), Some(-10.0));
+    assert_eq!(p.at_as::<f32>(&prism_core::ParamPath::from("list.1")), Some(1.0));
+    assert_eq!(p.at(&prism_core::ParamPath::from("b")), before.at(&prism_core::ParamPath::from("b")), "failed writes left the params alone");
 }
 
 #[test]
@@ -406,7 +414,7 @@ fn integer_bounds_compare_without_losing_precision() {
         ParamValue::Int(16_777_216),
     )
     .unwrap();
-    assert_eq!(params.get_at_as::<i32>("count"), Some(16_777_216));
+    assert_eq!(params.at_as::<i32>(&prism_core::ParamPath::from("count")), Some(16_777_216));
 }
 
 #[test]
