@@ -1500,10 +1500,18 @@ impl<'a> Exec<'a> {
         let canon = self.canonical();
         let scale = self.analysis_scale_for(&canon);
         let frame = self.plan.frames[&ms.id];
-        let prefix = prefix_before(&self.rec.stack, ms.id)
+        let entries_key = self
+            .plan
+            .render_keys
+            .entries_before(&self.rec.stack, ms.id)
             .ok_or(crate::engine::EngineError::UnknownInstance(ms.id))?;
         let key = mix(
-            Engine::probe_input_key(&canon, self.rec, &prefix, self.plan.tool_data.generation()),
+            Engine::probe_input_key_for_entries(
+                &canon,
+                self.rec,
+                entries_key,
+                self.plan.tool_data.generation(),
+            ),
             (scale.to_bits(), canon.size).content_hash(),
         );
         Ok((key, frame, scale))

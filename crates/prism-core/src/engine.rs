@@ -1497,13 +1497,24 @@ impl Engine {
         prefix: &[StackEntry],
         data_gen: u64,
     ) -> u64 {
+        Self::probe_input_key_for_entries(
+            src,
+            rec,
+            crate::edit::entries_render_key(prefix),
+            data_gen,
+        )
+    }
+
+    pub(crate) fn probe_input_key_for_entries(
+        src: &SourceImage,
+        rec: &EditRecord,
+        entries_key: u64,
+        data_gen: u64,
+    ) -> u64 {
         let raw = rec.raw.as_ref().map_or(0, |r| r.render_key());
         mix(
             mix(src.content_hash, (src.size, data_gen).content_hash()),
-            mix(
-                mix(rec.working.content_hash(), raw),
-                crate::edit::entries_render_key(prefix),
-            ),
+            mix(mix(rec.working.content_hash(), raw), entries_key),
         )
     }
 

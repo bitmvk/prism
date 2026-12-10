@@ -435,6 +435,21 @@ impl RenderKeys {
         key
     }
 
+    pub(crate) fn entries_before(&self, entries: &[StackEntry], id: InstanceId) -> Option<u64> {
+        walk_entries(entries, |n, slot| match n {
+            Node::Mask(m) if m.id == id => {
+                let before = slot.entries_before();
+                let len = before.len() as u64;
+                ControlFlow::Break(
+                    before
+                        .into_iter()
+                        .fold(len, |h, e| mix(h, self.entry(e))),
+                )
+            }
+            _ => ControlFlow::Continue(()),
+        })
+    }
+
     fn add_mask_stack(&mut self, ms: &MaskStack) -> u64 {
         let MaskStack {
             id,
@@ -494,6 +509,66 @@ impl RawBlock {
 
 pub(crate) fn entries_render_key(entries: &[StackEntry]) -> u64 {
     RenderKeys::default().entries(entries)
+}
+
+#[cfg(test)]
+mod prefix_key_tests {
+    use super::*;
+
+    fn tool(id: u64) -> StackEntry {
+        StackEntry::Tool(Instance {
+            id: InstanceId(id),
+            tool: ToolId::new("t"),
+            tool_version: 1,
+            enabled: true,
+            params: Params::default(),
+            opacity: 1.0,
+            blend: Blend::Normal,
+            name: None,
+        })
+    }
+
+    fn masked(id: u64, entries: Vec<StackEntry>) -> StackEntry {
+        StackEntry::Masked(MaskStack {
+            id: InstanceId(id),
+            name: None,
+            enabled: true,
+            mask: crate::edit::Mask::default(),
+            opacity: 1.0,
+            entries,
+        })
+    }
+
+    fn prefix(entries: &[StackEntry], id: InstanceId) -> Vec<StackEntry> {
+        walk_entries(entries, |n, slot| match n {
+            Node::Mask(m) if m.id == id => {
+                ControlFlow::Break(slot.entries_before().into_iter().cloned().collect())
+            }
+            _ => ControlFlow::Continue(()),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_prefix_key_from_the_plan_matches_hashing_the_prefix_entries() {
+        let mut rec = EditRecord::new(SourceRef {
+            id: SourceId("prefix".into()),
+            content_hash: 0,
+        });
+        rec.stack = vec![
+            tool(1),
+            masked(2, vec![tool(3), masked(4, vec![tool(5)]), tool(6)]),
+            tool(7),
+        ];
+        let keys = RenderKeys::of_stack(&rec.stack);
+        for id in [2, 4] {
+            assert_eq!(
+                keys.entries_before(&rec.stack, InstanceId(id)),
+                Some(entries_render_key(&prefix(&rec.stack, InstanceId(id)))),
+                "prefix of mask {id}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
