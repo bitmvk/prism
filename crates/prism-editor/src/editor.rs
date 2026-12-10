@@ -183,7 +183,7 @@ pub(crate) fn histogram_of(w: u32, h: u32, rgba: &[u8]) -> Histogram {
 }
 
 pub fn open_photo(s: &mut State, handle: FileHandle) {
-    s.open_with(handle, Arc::new(SessionStore), None);
+    s.open_with(handle, Arc::new(SessionStore));
 }
 
 pub fn undo(s: &mut State, tx: &mut Tx) {

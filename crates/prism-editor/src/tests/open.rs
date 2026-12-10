@@ -235,12 +235,7 @@ fn a_superseded_open_result_is_ignored() {
             open_gen: stale_gen,
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     rt.update(|s, _| s.open_result(Err(OpenErr::after_previous_released("stale", stale_gen))));
@@ -274,12 +269,7 @@ fn a_superseded_open_result_is_ignored() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "fresh open lands", idle);

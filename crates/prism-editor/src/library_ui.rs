@@ -622,7 +622,6 @@ pub(crate) struct LibraryUi {
     access_asked: bool,
     copying: Jobs<Vec<(String, String)>>,
     copy_batches: u64,
-    keys: Jobs<(u64, Option<String>)>,
     pub(crate) picker: Picker,
     thumbs: Thumbs,
     pub(crate) scale: std::cell::Cell<f32>,
@@ -674,7 +673,6 @@ impl LibraryUi {
             access_asked: false,
             copying: Jobs::new("prism-copy", 1),
             copy_batches: 0,
-            keys: Jobs::new("prism-keys", 1),
             picker: Picker::default(),
             thumbs: Thumbs::default(),
             scale: std::cell::Cell::new(1.0),
@@ -685,14 +683,6 @@ impl LibraryUi {
             develop_started: None,
         };
         ui.check_originals();
-        let unkeyed: Vec<u64> = ui
-            .library
-            .photos()
-            .iter()
-            .filter(|p| p.key.is_none())
-            .map(|p| p.id)
-            .collect();
-        ui.compute_keys(&unkeyed);
         let unknown: Vec<u64> = ui
             .library
             .photos()
@@ -865,42 +855,10 @@ impl LibraryUi {
         b.bands.clone()
     }
 
-    fn compute_keys(&self, ids: &[u64]) {
-        for &id in ids {
-            let Some(p) = self.library.get(id) else {
-                continue;
-            };
-            let file = Original {
-                media: self.media.clone(),
-                originals: self.library.originals_dir(),
-                uri: p.uri.clone(),
-            };
-            self.keys.push_back(
-                format!("key:{id}"),
-                Box::new(move || {
-                    use std::io::Read;
-                    let mut r = file.reader().map_err(|e| e.to_string())?;
-                    let mut head = Vec::with_capacity(16);
-                    (&mut r)
-                        .take(16)
-                        .read_to_end(&mut head)
-                        .map_err(|e| e.to_string())?;
-                    if crate::nd_export::embeddable_mime(&head).is_some() {
-                        return Ok((id, None));
-                    }
-                    let key = crate::content_key_of(head.as_slice().chain(r))
-                        .map_err(|e| e.to_string())?;
-                    Ok((id, Some(key.0)))
-                }),
-            );
-        }
-    }
-
     pub(crate) fn set_waker(&self, waker: Waker) {
         self.library.set_waker(waker.clone());
         self.missing_check.set_waker(waker.clone());
         self.copying.set_waker(waker.clone());
-        self.keys.set_waker(waker.clone());
         self.batch_jobs.set_waker(waker.clone());
         self.aspect_jobs.set_waker(waker.clone());
         self.picker.loading.set_waker(waker.clone());
@@ -945,7 +903,6 @@ impl LibraryUi {
         self.library.writing()
             || self.missing_check.is_pending()
             || self.copying.busy()
-            || self.keys.busy()
             || self.batch_jobs.busy()
             || self.aspect_jobs.busy()
             || !self.aspect_todo.is_empty()
@@ -1123,7 +1080,6 @@ impl Develop {
                 eng: s.engine.clone()?,
                 lock: s.render_lock.clone(),
                 raw_tools: s.raw_tools(),
-                find: None,
                 platform: None,
             },
             open_gen: s.open_gen.clone(),
@@ -1476,8 +1432,7 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         },
     );
     let store = s.lib.library.store_for(id);
-    let find = find_original(s);
-    s.open_with(handle, store, Some(find));
+    s.open_with(handle, store);
     s.lib.opening = Some((id, s.open_gen.load(Ordering::SeqCst)));
     s.lib.flight = s.lib.thumbs.shown(&library_thumb_key(id)).map(|image| {
         let (w, h) = image.size();
@@ -1489,28 +1444,6 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         }
     });
     s.lib.thumbs.clear();
-}
-
-fn find_original(s: &State) -> crate::FindOriginal {
-    let by_key: HashMap<String, (String, String)> = s
-        .lib
-        .library
-        .photos()
-        .iter()
-        .filter_map(|p| Some((p.key.clone()?, (p.uri.clone(), p.name.clone()))))
-        .collect();
-    let (media, originals) = (s.lib.media.clone(), s.lib.library.originals_dir());
-    Arc::new(move |key| {
-        let (uri, name) = by_key.get(&key.0)?.clone();
-        Some(FileHandle::from_provider(
-            name,
-            Original {
-                media: media.clone(),
-                originals: originals.clone(),
-                uri,
-            },
-        ))
-    })
 }
 
 pub(crate) fn opened(s: &mut State) {
@@ -1602,7 +1535,6 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
         return;
     }
     let ids = s.lib.library.import(picked, now_secs());
-    s.lib.compute_keys(&ids);
     s.lib.want_aspects(&ids, true);
     let skipped = picked.len() - ids.len();
     s.lib.screen = Screen::Library;
@@ -1826,7 +1758,6 @@ fn next_job(s: &mut State) -> bool {
         eng,
         lock: s.render_lock.clone(),
         raw_tools: s.raw_tools(),
-        find: Some(find_original(s)),
         platform: Some(s.lib.media.clone()),
     });
     let develop = Develop::of(s);
@@ -2150,11 +2081,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= land_checks(s, clock, tx);
     changed |= land_writes(s);
-    for (_, r) in s.lib.keys.take_done() {
-        if let Ok((id, Some(key))) = r {
-            s.lib.library.set_key(id, key);
-        }
-    }
     for (_, r) in s.lib.copying.take_done() {
         match r {
             Ok(picked) if s.lib.screen == Screen::Picker => {

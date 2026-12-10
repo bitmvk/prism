@@ -35,7 +35,7 @@ fn the_panel_hangs_from_the_top_with_the_defaults_and_the_photos_name() {
     let header = element_rect(&rt, "header");
     assert!(panel[1] <= header[1] + 1.0, "anchored at the top: {panel:?}");
     assert!(panel[3] <= 844.0, "no taller than the window");
-    tap(&mut rt, "export-reeditable");
+    tap(&mut rt, "export-location");
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.export_panel.is_none());
@@ -69,12 +69,11 @@ fn the_panels_choices_change_only_its_export() {
 fn options_a_format_cannot_use_say_why() {
     let mut rt = opened();
     tap(&mut rt, "export");
-    assert!(shown(&rt, "export-quality-high") && shown(&rt, "export-reeditable-on"));
+    assert!(shown(&rt, "export-quality-high"));
     assert!(shown(&rt, "export-depth-na") && !shown(&rt, "export-depth-high"));
     assert!(!shown(&rt, "export-quality-lossless"), "JPEG has no lossless");
     tap(&mut rt, "export-format-png");
     assert!(shown(&rt, "export-quality-na") && !shown(&rt, "export-quality-high"));
-    assert!(shown(&rt, "export-reeditable-na") && !shown(&rt, "export-reeditable-on"));
     assert!(shown(&rt, "export-depth-high"));
     tap(&mut rt, "export-format-webp");
     assert!(shown(&rt, "export-quality-lossless") && shown(&rt, "export-depth-na"));
@@ -151,24 +150,15 @@ fn sharpening_picks_a_medium_then_an_amount() {
 }
 
 #[test]
-fn keep_location_and_re_editable_are_per_export() {
+fn keep_location_is_per_export() {
     let mut rt = opened();
     tap(&mut rt, "export");
     tap(&mut rt, "export-location-on");
-    tap(&mut rt, "export-reeditable-on");
-    let c = rt.state.export_panel.as_ref().unwrap().choice.clone();
-    assert!(c.keep_location && c.reeditable);
-    let plain_len = {
-        let f = press_export(&mut rt);
-        f.bytes.len()
-    };
-    assert!(!rt.state.settings.keep_location && !rt.state.settings.reeditable_export);
+    assert!(rt.state.export_panel.as_ref().unwrap().choice.keep_location);
+    press_export(&mut rt);
+    assert!(!rt.state.settings.keep_location);
     tap(&mut rt, "export");
-    let f = press_export(&mut rt);
-    assert!(
-        plain_len > f.bytes.len(),
-        "the re-editable JPEG carries its edits and original"
-    );
+    assert!(!rt.state.export_panel.as_ref().unwrap().choice.keep_location);
 }
 
 #[test]
@@ -257,4 +247,18 @@ fn the_panel_fits_a_320_point_window() {
             assert!(t[0] <= r[2] + 1.5, "{:?} is wider than its box: {t:?} in {r:?}", e.text);
         }
     }
+}
+
+#[test]
+fn a_jpeg_export_carries_the_originals_exif() {
+    let mut rt = opened();
+    let tiff = crate::exif::tests::sample_tiff();
+    crate::tests::open_via(&mut rt, "camera.jpg", crate::jpeg::tests::jpeg(40, 30, Some(&tiff)));
+    settle(&mut rt, "the camera JPEG opens", |s| s.name == "camera.jpg" && crate::tests::idle(s));
+    tap(&mut rt, "export");
+    tap(&mut rt, "export-format-jpg");
+    let f = press_export(&mut rt);
+    assert_eq!(f.mime, "image/jpeg");
+    assert!(crate::exif::jpeg_exif(&f.bytes).is_some());
+    assert_eq!(toast_text(&rt.state), "Exported camera.jpg to Prism album");
 }

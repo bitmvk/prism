@@ -1,10 +1,7 @@
 use crate::jobs::Job;
 use crate::library::PRERENDERED_THUMB_LONG_EDGE_PX;
 use crate::media::Thumb;
-use crate::{
-    FindOriginal, PREVIEW_LONG_EDGE, content_key, export, guard, nd_export, open_plan,
-    reeditable_original,
-};
+use crate::{PREVIEW_LONG_EDGE, content_key, export, guard, open_bytes};
 use crate::export::{ExportChoice, ExportLocation};
 use crate::media::Media;
 use prism_core::Engine;
@@ -21,7 +18,6 @@ pub(crate) struct Ctx {
     pub(crate) eng: Arc<Engine>,
     pub(crate) lock: Arc<Mutex<()>>,
     pub(crate) raw_tools: Vec<&'static str>,
-    pub(crate) find: Option<FindOriginal>,
     pub(crate) platform: Option<Arc<dyn crate::media::Media>>,
 }
 
@@ -183,7 +179,7 @@ pub(crate) enum Done {
 struct Open {
     key: SourceId,
     rec: EditRecord,
-    original: nd_export::Original,
+    source_exif: Option<Vec<u8>>,
 }
 
 fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, String> {
@@ -196,13 +192,15 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
         return Err("the file is empty".into());
     }
     let key = content_key(&bytes);
-    let plan = reeditable_original(bytes, key.clone(), ctx.find.as_ref());
     ctx.eng.clear_sources();
     let platform = ctx.platform.as_deref();
-    let (_, rec) = open_plan(&ctx.eng, &plan, store, &key, &ctx.raw_tools, platform)?;
-    let file = Some(plan.linked_original.clone().unwrap_or(handle));
-    let original = nd_export::Original::new(plan.id.clone(), &plan.bytes, file);
-    Ok(Open { key, rec, original })
+    let source_exif = crate::exif::extract(&bytes);
+    let (_, rec) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform)?;
+    Ok(Open {
+        key,
+        rec,
+        source_exif,
+    })
 }
 
 fn with_photo<T>(
@@ -231,11 +229,11 @@ pub(crate) fn export_job(
     Box::new(move || {
         let name = export::file_name(export::stem(handle.name()), choice.format.extension());
         let file = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
-            export::render_file(eng, &o.rec, Some(&o.original), &choice, media.as_ref())
+            export::render_file(eng, &o.rec, o.source_exif.as_deref(), &choice, media.as_ref())
         })?;
         media.write_export(&location, &name, choice.mime(), &file.bytes)?;
         Ok(Done::Exported {
-            warning: file.notice.is_some_and(|n| n.warning),
+            warning: file.warning.is_some(),
         })
     })
 }

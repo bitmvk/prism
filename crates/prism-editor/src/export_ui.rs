@@ -245,26 +245,12 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
     let location = group(
         k("location"),
         "Keep location",
-        Some("Keep the original's GPS position in the file. A re-editable export always carries its original unchanged, location included.".into()),
+        Some("Keep the original's GPS position in the file.".into()),
         Ok(switch(k("location"), c.keep_location, move |s, on| {
             apply(s, &|c| c.keep_location = on)
         })),
     );
-    let reeditable = if fmt.reeditable() {
-        Ok(switch(k("reeditable"), c.reeditable, move |s, on| {
-            apply(s, &|c| c.reeditable = on)
-        }))
-    } else {
-        Err("Only JPEGs can be re-editable.".into())
-    };
-    let reeditable = group(
-        k("reeditable"),
-        "Re-editable",
-        Some("The JPEG keeps your edits and the original, so Prism can open it again to keep editing. Files get about twice as large; a RAW original is linked, not copied.".into()),
-        reeditable,
-    );
-
-    vec![format, quality, depth, size, space, sharpen, location, reeditable]
+    vec![format, quality, depth, size, space, sharpen, location]
 }
 
 pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {

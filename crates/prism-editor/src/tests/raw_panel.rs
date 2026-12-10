@@ -34,12 +34,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -134,12 +129,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -214,12 +204,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -377,12 +362,7 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -577,12 +557,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));

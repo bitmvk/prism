@@ -25,11 +25,8 @@ pub(crate) struct Opened {
     pub(crate) open_gen: u64,
     pub(crate) use_binned_stage: bool,
     pub(crate) key: SourceId,
-    pub(crate) original: Arc<nd_export::Original>,
-    pub(crate) notice: Option<String>,
+    pub(crate) source_exif: Option<Arc<[u8]>>,
 }
-
-pub(crate) type FindOriginal = Arc<dyn Fn(&SourceId) -> Option<FileHandle> + Send + Sync>;
 
 const CONTENT_KEY_XXH64_SEED: u64 = 0;
 
@@ -38,23 +35,6 @@ pub(crate) fn content_key(bytes: &[u8]) -> SourceId {
         twox_hash::XxHash64::oneshot(CONTENT_KEY_XXH64_SEED, bytes),
         bytes.len() as u64,
     )
-}
-
-pub(crate) fn content_key_of(mut r: impl std::io::Read) -> std::io::Result<SourceId> {
-    use std::hash::Hasher;
-    let mut h = twox_hash::XxHash64::with_seed(CONTENT_KEY_XXH64_SEED);
-    let (mut buf, mut len) = (vec![0u8; 1 << 16], 0u64);
-    loop {
-        match r.read(&mut buf) {
-            Ok(0) => return Ok(key_of(h.finish(), len)),
-            Ok(n) => {
-                h.write(&buf[..n]);
-                len += n as u64;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
 }
 
 pub(crate) fn key_of(hash: u64, len: u64) -> SourceId {
@@ -133,7 +113,7 @@ impl State {
 
     #[cfg(test)]
     pub(crate) fn open_with_store(&mut self, handle: FileHandle, store: Arc<dyn EditStore>) {
-        self.open_with(handle, store, None);
+        self.open_with(handle, store);
     }
 
     pub(crate) fn raw_tools(&self) -> Vec<&'static str> {
@@ -147,7 +127,6 @@ impl State {
         &mut self,
         handle: FileHandle,
         store: Arc<dyn EditStore>,
-        find: Option<FindOriginal>,
     ) {
         let Some(eng) = self.engine.clone() else {
             return;
@@ -175,7 +154,6 @@ impl State {
                         &embedded_slot,
                         waker.as_ref(),
                         store.as_ref(),
-                        find.as_ref(),
                         &raw_tools,
                         Some(platform.as_ref()),
                         h,
@@ -214,7 +192,7 @@ impl State {
                 let emb_frame_px = self.frame_px;
                 self.rec = Some(o.rec);
                 self.name = o.name;
-                self.original = Some(o.original);
+                self.source_exif = o.source_exif;
                 self.open_key = Some(o.key);
                 self.reset_view_state();
                 self.edit_rev += 1;
@@ -229,9 +207,6 @@ impl State {
                 }
                 self.needs_full_proxy = o.use_binned_stage;
                 self.render(Quality::Final);
-                if let Some(n) = o.notice {
-                    self.show_toast(n, ToastKind::Info);
-                }
                 library_ui::opened(self);
             }
             Err(e) => {
@@ -272,7 +247,7 @@ impl State {
             self.closed_export = true;
         }
         self.name.clear();
-        self.original = None;
+        self.source_exif = None;
         self.open_key = None;
         self.export_panel = None;
         self.reset_view_state();
@@ -334,7 +309,6 @@ pub(crate) fn open_photo(
         &slot,
         None,
         &SessionStore,
-        None,
         &DEFAULT_RAW_TOOLS,
         None,
         handle,
@@ -353,7 +327,7 @@ fn bail_if_superseded(gens: &AtomicU64, open_gen: u64) -> Result<(), OpenErr> {
 }
 
 fn publish_embedded_preview_unless_edited(
-    plan: &Plan,
+    bytes: &Arc<Vec<u8>>,
     store: &dyn EditStore,
     key: &SourceId,
     gens: &AtomicU64,
@@ -361,13 +335,13 @@ fn publish_embedded_preview_unless_edited(
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
 ) {
-    let saved = plan.store(store, key).load(&plan.id).ok().flatten();
+    let saved = store.load(key).ok().flatten();
     if saved.as_ref().is_some_and(|r| !r.stack.is_empty()) {
         return;
     }
     let preview_src = MemorySource {
-        id: plan.id.clone(),
-        bytes: plan.bytes.clone(),
+        id: key.clone(),
+        bytes: bytes.clone(),
     };
     let Ok(Some((size, rgba))) = Engine::embedded_preview(&preview_src) else {
         return;
@@ -398,7 +372,6 @@ pub(crate) fn open_photo_with(
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
     store: &dyn EditStore,
-    find: Option<&FindOriginal>,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
     handle: FileHandle,
@@ -419,10 +392,9 @@ pub(crate) fn open_photo_with(
     }
     let name = handle.name().to_string();
     let key = content_key(&bytes);
-    let mut plan = reeditable_original(bytes.clone(), key.clone(), find);
     bail_if_superseded(gens, open_gen)?;
     publish_embedded_preview_unless_edited(
-        &plan,
+        &bytes,
         store,
         &key,
         gens,
@@ -433,50 +405,35 @@ pub(crate) fn open_photo_with(
     let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
     bail_if_superseded(gens, open_gen)?;
     eng.clear_sources();
-    let (size, rec) = match open_plan(eng, &plan, store, &key, raw_tools, platform) {
-        Ok(r) => r,
-        Err(e) if plan.is_reeditable_export() => {
-            eng.clear_sources();
-            plan = Plan::fallback(
-                bytes.clone(),
-                key.clone(),
-                format!("This photo's Prism edits can't be used ({e}): opened the JPEG"),
-            );
-            open_plan(eng, &plan, store, &key, raw_tools, platform)
-                .map_err(|e| OpenErr::after_previous_released(e, open_gen))?
-        }
-        Err(e) => return Err(OpenErr::after_previous_released(e, open_gen)),
-    };
+    let (size, rec) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform)
+        .map_err(|e| OpenErr::after_previous_released(e, open_gen))?;
+    let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);
-    let file = Some(plan.linked_original.clone().unwrap_or(handle));
-    let original = Arc::new(nd_export::Original::new(plan.id.clone(), &plan.bytes, file));
     Ok(Opened {
         rec,
         name,
         open_gen,
         use_binned_stage,
         key,
-        original,
-        notice: plan.notice,
+        source_exif,
     })
 }
 
-pub(crate) fn open_plan(
+pub(crate) fn open_bytes(
     eng: &Engine,
-    plan: &Plan,
+    bytes: Arc<Vec<u8>>,
     store: &dyn EditStore,
     key: &SourceId,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
 ) -> Result<(prism_core::Size, EditRecord), String> {
     let src = MemorySource {
-        id: plan.id.clone(),
-        bytes: plan.bytes.clone(),
+        id: key.clone(),
+        bytes,
     };
-    let store = plan.store(store, key);
     let saved = store.load(&src.id).map_err(|e| e.to_string())?.is_some();
-    let (size, source, cfa, mut rec) = match eng.open(&src, &store) {
+    let (size, source, cfa, mut rec) = match eng.open(&src, store) {
         Ok((img, rec)) => {
             let cfa = match &img.pixels {
                 SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
@@ -527,9 +484,6 @@ pub(crate) fn open_plan(
     if !saved {
         add_default_raw_tools(eng, &mut rec, raw_tools);
     }
-    if plan.is_reeditable_export() {
-        reject_engine_errors(eng, &rec)?;
-    }
     Ok((size, rec))
 }
 
@@ -553,22 +507,6 @@ fn refit_record_to_other_bytes(
         }
         Some(_) => {}
         None => rec.raw = None,
-    }
-}
-
-fn reject_engine_errors(eng: &Engine, rec: &EditRecord) -> Result<(), String> {
-    let errors: Vec<String> = eng
-        .validate(rec)
-        .into_iter()
-        .filter_map(|i| match i {
-            prism_core::Issue::Error { msg, .. } => Some(msg),
-            prism_core::Issue::Advisory { .. } => None,
-        })
-        .collect();
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors.join("; "))
     }
 }
 
@@ -604,127 +542,6 @@ pub(crate) fn platform_source(
     )))
 }
 
-pub(crate) struct Plan {
-    pub(crate) bytes: Arc<Vec<u8>>,
-    pub(crate) id: SourceId,
-    pub(crate) file_record: Option<EditRecord>,
-    pub(crate) export_opened_as_jpeg: bool,
-    pub(crate) linked_original: Option<FileHandle>,
-    pub(crate) notice: Option<String>,
-}
-
-impl Plan {
-    pub(crate) fn plain(bytes: Arc<Vec<u8>>, key: SourceId) -> Self {
-        Self {
-            bytes,
-            id: key,
-            file_record: None,
-            export_opened_as_jpeg: false,
-            linked_original: None,
-            notice: None,
-        }
-    }
-
-    fn is_reeditable_export(&self) -> bool {
-        self.file_record.is_some()
-    }
-
-    pub(crate) fn fallback(bytes: Arc<Vec<u8>>, key: SourceId, notice: String) -> Self {
-        Self {
-            export_opened_as_jpeg: true,
-            notice: Some(notice),
-            ..Self::plain(bytes, key)
-        }
-    }
-
-    pub(crate) fn store<'a>(&'a self, inner: &'a dyn EditStore, key: &SourceId) -> OpenStore<'a> {
-        OpenStore {
-            inner,
-            key: key.clone(),
-            source: self.id.clone(),
-            file_record: self.file_record.as_ref(),
-            export_opened_as_jpeg: self.export_opened_as_jpeg,
-        }
-    }
-}
-
-pub(crate) fn reeditable_original(bytes: Arc<Vec<u8>>, key: SourceId, find: Option<&FindOriginal>) -> Plan {
-    let found = guard(
-        || nd_export::read(&bytes),
-        |p| format!("it crashed the reader ({p})"),
-    );
-    let fallback = |bytes, why: String| Plan::fallback(bytes, key.clone(), why);
-    match found {
-        Ok(None) => Plan::plain(bytes, key),
-        Ok(Some(nd_export::Found::Embedded {
-            original,
-            source,
-            record,
-        })) => Plan {
-            bytes: Arc::new(bytes[original].to_vec()),
-            id: source,
-            file_record: Some(record),
-            export_opened_as_jpeg: false,
-            linked_original: None,
-            notice: None,
-        },
-        Ok(Some(nd_export::Found::Linked { source, record })) => {
-            let Some(h) = find.and_then(|f| f(&source)) else {
-                return fallback(
-                    bytes,
-                    "The original of this photo isn't in the library: opened the JPEG".into(),
-                );
-            };
-            match h.read_bytes() {
-                Err(e) => fallback(
-                    bytes,
-                    format!("The original of this photo couldn't be read ({e}): opened the JPEG"),
-                ),
-                Ok(b) if content_key(&b) != source => fallback(
-                    bytes,
-                    "The original of this photo changed since the export: opened the JPEG".into(),
-                ),
-                Ok(b) => Plan {
-                    bytes: Arc::new(b),
-                    id: source,
-                    file_record: Some(record),
-                    export_opened_as_jpeg: false,
-                    linked_original: Some(h),
-                    notice: None,
-                },
-            }
-        }
-        Err(e) => fallback(
-            bytes,
-            format!("This photo's Prism edits can't be used ({e}): opened the JPEG"),
-        ),
-    }
-}
-
-pub(crate) struct OpenStore<'a> {
-    pub(crate) inner: &'a dyn EditStore,
-    pub(crate) key: SourceId,
-    pub(crate) source: SourceId,
-    pub(crate) file_record: Option<&'a EditRecord>,
-    pub(crate) export_opened_as_jpeg: bool,
-}
-
-impl EditStore for OpenStore<'_> {
-    fn load(&self, _id: &SourceId) -> Result<Option<EditRecord>, IoError> {
-        let kept = self.inner.load(&self.key)?;
-        Ok(match (self.file_record, kept) {
-            (Some(f), Some(k)) if k.source.id != self.source => Some(f.clone()),
-            (Some(f), None) => Some(f.clone()),
-            (None, Some(k)) if self.export_opened_as_jpeg && k.source.id != self.key => None,
-            (_, kept) => kept,
-        })
-    }
-
-    fn save(&self, _id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        self.inner.save(&self.key, rec)
-    }
-}
-
 pub(crate) const DEFAULT_RAW_TOOLS: [&str; 1] = [VIGNETTE_CORRECTION];
 
 pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord, tools: &[&str]) {
@@ -742,73 +559,5 @@ pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord, tools: &
                 raw.tools.push(inst);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod open_store_tests {
-    use super::*;
-
-    struct Kept(Option<EditRecord>);
-
-    impl EditStore for Kept {
-        fn load(&self, _: &SourceId) -> Result<Option<EditRecord>, IoError> {
-            Ok(self.0.clone())
-        }
-        fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
-            Ok(())
-        }
-    }
-
-    fn editing(source: &str) -> EditRecord {
-        let mut r = EditRecord::new(SourceRef {
-            id: SourceId(source.into()),
-            content_hash: 0,
-        });
-        r.next_id = 9;
-        r
-    }
-
-    fn open_store<'a>(
-        kept: &'a Kept,
-        file_record: Option<&'a EditRecord>,
-        export_opened_as_jpeg: bool,
-    ) -> OpenStore<'a> {
-        OpenStore {
-            inner: kept,
-            key: SourceId("export".into()),
-            source: SourceId("original".into()),
-            file_record,
-            export_opened_as_jpeg,
-        }
-    }
-
-    fn loaded(store: OpenStore) -> Option<EditRecord> {
-        store.load(&SourceId(String::new())).unwrap()
-    }
-
-    #[test]
-    fn an_exports_kept_record_counts_only_if_it_edits_the_same_original() {
-        let in_file = editing("original");
-        let same = Kept(Some(editing("original")));
-        assert_eq!(loaded(open_store(&same, Some(&in_file), false)), same.0);
-        let other = Kept(Some(editing("export")));
-        assert_eq!(loaded(open_store(&other, Some(&in_file), false)), Some(in_file.clone()));
-        let none = Kept(None);
-        assert_eq!(loaded(open_store(&none, Some(&in_file), false)), Some(in_file));
-    }
-
-    #[test]
-    fn an_export_opened_as_its_jpeg_ignores_a_kept_record_made_for_the_original() {
-        let for_original = Kept(Some(editing("original")));
-        assert_eq!(loaded(open_store(&for_original, None, true)), None);
-        let for_jpeg = Kept(Some(editing("export")));
-        assert_eq!(loaded(open_store(&for_jpeg, None, true)), for_jpeg.0);
-    }
-
-    #[test]
-    fn any_other_file_uses_its_kept_record_whatever_it_edits_since_other_apps_change_files() {
-        let changed = Kept(Some(editing("before-another-app-changed-it")));
-        assert_eq!(loaded(open_store(&changed, None, false)), changed.0);
     }
 }

@@ -8,8 +8,7 @@ pub(crate) struct ExportOut {
     pub(crate) name: String,
     /// The export location's name, for the toast.
     pub(crate) location: String,
-    /// What to tell about the file ([`export::render_file`]).
-    pub(crate) notice: Option<nd_export::Notice>,
+    pub(crate) warning: Option<String>,
 }
 
 /// How the editor lays itself out, chosen by the shell ([`crate::editor::set_layout`]): the
@@ -424,8 +423,7 @@ pub struct State {
     /// The photo of `export_source` was closed ([`State::close_photo`]) while it rendered: the
     /// export still lands as if the photo were open, and then the engine's pixels are freed.
     pub(crate) closed_export: bool,
-    /// The open photo's original, for exports ([`Opened::original`]).
-    pub(crate) original: Option<Arc<nd_export::Original>>,
+    pub(crate) source_exif: Option<Arc<[u8]>>,
     /// The open photo's file content key ([`Opened::key`]).
     pub(crate) open_key: Option<SourceId>,
     /// Bumped on every preview render request and every photo open; jobs and answers
@@ -668,7 +666,7 @@ impl State {
             crop_draft_orphan: None,
             export_source: None,
             closed_export: false,
-            original: None,
+            source_exif: None,
             open_key: None,
             generation: Arc::new(AtomicU64::new(0)),
             open_gen: Arc::new(AtomicU64::new(0)),
@@ -934,7 +932,7 @@ impl State {
             return;
         };
         let lock = self.render_lock.clone();
-        let original = self.original.clone();
+        let source_exif = self.source_exif.clone();
         let media = self.lib.media.clone();
         let location = self.settings.export_location.clone();
         let name = export::file_name(stem, choice.format.extension());
@@ -947,13 +945,13 @@ impl State {
                         // Shares the render lock with previews and opens: one GPU render
                         // at a time.
                         let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-                        export::render_file(&eng, &rec, original.as_deref(), &choice, &*media)?
+                        export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?
                     };
                     let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
                     Ok(ExportOut {
                         name,
                         location: location.label(),
-                        notice: file.notice,
+                        warning: file.warning,
                     })
                 },
                 |e| e,

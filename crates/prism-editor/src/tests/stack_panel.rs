@@ -334,12 +334,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));

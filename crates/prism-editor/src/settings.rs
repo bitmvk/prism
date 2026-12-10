@@ -13,7 +13,6 @@ pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
 const PINNED_TOOLS: &str = "settings.pinned_tools";
 const EXPORT_QUALITY: &str = "settings.export_quality";
 const RAW_VIGNETTE_CORRECTION: &str = "settings.raw_vignette_correction";
-const REEDITABLE_EXPORT: &str = "settings.reeditable_export";
 const KEEP_LOCATION: &str = "settings.keep_location";
 const EXPORT_FORMAT: &str = "settings.export_format";
 const EXPORT_BIT_DEPTH: &str = "settings.export_bit_depth";
@@ -41,7 +40,6 @@ pub(crate) struct Settings {
     pub(crate) export_sharpening: SharpenChoice,
     pub(crate) export_location: ExportLocation,
     pub(crate) raw_vignette_correction: bool,
-    pub(crate) reeditable_export: bool,
     pub(crate) keep_location: bool,
     pub(crate) unapplied_guides: UnappliedGuides,
     pub(crate) default_model: Option<String>,
@@ -63,7 +61,6 @@ impl Default for Settings {
             export_sharpening: SharpenChoice::default(),
             export_location: ExportLocation::default(),
             raw_vignette_correction: true,
-            reeditable_export: false,
             keep_location: false,
             unapplied_guides: UnappliedGuides::default(),
             default_model: None,
@@ -90,7 +87,6 @@ impl Settings {
             raw_vignette_correction: p
                 .get(RAW_VIGNETTE_CORRECTION)
                 .unwrap_or(d.raw_vignette_correction),
-            reeditable_export: p.get(REEDITABLE_EXPORT).unwrap_or(d.reeditable_export),
             keep_location: p.get(KEEP_LOCATION).unwrap_or(d.keep_location),
             unapplied_guides: p.get(UNAPPLIED_GUIDES).unwrap_or(d.unapplied_guides),
             default_model: p.get(DEFAULT_MODEL),
@@ -130,9 +126,6 @@ impl Settings {
         }
         if self.raw_vignette_correction != stored.raw_vignette_correction {
             p.set(RAW_VIGNETTE_CORRECTION, &self.raw_vignette_correction)?;
-        }
-        if self.reeditable_export != stored.reeditable_export {
-            p.set(REEDITABLE_EXPORT, &self.reeditable_export)?;
         }
         if self.keep_location != stored.keep_location {
             p.set(KEEP_LOCATION, &self.keep_location)?;
@@ -176,7 +169,6 @@ impl Settings {
             space: self.export_color_space,
             sharpen: self.export_sharpening,
             keep_location: self.keep_location,
-            reeditable: self.reeditable_export,
         }
     }
 
@@ -188,7 +180,6 @@ impl Settings {
         self.export_color_space = c.space;
         self.export_sharpening = c.sharpen;
         self.keep_location = c.keep_location;
-        self.reeditable_export = c.reeditable;
     }
 }
 
@@ -291,7 +282,6 @@ mod tests {
                 PINNED_TOOLS,
                 EXPORT_QUALITY,
                 RAW_VIGNETTE_CORRECTION,
-                REEDITABLE_EXPORT,
                 KEEP_LOCATION,
                 EXPORT_FORMAT,
                 EXPORT_BIT_DEPTH,
@@ -310,7 +300,6 @@ mod tests {
                 "settings.pinned_tools",
                 "settings.export_quality",
                 "settings.raw_vignette_correction",
-                "settings.reeditable_export",
                 "settings.keep_location",
                 "settings.export_format",
                 "settings.export_bit_depth",
@@ -377,6 +366,29 @@ mod tests {
             p.get::<String>(AI_REFINE).as_deref(),
             Some("two_pass_matting")
         );
+    }
+
+    #[test]
+    fn a_settings_file_written_with_the_retired_reeditable_export_key_still_loads() {
+        let dir = std::env::temp_dir().join(format!(
+            "prism-settings-retired-key-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        std::fs::write(
+            &path,
+            r#"{"settings.reeditable_export": true, "settings.keep_location": true, "settings.export_format": "png"}"#,
+        )
+        .unwrap();
+        let mut p = Prefs::at(&path);
+        let mut s = Settings::load(&p);
+        assert!(s.keep_location);
+        assert_eq!(s.export_format, FileFormat::Png);
+        s.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
+        s.store_changed_fields(&mut p).unwrap();
+        assert_eq!(Settings::load(&Prefs::at(&path)), s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

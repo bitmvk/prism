@@ -1,5 +1,4 @@
 use crate::media::Media;
-use crate::nd_export::{self, Notice, Original};
 use prism_core::edit::EditRecord;
 use prism_core::{
     Engine, ExportDepth, ExportFormat, ExportImage, ExportSize, ExportSpace, SharpenAmount,
@@ -80,18 +79,14 @@ impl FileFormat {
         self != Self::Heic || space == ColorSpaceChoice::Srgb
     }
 
-    pub(crate) fn reeditable(self) -> bool {
-        self == Self::Jpeg
-    }
-
     pub(crate) fn note(self) -> Option<&'static str> {
         match self {
             Self::Jpeg => None,
-            Self::Png | Self::Tiff => Some("Lossless: quality doesn't apply. Not re-editable (JPEG only)."),
-            Self::Webp => Some("8-bit only. Not re-editable (JPEG only)."),
-            Self::Jxl => Some("Not re-editable (JPEG only)."),
-            Self::Avif => Some("Lossy only. Not re-editable (JPEG only)."),
-            Self::Heic => Some("8-bit, sRGB only, lossy. Not re-editable (JPEG only)."),
+            Self::Png | Self::Tiff => Some("Lossless: quality doesn't apply."),
+            Self::Webp => Some("8-bit only."),
+            Self::Jxl => None,
+            Self::Avif => Some("Lossy only."),
+            Self::Heic => Some("8-bit, sRGB only, lossy."),
         }
     }
 }
@@ -297,7 +292,6 @@ pub(crate) struct ExportChoice {
     pub(crate) space: ColorSpaceChoice,
     pub(crate) sharpen: SharpenChoice,
     pub(crate) keep_location: bool,
-    pub(crate) reeditable: bool,
 }
 
 impl ExportChoice {
@@ -343,13 +337,13 @@ impl ExportChoice {
 
 pub(crate) struct Rendered {
     pub(crate) bytes: Vec<u8>,
-    pub(crate) notice: Option<Notice>,
+    pub(crate) warning: Option<String>,
 }
 
 pub(crate) fn render_file(
     eng: &Engine,
     rec: &EditRecord,
-    original: Option<&Original>,
+    source_exif: Option<&[u8]>,
     choice: &ExportChoice,
     media: &dyn Media,
 ) -> Result<Rendered, String> {
@@ -363,17 +357,7 @@ pub(crate) fn render_file(
     if core.is_none() {
         img.crop_even();
     }
-    if let Some(ExportFormat::Jpeg { quality }) = core {
-        let jpeg = prism_core::export::encode(&img, ExportFormat::Jpeg { quality }, None)
-            .map_err(|e| e.to_string())?;
-        let opts = nd_export::Options {
-            reeditable: choice.reeditable,
-            keep_location: choice.keep_location,
-        };
-        let (bytes, notice) = nd_export::finish(jpeg, original, rec, opts);
-        return Ok(Rendered { bytes, notice });
-    }
-    let (exif, notice) = exif_for(&img, original, choice.keep_location);
+    let (exif, warning) = exif_for(&img, source_exif, choice);
     let bytes = match core {
         Some(fmt) => {
             prism_core::export::encode(&img, fmt, exif.as_deref()).map_err(|e| e.to_string())?
@@ -384,26 +368,23 @@ pub(crate) fn render_file(
             exif.as_deref(),
         )?,
     };
-    Ok(Rendered { bytes, notice })
+    Ok(Rendered { bytes, warning })
 }
 
 fn exif_for(
     img: &ExportImage,
-    original: Option<&Original>,
-    keep_location: bool,
-) -> (Option<Vec<u8>>, Option<Notice>) {
-    let Some(t) = original.and_then(|o| o.exif_tiff.as_deref()) else {
+    source_exif: Option<&[u8]>,
+    choice: &ExportChoice,
+) -> (Option<Vec<u8>>, Option<String>) {
+    let Some(t) = source_exif else {
         return (None, None);
     };
-    match crate::exif::for_export(t, img.size.w, img.size.h, keep_location) {
+    match crate::exif::for_export(t, img.size.w, img.size.h, choice.keep_location) {
+        Some(e) if choice.format == FileFormat::Jpeg && !crate::jpeg::fits_exif_app1(&e) => {
+            (None, Some("The original's EXIF is too large to copy.".into()))
+        }
         Some(e) => (Some(e), None),
-        None => (
-            None,
-            Some(Notice {
-                text: "The original's EXIF couldn't be copied.".into(),
-                warning: true,
-            }),
-        ),
+        None => (None, Some("The original's EXIF couldn't be copied.".into())),
     }
 }
 

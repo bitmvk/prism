@@ -766,17 +766,6 @@ fn export_page(s: &State) -> Vec<El> {
             unavailable_row("setting-export-amount", "Sharpening amount", "Output sharpening is off.")
         }
     };
-    let reeditable = if fmt.reeditable() {
-        switch_row(
-            "setting-export-reeditable",
-            "Re-editable",
-            "The JPEG keeps your edits and the original, so Prism can open it again to keep editing. Files get about twice as large; a RAW original is linked, not copied.",
-            c.reeditable,
-            |s, on| apply_export(s, &|c| c.reeditable = on),
-        )
-    } else {
-        unavailable_row("setting-export-reeditable", "Re-editable", "Only JPEGs can be re-editable.")
-    };
     vec![
         note("Every export starts from these; the export panel changes only its own export. Library exports use them as they are."),
         section("Saving"),
@@ -804,11 +793,10 @@ fn export_page(s: &State) -> Vec<El> {
             switch_row(
                 "setting-export-location",
                 "Keep location",
-                "Keep the original's GPS position in the file. A re-editable export always carries its original unchanged, location included.",
+                "Keep the original's GPS position in the file.",
                 c.keep_location,
                 |s, on| apply_export(s, &|c| c.keep_location = on),
             ),
-            reeditable,
         ]),
     ]
 }

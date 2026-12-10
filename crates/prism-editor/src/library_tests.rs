@@ -2,7 +2,7 @@ use super::*;
 use crate::library::THUMB_BUCKETS;
 use crate::library_ui::{LibraryUi, Screen};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
-use crate::tests::{idle, settle, settle_still, tap, toast_text};
+use crate::tests::{idle, settle, tap, toast_text};
 use rune::{Env, Runtime};
 use std::sync::atomic::AtomicBool;
 
@@ -571,8 +571,7 @@ fn settings_change_and_are_kept() {
     assert_eq!(rt.state.lib.screen, Screen::Settings);
     tap(&mut rt, "settings-cat-export");
     choose(&mut rt, "setting-export-quality", "maximum");
-    assert!(!rt.state.settings.reeditable_export && !rt.state.settings.keep_location);
-    tap(&mut rt, "setting-export-reeditable");
+    assert!(!rt.state.settings.keep_location);
     tap(&mut rt, "setting-export-location");
     escape(&mut rt);
     tap(&mut rt, "settings-cat-general");
@@ -593,7 +592,7 @@ fn settings_change_and_are_kept() {
     assert_eq!(st.export_quality, crate::export::ExportQuality::Maximum);
     assert_eq!(st.photo_drag, settings::PhotoDrag::AdjustWhenNotZoomed);
     assert!(!st.raw_vignette_correction);
-    assert!(st.reeditable_export && st.keep_location);
+    assert!(st.keep_location);
     assert_eq!(
         &app_data::AppData::load(Some(&dir)).settings(),
         st,
@@ -934,9 +933,6 @@ fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
     }
     panic!("timed out waiting for {what}");
 }
-
-#[path = "nd_export_tests.rs"]
-mod nd_export_tests;
 
 fn thumb_size(rt: &Rt, key: &str) -> Option<(u32, u32)> {
     rt.state.lib_thumb_key(key)?.with_rgba(|w, h, _| (w, h))
@@ -1291,7 +1287,6 @@ fn settings_hold_the_export_defaults() {
     );
     assert!(st.keep_location);
     assert_eq!(st.export_location, ExportLocation::PrismAlbum);
-    assert!(has(&rt, "setting-export-reeditable-na"));
 }
 
 #[test]

@@ -667,16 +667,6 @@ impl Library {
         last != opened.0
     }
 
-    pub(crate) fn set_key(&mut self, id: u64, key: String) {
-        let Some(&at) = self.by_id.get(&id) else {
-            return;
-        };
-        if self.photos[at].key.as_ref() != Some(&key) {
-            self.photos[at].key = Some(key);
-            self.save();
-        }
-    }
-
     pub(crate) fn store_for(&self, id: u64) -> Arc<dyn EditStore> {
         match self.get(id).and_then(|p| p.source.clone()) {
             Some(key) => Arc::new(EntryStore {
@@ -1398,7 +1388,7 @@ mod tests {
         let rec = record("photo-a");
         lib.note_opened(1, &rec.source.id, true);
         lib.save_record(1, &rec, 1);
-        lib.set_key(2, "photo-a".into());
+        lib.note_opened(2, &rec.source.id, false);
         lib.flush();
         let mut reset = lib.reset_edits(2);
         reset.sort();

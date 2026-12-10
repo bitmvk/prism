@@ -1,4 +1,4 @@
-use crate::nd_export::{EXIF_APP1_HEADER, jpeg_marker};
+use crate::jpeg::{EXIF_APP1_HEADER, marker as jpeg_marker};
 
 mod tag {
     pub const IMAGE_WIDTH: u16 = 0x0100;
@@ -220,18 +220,8 @@ fn webp_exif(file: &[u8]) -> Option<&[u8]> {
     None
 }
 
-pub(crate) fn has_gps(tiff: &[u8]) -> bool {
-    (|| {
-        let (t, first) = Tiff::new(tiff)?;
-        let (ifd0, _) = t.ifd(first)?;
-        let (gps, _) = t.ifd(t.pointer(&ifd0, tag::GPS_IFD)?)?;
-        Some(!gps.is_empty())
-    })()
-    .unwrap_or(false)
-}
-
 pub(crate) fn jpeg_exif(jpeg: &[u8]) -> Option<&[u8]> {
-    crate::nd_export::header_segments_before_sos(jpeg)
+    crate::jpeg::header_segments_before_sos(jpeg)
         .find(|s| s.marker == jpeg_marker::APP1_CODE && s.payload(jpeg).starts_with(EXIF_APP1_HEADER))
         .map(|s| &s.payload(jpeg)[EXIF_APP1_HEADER.len()..])
         .filter(|t| Tiff::new(t).is_some())
@@ -482,6 +472,16 @@ pub(crate) fn for_export(tiff: &[u8], width: u32, height: u32, keep_gps: bool) -
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    fn has_gps(tiff: &[u8]) -> bool {
+        (|| {
+            let (t, first) = Tiff::new(tiff)?;
+            let (ifd0, _) = t.ifd(first)?;
+            let (gps, _) = t.ifd(t.pointer(&ifd0, tag::GPS_IFD)?)?;
+            Some(!gps.is_empty())
+        })()
+        .unwrap_or(false)
+    }
 
     pub(crate) fn sample_tiff() -> Vec<u8> {
         let mut main: Fields = vec![

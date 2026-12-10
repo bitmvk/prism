@@ -1084,7 +1084,7 @@ impl State {
         self.name.clear();
         self.reset_view_state();
         self.has_preview = false;
-        self.original = None;
+        self.source_exif = None;
         self.open_key = None;
         self.export_panel = None;
         self.show_toast("GPU reset — reopen the photo", ToastKind::Error);
@@ -2144,15 +2144,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         match r {
             Ok(out) => {
                 let saved = format!("Exported {} to {}", out.name, out.location);
-                match out.notice {
-                    Some(n) => {
-                        let kind = if n.warning {
-                            ToastKind::Error
-                        } else {
-                            ToastKind::Info
-                        };
-                        s.show_toast(format!("{saved}. {}", n.text), kind)
-                    }
+                match out.warning {
+                    Some(w) => s.show_toast(format!("{saved}. {w}"), ToastKind::Error),
                     None => s.show_toast(saved, ToastKind::Info),
                 }
             }

@@ -658,12 +658,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }));
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
@@ -873,12 +868,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
             open_gen: s.open_gen.load(Ordering::SeqCst),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
-            original: Arc::new(crate::nd_export::Original::new(
-                SourceId("test-key".into()),
-                &[],
-                None,
-            )),
-            notice: None,
+            source_exif: None,
         }))
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
