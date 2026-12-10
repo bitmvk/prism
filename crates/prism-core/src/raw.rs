@@ -105,15 +105,13 @@ pub(crate) fn embedded_preview_at_least(
         };
         let long = |img: &image::DynamicImage| img.width().max(img.height());
         let jpegs = embedded_jpegs(&bytes);
-        let smallest_big_enough_jpeg_trying_the_next_when_one_fails = jpegs
+        let mut best = jpegs
             .iter()
             .filter(|j| j.long >= min_px)
             .find_map(|j| decode_jpeg_at_least(&bytes[j.start..], min_px));
-        let mut best = smallest_big_enough_jpeg_trying_the_next_when_one_fails;
         if best.is_none() {
-            let rawlers_kinds_smallest_first_stopping_at_the_first_big_enough = 0..3;
             let params = RawDecodeParams::default();
-            for kind in rawlers_kinds_smallest_first_stopping_at_the_first_big_enough {
+            for kind in 0..3 {
                 let img = match kind {
                     0 => decoder.thumbnail_image(&src, &params),
                     1 => decoder.preview_image(&src, &params),
@@ -126,10 +124,10 @@ pub(crate) fn embedded_preview_at_least(
                     continue;
                 }
                 if long(&img) >= min_px {
-                    let kinds_are_not_always_ordered_by_size_so_keep_the_smaller = best
+                    if best
                         .as_ref()
-                        .is_none_or(|b| long(b) < min_px || long(&img) < long(b));
-                    if kinds_are_not_always_ordered_by_size_so_keep_the_smaller {
+                        .is_none_or(|b| long(b) < min_px || long(&img) < long(b))
+                    {
                         best = Some(img);
                     }
                     break;
@@ -140,8 +138,7 @@ pub(crate) fn embedded_preview_at_least(
             }
         }
         let best_long = best.as_ref().map_or(0, long);
-        let rawlers_best_is_too_small_so_try_a_larger_jpeg = best_long < min_px;
-        if rawlers_best_is_too_small_so_try_a_larger_jpeg
+        if best_long < min_px
             && let Some(img) = jpegs
                 .iter()
                 .rev()
@@ -205,16 +202,12 @@ fn decode_jpeg_at_least(b: &[u8], min_px: u32) -> Option<image::DynamicImage> {
     JPEG_DECODES.with(|n| n.set(n.get() + 1));
     let scaled = || {
         let mut d = jpeg_decoder::Decoder::new(b);
-        const IMAGE_CRATE_DEFAULT_LIMIT_SO_A_FALSE_HEADER_CANNOT_ASK_FOR_GIGABYTES: usize =
-            512 << 20;
-        d.set_max_decoding_buffer_size(
-            IMAGE_CRATE_DEFAULT_LIMIT_SO_A_FALSE_HEADER_CANNOT_ASK_FOR_GIGABYTES,
-        );
+        const MAX_DECODING_BUFFER_BYTES: usize = 512 << 20;
+        d.set_max_decoding_buffer_size(MAX_DECODING_BUFFER_BYTES);
         d.read_info().ok()?;
         let info = d.info()?;
         let (w, h) = (info.width as u32, info.height as u32);
-        let aspect_kept_and_decoder_picks_smallest_scale_at_least_it = |v: u32| (v as u64 * min_px as u64).div_ceil(w.max(h) as u64) as u32;
-        let fit = aspect_kept_and_decoder_picks_smallest_scale_at_least_it;
+        let fit = |v: u32| (v as u64 * min_px as u64).div_ceil(w.max(h) as u64) as u32;
         let (rw, rh) = (fit(w).clamp(1, w), fit(h).clamp(1, h));
         let (w, h) = d.scale(rw as u16, rh as u16).ok()?;
         let px = d.decode().ok()?;
@@ -309,9 +302,9 @@ pub(crate) fn quick_bin_factor(size: Size, period: u32) -> Option<u32> {
     while long.div_ceil(n + period) >= MIN_LONG && long.div_ceil(n) > QUICK_BIN_TARGET_LONG {
         n += period;
     }
-    const X_TRANS_MIN_LONG_SO_24_TO_50_MP_STILL_GET_A_FAST_PREVIEW: u32 = 800;
+    const X_TRANS_MIN_LONG: u32 = 800;
     let min_ok = if period > 2 {
-        X_TRANS_MIN_LONG_SO_24_TO_50_MP_STILL_GET_A_FAST_PREVIEW
+        X_TRANS_MIN_LONG
     } else {
         MIN_LONG
     };
@@ -334,11 +327,11 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
             let ph = cfa.height as usize;
             let data = &m.data;
             let mut out = vec![0.0f32; bw * bh];
-            let mut per_colour_offsets_in_one_period_for_the_exact_multiple_interior: [Vec<(usize, usize)>; 3] = Default::default();
+            let mut per_colour_offsets: [Vec<(usize, usize)>; 3] = Default::default();
             for dy in 0..ph {
                 for dx in 0..pw {
                     let c = cfa.color_at(dx as u32, dy as u32).min(2) as usize;
-                    per_colour_offsets_in_one_period_for_the_exact_multiple_interior[c].push((dx, dy));
+                    per_colour_offsets[c].push((dx, dy));
                 }
             }
             let cells_x = bin_u / pw;
@@ -353,7 +346,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
                     if y_in_bounds && (bx + 1) * bin_u <= sw {
                         let x0 = bx * bin_u;
                         let y0 = by * bin_u;
-                        let pts = &per_colour_offsets_in_one_period_for_the_exact_multiple_interior[target as usize];
+                        let pts = &per_colour_offsets[target as usize];
                         let mut sum = 0.0f32;
                         let cnt = (cells_y * cells_x * pts.len()) as f32;
                         for cy in 0..cells_y {
@@ -431,8 +424,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
         (Some(g), SourcePixels::Mosaic(m)) if binnable(g, &m.cfa) => Some(g.clone()),
         _ => None,
     };
-    let warps_in_frame_fractions_are_unchanged_by_binning = src.lens_warp.clone();
-    img.lens_warp = warps_in_frame_fractions_are_unchanged_by_binning;
+    img.lens_warp = src.lens_warp.clone();
     img.original = Some(Original::QuickProxy {
         bin: src.proxy_bin_factor().saturating_mul(bin.max(1)),
     });
@@ -498,12 +490,7 @@ fn decode_source(
     };
     let dev = Develop::new(&raw)?;
     let full_size = dev.size();
-    let cropped_frame_is_what_would_be_developed_to_full_f32 = full_size;
-    if !over_cap(
-        cropped_frame_is_what_would_be_developed_to_full_f32.w,
-        cropped_frame_is_what_would_be_developed_to_full_f32.h,
-        max_megapixels,
-    ) {
+    if !over_cap(full_size.w, full_size.h, max_megapixels) {
         let mut img = dev.source((&raw.data).into(), id, content_hash)?;
         attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, false);
         return Ok(Some(img));
@@ -538,14 +525,13 @@ fn attach_metadata(
         let meta = decoder.raw_metadata(src, &RawDecodeParams::default()).ok();
         let lens = meta.map(|m| {
             let exif = &m.exif;
-            let exif_lens_name_else_rawlers_lens_database = match (&exif.lens_model, &m.lens) {
+            let (lens_make, lens_model) = match (&exif.lens_model, &m.lens) {
                 (Some(model), _) if !model.trim().is_empty() => {
                     (exif.lens_make.clone().unwrap_or_default(), model.clone())
                 }
                 (_, Some(l)) => (l.lens_make.clone(), l.lens_model.clone()),
                 _ => (exif.lens_make.clone().unwrap_or_default(), String::new()),
             };
-            let (lens_make, lens_model) = exif_lens_name_else_rawlers_lens_database;
             let ratio = |r: &rawler::formats::tiff::Rational| {
                 (r.d != 0)
                     .then(|| r.n as f32 / r.d as f32)
@@ -553,14 +539,13 @@ fn attach_metadata(
             };
             let focal_length = exif.focal_length.as_ref().and_then(ratio);
             let f_number = exif.fnumber.as_ref().and_then(ratio).or_else(|| {
-                let f_number_from_apex_aperture_value = |av: f32| 2f32.powf(av / 2.0);
+                let apex_to_f_number = |av: f32| 2f32.powf(av / 2.0);
                 exif.aperture_value
                     .as_ref()
                     .and_then(ratio)
-                    .map(f_number_from_apex_aperture_value)
+                    .map(apex_to_f_number)
             });
-            let exif_ifd_or_root_ifd_where_some_dngs_keep_exif = [&exif_ifd, &root_ifd];
-            let f35 = exif_ifd_or_root_ifd_where_some_dngs_keep_exif
+            let f35 = [&exif_ifd, &root_ifd]
                 .into_iter()
                 .flatten()
                 .find_map(|i| i.get_entry(ExifTag::FocalLengthIn35mmFormat))
@@ -576,9 +561,7 @@ fn attach_metadata(
                 crop_factor: f35.zip(focal_length).map(|(e, f)| e / f),
             }
         });
-        let not_list_1_which_runs_before_linearization_and_black_subtraction =
-            [DngTag::OpcodeList2, DngTag::OpcodeList3];
-        let lists = not_list_1_which_runs_before_linearization_and_black_subtraction.map(|t| {
+        let lists = [DngTag::OpcodeList2, DngTag::OpcodeList3].map(|t| {
             dng_ifd
                 .as_ref()
                 .and_then(|i| i.get_entry(t))
@@ -589,10 +572,8 @@ fn attach_metadata(
         });
         let is_dng =
             dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG;
-        let dngs_may_hold_a_copied_maker_note_out_of_place = is_dng;
-        let vendor_tables_are_for_native_mosaic_raws =
-            !dngs_may_hold_a_copied_maker_note_out_of_place && dev.cfa.is_some();
-        let vendor_frame = vendor_tables_are_for_native_mosaic_raws.then_some(crate::makernote::Frame {
+        let native_mosaic = !is_dng && dev.cfa.is_some();
+        let vendor_frame = native_mosaic.then_some(crate::makernote::Frame {
             sensor: [raw.width as u32, raw.height as u32],
             crop_origin: [dev.x0 as u32, dev.y0 as u32],
             crop: [dev.w as u32, dev.h as u32],
@@ -647,15 +628,15 @@ fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Optio
     let color = |x: u32, y: u32| {
         flat[((dev.y0 + y as usize) % ph) * pw + (dev.x0 + x as usize) % pw].min(2)
     };
-    let lists_2_and_3_apply_to_the_active_area = raw
+    let active_area = raw
         .active_area
         .map(|r| [r.p.x, r.p.y, r.d.w, r.d.h])
         .unwrap_or([0, 0, raw.width, raw.height]);
     let layouts: Vec<(Stage, Layout, Vec<crate::dng::OpcodeGainMap>)> = lists
         .iter()
         .zip([
-            (Stage::Cfa, lists_2_and_3_apply_to_the_active_area),
-            (Stage::Rgb, lists_2_and_3_apply_to_the_active_area),
+            (Stage::Cfa, active_area),
+            (Stage::Rgb, active_area),
         ])
         .filter_map(|(list, (stage, [sx, sy, sw, sh]))| {
             let maps = crate::dng::parse_gain_maps(list.as_deref()?);
@@ -696,8 +677,7 @@ fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
 fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
     let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut raw = rawler::decode(src, &RawDecodeParams::default())?;
-        let rawler_sets_orientation_for_dng_only_so_others_take_exif = rawler::get_decoder(src);
-        if let Ok(decoder) = rawler_sets_orientation_for_dng_only_so_others_take_exif
+        if let Ok(decoder) = rawler::get_decoder(src)
             && let Some(o) = file_orientation(decoder.as_ref(), src, Some(raw.orientation))
         {
             raw.orientation = o;
@@ -906,8 +886,7 @@ impl Develop {
     fn new(raw: &RawImage) -> Result<Self, IoError> {
         let fail = |m: String| IoError::Decode(m);
         let (fw, cpp) = (raw.width, raw.cpp);
-        let recommended_crop_else_unmasked_active_area = raw.crop_area.or(raw.active_area);
-        let (x0, y0, w, h) = match recommended_crop_else_unmasked_active_area {
+        let (x0, y0, w, h) = match raw.crop_area.or(raw.active_area) {
             Some(r) => (r.p.x, r.p.y, r.d.w, r.d.h),
             None => (0, 0, raw.width, raw.height),
         };
@@ -1164,14 +1143,14 @@ impl Develop {
                 for by in 0..bh {
                     let ys = cfa_window(by, bin, self.oh);
                     for bx in 0..bw {
-                        let proxy_keeps_the_pattern_so_average_this_sites_colour = cfa.color_at(bx as u32, by as u32);
+                        let site_colour = cfa.color_at(bx as u32, by as u32);
                         let mut sum = 0.0f32;
                         let mut cnt = 0u32;
                         for y in ys.clone() {
                             for x in cfa_window(bx, bin, self.ow) {
                                 let (sx, sy) = self.map(x, y);
                                 let c = self.color(sx, sy);
-                                if c == proxy_keeps_the_pattern_so_average_this_sites_colour {
+                                if c == site_colour {
                                     sum += self.sample(data, sx, sy, c as usize);
                                     cnt += 1;
                                 }

@@ -6,15 +6,13 @@ pub(crate) const SAMPLES: usize = 65;
 
 const LENS_CORRECTION_RATIO_RANGE: [f32; 2] = [0.5, 2.0];
 
-const IDENTITY_EPS_UNDER_0_05_PX_ON_100_MP: f32 = 5e-6;
+const IDENTITY_EPS: f32 = 5e-6;
 
 pub(crate) fn from_fn(
     centre_frame_fraction: [f32; 2],
     captured_over_corrected_radius: impl Fn(usize, f32) -> f64,
 ) -> Option<LensWarp> {
-    let centre = centre_frame_fraction;
-    let ratio = captured_over_corrected_radius;
-    if !centre
+    if !centre_frame_fraction
         .iter()
         .all(|c| c.is_finite() && (0.0..=1.0).contains(c))
     {
@@ -23,13 +21,12 @@ pub(crate) fn from_fn(
     let ratios = [0, 1, 2].map(|p| {
         (0..SAMPLES)
             .map(|i| {
-                let corrected_radius_1_at_farthest_corner = i as f32 / (SAMPLES - 1) as f32;
-                ratio(p, corrected_radius_1_at_farthest_corner) as f32
+                captured_over_corrected_radius(p, i as f32 / (SAMPLES - 1) as f32) as f32
             })
             .collect::<Vec<f32>>()
     });
     let w = LensWarp {
-        centre,
+        centre: centre_frame_fraction,
         captured_over_corrected_radius: ratios,
     };
     (plausible_lens_correction(&w) && !is_identity(&w)).then_some(w)
@@ -52,11 +49,10 @@ pub(crate) fn fill_frame(
         return None;
     }
     const STEPS: usize = 256;
-    let mut largest_edge_ratio_of_any_plane_so_none_reads_past_the_edge = f64::MIN;
+    let mut s = f64::MIN;
     let mut at = |r: f64| {
         for p in 0..3 {
-            largest_edge_ratio_of_any_plane_so_none_reads_past_the_edge =
-                largest_edge_ratio_of_any_plane_so_none_reads_past_the_edge.max(ratio(p, r));
+            s = s.max(ratio(p, r));
         }
     };
     for e in 0..4 {
@@ -69,20 +65,18 @@ pub(crate) fn fill_frame(
         for i in 0..=STEPS {
             at(lo + (hi - lo) * i as f64 / STEPS as f64);
         }
-        let table_is_linear_between_its_radii_so_its_edge_maximum_is_at_one = 0..SAMPLES;
-        for j in table_is_linear_between_its_radii_so_its_edge_maximum_is_at_one {
+        for j in 0..SAMPLES {
             let r = j as f64 / (SAMPLES - 1) as f64;
             if (lo..=hi).contains(&r) {
                 at(r);
             }
         }
     }
-    let s = largest_edge_ratio_of_any_plane_so_none_reads_past_the_edge;
     if !(s.is_finite() && s > 0.0) {
         return None;
     }
-    const MARGIN_SO_F32_TABLE_ROUNDING_KEEPS_THE_EDGE_INSIDE: f64 = 1.0 + 1e-6;
-    let s = s * MARGIN_SO_F32_TABLE_ROUNDING_KEEPS_THE_EDGE_INSIDE;
+    const F32_ROUNDING_MARGIN: f64 = 1.0 + 1e-6;
+    let s = s * F32_ROUNDING_MARGIN;
     from_fn(centre, |p, r| ratio(p, r as f64) / s)
 }
 
@@ -90,20 +84,20 @@ fn plausible_lens_correction(w: &LensWarp) -> bool {
     w.captured_over_corrected_radius.iter().all(|t| {
         let n = t.len();
         let [lo, hi] = LENS_CORRECTION_RATIO_RANGE;
-        let captured_radius_grows_so_the_warp_does_not_fold_over = (1..n).all(|i| {
+        let captured_radius_grows = (1..n).all(|i| {
             let captured_radius = |j: usize| j as f32 / (n - 1) as f32 * t[j];
             captured_radius(i) > captured_radius(i - 1)
         });
         n >= 2
             && t.iter().all(|k| k.is_finite() && (lo..=hi).contains(k))
-            && captured_radius_grows_so_the_warp_does_not_fold_over
+            && captured_radius_grows
     })
 }
 
 fn is_identity(w: &LensWarp) -> bool {
     w.captured_over_corrected_radius
         .iter()
-        .all(|t| t.iter().all(|k| (k - 1.0).abs() < IDENTITY_EPS_UNDER_0_05_PX_ON_100_MP))
+        .all(|t| t.iter().all(|k| (k - 1.0).abs() < IDENTITY_EPS))
 }
 
 pub(crate) fn select(w: &Arc<LensWarp>, parts: LensWarpParts) -> Option<Arc<LensWarp>> {
@@ -111,8 +105,7 @@ pub(crate) fn select(w: &Arc<LensWarp>, parts: LensWarpParts) -> Option<Arc<Lens
         (true, true) => Some(w.clone()),
         (false, false) => None,
         (true, false) => {
-            let every_plane_follows_green = w.captured_over_corrected_radius[1].clone();
-            let g = every_plane_follows_green;
+            let g = w.captured_over_corrected_radius[1].clone();
             let out = LensWarp {
                 centre: w.centre,
                 captured_over_corrected_radius: [g.clone(), g.clone(), g],
@@ -120,11 +113,10 @@ pub(crate) fn select(w: &Arc<LensWarp>, parts: LensWarpParts) -> Option<Arc<Lens
             (!is_identity(&out)).then(|| Arc::new(out))
         }
         (false, true) => {
-            let plane_over_green_at_uncorrected_radius = |p: usize, y: f32| -> f64 {
+            let ca = |p: usize, y: f32| -> f64 {
                 let r = corrected_radius_where_green_was_captured_at(w, y);
                 (w.ratio(p, r) / w.ratio(1, r)) as f64
             };
-            let ca = plane_over_green_at_uncorrected_radius;
             let out = LensWarp {
                 centre: w.centre,
                 captured_over_corrected_radius: [0, 1, 2].map(|p| {

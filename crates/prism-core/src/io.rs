@@ -390,9 +390,9 @@ impl SourceImage {
             }
         };
         let content_hash = hash_bytes(&bytes);
-        let raw_first_since_the_image_crate_misreads_tiff_based_raws_as_their_thumbnail =
-            crate::raw::decode_with_limit(id.clone(), content_hash, bytes.clone(), max_megapixels)?;
-        if let Some(img) = raw_first_since_the_image_crate_misreads_tiff_based_raws_as_their_thumbnail {
+        if let Some(img) =
+            crate::raw::decode_with_limit(id.clone(), content_hash, bytes.clone(), max_megapixels)?
+        {
             return Ok(img);
         }
         let reader = image::ImageReader::new(Cursor::new(bytes.as_slice()))
@@ -405,12 +405,12 @@ impl SourceImage {
         let (width, height) = dec.dimensions();
         check_megapixels(width, height, max_megapixels)?;
         let icc = dec.icc_profile().ok().flatten();
-        let exif_rotation_phone_jpegs_store = dec
+        let exif_orientation = dec
             .orientation()
             .unwrap_or(image::metadata::Orientation::NoTransforms);
         let mut img =
             image::DynamicImage::from_decoder(dec).map_err(|e| IoError::Decode(e.to_string()))?;
-        img.apply_orientation(exif_rotation_phone_jpegs_store);
+        img.apply_orientation(exif_orientation);
         let space = if format == Some(image::ImageFormat::OpenExr) {
             ColorSpace::builtin("linear-srgb").unwrap()
         } else {

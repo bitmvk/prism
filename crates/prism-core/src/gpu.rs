@@ -49,9 +49,9 @@ pub struct GpuContext {
 impl GpuContext {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let log_errors_outside_engine_scopes_instead_of_wgpu_default_panic =
-            Arc::new(|e: wgpu::Error| eprintln!("prism: uncaptured GPU error: {e}"));
-        device.on_uncaptured_error(log_errors_outside_engine_scopes_instead_of_wgpu_default_panic);
+        device.on_uncaptured_error(Arc::new(|e: wgpu::Error| {
+            eprintln!("prism: uncaptured GPU error: {e}")
+        }));
         let flag = lost.clone();
         device.set_device_lost_callback(move |_reason, msg| {
             eprintln!("prism: GPU device lost: {msg}");
@@ -65,12 +65,10 @@ impl GpuContext {
     }
 
     pub fn shared(device: wgpu::Device, queue: wgpu::Queue) -> Self {
-        let owner_keeps_its_callbacks_and_calls_mark_lost =
-            Arc::new(std::sync::atomic::AtomicBool::new(false));
         Self {
             device,
             queue,
-            device_lost: owner_keeps_its_callbacks_and_calls_mark_lost,
+            device_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -91,12 +89,11 @@ impl GpuContext {
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let result = f();
         let mut captured = None;
-        let scopes_popped_in_reverse_creation_order = [
+        for (kind, guard) in [
             ("internal", internal),
             ("out-of-memory", oom),
             ("validation", validation),
-        ];
-        for (kind, guard) in scopes_popped_in_reverse_creation_order {
+        ] {
             if let Some(e) = pollster::block_on(guard.pop()) {
                 captured.get_or_insert(format!("{kind}: {e}"));
             }
@@ -115,9 +112,7 @@ impl GpuContext {
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
         #[cfg(target_os = "android")]
         {
-            let only_backend_with_reliable_compute_and_storage_textures_on_android =
-                wgpu::Backends::VULKAN;
-            desc.backends = only_backend_with_reliable_compute_and_storage_textures_on_android;
+            desc.backends = wgpu::Backends::VULKAN;
         }
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -136,10 +131,9 @@ impl GpuContext {
                 GpuError::Adapter(e.to_string())
             }
         })?;
-        let adapter_limits_since_phones_miss_some_desktop_defaults = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("prism"),
-            required_limits: adapter_limits_since_phones_miss_some_desktop_defaults,
+            required_limits: adapter.limits(),
             ..Default::default()
         }))
         .map_err(|e| GpuError::Device(e.to_string()))?;
@@ -239,7 +233,7 @@ impl Img {
                     depth_or_array_layers: 1,
                 },
             );
-            flush_band_to_bound_staging_memory(gpu);
+            gpu.queue.submit([]);
             y0 += rows;
         }
         img
@@ -250,14 +244,10 @@ impl Img {
     }
 }
 
-const STAGING_CHUNK_BYTES_WELL_UNDER_256MB_MAX_BUFFER_SIZE: u64 = 32 << 20;
-
-fn flush_band_to_bound_staging_memory(gpu: &GpuContext) {
-    gpu.queue.submit([]);
-}
+const STAGING_CHUNK_BYTES: u64 = 32 << 20;
 
 fn chunk_rows(row_bytes: u64) -> u32 {
-    (STAGING_CHUNK_BYTES_WELL_UNDER_256MB_MAX_BUFFER_SIZE / row_bytes.max(1)).max(1) as u32
+    (STAGING_CHUNK_BYTES / row_bytes.max(1)).max(1) as u32
 }
 
 pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4]>, GpuError> {
@@ -437,7 +427,7 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn core_group0_layout_entries_shared_by_every_unit() -> Vec<wgpu::BindGroupLayoutEntry> {
+fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     let mut e: Vec<_> = [Bind::Uniform, Bind::Texture, Bind::Texture]
         .iter()
         .enumerate()
@@ -454,8 +444,7 @@ fn core_group0_layout_entries_shared_by_every_unit() -> Vec<wgpu::BindGroupLayou
         count: None,
     });
     e.push(entry(4, &Bind::StorageRead));
-    let probe_data_as_texture_since_mobile_storage_buffers_are_scarce = Bind::Texture;
-    e.push(entry(5, &probe_data_as_texture_since_mobile_storage_buffers_are_scarce));
+    e.push(entry(5, &Bind::Texture));
     e
 }
 
@@ -494,7 +483,7 @@ impl PipelineCache {
             .enumerate()
             .map(|(i, b)| entry(i as u32, b))
             .collect();
-        let layouts = [mk(&core_group0_layout_entries_shared_by_every_unit()), mk(&g1), mk(&g2)];
+        let layouts = [mk(&core_group0_layout_entries()), mk(&g1), mk(&g2)];
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],

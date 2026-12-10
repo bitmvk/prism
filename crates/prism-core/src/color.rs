@@ -220,12 +220,12 @@ impl TransferFn {
                 }
             }
             TransferFn::Parametric(_) | TransferFn::Table(_) => {
-                self.encode_monotone_without_closed_form_inverse_by_bisecting_decode(l)
+                self.encode_by_bisecting_decode(l)
             }
         }
     }
 
-    fn encode_monotone_without_closed_form_inverse_by_bisecting_decode(&self, l: f64) -> f64 {
+    fn encode_by_bisecting_decode(&self, l: f64) -> f64 {
         let (mut lo, mut hi) = (0.0f64, 1.0f64);
         if l <= self.decode(0.0) {
             return 0.0;
@@ -320,7 +320,7 @@ impl ColorSpace {
 const LOCUS_KELVIN_DOMAIN: (f64, f64) = (1667.0, 50000.0);
 
 pub fn cct_to_xy(kelvin: f64, tint_1e4_duv_toward_magenta: f64) -> Chromaticity {
-    let planck_in_domain_or_one_tangent_step_past_its_top = |t: f64| {
+    let planck = |t: f64| {
         let x = if t <= 4000.0 {
             -0.266_123_9e9 / t.powi(3) - 0.234_358_9e6 / t.powi(2) + 0.877_695_6e3 / t + 0.179_910
         } else {
@@ -339,14 +339,12 @@ pub fn cct_to_xy(kelvin: f64, tint_1e4_duv_toward_magenta: f64) -> Chromaticity 
         let d = -2.0 * x + 12.0 * y + 3.0;
         (4.0 * x / d, 6.0 * y / d)
     };
-    let planck = planck_in_domain_or_one_tangent_step_past_its_top;
     let kelvin = kelvin.clamp(LOCUS_KELVIN_DOMAIN.0, LOCUS_KELVIN_DOMAIN.1);
     let (u, v) = to_uv(planck(kelvin));
-    let (u2, v2) = to_uv(planck(kelvin * TANGENT_STEP_RELATIVE_SINCE_A_FIXED_ONE_IS_LOST_IN_F32));
+    let (u2, v2) = to_uv(planck(kelvin * TANGENT_STEP_KELVIN_RATIO));
     let (du, dv) = (u2 - u, v2 - v);
     let len = (du * du + dv * dv).sqrt().max(1e-12);
-    let tangent_toward_higher_kelvin_so_this_normal_points_to_magenta = (-dv / len, du / len);
-    let (nu, nv) = tangent_toward_higher_kelvin_so_this_normal_points_to_magenta;
+    let (nu, nv) = (-dv / len, du / len);
     let shift = tint_1e4_duv_toward_magenta * LOCUS_TINT_UNIT_DUV;
     let (u, v) = (u + nu * shift, v + nv * shift);
     let d = 2.0 * u - 8.0 * v + 4.0;
@@ -361,7 +359,7 @@ pub struct Cct {
 
 const LOCUS_TINT_UNITS_PER_LIGHTROOM_TINT: f64 = -1.0 / 0.3;
 const LOCUS_TINT_UNIT_DUV: f64 = 1e-4;
-const TANGENT_STEP_RELATIVE_SINCE_A_FIXED_ONE_IS_LOST_IN_F32: f64 = 1.002;
+const TANGENT_STEP_KELVIN_RATIO: f64 = 1.002;
 
 impl Cct {
     pub const NEUTRAL: Cct = Cct {
@@ -397,7 +395,7 @@ impl Cct {
         if !target.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let along_and_magenta_side_locus_tint_from_locus_at = |t: f64| {
+        let offset = |t: f64| {
             let (a, b) = (uv(cct_to_xy(t, 0.0)), uv(cct_to_xy(t, 1.0)));
             let n = [(b[0] - a[0]) / LOCUS_TINT_UNIT_DUV, (b[1] - a[1]) / LOCUS_TINT_UNIT_DUV];
             let d = [target[0] - a[0], target[1] - a[1]];
@@ -406,7 +404,6 @@ impl Cct {
                 (d[0] * n[0] + d[1] * n[1]) / LOCUS_TINT_UNIT_DUV,
             )
         };
-        let offset = along_and_magenta_side_locus_tint_from_locus_at;
         let (mut lo, mut hi) = kelvin;
         for _ in 0..60 {
             let mid = (lo + hi) * 0.5;

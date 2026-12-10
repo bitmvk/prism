@@ -10,8 +10,8 @@ const SONY_CA_SCALE: f64 = 1.0 / 2097152.0;
 const FUJI_KNOTS: usize = 9;
 const FUJI_GEOMETRIC_DISTORTION_PARAMS: u16 = 0xf00b;
 const FUJI_CHROMATIC_ABERRATION_PARAMS: u16 = 0xf00f;
-const FUJI_DISTORTION_LEN_SCALE_RADII_PERCENTAGES: usize = 1 + 2 * FUJI_KNOTS;
-const FUJI_CA_LEN_SCALE_RADII_RED_BLUE_SCALE: usize = 2 + 3 * FUJI_KNOTS;
+const FUJI_DISTORTION_LEN: usize = 1 + 2 * FUJI_KNOTS;
+const FUJI_CA_LEN: usize = 2 + 3 * FUJI_KNOTS;
 
 pub(crate) fn lens_warp(bytes: &[u8], frame: &Frame) -> Option<LensWarp> {
     let model = if bytes.starts_with(b"FUJIFILM") {
@@ -85,15 +85,15 @@ fn sony(bytes: &[u8]) -> Option<Model> {
     if !make.trim_matches(['\0', ' ']).eq_ignore_ascii_case("SONY") {
         return None;
     }
-    let table_used_whatever_the_in_camera_setting = |params: ExifTag, planes: usize| {
+    let table = |params: ExifTag, planes: usize| {
         let ifd = tiff.find_first_ifd_with_tag(params)?;
         sony_knots(ifd.get_entry(params)?, planes)
     };
-    let distortion = table_used_whatever_the_in_camera_setting(ExifTag::DistortionCorrParams, 1).map(|mut k| {
+    let distortion = table(ExifTag::DistortionCorrParams, 1).map(|mut k| {
         let k = k.remove(0);
         Curve::CatmullRomClampedEquallySpaced(k.iter().map(|v| v * SONY_DISTORTION_SCALE).collect())
     });
-    let ca = table_used_whatever_the_in_camera_setting(ExifTag::ChromaticAberrationCorrParams, 2).and_then(|k| {
+    let ca = table(ExifTag::ChromaticAberrationCorrParams, 2).and_then(|k| {
         let curves = k
             .into_iter()
             .map(|k| Curve::CatmullRomClampedEquallySpaced(k.iter().map(|v| v * SONY_CA_SCALE).collect()));
@@ -132,7 +132,7 @@ fn fuji(bytes: &[u8], frame: &Frame) -> Option<Model> {
     let distortion = fuji_table(
         &ifd,
         FUJI_GEOMETRIC_DISTORTION_PARAMS,
-        FUJI_DISTORTION_LEN_SCALE_RADII_PERCENTAGES,
+        FUJI_DISTORTION_LEN,
         half_diag,
     )
     .map(|(r2, v)| Curve::LinearInRSquaredExtrapolated {
@@ -142,7 +142,7 @@ fn fuji(bytes: &[u8], frame: &Frame) -> Option<Model> {
     let ca = fuji_table(
         &ifd,
         FUJI_CHROMATIC_ABERRATION_PARAMS,
-        FUJI_CA_LEN_SCALE_RADII_RED_BLUE_SCALE,
+        FUJI_CA_LEN,
         half_diag,
     )
     .map(|(r2, v)| {
@@ -177,9 +177,9 @@ fn fuji_table(ifd: &IFD, tag: u16, len: usize, half_diag: f64) -> Option<(Vec<f6
     if values.iter().any(|v| !v.is_finite()) {
         return None;
     }
-    let scale_is_half_diagonal_over_9_so_another_frames_table_never_matches =
+    let scale_matches_frame =
         (values[0] * FUJI_KNOTS as f64 - half_diag).abs() <= half_diag * 0.005;
-    if !scale_is_half_diagonal_over_9_so_another_frames_table_never_matches {
+    if !scale_matches_frame {
         return None;
     }
     let radii = &values[1..=FUJI_KNOTS];
@@ -305,13 +305,11 @@ mod tests {
         let file = sony_file((17, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (1, &SONY_CA), b"SONY", true);
         let w = lens_warp(&file, &frame(9504, 6336)).expect("sony warp");
         assert_eq!(w.centre, [0.5, 0.5]);
-        let green_at_knot_i_over_15 = |i: usize| 1.0 + SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM[1 + i] as f64 / 16384.0;
-        let g = green_at_knot_i_over_15;
+        let g = |i: usize| 1.0 + SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM[1 + i] as f64 / 16384.0;
         let rel = w.ratio(1, 1.0) as f64 / w.ratio(1, 0.0) as f64;
         assert!((rel - g(15) / g(0)).abs() < 1e-5, "{rel}");
         assert_fills(&w, [9504.0, 6336.0]);
-        let red_scales_green_by_1_plus_knot_over_2_21 = 1.0 + 1664.0 / 2097152.0;
-        let red = red_scales_green_by_1_plus_knot_over_2_21;
+        let red = 1.0 + 1664.0 / 2097152.0;
         let blue = 1.0 - 640.0 / 2097152.0;
         assert!((w.ratio(0, 1.0) / w.ratio(1, 1.0) - red as f32).abs() < 1e-6);
         assert!((w.ratio(2, 1.0) / w.ratio(1, 1.0) - blue as f32).abs() < 1e-6);
@@ -327,11 +325,11 @@ mod tests {
             &f,
         )
         .expect("both");
-        let compensation_off_in_camera_still_applies_both_tables = lens_warp(
+        let off_in_camera = lens_warp(
             &sony_file((0, &SONY_DISTORTION_ILCE_7RM4_FE_24_70_F4_AT_25MM), (0, &SONY_CA), b"SONY", true),
             &f,
         );
-        assert_eq!(compensation_off_in_camera_still_applies_both_tables.as_ref(), Some(&both));
+        assert_eq!(off_in_camera.as_ref(), Some(&both));
         let w = lens_warp(&sony_file((0, &[]), (0, &SONY_CA), b"SONY", true), &f).expect("ca");
         assert!(
             (w.ratio(1, 0.7) - w.ratio(1, 0.0)).abs() < 1e-6,
@@ -440,7 +438,7 @@ mod tests {
         let w = lens_warp(&raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160(), true), &f).expect("fuji warp");
         assert_fills(&w, [6240.0, 4160.0]);
         let nearest = 4160.0 / 6240f32.hypot(4160.0);
-        let green_1_plus_d_over_100_with_d_linear_in_r2 = |r2: f64| {
+        let green_ratio = |r2: f64| {
             let k: Vec<f64> = (1..=9).map(|k| k as f64 / 8.0).collect();
             let d = [
                 -1.17252, -2.35466, -3.45811, -4.43468, -5.27472, -5.91879, -6.32837, -6.42635,
@@ -451,8 +449,8 @@ mod tests {
         };
         let rel = w.ratio(1, 1.0) as f64 / w.ratio(1, nearest) as f64;
         assert!(
-            (rel - green_1_plus_d_over_100_with_d_linear_in_r2(1.0)
-                / green_1_plus_d_over_100_with_d_linear_in_r2((nearest as f64).powi(2)))
+            (rel - green_ratio(1.0)
+                / green_ratio((nearest as f64).powi(2)))
             .abs()
                 < 1e-4,
             "{rel}"
@@ -481,8 +479,7 @@ mod tests {
         assert!(lens_warp(&raf(&short, true), &f).is_none());
         let mut file = raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160()[..1], true);
         let n = file.len();
-        let last_rationals_denominator = n - 4..;
-        file[last_rationals_denominator].copy_from_slice(&[0; 4]);
+        file[n - 4..].copy_from_slice(&[0; 4]);
         assert!(lens_warp(&file, &f).is_none());
         let file = raf(&fuji_tables_x_t4_xf16_55_at_16mm_6240x4160(), true);
         for cut in 0..file.len() {

@@ -188,10 +188,6 @@ pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
 }
 
 pub fn solve_inverse(f: &dyn Fn(Pt) -> Pt, target: Pt) -> Pt {
-    newton_with_finite_difference_jacobian(f, target)
-}
-
-fn newton_with_finite_difference_jacobian(f: &dyn Fn(Pt) -> Pt, target: Pt) -> Pt {
     const MAX_ITERATIONS: usize = 32;
     const CONVERGED_ERROR: f32 = 1e-7;
     const FINITE_DIFFERENCE_STEP: f32 = 1e-4;

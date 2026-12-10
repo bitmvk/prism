@@ -151,9 +151,9 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
         src.push_str(&format!("\n{block}\n"));
         g1.extend(binds);
     }
-    let mut inverse_maps_last_tool_first = String::new();
+    let mut inverse_maps = String::new();
     for i in (0..tools.len()).rev() {
-        inverse_maps_last_tool_first.push_str(&format!(
+        inverse_maps.push_str(&format!(
             "    q = t{i}_inverse(q, PixelCtx(q, px, core_globals.scale, t{i}_params.core_frame), t{i}_params);\n\
              \x20   inside = inside && all(q >= vec2f(0.0)) && all(q <= t{i}_params.core_frame);\n"
         ));
@@ -164,11 +164,9 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
          \x20   let dims = textureDimensions(core_out);\n\
          \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
          \x20   let px = vec2i(id.xy);\n\
-         \x20   let pos_clamped_so_padding_replicates_the_frame_edge = min(core_px_to_pos(vec2f(px) + 0.5), core_globals.frame - vec2f(1e-6));\n\
-         \x20   var q = pos_clamped_so_padding_replicates_the_frame_edge;\n\
-         \x20   var inside = true;\n{inverse_maps_last_tool_first}\
-         \x20   let uncovered_by_any_input_is_opaque_white = vec4f(1.0);\n\
-         \x20   var c = uncovered_by_any_input_is_opaque_white;\n\
+         \x20   var q = min(core_px_to_pos(vec2f(px) + 0.5), core_globals.frame - vec2f(1e-6));\n\
+         \x20   var inside = true;\n{inverse_maps}\
+         \x20   var c = vec4f(1.0);\n\
          \x20   if (inside) {{\n\
          \x20       let t = q * core_globals.scale * core_globals.long_edge - vec2f(core_globals.input_origin) - 0.5;\n\
          \x20       c = core_sample_bicubic_texel(core_input, t);\n\

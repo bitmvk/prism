@@ -102,7 +102,7 @@ impl Registry {
         };
         check_schema(&def).map_err(invalid)?;
         check_kind(&def).map_err(invalid)?;
-        for unit in self.units_as_the_executor_builds_them(&def)? {
+        for unit in self.build_units(&def)? {
             let n: u32 = unit.workgroup.iter().product();
             if n > self.limits.max_workgroup_invocations {
                 return Err(RegisterError::Limits {
@@ -118,7 +118,7 @@ impl Registry {
         Ok(())
     }
 
-    fn units_as_the_executor_builds_them(&self, def: &ToolDef) -> Result<Vec<Unit>, RegisterError> {
+    fn build_units(&self, def: &ToolDef) -> Result<Vec<Unit>, RegisterError> {
         let shader = |pass: Option<&str>, e: crate::wgsl::ShaderError| RegisterError::Shader {
             tool: def.id.clone(),
             pass: pass.map(str::to_string),
@@ -194,9 +194,9 @@ const PIXEL_EXACT_SCALES_ON_8PX_ALIGNED_TILES: [f32; 4] = [1.0, 0.5, 0.25, 0.125
 
 fn reader_may_run_where_writer_skipped_without_fallback(writer: &Pass, reader: &Pass) -> bool {
     let writer_always_produces_output = writer.when.is_empty() || writer.fallback.is_some();
-    let reader_when_paths_are_a_subset_of_writer_when_paths = !reader.when.is_empty()
+    let reader_gated_within_writer = !reader.when.is_empty()
         && reader.when.iter().all(|path| writer.when.contains(path));
-    !writer_always_produces_output && !reader_when_paths_are_a_subset_of_writer_when_paths
+    !writer_always_produces_output && !reader_gated_within_writer
 }
 
 fn check_kind(def: &ToolDef) -> Result<(), String> {

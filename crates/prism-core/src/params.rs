@@ -76,7 +76,7 @@ impl Curve {
         }
         let x = if periodic { x.rem_euclid(1.0) } else { x };
         if periodic {
-            merge_seam_knots_at_0_and_1_into_one_angle_so_the_tangent_is_not_pinched(&mut pts);
+            merge_seam_knots(&mut pts);
             let (first, last) = (pts[0], pts[pts.len() - 1]);
             pts.insert(0, Pt::new(last.x - 1.0, last.y));
             pts.push(Pt::new(first.x + 1.0, first.y));
@@ -94,7 +94,7 @@ impl Curve {
     }
 }
 
-fn merge_seam_knots_at_0_and_1_into_one_angle_so_the_tangent_is_not_pinched(pts: &mut Vec<Pt>) {
+fn merge_seam_knots(pts: &mut Vec<Pt>) {
     let (first, last) = (pts[0], pts[pts.len() - 1]);
     if first.x.abs() <= 1e-5 && (last.x - 1.0).abs() <= 1e-5 {
         pts.pop();
@@ -462,8 +462,7 @@ impl Params {
         self.0.get(key)
     }
     pub fn get_at(&self, path: &str) -> Option<&ParamValue> {
-        let top_level_key_needs_no_parsed_path_allocation = !path.contains('.');
-        if top_level_key_needs_no_parsed_path_allocation {
+        if !path.contains('.') {
             return self.0.get(path);
         }
         self.at(&ParamPath::parse(path))

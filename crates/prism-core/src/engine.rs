@@ -219,7 +219,6 @@ pub(crate) const DEFAULT_UPLOAD_BUDGET: u64 = 128 << 20;
 pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
 const MASK_LAYER_BUDGET: u64 = 64 << 20;
 
-const TILES_DRAWN_ONE_BY_ONE_INTO_THE_SAME_TARGET: wgpu::LoadOp<wgpu::Color> = wgpu::LoadOp::Load;
 const DEFAULT_PROBE_BUDGET: u64 = 8 << 20;
 const DEFAULT_PROBE_STAT_BUDGET: u64 = 8 << 20;
 const PROBE_LONG_EDGE: f32 = 128.0;
@@ -296,8 +295,7 @@ impl BlobLookup for Lookup<'_> {
         let at = |i: usize| -> [f32; 3] {
             std::array::from_fn(|c| b.data.get(i * b.channels as usize + c))
         };
-        let trilinear_resample_to_core_lut_size = LUT_SIZE;
-        let m = trilinear_resample_to_core_lut_size;
+        let m = LUT_SIZE;
         let mut out = Vec::with_capacity(m * m * m);
         for bz in 0..m {
             for gy in 0..m {
@@ -481,8 +479,7 @@ impl Engine {
             .unwrap()
             .insert(id.clone(), img)
             .is_some();
-        let old_pixels_and_prefixes_unreachable_so_free_promptly = replaced;
-        if old_pixels_and_prefixes_unreachable_so_free_promptly {
+        if replaced {
             self.binned_sources.lock_ok().remove(&id);
             self.uploads
                 .lock()
@@ -511,8 +508,7 @@ impl Engine {
             .lock()
             .unwrap()
             .retain(|(source, _)| source != id);
-        let whole_cache_since_result_keys_hash_content_not_source_id = &self.cache;
-        whole_cache_since_result_keys_hash_content_not_source_id.lock_ok().clear();
+        self.cache.lock_ok().clear();
         self.mask_layers.lock_ok().clear();
         self.range_input_cache.lock_ok().clear();
         self.range_mask_cache.lock_ok().clear();
@@ -824,10 +820,9 @@ impl Engine {
             }
         }
         walk(&rec.stack, false, &mut issues, &check);
-        let max_since_blobs_become_textures_as_they_are = self.gpu.device.limits().max_texture_dimension_2d;
+        let max = self.gpu.device.limits().max_texture_dimension_2d;
         for (r, b) in &rec.blobs {
             let len = b.width as u64 * b.height as u64 * b.channels as u64;
-            let max = max_since_blobs_become_textures_as_they_are;
             let fits = (1..=max).contains(&b.width) && (1..=max).contains(&b.height);
             if !(1..=4).contains(&b.channels) || !fits || b.data.len() as u64 != len {
                 issues.push(err(
@@ -992,9 +987,7 @@ impl Engine {
         let start = source_frame(src.size);
         let mut ser = |plan: &mut Plan, inst: &Instance, frame: Frame, scale: f32| -> Result<()> {
             let def = self.def(inst)?;
-            let untouched_identity_reads_no_uniform_so_uploads_stay_small =
-                inst.enabled && inst.is_identity(&def);
-            if !untouched_identity_reads_no_uniform_so_uploads_stay_small {
+            if !(inst.enabled && inst.is_identity(&def)) {
                 let mut cx = SerializeCtx {
                     scale: src.scale_for_full_res_source_px(scale),
                     res: &mut plan.res,
@@ -1293,8 +1286,7 @@ impl Engine {
         for e in entries {
             match e {
                 StackEntry::Tool(inst) => {
-                    let disabled_is_skipped_before_its_stop_point_is_checked = !inst.enabled;
-                    if !disabled_is_skipped_before_its_stop_point_is_checked {
+                    if inst.enabled {
                         if stop == Some(Stop::Before(inst.id)) {
                             return Ok(true);
                         }
@@ -1320,8 +1312,8 @@ impl Engine {
                         if stop == Some(Stop::Before(ms.id)) || stop == Some(Stop::MaskOf(ms.id)) {
                             return Ok(true);
                         }
-                        let mut outer_stack_then_earlier_siblings_unmasked = prefix.clone();
-                        if self.collect_probes(rec, src, &ms.entries, &mut outer_stack_then_earlier_siblings_unmasked, stop, walk)? {
+                        let mut inner_prefix = prefix.clone();
+                        if self.collect_probes(rec, src, &ms.entries, &mut inner_prefix, stop, walk)? {
                             return Ok(true);
                         }
                         if stop == Some(Stop::After(ms.id)) {
@@ -1623,7 +1615,7 @@ impl Engine {
 
     #[cfg(feature = "test-util")]
     pub fn debug_stats(&self) -> DebugStats {
-        let proxy_bytes_outside_the_result_cache = self
+        let proxy_bytes = self
             .proxy
             .lock()
             .unwrap()
@@ -1637,7 +1629,7 @@ impl Engine {
             cache_bytes: cache.bytes(),
             upload_entries: uploads.len(),
             upload_bytes: uploads.bytes(),
-            proxy_bytes: proxy_bytes_outside_the_result_cache,
+            proxy_bytes,
             proxy_builds: self.proxy_builds.load(Ordering::Relaxed),
             probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
             range_inputs: self.range_inputs.load(Ordering::Relaxed),
@@ -2189,7 +2181,7 @@ impl Engine {
                 enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgb8)
                     .map_err(fail)?;
             }
-            _newer_formats_take_the_two_step_export_at_full_size => {
+            _ => {
                 let img = self.export_image_from(rec, src, fmt.depth(), ExportSize::Original, None)?;
                 let file = crate::export::encode(&img, fmt, None)?;
                 std::io::Write::write_all(out, &file).map_err(IoError::from)?;
@@ -2236,8 +2228,8 @@ impl Engine {
                 let mut s = 1.0;
                 if target < full {
                     s = target as f32 / full as f32;
-                    const CORRECTIONS_SINCE_THE_FRAME_ROUNDS_TO_WHOLE_PX: usize = 4;
-                    for _ in 0..CORRECTIONS_SINCE_THE_FRAME_ROUNDS_TO_WHOLE_PX {
+                    const MAX_SCALE_CORRECTIONS: usize = 4;
+                    for _ in 0..MAX_SCALE_CORRECTIONS {
                         let got = size_at(s)?.long_edge();
                         if got == target {
                             break;
@@ -2390,13 +2382,13 @@ impl Engine {
         let want =
             (def.callbacks.bake_size.as_ref()).map(|f| f(&target.params, &self.tool_data()).max(1));
         let long = self.source(rec)?.size.long_edge() as f32;
-        const RERENDER_WHEN_A_CROP_BELOW_LEFT_THE_FRAME_UNDER: f32 = 0.9;
+        const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
         let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
         let (frm, ex) = loop {
             let (frm, ex, _) = self.run_full(rec, scale, Some(stop))?;
             let got = frm.frame.px(ex.long_edge, scale).long_edge() as f32;
             match want {
-                Some(w) if scale < 1.0 && got < RERENDER_WHEN_A_CROP_BELOW_LEFT_THE_FRAME_UNDER * w as f32 => {
+                Some(w) if scale < 1.0 && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 => {
                     let next = (scale * w as f32 / got).min(1.0);
                     if next <= scale {
                         break (frm, ex);
@@ -2429,10 +2421,10 @@ impl Engine {
         if mask_index(&rec.stack, stack).is_none() {
             return Err(EngineError::UnknownInstance(stack));
         }
-        let mut upto_so_the_mask_is_in_the_stacks_own_input_frame = rec.clone();
-        upto_so_the_mask_is_in_the_stacks_own_input_frame.stack = through_mask(&rec.stack, stack);
+        let mut upto = rec.clone();
+        upto.stack = through_mask(&rec.stack, stack);
         let (size, data, _) =
-            self.render_mask_with(&upto_so_the_mask_is_in_the_stacks_own_input_frame, stack, RenderRequest::full(1.0), false)?;
+            self.render_mask_with(&upto, stack, RenderRequest::full(1.0), false)?;
         let r = rec.put_blob(Blob {
             width: size.w,
             height: size.h,
@@ -2554,17 +2546,17 @@ impl Engine {
         }
         let (from_chain, from_frame) = self.geometry_chain(from, &src)?;
         let (to_chain, to_frame) = self.geometry_chain(to, &src)?;
-        let shared_bottom_maps_points_to_themselves = from_chain
+        let shared_prefix_len = from_chain
             .iter()
             .zip(&to_chain)
             .take_while(|((a, ac), (b, bc))| {
                 a.id == b.id && a.params == b.params && ac.frame == bc.frame
             })
             .count();
-        let steps_each_needing_inverse_to_undo_or_solve_redo = |chain: Vec<(Instance, Ctx)>| {
+        let steps_above_shared_prefix = |chain: Vec<(Instance, Ctx)>| {
             chain
                 .into_iter()
-                .skip(shared_bottom_maps_points_to_themselves)
+                .skip(shared_prefix_len)
                 .map(|(i, ctx)| {
                     let cb = &self.def(&i)?.callbacks;
                     let Some(inverse) = cb.inverse.clone() else {
@@ -2579,7 +2571,7 @@ impl Engine {
                 })
                 .collect::<Result<Option<Vec<_>>>>()
         };
-        let (Some(undo), Some(redo)) = (steps_each_needing_inverse_to_undo_or_solve_redo(to_chain)?, steps_each_needing_inverse_to_undo_or_solve_redo(from_chain)?) else {
+        let (Some(undo), Some(redo)) = (steps_above_shared_prefix(to_chain)?, steps_above_shared_prefix(from_chain)?) else {
             return Ok(None);
         };
         if undo.is_empty() && redo.is_empty() && from_frame.pt != to_frame.pt {
@@ -2737,7 +2729,7 @@ impl Engine {
                                 *found = Some(frame);
                             }
                         }
-                        let _frames_stay_inside_the_ministack_as_in_plan_for = walk(
+                        walk(
                             eng,
                             src,
                             &ms.entries,
@@ -2755,11 +2747,8 @@ impl Engine {
         }
 
         let start = source_frame(src.size);
-        let raw_block_instances_see_the_source_frame_as_in_plan_for = |raw: &RawBlock| {
-            raw.demosaic.id == inst || raw.tools.iter().any(|t| t.id == inst)
-        };
         if let Some(raw) = &rec.raw
-            && raw_block_instances_see_the_source_frame_as_in_plan_for(raw)
+            && (raw.demosaic.id == inst || raw.tools.iter().any(|t| t.id == inst))
         {
             return Ok(Some(start));
         }
@@ -2954,7 +2943,7 @@ impl Engine {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: TILES_DRAWN_ONE_BY_ONE_INTO_THE_SAME_TARGET,
+                        load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
                     },
                 })],

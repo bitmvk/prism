@@ -109,8 +109,7 @@ fn sample_source_over_footprint(q: vec2f, fp: vec2f) -> vec4f {{
         let n1 = source_texel_clamped_to_frame(i.x + 1, i.y);
         let n2 = source_texel_clamped_to_frame(i.x, i.y + 1);
         let n3 = source_texel_clamped_to_frame(i.x + 1, i.y + 1);
-        let catmull_rom_clamped_to_four_nearest_so_hdr_edges_cannot_ring = clamp(acc, min(min(n0, n1), min(n2, n3)), max(max(n0, n1), max(n2, n3)));
-        return catmull_rom_clamped_to_four_nearest_so_hdr_edges_cannot_ring;
+        return clamp(acc, min(min(n0, n1), min(n2, n3)), max(max(n0, n1), max(n2, n3)));
     }}
     let half = 0.5 * max(fp, vec2f(1.0));
     let x0 = q - half;
@@ -133,15 +132,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) {{ return; }}
     let o = vec2f(id.xy) + vec2f(core_globals.origin);
-    let q_clamped_so_padding_repeats_the_last_frame_pixel = clamp((o + 0.5) * p.src_px_per_render_px, 0.5 * p.src_px_per_render_px, p.src_size_full_res_px - 0.5 * p.src_px_per_render_px);
-    let q = q_clamped_so_padding_repeats_the_last_frame_pixel;
+    let q = clamp((o + 0.5) * p.src_px_per_render_px, 0.5 * p.src_px_per_render_px, p.src_size_full_res_px - 0.5 * p.src_px_per_render_px);
     let d = q - p.centre_src_px;
     let rho = length(d) / p.radius_normalisation_src_px;
     let w = ratios_and_slopes_at_normalised_radius(rho);
     let qg = p.centre_src_px + d * w.k.g;
     if (any(qg < vec2f(0.0)) || any(qg > p.src_size_full_res_px)) {{
-        let green_outside_source_is_opaque_white_as_geometry_leaves_it = vec4f(1.0);
-        textureStore(core_out, vec2i(id.xy), green_outside_source_is_opaque_white_as_geometry_leaves_it);
+        textureStore(core_out, vec2i(id.xy), vec4f(1.0));
         return;
     }}
     var c = sample_source_over_footprint(qg, source_px_footprint_through_warp_jacobian(d, rho, w.k.g, w.dk.g));
@@ -219,8 +216,7 @@ fn bilinear(pos: vec2f) -> vec4f {
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) { return; }
-    let footprint_start_in_proxy_texel_edges = vec2f(id.xy) * p.proxy_px_per_output_px + p.proxy_texel_under_tile_top_left;
-    let x0 = footprint_start_in_proxy_texel_edges;
+    let x0 = vec2f(id.xy) * p.proxy_px_per_output_px + p.proxy_texel_under_tile_top_left;
     if (p.proxy_px_per_output_px <= 1.0) {
         textureStore(core_out, vec2i(id.xy), bilinear(x0 + 0.5 * p.proxy_px_per_output_px - 0.5));
         return;
@@ -292,8 +288,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let s = core_load(core_input, vec2i(id.xy) + core_globals.origin - core_globals.input_origin);
     var m = clamp(s.r, 0.0, 1.0);
     if (p.invert != 0u) { m = 1.0 - m; }
-    let only_geometry_white_fill_has_g_and_is_unmasked = s.g > 0.5;
-    if (only_geometry_white_fill_has_g_and_is_unmasked) { m = 0.0; }
+    let is_geometry_fill = s.g > 0.5;
+    if (is_geometry_fill) { m = 0.0; }
     textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));
 }
 "#,
@@ -374,8 +370,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let guide = range_safe(textureLoad(core_input, px, 0).r);
     let gpos = (vec2f(px + core_globals.origin) + 0.5) * p.analysis_px_per_render_px;
     let i0 = vec2i(floor(gpos));
-    let analysis_mask_nearest_as_a_hard_decision = range_safe(core_load(tex_mask, i0).r);
-    let m = analysis_mask_nearest_as_a_hard_decision;
+    let m = range_safe(core_load(tex_mask, i0).r);
     textureStore(core_out, px, vec4f(guide, m, guide * guide, guide * m));
 }
 "#,
@@ -522,7 +517,7 @@ struct E {
     row: u32,
     pq_linear_per_working_one: f32,
     pq_peak_linear: f32,
-    abs_origin_of_framebuffer_so_dither_matches_across_tiles: vec2i,
+    framebuffer_origin_px: vec2i,
 }
 @group(1) @binding(0) var<uniform> e: E;
 
@@ -568,7 +563,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     if (e.levels_0_for_float_output > 0.0) {
         var n = vec4f(0.0);
         if (e.dither != 0u) {
-            let q = vec2u(vec2i(pos.xy) + e.abs_origin_of_framebuffer_so_dither_matches_across_tiles);
+            let q = vec2u(vec2i(pos.xy) + e.framebuffer_origin_px);
             for (var c = 0u; c < 3u; c++) {
                 n[c] = dither_noise(q, c * 2u) + dither_noise(q, c * 2u + 1u) - 1.0;
             }

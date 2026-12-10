@@ -60,9 +60,7 @@ impl Instance {
     }
 
     fn untouched_identity_at_default_tool(&self, def: &ToolDef) -> bool {
-        let exact_equality_since_a_reset_writes_the_same_default_literals =
-            self.params == def.default_params();
-        def.identity_at_default && exact_equality_since_a_reset_writes_the_same_default_literals
+        def.identity_at_default && self.params == def.default_params()
     }
 
     fn callback_reports_identity_params(&self, def: &ToolDef) -> bool {

@@ -587,9 +587,7 @@ impl ToolDef {
             && let Some(ctx) = ctx()
         {
             cb(&mut next, &ctx, path);
-            let changed_path_deleted_by_on_change_fails_instead_of_dropping_the_write =
-                next.at_mut(path);
-            let slot = changed_path_deleted_by_on_change_fails_instead_of_dropping_the_write.ok_or_else(|| ParamError::Callback {
+            let slot = next.at_mut(path).ok_or_else(|| ParamError::Callback {
                 path: path.to_string(),
                 at: path.to_string(),
             })?;

@@ -13,7 +13,7 @@ pub(crate) struct Frame {
     pub orientation: Orient,
 }
 
-const GRID_SIDE_FAR_FINER_THAN_SMOOTH_TABLES: u32 = 33;
+const GRID_SIDE: u32 = 33;
 
 const SONY_GAIN_SCALE: f32 = 1.0 / 16384.0;
 
@@ -22,7 +22,7 @@ const OLYMPUS_IP_VIGNETTING_GAINS: u16 = 0x0801;
 const OLYMPUS_IP_UNKNOWN_CURVES: u16 = 0x080a;
 const FUJI_VIGNETTING_PARAMS: u16 = 0xf010;
 const FUJI_KNOTS: usize = 9;
-const FUJI_VIGNETTING_LEN_SCALE_RADII_ILLUMINATION: usize = 1 + 2 * FUJI_KNOTS;
+const FUJI_VIGNETTING_LEN: usize = 1 + 2 * FUJI_KNOTS;
 
 pub(crate) fn shading(bytes: &[u8], frame: &Frame) -> Option<GainMap> {
     let radial = if bytes.starts_with(b"FUJIFILM") {
@@ -67,7 +67,7 @@ fn radial_map(frame: &Frame, gain: impl Fn(f32) -> f32) -> Option<GainMap> {
     }
     let half_diag = 0.5 * ((cw as f64).powi(2) + (ch as f64).powi(2)).sqrt() as f32;
     let (swap, flip_x, flip_y) = frame.orientation.fractional();
-    let n = GRID_SIDE_FAR_FINER_THAN_SMOOTH_TABLES as usize;
+    let n = GRID_SIDE as usize;
     let mut gains = Vec::with_capacity(n * n);
     for j in 0..n {
         for i in 0..n {
@@ -91,9 +91,9 @@ fn radial_map(frame: &Frame, gain: impl Fn(f32) -> f32) -> Option<GainMap> {
     Some(GainMap {
         period: [1, 1],
         grids: vec![GainGrid {
-            points: [GRID_SIDE_FAR_FINER_THAN_SMOOTH_TABLES, GRID_SIDE_FAR_FINER_THAN_SMOOTH_TABLES],
+            points: [GRID_SIDE, GRID_SIDE],
             origin: [0.0, 0.0],
-            spacing: [1.0 / (GRID_SIDE_FAR_FINER_THAN_SMOOTH_TABLES - 1) as f32; 2],
+            spacing: [1.0 / (GRID_SIDE - 1) as f32; 2],
             gains,
         }],
     })
@@ -105,7 +105,7 @@ fn fuji_gains(bytes: &[u8], frame: &Frame) -> Option<Radial> {
     let Value::SRational(values) = &params.value else {
         return None;
     };
-    if values.len() != FUJI_VIGNETTING_LEN_SCALE_RADII_ILLUMINATION {
+    if values.len() != FUJI_VIGNETTING_LEN {
         return None;
     }
     let values: Vec<f64> = values
@@ -119,8 +119,7 @@ fn fuji_gains(bytes: &[u8], frame: &Frame) -> Option<Radial> {
         })
         .collect();
     let (scale, rest) = values.split_first()?;
-    let (radii, illumination_percent_of_centre) = rest.split_at(FUJI_KNOTS);
-    let illumination = illumination_percent_of_centre;
+    let (radii, illumination) = rest.split_at(FUJI_KNOTS);
     if radii.windows(2).any(|w| w[1] <= w[0]) || radii[0] <= 0.0 {
         return None;
     }
@@ -129,9 +128,9 @@ fn fuji_gains(bytes: &[u8], frame: &Frame) -> Option<Radial> {
     }
     let [cw, ch] = frame.crop;
     let half_diag = 0.5 * ((cw as f64).powi(2) + (ch as f64).powi(2)).sqrt();
-    let scale_is_half_diagonal_over_9_so_another_frames_table_never_matches =
+    let scale_matches_frame =
         (scale * FUJI_KNOTS as f64 - half_diag).abs() <= half_diag * 0.005;
-    if !scale_is_half_diagonal_over_9_so_another_frames_table_never_matches {
+    if !scale_matches_frame {
         return None;
     }
     let gains: Vec<f32> = illumination.iter().map(|percent| (100.0 / percent) as f32).collect();
@@ -144,9 +143,8 @@ fn fuji_gains(bytes: &[u8], frame: &Frame) -> Option<Radial> {
     if is_neutral(&gains, 1.001) {
         return None;
     }
-    let first_knot_near_r_0_35_so_add_an_uncorrected_centre_knot = 0.0;
     let mut radii_out: Vec<f32> = Vec::with_capacity(radii.len() + 1);
-    radii_out.push(first_knot_near_r_0_35_so_add_an_uncorrected_centre_knot);
+    radii_out.push(0.0);
     radii_out.extend(radii.iter().map(|r| *r as f32));
     let mut all_gains = Vec::with_capacity(gains.len() + 1);
     all_gains.push(1.0);
@@ -172,13 +170,12 @@ fn sony_gains(bytes: &[u8]) -> Option<Radial> {
         4 => setting.value.force_u32(0),
         _ => return None,
     };
-    let codes_seen_on_files_with_a_table_not_proof_of_corrected_raws = [257, 272];
-    if !codes_seen_on_files_with_a_table_not_proof_of_corrected_raws.contains(&code) {
+    let codes_with_table = [257, 272];
+    if !codes_with_table.contains(&code) {
         return None;
     }
     let params = ifd.get_entry(ExifTag::VignettingCorrParams)?;
-    let count_capped_at_32_samples_to_bound_the_map = 3..=33;
-    if params.value_type() != 8 || !count_capped_at_32_samples_to_bound_the_map.contains(&params.count()) {
+    if params.value_type() != 8 || !(3..=33).contains(&params.count()) {
         return None;
     }
     let values: Vec<i16> = (0..params.count() as usize)
@@ -213,9 +210,7 @@ fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
     if note.entry(ip, OLYMPUS_IP_UNKNOWN_CURVES).is_some() {
         let other = note.shorts(ip, OLYMPUS_IP_UNKNOWN_CURVES)?;
         let trivial = |v: u16| other.iter().all(|x| *x == v);
-        let skip_files_whose_unknown_curves_are_real_until_their_meaning_is_known =
-            !trivial(OLYMPUS_UNITY) && !trivial(0);
-        if skip_files_whose_unknown_curves_are_real_until_their_meaning_is_known {
+        if !trivial(OLYMPUS_UNITY) && !trivial(0) {
             return None;
         }
     }
@@ -227,17 +222,14 @@ fn olympus_gains(bytes: &[u8]) -> Option<Radial> {
         .iter()
         .map(|v| *v as f32 / OLYMPUS_UNITY as f32)
         .collect();
-    let zero_knots_mean_no_lens_data = (gains[0] - 1.0).abs() > 0.01;
-    let up_to_u16_limit_since_real_corners_reach_3_76 = 0.25..=8.0;
-    if zero_knots_mean_no_lens_data
+    if (gains[0] - 1.0).abs() > 0.01
         || gains
             .iter()
-            .any(|g| !up_to_u16_limit_since_real_corners_reach_3_76.contains(g))
+            .any(|g| !(0.25..=8.0).contains(g))
     {
         return None;
     }
-    let e_pl5_third_party_ramp_up_to_1_002_is_not_a_correction = 1.01;
-    if is_neutral(&gains, e_pl5_third_party_ramp_up_to_1_002_is_not_a_correction) {
+    if is_neutral(&gains, 1.01) {
         return None;
     }
     Some(Radial::Equal(gains))
@@ -283,9 +275,9 @@ impl<'a> OlympusNote<'a> {
         const LONG: u16 = 4;
         const UNDEFINED: u16 = 7;
         let e = note.entry(ifd, IMAGE_PROCESSING)?;
-        let value_field_holds_the_sub_ifd_offset = matches!((e.typ, e.count), (IFD | LONG, 1))
+        let field_is_sub_ifd_offset = matches!((e.typ, e.count), (IFD | LONG, 1))
             || (e.typ == UNDEFINED && e.count > 4);
-        if !value_field_holds_the_sub_ifd_offset {
+        if !field_is_sub_ifd_offset {
             return None;
         }
         let ip = note.u32(e.field)? as usize;
@@ -363,22 +355,17 @@ pub(crate) fn fuji_ifd(bytes: &[u8]) -> Option<IFD> {
     if !bytes.starts_with(b"FUJIFILM") {
         return None;
     }
-    const RAF_FUJI_IFD_TIFF_POINTER_AT_SINCE_RAWLER_KEEPS_RAF_PARSING_PRIVATE: usize = 100;
-    let base = raf_pointer_be_u32_regardless_of_tiff_endianness(
+    const RAF_TIFF_POINTER_OFFSET: usize = 100;
+    let base = be_u32_at(
         bytes,
-        RAF_FUJI_IFD_TIFF_POINTER_AT_SINCE_RAWLER_KEEPS_RAF_PARSING_PRIVATE,
+        RAF_TIFF_POINTER_OFFSET,
     )?;
     let tiff = GenericTiffReader::new_with_buffer(bytes, base, 0, None).ok()?;
     let root = tiff.root_ifd();
     let mut cursor = Cursor::new(bytes);
     const FUJI_IFD_POINTER: u16 = 0xf000;
-    let raw_four_bytes_since_rawler_reads_ifd_typed_values_as_a_byte = 4;
     let offset = root
-        .get_entry_raw_with_len(
-            FUJI_IFD_POINTER,
-            &mut cursor,
-            raw_four_bytes_since_rawler_reads_ifd_typed_values_as_a_byte,
-        )
+        .get_entry_raw_with_len(FUJI_IFD_POINTER, &mut cursor, 4)
         .ok()??
         .get_force_u32(0);
     IFD::new(&mut cursor, offset, base, 0, root.endian, &[]).ok()
@@ -395,7 +382,7 @@ fn is_orf(buf: &[u8]) -> bool {
     matches!(buf.get(0..4), Some(b"IIRO") | Some(b"IIRS") | Some(b"MMOR"))
 }
 
-fn raf_pointer_be_u32_regardless_of_tiff_endianness(buf: &[u8], at: usize) -> Option<u32> {
+fn be_u32_at(buf: &[u8], at: usize) -> Option<u32> {
     let b: [u8; 4] = buf.get(at..at + 4)?.try_into().ok()?;
     Some(u32::from_be_bytes(b))
 }
@@ -526,7 +513,7 @@ mod tests {
             shading(&sony_file(&SONY_VALUES, Some(257), true), &sony_frame()).expect("sony map");
         assert_eq!(gm.period, [1, 1]);
         let grid = &gm.grids[0];
-        assert_eq!(grid.points, [GRID_SIDE_FAR_FINER_THAN_SMOOTH_TABLES, GRID_SIDE_FAR_FINER_THAN_SMOOTH_TABLES]);
+        assert_eq!(grid.points, [GRID_SIDE, GRID_SIDE]);
         let centre = grid.gain_at(0.5, 0.5);
         assert!((centre - 1.0).abs() < 0.01, "{centre}");
         let corner = grid.gain_at(0.0, 0.0);
@@ -625,8 +612,8 @@ mod tests {
             b"MM\0*".to_vec()
         };
         tiff.extend(endian_u32(8, le));
-        let one_fuji_ifd_pointer_entry = 1;
-        tiff.extend(endian_u16(one_fuji_ifd_pointer_entry, le));
+        let entry_count = 1;
+        tiff.extend(endian_u16(entry_count, le));
         tiff.extend(endian_u16(0xf000, le));
         tiff.extend(endian_u16(13, le));
         tiff.extend(endian_u32(1, le));
@@ -868,14 +855,12 @@ mod tests {
         note[8] = b'X';
         assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
         let mut note = olympus_note(&OLYMPUS_CURVE, None, false, true);
-        let image_processing_entry_value_field = 12 + 2 + 8;
-        let ptr = image_processing_entry_value_field;
+        let ptr = 12 + 2 + 8;
         note[ptr..ptr + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());
         let mut note = olympus_note(&OLYMPUS_CURVE, None, false, true);
         let ip = 12 + 2 + 12 + 4;
-        let vignetting_gains_entry_value_field = ip + 2 + 8;
-        let values = vignetting_gains_entry_value_field;
+        let values = ip + 2 + 8;
         let len = note.len() as u32;
         note[values..values + 4].copy_from_slice(&(len - 30).to_le_bytes());
         assert!(shading(&orf_with_note(note, true), &olympus_frame()).is_none());

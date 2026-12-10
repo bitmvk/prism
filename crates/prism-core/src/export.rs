@@ -284,8 +284,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
             let (bytes, color): (&[u8], _) = match fmt {
                 ExportFormat::Png16 => {
                     p16 = img.to_rgb16();
-                    let png16_takes_native_endian_samples_as_bytes = bytemuck::cast_slice(&p16);
-                    (png16_takes_native_endian_samples_as_bytes, image::ExtendedColorType::Rgb16)
+                    (bytemuck::cast_slice(&p16), image::ExtendedColorType::Rgb16)
                 }
                 _ => {
                     p8 = img.to_rgb8();
@@ -350,7 +349,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                     effort: if quality.is_some() {
                         LIBJXL_DEFAULT_LOSSY_EFFORT
                     } else {
-                        LOSSLESS_EFFORT_SINCE_7_IS_SEVERAL_TIMES_SLOWER_FOR_LITTLE_GAIN
+                        LIBJXL_LOSSLESS_EFFORT
                     },
                     colour,
                     exif,
@@ -408,13 +407,12 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
     if w > 16383 || h > 16383 {
         return Err(fail("WebP", "WebP images are at most 16383 pixels a side"));
     }
-    let mut libwebp_allocated_out: *mut u8 = std::ptr::null_mut();
+    let mut out: *mut u8 = std::ptr::null_mut();
     let stride = w as i32 * 3;
     assert!(
         rgb.len() >= h as usize * stride as usize,
         "libwebp reads h rows of stride bytes from rgb"
     );
-    let out = &mut libwebp_allocated_out;
     let len = unsafe {
         match quality {
             Some(q) => libwebp_sys::WebPEncodeRGB(
@@ -423,23 +421,21 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
                 h as i32,
                 stride,
                 q.min(100) as f32,
-                out,
+                &mut out,
             ),
             None => libwebp_sys::WebPEncodeLosslessRGB(
                 rgb.as_ptr(),
                 w as i32,
                 h as i32,
                 stride,
-                out,
+                &mut out,
             ),
         }
     };
-    let out = libwebp_allocated_out;
     if len == 0 || out.is_null() {
         return Err(fail("WebP", "libwebp could not encode the image"));
     }
-    let libwebp_returned_len_bytes_at_out = unsafe { std::slice::from_raw_parts(out, len) };
-    let bytes = libwebp_returned_len_bytes_at_out.to_vec();
+    let bytes = unsafe { std::slice::from_raw_parts(out, len) }.to_vec();
     unsafe { libwebp_sys::WebPFree(out.cast()) };
     Ok(bytes)
 }
@@ -478,8 +474,7 @@ pub(crate) fn webp_with_metadata(
         chunk(&mut body, b"ICCP", icc);
     }
     const RIFF_SIZE_WEBP_HEADER_LEN: usize = 12;
-    let image_chunks_as_libwebp_wrote_them = &bitstream[RIFF_SIZE_WEBP_HEADER_LEN..];
-    body.extend_from_slice(image_chunks_as_libwebp_wrote_them);
+    body.extend_from_slice(&bitstream[RIFF_SIZE_WEBP_HEADER_LEN..]);
     if let Some(exif) = exif {
         chunk(&mut body, b"EXIF", exif);
     }
@@ -541,11 +536,10 @@ fn exif_dirs(t: &[u8]) -> Option<[Vec<ExifEntry>; 3]> {
             let Some(raw) = t.get(at..at.checked_add(len)?) else {
                 continue;
             };
-            let swap_unit_rationals_as_two_4_byte_halves = match typ {
+            let part = match typ {
                 5 | 10 => 4,
                 _ => unit,
             };
-            let part = swap_unit_rationals_as_two_4_byte_halves;
             let data = if le || part == 1 {
                 raw.to_vec()
             } else {
@@ -581,7 +575,7 @@ fn tiff(
         .with_compression(Compression::Deflate(DeflateLevel::Balanced))
         .with_predictor(Predictor::Horizontal);
     let [ifd0, exif_ifd, gps_ifd] = exif.and_then(exif_dirs).unwrap_or_default();
-    let mut write_sub_directory_before_the_image_directory_that_points_at_it = |entries: &[ExifEntry]| -> Result<Option<u32>> {
+    let mut write_sub_ifd = |entries: &[ExifEntry]| -> Result<Option<u32>> {
         if entries.is_empty() {
             return Ok(None);
         }
@@ -595,8 +589,8 @@ fn tiff(
         d.extend_from(&dir);
         Ok(Some(d.finish_with_offsets().map_err(tf)?.offset))
     };
-    let exif_at = write_sub_directory_before_the_image_directory_that_points_at_it(&exif_ifd)?;
-    let gps_at = write_sub_directory_before_the_image_directory_that_points_at_it(&gps_ifd)?;
+    let exif_at = write_sub_ifd(&exif_ifd)?;
+    let gps_at = write_sub_ifd(&gps_ifd)?;
     let (w, h) = (img.size.w, img.size.h);
     macro_rules! write_image {
         ($ct:ty, $data:expr) => {{
@@ -644,7 +638,7 @@ fn ravif_quality_to_quantizer_0_255(quality: u8) -> usize {
 }
 
 const LIBJXL_DEFAULT_LOSSY_EFFORT: u8 = 7;
-const LOSSLESS_EFFORT_SINCE_7_IS_SEVERAL_TIMES_SLOWER_FOR_LITTLE_GAIN: u8 = 5;
+const LIBJXL_LOSSLESS_EFFORT: u8 = 5;
 
 fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> Result<Vec<u8>> {
     use avif_serialize::constants as c;
@@ -827,8 +821,7 @@ mod tests {
             if p.is_null() {
                 return Err("not a WebP".into());
             }
-            let libwebp_rgb_buffer_of_w_h_3_bytes = std::slice::from_raw_parts(p, (w * h * 3) as usize);
-            let px = libwebp_rgb_buffer_of_w_h_3_bytes.to_vec();
+            let px = std::slice::from_raw_parts(p, (w * h * 3) as usize).to_vec();
             libwebp_sys::WebPFree(p as *mut _);
             Ok(image::RgbImage::from_raw(w as u32, h as u32, px).unwrap().into())
         }

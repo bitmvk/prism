@@ -83,11 +83,11 @@ fn trc(t: &[u8]) -> Result<TransferFn, IccError> {
             if function == 0 {
                 return Ok(TransferFn::Gamma(para.g));
             }
-            let is_srgb_so_use_the_exact_analytic_curve = function == 3
+            let is_srgb = function == 3
                 && (para.g - 2.4).abs() < 1e-3
                 && (para.a - 1.0 / 1.055).abs() < 1e-3
                 && (para.c - 1.0 / 12.92).abs() < 1e-3;
-            Ok(if is_srgb_so_use_the_exact_analytic_curve {
+            Ok(if is_srgb {
                 TransferFn::Srgb
             } else {
                 TransferFn::Parametric(para)
@@ -212,8 +212,8 @@ fn trc_tag(tf: &TransferFn) -> Vec<u8> {
             f: 0.,
         }),
         TransferFn::Parametric(p) => para(*p),
-        pq_hlg_or_table_as_relative_sampled_curve => {
-            table(&|v| pq_hlg_or_table_as_relative_sampled_curve.decode(v))
+        other => {
+            table(&|v| other.decode(v))
         }
     }
 }

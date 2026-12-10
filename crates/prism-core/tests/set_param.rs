@@ -226,14 +226,14 @@ fn apply_param_validates_against_the_schema() {
         err("list.1", ParamValue::Float(2.0)),
         ParamError::OutOfRange { .. }
     ));
-    let bad_group_checked_field_by_field = ParamValue::Struct(
+    let bad_group = ParamValue::Struct(
         [("x", 0.5f32), ("y", 5.0)]
             .into_iter()
             .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
             .collect(),
     );
     assert!(
-        matches!(err("group", bad_group_checked_field_by_field), ParamError::OutOfRange { path, .. } if path == "group.y")
+        matches!(err("group", bad_group), ParamError::OutOfRange { path, .. } if path == "group.y")
     );
     def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(-10.0))
         .expect("range ends are included");

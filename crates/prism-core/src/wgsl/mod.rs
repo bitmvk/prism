@@ -136,7 +136,7 @@ fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
     }
 }
 
-fn hidden_core_fields_appended_to_every_params_struct() -> Vec<(String, WTy)> {
+fn core_param_fields() -> Vec<(String, WTy)> {
     vec![
         ("core_opacity".into(), WTy::F32),
         ("core_blend".into(), WTy::U32),
@@ -154,7 +154,7 @@ fn params_ty(specs: &[ParamSpec]) -> WTy {
             )
         })
         .collect();
-    fields.extend(hidden_core_fields_appended_to_every_params_struct());
+    fields.extend(core_param_fields());
     WTy::Struct("Params".into(), fields)
 }
 
@@ -164,7 +164,7 @@ fn struct_decls(t: &WTy, out: &mut Vec<String>) {
             struct_decls(ft, out);
         }
         if !name.starts_with("Core") {
-            let body_with_struct_members_16_aligned_and_padded_to_16: Vec<String> = fields
+            let members: Vec<String> = fields
                 .iter()
                 .map(|(n, t)| match t {
                     WTy::Struct(..) => {
@@ -175,7 +175,7 @@ fn struct_decls(t: &WTy, out: &mut Vec<String>) {
                 .collect();
             let decl = format!(
                 "struct {name} {{\n{}\n}}",
-                body_with_struct_members_16_aligned_and_padded_to_16.join("\n")
+                members.join("\n")
             );
             if !out.contains(&decl) {
                 out.push(decl);
@@ -324,22 +324,22 @@ pub fn stroke_dabs(strokes: &[Stroke]) -> Vec<f32> {
             continue;
         };
         emit(first.at, first.pressure);
-        let mut path_length_since_last_dab_carried_over_close_points = 0.0f32;
+        let mut carried_len = 0.0f32;
         for w in s.points.windows(2) {
             let d = w[0].at.dist(w[1].at);
             if d <= 0.0 {
                 continue;
             }
-            let n = ((path_length_since_last_dab_carried_over_close_points + d) / spacing).floor() as usize;
+            let n = ((carried_len + d) / spacing).floor() as usize;
             for k in 1..=n {
-                let t = ((k as f32 * spacing - path_length_since_last_dab_carried_over_close_points) / d).clamp(0.0, 1.0);
+                let t = ((k as f32 * spacing - carried_len) / d).clamp(0.0, 1.0);
                 let p = crate::geom::Pt::new(
                     w[0].at.x + (w[1].at.x - w[0].at.x) * t,
                     w[0].at.y + (w[1].at.y - w[0].at.y) * t,
                 );
                 emit(p, w[0].pressure + (w[1].pressure - w[0].pressure) * t);
             }
-            path_length_since_last_dab_carried_over_close_points = (path_length_since_last_dab_carried_over_close_points + d - n as f32 * spacing).max(0.0);
+            carried_len = (carried_len + d - n as f32 * spacing).max(0.0);
         }
     }
     out

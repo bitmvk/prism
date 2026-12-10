@@ -279,10 +279,6 @@ pub(crate) fn asks_mask_in(stop: Option<Stop>, ms: &MaskStack) -> bool {
     matches!(stop, Some(Stop::MaskOf(id)) if holds_mask(ms, id))
 }
 
-fn local_warps_inside_ministacks_keep_the_tile(tile: Region) -> Region {
-    tile
-}
-
 const DAB_CHUNK: usize = 64;
 
 const DAB_QUEUE_BYTES: u64 = 64 << 20;
@@ -292,19 +288,19 @@ fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
         .take(DAB_CHUNK - 1)
         .take_while(|w| {
             let at = |d: &[f32; DAB_LEN]| Pt::new(d[0], d[1]);
-            const RADIUS_FLOOR_SO_TINY_DABS_STILL_SHARE_A_RUN: f32 = 1e-4;
-            at(&w[0]).dist(at(&w[1])) <= w[0][2].max(RADIUS_FLOOR_SO_TINY_DABS_STILL_SHARE_A_RUN)
+            const MIN_RUN_RADIUS: f32 = 1e-4;
+            at(&w[0]).dist(at(&w[1])) <= w[0][2].max(MIN_RUN_RADIUS)
         })
         .count()
         + 1
 }
 
 fn dab_bounds(dabs: &[[f32; DAB_LEN]], k: f32) -> Region {
-    const SATURATE_FAR_OFF_FRAME_DABS_INSTEAD_OF_OVERFLOWING: f32 = 1e7;
+    const DAB_PX_LIMIT: f32 = 1e7;
     let px = |v: f32| {
         (v * k).clamp(
-            -SATURATE_FAR_OFF_FRAME_DABS_INSTEAD_OF_OVERFLOWING,
-            SATURATE_FAR_OFF_FRAME_DABS_INSTEAD_OF_OVERFLOWING,
+            -DAB_PX_LIMIT,
+            DAB_PX_LIMIT,
         )
     };
     dabs.iter()
@@ -364,11 +360,11 @@ fn mapped_bounds(
             (r.x as f32, ys),
             (r.x1() as f32, ys),
         ] {
-            let pos_with_the_geometry_shaders_edge_clamp = Pt::new(
+            let pos = Pt::new(
                 (px / k).min(fout.pt[0] - 1e-6),
                 (py / k).min(fout.pt[1] - 1e-6),
             );
-            let q = inv(params, ctx, pos_with_the_geometry_shaders_edge_clamp);
+            let q = inv(params, ctx, pos);
             let (qx, qy) = (q.x * k, q.y * k);
             if !qx.is_finite() || !qy.is_finite() || qx.abs() > limit || qy.abs() > limit {
                 return None;
@@ -402,17 +398,17 @@ fn warped_bounds(w: &crate::io::LensWarp, size: [f32; 2], r: [f32; 4]) -> [f32; 
         let (a, z) = (corners[e], corners[(e + 1) % 4]);
         let d = [z[0] - a[0], z[1] - a[1]];
         let len2 = d[0] * d[0] + d[1] * d[1];
-        let mut steps_nearest_and_radius_crossings: Vec<f32> = (0..=N).map(|i| i as f32 / N as f32).collect();
+        let mut edge_ts: Vec<f32> = (0..=N).map(|i| i as f32 / N as f32).collect();
         if len2 > 0.0 {
             let t0 = ((c[0] - a[0]) * d[0] + (c[1] - a[1]) * d[1]) / len2;
-            steps_nearest_and_radius_crossings.push(t0.clamp(0.0, 1.0));
+            edge_ts.push(t0.clamp(0.0, 1.0));
             let foot = [a[0] + t0 * d[0] - c[0], a[1] + t0 * d[1] - c[1]];
             let h2 = foot[0] * foot[0] + foot[1] * foot[1];
             for k in &knots {
                 let along = k * k - h2;
                 if along >= 0.0 {
                     let dt = along.sqrt() / len2.sqrt();
-                    steps_nearest_and_radius_crossings.extend(
+                    edge_ts.extend(
                         [t0 - dt, t0 + dt]
                             .into_iter()
                             .filter(|t| (0.0..=1.0).contains(t)),
@@ -420,10 +416,10 @@ fn warped_bounds(w: &crate::io::LensWarp, size: [f32; 2], r: [f32; 4]) -> [f32; 
                 }
             }
         }
-        steps_nearest_and_radius_crossings.sort_by(f32::total_cmp);
+        edge_ts.sort_by(f32::total_cmp);
         for plane in 0..3 {
             let mut prev: Option<[f32; 2]> = None;
-            for &t in &steps_nearest_and_radius_crossings {
+            for &t in &edge_ts {
                 let q = w.source(plane, size, [a[0] + t * d[0], a[1] + t * d[1]]);
                 b = [
                     b[0].min(q[0]),
@@ -478,24 +474,24 @@ fn largest_proxy_scale(size: Size, want: f32, max_side: u32, cap: u64) -> f32 {
     let long = size.long_edge() as f32;
     let area = size.w as f32 * size.h as f32;
     let by_bytes = ((cap / 8) as f32 / area).sqrt() * long;
-    let just_above_what_the_byte_cap_allows_unpadded = (want * long).min(by_bytes + 1.0).min(max_side as f32) as u32;
-    (1..=just_above_what_the_byte_cap_allows_unpadded)
+    let max_long_px = (want * long).min(by_bytes + 1.0).min(max_side as f32) as u32;
+    (1..=max_long_px)
         .rev()
         .map(|px| px as f32 / long)
         .find(|&s| proxy_fits(size, s, max_side, cap))
-        .unwrap_or(SCALE_BELOW_EVERY_RENDER_SO_THE_PROXY_STAYS_UNUSED)
+        .unwrap_or(NO_PROXY_SCALE)
 }
 
 const PROXY_UPSAMPLE_MIN: f32 = 0.5;
 
-const SCALE_BELOW_EVERY_RENDER_SO_THE_PROXY_STAYS_UNUSED: f32 = 0.0;
+const NO_PROXY_SCALE: f32 = 0.0;
 
 pub(crate) fn proxy_step(scale: f32) -> f32 {
     if !(scale > 0.0 && scale.is_finite()) {
         return scale;
     }
-    const EXACT_STEPS_LIKE_0_25_DO_NOT_ROUND_UP: f32 = 1e-4;
-    let k = (2.0 * scale.log2() - EXACT_STEPS_LIKE_0_25_DO_NOT_ROUND_UP).ceil();
+    const STEP_ROUNDING_EPS: f32 = 1e-4;
+    let k = (2.0 * scale.log2() - STEP_ROUNDING_EPS).ceil();
     2f32.powf(k * 0.5).min(1.0)
 }
 
@@ -508,7 +504,7 @@ fn proxy_too_dense(cached: f32, develop: f32) -> bool {
 }
 
 pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord, data_gen: u64) -> u64 {
-    let content_ignoring_instance_id = |i: &Instance| {
+    let hash_without_id = |i: &Instance| {
         hash_of(&(
             &i.tool,
             i.tool_version,
@@ -521,7 +517,7 @@ pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord, data_gen: u
     let raw = rec.raw.as_ref().map_or(0, |r| {
         r.tools
             .iter()
-            .fold(content_ignoring_instance_id(&r.demosaic), |h, t| mix(h, content_ignoring_instance_id(t)))
+            .fold(hash_without_id(&r.demosaic), |h, t| mix(h, hash_without_id(t)))
     });
     mix(
         mix(src.content_hash, hash_of(&(src.size, src.proxy_bin_factor(), data_gen))),
@@ -571,14 +567,14 @@ impl<'a> Exec<'a> {
                 .filter(|e| e.content_key == content)
                 .map(|e| e.scale)
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
-            let built_on_a_shared_density_step = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
+            let stepped_scale = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
             match cached {
-                Some(c) if !(proxy_too_dense(c, proxy_scale) && built_on_a_shared_density_step >= scale) => {
+                Some(c) if !(proxy_too_dense(c, proxy_scale) && stepped_scale >= scale) => {
                     proxy_scale = c;
                     use_proxy = true;
                 }
-                _ if built_on_a_shared_density_step >= scale => {
-                    proxy_scale = built_on_a_shared_density_step;
+                _ if stepped_scale >= scale => {
+                    proxy_scale = stepped_scale;
                     use_proxy = true;
                 }
                 _ => {}
@@ -687,7 +683,7 @@ impl<'a> Exec<'a> {
         }
         let ctx = self.ctx(fin, self.scale);
         let k = self.scale * self.long_edge;
-        let beyond_this_a_near_horizon_map_reads_the_whole_input = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
+        let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
         let Some([x0, y0, x1, y1]) = mapped_bounds(
             inv,
             &inst.params,
@@ -695,7 +691,7 @@ impl<'a> Exec<'a> {
             r,
             fout,
             k,
-            beyond_this_a_near_horizon_map_reads_the_whole_input,
+            limit,
         )
         else {
             return Ok(bound);
@@ -754,8 +750,7 @@ impl<'a> Exec<'a> {
         for l in mask.layers.iter().filter(|l| l.source.enabled) {
             let def = self.eng.def(&l.source)?;
             if guided && def.is_range_mask() {
-                let two_chained_box_means_of_the_moments_reach_2r = 2 * radius;
-                need = need.union(r.expand(two_chained_box_means_of_the_moments_reach_2r));
+                need = need.union(r.expand(2 * radius));
             } else {
                 need = need.union(self.halo(&l.source, frame, self.scale, r)?);
             }
@@ -807,7 +802,7 @@ impl<'a> Exec<'a> {
         let bound = self.padded_px(frame, self.scale);
         let asked = matches!(e, StackEntry::Masked(m) if asks_mask_in(self.stop, m));
         let enabled = enabled || asked;
-        let skip_identity_tools_and_noop_ministacks_whose_mask_no_stop_asks = !full
+        let passes_through = !full
             && enabled
             && match e {
                 StackEntry::Tool(i) => {
@@ -818,15 +813,15 @@ impl<'a> Exec<'a> {
                     self.plain_steps() && !asked && self.entries_noop(&m.entries)?
                 }
             };
-        let need = if full || !enabled || skip_identity_tools_and_noop_ministacks_whose_mask_no_stop_asks {
+        let need = if full || !enabled || passes_through {
             if full { bound } else { r }
         } else {
             match e {
                 StackEntry::Tool(inst) => {
                     let def = self.eng.def(inst)?;
-                    let whole_frame_fits_one_develop_region = whole && bound.w.max(bound.h) <= self.eng.max_tile() as i32;
+                    let whole_fits_one_tile = whole && bound.w.max(bound.h) <= self.eng.max_tile() as i32;
                     match &def.kind {
-                        ToolKind::Geometry(_) if whole_frame_fits_one_develop_region => bound,
+                        ToolKind::Geometry(_) if whole_fits_one_tile => bound,
                         ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
                         ToolKind::Filter(_) if !def.uses_pixel_fast_path(&inst.params) => {
                             self.halo(inst, frame, self.scale, r)?
@@ -865,7 +860,7 @@ impl<'a> Exec<'a> {
         } else {
             out.fit(final_bound)
         };
-        let geometry_reads_whole_input_so_a_cached_proxy_stack_is_crop_independent =
+        let whole =
             self.caching && self.proxy_mode() && r == final_bound;
         let mut max = r.w.max(r.h);
         let entries = &self.rec.stack;
@@ -876,14 +871,13 @@ impl<'a> Exec<'a> {
                 &entries[i],
                 r,
                 full,
-                geometry_reads_whole_input_so_a_cached_proxy_stack_is_crop_independent,
+                whole,
                 &mut max,
             )?;
         }
         let base = r;
         let source = self.source_region_at(base, self.scale)?;
-        let source_develops_per_tile_rather_than_once_into_the_proxy = !self.proxy_mode();
-        if source_develops_per_tile_rather_than_once_into_the_proxy {
+        if !self.proxy_mode() {
             max = max.max(source.w).max(source.h);
         }
         Ok(Reqs {
@@ -924,15 +918,14 @@ impl<'a> Exec<'a> {
             let q = warped_bounds(w, size, b);
             let clamp = |v: f32, hi: f32| v.clamp(0.0, (hi - 1.0).max(0.0));
             let (x0, y0) = (clamp(q[0], size[0]), clamp(q[1], size[1]));
-            let never_empty_so_an_all_blank_tile_still_reads_one = [
+            b = [
                 x0,
                 y0,
                 q[2].clamp(x0 + 1.0, size[0]),
                 q[3].clamp(y0 + 1.0, size[1]),
             ];
-            b = never_empty_so_an_all_blank_tile_still_reads_one;
             let n = crate::warp::SAMPLES;
-            let max_footprint_half_extent_k_plus_r_dk_per_inv = (0..3)
+            let max_footprint_half_extent = (0..3)
                 .flat_map(|p| (1..n).map(move |i| (p, i)))
                 .map(|(p, i)| {
                     let (r0, r1) = ((i - 1) as f32 / (n - 1) as f32, i as f32 / (n - 1) as f32);
@@ -941,7 +934,7 @@ impl<'a> Exec<'a> {
                 })
                 .fold(1.0f32, f32::max);
             const CATMULL_ROM_REACH_PX: i32 = 2;
-            halo += CATMULL_ROM_REACH_PX + (max_footprint_half_extent_k_plus_r_dk_per_inv * inv[0].max(inv[1])).ceil() as i32;
+            halo += CATMULL_ROM_REACH_PX + (max_footprint_half_extent * inv[0].max(inv[1])).ceil() as i32;
         }
         Ok(Region::from_bounds(
             b[0].floor() as i32,
@@ -996,8 +989,7 @@ impl<'a> Exec<'a> {
         b[156..160].copy_from_slice(&(len as u32).to_le_bytes());
         b[416..432].copy_from_slice(bytemuck::cast_slice(&stat));
         b[432..436].copy_from_slice(&focal_per_sensor_diagonal.to_le_bytes());
-        let already_balanced_without_an_as_shot_white = Cct::NEUTRAL;
-        let as_shot = self.src.as_shot.unwrap_or(already_balanced_without_an_as_shot_white);
+        let as_shot = self.src.as_shot.unwrap_or(Cct::NEUTRAL);
         b[440..448].copy_from_slice(bytemuck::cast_slice(&[
             as_shot.kelvin as f32,
             as_shot.tint as f32,
@@ -1141,8 +1133,8 @@ impl<'a> Exec<'a> {
         let (bufs, blobs) = self.tool_binds(&defs);
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let mut site = self.site_of(input, scale);
-        if mosaic && let [raw_block_tools_run_alone_so_read_their_own_probe] = tools {
-            site.probe = Some(raw_block_tools_run_alone_so_read_their_own_probe.id);
+        if mosaic && let [only_tool] = tools {
+            site.probe = Some(only_tool.id);
         }
         self.dispatch(
             &unit,
@@ -1437,7 +1429,7 @@ impl<'a> Exec<'a> {
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
         let others: Vec<_> = inst.params.0.iter().filter(|(k, _)| *k != param).collect();
-        let raster_key_without_dabs_or_image = mix(
+        let raster_key = mix(
             hash_of(&(inst.id, &inst.tool, def.version, inst.opacity, inst.blend)),
             hash_of(&(
                 others,
@@ -1452,7 +1444,7 @@ impl<'a> Exec<'a> {
         );
         let cached = self
             .caching
-            .then(|| self.eng.mask_layers.lock_ok().get(&raster_key_without_dabs_or_image))
+            .then(|| self.eng.mask_layers.lock_ok().get(&raster_key))
             .flatten()
             .filter(|c| dabs.starts_with(&c.dabs));
         if let Some(c) = &cached
@@ -1467,7 +1459,7 @@ impl<'a> Exec<'a> {
             "dabs",
         );
         let mut done = 0;
-        let mut queued_chunk_textures_alive_until_gpu_done = 0u64;
+        let mut queued_bytes = 0u64;
         if let Some(c) = cached {
             self.copy_into(&c.img, &acc, [0, 0]);
             done = c.dabs.len();
@@ -1497,16 +1489,16 @@ impl<'a> Exec<'a> {
                     out.size,
                 );
                 self.copy_into(&out, &acc, [r.x - region.x, r.y - region.y]);
-                queued_chunk_textures_alive_until_gpu_done += img_bytes(&out);
-                if queued_chunk_textures_alive_until_gpu_done > DAB_QUEUE_BYTES {
+                queued_bytes += img_bytes(&out);
+                if queued_bytes > DAB_QUEUE_BYTES {
                     self.gpu().wait()?;
-                    queued_chunk_textures_alive_until_gpu_done = 0;
+                    queued_bytes = 0;
                 }
             }
             done += n;
         }
         if self.caching {
-            self.layer_put(raster_key_without_dabs_or_image, &acc, dabs);
+            self.layer_put(raster_key, &acc, dabs);
         }
         Ok(acc)
     }
@@ -1623,7 +1615,7 @@ impl<'a> Exec<'a> {
         input: &RangeInput,
     ) -> Result<Img> {
         let key = mix(input.key, inst.render_key());
-        let mut analysis_scale_executor_planning_the_layers_uniforms = self.eng.executor_with_data(
+        let mut analysis_exec = self.eng.executor_with_data(
             self.rec,
             self.canonical(),
             crate::engine::RenderRequest::full(input.scale),
@@ -1636,7 +1628,7 @@ impl<'a> Exec<'a> {
             frame: input.frame,
             origin: [0, 0],
         };
-        let mask = analysis_scale_executor_planning_the_layers_uniforms.run_pixel(&[inst], &frm, false, true, input.scale)?;
+        let mask = analysis_exec.run_pixel(&[inst], &frm, false, true, input.scale)?;
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
         if self.caching {
             let bytes = img_bytes(&mask);
@@ -1654,7 +1646,7 @@ impl<'a> Exec<'a> {
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
         let analysis_key = mix(input_key, inst.render_key());
-        let mask_keyed_without_input_so_an_evicted_input_needs_no_redevelop = if let Some(m) =
+        let mask = if let Some(m) =
             self.range_masks.get(&inst.id).cloned() {
             m
         } else if let Some(m) = { self.eng.range_mask_cache.lock_ok().get(&analysis_key) } {
@@ -1666,7 +1658,6 @@ impl<'a> Exec<'a> {
             self.range_masks.insert(inst.id, m.clone());
             m
         };
-        let mask = mask_keyed_without_input_so_an_evicted_input_needs_no_redevelop;
         if render <= scale {
             return self.sample_range_mask(guide, &mask, scale / render.max(1e-6));
         }
@@ -1819,8 +1810,7 @@ impl<'a> Exec<'a> {
         let site = self.site_of(input, self.scale);
         for layer in mask.layers.iter().filter(|l| l.source.enabled) {
             let def = self.eng.def(&layer.source)?;
-            let contributes_nothing_as_if_absent = layer.source.is_identity(&def);
-            if contributes_nothing_as_if_absent {
+            if layer.source.is_identity(&def) {
                 continue;
             }
             let m = self.mask_source(ms, &layer.source, &def, input, input_key)?;
@@ -1881,14 +1871,10 @@ impl<'a> Exec<'a> {
             return Ok(Flow::Stopped(input.clone()));
         }
         let asked = asks_mask_in(self.stop, ms);
-        let mix_of_noop_entries_is_exactly_the_input =
-            self.plain_steps() && self.entries_noop(&ms.entries)?;
-        if mix_of_noop_entries_is_exactly_the_input && !asked {
+        if self.plain_steps() && self.entries_noop(&ms.entries)? && !asked {
             return Ok(Flow::Done(input.clone()));
         }
-        let asked_mask_is_nested_so_its_input_ignores_this_mask =
-            asked && self.stop != Some(Stop::MaskOf(ms.id));
-        if asked_mask_is_nested_so_its_input_ignores_this_mask {
+        if asked && self.stop != Some(Stop::MaskOf(ms.id)) {
             return self.stack(&ms.entries, input.clone(), input_key);
         }
         let mask = self.eval_mask(ms, &ms.mask, input, input_key)?;
@@ -1937,13 +1923,9 @@ impl<'a> Exec<'a> {
 
     fn upload_source(&self, region: Region) -> Img {
         let src = &self.src;
-        let size_keeps_proxied_raw_and_full_res_export_apart = src.size;
         let key = (
             src.id.0.clone(),
-            mix(
-                src.content_hash,
-                hash_of(&(size_keeps_proxied_raw_and_full_res_export_apart, region)),
-            ),
+            mix(src.content_hash, hash_of(&(src.size, region))),
         );
         if let Some(i) = self.eng.uploads.lock_ok().get(&key) {
             return i;
@@ -1951,8 +1933,8 @@ impl<'a> Exec<'a> {
         let (w, sw) = (region.w as usize, src.size.w as usize);
         let rows = (region.y as usize..region.y1() as usize).map(|y| y * sw + region.x as usize);
         let rgba_texels_with_mosaic_in_r: Vec<[f32; 4]> = match (&src.original, &src.pixels) {
-            (Some(Original::FullRes(proxied_raw_export_develops_per_tile)), _) => {
-                proxied_raw_export_develops_per_tile.texels(
+            (Some(Original::FullRes(full_res)), _) => {
+                full_res.texels(
                 region.x as usize..region.x1() as usize,
                 region.y as usize..region.y1() as usize,
                 )
@@ -2048,8 +2030,7 @@ impl<'a> Exec<'a> {
             probe: None,
         };
         let (key, build): (&str, fn() -> crate::wgsl::assemble::Unit) = match &self.plan.warp {
-            Some(lens_warp_rides_on_the_same_resample) => {
-                let w = lens_warp_rides_on_the_same_resample;
+            Some(w) => {
                 let c = [w.centre[0] * size[0], w.centre[1] * size[1]];
                 u.extend(bytemuck::cast_slice(&c));
                 u.extend(w.max_radius(size).to_le_bytes());
@@ -2091,12 +2072,12 @@ impl<'a> Exec<'a> {
             self.scale.to_bits() as u64,
         );
         const DEVELOPED_DIRECTLY: u32 = 0;
-        let f16_proxy_base_differs_from_a_direct_develop = if self.proxy_mode() {
+        let proxy_scale_bits = if self.proxy_mode() {
             self.proxy_scale.to_bits()
         } else {
             DEVELOPED_DIRECTLY
         };
-        let a = mix(a, f16_proxy_base_differs_from_a_direct_develop as u64);
+        let a = mix(a, proxy_scale_bits as u64);
         let b = mix(hash_of(&self.rec.working), raw);
         mix(mix(a, b), mix(hash_of(&reqs.base), hash_of(&reqs.source)))
     }
@@ -2174,9 +2155,7 @@ impl<'a> Exec<'a> {
                 self.stamp_to_proxy(&b, &proxy, tile.origin())?;
             }
         }
-        let current_locked_before_proxy_like_set_tool_data_so_no_stale_insert =
-            self.eng.tool_data.lock_ok();
-        let current = current_locked_before_proxy_like_set_tool_data_so_no_stale_insert;
+        let current = self.eng.tool_data.lock_ok();
         if current.generation() == data_gen {
             let mut map = self.eng.proxy.lock_ok();
             map.insert(
@@ -2188,10 +2167,9 @@ impl<'a> Exec<'a> {
                     img: proxy.clone(),
                 },
             );
-            let full_quality_proxy_landed = !self.is_binned;
-            if full_quality_proxy_landed {
-                let stage_2_binned = true;
-                map.remove(&(id, stage_2_binned));
+            if !self.is_binned {
+                let binned_slot = (id, true);
+                map.remove(&binned_slot);
             }
         }
         drop(current);
@@ -2326,7 +2304,7 @@ impl<'a> Exec<'a> {
         let reqs = self.requirements(out, full)?;
         let entries = &self.rec.stack;
         let base_key = self.base_key(&reqs);
-        let mut keys_of_everything_below_and_the_produced_region = Vec::with_capacity(entries.len());
+        let mut entry_keys = Vec::with_capacity(entries.len());
         let mut k = base_key;
         let mut produced = reqs.base;
         for (i, e) in entries.iter().enumerate() {
@@ -2339,10 +2317,10 @@ impl<'a> Exec<'a> {
                 }
             }
             k = mix(self.entry_key(k, e), hash_of(&produced));
-            keys_of_everything_below_and_the_produced_region.push(k);
+            entry_keys.push(k);
         }
         let caching = self.plain_steps() && self.caching;
-        let results_below_the_asked_mask_stack = match self.stop {
+        let cache_search_end = match self.stop {
             Some(Stop::MaskOf(id)) => mask_index(entries, id).unwrap_or(entries.len()),
             _ => entries.len(),
         };
@@ -2351,9 +2329,9 @@ impl<'a> Exec<'a> {
         let mut img = None;
         if caching {
             let mut cache = self.eng.cache.lock_ok();
-            let hit = (0..results_below_the_asked_mask_stack).rev().find_map(|i| {
+            let hit = (0..cache_search_end).rev().find_map(|i| {
                 self.stats.cache_queries += 1;
-                cache.get(&keys_of_everything_below_and_the_produced_region[i]).map(|(t, pt, o)| {
+                cache.get(&entry_keys[i]).map(|(t, pt, o)| {
                     self.stats.cache_entry_hits += 1;
                     (
                         i,
@@ -2399,14 +2377,13 @@ impl<'a> Exec<'a> {
                     self.base(base_region, source_region, self.scale)?
                 };
                 self.stats.base_micros += t.elapsed().as_micros() as u64;
-                let proxy_already_holds_the_base_so_a_copy_only_adds_lru_pressure = use_proxy;
-                if caching && !proxy_already_holds_the_base_so_a_copy_only_adds_lru_pressure {
+                if caching && !use_proxy {
                     self.cache_put(base_key, &b);
                 }
                 b
             }
         };
-        let keys = caching.then_some(keys_of_everything_below_and_the_produced_region);
+        let keys = caching.then_some(entry_keys);
         let input_key = caching.then_some(base_key);
         self.stack_indexed(entries, start, img, keys.as_deref(), input_key, true)
     }
@@ -2429,7 +2406,7 @@ impl<'a> Exec<'a> {
             let top = self.rec.stack.iter().position(|e| e.id() == last.id);
             let region = match (top, &self.reqs) {
                 (Some(i), Some(r)) => r.need_out[i],
-                _ => local_warps_inside_ministacks_keep_the_tile(mask.region()),
+                _ => mask.region(),
             };
             mask = self.run_geometry(&above, &mask, self.plan.frames_out[&last.id], region)?;
         }
@@ -2520,7 +2497,7 @@ impl<'a> Exec<'a> {
         let n = entries.len();
         let mut i = start;
         let fuse = self.plain_steps();
-        let live_at_and_above_results_change_each_gesture_step = match (top, self.live) {
+        let live_at = match (top, self.live) {
             (true, Some(id)) => entries.iter().position(|e| entry_holds(e, id)),
             _ => None,
         };
@@ -2537,8 +2514,7 @@ impl<'a> Exec<'a> {
                         return Ok(Flow::Stopped(img));
                     }
                     let def = self.eng.def(inst)?;
-                    let untouched_so_no_dispatch = inst.is_identity(&def);
-                    if untouched_so_no_dispatch {
+                    if inst.is_identity(&def) {
                         i += 1;
                     } else {
                         if is_pixel_run(&def, inst) {
@@ -2595,7 +2571,7 @@ impl<'a> Exec<'a> {
                                     let out_frame = self.plan.frames_out[&last.id];
                                     let out_region = match (&self.reqs, top) {
                                         (Some(r), true) => r.need_out[last_idx],
-                                        _ => local_warps_inside_ministacks_keep_the_tile(img.region()),
+                                        _ => img.region(),
                                     };
                                     img = self.run_geometry(&group, &img, out_frame, out_region)?;
                                 }
@@ -2633,11 +2609,11 @@ impl<'a> Exec<'a> {
                     i += 1;
                 }
             }
-            let changed_so_no_texture_is_counted_twice = img.img.tex != before;
+            let changed = img.img.tex != before;
             if let Some(keys) = keys
                 && i > first
-                && changed_so_no_texture_is_counted_twice
-                && live_at_and_above_results_change_each_gesture_step.is_none_or(|at| i - 1 < at)
+                && changed
+                && live_at.is_none_or(|at| i - 1 < at)
             {
                 self.cache_put(keys[i - 1], &img);
             }
@@ -2666,7 +2642,7 @@ mod tests {
         let ctx = Ctx::new(1.0, Size::new(100, 100), Rect::from_size(1.0, 1.0));
         let r = Region::new(0, 0, 100, 100);
         let fout = Frame { pt: [1.0, 1.0] };
-        let nan_only_at_top_edge_sample_1_which_f32_min_max_would_ignore: MapFn = Arc::new(|_, _, p| {
+        let nan_at_one_sample: MapFn = Arc::new(|_, _, p| {
             if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 {
                 Pt::new(f32::NAN, 0.0)
             } else {
@@ -2675,7 +2651,7 @@ mod tests {
         });
         assert_eq!(
             mapped_bounds(
-                &nan_only_at_top_edge_sample_1_which_f32_min_max_would_ignore,
+                &nan_at_one_sample,
                 &Params::default(),
                 &ctx,
                 r,
@@ -2701,8 +2677,7 @@ mod tests {
         let size = Size::new(8192, 6144);
         const CAP: u64 = 128 << 20;
         assert_eq!(largest_proxy_scale(size, 0.5, 16384, CAP), 0.5);
-        for max_side_then_byte_cap_is_tighter in [4096, 16384] {
-            let max_side = max_side_then_byte_cap_is_tighter;
+        for max_side in [4096, 16384] {
             let s = largest_proxy_scale(size, 0.9, max_side, CAP);
             assert!(s < 0.9 && proxy_fits(size, s, max_side, CAP));
             assert!(!proxy_fits(size, s + 1.0 / 8192.0, max_side, CAP), "{s}");

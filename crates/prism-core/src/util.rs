@@ -53,7 +53,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
 
     pub fn set_budget(&mut self, budget_bytes: u64) {
         self.budget_bytes = budget_bytes;
-        self.evict_least_recent_over_budget_keeping_newest();
+        self.evict_least_recent_over_budget();
     }
 
     pub fn budget(&self) -> u64 {
@@ -97,7 +97,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
             self.used_bytes += bytes;
             self.push_front(idx);
         }
-        self.evict_least_recent_over_budget_keeping_newest();
+        self.evict_least_recent_over_budget();
     }
 
     pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
@@ -173,7 +173,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
         self.most_recent = idx;
     }
 
-    fn evict_least_recent_over_budget_keeping_newest(&mut self) {
+    fn evict_least_recent_over_budget(&mut self) {
         while self.used_bytes > self.budget_bytes && self.map.len() > 1 {
             let old = self.least_recent;
             self.remove(old);

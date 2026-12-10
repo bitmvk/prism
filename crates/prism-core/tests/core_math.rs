@@ -392,15 +392,18 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
         "identity_at_default omitted from a manifest means false"
     );
 
-    let demosaic_cannot_skip_because_raw_always_needs_one = pixel
+    let demosaic = pixel
         .replace("id = \"user.identity\"", "id = \"user.demosaic\"")
         .replace(
             "type = \"pixel\"\nwgsl = \"shader.wgsl\"",
             "type = \"demosaic\"\n\n[[kind.passes]]\nname = \"out\"\nwgsl = \"main.wgsl\"\nreads = [\"input\"]\nwrites = { name = \"out\", format = \"rgba32f\" }",
         );
-    match Registry::new(DeviceLimits::MOBILE).add_tool(build(&demosaic_cannot_skip_because_raw_always_needs_one)) {
+    match Registry::new(DeviceLimits::MOBILE).add_tool(build(&demosaic)) {
         Err(RegisterError::Invalid { msg, .. }) => {
-            assert!(msg.contains("identity_at_default"), "{msg}")
+            assert!(
+                msg.contains("identity_at_default"),
+                "a demosaic is never skipped, since a raw always needs one: {msg}"
+            )
         }
         other => panic!("expected an invalid-tool error, got {:?}", other.err()),
     }

@@ -102,8 +102,8 @@ fn core_to_oklch(rgb: vec3f) -> vec3f {
     let lab = core_to_oklab(rgb);
     let c = length(lab.yz);
     var h = 0.0;
-    let atan2_of_neutral_is_nan_on_some_mobile_vulkan_drivers = c <= 1e-8;
-    if (!atan2_of_neutral_is_nan_on_some_mobile_vulkan_drivers) {
+    let is_neutral = c <= 1e-8;
+    if (!is_neutral) {
         h = degrees(atan2(lab.z, lab.y));
         if (h < 0.0) { h += 360.0; }
     }
@@ -137,8 +137,7 @@ fn core_from_hsv(c: vec3f) -> vec3f {
     return c.z * mix(vec3f(1.0), clamp(p - 1.0, vec3f(0.0), vec3f(1.0)), c.y);
 }
 
-fn core_planck_xy(kelvin_in_domain_or_one_tangent_step_past_its_top: f32) -> vec2f {
-    let t = kelvin_in_domain_or_one_tangent_step_past_its_top;
+fn core_planck_xy(t: f32) -> vec2f {
     let t1 = 1.0 / t;
     var x: f32;
     if (t <= 4000.0) {
@@ -161,15 +160,15 @@ fn core_xy_to_uv(p: vec2f) -> vec2f { let d = -2.0 * p.x + 12.0 * p.y + 3.0; ret
 fn core_uv_to_xy(p: vec2f) -> vec2f { let d = 2.0 * p.x - 8.0 * p.y + 4.0; return vec2f(3.0 * p.x, 2.0 * p.y) / d; }
 
 fn core_cct_to_xy(kelvin: f32, tint_1e4_duv_toward_magenta: f32) -> vec2f {
-    let locus_domain_extrapolated_past_25000k = vec2f(1667.0, 50000.0);
-    let k = clamp(kelvin, locus_domain_extrapolated_past_25000k.x, locus_domain_extrapolated_past_25000k.y);
+    let locus_kelvin_domain = vec2f(1667.0, 50000.0);
+    let k = clamp(kelvin, locus_kelvin_domain.x, locus_kelvin_domain.y);
     let uv = core_xy_to_uv(core_planck_xy(k));
-    let tangent_step_relative_since_fixed_is_lost_in_f32 = 1.002;
-    let uv2 = core_xy_to_uv(core_planck_xy(k * tangent_step_relative_since_fixed_is_lost_in_f32));
+    let tangent_step_kelvin_ratio = 1.002;
+    let uv2 = core_xy_to_uv(core_planck_xy(k * tangent_step_kelvin_ratio));
     let tangent = normalize(uv2 - uv);
-    let normal_to_the_magenta_side = vec2f(-tangent.y, tangent.x);
+    let magenta_normal = vec2f(-tangent.y, tangent.x);
     let locus_tint_unit_duv = 1e-4;
-    return core_uv_to_xy(uv + normal_to_the_magenta_side * (tint_1e4_duv_toward_magenta * locus_tint_unit_duv));
+    return core_uv_to_xy(uv + magenta_normal * (tint_1e4_duv_toward_magenta * locus_tint_unit_duv));
 }
 
 fn core_xy_to_xyz(p: vec2f) -> vec3f { return vec3f(p.x / p.y, 1.0, (1.0 - p.x - p.y) / p.y); }
