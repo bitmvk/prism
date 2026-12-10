@@ -537,7 +537,7 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
     // Warps are in frame fractions, so a binned copy uses them unchanged.
     img.lens_warp = src.lens_warp.clone();
     img.original = Some(Original::QuickProxy {
-        bin: src.bin().saturating_mul(bin.max(1)),
+        bin: src.proxy_bin_factor().saturating_mul(bin.max(1)),
     });
     img
 }
@@ -1696,7 +1696,7 @@ mod tests {
                 .unwrap();
             let got = bin_source_image(&full, bin);
             assert_eq!(got.size, want_sz);
-            assert_eq!(got.bin(), bin);
+            assert_eq!(got.proxy_bin_factor(), bin);
             let (SourcePixels::Mosaic(gm), SourcePixels::Mosaic(wm)) = (&got.pixels, &want_px)
             else {
                 panic!("expected mosaic");
@@ -1719,7 +1719,7 @@ mod tests {
         );
         let binned = bin_source_image(&src, 2);
         assert_eq!(binned.size, Size::new(6, 4));
-        assert_eq!(binned.bin(), 2);
+        assert_eq!(binned.proxy_bin_factor(), 2);
     }
 
     /// Builds a minimal DNG with an optional embedded JPEG preview SubIFD (NewSubFileType=1).

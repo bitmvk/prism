@@ -648,7 +648,7 @@ pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord, data_gen: u
             .fold(content(&r.demosaic), |h, t| mix(h, content(t)))
     });
     mix(
-        mix(src.content_hash, hash_of(&(src.size, src.bin(), data_gen))),
+        mix(src.content_hash, hash_of(&(src.size, src.proxy_bin_factor(), data_gen))),
         mix(hash_of(&rec.working), raw),
     )
 }
@@ -761,7 +761,7 @@ impl<'a> Exec<'a> {
     fn ctx(&self, frame: Frame, scale: f32) -> Ctx {
         Ctx {
             // Source-pixel quantities are in full-res pixels; scale to the proxy.
-            scale: scale / self.src.bin() as f32,
+            scale: scale / self.src.proxy_bin_factor() as f32,
             source_size: self.src.size,
             frame: frame.rect(),
             lens: self.src.lens.clone(),
@@ -1155,7 +1155,7 @@ impl<'a> Exec<'a> {
         b[136..144].copy_from_slice(bytemuck::cast_slice(&[rs.w, rs.h]));
         // Hard-coded source-pixel distances in shaders (`core_source_px`) are full-resolution
         // pixels, like `Unit::SourcePixels` params and CPU halo callbacks (`Ctx::scale`).
-        let source_scale = site.scale / self.src.bin() as f32;
+        let source_scale = site.scale / self.src.proxy_bin_factor() as f32;
         b[152..156].copy_from_slice(&source_scale.to_le_bytes());
         if let SourcePixels::Mosaic(m) = &self.src.pixels {
             b[144..152].copy_from_slice(bytemuck::cast_slice(&[m.cfa.width, m.cfa.height]));
@@ -1629,7 +1629,7 @@ impl<'a> Exec<'a> {
                 &self.rec.working,
                 (
                     self.src.size,
-                    self.src.bin(),
+                    self.src.proxy_bin_factor(),
                     self.plan.tool_data.generation(),
                 ),
                 (input.frame.pt, self.scale.to_bits(), region),
@@ -2292,7 +2292,7 @@ impl<'a> Exec<'a> {
                 self.src.content_hash,
                 hash_of(&(
                     self.src.size,
-                    self.src.bin(),
+                    self.src.proxy_bin_factor(),
                     self.plan.tool_data.generation(),
                 )),
             ),

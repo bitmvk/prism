@@ -1,6 +1,3 @@
-//! Core-owned shaders: source resampling, demosaic, mask combine/mix, filter blending
-//! and the output encode. These are not tools; tools never see them.
-
 use crate::wgsl::assemble::{Bind, Unit};
 use crate::wgsl::{PRELUDE, WORKING};
 
@@ -21,14 +18,10 @@ fn unit(body: &str, g1: Vec<Bind>, g2: Vec<Bind>) -> Unit {
 const WORK_OUT: Bind = Bind::StorageTex(WORKING);
 const R32: Bind = Bind::StorageTex(wgpu::TextureFormat::R32Float);
 
-/// Area-average downscale + color matrix (source primaries → working space).
 pub fn resample() -> Unit {
     unit(
         r#"
-// `inv` = source px per render px; `src_size` = full source size. The input is a tile
-// of the source starting at `input_origin` (full-res px); the output tile starts at
-// `origin` (render px). Boxes beyond the source edge replicate the edge.
-struct P { m: mat3x3f, inv: vec2f, src_size: vec2f }
+struct P { source_to_working: mat3x3f, src_px_per_render_px: vec2f, src_size_full_res_px: vec2f }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
 @compute @workgroup_size(8, 8)
@@ -36,23 +29,23 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let o = vec2f(id.xy) + vec2f(core_globals.origin);
-    let x0 = o * p.inv;
-    let x1 = (o + 1.0) * p.inv;
+    let x0 = o * p.src_px_per_render_px;
+    let x1 = (o + 1.0) * p.src_px_per_render_px;
     let io = core_globals.input_origin;
     var acc = vec4f(0.0);
     var wsum = 0.0;
     for (var y = i32(floor(x0.y)); y < i32(ceil(x1.y)); y++) {
         let wy = min(f32(y + 1), x1.y) - max(f32(y), x0.y);
-        let sy = clamp(y, 0, i32(p.src_size.y) - 1) - io.y;
+        let sy = clamp(y, 0, i32(p.src_size_full_res_px.y) - 1) - io.y;
         for (var x = i32(floor(x0.x)); x < i32(ceil(x1.x)); x++) {
             let wx = min(f32(x + 1), x1.x) - max(f32(x), x0.x);
-            let sx = clamp(x, 0, i32(p.src_size.x) - 1) - io.x;
+            let sx = clamp(x, 0, i32(p.src_size_full_res_px.x) - 1) - io.x;
             acc += core_load(core_input, vec2i(sx, sy)) * (wx * wy);
             wsum += wx * wy;
         }
     }
     let c = acc / max(wsum, 1e-8);
-    textureStore(core_out, vec2i(id.xy), vec4f(p.m * c.rgb, c.a));
+    textureStore(core_out, vec2i(id.xy), vec4f(p.source_to_working * c.rgb, c.a));
 }
 "#,
         vec![Bind::Uniform],
@@ -60,35 +53,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Samples in the lens-warp table of [`resample_warp`] (`crate::warp::table`).
 pub const WARP_TABLE: usize = crate::warp::SAMPLES;
 
-/// [`resample`] through a per-plane radial lens warp (`crate::io::LensWarp`): each output
-/// pixel reads red, green and blue where the lens put them. `centre` and `radius` are the
-/// warp's centre and radius normalisation in source px, `t[i].rgb` the planes' captured /
-/// corrected radius ratios at radius `i / (N - 1)`.
-///
-/// * Output positions are clamped to the unpadded frame first, so `ALIGN` padding repeats
-///   the edge exactly as [`resample`] does (halo filters see no white there).
-/// * Pixels whose green plane falls outside the source are opaque white (as Geometry leaves
-///   them); red and blue repeat the edge.
-/// * Each plane's footprint is the output pixel mapped through the warp's local Jacobian
-///   (radially `k + ρ·k'`, tangentially `k`, times `inv`). Footprints above one source px
-///   average a box of that size; smaller ones use Catmull-Rom, clamped to the four nearest
-///   texels so HDR edges cannot ring (overshoot or go negative).
 pub fn resample_warp() -> Unit {
     let n = WARP_TABLE;
     unit(
         &format!(
             r#"
 const N: u32 = {n}u;
-struct P {{ m: mat3x3f, inv: vec2f, src_size: vec2f, centre: vec2f, radius: f32, t: array<vec4f, {n}> }}
+struct P {{ source_to_working: mat3x3f, src_px_per_render_px: vec2f, src_size_full_res_px: vec2f, centre_src_px: vec2f, radius_normalisation_src_px: f32, t: array<vec4f, {n}> }}
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
 
-// The planes' ratios at normalised radius `r`, and their slopes d(ratio)/dr.
 struct Ratios {{ k: vec3f, dk: vec3f }}
-fn ratios(r: f32) -> Ratios {{
+fn ratios_and_slopes_at_normalised_radius(r: f32) -> Ratios {{
     let x = clamp(r, 0.0, 1.0) * f32(N - 1u);
     let i = min(u32(floor(x)), N - 2u);
     let a = p.t[i].rgb;
@@ -97,27 +75,22 @@ fn ratios(r: f32) -> Ratios {{
     return Ratios(mix(a, b, x - f32(i)), slope);
 }}
 
-// Source px (x, y), clamped to the source frame, from the input tile.
-fn texel(x: i32, y: i32) -> vec4f {{
-    let s = vec2i(clamp(x, 0, i32(p.src_size.x) - 1), clamp(y, 0, i32(p.src_size.y) - 1));
+fn source_texel_clamped_to_frame(x: i32, y: i32) -> vec4f {{
+    let s = vec2i(clamp(x, 0, i32(p.src_size_full_res_px.x) - 1), clamp(y, 0, i32(p.src_size_full_res_px.y) - 1));
     return core_load(core_input, s - core_globals.input_origin);
 }}
 
-// Source px covered by one output pixel at offset `d` from the centre (at radius `rho`)
-// for a plane with ratio `k` and slope `dk`: J = kt·I + (kr - kt)·u·uᵀ applied to the
-// output pixel's `inv` box, as axis extents.
-fn footprint(d: vec2f, rho: f32, k: f32, dk: f32) -> vec2f {{
+fn source_px_footprint_through_warp_jacobian(d: vec2f, rho: f32, k: f32, dk: f32) -> vec2f {{
     let len = length(d);
     let u = select(vec2f(1.0, 0.0), d / max(len, 1e-6), len > 1e-6);
     let a = rho * dk;
     let j00 = k + a * u.x * u.x;
     let j11 = k + a * u.y * u.y;
     let j01 = a * u.x * u.y;
-    return vec2f(abs(j00) * p.inv.x + abs(j01) * p.inv.y, abs(j01) * p.inv.x + abs(j11) * p.inv.y);
+    return vec2f(abs(j00) * p.src_px_per_render_px.x + abs(j01) * p.src_px_per_render_px.y, abs(j01) * p.src_px_per_render_px.x + abs(j11) * p.src_px_per_render_px.y);
 }}
 
-// The source around continuous source position `q` (px) over footprint `fp` (px).
-fn sample_at(q: vec2f, fp: vec2f) -> vec4f {{
+fn sample_source_over_footprint(q: vec2f, fp: vec2f) -> vec4f {{
     if (max(fp.x, fp.y) <= 1.0) {{
         let t = q - 0.5;
         let i = vec2i(floor(t));
@@ -128,15 +101,16 @@ fn sample_at(q: vec2f, fp: vec2f) -> vec4f {{
         for (var y = 0; y < 4; y++) {{
             var row = vec4f(0.0);
             for (var x = 0; x < 4; x++) {{
-                row += texel(i.x + x - 1, i.y + y - 1) * wx[x];
+                row += source_texel_clamped_to_frame(i.x + x - 1, i.y + y - 1) * wx[x];
             }}
             acc += row * wy[y];
         }}
-        let n0 = texel(i.x, i.y);
-        let n1 = texel(i.x + 1, i.y);
-        let n2 = texel(i.x, i.y + 1);
-        let n3 = texel(i.x + 1, i.y + 1);
-        return clamp(acc, min(min(n0, n1), min(n2, n3)), max(max(n0, n1), max(n2, n3)));
+        let n0 = source_texel_clamped_to_frame(i.x, i.y);
+        let n1 = source_texel_clamped_to_frame(i.x + 1, i.y);
+        let n2 = source_texel_clamped_to_frame(i.x, i.y + 1);
+        let n3 = source_texel_clamped_to_frame(i.x + 1, i.y + 1);
+        let catmull_rom_clamped_to_four_nearest_so_hdr_edges_cannot_ring = clamp(acc, min(min(n0, n1), min(n2, n3)), max(max(n0, n1), max(n2, n3)));
+        return catmull_rom_clamped_to_four_nearest_so_hdr_edges_cannot_ring;
     }}
     let half = 0.5 * max(fp, vec2f(1.0));
     let x0 = q - half;
@@ -147,7 +121,7 @@ fn sample_at(q: vec2f, fp: vec2f) -> vec4f {{
         let wy = min(f32(y + 1), x1.y) - max(f32(y), x0.y);
         for (var x = i32(floor(x0.x)); x < i32(ceil(x1.x)); x++) {{
             let wx = min(f32(x + 1), x1.x) - max(f32(x), x0.x);
-            acc += texel(x, y) * (wx * wy);
+            acc += source_texel_clamped_to_frame(x, y) * (wx * wy);
             wsum += wx * wy;
         }}
     }}
@@ -159,22 +133,23 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) {{ return; }}
     let o = vec2f(id.xy) + vec2f(core_globals.origin);
-    // Padding past the frame's last pixel repeats it.
-    let q = clamp((o + 0.5) * p.inv, 0.5 * p.inv, p.src_size - 0.5 * p.inv);
-    let d = q - p.centre;
-    let rho = length(d) / p.radius;
-    let w = ratios(rho);
-    let qg = p.centre + d * w.k.g;
-    if (any(qg < vec2f(0.0)) || any(qg > p.src_size)) {{
-        textureStore(core_out, vec2i(id.xy), vec4f(1.0));
+    let q_clamped_so_padding_repeats_the_last_frame_pixel = clamp((o + 0.5) * p.src_px_per_render_px, 0.5 * p.src_px_per_render_px, p.src_size_full_res_px - 0.5 * p.src_px_per_render_px);
+    let q = q_clamped_so_padding_repeats_the_last_frame_pixel;
+    let d = q - p.centre_src_px;
+    let rho = length(d) / p.radius_normalisation_src_px;
+    let w = ratios_and_slopes_at_normalised_radius(rho);
+    let qg = p.centre_src_px + d * w.k.g;
+    if (any(qg < vec2f(0.0)) || any(qg > p.src_size_full_res_px)) {{
+        let green_outside_source_is_opaque_white_as_geometry_leaves_it = vec4f(1.0);
+        textureStore(core_out, vec2i(id.xy), green_outside_source_is_opaque_white_as_geometry_leaves_it);
         return;
     }}
-    var c = sample_at(qg, footprint(d, rho, w.k.g, w.dk.g));
+    var c = sample_source_over_footprint(qg, source_px_footprint_through_warp_jacobian(d, rho, w.k.g, w.dk.g));
     if (any(w.k != vec3f(w.k.g)) || any(w.dk != vec3f(w.dk.g))) {{
-        c.r = sample_at(p.centre + d * w.k.r, footprint(d, rho, w.k.r, w.dk.r)).r;
-        c.b = sample_at(p.centre + d * w.k.b, footprint(d, rho, w.k.b, w.dk.b)).b;
+        c.r = sample_source_over_footprint(p.centre_src_px + d * w.k.r, source_px_footprint_through_warp_jacobian(d, rho, w.k.r, w.dk.r)).r;
+        c.b = sample_source_over_footprint(p.centre_src_px + d * w.k.b, source_px_footprint_through_warp_jacobian(d, rho, w.k.b, w.dk.b)).b;
     }}
-    textureStore(core_out, vec2i(id.xy), vec4f(p.m * c.rgb, c.a));
+    textureStore(core_out, vec2i(id.xy), vec4f(p.source_to_working * c.rgb, c.a));
 }}
 "#
         ),
@@ -183,7 +158,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     )
 }
 
-/// Multiplies each photosite by its color's as-shot white balance (before demosaic).
 pub fn wb_scale() -> Unit {
     unit(
         r#"
@@ -204,9 +178,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Copies a working tile into the full-frame preview proxy (`rgba16float`) at `offset`
-/// (absolute proxy px). Used to build the proxy from developed tiles without ever
-/// materializing a full-resolution working image.
 pub fn stamp_to_proxy() -> Unit {
     unit(
         r#"
@@ -225,30 +196,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Samples a sub-region of the full-frame preview proxy into an `rgba32float` working tile.
-/// `offset` is the proxy texel under the tile's top-left output pixel (fractional when the
-/// proxy is finer than the output); `stride` is proxy px per output px. See
-/// [`sample_proxy`] for the filter. `texel + offset` is the absolute proxy coordinate of the
-/// tile.
 pub fn stamp_from_proxy() -> Unit {
     sample_proxy("rgba32float")
 }
 
-/// Derives a coarser preview proxy (`rgba16float`) from a finer one of the same content,
-/// with the same filter as [`stamp_from_proxy`]: no develop of the source.
 pub fn proxy_downsample() -> Unit {
     sample_proxy("rgba16float")
 }
 
-/// The proxy sampler, writing `format`. Above a stride of 1 (sampling down) each output
-/// pixel is the exact area average of the proxy texels its footprint covers, like
-/// [`resample`] from the source: the taps follow the footprint, so a stride just above 1
-/// mixes at most two texels per axis (as sharp as bilinear, and equal to it at 1) and a
-/// large stride averages every texel under it instead of aliasing. At or below 1 (sampling
-/// up) it is bilinear.
 fn sample_proxy(format: &str) -> Unit {
     let body = r#"
-struct P { offset: vec2f, stride: f32 }
+struct P { proxy_texel_under_tile_top_left: vec2f, proxy_px_per_output_px: f32 }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var core_out: texture_storage_2d<FORMAT, write>;
 fn bilinear(pos: vec2f) -> vec4f {
@@ -261,13 +219,13 @@ fn bilinear(pos: vec2f) -> vec4f {
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) { return; }
-    // The output pixel's footprint in proxy texel edges (texel i covers [i, i + 1]).
-    let x0 = vec2f(id.xy) * p.stride + p.offset;
-    if (p.stride <= 1.0) {
-        textureStore(core_out, vec2i(id.xy), bilinear(x0 + 0.5 * p.stride - 0.5));
+    let footprint_start_in_proxy_texel_edges = vec2f(id.xy) * p.proxy_px_per_output_px + p.proxy_texel_under_tile_top_left;
+    let x0 = footprint_start_in_proxy_texel_edges;
+    if (p.proxy_px_per_output_px <= 1.0) {
+        textureStore(core_out, vec2i(id.xy), bilinear(x0 + 0.5 * p.proxy_px_per_output_px - 0.5));
         return;
     }
-    let x1 = x0 + p.stride;
+    let x1 = x0 + p.proxy_px_per_output_px;
     var acc = vec4f(0.0);
     var wsum = 0.0;
     for (var y = i32(floor(x0.y)); y < i32(ceil(x1.y)); y++) {
@@ -289,12 +247,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     unit(&body, vec![Bind::Uniform], vec![Bind::StorageTex(out)])
 }
 
-/// acc ∘ layer → acc, Photoshop-style: 0 add = max(a, b), 1 subtract = a·(1 − b),
-/// 2 intersect = a·b. The layer is inverted before density; without `has_a` a = 0.
 pub fn mask_combine() -> Unit {
     unit(
         r#"
-struct P { mode: u32, density: f32, has_a: u32, invert: u32 }
+const SUBTRACT: u32 = 1u;
+const INTERSECT: u32 = 2u;
+struct P { mode: u32, density: f32, has_layers_before: u32, invert: u32 }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var tex_a: texture_2d<f32>;
 @group(2) @binding(1) var tex_b: texture_2d<f32>;
@@ -305,13 +263,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let px = vec2i(id.xy);
     var a = 0.0;
-    if (p.has_a != 0u) { a = textureLoad(tex_a, px, 0).r; }
+    if (p.has_layers_before != 0u) { a = textureLoad(tex_a, px, 0).r; }
     var b = textureLoad(tex_b, px, 0).r;
     if (p.invert != 0u) { b = 1.0 - b; }
     b = clamp(b * p.density, 0.0, 1.0);
-    var r = max(a, b);
-    if (p.mode == 1u) { r = a * (1.0 - b); }
-    if (p.mode == 2u) { r = a * b; }
+    let add = max(a, b);
+    var r = add;
+    if (p.mode == SUBTRACT) { r = a * (1.0 - b); }
+    if (p.mode == INTERSECT) { r = a * b; }
     textureStore(core_out, px, vec4f(r, 0.0, 0.0, 1.0));
 }
 "#,
@@ -320,9 +279,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// A mask tile as `Engine::render_mask` returns it, cut to the requested tile. The input is
-/// the combined mask (r), possibly after a geometry resample, which fills what no input
-/// covers with opaque white: only those pixels have g, and they are not masked.
 pub fn mask_finish() -> Unit {
     unit(
         r#"
@@ -336,7 +292,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let s = core_load(core_input, vec2i(id.xy) + core_globals.origin - core_globals.input_origin);
     var m = clamp(s.r, 0.0, 1.0);
     if (p.invert != 0u) { m = 1.0 - m; }
-    if (s.g > 0.5) { m = 0.0; }
+    let only_geometry_white_fill_has_g_and_is_unmasked = s.g > 0.5;
+    if (only_geometry_white_fill_has_g_and_is_unmasked) { m = 0.0; }
     textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));
 }
 "#,
@@ -345,7 +302,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Ministack result: mix(input, inner, mask * opacity).
 pub fn mask_mix() -> Unit {
     unit(
         r#"
@@ -370,13 +326,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Samples a whole-frame analysis mask (`core_input`, `r32float`) into a render tile
-/// (`core_out`, `r32float`) at `ratio = analysis_scale / render_scale` (>= ~1).
-/// Exact 1:1 texel lookup when `ratio == 1`, area-average box filter when downsampling.
 pub fn range_sample() -> Unit {
     unit(
         r#"
-struct P { ratio: f32 }
+struct P { analysis_px_per_render_px: f32 }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var core_out: texture_storage_2d<r32float, write>;
 fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
@@ -385,8 +338,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let o = vec2f(vec2i(id.xy) + core_globals.origin);
-    let x0 = o * p.ratio;
-    let x1 = (o + 1.0) * p.ratio;
+    let x0 = o * p.analysis_px_per_render_px;
+    let x1 = (o + 1.0) * p.analysis_px_per_render_px;
     var acc = 0.0;
     var wsum = 0.0;
     for (var y = i32(floor(x0.y)); y < i32(ceil(x1.y)); y++) {
@@ -405,16 +358,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Guided filter pass 0: packs `(I, p, I*I, I*p)` per render pixel. `I` is the range
-/// tool's continuous response at render scale (`core_input`, the same `apply` evaluated
-/// on the render-scale stack-below image), so colour edges are visible to the filter even
-/// when luminance is flat. `p` is the analysis mask (`tex_mask`) sampled nearest: the
-/// selection is a hard decision on the analysis grid, and the filter (not a blur) moves
-/// its edge onto the full-resolution response edge.
 pub fn guided_init() -> Unit {
     unit(
         r#"
-struct P { ratio: f32 }
+struct P { analysis_px_per_render_px: f32 }
 @group(1) @binding(0) var<uniform> p: P;
 @group(2) @binding(0) var tex_mask: texture_2d<f32>;
 @group(2) @binding(1) var core_out: texture_storage_2d<rgba32float, write>;
@@ -425,9 +372,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let px = vec2i(id.xy);
     let guide = range_safe(textureLoad(core_input, px, 0).r);
-    let gpos = (vec2f(px + core_globals.origin) + 0.5) * p.ratio;
+    let gpos = (vec2f(px + core_globals.origin) + 0.5) * p.analysis_px_per_render_px;
     let i0 = vec2i(floor(gpos));
-    let m = range_safe(core_load(tex_mask, i0).r);
+    let analysis_mask_nearest_as_a_hard_decision = range_safe(core_load(tex_mask, i0).r);
+    let m = analysis_mask_nearest_as_a_hard_decision;
     textureStore(core_out, px, vec4f(guide, m, guide * guide, guide * m));
 }
 "#,
@@ -436,8 +384,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Guided filter, horizontal box mean of a packed `rgba32float` (moments, then `(a, b)`),
-/// over radius `p.radius`.
 pub fn guided_box_h() -> Unit {
     unit(
         r#"
@@ -461,8 +407,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Guided filter, vertical box mean of the H-blurred moments, then the linear
-/// coefficients `(a, b)` of `q = a*I + b`.
 pub fn guided_moments_v() -> Unit {
     unit(
         r#"
@@ -491,8 +435,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Guided filter final pass: vertical box mean of the H-blurred `(a, b)`, applied to the
-/// render-scale response guide (`tex_guide`, same tool evaluated at render scale).
 pub fn guided_ab_v() -> Unit {
     unit(
         r#"
@@ -521,7 +463,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Applies a Filter tool's result with the instance's opacity and blend mode.
 pub fn filter_blend() -> Unit {
     unit(
         r#"
@@ -542,23 +483,46 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-/// Output encode (render pipeline, any color-renderable target format):
-/// working → target matrix, clip, transfer, quantize (+TPDF dither).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EncodeTransfer {
+    Linear = 0,
+    Gamma = 1,
+    Srgb = 2,
+    Pq = 3,
+    Hlg = 4,
+    AtlasTable = 5,
+}
+
+impl EncodeTransfer {
+    pub(crate) fn code(self) -> u32 {
+        self as u32
+    }
+}
+
 pub fn encode_src() -> String {
+    use EncodeTransfer as T;
+    let transfer_codes = format!(
+        "const TF_LINEAR: u32 = {}u;\nconst TF_GAMMA: u32 = {}u;\nconst TF_SRGB: u32 = {}u;\nconst TF_PQ: u32 = {}u;\nconst TF_HLG: u32 = {}u;\n",
+        T::Linear.code(),
+        T::Gamma.code(),
+        T::Srgb.code(),
+        T::Pq.code(),
+        T::Hlg.code(),
+    );
     format!(
-        "{PRELUDE}\n{}",
+        "{PRELUDE}\n{transfer_codes}{}",
         r#"
 struct E {
     m: mat3x3f,
     origin: vec2i,
-    tf: u32,         // 0 linear, 1 gamma, 2 srgb, 3 pq, 4 hlg, 5 atlas table
+    tf: u32,
     gamma: f32,
-    levels: f32,     // 0 = float output
+    levels_0_for_float_output: f32,
     dither: u32,
     row: u32,
-    pq_scale: f32,   // SDR white / 10000
-    pq_peak: f32,    // peak / 10000
-    abs_origin: vec2i, // absolute output px of framebuffer (0,0): keeps dither identical across tiles
+    pq_linear_per_working_one: f32,
+    pq_peak_linear: f32,
+    abs_origin_of_framebuffer_so_dither_matches_across_tiles: vec2i,
 }
 @group(1) @binding(0) var<uniform> e: E;
 
@@ -586,12 +550,13 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
     let t = e.m * src.rgb;
     var v: vec3f;
     switch e.tf {
-        case 0u: { v = clamp(t, vec3f(0.0), vec3f(1.0)); }
-        case 1u: { v = pow(clamp(t, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / e.gamma)); }
-        case 2u: { v = core_encode_srgb(clamp(t, vec3f(0.0), vec3f(1.0))); }
-        case 3u: { v = core_encode_pq(clamp(t * e.pq_scale, vec3f(0.0), vec3f(e.pq_peak))); }
-        case 4u: {
-            let s = clamp(t * 0.26496, vec3f(0.0), vec3f(1.0));
+        case TF_LINEAR: { v = clamp(t, vec3f(0.0), vec3f(1.0)); }
+        case TF_GAMMA: { v = pow(clamp(t, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / e.gamma)); }
+        case TF_SRGB: { v = core_encode_srgb(clamp(t, vec3f(0.0), vec3f(1.0))); }
+        case TF_PQ: { v = core_encode_pq(clamp(t * e.pq_linear_per_working_one, vec3f(0.0), vec3f(e.pq_peak_linear))); }
+        case TF_HLG: {
+            let hlg_sdr_white_scene_light = 0.26496;
+            let s = clamp(t * hlg_sdr_white_scene_light, vec3f(0.0), vec3f(1.0));
             v = vec3f(hlg(s.r), hlg(s.g), hlg(s.b));
         }
         default: {
@@ -600,18 +565,46 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         }
     }
     var out = vec4f(v, clamp(src.a, 0.0, 1.0));
-    if (e.levels > 0.0) {
+    if (e.levels_0_for_float_output > 0.0) {
         var n = vec4f(0.0);
         if (e.dither != 0u) {
-            let q = vec2u(vec2i(pos.xy) + e.abs_origin);
+            let q = vec2u(vec2i(pos.xy) + e.abs_origin_of_framebuffer_so_dither_matches_across_tiles);
             for (var c = 0u; c < 3u; c++) {
                 n[c] = dither_noise(q, c * 2u) + dither_noise(q, c * 2u + 1u) - 1.0;
             }
         }
-        out = clamp(floor(out * e.levels + 0.5 + n) / e.levels, vec4f(0.0), vec4f(1.0));
+        let levels = e.levels_0_for_float_output;
+        out = clamp(floor(out * levels + 0.5 + n) / levels, vec4f(0.0), vec4f(1.0));
     }
     return out;
 }
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_core_shader_validates() {
+        for unit in [
+            super::resample,
+            super::resample_warp,
+            super::wb_scale,
+            super::stamp_to_proxy,
+            super::stamp_from_proxy,
+            super::proxy_downsample,
+            super::mask_combine,
+            super::mask_finish,
+            super::mask_mix,
+            super::range_sample,
+            super::guided_init,
+            super::guided_box_h,
+            super::guided_moments_v,
+            super::guided_ab_v,
+            super::filter_blend,
+        ] {
+            unit();
+        }
+        crate::wgsl::validate(&super::encode_src()).unwrap();
+    }
 }

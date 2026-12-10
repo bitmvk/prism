@@ -28,7 +28,10 @@ pub(crate) fn from_fn(
             })
             .collect::<Vec<f32>>()
     });
-    let w = LensWarp { centre, ratios };
+    let w = LensWarp {
+        centre,
+        captured_over_corrected_radius: ratios,
+    };
     (plausible_lens_correction(&w) && !is_identity(&w)).then_some(w)
 }
 
@@ -84,7 +87,7 @@ pub(crate) fn fill_frame(
 }
 
 fn plausible_lens_correction(w: &LensWarp) -> bool {
-    w.ratios.iter().all(|t| {
+    w.captured_over_corrected_radius.iter().all(|t| {
         let n = t.len();
         let [lo, hi] = LENS_CORRECTION_RATIO_RANGE;
         let captured_radius_grows_so_the_warp_does_not_fold_over = (1..n).all(|i| {
@@ -98,7 +101,7 @@ fn plausible_lens_correction(w: &LensWarp) -> bool {
 }
 
 fn is_identity(w: &LensWarp) -> bool {
-    w.ratios
+    w.captured_over_corrected_radius
         .iter()
         .all(|t| t.iter().all(|k| (k - 1.0).abs() < IDENTITY_EPS_UNDER_0_05_PX_ON_100_MP))
 }
@@ -108,11 +111,11 @@ pub(crate) fn select(w: &Arc<LensWarp>, parts: LensWarpParts) -> Option<Arc<Lens
         (true, true) => Some(w.clone()),
         (false, false) => None,
         (true, false) => {
-            let every_plane_follows_green = w.ratios[1].clone();
+            let every_plane_follows_green = w.captured_over_corrected_radius[1].clone();
             let g = every_plane_follows_green;
             let out = LensWarp {
                 centre: w.centre,
-                ratios: [g.clone(), g.clone(), g],
+                captured_over_corrected_radius: [g.clone(), g.clone(), g],
             };
             (!is_identity(&out)).then(|| Arc::new(out))
         }
@@ -124,7 +127,7 @@ pub(crate) fn select(w: &Arc<LensWarp>, parts: LensWarpParts) -> Option<Arc<Lens
             let ca = plane_over_green_at_uncorrected_radius;
             let out = LensWarp {
                 centre: w.centre,
-                ratios: [0, 1, 2].map(|p| {
+                captured_over_corrected_radius: [0, 1, 2].map(|p| {
                     (0..SAMPLES)
                         .map(|i| {
                             if p == 1 {
@@ -220,10 +223,10 @@ mod tests {
         assert!(Arc::ptr_eq(&select(&w, on(true, true)).unwrap(), &w));
         assert!(select(&w, on(false, false)).is_none());
         let d = select(&w, on(true, false)).unwrap();
-        assert_eq!(d.ratios[0], w.ratios[1]);
-        assert_eq!(d.ratios[2], w.ratios[1]);
+        assert_eq!(d.captured_over_corrected_radius[0], w.captured_over_corrected_radius[1]);
+        assert_eq!(d.captured_over_corrected_radius[2], w.captured_over_corrected_radius[1]);
         let ca = select(&w, on(false, true)).unwrap();
-        assert!(ca.ratios[1].iter().all(|k| *k == 1.0));
+        assert!(ca.captured_over_corrected_radius[1].iter().all(|k| *k == 1.0));
         let size = [3.0, 2.0];
         let p = [2.9, 1.9];
         let g = w.source(1, size, p);
@@ -273,7 +276,7 @@ mod tests {
         assert_eq!(w.ratio(usize::MAX, 0.5), 1.0);
         let id = LensWarp {
             centre: [0.5, 0.5],
-            ratios: [vec![1.0, 1.0], vec![1.0, 1.0], vec![1.0, 1.0]],
+            captured_over_corrected_radius: [vec![1.0, 1.0], vec![1.0, 1.0], vec![1.0, 1.0]],
         };
         assert!(
             id.covers([10.0, 10.0], [10.0, 10.0]),

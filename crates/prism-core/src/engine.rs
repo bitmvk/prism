@@ -1125,7 +1125,7 @@ impl Engine {
     ) -> Ctx {
         Ctx {
             // Source-pixel quantities are in full-res pixels; scale to the proxy.
-            scale: scale / src.bin() as f32,
+            scale: scale / src.proxy_bin_factor() as f32,
             source_size: src.size,
             frame: frame.rect(),
             lens: src.lens.clone(),
@@ -1202,7 +1202,7 @@ impl Engine {
             if !inst.enabled || !inst.is_identity(&def) {
                 let mut cx = SerializeCtx {
                     // Source-pixel quantities are in full-res pixels; scale to the proxy.
-                    scale: scale / src.bin() as f32,
+                    scale: scale / src.proxy_bin_factor() as f32,
                     res: &mut plan.res,
                     blobs: &lookup,
                 };
@@ -3287,19 +3287,20 @@ impl Engine {
     ) {
         let m = rgb_matrix(&working.primaries, &out.space.primaries);
         let mut table_res = Resources::default();
+        use crate::internal::EncodeTransfer as T;
         let (tf, gamma) = match &out.space.transfer {
-            TransferFn::Linear => (0u32, 1.0f32),
-            TransferFn::Gamma(g) => (1, *g as f32),
-            TransferFn::Srgb => (2, 1.0),
-            TransferFn::Pq => (3, 1.0),
-            TransferFn::Hlg => (4, 1.0),
+            TransferFn::Linear => (T::Linear, 1.0f32),
+            TransferFn::Gamma(g) => (T::Gamma, *g as f32),
+            TransferFn::Srgb => (T::Srgb, 1.0),
+            TransferFn::Pq => (T::Pq, 1.0),
+            TransferFn::Hlg => (T::Hlg, 1.0),
             other => {
                 let other = other.clone();
                 table_res.push_row(move |x| [other.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
-                (5, 1.0)
+                (T::AtlasTable, 1.0)
             }
         };
-        let atlas = if tf == 5 {
+        let atlas = if tf == T::AtlasTable {
             Some(self.upload_core(&table_res))
         } else {
             None
@@ -3310,7 +3311,7 @@ impl Engine {
         u[88..96].copy_from_slice(bytemuck::cast_slice(&abs_origin));
         let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
         let peak = out.peak_nits.unwrap_or(10000.0) / 10000.0;
-        u[56..60].copy_from_slice(&tf.to_le_bytes());
+        u[56..60].copy_from_slice(&tf.code().to_le_bytes());
         u[60..64].copy_from_slice(&gamma.to_le_bytes());
         u[64..68].copy_from_slice(&levels.to_le_bytes());
         u[68..72].copy_from_slice(&(out.dither as u32).to_le_bytes());
