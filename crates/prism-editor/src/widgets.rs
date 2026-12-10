@@ -14,7 +14,7 @@ use prism_core::{Params, WorkingSpace};
 use prism_tools::{CropAspect, CropOrientation, RightAngleTurn};
 use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
-    Live, Shape, Spring, TextStyle, canvas_with, col, el, row, text, tok, tok::type_,
+    Live, Shape, Spring, TextStyle, Tx, canvas_with, col, el, row, text, tok, tok::type_,
 };
 use rune_kit::{ColorPicker, Hsv, Kit};
 use std::collections::HashMap;
@@ -22,6 +22,7 @@ use std::f32::consts::TAU;
 use std::sync::{Mutex, OnceLock};
 
 mod canvas;
+pub(crate) mod pointer_slider;
 pub(crate) use canvas::*;
 
 pub(crate) const HANDLE_R: f32 = 9.0;
@@ -271,6 +272,25 @@ pub(crate) enum SliderTrack {
     Gradient(Pixels),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SliderFit {
+    Touch { track_h: f32 },
+    Pointer,
+}
+
+impl SliderFit {
+    pub(crate) const TOUCH: Self = Self::Touch {
+        track_h: SLIDER_TRACK_H,
+    };
+
+    pub(crate) fn row_h(self) -> f32 {
+        match self {
+            Self::Touch { track_h } => CONTROL_LABEL_H + track_h,
+            Self::Pointer => pointer_slider::ROW_H,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn slider(
     id: InstanceId,
@@ -282,10 +302,10 @@ pub(crate) fn slider(
     step: f32,
     unit: Unit,
     width: f32,
-    track_h: f32,
+    fit: SliderFit,
 ) -> El {
     slider_picking(
-        id, path, label, value, default, range, step, unit, width, None, track_h,
+        id, path, label, value, default, range, step, unit, width, None, fit,
     )
 }
 
@@ -301,7 +321,7 @@ pub(crate) fn slider_picking(
     unit: Unit,
     width: f32,
     pick: Option<El>,
-    track_h: f32,
+    fit: SliderFit,
 ) -> El {
     slider_with_track(
         id,
@@ -316,7 +336,7 @@ pub(crate) fn slider_picking(
         width,
         SliderTrack::Standard,
         pick,
-        track_h,
+        fit,
     )
 }
 
@@ -327,7 +347,7 @@ pub(crate) fn percent_slider(
     value: f32,
     default: f32,
     width: f32,
-    track_h: f32,
+    fit: SliderFit,
 ) -> El {
     slider_with_track(
         id,
@@ -342,7 +362,7 @@ pub(crate) fn percent_slider(
         width,
         SliderTrack::Standard,
         None,
-        track_h,
+        fit,
     )
 }
 
@@ -360,9 +380,27 @@ pub(crate) fn slider_with_track(
     width: f32,
     track_style: SliderTrack,
     pick: Option<El>,
-    track_h: f32,
+    fit: SliderFit,
 ) -> El {
-    let track_h = track_h.clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
+    let track_h = match fit {
+        SliderFit::Touch { track_h } => track_h.clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H),
+        SliderFit::Pointer => {
+            return pointer_slider::slider(pointer_slider::Slider {
+                id,
+                path,
+                label,
+                value,
+                default,
+                range,
+                step,
+                value_text,
+                units,
+                width,
+                track: track_style,
+                pick,
+            });
+        }
+    };
     let overhang = (SLIDER_HIT_H - track_h) * 0.5;
     let (lo, hi) = if range.1 > range.0 {
         range
@@ -660,7 +698,7 @@ fn value_label(field: ValueField, value_text: &str, color: Color) -> El {
                 .nowrap()
                 .a11y_hidden(),
         )
-        .on_press_tx(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let now = tx.clock().max(s.clock);
             value_entry::open(s, field.clone(), now);
         })
@@ -831,6 +869,7 @@ pub(crate) fn wheel(
     default: WheelVal,
     width: f32,
     scale: f32,
+    fit: SliderFit,
 ) -> El {
     let t = tok::theme(true);
     let size = wheel_size(width);
@@ -861,7 +900,7 @@ pub(crate) fn wheel(
             default.hue,
             width,
             scale,
-            SLIDER_TRACK_H,
+            fit,
         ))
         .child(percent_slider(
             id,
@@ -870,7 +909,7 @@ pub(crate) fn wheel(
             value.sat,
             default.sat,
             width,
-            SLIDER_TRACK_H,
+            fit,
         ))
         .child(slider(
             id,
@@ -882,7 +921,7 @@ pub(crate) fn wheel(
             0.0,
             Unit::None,
             width,
-            SLIDER_TRACK_H,
+            fit,
         ))
 }
 
@@ -957,7 +996,7 @@ pub(crate) fn wheel_group(
     let hue_path = Field::param(entry.path.clone()).comp(0);
     let sat_path = Field::param(entry.path.clone()).comp(1);
     let lum_path = Field::param(entry.path.clone()).comp(2);
-    let sliders = |width: f32, track_h: f32| {
+    let sliders = |width: f32, fit: SliderFit| {
         [
             hue_slider(
                 id,
@@ -966,7 +1005,7 @@ pub(crate) fn wheel_group(
                 entry.default.hue,
                 width,
                 scale,
-                track_h,
+                fit,
             ),
             slider_with_track(
                 id,
@@ -981,7 +1020,7 @@ pub(crate) fn wheel_group(
                 width,
                 SliderTrack::Standard,
                 None,
-                track_h,
+                fit,
             ),
             slider_with_track(
                 id,
@@ -996,7 +1035,7 @@ pub(crate) fn wheel_group(
                 width,
                 SliderTrack::Standard,
                 None,
-                track_h,
+                fit,
             ),
         ]
     };
@@ -1012,7 +1051,12 @@ pub(crate) fn wheel_group(
         )
     };
     let group = col().w_full().child(selector);
-    let stacked = WHEEL_TABS_H + 8.0 + wheel_size(width) + 3.0 * SLIDER_ROW_H;
+    let fit = if state.phone() {
+        SliderFit::TOUCH
+    } else {
+        SliderFit::Pointer
+    };
+    let stacked = WHEEL_TABS_H + 8.0 + wheel_size(width) + 3.0 * fit.row_h();
     if stacked <= room {
         return group
             .child(
@@ -1022,7 +1066,7 @@ pub(crate) fn wheel_group(
                     .justify_center()
                     .child(disc(wheel_size(width))),
             )
-            .children(sliders(width, SLIDER_TRACK_H));
+            .children(sliders(width, fit));
     }
     let rows_room = room - WHEEL_TABS_H;
     let track_h = (rows_room / 3.0 - CONTROL_LABEL_H).clamp(SLIDER_TRACK_MIN, SLIDER_TRACK_H);
@@ -1035,7 +1079,11 @@ pub(crate) fn wheel_group(
             .gap(WHEEL_SIDE_GAP)
             .center_y()
             .child(disc(size))
-            .child(col().w(slider_w).children(sliders(slider_w, track_h))),
+            .child(
+                col()
+                    .w(slider_w)
+                    .children(sliders(slider_w, SliderFit::Touch { track_h })),
+            ),
     )
 }
 
@@ -1046,7 +1094,7 @@ fn hue_slider(
     default: f32,
     width: f32,
     scale: f32,
-    track_h: f32,
+    fit: SliderFit,
 ) -> El {
     let range = (0.0, 360.0);
     let hue = value.hue;
@@ -1068,7 +1116,7 @@ fn hue_slider(
         width,
         SliderTrack::Gradient(wheel_hue_track(width, scale)),
         None,
-        track_h,
+        fit,
     )
     .opacity(dim)
 }
@@ -1577,6 +1625,11 @@ pub(crate) fn band_group(
     width: f32,
     scale: f32,
 ) -> El {
+    let fit = if state.phone() {
+        SliderFit::TOUCH
+    } else {
+        SliderFit::Pointer
+    };
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let n = items.len();
@@ -1732,7 +1785,7 @@ pub(crate) fn band_group(
                 width,
                 track,
                 None,
-                SLIDER_TRACK_H,
+                fit,
             ));
         }
     }
@@ -2689,6 +2742,7 @@ fn curve_shape(
 
 pub(crate) const RANGE_H: f32 = SLIDER_ROW_H * 2.0;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn range(
     id: InstanceId,
     path: &ParamPath,
@@ -2697,6 +2751,7 @@ pub(crate) fn range(
     default: RangeVal,
     width: f32,
     pick: Option<El>,
+    fit: SliderFit,
 ) -> El {
     let t = tok::theme(true);
     let key = param_key(id, path);
@@ -2838,7 +2893,7 @@ pub(crate) fn range(
             0.0,
             Unit::None,
             width,
-            SLIDER_TRACK_H,
+            fit,
         ))
 }
 

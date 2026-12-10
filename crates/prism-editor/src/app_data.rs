@@ -11,6 +11,7 @@ pub(crate) const MAX_PROFILE_BYTES: usize = 16 << 20;
 
 const HIDE_FIRST_LAYER_WARNING_KEY: &str = "hide_first_layer_warning";
 const AI_MODEL_SECS_KEY: &str = "ai_model_secs";
+const LINKED_FOLDERS_KEY: &str = "linked_folders";
 
 pub(crate) fn default_dir(media: &dyn crate::media::Media) -> Option<PathBuf> {
     if let Some(dir) = media.files_dir() {
@@ -92,6 +93,16 @@ impl AppData {
             self.settings.get(AI_MODEL_SECS_KEY).unwrap_or_default();
         all.insert(id.to_string(), secs);
         self.settings.set(AI_MODEL_SECS_KEY, &all).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn linked_folders(&self) -> Vec<String> {
+        self.settings.get(LINKED_FOLDERS_KEY).unwrap_or_default()
+    }
+
+    pub(crate) fn set_linked_folders(&mut self, folders: &[String]) -> Result<(), String> {
+        self.settings
+            .set(LINKED_FOLDERS_KEY, &folders.to_vec())
+            .map_err(|e| e.to_string())
     }
 
     pub(crate) fn settings(&self) -> Settings {

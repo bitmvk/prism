@@ -103,27 +103,27 @@ pub(crate) fn tool_label(def: &ToolDef) -> &str {
 }
 
 #[derive(Clone, Copy)]
-enum Cell<'a> {
+pub(crate) enum Cell<'a> {
     Masks,
     Tool(&'a ToolDef),
 }
 
 impl Cell<'_> {
-    fn id(&self) -> &str {
+    pub(crate) fn id(&self) -> &str {
         match self {
             Cell::Masks => MASKS_CELL,
             Cell::Tool(def) => &def.id.0,
         }
     }
 
-    fn category(&self) -> Option<Category> {
+    pub(crate) fn category(&self) -> Option<Category> {
         match self {
             Cell::Masks => Some(Category::Masking),
             Cell::Tool(def) => def.category,
         }
     }
 
-    fn look(&self) -> (&str, &str, &str) {
+    pub(crate) fn look(&self) -> (&str, &str, &str) {
         match self {
             Cell::Masks => ("ui:mask", "Masks", "Masks"),
             Cell::Tool(def) => (&def.id.0, tool_label(def), &def.name),
@@ -131,7 +131,7 @@ impl Cell<'_> {
     }
 }
 
-fn offered<'a>(s: &State, eng: &'a Engine) -> Vec<Cell<'a>> {
+pub(crate) fn offered<'a>(s: &State, eng: &'a Engine) -> Vec<Cell<'a>> {
     let in_stack = place(s) == Place::Stack;
     let mut cells: Vec<Cell> = tool_order(eng)
         .into_iter()
@@ -570,7 +570,7 @@ fn tap_all(s: &mut State) {
     s.tools_open = open;
 }
 
-fn open_cell(s: &mut State, id: &str) {
+pub(crate) fn open_cell(s: &mut State, id: &str) {
     if id == MASKS_CELL {
         tap_masks(s);
     } else {

@@ -150,7 +150,7 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
 
 pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
     let t = tok::theme(true);
-    let add = panel_button(s, "lens-profile-add".into(), "ui:add", "Add lens profile").on_press_tx(
+    let add = panel_button(s, "lens-profile-add".into(), "ui:add", "Add lens profile").on_press(
         |_: &mut State, tx: &mut Tx| {
             let options = FileDialogOptions {
                 title: "Add lens profile".into(),

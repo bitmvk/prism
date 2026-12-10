@@ -329,7 +329,7 @@ pub(crate) fn add_choices(s: &State) -> Choices {
             .w_full()
             .on_edit(|s: &mut State| &mut s.sources.field)
             .on_submit(|s: &mut State, _| ts::look_up(s));
-        extra.push(dialog_field(input, !matches!(adding, Adding::Failed(_))));
+        extra.push(dialog_field(crate::Look::of(s), input, !matches!(adding, Adding::Failed(_))));
     }
     let status = |m: String| {
         text(m)
@@ -380,19 +380,19 @@ pub(crate) fn add_choices(s: &State) -> Choices {
     }
     let ok = match &adding {
         Adding::Typing | Adding::Failed(_) => {
-            let b = dialog_button("settings-sources-look", "Look up", true);
+            let b = dialog_button(crate::Look::of(s), "settings-sources-look", "Look up", true);
             if s.sources.field.text.trim().is_empty() {
                 b.disabled(true).opacity(0.38)
             } else {
                 b.on_press(ts::look_up)
             }
         }
-        Adding::Looking(_) => dialog_button("settings-sources-look", "Looking…", true)
+        Adding::Looking(_) => dialog_button(crate::Look::of(s), "settings-sources-look", "Looking…", true)
             .disabled(true)
             .opacity(0.38),
-        Adding::Found(..) => dialog_button("settings-sources-ok", "Add", true).on_press(ts::add),
+        Adding::Found(..) => dialog_button(crate::Look::of(s), "settings-sources-ok", "Add", true).on_press(ts::add),
         Adding::Confirm(..) => {
-            dialog_button("settings-sources-ok", "Add source", true).on_press(ts::add)
+            dialog_button(crate::Look::of(s), "settings-sources-ok", "Add source", true).on_press(ts::add)
         }
     };
     Choices {
@@ -465,21 +465,21 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
         ),
     };
     let mut buttons =
-        vec![dialog_button("missing-close", "Close", false).on_press(close_missing)];
+        vec![dialog_button(crate::Look::of(s), "missing-close", "Close", false).on_press(close_missing)];
     if why == Skip::GpuLost {
         buttons.push(
-            dialog_button("missing-retry", "Retry", true)
+            dialog_button(crate::Look::of(s), "missing-retry", "Retry", true)
                 .on_press(move |s: &mut State| crate::gpu_loss::retry(s, id)),
         );
         let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
-        let card = dialog_card("missing-dialog", title.clone(), &title, body, buttons)
+        let card = dialog_card(crate::Look::of(s), "missing-dialog", title.clone(), &title, body, buttons)
             .modal(true, close_missing);
-        return Some(crate::modal_layers("missing", 0.55, card, [0.0; 2]));
+        return Some(crate::modal_layers(crate::Look::of(s), "missing", 0.55, card, [0.0; 2]));
     }
     if let Some(address) = ts::source_listing(s, &tool) {
         let source = s.sources.source(&address).map(Source::name).unwrap_or_default();
         let installing = s.sources.installing.contains(&tool);
-        let b = dialog_button(
+        let b = dialog_button(crate::Look::of(s),
             "missing-install",
             &if installing { "Installing…".into() } else { format!("Install from {source}") },
             true,
@@ -491,7 +491,7 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
         });
     }
     let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
-    let card = dialog_card("missing-dialog", title.clone(), &title, body, buttons)
+    let card = dialog_card(crate::Look::of(s), "missing-dialog", title.clone(), &title, body, buttons)
         .modal(true, close_missing);
-    Some(crate::modal_layers("missing", 0.55, card, [0.0; 2]))
+    Some(crate::modal_layers(crate::Look::of(s), "missing", 0.55, card, [0.0; 2]))
 }

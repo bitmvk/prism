@@ -528,12 +528,12 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
     }
     c = c.children(st.button.map(|b| match b {
         Button::Bake(label) => {
-            crate::value_entry::dialog_button(&format!("bake-{}", id.number()), label, true)
+            crate::value_entry::dialog_button(crate::Look::of(s), &format!("bake-{}", id.number()), label, true)
                 .w_full()
                 .on_press(move |s: &mut State| bake_now(s, id))
         }
         Button::Cancel => {
-            crate::value_entry::dialog_button(&format!("bake-cancel-{}", id.number()), "Cancel", false)
+            crate::value_entry::dialog_button(crate::Look::of(s), &format!("bake-cancel-{}", id.number()), "Cancel", false)
                 .w_full()
                 .on_press(move |s: &mut State| {
                     cancel(s, id);

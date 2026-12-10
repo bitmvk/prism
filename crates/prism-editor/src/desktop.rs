@@ -1,0 +1,676 @@
+use super::*;
+use crate::history::Dir;
+use prism_core::edit::StackEntry;
+use rune::{Cursor, PopupItem, PopupMenu, PopupMenuRequest, Shape};
+
+mod histogram;
+mod history_list;
+mod mask_panel;
+mod navigator;
+pub(crate) mod scopes;
+mod stack_list;
+mod tabs;
+mod tool_list;
+
+pub(crate) const BAR_H: f32 = 40.0;
+const BAR_BUTTON: f32 = 32.0;
+const BAR_ICON: f32 = 18.0;
+const RESIZER_W: f32 = 5.0;
+pub(crate) const SECTION_H: f32 = 30.0;
+pub(crate) const ROW_H: f32 = 26.0;
+pub(crate) const ROW_ICON: f32 = 15.0;
+pub(crate) const SIDE_PAD: f32 = 10.0;
+const SIDE_MIN_W: f32 = 220.0;
+const SIDE_MAX_W: f32 = 560.0;
+const LEFT_W: f32 = 260.0;
+const RIGHT_W: f32 = 330.0;
+pub(crate) const SECTION_FONT: TextStyle = TextStyle::new(11.5, 600.0);
+pub(crate) const ROW_FONT: TextStyle = TextStyle::new(12.5, 400.0);
+const NAME_FONT: TextStyle = TextStyle::new(13.0, 500.0);
+
+pub(crate) fn hover_fill() -> Color {
+    Color::WHITE.alpha(0.06)
+}
+
+pub(crate) fn press_fill() -> Color {
+    Color::WHITE.alpha(0.10)
+}
+
+pub(crate) fn selected_fill() -> Color {
+    tok::accent(0, true).alpha(0.22)
+}
+
+fn side_fill() -> Color {
+    tok::theme(true).card
+}
+
+fn canvas_fill() -> Color {
+    Color {
+        r: 0.075,
+        g: 0.078,
+        b: 0.086,
+        a: 1.0,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sides {
+    left_w: f32,
+    right_w: f32,
+    left_open: bool,
+    right_open: bool,
+    all_hidden: bool,
+}
+
+impl Default for Sides {
+    fn default() -> Self {
+        Self {
+            left_w: LEFT_W,
+            right_w: RIGHT_W,
+            left_open: true,
+            right_open: true,
+            all_hidden: false,
+        }
+    }
+}
+
+impl Sides {
+    pub(crate) fn width(&self, side: Side) -> f32 {
+        match side {
+            Side::Left => self.left_w,
+            Side::Right => self.right_w,
+        }
+    }
+
+    pub(crate) fn shown(&self, side: Side) -> bool {
+        !self.all_hidden
+            && match side {
+                Side::Left => self.left_open,
+                Side::Right => self.right_open,
+            }
+    }
+
+    pub(crate) fn resize(&mut self, side: Side, w: f32) {
+        let w = w.clamp(SIDE_MIN_W, SIDE_MAX_W);
+        match side {
+            Side::Left => self.left_w = w,
+            Side::Right => self.right_w = w,
+        }
+    }
+
+    pub(crate) fn toggle(&mut self, side: Side) {
+        if self.all_hidden {
+            self.all_hidden = false;
+            self.left_open = side == Side::Left;
+            self.right_open = side == Side::Right;
+            return;
+        }
+        match side {
+            Side::Left => self.left_open = !self.left_open,
+            Side::Right => self.right_open = !self.right_open,
+        }
+    }
+
+    pub(crate) fn toggle_all(&mut self) {
+        self.all_hidden = !self.all_hidden;
+    }
+
+    fn content_w(&self, side: Side) -> f32 {
+        self.width(side) - 2.0 * SIDE_PAD
+    }
+}
+
+pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let t = tok::theme(true);
+    let k = Kit::neutral(true);
+    let scale = cx.env().scale.max(0.5);
+    if let Some([_, h]) = rune::memo::layout_size("app") {
+        s.last_layout_window_h.set(h);
+    }
+    s.safe_bottom_pt.set(0.0);
+    cx.press_cursor(Cursor::Pointer);
+    let lay = stage_layout(s, scale);
+    let mask_mode = s.masks.open();
+    let photo = photo_stage(s, &k, &lay, |showing_original| {
+        let canvas = match mask_mode {
+            true => masks::canvas(s, &lay, showing_original),
+            false => tool_canvas(s, &lay, showing_original),
+        };
+        with_clipping(s, &lay, canvas, showing_original)
+    });
+    let center = col()
+        .key("desk-center")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .fill(canvas_fill())
+        .child(photo);
+    let mut main = row().key("desk-main").w_full().grow(1.0).min_h(0.0);
+    if s.sides.shown(Side::Left) {
+        main = main.child(left_panel(s)).child(resizer(Side::Left));
+    }
+    main = main.child(center);
+    if s.sides.shown(Side::Right) {
+        main = main
+            .child(resizer(Side::Right))
+            .child(right_panel(s, &k, scale));
+    }
+    let bar = top_bar(s);
+    let mut body = col()
+        .key("app")
+        .on_window_focus(pending_guides::on_window_focus)
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(bar)
+        .child(main);
+    let avoid = [0.0, 0.0];
+    let layers = [
+        masks::menu(s),
+        masks::picker_dialog(s),
+        ai_masks::popup(s),
+        instance_menu(s),
+        value_entry::inline(s).map(|e| [e, el().a11y_hidden()]),
+        value_entry::dialog(s, avoid).filter(|_| s.value_entry_inline.is_none()),
+        rename::inline(s, ROW_FONT).map(|e| [e, el().a11y_hidden()]),
+        rename::dialog(s, avoid).filter(|_| !rename::inline_open(s)),
+        masks::first_layer_dialog(s),
+        pending_guides::dialog(s),
+        ai_masks::run_dialog(s),
+        tool_sources_ui::missing_dialog(s),
+    ];
+    for layer in layers.into_iter().flatten() {
+        body = body.children(layer);
+    }
+    if let Some(req) = &s.popup_request {
+        let mut menu_layer = Vec::new();
+        let _ = rune_kit::Menu::from_popup_menu(
+            "desk-popup",
+            req,
+            |s: &mut State, picked, tx: &mut Tx| {
+                s.popup_request = None;
+                tx.resolve_popup_menu(picked);
+            },
+        )
+        .build(&k, &mut menu_layer);
+        body = body.children(menu_layer);
+    }
+    body
+}
+
+pub(crate) fn on_popup_menu(s: &mut State, req: PopupMenuRequest, _: &mut Tx) {
+    s.popup_request = Some(req);
+}
+
+fn with_clipping(
+    s: &State,
+    lay: &StageLayout,
+    canvas: Option<(El, El)>,
+    showing_original: bool,
+) -> Option<(El, El)> {
+    let Some(px) = scopes::clip_overlay(s).filter(|_| !showing_original) else {
+        return canvas;
+    };
+    let [x, y, w, h] = lay.baked.image_rect(lay.size[0], lay.size[1], lay.aspect);
+    let overlay = el()
+        .key("desk-clip-overlay")
+        .absolute(x, y)
+        .size(w, h)
+        .pixels(&px)
+        .transition(Transition::none())
+        .a11y_hidden();
+    Some(match canvas {
+        Some((visuals, input)) => (
+            el().absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .a11y_hidden()
+                .child(overlay)
+                .child(visuals),
+            input,
+        ),
+        None => (overlay, el().a11y_hidden()),
+    })
+}
+
+pub(crate) fn bar_button(s: &State, key: &str, icon_id: &str, help: &str) -> El {
+    el().key(key.to_string())
+        .size(BAR_BUTTON, BAR_BUTTON)
+        .radius(6.0)
+        .center()
+        .hover(hover_fill())
+        .press(press_fill())
+        .role("button")
+        .label(help.to_string())
+        .help(help.to_string())
+        .child(icon(s, icon_id, BAR_ICON))
+}
+
+fn top_bar(s: &State) -> El {
+    let t = tok::theme(true);
+    let has_photo = s.rec.is_some();
+    let dimmed = |e: El, on: bool| {
+        if on {
+            e
+        } else {
+            e.disabled(true).opacity(0.35)
+        }
+    };
+    let history_button = |key: &str, icon_id: &str, help: &str, dir: Dir| {
+        let b = bar_button(s, key, icon_id, help);
+        if history::can_step(s, dir) {
+            b.on_press(move |s: &mut State, tx: &mut Tx| history::step(s, dir, tx))
+        } else {
+            dimmed(b, false)
+        }
+    };
+    let side_button = |side: Side, key: &str, icon_id: &str, help: &str| {
+        let on = s.sides.shown(side);
+        bar_button(s, key, icon_id, help)
+            .fill(if on {
+                Color::WHITE.alpha(0.07)
+            } else {
+                Color::TRANSPARENT
+            })
+            .role("switch")
+            .checked(on)
+            .on_press(move |s: &mut State| s.sides.toggle(side))
+    };
+    let before_after = bar_button(
+        s,
+        "desk-before-after",
+        "ui:compare",
+        "Show the original (\\)",
+    )
+    .fill(if s.holding_original {
+        Color::WHITE.alpha(0.07)
+    } else {
+        Color::TRANSPARENT
+    })
+    .on_press(toggle_original);
+    let export = dimmed(
+        bar_button(s, "export", "ui:export", "Export (Ctrl+E)")
+            .on_press(|s: &mut State| s.open_export_panel()),
+        has_photo,
+    );
+    row()
+        .key("desk-bar")
+        .w_full()
+        .h(BAR_H)
+        .px(6.0)
+        .gap(2.0)
+        .center_y()
+        .fill(t.bg)
+        .child(bar_button(s, "library", "ui:back", "Library").on_press(library_ui::show_library))
+        .child(side_button(
+            Side::Left,
+            "desk-toggle-left",
+            "ui:panel-left",
+            "Show the stack panel (F7)",
+        ))
+        .child(
+            text(s.name.clone())
+                .key("desk-title")
+                .font(NAME_FONT)
+                .color(t.text)
+                .pl(8.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(history_button(
+            "undo",
+            "ui:undo",
+            "Undo (Ctrl+Z)",
+            Dir::Undo,
+        ))
+        .child(history_button(
+            "redo",
+            "ui:redo",
+            "Redo (Ctrl+Shift+Z)",
+            Dir::Redo,
+        ))
+        .child(el().w(8.0))
+        .child(dimmed(before_after, has_photo))
+        .child(export)
+        .child(side_button(
+            Side::Right,
+            "desk-toggle-right",
+            "ui:panel-right",
+            "Show the adjustments panel (F8)",
+        ))
+        .child(
+            el().absolute(0.0, BAR_H - 1.0)
+                .w_full()
+                .h(1.0)
+                .fill(t.separator)
+                .a11y_hidden(),
+        )
+}
+
+pub(crate) fn toggle_original(s: &mut State) {
+    if s.holding_original {
+        s.end_original_hold();
+    } else {
+        s.start_original_hold();
+    }
+}
+
+fn resizer(side: Side) -> El {
+    let t = tok::theme(true);
+    el().key(match side {
+        Side::Left => "desk-resize-left",
+        Side::Right => "desk-resize-right",
+    })
+    .w(RESIZER_W)
+    .h_full()
+    .fill(t.separator)
+    .hover(tok::accent(0, true).alpha(0.5))
+    .cursor(Cursor::ResizeEw)
+    .role("separator")
+    .label("Resize the panel")
+    .on_drag(move |s: &mut State, d: &mut Drag, tx| {
+        let grow = match side {
+            Side::Left => d.dx,
+            Side::Right => -d.dx,
+        };
+        if d.phase == Phase::Down {
+            d.data = s.sides.width(side);
+        }
+        if d.phase == Phase::Up && d.cancelled() {
+            s.sides.resize(side, d.data);
+            return;
+        }
+        tx.instant();
+        s.sides.resize(side, d.data + grow);
+    })
+}
+
+pub(crate) fn section(
+    s: &State,
+    key: &str,
+    title: &str,
+    open_by_default: bool,
+    body: impl FnOnce() -> El,
+) -> El {
+    let t = tok::theme(true);
+    let open = section_open(s, key, open_by_default);
+    let toggle_key = key.to_string();
+    let head = row()
+        .key(format!("{key}-head"))
+        .w_full()
+        .h(SECTION_H)
+        .px(SIDE_PAD)
+        .gap(6.0)
+        .center_y()
+        .hover(hover_fill())
+        .role("button")
+        .expanded(open)
+        .label(title.to_string())
+        .child(
+            icon(
+                s,
+                if open {
+                    "ui:chevron"
+                } else {
+                    "ui:chevron-right"
+                },
+                12.0,
+            )
+            .opacity(0.7)
+            .a11y_hidden(),
+        )
+        .child(
+            text(title.to_uppercase())
+                .font(SECTION_FONT)
+                .color(t.text_secondary)
+                .a11y_hidden(),
+        )
+        .on_press(move |s: &mut State| {
+            let was = section_open(s, &toggle_key, open_by_default);
+            set_section_open(s, &toggle_key, !was);
+        });
+    col()
+        .key(key.to_string())
+        .w_full()
+        .child(head)
+        .children(open.then(|| col().w_full().px(SIDE_PAD).pb(10.0).child(body())))
+        .child(el().w_full().h(1.0).fill(t.separator).a11y_hidden())
+}
+
+fn section_open(s: &State, key: &str, open_by_default: bool) -> bool {
+    s.expanded.contains(&format!("{key}:open"))
+        || (open_by_default && !s.expanded.contains(&format!("{key}:closed")))
+}
+
+fn set_section_open(s: &mut State, key: &str, open: bool) {
+    let (add, drop) = if open {
+        ("open", "closed")
+    } else {
+        ("closed", "open")
+    };
+    s.expanded.remove(&format!("{key}:{drop}"));
+    s.expanded.insert(format!("{key}:{add}"));
+}
+
+fn side_column(key: &str, side: Side, w: f32) -> El {
+    col()
+        .key(key.to_string())
+        .w(w)
+        .h_full()
+        .min_h(0.0)
+        .fill(side_fill())
+        .label(match side {
+            Side::Left => "Stack and history",
+            Side::Right => "Adjustments",
+        })
+}
+
+fn scroll_body(key: &str) -> El {
+    col().key(key.to_string()).w_full().grow(1.0).min_h(0.0)
+}
+
+fn left_panel(s: &State) -> El {
+    let w = s.sides.width(Side::Left);
+    let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
+        return side_column("desk-left", Side::Left, w);
+    };
+    let stack_title = match place(s) {
+        Place::Stack => "Stack",
+        Place::Mask(_) => "Mask adjustments",
+    };
+    let body = scroll_body("desk-left-scroll")
+        .child(section(s, "desk-stack", stack_title, true, || {
+            stack_list::list(s, eng, rec)
+        }))
+        .child(section(s, "desk-history", "History", true, || {
+            history_list::list(s)
+        }))
+        .scroll(ScrollSpec::default());
+    side_column("desk-left", Side::Left, w)
+        .child(navigator::view(s, s.sides.content_w(Side::Left)))
+        .child(body)
+}
+
+fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
+    let w = s.sides.width(Side::Right);
+    let content_w = s.sides.content_w(Side::Right);
+    let tab = tabs::Tab::of(s);
+    let mut body = scroll_body("panel");
+    if s.engine.is_some() && s.rec.is_some() {
+        body = match tab {
+            tabs::Tab::Export => {
+                body.children(export_ui::sidebar(s).map(|f| f.px(SIDE_PAD).py(8.0)))
+            }
+            tabs::Tab::Geometry => body.child(open_panel(s, k, content_w, scale)),
+            tabs::Tab::Masks => body.child(mask_panel::view(s, k, content_w, scale)),
+            tabs::Tab::Edit => {
+                let view = panel_view(s);
+                let on_top = !matches!(
+                    view,
+                    PanelView::Hidden | PanelView::Stack | PanelView::Tools
+                ) && !tool_list::opens_in_place(s);
+                body.children(on_top.then(|| open_panel(s, k, content_w, scale)))
+                    .child(tool_list::list(s, k, content_w, scale))
+            }
+        };
+    }
+    side_column("desk-right", Side::Right, w)
+        .child(histogram::view(s, content_w))
+        .child(tabs::bar(s))
+        .child(
+            el().w_full()
+                .h(1.0)
+                .fill(tok::theme(true).separator)
+                .a11y_hidden(),
+        )
+        .child(body.scroll(ScrollSpec::default()))
+}
+
+fn open_panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
+    let t = tok::theme(true);
+    let PanelParts {
+        header,
+        body,
+        footer,
+    } = panel(s, k, width, scale);
+    col()
+        .key("desk-open-panel")
+        .w_full()
+        .px(SIDE_PAD)
+        .pb(12.0)
+        .children(header)
+        .child(body)
+        .children(footer)
+        .child(
+            el().key("desk-open-panel-end")
+                .w_full()
+                .h(1.0)
+                .mt(8.0)
+                .fill(t.separator)
+                .a11y_hidden(),
+        )
+}
+
+pub(crate) fn context_menu(
+    items: impl IntoIterator<Item = (&'static str, String, bool)>,
+) -> PopupMenu {
+    items
+        .into_iter()
+        .fold(PopupMenu::new(), |menu, (id, title, enabled)| match id {
+            "-" => menu.separator(),
+            _ => menu.item(PopupItem::new(id, title).enabled(enabled)),
+        })
+}
+
+pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(shortcut) = Shortcut::of(ev) else {
+        return false;
+    };
+    let editing = s.rec.is_some();
+    match shortcut {
+        Shortcut::Undo if editing => history::step(s, Dir::Undo, tx),
+        Shortcut::Redo if editing => history::step(s, Dir::Redo, tx),
+        Shortcut::Original if editing => toggle_original(s),
+        Shortcut::Zoom if s.has_preview => zoom_toggle(s, tx),
+        Shortcut::Export if editing => tabs::Tab::Export.go(s),
+        Shortcut::Tab(tab) if editing && s.engine.is_some() => tab.go(s),
+        Shortcut::Clipping => {
+            let on = !(s.scope.show_shadows || s.scope.show_highlights);
+            s.scope.show_shadows = on;
+            s.scope.show_highlights = on;
+        }
+        Shortcut::Rename if editing => {
+            let Some(id) = s.selected.or(s.masks.open_mask()) else {
+                return false;
+            };
+            match mask_panel::rename_at(s, id).or_else(|| stack_list::rename_at(s, id)) {
+                Some(at) => rename::open_inline(s, id, at, tx),
+                None => rename::open(s, id, tx.clock().max(s.clock)),
+            }
+        }
+        Shortcut::Panels => s.sides.toggle_all(),
+        Shortcut::Panel(side) => s.sides.toggle(side),
+        Shortcut::DeleteSelected if editing => {
+            let Some(id) = s.selected.filter(|_| s.pending.is_none()) else {
+                return false;
+            };
+            remove_entry(s, id);
+        }
+        _ => return false,
+    }
+    true
+}
+
+pub(crate) fn close_on_escape(s: &mut State) -> bool {
+    if s.holding_original {
+        s.end_original_hold();
+        return true;
+    }
+    if panel_view(s) != PanelView::Hidden && !s.masks.open() {
+        close_panels(s);
+        return true;
+    }
+    false
+}
+
+fn zoom_toggle(s: &mut State, tx: &mut Tx) {
+    let stage = s.zoom.stage.get();
+    let aspect = s.preview_aspect();
+    s.start_double_tap_zoom([stage[0] * 0.5, stage[1] * 0.5], aspect, tx);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shortcut {
+    Undo,
+    Redo,
+    Original,
+    Zoom,
+    Export,
+    Panels,
+    Panel(Side),
+    DeleteSelected,
+    Tab(tabs::Tab),
+    Clipping,
+    Rename,
+}
+
+impl Shortcut {
+    pub(crate) fn of(ev: &KeyEvent) -> Option<Self> {
+        let m = ev.mods;
+        let plain = !m.cmd && !m.alt && !m.ctrl;
+        if let Key::Command(c) = ev.key {
+            return match c.to_ascii_lowercase() {
+                'z' if m.shift => Some(Self::Redo),
+                'z' => Some(Self::Undo),
+                'y' => Some(Self::Redo),
+                'e' => Some(Self::Export),
+                _ => None,
+            };
+        }
+        Some(match &ev.key {
+            Key::Text(t) if plain && t == "\\" => Self::Original,
+            Key::Text(t) if plain && t.eq_ignore_ascii_case("z") => Self::Zoom,
+            Key::Text(t) if plain && t.eq_ignore_ascii_case("r") => Self::Tab(tabs::Tab::Geometry),
+            Key::Text(t) if plain && t.eq_ignore_ascii_case("d") => Self::Tab(tabs::Tab::Edit),
+            Key::Text(t) if plain && t.eq_ignore_ascii_case("m") => Self::Tab(tabs::Tab::Masks),
+            Key::Text(t) if plain && t.eq_ignore_ascii_case("j") => Self::Clipping,
+            Key::Tab if plain && !m.shift => Self::Panels,
+            Key::Function(2) => Self::Rename,
+            Key::Function(7) => Self::Panel(Side::Left),
+            Key::Function(8) => Self::Panel(Side::Right),
+            Key::Delete if plain => Self::DeleteSelected,
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "desktop_tests.rs"]
+mod tests;

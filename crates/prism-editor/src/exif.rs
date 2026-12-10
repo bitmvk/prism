@@ -158,6 +158,69 @@ impl<'a> Tiff<'a> {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Shot {
+    pub(crate) taken: Option<String>,
+    pub(crate) make: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) lens: Option<String>,
+    pub(crate) exposure: Option<(u32, u32)>,
+    pub(crate) f_number: Option<f32>,
+    pub(crate) iso: Option<u32>,
+    pub(crate) focal_mm: Option<f32>,
+    pub(crate) pixels: Option<(u32, u32)>,
+}
+
+mod shot_tag {
+    pub const DATE_TIME_ORIGINAL: u16 = 0x9003;
+    pub const LENS_MODEL: u16 = 0xA434;
+    pub const EXPOSURE_TIME: u16 = 0x829A;
+    pub const F_NUMBER: u16 = 0x829D;
+    pub const ISO: u16 = 0x8827;
+    pub const FOCAL_LENGTH: u16 = 0x920A;
+}
+
+pub(crate) fn shot(tiff: &[u8]) -> Option<Shot> {
+    let (t, first) = Tiff::new(tiff)?;
+    let (ifd0, _) = t.ifd(first)?;
+    let exif = t
+        .pointer(&ifd0, tag::EXIF_IFD)
+        .and_then(|at| t.ifd(at))
+        .map(|(e, _)| e)
+        .unwrap_or_default();
+    let find = |es: &[Entry], tag: u16| es.iter().find(|e| e.tag == tag).cloned();
+    let ascii = |es: &[Entry], tag: u16| {
+        let e = find(es, tag)?;
+        let s = String::from_utf8_lossy(&tiff[e.value.clone()]);
+        let s = s.trim_end_matches('\0').trim();
+        (!s.is_empty()).then(|| s.to_string())
+    };
+    let rational = |es: &[Entry], tag: u16| {
+        let e = find(es, tag).filter(|e| matches!(e.typ, 5 | 10))?;
+        Some((t.u32(e.value.start)?, t.u32(e.value.start + 4)?)).filter(|(_, d)| *d != 0)
+    };
+    let whole = |es: &[Entry], tag: u16| {
+        let e = find(es, tag)?;
+        match e.typ {
+            field_type::SHORT => t.u16(e.value.start).map(u32::from),
+            field_type::LONG => t.u32(e.value.start),
+            _ => None,
+        }
+    };
+    let ratio = |r: Option<(u32, u32)>| r.map(|(n, d)| n as f32 / d as f32);
+    Some(Shot {
+        taken: ascii(&exif, shot_tag::DATE_TIME_ORIGINAL).or_else(|| ascii(&ifd0, tag::DATE_TIME)),
+        make: ascii(&ifd0, tag::MAKE),
+        model: ascii(&ifd0, tag::MODEL),
+        lens: ascii(&exif, shot_tag::LENS_MODEL),
+        exposure: rational(&exif, shot_tag::EXPOSURE_TIME),
+        f_number: ratio(rational(&exif, shot_tag::F_NUMBER)),
+        iso: whole(&exif, shot_tag::ISO),
+        focal_mm: ratio(rational(&exif, shot_tag::FOCAL_LENGTH)),
+        pixels: whole(&exif, tag::PIXEL_X).zip(whole(&exif, tag::PIXEL_Y)),
+    })
+}
+
 pub(crate) fn extract(file: &[u8]) -> Option<Vec<u8>> {
     if file.starts_with(&jpeg_marker::SOI) {
         return jpeg_exif(file).map(<[u8]>::to_vec);
@@ -528,6 +591,13 @@ pub(crate) mod tests {
         }
         let e = e.iter().find(|e| e.tag == tag)?;
         Some(tiff[e.value.clone()].to_vec())
+    }
+
+    #[test]
+    fn a_shot_reads_the_camera_and_when_it_was_taken() {
+        let got = shot(&sample_tiff()).unwrap();
+        assert_eq!(got.make.as_deref(), Some("Canon"));
+        assert_eq!(got.taken.as_deref(), Some("2026:12:04 10:00:00"));
     }
 
     #[test]
