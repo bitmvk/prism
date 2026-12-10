@@ -66,6 +66,9 @@ scripts/build-apk.sh                   # needs ANDROID_HOME (platform, build-too
 `crates/prism-jxl` builds the vendored libjxl with CMake (3.16+; Ninja is used when found) and a
 C/C++ compiler; for Android it uses the NDK's CMake toolchain file.
 
+`.cargo/config.toml` builds through `sccache` and links host builds with `clang` and `mold`, so
+all three must be on the PATH.
+
 ## Licenses
 
 MIT for this project. App icon based on Lucide `aperture` (ISC / Feather MIT), UI icons from
