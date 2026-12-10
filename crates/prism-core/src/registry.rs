@@ -1,6 +1,6 @@
 use crate::io::Cfa;
 use crate::package::PackageError;
-use crate::params::ParamKind;
+use crate::params::{ParamKind, ParamPath, PathSeg};
 use crate::tool::{
     InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
@@ -187,9 +187,15 @@ fn check_schema(def: &ToolDef) -> Result<(), String> {
                     Err("List items may only contain plain numeric kinds".into())
                 }
                 ParamKind::List { item, .. } => nested(item, key, false),
-                ParamKind::Struct { fields } => fields
-                    .iter()
-                    .try_for_each(|f| nested(&f.kind, &f.key, false)),
+                ParamKind::Struct { fields } => fields.iter().try_for_each(|f| {
+                    if !a_path_string_can_name_field(&f.key) {
+                        return Err(format!(
+                            "struct `{key}`: field `{}` can't be named in a param path (a number, empty or dotted)",
+                            f.key
+                        ));
+                    }
+                    nested(&f.kind, &f.key, false)
+                }),
                 ParamKind::Enum { default, options, .. } => {
                     let mut seen = std::collections::HashSet::new();
                     for o in options {
@@ -217,6 +223,13 @@ fn check_schema(def: &ToolDef) -> Result<(), String> {
         nested(&p.kind, &p.key, true)?;
     }
     Ok(())
+}
+
+fn a_path_string_can_name_field(field: &str) -> bool {
+    const ANY_STRUCT: &str = "s";
+    ParamPath::parse(&format!("{ANY_STRUCT}.{field}")).is_ok_and(|path| {
+        path.segments() == [PathSeg::Key(ANY_STRUCT.into()), PathSeg::Key(field.into())]
+    })
 }
 
 const PIXEL_EXACT_SCALES_ON_8PX_ALIGNED_TILES: [f32; 4] = [1.0, 0.5, 0.25, 0.125];
@@ -522,6 +535,37 @@ mod tests {
         let err = with(vec![EnumOption::new("a_b", "A b"), EnumOption::new("a_b", "a-b")]).unwrap_err();
         assert!(err.contains("two options"), "{err}");
         assert!(with(vec![EnumOption::new("Shot", "Shot")]).is_err());
+    }
+
+    #[test]
+    fn a_struct_field_no_path_string_can_name_is_refused() {
+        use crate::params::ParamSpec;
+        let with_field = |field: &str| {
+            let mut def = pixel("test.struct", ToolOutput::Mask, false);
+            def.params = vec![ParamSpec {
+                key: "group".into(),
+                label: "Group".into(),
+                kind: ParamKind::Struct {
+                    fields: vec![ParamSpec {
+                        key: field.into(),
+                        label: field.into(),
+                        kind: ParamKind::Bool { default: false },
+                        hidden: false,
+                        gesture: true,
+                    }],
+                },
+                hidden: false,
+                gesture: true,
+            }]
+            .into();
+            Registry::new(DeviceLimits::MOBILE).add_tool(def).map_err(|e| e.to_string())
+        };
+        with_field("on").unwrap();
+        with_field("a2").unwrap();
+        for unnameable in ["3", "", "a.b"] {
+            let err = with_field(unnameable).unwrap_err();
+            assert!(err.contains("can't be named in a param path"), "{unnameable:?}: {err}");
+        }
     }
 
     #[test]
