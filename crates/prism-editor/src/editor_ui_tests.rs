@@ -222,9 +222,7 @@ fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
 }
 
 fn holds(entries: &[StackEntry], id: InstanceId) -> bool {
-    entries
-        .iter()
-        .any(|e| e.holds(id))
+    prism_core::edit::index_holding(entries, id).is_some()
 }
 
 #[test]

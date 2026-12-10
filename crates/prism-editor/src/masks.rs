@@ -7,7 +7,8 @@ use crate::{
     value_entry, widgets,
 };
 use prism_core::edit::{
-    Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, StackEntry, walk_entries,
+    Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, StackEntry, index_holding,
+    index_holding_mask, walk_entries,
 };
 use prism_core::util::ContentHash;
 use std::ops::ControlFlow;
@@ -1579,15 +1580,10 @@ impl Mapping {
         inst: &Instance,
         pending: Option<Place>,
     ) -> Option<Self> {
-        let holds = |e: &StackEntry| match (e, pending) {
-            (_, Some(Place::Stack)) => false,
-            (e, Some(Place::Mask(id))) => e.id() == id,
-            (StackEntry::Tool(i), None) => i.id() == inst.id(),
-            (StackEntry::Masked(_), None) => e.holds(inst.id()),
-        };
         let at = match pending {
             Some(Place::Stack) => Place::Stack.insert_index(rec),
-            _ => rec.stack.iter().position(holds)?,
+            Some(Place::Mask(id)) => index_holding_mask(&rec.stack, id)?,
+            None => index_holding(&rec.stack, inst.id())?,
         };
         let mut stand_in = inst.clone();
         let strokes_keys: Vec<String> = (inst.params.iter())

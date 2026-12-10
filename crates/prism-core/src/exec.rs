@@ -2459,7 +2459,7 @@ impl<'a> Exec<'a> {
         let mut i = start;
         let fuse = self.plain_steps();
         let live_at = match (top, self.live) {
-            (true, Some(id)) => entries.iter().position(|e| e.holds(id)),
+            (true, Some(id)) => crate::edit::index_holding(entries, id),
             _ => None,
         };
         while i < n {
