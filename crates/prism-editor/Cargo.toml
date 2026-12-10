@@ -28,6 +28,3 @@ twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
 
 [dev-dependencies]
 prism-core = { path = "../prism-core", features = ["test-util"] }
-
-[build-dependencies]
-prism-lint = { path = "../prism-lint" }

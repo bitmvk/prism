@@ -6,6 +6,3 @@ version.workspace = true
 publish = false
 links = "jxl"
 description = "Prism's own encode-only binding to libjxl (JPEG XL)"
-
-[build-dependencies]
-prism-lint = { path = "../prism-lint" }
