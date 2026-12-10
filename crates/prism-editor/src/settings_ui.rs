@@ -1,17 +1,3 @@
-//! The Settings screen, in the shape of Android's system settings. The top level lists the
-//! categories ([`CATEGORIES`]): a row each with its badge, its title and a line summing up its
-//! current values. A tap opens the category's page, where its settings sit in groups under
-//! small section headers. Each setting is a row: its title, a line with its value or what it
-//! does, and a switch at the end for an on/off one. A setting with several choices opens a
-//! radio dialog ([`Choices`]); actions that remove things or take long sit in groups of their
-//! own.
-//!
-//! On a phone the list and a page are stacked screens: Back (the top bar's or the system's)
-//! closes an open dialog, then goes from a page to the list, then to the Library. A desktop
-//! layout shows the list and the open page side by side, so Back leaves from either.
-//!
-//! The values themselves are [`crate::settings::Settings`]; changing one here saves it.
-
 use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality,
     FileFormat, SharpenChoice, SizeChoice,
@@ -28,21 +14,15 @@ use rune::{
 use std::rc::Rc;
 use std::time::Duration;
 
-/// One category of the top-level list.
 struct Category {
-    /// Names it: its list row is `settings-cat-{id}`, and [`Nav::page`] holds it while open.
     id: &'static str,
     title: &'static str,
-    /// Its badge: a UI icon ([`crate::UI_ICONS`]) on an accent ([`tok::accent`]).
     icon: &'static str,
     hue: usize,
-    /// The one line under its title: its current values.
     summary: fn(&State) -> String,
-    /// Its page's content: section headers, groups of rows and notes.
     page: fn(&State) -> Vec<El>,
 }
 
-/// The categories, in the order listed. A new category is one entry here.
 const CATEGORIES: &[Category] = &[
     Category {
         id: "general",
@@ -94,50 +74,33 @@ const CATEGORIES: &[Category] = &[
     },
 ];
 
-/// Where the Settings screen is.
 #[derive(Default)]
 pub(crate) struct Nav {
-    /// The open category's id ([`Category::id`]). `None`: the list (a desktop layout shows the
-    /// first category's page beside it).
     pub(crate) page: Option<&'static str>,
-    /// The open choice dialog: what builds it.
     pub(crate) dialog: Option<fn(&State) -> Choices>,
 }
 
-/// A radio dialog: a setting's choices, one row each; a tap picks one and closes it.
 pub(crate) struct Choices {
-    /// The setting's title, the dialog's heading.
     pub(crate) title: &'static str,
-    /// What the setting does, above the list.
     pub(crate) message: Option<String>,
-    /// The list's key, `{key}-list`, and the prefix of its rows' keys.
     pub(crate) key: &'static str,
     pub(crate) options: Vec<Choice>,
-    /// Under the list (the custom size's field).
     pub(crate) extra: Vec<El>,
-    /// Beside Cancel (the custom size's OK).
     pub(crate) ok: Option<El>,
 }
 
-/// What a press on a settings row or choice does.
 pub(crate) type Press = Rc<dyn Fn(&mut State, &mut Tx)>;
 
-/// One choice of a [`Choices`] dialog.
 pub(crate) struct Choice {
     pub(crate) key: String,
     pub(crate) label: String,
-    /// A second line under the label.
     pub(crate) detail: Option<String>,
-    /// The current value.
     pub(crate) on: bool,
-    /// What picking it does.
     pub(crate) pick: Press,
-    /// Picking it leaves the dialog open (Custom size opens its field).
     pub(crate) stays: bool,
 }
 
 impl Choice {
-    /// A choice that runs `pick` and closes the dialog.
     pub(crate) fn new(
         key: String,
         label: impl Into<String>,
@@ -160,10 +123,6 @@ impl Choice {
     }
 }
 
-// ── navigation ──────────────────────────────────────────────────────
-
-/// Shows Settings at its list, loading the list of downloadable AI models when it isn't yet
-/// (and models can be kept).
 pub(crate) fn open(s: &mut State) {
     s.lib.screen = Screen::Settings;
     s.lib.settings = Nav::default();
@@ -177,8 +136,6 @@ pub(crate) fn open(s: &mut State) {
     }
 }
 
-/// Back on Settings: closes the open dialog, else (on a phone) goes from a page to the list,
-/// else leaves for the Library.
 pub(crate) fn back(s: &mut State) {
     if s.lib.settings.dialog.is_some() {
         close_dialog(s);
@@ -190,26 +147,19 @@ pub(crate) fn back(s: &mut State) {
     }
 }
 
-/// Opens category `id`'s page.
 fn open_page(s: &mut State, id: &'static str) {
     s.lib.settings.page = Some(id);
 }
 
-/// Opens the choice dialog `build` makes.
 fn open_dialog(s: &mut State, build: fn(&State) -> Choices) {
     s.lib.settings.dialog = Some(build);
 }
 
-/// Closes the choice dialog, dropping a custom size typed but not taken with OK.
 fn close_dialog(s: &mut State) {
     s.lib.settings.dialog = None;
     s.export_edge = None;
 }
 
-// ── the screen ──────────────────────────────────────────────────────
-
-/// Settings: on a phone the list or the open page; on a desktop both side by side. The
-/// open dialog and toasts go over it.
 pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
     let t = tok::theme(true);
     let nav = &s.lib.settings;
@@ -270,10 +220,8 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
     out
 }
 
-/// The list's width beside a page (a desktop layout).
 const LIST_W: f32 = 360.0;
 
-/// A scrolling column keyed `key`, its content clear of the system bar at the bottom.
 fn scroller(key: &str, bottom: f32) -> El {
     col()
         .key(key.to_string())
@@ -287,13 +235,11 @@ fn scroller(key: &str, bottom: f32) -> El {
         })
 }
 
-/// The categories as one group of rows; `selected` (beside its page) is lit.
 fn list(s: &State, selected: Option<&str>) -> El {
     let rows = CATEGORIES.iter().map(|c| category_row(s, c, selected == Some(c.id)));
     col().w_full().pt(8.0).child(group(rows.collect()))
 }
 
-/// A category's row: its badge, title and summary.
 fn category_row(s: &State, c: &'static Category, selected: bool) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(c.hue, true);
@@ -348,9 +294,6 @@ fn category_row(s: &State, c: &'static Category, selected: bool) -> El {
     r
 }
 
-/// Category `c`'s page in a scrolling column keyed `settings-body` (`settings-page-{id}`
-/// inside); `heading` puts its title on top (beside the list, where the top bar says
-/// Settings).
 fn page_body(s: &State, c: &Category, bottom: f32, heading: bool) -> El {
     let t = tok::theme(true);
     let content = col()
@@ -370,7 +313,6 @@ fn page_body(s: &State, c: &Category, bottom: f32, heading: bool) -> El {
     scroller("settings-body", bottom).child(content)
 }
 
-/// The open choice dialog's layers.
 fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
     let t = tok::theme(true);
     let rows = c.options.into_iter().map(|o| {
@@ -414,15 +356,10 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
     modal_layers("settings-dialog", 0.55, card, avoid)
 }
 
-// ── rows ────────────────────────────────────────────────────────────
-
-/// A settings row's title and second line.
 const ROW_TITLE: TextStyle = TextStyle::new(16.0, 500.0);
 const ROW_DETAIL: TextStyle = TextStyle::new(13.5, 400.0);
-/// A row's least height: a touch target with room for two lines.
 const ROW_MIN_H: f32 = 56.0;
 
-/// A small header over a group of rows.
 pub(crate) fn section(title: &str) -> El {
     text(title.to_string())
         .font(TextStyle::new(14.0, 600.0))
@@ -433,8 +370,6 @@ pub(crate) fn section(title: &str) -> El {
         .px(16.0)
 }
 
-/// Rows as one group: each on the card colour, 2 pt apart, the group's outer corners round
-/// and the inner ones nearly square (Android's grouped lists).
 pub(crate) fn group(rows: Vec<El>) -> El {
     let t = tok::theme(true);
     let (outer, inner) = (20.0, 4.0);
@@ -447,7 +382,6 @@ pub(crate) fn group(rows: Vec<El>) -> El {
     col().w_full().gap(2.0).children(rows)
 }
 
-/// A paragraph under (or over) a group: what the settings around it do.
 pub(crate) fn note(s: &str) -> El {
     text(s.to_string())
         .font(ROW_DETAIL)
@@ -457,7 +391,6 @@ pub(crate) fn note(s: &str) -> El {
         .px(16.0)
 }
 
-/// A row's title and, under it, `detail` (keyed `{key}-detail`), growing to fill the row.
 fn lines(key: &str, title: &str, detail: Option<String>, color: Color) -> El {
     let t = tok::theme(true);
     col()
@@ -481,7 +414,6 @@ fn lines(key: &str, title: &str, detail: Option<String>, color: Color) -> El {
         }))
 }
 
-/// A row that shows a fact: `title` and `detail`, not pressable.
 pub(crate) fn info_row(key: &str, title: &str, detail: impl Into<String>) -> El {
     let detail = detail.into();
     base(key)
@@ -490,7 +422,6 @@ pub(crate) fn info_row(key: &str, title: &str, detail: impl Into<String>) -> El 
         .child(lines(key, title, Some(detail), tok::theme(true).text))
 }
 
-/// The bare row: keyed, its padding and least height, contents in a line.
 fn base(key: &str) -> El {
     row()
         .key(key.to_string())
@@ -502,8 +433,6 @@ fn base(key: &str) -> El {
         .center_y()
 }
 
-/// A setting with several choices: its title and current `value`; a tap opens the dialog
-/// `build` makes.
 pub(crate) fn choice_row(
     key: &str,
     title: &str,
@@ -522,7 +451,6 @@ pub(crate) fn choice_row(
         .on_press(move |s: &mut State| open_dialog(s, build))
 }
 
-/// A setting that doesn't apply now: greyed, `why` under its title (keyed `{key}-na`).
 pub(crate) fn unavailable_row(key: &str, title: &str, why: impl Into<String>) -> El {
     let t = tok::theme(true);
     let why = why.into();
@@ -548,8 +476,6 @@ pub(crate) fn unavailable_row(key: &str, title: &str, why: impl Into<String>) ->
         )
 }
 
-/// An on/off setting: its title, what it does, and a switch at the end; a tap anywhere on
-/// the row flips it through `set`.
 pub(crate) fn switch_row(
     key: &str,
     title: &str,
@@ -570,17 +496,12 @@ pub(crate) fn switch_row(
         .on_press(move |s: &mut State| set(s, !on))
 }
 
-/// How an action row reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tone {
-    /// An ordinary action, in the accent.
     Plain,
-    /// One that removes something, in red.
     Danger,
 }
 
-/// An action: its title in the accent (red when it removes something) and what it does;
-/// `None` for `on_press` greys it out.
 pub(crate) fn action_row(
     key: &str,
     title: &str,
@@ -607,7 +528,6 @@ pub(crate) fn action_row(
     }
 }
 
-/// A small button at a row's end (a model's Download, Update, Cancel or Remove).
 pub(crate) fn row_button(key: String, label: &str, tone: Option<Tone>) -> El {
     let t = tok::theme(true);
     let (fill, color) = match tone {
@@ -636,8 +556,6 @@ pub(crate) fn row_button(key: String, label: &str, tone: Option<Tone>) -> El {
         )
 }
 
-/// A radio row of a settings list: a radio mark, `label` and an optional second line, keyed
-/// `key`, `on` when chosen. A touch target high, as wide as its list.
 pub(crate) fn radio_row(key: String, label: &str, detail: Option<&str>, on: bool) -> El {
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
@@ -689,13 +607,10 @@ pub(crate) fn radio_row(key: String, label: &str, detail: Option<&str>, on: bool
     r
 }
 
-/// Changes a setting and keeps it.
 fn set(s: &mut State, f: impl FnOnce(&mut Settings)) {
     f(&mut s.settings);
     crate::settings::save(s);
 }
-
-// ── General ─────────────────────────────────────────────────────────
 
 fn general_summary(s: &State) -> String {
     format!("Drag on photo: {}", s.settings.photo_drag.label())
@@ -733,8 +648,6 @@ fn photo_drag_choices(s: &State) -> Choices {
     }
 }
 
-// ── Editing ─────────────────────────────────────────────────────────
-
 fn editing_summary(s: &State) -> String {
     format!("Unapplied guides: {}", s.settings.unapplied_guides.label())
 }
@@ -771,8 +684,6 @@ fn guides_choices(s: &State) -> Choices {
     }
 }
 
-// ── RAW ─────────────────────────────────────────────────────────────
-
 fn raw_summary(s: &State) -> String {
     let on = if s.settings.raw_vignette_correction { "on" } else { "off" };
     format!("Vignette correction {on}")
@@ -791,9 +702,6 @@ fn raw_page(s: &State) -> Vec<El> {
     ]
 }
 
-// ── Export ──────────────────────────────────────────────────────────
-
-/// The export defaults' summary: format, quality where it applies, and size.
 fn export_summary(s: &State) -> String {
     let c = s.settings.export_choice();
     let mut parts = vec![c.format.label().to_string()];
@@ -804,7 +712,6 @@ fn export_summary(s: &State) -> String {
     parts.join(" · ")
 }
 
-/// The quality an export of `c` uses: Lossless chosen for a format without it is Maximum.
 fn shown_quality(c: &ExportChoice) -> ExportQuality {
     match c.quality {
         ExportQuality::Lossless if !c.format.has_lossless() => ExportQuality::Maximum,
@@ -906,14 +813,12 @@ fn export_page(s: &State) -> Vec<El> {
     ]
 }
 
-/// Changes the export defaults and keeps them.
 fn apply_export(s: &mut State, f: &dyn Fn(&mut ExportChoice)) {
     let mut c = s.settings.export_choice();
     f(&mut c);
     set(s, |st| st.set_export_choice(c));
 }
 
-/// Export choices keyed `setting-export-{name}`, each picking with `f`.
 fn export_choices<T: Copy + PartialEq + 'static>(
     title: &'static str,
     key: &'static str,
@@ -993,8 +898,6 @@ fn space_choices(s: &State) -> Choices {
     )
 }
 
-/// Output sharpening: Off or a medium; a medium keeps the amount set before (Standard from
-/// Off).
 fn sharpen_choices(s: &State) -> Choices {
     let medium = match s.settings.export_sharpening {
         SharpenChoice::Off => None,
@@ -1040,8 +943,6 @@ fn amount_choices(s: &State) -> Choices {
     )
 }
 
-/// Original, the preset long edges and Custom. Custom stays open with a field for the long
-/// edge, taken with OK (or Return).
 fn size_choices(s: &State) -> Choices {
     let typing = s.export_edge.is_some();
     let size = s.settings.export_size;
@@ -1097,7 +998,6 @@ fn size_choices(s: &State) -> Choices {
         options,
         extra: export_ui::edge_field(s, "setting-export", |s, f| {
             apply_export(s, f);
-            // Return in the field takes the size and closes, as OK does.
             s.lib.settings.dialog = None;
             s.export_edge = None;
         }),
@@ -1105,13 +1005,11 @@ fn size_choices(s: &State) -> Choices {
     }
 }
 
-/// The size dialog's OK: takes the typed long edge and closes.
 fn take_edge(s: &mut State) {
     export_ui::commit_edge(s, apply_export);
     close_dialog(s);
 }
 
-/// Where exports go: the Prism album, the folder chosen (while it is one), or another folder.
 fn location_choices(s: &State) -> Choices {
     let loc = &s.settings.export_location;
     let mut options = vec![
@@ -1151,8 +1049,6 @@ fn location_choices(s: &State) -> Choices {
     }
 }
 
-/// Asks for the export folder: the platform's picker, or Rune's folder dialog where it has
-/// none.
 fn choose_export_folder(s: &mut State, tx: &mut Tx) {
     if s.lib.media.pick_export_folder() {
         s.lib.picking_folder = true;
@@ -1176,11 +1072,8 @@ fn choose_export_folder(s: &mut State, tx: &mut Tx) {
     });
 }
 
-/// How often `poll` looks for the platform folder picker's answer.
 const FOLDER_POLL: Duration = Duration::from_millis(250);
 
-/// Lands the platform folder picker's answer: the new export location (a cancel keeps the old
-/// one). True when it landed.
 pub(crate) fn land_folder_pick(s: &mut State, tx: &mut Tx) -> bool {
     if !s.lib.picking_folder {
         return false;
@@ -1196,7 +1089,6 @@ pub(crate) fn land_folder_pick(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-/// Makes `loc` the export location, giving up the kept permission on the folder it replaces.
 fn set_location(s: &mut State, loc: ExportLocation) {
     let old = std::mem::replace(&mut s.settings.export_location, loc);
     if matches!(old, ExportLocation::Folder { .. }) && old != s.settings.export_location {
@@ -1205,11 +1097,7 @@ fn set_location(s: &mut State, loc: ExportLocation) {
     crate::settings::save(s);
 }
 
-// ── About ───────────────────────────────────────────────────────────
-
-/// Prism's source code.
 const REPO: &str = "https://github.com/bitmvk/prism";
-/// The licences of the code Prism is built from.
 const NOTICES: &str = "https://github.com/bitmvk/prism/blob/main/THIRD_PARTY_NOTICES.md";
 
 fn about_summary(_: &State) -> String {

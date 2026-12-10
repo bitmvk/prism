@@ -1,52 +1,28 @@
-//! The phone's photos, as the library and its import picker see them ([`Media`]): Android's
-//! MediaStore on a phone (the Android shell's `media_android.rs`, handed over through
-//! [`crate::Shell::media`]), the Pictures folder on desktop ([`FolderMedia`])
-//! and a fake in tests. A photo is named by a URI the same media source can open again later,
-//! so the library keeps that reference instead of a copy.
-//!
-//! [`Media`] is the only way app code reaches the platform's photos (and, on Android, its
-//! files folder, the export location and the HEIC encoder). The Android side is a stopgap
-//! bridge of Prism's own until Rune offers media access; switching to Rune's API then only
-//! replaces `media_android.rs` behind this trait. Shells implement it through
-//! [`crate::editor::platform`].
-
 use crate::export::ExportLocation;
 use rune::FileHandle;
 #[cfg(not(target_os = "android"))]
 use std::path::{Path, PathBuf};
 
-/// Whether the app may read the phone's photos.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
-    /// Every photo.
     Full,
-    /// Only the photos the user picked in the system dialog (Android 14+'s "Select photos").
-    /// Asking again lets the user pick more.
     Partial,
-    /// None: asking may show the system dialog (or, once the user chose "Don't allow" for
-    /// good, nothing; then only the app's system settings can grant it).
     None,
 }
 
 impl Access {
-    /// Some photos can be read.
     pub fn any(self) -> bool {
         self != Self::None
     }
 }
 
-/// Whether a photo's original is still there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exists {
     Present,
-    /// Deleted (or moved): it can't be opened again.
     Gone,
-    /// Can't tell now (no access, the media source not ready yet, an I/O error): asked again
-    /// later, never shown as missing.
     Unknown,
 }
 
-/// A photo's file type, for the picker's type filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MediaKind {
     Jpeg,
@@ -70,7 +46,6 @@ impl MediaKind {
         }
     }
 
-    /// The kind of a file from its MIME type (when known) and its name.
     pub fn of(mime: &str, name: &str) -> MediaKind {
         let ext = name
             .rsplit_once('.')
@@ -92,39 +67,29 @@ impl MediaKind {
     }
 }
 
-/// File extensions of camera raw formats (what MediaStore and the desktop scan call RAW).
 const RAW_EXTENSIONS: &[&str] = &[
     "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "iiq", "kdc", "mef", "mos", "mrw",
     "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f",
 ];
 
-/// One photo on the phone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaItem {
-    /// What [`Media::open`] opens it by (a `content://` URI on Android, a path on desktop).
     pub uri: String,
-    /// Display file name.
     pub name: String,
-    /// The album (folder) it is in: an id and a display name.
     pub album_id: String,
     pub album: String,
     pub kind: MediaKind,
-    /// When it was taken (or last modified), in seconds since 1970.
     pub date: i64,
 }
 
-/// One album (folder) of photos, for the picker's location panel.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Album {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) count: usize,
-    /// Its newest photo, shown as the album's cover.
     pub(crate) cover: String,
 }
 
-/// Every album in `items` (newest first), each with its count and its newest photo as cover,
-/// ordered by name.
 pub(crate) fn albums(items: &[MediaItem]) -> Vec<Album> {
     let mut by_id: std::collections::HashMap<&str, Album> = std::collections::HashMap::new();
     for it in items {
@@ -148,17 +113,14 @@ pub(crate) fn albums(items: &[MediaItem]) -> Vec<Album> {
     out
 }
 
-/// Ends each field in Android's `PrismMedia.query()` answer.
-const FIELD: char = '\u{1f}';
-/// Ends each image in Android's `PrismMedia.query()` answer.
-const RECORD: char = '\u{1e}';
+const MEDIA_STORE_FIELD_END: char = '\u{1f}';
+const MEDIA_STORE_RECORD_END: char = '\u{1e}';
+const STORAGE_ROOT_ALBUM: &str = "Other";
 
-/// Parses Android's `PrismMedia.query()` answer: per image the fields URI, file name, album
-/// id, album name, MIME type and date, each ended by [`FIELD`], then [`RECORD`].
 pub fn parse_media_store(text: &str) -> Vec<MediaItem> {
-    text.split(RECORD)
+    text.split(MEDIA_STORE_RECORD_END)
         .filter_map(|rec| {
-            let mut f = rec.split(FIELD);
+            let mut f = rec.split(MEDIA_STORE_FIELD_END);
             let (uri, name, album_id, album, mime, date) = (
                 f.next()?,
                 f.next()?,
@@ -172,9 +134,8 @@ pub fn parse_media_store(text: &str) -> Vec<MediaItem> {
                 uri: uri.to_string(),
                 name: name.to_string(),
                 album_id: album_id.to_string(),
-                // MediaStore leaves the bucket empty for files at the storage root.
                 album: if album.is_empty() {
-                    "Other".into()
+                    STORAGE_ROOT_ALBUM.into()
                 } else {
                     album.to_string()
                 },
@@ -184,7 +145,6 @@ pub fn parse_media_store(text: &str) -> Vec<MediaItem> {
         .collect()
 }
 
-/// MediaStore's `_ID` in a content URI (`content://media/<volume>/images/media/<id>`).
 pub fn media_store_id(uri: &str) -> Option<i64> {
     uri.strip_prefix("content://media/")?
         .rsplit('/')
@@ -193,7 +153,6 @@ pub fn media_store_id(uri: &str) -> Option<i64> {
         .ok()
 }
 
-/// A thumbnail: `width × height` RGBA.
 #[derive(Clone)]
 pub struct Thumb {
     pub width: u32,
@@ -201,45 +160,24 @@ pub struct Thumb {
     pub rgba: Vec<u8>,
 }
 
-/// Where the library finds photos: the import picker's list, reading originals, thumbnails and
-/// whether originals still exist. Every call may block (disk, MediaStore): call them from
-/// worker threads, except [`Media::access`], [`Media::request_access`],
-/// [`Media::open_app_settings`] and [`Media::resumes`].
 pub trait Media: Send + Sync {
     fn access(&self) -> Access;
-    /// Asks for access (the system dialog on Android); the answer shows in a later
-    /// [`Media::access`].
     fn request_access(&self) {}
-    /// Opens the app's page in the system settings, where a permanently refused access can
-    /// still be granted. False when there is no such page.
     fn open_app_settings(&self) -> bool {
         false
     }
-    /// The app's private files folder, when the platform hands it over (Android).
     fn files_dir(&self) -> Option<std::path::PathBuf> {
         None
     }
-    /// How many times the app came back to the foreground (photos may have been deleted
-    /// meanwhile, or access changed).
     fn resumes(&self) -> u64 {
         0
     }
-    /// Every photo the app may read, newest first ([`sort_newest_first`]).
     fn items(&self) -> Result<Vec<MediaItem>, String>;
-    /// The photo `uri` for reading.
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String>;
-    /// The system's thumbnail of `uri`, upright, about `long_edge` pixels on its long edge;
-    /// `None` when it has none (the caller then decodes the photo itself, see
-    /// [`decode_thumbnail`]). Not upright for raws ([`is_raw`]).
     fn thumbnail(&self, _uri: &str, _long_edge: u32) -> Result<Option<Thumb>, String> {
         Ok(None)
     }
-    /// Whether each of `uris` is still there, in order.
     fn exists(&self, uris: &[String]) -> Vec<Exists>;
-    /// Image file `bytes` decoded by the platform, upright and sRGB, scaled down to `long_edge`
-    /// pixels on its long edge (`None`: full size, refused when over `max_pixels`): for what
-    /// the app can't decode itself (a HEIC/HEIF, [`is_heif`]; a raw it can't read, for its
-    /// thumbnail). `Ok(None)` when the platform can't either, or refuses.
     fn decode_image(
         &self,
         _bytes: &[u8],
@@ -248,8 +186,6 @@ pub trait Media: Send + Sync {
     ) -> Result<Option<Thumb>, String> {
         Ok(None)
     }
-    /// Writes an export file into `to` as `name` (MIME type `mime`), or, when that name is
-    /// taken, as the first free [`crate::export::unique_name`]. Returns the name written.
     fn write_export(
         &self,
         _to: &ExportLocation,
@@ -259,25 +195,16 @@ pub trait Media: Send + Sync {
     ) -> Result<String, String> {
         Err("exports can't be saved here".into())
     }
-    /// Opens the platform's folder picker for the export location; its answer shows in a
-    /// later [`Media::picked_export_folder`]. False when the platform has none (the app then
-    /// asks with Rune's folder dialog).
     fn pick_export_folder(&self) -> bool {
         false
     }
-    /// The folder picker's answer, once: `Some(None)` when it was cancelled.
     fn picked_export_folder(&self) -> Option<Option<ExportLocation>> {
         None
     }
-    /// `to` is no longer the export location: gives up what the platform kept for it (a
-    /// folder's persisted permission).
     fn release_export_folder(&self, _to: &ExportLocation) {}
-    /// The platform can write HEIC ([`Media::encode_heic`]).
     fn heic_supported(&self) -> bool {
         false
     }
-    /// A HEIC file of `img` (8-bit, even sides, sRGB) at quality 0–100, with `exif` (a TIFF
-    /// block) when given.
     fn encode_heic(
         &self,
         _img: &prism_core::ExportImage,
@@ -286,14 +213,12 @@ pub trait Media: Send + Sync {
     ) -> Result<Vec<u8>, String> {
         Err("HEIC isn't available on this device".into())
     }
-    /// The test media's export sink.
     #[cfg(test)]
     fn exports(&self) -> Option<&ExportSink> {
         None
     }
 }
 
-/// One file a test export wrote.
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct ExportedFile {
@@ -303,18 +228,13 @@ pub struct ExportedFile {
     pub bytes: Vec<u8>,
 }
 
-/// Test media's export location, in memory: the files written, whether HEIC encodes, and the
-/// folder picker's next answer.
 #[cfg(test)]
 #[derive(Default)]
 pub struct ExportSink {
     pub files: std::sync::Mutex<Vec<ExportedFile>>,
     pub heic: std::sync::atomic::AtomicBool,
-    /// What the platform folder picker answers; `None` for no platform picker.
     pub folder: std::sync::Mutex<Option<Option<ExportLocation>>>,
-    /// Folders given up ([`Media::release_export_folder`]).
     pub released: std::sync::Mutex<Vec<ExportLocation>>,
-    /// The picker is open: its answer shows once.
     picking: std::sync::atomic::AtomicBool,
 }
 
@@ -346,7 +266,6 @@ impl ExportSink {
         self.folder.lock().unwrap().clone()
     }
 
-    /// A stand-in HEIC: its brand and the I420 pixels' size.
     pub(crate) fn heic(&self, img: &prism_core::ExportImage) -> Result<Vec<u8>, String> {
         if !self.heic.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("HEIC isn't available on this device".into());
@@ -356,7 +275,6 @@ impl ExportSink {
     }
 }
 
-/// Implements the export half of [`Media`] with an [`ExportSink`] (tests).
 #[cfg(test)]
 macro_rules! export_sink_media {
     ($sink:ident) => {
@@ -397,7 +315,6 @@ macro_rules! export_sink_media {
 #[cfg(test)]
 pub(crate) use export_sink_media;
 
-/// Writes `bytes` into folder `dir` as `name` or the first free name after it (desktop).
 #[cfg(not(target_os = "android"))]
 pub(crate) fn write_into_folder(dir: &Path, name: &str, bytes: &[u8]) -> Result<String, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
@@ -408,7 +325,6 @@ pub(crate) fn write_into_folder(dir: &Path, name: &str, bytes: &[u8]) -> Result<
         .collect();
     let name = crate::export::unique_name(name, &taken);
     let path = dir.join(&name);
-    // `create_new`: never overwrite a file that appeared meanwhile.
     let mut f = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -420,12 +336,10 @@ pub(crate) fn write_into_folder(dir: &Path, name: &str, bytes: &[u8]) -> Result<
     Ok(name)
 }
 
-/// Sorts `items` newest first (by [`MediaItem::date`]), ties by URI so the order is stable.
 pub fn sort_newest_first(items: &mut [MediaItem]) {
     items.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.uri.cmp(&b.uri)));
 }
 
-/// Whether the file at `path` is there: an I/O error other than "not found" can't tell.
 pub(crate) fn file_exists(path: &std::path::Path) -> Exists {
     match std::fs::metadata(path) {
         Ok(m) if m.is_file() => Exists::Present,
@@ -435,14 +349,6 @@ pub(crate) fn file_exists(path: &std::path::Path) -> Exists {
     }
 }
 
-/// Whether a photo is a camera raw: by its kind (MIME type and name), else by its first
-/// bytes, as a raw whose name and MIME type say nothing still is one.
-///
-/// The platform's thumbnail of a raw isn't used: MediaStore's is the raw's embedded preview
-/// as stored, without the raw's orientation (which may sit in a maker note the platform
-/// doesn't read), so the app makes raw thumbnails itself ([`decode_thumbnail`]). Other
-/// system thumbnails are upright on every Android version (`PrismMedia.thumbnail` turns the
-/// old API's by the photo's orientation).
 pub(crate) fn is_raw(kind: MediaKind, handle: &FileHandle) -> bool {
     use std::io::Read as _;
     if kind == MediaKind::Raw {
@@ -455,46 +361,39 @@ pub(crate) fn is_raw(kind: MediaKind, handle: &FileHandle) -> bool {
         .is_ok_and(|_| raw_signature(&head))
 }
 
-/// Whether `head` (a file's first bytes) starts like a camera raw: a TIFF (which most raws
-/// are, and which the app also decodes itself) or a raw format with its own signature (ORF,
-/// RW2, CR3, CRW, RAF, X3F, MRW).
 pub(crate) fn raw_signature(head: &[u8]) -> bool {
+    use raw_magic::*;
     const STARTS: &[&[u8]] = &[
-        b"II*\0",
-        b"MM\0*",
-        b"IIRO",
-        b"IIRS",
-        b"MMOR",
-        b"IIU\0",
-        b"II\x1a\0\0\0HEAPCCDR",
-        b"FUJIFILMCCD-RAW",
-        b"FOVb",
-        b"\0MRM",
+        TIFF_LE, TIFF_BE, ORF_RO, ORF_RS, ORF_MMOR, RW2, CRW, RAF, X3F, MRW,
     ];
-    STARTS.iter().any(|s| head.starts_with(s)) || head.get(4..11) == Some(b"ftypcrx")
+    STARTS.iter().any(|s| head.starts_with(s)) || head.get(4..11) == Some(CR3_FTYP_AT_4)
 }
 
-/// One raw preview decode at a time, with its fit to thumbnail size: a camera's full-size
-/// preview takes a few hundred MB as pixels, and the thumbnail pool runs several jobs at once.
-static RAW_DECODE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+mod raw_magic {
+    pub(super) const TIFF_LE: &[u8] = b"II*\0";
+    pub(super) const TIFF_BE: &[u8] = b"MM\0*";
+    pub(super) const ORF_RO: &[u8] = b"IIRO";
+    pub(super) const ORF_RS: &[u8] = b"IIRS";
+    pub(super) const ORF_MMOR: &[u8] = b"MMOR";
+    pub(super) const RW2: &[u8] = b"IIU\0";
+    pub(super) const CRW: &[u8] = b"II\x1a\0\0\0HEAPCCDR";
+    pub(super) const RAF: &[u8] = b"FUJIFILMCCD-RAW";
+    pub(super) const X3F: &[u8] = b"FOVb";
+    pub(super) const MRW: &[u8] = b"\0MRM";
+    pub(super) const CR3_FTYP_AT_4: &[u8] = b"ftypcrx";
+}
 
-/// A thumbnail of a photo file, upright ([`thumbnail_of`]).
+static RAW_PREVIEW_DECODE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub(crate) fn decode_thumbnail(handle: &FileHandle, long_edge: u32) -> Result<Thumb, String> {
     let bytes = handle.read_bytes().map_err(|e| e.to_string())?;
     thumbnail_of(bytes, long_edge)
 }
 
-/// An upright thumbnail of a photo file's bytes, `long_edge` pixels on its long edge (never
-/// scaled up): a raw file's smallest embedded preview that is big enough (decoded at a reduced
-/// JPEG scale when it is much larger, [`prism_core::Engine::embedded_preview_at_least`]), else
-/// its largest, turned by the raw's orientation; else the decoded image turned by its EXIF
-/// orientation. A raw's thumbnail is smaller than `long_edge` when its previews are: the caller
-/// may develop it instead. Raws go first: the `image` crate would read a TIFF-based raw (DNG,
-/// NEF, ARW, …) as the small RGB image in its first IFD and never turn it.
 pub(crate) fn thumbnail_of(bytes: Vec<u8>, long_edge: u32) -> Result<Thumb, String> {
     let src = memory_source(bytes);
     if raw_signature(&src.bytes) {
-        let _one = RAW_DECODE.lock().unwrap_or_else(|p| p.into_inner());
+        let _one = RAW_PREVIEW_DECODE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         if let Ok(Some((size, rgba))) =
             prism_core::Engine::embedded_preview_at_least(&src, long_edge)
         {
@@ -520,7 +419,6 @@ fn memory_source(bytes: Vec<u8>) -> prism_core::io::MemorySource {
     }
 }
 
-/// An image decoder over `bytes` (headers read, pixels not yet) and its EXIF orientation.
 fn decoder(
     bytes: &[u8],
 ) -> image::ImageResult<(impl image::ImageDecoder + '_, image::metadata::Orientation)> {
@@ -534,16 +432,9 @@ fn decoder(
     Ok((dec, orientation))
 }
 
-/// How much of a file [`header_aspect`] reads first: enough for the headers of a JPEG, PNG or
-/// WebP, EXIF included.
-const HEADER_BYTES: u64 = 512 * 1024;
-/// The smallest embedded preview (long edge, px) a raw's aspect is read from: past the tiny
-/// thumbnails some cameras pad to 4:3.
-const ASPECT_PREVIEW: u32 = 320;
+const HEADER_READ_BYTES: u64 = 512 * 1024;
+const MIN_ASPECT_PREVIEW_LONG_EDGE_PX: u32 = 320;
 
-/// A photo's aspect ratio (width / height) as seen upright, from its headers, without decoding
-/// its pixels: an image's size and EXIF orientation, or a raw's embedded preview size (the
-/// preview is decoded, but a small one). An error when neither can be read (a HEIC, say).
 pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     use image::ImageDecoder as _;
     use image::metadata::Orientation as O;
@@ -560,22 +451,22 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     let mut head = Vec::new();
     handle
         .reader()
-        .and_then(|r| r.take(HEADER_BYTES).read_to_end(&mut head))
+        .and_then(|r| r.take(HEADER_READ_BYTES).read_to_end(&mut head))
         .map_err(|e| e.to_string())?;
     let raw = raw_signature(&head);
     if !raw && let Ok(a) = aspect(&head) {
         return Ok(a);
     }
-    let bytes = if (head.len() as u64) < HEADER_BYTES {
+    let bytes = if (head.len() as u64) < HEADER_READ_BYTES {
         head
     } else {
         handle.read_bytes().map_err(|e| e.to_string())?
     };
     let src = memory_source(bytes);
     if raw {
-        let _one = RAW_DECODE.lock().unwrap_or_else(|p| p.into_inner());
+        let _one = RAW_PREVIEW_DECODE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         if let Ok(Some((size, _))) =
-            prism_core::Engine::embedded_preview_at_least(&src, ASPECT_PREVIEW)
+            prism_core::Engine::embedded_preview_at_least(&src, MIN_ASPECT_PREVIEW_LONG_EDGE_PX)
         {
             return Ok(size.w as f32 / size.h.max(1) as f32);
         }
@@ -583,15 +474,17 @@ pub(crate) fn header_aspect(handle: &FileHandle) -> Result<f32, String> {
     aspect(&src.bytes).map_err(|e| format!("can't read its size: {e}"))
 }
 
-/// HEIF brands (HEIC, its image sequences, AVIF) an `ftyp` box names.
 const HEIF_BRANDS: [&[u8; 4]; 12] = [
     b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1",
     b"avif", b"avis",
 ];
 
-/// Whether `bytes` are a HEIF file (HEIC, AVIF): an ISO-BMFF `ftyp` box first, naming a HEIF
-/// brand as its major or a compatible brand. Only these are decoded by the platform for the
-/// editor ([`Media::decode_image`]).
+const FTYP_MAJOR_BRAND: std::ops::Range<usize> = 8..12;
+const FTYP_COMPATIBLE_BRANDS_START: usize = 16;
+const HEIF_META_SEARCH_BYTES: usize = 1 << 20;
+const ISPE_WIDTH_AFTER_TYPE: usize = 8;
+const ISPE_HEIGHT_AFTER_TYPE: usize = 12;
+
 pub(crate) fn is_heif(bytes: &[u8]) -> bool {
     let Some(size) = bytes.get(0..4).map(|b| u32::from_be_bytes(b.try_into().expect("4")))
     else {
@@ -600,30 +493,28 @@ pub(crate) fn is_heif(bytes: &[u8]) -> bool {
     if bytes.get(4..8) != Some(b"ftyp") {
         return false;
     }
-    let end = (size as usize).clamp(8, bytes.len());
-    let major = bytes.get(8..12).into_iter();
-    // Then the minor version, then compatible brands to the box's end.
-    let compatible = bytes.get(16..end).unwrap_or_default().as_chunks::<4>().0;
+    let end = (size as usize).clamp(FTYP_MAJOR_BRAND.start, bytes.len());
+    let major = bytes.get(FTYP_MAJOR_BRAND).into_iter();
+    let compatible = bytes
+        .get(FTYP_COMPATIBLE_BRANDS_START..end)
+        .unwrap_or_default()
+        .as_chunks::<4>()
+        .0;
     major
         .chain(compatible.iter().map(|b| b.as_slice()))
         .any(|b| HEIF_BRANDS.iter().any(|h| h.as_slice() == b))
 }
 
-/// The largest image size (width, height) a HEIF file's `ispe` properties name: the photo's
-/// (its grid's), as tiles and thumbnails are smaller. Read from the first MB, where the `meta`
-/// box is; `None` when none is found there.
 pub(crate) fn heif_size(bytes: &[u8]) -> Option<(u32, u32)> {
-    let head = &bytes[..bytes.len().min(1 << 20)];
+    let head = &bytes[..bytes.len().min(HEIF_META_SEARCH_BYTES)];
     let be = |at: usize| Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?));
     head.windows(4)
         .enumerate()
         .filter(|(_, w)| *w == b"ispe")
-        // Box type, then version and flags, width, height.
-        .filter_map(|(at, _)| Some((be(at + 8)?, be(at + 12)?)))
+        .filter_map(|(at, _)| Some((be(at + ISPE_WIDTH_AFTER_TYPE)?, be(at + ISPE_HEIGHT_AFTER_TYPE)?)))
         .max_by_key(|&(w, h)| w as u64 * h as u64)
 }
 
-/// Thumbnail `t` scaled down to `long_edge` pixels on its long edge (never up, [`fit_thumb`]).
 pub(crate) fn shrink_thumb(t: &Thumb, long_edge: u32) -> Thumb {
     match image::RgbaImage::from_raw(t.width, t.height, t.rgba.clone()) {
         Some(img) => fit_thumb(image::DynamicImage::ImageRgba8(img), long_edge),
@@ -631,9 +522,6 @@ pub(crate) fn shrink_thumb(t: &Thumb, long_edge: u32) -> Thumb {
     }
 }
 
-/// `img` scaled down to `long_edge` pixels on its long edge (never up): averaged down by area
-/// to about twice that (fast, the `image` crate's thumbnail filter), then Lanczos for the last
-/// step, which a box filter would alias when the sizes are close.
 pub(crate) fn fit_thumb(img: image::DynamicImage, long_edge: u32) -> Thumb {
     let long = img.width().max(img.height());
     let img = if long > long_edge {
@@ -655,19 +543,16 @@ pub(crate) fn fit_thumb(img: image::DynamicImage, long_edge: u32) -> Thumb {
     }
 }
 
-/// Desktop: the photos under a folder (the user's Pictures folder), each subfolder an album.
 #[cfg(not(target_os = "android"))]
 pub(crate) struct FolderMedia {
     pub(crate) root: PathBuf,
 }
 
-/// How deep [`FolderMedia`] looks into subfolders.
 #[cfg(not(target_os = "android"))]
 const MAX_DEPTH: usize = 4;
 
 #[cfg(not(target_os = "android"))]
 impl FolderMedia {
-    /// The user's Pictures folder (`$HOME/Pictures`).
     pub(crate) fn pictures() -> Option<Self> {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
         Some(Self {
@@ -746,7 +631,6 @@ impl Media for FolderMedia {
         uris.iter().map(|u| file_exists(Path::new(u))).collect()
     }
 
-    /// The Prism album is `Pictures/Prism`; a picked folder is a path.
     fn write_export(
         &self,
         to: &ExportLocation,
@@ -762,7 +646,6 @@ impl Media for FolderMedia {
     }
 }
 
-/// No photos at all (a platform without a media source).
 pub(crate) struct NoMedia;
 
 impl Media for NoMedia {
@@ -780,7 +663,6 @@ impl Media for NoMedia {
     }
 }
 
-/// No photos, exports kept in memory (tests).
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestMedia {
@@ -804,7 +686,6 @@ impl Media for TestMedia {
     export_sink_media!(exports);
 }
 
-/// What tests run on: no photos, exports kept in memory ([`TestMedia`]).
 pub(crate) fn for_tests() -> std::sync::Arc<dyn Media> {
     #[cfg(test)]
     {
@@ -816,8 +697,6 @@ pub(crate) fn for_tests() -> std::sync::Arc<dyn Media> {
     }
 }
 
-/// This computer's media source: the Pictures folder (none on Android, whose shell brings its
-/// own, [`crate::Shell::media`]).
 pub fn host() -> std::sync::Arc<dyn Media> {
     #[cfg(target_os = "android")]
     {
@@ -832,11 +711,6 @@ pub fn host() -> std::sync::Arc<dyn Media> {
     }
 }
 
-/// Synthetic photo files in each EXIF orientation, for tests: a 64×32 picture whose top-left
-/// quadrant is red and the rest blue, as a JPEG with an EXIF orientation, a DNG with a JPEG
-/// preview, a DNG whose first IFD is an uncompressed RGB preview (the layout of many
-/// TIFF-based raws, which the `image` crate reads as a plain TIFF) and an ORF with the
-/// picture as a preview in its maker note.
 #[cfg(test)]
 pub(crate) mod test_files {
     pub(crate) const W: u32 = 64;
@@ -860,7 +734,6 @@ pub(crate) mod test_files {
         out
     }
 
-    /// A JPEG with EXIF orientation `o`.
     pub(crate) fn jpeg(o: u16) -> Vec<u8> {
         let mut tiff = b"II*\0\x08\0\0\0".to_vec();
         tiff.extend_from_slice(&1u16.to_le_bytes());
@@ -890,9 +763,6 @@ pub(crate) mod test_files {
         v.to_le_bytes().to_vec()
     }
 
-    /// A little-endian TIFF of `ifds` (the first is IFD0; with `sub`, IFD0 points to the
-    /// second as its SubIFD), each with its strip `data`. Tag 273 (StripOffsets) and 330
-    /// (SubIFDs) are filled in.
     fn tiff(mut ifds: Vec<(Vec<Tag>, Vec<u8>)>, sub: bool) -> Vec<u8> {
         let ifd_len = |tags: &[Tag]| {
             2 + tags.len() * 12
@@ -909,7 +779,6 @@ pub(crate) mod test_files {
         for (tags, _) in &mut ifds {
             tags.sort_by_key(|t| t.0);
         }
-        // Layout: header, then per IFD its entries, its extra values and its data.
         let mut at = 8;
         let mut starts = Vec::new();
         for (tags, data) in &ifds {
@@ -953,14 +822,10 @@ pub(crate) mod test_files {
         out
     }
 
-    /// An Olympus ORF in orientation `o` whose decoder extracts no embedded image: the picture
-    /// is a JPEG preview in its maker note, as Olympus bodies keep it. No sensor data: it can't
-    /// be developed.
     pub(crate) fn orf(o: u16) -> Vec<u8> {
         prism_core::raw::test_files::orf(o, &[&jpeg_bytes()])
     }
 
-    /// Tags of a DNG's raw image (16-bit RGGB CFA, `w × h`).
     fn raw_tags(w: u32, h: u32, subfile: u32) -> Vec<Tag> {
         vec![
             (254, 4, 1, long(subfile)),
@@ -985,7 +850,6 @@ pub(crate) mod test_files {
         vec![0x30; (w * h * 2) as usize]
     }
 
-    /// A DNG (raw in IFD0) with orientation `o` and the picture as a JPEG preview SubIFD.
     pub(crate) fn dng(o: u16) -> Vec<u8> {
         let mut ifd0 = raw_tags(W, H, 0);
         ifd0.push((274, 3, 1, short(&[o])));
@@ -1007,8 +871,6 @@ pub(crate) mod test_files {
         tiff(vec![(ifd0, raw_data(W, H)), (preview, jpeg)], true)
     }
 
-    /// A DNG whose IFD0 is the picture as uncompressed RGB (orientation `o`), the raw in its
-    /// SubIFD.
     pub(crate) fn dng_rgb_first(o: u16) -> Vec<u8> {
         let rgb = picture().into_raw();
         let ifd0: Vec<Tag> = vec![
@@ -1029,9 +891,6 @@ pub(crate) mod test_files {
         tiff(vec![(ifd0, rgb), (raw_tags(W, H, 0), raw_data(W, H))], true)
     }
 
-    /// Where the picture's red quadrant is in `img` (`(right, bottom)`), and whether `img` is
-    /// the picture turned by orientation `o` (red at the corner `o` takes top-left to, and
-    /// the sides swapped for 6 and 8).
     pub(crate) fn upright_for(img: &image::RgbaImage, o: u16) -> Result<(), String> {
         let (w, h) = img.dimensions();
         let swap = matches!(o, 5..=8);
@@ -1073,8 +932,6 @@ pub(crate) mod test_files {
 mod tests {
     use super::*;
 
-    /// HEIF files are told by their `ftyp` brands, major or compatible; their size by the
-    /// largest `ispe` property (the grid's, not a tile's).
     #[test]
     fn heif_files_are_told_by_their_brands_and_sized_by_ispe() {
         let ftyp = |major: &[u8; 4], compatible: &[&[u8; 4]]| {
@@ -1105,7 +962,6 @@ mod tests {
             ("jpeg", test_files::jpeg),
             ("dng", test_files::dng),
             ("dng with an rgb ifd0", test_files::dng_rgb_first),
-            // rawler extracts no embedded image from an ORF: its maker note preview is found.
             ("orf", test_files::orf),
         ];
         for (what, make) in files {
@@ -1115,8 +971,6 @@ mod tests {
                 if let Err(e) = test_files::upright_for(&img, o) {
                     panic!("{what} in orientation {o}: {e}");
                 }
-                // The thumbnail keeps it, at its own aspect ratio; so does the aspect read
-                // from the headers.
                 let handle = FileHandle::from_bytes(format!("p.{what}"), make(o));
                 let t = decode_thumbnail(&handle, 16).unwrap();
                 let swap = matches!(o, 6 | 8);

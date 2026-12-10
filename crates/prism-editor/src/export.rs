@@ -1,12 +1,3 @@
-//! What an export is ([`ExportChoice`]: format, quality, bit depth, size, colour space,
-//! sharpening, Keep location, Re-editable), making its file ([`render_file`]) and where it goes
-//! ([`ExportLocation`], [`unique_name`]).
-//!
-//! Settings hold the defaults ([`crate::settings::Settings::export_choice`]); the export panel
-//! ([`crate::export_ui`]) starts from them and changes only its own export, and the Library's
-//! batch export uses them as they are. Every export is written straight to the export location
-//! (the "Prism" album unless Settings picked a folder), a taken name getting a numeric suffix.
-
 use crate::media::Media;
 use crate::nd_export::{self, Notice, Original};
 use prism_core::edit::EditRecord;
@@ -16,7 +7,8 @@ use prism_core::{
 };
 use serde::{Deserialize, Serialize};
 
-/// The file format choice.
+const LIBJXL_VISUALLY_LOSSLESS_DISTANCE_1_QUALITY: u8 = 90;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FileFormat {
@@ -27,8 +19,6 @@ pub(crate) enum FileFormat {
     Tiff,
     Jxl,
     Avif,
-    /// Encoded by the phone's HEVC encoder ([`Media::encode_heic`]); offered only where
-    /// [`Media::heic_supported`].
     Heic,
 }
 
@@ -67,7 +57,6 @@ impl FileFormat {
         }
     }
 
-    /// Lossy: quality applies.
     pub(crate) fn lossy(self) -> bool {
         matches!(
             self,
@@ -75,12 +64,10 @@ impl FileFormat {
         )
     }
 
-    /// Offers [`ExportQuality::Lossless`] besides its lossy qualities.
     pub(crate) fn has_lossless(self) -> bool {
         matches!(self, Self::Webp | Self::Jxl)
     }
 
-    /// The higher bit depth it offers ("16-bit", AVIF's "10-bit"), if any.
     pub(crate) fn high_depth(self) -> Option<&'static str> {
         match self {
             Self::Png | Self::Tiff | Self::Jxl => Some("16-bit"),
@@ -89,17 +76,14 @@ impl FileFormat {
         }
     }
 
-    /// Whether it can be tagged with `space`. HEIC's encoder only tags sRGB.
     pub(crate) fn supports(self, space: ColorSpaceChoice) -> bool {
         self != Self::Heic || space == ColorSpaceChoice::Srgb
     }
 
-    /// Re-editable exports ([`nd_export`]) are JPEGs.
     pub(crate) fn reeditable(self) -> bool {
         self == Self::Jpeg
     }
 
-    /// What the UI says about the options this format ignores, if any.
     pub(crate) fn note(self) -> Option<&'static str> {
         match self {
             Self::Jpeg => None,
@@ -112,18 +96,13 @@ impl FileFormat {
     }
 }
 
-/// Quality of lossy formats; [`Self::Lossless`] for the formats that offer it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ExportQuality {
-    /// Smaller files (JPEG quality 80).
     Smaller,
-    /// JPEG quality 92 (what exports used before this setting).
     #[default]
     High,
-    /// JPEG quality 100.
     Maximum,
-    /// WebP and JPEG XL only; other lossy formats use [`Self::Maximum`].
     Lossless,
 }
 
@@ -140,8 +119,6 @@ impl ExportQuality {
         }
     }
 
-    /// The encoder quality (0–100) for `format`, `None` for lossless. Each format's scale is
-    /// its own: these give similar-looking results.
     pub(crate) fn for_format(self, format: FileFormat) -> Option<u8> {
         let q = if self == Self::Lossless && !format.has_lossless() {
             Self::Maximum
@@ -151,8 +128,7 @@ impl ExportQuality {
         let [smaller, high, max] = match format {
             FileFormat::Jpeg | FileFormat::Heic => [80, 92, 100],
             FileFormat::Webp => [75, 90, 100],
-            // libjxl: 90 is visually lossless (distance 1).
-            FileFormat::Jxl => [75, 90, 98],
+            FileFormat::Jxl => [75, LIBJXL_VISUALLY_LOSSLESS_DISTANCE_1_QUALITY, 98],
             FileFormat::Avif => [60, 80, 95],
             FileFormat::Png | FileFormat::Tiff => return None,
         };
@@ -165,17 +141,14 @@ impl ExportQuality {
     }
 }
 
-/// Bit depth for the formats with more than 8 bits ([`FileFormat::high_depth`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BitDepthChoice {
     #[default]
     Eight,
-    /// 16-bit (AVIF: 10-bit).
     High,
 }
 
-/// Export size: the edit's own, or a long edge (never upscaled).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SizeChoice {
@@ -185,9 +158,7 @@ pub(crate) enum SizeChoice {
 }
 
 impl SizeChoice {
-    /// The long edges offered besides Original and a custom one.
     pub(crate) const PRESETS: [u32; 3] = [4096, 2048, 1080];
-    /// Custom long edges are kept within these.
     pub(crate) const MIN_EDGE: u32 = 16;
     pub(crate) const MAX_EDGE: u32 = 65535;
 
@@ -198,13 +169,11 @@ impl SizeChoice {
         }
     }
 
-    /// A custom long edge.
     pub(crate) fn custom(self) -> bool {
         matches!(self, Self::LongEdge(px) if !Self::PRESETS.contains(&px))
     }
 }
 
-/// Export colour space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ColorSpaceChoice {
@@ -234,7 +203,6 @@ impl ColorSpaceChoice {
     }
 }
 
-/// Output sharpening: off, or for a medium at an amount (see [`Sharpening`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SharpenChoice {
@@ -303,15 +271,11 @@ impl SharpenChoice {
     }
 }
 
-/// Where exports are written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportLocation {
-    /// The "Prism" album: Pictures/Prism.
     #[default]
     PrismAlbum,
-    /// A folder the user picked: a document tree URI on Android (its permission kept), a path
-    /// on desktop, with its display name.
     Folder { uri: String, name: String },
 }
 
@@ -324,7 +288,6 @@ impl ExportLocation {
     }
 }
 
-/// One export's settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ExportChoice {
     pub(crate) format: FileFormat,
@@ -333,14 +296,11 @@ pub(crate) struct ExportChoice {
     pub(crate) size: SizeChoice,
     pub(crate) space: ColorSpaceChoice,
     pub(crate) sharpen: SharpenChoice,
-    /// Keep the original's GPS position in the file's EXIF.
     pub(crate) keep_location: bool,
-    /// Carry the edits and original ([`nd_export`]); JPEG only.
     pub(crate) reeditable: bool,
 }
 
 impl ExportChoice {
-    /// The core format for everything but HEIC (which the platform encodes).
     pub(crate) fn core_format(&self) -> Option<ExportFormat> {
         let q = self.quality.for_format(self.format);
         let high = self.depth == BitDepthChoice::High;
@@ -365,7 +325,6 @@ impl ExportChoice {
         })
     }
 
-    /// The colour space the file gets: the choice, unless the format can't carry it.
     pub(crate) fn effective_space(&self) -> ColorSpaceChoice {
         if self.format.supports(self.space) {
             self.space
@@ -382,17 +341,11 @@ impl ExportChoice {
     }
 }
 
-/// A finished export file and what to tell about it.
 pub(crate) struct Rendered {
     pub(crate) bytes: Vec<u8>,
     pub(crate) notice: Option<Notice>,
 }
 
-/// Renders `rec` as `choice`'s file: the pixels at its size and colour space, sharpened, then
-/// encoded with the original's EXIF (GPS only with Keep location). A JPEG goes through
-/// [`nd_export::finish`] as before, which adds the EXIF and, when re-editable, the container.
-/// HEIC pixels go to the platform's encoder (`media`). Run on a worker thread under the
-/// render lock.
 pub(crate) fn render_file(
     eng: &Engine,
     rec: &EditRecord,
@@ -408,7 +361,6 @@ pub(crate) fn render_file(
         .export_image(&out, depth, choice.size.core(), choice.sharpen.core())
         .map_err(|e| e.to_string())?;
     if core.is_none() {
-        // The HEVC encoder takes 4:2:0 pixels: even sides.
         img.crop_even();
     }
     if let Some(ExportFormat::Jpeg { quality }) = core {
@@ -418,7 +370,6 @@ pub(crate) fn render_file(
             reeditable: choice.reeditable,
             keep_location: choice.keep_location,
         };
-        // The container keeps the record as edited, not this export's output space.
         let (bytes, notice) = nd_export::finish(jpeg, original, rec, opts);
         return Ok(Rendered { bytes, notice });
     }
@@ -436,7 +387,6 @@ pub(crate) fn render_file(
     Ok(Rendered { bytes, notice })
 }
 
-/// The original's EXIF for an export of `img` ([`crate::exif::for_export`]), or why not.
 fn exif_for(
     img: &ExportImage,
     original: Option<&Original>,
@@ -457,10 +407,6 @@ fn exif_for(
     }
 }
 
-/// `img` (8-bit sRGB, even sides) as full-range I420 with BT.709 matrix coefficients, matching
-/// the BT.709 colour standard the HEVC encoder tags it with: the Y plane, then U and V at half
-/// size, each chroma sample the average of its 2×2 pixels. What the HEVC encoder takes
-/// ([`Media::encode_heic`]).
 pub fn i420(img: &ExportImage) -> Vec<u8> {
     let (w, h) = (img.size.w as usize, img.size.h as usize);
     let rgb = img.to_rgb8();
@@ -472,7 +418,7 @@ pub fn i420(img: &ExportImage) -> Vec<u8> {
     for y in 0..h {
         for x in 0..w {
             let [r, g, b] = px(x, y);
-            out[y * w + x] = luma(r, g, b).round().clamp(0.0, 255.0) as u8;
+            out[y * w + x] = bt709_luma(r, g, b).round().clamp(0.0, 255.0) as u8;
         }
     }
     let (cw, ch) = (w / 2, h / 2);
@@ -484,9 +430,9 @@ pub fn i420(img: &ExportImage) -> Vec<u8> {
                 (0..3).for_each(|c| s[c] += p[c] / 4.0);
             }
             let [r, g, b] = s;
-            let l = luma(r, g, b);
-            let u = (b - l) / 1.8556 + 128.0;
-            let v = (r - l) / 1.5748 + 128.0;
+            let l = bt709_luma(r, g, b);
+            let u = (b - l) / BT709_CB_DIVISOR + FULL_RANGE_CHROMA_ZERO;
+            let v = (r - l) / BT709_CR_DIVISOR + FULL_RANGE_CHROMA_ZERO;
             out[w * h + y * cw + x] = u.round().clamp(0.0, 255.0) as u8;
             out[w * h + cw * ch + y * cw + x] = v.round().clamp(0.0, 255.0) as u8;
         }
@@ -494,18 +440,18 @@ pub fn i420(img: &ExportImage) -> Vec<u8> {
     out
 }
 
-/// BT.709 luma.
-fn luma(r: f32, g: f32, b: f32) -> f32 {
+const BT709_CB_DIVISOR: f32 = 1.8556;
+const BT709_CR_DIVISOR: f32 = 1.5748;
+const FULL_RANGE_CHROMA_ZERO: f32 = 128.0;
+
+fn bt709_luma(r: f32, g: f32, b: f32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-/// Image extensions a typed name may end with: dropped before the format's own is added.
 const IMAGE_EXTENSIONS: [&str; 10] = [
     "jpg", "jpeg", "png", "webp", "tif", "tiff", "jxl", "avif", "heic", "heif",
 ];
 
-/// The export's file name: `stem` (or "photo" when empty) made safe, with `ext`. A typed image
-/// extension ("beach.jpg") is dropped, so it isn't doubled.
 pub(crate) fn file_name(stem: &str, ext: &str) -> String {
     let stem = stem.trim();
     let stem = match stem.rsplit_once('.') {
@@ -526,7 +472,6 @@ pub(crate) fn file_name(stem: &str, ext: &str) -> String {
     format!("{stem}.{ext}")
 }
 
-/// `name`'s stem (before the last dot).
 pub(crate) fn stem(name: &str) -> &str {
     match name.rsplit_once('.') {
         Some((s, _)) if !s.is_empty() => s,
@@ -534,8 +479,6 @@ pub(crate) fn stem(name: &str) -> &str {
     }
 }
 
-/// `name`, or the first of `stem (1).ext`, `stem (2).ext`, … that `taken` doesn't hold
-/// (compared without case, as Android's storage does).
 pub fn unique_name(name: &str, taken: &[String]) -> String {
     let is_taken = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
     if !is_taken(name) {
@@ -556,7 +499,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_taken_name_gets_the_next_free_number() {
+    fn a_name_taken_in_any_case_like_android_storage_gets_the_next_free_number() {
         let taken = vec!["a.jpg".to_string(), "A (1).JPG".into(), "b".into()];
         assert_eq!(unique_name("c.jpg", &taken), "c.jpg");
         assert_eq!(unique_name("a.jpg", &taken), "a (2).jpg");
@@ -568,7 +511,6 @@ mod tests {
         assert_eq!(file_name(" IMG/01:x ", "jpg"), "IMG_01_x.jpg");
         assert_eq!(file_name("", "png"), "photo.png");
         assert_eq!(file_name("..hidden", "png"), "hidden.png");
-        // A typed image extension isn't doubled; other dots stay.
         assert_eq!(file_name("beach.JPG", "png"), "beach.png");
         assert_eq!(file_name("beach.tiff", "tif"), "beach.tif");
         assert_eq!(file_name("v1.2", "png"), "v1.2.png");
@@ -586,7 +528,6 @@ mod tests {
         assert_eq!(c.core_format(), Some(ExportFormat::WebP { quality: None }));
         c.format = FileFormat::Avif;
         c.depth = BitDepthChoice::High;
-        // AVIF has no lossless: its maximum quality instead.
         assert_eq!(
             c.core_format(),
             Some(ExportFormat::Avif {
@@ -614,7 +555,6 @@ mod tests {
         assert_eq!(yuv.len(), 6);
         assert_eq!(&yuv[..3], &[255, 0, 128]);
         assert_eq!(yuv[3], 54, "red's BT.709 luma (0.2126)");
-        // The 2×2 average is reddish: V above neutral, U below.
         assert!(yuv[5] > 128 && yuv[4] < 128);
     }
 

@@ -1,58 +1,42 @@
-//! Renaming a stack entry, a mask or a mask layer. A renamable name shows a small pencil
-//! beside it; tapping either opens a dialog with a text field, which starts from the user's own
-//! name and shows the default as its placeholder. OK (or Return) writes the name as one undo
-//! step. An empty name, or the default typed out, clears the user's name: the instance then
-//! shows its tool's name ([`prism_core::edit::Instance::name`] unset), the mask its "Mask N".
-//!
-//! Masks and instances share the record's id allocator, so an [`InstanceId`] alone says what is
-//! being renamed.
-
 use crate::value_entry::{dialog_button, dialog_card, dialog_field};
 use crate::{Quality, State, default_instance_name, icon, masks};
 use prism_core::edit::InstanceId;
 use rune::tok::{self, TextStyle, type_};
 use rune::{El, TextEdit, row, text, text_input};
 
-/// The longest name kept, in characters.
 pub(crate) const MAX_NAME_CHARS: usize = 64;
 
-/// The open rename dialog: what it renames, with the names worked out when it opened.
 #[derive(Clone, Debug)]
 pub(crate) struct Rename {
     pub id: InstanceId,
     is_mask: bool,
-    /// The user's own name when it opened (the field's starting text).
-    custom: Option<String>,
-    /// What clearing the name shows: the placeholder.
-    default: String,
-    /// Clock time it opened, for the double-tap guard.
-    opened: f64,
+    custom_at_open: Option<String>,
+    default_placeholder: String,
+    opened_at_clock: f64,
 }
 
 #[cfg(test)]
 impl Rename {
     pub(crate) fn default_name(&self) -> &str {
-        &self.default
+        &self.default_placeholder
     }
 }
 
-/// A name the user set: trimmed, and absent when blank.
 fn own_name(name: Option<&str>) -> Option<String> {
     name.map(str::trim)
         .filter(|n| !n.is_empty())
         .map(str::to_string)
 }
 
-/// Opens the dialog on `id` (a mask or an instance) at clock time `now`, its own name selected.
 pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
     let Some(rec) = s.rec.as_ref() else { return };
     let r = if let Some(m) = masks::find_stack(&rec.stack, id) {
         Rename {
             id,
             is_mask: true,
-            custom: own_name(m.name.as_deref()),
-            default: masks::default_mask_name(rec, id),
-            opened: now,
+            custom_at_open: own_name(m.name.as_deref()),
+            default_placeholder: masks::default_mask_name(rec, id),
+            opened_at_clock: now,
         }
     } else {
         let (Some(inst), Some(eng)) = (rec.find(id), s.engine.as_ref()) else {
@@ -61,12 +45,12 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
         Rename {
             id,
             is_mask: false,
-            custom: own_name(inst.name.as_deref()),
-            default: default_instance_name(eng, rec, inst),
-            opened: now,
+            custom_at_open: own_name(inst.name.as_deref()),
+            default_placeholder: default_instance_name(eng, rec, inst),
+            opened_at_clock: now,
         }
     };
-    let mut edit = TextEdit::new(r.custom.clone().unwrap_or_default());
+    let mut edit = TextEdit::new(r.custom_at_open.clone().unwrap_or_default());
     edit.anchor = 0;
     edit.focus = edit.text.len();
     s.rename_text = edit;
@@ -78,9 +62,6 @@ pub(crate) fn close(s: &mut State) {
     s.rename_text = TextEdit::default();
 }
 
-/// Writes the typed name (cut to [`MAX_NAME_CHARS`]) and closes the dialog. Blank, or the
-/// default typed out, clears the user's name. A name that doesn't change writes nothing, so it
-/// adds no undo step.
 pub(crate) fn apply(s: &mut State) {
     let Some(r) = s.rename.take() else { return };
     let typed: String = s
@@ -91,8 +72,8 @@ pub(crate) fn apply(s: &mut State) {
         .take(MAX_NAME_CHARS)
         .collect();
     close(s);
-    let name = own_name(Some(&typed)).filter(|n| *n != r.default);
-    if name == r.custom {
+    let name = own_name(Some(&typed)).filter(|n| *n != r.default_placeholder);
+    if name == r.custom_at_open {
         return;
     }
     let id = r.id;
@@ -107,9 +88,6 @@ pub(crate) fn apply(s: &mut State) {
     });
 }
 
-/// A renamable name: the text and a small pencil, one button opening the dialog on `id`. It is
-/// as wide as its content, shrinking (and truncating the name) in a narrow row; callers set its
-/// height and whether it grows.
 pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool) -> El {
     let t = tok::theme(true);
     row()
@@ -140,9 +118,6 @@ pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool
         })
 }
 
-/// The modal dialog, while one is open: the field (the default name as its placeholder) and
-/// Cancel / OK. `avoid` is what covers the window's top and bottom (system bars, the
-/// on-screen keyboard), which the dialog stays clear of.
 pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     let r = s.rename.as_ref()?;
     let t = tok::theme(true);
@@ -151,7 +126,7 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .key("rename-field")
         .single_line()
         .label("Name")
-        .placeholder(r.default.clone(), t.text_secondary)
+        .placeholder(r.default_placeholder.clone(), t.text_secondary)
         .color(t.text)
         .w_full()
         .on_edit(|s: &mut State| &mut s.rename_text)
@@ -169,12 +144,12 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
             .default_button()
             .on_press(apply),
     ];
-    let opened = r.opened;
-    let label = format!("{title}: {}", r.custom.as_deref().unwrap_or(&r.default));
+    let opened = r.opened_at_clock;
+    let label = format!("{title}: {}", r.custom_at_open.as_deref().unwrap_or(&r.default_placeholder));
     let card = dialog_card("rename-dialog", label, title, body, buttons)
-        // The second tap of a double-tap on the name lands on the scrim: don't dismiss then.
         .modal_tx(true, move |s: &mut State, tx| {
-            if tx.clock().max(s.clock) - opened > crate::DOUBLE_TAP_WINDOW_SECS {
+            let past_double_tap = tx.clock().max(s.clock) - opened > crate::DOUBLE_TAP_WINDOW_SECS;
+            if past_double_tap {
                 close(s);
             }
         });

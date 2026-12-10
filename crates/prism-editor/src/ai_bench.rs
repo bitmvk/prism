@@ -1,9 +1,3 @@
-//! Settings' AI masks performance test: fetches the test spec ([`prism_ml::bench`]), offers
-//! its models, then downloads the chosen model's files into their own folder (apart from the
-//! user's models) and runs each on the accelerators it suits, listing how long it took and
-//! how close its mask is to the model's reference run. A testing tool: it shows what this
-//! device's CPU, GPU and NPU can do.
-
 use crate::{State, tok, type_};
 use prism_ml::ModelStore;
 use prism_ml::bench::{BENCH_URL, BenchRow, BenchSpec};
@@ -12,18 +6,14 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Where the test's files go, beside the models folder.
 const DIR: &str = "models-bench";
 
-/// Where the test is, shared with its worker thread.
 #[derive(Clone, Debug, Default, PartialEq)]
 enum Phase {
     #[default]
     Idle,
     Loading,
-    /// The spec is in: pick a model (its name and the bytes it still needs).
     Choose(Vec<(String, u64)>),
-    /// Bytes done and total.
     Downloading(u64, u64),
     Running,
     Done,
@@ -33,20 +23,16 @@ enum Phase {
 #[derive(Default)]
 struct Shared {
     phase: Phase,
-    /// The fetched spec, while choosing and running.
     spec: Option<Arc<BenchSpec>>,
     rows: Vec<BenchRow>,
-    /// Counts changes, so the UI redraws on each ([`poll`]).
     rev: u64,
 }
 
 pub(crate) struct Bench {
-    /// `None` without an app folder.
     store: Option<Arc<ModelStore>>,
     shared: Arc<Mutex<Shared>>,
     cancel: Arc<AtomicBool>,
     waker: Option<Waker>,
-    /// The `Shared::rev` last drawn.
     seen: u64,
 }
 
@@ -69,7 +55,6 @@ impl Bench {
         lock(&self.shared).phase.clone()
     }
 
-    /// The test is downloading or running (Settings redraws as it moves).
     pub(crate) fn busy(&self) -> bool {
         matches!(
             self.phase(),
@@ -78,7 +63,6 @@ impl Bench {
     }
 }
 
-/// Whether the test moved since it was last drawn.
 pub(crate) fn poll(s: &mut State) -> bool {
     let rev = lock(&s.ai_bench.shared).rev;
     std::mem::replace(&mut s.ai_bench.seen, rev) != rev
@@ -88,7 +72,6 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Fetches the spec on a worker thread, then offers its models ([`Phase::Choose`]).
 fn start(s: &mut State) {
     let b = &mut s.ai_bench;
     let Some(store) = b.store.clone() else { return };
@@ -134,7 +117,6 @@ fn start(s: &mut State) {
     }
 }
 
-/// Tests `model` on a worker thread: its downloads, then every run.
 fn run_model(s: &mut State, model: &str) {
     let b = &mut s.ai_bench;
     let Some(store) = b.store.clone() else { return };
@@ -207,12 +189,10 @@ fn run_model(s: &mut State, model: &str) {
     }
 }
 
-/// Stops a download (a run in progress finishes its current file).
 fn cancel(s: &mut State) {
     s.ai_bench.cancel.store(true, Ordering::Relaxed);
 }
 
-/// Deletes the test's downloaded files.
 fn remove_files(s: &mut State) {
     if let Some(store) = &s.ai_bench.store {
         let _ = std::fs::remove_dir_all(store.dir());
@@ -223,9 +203,6 @@ fn remove_files(s: &mut State) {
     sh.rev += 1;
 }
 
-/// The Performance test part of Settings' AI masks page: Run (what it does under it), where
-/// it is, the models to pick from and the results in one group, then Cancel or Remove test
-/// files apart in a group of their own.
 pub(crate) fn section(s: &State) -> Vec<El> {
     use crate::settings_ui::{Tone, action_row, group, info_row, section};
     let b = &s.ai_bench;
@@ -257,7 +234,6 @@ pub(crate) fn section(s: &State) -> Vec<El> {
         Tone::Plain,
         if busy { None } else { action(start) },
     )];
-    // The app's folder (the test's own may not exist yet).
     if let Some(free) = store.dir().parent().and_then(prism_ml::free_bytes) {
         rows.push(info_row(
             "settings-ai-bench-free",

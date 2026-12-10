@@ -1,21 +1,3 @@
-//! The screens around the editor: the Library (where the app starts: the imported photos,
-//! newest first, each showing its current edit), the import picker (the phone's photos by
-//! album, with filters and multi-select); Settings is [`crate::settings_ui`].
-//!
-//! Flow: Library → Add → picker → select → Done imports them without edits and returns to the
-//! Library; a single photo opens straight in the editor instead.
-//! Tapping a Library photo opens it in the editor. Its edits are saved to the library as each
-//! undo step is made (a drag still under way is saved once it rests, see [`poll`]); leaving
-//! the editor refreshes its thumbnail and lets go of the photo.
-//!
-//! The Library lays its photos out as bento bands ([`crate::bento`]), each photo at its own
-//! aspect ratio ([`Photo::aspect`]: read from the file's headers in the background, refined by
-//! its thumbnail), uncropped once that is known; only the bands near the viewport are built.
-//! A long press (or Select) starts selecting: taps then toggle photos, and the action bar
-//! exports them, copies one photo's edits, pastes them onto the others, resets their edits
-//! or removes them from the library (never deleting the user's files). Export, paste and reset
-//! work one photo at a time on a worker ([`crate::library_batch`]) while a progress bar shows.
-
 use crate::bento::{self, Band, Layout};
 use crate::jobs::{Job, Jobs};
 use crate::library::{self, Library, Photo, THUMB_BUCKETS, Written};
@@ -40,7 +22,6 @@ use prism_core::io::{EditStore, IoError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// Which screen is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
     Library,
@@ -49,57 +30,44 @@ pub(crate) enum Screen {
     Editor,
 }
 
-/// Columns of the picker grid.
 const PICKER_COLS: usize = 4;
-/// The Library's width until its first layout measures it.
-const LIBRARY_WIDTH: f32 = 390.0;
-/// The aspect ratio a photo is laid out with until it is known.
+const INITIAL_LIBRARY_WIDTH: f32 = 390.0;
 const UNKNOWN_ASPECT: f32 = 1.0;
-/// Photos whose aspect ratio one background job reads ([`LibraryUi::read_aspects`]).
-const ASPECT_CHUNK: usize = 64;
-/// Newly known aspect ratios are laid out (and saved) at most this often.
-const ASPECT_COMMIT: Duration = Duration::from_millis(300);
-/// Failures a batch's summary names; the rest are counted.
-const FAILURES_SHOWN: usize = 3;
+const PHOTOS_PER_ASPECT_JOB: usize = 64;
+const ASPECT_COMMIT_INTERVAL: Duration = Duration::from_millis(300);
+const BATCH_FAILURES_NAMED: usize = 3;
 const GRID_GAP: f32 = 2.0;
-/// Room under the Library grid's last row, so the Add button doesn't cover it.
-const LIBRARY_GRID_BOTTOM: f32 = 96.0;
-/// Memory the loaded thumbnails may take; the least recently shown go first. A thumbnail takes
-/// 4 bytes a pixel: one in the 1024 bucket (a full-width tile on most phones) is up to 4 MB
-/// (3 MB at 3:2), one in the 2048 bucket (a full-width tile on a tablet) up to 16 MB; a
-/// screenful of small tiles (the 512 bucket) about 1 MB each. Room for two screens of the
-/// largest tiles.
-const THUMB_BYTES: usize = 128 << 20;
-/// Thumbnails remembered at all (loaded or asked for), for the same order.
-const THUMB_KEYS: usize = 4000;
-/// Thumbnail jobs waiting at most; the longest-waiting (rows long scrolled past) are dropped.
-const THUMB_QUEUE: usize = 240;
-/// Threads loading thumbnails (developing them in the engine is one more, [`Thumbs`]).
-const THUMB_THREADS: usize = 3;
-/// Thumbnails last asked for that count as on screen: a develop of another is skipped. More
-/// than a screenful of the smallest tiles.
-const ON_SCREEN: usize = 64;
-/// Develops of one thumbnail that fail before what is shown meanwhile stays.
-const DEVELOP_TRIES: u32 = 3;
-/// A failed thumbnail is tried again after this, doubling up to [`THUMB_RETRY_MAX`].
-const THUMB_RETRY: Duration = if cfg!(test) {
+const LIBRARY_GRID_ROOM_FOR_ADD_BUTTON: f32 = 96.0;
+const THUMB_MEMORY_CAP_BYTES: usize = 128 << 20;
+const MAX_THUMB_KEYS_REMEMBERED: usize = 4000;
+const MAX_QUEUED_THUMB_JOBS: usize = 240;
+const THUMB_LOADER_THREADS: usize = 3;
+const THUMBS_COUNTED_ON_SCREEN: usize = 64;
+const MAX_THUMB_DEVELOP_TRIES: u32 = 3;
+const THUMB_RETRY_FIRST_DELAY: Duration = if cfg!(test) {
     Duration::from_millis(20)
 } else {
     Duration::from_secs(1)
 };
 const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
-/// How long a drag's edits must rest before they are saved (a finished undo step is saved
-/// at once).
-const SAVE_DELAY: f64 = 0.8;
-/// How often the picker checks whether access was granted while it waits for it.
-const ACCESS_RECHECK: Duration = Duration::from_millis(600);
-/// Originals that couldn't be checked are checked again after this (seconds), doubling up
-/// to [`RECHECK_MAX`].
-const RECHECK: f64 = 5.0;
-const RECHECK_MAX: f64 = 120.0;
+const DRAG_EDIT_SAVE_DELAY_SECS: f64 = 0.8;
+const ACCESS_RECHECK_INTERVAL: Duration = Duration::from_millis(600);
+const MISSING_RECHECK_FIRST_DELAY_SECS: f64 = 5.0;
+const MISSING_RECHECK_MAX_DELAY_SECS: f64 = 120.0;
 const DAY_SECS: i64 = 24 * 60 * 60;
+const BELOW_EVERY_BUCKET: u32 = 0;
+const SMALLEST_BUCKET_ON_SCREEN_PX: f32 = 0.0;
+const LIBRARY_THUMB_KEY_PREFIX: &str = "l:";
+const MEDIA_THUMB_KEY_PREFIX: &str = "m:";
 
-/// The picker's date filter.
+fn library_thumb_key(id: u64) -> String {
+    format!("{LIBRARY_THUMB_KEY_PREFIX}{id}")
+}
+
+fn media_thumb_key(uri: &str) -> String {
+    format!("{MEDIA_THUMB_KEY_PREFIX}{uri}")
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Within {
     #[default]
@@ -128,12 +96,9 @@ impl Within {
     }
 }
 
-/// The picker's filters.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Filter {
-    /// File types shown; empty shows all.
     pub(crate) kinds: BTreeSet<MediaKind>,
-    /// Hide photos already in the library.
     pub(crate) not_imported: bool,
     pub(crate) within: Within,
 }
@@ -144,47 +109,29 @@ impl Filter {
     }
 }
 
-/// The import picker's state.
 #[derive(Default)]
 pub(crate) struct Picker {
-    /// Every photo on the phone the app may read, newest first; `None` until loaded.
     pub(crate) items: Option<Vec<MediaItem>>,
-    /// Index into `items` by URI.
     by_uri: HashMap<String, usize>,
     pub(crate) albums: Vec<Album>,
     loading: Latest<Result<Vec<MediaItem>, String>>,
     pub(crate) error: Option<String>,
-    /// Access was asked for once while this picker was open.
     asked: bool,
-    /// The album shown (its id); `None` is All.
     pub(crate) album: Option<String>,
     pub(crate) albums_open: bool,
     pub(crate) filter_open: bool,
     pub(crate) filter: Filter,
-    /// Indices into `items` the grid shows (album and filters applied).
     pub(crate) visible: Vec<usize>,
-    /// Selected photos' URIs, in the order they were tapped.
     pub(crate) selected: Vec<String>,
-    /// Files picked with the system's file picker, already copied into the library's
-    /// originals: `(copy URI, name)`, imported along with `selected`.
     pub(crate) copied: Vec<(String, String)>,
 }
 
-/// The photos of one import, held out of the layout until every one's aspect ratio is read
-/// (or turns out unreadable), so they join it in one relayout at their own shapes instead
-/// of reflowing the Library as each header or thumbnail lands.
 struct Placing {
-    /// Its photos, shown together once `waiting` is empty.
     ids: Vec<u64>,
-    /// Those whose aspect ratio is neither read nor known yet.
     waiting: HashSet<u64>,
-    /// Shown when the photos appear.
     toast: Option<String>,
 }
 
-/// The Library's layout: kept between changes ([`Layout`]), and the last one made, keyed by a
-/// hash of the photos, their aspect ratios and the width. A tile's `index` is into `ids`, the
-/// photos laid out (the library's, less those being placed).
 #[derive(Default)]
 struct Bento {
     layout: Layout,
@@ -193,7 +140,6 @@ struct Bento {
     ids: Rc<Vec<u64>>,
 }
 
-/// The selected library photos: in the order tapped, with a set for quick lookups.
 #[derive(Default)]
 pub(crate) struct Selection {
     order: Vec<u64>,
@@ -244,121 +190,67 @@ impl Selection {
     }
 }
 
-/// A thumbnail's aspect ratio.
 fn aspect_of(w: u32, h: u32) -> f32 {
     w.max(1) as f32 / h.max(1) as f32
 }
 
-/// What a batch does to each photo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BatchKind {
-    /// Renders each photo and asks where to save it, one photo at a time.
     Export,
-    /// Pastes [`LibraryUi::copied`] onto each photo.
     Paste,
-    /// Makes each photo's thumbnail from its original, then removes its edits.
     Reset,
 }
 
-/// An export, paste or reset on several library photos, one photo at a time on the batch
-/// worker.
 pub(crate) struct Batch {
     pub(crate) kind: BatchKind,
-    /// Photos not started yet.
     todo: VecDeque<u64>,
     pub(crate) total: usize,
-    /// Photos finished, skipped (stopped before they started) and failed (with why).
     pub(crate) done: usize,
     skipped: usize,
     failed: Vec<String>,
-    /// Exports saved with something left out.
     warnings: usize,
-    /// Jobs queued or running.
     in_flight: usize,
-    /// The edits a paste puts on.
     copied: Option<Arc<Copied>>,
-    /// Photos a reset reset along with those selected (sharing their record).
     also_reset: usize,
-    /// An export whose HEIC default this phone can't write, done as JPEG instead.
     heic_as_jpeg: bool,
 }
 
 impl Batch {
-    /// Photos handled so far (finished, skipped or failed).
     fn handled(&self) -> usize {
         self.done + self.skipped + self.failed.len()
     }
 }
 
-/// What a thumbnail job gives.
 pub(crate) enum Loaded {
-    /// The thumbnail at its bucket (or the best there is).
     Done(Thumb),
-    /// Smaller than its bucket for now (a raw's preview while the engine couldn't develop it):
-    /// shown, not kept on disk, and asked for again later.
     Interim(Thumb),
-    /// Needs the engine (a raw whose previews are too small, or an edit): `shown` meanwhile,
-    /// then the develop on the develop worker ([`Thumbs::queue_develops`]).
     Develop(Option<Thumb>, DevelopFn),
-    /// Not made: its tile left the screen before its develop started.
     Skipped,
 }
 
-/// A thumbnail's develop in the engine at a bucket: `Ok(None)` while the engine is the
-/// editor's. Keeps what it makes on disk.
 pub(crate) type DevelopFn = Box<dyn FnOnce(&Develop, u32) -> Result<Option<Thumb>, String> + Send>;
 
-/// Background thumbnail loading (library and picker): views ask for thumbnails as their rows
-/// are built ([`Thumbs::get`]), each at the bucket its tile needs ([`library::thumb_bucket`]);
-/// `poll` queues what was asked for and lands what is done. A thumbnail asked for above the
-/// smallest bucket loads the smallest first, then the sharp one into the same image (the view
-/// doesn't jump). Loaded ones stay within [`THUMB_BYTES`]; a failed one is tried again, later
-/// each time.
-///
-/// Thumbnails that need the engine ([`Loaded::Develop`]) are developed one at a time on their
-/// own worker, apart from the threads reading files, once at the largest bucket asked (the
-/// smaller ones are made from it). A develop holds the render lock only while it runs, so an
-/// editor open waits for one at most, and later ones see the open and stop. One whose tile
-/// left the screen meanwhile is skipped.
-///
-/// Jobs are keyed `key`, generation and bucket ([`job_key`]): [`Thumbs::push_front`] starts a
-/// new generation of a key, and a job of an older one (started before an edit or a reset) is
-/// dropped when it lands.
 pub(crate) struct Thumbs {
     jobs: Jobs<Loaded>,
-    /// The develop worker: one thread, as the engine develops one photo at a time.
     develops: Jobs<Loaded>,
-    /// Develops landed with a thumbnail job, waiting for [`Thumbs::queue_develops`]:
-    /// key, generation, what is shown meanwhile, and the develop.
     to_develop: Vec<(String, u64, Option<Thumb>, DevelopFn)>,
-    /// Keys whose develop failed, and how often (a raw the engine can't read). After
-    /// [`DEVELOP_TRIES`] what is shown stays.
     develop_failures: HashMap<String, u32>,
-    /// The keys most recently asked for ([`ON_SCREEN`]): a develop of another is skipped.
     on_screen: Arc<Mutex<HashSet<String>>>,
     pixels: RefCell<HashMap<String, Pixels>>,
-    /// Keys asked for since the last [`Thumbs::queue_wanted`], with the physical pixels on the
-    /// long edge of each tile.
     wanted: RefCell<Vec<(String, f32)>>,
-    /// The pixels each key was last asked at.
     want: HashMap<String, f32>,
-    /// Keys queued, loading or developing, with the bucket.
     queued: HashMap<String, u32>,
-    /// Loaded keys: their bytes and bucket; and the bytes' sum.
     sizes: HashMap<String, (usize, u32)>,
     bytes: usize,
-    /// Least recently asked for first.
     order: VecDeque<String>,
-    /// Failed keys: failures so far and when to try again.
     failed: HashMap<String, (u32, Instant)>,
-    /// Each key's generation (0 until [`Thumbs::push_front`]).
     gens: HashMap<String, u64>,
 }
 
 impl Default for Thumbs {
     fn default() -> Self {
         Self {
-            jobs: Jobs::new("prism-thumbs", THUMB_THREADS),
+            jobs: Jobs::new("prism-thumbs", THUMB_LOADER_THREADS),
             develops: Jobs::new("prism-develop", 1),
             to_develop: Vec::new(),
             develop_failures: HashMap::new(),
@@ -380,12 +272,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// A thumbnail job's key: the thumbnail's key, generation and bucket.
 fn job_key(key: &str, generation: u64, bucket: u32) -> String {
     format!("{key}\u{1f}{generation}\u{1f}{bucket}")
 }
 
-/// The parts of a [`job_key`].
 fn split_job_key(job: &str) -> Option<(&str, u64, u32)> {
     let mut parts = job.rsplitn(3, '\u{1f}');
     let bucket = parts.next()?.parse().ok()?;
@@ -393,21 +283,15 @@ fn split_job_key(job: &str) -> Option<(&str, u64, u32)> {
     Some((parts.next()?, generation, bucket))
 }
 
-/// Whether job key `job` is one of thumbnail `key`.
 fn is_job_of(job: &str, key: &str) -> bool {
     split_job_key(job).is_some_and(|(k, ..)| k == key)
 }
 
-/// The long edge a thumbnail at `bucket` for a tile `px` physical pixels on its long edge must
-/// reach to look sharp ([`library::THUMB_SLACK`]); a smaller raw preview is developed instead.
 fn needed(px: f32, bucket: u32) -> u32 {
-    (px * library::THUMB_SLACK).min(bucket as f32).ceil() as u32
+    (px * library::THUMB_MIN_FRACTION_OF_TILE_PX).min(bucket as f32).ceil() as u32
 }
 
 impl Thumbs {
-    /// The image for `key`, asking for it to be loaded for `px` physical pixels on its long
-    /// edge ([`library::thumb_bucket`]). It fills in when it lands, and sharpens if it first
-    /// lands smaller, without the view running again.
     fn get(&self, key: &str, px: f32) -> Pixels {
         self.wanted.borrow_mut().push((key.to_string(), px));
         self.pixels
@@ -417,14 +301,11 @@ impl Thumbs {
             .clone()
     }
 
-    /// The image shown for `key`, when it shows one.
     fn shown(&self, key: &str) -> Option<Pixels> {
         let pixels = self.pixels.borrow();
         pixels.get(key).filter(|p| p.size() != (0, 0)).cloned()
     }
 
-    /// Shows `t` for `key` at once, until its job lands (not counted against
-    /// [`THUMB_BYTES`] meanwhile).
     fn show_now(&self, key: &str, t: Thumb) {
         self.pixels
             .borrow_mut()
@@ -433,15 +314,12 @@ impl Thumbs {
             .set(t.width, t.height, t.rgba);
     }
 
-    /// The bucket `key` was last asked at (the smallest when never).
     fn bucket(&self, key: &str) -> u32 {
         self.want
             .get(key)
             .map_or(THUMB_BUCKETS[0], |&px| library::thumb_bucket(px))
     }
 
-    /// Queues `job` for `key` at `bucket` ahead of everything else, replacing any queued one
-    /// and starting a new generation: a job of `key` already running is dropped when it lands.
     fn push_front(&mut self, key: String, bucket: u32, job: Job<Thumb>) {
         let generation = self.gens.entry(key.clone()).or_default();
         *generation += 1;
@@ -457,10 +335,6 @@ impl Thumbs {
         });
     }
 
-    /// Queues the thumbnails asked for since the last call, building each new one's job at a
-    /// bucket and the long edge it must reach ([`needed`]) with `job`. The newest asks go first
-    /// (rows just scrolled into view). Returns how soon a failed one asked for may be tried
-    /// again.
     fn queue_wanted(
         &mut self,
         job: impl Fn(&str, u32, u32) -> Option<Job<Loaded>>,
@@ -469,7 +343,6 @@ impl Thumbs {
         if wanted.is_empty() {
             return None;
         }
-        // Each key once, at the largest size asked, in the order last asked.
         let mut asked: HashMap<String, f32> = HashMap::new();
         let mut keys: Vec<String> = Vec::new();
         for (key, px) in wanted.into_iter().rev() {
@@ -505,7 +378,6 @@ impl Thumbs {
                 retry = Some(retry.map_or(wait, |r| r.min(wait)));
                 continue;
             }
-            // Nothing shown yet: the smallest first (quick), then this bucket.
             let b = if loaded.is_none() {
                 THUMB_BUCKETS[0]
             } else {
@@ -517,7 +389,7 @@ impl Thumbs {
                 new.push((job_key(&key, generation, b), j));
             }
         }
-        *lock(&self.on_screen) = self.order.iter().rev().take(ON_SCREEN).cloned().collect();
+        *lock(&self.on_screen) = self.order.iter().rev().take(THUMBS_COUNTED_ON_SCREEN).cloned().collect();
         let dropped = self.jobs.with_queue(|q| {
             let mut moved = Vec::new();
             for key in &front {
@@ -529,7 +401,7 @@ impl Thumbs {
                 q.push_front(j);
             }
             let mut dropped = Vec::new();
-            while q.len() > THUMB_QUEUE {
+            while q.len() > MAX_QUEUED_THUMB_JOBS {
                 dropped.extend(q.pop_back().map(|(k, _)| k));
             }
             dropped
@@ -543,10 +415,6 @@ impl Thumbs {
         retry
     }
 
-    /// Lands finished thumbnails and develops. Returns whether any job finished, and each
-    /// landed key with its size. One landed below the bucket last asked for is asked for again
-    /// (at that bucket, by the next [`Thumbs::queue_wanted`]); one needing a develop waits for
-    /// [`Thumbs::queue_develops`].
     fn land(&mut self) -> (bool, Vec<(String, u32, u32)>) {
         let mut done = self.jobs.take_done();
         let developed = self.develops.take_done();
@@ -560,7 +428,6 @@ impl Thumbs {
             };
             let key = key.to_string();
             if generation != self.gens.get(&key).copied().unwrap_or(0) {
-                // Started before an edit or reset: what it read is out of date.
                 continue;
             }
             if developed_keys.contains(&job) && matches!(r, Ok(Loaded::Interim(_)) | Err(_)) {
@@ -568,18 +435,15 @@ impl Thumbs {
             }
             let (t, loaded) = match r {
                 Ok(Loaded::Done(t)) => (t, bucket),
-                // Counts as below every bucket, so it is asked for again.
-                Ok(Loaded::Interim(t)) => (t, 0),
+                Ok(Loaded::Interim(t)) => (t, BELOW_EVERY_BUCKET),
                 Ok(Loaded::Develop(shown, develop)) => {
-                    // Stays queued until its develop lands.
                     if let Some(t) = &shown {
-                        self.show(&key, t.clone(), 0, &mut landed);
+                        self.show(&key, t.clone(), BELOW_EVERY_BUCKET, &mut landed);
                     }
                     self.to_develop.push((key, generation, shown, develop));
                     continue;
                 }
                 Ok(Loaded::Skipped) => {
-                    // Asked for again when its tile is shown again.
                     self.queued.remove(&key);
                     continue;
                 }
@@ -605,7 +469,6 @@ impl Thumbs {
         (any, landed)
     }
 
-    /// Shows `t` for `key`, loaded at bucket `loaded` (0: below every bucket).
     fn show(&mut self, key: &str, t: Thumb, loaded: u32, landed: &mut Vec<(String, u32, u32)>) {
         landed.push((key.to_string(), t.width, t.height));
         let size = t.rgba.len();
@@ -623,11 +486,6 @@ impl Thumbs {
         }
     }
 
-    /// Queues the develops landed since the last call on the develop worker, each at the
-    /// largest bucket its key was asked at, with the engine `develop` (`None`: not up, or busy
-    /// finishing an export; they are tried again later). A develop whose tile left the screen
-    /// by the time it starts is skipped. One that fails keeps what is shown meanwhile for now
-    /// (an interim), for good after [`DEVELOP_TRIES`].
     fn queue_develops(&mut self, develop: Option<Develop>) {
         for (key, generation, shown, f) in std::mem::take(&mut self.to_develop) {
             let Some(d) = develop.clone() else {
@@ -639,7 +497,7 @@ impl Thumbs {
             };
             let bucket = self.bucket(&key);
             self.queued.insert(key.clone(), bucket);
-            let last = self.develop_failures.get(&key).copied().unwrap_or(0) + 1 >= DEVELOP_TRIES;
+            let last = self.develop_failures.get(&key).copied().unwrap_or(0) + 1 >= MAX_THUMB_DEVELOP_TRIES;
             let on_screen = self.on_screen.clone();
             let job = job_key(&key, generation, bucket);
             self.develops.push_back(
@@ -650,8 +508,6 @@ impl Thumbs {
                     }
                     match (f(&d, bucket), shown) {
                         (Ok(Some(t)), _) => Ok(Loaded::Done(t)),
-                        // The editor took the engine: it lets go of every thumbnail, and asks
-                        // again on its way out.
                         (Ok(None), _) => Ok(Loaded::Skipped),
                         (Err(e), Some(t)) if last => {
                             eprintln!("prism: can't develop a thumbnail of {key}: {e}");
@@ -665,10 +521,9 @@ impl Thumbs {
         }
     }
 
-    /// Notes that `key` failed (`e`): it is tried again later each time.
     fn note_failure(&mut self, key: &str, e: &str) {
         let tries = self.failed.get(key).map_or(0, |f| f.0) + 1;
-        let wait = THUMB_RETRY
+        let wait = THUMB_RETRY_FIRST_DELAY
             .saturating_mul(1 << (tries - 1).min(16))
             .min(THUMB_RETRY_MAX);
         if tries == 1 {
@@ -678,9 +533,8 @@ impl Thumbs {
             .insert(key.to_string(), (tries, Instant::now() + wait));
     }
 
-    /// Drops the least recently asked for beyond the memory and key limits.
     fn evict(&mut self) {
-        while self.bytes > THUMB_BYTES || self.order.len() > THUMB_KEYS {
+        while self.bytes > THUMB_MEMORY_CAP_BYTES || self.order.len() > MAX_THUMB_KEYS_REMEMBERED {
             let Some(k) = self.order.pop_front() else {
                 break;
             };
@@ -693,7 +547,6 @@ impl Thumbs {
         }
     }
 
-    /// Forgets `key` so it is loaded again when next asked for.
     fn forget(&mut self, key: &str) {
         if let Some((size, _)) = self.sizes.remove(key) {
             self.bytes -= size;
@@ -702,8 +555,6 @@ impl Thumbs {
         self.develop_failures.remove(key);
     }
 
-    /// Stops showing `key`'s image (its view goes blank) and forgets it, so it is loaded again
-    /// into the same view when next asked for.
     fn blank(&mut self, key: &str) {
         self.forget(key);
         if let Some(px) = self.pixels.borrow().get(key) {
@@ -711,9 +562,6 @@ impl Thumbs {
         }
     }
 
-    /// Lets go of every thumbnail and drops the queued jobs and develops (the editor needs the
-    /// memory and the engine). Generations stay: a job still running is of the current one,
-    /// and may land.
     fn clear(&mut self) {
         self.jobs.clear();
         self.develops.clear();
@@ -736,95 +584,51 @@ impl Thumbs {
     }
 }
 
-/// Everything the Library, picker and Settings screens keep.
 pub(crate) struct LibraryUi {
     pub(crate) screen: Screen,
     pub(crate) library: Library,
     pub(crate) media: Arc<dyn Media>,
-    /// The library photo in the editor: always the one in `State::rec`, `None` when that is
-    /// no library photo (or there is none).
     pub(crate) editing: Option<u64>,
-    /// The library photo being opened, and the open generation opening it.
     opening: Option<(u64, u64)>,
-    /// The platform's folder picker for the export location is open
-    /// ([`Media::pick_export_folder`]); `poll` looks for its answer.
     pub(crate) picking_folder: bool,
-    /// Where the Settings screen is ([`crate::settings_ui`]).
     pub(crate) settings: crate::settings_ui::Nav,
-    /// The library photo tapped while an export of a closed photo was finishing
-    /// ([`State::finishing_export`]); `poll` opens it once that is done.
     pending_open: Option<u64>,
-    /// `State::edit_rev` of `editing` known to be on disk, and last queued for saving.
     saved_rev: u64,
     queued_rev: u64,
-    /// The newest `edit_rev` seen while a gesture is under way, and when (clock seconds), to
-    /// save it once it rests.
     seen_rev: (u64, f64),
-    /// Library photos whose original is gone.
     pub(crate) missing: HashSet<u64>,
-    /// Library photos whose original couldn't be checked; checked again at `recheck`.
     unknown: HashSet<u64>,
     missing_check: Latest<Vec<(u64, Exists)>>,
-    /// When (clock seconds) to check `unknown` again, and the wait after that.
     recheck: Option<f64>,
     recheck_wait: f64,
-    /// [`Media::access`] and [`Media::resumes`] as of the last check of the originals.
     checked: (Access, u64),
-    /// Library multi-select: on, and the photos selected.
     pub(crate) selecting: bool,
     pub(crate) selection: Selection,
-    /// The confirm dialogs of Remove and Reset edits are open, and Paste's (with how many
-    /// photos it would replace edits on).
     pub(crate) confirm_delete: bool,
     pub(crate) confirm_reset: bool,
     pub(crate) confirm_paste: Option<usize>,
-    /// Edits copied from a library photo, to paste onto others.
     pub(crate) copied: Option<Arc<Copied>>,
-    /// The export, paste or reset running on the selected photos.
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<Done>,
-    /// Photos whose aspect ratio is to be read from their files' headers, oldest wish
-    /// first, and every photo ever queued (each is read once a launch).
     aspect_todo: VecDeque<u64>,
     aspect_asked: HashSet<u64>,
-    /// Reads aspect ratios, [`ASPECT_CHUNK`] photos per job, one job at a time: each photo
-    /// read, with its aspect ratio unless its headers couldn't tell.
     aspect_jobs: Jobs<Vec<(u64, Option<f32>)>>,
-    /// The photos the aspect job in flight reads.
     aspect_reading: Vec<u64>,
-    /// Imports held out of the layout ([`Placing`]).
     placing: Vec<Placing>,
-    /// Toasts of imports that just joined the layout, for `poll` to show.
     placed_toasts: Vec<String>,
-    /// Aspect ratios found (read or from thumbnails) and not yet in the library, and when
-    /// the last were put there ([`ASPECT_COMMIT`]).
     aspect_found: Vec<(u64, f32)>,
     aspect_committed: Option<Instant>,
-    /// The layout.
     bento: RefCell<Bento>,
-    /// The Library's "Allow photo access" was tapped.
     access_asked: bool,
-    /// Files picked with the system's file picker being copied into the library, one job per
-    /// pick (numbered by `copy_batches`), one after another.
     copying: Jobs<Vec<(String, String)>>,
     copy_batches: u64,
-    /// Content keys of library photos' files being computed ([`Photo::key`]), one job per
-    /// photo (keyed by its id), one at a time. `None`: a file a re-editable export embeds
-    /// rather than links, keyed when it is first opened.
     keys: Jobs<(u64, Option<String>)>,
     pub(crate) picker: Picker,
     thumbs: Thumbs,
-    /// The window's physical pixels per point (set by the app's view): thumbnails are loaded
-    /// at the size their tiles take on screen.
     pub(crate) scale: std::cell::Cell<f32>,
-    /// The photo flying from its tile onto the editor's stage, while it flies and until the
-    /// editor shows the photo itself.
     flight: Option<Flight>,
-    /// Where the Library's grid was last scrolled to (its viewport forgets it once the editor
-    /// replaces it), and that offset while it is to be restored ([`poll`]).
     scroll_y: Rc<std::cell::Cell<f32>>,
     restore_scroll: Option<f32>,
-    /// Called as each thumbnail develop starts ([`Develop`]).
     #[cfg(test)]
     pub(crate) develop_started: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -848,7 +652,7 @@ impl LibraryUi {
             unknown: HashSet::new(),
             missing_check: Latest::default(),
             recheck: None,
-            recheck_wait: RECHECK,
+            recheck_wait: MISSING_RECHECK_FIRST_DELAY_SECS,
             checked,
             selecting: false,
             selection: Selection::default(),
@@ -900,8 +704,6 @@ impl LibraryUi {
         ui
     }
 
-    /// Queues photos `ids` whose aspect ratio isn't known for [`LibraryUi::read_aspects`];
-    /// with `first`, ahead of those queued (a new import).
     fn want_aspects(&mut self, ids: &[u64], first: bool) {
         let new: Vec<u64> = ids
             .iter()
@@ -917,18 +719,13 @@ impl LibraryUi {
         }
     }
 
-    /// Reads, in the background, the aspect ratios of the next [`ASPECT_CHUNK`] photos
-    /// queued, from their files' headers ([`media::header_aspect`]), when nothing else is
-    /// loading (no other aspect job, no thumbnails, no batch); photos being placed are read
-    /// at once. A photo whose headers can't be read gets its aspect ratio from its thumbnail
-    /// when that is shown.
     fn read_aspects(&mut self) {
         let busy = self.thumbs.jobs.busy() || self.batch.is_some();
         if self.aspect_jobs.busy() || (busy && self.placing.is_empty()) {
             return;
         }
         let mut files = Vec::new();
-        while files.len() < ASPECT_CHUNK
+        while files.len() < PHOTOS_PER_ASPECT_JOB
             && let Some(id) = self.aspect_todo.pop_front()
         {
             if let Some(p) = self.library.get(id).filter(|p| p.aspect.is_none()) {
@@ -955,9 +752,6 @@ impl LibraryUi {
         );
     }
 
-    /// Holds the just imported photos `ids` out of the layout until all their aspect ratios
-    /// are read ([`Placing`]); `toast` is shown when they appear. Returns `toast` back when
-    /// nothing needs reading, to show now.
     fn place(&mut self, ids: &[u64], toast: Option<String>) -> Option<String> {
         let library = &self.library;
         let waiting: HashSet<u64> = ids
@@ -976,8 +770,6 @@ impl LibraryUi {
         None
     }
 
-    /// Lands an aspect job's answers: the ratios found, and the photos read stop waiting
-    /// ([`Placing::waiting`]).
     fn land_aspects(&mut self, read: Vec<(u64, Option<f32>)>) {
         self.aspect_reading.clear();
         for (id, aspect) in read {
@@ -990,17 +782,12 @@ impl LibraryUi {
         }
     }
 
-    /// Lands a failed aspect job: none of its photos were read, and they stop waiting.
     fn fail_aspects(&mut self) {
         let read = std::mem::take(&mut self.aspect_reading);
         self.land_aspects(read.into_iter().map(|id| (id, None)).collect());
     }
 
-    /// Releases the imports whose photos are all read into the layout, queueing their
-    /// toasts. True when any was released.
     fn release_placed(&mut self) -> bool {
-        // Photos removed meanwhile, or whose aspect ratio came another way (a thumbnail,
-        // the editor), stop waiting.
         let library = &self.library;
         for p in &mut self.placing {
             p.ids.retain(|id| library.get(*id).is_some());
@@ -1019,27 +806,21 @@ impl LibraryUi {
         self.placing.len() != before
     }
 
-    /// Photos held out of the layout ([`Placing`]).
     fn held(&self) -> HashSet<u64> {
         self.placing.iter().flat_map(|p| p.ids.iter().copied()).collect()
     }
 
-    /// Puts the aspect ratios found into the library (saved, and laid out at the next view)
-    /// at most every [`ASPECT_COMMIT`], so a stream of them re-lays the bands a few times a
-    /// second at most; photos that were being placed join it at once, with theirs. True when
-    /// the view changed.
     fn commit_aspects(&mut self, tx: &mut Tx) -> bool {
         let placed = self.release_placed();
         if self.aspect_found.is_empty() {
             return placed;
         }
-        // Photos that just left `placing` join the layout now, with their aspect ratios.
         if let Some(at) = self.aspect_committed
             && !placed
         {
             let since = at.elapsed();
-            if since < ASPECT_COMMIT {
-                tx.wake_after(ASPECT_COMMIT - since);
+            if since < ASPECT_COMMIT_INTERVAL {
+                tx.wake_after(ASPECT_COMMIT_INTERVAL - since);
                 return false;
             }
         }
@@ -1049,16 +830,11 @@ impl LibraryUi {
         true
     }
 
-    /// The layout made by the last [`LibraryUi::bands`] (the view's rows read it), and the
-    /// photos its tiles index.
     fn bento_bands(&self) -> (Rc<Vec<Band>>, Rc<Vec<u64>>) {
         let b = self.bento.borrow();
         (b.bands.clone(), b.ids.clone())
     }
 
-    /// The layout of the library at `width`, laid again (from the first band that changed)
-    /// only when a photo, an aspect ratio or the width changed. Photos being placed are left
-    /// out ([`LibraryUi::placing`]).
     fn bands(&self, width: f32) -> Rc<Vec<Band>> {
         let held = self.held();
         let photos: Vec<&Photo> = self
@@ -1089,10 +865,6 @@ impl LibraryUi {
         b.bands.clone()
     }
 
-    /// Computes, in the background, the content keys of photos `ids`' files that a
-    /// re-editable export would link (raws, TIFF and the like; read once, streamed). Files
-    /// it embeds instead (JPEG, PNG, …) are only sniffed, and keyed when first opened, so the
-    /// library never hashes every JPEG. One that can't be read now gets its key when opened.
     fn compute_keys(&self, ids: &[u64]) {
         for &id in ids {
             let Some(p) = self.library.get(id) else {
@@ -1135,8 +907,6 @@ impl LibraryUi {
         self.thumbs.set_waker(waker);
     }
 
-    /// Checks, in the background, which library photos' originals are still there (one
-    /// query for them all). A newer check replaces one still running.
     fn check_originals(&mut self) {
         let photos: Vec<(u64, String)> = self
             .library
@@ -1161,19 +931,15 @@ impl LibraryUi {
                 },
                 |p| p,
             )
-            // A panicked check knows nothing.
             .unwrap_or_default()
         });
     }
 
-    /// Library photos whose original couldn't be checked (tests).
     #[cfg(test)]
     pub(crate) fn unknown(&self) -> &HashSet<u64> {
         &self.unknown
     }
 
-    /// Work in flight that tests wait on. (A [`Latest`] stops being pending once its answer
-    /// is ready, before `poll` takes it: tests wait on the answer's effect too.)
     #[cfg(test)]
     pub(crate) fn busy(&self) -> bool {
         self.library.writing()
@@ -1190,7 +956,6 @@ impl LibraryUi {
             || !self.thumbs.to_develop.is_empty()
     }
 
-    /// Re-applies the picker's album and filters.
     pub(crate) fn refilter(&mut self) {
         let p = &mut self.picker;
         let Some(items) = &p.items else {
@@ -1210,7 +975,6 @@ impl LibraryUi {
             .collect();
     }
 
-    /// Some library photo is read from the phone's photos (not a copy).
     fn uses_media(&self) -> bool {
         self.library
             .photos()
@@ -1219,8 +983,6 @@ impl LibraryUi {
     }
 }
 
-/// Whether each photo's original is there: a copy in the library's `originals` folder, or a
-/// media item (asked all at once).
 fn originals_exist(
     media: &dyn Media,
     originals: Option<&Path>,
@@ -1248,8 +1010,6 @@ fn originals_exist(
     out
 }
 
-/// A library photo's original, opened when it is read (on the open worker, never the UI
-/// thread).
 struct Original {
     media: Arc<dyn Media>,
     originals: Option<PathBuf>,
@@ -1276,13 +1036,6 @@ fn now_secs() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// The job loading picker thumbnail `uri` (of `kind`; `listed` when that comes from the
-/// photo's MIME type, else the file is looked at, [`media::is_raw`]) at `bucket`: the system's
-/// thumbnail unless it is a raw or smaller than `need` ([`system_thumb`]), else one decoded
-/// earlier (kept in `cache`), else decoded now (by the platform when the app can't: a HEIC)
-/// and kept, else the system's smaller one. A raw shows its embedded preview, else the
-/// system's thumbnail, else a placeholder: the picker never develops (it would hold the
-/// engine for photos merely scrolled past).
 fn pick_thumb_job(
     media: Arc<dyn Media>,
     uri: String,
@@ -1315,12 +1068,10 @@ fn pick_thumb_job(
         let t = match media::decode_thumbnail(&file, bucket) {
             Ok(t) => t,
             Err(e) if raw => {
-                // Not kept: the system's own is quick to ask for again.
                 return media.thumbnail(&uri, bucket)?.map(Loaded::Done).ok_or(e);
             }
             Err(e) => match platform_decode(media.as_ref(), &file, bucket)? {
                 Some(t) => t,
-                // Not kept either: smaller than its bucket.
                 None => return small.map(Loaded::Done).ok_or(e),
             },
         };
@@ -1333,8 +1084,6 @@ fn pick_thumb_job(
     })
 }
 
-/// `file` decoded by the platform ([`Media::decode_image`]) as a thumbnail `long_edge` pixels
-/// on its long edge: for formats the app can't decode itself (HEIC).
 fn platform_decode(
     media: &dyn Media,
     file: &FileHandle,
@@ -1344,7 +1093,6 @@ fn platform_decode(
     media.decode_image(&bytes, Some(long_edge), u64::MAX)
 }
 
-/// No edits: a photo developed as shot.
 struct AsShot;
 
 impl EditStore for AsShot {
@@ -1356,23 +1104,16 @@ impl EditStore for AsShot {
     }
 }
 
-/// What the develop worker needs to develop a thumbnail in the engine
-/// ([`library_batch::develop_thumb`], [`Thumbs::queue_develops`]).
 #[derive(Clone)]
 pub(crate) struct Develop {
     ctx: library_batch::Ctx,
-    /// The editor's open generation, and its value when the develop was queued: once it moves,
-    /// the engine holds the editor's photo, which a develop must not free.
     open_gen: Arc<AtomicU64>,
     at: u64,
-    /// Called as a develop starts (under the render lock).
     #[cfg(test)]
     started: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Develop {
-    /// The engine and render lock of `s`; `None` until the engine is up, and while a closed
-    /// photo's export still needs its decoded pixels.
     fn of(s: &State) -> Option<Self> {
         if s.finishing_export() {
             return None;
@@ -1382,7 +1123,6 @@ impl Develop {
                 eng: s.engine.clone()?,
                 lock: s.render_lock.clone(),
                 raw_tools: s.raw_tools(),
-                // A raw opens as itself (only a re-editable export, a JPEG, links another).
                 find: None,
                 platform: None,
             },
@@ -1393,8 +1133,6 @@ impl Develop {
         })
     }
 
-    /// `file` developed with the edits in `store` at `long_edge`; `Ok(None)` once the engine is
-    /// the editor's.
     fn develop(
         &self,
         file: FileHandle,
@@ -1412,10 +1150,6 @@ impl Develop {
     }
 }
 
-/// A quick thumbnail of an original the app can't make sharp itself (a raw whose previews are
-/// too small or unreadable), `long_edge` pixels on its long edge: its embedded preview
-/// (`decoded`), else the system's thumbnail (not of a copy: the system doesn't know it), else
-/// the platform's decode. Shown while it is developed, and for good when it can't be.
 fn stand_in(
     media: &dyn Media,
     uri: &str,
@@ -1430,10 +1164,6 @@ fn stand_in(
         .or_else(|| platform_decode(media, file, long_edge).ok().flatten())
 }
 
-/// The system's thumbnail of `uri` at `long_edge` when it reaches `need` pixels on its long
-/// edge, else (`Err`) the smaller one it has, if any. The system's has its own fixed size
-/// whatever is asked for (MediaStore: about half the screen; the old API's 512 × 384): fine
-/// for small tiles, blurred on large ones.
 fn system_thumb(
     media: &dyn Media,
     uri: &str,
@@ -1446,12 +1176,6 @@ fn system_thumb(
     })
 }
 
-/// Library photo `p`'s thumbnail made from its original, upright, `long_edge` pixels on its
-/// long edge: the system's, unless it is a raw ([`media::is_raw`], by name and content) or
-/// smaller than `need` ([`system_thumb`]); else decoded here; else decoded by the platform (a
-/// HEIC, [`Media::decode_image`]); else the system's smaller one. A raw whose embedded
-/// previews are all smaller than `need`, or which embeds none, is developed as shot
-/// ([`Loaded::Develop`], showing its [`stand_in`] meanwhile). Blocks: call on a worker.
 fn original_thumb(
     media: Arc<dyn Media>,
     originals: Option<PathBuf>,
@@ -1500,11 +1224,6 @@ fn original_thumb(
     }
 }
 
-/// The job loading library photo `p`'s thumbnail at `bucket` (sharp once `need` pixels on its
-/// long edge): the one kept on disk (or made from a larger one kept); else, unedited, the
-/// original's ([`original_thumb`]); else, edited, its edit developed in the engine, showing the
-/// largest kept meanwhile (or the original's). What is made is kept; a develop keeps the
-/// smallest bucket too, which stays on disk when the larger ones are trimmed.
 fn library_thumb_job(
     media: Arc<dyn Media>,
     originals: Option<PathBuf>,
@@ -1532,7 +1251,6 @@ fn library_thumb_job(
         let made = if edited {
             let shown = match writer.read_below(bucket) {
                 Some(t) => Some(t),
-                // Nothing kept: the original's, as before the edit was ever shown.
                 None => match make()? {
                     Loaded::Done(t) | Loaded::Interim(t) => Some(t),
                     Loaded::Develop(shown, _) => shown,
@@ -1570,36 +1288,21 @@ fn library_thumb_job(
     })
 }
 
-// ── the photo's flight ──────────────────────────────────────────────
-
-/// How long opening and closing a photo take, seconds: its flight between its tile and the
-/// editor's stage, and the screens' chrome coming in.
 pub(crate) const FLIGHT_SECS: f32 = 0.3;
 
-/// The one curve opening and closing a photo move on ([`FLIGHT_SECS`], an emphasised ease
-/// out: quick to leave, gentle to land).
 pub(crate) fn flight_curve() -> rune::Curve {
     rune::Curve::tween(FLIGHT_SECS, rune::Easing::cubic(0.2, 0.0, 0.0, 1.0))
 }
 
-/// Editor chrome (the header, the tool row's place) coming in with a photo opening from the
-/// Library: it slides `dy` points into place as it fades in, on the photo's curve
-/// ([`flight_curve`]). Only then: elsewhere the chrome comes and goes with the stage's own
-/// motion.
 pub(crate) fn chrome_in(e: El, dy: f32) -> El {
     e.transition(rune::Transition::offset(0.0, dy).combined(rune::Transition::opacity()))
         .transition_motion(flight_curve(), flight_curve())
 }
 
-/// What a library photo's tile and its place on the editor's stage share, so either flies
-/// into the other when one replaces the other ([`El::matched`]).
 fn flight_id(id: u64) -> String {
     format!("photo-{id}")
 }
 
-/// A library photo opening: its tile's image (`aspect`, width over height), shown on the
-/// stage ([`stage_photo`]) while it flies there and until the editor shows the photo
-/// itself, so the open never waits for a decode. Lands at clock `lands`.
 pub(crate) struct Flight {
     id: u64,
     image: Pixels,
@@ -1607,11 +1310,6 @@ pub(crate) struct Flight {
     lands: f64,
 }
 
-/// The open photo's place on the editor's stage, laid out as the stage fits the photo
-/// (`lay`: at fit in the stage the controls move to; where it is drawn, when zoomed).
-/// Opening, its tile flies into it and it shows the tile's image ([`Flight`]); closing, it
-/// flies back into the tile ([`library_cell`]). Otherwise it shows nothing and takes no
-/// input. `None` without a library photo.
 pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
     let id = s.lib.editing.or(s.lib.opening.map(|(id, _)| id))?;
     let flight = s.lib.flight.as_ref().filter(|f| f.id == id);
@@ -1635,10 +1333,6 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
         let [x, y, w, h] = z.image_rect(w, h, aspect);
         return Some(photo.absolute(x, y).size(w, h));
     }
-    // The fit rect of the stage's target (`StageTarget::fit`: inside what no bar covers, less
-    // `FIT_MARGIN`), laid out by Rune: right from the first frame, before the target's stage
-    // size is known (an open resets it). Opening, the controls hold the size they keep
-    // (`chrome_target` counts the tool row's place), so it is where the photo then shows.
     let inset = z.inset_in(lay.size);
     let [t, r, b, l] = z.covers_in(lay.size);
     Some(
@@ -1651,10 +1345,6 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
     )
 }
 
-/// Lands the photo's flight once it has flown and the editor shows the photo (or no longer
-/// opens it), and puts the Library's grid back where it was on the way back from the editor
-/// (in the commit that shows it, so the tile is there for the photo to fly into). True when
-/// the view changed.
 fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(y) = s.lib.restore_scroll.take()
         && s.lib.screen == Screen::Library
@@ -1676,29 +1366,21 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     false
 }
 
-// ── actions ─────────────────────────────────────────────────────────
-
-/// Shows the Library (from the editor, the picker or Settings). Leaving the editor saves the
-/// photo's edits, refreshes its thumbnail and lets go of the photo.
 pub(crate) fn show_library(s: &mut State) {
     if s.lib.screen == Screen::Editor && crate::pending_guides::hold(s, show_library) {
         return;
     }
     if s.lib.screen == Screen::Editor {
         leave_editor(s);
-        // Back where the grid was, so the photo's tile is there to fly into.
         s.lib.restore_scroll = Some(s.lib.scroll_y.get());
     }
     s.lib.flight = None;
     s.lib.screen = Screen::Library;
     s.lib.picker.albums_open = false;
     s.lib.picker.filter_open = false;
-    // Copies never imported are swept at the next launch.
     s.lib.picker.copied.clear();
 }
 
-/// Saves the open library photo, refreshes its thumbnail from the current preview and
-/// closes it ([`State::close_photo`]).
 fn leave_editor(s: &mut State) {
     save_now(s);
     if let (Some(id), Some(rec), Some(key), false) =
@@ -1706,15 +1388,12 @@ fn leave_editor(s: &mut State) {
     {
         let edited = !rec.stack.is_empty();
         s.lib.library.note_opened(id, key, edited);
-        // The fit preview is the current edit, unless a crop tool shows the photo uncropped.
         if s.has_preview
             && s.base_crop_view.is_none()
             && let Some(px) = s.preview.to_rgba()
         {
-            // Kept at the preview's size (the bucket above it: 1600 px goes in 2048's), shown
-            // at the tile's; and shown at once, as the photo flies back into its tile.
             let writer = s.lib.library.renew_thumbs(id);
-            let key = format!("l:{id}");
+            let key = library_thumb_key(id);
             let bucket = s.lib.thumbs.bucket(&key);
             s.lib.thumbs.show_now(
                 &key,
@@ -1740,13 +1419,10 @@ fn leave_editor(s: &mut State) {
     s.close_photo();
 }
 
-/// Queues a save of the open library photo's record if it changed since the last save.
 pub(crate) fn save_now(s: &mut State) {
     queue_save(s, true);
 }
 
-/// Queues a save of the open library photo's record when `edit_rev` is not on disk yet;
-/// unless `again`, not when that revision is already queued.
 fn queue_save(s: &mut State, again: bool) {
     let (Some(id), Some(rec)) = (s.lib.editing, &s.rec) else {
         return;
@@ -1758,7 +1434,6 @@ fn queue_save(s: &mut State, again: bool) {
     s.lib.library.save_record(id, rec, s.edit_rev);
 }
 
-/// Opens library photo `id` in the editor.
 pub(crate) fn open_photo(s: &mut State, id: u64) {
     let Some(photo) = s.lib.library.get(id) else {
         return;
@@ -1782,13 +1457,11 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         return;
     }
     if s.finishing_export() {
-        // Opened once the export is done (`poll`).
         s.lib.pending_open = Some(id);
         s.show_toast("Finishing export…", ToastKind::Info);
         return;
     }
     if let Some(b) = &s.lib.batch {
-        // The batch uses the engine; opened once it is done (`poll`).
         let what = batch_verb(b.kind);
         s.lib.pending_open = Some(id);
         s.show_toast(format!("Opens once {what} is done"), ToastKind::Info);
@@ -1806,8 +1479,7 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
     let find = find_original(s);
     s.open_with(handle, store, Some(find));
     s.lib.opening = Some((id, s.open_gen.load(Ordering::SeqCst)));
-    // Its tile's image flies onto the stage ([`stage_photo`]).
-    s.lib.flight = s.lib.thumbs.shown(&format!("l:{id}")).map(|image| {
+    s.lib.flight = s.lib.thumbs.shown(&library_thumb_key(id)).map(|image| {
         let (w, h) = image.size();
         Flight {
             id,
@@ -1816,12 +1488,9 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
             lands: s.clock + f64::from(FLIGHT_SECS),
         }
     });
-    // The editor needs the memory.
     s.lib.thumbs.clear();
 }
 
-/// Finds a library photo's file by its content key ([`Photo::key`], kept since import), from
-/// the photos as they are now: the original a re-editable export of a raw links to.
 fn find_original(s: &State) -> crate::FindOriginal {
     let by_key: HashMap<String, (String, String)> = s
         .lib
@@ -1844,8 +1513,6 @@ fn find_original(s: &State) -> crate::FindOriginal {
     })
 }
 
-/// A photo opened in the editor ([`State::open_result`]): it is the library photo being
-/// opened, if that open is this one; notes its record in the library.
 pub(crate) fn opened(s: &mut State) {
     let current = s.open_gen.load(Ordering::SeqCst);
     s.lib.editing = match s.lib.opening.take() {
@@ -1857,15 +1524,12 @@ pub(crate) fn opened(s: &mut State) {
     s.lib.seen_rev = (s.edit_rev, s.clock);
     if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, &s.rec, &s.open_key) {
         let edited = !rec.stack.is_empty();
-        // Only edits made for the old bytes are worth a notice.
         if s.lib.library.note_opened(id, key, edited) && edited {
             s.show_toast("This photo was changed by another app", ToastKind::Info);
         }
     }
 }
 
-/// An open failed ([`State::open_result`]). An original that couldn't be read may be gone, so
-/// the originals are checked again; with no photo left to edit the Library comes back.
 pub(crate) fn open_failed(s: &mut State, kind: OpenFailure) {
     let current = s.open_gen.load(Ordering::SeqCst);
     let ours = s.lib.opening.take().is_some_and(|(_, g)| g == current);
@@ -1880,7 +1544,6 @@ pub(crate) fn open_failed(s: &mut State, kind: OpenFailure) {
     }
 }
 
-/// Opens the import picker, loading the phone's photos (or asking for access first).
 pub(crate) fn open_picker(s: &mut State) {
     s.lib.screen = Screen::Picker;
     let p = &mut s.lib.picker;
@@ -1914,14 +1577,10 @@ fn toggle_pick(s: &mut State, uri: &str) {
     }
 }
 
-/// How many photos Done imports.
 fn import_count(p: &Picker) -> usize {
     p.selected.len() + p.copied.len()
 }
 
-/// Done in the picker, or files copied in by the system's file picker: imports the selection
-/// and the copied files without edits, at once. One photo opens in the editor; more return
-/// to the Library.
 fn import_picked(s: &mut State) {
     let p = &mut s.lib.picker;
     let mut picked: Vec<(String, String)> = p
@@ -1938,29 +1597,23 @@ fn import_picked(s: &mut State) {
     import(s, &picked, true);
 }
 
-/// Adds `picked` (URI, name) to the library and shows it; with `open_one`, a single photo
-/// opens in the editor instead.
 fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     if picked.is_empty() {
         return;
     }
     let ids = s.lib.library.import(picked, now_secs());
     s.lib.compute_keys(&ids);
-    // (A single photo opened next gets it from the editor's thumbnail too.)
     s.lib.want_aspects(&ids, true);
     let skipped = picked.len() - ids.len();
     s.lib.screen = Screen::Library;
     if open_one && picked.len() == 1 {
         s.lib.place(&ids, None);
-        // A single photo goes straight to the editor, even when it was imported before.
         if let Some(id) = s.lib.library.id_of(&picked[0].0) {
             s.lib.missing.remove(&id);
             open_photo(s, id);
         }
         return;
     }
-    // "Imported" shows when the photos appear (they wait for their shapes); "already
-    // there" at once.
     let toast = (skipped == 0).then(|| {
         let n = ids.len();
         format!("Imported {n} photo{}", plural(n))
@@ -1973,7 +1626,6 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     }
 }
 
-/// Library: removes the selected photos from the library (their files stay).
 fn delete_selected(s: &mut State) {
     s.lib.confirm_delete = false;
     let n = s.lib.selection.len();
@@ -1982,7 +1634,7 @@ fn delete_selected(s: &mut State) {
         s.lib.library.remove(id);
         s.lib.missing.remove(&id);
         s.lib.unknown.remove(&id);
-        s.lib.thumbs.forget(&format!("l:{id}"));
+        s.lib.thumbs.forget(&library_thumb_key(id));
     }
     stop_selecting(s);
     s.show_toast(
@@ -1991,8 +1643,6 @@ fn delete_selected(s: &mut State) {
     );
 }
 
-/// A long press on library photo `id`: starts selecting with it selected (or, already
-/// selecting, adds it).
 fn long_press_photo(s: &mut State, id: u64) {
     if s.lib.batch.is_some() {
         return;
@@ -2018,8 +1668,6 @@ fn stop_selecting(s: &mut State) {
     s.lib.selection.clear();
 }
 
-/// Copy edits: keeps the one selected photo's edits to paste, and clears the selection so
-/// the photos to paste onto can be picked.
 fn copy_edits(s: &mut State) {
     let [id] = s.lib.selection.ids()[..] else {
         return;
@@ -2056,7 +1704,6 @@ fn copy_edits(s: &mut State) {
     }
 }
 
-/// The selected photos a batch can read (not missing), in library order.
 fn batch_targets(s: &State) -> Vec<u64> {
     s.lib
         .library
@@ -2067,7 +1714,6 @@ fn batch_targets(s: &State) -> Vec<u64> {
         .collect()
 }
 
-/// What a batch is doing, for messages ("the export").
 fn batch_verb(kind: BatchKind) -> &'static str {
     match kind {
         BatchKind::Export => "the export",
@@ -2076,7 +1722,6 @@ fn batch_verb(kind: BatchKind) -> &'static str {
     }
 }
 
-/// Paste edits: asks first when it would replace edits ("Replace edits on 3 photos?").
 fn ask_paste(s: &mut State) {
     if s.lib.selection.is_empty() || s.lib.copied.is_none() {
         return;
@@ -2092,10 +1737,6 @@ fn ask_paste(s: &mut State) {
     }
 }
 
-/// Starts exporting, pasting onto or resetting the selected photos, leaving select mode.
-/// Export goes one photo at a time (each asks where to save); the others queue them all.
-/// What a batch exports: the Settings defaults, with a HEIC default as JPEG where the phone
-/// can't write HEIC (true then).
 fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
     let mut c = s.settings.export_choice();
     let fallback =
@@ -2106,7 +1747,6 @@ fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
     (c, fallback)
 }
 
-/// A Library batch export is under way.
 pub(crate) fn exporting(s: &State) -> bool {
     s.lib.batch.as_ref().is_some_and(|b| b.kind == BatchKind::Export)
 }
@@ -2142,7 +1782,6 @@ fn start_batch(s: &mut State, kind: BatchKind) {
     let mut ids = batch_targets(s);
     let missing = s.lib.selection.len() - ids.len();
     if kind == BatchKind::Reset {
-        // Nothing to reset, nothing to make again.
         ids.retain(|&id| s.lib.library.get(id).is_some_and(|p| p.edited));
     }
     let selected = s.lib.selection.len();
@@ -2182,7 +1821,6 @@ fn start_batch(s: &mut State, kind: BatchKind) {
     finish_batch_if_done(s);
 }
 
-/// Queues the batch's next photo. False when none is left (or it can't run now).
 fn next_job(s: &mut State) -> bool {
     let ctx = s.engine.clone().map(|eng| library_batch::Ctx {
         eng,
@@ -2221,7 +1859,7 @@ fn next_job(s: &mut State) -> bool {
             library_batch::paste_job(ctx, id, handle, store, c.clone())
         }
         (BatchKind::Reset, _, _) => {
-            let bucket = lib.thumbs.bucket(&format!("l:{id}"));
+            let bucket = lib.thumbs.bucket(&library_thumb_key(id));
             let make = original_thumb(
                 lib.media.clone(),
                 lib.library.originals_dir(),
@@ -2238,11 +1876,6 @@ fn next_job(s: &mut State) -> bool {
     true
 }
 
-/// The thumbnail [`original_thumb`] `made` at `bucket`, developed right here (on a batch
-/// worker) when it needs to be, with `develop`. A raw the engine can't develop keeps what it
-/// shows instead (its preview, or the system's thumbnail); while the engine is busy (the
-/// editor's), there is none to keep: the tile asks for one later, showing the preview
-/// meanwhile.
 fn made_now(made: Loaded, develop: Option<&Develop>, bucket: u32) -> Result<Thumb, String> {
     let busy = || "its raw can't be developed yet".to_string();
     match made {
@@ -2256,8 +1889,6 @@ fn made_now(made: Loaded, develop: Option<&Develop>, bucket: u32) -> Result<Thum
     }
 }
 
-/// Stops the batch: photos not started are dropped (a reset leaves their edits); the one under
-/// way finishes.
 fn stop_batch(s: &mut State) {
     let queued = s.lib.batch_jobs.with_queue(|q| std::mem::take(q).len());
     let Some(b) = s.lib.batch.as_mut() else {
@@ -2269,16 +1900,14 @@ fn stop_batch(s: &mut State) {
     finish_batch_if_done(s);
 }
 
-/// `failed` for a message: the first [`FAILURES_SHOWN`], then how many more.
 fn failures(failed: &[String]) -> String {
-    let mut out = failed[..failed.len().min(FAILURES_SHOWN)].join("; ");
-    if failed.len() > FAILURES_SHOWN {
-        out += &format!(" and {} more", failed.len() - FAILURES_SHOWN);
+    let mut out = failed[..failed.len().min(BATCH_FAILURES_NAMED)].join("; ");
+    if failed.len() > BATCH_FAILURES_NAMED {
+        out += &format!(" and {} more", failed.len() - BATCH_FAILURES_NAMED);
     }
     out
 }
 
-/// Ends the batch once nothing is left to do or waiting, with a summary.
 fn finish_batch_if_done(s: &mut State) {
     let Some(b) = &s.lib.batch else {
         return;
@@ -2292,7 +1921,6 @@ fn finish_batch_if_done(s: &mut State) {
         BatchKind::Export => format!("Exported {n} photo{}", plural(n)),
         BatchKind::Paste => format!("Pasted edits onto {n} photo{}", plural(n)),
         BatchKind::Reset => {
-            // Once for the whole batch.
             s.lib.library.save();
             format!("Reset the edits of {n} photo{}", plural(n))
         }
@@ -2335,9 +1963,6 @@ fn finish_batch_if_done(s: &mut State) {
     }
 }
 
-/// Lands the batch's finished photos: an export counts, a paste saves the photo's new record
-/// and thumbnail, a reset removes the photo's edits and shows its new thumbnail. True when the
-/// view changed.
 fn land_batch(s: &mut State) -> bool {
     let done = s.lib.batch_jobs.take_done();
     if done.is_empty() {
@@ -2353,7 +1978,6 @@ fn land_batch(s: &mut State) -> bool {
                 b.done += 1;
                 b.warnings += usize::from(warning);
             }
-            // Removed meanwhile: nothing to save.
             Ok(Done::Pasted { id, .. } | Done::Unedited { id, .. })
                 if s.lib.library.get(id).is_none() =>
             {
@@ -2373,8 +1997,6 @@ fn land_batch(s: &mut State) -> bool {
             Ok(Done::Unedited { id, thumb }) => {
                 b.done += 1;
                 let reset = s.lib.library.reset_edits(id);
-                // Entries sharing the record were reset with it; those not in the batch get
-                // their thumbnails made again here.
                 let others: Vec<u64> = reset
                     .into_iter()
                     .filter(|x| *x != id && !b.todo.contains(x))
@@ -2390,7 +2012,7 @@ fn land_batch(s: &mut State) -> bool {
                 for other in others {
                     let develop = Develop::of(s);
                     if let Some(p) = s.lib.library.get(other) {
-                        let key = format!("l:{other}");
+                        let key = library_thumb_key(other);
                         let bucket = s.lib.thumbs.bucket(&key);
                         let make = original_thumb(
                             s.lib.media.clone(),
@@ -2400,7 +2022,6 @@ fn land_batch(s: &mut State) -> bool {
                             bucket,
                         );
                         let writer = s.lib.library.renew_thumbs(other);
-                        // Its edit is no longer shown, nor kept.
                         s.lib.thumbs.blank(&key);
                         s.lib.thumbs.push_front(
                             key,
@@ -2430,10 +2051,8 @@ fn land_batch(s: &mut State) -> bool {
     true
 }
 
-/// Library photo `id`'s edits were reset but no thumbnail could be made from its original
-/// (`e`): the edited one is deleted and no longer shown; the tile asks for it again later.
 fn drop_thumb(s: &mut State, id: u64, e: String) {
-    let key = format!("l:{id}");
+    let key = library_thumb_key(id);
     s.lib.thumbs.blank(&key);
     let writer = s.lib.library.renew_thumbs(id);
     let bucket = s.lib.thumbs.bucket(&key);
@@ -2447,11 +2066,9 @@ fn drop_thumb(s: &mut State, id: u64, e: String) {
     );
 }
 
-/// Keeps `thumb` as library photo `id`'s only thumbnail (its others are of what it was) and
-/// shows it.
 fn show_thumb(s: &mut State, id: u64, thumb: Thumb) {
     let writer = s.lib.library.renew_thumbs(id);
-    let key = format!("l:{id}");
+    let key = library_thumb_key(id);
     let kept = library::thumb_bucket(thumb.width.max(thumb.height) as f32);
     s.lib.thumbs.push_front(
         key,
@@ -2463,16 +2080,10 @@ fn show_thumb(s: &mut State, id: u64, thumb: Thumb) {
     );
 }
 
-/// Reset edits (confirmed): removes the selected photos' edits, keeping the photos, one
-/// photo at a time on the batch worker, each once its thumbnail is made again from the
-/// original.
 fn reset_selected(s: &mut State) {
     start_batch(s, BatchKind::Reset);
 }
 
-/// Android's Back on these screens (and in the editor, once nothing else took it): closes
-/// what is open, else goes back toward the Library. False on the Library itself (the app
-/// leaves).
 pub(crate) fn on_back(s: &mut State) -> bool {
     match s.lib.screen {
         Screen::Library => {
@@ -2507,7 +2118,6 @@ pub(crate) fn on_back(s: &mut State) -> bool {
     true
 }
 
-/// Background answers, autosave and rechecks. True when the view changed.
 pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if s.lib.pending_open.is_some() && !s.finishing_export() && s.lib.batch.is_none() {
@@ -2541,7 +2151,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= land_checks(s, clock, tx);
     changed |= land_writes(s);
     for (_, r) in s.lib.keys.take_done() {
-        // A file that can't be read now is keyed when it is opened.
         if let Ok((id, Some(key))) = r {
             s.lib.library.set_key(id, key);
         }
@@ -2552,13 +2161,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 s.lib.picker.copied.extend(picked);
                 import_picked(s);
             }
-            // The picker was left meanwhile: the user still asked for these.
             Ok(picked) => import(s, &picked, false),
             Err(e) => s.show_toast(format!("Import failed: {e}"), ToastKind::Error),
         }
         changed = true;
     }
-    // Waiting for access: look again shortly (the system dialog or settings answer it).
     if s.lib.screen == Screen::Picker && s.lib.picker.items.is_none() {
         if s.lib.media.access().any() {
             if !s.lib.picker.loading.is_pending() && s.lib.picker.error.is_none() {
@@ -2566,14 +2173,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 changed = true;
             }
         } else {
-            tx.wake_after(ACCESS_RECHECK);
+            tx.wake_after(ACCESS_RECHECK_INTERVAL);
         }
     }
     autosave(s, clock, tx);
     changed |= poll_flight(s, clock, tx);
-    // Thumbnails asked for by the views, once those on disk are upright (the views ask
-    // again when that lands).
-    // Landed first: one landed below the bucket its tile needs is asked for again here.
     let (any, landed) = s.lib.thumbs.land();
     changed |= any;
     let media = s.lib.media.clone();
@@ -2586,13 +2190,12 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         if !ready {
             return None;
         }
-        if let Some(uri) = key.strip_prefix("m:") {
+        if let Some(uri) = key.strip_prefix(MEDIA_THUMB_KEY_PREFIX) {
             let item = picker
                 .by_uri
                 .get(uri)
                 .and_then(|&i| picker.items.as_ref()?.get(i));
             let date = item.map_or(0, |it| it.date);
-            // An item not listed (yet) is judged by its file.
             let kind = item.map_or(MediaKind::Other, |it| it.kind);
             let cache = lib.pick_thumb_path(uri, date, bucket);
             return Some(pick_thumb_job(
@@ -2605,7 +2208,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 need,
             ));
         }
-        let id: u64 = key.strip_prefix("l:")?.parse().ok()?;
+        let id: u64 = key.strip_prefix(LIBRARY_THUMB_KEY_PREFIX)?.parse().ok()?;
         let p = lib.get(id)?;
         Some(library_thumb_job(
             media.clone(),
@@ -2619,17 +2222,14 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(wait) = retry {
         tx.wake_after(wait);
     }
-    // A thumbnail is the photo as shown: its aspect ratio refines the one read from the
-    // file's headers.
     for (key, w, h) in landed {
-        if let Some(id) = key.strip_prefix("l:").and_then(|k| k.parse::<u64>().ok()) {
+        if let Some(id) = key.strip_prefix(LIBRARY_THUMB_KEY_PREFIX).and_then(|k| k.parse::<u64>().ok()) {
             s.lib.aspect_found.push((id, aspect_of(w, h)));
         }
     }
     for (_, r) in s.lib.aspect_jobs.take_done() {
         match r {
             Ok(read) => s.lib.land_aspects(read),
-            // A job that failed read none of its photos: they join the layout unread.
             Err(_) => s.lib.fail_aspects(),
         }
     }
@@ -2643,9 +2243,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Lands a check of the originals, and starts the next one when it is due: after launch,
-/// whenever the app comes back to the foreground or access changes, and later again for
-/// originals that couldn't be checked.
 fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     if let Some(found) = s.lib.missing_check.take() {
@@ -2660,24 +2257,23 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     lib.missing.insert(id);
                     lib.unknown.remove(&id);
                 }
-                // What was known stays as it was.
                 Exists::Unknown => {
                     lib.unknown.insert(id);
                 }
             }
         }
         if lib.unknown.is_empty() {
-            lib.recheck_wait = RECHECK;
+            lib.recheck_wait = MISSING_RECHECK_FIRST_DELAY_SECS;
         } else {
             lib.recheck = Some(clock + lib.recheck_wait);
-            lib.recheck_wait = (lib.recheck_wait * 2.0).min(RECHECK_MAX);
+            lib.recheck_wait = (lib.recheck_wait * 2.0).min(MISSING_RECHECK_MAX_DELAY_SECS);
         }
         changed = true;
     }
     let now = (s.lib.media.access(), s.lib.media.resumes());
     if now != s.lib.checked {
         s.lib.checked = now;
-        s.lib.recheck_wait = RECHECK;
+        s.lib.recheck_wait = MISSING_RECHECK_FIRST_DELAY_SECS;
         s.lib.check_originals();
         changed = true;
     } else if let Some(at) = s.lib.recheck {
@@ -2690,7 +2286,6 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-/// Lands finished library writes: a saved record moves `saved_rev`; a failure is shown.
 fn land_writes(s: &mut State) -> bool {
     let mut changed = false;
     for (key, r) in s.lib.library.take_written() {
@@ -2700,7 +2295,6 @@ fn land_writes(s: &mut State) -> bool {
                     s.lib.saved_rev = s.lib.saved_rev.max(rev);
                 }
             }
-            // The views ask for their thumbnails again.
             Ok(Written::Upright) => changed = true,
             Ok(_) => {}
             Err(e) if key.starts_with("rec:") => {
@@ -2716,8 +2310,6 @@ fn land_writes(s: &mut State) -> bool {
     changed
 }
 
-/// Saves the open library photo's edits: each finished undo step at once, a gesture still
-/// under way once its edits rest for [`SAVE_DELAY`].
 fn autosave(s: &mut State, clock: f64, tx: &mut Tx) {
     if s.lib.editing.is_none() || s.rec.is_none() || s.edit_rev == s.lib.queued_rev {
         return;
@@ -2728,19 +2320,16 @@ fn autosave(s: &mut State, clock: f64, tx: &mut Tx) {
     }
     if s.lib.seen_rev.0 != s.edit_rev {
         s.lib.seen_rev = (s.edit_rev, clock);
-        tx.wake_after(Duration::from_secs_f64(SAVE_DELAY));
-    } else if clock - s.lib.seen_rev.1 >= SAVE_DELAY {
+        tx.wake_after(Duration::from_secs_f64(DRAG_EDIT_SAVE_DELAY_SECS));
+    } else if clock - s.lib.seen_rev.1 >= DRAG_EDIT_SAVE_DELAY_SECS {
         queue_save(s, false);
     } else {
         tx.wake_after(Duration::from_secs_f64(
-            SAVE_DELAY - (clock - s.lib.seen_rev.1),
+            DRAG_EDIT_SAVE_DELAY_SECS - (clock - s.lib.seen_rev.1),
         ));
     }
 }
 
-// ── views ───────────────────────────────────────────────────────────
-
-/// A full-screen page: safe-area padding, a 48 dp top bar and `body` below.
 fn page(cx_area: [f32; 4], bar: El, body: El) -> El {
     let t = tok::theme(true);
     let [top, right, bottom, left] = cx_area;
@@ -2778,7 +2367,6 @@ fn spacer() -> El {
     el().grow(1.0)
 }
 
-/// A square grid cell, one of `cols` across, showing `px` (cropped to fill).
 fn cell(key: String, cols: usize, px: &Pixels) -> El {
     let t = tok::theme(true);
     el().key(key)
@@ -2795,8 +2383,6 @@ fn cell(key: String, cols: usize, px: &Pixels) -> El {
         )
 }
 
-/// Rows of `cols` cells over `count` items, built only near the viewport, with `bottom` room
-/// under the last row.
 fn grid<S: 'static>(
     key: &str,
     count: usize,
@@ -2839,8 +2425,6 @@ fn accent_button(key: &str, label: &str) -> El {
     value_entry::dialog_button(key, label, true)
 }
 
-/// The Library: the imported photos as bento bands, a big Add button and Settings; while
-/// selecting, the selection's actions; while a batch runs, its progress.
 pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
     let t = tok::theme(true);
     let lib = &s.lib;
@@ -2898,7 +2482,6 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
     } else {
         bands_view(s)
     };
-    // The Add button, full width along the bottom, where the selection bar goes.
     let add = row()
         .key("library-add")
         .pin(Some(16.0), None, Some(16.0), Some(16.0))
@@ -2979,13 +2562,11 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
     out
 }
 
-/// The library's bands, built only near the viewport. The width comes from the last layout
-/// of the scroll area.
 fn bands_view(s: &State) -> El {
     let width = rune::memo::layout_size("library-scroll")
         .map(|sz| sz[0])
         .filter(|w| *w > 1.0)
-        .unwrap_or(LIBRARY_WIDTH);
+        .unwrap_or(INITIAL_LIBRARY_WIDTH);
     let bands = s.lib.bands(width);
     let scroll_y = s.lib.scroll_y.clone();
     col()
@@ -3000,7 +2581,7 @@ fn bands_view(s: &State) -> El {
             col()
                 .key("library-grid")
                 .w_full()
-                .pb(LIBRARY_GRID_BOTTOM)
+                .pb(LIBRARY_GRID_ROOM_FOR_ADD_BUTTON)
                 .growth(GrowthSpec::default())
                 .virtual_rows(
                     bands.len(),
@@ -3036,7 +2617,6 @@ fn bands_view(s: &State) -> El {
         )
 }
 
-/// A text button of the top bar.
 fn text_button(key: &str, label: &str) -> El {
     let t = tok::theme(true);
     el().key(key.to_string())
@@ -3055,8 +2635,6 @@ fn text_button(key: &str, label: &str) -> El {
         )
 }
 
-/// The selection's actions, at the bottom: Export, Copy edits (one photo), Paste edits (once
-/// copied), Reset edits and Remove. A disabled one is dimmed and does nothing.
 fn action_bar(s: &State) -> El {
     let t = tok::theme(true);
     let lib = &s.lib;
@@ -3135,7 +2713,6 @@ fn action_bar(s: &State) -> El {
         )
 }
 
-/// A running batch's progress, at the bottom, with Stop.
 fn batch_bar(b: &Batch) -> El {
     let t = tok::theme(true);
     let what = match b.kind {
@@ -3187,22 +2764,16 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// How many physical pixels photo `p`'s long edge spans filling `tile` (cropped to it, as
-/// [`SurfaceFit::Fill`] shows it).
 fn tile_px(s: &State, p: &Photo, tile: &bento::Tile) -> f32 {
     let a = p.aspect.unwrap_or(tile.w / tile.h.max(1.0));
-    // Covering the tile: the photo's height is at least the tile's, and its width too.
     let (w, h) = (tile.w.max(tile.h * a), tile.h.max(tile.w / a));
     w.max(h) * s.lib.scale.get()
 }
 
-/// Library photo `p` as tile `tile` of its band: its thumbnail at the tile's size (the same
-/// aspect ratio once the photo's is known, so nothing is cropped; until then it fills a
-/// square). A tap opens it, or toggles it while selecting; a long press starts selecting.
 fn library_cell(s: &State, p: &Photo, tile: &bento::Tile) -> El {
     let t = tok::theme(true);
     let id = p.id;
-    let px = s.lib.thumbs.get(&format!("l:{id}"), tile_px(s, p, tile));
+    let px = s.lib.thumbs.get(&library_thumb_key(id), tile_px(s, p, tile));
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()
@@ -3218,7 +2789,6 @@ fn library_cell(s: &State, p: &Photo, tile: &bento::Tile) -> El {
                 .h_full()
                 .fill(t.card)
                 .pixels_fit(&px, SurfaceFit::Fill)
-                // Flies to and from the editor's stage ([`stage_photo`]).
                 .matched(flight_id(id))
                 .matched_motion(flight_curve())
                 .a11y_hidden(),
@@ -3245,7 +2815,6 @@ fn library_cell(s: &State, p: &Photo, tile: &bento::Tile) -> El {
                 .child(text("Missing").font(type_::LABEL).color(t.text)),
         );
     } else if p.edited {
-        // Bottom right: the selection mark takes the top right.
         c = c.child(
             el().pin(None, None, Some(8.0), Some(8.0))
                 .size(8.0, 8.0)
@@ -3266,8 +2835,6 @@ fn library_cell(s: &State, p: &Photo, tile: &bento::Tile) -> El {
     c
 }
 
-/// A selection mark at a cell's top right: a ring, filled when selected (with its number in
-/// the selection order, when given).
 fn check_mark(s: &State, selected: bool, order: Option<usize>) -> El {
     let accent = tok::accent(0, true);
     let mut m = el()
@@ -3344,7 +2911,6 @@ fn dialog(
         )
 }
 
-/// The import picker.
 pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
     let t = tok::theme(true);
     let p = &s.lib.picker;
@@ -3436,7 +3002,6 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             },
         )
     };
-    // The selection bar.
     let n = import_count(p);
     let done = row()
         .w_full()
@@ -3489,8 +3054,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
 }
 
 fn pick_cell(s: &State, item: &MediaItem) -> El {
-    // Picker cells and album covers are small: the smallest bucket.
-    let px = s.lib.thumbs.get(&format!("m:{}", item.uri), 0.0);
+    let px = s.lib.thumbs.get(&media_thumb_key(&item.uri), SMALLEST_BUCKET_ON_SCREEN_PX);
     let order = s.lib.picker.selected.iter().position(|u| *u == item.uri);
     let uri = item.uri.clone();
     let imported = s.lib.library.contains_uri(&item.uri);
@@ -3546,7 +3110,6 @@ fn message_card(key: &str, heading: &str, body: &str) -> El {
         }))
 }
 
-/// Asks for access to the photos; after a refusal, also offers the system settings.
 fn access_card(s: &State) -> El {
     let t = tok::theme(true);
     let asked = s.lib.picker.asked;
@@ -3587,8 +3150,6 @@ fn access_card(s: &State) -> El {
         }))
 }
 
-/// The Library's notice that the app can no longer read the phone's photos (so their
-/// originals show neither as there nor as missing), with the way to allow it.
 fn no_access_banner(s: &State) -> El {
     let t = tok::theme(true);
     row()
@@ -3608,7 +3169,6 @@ fn no_access_banner(s: &State) -> El {
                 .grow(1.0),
         )
         .child(if s.lib.access_asked {
-            // Asked already: once refused for good, only the system settings can allow it.
             accent_button("library-allow", "Open settings").on_press(|s: &mut State| {
                 if !s.lib.media.open_app_settings() {
                     s.show_toast("Can't open the settings", ToastKind::Error);
@@ -3622,8 +3182,6 @@ fn no_access_banner(s: &State) -> El {
         })
 }
 
-/// The picker's notice that it shows only the photos the user allowed (Android 14+), with
-/// the way to allow more.
 fn partial_access_banner() -> El {
     let t = tok::theme(true);
     row()
@@ -3647,8 +3205,6 @@ fn partial_access_banner() -> El {
         )
 }
 
-/// A bottom sheet over the screen: a scrim (tap closes) and `content` at the bottom, above
-/// the `bottom` safe-area inset.
 fn sheet(key: &str, content: El, bottom: f32) -> [El; 2] {
     let t = tok::theme(true);
     let close = |s: &mut State| {
@@ -3685,8 +3241,6 @@ fn sheet(key: &str, content: El, bottom: f32) -> [El; 2] {
     [scrim, card]
 }
 
-/// The location panel: All, then every album with its count and cover, then the system's
-/// file picker for photos MediaStore doesn't list.
 fn albums_sheet(s: &State) -> El {
     let p = &s.lib.picker;
     let total = p.items.as_ref().map_or(0, Vec::len);
@@ -3768,8 +3322,6 @@ fn albums_sheet(s: &State) -> El {
         )
 }
 
-/// Starts copying files picked with the system's file picker into the library at once (the
-/// picker's access to them may not last). They join the selection when copied.
 pub(crate) fn copy_picked(s: &mut State, handles: Vec<FileHandle>) {
     let Some(dir) = s.lib.library.originals_dir() else {
         s.show_toast("No app storage to copy the files into", ToastKind::Error);
@@ -3784,8 +3336,6 @@ pub(crate) fn copy_picked(s: &mut State, handles: Vec<FileHandle>) {
     s.show_toast(format!("Copying {n} file{}…", plural(n)), ToastKind::Info);
 }
 
-/// The system's file picker, for photos the albums don't list (copied into the library, since
-/// the app can't keep access to a picked file across launches).
 fn pick_files(s: &mut State, tx: &mut Tx) {
     s.lib.picker.albums_open = false;
     let options = FileDialogOptions {
@@ -3811,7 +3361,7 @@ fn album_row(
     let t = tok::theme(true);
     let mut thumb = el().size(44.0, 44.0).radius(8.0).fill(t.bg).a11y_hidden();
     if let Some(uri) = cover {
-        thumb = thumb.pixels_fit(&s.lib.thumbs.get(&format!("m:{uri}"), 0.0), SurfaceFit::Fill);
+        thumb = thumb.pixels_fit(&s.lib.thumbs.get(&media_thumb_key(uri), SMALLEST_BUCKET_ON_SCREEN_PX), SurfaceFit::Fill);
     }
     row()
         .key(key)
@@ -3855,7 +3405,6 @@ fn album_row(
         })
 }
 
-/// The filter panel: file types present, not yet imported, and date.
 fn filter_sheet(s: &State) -> El {
     let t = tok::theme(true);
     let p = &s.lib.picker;
@@ -3937,28 +3486,24 @@ fn filter_sheet(s: &State) -> El {
 
 #[cfg(test)]
 impl State {
-    /// The bucket the thumbnail under `key` is loaded at (0: an interim one).
     pub(crate) fn lib_thumb_bucket(&self, key: &str) -> Option<u32> {
         self.lib.thumbs.sizes.get(key).map(|&(_, b)| b)
     }
 
-    /// The thumbnail loaded under `key` (`l:<id>` or `m:<uri>`).
     pub(crate) fn lib_thumb_key(&self, key: &str) -> Option<Pixels> {
         self.lib.thumbs.pixels.borrow().get(key).cloned()
     }
 
-    /// Library photo `id`'s thumbnail, once a view asked for it.
     pub(crate) fn lib_thumb(&self, id: u64) -> Option<Pixels> {
         self.lib
             .thumbs
             .pixels
             .borrow()
-            .get(&format!("l:{id}"))
+            .get(&library_thumb_key(id))
             .cloned()
     }
 }
 
-/// Library photo `id`'s edit record id, once it was opened.
 #[cfg(test)]
 pub(crate) fn source_of(s: &State, id: u64) -> Option<prism_core::edit::SourceId> {
     s.lib
@@ -3981,13 +3526,11 @@ mod thumbs_tests {
         }
     }
 
-    /// The red of `key`'s image, once loaded.
     fn shown(t: &Thumbs, key: &str) -> Option<u8> {
         let px = t.pixels.borrow().get(key)?.clone();
         px.with_rgba(|_, _, rgba| rgba.first().copied()).flatten()
     }
 
-    /// Lands jobs until `done` holds of the thumbnails.
     fn land_until(t: &mut Thumbs, what: &str, done: impl Fn(&Thumbs, bool) -> bool) {
         for _ in 0..2000 {
             let (any, _) = t.land();
@@ -3999,8 +3542,6 @@ mod thumbs_tests {
         panic!("timed out waiting for {what}");
     }
 
-    /// A job still running when its key is pushed again (an edit or reset made a newer
-    /// thumbnail) is dropped when it lands: what it read is out of date (review finding 3).
     #[test]
     fn a_job_older_than_a_push_front_is_dropped_when_it_lands() {
         let mut t = Thumbs::default();
@@ -4018,7 +3559,6 @@ mod thumbs_tests {
             t.jobs.with_queue(|q| q.is_empty())
         });
         t.push_front("l:1".into(), 512, Box::new(|| Ok(thumb(200))));
-        // The old job finishes first (the new one waits for its thread), and is dropped.
         go.send(()).unwrap();
         land_until(&mut t, "the new thumbnail", |t, _| {
             assert_ne!(shown(t, "l:1"), Some(10), "the stale one is never shown");
@@ -4027,8 +3567,6 @@ mod thumbs_tests {
         assert!(t.queued.is_empty());
     }
 
-    /// Asked for at a large bucket with nothing shown, a thumbnail loads the smallest first,
-    /// then the one asked for into the same image; asked again at the same size, nothing more.
     #[test]
     fn a_large_thumbnail_loads_small_first_then_sharp() {
         let mut t = Thumbs::default();
@@ -4060,9 +3598,6 @@ mod thumbs_tests {
         assert_eq!(*asked.lock().unwrap(), [512, 2048]);
     }
 
-    /// A tile takes the smallest bucket within [`library::THUMB_SLACK`] of its size, and a raw
-    /// preview counts as sharp within it too (review finding 5): a 1080 px tile (full width on
-    /// most phones) takes the 1024 bucket, and a 1616 px preview serves a 1900 px tile.
     #[test]
     fn tiles_take_the_bucket_within_the_slack_of_their_size() {
         assert_eq!(library::thumb_bucket(1080.0), 1024);

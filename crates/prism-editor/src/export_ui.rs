@@ -1,15 +1,3 @@
-//! The export panel, and the export option pieces it shares with Settings.
-//!
-//! The panel hangs from the top of the editor: as tall as its content, up to the whole window,
-//! its options scrolling when they don't fit. It starts from the Settings defaults
-//! ([`crate::settings::Settings::export_choice`]) and the photo's name, and changes only its
-//! own export. Options a format can't use are replaced by a line saying why (quality of a
-//! lossless format, Re-editable outside JPEG, ...), so nothing silently does nothing.
-//!
-//! [`options`] builds the panel's controls for one [`ExportChoice`] and a way to change it.
-//! Settings shows the defaults as settings rows instead ([`crate::settings_ui`]), sharing the
-//! custom size field ([`edge_field`]) and the option keys.
-
 use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportQuality, FileFormat, Medium,
     SharpenChoice, SizeChoice,
@@ -19,18 +7,13 @@ use crate::{State, icon, segment_button, segmented_control, takes_presses};
 use rune::tok::{self, TextStyle, type_};
 use rune::{Color, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
 
-/// The open export panel.
 #[derive(Clone, Debug)]
 pub(crate) struct Panel {
-    /// This export's options (the file name is [`State::export_name`]).
     pub(crate) choice: ExportChoice,
 }
 
-/// Changes the [`ExportChoice`] a set of [`options`] shows: `f` is applied to it.
 pub(crate) type Apply = fn(&mut State, &dyn Fn(&mut ExportChoice));
 
-/// Opens the panel on `choice` with `stem` as the file name. A HEIC default where this device
-/// can't encode HEIC starts as JPEG.
 pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
     if choice.format == FileFormat::Heic && !s.lib.media.heic_supported() {
         choice.format = FileFormat::Jpeg;
@@ -43,21 +26,17 @@ pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
     s.export_panel = Some(Panel { choice });
 }
 
-/// Closes the panel. False when it wasn't open.
 pub(crate) fn close(s: &mut State) -> bool {
     s.export_edge = None;
     s.export_panel.take().is_some()
 }
 
-/// Applies `f` to the panel's choice.
 fn apply_panel(s: &mut State, f: &dyn Fn(&mut ExportChoice)) {
     if let Some(p) = s.export_panel.as_mut() {
         f(&mut p.choice);
     }
 }
 
-/// Why the panel's Export can't run now: an export still running, or a custom size that
-/// isn't a size.
 fn blocked(s: &State) -> Option<&'static str> {
     if s.export_running() {
         return Some("An export is still running");
@@ -65,8 +44,6 @@ fn blocked(s: &State) -> Option<&'static str> {
     s.export_edge.as_ref().and_then(|e| edge_error(&e.text))
 }
 
-/// The panel's Export: takes a typed custom size, then exports and closes. Nothing happens
-/// while [`blocked`] (the panel says why).
 fn export(s: &mut State) {
     if blocked(s).is_some() {
         return;
@@ -80,7 +57,6 @@ fn export(s: &mut State) {
     s.export(p.choice, &name);
 }
 
-/// What is wrong with the typed custom long edge `text`, if anything.
 pub(crate) fn edge_error(text: &str) -> Option<&'static str> {
     let t = text.trim();
     if t.is_empty() {
@@ -93,9 +69,6 @@ pub(crate) fn edge_error(text: &str) -> Option<&'static str> {
     }
 }
 
-/// Takes the custom long edge typed in [`State::export_edge`] when it is valid ([`edge_error`]
-/// says why not, under the field). Return in the field takes it, and so do the panel's Export
-/// and the OK of Settings' size dialog; text that isn't a size leaves the size as it was.
 pub(crate) fn commit_edge(s: &mut State, apply: Apply) {
     let Some(px) = s
         .export_edge
@@ -111,7 +84,6 @@ pub(crate) fn commit_edge(s: &mut State, apply: Apply) {
     }
 }
 
-/// One option: its title, a line about it, and its control, or why it doesn't apply.
 fn group(key: String, title: &str, hint: Option<String>, control: Result<El, String>) -> El {
     let t = tok::theme(true);
     let (control, why) = match control {
@@ -141,7 +113,7 @@ fn group(key: String, title: &str, hint: Option<String>, control: Result<El, Str
         .children(control)
 }
 
-/// Segmented rows of at most `per_row` buttons.
+const SHARPENING_MEDIUMS_PER_ROW: usize = 2;
 fn segments(buttons: Vec<El>, per_row: usize) -> El {
     let mut rows = Vec::new();
     let mut it = buttons.into_iter().peekable();
@@ -151,8 +123,6 @@ fn segments(buttons: Vec<El>, per_row: usize) -> El {
     col().w_full().gap(4.0).children(rows)
 }
 
-/// The export options for `c`, keyed `{prefix}-...`. `heic` offers HEIC (the device has an
-/// HEVC encoder). Each control applies its change through `apply`.
 pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, apply: Apply) -> Vec<El> {
     let k = |name: &str| format!("{prefix}-{name}");
     let fmt = c.format;
@@ -173,7 +143,6 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
     );
 
     let quality = if fmt.lossy() {
-        // Lossless chosen for a format without it exports at Maximum: show that.
         let shown = match c.quality {
             ExportQuality::Lossless if !fmt.has_lossless() => ExportQuality::Maximum,
             q => q,
@@ -269,8 +238,7 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
         Ok(col()
             .w_full()
             .gap(4.0)
-            // Two mediums a row: "Matte paper" and "Glossy paper" don't fit four abreast.
-            .child(segments(mediums, 2))
+            .child(segments(mediums, SHARPENING_MEDIUMS_PER_ROW))
             .children(amounts)),
     );
 
@@ -299,9 +267,6 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
     vec![format, quality, depth, size, space, sharpen, location, reeditable]
 }
 
-/// The custom long edge field while one is being typed ([`State::export_edge`]), keyed
-/// `{prefix}-size-field`, and under it what is wrong with the text (`{prefix}-size-error`).
-/// Return takes the size through `apply`.
 pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
     let t = tok::theme(true);
     let error = s.export_edge.as_ref().and_then(|e| edge_error(&e.text));
@@ -331,7 +296,6 @@ pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
     field.into_iter().chain(error).collect()
 }
 
-/// Original, the preset long edges and Custom; Custom shows a field for the long edge.
 fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
     let custom_open = s.export_edge.is_some();
     let current = c.size;
@@ -378,7 +342,6 @@ fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
         .children(edge_field(s, prefix, apply))
 }
 
-/// An On/Off switch.
 fn switch(key: String, on: bool, set: impl Fn(&mut State, bool) + Clone + 'static) -> El {
     let off = set.clone();
     segmented_control(vec![
@@ -421,9 +384,6 @@ pub(crate) fn amount_key(a: Amount) -> &'static str {
     }
 }
 
-/// The panel's layers while it is open: a scrim (a tap on it closes the panel) and the panel
-/// hanging from the top. `avoid` is what covers the window's top and bottom (system bars, the
-/// on-screen keyboard); the panel stays between.
 pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     let p = s.export_panel.as_ref()?;
     let t = tok::theme(true);
@@ -552,8 +512,6 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .pb(avoid[1])
         .items_center()
         .child(card)
-        // Below the panel the scrim shows through; a tap there closes the panel. It gives way
-        // when the panel needs the room.
         .child(
             el().key("export-outside")
                 .w_full()

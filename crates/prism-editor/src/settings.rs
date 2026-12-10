@@ -1,10 +1,3 @@
-//! App preferences: how the app behaves, kept across launches in the app's private storage
-//! ([`crate::app_data`]) and never part of a photo's edit. A plain struct with defaults, each
-//! field stored under its own key: a field missing or unreadable (an older or newer app) takes
-//! its default without touching the others. A new field needs its key in [`Settings::load`]
-//! and [`Settings::store`]. Changed on the Settings screen ([`crate::settings_ui`]) and,
-//! for the pins, the tool row.
-
 use crate::export::{
     BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality, FileFormat,
     SharpenChoice, SizeChoice,
@@ -16,7 +9,6 @@ use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Stored keys, one per field.
 pub(crate) const PHOTO_DRAG: &str = "settings.photo_drag";
 const PINNED_TOOLS: &str = "settings.pinned_tools";
 const EXPORT_QUALITY: &str = "settings.export_quality";
@@ -30,56 +22,31 @@ const EXPORT_COLOR_SPACE: &str = "settings.export_color_space";
 const EXPORT_SHARPENING: &str = "settings.export_sharpening";
 const EXPORT_LOCATION: &str = "settings.export_location";
 const UNAPPLIED_GUIDES: &str = "settings.unapplied_guides";
-/// Kept under its first name (it was the model last chosen in a layer).
 const DEFAULT_MODEL: &str = "settings.subject_model";
 const AI_REFINE: &str = "settings.ai_refine";
 const AI_TARGETS: &str = "settings.ai_targets";
 const AI_MATTING: &str = "settings.ai_matting";
 
-/// Where one model file runs: its targets in the order tried, each on or off.
 pub(crate) type Targets = Vec<(Accelerator, bool)>;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
-    /// What a one-finger drag on the photo does while a tool with sliders is open.
     pub(crate) photo_drag: PhotoDrag,
-    /// The tool row's pinned cells, in order: tool ids, or the Masks cell's id. `None` until
-    /// the user changes them: the row then shows [`crate::tool_row::DEFAULT_PINS`].
     pub(crate) pinned_tools: Option<Vec<String>>,
-    /// Export defaults (the export panel starts from these; see [`Settings::export_choice`]).
     pub(crate) export_format: FileFormat,
-    /// Quality of lossy exports (per format, [`ExportQuality::for_format`]).
     pub(crate) export_quality: ExportQuality,
     pub(crate) export_bit_depth: BitDepthChoice,
     pub(crate) export_size: SizeChoice,
     pub(crate) export_color_space: ColorSpaceChoice,
     pub(crate) export_sharpening: SharpenChoice,
-    /// Where exports are written.
     pub(crate) export_location: ExportLocation,
-    /// A raw photo opened for the first time (no saved edits) starts with Vignette Correction
-    /// on.
     pub(crate) raw_vignette_correction: bool,
-    /// Non-destructive export: exported JPEGs carry their edits and original (or a link to a
-    /// raw original), so Prism opens them again with the edits ([`crate::nd_export`]).
     pub(crate) reeditable_export: bool,
-    /// Exports keep the original's GPS position in their own EXIF. It does not touch the
-    /// original a self-contained re-editable export embeds: that stays byte for byte the
-    /// user's file, GPS included.
     pub(crate) keep_location: bool,
-    /// What leaving the Guided panel does with guides added or moved since its last Done
-    /// ([`crate::pending_guides`]).
     pub(crate) unapplied_guides: UnappliedGuides,
-    /// The AI mask model Subject / Background layers use unless they have their own
-    /// ([`crate::ai_masks::default_model`]).
     pub(crate) default_model: Option<String>,
-    /// How an AI mask's bake refines the mask: passes of its model, and matting
-    /// ([`prism_tools::ai_mask::Refine`]).
     pub(crate) ai_refine: Refine,
-    /// The matting file edge refinement runs when it fits the photo; `None` (or a file no
-    /// longer installed) for the default ([`crate::ai_masks::matting_choice`]).
     pub(crate) ai_matting: Option<String>,
-    /// Where each AI mask model file runs, by [`prism_ml::Manifest::file_key`], as the user
-    /// set it; a file missing here runs on its defaults ([`crate::ai_masks::targets`]).
     pub(crate) ai_targets: BTreeMap<String, Targets>,
 }
 
@@ -108,7 +75,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The stored settings; defaults for each field missing or unreadable.
     pub(crate) fn load(p: &Prefs) -> Self {
         let d = Self::default();
         Self {
@@ -136,9 +102,7 @@ impl Settings {
         }
     }
 
-    /// Stores the fields that differ from the stored ones, so a value this app can't read (it
-    /// loaded as the default) is kept until that setting is changed here.
-    pub(crate) fn store(&self, p: &mut Prefs) -> Result<(), PrefsError> {
+    pub(crate) fn store_changed_fields(&self, p: &mut Prefs) -> Result<(), PrefsError> {
         let stored = Self::load(p);
         if self.photo_drag != stored.photo_drag {
             p.set(PHOTO_DRAG, &self.photo_drag)?;
@@ -203,7 +167,6 @@ impl Settings {
         Ok(())
     }
 
-    /// The export defaults as one export's choice.
     pub(crate) fn export_choice(&self) -> ExportChoice {
         ExportChoice {
             format: self.export_format,
@@ -217,7 +180,6 @@ impl Settings {
         }
     }
 
-    /// Makes `c` the export defaults.
     pub(crate) fn set_export_choice(&mut self, c: ExportChoice) {
         self.export_format = c.format;
         self.export_quality = c.quality;
@@ -230,14 +192,11 @@ impl Settings {
     }
 }
 
-/// What a one-finger drag on the photo does while a tool with sliders is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum PhotoDrag {
-    /// Always adjusts (vertical picks a slider, horizontal changes it); two fingers pan.
     #[default]
     Adjust,
-    /// Adjusts only at fit; once zoomed in, one finger pans.
     AdjustWhenNotZoomed,
 }
 
@@ -252,16 +211,12 @@ impl PhotoDrag {
     }
 }
 
-/// What leaving the Guided panel does with guides not applied with Done yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum UnappliedGuides {
-    /// Asks: Apply, Discard or Cancel, with "Remember my choice".
     #[default]
     Ask,
-    /// Applies them, as Done would.
     Apply,
-    /// Discards them: the guides stay as they were at the last Done.
     Discard,
 }
 
@@ -277,7 +232,6 @@ impl UnappliedGuides {
     }
 }
 
-/// The stored value of an edge refinement setting.
 fn refine_key(r: Refine) -> &'static str {
     match r {
         Refine::Off => "off",
@@ -287,7 +241,6 @@ fn refine_key(r: Refine) -> &'static str {
     }
 }
 
-/// Stores `s.settings`. A failure is shown; the settings still apply until the app closes.
 pub(crate) fn save(s: &mut State) {
     if let Err(e) = s.app_data.save_settings(&s.settings) {
         s.show_toast(format!("Couldn't save settings: {e}"), ToastKind::Error);
@@ -311,23 +264,69 @@ mod tests {
         changed.raw_vignette_correction = false;
         changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         changed.unapplied_guides = UnappliedGuides::Discard;
-        changed.store(&mut p).unwrap();
+        changed.store_changed_fields(&mut p).unwrap();
         assert_eq!(
             p.get::<String>(UNAPPLIED_GUIDES).as_deref(),
             Some("discard")
         );
         assert_eq!(Settings::load(&p), changed);
 
-        // A value this app can't read and the user didn't change here is kept as it was.
         let mut p = Prefs::memory();
         p.set(EXPORT_QUALITY, &"newer").unwrap();
         let mut s = Settings::load(&p);
         s.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
-        s.store(&mut p).unwrap();
-        assert_eq!(p.get::<String>(EXPORT_QUALITY).as_deref(), Some("newer"));
+        s.store_changed_fields(&mut p).unwrap();
+        assert_eq!(
+            p.get::<String>(EXPORT_QUALITY).as_deref(),
+            Some("newer"),
+            "a value this app can't read and the user didn't change here is kept as it was"
+        );
     }
 
-    /// The targets of each model file are kept, in their order with their switches.
+    #[test]
+    fn stored_keys_are_pinned_since_older_and_newer_apps_share_them() {
+        assert_eq!(
+            [
+                PHOTO_DRAG,
+                PINNED_TOOLS,
+                EXPORT_QUALITY,
+                RAW_VIGNETTE_CORRECTION,
+                REEDITABLE_EXPORT,
+                KEEP_LOCATION,
+                EXPORT_FORMAT,
+                EXPORT_BIT_DEPTH,
+                EXPORT_SIZE,
+                EXPORT_COLOR_SPACE,
+                EXPORT_SHARPENING,
+                EXPORT_LOCATION,
+                UNAPPLIED_GUIDES,
+                DEFAULT_MODEL,
+                AI_REFINE,
+                AI_TARGETS,
+                AI_MATTING,
+            ],
+            [
+                "settings.photo_drag",
+                "settings.pinned_tools",
+                "settings.export_quality",
+                "settings.raw_vignette_correction",
+                "settings.reeditable_export",
+                "settings.keep_location",
+                "settings.export_format",
+                "settings.export_bit_depth",
+                "settings.export_size",
+                "settings.export_color_space",
+                "settings.export_sharpening",
+                "settings.export_location",
+                "settings.unapplied_guides",
+                "settings.subject_model",
+                "settings.ai_refine",
+                "settings.ai_targets",
+                "settings.ai_matting",
+            ]
+        );
+    }
+
     #[test]
     fn ai_targets_round_trip_per_file() {
         use Accelerator::*;
@@ -340,7 +339,7 @@ mod tests {
         );
         s.ai_targets
             .insert("m:tflite:npu".into(), vec![(Npu, true)]);
-        s.store(&mut p).unwrap();
+        s.store_changed_fields(&mut p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert_eq!(
             Settings::load(&p).ai_targets["m:tflite:gpu"],
@@ -354,10 +353,10 @@ mod tests {
         let mut s = Settings::load(&p);
         assert_eq!(s.ai_matting, None);
         s.ai_matting = Some("modnet-512".into());
-        s.store(&mut p).unwrap();
+        s.store_changed_fields(&mut p).unwrap();
         assert_eq!(Settings::load(&p).ai_matting.as_deref(), Some("modnet-512"));
         s.ai_matting = None;
-        s.store(&mut p).unwrap();
+        s.store_changed_fields(&mut p).unwrap();
         assert_eq!(Settings::load(&p).ai_matting, None);
     }
 
@@ -367,13 +366,13 @@ mod tests {
             let mut p = Prefs::memory();
             let mut s = Settings::load(&p);
             s.ai_refine = r;
-            s.store(&mut p).unwrap();
+            s.store_changed_fields(&mut p).unwrap();
             assert_eq!(Settings::load(&p).ai_refine, r);
         }
         let mut p = Prefs::memory();
         let mut s = Settings::load(&p);
         s.ai_refine = Refine::TwoPassMatting;
-        s.store(&mut p).unwrap();
+        s.store_changed_fields(&mut p).unwrap();
         assert_eq!(
             p.get::<String>(AI_REFINE).as_deref(),
             Some("two_pass_matting")
@@ -396,7 +395,7 @@ mod tests {
             uri: "content://tree/x".into(),
             name: "Exports".into(),
         };
-        s.store(&mut p).unwrap();
+        s.store_changed_fields(&mut p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert_eq!(p.get::<String>(EXPORT_FORMAT).as_deref(), Some("jxl"));
         assert_eq!(p.get::<String>(EXPORT_QUALITY).as_deref(), Some("lossless"));
