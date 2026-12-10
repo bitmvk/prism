@@ -146,7 +146,7 @@ fn rename_blob_refs(value: &mut Value, renamed: &BTreeMap<String, String>) {
 }
 
 fn index_the_schema_cannot_name(index: u64) -> Value {
-    serde_json::json!({ "int": index })
+    serde_json::json!({ "unresolved_enum_index": index })
 }
 
 fn for_each_saved_instance(json: &mut Value, f: &mut impl FnMut(&mut Value)) {

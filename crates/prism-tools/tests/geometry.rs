@@ -1132,7 +1132,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
             "rotate",
             &[
                 ("straighten", V::Float(6.0)),
-                ("rotate90", V::Int(2)),
+                ("rotate90", V::UnresolvedEnumIndex(2)),
                 ("flip_h", V::Bool(true)),
                 ("flip_v", V::Bool(false)),
             ],

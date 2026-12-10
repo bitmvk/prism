@@ -82,11 +82,11 @@ local TURNS = { ["0"] = 0, ["90"] = 1, ["180"] = 2, ["270"] = 3 }
 local TURN_KEYS = { "0", "90", "180", "270" }
 local ASPECT_FREE = 1
 
--- An enum's index: from its key, or as a number (an old record's enum the current version
--- doesn't have under that key).
+-- An enum's index: from its key, or from an old record's saved index that no schema could
+-- name when it loaded (`{ unresolved_enum_index = n }`).
 local function index_of(v: any, keys: { [string]: number }): number?
-	if type(v) == "number" then
-		return v
+	if type(v) == "table" and type(v.unresolved_enum_index) == "number" then
+		return v.unresolved_enum_index
 	end
 	return if type(v) == "string" then keys[v] else nil
 end

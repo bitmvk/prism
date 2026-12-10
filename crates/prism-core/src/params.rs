@@ -258,6 +258,27 @@ impl EnumOption {
     }
 }
 
+fn resolve_enum_index(kind: &ParamKind, v: &mut ParamValue) {
+    match (kind, &mut *v) {
+        (ParamKind::Enum { options, .. }, ParamValue::UnresolvedEnumIndex(index)) => {
+            if let Some(option) = options.get(*index as usize) {
+                *v = ParamValue::Enum(option.key.clone());
+            }
+        }
+        (ParamKind::Struct { fields }, ParamValue::Struct(values)) => {
+            for f in fields {
+                if let Some(v) = values.get_mut(&f.key) {
+                    resolve_enum_index(&f.kind, v);
+                }
+            }
+        }
+        (ParamKind::List { item, .. }, ParamValue::List(items)) => {
+            items.iter_mut().for_each(|v| resolve_enum_index(item, v));
+        }
+        _ => {}
+    }
+}
+
 pub fn option_index(options: &[EnumOption], key: &OptionKey) -> Option<usize> {
     options.iter().position(|o| o.key == *key)
 }
@@ -344,6 +365,7 @@ pub enum ParamValue {
     Int(i32),
     Bool(bool),
     Enum(OptionKey),
+    UnresolvedEnumIndex(u32),
     Range(RangeVal),
     Color([f32; 3]),
     Wheel(WheelVal),
@@ -480,6 +502,14 @@ pub struct ParamSchema {
 }
 
 impl ParamSchema {
+    pub fn resolve_enum_indices(&self, params: &mut Params) {
+        for spec in &self.specs {
+            if let Some(v) = params.0.get_mut(&spec.key) {
+                resolve_enum_index(&spec.kind, v);
+            }
+        }
+    }
+
     pub fn new(specs: Vec<ParamSpec>) -> Self {
         let defaults = Params::defaults(&specs);
         Self { specs, defaults }
@@ -868,6 +898,7 @@ fn floats_are_finite(v: &ParamValue) -> bool {
         }),
         V::Float(_)
         | V::Int(_)
+        | V::UnresolvedEnumIndex(_)
         | V::Bool(_)
         | V::Enum(_)
         | V::Blob(_)

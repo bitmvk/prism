@@ -1250,7 +1250,7 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
 }
 
 #[test]
-fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys() {
+fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_tool_is_installed() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "format-v3-enums");
     push(&eng, &mut rec, "builtin.geometry", |p| {
@@ -1259,7 +1259,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys() {
     push(&eng, &mut rec, "builtin.white_balance", |p| {
         p.set("mode", ParamValue::Enum("custom".into()));
     });
-    let missing = push(&eng, &mut rec, "builtin.grain", |_| {});
+    let missing = push(&eng, &mut rec, "builtin.white_balance", |_| {});
     let mut json = serde_json::to_value(&rec).unwrap();
     json["format_version"] = 3.into();
     let stack = json["stack"].as_array_mut().unwrap();
@@ -1267,7 +1267,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys() {
     stack[0]["Tool"]["params"]["crop"]["struct"]["rotate90"] = serde_json::json!({ "enum": 0 });
     stack[1]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 1 });
     stack[2]["Tool"]["tool"] = "ann.uninstalled".into();
-    stack[2]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 2 });
+    stack[2]["Tool"]["params"]["mode"] = serde_json::json!({ "enum": 1 });
 
     let opened = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
     let key = |p: &prism_core::Params, path: &str| p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::from(path));
@@ -1277,9 +1277,17 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys() {
     assert_eq!(key(&opened.instances()[1].params, "mode"), Some("custom".into()));
     assert_eq!(
         opened.find(missing).unwrap().params.value("mode"),
-        Some(&ParamValue::Int(2)),
-        "an index no installed schema can name is kept as a number"
+        Some(&ParamValue::UnresolvedEnumIndex(1)),
+        "an index no installed schema can name stays an unresolved index"
     );
     let saved = serde_json::to_value(&opened).unwrap();
     assert_eq!(saved["stack"][1]["Tool"]["params"]["mode"], serde_json::json!({ "enum": "custom" }));
+    assert_eq!(saved["stack"][2]["Tool"]["params"]["mode"], serde_json::json!({ "unresolved_enum_index": 1 }));
+
+    let mut installed = registry();
+    let mut def = installed.tool(&ToolId::new("builtin.white_balance")).unwrap().clone();
+    def.id = ToolId::new("ann.uninstalled");
+    installed.add_tool(def).unwrap();
+    let reopened = eng.with_registry(installed).admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
+    assert_eq!(key(&reopened.find(missing).unwrap().params, "mode"), Some("custom".into()));
 }

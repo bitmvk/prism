@@ -1069,9 +1069,7 @@ pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
 fn saved_index(p: &Params, path: &str, keys: &[&str]) -> usize {
     match p.at(&prism_core::ParamPath::from(path)) {
         Some(ParamValue::Enum(chosen)) => keys.iter().position(|k| *chosen == **k).unwrap_or(0),
-        Some(ParamValue::Int(index_the_schema_could_not_name)) => {
-            usize::try_from(*index_the_schema_could_not_name).unwrap_or(0)
-        }
+        Some(ParamValue::UnresolvedEnumIndex(index)) => *index as usize,
         _ => 0,
     }
 }

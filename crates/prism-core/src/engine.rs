@@ -731,19 +731,23 @@ impl Engine {
     fn migrate_tools(&self, rec: &mut EditRecord) {
         let mut failed = Vec::new();
         rec.walk_mut(|inst, _| {
-            if let Some(def) = self.registry.tool(&inst.tool)
-                && inst.tool_version < def.version
-            {
+            let Some(def) = self.registry.tool(&inst.tool) else {
+                return ControlFlow::<()>::Continue(());
+            };
+            if inst.tool_version < def.version {
                 if let Some(m) = &def.callbacks.migrate {
                     match m(inst.tool_version, inst.params.clone()) {
                         Ok(p) => inst.params = p,
                         Err(_) => {
                             failed.push(inst.id);
-                            return ControlFlow::<()>::Continue(());
+                            return ControlFlow::Continue(());
                         }
                     }
                 }
                 inst.tool_version = def.version;
+            }
+            if inst.tool_version == def.version {
+                def.params.resolve_enum_indices(&mut inst.params);
             }
             ControlFlow::Continue(())
         });

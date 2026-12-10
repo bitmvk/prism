@@ -77,6 +77,8 @@ pub(crate) fn freeze(v: &Value) {
     }
 }
 
+const UNRESOLVED_ENUM_INDEX_FIELD: &str = "unresolved_enum_index";
+
 fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Result<Value> {
     use ParamValue as V;
     let num = f32_to_lua;
@@ -85,6 +87,7 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
         V::Int(i) => Value::Number(*i as f64),
         V::Bool(b) => Value::Boolean(*b),
         V::Enum(key) => Value::String(lua.create_string(key.as_str())?),
+        V::UnresolvedEnumIndex(index) => record(lua, &[(UNRESOLVED_ENUM_INDEX_FIELD, Value::Number(*index as f64))])?,
         V::Range(r) => vec3(r.lo, r.hi, r.feather),
         V::Color(c) => vec3(c[0], c[1], c[2]),
         V::Wheel(w) => vec3(w.hue, w.sat, w.lum),
