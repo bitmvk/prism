@@ -3549,6 +3549,7 @@ version = "0.10.147+arm64-fix"
 dependencies = [
  "jni 0.21.1",
  "prism-editor",
+ "prism-lint",
  "rune",
 ]
 
@@ -3567,6 +3568,7 @@ dependencies = [
  "naga",
  "pollster 0.4.0",
  "prism-jxl",
+ "prism-lint",
  "rav1e",
  "rawler",
  "regex",
@@ -3585,6 +3587,7 @@ dependencies = [
  "bytemuck",
  "image",
  "prism-core",
+ "prism-lint",
  "prism-ml",
  "prism-tools",
  "resvg",
@@ -3599,6 +3602,9 @@ dependencies = [
 [[package]]
 name = "prism-jxl"
 version = "0.10.147+arm64-fix"
+dependencies = [
+ "prism-lint",
+]
 
 [[package]]
 name = "prism-lint"
@@ -3611,6 +3617,7 @@ dependencies = [
  "mlua",
  "pollster 0.4.0",
  "prism-core",
+ "prism-lint",
 ]
 
 [[package]]
@@ -3622,6 +3629,7 @@ dependencies = [
  "libloading",
  "ort",
  "prism-core",
+ "prism-lint",
  "prism-tools",
  "serde",
  "serde_json",
@@ -3640,6 +3648,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "pollster 0.4.0",
  "prism-core",
+ "prism-lint",
  "prism-luau",
  "regex",
  "roxmltree 0.21.2",
