@@ -59,3 +59,33 @@ fn nested_bool_params_toggle_on_and_off() {
     assert!(current_bool(&s, id, &top), "top-level Bools keep working");
 }
 
+
+fn tool_whose_on_change_fails(id: &str) -> ToolDef {
+    let mut def = test_tool(
+        id,
+        vec![ParamSpec {
+            key: "amount".into(),
+            label: "Amount".into(),
+            kind: ParamKind::Float { default: 0.0, min: 0.0, max: 100.0, unit: Unit::None },
+            hidden: false,
+            gesture: true,
+        }],
+    );
+    def.callbacks.on_change = Some(Arc::new(|_, _, _| Err("the hook broke".into())));
+    def
+}
+
+#[test]
+fn a_refused_write_to_a_pending_tool_leaves_it_pending_and_adds_no_undo_step() {
+    let tool = ToolId::new("test.refuses");
+    let mut rt = opened_with((390.0, 844.0), vec![tool_whose_on_change_fails(&tool.0)]);
+    rt.update(|s, _| crate::stack::tap_tool(s, &tool));
+    rt.frame(0.0);
+    let id = rt.state.pending.as_ref().map(|p| p.id()).expect("tapping a tool opens it pending");
+    let before = rt.state.rec.clone();
+    rt.update(|s, _| set_param_value(s, id, param_path!("amount"), ParamValue::Float(40.0), Quality::Final));
+    rt.frame(0.0);
+    assert_eq!(rt.state.pending.as_ref().map(|p| p.id()), Some(id), "the tool is still pending");
+    assert_eq!(rt.state.rec, before, "the record did not take the tool");
+    assert_eq!(rt.state.history.len(history::Dir::Undo), 0, "no undo step");
+}

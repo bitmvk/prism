@@ -184,16 +184,24 @@ pub(crate) fn write_param(
         None
     };
     let write_with_hooks = |params: &mut Params, ctx: &Ctx, value: ParamValue| {
-        if def.apply_param(params, ctx, &schema, value).is_ok() {
-            geometry_follow_ups(def, had_guides, params, ctx, &schema, quality);
-            white_balance::settle(def, ctx, &schema, params);
-        }
+        def.apply_param(params, ctx, &schema, value)?;
+        geometry_follow_ups(def, had_guides, params, ctx, &schema, quality);
+        white_balance::settle(def, ctx, &schema, params);
+        Ok::<(), ParamError>(())
     };
     if let Some(place) = place {
         let Some(mut pending) = s.pending.take() else {
             return;
         };
-        write_with_hooks(&mut pending.params, ctx.as_ref().expect("a pending instance always has a context"), value);
+        let written = write_with_hooks(
+            &mut pending.params,
+            ctx.as_ref().expect("a pending instance always has a context"),
+            value,
+        );
+        if written.is_err() {
+            s.pending = Some(pending);
+            return;
+        }
         s.promote_pending(id);
         s.edit(quality, |rec| place.insert(rec, pending));
         return;
@@ -202,7 +210,7 @@ pub(crate) fn write_param(
     s.edit(quality, |rec| match &ctx {
         Some(ctx) => {
             if let Some(inst) = rec.find_mut(id) {
-                write_with_hooks(&mut inst.params, ctx, value);
+                let _ = write_with_hooks(&mut inst.params, ctx, value);
             }
         }
         None => {
