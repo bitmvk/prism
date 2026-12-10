@@ -1094,7 +1094,7 @@ fn wheel_hue_track(width: f32, scale: f32) -> Pixels {
 
 pub(crate) fn wheel_swatch_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
     let group = crate::seg_path(parent);
-    format!("wheel-{}-{group}-{index}", id.0)
+    format!("wheel-{}-{group}-{index}", id.number())
 }
 
 fn wheel_size(width: f32) -> f32 {
@@ -1551,7 +1551,7 @@ pub(crate) fn band_hue_deg(name: &str, index: usize, count: usize) -> f32 {
 
 pub(crate) fn band_swatch_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
     let group = crate::seg_path(parent);
-    format!("band-{}-{group}-{index}", id.0)
+    format!("band-{}-{group}-{index}", id.number())
 }
 
 fn hsl_field_kind(key: &str, label: &str) -> Option<HslTrackKind> {
@@ -1686,7 +1686,7 @@ pub(crate) fn band_group(
             )
             .child(
                 text(cur_name)
-                    .key(format!("band-name-{}-{group}", id.0))
+                    .key(format!("band-name-{}-{group}", id.number()))
                     .font(type_::TITLE)
                     .color(t.text),
             ),
@@ -1947,12 +1947,12 @@ fn curve_style(key: &str, label: &str, periodic: bool) -> CurveStyle {
 
 pub(crate) fn curve_tab_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
     let group = crate::seg_path(parent);
-    format!("curve-{}-{group}-{index}", id.0)
+    format!("curve-{}-{group}-{index}", id.number())
 }
 
 pub(crate) fn curve_modified_key(id: InstanceId, parent: &[Seg], index: usize) -> String {
     let group = crate::seg_path(parent);
-    format!("curve-modified-{}-{group}-{index}", id.0)
+    format!("curve-modified-{}-{group}-{index}", id.number())
 }
 
 pub(crate) fn curve_group(

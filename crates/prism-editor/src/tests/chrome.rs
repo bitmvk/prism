@@ -13,11 +13,12 @@ fn the_panel_appears_and_disappears_from_real_taps() {
         .expect("exposure opened pending")
         .id;
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
-    tap(&mut rt, &format!("reset-{}", id.0));
+    tap(&mut rt, &format!("reset-{}", id.number()));
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
     tap(&mut rt, "tool-builtin.tone");
-    assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
+    let reopened = rt.state.pending.as_ref().expect("tone pending again").id;
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(reopened));
     close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
     assert_eq!(rt.state.selected, None);
@@ -89,9 +90,9 @@ fn panel_header_icon_does_not_morph_when_switching_from_stack_to_tone() {
 
     toggle_stack(&mut rt);
     settle(&mut rt, "stack open", idle);
-    tap(&mut rt, &format!("stack-edit-{}", tone_id.0));
+    tap(&mut rt, &format!("stack-edit-{}", tone_id.number()));
 
-    let icon_key = format!("tool-header-icon-{}", tone_id.0);
+    let icon_key = format!("tool-header-icon-{}", tone_id.number());
     for frame in 0..20 {
         rt.frame(1.0 / 60.0);
         if let Some(el) = rt
@@ -155,14 +156,14 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     let tab_el = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(format!("tab-{}-crop", geom_id.0).as_str()))
+        .find(|e| e.key.as_deref() == Some(format!("tab-{}-crop", geom_id.number()).as_str()))
         .expect("geometry crop tab");
     assert!(
         tab_el.rect[3] >= 44.0,
         "segmented tab keeps >= 44 dp touch target: {:?}",
         tab_el.rect
     );
-    tap(&mut rt, &format!("tab-{}-geometry", geom_id.0));
+    tap(&mut rt, &format!("tab-{}-geometry", geom_id.number()));
     rt.frame(1.0 / 60.0);
     let toggle_key = param_key(
         geom_id,

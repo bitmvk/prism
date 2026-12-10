@@ -147,7 +147,7 @@ pub(crate) fn on_canvas(
     let draw = targets.clone();
     let drag_targets = targets;
     let mut visuals = el()
-        .key(format!("on-canvas-vis-{}", id.0))
+        .key(format!("on-canvas-vis-{}", id.number()))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -156,20 +156,20 @@ pub(crate) fn on_canvas(
     if !hide_visuals {
         let handles = target_handle_points(&draw, lines.img, display_frame);
         visuals = visuals.child(photo_lines(
-            format!("on-canvas-lines-{}", id.0),
+            format!("on-canvas-lines-{}", id.number()),
             lines,
             move |img, _, _| targets_shape(&draw, img, display_frame, is_geom_crop),
         ));
         for (i, at) in handles.into_iter().enumerate() {
             visuals = visuals.child(handle_el(
-                format!("handle-{}-{i}", id.0),
+                format!("handle-{}-{i}", id.number()),
                 at,
                 &lines.counter,
             ));
         }
     }
     let input = el()
-        .key(format!("on-canvas-{}", id.0))
+        .key(format!("on-canvas-{}", id.number()))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()

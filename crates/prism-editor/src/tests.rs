@@ -683,7 +683,7 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    tap(rt, &format!("tab-{}-geometry", id.0));
+    tap(rt, &format!("tab-{}-geometry", id.number()));
     settle(rt, "geometry tab preview", |s| {
         idle(s) && s.base_crop_view == crop_view(s)
     });
@@ -691,7 +691,7 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
 }
 
 pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
-    tap(rt, &format!("guides-open-{}", id.0));
+    tap(rt, &format!("guides-open-{}", id.number()));
     settle(rt, "guided panel", |s| {
         idle(s) && s.guided_open == Some(id) && s.base_crop_view == crop_view(s)
     });
@@ -710,10 +710,10 @@ fn draw_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) {
 
 fn sketch_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) {
     if rt.state.guided_open == Some(id) && !rt.state.guide_armed {
-        tap(rt, &format!("guide-add-{}", id.0));
+        tap(rt, &format!("guide-add-{}", id.number()));
     }
     rt.frame(0.0);
-    let r = element_rect(rt, &format!("guide-canvas-{}", id.0));
+    let r = element_rect(rt, &format!("guide-canvas-{}", id.number()));
     let (y0, y1) = (r[1] + r[3] * 0.2, r[1] + r[3] * 0.8);
     rt.pointer_down(r[0] + r[2] * x0, y0);
     rt.pointer_move(r[0] + r[2] * x1, y1);
@@ -723,7 +723,7 @@ fn sketch_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) 
 
 fn press_done(rt: &mut Runtime<State>, id: InstanceId) {
     rt.frame(0.0);
-    let key = format!("guides-done-{}", id.0);
+    let key = format!("guides-done-{}", id.number());
     if rt.find(&key).is_some() {
         tap(rt, &key);
         rt.frame(1.0 / 60.0);
@@ -835,7 +835,7 @@ pub(super) fn hit_key(rt: &Runtime<State>, x: f32, y: f32) -> Option<String> {
 }
 
 fn done_key(id: InstanceId) -> String {
-    format!("guides-done-{}", id.0)
+    format!("guides-done-{}", id.number())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -850,7 +850,7 @@ enum Leave {
 
 fn leave(rt: &mut Runtime<State>, id: InstanceId, how: Leave) {
     match how {
-        Leave::Back => tap(rt, &format!("guided-back-{}", id.0)),
+        Leave::Back => tap(rt, &format!("guided-back-{}", id.number())),
         Leave::SystemBack => {
             rt.key(KeyEvent::from(Key::Escape));
             rt.frame(1.0 / 60.0);

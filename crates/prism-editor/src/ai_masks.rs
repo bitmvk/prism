@@ -728,11 +728,6 @@ fn edit_targets(s: &mut State, id: &str, f: impl FnOnce(&mut Targets)) {
     crate::settings::save(s);
 }
 
-fn target_drag_id(a: Accelerator) -> InstanceId {
-    let n = Accelerator::ALL.iter().position(|x| *x == a).unwrap_or(0);
-    InstanceId(u64::MAX - n as u64)
-}
-
 fn target_key(a: Accelerator) -> String {
     a.name().to_ascii_lowercase()
 }
@@ -929,7 +924,7 @@ fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
         .w_full()
         .gap(crate::STACK_ROW_GAP);
     for (i, &(a, on)) in list.iter().enumerate() {
-        let did = target_drag_id(a);
+        let did = crate::DragRow::AiTarget(a);
         let key = target_key(a);
         let owned = model.to_string();
         let handle = crate::reorder_handle(
@@ -1029,7 +1024,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         .map_or_else(|| "No model".to_string(), |m| m.manifest.name.clone());
     let open = s.ai.popup == Some(Popup::Models(id));
     let dropdown = row()
-        .key(format!("ai-model-dropdown-{}", id.0))
+        .key(format!("ai-model-dropdown-{}", id.number()))
         .h(MODEL_ROW_H)
         .min_w(0.0)
         .shrink()
@@ -1058,7 +1053,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
             s.ai.popup = (!open).then_some(Popup::Models(id));
         });
     row()
-        .key(format!("ai-picker-{}", id.0))
+        .key(format!("ai-picker-{}", id.number()))
         .w_full()
         .h(MODEL_ROW_H)
         .gap(2.0)
@@ -1067,7 +1062,7 @@ fn model_picker(s: &State, id: InstanceId) -> El {
         .child(
             crate::panel_button(
                 s,
-                format!("ai-settings-{}", id.0),
+                format!("ai-settings-{}", id.number()),
                 "ui:settings",
                 "Mask settings",
             )
@@ -1097,7 +1092,7 @@ fn failed(s: &State, id: InstanceId) -> bool {
 pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
     let t = tok::theme(true);
     let mut c = col()
-        .key(format!("ai-status-{}", id.0))
+        .key(format!("ai-status-{}", id.number()))
         .w_full()
         .py(STATUS_PAD)
         .child(model_picker(s, id));
@@ -1116,7 +1111,7 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
         c = c.child(
             el().w_full().h(ERROR_H).clip_soft(0.0).child(
                 text(e.to_string())
-                    .key(format!("ai-error-{}", id.0))
+                    .key(format!("ai-error-{}", id.number()))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .wrap(),
@@ -1124,7 +1119,7 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
         );
     }
     let make =
-        crate::value_entry::dialog_button(&format!("ai-make-{}", id.0), "Make mask", true).w_full();
+        crate::value_entry::dialog_button(&format!("ai-make-{}", id.number()), "Make mask", true).w_full();
     let make = if s.bakes.running.contains_key(&id) {
         make.disabled(true).opacity(0.45)
     } else {

@@ -44,7 +44,7 @@ fn shown_text(rt: &Rt, key: &str) -> Option<String> {
 
 fn open_rename(rt: &mut Rt, id: InstanceId) {
     rt.frame(1.0);
-    tap(rt, &format!("rename-{}", id.0));
+    tap(rt, &format!("rename-{}", id.number()));
     assert_eq!(renaming(rt), Some(id));
 }
 
@@ -67,7 +67,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     let id = rec(&rt).stack[0].id();
     toggle_stack(&mut rt);
     assert_eq!(
-        shown_text(&rt, &format!("rename-{}", id.0)).as_deref(),
+        shown_text(&rt, &format!("rename-{}", id.number())).as_deref(),
         Some("Tone")
     );
 
@@ -80,7 +80,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     assert_eq!(steps(&rt), before + 1, "one undo step");
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        shown_text(&rt, &format!("rename-{}", id.0)).as_deref(),
+        shown_text(&rt, &format!("rename-{}", id.number())).as_deref(),
         Some("Warm look")
     );
 
@@ -147,11 +147,11 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let name = element_rect(&rt, &format!("rename-{}", tone.0));
-    let blank = element_rect(&rt, &format!("entry-open-{}", tone.0));
+    let name = element_rect(&rt, &format!("rename-{}", tone.number()));
+    let blank = element_rect(&rt, &format!("entry-open-{}", tone.number()));
     assert!(blank[0] >= name[0] + name[2] - 0.5, "{name:?} {blank:?}");
     assert!(blank[2] > 48.0, "the rest of the row: {blank:?}");
-    tap(&mut rt, &format!("entry-open-{}", tone.0));
+    tap(&mut rt, &format!("entry-open-{}", tone.number()));
     assert_eq!(renaming(&rt), None);
     assert_eq!(rt.state.selected, Some(tone), "it opened the tool");
 }
@@ -164,7 +164,7 @@ fn a_double_tap_on_a_name_leaves_the_dialog_open() {
     let id = rec(&rt).stack[0].id();
     toggle_stack(&mut rt);
     rt.frame(1.0);
-    let (x, y) = rt.find(&format!("rename-{}", id.0)).unwrap();
+    let (x, y) = rt.find(&format!("rename-{}", id.number())).unwrap();
     for _ in 0..2 {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -224,17 +224,17 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     tap(&mut rt, crate::masks::CURRENT);
     settled(&mut rt);
     rt.frame(1.0);
-    assert!(rt.find(&format!("mask-layer-open-{}", first.0)).is_some());
+    assert!(rt.find(&format!("mask-layer-open-{}", first.number())).is_some());
 
     open_rename(&mut rt, first);
     rename_to(&mut rt, "Face");
     settled(&mut rt);
     assert_eq!(name_of(&rt, first).as_deref(), Some("Face"));
     assert_eq!(name_of(&rt, second), None);
-    let other = shown_text(&rt, &format!("rename-{}", second.0)).unwrap_or_default();
+    let other = shown_text(&rt, &format!("rename-{}", second.number())).unwrap_or_default();
     assert!(other.starts_with("Radial Gradient"), "{other}");
 
-    tap_off_name(&mut rt, &format!("mask-layer-open-{}", second.0));
+    tap_off_name(&mut rt, &format!("mask-layer-open-{}", second.number()));
     settled(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(second));
     assert_eq!(
@@ -267,7 +267,7 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
     settled(&mut rt);
     assert_eq!(name_of(&rt, inner).as_deref(), Some("Brighter sky"));
     assert_eq!(
-        shown_text(&rt, &format!("rename-{}", inner.0)).as_deref(),
+        shown_text(&rt, &format!("rename-{}", inner.number())).as_deref(),
         Some("Brighter sky")
     );
 }
@@ -293,7 +293,7 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     settled(&mut rt);
     assert_eq!(mask_name(&rt, a).as_deref(), Some("Sky"));
     assert_eq!(
-        shown_text(&rt, &format!("rename-{}", a.0)).as_deref(),
+        shown_text(&rt, &format!("rename-{}", a.number())).as_deref(),
         Some("Sky")
     );
     assert_eq!(mask_title(rec(&rt), b), "Mask 2", "the other keeps its own");
@@ -310,7 +310,7 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     assert_eq!(mask_name(&rt, a), None, "its default typed out");
     assert_eq!(steps(&rt), before);
 
-    tap(&mut rt, &format!("stack-edit-{}", b.0));
+    tap(&mut rt, &format!("stack-edit-{}", b.number()));
     settled(&mut rt);
     tap(&mut rt, "mask-actions");
     tap(&mut rt, "mask-rename");

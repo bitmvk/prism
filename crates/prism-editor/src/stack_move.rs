@@ -133,7 +133,7 @@ mod tests {
     use super::*;
 
     fn id(n: u64) -> InstanceId {
-        InstanceId(n)
+        InstanceId::for_test(n)
     }
 
     fn tool1_mask2_holding_3_4_geometry5_empty_mask6() -> Model {

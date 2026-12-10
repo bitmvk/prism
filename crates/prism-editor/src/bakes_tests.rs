@@ -254,21 +254,21 @@ fn a_failed_bake_keeps_the_last_good_one_says_why_and_is_not_retried() {
     assert_eq!(baked(&rt, id), Some(0.0), "the last good bake stays");
     assert!(rt.state.bakes.failed(id).unwrap().contains("too much"));
     open_panel(&mut rt, AUTO);
-    assert_eq!(text_of(&rt, &format!("bake-note-{}", id.0)).as_deref(), Some("Couldn't bake"));
-    let e = text_of(&rt, &format!("bake-error-{}", id.0)).unwrap();
+    assert_eq!(text_of(&rt, &format!("bake-note-{}", id.number())).as_deref(), Some("Couldn't bake"));
+    let e = text_of(&rt, &format!("bake-error-{}", id.number())).unwrap();
     assert!(e.contains("amount 0.95 is too much"), "{e}");
-    assert_eq!(element(&rt, &format!("bake-{}", id.0)).unwrap().label.as_deref(), Some("Bake again"));
+    assert_eq!(element(&rt, &format!("bake-{}", id.number())).unwrap().label.as_deref(), Some("Bake again"));
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     assert_eq!(fx.finished_amounts().len(), 2, "not retried");
 
-    tap(&mut rt, &format!("bake-{}", id.0));
+    tap(&mut rt, &format!("bake-{}", id.number()));
     bakes_land(&mut rt);
     assert_eq!(fx.finished_amounts().len(), 3);
     set_amount(&mut rt, id, 0.25, Quality::Final);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.25));
     assert!(rt.state.bakes.failed(id).is_none());
-    assert!(!shows(&rt, &format!("bake-status-{}", id.0)), "nothing to show");
+    assert!(!shows(&rt, &format!("bake-status-{}", id.number())), "nothing to show");
 }
 
 #[test]
@@ -280,16 +280,16 @@ fn a_manual_tool_bakes_on_its_button() {
     assert!(rt.state.bakes.running.is_empty() && fx.finished_amounts().is_empty(), "nothing bakes by itself");
     assert_eq!(baked(&rt, id), None, "rendered with the blob empty");
     open_panel(&mut rt, MANUAL);
-    let note = format!("bake-note-{}", id.0);
+    let note = format!("bake-note-{}", id.number());
     assert_eq!(text_of(&rt, &note).as_deref(), Some("Not baked yet"));
 
     let before = steps(&rt);
     fx.hold.store(true, Ordering::SeqCst);
-    tap(&mut rt, &format!("bake-{}", id.0));
+    tap(&mut rt, &format!("bake-{}", id.number()));
     settled(&mut rt);
-    let progress = text_of(&rt, &format!("bake-progress-text-{}", id.0)).unwrap();
+    let progress = text_of(&rt, &format!("bake-progress-text-{}", id.number())).unwrap();
     assert_eq!(progress, "Baking · timing this device", "the first run has no estimate");
-    assert!(shows(&rt, &format!("bake-cancel-{}", id.0)));
+    assert!(shows(&rt, &format!("bake-cancel-{}", id.number())));
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0));
@@ -303,17 +303,17 @@ fn a_manual_tool_bakes_on_its_button() {
     assert_eq!(text_of(&rt, &note).as_deref(), Some("Settings changed since the last bake"));
 
     fx.hold.store(true, Ordering::SeqCst);
-    tap(&mut rt, &format!("bake-{}", id.0));
+    tap(&mut rt, &format!("bake-{}", id.number()));
     settled(&mut rt);
     assert!(rt.state.bakes.running[&id].expected_secs.is_some());
-    tap(&mut rt, &format!("bake-cancel-{}", id.0));
+    tap(&mut rt, &format!("bake-cancel-{}", id.number()));
     fx.hold.store(false, Ordering::SeqCst);
     frames(&mut rt, 0.3);
     settled(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0), "nothing landed");
     assert_eq!(text_of(&rt, &note).as_deref(), Some("Settings changed since the last bake"));
 
-    tap(&mut rt, &format!("bake-{}", id.0));
+    tap(&mut rt, &format!("bake-{}", id.number()));
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.5));
     assert!(!shows(&rt, &note));
@@ -346,9 +346,9 @@ fn only_listed_bake_params_make_a_bake_stale() {
 
     let m = add(&mut rt, MANUAL);
     open_panel(&mut rt, MANUAL);
-    tap(&mut rt, &format!("bake-{}", m.0));
+    tap(&mut rt, &format!("bake-{}", m.number()));
     bakes_land(&mut rt);
-    let note = format!("bake-note-{}", m.0);
+    let note = format!("bake-note-{}", m.number());
     assert!(!shows(&rt, &note));
     set(&mut rt, m, "gain", 0.5);
     settled(&mut rt);
@@ -477,7 +477,7 @@ fn the_luau_example_bakes_on_its_button_when_manual() {
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     assert!(blob(&rt, id, "subject").is_none());
     open_panel(&mut rt, VIGNETTE_MANUAL);
-    tap(&mut rt, &format!("bake-{}", id.0));
+    tap(&mut rt, &format!("bake-{}", id.number()));
     bakes_land(&mut rt);
     assert!(blob(&rt, id, "subject").is_some());
 }

@@ -355,7 +355,7 @@ mod tests {
     #[test]
     fn signed_ranges_get_the_text_keyboard_because_the_decimal_keypad_has_no_minus() {
         let field = |range, whole| ValueField {
-            id: InstanceId(0),
+            id: InstanceId::for_test(0),
             path: Vec::new(),
             label: String::new(),
             range,

@@ -532,7 +532,7 @@ pub(crate) fn button(
 ) -> El {
     let t = tok::theme(true);
     let active = is_armed(s, id, &pick);
-    let key = format!("eyedropper-{}-{key}", id.0);
+    let key = format!("eyedropper-{}-{key}", id.number());
     let (w, h, radius, icon) = match size {
         Size::Row => (48.0, 48.0, 12.0, 19.0),
         Size::Label => (36.0, 26.0, 8.0, 15.0),

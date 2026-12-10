@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn nested_bool_params_toggle_on_and_off() {
     let mut s = State::new::<PhoneTest>();
-    let id = InstanceId(1);
+    let id = InstanceId::for_test(1);
     let mut rec = EditRecord::new(SourceRef {
         id: SourceId("t".into()),
         content_hash: 0,

@@ -416,7 +416,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     );
     rt.frame(0.0);
     assert!(
-        rt.find(&format!("on-canvas-{}", id.0)).is_some(),
+        rt.find(&format!("on-canvas-{}", id.number())).is_some(),
         "the crop overlay must appear after the pan won the race"
     );
 }
@@ -429,14 +429,14 @@ fn disabling_geometry_hides_its_crop_view_and_overlay() {
     let id = rt.state.selected.expect("geometry selected");
     rt.frame(0.0);
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
-    assert!(rt.find(&format!("on-canvas-{}", id.0)).is_some());
+    assert!(rt.find(&format!("on-canvas-{}", id.number())).is_some());
 
     rt.update(|s, _| toggle_entry(s, id));
     settle(&mut rt, "geometry disabled", idle);
     assert_eq!(crop_view(&rt.state), None, "a disabled crop has no overlay");
     rt.frame(0.0);
     assert!(
-        rt.find(&format!("on-canvas-{}", id.0)).is_none(),
+        rt.find(&format!("on-canvas-{}", id.number())).is_none(),
         "the on-canvas box is hidden with the disabled tool"
     );
 }
@@ -447,7 +447,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
     let id = rt.state.pending.as_ref().expect("pending geometry").id;
-    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     assert_eq!(rt.state.tabs.get(&id), Some(&1), "Geometry tab is open");
 
     close_panel(&mut rt);
@@ -466,10 +466,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
         .as_ref()
         .expect("pending geometry again")
         .id;
-    assert_eq!(
-        reopened, id,
-        "the next id is reused until the tool is edited"
-    );
+    assert_ne!(reopened, id, "a pending tool reserves a fresh id each time it opens");
     let straighten = [Seg::Key("crop".into()), Seg::Key("straighten".into())];
     let rotate = [Seg::Key("geometry".into()), Seg::Key("rotate".into())];
     assert_eq!(rt.state.tabs.get(&reopened).copied().unwrap_or(0), 0);
@@ -779,7 +776,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
 
     rt.wheel_xy(px, py, 0.0, 2000.0);
     rt.frame(1.0);
-    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     rt.frame(0.0);
     assert!(rt.find(&param_key(id, &straighten)).is_none());
     assert!(rt.find(&param_key(id, &rotate)).is_some(), "Rotate slider");
@@ -863,7 +860,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     );
     assert_eq!(r.max, crop.max, "the opposite corner stayed");
 
-    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     rt.frame(0.0);
     settle(&mut rt, "geometry tab render", idle);
     assert_eq!(crop_view(&rt.state), None);
@@ -2099,7 +2096,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     let ov_rect = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(&format!("on-canvas-{}", gid.0)))
+        .find(|e| e.key.as_deref() == Some(&format!("on-canvas-{}", gid.number())))
         .unwrap()
         .rect;
     let img = rt
@@ -2451,7 +2448,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     settle(&mut rt, "wb open", idle);
     zoom_in(&mut rt);
     let wb_id = rt.state.selected.expect("wb selected");
-    tap(&mut rt, &format!("eyedropper-{}-#pick", wb_id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", wb_id.number()));
     rt.frame(1.0 / 60.0);
     assert!(eyedropper::any_armed(&rt.state), "eyedropper armed");
     let (cx, cy) = preview_center(&rt);
@@ -2495,7 +2492,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             idle(s) && s.base_crop_view == Some(CropView::Crop(id))
         });
         rt.frame(0.0);
-        assert!(rt.find(&format!("on-canvas-{}", id.0)).is_some());
+        assert!(rt.find(&format!("on-canvas-{}", id.number())).is_some());
         let stage = element_rect(&rt, "preview");
         let img = rt
             .state
@@ -2518,7 +2515,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             (fit[0] - (stage[0] + img[0])).abs() < 0.5 && (fit[2] - img[2]).abs() < 0.5,
             "{size:?}: photo {fit:?} vs inset fit {img:?}"
         );
-        tap(&mut rt, &format!("tab-{}-geometry", id.0));
+        tap(&mut rt, &format!("tab-{}-geometry", id.number()));
         rt.frame(0.0);
         let stage = element_rect(&rt, "preview");
         let img = rt
@@ -2965,8 +2962,8 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     let at = rt.find("preview").expect("preview");
     check(
         &mut rt,
-        &format!("handle-{}-0", id.0),
-        &format!("on-canvas-lines-{}", id.0),
+        &format!("handle-{}-0", id.number()),
+        &format!("on-canvas-lines-{}", id.number()),
         at,
         "crop corner",
     );
@@ -2982,7 +2979,7 @@ fn on_photo_handles_and_lines_keep_their_size_during_a_pinch() {
     check(
         &mut rt,
         "guide-handle-0",
-        &format!("guide-lines-{}", id.0),
+        &format!("guide-lines-{}", id.number()),
         at,
         "guide endpoint",
     );
@@ -3336,11 +3333,11 @@ fn entering_the_crop_view_frames_a_small_crop() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.4, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
-    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     settle(&mut rt, "geometry tab", |s| {
         idle(s) && s.base_crop_view == crop_view(s)
     });
-    tap(&mut rt, &format!("tab-{}-crop", id.0));
+    tap(&mut rt, &format!("tab-{}-crop", id.number()));
     settle(&mut rt, "crop view again", |s| {
         idle(s) && s.base_crop_view == Some(CropView::Crop(id))
     });

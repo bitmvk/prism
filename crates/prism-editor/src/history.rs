@@ -280,16 +280,8 @@ pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
 }
 
 fn name_step(eng: &Engine, step: &mut Step, after: &EditRecord) -> String {
-    let before = EditRecord {
-        format_version: after.format_version,
-        source: after.source.clone(),
-        working: after.working,
-        raw: step.raw.take(),
-        stack: std::mem::take(&mut step.stack),
-        output: after.output.clone(),
-        blobs: Default::default(),
-        next_id: after.next_id,
-    };
+    let mut before = after.with_stack(std::mem::take(&mut step.stack));
+    before.raw = step.raw.take();
     let name = label(eng, &before, after);
     step.raw = before.raw;
     step.stack = before.stack;

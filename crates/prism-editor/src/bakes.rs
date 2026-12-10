@@ -148,7 +148,7 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
         },
     );
     s.bakes.jobs.push_back(
-        id.0.to_string(),
+        bake_job_key(id),
         Box::new(move || {
             if let Some(store) = &store {
                 store.set_cancel(token.clone());
@@ -171,14 +171,15 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
     Some(seq)
 }
 
+fn bake_job_key(id: InstanceId) -> String {
+    id.number().to_string()
+}
+
 fn bake_now(s: &mut State, id: InstanceId) {
     if let Some(inst) = s.pending.clone().filter(|p| p.id == id) {
         let place = crate::stack::place(s);
         s.promote_pending(id);
-        s.edit(Quality::Final, |rec| {
-            rec.next_id = rec.next_id.max(id.0 + 1);
-            place.insert(rec, inst);
-        });
+        s.edit(Quality::Final, |rec| place.insert(rec, inst));
     }
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return;
@@ -215,15 +216,21 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     for (key, r) in s.bakes.jobs.take_done() {
         changed = true;
-        let Ok(id) = key.parse().map(InstanceId) else {
-            continue;
+        let b = match r {
+            Ok(b) => b,
+            Err(e) => {
+                let running = s.bakes.running.iter();
+                let Some((&id, req)) = running.clone().find(|(id, _)| bake_job_key(**id) == key) else {
+                    continue;
+                };
+                Landed {
+                    id,
+                    seq: req.seq,
+                    open_gen,
+                    blobs: Err(e),
+                }
+            }
         };
-        let b = r.unwrap_or_else(|e| Landed {
-            id,
-            seq: s.bakes.running.get(&id).map_or(0, |r| r.seq),
-            open_gen,
-            blobs: Err(e),
-        });
         land(s, b);
     }
     changed |= schedule(s, tx);
@@ -460,7 +467,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
     }
     let t = tok::theme(true);
     let mut c = col()
-        .key(format!("bake-status-{}", id.0))
+        .key(format!("bake-status-{}", id.number()))
         .w_full()
         .py(STATUS_PAD);
     match st.note {
@@ -468,7 +475,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
             c = c.child(
                 row().w_full().h(NOTE_H).center_y().child(
                     text(line)
-                        .key(format!("bake-note-{}", id.0))
+                        .key(format!("bake-note-{}", id.number()))
                         .font(type_::LABEL)
                         .color(t.text_secondary)
                         .min_w(0.0)
@@ -479,14 +486,14 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
         Some(Note::Progress(p, line)) => {
             let mut note = col().w_full().h(NOTE_H).gap(4.0).justify_center().child(
                 text(line)
-                    .key(format!("bake-progress-text-{}", id.0))
+                    .key(format!("bake-progress-text-{}", id.number()))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .min_w(0.0)
                     .truncate(),
             );
             if let Some(p) = p {
-                note = note.child(progress_bar(format!("bake-progress-{}", id.0), p));
+                note = note.child(progress_bar(format!("bake-progress-{}", id.number()), p));
             }
             c = c.child(note);
         }
@@ -496,7 +503,7 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
         c = c.child(
             el().w_full().h(ERROR_H).clip_soft(0.0).child(
                 text(e)
-                    .key(format!("bake-error-{}", id.0))
+                    .key(format!("bake-error-{}", id.number()))
                     .font(type_::LABEL)
                     .color(t.text_secondary)
                     .wrap(),
@@ -505,12 +512,12 @@ pub(crate) fn status(s: &State, def: &ToolDef, id: InstanceId) -> Option<El> {
     }
     c = c.children(st.button.map(|b| match b {
         Button::Bake(label) => {
-            crate::value_entry::dialog_button(&format!("bake-{}", id.0), label, true)
+            crate::value_entry::dialog_button(&format!("bake-{}", id.number()), label, true)
                 .w_full()
                 .on_press(move |s: &mut State| bake_now(s, id))
         }
         Button::Cancel => {
-            crate::value_entry::dialog_button(&format!("bake-cancel-{}", id.0), "Cancel", false)
+            crate::value_entry::dialog_button(&format!("bake-cancel-{}", id.number()), "Cancel", false)
                 .w_full()
                 .on_press(move |s: &mut State| {
                     cancel(s, id);

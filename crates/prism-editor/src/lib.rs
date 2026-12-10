@@ -12,7 +12,7 @@ use prism_core::params::{
 use prism_core::tool::{
     Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use prism_core::{Blend, Engine, GpuContext, Instance, Registry};
+use prism_core::{Engine, GpuContext, Instance, Registry};
 #[cfg(test)]
 use prism_core::DeviceLimits;
 use prism_tools::GUIDE_MAX;

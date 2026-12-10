@@ -1044,9 +1044,11 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
 
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
-    let PanelView::Tool(tone) = panel_view(&rt.state) else {
-        panic!("Tone opens")
+    let shows_tone = |rt: &Rt| match panel_view(&rt.state) {
+        PanelView::Tool(id) => rt.state.find_instance(id).is_some_and(|i| i.tool.0 == "builtin.tone"),
+        _ => false,
     };
+    assert!(shows_tone(&rt), "Tone opens");
     let open = element_rect(&rt, "panel-frame");
     close_panel(&mut rt);
     settled(&mut rt);
@@ -1061,7 +1063,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.state.panel_swipe.is_some(), "mid-pull");
-    assert_eq!(panel_view(&rt.state), PanelView::Tool(tone));
+    assert!(shows_tone(&rt), "the last tool used reopens");
     let shell = element_rect(&rt, "panel-shell");
     assert!((shell[3] - 30.0).abs() < 9.0, "follows: {shell:?}");
     rt.frame(0.3);
@@ -1073,7 +1075,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
 
     let far = (open[3] * 0.6 / 8.0).ceil() as usize;
     pull_up(&mut rt, "stack", &climb(8.0, far), 0.3);
-    assert_eq!(panel_view(&rt.state), PanelView::Tool(tone));
+    assert!(shows_tone(&rt), "the last tool used reopens");
     settled(&mut rt);
     rt.frame(1.0);
     let frame = element_rect(&rt, "panel-frame");
@@ -1082,7 +1084,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     settled(&mut rt);
 
     pull_up(&mut rt, "tool-builtin.presence", &[12.0, 24.0, 40.0], 0.0);
-    assert_eq!(panel_view(&rt.state), PanelView::Tool(tone));
+    assert!(shows_tone(&rt), "the last tool used reopens");
     close_panel(&mut rt);
     settled(&mut rt);
 

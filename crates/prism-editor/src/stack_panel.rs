@@ -8,14 +8,42 @@ pub(crate) const STACK_ROW_GAP: f32 = 4.0;
 
 pub(crate) const STACK_ROW_PITCH: f32 = STACK_ROW_H + STACK_ROW_GAP;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DragRow {
+    Entry(InstanceId),
+    AiTarget(prism_ml::Accelerator),
+}
+
+impl DragRow {
+    fn key(self) -> String {
+        match self {
+            DragRow::Entry(id) => format!("drag-{}", id.number()),
+            DragRow::AiTarget(a) => format!("drag-ai-target-{}", a.name().to_ascii_lowercase()),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StackDrag {
-    pub(crate) id: InstanceId,
+    pub(crate) row: DragRow,
     pub(crate) from_display: usize,
     pub(crate) to_display: usize,
     pub(crate) dy: f32,
     pub(crate) pitch: f32,
     pub(crate) cross: Option<stack_move::Cross>,
+}
+
+impl StackDrag {
+    pub(crate) fn is(&self, id: InstanceId) -> bool {
+        self.row == DragRow::Entry(id)
+    }
+
+    pub(crate) fn entry(&self) -> Option<InstanceId> {
+        match self.row {
+            DragRow::Entry(id) => Some(id),
+            DragRow::AiTarget(_) => None,
+        }
+    }
 }
 
 pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelParts {
@@ -54,7 +82,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
 
     let n = visible.len();
     let drag = s.stack_drag;
-    let drag_in = |entries: &[&StackEntry]| drag.filter(|d| entries.iter().any(|e| d.id == e.id()));
+    let drag_in = |entries: &[&StackEntry]| drag.filter(|d| entries.iter().any(|e| d.is(e.id())));
     let top_drag = drag_in(&visible);
     let subs: Vec<Vec<&StackEntry>> = visible
         .iter()
@@ -90,23 +118,25 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
         let model = model.clone();
         std::rc::Rc::new(move |dy| model.cross(id, dy))
     };
-    let shift = |id: InstanceId| cross.map_or(0.0, |(d, c)| model.shift(id, d.id, c));
+    let shift = |id: InstanceId| {
+        (cross.and_then(|(d, c)| Some(model.shift(id, d.entry()?, c)))).unwrap_or(0.0)
+    };
     let glide = |r: El, y: f32| {
         r.offset(0.0, y)
             .offset_motion(MotionCurve::tween(STACK_DRAG_ANIM_SECS, Easing::EASE_OUT))
     };
     let flies = |r: El, id: InstanceId| {
-        r.matched(format!("stack-entry-{}", id.0))
+        r.matched(format!("stack-entry-{}", id.number()))
             .matched_motion(MotionCurve::tween(STACK_DRAG_ANIM_SECS, Easing::EASE_OUT))
     };
     let indent = |id: InstanceId, sub: bool| match cross {
-        Some((d, stack_move::Cross::Into { .. })) if d.id == id && !sub => SUB_STACK_INDENT,
-        Some((d, stack_move::Cross::Out { .. })) if d.id == id => -SUB_STACK_INDENT,
+        Some((d, stack_move::Cross::Into { .. })) if d.is(id) && !sub => SUB_STACK_INDENT,
+        Some((d, stack_move::Cross::Out { .. })) if d.is(id) => -SUB_STACK_INDENT,
         _ => 0.0,
     };
     let look = |r: El, id: InstanceId, sub: bool| {
         let r = match cross {
-            Some((d, c)) if d.id == id => {
+            Some((d, c)) if d.is(id) => {
                 let refused = matches!(c, stack_move::Cross::Refused { .. });
                 lift(r).opacity(if refused { 0.6 } else { 1.0 })
             }
@@ -138,7 +168,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
         let max_drag = if has_raw { n } else { n.saturating_sub(1) };
         let handle = drag_handle(
             drag,
-            id,
+            DragRow::Entry(id),
             display_idx,
             max_drag,
             pitches.clone(),
@@ -148,13 +178,13 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
         );
         let r = target(stack_row(s, eng, rec, entry, place, handle), id);
         let place_top = |r: El| match cross {
-            Some((d, _)) if d.id == id => held(r, d, 0.0),
+            Some((d, _)) if d.is(id) => held(r, d, 0.0),
             Some(_) => glide(r, shift(id)),
-            None => reorder_row(top_drag, id, display_idx, n, r),
+            None => reorder_row(top_drag, DragRow::Entry(id), display_idx, n, r),
         };
         if sub.is_empty() {
             let r = row()
-                .key(format!("entry-top-{}", id.0))
+                .key(format!("entry-top-{}", id.number()))
                 .w_full()
                 .child(look(r, id, false));
             rows = rows.child(flies(place_top(r), id));
@@ -163,10 +193,10 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
         let inner = Place::Mask(id);
         let sub_drag = drag_in(sub);
         let m = sub.len();
-        let holds = cross.is_some_and(|(d, _)| sub.iter().any(|e| e.id() == d.id));
+        let holds = cross.is_some_and(|(d, _)| sub.iter().any(|e| d.is(e.id())));
         let base = if holds { 0.0 } else { shift(id) };
         let mut group = col()
-            .key(format!("entry-group-{}", id.0))
+            .key(format!("entry-group-{}", id.number()))
             .w_full()
             .gap(STACK_ROW_GAP)
             .child(if holds { glide(r, shift(id)) } else { r });
@@ -174,7 +204,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             let sub_id = e.id();
             let handle = drag_handle(
                 drag,
-                sub_id,
+                DragRow::Entry(sub_id),
                 i,
                 m - 1,
                 uniform_pitches(m),
@@ -190,14 +220,14 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
             );
             let r = stack_row(s, eng, rec, e, inner, handle);
             let r = row()
-                .key(format!("entry-sub-{}", sub_id.0))
+                .key(format!("entry-sub-{}", sub_id.number()))
                 .w_full()
                 .pl(SUB_STACK_INDENT)
                 .child(look(r, sub_id, true));
             let r = match cross {
-                Some((d, _)) if d.id == sub_id => held(r, d, base),
+                Some((d, _)) if d.is(sub_id) => held(r, d, base),
                 Some(_) => glide(r, shift(sub_id) - base),
-                None => reorder_row(sub_drag, sub_id, i, m, r),
+                None => reorder_row(sub_drag, DragRow::Entry(sub_id), i, m, r),
             };
             group = group.child(flies(r, sub_id));
         }
@@ -300,7 +330,7 @@ pub(crate) fn stack_row(
         _ => None,
     };
     let row_btn =
-        |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.0), ic, label);
+        |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.number()), ic, label);
     let edit = move |s: &mut State| {
         s.stack_drag = None;
         if missing {
@@ -314,12 +344,12 @@ pub(crate) fn stack_row(
             switch_instance(s, id);
         }
     };
-    entry_row(format!("entry-{}", id.0), s.selected == Some(id))
+    entry_row(format!("entry-{}", id.number()), s.selected == Some(id))
         .child(handle)
         .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }))
         .child(rename::name_button(s, id, name, enabled && !missing).h(48.0))
         .child(
-            el().key(format!("entry-open-{}", id.0))
+            el().key(format!("entry-open-{}", id.number()))
                 .grow(1.0)
                 .h(48.0)
                 .a11y_hidden()
@@ -365,14 +395,14 @@ pub(crate) fn drop_slot(pitches: &[f32], from: usize, dy: f32, max: usize) -> us
 
 pub(crate) fn reorder_handle(
     drag: Option<StackDrag>,
-    id: InstanceId,
+    row: DragRow,
     index: usize,
     max: usize,
     pitches: Pitches,
     name: &str,
     drop: impl Fn(&mut State, usize) + 'static,
 ) -> El {
-    drag_handle(drag, id, index, max, pitches, name, None, move |s, d| {
+    drag_handle(drag, row, index, max, pitches, name, None, move |s, d| {
         if d.to_display != d.from_display {
             drop(s, d.to_display);
         }
@@ -384,7 +414,7 @@ pub(crate) type CrossFn = std::rc::Rc<dyn Fn(f32) -> Option<stack_move::Cross>>;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn drag_handle(
     drag: Option<StackDrag>,
-    id: InstanceId,
+    row: DragRow,
     index: usize,
     max: usize,
     pitches: Pitches,
@@ -393,8 +423,8 @@ pub(crate) fn drag_handle(
     drop: impl Fn(&mut State, StackDrag) + 'static,
 ) -> El {
     let t = tok::theme(true);
-    let is_dragged = drag.is_some_and(|d| d.id == id);
-    el().key(format!("drag-{}", id.0))
+    let is_dragged = drag.is_some_and(|d| d.row == row);
+    el().key(row.key())
         .size(32.0, 48.0)
         .center()
         .role("button")
@@ -413,7 +443,7 @@ pub(crate) fn drag_handle(
         .on_drag(move |s: &mut State, d: &mut Drag, tx| match d.phase {
             Phase::Down => {
                 s.stack_drag = Some(StackDrag {
-                    id,
+                    row,
                     from_display: index,
                     to_display: index,
                     dy: 0.0,
@@ -424,7 +454,7 @@ pub(crate) fn drag_handle(
             Phase::Move => {
                 tx.animated();
                 s.stack_drag = Some(StackDrag {
-                    id,
+                    row,
                     from_display: index,
                     to_display: drop_slot(&pitches, index, d.dy, max),
                     dy: d.dy,
@@ -443,8 +473,8 @@ pub(crate) fn drag_handle(
         })
 }
 
-pub(crate) fn reorder_row(drag: Option<StackDrag>, id: InstanceId, index: usize, n: usize, r: El) -> El {
-    let Some(d) = drag.filter(|d| d.id == id) else {
+pub(crate) fn reorder_row(drag: Option<StackDrag>, row: DragRow, index: usize, n: usize, r: El) -> El {
+    let Some(d) = drag.filter(|d| d.row == row) else {
         let shift = drag.map_or(0.0, |d| {
             let to = d.to_display.min(n.saturating_sub(1));
             if d.from_display < to && index > d.from_display && index <= to {

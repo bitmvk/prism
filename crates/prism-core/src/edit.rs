@@ -4,12 +4,32 @@ use crate::tool::{Blob, ToolDef, ToolId};
 use crate::util::{hash_of, mix};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 mod walk;
 pub use walk::{Node, Role, Slot, index_holding, index_holding_mask, walk_entries};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct InstanceId(pub u64);
+pub struct InstanceId(pub(crate) u64);
+
+impl InstanceId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn for_test(number: u64) -> Self {
+        Self(number)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum IdError {
+    #[error("instance id {} is used twice", .0.number())]
+    Duplicate(InstanceId),
+    #[error("instance id {} is not below the record's next id {next_id}", id.number())]
+    NotBelowNext { id: InstanceId, next_id: u64 },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceId(pub String);
@@ -120,7 +140,7 @@ pub struct EditRecord {
     pub stack: Vec<StackEntry>,
     pub output: OutputTarget,
     pub blobs: BTreeMap<BlobRef, Blob>,
-    pub next_id: u64,
+    pub(crate) next_id: u64,
 }
 
 pub const FORMAT_VERSION: u32 = 3;
@@ -143,6 +163,42 @@ impl EditRecord {
         let id = InstanceId(self.next_id);
         self.next_id += 1;
         id
+    }
+
+    pub fn with_stack(&self, stack: Vec<StackEntry>) -> Self {
+        Self {
+            format_version: self.format_version,
+            source: self.source.clone(),
+            working: self.working,
+            raw: self.raw.clone(),
+            stack,
+            output: self.output.clone(),
+            blobs: self.blobs.clone(),
+            next_id: self.next_id,
+        }
+    }
+
+    pub fn adopt(&mut self, mut entry: StackEntry) -> StackEntry {
+        walk::for_each_id_mut(&mut entry, &mut |id| *id = self.alloc_id());
+        entry
+    }
+
+    pub fn check_ids(&self) -> Result<(), IdError> {
+        let mut seen = std::collections::HashSet::new();
+        let bad = self.walk(|n, _| {
+            let id = n.id();
+            if id.0 >= self.next_id {
+                ControlFlow::Break(IdError::NotBelowNext {
+                    id,
+                    next_id: self.next_id,
+                })
+            } else if !seen.insert(id) {
+                ControlFlow::Break(IdError::Duplicate(id))
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        bad.map_or(Ok(()), Err)
     }
 
     pub fn instance(&mut self, def: &ToolDef) -> Instance {

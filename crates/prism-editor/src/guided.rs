@@ -82,7 +82,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .child(
             panel_button(
                 s,
-                format!("guided-back-{}", id.0),
+                format!("guided-back-{}", id.number()),
                 "ui:back",
                 "Back to Geometry",
             )
@@ -106,7 +106,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let full = guides.len() >= GUIDE_MAX;
     let drawing = s.guide_armed && !full;
     let add = row()
-        .key(format!("guide-add-{}", id.0))
+        .key(format!("guide-add-{}", id.number()))
         .w_full()
         .h(STACK_ROW_H)
         .px(4.0)
@@ -147,7 +147,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         add
     };
     let mut list = col()
-        .key(format!("panel-guided-{}", id.0))
+        .key(format!("panel-guided-{}", id.number()))
         .w_full()
         .gap(STACK_ROW_GAP)
         .pt(STACK_ROW_GAP)
@@ -502,7 +502,7 @@ pub(crate) fn guide_canvas(
     let draw_forward = forward.clone();
     let draw_ctx = ctx.clone();
     let guide_lines = widgets::photo_lines(
-        format!("guide-lines-{}", id.0),
+        format!("guide-lines-{}", id.number()),
         &lines,
         move |img, [w, h], _| {
             if hide_visuals || w <= 0.0 || h <= 0.0 {
@@ -550,7 +550,7 @@ pub(crate) fn guide_canvas(
         },
     );
     let mut visuals = el()
-        .key(format!("guide-canvas-vis-{}", id.0))
+        .key(format!("guide-canvas-vis-{}", id.number()))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -567,7 +567,7 @@ pub(crate) fn guide_canvas(
     let drag_inverse = inverse.clone();
     let drag_ctx = ctx.clone();
     let input = el()
-        .key(format!("guide-canvas-{}", id.0))
+        .key(format!("guide-canvas-{}", id.number()))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()

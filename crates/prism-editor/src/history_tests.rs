@@ -64,14 +64,14 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     };
     let id = tone(&mut rt, 1.0);
     note(&mut rt, &mut states);
-    tap(&mut rt, &format!("toggle-tool-{}", id.0));
+    tap(&mut rt, &format!("toggle-tool-{}", id.number()));
     note(&mut rt, &mut states);
-    tap(&mut rt, &format!("add-instance-{}", id.0));
+    tap(&mut rt, &format!("add-instance-{}", id.number()));
     let second = rt.state.selected.unwrap();
     note(&mut rt, &mut states);
     rt.update(|s, _| set_param(s, second, &exposure(), -0.5, Quality::Final));
     note(&mut rt, &mut states);
-    tap(&mut rt, &format!("reset-{}", second.0));
+    tap(&mut rt, &format!("reset-{}", second.number()));
     note(&mut rt, &mut states);
     rt.update(|s, _| {
         crate::reorder_entry(s, crate::Place::Stack, second, 0);
@@ -92,13 +92,14 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     rt.update(|s, _| set_param(s, inner, &exposure(), 1.5, Quality::Final));
     note(&mut rt, &mut states);
 
-    let next_id = rt.state.rec.as_ref().unwrap().next_id;
+    let next_unused = rt.state.rec.clone().unwrap().alloc_id();
     let last = states.len() - 1;
     for i in (0..last).rev() {
         undo(&mut rt);
         assert_eq!(stack(&rt), states[i].0, "undo to {i}");
         assert_eq!(pixels(&rt), states[i].1, "the preview of {i}");
-        assert_eq!(rt.state.rec.as_ref().unwrap().next_id, next_id);
+        let next = rt.state.rec.clone().unwrap().alloc_id();
+        assert!(next.number() >= next_unused.number(), "undo never hands out an id twice");
         assert_eq!(counts(&rt), (i, last - i));
     }
     assert!(rt.state.masks.open(), "the mask that was selected is gone: Mask mode stays, with no mask and no panel");
@@ -258,7 +259,7 @@ fn what_is_open_follows_what_is_there() {
     assert!(stack(&rt).is_empty());
     let pending = rt.state.pending.as_ref().expect("still open");
     assert_eq!(pending.tool.0, "builtin.tone");
-    assert!(pending.id.0 > id.0, "its id was used");
+    assert!(pending.id.number() > id.number(), "its id was used");
     redo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     assert!(rt.state.pending.is_none());

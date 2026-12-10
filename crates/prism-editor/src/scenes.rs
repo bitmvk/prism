@@ -226,7 +226,7 @@ pub fn scene_photo(s: &mut State) {
             && let Some(top_id) = rec.stack.last().map(StackEntry::id)
         {
             s.stack_drag = Some(StackDrag {
-                id: top_id,
+                row: DragRow::Entry(top_id),
                 from_display: 0,
                 to_display: 1,
                 dy: STACK_ROW_PITCH * 0.55,

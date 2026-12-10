@@ -176,10 +176,7 @@ pub(crate) fn write_param(
             return;
         }
         s.promote_pending(id);
-        s.edit(quality, |rec| {
-            rec.next_id = rec.next_id.max(inst.id.0 + 1);
-            place.insert(rec, inst);
-        });
+        s.edit(quality, |rec| place.insert(rec, inst));
         return;
     }
     let Some(inst) = rec.find(id) else {
@@ -269,7 +266,7 @@ pub(crate) fn param_key(id: InstanceId, path: &[Seg]) -> String {
             Seg::Density => "#density".into(),
         })
         .collect();
-    format!("p{}-{}", id.0, p.join("."))
+    format!("p{}-{}", id.number(), p.join("."))
 }
 
 pub(crate) fn seg_path(path: &[Seg]) -> String {

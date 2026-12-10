@@ -116,7 +116,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     assert!(!baked(&rt));
     assert_eq!(overlay_peak(&rt), 0, "it selects nothing before its mask");
 
-    tap(&mut rt, &format!("ai-make-{}", id.0));
+    tap(&mut rt, &format!("ai-make-{}", id.number()));
     assert!(rt.state.bakes.running.contains_key(&id));
     assert!(rt.state.ai.run.is_some(), "the progress dialog shows");
     assert_eq!(overlay_peak(&rt), 0, "nor while its model runs");
@@ -136,7 +136,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
         "the run is timed"
     );
 
-    tap(&mut rt, &format!("ai-make-{}", id.0));
+    tap(&mut rt, &format!("ai-make-{}", id.number()));
     assert!(rt.state.ai.run.is_some());
     let req = &rt.state.bakes.running[&id];
     assert!(req.expected_secs.is_some(), "the second run shows progress");
@@ -206,7 +206,7 @@ fn without_a_model_the_layer_says_to_download_one() {
     assert!(status_note(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
     rt.frame(1.0 / 60.0);
-    assert!(crate::tests::element_rect(&rt, &format!("ai-status-{}", id.0))[3] > 0.0);
+    assert!(crate::tests::element_rect(&rt, &format!("ai-status-{}", id.number()))[3] > 0.0);
 }
 
 #[test]
@@ -214,7 +214,7 @@ fn the_settings_dialog_changes_quality() {
     let mut rt = opened();
     with_store(&mut rt, "dialog", false);
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-settings-{}", id.0));
+    tap(&mut rt, &format!("ai-settings-{}", id.number()));
     assert_eq!(rt.state.ai.popup, Some(Popup::Settings(id)));
     rt.frame(1.0 / 60.0);
     tap(&mut rt, "ai-refine-two-pass");
@@ -291,7 +291,7 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
     let mut rt = crate::tests::opened_at((320.0, 700.0));
     with_store(&mut rt, "radio", false);
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-settings-{}", id.0));
+    tap(&mut rt, &format!("ai-settings-{}", id.number()));
     rt.frame(1.0);
     check(&rt, "ai-refine", Refine::Off);
     tap(&mut rt, "ai-refine-two-pass-matting");
@@ -327,7 +327,7 @@ fn the_model_dropdown_switches_the_layers_model() {
     install(&mut rt.state.ai, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
     assert_eq!(ai_mask::model_of(&layer(&rt).params), MODEL_ID);
-    let dropdown = format!("ai-model-dropdown-{}", id.0);
+    let dropdown = format!("ai-model-dropdown-{}", id.number());
     tap(&mut rt, &dropdown);
     assert_eq!(rt.state.ai.popup, Some(Popup::Models(id)));
     assert!(rt.find("ai-models-menu").is_some());
@@ -354,7 +354,7 @@ fn the_model_menu_makes_default_and_opens_infer_on() {
     install(&mut rt.state.ai, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
     let more = |rt: &mut Rt| {
-        tap(rt, &format!("ai-model-dropdown-{}", id.0));
+        tap(rt, &format!("ai-model-dropdown-{}", id.number()));
         tap(rt, &format!("ai-model-more-{OTHER_ID}"));
         assert_eq!(rt.state.ai.popup, Some(Popup::More(id, OTHER_ID.into())));
     };
@@ -541,7 +541,7 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
     with_store(&mut rt, "no-matting", false);
     set_refine(&mut rt.state, Refine::Matting);
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-make-{}", id.0));
+    tap(&mut rt, &format!("ai-make-{}", id.number()));
     let toast = crate::tests::toast_text(&rt.state);
     assert!(
         toast.contains("No matting model") && toast.contains("Settings"),
@@ -566,7 +566,7 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
         rt.state.ai.installed.push(Installed { manifest, bytes: 1 });
     }
     let id = add_ai(&mut rt, "subject");
-    tap(&mut rt, &format!("ai-settings-{}", id.0));
+    tap(&mut rt, &format!("ai-settings-{}", id.number()));
     rt.frame(1.0);
     assert!(rt.find("ai-matting-list").is_none(), "hidden without matting");
 

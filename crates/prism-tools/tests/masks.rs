@@ -201,7 +201,7 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
             t.enabled = false;
         });
     }
-    let unknown = InstanceId(9999);
+    let unknown = rec.clone().alloc_id();
     assert!(matches!(
         eng.render_mask(&rec, unknown, FULL),
         Err(EngineError::UnknownInstance(i)) if i == unknown

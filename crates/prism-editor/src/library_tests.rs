@@ -1629,7 +1629,7 @@ fn pasting_over_edits_asks_first_and_onto_its_own_photo_keeps_them() {
 
 #[test]
 fn a_paste_the_engine_refuses_fails_that_photo_only() {
-    use prism_core::edit::{EditRecord, Instance, InstanceId, SourceRef, StackEntry};
+    use prism_core::edit::{EditRecord, Instance, SourceRef, StackEntry};
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", quiet);
@@ -1639,7 +1639,7 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
         content_hash: 0,
     });
     rec.stack = vec![StackEntry::Tool(Instance {
-        id: InstanceId(1),
+        id: rec.alloc_id(),
         tool: prism_core::ToolId("builtin.mask.linear".into()),
         tool_version: 1,
         enabled: true,
@@ -1648,7 +1648,6 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
         blend: Default::default(),
         name: None,
     })];
-    rec.next_id = 2;
     rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(&rec).unwrap()));
     long_press(&mut rt, &format!("lib-photo-{a}"));
     tap(&mut rt, &format!("lib-photo-{c}"));

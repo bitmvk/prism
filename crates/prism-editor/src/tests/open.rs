@@ -259,7 +259,7 @@ fn a_superseded_open_result_is_ignored() {
 
 #[test]
 fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
-    let id = InstanceId(7);
+    let id = InstanceId::for_test(7);
     let mut s = State::new::<PhoneTest>();
     assert_eq!(panel_view(&s), PanelView::Hidden, "nothing to show");
     s.rec = Some(record_with(id, "builtin.tone"));
@@ -284,7 +284,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     s.show_stack = false;
     assert_eq!(panel_view(&s), PanelView::Hidden);
 
-    s.selected = Some(InstanceId(99));
+    s.selected = Some(InstanceId::for_test(99));
     assert_eq!(
         panel_view(&s),
         PanelView::Hidden,
@@ -297,7 +297,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     let rec = s.rec.as_mut().unwrap();
     rec.raw = Some(prism_core::edit::RawBlock {
         demosaic: Instance {
-            id: InstanceId(8),
+            id: InstanceId::for_test(8),
             tool: ToolId::new("builtin.demosaic.bilinear"),
             tool_version: 1,
             enabled: true,
@@ -385,7 +385,7 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let first = rt.state.selected.expect("geometry selected");
-    tap(&mut rt, &format!("tab-{}-geometry", first.0));
+    tap(&mut rt, &format!("tab-{}-geometry", first.number()));
     rt.frame(0.0);
     assert_eq!(rt.state.tabs.get(&first), Some(&1), "Geometry tab is open");
 
@@ -544,7 +544,7 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);
     let id1 = rt.state.selected.expect("tone 1");
-    tap(&mut rt, &format!("add-instance-{}", id1.0));
+    tap(&mut rt, &format!("add-instance-{}", id1.number()));
     settle(&mut rt, "tone 2 added", idle);
     let id2 = rt.state.selected.expect("tone 2");
 
@@ -555,12 +555,12 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     let (role, _) = states(&rt, "instance-list");
     assert_eq!(role, "radio-group");
 
-    let (role, st2) = states(&rt, &format!("instance-option-{}", id2.0));
-    let (_, st1) = states(&rt, &format!("instance-option-{}", id1.0));
+    let (role, st2) = states(&rt, &format!("instance-option-{}", id2.number()));
+    let (_, st1) = states(&rt, &format!("instance-option-{}", id1.number()));
     assert_eq!(role, "radio-button");
     assert!(st2.contains(&"checked".to_string()), "{st2:?}");
     assert!(st1.contains(&"unchecked".to_string()), "{st1:?}");
-    let (role, _) = states(&rt, &format!("instance-delete-{}", id1.0));
+    let (role, _) = states(&rt, &format!("instance-delete-{}", id1.number()));
     assert_eq!(role, "button");
 
     for (key, min_h) in [
@@ -568,8 +568,8 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
             "instance-dropdown-builtin.tone".to_string(),
             PANEL_HEADER_H,
         ),
-        (format!("instance-option-{}", id1.0), 48.0),
-        (format!("instance-delete-{}", id1.0), 48.0),
+        (format!("instance-option-{}", id1.number()), 48.0),
+        (format!("instance-delete-{}", id1.number()), 48.0),
     ] {
         let rect = element_rect(&rt, &key);
         assert!(rect[2] >= 48.0 && rect[3] >= min_h, "{key}: {rect:?}");

@@ -133,7 +133,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     settled(&mut rt);
     let id = rt.state.rec.as_ref().unwrap().stack[0].id();
     rt.frame(1.0);
-    tap(&mut rt, &format!("rename-{}", id.0));
+    tap(&mut rt, &format!("rename-{}", id.number()));
     assert!(rt.state.rename.is_some());
     rt.frame(1.0);
     let card = element_rect(&rt, "rename-dialog");
@@ -258,7 +258,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
     toggle_stack(&mut rt);
     settled(&mut rt);
     for id in [vignette, mask, adjustment] {
-        let x = element(&rt, &format!("remove-{}", id.0));
+        let x = element(&rt, &format!("remove-{}", id.number()));
         assert!(
             x.label.as_deref().is_some_and(|l| l.starts_with("Delete ")),
             "{:?}",
@@ -268,7 +268,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
             .elements()
             .into_iter()
             .filter(|e| !e.exiting && x.path.starts_with(&e.path) && e.path != x.path)
-            .find(|e| e.key.as_deref() == Some(&format!("entry-{}", id.0)))
+            .find(|e| e.key.as_deref() == Some(&format!("entry-{}", id.number())))
             .expect("its row");
         let last = rt
             .elements()
@@ -281,7 +281,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
 
     for id in [adjustment, mask, vignette] {
         let before = rt.state.rec.as_ref().unwrap().stack.clone();
-        tap(&mut rt, &format!("remove-{}", id.0));
+        tap(&mut rt, &format!("remove-{}", id.number()));
         settled(&mut rt);
         assert!(!holds(&rt.state.rec.as_ref().unwrap().stack, id), "deleted");
         assert!(
@@ -508,10 +508,10 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
         PanelView::Tool(id) => id,
         v => panic!("Tone's panel, not {v:?}"),
     };
-    let header_key = format!("tool-header-{}", id.0);
+    let header_key = format!("tool-header-{}", id.number());
     let shell = element_rect(&rt, "panel-shell");
     let header = element_rect(&rt, &header_key);
-    let rows = element_rect(&rt, &format!("panel-tool-{}", id.0));
+    let rows = element_rect(&rt, &format!("panel-tool-{}", id.number()));
     let panel = element_rect(&rt, "panel");
     assert!(
         rows[3] > panel[3],
@@ -523,9 +523,9 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
         "{panel:?} {header:?}"
     );
     for key in [
-        format!("add-instance-{}", id.0),
-        format!("reset-{}", id.0),
-        format!("toggle-tool-{}", id.0),
+        format!("add-instance-{}", id.number()),
+        format!("reset-{}", id.number()),
+        format!("toggle-tool-{}", id.number()),
     ] {
         assert!(
             element(&rt, &key)
@@ -544,7 +544,7 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    let scrolled = element_rect(&rt, &format!("panel-tool-{}", id.0));
+    let scrolled = element_rect(&rt, &format!("panel-tool-{}", id.number()));
     assert!(
         scrolled[1] < rows[1] - 10.0,
         "the rows scrolled: {scrolled:?}"
@@ -553,7 +553,7 @@ fn a_panel_header_stays_pinned_while_its_rows_scroll_under_it() {
     let (hx, hy) = (header[0] + header[2] * 0.4, header[1] + header[3] * 0.5);
     let hit = rt.element_at(hx, hy).expect("something under the header");
     assert!(
-        !hit.path().contains(&format!("panel-tool-{}", id.0)),
+        !hit.path().contains(&format!("panel-tool-{}", id.number())),
         "a row shows over the header: {}",
         hit.path()
     );
@@ -608,7 +608,7 @@ fn mask_layer_and_feather_panels_pin_their_headers() {
     let mut rt = opened_at((390.0, 600.0));
     let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
-    assert_pinned_header(&mut rt, &format!("tool-header-{}", layer.0));
+    assert_pinned_header(&mut rt, &format!("tool-header-{}", layer.number()));
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
     rt.frame(1.0 / 60.0);
     assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
@@ -842,12 +842,12 @@ fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
 }
 
 fn row_mid(rt: &Rt, id: InstanceId) -> f32 {
-    let r = element_rect(rt, &format!("entry-{}", id.0));
+    let r = element_rect(rt, &format!("entry-{}", id.number()));
     r[1] + r[3] * 0.5
 }
 
 fn hold_row_at(rt: &mut Rt, id: InstanceId, to: f32) -> (f32, f32) {
-    let (hx, hy) = rt.find(&format!("drag-{}", id.0)).expect("drag handle");
+    let (hx, hy) = rt.find(&format!("drag-{}", id.number())).expect("drag handle");
     let dy = to - row_mid(rt, id);
     rt.pointer_down(hx, hy);
     for i in 1..=6 {
@@ -876,7 +876,7 @@ fn lists(rt: &Rt, mask: InstanceId) -> (Vec<InstanceId>, Vec<InstanceId>) {
 fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     let mut rt = opened();
     let (tone, mask, hsl) = stack_with_a_mask(&mut rt);
-    let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
+    let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
 
     let at = hold_row_at(&mut rt, tone, mask_row[1] + mask_row[3] * 0.8);
     assert!(
@@ -884,7 +884,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         "{:?}",
         rt.state.stack_drag
     );
-    let held = element(&rt, &format!("entry-{}", tone.0));
+    let held = element(&rt, &format!("entry-{}", tone.number()));
     assert!(
         held.rect[0] > held.target[0] + SUB_STACK_INDENT * 0.8,
         "indented: {held:?}"
@@ -893,7 +893,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    let flying = element(&rt, &format!("entry-{}", tone.0));
+    let flying = element(&rt, &format!("entry-{}", tone.number()));
     assert!(
         (flying.rect[1] - flying.target[1]).abs() > 2.0
             && (flying.rect[1] - held_at).abs() < (flying.target[1] - held_at).abs(),
@@ -917,7 +917,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         toggle_stack(&mut rt);
     }
     settled(&mut rt);
-    let hsl_row = element_rect(&rt, &format!("entry-{}", hsl.0));
+    let hsl_row = element_rect(&rt, &format!("entry-{}", hsl.number()));
     let at = hold_row_at(&mut rt, tone, hsl_row[1] + hsl_row[3] * 0.8);
     assert_eq!(
         rt.state.stack_drag.and_then(|d| d.cross),
@@ -934,7 +934,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         toggle_stack(&mut rt);
     }
     settled(&mut rt);
-    let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
+    let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
     let at = hold_row_at(&mut rt, hsl, mask_row[1] - STACK_ROW_GAP);
     assert!(
         matches!(
@@ -944,12 +944,12 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
         "{:?}",
         rt.state.stack_drag
     );
-    let held = element(&rt, &format!("entry-{}", hsl.0));
+    let held = element(&rt, &format!("entry-{}", hsl.number()));
     assert!(
         held.rect[0] < held.target[0] - SUB_STACK_INDENT * 0.8,
         "out-dented: {held:?}"
     );
-    let moved = element(&rt, &format!("entry-{}", mask.0));
+    let moved = element(&rt, &format!("entry-{}", mask.number()));
     assert!(
         moved.rect[1] > mask_row[1] + STACK_ROW_PITCH * 0.8,
         "{moved:?} from {mask_row:?}"
@@ -985,13 +985,13 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
         .unwrap()
         .id();
     let before = rt.state.rec.clone();
-    let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
+    let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
     let at = hold_row_at(&mut rt, geometry, mask_row[1] + mask_row[3] * 0.8);
     assert_eq!(
         rt.state.stack_drag.and_then(|d| d.cross),
         Some(stack_move::Cross::Refused { mask })
     );
-    let held = element(&rt, &format!("entry-{}", geometry.0));
+    let held = element(&rt, &format!("entry-{}", geometry.number()));
     assert!(held.opacity < 0.9, "it shows it can't drop there: {held:?}");
     rt.pointer_up(at.0, at.1);
     settled(&mut rt);
@@ -1211,8 +1211,8 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
 fn a_row_dragged_into_a_mask_eases_to_its_indent() {
     let mut rt = opened();
     let (tone, mask, _) = stack_with_a_mask(&mut rt);
-    let mask_row = element_rect(&rt, &format!("entry-{}", mask.0));
-    let (hx, hy) = rt.find(&format!("drag-{}", tone.0)).expect("drag handle");
+    let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
+    let (hx, hy) = rt.find(&format!("drag-{}", tone.number())).expect("drag handle");
     let to = mask_row[1] + mask_row[3] * 0.8;
     let dy = to - row_mid(&rt, tone);
     rt.pointer_down(hx, hy);
@@ -1220,7 +1220,7 @@ fn a_row_dragged_into_a_mask_eases_to_its_indent() {
     for i in 1..=24 {
         rt.pointer_move(hx, hy + dy * (i.min(6) as f32) / 6.0);
         rt.frame(1.0 / 60.0);
-        let e = element(&rt, &format!("entry-{}", tone.0));
+        let e = element(&rt, &format!("entry-{}", tone.number()));
         if rt
             .state
             .stack_drag
@@ -1288,10 +1288,10 @@ fn a_touch_swipe_on_a_header_button_never_presses_it() {
     };
     let stack = rt.state.rec.as_ref().unwrap().stack.len();
     let mut t = 10.0;
-    touch_flick_down(&mut rt, &format!("add-instance-{}", id.0), &mut t);
+    touch_flick_down(&mut rt, &format!("add-instance-{}", id.number()), &mut t);
     assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), stack, "no instance added");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
-    touch_flick_down(&mut rt, &format!("tool-header-title-{}", id.0), &mut t);
+    touch_flick_down(&mut rt, &format!("tool-header-title-{}", id.number()), &mut t);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "the swipe closed it");
     assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), stack);
 }

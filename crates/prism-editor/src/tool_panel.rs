@@ -103,7 +103,7 @@ impl Ctl<'_> {
             (n, m) => format!("{n} guides, {} hidden", n - m),
         };
         row()
-            .key(format!("guides-open-{}", id.0))
+            .key(format!("guides-open-{}", id.number()))
             .w_full()
             .h(STACK_ROW_H)
             .px(4.0)
@@ -126,7 +126,7 @@ impl Ctl<'_> {
                             .center_y()
                             .child(text("Guided Upright").font(type_::BODY).color(t.text))
                             .children((!guides.is_empty()).then(|| {
-                                el().key(format!("guides-dot-{}", id.0))
+                                el().key(format!("guides-dot-{}", id.number()))
                                     .size(8.0, 8.0)
                                     .radius(4.0)
                                     .fill(tok::accent(0, true))
@@ -312,7 +312,7 @@ impl Ctl<'_> {
             }
             if matches!(kind, ParamKind::Struct { .. }) && !out.is_empty() {
                 out.push(
-                    el().key(format!("divider-{}-{}", self.id.0, seg_path(&path)))
+                    el().key(format!("divider-{}-{}", self.id.number(), seg_path(&path)))
                         .w_full()
                         .h(1.0)
                         .fill(t.separator)
@@ -632,7 +632,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
         let name = instance_name(eng, rec, inst);
         let is_current = current == Some(id);
         let option = row()
-            .key(format!("instance-option-{}", id.0))
+            .key(format!("instance-option-{}", id.number()))
             .grow(1.0)
             .min_w(0.0)
             .h(STACK_ROW_H)
@@ -659,12 +659,12 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
             )
             .on_press(move |s: &mut State| switch_instance(s, id));
         list = list.child(
-            entry_row(format!("instance-row-{}", id.0), is_current)
+            entry_row(format!("instance-row-{}", id.number()), is_current)
                 .child(option)
                 .child(
                     entry_button(
                         s,
-                        format!("instance-delete-{}", id.0),
+                        format!("instance-delete-{}", id.number()),
                         "ui:remove",
                         &format!("Delete {name}"),
                     )
@@ -719,7 +719,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         _ => def.name.clone(),
     };
     let title = text(title_text.clone())
-        .key(format!("tool-header-title-{}", id.0))
+        .key(format!("tool-header-title-{}", id.number()))
         .font(type_::TITLE)
         .color(t.text)
         .min_w(0.0)
@@ -757,21 +757,21 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         title.pl(6.0)
     };
     row()
-        .key(format!("tool-header-{}", id.0))
+        .key(format!("tool-header-{}", id.number()))
         .w_full()
         .h(PANEL_HEADER_H)
         .gap(2.0)
         .center_y()
         .child(
             icon(s, &instance_icon_id(def, inst), 24.0)
-                .key(format!("tool-header-icon-{}", id.0))
+                .key(format!("tool-header-icon-{}", id.number()))
                 .transition(Transition::none()),
         )
         .child(row().grow(1.0).min_w(0.0).center_y().child(title))
         .child(
             panel_button(
                 s,
-                format!("add-instance-{}", id.0),
+                format!("add-instance-{}", id.number()),
                 "ui:add",
                 &format!("Add another {}", def.name),
             )
@@ -785,14 +785,14 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             }),
         )
         .child(
-            panel_button(s, format!("reset-{}", id.0), "ui:reset", "Reset")
+            panel_button(s, format!("reset-{}", id.number()), "ui:reset", "Reset")
                 .opacity(if is_pending { 0.38 } else { 1.0 })
                 .on_press(move |s: &mut State| reset_entry(s, id)),
         )
         .child(
             panel_button(
                 s,
-                format!("toggle-tool-{}", id.0),
+                format!("toggle-tool-{}", id.number()),
                 if inst.enabled { "ui:on" } else { "ui:off" },
                 "Enable or disable",
             )
@@ -826,7 +826,7 @@ pub(crate) fn tool_panel(
         track_h: slider_track_h(s),
         state: s,
     };
-    let mut c = col().key(format!("panel-tool-{}", id.0)).w_full();
+    let mut c = col().key(format!("panel-tool-{}", id.number())).w_full();
     if white_balance::is_white_balance(&inst.tool) {
         c = c.child(white_balance::rows(s, def, id, width));
     }
@@ -841,7 +841,7 @@ pub(crate) fn tool_panel(
             .filter(|(_, spec)| !spec.hidden)
             .map(|(n, spec)| {
                 let selected = open.as_deref() == Some(spec.key.as_str());
-                segment_button(format!("tab-{}-{}", id.0, spec.key), &spec.label, selected)
+                segment_button(format!("tab-{}-{}", id.number(), spec.key), &spec.label, selected)
                     .on_press(move |s: &mut State| {
                         pending_guides::after_settled(s, move |s| {
                             s.tabs.insert(id, n);
@@ -1201,7 +1201,7 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option
         }
     }
     fn hash_inst(h: &mut impl Hasher, inst: &Instance) {
-        inst.id.0.hash(h);
+        inst.id.number().hash(h);
         inst.tool.0.hash(h);
         inst.enabled.hash(h);
         inst.params.0.len().hash(h);
@@ -1212,7 +1212,7 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option
     }
 
     fn hash_stack_mask(h: &mut impl Hasher, m: &MaskStack) {
-        m.id.0.hash(h);
+        m.id.number().hash(h);
         m.enabled.hash(h);
         hash_f32(h, m.opacity);
         m.mask.invert.hash(h);

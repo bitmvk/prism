@@ -72,7 +72,7 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
         .and_then(|i| i.params.get::<usize>("mode"))
         .unwrap_or_default();
     let buttons = options.iter().enumerate().map(|(n, o)| {
-        let mut b = crate::segment_button(format!("wb-mode-{}-{n}", id.0), o, n == mode);
+        let mut b = crate::segment_button(format!("wb-mode-{}-{n}", id.number()), o, n == mode);
         if n != mode {
             b = b.on_press(move |s: &mut State| {
                 set_param(s, id, &[Seg::Key("mode".into())], n as f32, Quality::Final)
@@ -81,7 +81,7 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
         b
     });
     let mut rows = col().w_full().child(
-        el().key(format!("wb-mode-{}", id.0))
+        el().key(format!("wb-mode-{}", id.number()))
             .w(width)
             .h(MODE_ROW_H)
             .child(crate::segmented_control(buttons.collect())),
@@ -92,7 +92,7 @@ pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
             text(format!(
                 "This file has no as-shot white: {temperature:.0} K and tint {tint:.0} leave its colors as they are."
             ))
-            .key(format!("wb-relative-{}", id.0))
+            .key(format!("wb-relative-{}", id.number()))
             .font(type_::LABEL)
             .color(tok::theme(true).text_secondary)
             .w_full()

@@ -4,7 +4,7 @@ const MASK_ACCENTS: [usize; 5] = [1, 2, 3, 4, 0];
 
 fn mask_colour(id: InstanceId) -> Color {
     tok::accent(
-        MASK_ACCENTS[(id.0 % MASK_ACCENTS.len() as u64) as usize],
+        MASK_ACCENTS[(id.number() % MASK_ACCENTS.len() as u64) as usize],
         true,
     )
 }
@@ -166,13 +166,13 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
 
 fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
     let dot = el()
-        .key(format!("mask-dot-{}", m.id.0))
+        .key(format!("mask-dot-{}", m.id.number()))
         .absolute(size - 5.0, 0.0)
         .size(8.0, 8.0)
         .radius(4.0)
         .fill(mask_colour(m.id))
         .a11y_hidden();
-    el().key(format!("mask-thumb-icon-{}", m.id.0))
+    el().key(format!("mask-thumb-icon-{}", m.id.number()))
         .size(size, size)
         .a11y_hidden()
         .child(icon(s, &first_icon(eng, m), size))
@@ -205,7 +205,7 @@ fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize
         .child(mask_icon(s, eng, m, 20.0))
         .child(
             text(name.to_string())
-                .key(format!("mask-current-name-{}", id.0))
+                .key(format!("mask-current-name-{}", id.number()))
                 .font(type_::BODY)
                 .color(t.text)
                 .max_w(CURRENT_NAME_W)
@@ -215,7 +215,7 @@ fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize
         .on_press(tap_layers)
         .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)));
     row()
-        .key(format!("mask-thumb-{}", id.0))
+        .key(format!("mask-thumb-{}", id.number()))
         .h(THUMB)
         .radius(10.0)
         .center_y()
@@ -256,7 +256,7 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
     let t = tok::theme(true);
     let id = m.id;
     let hidden = if m.enabled { "" } else { ", hidden" };
-    el().key(format!("mask-thumb-{}", id.0))
+    el().key(format!("mask-thumb-{}", id.number()))
         .size(THUMB, THUMB)
         .radius(10.0)
         .center()
@@ -369,7 +369,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
     let drag = s.stack_drag;
     let n = m.mask.layers.len();
     let mut list = col()
-        .key(format!("panel-mask-layers-{}", id.0))
+        .key(format!("panel-mask-layers-{}", id.number()))
         .w_full()
         .gap(STACK_ROW_GAP);
     for (i, l) in m.mask.layers.iter().enumerate() {
@@ -386,14 +386,14 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         };
         let handle = reorder_handle(
             drag,
-            id,
+            crate::DragRow::Entry(id),
             i,
             n - 1,
             crate::uniform_pitches(n),
             &name,
             move |s, to| move_layer(s, i, to),
         );
-        let r = entry_row(format!("mask-layer-{}", id.0), false)
+        let r = entry_row(format!("mask-layer-{}", id.number()), false)
             .child(handle)
             .child(
                 row_main(
@@ -405,7 +405,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                     missing,
                     id,
                 )
-                .key(format!("mask-layer-open-{}", id.0))
+                .key(format!("mask-layer-open-{}", id.number()))
                 .on_press(open),
             )
             .child(toggle_button(
@@ -417,7 +417,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
             .child(
                 entry_button(
                     s,
-                    format!("mask-layer-edit-{}", id.0),
+                    format!("mask-layer-edit-{}", id.number()),
                     "ui:raw",
                     &format!("Edit {name}"),
                 )
@@ -426,13 +426,13 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
             .child(
                 entry_button(
                     s,
-                    format!("mask-layer-delete-{}", id.0),
+                    format!("mask-layer-delete-{}", id.number()),
                     "ui:close",
                     &format!("Delete {name}"),
                 )
                 .on_press(move |s: &mut State| delete_layer_now(s, id)),
             );
-        list = list.child(reorder_row(drag, id, i, n, r));
+        list = list.child(reorder_row(drag, crate::DragRow::Entry(id), i, n, r));
     }
     let add = row()
         .key("mask-add-layer")
@@ -567,7 +567,7 @@ fn pins(s: &State, lay: &StageLayout) -> El {
             .border(2.0, if on { Color::WHITE } else { mask_colour(id) })
             .a11y_hidden();
         host = host.child(
-            el().key(format!("mask-pin-{}", id.0))
+            el().key(format!("mask-pin-{}", id.number()))
                 .absolute(x - PIN_HIT * 0.5, y - PIN_HIT * 0.5)
                 .size(PIN_HIT, PIN_HIT)
                 .center()
@@ -795,7 +795,7 @@ fn switch_button(s: &State, key: String, icon_id: &str, label: &str, on: bool) -
 fn toggle_button(s: &State, id: InstanceId, enabled: bool, label: &str) -> El {
     entry_button(
         s,
-        format!("toggle-{}", id.0),
+        format!("toggle-{}", id.number()),
         if enabled { "ui:on" } else { "ui:off" },
         label,
     )
@@ -839,7 +839,7 @@ fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
     let label = format!("Invert {name}");
     switch_button(
         s,
-        format!("layer-invert-{}", id.0),
+        format!("layer-invert-{}", id.number()),
         "ui:invert",
         &label,
         l.invert,
@@ -869,12 +869,12 @@ pub(crate) fn layer_panel(
         state: s,
     };
     let header = instance_header(s, def, &l.source);
-    let mut c = col().key(format!("panel-layer-{}", id.0)).w_full().child(
+    let mut c = col().key(format!("panel-layer-{}", id.number())).w_full().child(
         row()
             .w_full()
             .gap(4.0)
             .child(el().grow(1.0).min_w(0.0).child(combine_control(
-                &format!("combine-{}", id.0),
+                &format!("combine-{}", id.number()),
                 l.combine,
                 first,
                 move |s, combine| {
@@ -1133,7 +1133,7 @@ pub(crate) fn feather_panel(
     PanelParts::new(
         header.key("mask-feather-header"),
         col()
-            .key(format!("panel-mask-feather-{}", id.0))
+            .key(format!("panel-mask-feather-{}", id.number()))
             .w_full()
             .children(ctl.tool_params(def, inst))
             .children(crate::packed_tail(s)),

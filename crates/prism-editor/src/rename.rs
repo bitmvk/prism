@@ -91,7 +91,7 @@ pub(crate) fn apply(s: &mut State) {
 pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool) -> El {
     let t = tok::theme(true);
     row()
-        .key(format!("rename-{}", id.0))
+        .key(format!("rename-{}", id.number()))
         .shrink()
         .min_w(0.0)
         .gap(6.0)

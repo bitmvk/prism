@@ -5,7 +5,7 @@ use crate::{PREVIEW_LONG_EDGE, content_key, export, guard, open_bytes};
 use crate::export::{ExportChoice, ExportLocation};
 use crate::media::Media;
 use prism_core::Engine;
-use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
+use prism_core::edit::{EditRecord, SourceId, StackEntry};
 use prism_core::engine::RenderRequest;
 use prism_core::io::EditStore;
 use prism_core::params::{BlobRef, ParamValue};
@@ -25,7 +25,6 @@ pub(crate) struct Ctx {
 pub(crate) struct Copied {
     stack: Vec<StackEntry>,
     blobs: BTreeMap<BlobRef, prism_core::tool::Blob>,
-    next_id: u64,
     pub(crate) left_out: LeftOut,
 }
 
@@ -71,20 +70,13 @@ impl Copied {
         Some(Self {
             stack,
             blobs: used,
-            next_id: rec.next_id,
             left_out,
         })
     }
 
     pub(crate) fn paste_into(&self, rec: &mut EditRecord) {
-        let base = rec.next_id;
-        let mut stack = self.stack.clone();
-        for e in &mut stack {
-            renumber(e, base);
-        }
-        rec.stack = stack;
+        rec.stack = self.stack.iter().map(|e| rec.adopt(e.clone())).collect();
         rec.blobs = self.blobs.clone();
-        rec.next_id = base + self.next_id;
     }
 }
 
@@ -141,24 +133,6 @@ fn blob_refs(e: &StackEntry, f: &mut impl FnMut(&BlobRef)) {
     }
 }
 
-fn renumber(e: &mut StackEntry, base: u64) {
-    let shift = |id: &mut InstanceId| id.0 += base;
-    match e {
-        StackEntry::Tool(i) => shift(&mut i.id),
-        StackEntry::Masked(m) => {
-            shift(&mut m.id);
-            for l in &mut m.mask.layers {
-                shift(&mut l.source.id);
-            }
-            for i in &mut m.mask.modifiers {
-                shift(&mut i.id);
-            }
-            for e in &mut m.entries {
-                renumber(e, base);
-            }
-        }
-    }
-}
 
 pub(crate) enum Done {
     Exported {
@@ -323,11 +297,11 @@ fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use prism_core::edit::{Instance, Mask, MaskLayer, MaskStack, SourceRef};
+    use prism_core::edit::{Instance, InstanceId, Mask, MaskLayer, MaskStack, SourceRef};
 
     fn instance(id: u64, tool: &str) -> Instance {
         Instance {
-            id: InstanceId(id),
+            id: InstanceId::for_test(id),
             tool: prism_core::ToolId(tool.into()),
             tool_version: 1,
             enabled: true,
@@ -338,68 +312,66 @@ mod tests {
         }
     }
 
-    fn record(next_id: u64) -> EditRecord {
-        let mut r = EditRecord::new(SourceRef {
+    fn record() -> EditRecord {
+        EditRecord::new(SourceRef {
             id: SourceId("photo-a".into()),
             content_hash: 1,
-        });
-        r.next_id = next_id;
-        r
+        })
+    }
+
+    fn allocated(rec: &mut EditRecord, tool: &str) -> Instance {
+        Instance {
+            id: rec.alloc_id(),
+            ..instance(0, tool)
+        }
     }
 
     #[test]
-    fn pasted_edits_replace_the_stack_and_are_numbered_after_the_targets_own() {
-        let mut from = record(5);
+    fn pasted_edits_replace_the_stack_and_take_fresh_ids_from_the_target() {
+        let mut from = record();
+        let exposure = allocated(&mut from, "exposure");
+        let mask_id = from.alloc_id();
+        let gradient = allocated(&mut from, "gradient");
+        let feather = allocated(&mut from, "feather");
+        let contrast = allocated(&mut from, "contrast");
         from.stack = vec![
-            StackEntry::Tool(instance(1, "exposure")),
+            StackEntry::Tool(exposure),
             StackEntry::Masked(MaskStack {
-                id: InstanceId(2),
+                id: mask_id,
                 name: None,
                 enabled: true,
                 mask: Mask {
                     layers: vec![MaskLayer {
-                        source: instance(3, "gradient"),
+                        source: gradient,
                         combine: Default::default(),
                         density: 1.0,
                         invert: false,
                     }],
-                    modifiers: vec![instance(4, "feather")],
+                    modifiers: vec![feather],
                     invert: false,
                 },
                 opacity: 1.0,
-                entries: vec![StackEntry::Tool(instance(5, "contrast"))],
+                entries: vec![StackEntry::Tool(contrast)],
             }),
         ];
-        from.next_id = 6;
-        assert!(
-            Copied::of(&record(1)).is_none(),
-            "no edits, nothing to copy"
-        );
+        assert!(Copied::of(&record()).is_none(), "no edits, nothing to copy");
         let copied = Copied::of(&from).unwrap();
 
-        let next_id_after_raw_block_ids_1_and_2 = 3;
-        let mut to = record(next_id_after_raw_block_ids_1_and_2);
-        to.stack = vec![StackEntry::Tool(instance(2, "saturation"))];
+        let mut to = record();
+        let targets_own = [to.alloc_id(), to.alloc_id()];
+        to.stack = vec![StackEntry::Tool(Instance {
+            id: targets_own[1],
+            ..instance(0, "saturation")
+        })];
         copied.paste_into(&mut to);
         let mut ids = Vec::new();
-        fn walk(e: &StackEntry, ids: &mut Vec<u64>) {
-            match e {
-                StackEntry::Tool(i) => ids.push(i.id.0),
-                StackEntry::Masked(m) => {
-                    ids.push(m.id.0);
-                    ids.extend(m.mask.layers.iter().map(|l| l.source.id.0));
-                    ids.extend(m.mask.modifiers.iter().map(|i| i.id.0));
-                    for e in &m.entries {
-                        walk(e, ids);
-                    }
-                }
-            }
-        }
-        for e in &to.stack {
-            walk(e, &mut ids);
-        }
-        assert_eq!(ids, [4, 5, 6, 7, 8]);
-        assert_eq!(to.next_id, 9, "past every id in use");
+        to.walk(|n, _| {
+            ids.push(n.id());
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        assert_eq!(ids.len(), 5, "every pasted node is in the target");
+        assert!(ids.iter().all(|id| !targets_own.contains(id)), "no pasted id reuses one of the target's");
+        assert_eq!(to.check_ids(), Ok(()), "unique and below the target's next id");
         assert_eq!(to.source.id.0, "photo-a", "the target keeps its source");
         assert_eq!(to.stack.len(), 2, "the old stack is replaced");
     }
@@ -422,7 +394,7 @@ mod tests {
         );
         let masked = |id: u64, source: Instance| {
             StackEntry::Masked(MaskStack {
-                id: InstanceId(id),
+                id: InstanceId::for_test(id),
                 name: None,
                 enabled: true,
                 mask: Mask {
@@ -439,7 +411,7 @@ mod tests {
                 entries: vec![StackEntry::Tool(instance(id + 10, "exposure"))],
             })
         };
-        let mut from = record(20);
+        let mut from = record();
         from.stack = vec![
             StackEntry::Tool(instance(1, "exposure")),
             masked(2, frozen),
@@ -475,7 +447,7 @@ mod tests {
         );
         assert_eq!(LeftOut::default().message(), None);
 
-        let mut only = record(9);
+        let mut only = record();
         only.stack = vec![masked(2, {
             let mut f = instance(3, "bitmap");
             f.params.0.insert("bitmap".into(), blob("b1"));

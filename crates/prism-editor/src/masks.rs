@@ -677,32 +677,15 @@ fn delete_mask(s: &mut State, id: InstanceId) {
     }
 }
 
-fn fresh_ids(rec: &mut EditRecord, m: &mut MaskStack) {
-    m.id = rec.alloc_id();
-    for l in &mut m.mask.layers {
-        l.source.id = rec.alloc_id();
-    }
-    for i in &mut m.mask.modifiers {
-        i.id = rec.alloc_id();
-    }
-    for e in &mut m.entries {
-        match e {
-            StackEntry::Tool(i) => i.id = rec.alloc_id(),
-            StackEntry::Masked(m) => fresh_ids(rec, m),
-        }
-    }
-}
-
 fn duplicate_mask(s: &mut State, id: InstanceId) {
     let mut copied = None;
     s.edit(Quality::Final, |rec| {
         let Some(at) = rec.stack.iter().position(|e| e.id() == id) else {
             return;
         };
-        let StackEntry::Masked(mut m) = rec.stack[at].clone() else {
+        let StackEntry::Masked(mut m) = rec.adopt(rec.stack[at].clone()) else {
             return;
         };
-        fresh_ids(rec, &mut m);
         if let Some(name) = m.name.as_deref().filter(|n| !n.trim().is_empty()) {
             let base = name.split(" copy").next().unwrap_or_default();
             m.name = Some(mask_name(rec, &format!("{base} copy")));

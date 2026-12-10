@@ -76,21 +76,14 @@ pub(crate) fn input_record(
 }
 
 pub(crate) fn with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
-    EditRecord {
-        format_version: rec.format_version,
-        source: rec.source.clone(),
-        working: rec.working,
-        raw: rec.raw.clone(),
-        stack,
-        output: OutputTarget {
-            space: rec.working.as_color_space(),
-            bit_depth: BitDepth::F16,
-            dither: false,
-            peak_nits: None,
-        },
-        blobs: rec.blobs.clone(),
-        next_id: rec.next_id,
-    }
+    let mut out = rec.with_stack(stack);
+    out.output = OutputTarget {
+        space: rec.working.as_color_space(),
+        bit_depth: BitDepth::F16,
+        dither: false,
+        peak_nits: None,
+    };
+    out
 }
 
 pub(crate) fn mask_path<'a>(
@@ -180,9 +173,9 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
 }
 
 pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
-    let Some(next_id) = s.rec.as_ref().map(|r| r.next_id) else {
+    if s.rec.is_none() {
         return;
-    };
+    }
     s.clear_pending();
     if let Some(id) = topmost(s, tool) {
         s.set_selected(Some(id));
@@ -192,16 +185,10 @@ pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
     let Some(def) = eng.registry().tool(tool) else {
         return;
     };
-    s.set_pending(Some(Instance {
-        id: InstanceId(next_id),
-        tool: def.id.clone(),
-        tool_version: def.version,
-        enabled: true,
-        params: def.default_params(),
-        opacity: 1.0,
-        blend: Blend::default(),
-        name: None,
-    }));
+    let Some(pending) = s.rec.as_mut().map(|rec| rec.instance(def)) else {
+        return;
+    };
+    s.set_pending(Some(pending));
     s.set_selected(None);
 }
 

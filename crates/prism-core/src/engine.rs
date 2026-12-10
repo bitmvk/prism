@@ -1325,15 +1325,11 @@ impl Engine {
             let Some(fp) = &def.callbacks.frame_probe else {
                 continue;
             };
-            let mut before = EditRecord::new(rec.source.clone());
-            before.working = rec.working;
+            let mut before = rec.with_stack(Vec::new());
             before.raw = Some(RawBlock {
                 demosaic: raw.demosaic.clone(),
                 tools: raw.tools[..i].to_vec(),
             });
-            before.output = rec.output.clone();
-            before.blobs = rec.blobs.clone();
-            before.next_id = rec.next_id;
             self.walk_probe(
                 walk,
                 fp,
@@ -1507,17 +1503,6 @@ impl Engine {
         )
     }
 
-    pub(crate) fn record_with_stack(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
-        let mut r = EditRecord::new(rec.source.clone());
-        r.working = rec.working;
-        r.raw = rec.raw.clone();
-        r.stack = stack;
-        r.output = rec.output.clone();
-        r.blobs = rec.blobs.clone();
-        r.next_id = rec.next_id;
-        r
-    }
-
     #[allow(
         clippy::too_many_arguments,
         reason = "private plumbing: source, stack, scale, sink"
@@ -1532,7 +1517,7 @@ impl Engine {
         base: Option<(Img, f32)>,
         mut sink: impl FnMut(&mut Exec, Region, Region, Region) -> Result<()>,
     ) -> Result<()> {
-        let prefix_rec = Self::record_with_stack(rec, prefix.to_vec());
+        let prefix_rec = rec.with_stack(prefix.to_vec());
         let req = RenderRequest::full(scale);
         let mut ex = self.executor_with_data(&prefix_rec, src, req, None, false, tool_data)?;
         ex.set_direct();

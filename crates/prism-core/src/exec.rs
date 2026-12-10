@@ -1486,7 +1486,7 @@ impl<'a> Exec<'a> {
     }
 
     fn analysis_base(&mut self, canon: &Arc<SourceImage>, scale: f32) -> Result<Img> {
-        let rec = crate::engine::Engine::record_with_stack(self.rec, Vec::new());
+        let rec = self.rec.with_stack(Vec::new());
         let mut ex = self.eng.executor_with_data(
             &rec,
             canon.clone(),

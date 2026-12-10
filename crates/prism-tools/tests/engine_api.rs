@@ -1199,7 +1199,7 @@ fn renaming_reuses_every_cached_result() {
     });
     let (before, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
     for id in [tone, source_id, adjustment_id] {
-        rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.0));
+        rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.number()));
     }
     rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into());
     let (after, stats) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();

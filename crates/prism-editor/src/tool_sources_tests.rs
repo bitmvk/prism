@@ -277,7 +277,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     rt.update(|s, _| s.export_panel = None);
     rt.frame(1.0 / 60.0);
 
-    tap(&mut rt, &format!("stack-edit-{}", id.0));
+    tap(&mut rt, &format!("stack-edit-{}", id.number()));
     assert!(has(&rt, "missing-dialog"));
     tap(&mut rt, "missing-install");
     settle(&mut rt, "installed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());

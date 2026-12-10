@@ -148,6 +148,24 @@ fn walk_level_mut<'a, B>(
     ControlFlow::Continue(())
 }
 
+pub(super) fn for_each_id_mut(entry: &mut StackEntry, f: &mut impl FnMut(&mut InstanceId)) {
+    match entry {
+        StackEntry::Tool(i) => f(&mut i.id),
+        StackEntry::Masked(m) => {
+            f(&mut m.id);
+            for l in &mut m.mask.layers {
+                f(&mut l.source.id);
+            }
+            for x in &mut m.mask.modifiers {
+                f(&mut x.id);
+            }
+            for e in &mut m.entries {
+                for_each_id_mut(e, f);
+            }
+        }
+    }
+}
+
 fn entry_mut_in(entries: &mut [StackEntry], id: InstanceId) -> Option<&mut StackEntry> {
     for e in entries {
         if e.id() == id {

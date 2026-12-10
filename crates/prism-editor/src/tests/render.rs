@@ -272,9 +272,9 @@ fn an_roi_is_never_requested_from_a_stale_fit_base() {
     );
     s.base_frame_px = (400, 600);
     assert!(s.base_is_current(None));
-    s.base_crop_view = Some(CropView::Crop(InstanceId(1)));
+    s.base_crop_view = Some(CropView::Crop(InstanceId::for_test(1)));
     assert!(!s.base_is_current(None), "a different crop view is stale");
-    assert!(s.base_is_current(Some(CropView::Crop(InstanceId(1)))));
+    assert!(s.base_is_current(Some(CropView::Crop(InstanceId::for_test(1)))));
 }
 
 #[test]

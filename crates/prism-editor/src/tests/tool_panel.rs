@@ -143,7 +143,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     let def = every_kind_tool();
     let rec = s.rec.as_ref().unwrap();
-    let inst = rec.find(InstanceId(1)).unwrap();
+    let inst = rec.find(InstanceId::for_test(1)).unwrap();
     let ctl = Ctl {
         k: &k,
         id: inst.id,
@@ -190,8 +190,8 @@ fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
 }
 
 fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
-    let id = s.selected.unwrap_or(InstanceId(0));
-    let def = if id == InstanceId(1) {
+    let id = s.selected.unwrap_or(InstanceId::for_test(0));
+    let def = if id == InstanceId::for_test(1) {
         canvas_tool("test.canvas_a", &["p1", "p2"])
     } else {
         canvas_tool("test.canvas_b", &["p1"])
@@ -215,7 +215,7 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
 
 #[test]
 fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
-    let (a, b) = (InstanceId(1), InstanceId(2));
+    let (a, b) = (InstanceId::for_test(1), InstanceId::for_test(2));
     let mut rec = EditRecord::new(SourceRef {
         id: SourceId("canvas-switch".into()),
         content_hash: 0,
@@ -262,7 +262,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     rt.frame(0.0);
 
     let (cx, cy) = rt
-        .find(&format!("on-canvas-{}", a.0))
+        .find(&format!("on-canvas-{}", a.number()))
         .expect("tool A overlay");
     let (ox, oy) = (cx - 100.0, cy - 100.0);
     let (hx, hy) = (ox + 140.0, oy + 140.0);
@@ -296,7 +296,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
 #[test]
 fn double_tap_defaults_come_from_each_param_kind() {
     use ParamValue as V;
-    let id = InstanceId(1);
+    let id = InstanceId::for_test(1);
     let key = |k: &str| Seg::Key(k.into());
     let range = |lo, hi, feather| V::Range(RangeVal { lo, hi, feather });
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
@@ -464,13 +464,13 @@ fn double_tap_defaults_come_from_each_param_kind() {
     );
     let handle = |p: Pt| [p.x * 2.0 - 100.0, p.y * 2.0 - 100.0];
     resets(
-        format!("on-canvas-{}", id.0),
+        format!("on-canvas-{}", id.number()),
         handle(point),
         &[key("point")],
         V::Point(Pt::new(50.0, 50.0)),
     );
     resets(
-        format!("on-canvas-{}", id.0),
+        format!("on-canvas-{}", id.number()),
         handle(rect.min),
         &[key("rect")],
         V::Rect(Rect::new(Pt::new(60.0, 60.0), Pt::new(90.0, 90.0))),
@@ -785,7 +785,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     };
 
     let h = element_rect(&rt, &param_key(id, &hue));
-    let disc = element_rect(&rt, &format!("p{}-shadows-disc", id.0));
+    let disc = element_rect(&rt, &format!("p{}-shadows-disc", id.number()));
     assert!(h[0] > disc[0] + disc[2], "beside the wheel: {h:?} {disc:?}");
 
     rt.update(|s, _| {
@@ -864,7 +864,7 @@ fn wheel_double_tap_resets_to_default() {
     let id = rt.state.selected.expect("color grading selected");
     rt.frame(0.0);
     let (cx, cy) = rt
-        .find(&format!("p{}-shadows-disc", id.0))
+        .find(&format!("p{}-shadows-disc", id.number()))
         .expect("shadows disc");
     let path = [Seg::Key("shadows".into())];
     let (tx, ty) = (cx + 50.0, cy - 30.0);
@@ -1030,11 +1030,11 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     let global_path = [Seg::Key("global".into())];
     let sat_path = [Seg::Key("global".into()), Seg::Comp(1)];
     let lum_path = [Seg::Key("global".into()), Seg::Comp(2)];
-    assert!(rt.find(&format!("p{}-global-disc", id.0)).is_some());
+    assert!(rt.find(&format!("p{}-global-disc", id.number())).is_some());
     assert!(rt.find(&param_key(id, &sat_path)).is_some());
     assert!(rt.find(&param_key(id, &lum_path)).is_some());
 
-    let (cx, cy) = rt.find(&format!("p{}-global-disc", id.0)).unwrap();
+    let (cx, cy) = rt.find(&format!("p{}-global-disc", id.number())).unwrap();
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 35.0, cy - 20.0);
@@ -1121,7 +1121,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
         "Constrain is off for uncoverable settings"
     );
     let key = param_key(id, &constrain);
-    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     rt.frame(0.0);
     assert!(rt.find(&key).is_some(), "Constrain switch");
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
@@ -1191,7 +1191,7 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
 
 #[test]
 fn range_drag_back_to_its_start_does_not_step_on_release() {
-    let id = InstanceId(1);
+    let id = InstanceId::for_test(1);
     let path = [Seg::Key("range".into())];
     let mut rec = record_with(id, "test.every_kind");
     rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
@@ -1240,7 +1240,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
 
 #[test]
 fn a_swipe_up_on_a_range_bar_leaves_its_value() {
-    let id = InstanceId(1);
+    let id = InstanceId::for_test(1);
     let path = [Seg::Key("range".into())];
     let mut rec = record_with(id, "test.every_kind");
     rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
@@ -1315,13 +1315,13 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     assert!(instances(&rt.state).is_empty());
     for section in ["tone", "levels"] {
         assert!(
-            rt.find(&format!("tab-{}-{section}", id.0)).is_none(),
+            rt.find(&format!("tab-{}-{section}", id.number())).is_none(),
             "no {section} tab"
         );
     }
-    assert!(rt.find(&format!("divider-{}-tone", id.0)).is_none());
+    assert!(rt.find(&format!("divider-{}-tone", id.number())).is_none());
     assert!(
-        rt.find(&format!("divider-{}-levels", id.0)).is_some(),
+        rt.find(&format!("divider-{}-levels", id.number())).is_some(),
         "thin divider before the Levels section"
     );
     for k in [
@@ -1335,11 +1335,11 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         "levels.white_point",
     ] {
         assert!(
-            rt.find(&format!("p{}-{k}", id.0)).is_some(),
+            rt.find(&format!("p{}-{k}", id.number())).is_some(),
             "Tone's list must mount {k}"
         );
     }
-    assert!(rt.find(&format!("p{}-presence.texture", id.0)).is_none());
+    assert!(rt.find(&format!("p{}-presence.texture", id.number())).is_none());
 
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     rt.update(|s, _| {
@@ -1358,7 +1358,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Tone's exposure changed the preview");
 
-    let exp_key = format!("p{}-tone.exposure", id.0);
+    let exp_key = format!("p{}-tone.exposure", id.number());
     let exp_rect = rt
         .elements()
         .into_iter()
@@ -1397,7 +1397,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
         "presence.saturation",
     ] {
         assert!(
-            rt.find(&format!("p{}-{k}", pid.0)).is_some(),
+            rt.find(&format!("p{}-{k}", pid.number())).is_some(),
             "Presence's list must mount {k}"
         );
     }
@@ -1428,7 +1428,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
 #[test]
 fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
-    let id = InstanceId(1);
+    let id = InstanceId::for_test(1);
     let fp = [Seg::Key("float".into())];
     let mut rec = record_with(id, "test.every_kind");
     rec.find_mut(id).unwrap().params = Params::default()
@@ -1548,7 +1548,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
 #[test]
 fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     use ParamValue as V;
-    let id = InstanceId(1);
+    let id = InstanceId::for_test(1);
     let key = |k: &str| Seg::Key(k.into());
     let range = |lo, hi, feather| V::Range(RangeVal { lo, hi, feather });
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
@@ -2071,14 +2071,14 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         ],
     );
     let eng = engine_with(vec![custom]);
-    let cid = InstanceId(9);
+    let cid = InstanceId::for_test(9);
     let rec = record_with(cid, "test.custom_curves");
     let app_spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -2111,7 +2111,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
             "HSL swatch {i} visible"
         );
     }
-    let band_name_key = format!("band-name-{}-bands", id.0);
+    let band_name_key = format!("band-name-{}-bands", id.number());
     let name_text = |rt: &Runtime<State>| {
         rt.elements()
             .into_iter()
@@ -2186,14 +2186,14 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         }],
     );
     let eng = engine_with(vec![custom]);
-    let cid = InstanceId(10);
+    let cid = InstanceId::for_test(10);
     let rec = record_with(cid, "test.custom_bands");
     let app_spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(10), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(10), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -2229,7 +2229,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         vec![spec_curve("long", "WWWWW"), spec_curve("short", "RGB")],
     );
     let eng = engine_with(vec![custom]);
-    let cid = InstanceId(9);
+    let cid = InstanceId::for_test(9);
     let mut rec = record_with(cid, "test.wide_curve_tabs");
     rec.find_mut(cid).unwrap().params = Params::default()
         .with(
@@ -2244,7 +2244,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -2312,7 +2312,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     };
     let custom = test_tool("test.mixed_bands", vec![list]);
     let eng = engine_with(vec![custom]);
-    let cid = InstanceId(9);
+    let cid = InstanceId::for_test(9);
     let mut rec = record_with(cid, "test.mixed_bands");
     let item = |hue: f32, enabled: bool| {
         ParamValue::Struct(std::collections::BTreeMap::from([
@@ -2330,7 +2330,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(9), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -2695,7 +2695,7 @@ fn constrain_switch_appears_only_in_geometry_section() {
         "Crop & Rotate has no Constrain crop switch"
     );
 
-    tap(&mut rt, &format!("tab-{}-geometry", id.0));
+    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     rt.frame(1.0 / 60.0);
     assert!(
         rt.find(&toggle_key).is_some(),
@@ -2871,14 +2871,14 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
         ],
     );
     let eng = engine_with(vec![custom]);
-    let cid = InstanceId(11);
+    let cid = InstanceId::for_test(11);
     let rec = record_with(cid, "test.hidden_ui");
     let app_spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
             let eng = s.engine.as_ref().unwrap();
-            tool_panel(s, eng, InstanceId(11), &k, 350.0, cx.env().scale).whole()
+            tool_panel(s, eng, InstanceId::for_test(11), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
         poll: None,
@@ -3062,7 +3062,7 @@ fn plain_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             let PanelView::Tool(id) = panel_view(&rt.state) else {
                 panic!("{tool}: {:?}", panel_view(&rt.state));
             };
-            let content = format!("panel-tool-{}", id.0);
+            let content = format!("panel-tool-{}", id.number());
             let keys = slider_keys(&rt.state, id);
             let fits = panel_fits(&rt, &content, &keys, cap);
             assert_eq!(fits, tool != "builtin.tone", "{size:?}: {tool}");

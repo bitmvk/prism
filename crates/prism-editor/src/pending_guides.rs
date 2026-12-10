@@ -152,7 +152,7 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
     let t = tok::theme(true);
     Some(
         row()
-            .key(format!("guides-done-{}", id.0))
+            .key(format!("guides-done-{}", id.number()))
             .w_full()
             .h(DONE_H)
             .center()
