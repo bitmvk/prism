@@ -685,7 +685,7 @@ pub(crate) fn toggle(
         } else {
             1.0
         };
-        set_param(s, id, &Field::param(toggle_path.clone()), next, Quality::Final);
+        set_param(s, id, Field::param(toggle_path.clone()), next, Quality::Final);
     })
 }
 

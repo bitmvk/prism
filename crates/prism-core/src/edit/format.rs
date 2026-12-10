@@ -169,7 +169,7 @@ pub struct SavedRecord(Form);
 
 #[derive(Clone, Debug)]
 enum Form {
-    Current(EditRecord),
+    Current(Box<EditRecord>),
     Json(Value),
 }
 
@@ -183,12 +183,12 @@ impl SavedRecord {
     }
 
     pub fn current(rec: EditRecord) -> Self {
-        Self(Form::Current(rec))
+        Self(Form::Current(Box::new(rec)))
     }
 
     pub(crate) fn into_current(self, registry: &Registry) -> Result<EditRecord, RecordError> {
         let mut json = match self.0 {
-            Form::Current(rec) => return Ok(rec),
+            Form::Current(rec) => return Ok(*rec),
             Form::Json(json) => json,
         };
         let saved = json

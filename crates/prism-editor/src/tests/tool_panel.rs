@@ -792,7 +792,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         set_param(
             s,
             id,
-            &Field::from("shadows").comp(1),
+            Field::from("shadows").comp(1),
             0.4,
             Quality::Final,
         )
@@ -843,7 +843,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         set_param(
             s,
             id,
-            &Field::from("shadows").comp(1),
+            Field::from("shadows").comp(1),
             0.0,
             Quality::Final,
         )
