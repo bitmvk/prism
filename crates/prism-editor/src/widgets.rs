@@ -3428,6 +3428,10 @@ pub(crate) fn aspect_picker(
         .child(grid)
 }
 
+fn group_key(parent: Option<&ParamPath>) -> String {
+    parent.map(ToString::to_string).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3446,8 +3450,4 @@ mod tests {
         }
         assert_eq!(RangeHandleDrag::from_drag_data(f32::NAN), None, "NaN marks a touch on a neighbouring label line");
     }
-}
-
-fn group_key(parent: Option<&ParamPath>) -> String {
-    parent.map(ToString::to_string).unwrap_or_default()
 }

@@ -811,7 +811,7 @@ impl Engine {
                 return None;
             }
             for (k, v) in inst.params.iter() {
-                match def.params.iter().find(|p| &p.key == k) {
+                match def.params.iter().find(|p| p.key == k) {
                     None => issues.push(err(Some(inst.id), format!("unknown param `{k}`"))),
                     Some(p) if !p.kind.accepts(v) => issues.push(err(
                         Some(inst.id),

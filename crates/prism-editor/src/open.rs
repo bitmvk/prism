@@ -328,23 +328,18 @@ fn bail_if_superseded(gens: &AtomicU64, open_gen: u64) -> Result<(), OpenErr> {
 
 fn publish_embedded_preview_unless_edited(
     eng: &Engine,
-    bytes: &Arc<Vec<u8>>,
+    source: &MemorySource,
     store: &dyn EditStore,
-    key: &SourceId,
     gens: &AtomicU64,
     open_gen: u64,
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
 ) {
-    let saved = store.load(key).ok().flatten().and_then(|s| eng.admit(s).ok());
+    let saved = store.load(&source.id).ok().flatten().and_then(|s| eng.admit(s).ok());
     if saved.as_ref().is_some_and(|r| !r.stack.is_empty()) {
         return;
     }
-    let preview_src = MemorySource {
-        id: key.clone(),
-        bytes: bytes.clone(),
-    };
-    let Ok(Some((size, rgba))) = Engine::embedded_preview(&preview_src) else {
+    let Ok(Some((size, rgba))) = Engine::embedded_preview(source) else {
         return;
     };
     if gens.load(Ordering::SeqCst) != open_gen {
@@ -396,9 +391,11 @@ pub(crate) fn open_photo_with(
     bail_if_superseded(gens, open_gen)?;
     publish_embedded_preview_unless_edited(
         eng,
-        &bytes,
+        &MemorySource {
+            id: key.clone(),
+            bytes: bytes.clone(),
+        },
         store,
-        &key,
         gens,
         open_gen,
         embedded_slot,
