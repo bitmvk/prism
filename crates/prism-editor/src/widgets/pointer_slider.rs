@@ -1,4 +1,4 @@
-use super::{SliderTrack, snap_slider};
+use super::{SliderScale, SliderTrack};
 use crate::value_entry::{self, Units, ValueField};
 use crate::{Field, Quality, State, current_scalar, param_key, set_param};
 use prism_core::edit::InstanceId;
@@ -37,34 +37,14 @@ pub(crate) struct Slider<'a> {
     pub(crate) pick: Option<El>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Scale {
-    lo: f32,
-    hi: f32,
-    step: f32,
-}
-
-impl Scale {
-    fn new((lo, hi): (f32, f32), step: f32) -> Self {
-        let hi = if hi > lo { hi } else { lo + 1.0 };
-        Self { lo, hi, step }
-    }
-
-    fn span(self) -> f32 {
-        self.hi - self.lo
-    }
-
-    fn frac(self, v: f32) -> f32 {
-        ((v - self.lo) / self.span()).clamp(0.0, 1.0)
-    }
-
+impl SliderScale {
     fn knob_centre(self, v: f32, track_w: f32) -> f32 {
         KNOB_D * 0.5 + self.frac(v) * travel(track_w)
     }
 
     fn value_at(self, x: f32, track_w: f32) -> f32 {
         let frac = (x - KNOB_D * 0.5) / travel(track_w);
-        snap_slider(self.lo + frac * self.span(), self.lo, self.hi, self.step)
+        self.snap(self.lo + frac * self.span())
     }
 
     fn nudge_step(self) -> f32 {
@@ -82,7 +62,7 @@ impl Scale {
         } else {
             along.signum() * self.nudge_step()
         };
-        snap_slider(v + delta, self.lo, self.hi, self.step)
+        self.snap(v + delta)
     }
 }
 
@@ -131,12 +111,11 @@ pub(crate) fn slider(sl: Slider) -> El {
         track,
         pick,
     } = sl;
-    let scale = Scale::new(range, step);
-    let shown = value.clamp(scale.lo, scale.hi);
-    let default = default.clamp(scale.lo, scale.hi);
-    let modified = (shown - default).abs() > scale.span() * 1e-4;
-    let bipolar =
-        default > scale.lo + scale.span() * 1e-4 && default < scale.hi - scale.span() * 1e-4;
+    let scale = SliderScale::new(range, step);
+    let modified = scale.differs(value, default);
+    let bipolar = scale.is_bipolar(default);
+    let shown = scale.clamp(value);
+    let default = scale.clamp(default);
     let track_w = width.max(KNOB_D * 4.0);
     let key = param_key(id, path);
 
@@ -268,17 +247,12 @@ pub(crate) fn slider(sl: Slider) -> El {
         })
         .on_step(move |s: &mut State, delta: i32, _tx| {
             let now = current_scalar(s, id, &step_path).unwrap_or(shown);
-            let next = snap_slider(
-                now + delta as f32 * scale.nudge_step(),
-                scale.lo,
-                scale.hi,
-                scale.step,
-            );
+            let next = scale.snap(now + delta as f32 * scale.nudge_step());
             set_param(s, id, &step_path, next, Quality::Final);
         })
         .on_set_value(move |s: &mut State, target: f64, _tx| {
             if target.is_finite() {
-                let next = snap_slider(target as f32, scale.lo, scale.hi, scale.step);
+                let next = scale.snap(target as f32);
                 set_param(s, id, &set_path, next, Quality::Final);
             }
         });
@@ -349,7 +323,7 @@ mod tests {
 
     #[test]
     fn a_press_on_the_track_lands_on_the_value_under_the_pointer() {
-        let sc = Scale::new((-100.0, 100.0), 1.0);
+        let sc = SliderScale::new((-100.0, 100.0), 1.0);
         let w = 200.0;
         assert_eq!(sc.value_at(KNOB_D * 0.5, w), -100.0);
         assert_eq!(sc.value_at(w - KNOB_D * 0.5, w), 100.0);
@@ -359,7 +333,7 @@ mod tests {
 
     #[test]
     fn a_wheel_notch_moves_one_step_and_a_trackpad_moves_by_distance() {
-        let sc = Scale::new((0.0, 100.0), 1.0);
+        let sc = SliderScale::new((0.0, 100.0), 1.0);
         let notch = |dy: f32, precise: bool| WheelEvent::new(0.0, dy).precise(precise);
         assert_eq!(sc.nudged(50.0, &notch(40.0, false), 200.0), 51.0);
         assert_eq!(sc.nudged(50.0, &notch(-40.0, false), 200.0), 49.0);
@@ -369,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_continuous_range_nudges_by_a_hundredth() {
-        let sc = Scale::new((-5.0, 5.0), 0.0);
+        let sc = SliderScale::new((-5.0, 5.0), 0.0);
         assert!((sc.nudge_step() - 0.1).abs() < 1e-6);
     }
 }

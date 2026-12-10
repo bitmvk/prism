@@ -215,13 +215,51 @@ pub(crate) fn grip_shape([w, h]: [f32; 2], color: Color) -> Shape {
     s
 }
 
-fn snap_slider(target: f32, lo: f32, hi: f32, step: f32) -> f32 {
-    let clamped = target.clamp(lo, hi);
-    if step > 0.0 && step.is_finite() {
-        let n = ((clamped - lo) / step).round();
-        (lo + n * step).clamp(lo, hi)
-    } else {
-        clamped
+const SLIDER_SAME_VALUE_FRACTION: f32 = 1e-4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SliderScale {
+    pub(crate) lo: f32,
+    pub(crate) hi: f32,
+    pub(crate) step: f32,
+}
+
+impl SliderScale {
+    pub(crate) fn new((lo, hi): (f32, f32), step: f32) -> Self {
+        let hi = if hi > lo { hi } else { lo + 1.0 };
+        Self { lo, hi, step }
+    }
+
+    pub(crate) fn span(self) -> f32 {
+        self.hi - self.lo
+    }
+
+    pub(crate) fn clamp(self, v: f32) -> f32 {
+        v.clamp(self.lo, self.hi)
+    }
+
+    pub(crate) fn frac(self, v: f32) -> f32 {
+        ((v - self.lo) / self.span()).clamp(0.0, 1.0)
+    }
+
+    pub(crate) fn snap(self, target: f32) -> f32 {
+        let clamped = self.clamp(target);
+        if self.step > 0.0 && self.step.is_finite() {
+            let n = ((clamped - self.lo) / self.step).round();
+            self.clamp(self.lo + n * self.step)
+        } else {
+            clamped
+        }
+    }
+
+    pub(crate) fn differs(self, a: f32, b: f32) -> bool {
+        (self.clamp(a) - self.clamp(b)).abs() > self.span() * SLIDER_SAME_VALUE_FRACTION
+    }
+
+    pub(crate) fn is_bipolar(self, default: f32) -> bool {
+        let margin = self.span() * SLIDER_SAME_VALUE_FRACTION;
+        let default = self.clamp(default);
+        default > self.lo + margin && default < self.hi - margin
     }
 }
 
@@ -402,16 +440,11 @@ pub(crate) fn slider_with_track(
         }
     };
     let overhang = (SLIDER_HIT_H - track_h) * 0.5;
-    let (lo, hi) = if range.1 > range.0 {
-        range
-    } else {
-        (range.0, range.0 + 1.0)
-    };
-    let span = hi - lo;
-    let clamped = value.clamp(lo, hi);
-    let default_clamped = default.clamp(lo, hi);
-    let frac = ((clamped - lo) / span).clamp(0.0, 1.0);
-    let default_frac = ((default_clamped - lo) / span).clamp(0.0, 1.0);
+    let scale = SliderScale::new(range, step);
+    let (lo, hi, span) = (scale.lo, scale.hi, scale.span());
+    let clamped = scale.clamp(value);
+    let frac = scale.frac(value);
+    let default_frac = scale.frac(default);
     let w = if width.is_finite() {
         width.max(SLIDER_KNOB_D)
     } else {
@@ -421,8 +454,8 @@ pub(crate) fn slider_with_track(
     let knob_x = frac * travel;
     let knob_cx = knob_x + SLIDER_KNOB_D * 0.5;
     let def_cx = default_frac * travel + SLIDER_KNOB_D * 0.5;
-    let bipolar = default_clamped > lo + span * 1e-4 && default_clamped < hi - span * 1e-4;
-    let modified = (clamped - default_clamped).abs() > span * 1e-4;
+    let bipolar = scale.is_bipolar(default);
+    let modified = scale.differs(value, default);
     let (fill_x, fill_w) = if bipolar {
         (knob_cx.min(def_cx), (knob_cx - def_cx).abs())
     } else {
@@ -563,7 +596,7 @@ pub(crate) fn slider_with_track(
                     s.drag_moved.insert(key.clone());
                     let travel = (d.w - SLIDER_KNOB_D).max(1.0);
                     let dx = if d.direction() == Direction::Rtl { -dx } else { dx };
-                    let next = snap_slider(d.data + (dx / travel) * span, lo, hi, step);
+                    let next = scale.snap(d.data + (dx / travel) * span);
                     tx.instant();
                     set_param(s, id, &drag_path, next, Quality::Interactive);
                 }
@@ -609,14 +642,14 @@ pub(crate) fn slider_with_track(
                     }
                     let travel = (d.w - SLIDER_KNOB_D).max(1.0);
                     let dx = if d.direction() == Direction::Rtl { -dx } else { dx };
-                    let next = snap_slider(start + (dx / travel) * span, lo, hi, step);
+                    let next = scale.snap(start + (dx / travel) * span);
                     set_param(s, id, &drag_path, next, Quality::Final);
                 }
             }
         })
         .on_step(move |s: &mut State, delta: i32, _tx| {
             let cur = current_scalar(s, id, &step_path).unwrap_or(clamped);
-            let next = snap_slider(cur + delta as f32 * kbd_step, lo, hi, step);
+            let next = scale.snap(cur + delta as f32 * kbd_step);
             set_param(s, id, &step_path, next, Quality::Final);
         })
         .on_step_limit(move |s: &mut State, to_max: bool, _tx| {
@@ -625,7 +658,7 @@ pub(crate) fn slider_with_track(
         })
         .on_set_value(move |s: &mut State, target: f64, _tx| {
             if target.is_finite() {
-                let next = snap_slider(target as f32, lo, hi, step);
+                let next = scale.snap(target as f32);
                 set_param(s, id, &set_path, next, Quality::Final);
             }
         });
