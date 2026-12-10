@@ -293,7 +293,7 @@ pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
             .invalid(!valid)
             .on_edit(|s: &mut State| s.export_edge.get_or_insert_default())
             .on_submit(move |s: &mut State, _| commit_edge(s, apply));
-        dialog_field(input, valid)
+        dialog_field(crate::Look::of(s), input, valid)
     });
     let error = error.map(|e| {
         text(e)
@@ -397,7 +397,6 @@ pub(crate) fn amount_key(a: Amount) -> &'static str {
 pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     let p = s.export_panel.as_ref()?;
     let t = tok::theme(true);
-    let heic = s.lib.media.heic_supported();
     let scrim = el()
         .key("export-scrim")
         .absolute(0.0, 0.0)
@@ -429,79 +428,21 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
                     close(s);
                 }),
         );
-    let ext = p.choice.format.extension();
-    let name = text_input(&s.export_name, TextStyle::new(17.0, 500.0))
-        .key("export-name-field")
-        .single_line()
-        .label("File name")
-        .placeholder("photo".to_string(), t.text_secondary)
-        .color(t.text)
-        .grow(1.0)
-        .on_edit(|s: &mut State| &mut s.export_name)
-        .on_submit(|s: &mut State, _| export(s));
-    let name = col()
-        .key("export-name")
-        .w_full()
-        .gap(6.0)
-        .py(8.0)
-        .child(text("File name").font(type_::TITLE).color(t.text))
-        .child(dialog_field(
-            row()
-                .w_full()
-                .center_y()
-                .gap(4.0)
-                .child(name)
-                .child(text(format!(".{ext}")).font(type_::BODY).color(t.text_secondary)),
-            true,
-        ))
-        .child(
-            text(format!(
-                "Saved to {}. A name already there gets a number added.",
-                s.settings.export_location.label()
-            ))
-            .key("export-destination")
-            .font(type_::LABEL)
-            .color(t.text_secondary)
-            .wrap(),
-        );
+    let Form {
+        options,
+        name,
+        footer,
+    } = form(s, p);
     let body = col()
         .key("export-options")
         .w_full()
         .shrink()
         .min_h(0.0)
-        .children(options(s, &p.choice, heic, "export", apply_panel))
+        .children(options)
         .child(name)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-    let missing = missing(s);
-    let warned = p.warned && missing > 0;
-    let why = match blocked(s) {
-        Some(b) => Some(("export-blocked", b.to_string())),
-        None => warned.then(|| ("export-missing", missing_text(missing))),
-    };
-    let go = dialog_button("export-go", if warned { "Export anyway" } else { "Export" }, true);
-    let go = match blocked(s) {
-        Some(_) => go.disabled(true).opacity(0.38),
-        None => go.on_press(export),
-    };
-    let footer = row()
-        .w_full()
-        .pt(8.0)
-        .gap(8.0)
-        .center_y()
-        .children(why.map(|(key, w)| {
-            text(w)
-                .key(key)
-                .font(type_::LABEL)
-                .color(t.text_secondary)
-                .role("status")
-                .wrap()
-                .grow(1.0)
-                .shrink()
-        }))
-        .child(el().grow(1.0))
-        .child(go);
     let card = takes_presses(col())
         .key("export-panel")
         .role("dialog")
@@ -538,6 +479,102 @@ pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
                 }),
         );
     Some([scrim, layer])
+}
+
+struct Form {
+    options: Vec<El>,
+    name: El,
+    footer: El,
+}
+
+fn form(s: &State, p: &Panel) -> Form {
+    let t = tok::theme(true);
+    let heic = s.lib.media.heic_supported();
+    let ext = p.choice.format.extension();
+    let name = text_input(&s.export_name, TextStyle::new(17.0, 500.0))
+        .key("export-name-field")
+        .single_line()
+        .label("File name")
+        .placeholder("photo".to_string(), t.text_secondary)
+        .color(t.text)
+        .grow(1.0)
+        .on_edit(|s: &mut State| &mut s.export_name)
+        .on_submit(|s: &mut State, _| export(s));
+    let name = col()
+        .key("export-name")
+        .w_full()
+        .gap(6.0)
+        .py(8.0)
+        .child(text("File name").font(type_::TITLE).color(t.text))
+        .child(dialog_field(crate::Look::of(s),
+            row()
+                .w_full()
+                .center_y()
+                .gap(4.0)
+                .child(name)
+                .child(text(format!(".{ext}")).font(type_::BODY).color(t.text_secondary)),
+            true,
+        ))
+        .child(
+            text(format!(
+                "Saved to {}. A name already there gets a number added.",
+                s.settings.export_location.label()
+            ))
+            .key("export-destination")
+            .font(type_::LABEL)
+            .color(t.text_secondary)
+            .wrap(),
+        );
+    let missing = missing(s);
+    let warned = p.warned && missing > 0;
+    let why = match blocked(s) {
+        Some(b) => Some(("export-blocked", b.to_string())),
+        None => warned.then(|| ("export-missing", missing_text(missing))),
+    };
+    let go = dialog_button(crate::Look::of(s), "export-go", if warned { "Export anyway" } else { "Export" }, true);
+    let go = match blocked(s) {
+        Some(_) => go.disabled(true).opacity(0.38),
+        None => go.on_press(export),
+    };
+    let footer = row()
+        .w_full()
+        .pt(8.0)
+        .gap(8.0)
+        .center_y()
+        .children(why.map(|(key, w)| {
+            text(w)
+                .key(key)
+                .font(type_::LABEL)
+                .color(t.text_secondary)
+                .role("status")
+                .wrap()
+                .grow(1.0)
+                .shrink()
+        }))
+        .child(el().grow(1.0))
+        .child(go);
+    Form {
+        options: options(s, &p.choice, heic, "export", apply_panel),
+        name,
+        footer,
+    }
+}
+
+pub(crate) fn sidebar(s: &State) -> Option<El> {
+    let p = s.export_panel.as_ref()?;
+    let Form {
+        options,
+        name,
+        footer,
+    } = form(s, p);
+    Some(
+        col()
+            .key("export-options")
+            .w_full()
+            .children(options)
+            .child(name)
+            .child(footer),
+    )
 }
 
 #[cfg(test)]

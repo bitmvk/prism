@@ -763,7 +763,7 @@ pub(crate) fn popup(s: &State) -> Option<[El; 2]> {
     }
 }
 
-fn card(key: &str, title: String, body: El) -> [El; 2] {
+fn card(look: crate::Look, key: &str, title: String, body: El) -> [El; 2] {
     let t = tok::theme(true);
     let card = crate::takes_presses(col())
         .key(key.to_string())
@@ -796,7 +796,7 @@ fn card(key: &str, title: String, body: El) -> [El; 2] {
                     stick_bottom: false,
                 }),
         );
-    crate::modal_layers(key, 0.45, card, [0.0; 2])
+    crate::modal_layers(look, key, 0.45, card, [0.0; 2])
 }
 
 fn note(s: &str) -> El {
@@ -889,7 +889,7 @@ fn models_menu(s: &State, id: InstanceId) -> Option<[El; 2]> {
     let body = col().w_full().gap(8.0).child(list).child(note(
         "More models can be downloaded in the Library's Settings.",
     ));
-    Some(card("ai-models-menu", "Model".into(), body))
+    Some(card(crate::Look::of(s), "ai-models-menu", "Model".into(), body))
 }
 
 fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
@@ -914,7 +914,7 @@ fn model_menu(s: &State, layer: InstanceId, model: &str) -> Option<[El; 2]> {
         .has_popup(rune::HasPopup::Dialog)
         .on_press(move |s: &mut State| s.ai.popup = Some(Popup::InferOn(layer, owned.clone())));
     let body = col().w_full().gap(2.0).child(make_default).child(infer_on);
-    Some(card("ai-model-menu", m.manifest.name.clone(), body))
+    Some(card(crate::Look::of(s), "ai-model-menu", m.manifest.name.clone(), body))
 }
 
 fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
@@ -979,6 +979,7 @@ fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
         "Tried top to bottom: when one fails, the next is used.",
     ));
     Some(card(
+        crate::Look::of(s),
         "ai-targets",
         format!("{} · infer on", m.manifest.name),
         body,
@@ -1016,7 +1017,7 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
         sections.push(crate::segmented_control(buttons));
     }
     let body = col().w_full().gap(4.0).px(4.0).children(sections);
-    Some(card("ai-dialog", "Mask settings".into(), body))
+    Some(card(crate::Look::of(s), "ai-dialog", "Mask settings".into(), body))
 }
 
 fn model_picker(s: &State, id: InstanceId) -> El {
@@ -1124,7 +1125,7 @@ pub(crate) fn layer_status(s: &State, id: InstanceId) -> El {
         );
     }
     let make =
-        crate::value_entry::dialog_button(&format!("ai-make-{}", id.0), "Make mask", true).w_full();
+        crate::value_entry::dialog_button(crate::Look::of(s), &format!("ai-make-{}", id.0), "Make mask", true).w_full();
     let make = if s.bakes.running.contains_key(&id) {
         make.disabled(true).opacity(0.45)
     } else {
@@ -1199,13 +1200,13 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
         card = card.child(crate::bakes::progress_bar("ai-run-progress".into(), p));
     }
     card = card.child(
-        crate::value_entry::dialog_button("ai-run-cancel", "Cancel", false).on_press(
+        crate::value_entry::dialog_button(crate::Look::of(s), "ai-run-cancel", "Cancel", false).on_press(
             |s: &mut State| {
                 cancel_run(s);
             },
         ),
     );
-    Some(crate::modal_layers("ai-run", 0.55, card, [0.0; 2]))
+    Some(crate::modal_layers(crate::Look::of(s), "ai-run", 0.55, card, [0.0; 2]))
 }
 
 #[cfg(test)]

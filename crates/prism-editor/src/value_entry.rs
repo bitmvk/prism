@@ -1,9 +1,15 @@
-use crate::{Quality, Seg, State, current_value, set_at, set_param, split_path};
+use crate::{Look, Quality, Seg, State, current_value, set_at, set_param, split_path};
 use prism_core::ParamError;
 use prism_core::edit::InstanceId;
 use prism_core::params::Unit;
 use rune::tok::{self, TextStyle, type_};
-use rune::{Color, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
+use rune::{
+    Align, Color, El, InputMode, Key, KeyEvent, ScrollSpec, Side, TextEdit, col, el, row, text,
+    text_input,
+};
+
+const INLINE_W: f32 = 76.0;
+const INLINE_H: f32 = 22.0;
 
 pub(crate) const DANGER: Color = Color {
     r: 0.90,
@@ -86,10 +92,126 @@ pub(crate) fn open(s: &mut State, field: ValueField, now: f64) {
     s.value_text = edit;
     s.value_entry = Some(field);
     s.value_entry_opened_secs = now;
+    s.value_entry_inline = None;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Inline {
+    was: f32,
+    step: f32,
+}
+
+pub(crate) fn open_inline(s: &mut State, field: ValueField, step: f32, now: f64) {
+    let was = crate::current_scalar(s, field.id, &field.path);
+    open(s, field, now);
+    s.value_entry_inline = was.map(|was| Inline { was, step });
+}
+
+fn cancel_inline(s: &mut State) {
+    if let (Some(f), Some(Inline { was, .. })) = (s.value_entry.clone(), s.value_entry_inline)
+        && crate::current_scalar(s, f.id, &f.path) != Some(was)
+    {
+        set_param(s, f.id, &f.path, was, Quality::Final);
+    }
+    close(s);
+}
+
+fn apply_or_close(s: &mut State) {
+    let valid = s
+        .value_entry
+        .as_ref()
+        .is_some_and(|f| check(s, f, &s.value_text.text).is_ok());
+    if valid {
+        apply(s);
+    } else {
+        close(s);
+    }
+}
+
+fn step(s: &mut State, notches: f32) {
+    let (Some(f), Some(inline)) = (s.value_entry.clone(), s.value_entry_inline) else {
+        return;
+    };
+    let Some(now) = check(s, &f, &s.value_text.text)
+        .ok()
+        .or_else(|| crate::current_scalar(s, f.id, &f.path))
+    else {
+        return;
+    };
+    let next = (now + notches * inline.step).clamp(f.range.0, f.range.1);
+    set_param(s, f.id, &f.path, next, Quality::Final);
+    let shown = crate::current_scalar(s, f.id, &f.path).unwrap_or(next);
+    let mut edit = TextEdit::new(f.units.number(shown));
+    edit.anchor = 0;
+    edit.focus = edit.text.len();
+    s.value_text = edit;
+}
+
+fn inline_key(s: &mut State, ev: &KeyEvent) -> bool {
+    if s.value_entry.is_none() {
+        return false;
+    }
+    let times = if ev.mods.shift { 10.0 } else { 1.0 };
+    match ev.key {
+        Key::Up => step(s, times),
+        Key::Down => step(s, -times),
+        Key::Escape => cancel_inline(s),
+        _ => return false,
+    }
+    true
+}
+
+pub(crate) fn inline(s: &State) -> Option<El> {
+    let f = s.value_entry.as_ref().filter(|_| s.value_entry_inline.is_some())?;
+    let t = tok::theme(true);
+    let result = check(s, f, &s.value_text.text);
+    let valid = result.is_ok();
+    let input = text_input(&s.value_text, TextStyle::new(12.5, 500.0))
+        .key("value-entry-field")
+        .single_line()
+        .input_mode(keyboard_for(f))
+        .label(format!("{} value", f.label))
+        .color(t.text)
+        .w_full()
+        .invalid(!valid)
+        .on_edit(|s: &mut State| &mut s.value_text)
+        .on_submit(|s: &mut State, _| apply(s))
+        .on_input_key(|s: &mut State, ev: &KeyEvent, _: &mut rune::Tx| inline_key(s, ev));
+    let anchor = format!("{}-value", crate::param_key(f.id, &f.path));
+    let help = match result {
+        Ok(_) => format!(
+            "{} to {}{} · ↑/↓ to step, Shift for ×10",
+            f.units.number(f.range.0),
+            f.units.number(f.range.1),
+            f.units.suffix()
+        ),
+        Err(msg) => msg,
+    };
+    Some(
+        row()
+            .key("value-entry-inline")
+            .role("dialog")
+            .label(format!("Enter {}", f.label))
+            .w(INLINE_W)
+            .h(INLINE_H)
+            .px(6.0)
+            .center_y()
+            .radius(4.0)
+            .fill(t.bg)
+            .border(
+                1.0,
+                if valid { tok::accent(0, true) } else { DANGER },
+            )
+            .help(help)
+            .child(input)
+            .anchored(anchor, Side::Bottom, Align::End, -INLINE_H + 1.0)
+            .modal_tx(true, |s: &mut State, _tx| apply_or_close(s)),
+    )
 }
 
 pub(crate) fn close(s: &mut State) {
     s.value_entry = None;
+    s.value_entry_inline = None;
     s.value_text = TextEdit::default();
 }
 
@@ -178,40 +300,48 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     }
 }
 
-pub(crate) fn dialog_button(key: &str, label: &str, primary: bool) -> El {
+pub(crate) fn dialog_button(look: Look, key: &str, label: &str, primary: bool) -> El {
     let t = tok::theme(true);
+    let (h, radius, min_w, font) = if look.pointer() {
+        (30.0, 6.0, 80.0, TextStyle::new(13.0, 600.0))
+    } else {
+        (48.0, 24.0, 88.0, TextStyle::new(15.0, 600.0))
+    };
     el().key(key.to_string())
-        .min_w(88.0)
-        .h(48.0)
-        .px(16.0)
-        .radius(24.0)
+        .min_w(min_w)
+        .h(h)
+        .px(if look.pointer() { 14.0 } else { 16.0 })
+        .radius(radius)
         .center()
         .role("button")
         .label(label.to_string())
         .fill(if primary {
             tok::accent(0, true)
+        } else if look.pointer() {
+            Color::WHITE.alpha(0.08)
         } else {
             Color::TRANSPARENT
         })
         .hover(t.hover)
         .press(t.press)
-        .press_scale(0.96)
+        .press_scale(if look.pointer() { 1.0 } else { 0.96 })
         .child(
             text(label.to_string())
-                .font(TextStyle::new(15.0, 600.0))
+                .font(font)
                 .color(if primary { Color::WHITE } else { t.text })
                 .a11y_hidden(),
         )
 }
 
-pub(crate) fn dialog_field(input: El, valid: bool) -> El {
+pub(crate) fn dialog_field(look: Look, input: El, valid: bool) -> El {
     let t = tok::theme(true);
+    let (h, radius) = if look.pointer() { (32.0, 6.0) } else { (48.0, 10.0) };
     row()
         .w_full()
-        .h(48.0)
-        .px(12.0)
+        .h(h)
+        .px(if look.pointer() { 10.0 } else { 12.0 })
         .center_y()
-        .radius(10.0)
+        .radius(radius)
         .fill(t.bg)
         .border(1.0, if valid { t.card_border } else { DANGER })
         .child(input)
@@ -238,7 +368,7 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .invalid(!valid)
         .on_edit(|s: &mut State| &mut s.value_text)
         .on_submit(|s: &mut State, _| apply(s));
-    let field = dialog_field(input, valid);
+    let field = dialog_field(crate::Look::of(s), input, valid);
     let error = match &result {
         Err(msg) => text(msg.clone())
             .key("value-entry-error")
@@ -248,8 +378,8 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
             .wrap(),
         Ok(_) => el().key("value-entry-error-space").h(16.0).a11y_hidden(),
     };
-    let cancel = dialog_button("value-entry-cancel", "Cancel", false).on_press(close);
-    let ok = dialog_button("value-entry-ok", "OK", true).default_button();
+    let cancel = dialog_button(crate::Look::of(s), "value-entry-cancel", "Cancel", false).on_press(close);
+    let ok = dialog_button(crate::Look::of(s), "value-entry-ok", "OK", true).default_button();
     let ok = if valid {
         ok.on_press(apply)
     } else {
@@ -263,7 +393,7 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         field,
         error,
     ];
-    let card = dialog_card(
+    let card = dialog_card(crate::Look::of(s),
         "value-entry-dialog",
         format!("Enter {}", f.label),
         &f.label,
@@ -273,7 +403,7 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     .modal_tx(true, |s: &mut State, tx| {
         close_unless_within_opening_double_tap(s, tx.clock())
     });
-    Some(crate::modal_layers("value-entry", 0.55, card, avoid))
+    Some(crate::modal_layers(crate::Look::of(s), "value-entry", 0.55, card, avoid))
 }
 
 fn keyboard_for(f: &ValueField) -> InputMode {
@@ -293,6 +423,7 @@ fn close_unless_within_opening_double_tap(s: &mut State, now: f64) {
 }
 
 pub(crate) fn dialog_card(
+    look: Look,
     key: &str,
     label: String,
     title: &str,
@@ -300,24 +431,29 @@ pub(crate) fn dialog_card(
     buttons: Vec<El>,
 ) -> El {
     let t = tok::theme(true);
+    let pointer = look.pointer();
     crate::takes_presses(col())
         .key(key.to_string())
         .role("dialog")
         .label(label)
         .w_full()
-        .max_w(360.0)
+        .max_w(if pointer { 440.0 } else { 360.0 })
         .shrink()
         .min_h(0.0)
         .px(20.0)
-        .py(16.0)
-        .gap(12.0)
-        .radius(20.0)
+        .py(if pointer { 18.0 } else { 16.0 })
+        .gap(if pointer { 14.0 } else { 12.0 })
+        .radius(if pointer { 10.0 } else { 20.0 })
         .fill(t.card)
         .border(1.0, t.card_border)
         .child(
             text(title.to_string())
                 .key(format!("{key}-title"))
-                .font(type_::TITLE)
+                .font(if pointer {
+                    TextStyle::new(15.0, 600.0)
+                } else {
+                    type_::TITLE
+                })
                 .color(t.text)
                 .nowrap(),
         )

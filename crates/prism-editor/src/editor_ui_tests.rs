@@ -172,6 +172,7 @@ fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
     for (open, card) in [("mask-new", "mask-picker"), ("mask-actions", "mask-menu")] {
         tap(&mut rt, open);
         settled(&mut rt);
+        crate::tests::come_to_rest(&mut rt, card);
         let r = element_rect(&rt, card);
         let before = photo_state(&rt);
         for (x, y) in [
@@ -1561,14 +1562,18 @@ fn in_mask_mode_the_photo_fits_between_the_header_and_the_tool_row() {
 }
 
 #[test]
-fn the_desktop_layout_turns_off_the_phone_only_interactions() {
-    let mut rt = opened();
+fn the_desktop_layout_swaps_the_phone_chrome_for_side_panels_and_pointer_controls() {
+    let mut rt = opened_at((1440.0, 900.0));
     settled(&mut rt);
     assert!(has(&rt, "stack"), "the phone shows the Stack cell");
     rt.update(|s, _| crate::editor::set_layout(s, Layout::Desktop));
     rt.frame(1.0);
     settled(&mut rt);
     assert!(!has(&rt, "stack"), "no Stack cell");
+    assert!(
+        has(&rt, "desk-left") && has(&rt, "desk-right"),
+        "both side panels"
+    );
 
     let p = element_rect(&rt, "preview");
     let (cx, cy) = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
@@ -1583,24 +1588,14 @@ fn the_desktop_layout_turns_off_the_phone_only_interactions() {
     tap_photo(&mut rt);
     assert!(!rt.state.chrome_hidden, "a tap hides nothing");
 
-    tap(&mut rt, "tool-builtin.tone");
+    tap(&mut rt, "desk-add-builtin.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("Tone opens")
     };
     assert!(rt.state.stage_anim.is_none());
-    rt.state.last_layout_window_h.set(300.0);
-    assert!(
-        panel_height(&rt.state, PanelView::Tool(id)) > 100.0,
-        "no cap at a third of the window"
-    );
-    rt.state.last_layout_window_h.set(0.0);
-
     tap_photo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "a tap leaves the panel");
-    pull_header(&mut rt, &[40.0, 120.0, 200.0]);
-    settled(&mut rt);
-    assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "no swipe closes it");
 
     let stack = rt.state.rec.as_ref().unwrap().stack.clone();
     rt.frame(1.0);
@@ -1617,8 +1612,16 @@ fn the_desktop_layout_turns_off_the_phone_only_interactions() {
     let path = [Seg::Key("tone".into()), Seg::Key("contrast".into())];
     let key = param_key(id, &path);
     let before = current_scalar(&rt.state, id, &path);
-    finger_drag(&mut rt, &key, 20.0, &THUMB_SWIPE_UP);
-    assert_ne!(current_scalar(&rt.state, id, &path), before, "the value follows");
+    let track = element_rect(&rt, &key);
+    let y = track[1] + track[3] * 0.5;
+    rt.pointer_down(track[0] + track[2] * 0.9, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(track[0] + track[2] * 0.9, y);
+    settled(&mut rt);
+    assert!(
+        current_scalar(&rt.state, id, &path) > before,
+        "a click lands the value under the pointer"
+    );
 }
 
 #[test]

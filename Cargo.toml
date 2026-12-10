@@ -20,8 +20,8 @@ regex = "1"
 pollster = "0.4"
 thiserror = "2"
 base64 = "0.22"
-rune = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
 
 [profile.dev]
 debug = "line-tables-only"
@@ -37,11 +37,8 @@ codegen-units = 4
 strip = true
 
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
-sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
-naga = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "a6438fb7aeaa59d10546c8283aa96d1e49ed4a01" }

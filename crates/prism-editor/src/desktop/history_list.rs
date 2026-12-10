@@ -1,0 +1,65 @@
+use super::*;
+
+pub(super) fn list(s: &State) -> El {
+    let t = tok::theme(true);
+    let (done, undone) = history::labels(s);
+    let jumps = !history::gesture_live(s) && !s.history.in_gesture() && s.guides_pending.is_none();
+    let current = done.len();
+    let item = |key: String, label: String, at: usize, step: Option<(Dir, usize)>| {
+        let is_current = at == current;
+        let mut r = row()
+            .key(key)
+            .w_full()
+            .h(ROW_H)
+            .px(8.0)
+            .center_y()
+            .radius(5.0)
+            .fill(if is_current {
+                selected_fill()
+            } else {
+                Color::TRANSPARENT
+            })
+            .role("button")
+            .label(label.clone())
+            .child(
+                text(label)
+                    .font(ROW_FONT)
+                    .color(if at > current {
+                        t.text_secondary.alpha(0.6)
+                    } else {
+                        t.text
+                    })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate()
+                    .a11y_hidden(),
+            );
+        if let Some((dir, steps)) = step.filter(|&(_, n)| jumps && n > 0) {
+            r = r
+                .hover(hover_fill())
+                .on_press(move |s: &mut State, tx: &mut Tx| history::jump(s, dir, steps, tx));
+        }
+        r
+    };
+    let undo_to = |at: usize| Some((Dir::Undo, current - at));
+    let mut c = col().key("desk-history-list").w_full().gap(1.0).child(item(
+        "desk-history-0".into(),
+        "Opened".into(),
+        0,
+        undo_to(0),
+    ));
+    for (i, label) in done.into_iter().enumerate() {
+        let at = i + 1;
+        c = c.child(item(format!("desk-history-{at}"), label, at, undo_to(at)));
+    }
+    for (j, label) in undone.into_iter().enumerate() {
+        let at = current + j + 1;
+        c = c.child(item(
+            format!("desk-history-{at}"),
+            label,
+            at,
+            Some((Dir::Redo, j + 1)),
+        ));
+    }
+    c
+}

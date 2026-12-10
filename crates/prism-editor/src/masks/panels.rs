@@ -865,7 +865,7 @@ pub(crate) fn layer_panel(
         id,
         width,
         scale,
-        track_h: crate::slider_track_h(s),
+        fit: crate::slider_fit(s),
         state: s,
     };
     let header = instance_header(s, def, &l.source);
@@ -925,7 +925,7 @@ pub(crate) fn layer_panel(
                     width,
                     widgets::SliderTrack::Standard,
                     None,
-                    ctl.track_h,
+                    ctl.fit,
                 )
             }
             _ => ctl.value(&spec.label, &spec.kind, &value, path),
@@ -938,7 +938,7 @@ pub(crate) fn layer_panel(
         l.density,
         1.0,
         width,
-        ctl.track_h,
+        ctl.fit,
     ));
     PanelParts::new(header, c.children(crate::packed_tail(s)))
 }
@@ -1127,7 +1127,7 @@ pub(crate) fn feather_panel(
         id,
         width,
         scale,
-        track_h: crate::slider_track_h(s),
+        fit: crate::slider_fit(s),
         state: s,
     };
     PanelParts::new(
@@ -1155,7 +1155,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let close = move |s: &mut State| set_menu(s, None);
     let top = rec.stack.iter().any(|e| e.id() == id);
     let mut items = vec![
-        menu_item(s, "mask-rename", "ui:edit", "Rename").on_press_tx(move |s: &mut State, tx| {
+        menu_item(s, "mask-rename", "ui:edit", "Rename").on_press(move |s: &mut State, tx: &mut Tx| {
             close(s);
             let now = tx.clock().max(s.clock);
             crate::rename::open(s, id, now);
@@ -1315,17 +1315,17 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                 .gap(8.0)
                 .justify_end()
                 .child(
-                    value_entry::dialog_button("first-layer-cancel", "Cancel", false).on_press(
+                    value_entry::dialog_button(crate::Look::of(s), "first-layer-cancel", "Cancel", false).on_press(
                         |s: &mut State| {
                             cancel_first_layer_dialog(s);
                         },
                     ),
                 )
                 .child(
-                    value_entry::dialog_button("first-layer-ok", "OK", true)
+                    value_entry::dialog_button(crate::Look::of(s), "first-layer-ok", "OK", true)
                         .default_button()
                         .on_press(confirm_first_layer),
                 ),
         );
-    Some(crate::modal_layers("first-layer", 0.55, card, [0.0; 2]))
+    Some(crate::modal_layers(crate::Look::of(s), "first-layer", 0.55, card, [0.0; 2]))
 }

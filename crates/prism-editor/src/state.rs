@@ -13,6 +13,15 @@ pub enum Layout {
     Desktop,
 }
 
+impl Layout {
+    pub(crate) fn window_size(self) -> (f32, f32) {
+        match self {
+            Layout::Phone => (390.0, 844.0),
+            Layout::Desktop => (1440.0, 900.0),
+        }
+    }
+}
+
 pub trait Shell: 'static {
     const LAYOUT: Layout;
     fn media() -> Arc<dyn media::Media>;
@@ -184,6 +193,7 @@ pub struct State {
     pub(crate) matrix_last_tap: Option<MatrixTap>,
     pub(crate) value_entry_opened_secs: f64,
     pub(crate) value_entry: Option<value_entry::ValueField>,
+    pub(crate) value_entry_inline: Option<value_entry::Inline>,
     pub(crate) value_text: TextEdit,
     pub(crate) rename: Option<rename::Rename>,
     pub(crate) rename_text: TextEdit,
@@ -219,6 +229,12 @@ pub struct State {
     pub(crate) layout: Layout,
     pub(crate) expanded: HashSet<String>,
     pub(crate) photo_histogram: RefCell<Option<CachedHistogram>>,
+    pub(crate) pointer_nudge: Option<widgets::pointer_slider::Nudge>,
+    pub(crate) sides: desktop::Sides,
+    pub(crate) scope: desktop::scopes::ScopeView,
+    pub(crate) scopes: RefCell<Option<desktop::scopes::Scopes>>,
+    pub(crate) clip_overlay: RefCell<Option<desktop::scopes::ClipOverlay>>,
+    pub(crate) popup_request: Option<rune::PopupMenuRequest>,
 }
 
 impl State {
@@ -402,6 +418,7 @@ impl State {
             matrix_last_tap: None,
             value_entry_opened_secs: 0.0,
             value_entry: None,
+            value_entry_inline: None,
             value_text: TextEdit::default(),
             rename: None,
             rename_text: TextEdit::default(),
@@ -437,6 +454,12 @@ impl State {
             layout: Layout::Phone,
             expanded: HashSet::new(),
             photo_histogram: RefCell::new(None),
+            pointer_nudge: None,
+            sides: desktop::Sides::default(),
+            scope: desktop::scopes::ScopeView::default(),
+            scopes: RefCell::new(None),
+            clip_overlay: RefCell::new(None),
+            popup_request: None,
         };
         if no_storage {
             s.show_toast(

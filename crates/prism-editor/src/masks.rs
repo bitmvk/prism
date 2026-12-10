@@ -447,7 +447,7 @@ fn apply_change(s: &mut State, change: LayerChange) {
         select_mask(s, mask);
     }
     match current(s) {
-        Some(m) if m.mask.layers.iter().all(|l| l.source.id == id) => {
+        Some(m) if s.phone() && m.mask.layers.iter().all(|l| l.source.id == id) => {
             delete_mask(s, m.id);
             s.show_toast("Last layer deleted \u{2014} mask removed", ToastKind::Info);
         }
@@ -532,6 +532,22 @@ fn new_layer(rec: &mut EditRecord, def: &ToolDef, combine: Combine) -> MaskLayer
         density: 1.0,
         invert: false,
     }
+}
+
+pub(crate) fn create_empty_mask(s: &mut State) -> Option<InstanceId> {
+    if s.open_in_flight || s.rec.is_none() {
+        return None;
+    }
+    let mut added = None;
+    s.edit(Quality::Final, |rec| {
+        let idx = Place::Stack.insert_index(rec);
+        let m = rec.mask_stack("", Mask::default());
+        added = Some(m.id);
+        rec.stack.insert(idx, StackEntry::Masked(m));
+    });
+    close_panels_of_mode(s);
+    select_mask(s, added);
+    added
 }
 
 fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)> {
@@ -620,11 +636,11 @@ fn delete_layer_now(s: &mut State, id: InstanceId) {
     }
 }
 
-fn feather_of(m: &MaskStack) -> Option<&Instance> {
+pub(crate) fn feather_of(m: &MaskStack) -> Option<&Instance> {
     m.mask.modifiers.iter().find(|i| i.tool.0 == FEATHER_TOOL)
 }
 
-fn open_feather(s: &mut State, mask: InstanceId) {
+pub(crate) fn open_feather(s: &mut State, mask: InstanceId) {
     if s.masks.open_mask() != Some(mask) {
         return;
     }
@@ -887,6 +903,19 @@ pub(crate) fn layers_open(s: &State) -> bool {
 
 pub(crate) fn covers_tools(s: &State) -> bool {
     layers_open(s) || matches!(crate::panel_view(s), PanelView::Layer(_))
+}
+
+pub(crate) fn feather_open(s: &State) -> bool {
+    s.masks.view.as_ref().is_some_and(|v| v.feather)
+}
+
+pub(crate) fn choose_type(s: &mut State, picker: Picker, key: &str) {
+    let Some(v) = &mut s.masks.view else { return };
+    v.picker = Some(picker);
+    match AI_LAYER_TYPES.iter().find(|t| t.key == key) {
+        Some(ty) => pick_ai(s, *ty),
+        None => pick(s, &ToolId::new(key)),
+    }
 }
 
 fn pick(s: &mut State, tool: &ToolId) {
@@ -1475,7 +1504,7 @@ fn hash_debug(h: &mut DefaultHasher, v: &impl std::fmt::Debug) {
     let _ = std::fmt::write(&mut Feed(h), format_args!("{v:?}"));
 }
 
-fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &MaskStack> {
+pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &MaskStack> {
     rec.stack.iter().filter_map(|e| match e {
         StackEntry::Masked(m) => Some(m),
         StackEntry::Tool(_) => None,

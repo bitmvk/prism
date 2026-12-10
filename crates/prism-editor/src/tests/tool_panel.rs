@@ -148,7 +148,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         id: inst.id,
         width: 330.0,
         scale: 1.0,
-        track_h: widgets::SLIDER_TRACK_H,
+        fit: widgets::SliderFit::TOUCH,
         state: s,
     };
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));

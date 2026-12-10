@@ -83,6 +83,21 @@ pub(crate) const UI_ICONS: &[(&str, &str)] = &[
     ("pin", include_str!("../assets/ui/pin.svg")),
     ("pin-off", include_str!("../assets/ui/pin-off.svg")),
     ("info", include_str!("../assets/ui/info.svg")),
+    (
+        "chevron-right",
+        include_str!("../assets/ui/chevron-right.svg"),
+    ),
+    ("adjust", include_str!("../assets/ui/sliders-horizontal.svg")),
+    ("search", include_str!("../assets/ui/search.svg")),
+    ("image", include_str!("../assets/ui/image.svg")),
+    ("history", include_str!("../assets/ui/clock.svg")),
+    ("folder", include_str!("../assets/ui/folder.svg")),
+    ("panel-left", include_str!("../assets/ui/panel-left.svg")),
+    ("panel-right", include_str!("../assets/ui/panel-right.svg")),
+    (
+        "compare",
+        include_str!("../assets/ui/square-split-horizontal.svg"),
+    ),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -470,7 +485,34 @@ pub(crate) const ERROR_RED: Color = Color {
     a: 1.0,
 };
 
-pub(crate) fn modal_layers(key: &str, scrim_alpha: f32, card: El, avoid: [f32; 2]) -> [El; 2] {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Touch,
+    Pointer,
+}
+
+impl Look {
+    pub(crate) fn of(s: &State) -> Self {
+        if s.phone() { Self::Touch } else { Self::Pointer }
+    }
+
+    pub(crate) fn pointer(self) -> bool {
+        self == Self::Pointer
+    }
+}
+
+pub(crate) fn modal_layers(
+    look: Look,
+    key: &str,
+    scrim_alpha: f32,
+    card: El,
+    avoid: [f32; 2],
+) -> [El; 2] {
+    let scrim_alpha = if look.pointer() {
+        scrim_alpha.min(DESK_SCRIM)
+    } else {
+        scrim_alpha
+    };
     let scrim = el()
         .key(format!("{key}-scrim"))
         .absolute(0.0, 0.0)
@@ -492,6 +534,8 @@ pub(crate) fn modal_layers(key: &str, scrim_alpha: f32, card: El, avoid: [f32; 2
         .child(el().grow(1.0).a11y_hidden());
     [scrim, layer]
 }
+
+const DESK_SCRIM: f32 = 0.3;
 
 pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
@@ -582,6 +626,9 @@ pub(crate) fn rows_below_panel(s: &State) -> f32 {
 }
 
 pub(crate) fn panel_room(s: &State) -> f32 {
+    if !s.phone() {
+        return f32::INFINITY;
+    }
     panel_height(s, panel_view(s)) - PANEL_HEADER_H - PANEL_PAD_B
 }
 

@@ -85,7 +85,9 @@ fn runtime() -> Runtime<State> {
 }
 
 fn runtime_at(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = App::new(phone_app()).headless_runtime(size, Env::new(true, 3.0));
+    let mut rt = App::new(phone_app())
+        .on_popup_menu(desktop::on_popup_menu)
+        .headless_runtime(size, Env::new(true, 3.0));
     rt.state.lib.screen = library_ui::Screen::Editor;
     rt
 }
@@ -197,10 +199,23 @@ pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
     reveal_in(rt, "export-options", key, 0.0);
     reveal_in(rt, "settings-body", key, 80.0);
     reveal_in(rt, "settings-dialog-body", key, 0.0);
+    come_to_rest(rt, key);
     let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
+}
+
+pub(super) fn come_to_rest(rt: &mut Runtime<State>, key: &str) {
+    let mut last = rt.find(key);
+    for _ in 0..240 {
+        rt.frame(1.0 / 60.0);
+        let now = rt.find(key);
+        if now == last {
+            return;
+        }
+        last = now;
+    }
 }
 
 pub(super) fn toggle_stack(rt: &mut Runtime<State>) {
@@ -673,7 +688,7 @@ pub(super) fn texts(rt: &Runtime<State>) -> Vec<String> {
         .collect()
 }
 
-fn type_value(rt: &mut Runtime<State>, input: &str) {
+pub(super) fn type_value(rt: &mut Runtime<State>, input: &str) {
     let input = input.to_string();
     rt.update(move |s, _| s.value_text = TextEdit::new(input));
     rt.frame(1.0 / 60.0);

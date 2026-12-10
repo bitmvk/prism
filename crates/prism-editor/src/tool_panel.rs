@@ -72,7 +72,7 @@ pub(crate) struct Ctl<'a> {
     pub(crate) id: InstanceId,
     pub(crate) width: f32,
     pub(crate) scale: f32,
-    pub(crate) track_h: f32,
+    pub(crate) fit: widgets::SliderFit,
     pub(crate) state: &'a State,
 }
 
@@ -350,7 +350,7 @@ impl Ctl<'_> {
                 *unit,
                 self.width,
                 self.eyedropper(label, kind, &path, eyedropper::Size::Label),
-                self.track_h,
+                self.fit,
             ),
             (K::Int { default, min, max }, V::Int(x)) => widgets::slider(
                 id,
@@ -362,7 +362,7 @@ impl Ctl<'_> {
                 1.0,
                 Unit::None,
                 self.width,
-                self.track_h,
+                self.fit,
             ),
             (K::Bool { .. }, V::Bool(b)) => {
                 if path == constrain_path() {
@@ -419,11 +419,11 @@ impl Ctl<'_> {
             }
             (K::Range { default, .. }, V::Range(r)) => {
                 let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Label);
-                widgets::range(id, &path, label, *r, *default, self.width, pick)
+                widgets::range(id, &path, label, *r, *default, self.width, pick, self.fit)
             }
-            (K::Wheel { default }, V::Wheel(w)) => {
-                widgets::wheel(id, &path, label, *w, *default, self.width, self.scale)
-            }
+            (K::Wheel { default }, V::Wheel(w)) => widgets::wheel(
+                id, &path, label, *w, *default, self.width, self.scale, self.fit,
+            ),
             (K::Curve { default, periodic }, V::Curve(c)) => widgets::curve(
                 self.state, id, &path, label, c, default, *periodic, self.width, self.scale,
             ),
@@ -701,7 +701,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers("instance-menu", 0.45, card, [0.0; 2]))
+    Some(modal_layers(crate::Look::of(s), "instance-menu", 0.45, card, [0.0; 2]))
 }
 
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
@@ -823,7 +823,7 @@ pub(crate) fn tool_panel(
         id,
         width,
         scale,
-        track_h: slider_track_h(s),
+        fit: slider_fit(s),
         state: s,
     };
     let mut c = col().key(format!("panel-tool-{}", id.0)).w_full();
@@ -1082,8 +1082,20 @@ pub(crate) fn shown_kinds(def: &ToolDef) -> Vec<&ParamKind> {
 }
 
 pub(crate) fn packed_rows(s: &State) -> Option<(Rows, f32)> {
+    if !s.phone() {
+        return None;
+    }
     let rows = panel_rows(s, panel_view(s))?;
     Some((rows, rows.track_h(panel_room(s))))
+}
+
+pub(crate) fn slider_fit(s: &State) -> widgets::SliderFit {
+    if !s.phone() {
+        return widgets::SliderFit::Pointer;
+    }
+    widgets::SliderFit::Touch {
+        track_h: slider_track_h(s),
+    }
 }
 
 pub(crate) fn slider_track_h(s: &State) -> f32 {

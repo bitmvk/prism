@@ -22,6 +22,8 @@ use prism_core::io::{EditStore, IoError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+pub(crate) mod desk;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {
     Library,
@@ -625,6 +627,7 @@ pub(crate) struct LibraryUi {
     copy_batches: u64,
     pub(crate) picker: Picker,
     thumbs: Thumbs,
+    pub(crate) desk: desk::Desk,
     pub(crate) scale: std::cell::Cell<f32>,
     flight: Option<Flight>,
     scroll_y: Rc<std::cell::Cell<f32>>,
@@ -677,6 +680,7 @@ impl LibraryUi {
             copy_batches: 0,
             picker: Picker::default(),
             thumbs: Thumbs::default(),
+            desk: desk::Desk::default(),
             scale: std::cell::Cell::new(1.0),
             flight: None,
             scroll_y: Rc::default(),
@@ -861,6 +865,7 @@ impl LibraryUi {
         self.library.set_waker(waker.clone());
         self.missing_check.set_waker(waker.clone());
         self.copying.set_waker(waker.clone());
+        self.desk.set_waker(waker.clone());
         self.batch_jobs.set_waker(waker.clone());
         self.aspect_jobs.set_waker(waker.clone());
         self.picker.loading.set_waker(waker.clone());
@@ -2116,6 +2121,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= land_checks(s, clock, tx);
     changed |= land_writes(s);
+    if !s.phone() {
+        changed |= desk::poll(s);
+    }
     for (_, r) in s.lib.copying.take_done() {
         match r {
             Ok(picked) if s.lib.screen == Screen::Picker => {
@@ -2383,7 +2391,7 @@ fn grid<S: 'static>(
 }
 
 fn accent_button(key: &str, label: &str) -> El {
-    value_entry::dialog_button(key, label, true)
+    value_entry::dialog_button(crate::Look::Touch, key, label, true)
 }
 
 pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
@@ -2491,8 +2499,13 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
         stack = stack.child(toast);
     }
     let stack = out_body.child(stack);
-    let mut out = page(area, top_bar(bar), stack);
+    page(area, top_bar(bar), stack).children(confirm_layers(s, area))
+}
+
+fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
+    let lib = &s.lib;
     let n = lib.selection.len();
+    let mut out = Vec::new();
     if lib.confirm_delete {
         let card = dialog(
             "delete-dialog",
@@ -2504,7 +2517,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             |s: &mut State| s.lib.confirm_delete = false,
             delete_selected,
         );
-        out = out.children(modal_layers("delete", 0.55, card, [area[0], area[2]]));
+        out.extend(modal_layers(crate::Look::of(s), "delete", 0.55, card, [area[0], area[2]]));
     } else if lib.confirm_reset {
         let card = dialog(
             "reset-dialog",
@@ -2516,7 +2529,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             |s: &mut State| s.lib.confirm_reset = false,
             reset_selected,
         );
-        out = out.children(modal_layers("reset", 0.55, card, [area[0], area[2]]));
+        out.extend(modal_layers(crate::Look::of(s), "reset", 0.55, card, [area[0], area[2]]));
     } else if let Some(k) = lib.confirm_paste {
         let card = dialog(
             "paste-dialog",
@@ -2528,7 +2541,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             |s: &mut State| s.lib.confirm_paste = None,
             |s: &mut State| start_batch(s, BatchKind::Paste),
         );
-        out = out.children(modal_layers("paste", 0.55, card, [area[0], area[2]]));
+        out.extend(modal_layers(crate::Look::of(s), "paste", 0.55, card, [area[0], area[2]]));
     } else if let Some(k) = lib.confirm_export {
         let card = dialog(
             "export-missing-dialog",
@@ -2540,7 +2553,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             |s: &mut State| s.lib.confirm_export = None,
             |s: &mut State| start_batch(s, BatchKind::Export),
         );
-        out = out.children(modal_layers("export-missing", 0.55, card, [area[0], area[2]]));
+        out.extend(modal_layers(crate::Look::of(s), "export-missing", 0.55, card, [area[0], area[2]]));
     }
     out
 }
@@ -2881,9 +2894,9 @@ fn dialog(
                 .w_full()
                 .gap(8.0)
                 .justify_end()
-                .child(value_entry::dialog_button(cancel_key, "Cancel", false).on_press(on_cancel))
+                .child(value_entry::dialog_button(crate::Look::Touch, cancel_key, "Cancel", false).on_press(on_cancel))
                 .child(
-                    value_entry::dialog_button(ok_key, ok, true)
+                    value_entry::dialog_button(crate::Look::Touch, ok_key, ok, true)
                         .default_button()
                         .on_press(on_ok),
                 ),
@@ -3001,7 +3014,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             .grow(1.0),
         )
         .children((n > 0).then(|| {
-            value_entry::dialog_button("picker-clear", "Clear", false).on_press(|s: &mut State| {
+            value_entry::dialog_button(crate::Look::of(s), "picker-clear", "Clear", false).on_press(|s: &mut State| {
                 s.lib.picker.selected.clear();
                 s.lib.picker.copied.clear();
             })
@@ -3119,7 +3132,7 @@ fn access_card(s: &State) -> El {
             s.lib.media.request_access();
         }))
         .children(asked.then(|| {
-            value_entry::dialog_button("picker-settings", "Open settings", false).on_press(
+            value_entry::dialog_button(crate::Look::of(s), "picker-settings", "Open settings", false).on_press(
                 |s: &mut State| {
                     if !s.lib.media.open_app_settings() {
                         s.show_toast("Can't open the settings", ToastKind::Error);
@@ -3179,7 +3192,7 @@ fn partial_access_banner() -> El {
                 .grow(1.0),
         )
         .child(
-            value_entry::dialog_button("picker-allow-more", "Allow more", false)
+            value_entry::dialog_button(crate::Look::Touch, "picker-allow-more", "Allow more", false)
                 .on_press(|s: &mut State| s.lib.media.request_access()),
         )
 }
@@ -3280,7 +3293,7 @@ fn albums_sheet(s: &State) -> El {
                 )
                 .a11y_hidden(),
         )
-        .on_press_tx(pick_files);
+        .on_press(pick_files);
     col()
         .w_full()
         .child(
@@ -3447,7 +3460,7 @@ fn filter_sheet(s: &State) -> El {
                 )
                 .child(spacer())
                 .child(
-                    value_entry::dialog_button("filter-reset", "Reset", false).on_press(
+                    value_entry::dialog_button(crate::Look::of(s), "filter-reset", "Reset", false).on_press(
                         |s: &mut State| {
                             s.lib.picker.filter = Filter::default();
                             s.lib.refilter();

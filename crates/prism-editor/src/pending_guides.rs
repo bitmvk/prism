@@ -242,21 +242,21 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                 .justify_end()
                 .flex_wrap()
                 .child(
-                    value_entry::dialog_button("guides-leave-cancel", "Cancel", false).on_press(
+                    value_entry::dialog_button(crate::Look::of(s), "guides-leave-cancel", "Cancel", false).on_press(
                         |s: &mut State| {
                             cancel_dialog(s);
                         },
                     ),
                 )
                 .child(
-                    value_entry::dialog_button("guides-leave-discard", "Discard", false)
+                    value_entry::dialog_button(crate::Look::of(s), "guides-leave-discard", "Discard", false)
                         .on_press(|s: &mut State| answer(s, false)),
                 )
                 .child(
-                    value_entry::dialog_button("guides-leave-apply", "Apply", true)
+                    value_entry::dialog_button(crate::Look::of(s), "guides-leave-apply", "Apply", true)
                         .default_button()
                         .on_press(|s: &mut State| answer(s, true)),
                 ),
         );
-    Some(modal_layers("guides-leave", 0.55, card, [0.0; 2]))
+    Some(modal_layers(crate::Look::of(s), "guides-leave", 0.55, card, [0.0; 2]))
 }

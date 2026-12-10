@@ -12,6 +12,10 @@ name = "prism_editor"
 name = "prism-phone"
 path = "src/bin/prism-phone.rs"
 
+[[bin]]
+name = "prism-desktop"
+path = "src/bin/prism-desktop.rs"
+
 [dependencies]
 prism-core = { path = "../prism-core" }
 prism-tools = { path = "../prism-tools" }
@@ -25,6 +29,9 @@ image.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rune = { workspace = true, features = ["native-file-dialog"] }
 
 [dev-dependencies]
 prism-core = { path = "../prism-core", features = ["test-util"] }

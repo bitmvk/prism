@@ -64,9 +64,13 @@ fn setup(s: &mut State, waker: Waker) {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     s.lib.scale.set(cx.env().scale.max(0.5));
     match s.lib.screen {
+        library_ui::Screen::Library if !s.phone() => {
+            return library_ui::desk::view(s, cx.safe_area());
+        }
         library_ui::Screen::Library => return library_ui::library_view(s, cx.safe_area()),
         library_ui::Screen::Picker => return library_ui::picker_view(s, cx.safe_area()),
         library_ui::Screen::Settings => return settings_ui::view(s, cx.safe_area()),
+        library_ui::Screen::Editor if !s.phone() => return desktop::view(s, cx),
         library_ui::Screen::Editor => {}
     }
     let t = tok::theme(true);
@@ -171,7 +175,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     body
 }
 
-fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let desk_editor = !s.phone() && s.lib.screen == library_ui::Screen::Editor;
+    if desk_editor && desktop::on_key(s, ev, tx) {
+        return true;
+    }
+    if !s.phone()
+        && s.lib.screen == library_ui::Screen::Library
+        && library_ui::desk::on_key(s, ev, tx)
+    {
+        return true;
+    }
     if ev.key != Key::Escape {
         return false;
     }
@@ -186,7 +200,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
             || eyedropper::disarm(s)
             || std::mem::take(&mut s.guide_armed)
             || back_from_guided(s)
-            || masks::back(s))
+            || masks::back(s)
+            || (desk_editor && desktop::close_on_escape(s)))
     {
         s.pending_chrome_toggle = None;
         s.photo_last_tap = None;
@@ -196,7 +211,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
 }
 
 pub fn app<S: Shell>() -> rune::App<State> {
-    rune::App::new(app_spec::<S>()).compositor(PhotoCompositor::default())
+    rune::App::new(app_spec::<S>())
+        .compositor(PhotoCompositor::default())
+        .on_popup_menu(desktop::on_popup_menu)
 }
 
 pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
@@ -204,14 +221,15 @@ pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
         setup: Some(setup),
         poll: Some(poll),
         on_key: Some(on_key),
-        scenes: &[("photo", scene_photo)],
-        ..AppSpec::new("Prism", (390.0, 844.0), State::new::<S>, view)
+        scenes: &[("photo", scene_photo), ("library", scene_library)],
+        ..AppSpec::new("Prism", S::LAYOUT.window_size(), State::new::<S>, view)
     }
 }
 
 pub mod editor;
 
 mod chrome;
+mod desktop;
 mod gpu_image;
 mod gpu_loss;
 mod guided;

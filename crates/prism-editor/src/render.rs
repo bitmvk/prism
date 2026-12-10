@@ -1449,6 +1449,7 @@ fn poll_bakes_then_ai_masks(s: &mut State, tx: &mut Tx) -> bool {
 pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
     let mut changed = history::poll(s, tx);
+    changed |= widgets::pointer_slider::settle_nudge(s, tx);
     if let Some(to) = s.panel_fling.step(clock, panel_view(s)) {
         tx.scroll_to_y("panel", to);
         if s.panel_fling.running() {

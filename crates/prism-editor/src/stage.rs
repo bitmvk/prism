@@ -247,6 +247,13 @@ impl ZoomView {
         }
     }
 
+    pub(crate) fn center_on(&mut self, uv: [f32; 2], aspect: f32) {
+        let stage = self.stage_size();
+        let fit = self.fit_rect(stage[0], stage[1], aspect);
+        let (w, h) = (fit[2] * self.zoom, fit[3] * self.zoom);
+        self.set_pan([(0.5 - uv[0]) * w, (0.5 - uv[1]) * h], aspect);
+    }
+
     pub(crate) fn pan_by(&mut self, dx: f32, dy: f32, aspect: f32) {
         let base = self.clamped_pan(aspect);
         let next = [base[0] + dx, base[1] + dy];
@@ -414,6 +421,9 @@ fn conform(rect: [f32; 4], aspect: f32) -> [f32; 4] {
 }
 
 pub(crate) fn chrome_target(s: &State) -> [f32; 2] {
+    if !s.phone() {
+        return [0.0, 0.0];
+    }
     if s.chrome_hidden {
         return [0.0, s.safe_bottom_pt.get()];
     }
@@ -424,11 +434,15 @@ pub(crate) fn covers_target(_: &State) -> [f32; 4] {
     [0.0; 4]
 }
 
-pub(crate) fn stage_room() -> Option<[f32; 2]> {
+pub(crate) fn stage_room(s: &State) -> Option<[f32; 2]> {
     let [w, h] = rune::memo::layout_size("preview")?;
-    let above = rune::memo::layout_size("chrome-top")?[1];
-    let below = rune::memo::layout_size("chrome-bottom")?[1];
-    (w > 0.0).then_some([w, h + above + below])
+    let chrome = match s.layout {
+        Layout::Phone => {
+            rune::memo::layout_size("chrome-top")?[1] + rune::memo::layout_size("chrome-bottom")?[1]
+        }
+        Layout::Desktop => 0.0,
+    };
+    (w > 0.0).then_some([w, h + chrome])
 }
 
 pub(crate) fn same_target(a: &StageTarget, b: &StageTarget) -> bool {
@@ -724,6 +738,10 @@ impl State {
             return;
         }
         let target = self.zoom.one_to_one_zoom(self.frame_px);
+        self.animate_zoom_to(target, anchor, aspect, tx);
+    }
+
+    pub(crate) fn animate_zoom_to(&mut self, target: f32, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
         let (to_zoom, to_pan) = self
             .zoom
             .compute_zoom_at(target, anchor, aspect, self.frame_px);
@@ -1197,6 +1215,22 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
     true
 }
 
+const WHEEL_ZOOM_SPAN: f32 = 200.0;
+const WHEEL_NOTCH_ZOOM: f32 = 1.2;
+
+fn wheel_zoom(e: WheelEvent) -> MagnifyEvent {
+    let continuous = e.precise && !e.notch;
+    let delta = if continuous {
+        e.dy / WHEEL_ZOOM_SPAN
+    } else {
+        WHEEL_NOTCH_ZOOM.powf(e.dy.signum()) - 1.0
+    };
+    MagnifyEvent::new(delta)
+        .at(e.x, e.y)
+        .phase(e.phase)
+        .wheel(!continuous)
+}
+
 pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: &mut Tx) -> bool {
     if !s.has_preview {
         return false;
@@ -1309,7 +1343,7 @@ pub(crate) fn stage_layout(s: &State, scale: f32) -> StageLayout {
         rune::memo::layout_size("preview").unwrap_or_else(|| s.zoom.stage.get())
     });
     s.zoom.sync_layout(size, scale);
-    s.stage_room.set(stage_room());
+    s.stage_room.set(stage_room(s));
     s.sync_stage_target();
     s.zoom
         .set_crop_pan(matches!(crop_view(s), Some(CropView::Crop(_))));
@@ -1388,8 +1422,19 @@ pub(crate) fn photo_stage(
             });
         if !s.photo_adjust.active() {
             p = p
-                .on_magnify(move |s: &mut State, e, tx| handle_photo_magnify(s, e, aspect, tx))
-                .on_wheel(move |s: &mut State, e, tx| handle_photo_wheel(s, e, aspect, tx));
+                .on_magnify(move |s: &mut State, e: MagnifyEvent, tx| {
+                    if e.wheel && !s.phone() {
+                        let pan = WheelEvent::new(0.0, e.delta * WHEEL_ZOOM_SPAN).phase(e.phase);
+                        return handle_photo_wheel(s, pan, aspect, tx);
+                    }
+                    handle_photo_magnify(s, e, aspect, tx)
+                })
+                .on_wheel(move |s: &mut State, e: WheelEvent, tx| {
+                    if !s.phone() && !e.touch {
+                        return handle_photo_magnify(s, wheel_zoom(e), aspect, tx);
+                    }
+                    handle_photo_wheel(s, e, aspect, tx)
+                });
         }
         let mut scale_layer = el()
             .key("preview-scale")
@@ -1725,7 +1770,7 @@ pub(crate) fn photo_stage(
             .press_scale(0.96)
             .role("button")
             .label("Reset zoom")
-            .on_press_tx(|s: &mut State, tx: &mut Tx| {
+            .on_press(|s: &mut State, tx: &mut Tx| {
                 s.animate_reset_zoom(tx);
             })
             .child(pill);

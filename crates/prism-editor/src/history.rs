@@ -267,6 +267,16 @@ pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
     }
 }
 
+pub(crate) fn jump(s: &mut State, dir: Dir, steps: usize, tx: &mut Tx) {
+    if gesture_live(s) || s.history.in_gesture || s.guides_pending.is_some() {
+        return;
+    }
+    for _ in 0..steps.min(s.history.steps(dir).len()) {
+        take_step(s, dir);
+    }
+    tx.instant();
+}
+
 pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
     let h = &s.history;
     let mut done: Vec<String> = h.undo.iter().filter_map(|st| st.label.clone()).collect();
@@ -456,7 +466,7 @@ pub(crate) fn buttons(s: &State) -> [El; 2] {
         if !can_step(s, dir) {
             b.disabled(true).opacity(0.4)
         } else {
-            b.on_press_tx(move |s: &mut State, tx| step(s, dir, tx))
+            b.on_press(move |s: &mut State, tx: &mut Tx| step(s, dir, tx))
         }
     };
     [

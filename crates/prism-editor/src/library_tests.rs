@@ -1986,9 +1986,8 @@ fn stage_fit_rect(rt: &Rt, aspect: f32) -> [f32; 4] {
     [x + fx, y + fy, fw, fh]
 }
 
-#[test]
-fn photos_fly_between_their_tile_and_the_stage() {
-    let dir = temp_dir("flight");
+fn flight_library(name: &str) -> (Rt, std::path::PathBuf) {
+    let dir = temp_dir(name);
     let phone = phone();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2008,15 +2007,33 @@ fn photos_fly_between_their_tile_and_the_stage() {
     let refs: Vec<&str> = uris.iter().map(String::as_str).collect();
     import(&mut rt, &refs);
     settle(&mut rt, "imported", quiet);
-    let id = photo_id(&rt.state, "fake:f16");
+    (rt, dir)
+}
+
+fn shown_tile(rt: &mut Rt, id: u64) -> [f32; 4] {
     let tile_key = format!("lib-photo-{id}");
-    let image_key = format!("lib-image-{id}");
     rt.update(|_, tx| tx.scroll_center(format!("lib-photo-{id}")));
-    wait_for(&mut rt, "its tile and thumbnail", |rt| {
+    wait_for(rt, "its tile and thumbnail", |rt| {
         has(rt, &tile_key) && thumb_size(rt, &format!("l:{id}")).is_some()
     });
-    frames(&mut rt, 60);
-    let tile = rect_of(&rt, &tile_key);
+    frames(rt, 60);
+    rect_of(rt, &tile_key)
+}
+
+fn opened_at_fit(rt: &mut Rt) -> [f32; 4] {
+    settle(rt, "opened", |s| s.has_preview && quiet(s));
+    frames(rt, 60);
+    let aspect = rt.state.preview_aspect();
+    stage_fit_rect(rt, aspect)
+}
+
+#[test]
+fn photos_fly_between_their_tile_and_the_stage() {
+    let (mut rt, dir) = flight_library("flight");
+    let id = photo_id(&rt.state, "fake:f0");
+    let tile_key = format!("lib-photo-{id}");
+    let image_key = format!("lib-image-{id}");
+    let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
     assert_eq!(rt.state.lib.screen, Screen::Editor);
@@ -2036,11 +2053,8 @@ fn photos_fly_between_their_tile_and_the_stage() {
     frames(&mut rt, 30);
     let landed = element(&rt, "stage-photo").rect;
     assert_near(landed, to, "lands where it is laid out");
-    settle(&mut rt, "opened", |s| s.has_preview && quiet(s));
-    frames(&mut rt, 60);
+    let fit = opened_at_fit(&mut rt);
     assert!(element(&rt, "header").opacity > 0.99);
-    let aspect = rt.state.preview_aspect();
-    let fit = stage_fit_rect(&rt, aspect);
     assert_near(element(&rt, "stage-photo").rect, fit, "the photo's place at fit");
     assert_near(landed, fit, "where it landed: the stage keeps its size as the photo shows");
 
@@ -2056,6 +2070,30 @@ fn photos_fly_between_their_tile_and_the_stage() {
     );
     frames(&mut rt, 30);
     assert_near(element(&rt, &image_key).rect, tile, "lands in its tile");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
+    let (mut rt, dir) = flight_library("flight-deep");
+    let id = photo_id(&rt.state, "fake:f16");
+    let tile_key = format!("lib-photo-{id}");
+    let image_key = format!("lib-image-{id}");
+    let tile = shown_tile(&mut rt, id);
+
+    press_still(&mut rt, &tile_key);
+    assert_near(element(&rt, "stage-photo").rect, tile, "it still flies open from its tile");
+    opened_at_fit(&mut rt);
+
+    press_still(&mut rt, "library");
+    assert_eq!(rt.state.lib.screen, Screen::Library);
+    let back = element(&rt, &image_key);
+    assert!(!back.flying, "no flight back from the stage");
+    assert_near(back.rect, tile, "shows in its tile at the restored scroll");
+    let stage = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("stage-photo"));
+    assert!(stage.is_none_or(|e| e.exiting), "the stage photo leaves");
+    frames(&mut rt, 30);
+    assert_near(element(&rt, &image_key).rect, tile, "stays in its tile");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2500,4 +2538,106 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
     settle(&mut rt, "rendered", |s| s.has_preview && quiet(s));
     assert!(skipped(&rt).is_empty());
     assert!(!has(&rt, "missing-dialog"));
+}
+
+fn desk_on(media: Arc<FakeMedia>) -> Rt {
+    let mut rt = app_on(media, None);
+    rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
+    rt.set_viewport((1400.0, 900.0), 1.0);
+    rt.frame(0.0);
+    rt
+}
+
+fn desk_shown(rt: &Rt) -> Vec<String> {
+    crate::library_ui::desk::shown(&rt.state)
+        .iter()
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+fn holding(rt: &mut Rt, mods: rune::Mods) {
+    rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+}
+
+#[test]
+fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
+    let root = temp_dir("desk-folder").join("Trip");
+    std::fs::create_dir_all(root.join("Day 2")).unwrap();
+    std::fs::write(root.join("a.png"), png(160, 100, 40)).unwrap();
+    std::fs::write(root.join("Day 2").join("b.png"), png(100, 160, 90)).unwrap();
+    std::fs::write(root.join("notes.txt"), b"not a photo").unwrap();
+    let mut rt = desk_on(phone());
+    assert!(has(&rt, "desk-lib-empty"), "{:?}", desk_shown(&rt));
+    assert!(has(&rt, "desk-lib-open-folder") && has(&rt, "desk-lib-open-files"));
+
+    let r = root.clone();
+    rt.update(move |s, _| crate::library_ui::desk::link_folder(s, r));
+    settle(&mut rt, "folder read", |s| s.lib.library.photos().len() == 2);
+    rt.frame(1.0 / 60.0);
+    let mut uris = library_uris(&rt.state);
+    uris.sort();
+    let at = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    assert_eq!(
+        uris,
+        [at(root.join("Day 2").join("b.png")), at(root.join("a.png"))],
+        "read in place, not copied"
+    );
+    assert_eq!(
+        rt.state.app_data.linked_folders(),
+        [at(root.clone())],
+        "the folder is remembered"
+    );
+    assert!(has(&rt, "desk-lib-folder-Trip") && has(&rt, "desk-lib-folder-Day 2"));
+    assert_eq!(desk_shown(&rt).len(), 2, "the folder holds its subfolder's photos");
+    tap(&mut rt, "desk-lib-folder-Day 2");
+    assert_eq!(desk_shown(&rt), ["b.png"]);
+    tap(&mut rt, "desk-lib-all");
+    assert_eq!(desk_shown(&rt).len(), 2);
+}
+
+#[test]
+fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
+    let mut rt = desk_on(phone());
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c", "fake:d"]
+        .iter()
+        .map(std::path::PathBuf::from)
+        .collect();
+    rt.update(move |s, _| {
+        s.lib.library.import(&[("fake:b".into(), "b.dng".into())], 0);
+        crate::library_ui::desk::opened_files(s, &paths);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lib.selection.len(), 4, "the opened files come selected");
+    assert!(has(&rt, "desk-lib-opened"));
+    assert!(has(&rt, "desk-lib-selection-bar"));
+
+    let order: Vec<u64> = crate::library_ui::desk::shown(&rt.state)
+        .iter()
+        .map(|p| p.id)
+        .collect();
+    tap(&mut rt, &format!("lib-photo-{}", order[0]));
+    assert_eq!(rt.state.lib.selection.ids(), [order[0]], "a click selects one");
+    assert!(!has(&rt, "desk-lib-selection-bar"));
+    assert_eq!(text_of(&rt, "desk-lib-info-name"), rt.state.lib.library.get(order[0]).unwrap().name);
+
+    holding(&mut rt, rune::Mods { shift: true, ..Default::default() });
+    tap(&mut rt, &format!("lib-photo-{}", order[2]));
+    assert_eq!(rt.state.lib.selection.len(), 3, "shift-click selects the range");
+    holding(&mut rt, rune::Mods { ctrl: true, ..Default::default() });
+    tap(&mut rt, &format!("lib-photo-{}", order[1]));
+    assert_eq!(rt.state.lib.selection.len(), 2, "ctrl-click takes one out");
+    holding(&mut rt, rune::Mods::default());
+
+    tap(&mut rt, "desk-lib-chip-raw");
+    assert_eq!(desk_shown(&rt), ["b.dng"], "the RAW chip keeps raw files");
+    tap(&mut rt, "desk-lib-chip-all");
+    rt.update(|s, _| s.lib.desk.query = rune::TextEdit::new("FAKE:C"));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(desk_shown(&rt), ["fake:c"], "search ignores case");
+    rt.update(|s, _| s.lib.desk.query = rune::TextEdit::default());
+
+    tap(&mut rt, &format!("lib-photo-{}", order[0]));
+    rt.key(KeyEvent::from(Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lib.screen, Screen::Editor, "Enter edits the photo");
 }

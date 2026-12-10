@@ -2,7 +2,7 @@ use crate::value_entry::{dialog_button, dialog_card, dialog_field};
 use crate::{Quality, State, default_instance_name, icon, masks};
 use prism_core::edit::InstanceId;
 use rune::tok::{self, TextStyle, type_};
-use rune::{El, TextEdit, row, text, text_input};
+use rune::{Align, El, Key, KeyEvent, Side, TextEdit, Tx, row, text, text_input};
 
 pub(crate) const MAX_NAME_CHARS: usize = 64;
 
@@ -13,7 +13,11 @@ pub(crate) struct Rename {
     custom_at_open: Option<String>,
     default_placeholder: String,
     opened_at_clock: f64,
+    inline: Option<InlineAt>,
 }
+
+pub(crate) const INLINE_KEY: &str = "rename-inline-field";
+const INLINE_H: f32 = 22.0;
 
 #[cfg(test)]
 impl Rename {
@@ -37,6 +41,7 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
             custom_at_open: own_name(m.name.as_deref()),
             default_placeholder: masks::default_mask_name(rec, id),
             opened_at_clock: now,
+            inline: None,
         }
     } else {
         let (Some(inst), Some(eng)) = (rec.find(id), s.engine.as_ref()) else {
@@ -48,6 +53,7 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
             custom_at_open: own_name(inst.name.as_deref()),
             default_placeholder: default_instance_name(eng, rec, inst),
             opened_at_clock: now,
+            inline: None,
         }
     };
     let mut edit = TextEdit::new(r.custom_at_open.clone().unwrap_or_default());
@@ -55,6 +61,64 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
     edit.focus = edit.text.len();
     s.rename_text = edit;
     s.rename = Some(r);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct InlineAt {
+    pub anchor: String,
+    pub anchor_h: f32,
+    pub width: f32,
+}
+
+pub(crate) fn open_inline(s: &mut State, id: InstanceId, at: InlineAt, tx: &mut Tx) {
+    let now = tx.clock().max(s.clock);
+    open(s, id, now);
+    if let Some(r) = &mut s.rename {
+        r.inline = Some(at);
+    }
+}
+
+pub(crate) fn inline_open(s: &State) -> bool {
+    s.rename.as_ref().is_some_and(|r| r.inline.is_some())
+}
+
+pub(crate) fn inline(s: &State, font: TextStyle) -> Option<El> {
+    let r = s.rename.as_ref()?;
+    let at = r.inline.as_ref()?;
+    let t = tok::theme(true);
+    let input = text_input(&s.rename_text, font)
+        .key(INLINE_KEY)
+        .single_line()
+        .label("Name")
+        .placeholder(r.default_placeholder.clone(), t.text_secondary)
+        .color(t.text)
+        .w_full()
+        .on_edit(|s: &mut State| &mut s.rename_text)
+        .on_submit(|s: &mut State, _| apply(s))
+        .on_input_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if ev.key != Key::Escape {
+                return false;
+            }
+            close(s);
+            true
+        });
+    Some(
+        row()
+            .key("rename-inline")
+            .role("dialog")
+            .label("Rename")
+            .w(at.width)
+            .h(INLINE_H)
+            .px(4.0)
+            .center_y()
+            .radius(4.0)
+            .fill(t.bg)
+            .border(1.0, tok::accent(0, true))
+            .help("Enter saves, Esc cancels. Leave empty for the default name.")
+            .child(input)
+            .anchored(at.anchor.clone(), Side::Bottom, Align::Start, -(at.anchor_h + INLINE_H) * 0.5)
+            .modal(true, apply),
+    )
 }
 
 pub(crate) fn close(s: &mut State) {
@@ -112,7 +176,7 @@ pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool
                 .a11y_hidden(),
         )
         .child(icon(s, "ui:edit", 14.0).opacity(0.6).a11y_hidden())
-        .on_press_tx(move |s: &mut State, tx| {
+        .on_press(move |s: &mut State, tx: &mut Tx| {
             let now = tx.clock().max(s.clock);
             open(s, id, now);
         })
@@ -132,28 +196,28 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .on_edit(|s: &mut State| &mut s.rename_text)
         .on_submit(|s: &mut State, _| apply(s));
     let body = vec![
-        dialog_field(input, true),
+        dialog_field(crate::Look::of(s), input, true),
         text("Leave empty to use the default name.")
             .font(type_::LABEL)
             .color(t.text_secondary)
             .wrap(),
     ];
     let buttons = vec![
-        dialog_button("rename-cancel", "Cancel", false).on_press(close),
-        dialog_button("rename-ok", "OK", true)
+        dialog_button(crate::Look::of(s), "rename-cancel", "Cancel", false).on_press(close),
+        dialog_button(crate::Look::of(s), "rename-ok", "OK", true)
             .default_button()
             .on_press(apply),
     ];
     let opened = r.opened_at_clock;
     let label = format!("{title}: {}", r.custom_at_open.as_deref().unwrap_or(&r.default_placeholder));
-    let card = dialog_card("rename-dialog", label, title, body, buttons)
+    let card = dialog_card(crate::Look::of(s), "rename-dialog", label, title, body, buttons)
         .modal_tx(true, move |s: &mut State, tx| {
             let past_double_tap = tx.clock().max(s.clock) - opened > crate::DOUBLE_TAP_WINDOW_SECS;
             if past_double_tap {
                 close(s);
             }
         });
-    Some(crate::modal_layers("rename", 0.55, card, avoid))
+    Some(crate::modal_layers(crate::Look::of(s), "rename", 0.55, card, avoid))
 }
 
 #[cfg(test)]

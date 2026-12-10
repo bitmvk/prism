@@ -333,7 +333,7 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
     let t = tok::theme(true);
     let rows = c.options.into_iter().map(|o| {
         let (pick, stays) = (o.pick, o.stays);
-        radio_row(o.key, &o.label, o.detail.as_deref(), o.on).on_press_tx(
+        radio_row(o.key, &o.label, o.detail.as_deref(), o.on).on_press(
             move |s: &mut State, tx: &mut Tx| {
                 if !stays {
                     close_dialog(s);
@@ -360,8 +360,8 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
             .children(rows),
     );
     body.extend(c.extra);
-    let cancel = dialog_button("settings-dialog-cancel", "Cancel", false).on_press(close_dialog);
-    let card = dialog_card(
+    let cancel = dialog_button(crate::Look::Touch, "settings-dialog-cancel", "Cancel", false).on_press(close_dialog);
+    let card = dialog_card(crate::Look::Touch,
         "settings-dialog",
         c.title.to_string(),
         c.title,
@@ -369,7 +369,7 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
         std::iter::once(cancel).chain(c.ok).collect(),
     )
     .modal(true, close_dialog);
-    modal_layers("settings-dialog", 0.55, card, avoid)
+    modal_layers(crate::Look::Touch, "settings-dialog", 0.55, card, avoid)
 }
 
 const ROW_TITLE: TextStyle = TextStyle::new(16.0, 500.0);
@@ -549,7 +549,7 @@ pub(crate) fn action_row(
         Some(f) => r
             .hover(t.hover)
             .press(t.press)
-            .on_press_tx(move |s: &mut State, tx: &mut Tx| f(s, tx)),
+            .on_press(move |s: &mut State, tx: &mut Tx| f(s, tx)),
         None => r.disabled(true).opacity(0.5),
     }
 }
@@ -998,7 +998,7 @@ fn size_choices(s: &State) -> Choices {
     let ok = typing.then(|| {
         let valid = (s.export_edge.as_ref())
             .is_some_and(|e| export_ui::edge_error(&e.text).is_none());
-        let ok = dialog_button("setting-export-size-ok", "OK", true);
+        let ok = dialog_button(crate::Look::of(s), "setting-export-size-ok", "OK", true);
         if valid {
             ok.on_press(take_edge)
         } else {
