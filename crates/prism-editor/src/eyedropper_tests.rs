@@ -587,7 +587,6 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let spread = |c: [f32; 3]| {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };
-    // What the hook makes of the input there, at once.
     let working = rt.state.rec.as_ref().unwrap().working;
     let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let xyz = working.to_xyz_d65().apply(input.map(f64::from)).map(|v| v as f32);

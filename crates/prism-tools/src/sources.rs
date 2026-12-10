@@ -1,56 +1,29 @@
-//! Tool sources: where downloadable tool packages come from.
-//!
-//! A source publishes a `tools.json` index ([`Index`]) and one zip per tool, usually as
-//! release assets. The user names a source by an address ([`Address`]): `owner/repo` (GitHub),
-//! `gitlab.com/owner/repo`, a Codeberg, Forgejo or Gitea `host/owner/repo`, or the full
-//! `https://…/tools.json` URL. A forge address takes two fetches: its releases API
-//! ([`Address::releases_url`]), whose newest release names the index's URL
-//! ([`Address::index_url`]), then the index itself. Nothing here touches the network: the
-//! app fetches, and this module builds the URLs and reads the answers.
-//!
-//! The default source, [`DEFAULT_SOURCE`], publishes the built-in tools; only it may use the
-//! `builtin` namespace ([`BUILTIN_NAMESPACE`]).
-
 use prism_core::package::{LUAU_API, PACKAGE_VERSION};
 use serde::{Deserialize, Serialize};
 
-/// The default source: Prism's own releases, which carry the built-in tools.
 pub const DEFAULT_SOURCE: &str = "bitmvk/prism";
 
-/// The namespace of the built-in tools, which only [`DEFAULT_SOURCE`] may publish.
 pub const BUILTIN_NAMESPACE: &str = "builtin";
 
-/// The `tools.json` format this build reads.
 pub const INDEX_FORMAT: u32 = 1;
 
-/// This app's version, which an entry's `requires.app` is compared with.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The index's file name among a release's assets.
-const INDEX_ASSET: &str = "tools.json";
+const INDEX_ASSET_NAME: &str = "tools.json";
 
-/// Where a source's index is, as the user typed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Address {
-    /// `owner/repo` or `github.com/owner/repo`: the newest GitHub release, prereleases
-    /// included.
     GitHub { owner: String, repo: String },
-    /// `gitlab.com/group/…/repo`: the newest GitLab release. `project` is the path after the
-    /// host.
     GitLab { project: String },
-    /// `host/owner/repo` on any other host: Codeberg, Forgejo and Gitea share one API.
     Gitea {
         host: String,
         owner: String,
         repo: String,
     },
-    /// A full `https://…/tools.json` URL, read as is.
     Index { url: String },
 }
 
 impl Address {
-    /// Reads a typed address. A URL must be HTTPS; forge addresses may carry `https://`, a
-    /// trailing `/` or `.git`.
     pub fn parse(text: &str) -> Result<Self, String> {
         let text = text.trim();
         if text.is_empty() {
@@ -97,8 +70,6 @@ impl Address {
         }
     }
 
-    /// The address as the app shows and keeps it: `owner/repo` for GitHub, `host/…` for
-    /// the other forges, the URL for an index.
     pub fn text(&self) -> String {
         match self {
             Self::GitHub { owner, repo } => format!("{owner}/{repo}"),
@@ -108,16 +79,12 @@ impl Address {
         }
     }
 
-    /// Whether this is [`DEFAULT_SOURCE`].
     pub fn is_default(&self) -> bool {
         self.text().eq_ignore_ascii_case(DEFAULT_SOURCE)
     }
 
-    /// The releases API call that names the newest release's assets, or `None` for an index
-    /// URL (read as is).
     pub fn releases_url(&self) -> Option<String> {
         match self {
-            // Prereleases included: `releases/latest` would miss them.
             Self::GitHub { owner, repo } => Some(format!(
                 "https://api.github.com/repos/{owner}/{repo}/releases?per_page=1"
             )),
@@ -132,8 +99,6 @@ impl Address {
         }
     }
 
-    /// The index's URL: an index address's own, else read from the answer to
-    /// [`Self::releases_url`] (`releases`): the newest release's `tools.json` asset.
     pub fn index_url(&self, releases: Option<&[u8]>) -> Result<String, String> {
         if let Self::Index { url } = self {
             return Ok(url.clone());
@@ -142,9 +107,8 @@ impl Address {
             .map_err(|e| format!("the releases list can't be read: {e}"))?;
         let release = (json.as_array().and_then(|a| a.first()))
             .ok_or("the source has no releases")?;
-        let named = |a: &&serde_json::Value| a["name"] == INDEX_ASSET;
+        let named = |a: &&serde_json::Value| a["name"] == INDEX_ASSET_NAME;
         let url = match self {
-            // GitLab lists release links; a direct asset URL is the stable one.
             Self::GitLab { .. } => (release["assets"]["links"].as_array())
                 .and_then(|l| l.iter().find(named))
                 .and_then(|a| a["direct_asset_url"].as_str().or(a["url"].as_str())),
@@ -160,7 +124,6 @@ impl Address {
     }
 }
 
-/// A path segment of a forge address: letters, digits, `.`, `-`, `_`.
 fn is_name(s: &str) -> bool {
     !s.is_empty()
         && s != "."
@@ -169,58 +132,39 @@ fn is_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// A source's `tools.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Index {
-    /// The index format. One this build doesn't read ([`Self::readable`]) keeps only its
-    /// name and namespace, and lists no tools.
     pub format: u32,
     pub name: String,
-    /// Every tool id starts with `<namespace>.`.
     pub namespace: String,
     pub tools: Vec<Entry>,
 }
 
-/// One downloadable tool of an [`Index`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
-    /// The package's release counter, compared to offer updates. Separate from `tool.toml`'s
-    /// `version`, the params schema version.
     pub rev: u32,
     pub name: String,
     #[serde(default)]
     pub category: Option<String>,
-    /// Where its zip is (https).
     pub zip: String,
-    /// Hex sha256 of the zip; a download that doesn't match is thrown away.
     pub sha256: String,
-    /// The zip's size, shown before downloading.
     pub bytes: u64,
     pub requires: Requires,
-    /// What changed, shown under a tool that has an update.
     #[serde(default)]
     pub notes: Option<String>,
 }
 
-/// What an [`Entry`] needs of the app.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Requires {
-    /// The package format version ([`PACKAGE_VERSION`]).
     pub package: u32,
-    /// The Luau hook API its `tool.luau` uses; `None` without one.
     #[serde(default)]
     pub luau: Option<u32>,
-    /// A least app version, for what the other two can't say (a package that needs app
-    /// features an older app with the same Luau API lacks). Optional, set by hand.
     #[serde(default)]
     pub app: Option<String>,
 }
 
 impl Index {
-    /// Reads a `tools.json`. An index of another format is kept with no tools (the app shows
-    /// "Needs a newer Prism"). Entries that break its rules are left out: an id outside the
-    /// namespace or not a plain name, a zip not on https, a malformed sha256.
     pub fn parse(json: &[u8]) -> Result<Self, String> {
         #[derive(Deserialize)]
         struct Raw {
@@ -265,7 +209,6 @@ impl Index {
         })
     }
 
-    /// Whether this build reads the index's format.
     pub fn readable(&self) -> bool {
         self.format == INDEX_FORMAT
     }
@@ -276,9 +219,6 @@ impl Index {
 }
 
 impl Entry {
-    /// Whether this app can run the package: its package format, its Luau hook API
-    /// ([`LUAU_API`]) and its least app version. One it can't is listed as "Needs a newer
-    /// Prism".
     pub fn runs_here(&self) -> bool {
         self.requires.package <= PACKAGE_VERSION
             && self.requires.luau.is_none_or(|v| LUAU_API.contains(&v))
@@ -286,7 +226,6 @@ impl Entry {
     }
 }
 
-/// A namespace: lowercase letters, digits, `_` and `-`.
 pub fn is_namespace(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
@@ -297,9 +236,6 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Whether app version `have` is `want` or later, comparing their dot-separated numbers;
-/// what follows a `+` or `-` (build and prerelease tags) is ignored. A `want` that isn't a
-/// version is never met.
 pub fn version_at_least(have: &str, want: &str) -> bool {
     fn parts(v: &str) -> Option<Vec<u64>> {
         let core = v.trim().split(['+', '-']).next()?;
@@ -316,11 +252,8 @@ pub fn version_at_least(have: &str, want: &str) -> bool {
     }
 }
 
-/// Why a source can't be added next to the others: `namespace` is the new index's, `taken`
-/// the namespaces of the sources already added, `default` whether the new source is
-/// [`DEFAULT_SOURCE`].
-pub fn namespace_conflict(namespace: &str, default: bool, taken: &[&str]) -> Option<String> {
-    if namespace == BUILTIN_NAMESPACE && !default {
+pub fn namespace_conflict(namespace: &str, is_default_source: bool, taken: &[&str]) -> Option<String> {
+    if namespace == BUILTIN_NAMESPACE && !is_default_source {
         return Some("Only Prism's own source may publish built-in tools".into());
     }
     taken

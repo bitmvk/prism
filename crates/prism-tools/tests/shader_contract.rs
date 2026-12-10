@@ -1,8 +1,3 @@
-//! The tool shader contract (`docs/formats/tool-shaders.md`): `run`-form passes render like
-//! the raw passes they replaced, the loop budget leaves every built-in alone and stops a
-//! runaway loop, tools outside the contract are refused, and shader errors name the
-//! author's file and line.
-
 mod common;
 
 use common::*;
@@ -15,9 +10,6 @@ use prism_core::{DeviceLimits, Engine, Primaries, Registry, RenderRequest, Size,
 const TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools");
 const RAW: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/raw_passes");
 
-/// `tool`'s built-in definition under id `id`, with each pass in `passes` (file name in the
-/// package → raw-form fixture under `tests/fixtures/raw_passes/<dir>/`) replaced by its
-/// raw-form original.
 fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef {
     let reg = registry();
     let mut def = reg.tool(&ToolId::new(tool)).unwrap().clone();
@@ -29,7 +21,6 @@ fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef 
     };
     for file in passes {
         let raw = std::fs::read_to_string(format!("{RAW}/{dir}/{file}")).unwrap();
-        // The fixtures' only include is a shared file.
         let raw = raw.replace(
             "#include \"shared/clarity.wgsl\"",
             &std::fs::read_to_string(format!("{TOOLS}/shared/clarity.wgsl")).unwrap(),
@@ -44,7 +35,6 @@ fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef 
     def
 }
 
-/// An engine with the built-ins and `extra`.
 fn engine_with(extra: Vec<ToolDef>) -> Engine {
     let mut reg = registry();
     for d in extra {
@@ -113,7 +103,6 @@ fn run_form_passes_render_like_their_raw_originals() {
             p.set("contrast", 60.0f32);
         });
     });
-    // The demosaic, on a Bayer mosaic of the pattern.
     let mosaic = |name: &str, tool: &str| {
         let cfa = Cfa::bayer("RGGB");
         let data = (0..H)
@@ -144,8 +133,6 @@ fn run_form_passes_render_like_their_raw_originals() {
     assert!(d <= FLOAT_TOL, "bilinear: {d}");
 }
 
-/// A Subject mask (tool `tool`) with a baked disk bitmap, over an exposure boost so the mask
-/// shows in the render.
 fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&mut prism_core::Params)) {
     let src = inst(eng, rec, tool, f);
     let src_id = src.id;
@@ -174,8 +161,6 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
     );
 }
 
-/// Renders with every built-in at settings that run its loops longest, on an engine with the
-/// loop budget `on` or off.
 fn stress(on: bool) -> (prism_core::engine::Pixels, Vec<f32>) {
     let eng = engine();
     eng.set_loop_budget(on);
@@ -194,7 +179,6 @@ fn stress(on: bool) -> (prism_core::engine::Pixels, Vec<f32>) {
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 7.0f32)
     });
-    // Subject at its widest feather, then the mask feather at its widest.
     subject_mask(&eng, &mut rec, "builtin.mask.subject", |p| p.set("feather", 50.0f32));
     let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| p.set("radius", 200.0f32));
     let Some(StackEntry::Masked(ms)) = rec.stack.last_mut() else {
@@ -221,9 +205,6 @@ fn budget_keeps_builtins() {
     assert!(m <= FLOAT_TOL, "mask: {m}");
 }
 
-/// A pixel tool whose shader loops forever, counting: with the budget it stops after its
-/// `loop_budget` iterations and writes that count / 1000 as a gray (gray stays gray through
-/// the working → output conversion).
 fn runaway(budget: Option<u32>) -> ToolDef {
     let toml = format!(
         "id = \"test.runaway\"\nversion = 1\nname = \"Runaway\"\nicon = \"icon.svg\"\n{}\
@@ -249,7 +230,6 @@ fn budget_stops_a_runaway_loop_at_the_declared_count() {
     reg.add_tool(runaway(Some(250))).unwrap();
     let eng = Engine::new(gpu(), reg);
     let mut rec = flat_record(&eng, "runaway", 0.5);
-    // Linear output, so the count reads back as is.
     rec.output.space = prism_core::ColorSpace::builtin("linear-srgb").unwrap();
     rec.output.bit_depth = prism_core::BitDepth::F16;
     push(&eng, &mut rec, "test.runaway", |_| {});
@@ -268,7 +248,6 @@ fn loop_budget_is_capped() {
     assert_eq!(runaway(None).loop_budget, prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET);
 }
 
-/// Registers a pixel tool with `shader.wgsl` = `shader` (and `extra` files); its error text.
 fn refusal(shader: &str, extra: &[(&str, &str)]) -> String {
     let toml = "id = \"test.bad\"\nversion = 1\nname = \"Bad\"\nicon = \"icon.svg\"\n\
                 [kind]\ntype = \"pixel\"\nwgsl = \"shader.wgsl\"\n";
@@ -323,7 +302,6 @@ fn shaders_outside_the_contract_are_refused() {
         let e = refusal(&shader, &[]);
         assert!(e.contains(want), "{shader}\n→ {e}");
     }
-    // A core module's names are fine to include.
     let ok = format!("#include \"core/oklab.wgsl\"\n{APPLY}");
     let toml = "id = \"test.ok\"\nversion = 1\nname = \"Ok\"\nicon = \"icon.svg\"\n\
                 [kind]\ntype = \"pixel\"\nwgsl = \"shader.wgsl\"\n";
@@ -335,24 +313,20 @@ fn shaders_outside_the_contract_are_refused() {
 
 #[test]
 fn errors_point_at_the_authors_file_and_line() {
-    // Line 3 of the included helper, after the includer's two lines.
     let e = refusal(
         "#include \"lib/helper.wgsl\"\n// two\nfn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return helper(px); }\n",
         &[("lib/helper.wgsl", "// one\n// two\nfn helper(c: vec4f) -> vec4f { return c * missing; }\n")],
     );
-    assert!(e.contains("lib/helper.wgsl:3: "), "{e}");
-    // Back in the including file, line numbers continue after the include.
+    assert!(e.contains("lib/helper.wgsl:3: "), "line 3 of the included helper: {e}");
     let e = refusal(
         "#include \"lib/helper.wgsl\"\n// two\nfn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return nope; }\n",
         &[("lib/helper.wgsl", "fn helper() {}\n")],
     );
-    assert!(e.contains("shader.wgsl:3: "), "{e}");
-    // A broken #include names its file and line.
+    assert!(e.contains("shader.wgsl:3: "), "line numbers continue after the include: {e}");
     let e = refusal("// one\n#include lib.wgsl\n", &[]);
-    assert!(e.contains("shader.wgsl:2: malformed #include"), "{e}");
+    assert!(e.contains("shader.wgsl:2: malformed #include"), "a broken #include names its file and line: {e}");
 }
 
-/// A filter tool whose one pass is `pass` (reading `reads`, writing r32f when `mask`).
 fn filter(pass: &str, reads: &str, mask: bool) -> Result<(), String> {
     let (input, fmt) = if mask { ("input = \"mask\"\noutput = \"mask\"\n", "r32f") } else { ("", "rgba32f") };
     let toml = format!(
@@ -372,7 +346,6 @@ fn filter(pass: &str, reads: &str, mask: bool) -> Result<(), String> {
 
 #[test]
 fn run_passes_declare_what_they_use() {
-    // Params come in as `p` and inputs as arguments; `-> f32` writes a mask.
     filter(
         "fn run(ctx: PassCtx, p: Params) -> vec4f { return core_load(core_input, ctx.px) * p.gain; }",
         "",
@@ -385,19 +358,16 @@ fn run_passes_declare_what_they_use() {
         true,
     )
     .unwrap();
-    // The raw form's generated names aren't there in the `run` form.
     let e = filter(
         "fn run(ctx: PassCtx, p: Params) -> vec4f { return vec4f(params.gain); }",
         "",
         false,
     )
     .unwrap_err();
-    assert!(e.contains("out.wgsl:1: ") && e.contains("params"), "{e}");
-    // A signature that doesn't match `reads` says what it should be.
+    assert!(e.contains("out.wgsl:1: ") && e.contains("params"), "the raw form's `params` is not there in the run form: {e}");
     let e = filter("fn run(ctx: PassCtx, p: Params) -> f32 { return 1.0; }", "\"mask\"", true)
         .unwrap_err();
-    assert!(e.contains("fn run(ctx: PassCtx, p: Params, t0: texture_2d<f32>)"), "{e}");
-    // The raw form still works.
+    assert!(e.contains("fn run(ctx: PassCtx, p: Params, t0: texture_2d<f32>)"), "a signature not matching `reads` says what it should be: {e}");
     filter(
         "@compute @workgroup_size(8, 8)\nfn main(@builtin(global_invocation_id) id: vec3u) {\n\
          \x20   textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0) * params.gain);\n}",

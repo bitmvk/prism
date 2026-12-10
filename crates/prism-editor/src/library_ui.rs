@@ -2416,7 +2416,6 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
                 ),
             );
         }
-        // A dot on Settings while a tool source has updates.
         let updates = crate::tool_sources::has_updates(s);
         let label = if updates { "Settings, tool updates available" } else { "Settings" };
         bar.push(

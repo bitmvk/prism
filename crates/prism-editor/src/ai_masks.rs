@@ -162,19 +162,18 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
             ToastKind::Info,
         );
     }
-    // Its time is kept under the model, and its passes when more than one.
-    let mut timing = model.clone();
+    let mut timing_key = model.clone();
     if refine.two_pass() {
-        timing += "+two_pass";
+        timing_key += "+two_pass";
     }
     if let Some(file) = matting.then(|| matting_choice(s)).flatten() {
-        timing += &format!("+matting:{file}");
+        timing_key += &format!("+matting:{file}");
     }
     let ask = crate::bakes::Ask {
-        timing,
-        set: vec![("model".into(), ParamValue::Text(model.clone()))],
-        step: true,
-        toast: Some("Couldn't make the mask"),
+        timing_key,
+        params_to_set: vec![("model".into(), ParamValue::Text(model.clone()))],
+        own_undo_step: true,
+        failure_toast_prefix: Some("Couldn't make the mask"),
     };
     if let Some(seq) = crate::bakes::start(s, id, ask) {
         s.ai.run = Some(Run {
@@ -629,7 +628,7 @@ pub(crate) fn mask_models(s: &State) -> Option<MaskModels> {
         runner: store,
         refine: s.settings.ai_refine,
         matting: s.settings.ai_matting.clone(),
-        subject: s.settings.default_model.clone(),
+        settings_subject_model: s.settings.default_model.clone(),
     })
 }
 
@@ -671,7 +670,6 @@ fn set_refine(s: &mut State, r: Refine) {
 fn set_default(s: &mut State, id: &str) {
     s.settings.default_model = Some(id.to_string());
     crate::settings::save(s);
-    // Luau bakes run it too (`prism.ml.subject`).
     if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
         eng.set_tool_data(models);
     }

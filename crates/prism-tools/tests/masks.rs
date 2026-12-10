@@ -541,8 +541,6 @@ fn set_strokes(rec: &mut EditRecord, brush: InstanceId, s: &[Stroke]) {
         .set("strokes", s.to_vec());
 }
 
-/// A brush layer saved by Brush v1 (`erase` and `hardness`, before `mode` and `feather`),
-/// in its exact JSON form, opens as the v2 brush it upgrades to and masks the same.
 #[test]
 fn a_brush_saved_by_v1_opens_and_masks_the_same() {
     let eng = engine();

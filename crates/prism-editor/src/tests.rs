@@ -389,7 +389,6 @@ pub(super) fn opened_at(size: (f32, f32)) -> Runtime<State> {
     opened_with(size, vec![])
 }
 
-/// [`opened_at`] with the `extra` tools registered besides the built-ins.
 pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<State> {
     let mut rt = runtime_at(size);
     rt.frame(0.0);

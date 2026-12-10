@@ -1181,7 +1181,6 @@ pub(crate) fn make_engine(gpu: GpuContext) -> Result<Arc<Engine>, String> {
     make_engine_with(gpu, reg)
 }
 
-/// An engine with `reg`'s tools on `gpu`, with the app's limits and budgets.
 pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<Arc<Engine>, String> {
     let eng = Engine::new(gpu, reg);
     eng.set_max_tile(MAX_TILE_SIDE_PX.min(eng.max_tile()));
@@ -1442,6 +1441,11 @@ pub(crate) fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditReco
     orig
 }
 
+fn poll_bakes_then_ai_masks(s: &mut State, tx: &mut Tx) -> bool {
+    let bakes_changed = crate::bakes::poll(s, tx);
+    bakes_changed | ai_masks::poll(s)
+}
+
 pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
     let mut changed = history::poll(s, tx);
@@ -1452,9 +1456,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= library_ui::poll(s, clock, tx);
-    // Bakes first: the AI mask progress dialog closes once its bake is over.
-    changed |= crate::bakes::poll(s, tx);
-    changed |= ai_masks::poll(s);
+    changed |= poll_bakes_then_ai_masks(s, tx);
     changed |= crate::ai_bench::poll(s);
     changed |= crate::tool_sources::poll(s);
     pending_guides::poll(s);

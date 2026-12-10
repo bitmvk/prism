@@ -136,10 +136,7 @@ pub struct MaskModels {
     pub runner: Arc<dyn MaskRunner>,
     pub refine: Refine,
     pub matting: Option<String>,
-    /// The subject model chosen in settings, which Luau bakes run unless they name one
-    /// (`prism.ml.subject`); while it isn't installed, the first installed. [`SUBJECT`]
-    /// layers keep their own model in their params.
-    pub subject: Option<String>,
+    pub settings_subject_model: Option<String>,
 }
 
 impl MaskModels {
@@ -148,13 +145,11 @@ impl MaskModels {
             runner,
             refine: Refine::Off,
             matting: None,
-            subject: None,
+            settings_subject_model: None,
         }
     }
 
-    /// The subject model a Luau bake runs: `model`, else the chosen one while installed,
-    /// else the first installed.
-    fn subject_model(&self, model: Option<&str>) -> Result<String, String> {
+    fn luau_subject_model(&self, model: Option<&str>) -> Result<String, String> {
         let installed = self.runner.subject_models();
         if let Some(id) = model {
             return match installed.iter().any(|m| m == id) {
@@ -162,12 +157,10 @@ impl MaskModels {
                 false => Err(format!("subject model `{id}` is not installed")),
             };
         }
-        let chosen = self.subject.as_ref().filter(|id| installed.contains(id));
+        let chosen = self.settings_subject_model.as_ref().filter(|id| installed.contains(id));
         (chosen.or(installed.first()).cloned()).ok_or_else(|| "no subject model installed".into())
     }
 
-    /// The mask an AI mask layer bakes: `model` at `quality` over `input`, then the
-    /// refinement [`Self::refine`] asks for ([`two_pass`], [`refine_edges`]).
     pub fn mask(&self, input: &CpuImage, working: &WorkingSpace, model: &str, quality: Quality) -> Result<ModelMask, String> {
         let run = |image: &CpuImage| -> Result<ModelMask, String> {
             let mask = self.runner.run(model, quality, image, working)?;
@@ -190,17 +183,14 @@ impl MaskModels {
         }
     }
 
-    /// The input long edge [`Self::mask`] wants for `model` at `quality`: the model's, made
-    /// larger for the refinement ([`TWO_PASS_INPUT`], [`MATTING_INPUT`]) when `refine`.
-    /// `None` when the model isn't installed.
     pub fn input_size(&self, model: &str, quality: Quality, refine: bool) -> Option<u32> {
         let size = self.runner.input_size(model, quality)?;
         if !refine {
             return Some(size);
         }
         let coarse = if self.refine.two_pass() { size * TWO_PASS_INPUT } else { size };
-        // Without a matting model the bake skips matting: no need for the larger input.
-        Some(if self.refine.matting() && !self.runner.matting_models().is_empty() {
+        let bake_runs_matting = self.refine.matting() && !self.runner.matting_models().is_empty();
+        Some(if bake_runs_matting {
             coarse.max(size * MATTING_INPUT)
         } else {
             coarse
@@ -218,7 +208,6 @@ impl From<prism_luau::MlQuality> for Quality {
     }
 }
 
-/// `prism.ml` in Luau bakes, on the app's mask models (`docs/formats/tool-luau.md`).
 impl prism_luau::Ml for MaskModels {
     fn models(&self, kind: prism_luau::MlKind) -> Vec<String> {
         match kind {
@@ -229,7 +218,6 @@ impl prism_luau::Ml for MaskModels {
         }
     }
 
-    /// One pass of the model (no two-pass refinement), lifted to the image's size.
     fn subject(
         &self,
         image: &CpuImage,
@@ -237,16 +225,14 @@ impl prism_luau::Ml for MaskModels {
         quality: prism_luau::MlQuality,
         model: Option<&str>,
     ) -> Result<Vec<f32>, String> {
-        let model = self.subject_model(model)?;
+        let model = self.luau_subject_model(model)?;
         let mask = self.runner.run(&model, quality.into(), image, working)?;
         if mask.values.len() != mask.size.w as usize * mask.size.h as usize || mask.values.is_empty() {
             return Err(format!("model `{model}` returned a malformed mask"));
         }
-        Ok(resize(&mask, image.size).values)
+        Ok(resize_bilinear(&mask, image.size).values)
     }
 
-    /// [`refine_edges`] with `model`, else the chosen matting file. An image smaller than
-    /// every installed tile size gets `coarse` back, lifted to its size.
     fn matting(
         &self,
         image: &CpuImage,
@@ -270,11 +256,9 @@ impl prism_luau::Ml for MaskModels {
         };
         let preferred = model.or(self.matting.as_deref());
         let out = refine_edges(image, working, coarse, &*self.runner, preferred)?;
-        Ok(resize(&out, image.size).values)
+        Ok(resize_bilinear(&out, image.size).values)
     }
 
-    /// [`MaskModels::mask`]: `model` as given (the runner says when it isn't installed),
-    /// else the chosen one.
     fn refined(
         &self,
         image: &CpuImage,
@@ -284,7 +268,7 @@ impl prism_luau::Ml for MaskModels {
     ) -> Result<(Size, Vec<f32>), String> {
         let model = match model {
             Some(m) => m.to_string(),
-            None => self.subject_model(None)?,
+            None => self.luau_subject_model(None)?,
         };
         let mask = self.mask(image, working, &model, quality.into())?;
         Ok((mask.size, mask.values))
@@ -293,14 +277,13 @@ impl prism_luau::Ml for MaskModels {
     fn input_size(&self, quality: prism_luau::MlQuality, model: Option<&str>, refine: bool) -> Option<u32> {
         let model = match model {
             Some(m) => m.to_string(),
-            None => self.subject_model(None).ok()?,
+            None => self.luau_subject_model(None).ok()?,
         };
         MaskModels::input_size(self, &model, quality.into(), refine)
     }
 }
 
-/// `mask` resampled bilinearly to `size` ([`sample`]); unchanged when it is that size.
-fn resize(mask: &ModelMask, size: Size) -> ModelMask {
+fn resize_bilinear(mask: &ModelMask, size: Size) -> ModelMask {
     if mask.size == size {
         return mask.clone();
     }

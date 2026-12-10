@@ -86,7 +86,6 @@ const CATEGORIES: &[Category] = &[
 pub(crate) struct Nav {
     pub(crate) page: Option<&'static str>,
     pub(crate) dialog: Option<fn(&State) -> Choices>,
-    /// On the Tool sources page, the source whose own page is open, by address.
     pub(crate) source: Option<String>,
 }
 
@@ -184,7 +183,6 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
     let [top, right, bottom, left] = area;
     let (heading, body) = if s.phone() {
         match open {
-            // A tool source's own page is headed by its name.
             Some(c) => (
                 crate::tool_sources_ui::page_title(s).unwrap_or_else(|| c.title.to_string()),
                 page_body(s, c, bottom, false),
@@ -504,7 +502,6 @@ pub(crate) fn switch_row(
     switch_row_with(key, title, detail, on, Rc::new(move |s: &mut State| set(s, !on)))
 }
 
-/// [`switch_row`] whose tap runs `flip`.
 pub(crate) fn switch_row_with(
     key: &str,
     title: &str,

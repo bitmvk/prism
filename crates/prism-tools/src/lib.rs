@@ -16,8 +16,6 @@ pub mod matting;
 mod reference;
 pub mod sources;
 pub mod vignette_correction;
-/// The Luau hook runtime the installed packages' hooks run on ([`attach_hooks`]), for the app
-/// to show their errors ([`prism_luau::take_errors`]).
 pub use prism_luau as luau;
 
 const SHARED_WGSL: &[(&str, &[u8])] = &[
@@ -152,7 +150,6 @@ fn packages() -> Vec<ToolDef> {
         package!("demosaic/mhc", ["tool.toml", "main.wgsl", "icon.svg"]),
     ]
 }
-
 
 const PERSP_MAX_DEG: f32 = 22.0;
 const UNKNOWN_LENS_FOCAL_LONG_EDGES: f32 = 1.0;

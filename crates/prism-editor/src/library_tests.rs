@@ -1224,8 +1224,6 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     assert_eq!(eng.source_count(), 0, "the batch frees what it decoded");
 }
 
-/// A batch export whose photos' edits use a missing tool asks first, as the editor's export
-/// does; "Export anyway" exports them without it.
 #[test]
 fn a_batch_export_with_missing_tools_asks_first() {
     let media = phone();
@@ -1642,8 +1640,6 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     });
     rec.stack = vec![StackEntry::Tool(Instance {
         id: InstanceId(1),
-        // A mask tool in the main stack: an edit the engine refuses (a tool it doesn't
-        // have is only left out).
         tool: prism_core::ToolId("builtin.mask.linear".into()),
         tool_version: 1,
         enabled: true,
@@ -2449,8 +2445,6 @@ fn unreadable_headers_and_failed_reads_still_show_the_photos() {
     });
 }
 
-/// A GPU lost while a tool ran (decision 10): that instance is skipped like a missing tool,
-/// the photo comes back on the new engine with the tool's notice, and Retry runs it again.
 #[test]
 fn gpu_loss_skips_the_running_tool_until_retry() {
     use prism_core::edit::{Instance, StackEntry};

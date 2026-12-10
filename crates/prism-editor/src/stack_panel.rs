@@ -283,8 +283,6 @@ pub(crate) fn stack_row(
     handle: El,
 ) -> El {
     let id = entry.id();
-    // A tool render skips (missing, or older than the edit) is drawn dimmed and says so; its
-    // edit button explains, and offers to install it.
     let skipped = match entry {
         StackEntry::Tool(inst) => crate::tool_sources_ui::skipped_name(s, eng, inst),
         StackEntry::Masked(_) => None,

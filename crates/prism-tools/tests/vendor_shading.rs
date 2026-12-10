@@ -4,7 +4,6 @@ use prism_core::{Size, tool::{Ctx, ProbeValue}};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Lens Corrections' panel status, from its `status` hook, at its defaults.
 fn status(ctx: &Ctx, probe: Option<&ProbeValue>) -> Option<String> {
     static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
     let def = DEF.get_or_init(|| {

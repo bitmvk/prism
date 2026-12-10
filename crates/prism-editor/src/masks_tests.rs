@@ -20,7 +20,6 @@ fn layer_of(s: &State) -> InstanceId {
     s.masks.open_layer().expect("a layer is selected")
 }
 
-/// The ids of the layer types the type dialog offers ([`layer_tools`]).
 fn layer_tool_ids(s: &State) -> Vec<String> {
     layer_tools(s.engine.as_ref().unwrap()).into_iter().map(|d| d.id.0.clone()).collect()
 }
@@ -337,10 +336,6 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert_eq!(picker(&rt.state), None);
 }
 
-/// The layer types come from the manifests: the built-ins in their order, then other mask
-/// sources in the Masking category by name (a downloaded type shows too, under its own name);
-/// not the feather (a modifier), the Subject (an AI type) or a tool without a category (the
-/// internal bitmap mask).
 #[test]
 fn the_layer_types_come_from_the_manifests() {
     let luma = prism_tools::tools().into_iter().find(|d| d.id.0 == "builtin.mask.luminance").unwrap();
@@ -372,7 +367,6 @@ fn the_layer_types_come_from_the_manifests() {
     tap(&mut rt, "mask-new");
     element_rect(&rt, "mask-type-test.aardvark");
     assert!(!has(&rt, "mask-type-test.hidden"));
-    // Without a short name, the cell shows the tool's name.
     assert_eq!(crate::tool_label(eng.registry().tool(&ToolId::new("test.spot")).unwrap()), "Spot");
     tap(&mut rt, "mask-type-test.spot");
     settled(&mut rt);
@@ -3487,8 +3481,6 @@ fn a_pull_up_on_a_masks_tool_row_opens_layers() {
     assert!(!has(&rt, "tool-row"), "Layers covers the row");
 }
 
-/// A layer whose tool is missing is named so in the Layers panel, as a stack row is; the mask
-/// renders without it, and opening it explains instead of opening its panel.
 #[test]
 fn a_layer_of_a_missing_tool_is_named_and_explains() {
     let mut rt = opened();

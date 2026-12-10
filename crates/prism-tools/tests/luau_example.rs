@@ -1,6 +1,3 @@
-//! The example third-party tool with Luau hooks (`docs/examples/spotlight`) installs from a
-//! zip like a downloaded one, and its hooks run.
-
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::tool::{Ctx, HandleShape};
 use prism_tools::installed::{Files, Store, pack, verify};
@@ -43,7 +40,6 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
     let def = loaded.into_iter().next().unwrap().1.unwrap();
     let cb = &def.callbacks;
 
-    // A 3:2 landscape frame: the default centre is its middle.
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let mut p = def.default_params();
     let handles = (cb.handles.as_ref().unwrap())(&p, &ctx);

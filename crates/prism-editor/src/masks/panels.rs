@@ -374,8 +374,6 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         .gap(STACK_ROW_GAP);
     for (i, l) in m.mask.layers.iter().enumerate() {
         let id = l.source.id;
-        // A layer whose tool render skips is dimmed and says so, as stack rows do; opening it
-        // explains, and offers to install the tool.
         let skipped = crate::tool_sources_ui::skipped_name(s, eng, &l.source);
         let missing = skipped.is_some();
         let name = skipped.unwrap_or_else(|| instance_name(eng, rec, &l.source));

@@ -1,7 +1,3 @@
-//! A Luau `bake` through the engine: the example tool `docs/examples/subject-vignette` runs
-//! `prism.ml.subject` on the app's mask models (the stand-in [`Threshold`] model), and its
-//! blob drives the shader like a Rust bake's would.
-
 mod common;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId};
@@ -16,13 +12,11 @@ const W: u32 = 640;
 const H: u32 = 480;
 const ID: &str = "example.subject_vignette";
 
-/// A bright disk, the subject, on a dark background.
 fn inside(x: u32, y: u32) -> bool {
     let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
     (x - 320.0).powi(2) + (y - 240.0).powi(2) < 120.0f32.powi(2)
 }
 
-/// An engine with the example tool, and a record of the disk with the tool at full amount.
 fn setup(name: &str) -> (Engine, EditRecord, prism_core::edit::InstanceId) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/subject-vignette");
     let mut def = ToolDef::from_dir(&dir).unwrap();
@@ -59,15 +53,13 @@ fn the_example_bakes_the_subject_and_spares_it() {
     let (eng, mut rec, id) = setup("luau-bake");
     let runner = Arc::new(Threshold(Mutex::default()));
     let mut models = MaskModels::new(runner.clone());
-    // The chosen model isn't installed: the first installed one runs.
-    models.subject = Some("gone".into());
+    models.settings_subject_model = Some("gone".into());
     eng.set_tool_data(models);
     let before = render(&eng, &rec);
     eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("{e}"));
 
-    // `bake_size` asks for 1024 px, more than the photo: it ran at full size.
     let log = runner.0.lock().unwrap().clone();
-    assert_eq!(log, vec![("test.threshold".to_string(), Quality::Best, Size::new(W, H))]);
+    assert_eq!(log, vec![("test.threshold".to_string(), Quality::Best, Size::new(W, H))], "the chosen model is not installed, so the first installed runs, at full size since bake_size asks 1024 px");
     let Some(ParamValue::Blob(Some(r))) = rec.find(id).unwrap().params.value("subject").cloned() else {
         panic!("no subject blob");
     };
@@ -76,12 +68,10 @@ fn the_example_bakes_the_subject_and_spares_it() {
     let BlobData::U8(v) = &blob.data else {
         panic!("a mask is stored as u8");
     };
-    // Blurred by 640 / 200 px: well inside and outside the disk it is the model's mask.
     let at = |x: u32, y: u32| v[(y * W + x) as usize];
     assert_eq!((at(320, 240), at(320, 140), at(5, 5), at(320, 100)), (255, 255, 0, 0));
     assert!((1..255).contains(&at(320, 120)), "soft at the edge: {}", at(320, 120));
 
-    // The subject keeps its brightness now; the corners stay vignetted.
     let after = render(&eng, &rec);
     let plain = {
         let mut r = rec.clone();

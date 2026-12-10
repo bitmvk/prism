@@ -5,8 +5,6 @@ icon = "icon.svg"
 output = "mask"
 category = "masking"
 bake = "manual"
-# What the bake reads: the model and its input size. Feather, Shift Edge and Edge Contrast
-# only change how the mask renders.
 bake_params = ["model", "quality"]
 
 [luau]

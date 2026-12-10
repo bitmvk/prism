@@ -1,8 +1,3 @@
-//! Luau hook timings (`docs/plans/luau-builtins.md`, "Speed"): hook-call microbenchmarks on
-//! the example tools and the built-in presence halo, and a bake looping over a 1 MP image. They
-//! print numbers and check nothing; run them with
-//! `cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture`.
-
 use prism_core::color::WorkingSpace;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Params};
@@ -10,7 +5,6 @@ use prism_core::tool::{BakeCtx, CpuImage, Ctx, ToolDef};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// The best of 5 rounds of `n` calls of `f`, per call.
 fn per_call(n: u32, mut f: impl FnMut()) -> Duration {
     (0..5)
         .map(|_| {
@@ -31,8 +25,6 @@ fn example(name: &str) -> ToolDef {
     def
 }
 
-/// `builtin.presence` (its hooks are its built-in `tool.luau`), and params with every stage
-/// on.
 fn presence() -> (ToolDef, Params) {
     let def = prism_tools::tools().into_iter().find(|t| t.id.0 == "builtin.presence").unwrap();
     let mut p = def.default_params();
@@ -46,7 +38,7 @@ fn presence() -> (ToolDef, Params) {
 }
 
 #[test]
-#[ignore = "prints timings"]
+#[ignore = "prints timings: cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture"]
 fn hook_calls() {
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let spot = example("spotlight");
@@ -68,15 +60,12 @@ fn hook_calls() {
     let t_halo = per_call(20_000, || {
         std::hint::black_box(halo(&pp, &ctx));
     });
-    // A new `ctx` every call (two scales in turn): what converting `ctx` costs, which an
-    // unchanged one saves.
     let ctx2 = Ctx::new(0.5, ctx.source_size, ctx.frame);
     let mut flip = false;
     let t_halo_ctx = per_call(20_000, || {
         flip = !flip;
         std::hint::black_box(halo(&pp, if flip { &ctx } else { &ctx2 }));
     });
-    // The halo from 4 threads at once: per call, from wall time.
     let n = 20_000u32;
     let t = Instant::now();
     std::thread::scope(|s| {
@@ -97,7 +86,6 @@ fn hook_calls() {
     println!("presence halo ×4 threads: {t_halo4:?}/call (wall time / calls)");
 }
 
-/// A tool whose bake writes each pixel's luma, doubled and clipped, into a 1-channel mask.
 const BAKE_TOML: &str = r#"
 id = "bench.bake"
 version = 1
@@ -133,7 +121,7 @@ end }
 "#;
 
 #[test]
-#[ignore = "prints timings"]
+#[ignore = "prints timings: cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture"]
 fn bake_loop_1mp() {
     let mut def = ToolDef::from_files(&|n| match n {
         "tool.toml" => Some(BAKE_TOML.as_bytes().to_vec()),

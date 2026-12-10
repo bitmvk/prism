@@ -139,7 +139,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     tap(&mut rt, &format!("ai-make-{}", id.0));
     assert!(rt.state.ai.run.is_some());
     let req = &rt.state.bakes.running[&id];
-    assert!(req.expected.is_some(), "the second run shows progress");
+    assert!(req.expected_secs.is_some(), "the second run shows progress");
     bakes_land(&mut rt);
     assert_eq!(steps(&rt), before + 2, "the same mask again is no new step");
 }
@@ -547,7 +547,7 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
         toast.contains("No matting model") && toast.contains("Settings"),
         "{toast}"
     );
-    assert_eq!(rt.state.bakes.running[&id].ask.timing, MODEL_ID);
+    assert_eq!(rt.state.bakes.running[&id].ask.timing_key, MODEL_ID);
     bakes_land(&mut rt);
     assert!(baked(&rt), "the mask is made without matting");
 }

@@ -120,8 +120,7 @@ fn bake_fails_without_a_model_or_a_runner() {
     let mut rec = flat_record(&plain, "ai-no-runner", 0.5);
     let (_, src) = add_subject(&plain, &mut rec, false, |_| {});
     let e = plain.rebake(&mut rec, src).unwrap_err().to_string();
-    // Without the app's models `prism.ml` has none installed.
-    assert!(e.contains("no subject model installed"), "{e}");
+    assert!(e.contains("no subject model installed"), "without the app's models prism.ml has none installed: {e}");
 }
 
 #[test]
@@ -323,7 +322,7 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
             runner: runner.clone(),
             refine,
             matting: None,
-            subject: None,
+            settings_subject_model: None,
         });
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
@@ -438,7 +437,7 @@ fn bake_matting(
         runner,
         refine,
         matting: matting.map(String::from),
-        subject: None,
+        settings_subject_model: None,
     });
     let data = (0..h)
         .flat_map(|y| (0..w).map(move |x| (x, y)))

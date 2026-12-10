@@ -217,11 +217,8 @@ pub fn from_oklab([l, a, b]: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The [`Threshold`] model's input size: one mask texel covers 10 px of a 640 px photo.
 pub const MODEL_INPUT: u32 = 64;
 
-/// Stand-in segmentation model `test.threshold`: thresholds green, like a perfect model at
-/// its own resolution. Logs the inputs it was run at.
 pub struct Threshold(pub std::sync::Mutex<Vec<(String, prism_tools::ai_mask::Quality, prism_core::Size)>>);
 
 impl prism_tools::ai_mask::MaskRunner for Threshold {

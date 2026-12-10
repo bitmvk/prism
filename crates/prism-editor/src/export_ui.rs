@@ -10,8 +10,6 @@ use rune::{Color, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_
 #[derive(Clone, Debug)]
 pub(crate) struct Panel {
     pub(crate) choice: ExportChoice,
-    /// Export was pressed once with tools missing ([`missing`]): the panel says they will be
-    /// left out, and the next press exports.
     pub(crate) warned: bool,
 }
 
@@ -32,8 +30,6 @@ pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
     });
 }
 
-/// How many tools of the open photo's edit render leaves out (missing, or older than the
-/// edit: [`prism_core::Engine::skipped`]).
 pub(crate) fn missing(s: &State) -> usize {
     match (&s.engine, &s.rec) {
         (Some(eng), Some(rec)) => eng.skipped(rec).len(),
@@ -41,7 +37,6 @@ pub(crate) fn missing(s: &State) -> usize {
     }
 }
 
-/// What the panel says before exporting an edit with tools left out.
 pub(crate) fn missing_text(n: usize) -> String {
     match n {
         1 => "1 tool is missing and will be left out.".into(),

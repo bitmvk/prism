@@ -8,7 +8,6 @@ use prism_core::{EditRecord, Engine, Primaries, Size, ToolId};
 use prism_tools::vignette_correction::falloff_at;
 use std::sync::Arc;
 
-/// Lens Corrections' panel status, from its `status` hook, at its defaults.
 fn status(ctx: &Ctx, probe: Option<&ProbeValue>) -> Option<String> {
     static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
     let def = DEF.get_or_init(|| {

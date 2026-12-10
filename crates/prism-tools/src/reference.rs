@@ -1,7 +1,3 @@
-//! The Rust hooks the built-ins ported to Luau had (`docs/plans/luau-builtins.md`): kept
-//! only as the reference the conformance tests ([`crate::conformance`]) hold each
-//! `tool.luau` to. The app runs the Luau hooks.
-
 use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
 use prism_core::geom::{Pt, rotate};
 use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
@@ -10,8 +6,6 @@ use prism_core::tool::{
 };
 use prism_core::Params;
 use std::sync::Arc;
-
-// ── tone curve migration ───────────────────────────────────────────
 
 pub(crate) fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
     if from >= 2 {
@@ -27,8 +21,6 @@ pub(crate) fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
     p
 }
 
-// ── brush ──────────────────────────────────────────────────────────
-
 pub(crate) const BRUSH_ERASE: usize = 1;
 
 pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
@@ -43,8 +35,6 @@ pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
     }
     p
 }
-
-// ── white balance ──────────────────────────────────────────────────
 
 pub(crate) struct WbSchema {
     defaults: Params,
@@ -150,9 +140,6 @@ pub(crate) fn v1_light_on(
     ))
 }
 
-/// White Balance's neutral eyedropper as the editor had it: `(temperature, tint)` that make
-/// the working-space colour `rgb` neutral, or the message it showed. `raw` is whether the
-/// photo is a raw mosaic.
 pub(crate) fn white_balance_pick(
     def: &ToolDef,
     ctx: &Ctx,
@@ -179,28 +166,23 @@ pub(crate) fn white_balance_pick(
     if max > NEUTRAL_MAX || (!raw && max_709() > NEUTRAL_MAX_709) {
         return Err("Too bright to pick");
     }
-    // The same (decode-clamped) as-shot white the shader adapts to.
     let defaults = def.default_params();
-    let (kelvin, tint) = ctx.as_shot.map(|c| (c.kelvin as f32, c.tint as f32)).unwrap_or((
+    let (as_shot_kelvin, as_shot_tint) = ctx.as_shot.map(|c| (c.kelvin as f32, c.tint as f32)).unwrap_or((
         defaults.get::<f32>("temperature").unwrap(),
         defaults.get::<f32>("tint").unwrap(),
     ));
-    let as_shot = Cct { kelvin: kelvin.into(), tint: tint.into() }.xy();
-    // The scene light White Balance must adapt from to make `rgb` neutral: the responses
-    // of `rgb` scaled by what `as_shot` has over the output white.
+    let as_shot = Cct { kelvin: as_shot_kelvin.into(), tint: as_shot_tint.into() }.xy();
     let xyz = working.to_xyz().apply(rgb.map(f64::from));
-    let light = bradford(working.primaries.white, as_shot).apply(xyz);
-    let sum: f64 = light.iter().sum();
-    if light.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+    let scene_light_xyz = bradford(working.primaries.white, as_shot).apply(xyz);
+    let sum: f64 = scene_light_xyz.iter().sum();
+    if scene_light_xyz.iter().any(|v| !v.is_finite() || *v <= 0.0) {
         return Err("That color can't be made neutral");
     }
-    let xy = Chromaticity::new(light[0] / sum, light[1] / sum);
+    let xy = Chromaticity::new(scene_light_xyz[0] / sum, scene_light_xyz[1] / sum);
     let c = Cct::from_xy_within(xy, (temps.0.into(), temps.1.into()))
         .ok_or("That color can't be made neutral")?;
     Ok((c.kelvin as f32, (c.tint as f32).clamp(tints.0, tints.1)))
 }
-
-// ── color grading migration ─────────────────────────────────────────
 
 pub(crate) fn hue_srgb(hue: f32) -> [f32; 3] {
     const RGB_PEAK_HUES: [f32; 3] = [0.0, 120.0, 240.0];
@@ -270,8 +252,6 @@ fn color_grading_v1_to_v2(p: &mut Params) {
         }
     }
 }
-
-// ── presence (halo + dark-channel airlight probe) ──────────────────────
 
 pub(crate) fn presence_halo(p: &Params, ctx: &Ctx) -> u32 {
     let f = |k: &str| p.get_at_as::<f32>(k).unwrap_or(0.0);
@@ -369,8 +349,6 @@ pub(crate) fn feather_halo(p: &Params, ctx: &Ctx) -> u32 {
     };
     (reach + extra).max(0.0).ceil() as u32
 }
-
-// ── mask handles ────────────────────────────────────────────────────
 
 pub(crate) fn point_handle(id: &str, at: Pt) -> Handle {
     Handle {
@@ -495,10 +473,6 @@ pub(crate) fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
     }
 }
 
-// ── brush stroke ───────────────────────────────────────────────────
-
-/// Brush's `stroke`: a stroke starts with the brush's settings; each move adds a point to
-/// the last stroke.
 pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
     let mut strokes: Vec<Stroke> = p.get("strokes").unwrap_or_default();
     let pt = StrokePoint {
@@ -523,11 +497,6 @@ pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
     p.set("strokes", strokes);
 }
 
-// ── geometry ───────────────────────────────────────────────────────
-//
-// Geometry's hooks as they were in Rust. The maps they share with the app's Crop & Rotate
-// helpers (`GeomParams`, `effective_crop`, `covers_crop`, ...) stay in the crate root.
-
 use crate::{
     effective_crop, fwd_rotate90, fwd_transform, inverse_geom, set_struct_field,
     target_aspect, covers_crop, default_crop_rect, geometry_constrain, GeomParams, OUTSIDE,
@@ -536,15 +505,12 @@ use crate::{
 use prism_core::geom::Rect;
 use prism_core::ParamPath;
 
-/// One Guided Upright guide, both endpoints in the tool's input frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Guide {
     pub(crate) start: Pt,
     pub(crate) end: Pt,
 }
 
-/// The well-formed guides stored in `geometry.guides`, at most [`GUIDE_MAX`], each with
-/// whether it is shown (`enabled`). Malformed entries are skipped.
 pub(crate) fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
     let Some(ParamValue::List(items)) = p.get_at("geometry.guides") else {
         return Vec::new();
@@ -573,7 +539,6 @@ pub(crate) fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
         .collect()
 }
 
-/// The guides the solve uses: the shown ones of [`stored_guides`].
 pub(crate) fn guides_from(p: &Params) -> Vec<Guide> {
     stored_guides(p)
         .into_iter()
@@ -581,7 +546,6 @@ pub(crate) fn guides_from(p: &Params) -> Vec<Guide> {
         .collect()
 }
 
-/// Whether there is any guide, shown or hidden ([`stored_guides`]).
 pub(crate) fn has_guides(p: &Params) -> bool {
     !stored_guides(p).is_empty()
 }
@@ -1008,7 +972,6 @@ fn sync_straighten(p: &mut Params) {
     set_struct_field(p, "crop", "straighten", ParamValue::Float(v));
 }
 
-/// The crop box, to move, and its corners, to resize (pre-crop frame).
 pub(crate) fn geometry_handles(p: &Params, ctx: &Ctx) -> Vec<Handle> {
     let g = GeomParams::from_params(p);
     let r = effective_crop(&g, g.pre_crop_frame([ctx.frame.width(), ctx.frame.height()]));
@@ -1216,9 +1179,6 @@ mod tests {
         assert_eq!(kept, p, "v2 params are left alone");
     }
 
-    /// [`v1_light_on`] keeps v1's render on a photo with an as-shot white: Custom at the
-    /// converted light scales the Bradford cones like v1's light did (up to one factor for
-    /// all three), and without an as-shot white (6500 K / 0) it is the light itself.
     #[test]
     fn v1_light_on_keeps_the_cone_ratio() {
         use prism_core::color::bradford;
