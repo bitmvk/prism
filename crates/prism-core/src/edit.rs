@@ -328,10 +328,28 @@ impl EditRecord {
         self.blobs = blobs;
     }
 
-    pub fn paste_stack(&mut self, stack: &[StackEntry], blobs: &Blobs) {
-        self.stack = stack.iter().map(|e| self.adopt(e.clone())).collect();
-        self.blobs.merge(blobs);
+    pub fn edit<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let changed = change(self);
         self.drop_unreferenced_blobs();
+        changed
+    }
+
+    pub fn paste_stack(&mut self, stack: &[StackEntry], blobs: &Blobs) {
+        self.edit(|rec| {
+            rec.stack = stack.iter().map(|e| rec.adopt(e.clone())).collect();
+            rec.blobs.merge(blobs);
+        });
+    }
+
+    pub fn blobs_used_by(&self, entries: &[StackEntry]) -> Blobs {
+        let mut used = BTreeSet::new();
+        walk_entries(entries, |n, _| {
+            collect_blob_refs(n, &mut used);
+            ControlFlow::<()>::Continue(())
+        });
+        let mut blobs = self.blobs.clone();
+        blobs.retain_referenced(&used.into_iter().cloned().collect());
+        blobs
     }
 
     fn admit_loaded(&mut self) -> Result<(), IdError> {
@@ -341,17 +359,13 @@ impl EditRecord {
     fn referenced_blobs(&self) -> BTreeSet<&BlobRef> {
         let mut used = BTreeSet::new();
         self.walk(|n, _| {
-            for v in n.instance().into_iter().flat_map(|i| i.params.values()) {
-                v.for_each_blob_ref(&mut |r| {
-                    used.insert(r);
-                });
-            }
+            collect_blob_refs(n, &mut used);
             ControlFlow::<()>::Continue(())
         });
         used
     }
 
-    pub fn drop_unreferenced_blobs(&mut self) {
+    fn drop_unreferenced_blobs(&mut self) {
         if self.blobs.is_empty() {
             return;
         }
@@ -412,6 +426,16 @@ impl EditRecord {
         asked: Vec<(ParamPath, ParamValue)>,
         blobs: Vec<(String, Blob)>,
     ) -> Result<bool, crate::params::ParamError> {
+        self.edit(|rec| rec.write_baked(def, inst, asked, blobs))
+    }
+
+    fn write_baked(
+        &mut self,
+        def: &ToolDef,
+        inst: InstanceId,
+        asked: Vec<(ParamPath, ParamValue)>,
+        blobs: Vec<(String, Blob)>,
+    ) -> Result<bool, crate::params::ParamError> {
         if self.find(inst).is_none() {
             return Ok(false);
         }
@@ -439,8 +463,15 @@ impl EditRecord {
                 .write_computed_value(&mut target.params, &path, value)
                 .expect("each baked value was checked above");
         }
-        self.drop_unreferenced_blobs();
         Ok(true)
+    }
+}
+
+fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
+    for v in node.instance().into_iter().flat_map(|i| i.params.values()) {
+        v.for_each_blob_ref(&mut |r| {
+            used.insert(r);
+        });
     }
 }
 

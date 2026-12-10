@@ -511,9 +511,9 @@ fn a_record_saved_before_a_param_or_struct_field_existed_is_still_identity() {
         let def = reg.tool(&ToolId::new(tool)).unwrap();
         for spec in def.params.iter() {
             let mut without_param = def.default_params();
-            without_param.remove(&spec.key);
+            without_param.remove(&prism_core::ParamPath::key(&spec.key));
             assert!(def.reports_identity(&without_param), "{tool} saved before `{}`", spec.key);
-            let Some(ParamValue::Struct(fields)) = def.default_params().remove(&spec.key) else {
+            let Some(ParamValue::Struct(fields)) = def.default_params().remove(&prism_core::ParamPath::key(&spec.key)) else {
                 continue;
             };
             for field in fields.keys() {

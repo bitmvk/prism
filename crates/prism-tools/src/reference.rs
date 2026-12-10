@@ -39,10 +39,10 @@ pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
     if from >= 2 {
         return p;
     }
-    if let Some(ParamValue::Bool(erase)) = p.remove("erase") {
+    if let Some(ParamValue::Bool(erase)) = p.remove(&prism_core::ParamPath::key("erase")) {
         p.set("mode", ParamValue::Enum(if erase { BrushMode::Erase } else { BrushMode::Paint }.key().into()));
     }
-    if let Some(ParamValue::Float(h)) = p.remove("hardness") {
+    if let Some(ParamValue::Float(h)) = p.remove(&prism_core::ParamPath::key("hardness")) {
         p.set("feather", ParamValue::Float(100.0 - h));
     }
     p
@@ -86,13 +86,13 @@ pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
     Arc::new(move |p, ctx, changed| {
         let mut p = p.clone();
         let custom = wb.is_custom(&p);
-        let (temperature, tint) = if changed.is(param_path!("mode")) {
+        let (temperature, tint) = if changed == param_path!("mode") {
             if custom {
                 wb.as_shot(ctx)
             } else {
                 wb.identity_defaults()
             }
-        } else if !custom && (changed.is(param_path!("temperature")) || changed.is(param_path!("tint"))) {
+        } else if !custom && (changed == param_path!("temperature") || changed == param_path!("tint")) {
             p.set("mode", ParamValue::Enum(WhiteBalanceMode::Custom.key().into()));
             wb.as_shot(ctx)
         } else {
@@ -857,27 +857,27 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
     };
     let get = |p: &Params, path: &ParamPath, d: f32| p.at_as::<f32>(path).unwrap_or(d);
 
-    if changed.is(param_path!("crop")) {
+    if changed == param_path!("crop") {
         let v = get(p, param_path!("crop.straighten"), 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
-    } else if changed.is(param_path!("geometry")) {
+    } else if changed == param_path!("geometry") {
         return sync_straighten(p);
-    } else if changed.is(param_path!("crop.straighten")) {
+    } else if changed == param_path!("crop.straighten") {
         let v = get(p, param_path!("crop.straighten"), 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
-    } else if changed.is(param_path!("geometry.rotate")) {
+    } else if changed == param_path!("geometry.rotate") {
         let v = get(p, param_path!("geometry.rotate"), 0.0);
         set(p, "crop.straighten", ParamValue::Float(v));
-    } else if changed.is(param_path!("crop.rotate90")) {
+    } else if changed == param_path!("crop.rotate90") {
         set(
             p,
             "crop.rect",
             ParamValue::Rect(default_crop_rect()),
         );
-    } else if changed.is(param_path!("crop.flip_h")) || changed.is(param_path!("crop.flip_v")) {
+    } else if changed == param_path!("crop.flip_h") || changed == param_path!("crop.flip_v") {
         let g = GeomParams::from_params(p);
         let pre = g.pre_crop_frame(in_frame);
-        let r = if changed.is(param_path!("crop.flip_h")) {
+        let r = if changed == param_path!("crop.flip_h") {
             let (lo, hi) = (
                 g.crop_rect.min.x.clamp(0.0, pre[0]),
                 g.crop_rect.max.x.clamp(0.0, pre[0]),
@@ -915,7 +915,7 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
         );
     }
     let guide_inputs_moved =
-        changed.is(param_path!("geometry.guides")) || changed.is(param_path!("geometry.distortion"));
+        changed == param_path!("geometry.guides") || changed == param_path!("geometry.distortion");
     update_guide_solution(
         p,
         ctx,
@@ -933,8 +933,8 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
         param_path!("geometry.guides"),
     ]
     .into_iter()
-    .any(|k| changed.is(k));
-    if changed.is(param_path!("geometry.constrain")) {
+    .any(|k| changed == k);
+    if changed == param_path!("geometry.constrain") {
         if constrain {
             let (scale, _) =
                 fit_scale(p, ctx);
@@ -943,14 +943,14 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
             set(p, "geometry.scale", ParamValue::Float(100.0));
         }
         set(p, "geometry.scale_manual", ParamValue::Bool(false));
-    } else if changed.is(param_path!("geometry.scale")) {
+    } else if changed == param_path!("geometry.scale") {
         let sc = get(p, param_path!("geometry.scale"), 100.0);
         let manual = sc != 100.0;
         set(p, "geometry.scale_manual", ParamValue::Bool(manual));
         if manual && constrain && sc < fit_scale(p, ctx).0 {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
-    } else if changed.is(param_path!("crop.rect")) {
+    } else if changed == param_path!("crop.rect") {
         let zoomed_in =
             constrain && get(p, param_path!("geometry.scale"), 100.0) > 100.0;
         if zoomed_in {

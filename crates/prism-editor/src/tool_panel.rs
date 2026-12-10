@@ -270,7 +270,7 @@ impl Ctl<'_> {
             ));
         }
         let crop_aspect_pair = if self.state.builtin_geometry(self.id).is_some()
-            && parent.is_some_and(|p| p.is(param_path!("crop")))
+            && parent.is_some_and(|p| p == param_path!("crop"))
         {
             known_options_named(&items, "aspect", prism_tools::CropAspect::from_key)
                 .zip(known_options_named(&items, "orientation", prism_tools::CropOrientation::from_key))

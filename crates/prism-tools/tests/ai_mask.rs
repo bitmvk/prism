@@ -544,3 +544,13 @@ fn a_tile_from_a_file_without_the_trimap_is_guarded_by_the_coarse_mask() {
     let (_, v) = bake_matting("ai-matting-trusted", runner, Refine::Matting, None);
     assert_eq!(v[400 * 1200 + 310], 0);
 }
+
+#[test]
+fn clearing_a_baked_blob_through_set_param_drops_the_blob() {
+    let (eng, mut rec, _) = setup("ai-clear-blob");
+    let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
+    eng.rebake(&mut rec, src).unwrap();
+    assert_eq!(rec.blobs().len(), 1);
+    eng.set_param(&mut rec, src, prism_core::param_path!("bitmap"), ParamValue::Blob(None)).unwrap();
+    assert!(rec.blobs().is_empty(), "the blob no param references is gone");
+}

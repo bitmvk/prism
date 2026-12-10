@@ -2565,27 +2565,28 @@ impl Engine {
         upto.stack = through_mask(&rec.stack, stack);
         let (size, data, _) =
             self.render_mask_with(&upto, stack, RenderRequest::full(1.0), false)?;
-        let r = rec.put_blob(Blob {
-            width: size.w,
-            height: size.h,
-            channels: 1,
-            data: BlobData::u8_from(&data),
-        });
-        let mut source = rec.instance(&def);
-        def.params.write_computed_value(&mut source.params, param_path!("bitmap"), ParamValue::Blob(Some(r)))?;
-        let ms = rec.find_mask_stack_mut(stack).unwrap();
-        ms.mask = Mask {
-            layers: vec![MaskLayer {
-                source,
-                combine: Combine::Add,
-                density: 1.0,
+        rec.edit(|rec| {
+            let r = rec.put_blob(Blob {
+                width: size.w,
+                height: size.h,
+                channels: 1,
+                data: BlobData::u8_from(&data),
+            });
+            let mut source = rec.instance(&def);
+            def.params.write_computed_value(&mut source.params, param_path!("bitmap"), ParamValue::Blob(Some(r)))?;
+            let ms = rec.find_mask_stack_mut(stack).expect("checked above: the mask stack is in the record");
+            ms.mask = Mask {
+                layers: vec![MaskLayer {
+                    source,
+                    combine: Combine::Add,
+                    density: 1.0,
+                    invert: false,
+                }],
+                modifiers: vec![],
                 invert: false,
-            }],
-            modifiers: vec![],
-            invert: false,
-        };
-        rec.drop_unreferenced_blobs();
-        Ok(())
+            };
+            Ok(())
+        })
     }
 
     fn geometry_after(
@@ -2923,9 +2924,11 @@ impl Engine {
             Some(_) => Some(self.tool_ctx(rec, id)?),
             None => None,
         };
-        let inst = rec.find_mut(id).expect("found above");
-        def.apply_param_with(&mut inst.params, path, value, || {
-            ctx.expect("set_param builds the context whenever the tool has on_change")
+        rec.edit(|rec| {
+            let inst = rec.find_mut(id).expect("found above");
+            def.apply_param_with(&mut inst.params, path, value, || {
+                ctx.expect("set_param builds the context whenever the tool has on_change")
+            })
         })?;
         Ok(())
     }

@@ -697,7 +697,7 @@ fn migrate_upgrades_old_params() {
     def.params = specs.into();
     def.callbacks.migrate = Some(Arc::new(|from, mut p| {
         if from < 2
-            && let Some(v) = p.remove("amount")
+            && let Some(v) = p.remove(&prism_core::ParamPath::key("amount"))
         {
             p.set("strength", v);
         }
@@ -708,7 +708,7 @@ fn migrate_upgrades_old_params() {
     let mut rec = pattern_record(&eng, "migrate");
     let mut i = rec.instance(&def);
     i.tool_version = 1;
-    i.params.remove("strength");
+    i.params.remove(&prism_core::ParamPath::key("strength"));
     i.params.set("amount", 0.7f32);
     let src = layer(i, Combine::Add);
     let ms = masked(&mut rec, "m", vec![src], vec![]);

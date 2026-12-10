@@ -337,7 +337,7 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
     let (halo, drag) = (def.callbacks.halo.as_ref().unwrap(), def.callbacks.drag.as_ref().unwrap());
     let a = def.default_params().with("amount", 0.5f32);
     let mut b = a.clone().with("count", 3).with("amount", -0.1f32);
-    b.remove("model");
+    b.remove(&prism_core::ParamPath::key("model"));
     for _ in 0..2 {
         assert_eq!(halo(&a, &ctx()), 1050, "{:?}", errors_of("t.cache"));
         assert_eq!(halo(&b, &ctx()), 7990, "{:?}", errors_of("t.cache"));

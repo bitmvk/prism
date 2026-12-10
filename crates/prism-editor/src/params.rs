@@ -118,7 +118,7 @@ fn geometry_follow_ups(
     };
     if quality != Quality::Interactive && is_scale_reset_under_constrain(geometry, params, schema) {
         apply(params, param_path!("geometry.constrain"), ParamValue::Bool(true));
-    } else if schema.is(param_path!("geometry.guides")) && !had_guides && has_guides(params) {
+    } else if schema == param_path!("geometry.guides") && !had_guides && has_guides(params) {
         for key in manual_corrections_first_guide_zeroes() {
             apply(params, key, ParamValue::Float(0.0));
         }
@@ -134,7 +134,7 @@ fn manual_corrections_first_guide_zeroes() -> [&'static ParamPath; 3] {
 }
 
 fn is_scale_reset_under_constrain(geometry: BuiltinGeometry<'_>, params: &Params, schema: &ParamPath) -> bool {
-    schema.is(param_path!("geometry.scale"))
+    schema == param_path!("geometry.scale")
         && params.at_as::<f32>(param_path!("geometry.scale")) == Some(100.0)
         && geometry.constrain(params)
 }

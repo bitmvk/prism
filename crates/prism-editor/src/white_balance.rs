@@ -54,7 +54,7 @@ pub(crate) fn shown(def: &ToolDef, p: &Params, ctx: &Ctx) -> Params {
 
 pub(crate) fn settle(def: &ToolDef, ctx: &Ctx, changed: &ParamPath, p: &mut Params) {
     if is_white_balance(&def.id)
-        && (changed.is(param_path!("temperature")) || changed.is(param_path!("tint")))
+        && (changed == param_path!("temperature") || changed == param_path!("tint"))
         && !in_as_shot(def, p)
         && values(p) == as_shot(def, ctx)
     {

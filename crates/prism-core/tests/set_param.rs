@@ -199,7 +199,7 @@ fn param_path_once() -> &'static ParamPath {
 fn param_paths_parse_and_print_in_dotted_form() {
     let p = path("bands.3.sat");
     assert_eq!(p.to_string(), "bands.3.sat");
-    assert!(p.is(param_path!("bands.3.sat")) && p.is_under(param_path!("bands")) && !p.is_under(param_path!("band")));
+    assert!(&p == param_path!("bands.3.sat") && p.is_under(param_path!("bands")) && !p.is_under(param_path!("band")));
     assert_eq!(
         path("0").segments(),
         [prism_core::PathSeg::Key("0".into())],
@@ -300,7 +300,7 @@ fn partial_struct_values_fail_without_panicking() {
 
     let bad_on_change_removes_a_field = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
         let mut p = p.clone();
-        let Some(ParamValue::Struct(mut group)) = p.remove("group") else {
+        let Some(ParamValue::Struct(mut group)) = p.remove(&prism_core::ParamPath::key("group")) else {
             unreachable!("the tool has a group")
         };
         group.remove("y");
@@ -462,10 +462,10 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
         let mut p = p.clone();
             seen.lock().unwrap().push(changed.to_string());
             assert_eq!(cx.frame.height(), 0.75, "on_change gets the caller's ctx");
-            if changed.is(param_path!("a")) {
+            if changed == param_path!("a") {
                 let a = p.at_as::<f32>(param_path!("a")).unwrap();
                 p.set("b", (a * 10.0).abs());
-            } else if changed.is(param_path!("b")) {
+            } else if changed == param_path!("b") {
                 let b = p.at_as::<f32>(param_path!("b")).unwrap();
                 p.set("a", b / 10.0);
             }
@@ -502,7 +502,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
         |p: &Params, _: &Ctx, changed: &ParamPath| {
         let mut p = p.clone();
-            if changed.is(param_path!("a")) {
+            if changed == param_path!("a") {
                 p.set("a", 0.0f32);
                 p.set("mode", OptionKey::new("three"));
             }

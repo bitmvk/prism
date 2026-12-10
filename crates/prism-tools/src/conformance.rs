@@ -784,7 +784,7 @@ fn geometry_on_change() {
         let (mut a, mut b) = (p.clone(), p.clone());
         run_on_change(&lua, &mut a, &c, path);
         rust::geometry_on_change(&mut b, &c, path);
-        let solves = (path.is(param_path!("geometry.guides")) || path.is(param_path!("geometry.distortion"))) && !rust::guides_from(&p).is_empty();
+        let solves = (path == param_path!("geometry.guides") || path == param_path!("geometry.distortion")) && !rust::guides_from(&p).is_empty();
         let exact = geometry_transcendentals_correctly_rounded(&p) && geometry_transcendentals_correctly_rounded(&b) && !solves;
         inexact += usize::from(!exact);
         let ok = if exact {

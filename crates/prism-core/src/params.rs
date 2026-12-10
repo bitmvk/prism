@@ -480,8 +480,9 @@ impl Params {
         self.0.get_mut(key)
     }
     #[cfg(any(test, feature = "test-util"))]
-    pub fn remove(&mut self, key: &str) -> Option<ParamValue> {
-        self.0.remove(key)
+    pub fn remove(&mut self, path: &ParamPath) -> Option<ParamValue> {
+        assert!(path.segments().len() == 1, "{path}: only a top-level param is removed");
+        self.0.remove(path.top_key())
     }
     pub fn iter(&self) -> impl Iterator<Item = (&str, &ParamValue)> {
         self.0.iter().map(|(k, v)| (k.as_str(), v))
@@ -494,12 +495,6 @@ impl Params {
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-    pub fn strokes(&self, key: &str) -> Option<&[Stroke]> {
-        match self.0.get(key)? {
-            ParamValue::Strokes(strokes) => Some(strokes),
-            _ => None,
-        }
     }
 }
 
@@ -858,10 +853,6 @@ impl ParamPath {
         self.0.iter().all(|s| matches!(s, PathSeg::Key(_)))
     }
 
-    pub fn is(&self, other: &ParamPath) -> bool {
-        self == other
-    }
-
     pub fn is_under(&self, prefix: &ParamPath) -> bool {
         self.0.starts_with(&prefix.0)
     }
@@ -1138,7 +1129,11 @@ mod tests {
         schema.edit_strokes(&mut p, "strokes", StrokeEdit::Begin(stroke(1.0))).unwrap();
         let point = StrokePoint { at: Pt::new(2.0, 0.0), pressure: 0.5 };
         schema.edit_strokes(&mut p, "strokes", StrokeEdit::AddPoint(point)).unwrap();
-        assert_eq!(p.strokes("strokes").unwrap()[0].points.len(), 2, "the point joins the last stroke");
+        let strokes = |p: &Params| match p.at(&ParamPath::key("strokes")) {
+            Some(ParamValue::Strokes(strokes)) => strokes.clone(),
+            _ => Vec::new(),
+        };
+        assert_eq!(strokes(&p)[0].points.len(), 2, "the point joins the last stroke");
         let nan = StrokePoint { at: Pt::new(f32::NAN, 0.0), pressure: 1.0 };
         let before = p.clone();
         assert!(matches!(
@@ -1152,7 +1147,7 @@ mod tests {
         assert_eq!(p, before, "a refused stroke edit changes nothing");
         let kept = [stroke(3.0)];
         schema.edit_strokes(&mut p, "strokes", StrokeEdit::ReplaceAfter { keep: 0, with: &kept }).unwrap();
-        assert_eq!(p.strokes("strokes"), Some(&kept[..]));
+        assert_eq!(strokes(&p), kept);
     }
 
     fn curve(points: &[(f32, f32)]) -> Curve {

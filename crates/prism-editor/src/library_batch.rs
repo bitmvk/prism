@@ -59,11 +59,9 @@ impl Copied {
         if stack.is_empty() {
             return None;
         }
-        let mut copied = rec.with_stack(stack);
-        copied.drop_unreferenced_blobs();
         Some(Self {
-            blobs: copied.blobs().clone(),
-            stack: copied.stack,
+            blobs: rec.blobs_used_by(&stack),
+            stack,
             left_out,
         })
     }

@@ -1860,7 +1860,13 @@ fn stroke_point(
 }
 
 fn strokes_of(params: &Params) -> &[Stroke] {
-    strokes_key(params).and_then(|key| params.strokes(key)).unwrap_or_default()
+    params
+        .values()
+        .find_map(|v| match v {
+            ParamValue::Strokes(strokes) => Some(&strokes[..]),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 fn strokes_key(params: &Params) -> Option<&str> {

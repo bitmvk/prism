@@ -68,10 +68,6 @@ impl History {
         self.pending_stand_in = Some((pending, selected));
     }
 
-    pub(crate) fn forget_pending_stand_in(&mut self) {
-        self.pending_stand_in = None;
-    }
-
     fn restored_selection(&mut self, pending: Option<InstanceId>) -> Option<InstanceId> {
         let (stand_in, selected) = self.pending_stand_in.take()?;
         (pending == Some(stand_in)).then_some(selected)
