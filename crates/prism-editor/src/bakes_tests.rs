@@ -512,7 +512,7 @@ fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     for v in [0.25, 0.75] {
         rt.state.edit(Quality::Final, |rec| {
-            rec.set_baked(&def, id, vec![("subject".into(), mask(v))]).unwrap();
+            rec.set_baked(&def, id, Vec::new(), vec![("subject".into(), mask(v))]).unwrap();
         });
         settled(&mut rt);
     }
@@ -536,7 +536,7 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
     let eng = rt.state.engine.clone().unwrap();
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     rt.state.edit(Quality::Final, |rec| {
-        rec.set_baked(&def, id, vec![("subject".into(), mask.clone())]).unwrap();
+        rec.set_baked(&def, id, Vec::new(), vec![("subject".into(), mask.clone())]).unwrap();
     });
     settled(&mut rt);
     rt.state.edit(Quality::Final, |rec| rec.stack.retain(|e| e.id() != id));

@@ -151,6 +151,7 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
     rec.set_baked(
         &def,
         src_id,
+        Vec::new(),
         vec![(
             "bitmap".into(),
             Blob {

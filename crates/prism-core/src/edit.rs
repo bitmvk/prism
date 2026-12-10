@@ -408,10 +408,14 @@ impl EditRecord {
         &mut self,
         def: &ToolDef,
         inst: InstanceId,
+        asked: Vec<(ParamPath, ParamValue)>,
         blobs: Vec<(String, Blob)>,
     ) -> Result<bool, crate::params::ParamError> {
         if self.find(inst).is_none() {
             return Ok(false);
+        }
+        for (path, value) in &asked {
+            def.check_param(path, value)?;
         }
         let baked: Vec<(ParamPath, ParamValue, Blob)> = blobs
             .into_iter()
@@ -421,10 +425,18 @@ impl EditRecord {
                 def.check_param(&path, &value).map(|()| (path, value, blob))
             })
             .collect::<Result<_, _>>()?;
+        let target = self.find_mut(inst).expect("checked above");
+        for (path, value) in asked {
+            def.params
+                .write_computed_value(&mut target.params, &path, value)
+                .expect("each asked value was checked above");
+        }
         for (path, value, blob) in baked {
             self.put_blob(blob);
             let target = self.find_mut(inst).expect("checked above");
-            def.params.write_computed_value(&mut target.params, &path, value)?;
+            def.params
+                .write_computed_value(&mut target.params, &path, value)
+                .expect("each baked value was checked above");
         }
         self.drop_unreferenced_blobs();
         Ok(true)
@@ -690,8 +702,8 @@ wgsl = "main.wgsl"
     #[test]
     fn a_rebake_drops_the_blob_the_previous_bake_left() {
         let (mut rec, id) = record_with_a_tool();
-        rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.25))]).unwrap();
-        rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.75))]).unwrap();
+        rec.set_baked(&baking_tool(), id, Vec::new(), vec![("bitmap".into(), mask(0.25))]).unwrap();
+        rec.set_baked(&baking_tool(), id, Vec::new(), vec![("bitmap".into(), mask(0.75))]).unwrap();
         let now = mask(0.75).content_ref();
         assert_eq!(rec.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&now]);
         assert_eq!(
@@ -701,9 +713,19 @@ wgsl = "main.wgsl"
     }
 
     #[test]
+    fn a_bake_the_record_refuses_writes_none_of_the_values_it_asked_for() {
+        let (mut rec, id) = record_with_a_tool();
+        let before = rec.clone();
+        let asked = vec![(param_path!("bitmap").clone(), ParamValue::Blob(None))];
+        let refused = rec.set_baked(&baking_tool(), id, asked, vec![("no_such_param".into(), mask(0.5))]);
+        assert!(refused.is_err());
+        assert_eq!(rec, before, "neither the asked value nor any blob was written");
+    }
+
+    #[test]
     fn cloning_a_record_shares_its_blob_pixels() {
         let (mut rec, id) = record_with_a_tool();
-        rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.5))]).unwrap();
+        rec.set_baked(&baking_tool(), id, Vec::new(), vec![("bitmap".into(), mask(0.5))]).unwrap();
         let copy = rec.clone();
         let (r, _) = rec.blobs().iter().next().unwrap();
         assert!(rec.blobs().shares_pixels_with(copy.blobs(), r));

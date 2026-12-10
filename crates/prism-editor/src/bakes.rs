@@ -14,7 +14,7 @@ pub(crate) const AUTO_BAKE_HOLD_STILL_SECS: f64 = 0.4;
 
 pub(crate) struct Ask {
     pub(crate) timing_key: String,
-    pub(crate) params_to_set: Vec<(String, ParamValue)>,
+    pub(crate) params_to_set: Vec<(ParamPath, ParamValue)>,
     pub(crate) own_undo_step: bool,
     pub(crate) failure_toast_prefix: Option<&'static str>,
 }
@@ -288,14 +288,9 @@ fn land(s: &mut State, b: Landed) {
     let baked_for_current_params = signature(def, inst) == req.sig;
     let keys: Vec<String> = blobs.iter().map(|(k, _)| k.clone()).collect();
     let stored = if req.ask.own_undo_step {
-        let set = req.ask.params_to_set.clone();
+        let asked = req.ask.params_to_set.clone();
         let mut stored = Ok(false);
-        s.edit(Quality::Final, |rec| {
-            if let Some(inst) = rec.find_mut(id) {
-                write_asked(def, &mut inst.params, set);
-            }
-            stored = rec.set_baked(def, id, blobs);
-        });
+        s.edit(Quality::Final, |rec| stored = rec.set_baked(def, id, asked, blobs));
         stored
     } else {
         if !baked_for_current_params {
@@ -303,7 +298,7 @@ fn land(s: &mut State, b: Landed) {
         }
         let Some(rec) = &mut s.rec else { return };
         let before = rec.find(id).map(|i| i.params.clone());
-        let stored = rec.set_baked(def, id, blobs);
+        let stored = rec.set_baked(def, id, Vec::new(), blobs);
         if rec.find(id).map(|i| i.params.clone()) != before {
             s.edit_rev += 1;
             s.render(Quality::Final);
@@ -323,10 +318,10 @@ fn fail(s: &mut State, id: InstanceId, req: &Request, message: String) {
     s.bakes.errors.insert(id, Failure { sig: req.sig, message });
 }
 
-fn write_asked(def: &ToolDef, params: &mut Params, asked: impl IntoIterator<Item = (String, ParamValue)>) {
-    for (key, value) in asked {
+fn write_asked(def: &ToolDef, params: &mut Params, asked: impl IntoIterator<Item = (ParamPath, ParamValue)>) {
+    for (path, value) in asked {
         def.params
-            .write_computed_value(params, &ParamPath::key(&key), value)
+            .write_computed_value(params, &path, value)
             .expect("a bake asks only for values of its tool's params");
     }
 }

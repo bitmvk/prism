@@ -260,6 +260,7 @@ fn upsampling_follows_an_edge_in_colour_alone() {
     rec.set_baked(
         &subject,
         src,
+        Vec::new(),
         vec![(
             "bitmap".into(),
             prism_core::tool::Blob {

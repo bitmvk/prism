@@ -2485,7 +2485,7 @@ impl Engine {
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
         let blobs = self.bake(rec, inst, Arc::default())?;
         let def = self.def(rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?)?;
-        rec.set_baked(&def, inst, blobs)?;
+        rec.set_baked(&def, inst, Vec::new(), blobs)?;
         Ok(())
     }
 

@@ -171,7 +171,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     }
     let ask = crate::bakes::Ask {
         timing_key,
-        params_to_set: vec![("model".into(), ParamValue::Text(model.clone()))],
+        params_to_set: vec![(param_path!("model").clone(), ParamValue::Text(model.clone()))],
         own_undo_step: true,
         failure_toast_prefix: Some("Couldn't make the mask"),
     };
