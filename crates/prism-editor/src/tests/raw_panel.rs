@@ -673,7 +673,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
             ("vertical", ParamValue::Float(5.0)),
         ],
     );
-    eng.upgrade(&mut rec);
+    rec = eng.admit(prism_core::edit::SavedRecord::current(rec.clone())).unwrap();
     let raw = rec.raw.as_mut().unwrap();
     let lens = eng
         .registry()

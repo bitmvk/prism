@@ -1,4 +1,4 @@
-use prism_core::package::{LUAU_API, PACKAGE_VERSION};
+use prism_core::package::LUAU_API;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_SOURCE: &str = "bitmvk/prism";
@@ -6,6 +6,8 @@ pub const DEFAULT_SOURCE: &str = "bitmvk/prism";
 pub const BUILTIN_NAMESPACE: &str = "builtin";
 
 pub const INDEX_FORMAT: u32 = 1;
+
+pub const PACKAGE_VERSION: u32 = 2;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 

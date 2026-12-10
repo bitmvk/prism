@@ -2781,8 +2781,8 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
 
     struct SavedStore(EditRecord);
     impl EditStore for SavedStore {
-        fn load(&self, _: &SourceId) -> Result<Option<EditRecord>, IoError> {
-            Ok(Some(self.0.clone()))
+        fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
+            Ok(Some(prism_core::edit::SavedRecord::current(self.0.clone())))
         }
         fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
             Ok(())

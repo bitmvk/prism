@@ -225,7 +225,7 @@ fn upgraded(
     inst.tool_version = 1;
     let id = inst.id;
     rec.stack.push(StackEntry::Tool(inst));
-    eng.upgrade(&mut rec);
+    rec = reopen(&eng, &rec);
     (rec, id)
 }
 

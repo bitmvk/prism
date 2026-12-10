@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::ops::ControlFlow;
 
+mod format;
 mod walk;
+pub use format::{FIRST_FORMAT_VERSION, FORMAT_VERSION, RecordError, SavedRecord};
 pub use walk::{Node, Role, Slot, index_holding, index_holding_mask, walk_entries};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -132,9 +134,8 @@ impl StackEntry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EditRecord {
-    pub format_version: u32,
     pub source: SourceRef,
     pub working: WorkingSpace,
     pub raw: Option<RawBlock>,
@@ -158,7 +159,6 @@ impl Serialize for EditRecord {
             next_id: u64,
         }
         let EditRecord {
-            format_version,
             source,
             working,
             raw,
@@ -169,7 +169,7 @@ impl Serialize for EditRecord {
         } = self;
         let referenced = self.referenced_blobs();
         Saved {
-            format_version: *format_version,
+            format_version: FORMAT_VERSION,
             source,
             working: *working,
             raw,
@@ -185,12 +185,40 @@ impl Serialize for EditRecord {
     }
 }
 
-pub const FORMAT_VERSION: u32 = 3;
-
 impl EditRecord {
+    fn from_current_format(json: serde_json::Value) -> Result<Self, serde_json::Error> {
+        #[derive(Deserialize)]
+        struct Current {
+            source: SourceRef,
+            working: WorkingSpace,
+            raw: Option<RawBlock>,
+            stack: Vec<StackEntry>,
+            output: OutputTarget,
+            blobs: BTreeMap<BlobRef, Blob>,
+            next_id: u64,
+        }
+        let Current {
+            source,
+            working,
+            raw,
+            stack,
+            output,
+            blobs,
+            next_id,
+        } = serde_json::from_value(json)?;
+        Ok(Self {
+            source,
+            working,
+            raw,
+            stack,
+            output,
+            blobs: blobs.into_iter().map(|(r, b)| (r, Arc::new(b))).collect(),
+            next_id,
+        })
+    }
+
     pub fn new(source: SourceRef) -> Self {
         Self {
-            format_version: FORMAT_VERSION,
             source,
             working: WorkingSpace::default(),
             raw: None,
@@ -209,7 +237,6 @@ impl EditRecord {
 
     pub fn with_stack(&self, stack: Vec<StackEntry>) -> Self {
         Self {
-            format_version: self.format_version,
             source: self.source.clone(),
             working: self.working,
             raw: self.raw.clone(),
@@ -225,7 +252,7 @@ impl EditRecord {
         entry
     }
 
-    pub fn admit_loaded(&mut self) -> Result<(), IdError> {
+    fn admit_loaded(&mut self) -> Result<(), IdError> {
         self.check_ids()?;
         self.rekey_blobs();
         Ok(())

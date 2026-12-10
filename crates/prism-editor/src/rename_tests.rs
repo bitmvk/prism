@@ -86,7 +86,8 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
 
     let json = serde_json::to_string(rec(&rt)).unwrap();
     assert!(json.contains("\"name\":\"Warm look\""), "{json}");
-    let back: EditRecord = serde_json::from_str(&json).unwrap();
+    let saved = prism_core::edit::SavedRecord::from_json(json.as_bytes()).unwrap();
+    let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
     assert_eq!(back.find(id).unwrap().name.as_deref(), Some("Warm look"));
 
     rt.update(|s, tx| history::step(s, Dir::Undo, tx));
@@ -183,7 +184,7 @@ fn a_double_tap_on_a_name_leaves_the_dialog_open() {
 }
 
 #[test]
-fn a_saved_record_without_names_reads_and_upgrades() {
+fn a_format_1_record_without_names_opens() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     let mask = new_mask(&mut rt);
@@ -195,16 +196,14 @@ fn a_saved_record_without_names_reads_and_upgrades() {
             m["name"] = "Sky".into();
         }
     }
-    let mut back: EditRecord = serde_json::from_value(json).unwrap();
+    let saved = prism_core::edit::SavedRecord::from_value(json);
+    let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
     assert!(back.instances().iter().all(|i| i.name.is_none()));
-    assert_eq!(back.format_version, 1);
     assert_eq!(
         back.find_mask_stack(mask).unwrap().name.as_deref(),
         Some("Sky"),
         "a string name still loads"
     );
-    rt.state.engine.as_ref().unwrap().upgrade(&mut back);
-    assert_eq!(back.format_version, prism_core::edit::FORMAT_VERSION);
 }
 
 #[test]

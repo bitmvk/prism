@@ -12,7 +12,7 @@ const QUICK_LONG: f32 = 400.0;
 
 struct NoopStore;
 impl EditStore for NoopStore {
-    fn load(&self, _: &SourceId) -> Result<Option<EditRecord>, IoError> {
+    fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
         Ok(None)
     }
     fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {

@@ -1,5 +1,5 @@
 use crate::jobs::Jobs;
-use prism_core::edit::{EditRecord, SourceId};
+use prism_core::edit::{EditRecord, SavedRecord, SourceId};
 use prism_core::io::{CatalogStore, EditStore, IoError};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -78,7 +78,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct QueuedSave {
     seq: u64,
-    rec: EditRecord,
+    saved: SavedRecord,
 }
 
 pub(crate) struct LibraryStore {
@@ -102,7 +102,7 @@ impl LibraryStore {
             key.0.clone(),
             QueuedSave {
                 seq,
-                rec: rec.clone(),
+                saved: SavedRecord::current(rec.clone()),
             },
         );
         seq
@@ -132,9 +132,9 @@ impl LibraryStore {
 }
 
 impl EditStore for LibraryStore {
-    fn load(&self, id: &SourceId) -> Result<Option<EditRecord>, IoError> {
+    fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
         if let Some(q) = lock(&self.not_on_disk_yet).get(&id.0) {
-            return Ok(Some(q.rec.clone()));
+            return Ok(Some(q.saved.clone()));
         }
         match &self.disk {
             Some(disk) => disk.load(id),
@@ -156,7 +156,7 @@ struct EntryStore {
 }
 
 impl EditStore for EntryStore {
-    fn load(&self, _id: &SourceId) -> Result<Option<EditRecord>, IoError> {
+    fn load(&self, _id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
         self.store.load(&self.key)
     }
 
@@ -1224,6 +1224,7 @@ mod tests {
 
     #[test]
     fn queued_saves_coalesce_and_loads_see_the_newest() {
+        let eng = crate::tests::engine_with(Vec::new());
         let dir = temp_dir("saves");
         let mut lib = Library::load(Some(&dir));
         lib.import(&[pair("a")], 0);
@@ -1232,8 +1233,8 @@ mod tests {
             rec.stack.clear();
             rec.source.content_hash = rev;
             lib.save_record(1, &rec, rev);
-            let loaded = lib.store().load(&rec.source.id).unwrap().unwrap();
-            assert_eq!(loaded.source.content_hash, rev);
+            let saved = lib.store().load(&rec.source.id).unwrap().unwrap();
+            assert_eq!(eng.admit(saved).unwrap().source.content_hash, rev);
         }
         let done = lib.flush();
         let revs: Vec<u64> = done
@@ -1251,14 +1252,8 @@ mod tests {
         let disk = CatalogStore {
             dir: dir.join("library/edits"),
         };
-        assert_eq!(
-            disk.load(&rec.source.id)
-                .unwrap()
-                .unwrap()
-                .source
-                .content_hash,
-            20
-        );
+        let saved = disk.load(&rec.source.id).unwrap().unwrap();
+        assert_eq!(eng.admit(saved).unwrap().source.content_hash, 20);
         assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty());
         let leftovers: Vec<_> = std::fs::read_dir(dir.join("library/edits"))
             .unwrap()

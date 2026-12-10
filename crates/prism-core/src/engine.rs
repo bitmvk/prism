@@ -37,6 +37,8 @@ pub enum EngineError {
     #[error(transparent)]
     Io(#[from] IoError),
     #[error(transparent)]
+    Record(#[from] crate::edit::RecordError),
+    #[error(transparent)]
     Gpu(#[from] GpuError),
     #[error("shader: {0}")]
     Shader(#[from] ShaderError),
@@ -552,18 +554,18 @@ impl Engine {
         store: &dyn EditStore,
     ) -> Result<(Arc<SourceImage>, EditRecord)> {
         let img = SourceImage::decode_with_limit(src, self.max_megapixels())?;
-        let mut rec = match store.load(&img.id)? {
-            Some(r) => r,
+        let saved = match store.load(&img.id)? {
+            Some(saved) => saved,
             None => {
                 let mut r = EditRecord::new(SourceRef {
                     id: img.id.clone(),
                     content_hash: img.content_hash,
                 });
                 self.init_raw(&img, &mut r)?;
-                r
+                crate::edit::SavedRecord::current(r)
             }
         };
-        self.upgrade(&mut rec);
+        let rec = self.admit(saved)?;
         let img = Arc::new(img);
         self.insert_source(img.clone());
         Ok((img, rec))
@@ -726,8 +728,13 @@ impl Engine {
         Ok(())
     }
 
-    pub fn upgrade(&self, rec: &mut EditRecord) {
-        rec.format_version = rec.format_version.max(crate::edit::FORMAT_VERSION);
+    pub fn admit(&self, saved: crate::edit::SavedRecord) -> Result<EditRecord> {
+        let mut rec = saved.into_current(&self.registry)?;
+        self.migrate_tools(&mut rec);
+        Ok(rec)
+    }
+
+    fn migrate_tools(&self, rec: &mut EditRecord) {
         let mut failed = Vec::new();
         rec.walk_mut(|inst, _| {
             if let Some(def) = self.registry.tool(&inst.tool)

@@ -462,7 +462,7 @@ fn a_layer_saved_before_invert_loads_unchanged() {
         layer.as_object_mut().unwrap().remove("invert"),
         Some(serde_json::Value::Bool(false))
     );
-    let loaded: EditRecord = serde_json::from_value(old).unwrap();
+    let loaded = eng.admit(prism_core::edit::SavedRecord::from_value(old)).unwrap();
     assert_eq!(loaded, rec);
 }
 
@@ -479,7 +479,7 @@ fn a_mask_saved_before_the_tool_api_cleanup_loads_and_renders_the_same() {
     let old = r#"{"float":25.0}"#;
     let json = serde_json::to_string(&rec).unwrap();
     assert!(json.contains(&format!(r#""angle":{old}"#)), "{json}");
-    let loaded: EditRecord = serde_json::from_str(&json).unwrap();
+    let loaded = reopen(&eng, &rec);
     assert!(eng.validate(&loaded).is_empty(), "{:?}", eng.validate(&loaded));
     let want = mask(&eng, &rec, id, FULL);
     assert!(want.iter().any(|v| *v > 0.5) && want.iter().any(|v| *v < 0.01));
@@ -558,8 +558,7 @@ fn a_brush_saved_by_v1_opens_and_masks_the_same() {
     assert_eq!(params.remove("feather"), Some(serde_json::json!({ "float": 20.0 })));
     params.insert("erase".into(), serde_json::json!({ "bool": true }));
     params.insert("hardness".into(), serde_json::json!({ "float": 80.0 }));
-    let mut loaded: EditRecord = serde_json::from_value(old).unwrap();
-    eng.upgrade(&mut loaded);
+    let loaded = eng.admit(prism_core::edit::SavedRecord::from_value(old)).unwrap();
     let upgraded = loaded.find(brush).unwrap();
     assert_eq!(upgraded.tool_version, 2);
     assert_eq!(upgraded.params, rec.find(brush).unwrap().params);

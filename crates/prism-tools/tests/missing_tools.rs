@@ -51,12 +51,9 @@ fn render_skips_missing_and_too_new_tools() {
 #[test]
 fn skipped_instances_survive_a_save_round_trip_untouched() {
     let eng = engine();
-    let (mut rec, _) = records(&eng);
+    let (rec, _) = records(&eng);
     let before = rec.clone();
-    eng.upgrade(&mut rec);
-    assert_eq!(rec, before, "upgrade leaves skipped instances alone");
-    let json = serde_json::to_string(&rec).unwrap();
-    let back: EditRecord = serde_json::from_str(&json).unwrap();
+    let back = reopen(&eng, &rec);
     assert_eq!(back, before);
     let glow = back.instances().into_iter().find(|i| i.tool.0 == "ann.glow").unwrap();
     assert_eq!(glow.params.get::<f32>("glow"), Some(3.0));
@@ -108,7 +105,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
         std::ops::ControlFlow::<()>::Continue(())
     });
     let saved = rec.clone();
-    eng.upgrade(&mut rec);
+    rec = reopen(&eng, &rec);
     let insts = rec.instances();
     assert_eq!(*insts[0], *saved.instances()[0], "the failed one stays as saved");
     assert_eq!((insts[1].tool_version, insts[1].params.get::<f32>("amount")), (2, Some(20.0)));

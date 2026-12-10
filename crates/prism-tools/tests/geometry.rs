@@ -1157,7 +1157,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
         i.tool_version = 1;
         i.params = old;
     }
-    eng.upgrade(&mut rec);
+    rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
     assert_eq!(i.tool_version, 6);
     let def = eng
@@ -1219,7 +1219,7 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
         {
             m.insert("constrain".into(), V::Bool(v));
         }
-        eng.upgrade(&mut rec);
+        rec = reopen(&eng, &rec);
         let i = rec.find(id).unwrap();
         assert_eq!(i.tool_version, 6);
         assert!(
@@ -1468,7 +1468,7 @@ fn v4_guides_migrate_to_shown_v5_guides() {
             ]))]),
         );
     }
-    eng.upgrade(&mut rec);
+    rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
     assert_eq!(i.tool_version, 6);
     assert_eq!(i.params, want, "the v4 guide migrates to a shown v5 guide");
@@ -2024,7 +2024,7 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
         }
         let before = inst.params.clone();
 
-        eng.upgrade(&mut rec);
+        rec = reopen(&eng, &rec);
         let i = rec.find(id).unwrap();
         assert_eq!(i.tool_version, 6);
         assert_eq!(

@@ -714,7 +714,7 @@ fn migrate_upgrades_old_params() {
         errors(&eng.validate(&rec)) > 0,
         "old param is unknown before upgrade"
     );
-    eng.upgrade(&mut rec);
+    rec = reopen(&eng, &rec);
     let StackEntry::Masked(ms) = &rec.stack[0] else {
         panic!()
     };
@@ -937,9 +937,9 @@ fn open_from_path_and_stores_roundtrip() {
         dir: dir.join("catalog"),
     };
     let id = SourceId("content://media/external/images/1234".into());
-    assert_eq!(cat.load(&id).unwrap(), None);
+    assert!(cat.load(&id).unwrap().is_none());
     cat.save(&id, &rec).unwrap();
-    assert_eq!(cat.load(&id).unwrap(), Some(rec));
+    assert_eq!(eng.admit(cat.load(&id).unwrap().unwrap()).unwrap(), rec);
 }
 
 #[test]
@@ -1234,18 +1234,15 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
 
     let (_, mut opened) = eng.open(&src, &SidecarStore).unwrap();
     assert_eq!(
-        opened.format_version,
-        prism_core::edit::FORMAT_VERSION,
-        "upgraded"
-    );
-    assert_eq!(
         opened.find_mask_stack_mut(mask_id).unwrap().name.as_deref(),
         Some("Sky")
     );
     opened.find_mut(tone).unwrap().name = Some("Warm".into());
     SidecarStore.save(&img.id, &opened).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(SidecarStore::path_for(&img.id)).unwrap()).unwrap();
+    assert_eq!(saved["format_version"], prism_core::edit::FORMAT_VERSION);
     let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
-    assert_eq!(reopened.format_version, prism_core::edit::FORMAT_VERSION);
     assert_eq!(reopened.find(tone).unwrap().name.as_deref(), Some("Warm"));
     assert_eq!(reopened, opened);
 }

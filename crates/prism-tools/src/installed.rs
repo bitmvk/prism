@@ -335,7 +335,7 @@ pub fn pack(files: &Files) -> (Vec<u8>, String) {
 mod tests {
     use super::*;
     use crate::sources::Requires;
-    use prism_core::package::PACKAGE_VERSION;
+    use crate::sources::PACKAGE_VERSION;
 
     #[test]
     fn revs_cover_every_published_builtin() {

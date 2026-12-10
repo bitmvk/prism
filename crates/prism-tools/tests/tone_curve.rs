@@ -276,7 +276,7 @@ fn v1_records_get_the_new_curves_on_upgrade() {
     let id = inst.id;
     rec.stack.push(StackEntry::Tool(inst));
 
-    eng.upgrade(&mut rec);
+    rec = reopen(&eng, &rec);
     let p = &rec.find(id).unwrap().params;
     assert_eq!(
         p.get::<Curve>("luminance").unwrap(),

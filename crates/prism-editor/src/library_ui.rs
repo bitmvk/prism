@@ -1055,7 +1055,7 @@ fn platform_decode(
 struct AsShot;
 
 impl EditStore for AsShot {
-    fn load(&self, _: &SourceId) -> Result<Option<EditRecord>, IoError> {
+    fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
         Ok(None)
     }
     fn save(&self, _: &SourceId, _: &EditRecord) -> Result<(), IoError> {
@@ -1609,13 +1609,19 @@ fn copy_edits(s: &mut State) {
     let Some(p) = s.lib.library.get(id) else {
         return;
     };
+    let Some(eng) = s.engine.clone() else {
+        return;
+    };
     let name = p.name.clone();
     let rec = match Library::record_of(p) {
-        Some(key) => s
-            .lib
-            .library
-            .store_for(id)
-            .load(&prism_core::edit::SourceId(key.to_string())),
+        Some(key) => (s.lib.library.store_for(id))
+            .load(&prism_core::edit::SourceId(key.to_string()))
+            .map_err(|e| e.to_string())
+            .and_then(|saved| {
+                saved
+                    .map(|saved| eng.admit(saved).map_err(|e| e.to_string()))
+                    .transpose()
+            }),
         None => Ok(None),
     };
     match rec {
@@ -1692,7 +1698,8 @@ fn missing_tools(s: &State) -> usize {
         .filter_map(|id| {
             let p = s.lib.library.get(id).filter(|p| p.edited)?;
             let key = prism_core::edit::SourceId(Library::record_of(p)?.to_string());
-            s.lib.library.store_for(id).load(&key).ok().flatten()
+            let saved = s.lib.library.store_for(id).load(&key).ok().flatten()?;
+            eng.admit(saved).ok()
         })
         .map(|rec| eng.skipped(&rec).len())
         .sum()

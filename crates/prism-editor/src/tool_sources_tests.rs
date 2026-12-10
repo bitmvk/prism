@@ -303,8 +303,8 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "needs a newer Grain"), "{:?}", texts(&rt));
     let rec = rt.state.rec.clone().unwrap();
-    let back: prism_core::EditRecord =
-        serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
+    let saved = prism_core::edit::SavedRecord::from_json(&serde_json::to_vec(&rec).unwrap()).unwrap();
+    let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
     let inst = back.find(id).unwrap();
     assert_eq!((inst.tool_version, inst.params.get::<f32>("future")), (9, Some(1.0)));
 }

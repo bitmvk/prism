@@ -457,6 +457,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
                 .load(&source)
                 .ok()
                 .flatten()
+                .and_then(|saved| s.engine.as_ref()?.admit(saved).ok())
                 .is_some_and(|r| !r.stack.is_empty())
     });
 
@@ -652,7 +653,10 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
     let source = rt.state.rec.as_ref().unwrap().source.id.clone();
-    let saved = |s: &State| s.lib.library.store().load(&source).ok().flatten() == s.rec;
+    let saved = |s: &State| {
+        let saved = s.lib.library.store().load(&source).ok().flatten();
+        saved.and_then(|saved| s.engine.as_ref()?.admit(saved).ok()) == s.rec
+    };
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.pending.as_ref().unwrap().id;
     let path = [Seg::Key("tone".into()), Seg::Key("exposure".into())];
@@ -1140,6 +1144,7 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
             .load(&SourceId(p.source.clone().unwrap()))
             .unwrap()
             .unwrap();
+        let rec = rt.state.engine.as_ref().unwrap().admit(rec).unwrap();
         assert_eq!(tools(&rec.stack), tools(&stack), "{}", p.name);
     }
     assert!(thumb_size(&rt, &format!("l:{c}")).is_some() && before.is_some());
@@ -1575,7 +1580,8 @@ fn tools(st: &[prism_core::edit::StackEntry]) -> Vec<String> {
 fn saved(rt: &Rt, id: u64) -> Option<prism_core::edit::EditRecord> {
     let p = rt.state.lib.library.get(id)?;
     let key = crate::library::Library::record_of(p)?.to_string();
-    rt.state.lib.library.store().load(&SourceId(key)).unwrap()
+    let saved = rt.state.lib.library.store().load(&SourceId(key)).unwrap()?;
+    Some(crate::tests::engine_with(Vec::new()).admit(saved).unwrap())
 }
 
 fn edited_library(dir: &std::path::Path) -> (Rt, [u64; 3]) {

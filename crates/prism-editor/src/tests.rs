@@ -494,7 +494,7 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
     rec
 }
 
-pub(super) fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
+pub(crate) fn engine_with(extra: Vec<ToolDef>) -> Arc<Engine> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     for def in extra {

@@ -24,7 +24,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
         sha256,
         bytes: zip.len() as u64,
         requires: Requires {
-            package: prism_core::package::PACKAGE_VERSION,
+            package: prism_tools::sources::PACKAGE_VERSION,
             luau: Some(1),
             app: None,
         },

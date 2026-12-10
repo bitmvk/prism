@@ -35,6 +35,12 @@ pub fn engine() -> Engine {
     Engine::new(gpu(), registry())
 }
 
+pub fn reopen(eng: &Engine, rec: &EditRecord) -> EditRecord {
+    let saved = serde_json::to_value(rec).expect("a record serializes");
+    eng.admit(prism_core::edit::SavedRecord::from_value(saved))
+        .expect("a saved record opens")
+}
+
 pub fn srgb_decode(v: f32) -> f32 {
     if v <= 0.04045 {
         v / 12.92

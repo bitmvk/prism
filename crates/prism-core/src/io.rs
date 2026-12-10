@@ -1,5 +1,5 @@
 use crate::color::{ColorSpace, Primaries, TransferFn};
-use crate::edit::{EditRecord, SourceId};
+use crate::edit::{EditRecord, SavedRecord, SourceId};
 use crate::geom::{Mat3, Size};
 use crate::raw::Original;
 use crate::util::hash_bytes;
@@ -21,8 +21,6 @@ pub enum IoError {
     },
     #[error("edit record: {0}")]
     Record(#[from] serde_json::Error),
-    #[error("edit record: {0}")]
-    Ids(#[from] crate::edit::IdError),
 }
 
 pub(crate) fn check_megapixels(
@@ -91,7 +89,7 @@ impl SourceIo for MemorySource {
 }
 
 pub trait EditStore: Send + Sync {
-    fn load(&self, id: &SourceId) -> Result<Option<EditRecord>, IoError>;
+    fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError>;
     fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError>;
 }
 
@@ -104,7 +102,7 @@ impl SidecarStore {
 }
 
 impl EditStore for SidecarStore {
-    fn load(&self, id: &SourceId) -> Result<Option<EditRecord>, IoError> {
+    fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
         load_json(&Self::path_for(id))
     }
     fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
@@ -124,7 +122,7 @@ impl CatalogStore {
 }
 
 impl EditStore for CatalogStore {
-    fn load(&self, id: &SourceId) -> Result<Option<EditRecord>, IoError> {
+    fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
         load_json(&self.path_for(id))
     }
     fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
@@ -133,13 +131,9 @@ impl EditStore for CatalogStore {
     }
 }
 
-fn load_json(p: &Path) -> Result<Option<EditRecord>, IoError> {
+fn load_json(p: &Path) -> Result<Option<SavedRecord>, IoError> {
     match std::fs::read(p) {
-        Ok(b) => {
-            let mut rec: EditRecord = serde_json::from_slice(&b)?;
-            rec.admit_loaded()?;
-            Ok(Some(rec))
-        }
+        Ok(b) => Ok(Some(SavedRecord::from_json(&b)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -507,7 +501,12 @@ impl SourceImage {
 #[cfg(test)]
 mod saved_record_tests {
     use super::*;
-    use crate::edit::{Blend, IdError, Instance, InstanceId, SourceRef, StackEntry};
+    use crate::edit::{Blend, IdError, Instance, InstanceId, RecordError, SourceRef, StackEntry};
+    use crate::registry::{DeviceLimits, Registry};
+
+    fn admit(saved: SavedRecord) -> Result<EditRecord, RecordError> {
+        saved.into_current(&Registry::new(DeviceLimits::DESKTOP))
+    }
 
     fn tool(id: u64) -> StackEntry {
         StackEntry::Tool(Instance {
@@ -522,7 +521,7 @@ mod saved_record_tests {
         })
     }
 
-    fn load_saved(name: &str, stack: Vec<StackEntry>, next_id: u64) -> Result<Option<EditRecord>, IoError> {
+    fn load_saved(name: &str, stack: Vec<StackEntry>, next_id: u64) -> Result<EditRecord, RecordError> {
         let mut rec = EditRecord::new(SourceRef {
             id: SourceId(name.into()),
             content_hash: 0,
@@ -532,9 +531,9 @@ mod saved_record_tests {
         let dir = std::env::temp_dir().join(format!("prism-saved-record-{}-{name}", std::process::id()));
         let store = CatalogStore { dir };
         store.save(&rec.source.id, &rec).unwrap();
-        let loaded = store.load(&rec.source.id);
+        let loaded = store.load(&rec.source.id).unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&store.dir);
-        loaded
+        admit(loaded)
     }
 
     #[test]
@@ -560,7 +559,7 @@ mod saved_record_tests {
         let dir = std::env::temp_dir().join(format!("prism-saved-record-{}-rekey", std::process::id()));
         let store = CatalogStore { dir };
         store.save(&rec.source.id, &rec).unwrap();
-        let loaded = store.load(&rec.source.id).unwrap().unwrap();
+        let loaded = admit(store.load(&rec.source.id).unwrap().unwrap()).unwrap();
         let _ = std::fs::remove_dir_all(&store.dir);
         let new = blob.content_ref();
         assert_eq!(loaded.blobs.keys().collect::<Vec<_>>(), [&new]);
@@ -597,18 +596,18 @@ mod saved_record_tests {
 
     #[test]
     fn a_saved_record_with_unique_ids_below_next_id_loads() {
-        assert!(load_saved("good", vec![tool(1), tool(2)], 3).unwrap().is_some());
+        assert!(load_saved("good", vec![tool(1), tool(2)], 3).is_ok());
     }
 
     #[test]
     fn a_saved_record_using_an_id_twice_is_a_typed_load_error() {
         let err = load_saved("twice", vec![tool(1), tool(1)], 3).unwrap_err();
-        assert!(matches!(err, IoError::Ids(IdError::Duplicate(id)) if id == InstanceId(1)), "{err}");
+        assert!(matches!(err, RecordError::Ids(IdError::Duplicate(id)) if id == InstanceId(1)), "{err}");
     }
 
     #[test]
     fn a_saved_record_with_an_id_at_or_past_next_id_is_a_typed_load_error() {
         let err = load_saved("past", vec![tool(3)], 3).unwrap_err();
-        assert!(matches!(err, IoError::Ids(IdError::NotBelowNext { next_id: 3, .. })), "{err}");
+        assert!(matches!(err, RecordError::Ids(IdError::NotBelowNext { next_id: 3, .. })), "{err}");
     }
 }

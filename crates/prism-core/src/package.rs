@@ -7,8 +7,6 @@ use serde::Deserialize;
 use std::path::Path;
 use std::sync::Arc;
 
-pub const PACKAGE_VERSION: u32 = 2;
-
 pub const LUAU_API: std::ops::RangeInclusive<u32> = 1..=1;
 
 pub const LUAU_FILE: &str = "tool.luau";

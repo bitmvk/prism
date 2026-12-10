@@ -1,6 +1,6 @@
 mod common;
 
-use common::{engine, push};
+use common::{engine, push, reopen};
 use prism_core::edit::SourceId;
 use prism_core::engine::Pixels;
 use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
@@ -263,7 +263,7 @@ fn version_one_instances_keep_vignetting_only() {
     inst.tool_version = 1;
     inst.params = prism_core::Params::default();
     rec.raw.as_mut().unwrap().tools.push(inst);
-    eng.upgrade(&mut rec);
+    rec = reopen(&eng, &rec);
     let p = &rec.raw.as_ref().unwrap().tools[0].params;
     assert_eq!(p.get::<bool>("vignetting"), Some(true));
     assert_eq!(p.get::<bool>("distortion"), Some(false));
