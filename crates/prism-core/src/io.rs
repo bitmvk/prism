@@ -136,8 +136,8 @@ impl EditStore for CatalogStore {
 fn load_json(p: &Path) -> Result<Option<EditRecord>, IoError> {
     match std::fs::read(p) {
         Ok(b) => {
-            let rec: EditRecord = serde_json::from_slice(&b)?;
-            rec.check_ids()?;
+            let mut rec: EditRecord = serde_json::from_slice(&b)?;
+            rec.admit_loaded()?;
             Ok(Some(rec))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -535,6 +535,39 @@ mod saved_record_tests {
         let loaded = store.load(&rec.source.id);
         let _ = std::fs::remove_dir_all(&store.dir);
         loaded
+    }
+
+    #[test]
+    fn blobs_saved_under_an_old_key_are_rekeyed_by_their_content_on_load() {
+        let blob = crate::tool::Blob {
+            width: 1,
+            height: 1,
+            channels: 1,
+            data: crate::tool::BlobData::U8(vec![7]),
+        };
+        let old = crate::params::BlobRef("json-hash-from-an-older-build".into());
+        let StackEntry::Tool(mut baked) = tool(1) else {
+            unreachable!()
+        };
+        baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(old.clone())));
+        let mut rec = EditRecord::new(SourceRef {
+            id: SourceId("rekey".into()),
+            content_hash: 0,
+        });
+        rec.stack = vec![StackEntry::Tool(baked)];
+        rec.next_id = 2;
+        rec.blobs.insert(old, blob.clone().into());
+        let dir = std::env::temp_dir().join(format!("prism-saved-record-{}-rekey", std::process::id()));
+        let store = CatalogStore { dir };
+        store.save(&rec.source.id, &rec).unwrap();
+        let loaded = store.load(&rec.source.id).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&store.dir);
+        let new = blob.content_ref();
+        assert_eq!(loaded.blobs.keys().collect::<Vec<_>>(), [&new]);
+        assert_eq!(
+            loaded.find(InstanceId(1)).unwrap().params.value("bitmap"),
+            Some(&crate::params::ParamValue::Blob(Some(new)))
+        );
     }
 
     #[test]

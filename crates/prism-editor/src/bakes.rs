@@ -3,6 +3,7 @@ use crate::{Quality, State, ToastKind, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::params::{BlobRef, ParamKind, ParamValue};
 use prism_core::tool::{BakeMode, Blob, ToolDef};
+use prism_core::util::ContentHash;
 use rune::{El, Tx, Waker, col, el, row, text};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -109,7 +110,7 @@ fn signature(def: &ToolDef, inst: &Instance) -> u64 {
     let p: BTreeMap<&String, &ParamValue> = (inst.params.0.iter())
         .filter(|(k, v)| !matches!(v, ParamValue::Blob(_)) && def.bake_reads(k))
         .collect();
-    prism_core::util::hash_of(&p)
+    p.content_hash()
 }
 
 fn timing_key(def: &ToolDef) -> String {

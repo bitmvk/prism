@@ -22,7 +22,7 @@ use crate::tool::{
     Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, InputKind, ProbeCtx,
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use crate::util::{Lru, hash_of, mix};
+use crate::util::{ContentHash, Lru, mix};
 use crate::wgsl::assemble::Unit;
 use crate::wgsl::{
     ATLAS_WIDTH, BlobLookup, LUT_SIZE, Resources, SerializeCtx, ShaderError, serialize_params,
@@ -1056,6 +1056,9 @@ impl Engine {
             res: Resources::default(),
             tool_data,
             warp: self.lens_warp(rec, src),
+            render_keys: crate::edit::RenderKeys::of_stack(&rec.stack),
+            raw_key: rec.raw.as_ref().map_or(0, |r| r.render_key()),
+            working_key: rec.working.content_hash(),
         };
         let lookup = Lookup(rec);
         let start = source_frame(src.size);
@@ -1495,9 +1498,9 @@ impl Engine {
     ) -> u64 {
         let raw = rec.raw.as_ref().map_or(0, |r| r.render_key());
         mix(
-            mix(src.content_hash, hash_of(&(src.size, data_gen))),
+            mix(src.content_hash, (src.size, data_gen).content_hash()),
             mix(
-                mix(hash_of(&rec.working), raw),
+                mix(rec.working.content_hash(), raw),
                 crate::edit::entries_render_key(prefix),
             ),
         )

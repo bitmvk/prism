@@ -1,7 +1,7 @@
 use crate::color::{OutputTarget, WorkingSpace};
 use crate::params::{BlobRef, Params};
 use crate::tool::{Blob, ToolDef, ToolId};
-use crate::util::{hash_of, mix};
+use crate::util::{ContentHash, mix};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
@@ -183,6 +183,49 @@ impl EditRecord {
         entry
     }
 
+    pub fn admit_loaded(&mut self) -> Result<(), IdError> {
+        self.check_ids()?;
+        self.rekey_blobs();
+        Ok(())
+    }
+
+    pub fn referenced_blobs(&self) -> std::collections::BTreeSet<&BlobRef> {
+        let mut used = std::collections::BTreeSet::new();
+        self.walk(|n, _| {
+            for v in n.instance().into_iter().flat_map(|i| i.params.0.values()) {
+                v.for_each_blob_ref(&mut |r| {
+                    used.insert(r);
+                });
+            }
+            ControlFlow::<()>::Continue(())
+        });
+        used
+    }
+
+    fn rekey_blobs(&mut self) {
+        let renamed: BTreeMap<BlobRef, BlobRef> = (self.blobs.iter())
+            .map(|(old, blob)| (old.clone(), blob.content_ref()))
+            .filter(|(old, new)| old != new)
+            .collect();
+        if renamed.is_empty() {
+            return;
+        }
+        self.blobs = std::mem::take(&mut self.blobs)
+            .into_iter()
+            .map(|(old, blob)| (renamed.get(&old).cloned().unwrap_or(old), blob))
+            .collect();
+        self.walk_mut(|i, _| {
+            for v in i.params.0.values_mut() {
+                v.for_each_blob_ref_mut(&mut |r| {
+                    if let Some(new) = renamed.get(r) {
+                        *r = new.clone();
+                    }
+                });
+            }
+            ControlFlow::<()>::Continue(())
+        });
+    }
+
     pub fn check_ids(&self) -> Result<(), IdError> {
         let mut seen = std::collections::HashSet::new();
         let bad = self.walk(|n, _| {
@@ -226,7 +269,7 @@ impl EditRecord {
     }
 
     pub fn put_blob(&mut self, blob: Blob) -> BlobRef {
-        let r = BlobRef(format!("{:016x}", crate::util::hash_of(&blob)));
+        let r = blob.content_ref();
         self.blobs.insert(r.clone(), blob);
         r
     }
@@ -246,67 +289,111 @@ impl EditRecord {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RenderKeys(std::collections::HashMap<InstanceId, u64>);
+
+impl RenderKeys {
+    pub(crate) fn of_stack(entries: &[StackEntry]) -> Self {
+        let mut keys = Self::default();
+        keys.entries(entries);
+        keys
+    }
+
+    pub(crate) fn instance(&self, i: &Instance) -> u64 {
+        *self
+            .0
+            .get(&i.id)
+            .expect("a render plan keys every instance of the record it was made for")
+    }
+
+    pub(crate) fn entry(&self, e: &StackEntry) -> u64 {
+        let own = *self
+            .0
+            .get(&e.id())
+            .expect("a render plan keys every entry of the record it was made for");
+        self.entry_from(e, own)
+    }
+
+    fn entries(&mut self, entries: &[StackEntry]) -> u64 {
+        entries.iter().fold(entries.len() as u64, |h, e| {
+            let own = match e {
+                StackEntry::Tool(i) => self.add_instance(i),
+                StackEntry::Masked(m) => self.add_mask_stack(m),
+            };
+            mix(h, self.entry_from(e, own))
+        })
+    }
+
+    fn entry_from(&self, e: &StackEntry, own: u64) -> u64 {
+        match e {
+            StackEntry::Tool(_) => mix(0, own),
+            StackEntry::Masked(_) => mix(1, own),
+        }
+    }
+
+    fn add_instance(&mut self, i: &Instance) -> u64 {
+        let key = i.render_key();
+        self.0.insert(i.id, key);
+        key
+    }
+
+    fn add_mask_stack(&mut self, ms: &MaskStack) -> u64 {
+        let MaskStack {
+            id,
+            name: _,
+            enabled,
+            mask,
+            opacity,
+            entries,
+        } = ms;
+        let Mask {
+            layers,
+            modifiers,
+            invert,
+        } = mask;
+        let layers = layers.iter().fold(0, |h, l| {
+            let MaskLayer {
+                source,
+                combine,
+                density,
+                invert,
+            } = l;
+            mix(h, mix(self.add_instance(source), (combine, density, invert).content_hash()))
+        });
+        let modifiers = modifiers.iter().fold(1, |h, m| mix(h, self.add_instance(m)));
+        let mask = mix(mix(layers, modifiers), *invert as u64);
+        let key = mix(
+            mix((id, enabled, opacity).content_hash(), mask),
+            self.entries(entries),
+        );
+        self.0.insert(ms.id, key);
+        key
+    }
+}
+
 impl Instance {
     pub(crate) fn render_key(&self) -> u64 {
-        hash_of(&(
-            self.id,
-            &self.tool,
-            self.tool_version,
-            self.enabled,
-            &self.params,
-            self.opacity,
-            self.blend,
-        ))
-    }
-}
-
-impl Mask {
-    fn render_key(&self) -> u64 {
-        let layers = self.layers.iter().fold(0, |h, l| {
-            mix(
-                h,
-                mix(
-                    l.source.render_key(),
-                    hash_of(&(l.combine, l.density, l.invert)),
-                ),
-            )
-        });
-        let modifiers = self.modifiers.iter().fold(1, |h, m| mix(h, m.render_key()));
-        mix(mix(layers, modifiers), self.invert as u64)
-    }
-}
-
-impl MaskStack {
-    pub(crate) fn render_key(&self) -> u64 {
-        mix(
-            mix(
-                hash_of(&(self.id, self.enabled, self.opacity)),
-                self.mask.render_key(),
-            ),
-            entries_render_key(&self.entries),
-        )
-    }
-}
-
-impl StackEntry {
-    pub(crate) fn render_key(&self) -> u64 {
-        match self {
-            StackEntry::Tool(i) => mix(0, i.render_key()),
-            StackEntry::Masked(m) => mix(1, m.render_key()),
-        }
+        let Instance {
+            id,
+            tool,
+            tool_version,
+            enabled,
+            params,
+            opacity,
+            blend,
+            name: _,
+        } = self;
+        (id, tool, tool_version, enabled, params, opacity, blend).content_hash()
     }
 }
 
 impl RawBlock {
     pub(crate) fn render_key(&self) -> u64 {
-        self.tools
-            .iter()
-            .fold(self.demosaic.render_key(), |h, t| mix(h, t.render_key()))
+        let RawBlock { demosaic, tools } = self;
+        (tools.iter()).fold(demosaic.render_key(), |h, t| mix(h, t.render_key()))
     }
 }
 
 pub(crate) fn entries_render_key(entries: &[StackEntry]) -> u64 {
-    entries
-        .iter()
-        .fold(entries.len() as u64, |h, e| mix(h, e.render_key()))
+    RenderKeys::default().entries(entries)
 }

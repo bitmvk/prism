@@ -9,6 +9,7 @@ use crate::{
 use prism_core::edit::{
     Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, StackEntry, walk_entries,
 };
+use prism_core::util::ContentHash;
 use std::ops::ControlFlow;
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
@@ -24,7 +25,6 @@ use rune::{
 };
 use rune_kit::Kit;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -1394,26 +1394,16 @@ fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, open_gen: u64) -> PinK
 }
 
 fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
-    let mut h = DefaultHasher::new();
-    hash_debug(&mut h, &m.mask);
-    hash_debug(&mut h, &mask_path(&rec.stack, m.id));
-    for e in &rec.stack {
-        if let StackEntry::Tool(i) = e
-            && eng
-                .registry()
-                .tool(&i.tool)
-                .is_some_and(|d| d.is_geometry())
-        {
-            hash_debug(&mut h, i);
-        }
-    }
-    hash_debug(&mut h, &rec.raw);
-    if reads_pixels(eng, m) {
-        for e in rec.stack.iter().take_while(|e| e.id() != m.id) {
-            hash_debug(&mut h, e);
-        }
-    }
-    h.finish()
+    let is_geometry = |i: &Instance| eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry());
+    let geometry: Vec<&Instance> = (rec.stack.iter())
+        .filter_map(|e| match e {
+            StackEntry::Tool(i) if is_geometry(i) => Some(i),
+            _ => None,
+        })
+        .collect();
+    let pixels_before = reads_pixels(eng, m)
+        .then(|| rec.stack.iter().take_while(|e| e.id() != m.id).collect::<Vec<_>>());
+    (&m.mask, mask_path(&rec.stack, m.id), geometry, &rec.raw, pixels_before).content_hash()
 }
 
 fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
@@ -1426,17 +1416,6 @@ fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
         _ => ControlFlow::Continue(()),
     });
     found.unwrap_or_default()
-}
-
-fn hash_debug(h: &mut DefaultHasher, v: &impl std::fmt::Debug) {
-    struct Feed<'a>(&'a mut DefaultHasher);
-    impl std::fmt::Write for Feed<'_> {
-        fn write_str(&mut self, s: &str) -> std::fmt::Result {
-            self.0.write(s.as_bytes());
-            Ok(())
-        }
-    }
-    let _ = std::fmt::write(&mut Feed(h), format_args!("{v:?}"));
 }
 
 fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &MaskStack> {

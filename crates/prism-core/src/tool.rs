@@ -3,7 +3,9 @@ use crate::params::{
     ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, Params, check_value, kind_at,
 };
 use serde::{Deserialize, Serialize};
+use crate::util::ContentHash;
 use std::any::{Any, TypeId};
+use std::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -333,6 +335,30 @@ pub enum BlobData {
     U8(#[serde(with = "base64_bytes")] Vec<u8>),
 }
 
+impl Blob {
+    pub fn content_ref(&self) -> crate::params::BlobRef {
+        let Blob {
+            width,
+            height,
+            channels,
+            data,
+        } = self;
+        let mut h = std::hash::DefaultHasher::new();
+        (width, height, channels).hash(&mut h);
+        match data {
+            BlobData::F32(v) => {
+                0u8.hash(&mut h);
+                h.write(bytemuck::cast_slice(v));
+            }
+            BlobData::U8(v) => {
+                1u8.hash(&mut h);
+                h.write(v);
+            }
+        }
+        crate::params::BlobRef(format!("{:016x}", h.finish()))
+    }
+}
+
 impl BlobData {
     pub fn u8_from(values: &[f32]) -> Self {
         Self::U8(
@@ -531,9 +557,9 @@ impl ToolDef {
             Some(keys) => {
                 let read: Vec<(&str, Option<&crate::params::ParamValue>)> =
                     keys.iter().map(|k| (k.as_str(), params.0.get(k))).collect();
-                crate::util::hash_of(&read)
+                read.content_hash()
             }
-            None => crate::util::hash_of(params),
+            None => params.content_hash(),
         }
     }
 

@@ -545,6 +545,26 @@ impl<'a> IntoIterator for &'a ParamSchema {
 }
 
 impl ParamValue {
+    pub fn for_each_blob_ref<'a>(&'a self, f: &mut impl FnMut(&'a BlobRef)) {
+        match self {
+            ParamValue::Blob(Some(r)) | ParamValue::Lut3d(Some(r)) => f(r),
+            ParamValue::Struct(fields) => fields.values().for_each(|v| v.for_each_blob_ref(f)),
+            ParamValue::List(items) => items.iter().for_each(|v| v.for_each_blob_ref(f)),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn for_each_blob_ref_mut(&mut self, f: &mut impl FnMut(&mut BlobRef)) {
+        match self {
+            ParamValue::Blob(Some(r)) | ParamValue::Lut3d(Some(r)) => f(r),
+            ParamValue::Struct(fields) => {
+                fields.values_mut().for_each(|v| v.for_each_blob_ref_mut(f))
+            }
+            ParamValue::List(items) => items.iter_mut().for_each(|v| v.for_each_blob_ref_mut(f)),
+            _ => {}
+        }
+    }
+
     pub fn matches_default(&self, default: &ParamValue) -> bool {
         match (self, default) {
             (ParamValue::Struct(fields), ParamValue::Struct(defaults)) => {

@@ -13,7 +13,7 @@ use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, Params};
 use crate::raw::Original;
 use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolKind};
-use crate::util::{hash_of, mix};
+use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{DAB_LEN, Resources, param_offset};
 use std::collections::HashMap;
@@ -142,6 +142,9 @@ pub(crate) struct Plan {
     pub res: Resources,
     pub tool_data: crate::tool::ToolData,
     pub warp: Option<Arc<crate::io::LensWarp>>,
+    pub render_keys: crate::edit::RenderKeys,
+    pub raw_key: u64,
+    pub working_key: u64,
 }
 
 pub(crate) struct PlannedProbe {
@@ -499,14 +502,7 @@ fn proxy_too_dense(cached: f32, develop: f32) -> bool {
 
 pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord, data_gen: u64) -> u64 {
     let hash_without_id = |i: &Instance| {
-        hash_of(&(
-            &i.tool,
-            i.tool_version,
-            i.enabled,
-            &i.params,
-            i.opacity,
-            i.blend,
-        ))
+        (&i.tool, i.tool_version, i.enabled, &i.params, i.opacity, i.blend).content_hash()
     };
     let raw = rec.raw.as_ref().map_or(0, |r| {
         r.tools
@@ -514,8 +510,8 @@ pub(crate) fn proxy_content_key(src: &SourceImage, rec: &EditRecord, data_gen: u
             .fold(hash_without_id(&r.demosaic), |h, t| mix(h, hash_without_id(t)))
     });
     mix(
-        mix(src.content_hash, hash_of(&(src.size, src.proxy_bin_factor(), data_gen))),
-        mix(hash_of(&rec.working), raw),
+        mix(src.content_hash, (src.size, src.proxy_bin_factor(), data_gen).content_hash()),
+        mix(rec.working.content_hash(), raw),
     )
 }
 
@@ -1344,7 +1340,7 @@ impl<'a> Exec<'a> {
         if let Some(param) = def.dab_param() {
             return self.run_dabs(inst, def, param, input);
         }
-        let key = input_key.map(|k| mix(k, inst.render_key()));
+        let key = input_key.map(|k| mix(k, self.plan.render_keys.instance(inst)));
         if let Some(k) = key
             && let Some(hit) = self.eng.mask_layers.lock_ok().get(&k)
         {
@@ -1391,8 +1387,8 @@ impl<'a> Exec<'a> {
 
         let others: Vec<_> = inst.params.0.iter().filter(|(k, _)| *k != param).collect();
         let raster_key = mix(
-            hash_of(&(inst.id, &inst.tool, def.version, inst.opacity, inst.blend)),
-            hash_of(&(
+            (inst.id, &inst.tool, def.version, inst.opacity, inst.blend).content_hash(),
+            (
                 others,
                 &self.rec.working,
                 (
@@ -1401,7 +1397,8 @@ impl<'a> Exec<'a> {
                     self.plan.tool_data.generation(),
                 ),
                 (input.frame.pt, self.scale.to_bits(), region),
-            )),
+            )
+                .content_hash(),
         );
         let cached = self
             .caching
@@ -1507,7 +1504,7 @@ impl<'a> Exec<'a> {
             .ok_or(crate::engine::EngineError::UnknownInstance(ms.id))?;
         let key = mix(
             Engine::probe_input_key(&canon, self.rec, &prefix, self.plan.tool_data.generation()),
-            hash_of(&(scale.to_bits(), canon.size)),
+            (scale.to_bits(), canon.size).content_hash(),
         );
         Ok((key, frame, scale))
     }
@@ -1576,7 +1573,7 @@ impl<'a> Exec<'a> {
         inst: &Instance,
         input: &RangeInput,
     ) -> Result<Img> {
-        let key = mix(input.key, inst.render_key());
+        let key = mix(input.key, self.plan.render_keys.instance(inst));
         let mut analysis_exec = self.eng.executor_with_data(
             self.rec,
             self.canonical(),
@@ -1607,7 +1604,7 @@ impl<'a> Exec<'a> {
         let (input_key, frame, scale) = self.range_input_parts(ms)?;
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
-        let analysis_key = mix(input_key, inst.render_key());
+        let analysis_key = mix(input_key, self.plan.render_keys.instance(inst));
         let mask = if let Some(m) =
             self.range_masks.get(&inst.id).cloned() {
             m
@@ -1887,7 +1884,7 @@ impl<'a> Exec<'a> {
         let src = &self.src;
         let key = (
             src.id.0.clone(),
-            mix(src.content_hash, hash_of(&(src.size, region))),
+            mix(src.content_hash, (src.size, region).content_hash()),
         );
         if let Some(i) = self.eng.uploads.lock_ok().get(&key) {
             return i;
@@ -2021,15 +2018,16 @@ impl<'a> Exec<'a> {
     }
 
     pub(crate) fn base_key(&self, reqs: &Reqs) -> u64 {
-        let raw = self.rec.raw.as_ref().map_or(0, |r| r.render_key());
+        let raw = self.plan.raw_key;
         let a = mix(
             mix(
                 self.src.content_hash,
-                hash_of(&(
+                (
                     self.src.size,
                     self.src.proxy_bin_factor(),
                     self.plan.tool_data.generation(),
-                )),
+                )
+                    .content_hash(),
             ),
             self.scale.to_bits() as u64,
         );
@@ -2040,8 +2038,8 @@ impl<'a> Exec<'a> {
             DEVELOPED_DIRECTLY
         };
         let a = mix(a, proxy_scale_bits as u64);
-        let b = mix(hash_of(&self.rec.working), raw);
-        mix(mix(a, b), mix(hash_of(&reqs.base), hash_of(&reqs.source)))
+        let b = mix(self.plan.working_key, raw);
+        mix(mix(a, b), mix(reqs.base.content_hash(), reqs.source.content_hash()))
     }
 
     pub(crate) fn proxy_key(&self) -> u64 {
@@ -2278,7 +2276,7 @@ impl<'a> Exec<'a> {
                     produced = reqs.need_out[i];
                 }
             }
-            k = mix(self.entry_key(k, e), hash_of(&produced));
+            k = mix(self.entry_key(k, e), produced.content_hash());
             entry_keys.push(k);
         }
         let caching = self.plain_steps() && self.caching;
@@ -2424,7 +2422,7 @@ impl<'a> Exec<'a> {
     }
 
     fn entry_key(&self, k: u64, e: &StackEntry) -> u64 {
-        mix(mix(k, e.render_key()), self.probe_hash(e))
+        mix(mix(k, self.plan.render_keys.entry(e)), self.probe_hash(e))
     }
 
     fn cache_put(&self, key: u64, f: &Frm) {

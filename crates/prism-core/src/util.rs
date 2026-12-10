@@ -1,10 +1,7 @@
-use serde::Serialize;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-pub fn hash_of<T: Serialize + ?Sized>(v: &T) -> u64 {
-    let bytes = serde_json::to_vec(v).expect("serializable");
-    hash_bytes(&bytes)
-}
+mod content_hash;
+pub use content_hash::ContentHash;
 
 pub fn hash_bytes(b: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();

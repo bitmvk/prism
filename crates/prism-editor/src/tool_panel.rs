@@ -1110,164 +1110,19 @@ pub(crate) fn tool_ctx_for(
 }
 
 pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option<Place>) -> u64 {
-    use std::hash::{Hash, Hasher};
-
-    fn hash_f32(h: &mut impl Hasher, x: f32) {
-        (if x == 0.0 { 0.0f32 } else { x }).to_bits().hash(h);
-    }
-    fn hash_val(h: &mut impl Hasher, v: &ParamValue) {
-        std::mem::discriminant(v).hash(h);
-        match v {
-            ParamValue::Float(x) => hash_f32(h, *x),
-            ParamValue::Int(i) => i.hash(h),
-            ParamValue::Bool(b) => b.hash(h),
-            ParamValue::Enum(e) => e.hash(h),
-            ParamValue::Range(r) => {
-                hash_f32(h, r.lo);
-                hash_f32(h, r.hi);
-                hash_f32(h, r.feather);
-            }
-            ParamValue::Color(c) => {
-                for &x in c {
-                    hash_f32(h, x);
-                }
-            }
-            ParamValue::Wheel(w) => {
-                hash_f32(h, w.hue);
-                hash_f32(h, w.sat);
-                hash_f32(h, w.lum);
-            }
-            ParamValue::Curve(c) => {
-                c.points.len().hash(h);
-                for p in &c.points {
-                    hash_f32(h, p.x);
-                    hash_f32(h, p.y);
-                }
-            }
-            ParamValue::Point(p) => {
-                hash_f32(h, p.x);
-                hash_f32(h, p.y);
-            }
-            ParamValue::Rect(r) => {
-                hash_f32(h, r.min.x);
-                hash_f32(h, r.min.y);
-                hash_f32(h, r.max.x);
-                hash_f32(h, r.max.y);
-            }
-            ParamValue::Struct(m) => {
-                m.len().hash(h);
-                for (k, val) in m {
-                    k.hash(h);
-                    hash_val(h, val);
-                }
-            }
-            ParamValue::List(items) => {
-                items.len().hash(h);
-                for val in items {
-                    hash_val(h, val);
-                }
-            }
-            ParamValue::Gradient(ramp) => {
-                ramp.stops.len().hash(h);
-                for stop in &ramp.stops {
-                    hash_f32(h, stop.pos);
-                    for &x in &stop.color {
-                        hash_f32(h, x);
-                    }
-                }
-            }
-            ParamValue::Matrix3(m) => {
-                for x in m.0.iter().flatten() {
-                    (if *x == 0.0 { 0.0f64 } else { *x }).to_bits().hash(h);
-                }
-            }
-            ParamValue::Strokes(strokes) => {
-                strokes.len().hash(h);
-                for st in strokes {
-                    hash_f32(h, st.radius);
-                    hash_f32(h, st.hardness);
-                    hash_f32(h, st.flow);
-                    st.erase.hash(h);
-                    st.points.len().hash(h);
-                    for p in &st.points {
-                        hash_f32(h, p.at.x);
-                        hash_f32(h, p.at.y);
-                        hash_f32(h, p.pressure);
-                    }
-                }
-            }
-            ParamValue::Lut3d(blob) | ParamValue::Blob(blob) => blob.hash(h),
-            ParamValue::Text(t) => t.hash(h),
-        }
-    }
-    fn hash_inst(h: &mut impl Hasher, inst: &Instance) {
-        inst.id.number().hash(h);
-        inst.tool.0.hash(h);
-        inst.enabled.hash(h);
-        inst.params.0.len().hash(h);
-        for (k, v) in &inst.params.0 {
-            k.hash(h);
-            hash_val(h, v);
-        }
-    }
-
-    fn hash_stack_mask(h: &mut impl Hasher, m: &MaskStack) {
-        m.id.number().hash(h);
-        m.enabled.hash(h);
-        hash_f32(h, m.opacity);
-        m.mask.invert.hash(h);
-        m.mask.layers.len().hash(h);
-        for l in &m.mask.layers {
-            hash_inst(h, &l.source);
-            std::mem::discriminant(&l.combine).hash(h);
-            hash_f32(h, l.density);
-            l.invert.hash(h);
-        }
-        m.mask.modifiers.len().hash(h);
-        for i in &m.mask.modifiers {
-            hash_inst(h, i);
-        }
-    }
-
-    fn hash_entries<'a>(
-        h: &mut impl Hasher,
-        entries: impl ExactSizeIterator<Item = &'a StackEntry>,
-    ) {
-        entries.len().hash(h);
-        for e in entries {
-            match e {
-                StackEntry::Tool(i) => {
-                    1u8.hash(h);
-                    hash_inst(h, i);
-                }
-                StackEntry::Masked(m) => {
-                    2u8.hash(h);
-                    hash_stack_mask(h, m);
-                    hash_entries(h, m.entries.iter());
-                }
-            }
-        }
-    }
-
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    rec.source.id.0.hash(&mut h);
-    if let Some(raw) = &rec.raw {
-        1u8.hash(&mut h);
-        hash_inst(&mut h, &raw.demosaic);
-        raw.tools.len().hash(&mut h);
-        for t in &raw.tools {
-            hash_inst(&mut h, t);
-        }
-    } else {
-        0u8.hash(&mut h);
-    }
-    hash_entries(&mut h, entries_before(rec, inst, pending).into_iter());
-    let path = mask_path(rec, inst, pending);
-    path.len().hash(&mut h);
-    for level in path {
-        hash_stack_mask(&mut h, stack_at(level));
-    }
-    h.finish()
+    let enclosing_masks: Vec<_> = (mask_path(rec, inst, pending).into_iter())
+        .map(|level| {
+            let m = stack_at(level);
+            (m.id, m.enabled, m.opacity, &m.mask)
+        })
+        .collect();
+    (
+        &rec.source.id,
+        &rec.raw,
+        entries_before(rec, inst, pending),
+        enclosing_masks,
+    )
+        .content_hash()
 }
 
 impl State {
