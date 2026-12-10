@@ -360,6 +360,10 @@ impl SourceImage {
         }
     }
 
+    pub(crate) fn scale_for_full_res_source_px(&self, render_scale: f32) -> f32 {
+        render_scale / self.proxy_bin_factor() as f32
+    }
+
     pub(crate) fn cfa_period(&self) -> u32 {
         match &self.pixels {
             SourcePixels::Mosaic(m) => crate::raw::lcm(m.cfa.width, m.cfa.height),

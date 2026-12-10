@@ -628,7 +628,7 @@ impl<'a> Exec<'a> {
 
     fn ctx(&self, frame: Frame, scale: f32) -> Ctx {
         Ctx {
-            scale: scale / self.src.proxy_bin_factor() as f32,
+            scale: self.src.scale_for_full_res_source_px(scale),
             source_size: self.src.size,
             frame: frame.rect(),
             lens: self.src.lens.clone(),
@@ -984,7 +984,7 @@ impl<'a> Exec<'a> {
         b[128..136].copy_from_slice(bytemuck::cast_slice(&[grid.w, grid.h]));
         let rs = site.region.size();
         b[136..144].copy_from_slice(bytemuck::cast_slice(&[rs.w, rs.h]));
-        let full_res_source_px_to_proxy_px = site.scale / self.src.proxy_bin_factor() as f32;
+        let full_res_source_px_to_proxy_px = self.src.scale_for_full_res_source_px(site.scale);
         b[152..156].copy_from_slice(&full_res_source_px_to_proxy_px.to_le_bytes());
         if let SourcePixels::Mosaic(m) = &self.src.pixels {
             b[144..152].copy_from_slice(bytemuck::cast_slice(&[m.cfa.width, m.cfa.height]));

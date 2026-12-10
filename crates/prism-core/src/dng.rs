@@ -572,6 +572,10 @@ impl StageFrame {
 
 const MAX_DROPPED_TANGENTIAL_SHIFT_STAGE_PX: f64 = 0.5;
 
+#[allow(
+    clippy::let_and_return,
+    reason = "the binding names the bound: kt0·2dxdy + kt1·(r² + 2dx²) with |dx|, |dy| ≤ r ≤ 1"
+)]
 fn tangential_shift_bound_px(m: f64, max_abs_kt: f64) -> f64 {
     let kt0_2dxdy_plus_kt1_r2_plus_2dx2_with_deltas_at_most_r_at_most_1 = 4.0 * m * max_abs_kt;
     kt0_2dxdy_plus_kt1_r2_plus_2dx2_with_deltas_at_most_r_at_most_1

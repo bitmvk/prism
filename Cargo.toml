@@ -8,7 +8,6 @@ license = "MIT"
 version = "0.10.144+settings"
 
 [workspace.dependencies]
-# Pinned to the wgpu Rune ships (its vendored wgpu-hal / naga are 30.0.1).
 wgpu = "=30.0.1"
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "exr"] }
@@ -30,7 +29,6 @@ lto = "thin"
 codegen-units = 4
 strip = true
 
-# Rune's patched dependencies; every Rune line must use the same rev.
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }
 sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "33cf66c732ce38e3d3b0de5395bdc584c776d9bb" }

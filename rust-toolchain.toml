@@ -1,4 +1,3 @@
-# The toolchain Prism is built and gated with, and the Android targets the APK needs.
 [toolchain]
 channel = "1.99.0"
 profile = "minimal"
