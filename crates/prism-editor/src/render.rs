@@ -663,11 +663,10 @@ impl State {
         let Some(inst) = rec.find(id) else {
             return false;
         };
-        let Some(bounds) = eng
-            .registry()
-            .tool(&inst.tool)
-            .and_then(|d| d.callbacks.bounds.clone())
-        else {
+        let Some(def) = eng.registry().tool(&inst.tool) else {
+            return false;
+        };
+        let (Some(geometry), Some(bounds)) = (BuiltinGeometry::of(def), def.callbacks.bounds.clone()) else {
             return false;
         };
         let (Ok(ctx), Ok(frame)) = (
@@ -676,12 +675,10 @@ impl State {
         ) else {
             return false;
         };
-        let pre = prism_tools::geometry_pre_crop_frame(&inst.params, ctx.frame);
+        let pre = geometry.pre_crop_frame(&inst.params, ctx.frame);
         let crop = bounds(&inst.params, &ctx, ctx.frame);
-        let Some(shown) = eng
-            .registry()
-            .tool(&inst.tool)
-            .and_then(|def| prism_tools::geometry_crop_view(&def.params, &inst.params, ctx.frame))
+        let Some(shown) = geometry
+            .crop_view(&inst.params, ctx.frame)
             .map(|view| bounds(&view, &ctx, ctx.frame))
         else {
             return false;
@@ -1052,8 +1049,8 @@ impl State {
         if let Some(view) = view
             && let Some(eng) = self.engine.as_ref()
             && let Some(inst) = rec.find_mut(view.id())
-            && let Some(def) = eng.registry().tool(&inst.tool)
-            && let Some(p) = view.params(&def.params, &inst.params)
+            && let Some(geometry) = eng.registry().tool(&inst.tool).and_then(BuiltinGeometry::of)
+            && let Some(p) = view.params(geometry, &inst.params)
         {
             inst.params = p;
         }

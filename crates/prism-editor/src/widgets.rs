@@ -3357,19 +3357,35 @@ fn aspect_box_shape(
     s
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct KnownOptions<T> {
+    pub(crate) path: ParamPath,
+    pub(crate) options: Vec<(T, EnumOption)>,
+    pub(crate) chosen: Option<T>,
+}
+
+impl<T: Copy> KnownOptions<T> {
+    pub(crate) fn parse(
+        path: &ParamPath,
+        options: &[EnumOption],
+        chosen: &OptionKey,
+        from_key: impl Fn(&str) -> Option<T>,
+    ) -> Option<Self> {
+        let options = options
+            .iter()
+            .map(|option| Some((from_key(option.key.as_str())?, option.clone())))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self { path: path.clone(), options, chosen: from_key(chosen.as_str()) })
+    }
+}
+
 pub(crate) fn aspect_picker(
     state: &State,
     id: InstanceId,
-    aspect_path: &ParamPath,
-    aspect_options: &[EnumOption],
-    aspect_chosen: &OptionKey,
-    orient_path: &ParamPath,
-    orient_options: &[EnumOption],
-    orient_chosen: &OptionKey,
+    aspects: &KnownOptions<CropAspect>,
+    orientations: &KnownOptions<CropOrientation>,
 ) -> El {
-    let orientation = CropOrientation::from_key(orient_chosen.as_str())
-        .unwrap_or_else(|| panic!("{orient_path} holds `{orient_chosen}`, one of its options"));
+    let (aspect_path, orient_path) = (&aspects.path, &orientations.path);
+    let orientation = orientations.chosen.unwrap_or(CropOrientation::MANIFEST_DEFAULT);
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
 
@@ -3379,12 +3395,10 @@ pub(crate) fn aspect_picker(
         .zip(state.rec.as_ref())
         .and_then(|(eng, rec)| {
             let inst = state.find_instance(id)?;
+            let geometry = state.builtin_geometry(id)?;
             let pending = state.pending_place(id);
             let ctx = state.tool_ctx_cached(eng, rec, inst, pending)?;
-            Some(prism_tools::geometry_pre_crop_frame(
-                &inst.params,
-                ctx.frame,
-            ))
+            Some(geometry.pre_crop_frame(&inst.params, ctx.frame))
         })
         .unwrap_or_else(|| {
             let (w, h) = state.frame_px;
@@ -3395,7 +3409,8 @@ pub(crate) fn aspect_picker(
             };
             let turn = state
                 .find_instance(id)
-                .map_or_else(RightAngleTurn::default, |i| prism_tools::geometry_turn(&i.params));
+                .zip(state.builtin_geometry(id))
+                .map_or(RightAngleTurn::MANIFEST_DEFAULT, |(i, geometry)| geometry.turn(&i.params));
             if turn.swaps_axes() {
                 [raw[1], raw[0]]
             } else {
@@ -3405,11 +3420,12 @@ pub(crate) fn aspect_picker(
 
     let landscape_free = orientation.is_landscape(pre_frame);
 
-    let orient_buttons = orient_options
+    let orient_buttons = orientations
+        .options
         .iter()
         .enumerate()
-        .map(|(n, o)| {
-            let selected = o.key == *orient_chosen;
+        .map(|(n, (option_orientation, o))| {
+            let selected = orientations.chosen == Some(*option_orientation);
             let p = orient_path.clone();
             let key = format!("{}-{n}", param_key(id, orient_path));
             let option = ParamValue::Enum(o.key.clone());
@@ -3432,14 +3448,13 @@ pub(crate) fn aspect_picker(
         .role("radiogroup")
         .label("Aspect");
 
-    for chunk_start in (0..aspect_options.len()).step_by(4) {
-        let end = (chunk_start + 4).min(aspect_options.len());
+    for chunk_start in (0..aspects.options.len()).step_by(4) {
+        let end = (chunk_start + 4).min(aspects.options.len());
         let mut r = row().w_full().gap(6.0);
-        for (idx, opt) in aspect_options[chunk_start..end].iter().enumerate() {
+        for (idx, (option_aspect, opt)) in aspects.options[chunk_start..end].iter().enumerate() {
             let idx = chunk_start + idx;
-            let selected = opt.key == *aspect_chosen;
-            let option_aspect = CropAspect::from_key(opt.key.as_str())
-                .unwrap_or_else(|| panic!("{aspect_path} option `{}` is a CropAspect", opt.key));
+            let option_aspect = *option_aspect;
+            let selected = aspects.chosen == Some(option_aspect);
             let ar = prism_tools::geometry_target_aspect(option_aspect, orientation, pre_frame);
             let stroke = if selected {
                 Color::WHITE

@@ -813,7 +813,7 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
     .unwrap();
     let cropped = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
     assert!(cropped.w < H && cropped.h < W, "{cropped:?}");
-    let full = prism_tools::geometry_uncropped(&geometry_schema(&eng), &rec.find(id).unwrap().params).unwrap();
+    let full = geometry(&eng).uncropped(&rec.find(id).unwrap().params).unwrap();
     assert_eq!(
         full.at(param_path!("geometry")),
         rec.find(id).unwrap().params.at(param_path!("geometry"))
@@ -1049,7 +1049,7 @@ fn constrain_is_only_available_when_400_percent_covers() {
     let ctx = eng.tool_ctx(&rec, id).unwrap();
     let can = |rec: &prism_core::EditRecord| {
         let p = &rec.find(id).unwrap().params;
-        prism_tools::geometry_can_constrain(p, &ctx)
+        geometry(&eng).can_constrain(p, &ctx)
     };
     assert!(can(&rec), "an untransformed photo can always fill the crop");
     eng.set_param(
@@ -1535,7 +1535,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
     set(&mut base, "geometry.constrain", ParamValue::Bool(true));
     let ctx = eng.tool_ctx(&base, id).unwrap();
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
-    let pre = prism_tools::geometry_pre_crop_frame(&params(&base), ctx.frame);
+    let pre = geometry(&eng).pre_crop_frame(&params(&base), ctx.frame);
     let half = 0.25 * pre[0].min(pre[1]);
     let margin = 0.02 * pre[0].min(pre[1]);
     let start = Rect::new(
@@ -1558,7 +1558,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
     let cb = &def.callbacks;
     let before = params(&base).at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert!(
-        prism_tools::geometry_crop_covered(&params(&base), &ctx),
+        geometry(&eng).crop_covered(&params(&base), &ctx),
         "{name}: covered before the move"
     );
     let centre = Pt::new(pre[0] * 0.5, pre[1] * 0.5);
@@ -1592,7 +1592,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
                  {name}: the box reached the frame corner: {moved:?}"
             );
             assert!(
-                !prism_tools::geometry_crop_covered(&p, &ctx),
+                !geometry(&eng).crop_covered(&p, &ctx),
                 "{name}: the box at the frame corner is off the covered photo"
             );
         }
@@ -1622,7 +1622,7 @@ fn constrain_fit_follows_the_box_size() {
     set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
     set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
     let ctx = eng.tool_ctx(&rec, id).unwrap();
-    let pre = prism_tools::geometry_pre_crop_frame(&rec.find(id).unwrap().params, ctx.frame);
+    let pre = geometry(&eng).pre_crop_frame(&rec.find(id).unwrap().params, ctx.frame);
     let c = Pt::new(pre[0] * 0.5, pre[1] * 0.5);
     let square = |half: f32| {
         ParamValue::Rect(Rect::new(
@@ -2103,7 +2103,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         }
         let ctx = eng.tool_ctx(&rec, id).unwrap();
         let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
-        let pre = prism_tools::geometry_pre_crop_frame(&params(&rec), ctx.frame);
+        let pre = geometry(&eng).pre_crop_frame(&params(&rec), ctx.frame);
         set(
             &mut rec,
             "crop.rect",
@@ -2130,7 +2130,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
                 .zip(&b)
                 .all(|(p, q)| (p.x - q.x).abs() < tol && (p.y - q.y).abs() < tol)
         };
-        let view = prism_tools::geometry_crop_view(&geometry_schema(&eng), &params(&rec), ctx.frame).unwrap();
+        let view = geometry(&eng).crop_view(&params(&rec), ctx.frame).unwrap();
         assert_eq!(view.at_as::<f32>(param_path!("geometry.scale")), Some(100.0), "{name}");
         assert!(
             same(corners(&view), before),
@@ -2150,7 +2150,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
         set(&mut rec, "geometry.scale", ParamValue::Float(130.0));
         let off = params(&rec);
-        assert_eq!(prism_tools::geometry_crop_view(&geometry_schema(&eng), &off, ctx.frame).unwrap(), off);
+        assert_eq!(geometry(&eng).crop_view(&off, ctx.frame).unwrap(), off);
     }
 
     let mut rec = pattern_record(&eng, "geom-view-offset");
@@ -2165,9 +2165,9 @@ fn committing_the_crop_views_box_keeps_the_picture() {
     let ctx = eng.tool_ctx(&rec, id).unwrap();
     let p = rec.find(id).unwrap().params.clone();
     assert!(geom_f(&rec, id, "geometry.scale") > 150.0);
-    let view = prism_tools::geometry_crop_view(&geometry_schema(&eng), &p, ctx.frame).unwrap();
+    let view = geometry(&eng).crop_view(&p, ctx.frame).unwrap();
     let r = view.at_as::<Rect>(param_path!("crop.rect")).unwrap();
-    let pre = prism_tools::geometry_pre_crop_frame(&view, ctx.frame);
+    let pre = geometry(&eng).pre_crop_frame(&view, ctx.frame);
     let eps = 1e-5;
     assert!(
         r.min.x >= -eps && r.min.y >= -eps && r.max.x <= pre[0] + eps && r.max.y <= pre[1] + eps,
@@ -2192,13 +2192,13 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let view = prism_tools::geometry_crop_view(&geometry_schema(&eng), &rec.find(id).unwrap().params, ctx.frame).unwrap();
+    let view = geometry(&eng).crop_view(&rec.find(id).unwrap().params, ctx.frame).unwrap();
     let start = view.at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert!(
-        prism_tools::geometry_crop_covered(&view, &ctx),
+        geometry(&eng).crop_covered(&view, &ctx),
         "the view's box frames the covered picture"
     );
-    let pre = prism_tools::geometry_pre_crop_frame(&view, ctx.frame);
+    let pre = geometry(&eng).pre_crop_frame(&view, ctx.frame);
     let corner = Pt::new(pre[0], pre[1]);
     let mut p = view.clone();
     def.callbacks.drag.as_ref().unwrap()(&mut p, &ctx, "br", corner);
@@ -2209,7 +2209,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
         "the drag lands on the frame corner: {start:?} -> {r:?}"
     );
     assert!(
-        !prism_tools::geometry_crop_covered(&p, &ctx),
+        !geometry(&eng).crop_covered(&p, &ctx),
         "the tilt leaves white in the grown box"
     );
     let mut q = view.clone();
@@ -2217,11 +2217,12 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     def.callbacks.drag.as_ref().unwrap()(&mut q, &ctx, "br", mid);
     let small = q.at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert!((small.max.x - mid.x).abs() < 1e-3 && (small.max.y - mid.y).abs() < 1e-3);
-    assert!(prism_tools::geometry_crop_covered(&q, &ctx));
+    assert!(geometry(&eng).crop_covered(&q, &ctx));
     set(&mut rec, "crop.rect", ParamValue::Rect(r));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
 }
 
-fn geometry_schema(eng: &prism_core::Engine) -> prism_core::params::ParamSchema {
-    eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().params.clone()
+fn geometry(eng: &prism_core::Engine) -> prism_tools::BuiltinGeometry<'_> {
+    let def = eng.registry().tool(&ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)).unwrap();
+    prism_tools::BuiltinGeometry::of(def).unwrap()
 }

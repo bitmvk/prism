@@ -9,7 +9,7 @@ use prism_core::engine::{Issue, RenderRequest};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource, SourcePixels};
 use prism_core::params::{
-    Curve, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
+    Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
 };
 use prism_core::tool::{
     Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
@@ -18,7 +18,7 @@ use prism_core::{Engine, GpuContext, Instance, Registry};
 #[cfg(test)]
 use prism_core::DeviceLimits;
 use prism_core::util::ContentHash;
-use prism_tools::GUIDE_MAX;
+use prism_tools::{BuiltinGeometry, GUIDE_MAX};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,

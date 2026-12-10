@@ -26,7 +26,7 @@ option_enum!(pub enum Quality default Balanced {
 
 impl Quality {
     pub fn of(p: &Params) -> Self {
-        Self::chosen_at(p, param_path!("quality"))
+        Self::chosen_at(p, param_path!("quality")).unwrap_or(Self::MANIFEST_DEFAULT)
     }
 }
 
@@ -616,7 +616,7 @@ mod tests {
     fn quality_matches_the_manifest() {
         let def = crate::tools().into_iter().find(|d| d.id.0 == SUBJECT).unwrap();
         let kind = &def.params.iter().find(|p| p.key == "quality").unwrap().kind;
-        crate::option_enum::assert_matches_manifest(kind, Quality::ALL, Quality::key, "quality");
+        crate::option_enum::assert_matches_manifest(kind, Quality::ALL, Quality::key, Quality::MANIFEST_DEFAULT, "quality");
     }
 
     #[test]

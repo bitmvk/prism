@@ -3,6 +3,7 @@ use crate::{
     Quality, Rect, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
 };
 use prism_core::edit::Instance;
+use prism_tools::BuiltinGeometry;
 use prism_core::params::ParamPath;
 use prism_core::tool::ToolId;
 use prism_core::tool::HandleShape;
@@ -10,12 +11,17 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 impl State {
+    pub(crate) fn builtin_geometry(&self, id: InstanceId) -> Option<BuiltinGeometry<'_>> {
+        let def = self.engine.as_ref()?.registry().tool(&self.find_instance(id)?.tool)?;
+        BuiltinGeometry::of(def)
+    }
+
     pub(crate) fn crop_view_params(&self, id: InstanceId) -> Option<Params> {
         let (eng, rec) = (self.engine.as_ref()?, self.rec.as_ref()?);
         let inst = self.find_instance(id)?;
-        let def = eng.registry().tool(&inst.tool)?;
+        let geometry = self.builtin_geometry(id)?;
         let ctx = self.tool_ctx_cached(eng, rec, inst, self.pending_place(id))?;
-        prism_tools::geometry_crop_view(&def.params, &inst.params, ctx.frame)
+        geometry.crop_view(&inst.params, ctx.frame)
     }
 
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {
@@ -93,11 +99,14 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     let Some(inst) = s.find_instance(id) else {
         return;
     };
+    let Some(geometry) = eng.registry().tool(&inst.tool).and_then(BuiltinGeometry::of) else {
+        return;
+    };
     let Some(ctx) = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id)) else {
         return;
     };
-    if prism_tools::geometry_constrain(&inst.params)
-        && !prism_tools::geometry_crop_covered(&inst.params, &ctx)
+    if geometry.constrain(&inst.params)
+        && !geometry.crop_covered(&inst.params, &ctx)
     {
         let path = param_path!("geometry.constrain").clone();
         if !s.history.in_gesture() {
@@ -133,7 +142,7 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     let def = eng.registry().tool(&inst.tool)?;
     let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
     let drawn = s.drawn_instance(id)?;
-    let uncropped = prism_tools::geometry_uncropped(&def.params, &drawn.params)?;
+    let uncropped = BuiltinGeometry::of(def)?.uncropped(&drawn.params)?;
     let frame = def.callbacks.bounds.as_ref()?(&uncropped, &ctx, ctx.frame);
     let rect = def.callbacks.handles.as_ref()?(&drawn.params, &ctx)
         .into_iter()

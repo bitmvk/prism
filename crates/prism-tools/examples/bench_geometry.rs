@@ -252,10 +252,11 @@ fn main() {
         let view = |rec: &EditRecord| -> EditRecord {
             let mut r = rec.clone();
             if crop_view
-                && let Some(p) = prism_tools::geometry_uncropped(
-                    &eng.registry().tool(&prism_core::ToolId::new("builtin.geometry")).unwrap().params,
-                    &rec.find(geom).unwrap().params,
+                && let Some(p) = prism_tools::BuiltinGeometry::of(
+                    eng.registry().tool(&prism_core::ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)).unwrap(),
                 )
+                .unwrap()
+                .uncropped(&rec.find(geom).unwrap().params)
             {
                 r.find_mut(geom).unwrap().params = p;
             }

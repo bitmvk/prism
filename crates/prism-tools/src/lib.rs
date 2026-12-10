@@ -218,9 +218,6 @@ impl RightAngleTurn {
     }
 }
 
-pub fn geometry_turn(p: &Params) -> RightAngleTurn {
-    RightAngleTurn::chosen_at(p, param_path!("crop.rotate90"))
-}
 const SCALE_RANGE: (f32, f32) = (50.0, 400.0);
 const VERTICAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const HORIZONTAL_RANGE: (f32, f32) = (-100.0, 100.0);
@@ -264,9 +261,9 @@ impl GeomParams {
             crop_rect: p
                 .at_as(param_path!("crop.rect"))
                 .unwrap_or_else(|| Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
-            crop_aspect: CropAspect::chosen_at(p, param_path!("crop.aspect")),
-            orientation: CropOrientation::chosen_at(p, param_path!("crop.orientation")),
-            rotate90: RightAngleTurn::chosen_at(p, param_path!("crop.rotate90")),
+            crop_aspect: CropAspect::chosen_at(p, param_path!("crop.aspect")).unwrap_or(CropAspect::MANIFEST_DEFAULT),
+            orientation: CropOrientation::chosen_at(p, param_path!("crop.orientation")).unwrap_or(CropOrientation::MANIFEST_DEFAULT),
+            rotate90: RightAngleTurn::chosen_at(p, param_path!("crop.rotate90")).unwrap_or(RightAngleTurn::MANIFEST_DEFAULT),
             flip_h: p.at_as(param_path!("crop.flip_h")).unwrap_or(false),
             flip_v: p.at_as(param_path!("crop.flip_v")).unwrap_or(false),
             distortion: f(param_path!("geometry.distortion"), 0.0),
@@ -353,8 +350,45 @@ pub fn geometry_target_aspect(
     })
 }
 
-pub fn geometry_pre_crop_frame(p: &Params, frame: Rect) -> [f32; 2] {
-    GeomParams::from_params(p).pre_crop_frame([frame.width(), frame.height()])
+#[derive(Clone, Copy)]
+pub struct BuiltinGeometry<'a> {
+    schema: &'a ParamSchema,
+}
+
+impl<'a> BuiltinGeometry<'a> {
+    pub const TOOL_ID: &'static str = "builtin.geometry";
+
+    pub fn of(def: &'a ToolDef) -> Option<Self> {
+        (def.id.0 == Self::TOOL_ID).then_some(Self { schema: &def.params })
+    }
+
+    pub fn turn(self, p: &Params) -> RightAngleTurn {
+        GeomParams::from_params(p).rotate90
+    }
+
+    pub fn pre_crop_frame(self, p: &Params, frame: Rect) -> [f32; 2] {
+        GeomParams::from_params(p).pre_crop_frame([frame.width(), frame.height()])
+    }
+
+    pub fn constrain(self, p: &Params) -> bool {
+        geometry_constrain(p)
+    }
+
+    pub fn can_constrain(self, p: &Params, ctx: &Ctx) -> bool {
+        geometry_can_constrain(p, ctx)
+    }
+
+    pub fn crop_covered(self, p: &Params, ctx: &Ctx) -> bool {
+        geometry_crop_covered(p, ctx)
+    }
+
+    pub fn uncropped(self, p: &Params) -> Option<Params> {
+        geometry_uncropped(self.schema, p)
+    }
+
+    pub fn crop_view(self, p: &Params, frame: Rect) -> Option<Params> {
+        geometry_crop_view(self.schema, p, frame)
+    }
 }
 
 fn effective_crop(g: &GeomParams, pre_frame: [f32; 2]) -> Rect {
@@ -620,11 +654,11 @@ fn axis_crossings_inside(
     })
 }
 
-pub fn geometry_constrain(p: &Params) -> bool {
+fn geometry_constrain(p: &Params) -> bool {
     p.at_as::<bool>(param_path!("geometry.constrain")).unwrap_or(true)
 }
 
-pub fn geometry_can_constrain(p: &Params, ctx: &Ctx) -> bool {
+fn geometry_can_constrain(p: &Params, ctx: &Ctx) -> bool {
     let mut g = GeomParams::new(p, ctx);
     g.scale = SCALE_RANGE.1;
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
@@ -643,7 +677,7 @@ fn default_crop_rect() -> Rect {
     Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))
 }
 
-pub fn geometry_uncropped(schema: &ParamSchema, p: &Params) -> Option<Params> {
+fn geometry_uncropped(schema: &ParamSchema, p: &Params) -> Option<Params> {
     let mut out = without_constrain_scale(schema, p);
     if !set_struct_field(
         schema,
@@ -667,7 +701,7 @@ fn without_constrain_scale(schema: &ParamSchema, p: &Params) -> Params {
     out
 }
 
-pub fn geometry_crop_view(schema: &ParamSchema, p: &Params, frame: Rect) -> Option<Params> {
+fn geometry_crop_view(schema: &ParamSchema, p: &Params, frame: Rect) -> Option<Params> {
     let g = GeomParams::from_params(p);
     let mut out = without_constrain_scale(schema, p);
     let Some(ParamValue::Struct(_)) = p.at(param_path!("crop")) else {
@@ -721,7 +755,7 @@ pub fn geometry_crop_view(schema: &ParamSchema, p: &Params, frame: Rect) -> Opti
     Some(out)
 }
 
-pub fn geometry_crop_covered(p: &Params, ctx: &Ctx) -> bool {
+fn geometry_crop_covered(p: &Params, ctx: &Ctx) -> bool {
     covers_crop(
         &GeomParams::new(p, ctx),
         [ctx.frame.width(), ctx.frame.height()],
@@ -790,9 +824,9 @@ mod tests {
         };
         let field = |key: &str| &fields.iter().find(|f| f.key == key).unwrap().kind;
         use crate::option_enum::assert_matches_manifest;
-        assert_matches_manifest(field("aspect"), CropAspect::ALL, CropAspect::key, "crop.aspect");
-        assert_matches_manifest(field("orientation"), CropOrientation::ALL, CropOrientation::key, "crop.orientation");
-        assert_matches_manifest(field("rotate90"), RightAngleTurn::ALL, RightAngleTurn::key, "crop.rotate90");
+        assert_matches_manifest(field("aspect"), CropAspect::ALL, CropAspect::key, CropAspect::MANIFEST_DEFAULT, "crop.aspect");
+        assert_matches_manifest(field("orientation"), CropOrientation::ALL, CropOrientation::key, CropOrientation::MANIFEST_DEFAULT, "crop.orientation");
+        assert_matches_manifest(field("rotate90"), RightAngleTurn::ALL, RightAngleTurn::key, RightAngleTurn::MANIFEST_DEFAULT, "crop.rotate90");
     }
 
     #[test]

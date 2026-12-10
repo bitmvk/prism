@@ -110,13 +110,13 @@ pub(crate) fn geometry_follow_ups(
     schema: &ParamPath,
     quality: Quality,
 ) {
-    if def.id.0 != "builtin.geometry" {
+    let Some(geometry) = BuiltinGeometry::of(def) else {
         return;
-    }
+    };
     let apply = |params: &mut Params, path: &ParamPath, v: ParamValue| {
         let _ = def.apply_param(params, ctx, path, v);
     };
-    if quality != Quality::Interactive && is_scale_reset_under_constrain(params, schema) {
+    if quality != Quality::Interactive && is_scale_reset_under_constrain(geometry, params, schema) {
         apply(params, param_path!("geometry.constrain"), ParamValue::Bool(true));
     } else if schema.is(param_path!("geometry.guides")) && !had_guides && has_guides(params) {
         for key in manual_corrections_first_guide_zeroes() {
@@ -133,10 +133,10 @@ fn manual_corrections_first_guide_zeroes() -> [&'static ParamPath; 3] {
     ]
 }
 
-fn is_scale_reset_under_constrain(params: &Params, schema: &ParamPath) -> bool {
+fn is_scale_reset_under_constrain(geometry: BuiltinGeometry<'_>, params: &Params, schema: &ParamPath) -> bool {
     schema.is(param_path!("geometry.scale"))
         && params.at_as::<f32>(param_path!("geometry.scale")) == Some(100.0)
-        && prism_tools::geometry_constrain(params)
+        && geometry.constrain(params)
 }
 
 pub(crate) fn has_guides(p: &Params) -> bool {
@@ -240,12 +240,18 @@ pub(crate) fn current_bool(s: &State, id: InstanceId, path: &ParamPath) -> bool 
 }
 
 pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
+    let Some(def) = eng.registry().tool(&ToolId::new(BuiltinGeometry::TOOL_ID)) else {
+        return;
+    };
+    let Some(geometry) = BuiltinGeometry::of(def) else {
+        return;
+    };
     let mut ids = Vec::new();
     walk_entries(&rec.stack, |n, _| {
         if let Node::Instance(i, Role::Tool) = n
             && i.enabled
-            && i.tool.0 == "builtin.geometry"
-            && prism_tools::geometry_constrain(&i.params)
+            && i.tool == def.id
+            && geometry.constrain(&i.params)
         {
             ids.push(i.id());
         }
@@ -264,15 +270,12 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
             param_path!("geometry.constrain"),
             ParamValue::Bool(true),
         );
-        let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(&i.tool)) else {
-            continue;
-        };
         let write = |i: &mut Instance, path: &ParamPath, v: ParamValue| {
             let _ = def.params.write_computed_value(&mut i.params, path, v);
         };
         if let Ok(ctx) = eng.tool_ctx(rec, id)
             && let Some(i) = rec.find_mut(id)
-            && !prism_tools::geometry_can_constrain(&i.params, &ctx)
+            && !geometry.can_constrain(&i.params, &ctx)
         {
             write(i, param_path!("geometry.constrain"), ParamValue::Bool(false));
             continue;

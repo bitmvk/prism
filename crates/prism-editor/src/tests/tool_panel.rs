@@ -3084,3 +3084,126 @@ fn hide_and_delete_apply_at_once_with_whatever_is_pending() {
     assert_eq!(g.len(), 2, "delete applies the pending guide too");
     assert!(rt.state.guides_pending.is_none());
 }
+
+fn enum_spec(key: &str, options: &[&str]) -> ParamSpec {
+    ParamSpec {
+        key: key.into(),
+        label: key.into(),
+        kind: ParamKind::Enum {
+            default: options[0].into(),
+            options: options.iter().map(|o| prism_core::params::EnumOption::new(o, o)).collect(),
+            icons: Vec::new(),
+        },
+        hidden: false,
+        gesture: true,
+    }
+}
+
+fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
+    let mut def = prism_tools::tools()
+        .into_iter()
+        .find(|d| d.id.0 == prism_tools::BuiltinGeometry::TOOL_ID)
+        .unwrap();
+    let mut specs: Vec<ParamSpec> = def.params.iter().cloned().collect();
+    let crop = specs.iter_mut().find(|s| s.key == "crop").unwrap();
+    let ParamKind::Struct { fields } = &mut crop.kind else {
+        panic!("geometry's crop is a struct");
+    };
+    let aspect = fields.iter_mut().find(|f| f.key == "aspect").unwrap();
+    let ParamKind::Enum { options, .. } = &mut aspect.kind else {
+        panic!("crop.aspect is an enum");
+    };
+    options.push(prism_core::params::EnumOption::new("16_9", "16:9"));
+    def.params = specs.into();
+    def.version += 1;
+    def
+}
+
+fn opened_with_engine(eng: Arc<Engine>) -> Runtime<State> {
+    let mut rt = opened();
+    rt.update(|s, _| s.engine = Some(eng));
+    rt.frame(0.0);
+    rt
+}
+
+fn aspect_grid_shown(rt: &Runtime<State>, id: InstanceId) -> bool {
+    rt.find(&format!("{}-grid", param_key(id, param_path!("crop.aspect")))).is_some()
+}
+
+#[test]
+fn a_newer_built_in_geometry_with_an_unknown_aspect_opens_without_the_aspect_picker_and_renders() {
+    let mut reg = Registry::new(DeviceLimits::MOBILE);
+    reg.install(&prism_tools::Builtins).unwrap();
+    reg.replace_tool(geometry_with_an_aspect_this_app_does_not_know()).unwrap();
+    let eng = Arc::new(Engine::new(shared_test_gpu_context().unwrap(), reg));
+    let mut rt = opened_with_engine(eng);
+    rt.update(|s, _| add_tool(s, &ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    reopen_with_aspect(&mut rt, "16_9");
+    assert_eq!(rt.state.find_instance(id).unwrap().params.at(param_path!("crop.aspect")), Some(&ParamValue::Enum("16_9".into())));
+    assert!(!aspect_grid_shown(&rt, id), "an aspect the app cannot draw falls back to the plain option control");
+}
+
+#[test]
+fn a_third_party_crop_struct_with_other_options_gets_plain_option_controls_and_renders() {
+    let crop = ParamSpec {
+        key: "crop".into(),
+        label: "Crop".into(),
+        kind: ParamKind::Struct {
+            fields: vec![enum_spec("aspect", &["wide", "tall"]), enum_spec("orientation", &["up", "down"])],
+        },
+        hidden: false,
+        gesture: true,
+    };
+    let tool = ToolId::new("thirdparty.frame");
+    let mut rt = opened_with_engine(engine_with(vec![test_tool(&tool.0, vec![crop])]));
+    rt.update(|s, _| add_tool(s, &tool));
+    settle(&mut rt, "third-party tool added", idle);
+    let id = rt.state.selected.expect("the third-party tool is selected");
+    rt.update(|s, _| {
+        set_param_value(s, id, param_path!("crop.aspect"), ParamValue::Enum("tall".into()), Quality::Final)
+    });
+    settle(&mut rt, "the third-party aspect rendered", idle);
+    rt.frame(1.0 / 60.0);
+    assert!(!aspect_grid_shown(&rt, id), "only the built-in geometry declares the aspect picker");
+}
+
+fn with_strings_replaced(v: &mut serde_json::Value, from: &str, to: &str) {
+    match v {
+        serde_json::Value::String(s) if s == from => *s = to.into(),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|i| with_strings_replaced(i, from, to)),
+        serde_json::Value::Object(map) => map.values_mut().for_each(|i| with_strings_replaced(i, from, to)),
+        _ => {}
+    }
+}
+
+fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
+    let eng = rt.state.engine.clone().unwrap();
+    let mut json = serde_json::to_value(rt.state.rec.as_ref().unwrap()).unwrap();
+    with_strings_replaced(&mut json, prism_tools::CropAspect::Original.key(), saved_aspect);
+    let rec = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
+    rt.update(|s, _| {
+        s.rec = Some(rec);
+        s.edit_rev += 1;
+        s.render(Quality::Final);
+    });
+    settle(rt, "the saved record rendered", idle);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_opens() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    reopen_with_aspect(&mut rt, "21_9");
+    assert_eq!(rt.state.find_instance(id).unwrap().params.at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
+    let (eng, rec) = (rt.state.engine.as_ref().unwrap(), rt.state.rec.as_ref().unwrap());
+    assert!(
+        eng.validate(rec).iter().any(|issue| matches!(issue, prism_core::engine::Issue::Error { at: Some(at), .. } if *at == id)),
+        "validation reports the key the schema lacks"
+    );
+    assert!(aspect_grid_shown(&rt, id), "the picker still draws the options it knows");
+}

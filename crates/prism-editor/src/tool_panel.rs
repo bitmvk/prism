@@ -269,27 +269,11 @@ impl Ctl<'_> {
                 panel_room(self.state),
             ));
         }
-        let names = |path: &ParamPath, key: &str| matches!(path.segments().last(), Some(PathSeg::Key(k)) if k == key);
-        let crop_aspect_pair = if parent.is_some_and(|p| p.is(param_path!("crop"))) {
-            let aspect = items.iter().find_map(|(_, kind, value, path)| {
-                if names(path, "aspect")
-                    && let (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) = (kind, value)
-                {
-                    Some((path.clone(), options.clone(), chosen.clone()))
-                } else {
-                    None
-                }
-            });
-            let orient = items.iter().find_map(|(_, kind, value, path)| {
-                if names(path, "orientation")
-                    && let (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) = (kind, value)
-                {
-                    Some((path.clone(), options.clone(), chosen.clone()))
-                } else {
-                    None
-                }
-            });
-            aspect.zip(orient)
+        let crop_aspect_pair = if self.state.builtin_geometry(self.id).is_some()
+            && parent.is_some_and(|p| p.is(param_path!("crop")))
+        {
+            known_options_named(&items, "aspect", prism_tools::CropAspect::from_key)
+                .zip(known_options_named(&items, "orientation", prism_tools::CropOrientation::from_key))
         } else {
             None
         };
@@ -300,11 +284,9 @@ impl Ctl<'_> {
             if curves.len() >= 2 && matches!(kind, ParamKind::Curve { .. }) {
                 continue;
             }
-            if let Some(((ap, ao, ai), (op, oo, oi))) = &crop_aspect_pair {
+            if let Some((aspects, orientations)) = &crop_aspect_pair {
                 if names(&path, "aspect") {
-                    out.push(widgets::aspect_picker(
-                        self.state, self.id, ap, ao, ai, op, oo, oi,
-                    ));
+                    out.push(widgets::aspect_picker(self.state, self.id, aspects, orientations));
                     continue;
                 }
                 if names(&path, "orientation") {
@@ -366,8 +348,10 @@ impl Ctl<'_> {
                 self.fit,
             ),
             (K::Bool { .. }, V::Bool(b)) => {
-                if path == constrain_path() {
-                    constrain_toggle(self.state, id, label)
+                if path == constrain_path()
+                    && let Some(toggle) = constrain_toggle(self.state, id, label)
+                {
+                    toggle
                 } else {
                     widgets::toggle(id, &path, label, *b, false, None)
                 }
@@ -854,27 +838,43 @@ pub(crate) fn tool_panel(
     PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s)))
 }
 
+fn names(path: &ParamPath, key: &str) -> bool {
+    matches!(path.segments().last(), Some(PathSeg::Key(k)) if k == key)
+}
+
+fn known_options_named<T: Copy>(
+    items: &[(String, ParamKind, ParamValue, ParamPath)],
+    key: &str,
+    from_key: impl Fn(&str) -> Option<T>,
+) -> Option<widgets::KnownOptions<T>> {
+    items.iter().find_map(|(_, kind, value, path)| match (kind, value) {
+        (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) if names(path, key) => {
+            widgets::KnownOptions::parse(path, options, chosen, &from_key)
+        }
+        _ => None,
+    })
+}
+
 pub(crate) fn constrain_path() -> ParamPath {
     param_path!("geometry.constrain").clone()
 }
 
-pub(crate) fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> El {
-    let Some(inst) = s.find_instance(id) else {
-        return el();
-    };
+pub(crate) fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> Option<El> {
+    let inst = s.find_instance(id)?;
+    let geometry = s.builtin_geometry(id)?;
     let p = &inst.params;
-    let on = prism_tools::geometry_constrain(p);
+    let on = geometry.constrain(p);
     let cannot_cover = !on
         && s.engine
             .as_ref()
             .zip(s.rec.as_ref())
             .and_then(|(eng, rec)| {
                 let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
-                Some(!prism_tools::geometry_can_constrain(p, &ctx))
+                Some(!geometry.can_constrain(p, &ctx))
             })
             .unwrap_or(false);
     let hint = cannot_cover.then_some("Can't fill the crop at these settings");
-    widgets::toggle(id, &constrain_path(), label, on, cannot_cover, hint)
+    Some(widgets::toggle(id, &constrain_path(), label, on, cannot_cover, hint))
 }
 
 pub(crate) fn wheel_group(kinds: &[&ParamKind]) -> bool {

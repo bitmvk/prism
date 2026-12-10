@@ -60,7 +60,7 @@ impl WbSchema {
     }
 
     fn is_custom(&self, p: &Params) -> bool {
-        WhiteBalanceMode::chosen_at(p, param_path!("mode")) == WhiteBalanceMode::Custom
+        WhiteBalanceMode::chosen_at(p, param_path!("mode")) == Some(WhiteBalanceMode::Custom)
     }
 
     fn values(p: &Params) -> (f32, f32) {
@@ -484,7 +484,7 @@ pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
             radius: p.at_as(param_path!("size")).unwrap_or(0.03),
             hardness: 1.0 - p.at_as::<f32>(param_path!("feather")).unwrap_or(50.0) / 100.0,
             flow: p.at_as::<f32>(param_path!("flow")).unwrap_or(100.0) / 100.0,
-            erase: BrushMode::chosen_at(p, param_path!("mode")) == BrushMode::Erase,
+            erase: BrushMode::chosen_at(p, param_path!("mode")) == Some(BrushMode::Erase),
         }),
         Phase::Move => {
             if let Some(s) = strokes.last_mut() {
@@ -1058,16 +1058,17 @@ pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
     p
 }
 
-fn saved_option<T: Copy + Default>(
+fn saved_option<T: Copy>(
     p: &Params,
     path: &ParamPath,
     all: &[T],
     from_key: impl Fn(&str) -> Option<T>,
+    manifest_default: T,
 ) -> T {
     match p.at(path) {
-        Some(ParamValue::Enum(chosen)) => from_key(chosen.as_str()).unwrap_or_default(),
+        Some(ParamValue::Enum(chosen)) => from_key(chosen.as_str()).unwrap_or(manifest_default),
         Some(ParamValue::UnresolvedEnumIndex(index)) => all[(*index as usize).min(all.len() - 1)],
-        _ => T::default(),
+        _ => manifest_default,
     }
 }
 
@@ -1075,13 +1076,19 @@ fn geometry_v1_to_v2(p: &Params) -> Params {
     {
         let f = |k: &ParamPath, d: f32| p.at_as::<f32>(k).unwrap_or(d);
         let b = |k: &ParamPath| p.at_as::<bool>(k).unwrap_or(false);
-        let aspect = saved_option(p, param_path!("crop.aspect"), CropAspect::ALL, CropAspect::from_key);
+        let aspect = saved_option(p, param_path!("crop.aspect"), CropAspect::ALL, CropAspect::from_key, CropAspect::MANIFEST_DEFAULT);
         let orientation = match (b(param_path!("crop.portrait")), aspect) {
             (true, _) => CropOrientation::Portrait,
             (false, CropAspect::Original | CropAspect::Free) => CropOrientation::Auto,
             (false, _) => CropOrientation::Landscape,
         };
-        let turn = saved_option(p, param_path!("rotate.rotate90"), RightAngleTurn::ALL, RightAngleTurn::from_key);
+        let turn = saved_option(
+            p,
+            param_path!("rotate.rotate90"),
+            RightAngleTurn::ALL,
+            RightAngleTurn::from_key,
+            RightAngleTurn::MANIFEST_DEFAULT,
+        );
         let rotate =
             (f(param_path!("rotate.straighten"), 0.0) + f(param_path!("perspective.rotate"), 0.0)).clamp(-45.0, 45.0);
         let geometry: [(&str, f32); 8] = [
@@ -1190,11 +1197,12 @@ mod tests {
             def.params.iter().find(|p| p.key == "mode").unwrap().kind.clone()
         };
         use crate::option_enum::assert_matches_manifest;
-        assert_matches_manifest(&mode_of("builtin.mask.brush"), BrushMode::ALL, BrushMode::key, "brush mode");
+        assert_matches_manifest(&mode_of("builtin.mask.brush"), BrushMode::ALL, BrushMode::key, BrushMode::MANIFEST_DEFAULT, "brush mode");
         assert_matches_manifest(
             &mode_of("builtin.white_balance"),
             WhiteBalanceMode::ALL,
             WhiteBalanceMode::key,
+            WhiteBalanceMode::MANIFEST_DEFAULT,
             "white balance mode",
         );
     }

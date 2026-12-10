@@ -234,7 +234,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                 ),
         );
     }
-    list = list.child(constrain_toggle(s, id, "Constrain crop"));
+    list = list.children(constrain_toggle(s, id, "Constrain crop"));
     PanelParts::new(header, list).with_footer(pending_guides::done_button(s, id))
 }
 

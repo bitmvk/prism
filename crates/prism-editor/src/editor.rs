@@ -63,7 +63,7 @@ pub fn geometry_panel(s: &State, width: f32, scale: f32) -> Option<Panel> {
     tool_panel(s, id, width, scale)
 }
 
-pub const GEOMETRY: &str = "builtin.geometry";
+pub const GEOMETRY: &str = prism_tools::BuiltinGeometry::TOOL_ID;
 
 pub fn stack_panel(s: &State) -> Option<Panel> {
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
