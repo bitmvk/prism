@@ -29,7 +29,7 @@
 //! they hold under crop, rotation and zoom.
 
 use crate::{
-    Ctl, HEADER_H, PANEL_HEADER_H, PHOTO_TOUCH_SLOP, PREVIEW_LONG_EDGE,
+    Ctl, HEADER_H, PANEL_HEADER_H, RUNE_TOUCH_SLOP_PT, PREVIEW_LONG_EDGE,
     PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Seg,
     StageLayout, State, ToastKind, close_panels, entry_button, entry_row, eyedropper,
     guard, header_button, history, icon, instance_header, instance_name, reorder_handle,
@@ -2409,7 +2409,7 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
     let slop = if h.id.is_some() {
         2.0
     } else {
-        PHOTO_TOUCH_SLOP
+        RUNE_TOUCH_SLOP_PT
     };
     if !h.moved && by[0].hypot(by[1]) < slop {
         return;

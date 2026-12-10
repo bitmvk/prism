@@ -685,10 +685,9 @@ pub(crate) fn can_toggle_chrome(s: &State) -> bool {
         && let (Some(eng), Some(inst)) = (s.engine.as_ref(), s.find_instance(id))
         && let Some(def) = eng.registry().tool(&inst.tool)
         && inst.enabled
+        && (has_canvas_targets(visible_specs(s, id, def)) || s.guided_open == Some(id))
     {
-        if has_canvas_targets(visible_specs(s, id, def)) || s.guided_open == Some(id) {
-            return false;
-        }
+        return false;
     }
     true
 }

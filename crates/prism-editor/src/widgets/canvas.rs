@@ -1,12 +1,6 @@
-//! On-canvas handles: draggable Point/Rect handles and crop boxes over the photo, the stage's\n//! overlay geometry and its on-photo lines.
-
 use super::*;
 use crate::crop_frame::shown_value;
 
-// ── on-canvas handles ───────────────────────────────────────────────
-
-/// Dragged position parameters of the selected tool, drawn over the preview image. Point
-/// params get one handle; Rect params get an outline and four corner handles.
 #[derive(Clone)]
 struct Target {
     path: Vec<Seg>,
@@ -100,14 +94,6 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &[Seg], out: &mut Ve
     }
 }
 
-/// Returns `(visual_overlay, input_overlay)` for draggable Point/Rect handles over the preview
-/// image. `visual_overlay` mounts inside `preview-scale` so handles and crop dimming follow the
-/// single GPU parent transform during zoom/pan gestures and animations with zero `Shape` rebuilds;
-/// `input_overlay` stays unscaled on the preview stage for exact stage-space hit-testing.
-/// The outlines are [`photo_lines`] and the handles [`handle_el`]s, laid out by `lines`, so
-/// neither grows while the photo scales live. Presses that miss all handles delegate to
-/// photo zoom/pan gestures. `specs` are the parameters the panel shows (the open tab), so
-/// only their handles appear.
 pub(crate) fn on_canvas(
     inst: &Instance,
     def: &ToolDef,
@@ -129,9 +115,6 @@ pub(crate) fn on_canvas(
         1.0
     };
     let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
-    // A frame-changing tool's crop is edited over its uncropped output (the preview shows
-    // the same, see `crate::crop_view`): handles live in the pre-crop frame, the box is the
-    // effective crop the tool's `handles` report (aspect applied), and outside it is dimmed.
     let uncropped = def
         .changes_frame()
         .then(|| prism_tools::geometry_uncropped(&inst.params))
@@ -197,15 +180,10 @@ pub(crate) fn on_canvas(
                     let hits = handle_hits(&drag_targets, display_frame, img);
                     let Some(hit_idx) = nearest_hit(&hits, d.x, d.y) else {
                         if !is_geom_crop {
-                            // Missed all handles: delegate to photo pan / double-tap / hold.
                             crate::handle_photo_drag(s, d, aspect, tx);
                             d.data = -1.0;
                             return;
                         }
-                        // The crop view (Lightroom-mobile style): any other press moves the
-                        // crop once it passes DRAG_SLOP (`CROP_MOVE`), the photo sliding
-                        // under the box with the finger. It never pans or zooms the view,
-                        // and a hold or double-tap does nothing.
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
                         s.hold_crop_tiles();
@@ -226,7 +204,6 @@ pub(crate) fn on_canvas(
                         }
                         return;
                     };
-                    // Pressing a handle breaks any pending photo double-tap / Original hold.
                     s.clear_photo_tap();
                     s.cancel_original_speculation();
                     if is_geom_crop {
@@ -237,8 +214,6 @@ pub(crate) fn on_canvas(
                         d.data = 0.0;
                         return;
                     };
-                    // A double-tap on a handle resets it; in the crop view a double-tap does
-                    // nothing (the press is an ordinary handle drag).
                     if d.clicks >= 2 && !is_geom_crop {
                         s.canvas_drag = None;
                         set_param_value(
@@ -251,7 +226,6 @@ pub(crate) fn on_canvas(
                         d.data = -2.0;
                         return;
                     }
-                    // Save start value and start handle coordinate without jumping.
                     let Some(start_val) = shown_value(s, id, &target.path) else {
                         d.data = 0.0;
                         return;
@@ -271,8 +245,6 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     if d.data == PENDING_MOVE {
-                        // Past DRAG_SLOP the press becomes a crop move, once the crop can
-                        // move that way at all (a full-frame crop never does).
                         let starts_move = !tx.drag_repeat()
                             && d.dx.hypot(d.dy) >= DRAG_SLOP
                             && s.canvas_drag.as_ref().is_some_and(|cd| {
@@ -326,11 +298,8 @@ pub(crate) fn on_canvas(
                     {
                         tx.instant();
                         if is_geom_crop && matches!(target.kind, TargetKind::Rect) {
-                            // The box is view state until the release commits it (see
-                            // `crop_frame`): nothing renders, Scale stays as it was.
                             crate::crop_frame::set_crop_draft(s, id, new);
                             if cd.comp == CROP_MOVE {
-                                // The view pans with the crop so the box stays put.
                                 crate::crop_frame::follow(s, id);
                             } else {
                                 crate::crop_frame::keep_on_stage(s, id);
@@ -342,7 +311,6 @@ pub(crate) fn on_canvas(
                 }
                 Phase::Up => {
                     if is_geom_crop {
-                        // Sharp tiles wait a moment after the crop view's last touch.
                         s.release_crop_tiles();
                     }
                     if d.data == -2.0 {
@@ -350,7 +318,6 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     if d.data == PENDING_MOVE {
-                        // Never moved: a tap or hold in the crop view does nothing.
                         s.canvas_drag = None;
                         d.data = 0.0;
                         return;
@@ -369,8 +336,6 @@ pub(crate) fn on_canvas(
                         return;
                     };
                     if is_geom_crop && s.zoom_gesture_active {
-                        // A crop move's live view pan (or a growing resize's zoom-out) ends;
-                        // sharp tiles follow (`poll`).
                         s.zoom_gesture_active = false;
                         tx.instant();
                     }
@@ -383,17 +348,11 @@ pub(crate) fn on_canvas(
                     };
                     let moved = shown_value(s, id, &target.path).as_ref() != Some(&cd.start_val);
                     if d.cancelled() && is_geom_crop && s.crop_draft.is_some() {
-                        // A second finger cancels the drag before its pinch begins: the
-                        // pinch takes the draft over and commits it once at its end, or
-                        // `poll` does if no pinch follows.
                         crate::crop_frame::orphan_crop_draft(s, tx.clock().max(s.clock));
                         return;
                     }
-                    // The drag's box (view state while it ran) is committed below, if at all.
                     let draft = s.crop_draft.take().map(|(_, rect)| rect);
                     if d.cancelled() {
-                        // A cancelled drag keeps what it did as one edit rather than
-                        // snapping back.
                         if moved
                             && let Some(now) =
                                 draft.or_else(|| shown_value(s, id, &target.path))
@@ -403,12 +362,9 @@ pub(crate) fn on_canvas(
                         return;
                     }
                     if d.dx.hypot(d.dy) < DRAG_SLOP && !moved {
-                        // Single tap on a handle leaves it untouched.
                         return;
                     }
-                    // `rest`: the value a drag back to the start writes (for a crop box, its
-                    // effective rect, which may differ from the stored one).
-                    let (new, rest) = if matches!(target.kind, TargetKind::Rect)
+                    let (new, value_at_drag_start) = if matches!(target.kind, TargetKind::Rect)
                         && let Some(cb) = &drag_cb
                     {
                         let at = |p: Pt| apply_geometry_crop_drag(s, id, &cd, p, cb, &tool_ctx);
@@ -422,9 +378,8 @@ pub(crate) fn on_canvas(
                             Some(cd.start_val.clone()),
                         )
                     };
-                    // A drag that ends where it started (a box clamped in place) is no edit.
                     if let Some(new) = new.or(draft)
-                        && (moved || Some(&new) != rest.as_ref())
+                        && (moved || Some(&new) != value_at_drag_start.as_ref())
                     {
                         set_param_value(s, id, &target.path, new, Quality::Final);
                     }
@@ -435,8 +390,6 @@ pub(crate) fn on_canvas(
     Some((visuals, input))
 }
 
-/// The handle point a geometry crop drag moves to: a corner follows the finger; a crop move
-/// (`CROP_MOVE`) goes the other way, since the photo slides under the box with the finger.
 fn crop_drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: [f32; 4]) -> Option<Pt> {
     if cd.comp == CROP_MOVE {
         drag_point(cd, -dx, -dy, frame, img)
@@ -466,34 +419,36 @@ fn apply_geometry_crop_drag(
     drag_cb: &DragFn,
     tool_ctx: &Ctx,
 ) -> Option<ParamValue> {
-    // The crop view's params (Constrain's Scale out, the box to match), as the box is drawn.
     let mut params = s.crop_view_params(id)?;
-    // The real context (lens focal length for the keystone maps) when the engine has it, so
-    // a Constrain-clamped move tests coverage like the render does.
     let real_ctx = s
         .engine
         .as_ref()
         .zip(s.rec.as_ref())
         .and_then(|(eng, rec)| eng.tool_ctx(rec, id).ok());
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
-    // The geometry tool's crop lives in its `crop` struct; the core keeps nested mutable
-    // traversal private, so replace the one field through the public `Params` map.
+    set_crop_rect(&mut params, cd.start_val.clone())?;
+    drag_cb(&mut params, tool_ctx, crop_handle_id(cd.comp), p);
+    params.get_at("crop.rect").cloned()
+}
+
+fn set_crop_rect(params: &mut Params, rect: ParamValue) -> Option<()> {
     let Some(ParamValue::Struct(crop)) = params.0.get_mut("crop") else {
         return None;
     };
-    crop.insert("rect".into(), cd.start_val.clone());
-    let handle_id = match cd.comp {
+    crop.insert("rect".into(), rect);
+    Some(())
+}
+
+fn crop_handle_id(comp: usize) -> &'static str {
+    match comp {
         0 => "tl",
         1 => "tr",
         2 => "br",
         CROP_MOVE => "rect",
         _ => "bl",
-    };
-    drag_cb(&mut params, tool_ctx, handle_id, p);
-    params.get_at("crop.rect").cloned()
+    }
 }
 
-/// Applies a relative screen drag `(dx, dy)` to the grabbed Point or Rect corner.
 fn apply_handle_drag(
     kind: TargetKind,
     cd: &CanvasDrag,
@@ -543,15 +498,10 @@ struct Hit {
     at: [f32; 2],
 }
 
-/// The `comp` of a crop box drag that moves the whole box (corners are 0..=3).
 const CROP_MOVE: usize = 4;
 
-/// `Drag::data` for a press in the crop view that has not moved yet: it becomes a crop move
-/// once it passes DRAG_SLOP (see `on_canvas`).
 const PENDING_MOVE: f32 = -3.0;
 
-/// A crop move of the first Rect target's box, grabbed at its centre (the geometry tool's
-/// `rect` handle), whatever was pressed (`at` records the press).
 fn crop_move_grab(targets: &[Target], frame: Rect, x: f32, y: f32) -> Option<Hit> {
     targets.iter().enumerate().find_map(|(i, t)| {
         let (TargetKind::Rect, ParamValue::Rect(r)) = (&t.kind, &t.value) else {
@@ -592,10 +542,6 @@ fn nearest_hit(hits: &[Hit], x: f32, y: f32) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
-/// Draws the Rect outlines for the photo at `img` (the handles are separate elements, see
-/// [`handle_el`]); with
-/// `dim_outside` (a crop box), the image outside each Rect is darkened so the kept part
-/// stands out.
 fn targets_shape(targets: &[Target], img: [f32; 4], frame: Rect, dim_outside: bool) -> Shape {
     let mut s = Shape::new();
     for target in targets {
@@ -629,8 +575,6 @@ fn targets_shape(targets: &[Target], img: [f32; 4], frame: Rect, dim_outside: bo
     s
 }
 
-/// Where [`targets_shape`]'s handles go, in overlay points for the photo at `img`
-/// ([`handle_el`] draws them).
 fn target_handle_points(targets: &[Target], img: [f32; 4], frame: Rect) -> Vec<[f32; 2]> {
     targets
         .iter()
@@ -639,27 +583,21 @@ fn target_handle_points(targets: &[Target], img: [f32; 4], frame: Rect) -> Vec<[
         .collect()
 }
 
-/// Draws one round on-canvas handle.
 fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
     s.fill(disc(at, PHOTO_HANDLE_R + 1.0), Color::BLACK.alpha(0.5))
         .fill(disc(at, PHOTO_HANDLE_R), Color::WHITE)
         .fill(disc(at, PHOTO_HANDLE_R - 2.0), tok::accent(0, true))
 }
 
-/// Where the photo stage's overlays draw: the stage they are laid out in, the photo's rect
-/// there, and the live values that follow a pinch or zoom animation
-/// (`State::overlay_live_rect` and `State::handle_live_scale`). Made by `State::line_layer`.
 #[derive(Clone)]
 pub(crate) struct LineLayer {
     pub stage: [f32; 2],
-    /// The displayed photo `[x, y, w, h]` in `stage` at the baked zoom.
     pub img: [f32; 4],
     pub rect: Live<[f32; 4]>,
     pub counter: Live<f32>,
 }
 
 impl LineLayer {
-    /// A layer that never scales live, for overlays outside the photo stage (tests).
     #[cfg(test)]
     pub(crate) fn at_rest(stage: [f32; 2], img: [f32; 4]) -> Self {
         Self {
@@ -671,13 +609,6 @@ impl LineLayer {
     }
 }
 
-/// On-photo lines (outlines, guides, gradient shapes) for an overlay mounted
-/// inside `preview-scale`, keeping their width on screen while the photo scales live. The
-/// layer is bound to `lines.rect` (the stage scaled by the photo's live scale about its
-/// centre) and counter-scaled by `lines.counter`, so it sits where the scaled photo is but
-/// is not itself scaled: Rune rebuilds its shape at the scaled size, and `build` draws
-/// at nominal stroke widths. `build` gets the photo's rect in the layer, the layer's size
-/// and the device scale. Strokes in a shape scaled with the photo would thicken with it.
 pub(crate) fn photo_lines(
     key: String,
     lines: &LineLayer,
@@ -698,12 +629,6 @@ pub(crate) fn photo_lines(
         .a11y_hidden()
 }
 
-/// One round on-photo handle centred on `at` (overlay points), for overlays mounted inside
-/// `preview-scale`. Every such handle (crop corners, tool points, guide endpoints, mask
-/// gradient handles) is its own element scaled by `counter` (`State::handle_live_scale`,
-/// the inverse of the photo's live scale) about its centre: the centre rides the photo's
-/// pinch or zoom animation while the dot keeps its size on screen. Drawn into the overlay's
-/// own shape, a handle would grow and shrink with the photo until the gesture ended.
 pub(crate) fn handle_el(key: String, at: [f32; 2], counter: &Live<f32>) -> El {
     let r = PHOTO_HANDLE_R + 1.0;
     el().key(key)
@@ -722,8 +647,6 @@ fn clamp_point(p: Pt, frame: Rect) -> Pt {
     )
 }
 
-/// A rect with its corners inside the frame, as the tool's callbacks clamp it (crop defaults
-/// to a 100×100 rect and relies on that clamp, so the raw param can sit outside the frame).
 fn clamp_rect(r: Rect, frame: Rect) -> Rect {
     let a = clamp_point(r.min, frame);
     let b = clamp_point(r.max, frame);
@@ -733,7 +656,6 @@ fn clamp_rect(r: Rect, frame: Rect) -> Rect {
     )
 }
 
-/// The displayed image rect `[x, y, w, h]` when an image of `aspect` is fit inside `w × h`.
 pub(crate) fn image_fit_rect(w: f32, h: f32, aspect: f32) -> [f32; 4] {
     let aspect = if aspect.is_finite() && aspect > 0.0 {
         aspect
@@ -752,7 +674,6 @@ pub(crate) fn image_fit_rect(w: f32, h: f32, aspect: f32) -> [f32; 4] {
     }
 }
 
-/// Image (Pt) coordinates to points inside the overlay.
 pub(crate) fn image_to_local(p: Pt, frame: Rect, img: [f32; 4]) -> [f32; 2] {
     if frame.width() <= 0.0 || frame.height() <= 0.0 {
         return [img[0], img[1]];
@@ -763,7 +684,6 @@ pub(crate) fn image_to_local(p: Pt, frame: Rect, img: [f32; 4]) -> [f32; 2] {
     ]
 }
 
-/// Points inside the overlay to image (Pt) coordinates, clamped to the tool's frame.
 pub(crate) fn local_to_image(x: f32, y: f32, frame: Rect, img: [f32; 4]) -> Pt {
     if img[2] <= 0.0 || img[3] <= 0.0 {
         return frame.min;
