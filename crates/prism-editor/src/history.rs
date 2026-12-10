@@ -1,10 +1,12 @@
 use crate::{Quality, State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, RawBlock, StackEntry, walk_entries};
 use std::ops::ControlFlow;
-use prism_core::params::{ParamKind, ParamSpec, ParamValue};
+use prism_core::params::{BlobRef, ParamKind, ParamSpec, ParamValue};
+use prism_core::tool::Blob;
 use prism_core::{Engine, Instance};
 use rune::{El, Tx};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 const UNDO_STEPS_PER_PHOTO: usize = 100;
@@ -18,6 +20,7 @@ const CANCELLED_GESTURE_POLLS: u8 = 3;
 struct Step {
     raw: Option<RawBlock>,
     stack: Vec<StackEntry>,
+    blobs: BTreeMap<BlobRef, Arc<Blob>>,
     label: Option<String>,
 }
 
@@ -26,6 +29,7 @@ impl Step {
         Self {
             raw: rec.raw.clone(),
             stack: rec.stack.clone(),
+            blobs: rec.blobs.clone(),
             label: None,
         }
     }
@@ -37,6 +41,7 @@ impl Step {
     fn restore(self, rec: &mut EditRecord) {
         rec.raw = self.raw;
         rec.stack = self.stack;
+        rec.blobs = self.blobs;
     }
 }
 

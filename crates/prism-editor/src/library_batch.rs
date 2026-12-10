@@ -24,7 +24,7 @@ pub(crate) struct Ctx {
 #[derive(Clone)]
 pub(crate) struct Copied {
     stack: Vec<StackEntry>,
-    blobs: BTreeMap<BlobRef, prism_core::tool::Blob>,
+    blobs: BTreeMap<BlobRef, Arc<prism_core::tool::Blob>>,
     pub(crate) left_out: LeftOut,
 }
 
@@ -59,24 +59,19 @@ impl Copied {
         if stack.is_empty() {
             return None;
         }
-        let mut used = BTreeMap::new();
-        for e in &stack {
-            blob_refs(e, &mut |r| {
-                if let Some(b) = rec.blobs.get(r) {
-                    used.insert(r.clone(), b.clone());
-                }
-            });
-        }
+        let mut copied = rec.with_stack(stack);
+        copied.drop_unreferenced_blobs();
         Some(Self {
-            stack,
-            blobs: used,
+            stack: copied.stack,
+            blobs: copied.blobs,
             left_out,
         })
     }
 
     pub(crate) fn paste_into(&self, rec: &mut EditRecord) {
         rec.stack = self.stack.iter().map(|e| rec.adopt(e.clone())).collect();
-        rec.blobs = self.blobs.clone();
+        rec.blobs.extend(self.blobs.clone());
+        rec.drop_unreferenced_blobs();
     }
 }
 
@@ -112,27 +107,6 @@ fn holds_pixel_derived_blob(i: &prism_core::edit::Instance) -> bool {
     }
     i.params.0.values().any(holds)
 }
-
-fn blob_refs(e: &StackEntry, f: &mut impl FnMut(&BlobRef)) {
-    fn walk(v: &ParamValue, f: &mut impl FnMut(&BlobRef)) {
-        match v {
-            ParamValue::Blob(Some(r)) | ParamValue::Lut3d(Some(r)) => f(r),
-            ParamValue::Struct(m) => m.values().for_each(|v| walk(v, f)),
-            ParamValue::List(l) => l.iter().for_each(|v| walk(v, f)),
-            _ => {}
-        }
-    }
-    let mut inst = |i: &prism_core::edit::Instance| i.params.0.values().for_each(|v| walk(v, f));
-    match e {
-        StackEntry::Tool(i) => inst(i),
-        StackEntry::Masked(m) => {
-            m.mask.layers.iter().for_each(|l| inst(&l.source));
-            m.mask.modifiers.iter().for_each(&mut inst);
-            m.entries.iter().for_each(|e| blob_refs(e, f));
-        }
-    }
-}
-
 
 pub(crate) enum Done {
     Exported {
@@ -426,7 +400,7 @@ mod tests {
                 channels: 1,
                 data: vec![0.0].into(),
             };
-            from.blobs.insert(BlobRef(b.into()), data);
+            from.blobs.insert(BlobRef(b.into()), data.into());
         }
         let c = Copied::of(&from).unwrap();
         assert_eq!(c.left_out, LeftOut { masks: 1, tools: 1 });

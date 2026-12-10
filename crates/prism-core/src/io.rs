@@ -571,6 +571,31 @@ mod saved_record_tests {
     }
 
     #[test]
+    fn saving_never_writes_an_unreferenced_blob() {
+        let blob = |v: u8| crate::tool::Blob {
+            width: 1,
+            height: 1,
+            channels: 1,
+            data: crate::tool::BlobData::U8(vec![v]),
+        };
+        let mut rec = EditRecord::new(SourceRef {
+            id: SourceId("orphans".into()),
+            content_hash: 0,
+        });
+        let used = rec.put_blob(blob(1));
+        let orphan = rec.put_blob(blob(2));
+        let StackEntry::Tool(mut baked) = tool(rec.alloc_id().number()) else {
+            unreachable!()
+        };
+        baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(used.clone())));
+        rec.stack = vec![StackEntry::Tool(baked)];
+        assert!(rec.blobs.contains_key(&orphan));
+        let saved = serde_json::to_value(&rec).unwrap();
+        let saved_refs: Vec<&String> = saved["blobs"].as_object().unwrap().keys().collect();
+        assert_eq!(saved_refs, [&used.0]);
+    }
+
+    #[test]
     fn a_saved_record_with_unique_ids_below_next_id_loads() {
         assert!(load_saved("good", vec![tool(1), tool(2)], 3).unwrap().is_some());
     }

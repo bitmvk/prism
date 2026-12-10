@@ -3,7 +3,8 @@ use crate::params::{BlobRef, Params};
 use crate::tool::{Blob, ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::ops::ControlFlow;
 
 mod walk;
@@ -131,7 +132,7 @@ impl StackEntry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct EditRecord {
     pub format_version: u32,
     pub source: SourceRef,
@@ -139,8 +140,49 @@ pub struct EditRecord {
     pub raw: Option<RawBlock>,
     pub stack: Vec<StackEntry>,
     pub output: OutputTarget,
-    pub blobs: BTreeMap<BlobRef, Blob>,
+    pub blobs: BTreeMap<BlobRef, Arc<Blob>>,
     pub(crate) next_id: u64,
+}
+
+impl Serialize for EditRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Saved<'a> {
+            format_version: u32,
+            source: &'a SourceRef,
+            working: WorkingSpace,
+            raw: &'a Option<RawBlock>,
+            stack: &'a [StackEntry],
+            output: &'a OutputTarget,
+            blobs: BTreeMap<&'a BlobRef, &'a Blob>,
+            next_id: u64,
+        }
+        let EditRecord {
+            format_version,
+            source,
+            working,
+            raw,
+            stack,
+            output,
+            blobs,
+            next_id,
+        } = self;
+        let referenced = self.referenced_blobs();
+        Saved {
+            format_version: *format_version,
+            source,
+            working: *working,
+            raw,
+            stack,
+            output,
+            blobs: (blobs.iter())
+                .filter(|(r, _)| referenced.contains(r))
+                .map(|(r, blob)| (r, &**blob))
+                .collect(),
+            next_id: *next_id,
+        }
+        .serialize(serializer)
+    }
 }
 
 pub const FORMAT_VERSION: u32 = 3;
@@ -189,8 +231,8 @@ impl EditRecord {
         Ok(())
     }
 
-    pub fn referenced_blobs(&self) -> std::collections::BTreeSet<&BlobRef> {
-        let mut used = std::collections::BTreeSet::new();
+    fn referenced_blobs(&self) -> BTreeSet<&BlobRef> {
+        let mut used = BTreeSet::new();
         self.walk(|n, _| {
             for v in n.instance().into_iter().flat_map(|i| i.params.0.values()) {
                 v.for_each_blob_ref(&mut |r| {
@@ -200,6 +242,11 @@ impl EditRecord {
             ControlFlow::<()>::Continue(())
         });
         used
+    }
+
+    pub fn drop_unreferenced_blobs(&mut self) {
+        let referenced: BTreeSet<BlobRef> = self.referenced_blobs().into_iter().cloned().collect();
+        self.blobs.retain(|r, _| referenced.contains(r));
     }
 
     fn rekey_blobs(&mut self) {
@@ -270,7 +317,7 @@ impl EditRecord {
 
     pub fn put_blob(&mut self, blob: Blob) -> BlobRef {
         let r = blob.content_ref();
-        self.blobs.insert(r.clone(), blob);
+        self.blobs.insert(r.clone(), Arc::new(blob));
         r
     }
 
@@ -285,6 +332,7 @@ impl EditRecord {
                 .params
                 .set(&key, crate::params::ParamValue::Blob(Some(r)));
         }
+        self.drop_unreferenced_blobs();
         true
     }
 }
@@ -396,4 +444,60 @@ impl RawBlock {
 
 pub(crate) fn entries_render_key(entries: &[StackEntry]) -> u64 {
     RenderKeys::default().entries(entries)
+}
+
+#[cfg(test)]
+mod blob_tests {
+    use super::*;
+    use crate::params::ParamValue;
+
+    fn mask(v: f32) -> Blob {
+        Blob {
+            width: 1,
+            height: 1,
+            channels: 1,
+            data: crate::tool::BlobData::F32(vec![v]),
+        }
+    }
+
+    fn record_with_a_tool() -> (EditRecord, InstanceId) {
+        let mut rec = EditRecord::new(SourceRef {
+            id: SourceId("blobs".into()),
+            content_hash: 0,
+        });
+        let id = rec.alloc_id();
+        rec.stack.push(StackEntry::Tool(Instance {
+            id,
+            tool: ToolId::new("t"),
+            tool_version: 1,
+            enabled: true,
+            params: Default::default(),
+            opacity: 1.0,
+            blend: Blend::Normal,
+            name: None,
+        }));
+        (rec, id)
+    }
+
+    #[test]
+    fn a_rebake_drops_the_blob_the_previous_bake_left() {
+        let (mut rec, id) = record_with_a_tool();
+        rec.set_baked(id, vec![("bitmap".into(), mask(0.25))]);
+        rec.set_baked(id, vec![("bitmap".into(), mask(0.75))]);
+        let now = mask(0.75).content_ref();
+        assert_eq!(rec.blobs.keys().collect::<Vec<_>>(), [&now]);
+        assert_eq!(
+            rec.find(id).unwrap().params.value("bitmap"),
+            Some(&ParamValue::Blob(Some(now)))
+        );
+    }
+
+    #[test]
+    fn cloning_a_record_shares_its_blob_pixels() {
+        let (mut rec, id) = record_with_a_tool();
+        rec.set_baked(id, vec![("bitmap".into(), mask(0.5))]);
+        let copy = rec.clone();
+        let (r, blob) = rec.blobs.iter().next().unwrap();
+        assert!(Arc::ptr_eq(blob, &copy.blobs[r]));
+    }
 }

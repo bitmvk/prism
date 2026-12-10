@@ -114,7 +114,7 @@ fn amount(rt: &Rt, id: InstanceId) -> f32 {
     rt.state.find_instance(id).unwrap().params.get::<f32>("amount").unwrap()
 }
 
-fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
+fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<std::sync::Arc<Blob>> {
     let rec = rt.state.rec.as_ref()?;
     match rec.find(id)?.params.value(key)? {
         ParamValue::Blob(Some(r)) => rec.blobs.get(r).cloned(),
@@ -123,7 +123,7 @@ fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
 }
 
 fn baked(rt: &Rt, id: InstanceId) -> Option<f32> {
-    match blob(rt, id, "mask")?.data {
+    match &blob(rt, id, "mask")?.data {
         BlobData::F32(v) => Some(v[0]),
         BlobData::U8(_) => None,
     }
@@ -480,4 +480,27 @@ fn the_luau_example_bakes_on_its_button_when_manual() {
     tap(&mut rt, &format!("bake-{}", id.number()));
     bakes_land(&mut rt);
     assert!(blob(&rt, id, "subject").is_some());
+}
+
+#[test]
+fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
+    let mut rt = with_tools(vec![vignette(true)]);
+    let id = add(&mut rt, VIGNETTE_MANUAL);
+    let mask = |v: f32| Blob {
+        width: 1,
+        height: 1,
+        channels: 1,
+        data: BlobData::F32(vec![v]),
+    };
+    for v in [0.25, 0.75] {
+        rt.state.edit(Quality::Final, |rec| {
+            rec.set_baked(id, vec![("subject".into(), mask(v))]);
+        });
+        settled(&mut rt);
+    }
+    assert_eq!(rt.state.rec.as_ref().unwrap().blobs.len(), 1, "the replaced bake is dropped");
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+    assert_eq!(blob(&rt, id, "subject").as_deref(), Some(&mask(0.25)));
+    assert_eq!(rt.state.rec.as_ref().unwrap().blobs.len(), 1);
 }

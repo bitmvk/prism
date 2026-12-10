@@ -2567,6 +2567,7 @@ impl Engine {
             modifiers: vec![],
             invert: false,
         };
+        rec.drop_unreferenced_blobs();
         Ok(())
     }
 
