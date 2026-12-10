@@ -30,7 +30,7 @@ fn own_name(name: Option<&str>) -> Option<String> {
 
 pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
     let Some(rec) = s.rec.as_ref() else { return };
-    let r = if let Some(m) = masks::find_stack(&rec.stack, id) {
+    let r = if let Some(m) = rec.find_mask_stack(id) {
         Rename {
             id,
             is_mask: true,

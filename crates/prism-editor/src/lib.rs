@@ -1,6 +1,7 @@
 use prism_core::color::{BitDepth, OutputTarget};
 use prism_core::edit::{
-    EditRecord, InstanceId, MaskStack, RawBlock, SourceId, SourceRef, StackEntry,
+    EditRecord, InstanceId, MaskStack, Node, RawBlock, Role, Slot, SourceId, SourceRef,
+    StackEntry, walk_entries,
 };
 use prism_core::engine::{Issue, RenderRequest};
 use prism_core::geom::{Pt, Rect};
@@ -27,6 +28,7 @@ use std::any::Any;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

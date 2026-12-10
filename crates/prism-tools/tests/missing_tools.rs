@@ -103,9 +103,10 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     let mut rec = pattern_record(&eng, "migrate-fails");
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 40.0f32));
-    for i in rec.instances_mut() {
+    rec.walk_mut(|i, _| {
         i.tool_version = 1;
-    }
+        std::ops::ControlFlow::<()>::Continue(())
+    });
     let saved = rec.clone();
     eng.upgrade(&mut rec);
     let insts = rec.instances();

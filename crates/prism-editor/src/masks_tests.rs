@@ -525,7 +525,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     let mask = mask_of(&rt.state).id;
     rt.update(|s, _| delete_layer(s, ids[1]));
     settled(&mut rt);
-    assert!(find_stack(&rt.state.rec.as_ref().unwrap().stack, mask).is_none());
+    assert!(rt.state.rec.as_ref().unwrap().find_mask_stack(mask).is_none());
     assert_eq!(rt.state.masks.open_mask(), None);
     assert_eq!(picker(&rt.state), None);
     assert_eq!(
@@ -534,7 +534,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     );
     tap(&mut rt, "undo");
     settled(&mut rt);
-    assert!(find_stack(&rt.state.rec.as_ref().unwrap().stack, mask).is_some());
+    assert!(rt.state.rec.as_ref().unwrap().find_mask_stack(mask).is_some());
 }
 
 #[test]
@@ -853,7 +853,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     settled(&mut rt);
     assert!(!has(&rt, "mask-overlay"), "nor after it");
     assert_eq!(
-        find_stack(&rt.state.rec.as_ref().unwrap().stack, mask)
+        rt.state.rec.as_ref().unwrap().find_mask_stack(mask)
             .unwrap()
             .entries
             .len(),
@@ -947,7 +947,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
         assert!(!has(&rt, key), "{key}");
     }
     let entries = |rt: &Rt| {
-        find_stack(&rt.state.rec.as_ref().unwrap().stack, mask)
+        rt.state.rec.as_ref().unwrap().find_mask_stack(mask)
             .unwrap()
             .entries
             .clone()
@@ -1281,7 +1281,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     let mask = adjust(&mut rt);
     let inner = |rt: &Rt| -> Vec<InstanceId> {
         let rec = rt.state.rec.as_ref().unwrap();
-        find_stack(&rec.stack, mask)
+        rec.find_mask_stack(mask)
             .unwrap()
             .entries
             .iter()
@@ -2796,7 +2796,7 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     settled(&mut rt);
     let amount = |rt: &Rt| {
         let rec = rt.state.rec.as_ref().unwrap();
-        let f = &find_stack(&rec.stack, mask).unwrap().mask.modifiers[0];
+        let f = &rec.find_mask_stack(mask).unwrap().mask.modifiers[0];
         (f.enabled, f.params.clone())
     };
     let (on, params) = amount(&rt);

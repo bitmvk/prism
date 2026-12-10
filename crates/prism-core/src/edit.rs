@@ -5,6 +5,9 @@ use crate::util::{hash_of, mix};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod walk;
+pub use walk::{Node, Role, Slot, index_holding, index_holding_mask, walk_entries};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct InstanceId(pub u64);
 
@@ -197,75 +200,6 @@ impl EditRecord {
                 .set(&key, crate::params::ParamValue::Blob(Some(r)));
         }
         true
-    }
-
-    pub fn instances(&self) -> Vec<&Instance> {
-        let mut out = Vec::new();
-        if let Some(raw) = &self.raw {
-            out.push(&raw.demosaic);
-            out.extend(raw.tools.iter());
-        }
-        fn walk<'a>(entries: &'a [StackEntry], out: &mut Vec<&'a Instance>) {
-            for e in entries {
-                match e {
-                    StackEntry::Tool(i) => out.push(i),
-                    StackEntry::Masked(m) => {
-                        out.extend(m.mask.layers.iter().map(|l| &l.source));
-                        out.extend(m.mask.modifiers.iter());
-                        walk(&m.entries, out);
-                    }
-                }
-            }
-        }
-        walk(&self.stack, &mut out);
-        out
-    }
-
-    pub fn instances_mut(&mut self) -> Vec<&mut Instance> {
-        let mut out = Vec::new();
-        if let Some(raw) = &mut self.raw {
-            out.push(&mut raw.demosaic);
-            out.extend(raw.tools.iter_mut());
-        }
-        fn walk<'a>(entries: &'a mut [StackEntry], out: &mut Vec<&'a mut Instance>) {
-            for e in entries {
-                match e {
-                    StackEntry::Tool(i) => out.push(i),
-                    StackEntry::Masked(m) => {
-                        out.extend(m.mask.layers.iter_mut().map(|l| &mut l.source));
-                        out.extend(m.mask.modifiers.iter_mut());
-                        walk(&mut m.entries, out);
-                    }
-                }
-            }
-        }
-        walk(&mut self.stack, &mut out);
-        out
-    }
-
-    pub fn find(&self, id: InstanceId) -> Option<&Instance> {
-        self.instances().into_iter().find(|i| i.id == id)
-    }
-
-    pub fn find_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
-        self.instances_mut().into_iter().find(|i| i.id == id)
-    }
-
-    pub fn find_mask_stack_mut(&mut self, id: InstanceId) -> Option<&mut MaskStack> {
-        fn walk(entries: &mut [StackEntry], id: InstanceId) -> Option<&mut MaskStack> {
-            for e in entries {
-                if let StackEntry::Masked(m) = e {
-                    if m.id == id {
-                        return Some(m);
-                    }
-                    if let Some(f) = walk(&mut m.entries, id) {
-                        return Some(f);
-                    }
-                }
-            }
-            None
-        }
-        walk(&mut self.stack, id)
     }
 }
 

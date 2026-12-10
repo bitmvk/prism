@@ -6,7 +6,10 @@ use crate::{
     reorder_row, segment_button, segmented_control, tool_label,
     value_entry, widgets,
 };
-use prism_core::edit::{Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, StackEntry};
+use prism_core::edit::{
+    Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, StackEntry, walk_entries,
+};
+use std::ops::ControlFlow;
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, Unit};
@@ -339,29 +342,14 @@ impl Masks {
     }
 }
 
-pub(crate) fn find_stack(entries: &[StackEntry], id: InstanceId) -> Option<&MaskStack> {
-    entries.iter().find_map(|e| match e {
-        StackEntry::Masked(m) if m.id == id => Some(m),
-        StackEntry::Masked(m) => find_stack(&m.entries, id),
-        StackEntry::Tool(_) => None,
-    })
-}
-
 pub(crate) fn layer(rec: &EditRecord, id: InstanceId) -> Option<(&MaskStack, &MaskLayer)> {
-    fn walk(entries: &[StackEntry], id: InstanceId) -> Option<(&MaskStack, &MaskLayer)> {
-        entries.iter().find_map(|e| match e {
-            StackEntry::Masked(m) => {
-                let own = m.mask.layers.iter().find(|l| l.source.id == id);
-                own.map(|l| (m, l)).or_else(|| walk(&m.entries, id))
-            }
-            StackEntry::Tool(_) => None,
-        })
-    }
-    walk(&rec.stack, id)
+    let m = rec.mask_holding(id)?;
+    let l = m.mask.layers.iter().find(|l| l.source.id == id)?;
+    Some((m, l))
 }
 
 fn current(s: &State) -> Option<&MaskStack> {
-    find_stack(&s.rec.as_ref()?.stack, s.masks.open_mask()?)
+    s.rec.as_ref()?.find_mask_stack(s.masks.open_mask()?)
 }
 
 pub(crate) fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
@@ -462,16 +450,13 @@ pub(crate) fn set_density(s: &mut State, id: InstanceId, x: f32, quality: Qualit
 }
 
 fn all_masks(rec: &EditRecord) -> Vec<&MaskStack> {
-    fn walk<'a>(entries: &'a [StackEntry], out: &mut Vec<&'a MaskStack>) {
-        for e in entries {
-            if let StackEntry::Masked(m) = e {
-                out.push(m);
-                walk(&m.entries, out);
-            }
-        }
-    }
     let mut out = Vec::new();
-    walk(&rec.stack, &mut out);
+    walk_entries(&rec.stack, |n, _| {
+        if let Node::Mask(m) = n {
+            out.push(m);
+        }
+        ControlFlow::<()>::Continue(())
+    });
     out
 }
 
@@ -663,7 +648,7 @@ fn toggle_feather(s: &mut State, mask: InstanceId) {
     let has = s
         .rec
         .as_ref()
-        .and_then(|r| find_stack(&r.stack, mask))
+        .and_then(|r| r.find_mask_stack(mask))
         .and_then(feather_of)
         .is_some();
     if !has {
@@ -1019,7 +1004,7 @@ pub(crate) fn restored(s: &mut State) {
     v.place = None;
     let (mask, open) = (v.mask, s.masks.open_layer());
     let Some(rec) = &s.rec else { return };
-    if mask.is_none_or(|m| find_stack(&rec.stack, m).is_none()) {
+    if mask.is_none_or(|m| rec.find_mask_stack(m).is_none()) {
         let next = top_masks(rec).last().map(|m| m.id);
         select_mask(s, next);
     } else if open.is_some_and(|id| layer(rec, id).is_none()) {
@@ -1100,7 +1085,7 @@ fn overlay_mask(s: &State) -> Option<InstanceId> {
     let v = s.masks.view.as_ref()?;
     let on = v.overlay_pinned() || v.flash != Flash::Off;
     let id = v.mask.filter(|_| on)?;
-    find_stack(&s.rec.as_ref()?.stack, id).map(|m| m.id)
+    s.rec.as_ref()?.find_mask_stack(id).map(|m| m.id)
 }
 
 fn overlay_on(s: &State) -> bool {
@@ -1206,7 +1191,7 @@ fn content_of(s: &State, mask: InstanceId) -> Option<u64> {
         return Some(c);
     }
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
-    let c = mask_content(eng, rec, find_stack(&rec.stack, mask)?);
+    let c = mask_content(eng, rec, rec.find_mask_stack(mask)?);
     s.masks.content.set(Some((s.edit_rev, mask, c)));
     Some(c)
 }
@@ -1449,19 +1434,15 @@ fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
 }
 
 fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
-    for (i, e) in entries.iter().enumerate() {
-        if let StackEntry::Masked(m) = e {
-            if m.id == id {
-                return vec![i];
-            }
-            let mut inner = mask_path(&m.entries, id);
-            if !inner.is_empty() {
-                inner.insert(0, i);
-                return inner;
-            }
+    let found = walk_entries(entries, |n, slot| match n {
+        Node::Mask(m) if m.id == id => {
+            let mut path: Vec<usize> = slot.levels().map(|l| l.index()).collect();
+            path.reverse();
+            ControlFlow::Break(path)
         }
-    }
-    Vec::new()
+        _ => ControlFlow::Continue(()),
+    });
+    found.unwrap_or_default()
 }
 
 fn hash_debug(h: &mut DefaultHasher, v: &impl std::fmt::Debug) {
@@ -1639,10 +1620,7 @@ impl Mapping {
             (_, Some(Place::Stack)) => false,
             (e, Some(Place::Mask(id))) => e.id() == id,
             (StackEntry::Tool(i), None) => i.id == inst.id,
-            (StackEntry::Masked(m), None) => {
-                m.mask.layers.iter().any(|l| l.source.id == inst.id)
-                    || find_entry(&m.entries, inst.id)
-            }
+            (StackEntry::Masked(_), None) => e.holds(inst.id),
         };
         let at = match pending {
             Some(Place::Stack) => Place::Stack.insert_index(rec),
@@ -1725,14 +1703,6 @@ impl Mapping {
 fn layer_mapping(s: &State) -> Option<Mapping> {
     let (_, l, _) = current_layer(s)?;
     Mapping::new(s.engine.as_ref()?, s.rec.as_ref()?, &l.source, None)
-}
-
-fn find_entry(entries: &[StackEntry], id: InstanceId) -> bool {
-    entries.iter().any(|e| match e {
-        _ if e.id() == id => true,
-        StackEntry::Masked(m) => find_entry(&m.entries, id),
-        StackEntry::Tool(_) => false,
-    })
 }
 
 fn edit_live(s: &mut State, f: impl FnOnce(&mut EditRecord)) {

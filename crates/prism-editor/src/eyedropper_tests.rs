@@ -626,7 +626,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
-    let entries = &crate::masks::find_stack(&rt.state.rec.as_ref().unwrap().stack, mask)
+    let entries = &rt.state.rec.as_ref().unwrap().find_mask_stack(mask)
         .unwrap()
         .entries;
     assert_eq!(

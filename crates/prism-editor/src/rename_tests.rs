@@ -1,7 +1,7 @@
 use super::*;
 use crate::history::{self, Dir};
 use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
-use crate::masks::{find_stack, mask_title};
+use crate::masks::mask_title;
 use crate::tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
 use crate::{PanelView, Seg, add_tool, value_entry};
 use prism_core::edit::{EditRecord, Mask, StackEntry};
@@ -19,7 +19,7 @@ fn name_of(rt: &Rt, id: InstanceId) -> Option<String> {
 }
 
 fn mask_name(rt: &Rt, id: InstanceId) -> Option<String> {
-    find_stack(&rec(rt).stack, id).unwrap().name.clone()
+    rec(rt).find_mask_stack(id).unwrap().name.clone()
 }
 
 fn renaming(rt: &Rt) -> Option<InstanceId> {
@@ -199,7 +199,7 @@ fn a_saved_record_without_names_reads_and_upgrades() {
     assert!(back.instances().iter().all(|i| i.name.is_none()));
     assert_eq!(back.format_version, 1);
     assert_eq!(
-        find_stack(&back.stack, mask).unwrap().name.as_deref(),
+        back.find_mask_stack(mask).unwrap().name.as_deref(),
         Some("Sky"),
         "a string name still loads"
     );
@@ -258,7 +258,7 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
         s.set_selected(None);
     });
     settled(&mut rt);
-    let inner = find_stack(&rec(&rt).stack, mask).unwrap().entries[0].id();
+    let inner = rec(&rt).find_mask_stack(mask).unwrap().entries[0].id();
     done(&mut rt);
     toggle_stack(&mut rt);
     settled(&mut rt);

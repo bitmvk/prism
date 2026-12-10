@@ -10,7 +10,7 @@ impl Place {
     pub(crate) fn entries(self, rec: &EditRecord) -> &[StackEntry] {
         match self {
             Place::Stack => &rec.stack,
-            Place::Mask(id) => masks::find_stack(&rec.stack, id).map_or(&[], |m| &m.entries),
+            Place::Mask(id) => rec.find_mask_stack(id).map_or(&[], |m| &m.entries),
         }
     }
 
@@ -42,37 +42,25 @@ pub(crate) fn entries_before<'a>(
     inst: &Instance,
     pending: Option<Place>,
 ) -> Vec<&'a StackEntry> {
-    fn walk<'a>(entries: &'a [StackEntry], id: InstanceId, out: &mut Vec<&'a StackEntry>) -> bool {
-        for e in entries {
-            match e {
-                _ if e.id() == id => return true,
-                StackEntry::Masked(m) => {
-                    if m.mask.layers.iter().any(|l| l.source.id == id) {
-                        return true;
-                    }
-                    let len = out.len();
-                    if walk(&m.entries, id, out) {
-                        return true;
-                    }
-                    out.truncate(len);
-                }
-                StackEntry::Tool(_) => {}
+    let before = |id: InstanceId| {
+        walk_entries(&rec.stack, |n, slot| {
+            if n.id() == id {
+                ControlFlow::Break(slot.entries_before())
+            } else {
+                ControlFlow::Continue(())
             }
-            out.push(e);
-        }
-        false
-    }
-    let mut out = Vec::new();
+        })
+    };
     if let Some(place) = pending {
-        if let Place::Mask(id) = place {
-            walk(&rec.stack, id, &mut out);
-        }
+        let mut out = match place {
+            Place::Mask(id) => before(id).unwrap_or_else(|| rec.stack.iter().collect()),
+            Place::Stack => Vec::new(),
+        };
         let at = place.insert_index(rec);
         out.extend(&place.entries(rec)[..at]);
         return out;
     }
-    walk(&rec.stack, inst.id, &mut out);
-    out
+    before(inst.id).unwrap_or_else(|| rec.stack.iter().collect())
 }
 
 pub(crate) fn input_record(
@@ -110,29 +98,24 @@ pub(crate) fn mask_path<'a>(
     inst: &Instance,
     pending: Option<Place>,
 ) -> Vec<(&'a [StackEntry], usize)> {
-    fn walk<'a>(
-        entries: &'a [StackEntry],
-        holds: &dyn Fn(&MaskStack) -> bool,
-        path: &mut Vec<(&'a [StackEntry], usize)>,
-    ) -> bool {
-        for (i, e) in entries.iter().enumerate() {
-            let StackEntry::Masked(m) = e else { continue };
-            path.push((entries, i));
-            if holds(m) || walk(&m.entries, holds, path) {
-                return true;
-            }
-            path.pop();
-        }
-        false
-    }
-    let holds = |m: &MaskStack| match pending {
-        Some(Place::Mask(id)) => m.id == id,
-        Some(Place::Stack) => false,
-        None => m.entries.iter().any(|e| e.id() == inst.id),
+    let enclosing = |slot: &Slot<'a, '_>, with_own_slot: bool| {
+        let mut path: Vec<_> = (slot.levels())
+            .skip(usize::from(!with_own_slot))
+            .map(|l| (l.entries(), l.index()))
+            .collect();
+        path.reverse();
+        path
     };
-    let mut path = Vec::new();
-    walk(&rec.stack, &holds, &mut path);
-    path
+    let found = walk_entries(&rec.stack, |n, slot| match (n, pending) {
+        (Node::Mask(m), Some(Place::Mask(id))) if m.id == id => {
+            ControlFlow::Break(enclosing(slot, true))
+        }
+        (Node::Instance(i, Role::Tool), None) if i.id == inst.id => {
+            ControlFlow::Break(enclosing(slot, false))
+        }
+        _ => ControlFlow::Continue(()),
+    });
+    found.unwrap_or_default()
 }
 
 pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
@@ -335,16 +318,13 @@ pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn entries_with(rec: &EditRecord, place: Place, id: InstanceId) -> &[StackEntry] {
-    fn walk(entries: &[StackEntry], id: InstanceId) -> Option<&[StackEntry]> {
-        if entries.iter().any(|e| e.id() == id) {
-            return Some(entries);
+    let found = walk_entries(&rec.stack, |n, slot| match n {
+        Node::Mask(_) | Node::Instance(_, Role::Tool) if n.id() == id => {
+            ControlFlow::Break(slot.entries())
         }
-        entries.iter().find_map(|e| match e {
-            StackEntry::Masked(m) => walk(&m.entries, id),
-            StackEntry::Tool(_) => None,
-        })
-    }
-    walk(&rec.stack, id).unwrap_or_else(|| place.entries(rec))
+        _ => ControlFlow::Continue(()),
+    });
+    found.unwrap_or_else(|| place.entries(rec))
 }
 
 pub(crate) fn tool_instances<'a>(entries: &'a [StackEntry], tool: &ToolId) -> Vec<(usize, &'a Instance)> {

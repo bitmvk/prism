@@ -290,23 +290,17 @@ pub(crate) fn current_bool(s: &State, id: InstanceId, path: &[Seg]) -> bool {
 }
 
 pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
-    fn walk(entries: &[StackEntry], out: &mut Vec<InstanceId>) {
-        for e in entries {
-            match e {
-                StackEntry::Tool(i)
-                    if i.enabled
-                        && i.tool.0 == "builtin.geometry"
-                        && prism_tools::geometry_constrain(&i.params) =>
-                {
-                    out.push(i.id);
-                }
-                StackEntry::Tool(_) => {}
-                StackEntry::Masked(ms) => walk(&ms.entries, out),
-            }
-        }
-    }
     let mut ids = Vec::new();
-    walk(&rec.stack, &mut ids);
+    walk_entries(&rec.stack, |n, _| {
+        if let Node::Instance(i, Role::Tool) = n
+            && i.enabled
+            && i.tool.0 == "builtin.geometry"
+            && prism_tools::geometry_constrain(&i.params)
+        {
+            ids.push(i.id);
+        }
+        ControlFlow::<()>::Continue(())
+    });
     for id in ids {
         let manual = rec.find(id).and_then(|i| {
             i.params

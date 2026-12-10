@@ -1,5 +1,6 @@
 use crate::{Quality, State, eyedropper, header_button, masks, open_tool, value_entry};
-use prism_core::edit::{EditRecord, InstanceId, MaskStack, RawBlock, StackEntry};
+use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, RawBlock, StackEntry, walk_entries};
+use std::ops::ControlFlow;
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 use prism_core::{Engine, Instance};
 use rune::{El, Tx};
@@ -128,16 +129,12 @@ fn stroke_bytes(entries: &[StackEntry]) -> usize {
             })
             .sum()
     };
-    entries
-        .iter()
-        .map(|e| match e {
-            StackEntry::Tool(i) => of(i),
-            StackEntry::Masked(m) => {
-                let layers: usize = m.mask.layers.iter().map(|l| of(&l.source)).sum();
-                layers + stroke_bytes(&m.entries)
-            }
-        })
-        .sum()
+    let mut bytes = 0;
+    walk_entries(entries, |n, _| {
+        bytes += n.instance().map_or(0, of);
+        ControlFlow::<()>::Continue(())
+    });
+    bytes
 }
 
 pub(crate) fn gesture_live(s: &State) -> bool {
@@ -323,48 +320,26 @@ impl Item<'_> {
 }
 
 fn items(rec: &EditRecord) -> Vec<(InstanceId, Item<'_>)> {
-    fn walk<'a>(entries: &'a [StackEntry], parent: Parent, out: &mut Vec<(InstanceId, Item<'a>)>) {
-        for (index, e) in entries.iter().enumerate() {
-            match e {
-                StackEntry::Tool(i) => out.push((
-                    i.id,
-                    Item {
-                        parent,
-                        index,
-                        tool: Some(i),
-                        mask: None,
-                    },
-                )),
-                StackEntry::Masked(m) => {
-                    out.push((
-                        m.id,
-                        Item {
-                            parent,
-                            index,
-                            tool: None,
-                            mask: Some(m),
-                        },
-                    ));
-                    walk(&m.entries, Parent::Mask(m.id), out);
-                }
-            }
-        }
-    }
     let mut out = Vec::new();
-    if let Some(raw) = &rec.raw {
-        for (index, i) in std::iter::once(&raw.demosaic).chain(&raw.tools).enumerate() {
-            out.push((
-                i.id,
-                Item {
-                    parent: Parent::Raw,
-                    index,
-                    tool: Some(i),
-                    mask: None,
-                },
-            ));
-        }
-    }
-    walk(&rec.stack, Parent::Stack, &mut out);
+    let mut raw_index = 0..;
+    rec.walk(|n, slot| {
+        let (parent, index) = match slot {
+            None => (Parent::Raw, raw_index.next().expect("an unbounded range")),
+            Some(slot) => (
+                slot.group().map_or(Parent::Stack, |g| Parent::Mask(g.id)),
+                slot.index(),
+            ),
+        };
+        let (tool, mask) = match n {
+            Node::Instance(_, role) if role.is_part_of_a_mask() => {
+                return ControlFlow::<()>::Continue(());
+            }
+            Node::Instance(i, _) => (Some(i), None),
+            Node::Mask(m) => (None, Some(m)),
+        };
+        out.push((n.id(), Item { parent, index, tool, mask }));
+        ControlFlow::Continue(())
+    });
     out
 }
 

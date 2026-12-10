@@ -2,12 +2,12 @@ use crate::util::LockExt;
 use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
-    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceId, SourceRef,
-    StackEntry,
+    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, Node, RawBlock, Role, Slot,
+    SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
     CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, RangeInput, Region, Stop,
-    asks_mask_in, mask_index, sees_captured_frame, source_frame, through_mask,
+    asks_mask_in, sees_captured_frame, source_frame, through_mask,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
@@ -28,6 +28,7 @@ use crate::wgsl::{
     ATLAS_WIDTH, BlobLookup, LUT_SIZE, Resources, SerializeCtx, ShaderError, serialize_params,
 };
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -267,7 +268,6 @@ struct ProbeWalk<'a> {
     tool_data: ToolData,
 }
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
-type CheckFn<'a> = dyn Fn(&Instance, &mut Vec<Issue>) -> Option<Arc<ToolDef>> + 'a;
 
 pub(crate) struct ProxyEntry {
     pub(crate) key: u64,
@@ -729,7 +729,7 @@ impl Engine {
     pub fn upgrade(&self, rec: &mut EditRecord) {
         rec.format_version = rec.format_version.max(crate::edit::FORMAT_VERSION);
         let mut failed = Vec::new();
-        for inst in rec.instances_mut() {
+        rec.walk_mut(|inst, _| {
             if let Some(def) = self.registry.tool(&inst.tool)
                 && inst.tool_version < def.version
             {
@@ -738,13 +738,14 @@ impl Engine {
                         Ok(p) => inst.params = p,
                         Err(_) => {
                             failed.push(inst.id);
-                            continue;
+                            return ControlFlow::<()>::Continue(());
                         }
                     }
                 }
                 inst.tool_version = def.version;
             }
-        }
+            ControlFlow::Continue(())
+        });
         let mut skips = self.migrate_skips.lock_ok();
         skips.retain(|(src, _)| *src != rec.source.id);
         skips.extend(failed.into_iter().map(|id| (rec.source.id.clone(), id)));
@@ -816,32 +817,40 @@ impl Engine {
             }
             Some(def)
         };
-        if let Some(raw) = &rec.raw {
-            match self.tool_skip(&raw.demosaic) {
-                Some(Skip::Missing) => issues.push(err(
-                    Some(raw.demosaic.id),
-                    format!("unknown tool `{}`", raw.demosaic.tool),
-                )),
-                Some(Skip::Newer { saved, .. }) => issues.push(err(
-                    Some(raw.demosaic.id),
-                    format!("saved with newer `{}` v{saved}", raw.demosaic.tool),
-                )),
-                Some(Skip::GpuLost | Skip::MigrateFailed) | None => {}
+        let cfa = src.and_then(|s| match &s.pixels {
+            SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
+            _ => None,
+        });
+        rec.walk(|node, slot| {
+            let Node::Instance(inst, role) = node else {
+                return ControlFlow::<()>::Continue(());
+            };
+            if role == Role::Demosaic {
+                match self.tool_skip(inst) {
+                    Some(Skip::Missing) => issues.push(err(
+                        Some(inst.id),
+                        format!("unknown tool `{}`", inst.tool),
+                    )),
+                    Some(Skip::Newer { saved, .. }) => issues.push(err(
+                        Some(inst.id),
+                        format!("saved with newer `{}` v{saved}", inst.tool),
+                    )),
+                    Some(Skip::GpuLost | Skip::MigrateFailed) | None => {}
+                }
+                if self.migrate_failed(rec, inst) {
+                    issues.push(err(
+                        Some(inst.id),
+                        format!("`{}` can't read this edit's settings", inst.tool),
+                    ));
+                }
             }
-            if self.migrate_failed(rec, &raw.demosaic) {
-                issues.push(err(
-                    Some(raw.demosaic.id),
-                    format!("`{}` can't read this edit's settings", raw.demosaic.tool),
-                ));
-            }
-            if let Some(d) = check_unless_skipped(&raw.demosaic, &mut issues) {
-                let cfa = src.and_then(|s| match &s.pixels {
-                    SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
-                    _ => None,
-                });
-                match (&d.kind, cfa) {
-                    (ToolKind::Demosaic(dm), Some(cfa)) if !dm.supports(&cfa) => issues.push(err(
-                        Some(raw.demosaic.id),
+            let Some(d) = check_unless_skipped(inst, &mut issues) else {
+                return ControlFlow::Continue(());
+            };
+            match role {
+                Role::Demosaic => match (&d.kind, &cfa) {
+                    (ToolKind::Demosaic(dm), Some(cfa)) if !dm.supports(cfa) => issues.push(err(
+                        Some(inst.id),
                         format!(
                             "`{}` does not support the {}×{} CFA of this source",
                             d.id, cfa.width, cfa.height
@@ -849,105 +858,42 @@ impl Engine {
                     )),
                     (ToolKind::Demosaic(_), _) => {}
                     _ => issues.push(err(
-                        Some(raw.demosaic.id),
+                        Some(inst.id),
                         format!("`{}` is not a demosaic tool", d.id),
                     )),
-                }
-            }
-            for t in &raw.tools {
-                if let Some(d) = check_unless_skipped(t, &mut issues)
-                    && (d.input != InputKind::Mosaic || matches!(d.kind, ToolKind::Demosaic(_)))
+                },
+                Role::RawTool
+                    if d.input != InputKind::Mosaic || matches!(d.kind, ToolKind::Demosaic(_)) =>
                 {
                     issues.push(err(
-                        Some(t.id),
+                        Some(inst.id),
                         format!(
                             "`{}` is not a Mosaic tool; it can't be in the raw block",
                             d.id
                         ),
+                    ))
+                }
+                Role::RawTool => {}
+                Role::MaskSource if d.output != ToolOutput::Mask || d.input == InputKind::Mask => {
+                    issues.push(err(
+                        Some(inst.id),
+                        format!("`{}` is not a mask source", d.id),
                     ));
                 }
-            }
-        }
-        fn walk(entries: &[StackEntry], in_mask: bool, issues: &mut Vec<Issue>, check_unless_skipped: &CheckFn) {
-            let err = |at, msg| Issue::Error { at: Some(at), msg };
-            let ids: Vec<Option<crate::tool::ToolId>> = entries
-                .iter()
-                .map(|e| match e {
-                    StackEntry::Tool(i) if i.enabled => Some(i.tool.clone()),
-                    _ => None,
-                })
-                .collect();
-            for (idx, e) in entries.iter().enumerate() {
-                match e {
-                    StackEntry::Tool(inst) => {
-                        let Some(d) = check_unless_skipped(inst, issues) else {
-                            continue;
-                        };
-                        if d.input == InputKind::Mosaic {
-                            issues.push(err(
-                                inst.id,
-                                format!("`{}` needs mosaic input; put it in the raw block", d.id),
-                            ));
-                        }
-                        if d.output == ToolOutput::Mask {
-                            issues.push(err(
-                                inst.id,
-                                format!("`{}` is a mask tool; use it inside a mask", d.id),
-                            ));
-                        }
-                        if in_mask && d.changes_frame() {
-                            issues.push(err(
-                                inst.id,
-                                format!("`{}` changes the frame; not allowed inside a mask", d.id),
-                            ));
-                        }
-                        if inst.enabled {
-                            for a in &d.advisories {
-                                let (other, before) = match a {
-                                    Advisory::Before(t) => (t, true),
-                                    Advisory::After(t) => (t, false),
-                                };
-                                let pos = ids.iter().position(|i| i.as_ref() == Some(other));
-                                let bad = match pos {
-                                    Some(p) if before => p < idx,
-                                    Some(p) => p > idx,
-                                    None => false,
-                                };
-                                if bad {
-                                    let rel = if before { "before" } else { "after" };
-                                    issues.push(Issue::Advisory {
-                                        at: inst.id,
-                                        msg: format!("`{}` usually goes {rel} `{other}`", d.id),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                    StackEntry::Masked(ms) => {
-                        for l in &ms.mask.layers {
-                            if let Some(d) = check_unless_skipped(&l.source, issues)
-                                && (d.output != ToolOutput::Mask || d.input == InputKind::Mask)
-                            {
-                                issues.push(err(
-                                    l.source.id,
-                                    format!("`{}` is not a mask source", d.id),
-                                ));
-                            }
-                        }
-                        for m in &ms.mask.modifiers {
-                            if let Some(d) = check_unless_skipped(m, issues)
-                                && d.input != InputKind::Mask
-                            {
-                                issues
-                                    .push(err(m.id, format!("`{}` is not a mask modifier", d.id)));
-                            }
-                        }
-                        walk(&ms.entries, true, issues, check_unless_skipped);
-                    }
+                Role::MaskModifier if d.input != InputKind::Mask => {
+                    issues.push(err(
+                        Some(inst.id),
+                        format!("`{}` is not a mask modifier", d.id),
+                    ));
+                }
+                Role::MaskSource | Role::MaskModifier => {}
+                Role::Tool => {
+                    let slot = slot.expect("a stack tool lies in a stack slot");
+                    issues.extend(stack_tool_issues(inst, &d, slot));
                 }
             }
-        }
-        walk(&rec.stack, false, &mut issues, &check_unless_skipped);
+            ControlFlow::Continue(())
+        });
         let max = self.gpu.device.limits().max_texture_dimension_2d;
         for (r, b) in &rec.blobs {
             let len = b.width as u64 * b.height as u64 * b.channels as u64;
@@ -2209,7 +2155,7 @@ impl Engine {
     ) -> Result<(Size, Vec<f32>, RenderStats)> {
         let rec = self.runnable(rec);
         let rec = &*rec;
-        if mask_index(&rec.stack, stack_id).is_none() {
+        if index_holding_mask(&rec.stack, stack_id).is_none() {
             return Err(EngineError::UnknownInstance(stack_id));
         }
         let (src, req) = self.resolve_render_source(rec, request)?;
@@ -2554,8 +2500,8 @@ impl Engine {
                 def.id
             )));
         };
-        let stop = match container_mask(&rec.stack, inst) {
-            Some(ms) => Stop::Before(ms),
+        let stop = match rec.mask_holding(inst) {
+            Some(ms) => Stop::Before(ms.id),
             None => Stop::Before(inst),
         };
         let src = self.source(rec)?;
@@ -2602,7 +2548,7 @@ impl Engine {
     }
 
     pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
-        if mask_index(&rec.stack, stack).is_none() {
+        if index_holding_mask(&rec.stack, stack).is_none() {
             return Err(EngineError::UnknownInstance(stack));
         }
         let def = self
@@ -2643,11 +2589,7 @@ impl Engine {
         inst: InstanceId,
         plan: &Plan,
     ) -> Result<Vec<(Instance, Ctx)>> {
-        let top = rec
-            .stack
-            .iter()
-            .position(|e| e.id() == inst || contains(e, inst))
-            .ok_or(EngineError::UnknownInstance(inst))?;
+        let top = index_holding(&rec.stack, inst).ok_or(EngineError::UnknownInstance(inst))?;
         let mut out = Vec::new();
         for e in &rec.stack[top + 1..] {
             if let StackEntry::Tool(i) = e
@@ -3192,32 +3134,57 @@ fn encode_format(bit_depth: BitDepth) -> wgpu::TextureFormat {
     }
 }
 
-fn contains(e: &StackEntry, id: InstanceId) -> bool {
-    match e {
-        StackEntry::Tool(i) => i.id == id,
-        StackEntry::Masked(ms) => {
-            ms.id == id
-                || ms.mask.layers.iter().any(|l| l.source.id == id)
-                || ms.mask.modifiers.iter().any(|m| m.id == id)
-                || ms.entries.iter().any(|e| contains(e, id))
+fn stack_tool_issues(inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
+    let err = |msg| Issue::Error {
+        at: Some(inst.id),
+        msg,
+    };
+    let mut issues = Vec::new();
+    if d.input == InputKind::Mosaic {
+        issues.push(err(format!(
+            "`{}` needs mosaic input; put it in the raw block",
+            d.id
+        )));
+    }
+    if d.output == ToolOutput::Mask {
+        issues.push(err(format!(
+            "`{}` is a mask tool; use it inside a mask",
+            d.id
+        )));
+    }
+    if slot.group().is_some() && d.changes_frame() {
+        issues.push(err(format!(
+            "`{}` changes the frame; not allowed inside a mask",
+            d.id
+        )));
+    }
+    if !inst.enabled {
+        return issues;
+    }
+    let position_of = |tool: &ToolId| {
+        slot.entries()
+            .iter()
+            .position(|e| matches!(e, StackEntry::Tool(i) if i.enabled && &i.tool == tool))
+    };
+    for a in &d.advisories {
+        let (other, before) = match a {
+            Advisory::Before(t) => (t, true),
+            Advisory::After(t) => (t, false),
+        };
+        let bad = match position_of(other) {
+            Some(p) if before => p < slot.index(),
+            Some(p) => p > slot.index(),
+            None => false,
+        };
+        if bad {
+            let rel = if before { "before" } else { "after" };
+            issues.push(Issue::Advisory {
+                at: inst.id,
+                msg: format!("`{}` usually goes {rel} `{other}`", d.id),
+            });
         }
     }
-}
-
-fn container_mask(entries: &[StackEntry], id: InstanceId) -> Option<InstanceId> {
-    for e in entries {
-        if let StackEntry::Masked(ms) = e {
-            if ms.mask.layers.iter().any(|l| l.source.id == id)
-                || ms.mask.modifiers.iter().any(|m| m.id == id)
-            {
-                return Some(ms.id);
-            }
-            if let Some(f) = container_mask(&ms.entries, id) {
-                return Some(f);
-            }
-        }
-    }
-    None
+    issues
 }
 
 #[cfg(test)]

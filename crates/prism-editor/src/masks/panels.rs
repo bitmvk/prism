@@ -68,7 +68,7 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
         .px(BAR_PAD)
         .gap(RAIL_GAP)
         .center_y();
-    match v.mask.and_then(|id| find_stack(&rec.stack, id)) {
+    match v.mask.and_then(|id| rec.find_mask_stack(id)) {
         Some(sel) => {
             let holder = mask_path(&rec.stack, sel.id)
                 .first()
@@ -1149,7 +1149,7 @@ pub(super) fn set_menu(s: &mut State, menu: Option<InstanceId>) {
 pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let id = s.masks.view.as_ref()?.menu?;
     let rec = s.rec.as_ref()?;
-    find_stack(&rec.stack, id)?;
+    rec.find_mask_stack(id)?;
     let t = tok::theme(true);
     let title = mask_title(rec, id);
     let close = move |s: &mut State| set_menu(s, None);

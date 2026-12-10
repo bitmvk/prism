@@ -861,7 +861,7 @@ impl State {
 
     pub(crate) fn hold_without(&self) -> Option<(InstanceId, u64)> {
         let id = self.masks.open_mask()?;
-        masks::find_stack(&self.rec.as_ref()?.stack, id)?;
+        self.rec.as_ref()?.find_mask_stack(id)?;
         Some((id, self.edit_rev))
     }
 

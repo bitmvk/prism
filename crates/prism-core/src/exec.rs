@@ -1,6 +1,9 @@
 use crate::util::LockExt;
 use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
-use crate::edit::{Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, StackEntry};
+use crate::edit::{
+    Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, Slot, StackEntry,
+    index_holding_mask, walk_entries,
+};
 use crate::engine::{
     Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderStats, Result,
 };
@@ -14,6 +17,7 @@ use crate::util::{hash_of, mix};
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{DAB_LEN, Resources, param_offset};
 use std::collections::HashMap;
+use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
@@ -232,32 +236,32 @@ pub(crate) struct RangeInput {
 }
 
 fn prefix_before(entries: &[StackEntry], id: InstanceId) -> Option<Vec<StackEntry>> {
-    for (i, e) in entries.iter().enumerate() {
-        if let StackEntry::Masked(ms) = e {
-            if ms.id == id {
-                return Some(entries[..i].to_vec());
-            }
-            if let Some(mut inner) = prefix_before(&ms.entries, id) {
-                let mut out = entries[..i].to_vec();
-                out.append(&mut inner);
-                return Some(out);
-            }
+    walk_entries(entries, |n, slot| match n {
+        Node::Mask(m) if m.id == id => {
+            ControlFlow::Break(slot.entries_before().into_iter().cloned().collect())
         }
-    }
-    None
+        _ => ControlFlow::Continue(()),
+    })
 }
 
 pub(crate) fn through_mask(entries: &[StackEntry], id: InstanceId) -> Vec<StackEntry> {
-    let Some(i) = mask_index(entries, id) else {
-        return entries.to_vec();
-    };
-    let mut out = entries[..=i].to_vec();
-    if let Some(StackEntry::Masked(ms)) = out.last_mut()
-        && ms.id != id
-    {
-        ms.entries = through_mask(&ms.entries, id);
+    walk_entries(entries, |n, slot| match n {
+        Node::Mask(m) if m.id == id => ControlFlow::Break(entries_through(slot)),
+        _ => ControlFlow::Continue(()),
+    })
+    .unwrap_or_else(|| entries.to_vec())
+}
+
+fn entries_through(slot: &Slot) -> Vec<StackEntry> {
+    let mut inner = slot.entries()[..=slot.index()].to_vec();
+    for level in slot.levels().skip(1) {
+        let mut out = level.entries()[..=level.index()].to_vec();
+        if let Some(StackEntry::Masked(ms)) = out.last_mut() {
+            ms.entries = inner;
+        }
+        inner = out;
     }
-    out
+    inner
 }
 
 pub(crate) enum Flow {
@@ -265,18 +269,8 @@ pub(crate) enum Flow {
     Stopped(Frm),
 }
 
-pub(crate) fn holds_mask(ms: &MaskStack, id: InstanceId) -> bool {
-    ms.id == id || mask_index(&ms.entries, id).is_some()
-}
-
-pub(crate) fn mask_index(entries: &[StackEntry], id: InstanceId) -> Option<usize> {
-    entries
-        .iter()
-        .position(|e| matches!(e, StackEntry::Masked(m) if holds_mask(m, id)))
-}
-
 pub(crate) fn asks_mask_in(stop: Option<Stop>, ms: &MaskStack) -> bool {
-    matches!(stop, Some(Stop::MaskOf(id)) if holds_mask(ms, id))
+    matches!(stop, Some(Stop::MaskOf(id)) if ms.holds_mask(id))
 }
 
 const DAB_CHUNK: usize = 64;
@@ -1085,16 +1079,16 @@ impl<'a> Exec<'a> {
     }
 
     fn probe_hash(&self, e: &StackEntry) -> u64 {
-        fn walk(probes: &HashMap<InstanceId, PlannedProbe>, e: &StackEntry, h: u64) -> u64 {
-            match e {
-                StackEntry::Tool(i) => match probes.get(&i.id) {
-                    Some(p) => mix(h, p.hash),
-                    None => h,
-                },
-                StackEntry::Masked(m) => m.entries.iter().fold(h, |h, e| walk(probes, e, h)),
+        let mut h = 0;
+        walk_entries(std::slice::from_ref(e), |n, _| {
+            if let Node::Instance(i, Role::Tool) = n
+                && let Some(p) = self.plan.probes.get(&i.id)
+            {
+                h = mix(h, p.hash);
             }
-        }
-        walk(&self.plan.probes, e, 0)
+            ControlFlow::<()>::Continue(())
+        });
+        h
     }
 
     fn run_pixel(
@@ -2289,7 +2283,7 @@ impl<'a> Exec<'a> {
         }
         let caching = self.plain_steps() && self.caching;
         let cache_search_end = match self.stop {
-            Some(Stop::MaskOf(id)) => mask_index(entries, id).unwrap_or(entries.len()),
+            Some(Stop::MaskOf(id)) => index_holding_mask(entries, id).unwrap_or(entries.len()),
             _ => entries.len(),
         };
         let use_proxy = self.proxy_mode();
@@ -2367,9 +2361,7 @@ impl<'a> Exec<'a> {
     }
 
     fn finish_mask(&mut self, mut mask: Frm, id: InstanceId, tile: Region) -> Result<Frm> {
-        let mut invert = false;
-        let mut above = Vec::new();
-        self.geometry_above(&self.rec.stack, id, &mut invert, &mut above)?;
+        let (invert, above) = self.geometry_above(id)?;
         if let Some(last) = above.last() {
             let top = self.rec.stack.iter().position(|e| e.id() == last.id);
             let region = match (top, &self.reqs) {
@@ -2406,24 +2398,19 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn geometry_above(
-        &self,
-        entries: &'a [StackEntry],
-        id: InstanceId,
-        invert: &mut bool,
-        out: &mut Vec<&'a Instance>,
-    ) -> Result<()> {
-        let Some(i) = mask_index(entries, id) else {
-            return Ok(());
-        };
-        if let StackEntry::Masked(m) = &entries[i] {
-            if m.id == id {
-                *invert = m.mask.invert;
-            } else {
-                self.geometry_above(&m.entries, id, invert, out)?;
+    fn geometry_above(&self, id: InstanceId) -> Result<(bool, Vec<&'a Instance>)> {
+        let found = walk_entries(&self.rec.stack, |n, slot| match n {
+            Node::Mask(m) if m.id == id => {
+                let after = slot.levels().flat_map(|level| level.after());
+                ControlFlow::Break((m.mask.invert, after.collect::<Vec<_>>()))
             }
-        }
-        for e in &entries[i + 1..] {
+            _ => ControlFlow::Continue(()),
+        });
+        let Some((invert, after)) = found else {
+            return Ok((false, Vec::new()));
+        };
+        let mut out = Vec::new();
+        for e in after {
             if let StackEntry::Tool(t) = e
                 && t.enabled
             {
@@ -2433,7 +2420,7 @@ impl<'a> Exec<'a> {
                 }
             }
         }
-        Ok(())
+        Ok((invert, out))
     }
 
     fn entry_key(&self, k: u64, e: &StackEntry) -> u64 {
@@ -2466,7 +2453,7 @@ impl<'a> Exec<'a> {
         let mut i = start;
         let fuse = self.plain_steps();
         let live_at = match (top, self.live) {
-            (true, Some(id)) => entries.iter().position(|e| entry_holds(e, id)),
+            (true, Some(id)) => entries.iter().position(|e| e.holds(id)),
             _ => None,
         };
         while i < n {
@@ -2587,17 +2574,6 @@ impl<'a> Exec<'a> {
             }
         }
         Ok(Flow::Done(img))
-    }
-}
-
-fn entry_holds(e: &StackEntry, id: InstanceId) -> bool {
-    match e {
-        StackEntry::Tool(i) => i.id == id,
-        StackEntry::Masked(m) => {
-            m.id == id
-                || m.mask.layers.iter().any(|l| l.source.id == id)
-                || m.entries.iter().any(|e| entry_holds(e, id))
-        }
     }
 }
 

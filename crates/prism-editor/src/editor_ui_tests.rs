@@ -224,7 +224,7 @@ fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
 fn holds(entries: &[StackEntry], id: InstanceId) -> bool {
     entries
         .iter()
-        .any(|e| e.id() == id || matches!(e, StackEntry::Masked(m) if holds(&m.entries, id)))
+        .any(|e| e.holds(id))
 }
 
 #[test]
@@ -837,7 +837,7 @@ fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
         .find(|e| matches!(e, StackEntry::Tool(_)))
         .unwrap()
         .id();
-    let hsl = crate::masks::find_stack(&rec.stack, mask).unwrap().entries[0].id();
+    let hsl = rec.find_mask_stack(mask).unwrap().entries[0].id();
     (tone, mask, hsl)
 }
 
@@ -863,7 +863,7 @@ fn hold_row_at(rt: &mut Rt, id: InstanceId, to: f32) -> (f32, f32) {
 fn lists(rt: &Rt, mask: InstanceId) -> (Vec<InstanceId>, Vec<InstanceId>) {
     let rec = rt.state.rec.as_ref().unwrap();
     let top = rec.stack.iter().map(StackEntry::id).collect();
-    let inner = crate::masks::find_stack(&rec.stack, mask)
+    let inner = rec.find_mask_stack(mask)
         .unwrap()
         .entries
         .iter()
@@ -1142,9 +1142,7 @@ fn a_brush_layer_keeps_its_taps() {
     crate::masks::tests::tap_at(&mut rt, p);
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer), "still open");
-    let strokes = crate::masks::find_stack(
-        &rt.state.rec.as_ref().unwrap().stack,
-        rt.state.masks.open_mask().unwrap(),
+    let strokes = rt.state.rec.as_ref().unwrap().find_mask_stack(rt.state.masks.open_mask().unwrap(),
     )
     .unwrap()
     .mask
