@@ -46,7 +46,7 @@ fn tone(rt: &mut Rt, ev: f32) -> InstanceId {
         .state
         .pending
         .as_ref()
-        .map(|p| p.id)
+        .map(|p| p.id())
         .or(rt.state.selected);
     let id = open.expect("Tone is open");
     rt.update(|s, _| set_param(s, id, &exposure(), ev, Quality::Final));
@@ -89,7 +89,7 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     note(&mut rt, &mut states);
     adjust(&mut rt);
     tap(&mut rt, "tool-builtin.tone");
-    let inner = rt.state.pending.as_ref().unwrap().id;
+    let inner = rt.state.pending.as_ref().unwrap().id();
     rt.update(|s, _| set_param(s, inner, &exposure(), 1.5, Quality::Final));
     note(&mut rt, &mut states);
 
@@ -258,7 +258,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     tone(&mut rt, 1.0);
     tap(&mut rt, "tool-builtin.geometry");
     settled(&mut rt);
-    let geometry = rt.state.pending.as_ref().expect("a pending Geometry").id;
+    let geometry = rt.state.pending.as_ref().expect("a pending Geometry").id();
     tap(&mut rt, &format!("tab-{}-geometry", geometry.number()));
     settled(&mut rt);
     tap(&mut rt, &format!("guides-open-{}", geometry.number()));
@@ -266,7 +266,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     assert_eq!(rt.state.guided_open, Some(geometry), "the Guided panel opened");
     undo(&mut rt);
     assert_eq!(
-        rt.state.pending.as_ref().map(|p| p.id),
+        rt.state.pending.as_ref().map(|p| p.id()),
         Some(geometry),
         "the pending Geometry keeps its id"
     );
@@ -282,7 +282,7 @@ fn what_is_open_follows_what_is_there() {
     assert!(stack(&rt).is_empty());
     let pending = rt.state.pending.as_ref().expect("still open");
     assert_eq!(pending.tool.0, "builtin.tone");
-    assert!(pending.id.number() > id.number(), "its id was used");
+    assert!(pending.id().number() > id.number(), "its id was used");
     redo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     assert!(rt.state.pending.is_none());
@@ -331,7 +331,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     let mut rt = opened();
     rotate_photo(&mut rt);
     let id = match stack(&rt).last() {
-        Some(StackEntry::Tool(i)) => i.id,
+        Some(StackEntry::Tool(i)) => i.id(),
         _ => unreachable!(),
     };
     rt.update(|s, _| {

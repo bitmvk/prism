@@ -450,7 +450,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     let mut rt = opened();
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
-    let id = rt.state.pending.as_ref().expect("pending geometry").id;
+    let id = rt.state.pending.as_ref().expect("pending geometry").id();
     tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     assert_eq!(rt.state.tabs.get(&id), Some(&1), "Geometry tab is open");
 
@@ -469,7 +469,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
         .pending
         .as_ref()
         .expect("pending geometry again")
-        .id;
+        .id();
     assert_ne!(reopened, id, "a pending tool reserves a fresh id each time it opens");
     let straighten = ParamPath::from("crop.straighten");
     let rotate = ParamPath::from("geometry.rotate");
@@ -604,7 +604,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     rt.frame(1.0);
     rt.frame(0.0);
     settle(&mut rt, "uncropped base", idle);
-    let id = rt.state.pending.as_ref().expect("pending geometry").id;
+    let id = rt.state.pending.as_ref().expect("pending geometry").id();
     let rect_path = ParamPath::from("crop.rect");
     let aspect_path = ParamPath::from("crop.aspect");
     let rot90_path = ParamPath::from("crop.rotate90");
@@ -737,7 +737,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
     past_stage_motion(&mut rt);
-    let id = rt.state.pending.as_ref().expect("pending geometry").id;
+    let id = rt.state.pending.as_ref().expect("pending geometry").id();
     let straighten = ParamPath::from("crop.straighten");
     let rotate = ParamPath::from("geometry.rotate");
     let scale = ParamPath::from("geometry.scale");

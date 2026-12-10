@@ -145,7 +145,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             .unwrap()
             .clone();
         let inst = rec.instance(&def);
-        let id = inst.id;
+        let id = inst.id();
         rec.stack.push(prism_core::edit::StackEntry::Tool(inst));
         eng.set_param(
             &mut rec,

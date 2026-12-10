@@ -176,7 +176,7 @@ fn v1_edits_keep_their_tint_direction() {
         let StackEntry::Tool(inst) = &mut grey.rec.stack[0] else {
             panic!("the graded instance");
         };
-        assert_eq!(inst.id, id);
+        assert_eq!(inst.id(), id);
         inst.tool_version = 1;
         inst.params.remove("global");
         grey.rec = reopen(&grey.eng, &grey.rec);

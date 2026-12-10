@@ -268,16 +268,7 @@ mod tests {
     use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 
     fn instance(id: u64, tool: &str) -> Instance {
-        Instance {
-            id: InstanceId::for_test(id),
-            tool: prism_core::ToolId(tool.into()),
-            tool_version: 1,
-            enabled: true,
-            params: Default::default(),
-            opacity: 1.0,
-            blend: Default::default(),
-            name: None,
-        }
+        Instance::for_test(InstanceId::for_test(id), prism_core::ToolId(tool.into()))
     }
 
     fn registry() -> Registry {
@@ -307,10 +298,7 @@ mod tests {
     }
 
     fn allocated(rec: &mut EditRecord, tool: &str) -> Instance {
-        Instance {
-            id: rec.alloc_id(),
-            ..instance(0, tool)
-        }
+        Instance::for_test(rec.alloc_id(), prism_core::ToolId(tool.into()))
     }
 
     #[test]
@@ -323,11 +311,9 @@ mod tests {
         let contrast = allocated(&mut from, "contrast");
         from.stack = vec![
             StackEntry::Tool(exposure),
-            StackEntry::Masked(MaskStack {
-                id: mask_id,
-                name: None,
-                enabled: true,
-                mask: Mask {
+            StackEntry::Masked(MaskStack::for_test(
+                mask_id,
+                Mask {
                     layers: vec![MaskLayer {
                         source: gradient,
                         combine: Default::default(),
@@ -337,19 +323,18 @@ mod tests {
                     modifiers: vec![feather],
                     invert: false,
                 },
-                opacity: 1.0,
-                entries: vec![StackEntry::Tool(contrast)],
-            }),
+                vec![StackEntry::Tool(contrast)],
+            )),
         ];
         assert!(Copied::of(&registry(), &record()).is_none(), "no edits, nothing to copy");
         let copied = Copied::of(&registry(), &from).unwrap();
 
         let mut to = record();
         let targets_own = [to.alloc_id(), to.alloc_id()];
-        to.stack = vec![StackEntry::Tool(Instance {
-            id: targets_own[1],
-            ..instance(0, "saturation")
-        })];
+        to.stack = vec![StackEntry::Tool(Instance::for_test(
+            targets_own[1],
+            prism_core::ToolId("saturation".into()),
+        ))];
         copied.paste_into(&mut to);
         let mut ids = Vec::new();
         to.walk(|n, _| {
@@ -376,11 +361,9 @@ mod tests {
             blob("b2"),
         );
         let masked = |id: u64, source: Instance| {
-            StackEntry::Masked(MaskStack {
-                id: InstanceId::for_test(id),
-                name: None,
-                enabled: true,
-                mask: Mask {
+            StackEntry::Masked(MaskStack::for_test(
+                InstanceId::for_test(id),
+                Mask {
                     layers: vec![MaskLayer {
                         source,
                         combine: Default::default(),
@@ -390,9 +373,8 @@ mod tests {
                     modifiers: Vec::new(),
                     invert: false,
                 },
-                opacity: 1.0,
-                entries: vec![StackEntry::Tool(instance(id + 10, "exposure"))],
-            })
+                vec![StackEntry::Tool(instance(id + 10, "exposure"))],
+            ))
         };
         let mut from = record();
         from.stack = vec![

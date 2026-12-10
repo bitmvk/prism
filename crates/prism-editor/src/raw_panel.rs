@@ -354,7 +354,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
                 tools: vec![inst],
             });
             let first = probe.instance(geometry);
-            let id = first.id;
+            let id = first.id();
             probe.stack.push(StackEntry::Tool(first));
             eng.tool_ctx(&probe, id)
                 .is_ok_and(|c| c.lens_warp.is_some())
@@ -418,7 +418,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
         Some((rev, text)) if rev == s.edit_rev => text,
         _ => {
             let status = def.callbacks.status.as_ref()?;
-            let ctx = eng.tool_ctx(rec, raw.demosaic.id).ok()?;
+            let ctx = eng.tool_ctx(rec, raw.demosaic.id()).ok()?;
             let params = match inst {
                 Some(i) => i.params.clone(),
                 None => (LENS_SWITCHES.iter()).fold(def.default_params(), |mut p, k| {
@@ -426,7 +426,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
                     p
                 }),
             };
-            let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
+            let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id()).ok().flatten());
             match status(&params, &ctx, probe.as_deref()) {
                 Some(text) => {
                     s.vignette_source

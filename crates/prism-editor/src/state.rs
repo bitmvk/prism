@@ -480,7 +480,7 @@ impl State {
     }
 
     pub(crate) fn set_pending(&mut self, inst: Option<Instance>) {
-        if self.pending.as_ref().map(|p| p.id) != inst.as_ref().map(|p| p.id) {
+        if self.pending.as_ref().map(|p| p.id()) != inst.as_ref().map(|p| p.id()) {
             self.clear_drags();
             self.history.forget_pending_stand_in();
         }
@@ -510,17 +510,17 @@ impl State {
     pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
         self.pending
             .as_ref()
-            .filter(|p| p.id == id)
+            .filter(|p| p.id() == id)
             .map(|_| place(self))
     }
 
     pub(crate) fn clear_pending(&mut self) {
         if let Some(inst) = self.pending.take() {
-            self.wheel_selection.retain(|(id, _), _| *id != inst.id);
-            self.curve_selection.retain(|(id, _), _| *id != inst.id);
-            self.band_selection.retain(|(id, _), _| *id != inst.id);
-            self.curve_histograms.remove(&(inst.id, true));
-            self.tabs.remove(&inst.id);
+            self.wheel_selection.retain(|(id, _), _| *id != inst.id());
+            self.curve_selection.retain(|(id, _), _| *id != inst.id());
+            self.band_selection.retain(|(id, _), _| *id != inst.id());
+            self.curve_histograms.remove(&(inst.id(), true));
+            self.tabs.remove(&inst.id());
             self.clear_drags();
         }
         self.history.forget_pending_stand_in();
@@ -596,7 +596,7 @@ impl State {
 
     pub(crate) fn find_instance(&self, id: InstanceId) -> Option<&Instance> {
         if let Some(p) = &self.pending
-            && p.id == id
+            && p.id() == id
         {
             return Some(p);
         }

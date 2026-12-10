@@ -590,7 +590,7 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
 
     let g_idx = eng.insert_index(&rec, &ToolId::new("builtin.geometry"));
     let g = inst(&eng, &mut rec, "builtin.geometry", |_| {});
-    let g_id = g.id;
+    let g_id = g.id();
     rec.stack.insert(g_idx, StackEntry::Tool(g));
     eng.set_param(
         &mut rec,

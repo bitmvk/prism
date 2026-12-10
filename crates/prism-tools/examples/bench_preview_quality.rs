@@ -20,7 +20,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .unwrap_or_else(|| panic!("no tool {id}"))
         .clone();
     let inst = rec.instance(&def);
-    let id = inst.id;
+    let id = inst.id();
     rec.stack.push(StackEntry::Tool(inst));
     id
 }
@@ -125,7 +125,7 @@ fn main() {
         .stack
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool == prism_core::ToolId::new("builtin.tone") => Some(i.id),
+            StackEntry::Tool(i) if i.tool == prism_core::ToolId::new("builtin.tone") => Some(i.id()),
             _ => None,
         })
         .expect("tone in the stack");

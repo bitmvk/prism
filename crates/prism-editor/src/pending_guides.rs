@@ -18,7 +18,7 @@ pub(crate) struct LeaveDialog {
 
 pub(crate) fn shown(s: &State, inst: &Instance) -> Vec<Guide> {
     match &s.guides_pending {
-        Some(p) if p.instance == inst.id => p.guides.clone(),
+        Some(p) if p.instance == inst.id() => p.guides.clone(),
         _ => instance_guides(inst),
     }
 }

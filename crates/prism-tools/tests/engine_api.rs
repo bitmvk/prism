@@ -169,14 +169,14 @@ fn raw_block_instances_have_a_source_frame_context() {
     let eng = Engine::new(gpu(), reg);
 
     let mut rec = mosaic_record(&eng, "raw-ctx", |_, _| 0.18);
-    let demosaic = rec.raw.as_ref().unwrap().demosaic.id;
+    let demosaic = rec.raw.as_ref().unwrap().demosaic.id();
     let ctx = eng.tool_ctx(&rec, demosaic).unwrap();
     assert_eq!(ctx.source_size, Size::new(W, H));
     assert!((ctx.frame.width() / ctx.frame.height() - W as f32 / H as f32).abs() < 1e-5);
 
     let mut clip = rec.instance(&def);
     clip.params.set("threshold", 0.8f32);
-    let clip_id = clip.id;
+    let clip_id = clip.id();
     rec.raw.as_mut().unwrap().tools.push(clip);
     let ctx = eng.tool_ctx(&rec, clip_id).unwrap();
     assert_eq!(ctx.frame, eng.tool_ctx(&rec, demosaic).unwrap().frame);
@@ -429,7 +429,7 @@ fn handles_map_through_geometry_above_and_back() {
         p.set("start", Pt::new(0.4, 0.3));
         p.set("end", Pt::new(0.6, 0.3));
     });
-    let src_id = src.id;
+    let src_id = src.id();
     let exp = inst(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(
         &mut rec,
@@ -548,7 +548,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     let mut rec = pattern_record(&eng, "bake");
     let base = render(&eng, &rec);
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
-    let src_id = src.id;
+    let src_id = src.id();
     let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", -2.0f32)
     });
@@ -558,7 +558,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    let ms_id = ms.id;
+    let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     assert_eq!(
         max_diff(&render(&eng, &rec), &base),
@@ -605,7 +605,7 @@ fn bake_size_renders_the_input_at_the_asked_size() {
     let eng = prism_core::Engine::new(gpu(), reg);
     let mut rec = pattern_record(&eng, "bake-size");
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
-    let src_id = src.id;
+    let src_id = src.id();
     let base = render(&eng, &rec);
     let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", -2.0f32)
@@ -646,7 +646,7 @@ fn mask_modifier_feathers_edges() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    let ms_id = ms.id;
+    let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     let soft_count = |rec: &mut prism_core::EditRecord| {
         let mut r = rec.clone();
@@ -792,7 +792,7 @@ writes = { name = "out", format = "rgba32f" }
         assert!((srgb_decode(s[c]) - 0.5).abs() < 0.01, "{s:?}");
     }
     let inst = match rec.stack.last() {
-        Some(StackEntry::Tool(i)) => i.id,
+        Some(StackEntry::Tool(i)) => i.id(),
         _ => unreachable!(),
     };
     let v = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
@@ -1182,18 +1182,18 @@ fn renaming_reuses_every_cached_result() {
         set_field(p, "tone", "exposure", 0.5f32)
     });
     let source = inst(&eng, &mut rec, "builtin.mask.radial", |_| {});
-    let source_id = source.id;
+    let source_id = source.id();
     let adjustment = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", -0.5f32)
     });
-    let adjustment_id = adjustment.id;
+    let adjustment_id = adjustment.id();
     let ms = masked(
         &mut rec,
         "",
         vec![layer(source, Combine::Add)],
         vec![StackEntry::Tool(adjustment)],
     );
-    let mask_id = ms.id;
+    let mask_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
@@ -1220,7 +1220,7 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     let (img, mut rec) = eng.open(&src, &SidecarStore).unwrap();
     let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(&mut rec, "Sky", vec![], vec![]);
-    let mask_id = ms.id;
+    let mask_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
 
     let mut json = serde_json::to_value(&rec).unwrap();

@@ -1011,7 +1011,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let def = eng.registry().tool(&tid).unwrap().clone();
         let idx = eng.insert_index(&rec, &tid);
         let inst = rec.instance(&def);
-        let id = inst.id;
+        let id = inst.id();
         rec.stack.insert(idx, StackEntry::Tool(inst));
         for (path, val) in params {
             eng.set_param(&mut rec, id, &ParamPath::from(path), val)
@@ -1544,7 +1544,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let exp_def = eng.registry().tool(&exp_tid).unwrap().clone();
     let idx = eng.insert_index(&edited_rec, &exp_tid);
     let exp_inst = edited_rec.instance(&exp_def);
-    let exp_id = exp_inst.id;
+    let exp_id = exp_inst.id();
     edited_rec.stack.insert(idx, StackEntry::Tool(exp_inst));
     eng.set_param(
         &mut edited_rec,
@@ -2809,7 +2809,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
         .unwrap()
         .clone();
     let exp_inst = saved_rec.instance(&exp_def);
-    let exp_id = exp_inst.id;
+    let exp_id = exp_inst.id();
     saved_rec.stack.push(StackEntry::Tool(exp_inst));
     eng.set_param(
         &mut saved_rec,
@@ -3113,7 +3113,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .stack
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool.0 == "builtin.tone" => Some(i.id),
+            StackEntry::Tool(i) if i.tool.0 == "builtin.tone" => Some(i.id()),
             _ => None,
         })
         .expect("tone id");
@@ -3125,7 +3125,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .stack
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool.0 == "builtin.vignette" => Some(i.id),
+            StackEntry::Tool(i) if i.tool.0 == "builtin.vignette" => Some(i.id()),
             _ => None,
         })
         .expect("vignette id");

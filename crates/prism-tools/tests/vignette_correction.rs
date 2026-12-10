@@ -224,7 +224,7 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
         }
     }
 
-    let inst = rec.raw.as_ref().unwrap().tools[0].id;
+    let inst = rec.raw.as_ref().unwrap().tools[0].id();
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 2.0);
     assert_eq!(
@@ -242,7 +242,7 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
 fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let eng = engine();
     let rec = with_tool(&eng, record(&eng, "vig-none", [0.0; 3], |_| {}));
-    let inst = rec.raw.as_ref().unwrap().tools[0].id;
+    let inst = rec.raw.as_ref().unwrap().tools[0].id();
     assert_eq!(
         eng.frame_probe_value(&rec, inst).unwrap(),
         None,
@@ -256,14 +256,14 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     assert_eq!(status(&ctx, Some(&value)).as_deref(), Some("Unavailable"));
 
     let rec = with_tool(&eng, record(&eng, "vig-some", K, |_| {}));
-    let inst = rec.raw.as_ref().unwrap().tools[0].id;
+    let inst = rec.raw.as_ref().unwrap().tools[0].id();
     render(&eng, &rec);
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 1.0);
     let ctx = eng.tool_ctx(&rec, inst).unwrap();
     assert_eq!(status(&ctx, Some(&value)).as_deref(), Some("Estimated"));
 
-    let demosaic = rec.raw.as_ref().unwrap().demosaic.id;
+    let demosaic = rec.raw.as_ref().unwrap().demosaic.id();
     assert_eq!(eng.frame_probe_value(&rec, demosaic).unwrap(), None);
 }
 
@@ -347,7 +347,7 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
         &eng,
         record(&eng, "vig-user", K, |img| img.lens = Some(Arc::new(info))),
     );
-    let inst = rec.raw.as_ref().unwrap().tools[0].id;
+    let inst = rec.raw.as_ref().unwrap().tools[0].id();
     let status = |eng: &Engine| {
         let value = eng.frame_probe_value(&rec, inst).unwrap();
         status(&eng.tool_ctx(&rec, inst).unwrap(), value.as_deref()).unwrap()

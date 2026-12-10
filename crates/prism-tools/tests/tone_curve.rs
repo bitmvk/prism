@@ -273,7 +273,7 @@ fn v1_records_get_the_new_curves_on_upgrade() {
     }
     inst.params = params;
     inst.tool_version = 1;
-    let id = inst.id;
+    let id = inst.id();
     rec.stack.push(StackEntry::Tool(inst));
 
     rec = reopen(&eng, &rec);

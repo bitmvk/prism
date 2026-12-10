@@ -172,7 +172,7 @@ pub(crate) fn write_param(
     };
     let mut value = current.clone();
     edit(&mut value);
-    let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
+    let is_pending = s.pending.as_ref().is_some_and(|p| p.id() == id);
     let unchanged = *current == value;
     if def.check_param(&schema, &value).is_err() || (unchanged && (is_pending || quality == Quality::Interactive)) {
         return;
@@ -251,7 +251,7 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
             && i.tool.0 == "builtin.geometry"
             && prism_tools::geometry_constrain(&i.params)
         {
-            ids.push(i.id);
+            ids.push(i.id());
         }
         ControlFlow::<()>::Continue(())
     });

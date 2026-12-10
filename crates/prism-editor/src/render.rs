@@ -57,7 +57,7 @@ pub(crate) type LastTileRender = (u64, EditRecord, Option<CropView>, Quality);
 
 impl State {
     pub(crate) fn curve_histogram_for(&self, id: InstanceId) -> Option<&widgets::CurveHistogram> {
-        let is_pending = self.pending.as_ref().is_some_and(|p| p.id == id);
+        let is_pending = self.pending.as_ref().is_some_and(|p| p.id() == id);
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         self.curve_histograms
             .get(&(id, is_pending))
@@ -647,7 +647,7 @@ impl State {
         let Some(at) = rec
             .stack
             .iter()
-            .position(|e| matches!(e, StackEntry::Tool(i) if i.id == id))
+            .position(|e| matches!(e, StackEntry::Tool(i) if i.id() == id))
         else {
             return false;
         };
@@ -2214,14 +2214,11 @@ fn only_geometry_differs(eng: &Engine, a: &EditRecord, b: &EditRecord) -> Option
     let (StackEntry::Tool(x), StackEntry::Tool(y)) = diff.next()? else {
         return None;
     };
-    let same_but_params = Instance {
-        params: y.params.clone(),
-        ..x.clone()
-    };
+    let same_but_params = x.with_params(y.params.clone());
     (diff.next().is_none()
         && same_but_params == *y
         && eng.registry().tool(&y.tool)?.is_geometry())
-    .then_some(y.id)
+    .then_some(y.id())
 }
 
 #[cfg(test)]

@@ -616,18 +616,14 @@ mod saved_record_tests {
     }
 
     fn load_saved(name: &str, stack: Vec<StackEntry>, next_id: u64) -> Result<EditRecord, RecordError> {
-        let mut rec = EditRecord::new(SourceRef {
+        let rec = EditRecord::new(SourceRef {
             id: SourceId(name.into()),
             content_hash: 0,
         });
-        rec.stack = stack;
-        rec.next_id = next_id;
-        let dir = std::env::temp_dir().join(format!("prism-saved-record-{}-{name}", std::process::id()));
-        let store = CatalogStore { dir };
-        store.save(&rec.source.id, &rec).unwrap();
-        let loaded = store.load(&rec.source.id).unwrap().unwrap();
-        let _ = std::fs::remove_dir_all(&store.dir);
-        admit(loaded)
+        let mut saved = serde_json::to_value(&rec).unwrap();
+        saved["stack"] = serde_json::to_value(&stack).unwrap();
+        saved["next_id"] = next_id.into();
+        admit(SavedRecord::from_json(&serde_json::to_vec(&saved).unwrap()).unwrap())
     }
 
     #[test]
@@ -697,6 +693,18 @@ mod saved_record_tests {
     fn a_saved_record_using_an_id_twice_is_a_typed_load_error() {
         let err = load_saved("twice", vec![tool(1), tool(1)], 3).unwrap_err();
         assert!(matches!(err, RecordError::Ids(IdError::Duplicate(id)) if id == InstanceId(1)), "{err}");
+    }
+
+    #[test]
+    fn saving_a_record_that_uses_an_id_twice_is_refused() {
+        let mut rec = EditRecord::new(SourceRef {
+            id: SourceId("save-twice".into()),
+            content_hash: 0,
+        });
+        rec.stack = vec![tool(1), tool(1)];
+        rec.next_id = 3;
+        let err = serde_json::to_vec(&rec).unwrap_err();
+        assert!(err.to_string().contains("instance id 1 is used twice"), "{err}");
     }
 
     #[test]

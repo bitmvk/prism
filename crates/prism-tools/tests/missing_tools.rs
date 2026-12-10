@@ -64,12 +64,10 @@ fn skipped_instances_survive_a_save_round_trip_untouched() {
 fn a_missing_demosaic_is_still_an_error() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "demosaic");
-    let demosaic = inst(&eng, &mut rec, "builtin.demosaic.bilinear", |_| {});
+    let mut demosaic = inst(&eng, &mut rec, "builtin.demosaic.bilinear", |_| {});
+    demosaic.tool = ToolId::new("ann.demosaic");
     rec.raw = Some(prism_core::edit::RawBlock {
-        demosaic: prism_core::Instance {
-            tool: ToolId::new("ann.demosaic"),
-            ..demosaic
-        },
+        demosaic,
         tools: vec![],
     });
     let skipped: Vec<Skipped> = eng.skipped(&rec);

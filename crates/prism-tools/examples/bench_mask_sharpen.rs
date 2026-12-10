@@ -65,7 +65,7 @@ fn main() {
     };
     let color = tool(&mut rec, "builtin.mask.color");
     let tone = tool(&mut rec, "builtin.tone");
-    let tone_id = tone.id;
+    let tone_id = tone.id();
     let mut ms = rec.mask_stack(
         "mask 1",
         Mask {
@@ -78,7 +78,7 @@ fn main() {
             ..Mask::default()
         },
     );
-    let mask_id = ms.id;
+    let mask_id = ms.id();
     ms.entries.push(StackEntry::Tool(tone));
     rec.stack.push(StackEntry::Masked(ms));
     eng.set_param(
@@ -89,7 +89,7 @@ fn main() {
     )
     .unwrap();
     let sharpen = tool(&mut rec, "builtin.sharpen");
-    let sharpen_id: InstanceId = sharpen.id;
+    let sharpen_id: InstanceId = sharpen.id();
     rec.stack.push(StackEntry::Tool(sharpen));
     let set_amount = |rec: &mut EditRecord, v: f32| {
         eng.set_param(

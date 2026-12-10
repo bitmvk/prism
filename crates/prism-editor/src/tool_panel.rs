@@ -624,7 +624,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
         .role("radiogroup")
         .label(format!("{} instances", def.name));
     for (pos, inst) in instances {
-        let id = inst.id;
+        let id = inst.id();
         let name = instance_name(eng, rec, inst);
         let is_current = current == Some(id);
         let option = row()
@@ -702,8 +702,8 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
 
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     let t = tok::theme(true);
-    let id = inst.id;
-    let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
+    let id = inst.id();
+    let is_pending = s.pending.as_ref().is_some_and(|p| p.id() == id);
     let is_layer = panel_view(s) == PanelView::Layer(id);
     let tool_id = inst.tool.clone();
     let committed = s
@@ -1098,18 +1098,18 @@ pub(crate) fn tool_ctx_for(
     pending: Option<Place>,
 ) -> Option<Ctx> {
     let Some(place) = pending else {
-        return eng.tool_ctx(rec, inst.id).ok();
+        return eng.tool_ctx(rec, inst.id()).ok();
     };
     let mut tmp = rec.clone();
     place.insert(&mut tmp, inst.clone());
-    eng.tool_ctx(&tmp, inst.id).ok()
+    eng.tool_ctx(&tmp, inst.id()).ok()
 }
 
 pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option<Place>) -> u64 {
     let enclosing_masks: Vec<_> = (mask_path(rec, inst, pending).into_iter())
         .map(|level| {
             let m = stack_at(level);
-            (m.id, m.enabled, m.opacity, &m.mask)
+            (m.id(), m.enabled, m.opacity, &m.mask)
         })
         .collect();
     (
@@ -1131,7 +1131,7 @@ impl State {
         let key = (
             self.open_gen.load(Ordering::SeqCst),
             self.edit_rev,
-            inst.id,
+            inst.id(),
             pending,
             inst.tool.clone(),
         );
@@ -1154,7 +1154,7 @@ impl State {
     ) -> Option<Ctx> {
         let key = crate::state::ToolInputKey {
             open_gen: self.open_gen.load(Ordering::SeqCst),
-            id: inst.id,
+            id: inst.id(),
             pending: pending.is_some(),
             prefix_sig: self.open_record_prefix_sig(rec, inst, pending),
         };

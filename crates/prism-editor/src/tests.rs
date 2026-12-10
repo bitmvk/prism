@@ -5,7 +5,7 @@ use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::ParamSpec;
 use prism_core::params::{Curve, RangeVal, WheelVal};
 use prism_core::util::hash_bytes;
-use prism_core::{Blend, Params};
+use prism_core::{Params};
 use rune::{App, Env, Runtime};
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
@@ -481,16 +481,7 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
         id: SourceId("panel-test".into()),
         content_hash: 0,
     });
-    rec.stack.push(StackEntry::Tool(Instance {
-        id,
-        tool: ToolId::new(tool),
-        tool_version: 1,
-        enabled: true,
-        params: Params::default(),
-        opacity: 1.0,
-        blend: Blend::default(),
-        name: None,
-    }));
+    rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(tool))));
     rec
 }
 

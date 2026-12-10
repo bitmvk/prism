@@ -97,7 +97,7 @@ pub(crate) fn on_canvas(
     lines: &LineLayer,
     hide_visuals: bool,
 ) -> Option<(El, El)> {
-    let id = inst.id;
+    let id = inst.id();
     let mut targets = Vec::new();
     collect_targets(specs, &inst.params, &mut targets);
     if targets.is_empty() {

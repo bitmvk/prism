@@ -27,7 +27,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .unwrap_or_else(|| panic!("no tool {id}"))
         .clone();
     let inst = rec.instance(&def);
-    let id = inst.id;
+    let id = inst.id();
     rec.stack.push(StackEntry::Tool(inst));
     id
 }

@@ -70,7 +70,7 @@ impl Blend {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Instance {
-    pub id: InstanceId,
+    pub(crate) id: InstanceId,
     pub tool: ToolId,
     pub tool_version: u32,
     pub enabled: bool,
@@ -82,6 +82,31 @@ pub struct Instance {
 }
 
 impl Instance {
+    pub fn id(&self) -> InstanceId {
+        self.id
+    }
+
+    pub fn with_params(&self, params: Params) -> Self {
+        Self {
+            params,
+            ..self.clone()
+        }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn for_test(id: InstanceId, tool: ToolId) -> Self {
+        Self {
+            id,
+            tool,
+            tool_version: 1,
+            enabled: true,
+            params: Params::default(),
+            opacity: 1.0,
+            blend: Blend::Normal,
+            name: None,
+        }
+    }
+
     pub fn is_identity(&self, def: &ToolDef) -> bool {
         let full_opacity_normal_blend = self.opacity == 1.0 && self.blend == Blend::Normal;
         full_opacity_normal_blend && def.reports_identity(&self.params)
@@ -122,7 +147,7 @@ pub struct Mask {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MaskStack {
-    pub id: InstanceId,
+    pub(crate) id: InstanceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub enabled: bool,
@@ -135,6 +160,35 @@ pub struct MaskStack {
 pub enum StackEntry {
     Tool(Instance),
     Masked(MaskStack),
+}
+
+impl MaskStack {
+    pub fn id(&self) -> InstanceId {
+        self.id
+    }
+
+    pub fn with_entries(&self, entries: Vec<StackEntry>) -> Self {
+        Self {
+            id: self.id,
+            name: self.name.clone(),
+            enabled: self.enabled,
+            mask: self.mask.clone(),
+            opacity: self.opacity,
+            entries,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn for_test(id: InstanceId, mask: Mask, entries: Vec<StackEntry>) -> Self {
+        Self {
+            id,
+            name: None,
+            enabled: true,
+            mask,
+            opacity: 1.0,
+            entries,
+        }
+    }
 }
 
 impl StackEntry {
@@ -159,6 +213,7 @@ pub struct EditRecord {
 
 impl Serialize for EditRecord {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.check_ids().map_err(serde::ser::Error::custom)?;
         #[derive(Serialize)]
         struct Saved<'a> {
             format_version: u32,
@@ -431,7 +486,15 @@ impl RenderKeys {
 
     fn add_instance(&mut self, i: &Instance) -> u64 {
         let key = i.render_key();
-        self.0.insert(i.id, key);
+        self.insert(i.id, key)
+    }
+
+    fn insert(&mut self, id: InstanceId, key: u64) -> u64 {
+        assert!(
+            self.0.insert(id, key).is_none(),
+            "instance id {} appears twice in one render plan",
+            id.number()
+        );
         key
     }
 
@@ -479,8 +542,7 @@ impl RenderKeys {
             mix((id, enabled, opacity).content_hash(), mask),
             self.entries(entries),
         );
-        self.0.insert(ms.id, key);
-        key
+        self.insert(ms.id, key)
     }
 }
 
@@ -512,7 +574,7 @@ pub(crate) fn entries_render_key(entries: &[StackEntry]) -> u64 {
 }
 
 #[cfg(test)]
-mod prefix_key_tests {
+mod render_keys_tests {
     use super::*;
 
     fn tool(id: u64) -> StackEntry {
@@ -547,6 +609,12 @@ mod prefix_key_tests {
             _ => ControlFlow::Continue(()),
         })
         .unwrap()
+    }
+
+    #[test]
+    #[should_panic(expected = "instance id 1 appears twice in one render plan")]
+    fn a_render_plan_refuses_an_instance_id_used_twice() {
+        RenderKeys::of_stack(&[tool(1), masked(2, vec![tool(1)])]);
     }
 
     #[test]

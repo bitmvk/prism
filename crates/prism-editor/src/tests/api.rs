@@ -12,7 +12,7 @@ fn exposure() -> ParamPath {
 fn history_steps_are_named_by_what_they_changed() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.pending.as_ref().expect("Tone opens pending").id;
+    let id = rt.state.pending.as_ref().expect("Tone opens pending").id();
     rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Quality::Final));
     settle(&mut rt, "Tone added", idle);
     rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Quality::Final));
@@ -37,22 +37,16 @@ fn history_steps_are_named_by_what_they_changed() {
         s.edit(Quality::Final, |rec| {
             let i = rec.stack.iter().position(|e| e.id() == second).unwrap();
             let entry = rec.stack.remove(i);
-            let id = rec.alloc_id();
-            rec.stack.push(StackEntry::Masked(MaskStack {
-                id,
-                name: None,
-                enabled: true,
-                mask: Default::default(),
-                opacity: 1.0,
-                entries: vec![entry],
-            }));
+            let mut ms = rec.mask_stack("", Default::default());
+            ms.entries = vec![entry];
+            rec.stack.push(StackEntry::Masked(ms));
         })
     });
     settle(&mut rt, "moved into a new mask", idle);
     let rec = rt.state.rec.as_ref().unwrap();
     let title = masks::mask_title(rec, mask);
     let new_title = match rec.stack.last() {
-        Some(StackEntry::Masked(m)) => masks::mask_title(rec, m.id),
+        Some(StackEntry::Masked(m)) => masks::mask_title(rec, m.id()),
         e => panic!("{e:?}"),
     };
     let h = api::history(&rt.state);
@@ -125,7 +119,7 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.pending.as_ref().unwrap().id;
+    let id = rt.state.pending.as_ref().unwrap().id();
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Quality::Final));
     settle(&mut rt, "brighter", idle);
     let b = api::photo_histogram(&rt.state).unwrap();

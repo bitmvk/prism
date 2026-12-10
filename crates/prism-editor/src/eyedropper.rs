@@ -646,7 +646,7 @@ fn loupe(sample: &Sample, working: &WorkingSpace) -> El {
 }
 
 pub(crate) fn scene(s: &mut State) {
-    let Some(id) = s.pending.as_ref().map(|p| p.id) else {
+    let Some(id) = s.pending.as_ref().map(|p| p.id()) else {
         return;
     };
     arm(s, id, Pick::Hook);

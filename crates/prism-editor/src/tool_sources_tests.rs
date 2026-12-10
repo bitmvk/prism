@@ -232,16 +232,7 @@ fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
         let id = rec.alloc_id();
         let mut params = prism_core::Params::default();
         params.set("amount", 60.0f32);
-        rec.stack.push(StackEntry::Tool(Instance {
-            id,
-            tool: ToolId::new(&tool),
-            tool_version: 1,
-            enabled: true,
-            params,
-            opacity: 1.0,
-            blend: Default::default(),
-            name: None,
-        }));
+        rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(&tool)).with_params(params)));
         s.render(Quality::Final);
     });
     rt.state.rec.as_ref().unwrap().stack.last().unwrap().id()

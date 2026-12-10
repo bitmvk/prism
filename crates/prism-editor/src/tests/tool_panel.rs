@@ -146,7 +146,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     let inst = rec.find(InstanceId::for_test(1)).unwrap();
     let ctl = Ctl {
         k: &k,
-        id: inst.id,
+        id: inst.id(),
         width: 330.0,
         scale: 1.0,
         track_h: widgets::SLIDER_TRACK_H,
@@ -224,16 +224,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         let params = points
             .iter()
             .fold(Params::default(), |p, (k, at)| p.with(k, *at));
-        rec.stack.push(StackEntry::Tool(Instance {
-            id,
-            tool: ToolId::new(tool),
-            tool_version: 1,
-            enabled: true,
-            params,
-            opacity: 1.0,
-            blend: Blend::default(),
-            name: None,
-        }));
+        rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)).with_params(params)));
     };
     put(
         a,
@@ -1311,7 +1302,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.0);
-    let id = rt.state.pending.as_ref().expect("tone opens pending").id;
+    let id = rt.state.pending.as_ref().expect("tone opens pending").id();
     assert!(instances(&rt.state).is_empty());
     for section in ["tone", "levels"] {
         assert!(
@@ -1388,7 +1379,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
     tap(&mut rt, "tool-builtin.presence");
     rt.frame(0.0);
-    let pid = rt.state.pending.as_ref().expect("presence opens pending").id;
+    let pid = rt.state.pending.as_ref().expect("presence opens pending").id();
     for k in [
         "presence.texture",
         "presence.clarity",

@@ -39,7 +39,7 @@ fn new_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> prism_core::edit::I
 
 fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     let inst = new_tool(eng, rec, id);
-    let id = inst.id;
+    let id = inst.id();
     rec.stack.push(StackEntry::Tool(inst));
     id
 }
@@ -161,7 +161,7 @@ fn main() {
             feather: 0.05,
         },
     );
-    let source_id = source.id;
+    let source_id = source.id();
     let mut inside = new_tool(&eng, &mut rec, "builtin.tone");
     set_exposure_params(&mut inside.params, 1.0);
     let mut ms = rec.mask_stack(
@@ -178,7 +178,7 @@ fn main() {
         },
     );
     ms.entries.push(StackEntry::Tool(inside));
-    let ms_id = ms.id;
+    let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
 
     let above = add_tool(&eng, &mut rec, "builtin.tone");

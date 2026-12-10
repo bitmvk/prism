@@ -96,7 +96,7 @@ pub fn record(s: &State) -> Option<&EditRecord> {
 }
 
 pub fn open_instance(s: &State) -> Option<InstanceId> {
-    s.pending.as_ref().map(|p| p.id).or(s.selected)
+    s.pending.as_ref().map(|p| p.id()).or(s.selected)
 }
 
 pub fn instance(s: &State, id: InstanceId) -> Option<&Instance> {

@@ -100,7 +100,7 @@ fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     let mut id = None;
     rt.state.edit(Quality::Final, |rec| {
         let inst = rec.instance(&def);
-        id = Some(inst.id);
+        id = Some(inst.id());
         rec.stack.push(StackEntry::Tool(inst));
     });
     id.unwrap()

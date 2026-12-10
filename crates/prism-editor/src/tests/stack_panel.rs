@@ -96,7 +96,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
 
     tap(&mut rt, "tool-builtin.tone");
     assert!(instances(&rt.state).is_empty());
-    let pending_id = rt.state.pending.as_ref().expect("pending exposure").id;
+    let pending_id = rt.state.pending.as_ref().expect("pending exposure").id();
     let exp_path = ParamPath::from("tone.exposure");
     rt.frame(0.0);
 
@@ -122,7 +122,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     );
 
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.pending.as_ref().expect("pending exposure").id;
+    let id = rt.state.pending.as_ref().expect("pending exposure").id();
     rt.frame(1.0);
     let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
     rt.pointer_down(sx, sy);
@@ -166,7 +166,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     );
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
-    let vig_id = rt.state.pending.as_ref().unwrap().id;
+    let vig_id = rt.state.pending.as_ref().unwrap().id();
     rt.update(|s, _| {
         set_param(
             s,
@@ -178,7 +178,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     });
     settle(&mut rt, "vignette promoted", idle);
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.color_grading")));
-    let cg_id = rt.state.pending.as_ref().unwrap().id;
+    let cg_id = rt.state.pending.as_ref().unwrap().id();
     rt.update(|s, _| {
         set_param(
             s,
@@ -270,7 +270,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
             .clone();
         let rec = rt.state.rec.as_mut().unwrap();
         let inst = rec.instance(&def);
-        let id = inst.id;
+        let id = inst.id();
         rec.stack.push(StackEntry::Tool(inst));
         id
     };
@@ -307,7 +307,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             }),
         ))
         .unwrap();
-    let raw_demosaic_id = rec.raw.as_ref().unwrap().demosaic.id;
+    let raw_demosaic_id = rec.raw.as_ref().unwrap().demosaic.id();
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
             rec,

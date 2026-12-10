@@ -300,7 +300,7 @@ pub(crate) const SUB_STACK_INDENT: f32 = 28.0;
 pub(crate) fn entry_label(eng: &Engine, rec: &EditRecord, entry: &StackEntry) -> String {
     match entry {
         StackEntry::Tool(inst) => instance_name(eng, rec, inst),
-        StackEntry::Masked(m) => masks::mask_title(rec, m.id),
+        StackEntry::Masked(m) => masks::mask_title(rec, m.id()),
     }
 }
 

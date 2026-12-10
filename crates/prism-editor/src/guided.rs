@@ -72,7 +72,7 @@ pub(crate) fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) 
 
 pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let t = tok::theme(true);
-    let id = inst.id;
+    let id = inst.id();
     let guides = pending_guides::shown(s, inst);
     let header = row()
         .key("guided-header")

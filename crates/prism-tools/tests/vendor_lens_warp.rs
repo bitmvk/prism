@@ -109,7 +109,7 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         let applied = |r: &prism_core::EditRecord| {
             let mut r = r.clone();
             let first = r.instance(&geometry);
-            let id = first.id;
+            let id = first.id();
             r.stack.push(StackEntry::Tool(first));
             eng.tool_ctx(&r, id).unwrap().lens_warp.is_some()
         };

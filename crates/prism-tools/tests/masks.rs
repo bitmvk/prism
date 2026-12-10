@@ -46,7 +46,7 @@ fn exposure(eng: &Engine, rec: &mut EditRecord) -> StackEntry {
 fn push_masked(eng: &Engine, rec: &mut EditRecord, layers: Vec<MaskLayer>) -> InstanceId {
     let exp = exposure(eng, rec);
     let ms = masked(rec, "m", layers, vec![exp]);
-    let id = ms.id;
+    let id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     id
 }
@@ -237,7 +237,7 @@ fn nested_masks_render_their_own_mask_on_the_stack_input() {
             vec![exp],
         )
     };
-    let inner_id = inner.id;
+    let inner_id = inner.id();
     let half = inst(&eng, &mut rec, "builtin.mask.linear", |p| {
         p.set("start", Pt::new(0.3, 0.3));
         p.set("end", Pt::new(0.5, 0.3));
@@ -249,7 +249,7 @@ fn nested_masks_render_their_own_mask_on_the_stack_input() {
         vec![layer(half, Combine::Add)],
         vec![first, StackEntry::Masked(inner)],
     );
-    let outer_id = outer.id;
+    let outer_id = outer.id();
     rec.stack.push(StackEntry::Masked(outer));
     push(&eng, &mut rec, "builtin.geometry", crop);
 
@@ -527,7 +527,7 @@ fn brush_record(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
     let mut rec = gray(eng, "brush", Size::new(256, 192), 0.25);
     push(eng, &mut rec, "builtin.geometry", crop);
     let brush = inst(eng, &mut rec, "builtin.mask.brush", |_| {});
-    let brush_id = brush.id;
+    let brush_id = brush.id();
     let l = ellipse(eng, &mut rec);
     let id = push_masked(eng, &mut rec, vec![layer(brush, Combine::Add)]);
     push_masked(eng, &mut rec, vec![l]);
@@ -802,7 +802,7 @@ impl<'a> Canvas<'a> {
     fn new(eng: &'a Engine, tool: &str, f: impl FnOnce(&mut Params)) -> Self {
         let mut rec = gray(eng, "handles", Size::new(W, H), 0.25);
         let source: Instance = inst(eng, &mut rec, tool, f);
-        let id = source.id;
+        let id = source.id();
         push_masked(eng, &mut rec, vec![layer(source, Combine::Add)]);
         Self { eng, rec, id }
     }
@@ -963,7 +963,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let color = inst(&eng, &mut rec, "builtin.mask.color", |p| {
         p.set("tolerance", 2.0f32)
     });
-    let color_id = color.id;
+    let color_id = color.id();
     let id = push_masked(&eng, &mut rec, vec![layer(color, Combine::Add)]);
     let at = (30 * W + 20) as usize;
     let s = eng.probe(&rec, ProbePoint::Before(id), pick).unwrap().rgba;

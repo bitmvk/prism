@@ -70,18 +70,18 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
         .center_y();
     match v.mask.and_then(|id| rec.find_mask_stack(id)) {
         Some(sel) => {
-            let holder = mask_path(&rec.stack, sel.id)
+            let holder = mask_path(&rec.stack, sel.id())
                 .first()
                 .map(|&i| rec.stack[i].id());
             let mut items = Vec::new();
             for m in top_masks(rec) {
-                if m.id == sel.id {
-                    items.push(current_item(s, eng, m, name_of(m.id), items.len()));
+                if m.id() == sel.id() {
+                    items.push(current_item(s, eng, m, name_of(m.id()), items.len()));
                     continue;
                 }
-                items.push(thumb(s, eng, m, name_of(m.id)));
-                if holder == Some(m.id) {
-                    items.push(current_item(s, eng, sel, name_of(sel.id), items.len()));
+                items.push(thumb(s, eng, m, name_of(m.id())));
+                if holder == Some(m.id()) {
+                    items.push(current_item(s, eng, sel, name_of(sel.id()), items.len()));
                 }
             }
             let list = row()
@@ -166,13 +166,13 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
 
 fn mask_icon(s: &State, eng: &Engine, m: &MaskStack, size: f32) -> El {
     let dot = el()
-        .key(format!("mask-dot-{}", m.id.number()))
+        .key(format!("mask-dot-{}", m.id().number()))
         .absolute(size - 5.0, 0.0)
         .size(8.0, 8.0)
         .radius(4.0)
-        .fill(mask_colour(m.id))
+        .fill(mask_colour(m.id()))
         .a11y_hidden();
-    el().key(format!("mask-thumb-icon-{}", m.id.number()))
+    el().key(format!("mask-thumb-icon-{}", m.id().number()))
         .size(size, size)
         .a11y_hidden()
         .child(icon(s, &first_icon(eng, m), size))
@@ -183,7 +183,7 @@ fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let hidden = if m.enabled { "" } else { ", hidden" };
-    let id = m.id;
+    let id = m.id();
     let lit = covers_tools(s);
     let body = row()
         .key(CURRENT)
@@ -254,7 +254,7 @@ fn reveal_current(s: &mut State, id: InstanceId, index: usize, at: [f32; 4], tx:
 
 fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
     let t = tok::theme(true);
-    let id = m.id;
+    let id = m.id();
     let hidden = if m.enabled { "" } else { ", hidden" };
     el().key(format!("mask-thumb-{}", id.number()))
         .size(THUMB, THUMB)
@@ -280,7 +280,7 @@ pub(crate) fn bottom_bar(s: &State, row_: Option<El>, bottom: f32) -> El {
 
 fn layers_header(s: &State, m: &MaskStack) -> El {
     let t = tok::theme(true);
-    let mask = m.id;
+    let mask = m.id();
     let button = |key: &str, ic: &str, label: &str, on: bool| {
         col()
             .key(key.to_string())
@@ -362,7 +362,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
     let (Some(eng), Some(rec)) = (s.engine.as_ref(), s.rec.as_ref()) else {
         return PanelParts::body(col());
     };
-    let Some(m) = current(s).filter(|m| m.id == id) else {
+    let Some(m) = current(s).filter(|m| m.id() == id) else {
         return PanelParts::body(col());
     };
     let t = tok::theme(true);
@@ -373,7 +373,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         .w_full()
         .gap(STACK_ROW_GAP);
     for (i, l) in m.mask.layers.iter().enumerate() {
-        let id = l.source.id;
+        let id = l.source.id();
         let skipped = crate::tool_sources_ui::skipped_name(s, eng, &l.source);
         let missing = skipped.is_some();
         let name = skipped.unwrap_or_else(|| instance_name(eng, rec, &l.source));
@@ -456,7 +456,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         )
         .on_press(|s: &mut State| open_picker(s, Picker::Join));
     let room =
-        crate::panel_height(s, PanelView::MaskLayers(m.id)) - LAYERS_HEADER_H - crate::PANEL_PAD_B;
+        crate::panel_height(s, PanelView::MaskLayers(m.id())) - LAYERS_HEADER_H - crate::PANEL_PAD_B;
     PanelParts::new(
         layers_header(s, m),
         col()
@@ -548,7 +548,7 @@ fn pins(s: &State, lay: &StageLayout) -> El {
     let selected = s.masks.open_mask();
     let names = shown_names(rec, None);
     for m in top_masks(rec) {
-        let id = m.id;
+        let id = m.id();
         let Some(at) = pin_at(s, id) else { continue };
         let name = names
             .iter()
@@ -654,7 +654,7 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
 
 fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
     let r = brush_radius_pt(&l.source.params, &lay.baked, lay.size, lay.aspect);
-    let id = l.source.id;
+    let id = l.source.id();
     let adjusting = [
         Field::from("size"),
         Field::from("feather"),
@@ -835,7 +835,7 @@ fn combine_control(
 }
 
 fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
-    let id = l.source.id;
+    let id = l.source.id();
     let label = format!("Invert {name}");
     switch_button(
         s,
@@ -856,7 +856,7 @@ pub(crate) fn layer_panel(
     width: f32,
     scale: f32,
 ) -> PanelParts {
-    let Some((m, l, def)) = current_layer(s).filter(|(_, l, _)| l.source.id == id) else {
+    let Some((m, l, def)) = current_layer(s).filter(|(_, l, _)| l.source.id() == id) else {
         return PanelParts::body(col());
     };
     let first = is_first(m, id);
@@ -947,7 +947,7 @@ const HINT_H: f32 = 20.0;
 
 fn is_first(m: &MaskStack, id: InstanceId) -> bool {
     let layers = &m.mask.layers;
-    let at = layers.iter().position(|l| l.source.id == id);
+    let at = layers.iter().position(|l| l.source.id() == id);
     at.is_some_and(|i| is_first_enabled_layer(layers, i))
 }
 
@@ -968,7 +968,7 @@ fn layer_specs(def: &ToolDef) -> Vec<&ParamSpec> {
 
 pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate::Rows> {
     use crate::Rows;
-    let (m, _, def) = current_layer(s).filter(|(_, l, _)| l.source.id == id)?;
+    let (m, _, def) = current_layer(s).filter(|(_, l, _)| l.source.id() == id)?;
     let head = crate::SEGMENTED_H
         + if is_first(m, id) { HINT_H } else { 0.0 }
         + if def.id.0 == crate::ai_masks::SUBJECT {
@@ -990,7 +990,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     let t = tok::theme(true);
     let title = match picker {
         Picker::Create => "New mask".to_string(),
-        Picker::Join => format!("Add to {}", mask_title(rec, current(s)?.id)),
+        Picker::Join => format!("Add to {}", mask_title(rec, current(s)?.id())),
     };
     const GAP: f32 = 4.0;
     const PER_ROW: usize = 4;

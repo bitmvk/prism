@@ -322,7 +322,7 @@ fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
     set(&mut manual, "scale_manual", ParamValue::Bool(true));
     set(&mut manual, "constrain", ParamValue::Bool(true));
     let auto = rec.instance(&geometry);
-    let ids = (manual.id, auto.id);
+    let ids = (manual.id(), auto.id());
     rec.stack.push(StackEntry::Tool(manual));
     rec.stack.push(StackEntry::Tool(auto));
     (rec, ids.0, ids.1)
@@ -599,7 +599,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         "{:?}",
         texts(&rt)
     );
-    let inst = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().tools[0].id;
+    let inst = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().tools[0].id();
     let value = eng
         .frame_probe_value(rt.state.rec.as_ref().unwrap(), inst)
         .unwrap()
@@ -613,7 +613,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         s.set_engine(fresh.clone());
     });
     let raw = rec.raw.as_ref().unwrap();
-    let ctx = fresh.tool_ctx(&rec, raw.tools[0].id).unwrap();
+    let ctx = fresh.tool_ctx(&rec, raw.tools[0].id()).unwrap();
     let def = fresh.registry().tool(&raw.tools[0].tool).unwrap();
     let status = def.callbacks.status.as_ref().unwrap();
     assert_eq!(
@@ -652,7 +652,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         .unwrap()
         .clone();
     let touched = rec.instance(&geometry);
-    let touched_id = touched.id;
+    let touched_id = touched.id();
     rec.stack.push(StackEntry::Tool(touched));
     let v5 = |rec: &mut EditRecord, id: InstanceId, fields: &[(&str, ParamValue)]| {
         let i = rec.find_mut(id).unwrap();

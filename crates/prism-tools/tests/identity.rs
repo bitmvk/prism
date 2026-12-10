@@ -317,7 +317,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
         p.set("feather", 10.0f32)
     });
     let exposure = inst(&eng, &mut rec, "builtin.tone", |_| {});
-    let exposure_id = exposure.id;
+    let exposure_id = exposure.id();
     let mut ms = masked(
         &mut rec,
         "noop",

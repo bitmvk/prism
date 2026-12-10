@@ -655,7 +655,7 @@ pub(crate) fn panel_view(s: &State) -> PanelView {
     if let Some(p) = &s.pending
         && rec.is_some()
     {
-        return PanelView::Tool(p.id);
+        return PanelView::Tool(p.id());
     }
     if let Some(id) = s.selected
         && rec.is_some_and(|r| r.find(id).is_some())

@@ -296,16 +296,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     assert_eq!(panel_view(&s), PanelView::Hidden);
     let rec = s.rec.as_mut().unwrap();
     rec.raw = Some(prism_core::edit::RawBlock {
-        demosaic: Instance {
-            id: InstanceId::for_test(8),
-            tool: ToolId::new("builtin.demosaic.bilinear"),
-            tool_version: 1,
-            enabled: true,
-            params: Params::default(),
-            opacity: 1.0,
-            blend: Blend::default(),
-            name: None,
-        },
+        demosaic: Instance::for_test(InstanceId::for_test(8), ToolId::new("builtin.demosaic.bilinear")),
         tools: Vec::new(),
     });
     assert_eq!(panel_view(&s), PanelView::Raw);
@@ -583,7 +574,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
 
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
-    let id = rt.state.pending.as_ref().expect("pending Tone").id;
+    let id = rt.state.pending.as_ref().expect("pending Tone").id();
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
     let field = rt.state.value_entry.clone().expect("dialog open");
     assert_eq!(field.label, "Exposure");
@@ -657,7 +648,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
     rt.frame(0.5);
-    let wb = rt.state.pending.as_ref().expect("pending White Balance").id;
+    let wb = rt.state.pending.as_ref().expect("pending White Balance").id();
     let temp = ParamPath::from("temperature");
     tap(&mut rt, &format!("{}-value", param_key(wb, &temp)));
     assert_eq!(rt.state.value_text.text, "6500");

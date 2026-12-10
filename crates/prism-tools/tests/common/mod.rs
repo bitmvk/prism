@@ -130,7 +130,7 @@ pub fn push(
     f: impl FnOnce(&mut Params),
 ) -> InstanceId {
     let i = inst(eng, rec, tool, f);
-    let id = i.id;
+    let id = i.id();
     rec.stack.push(StackEntry::Tool(i));
     id
 }

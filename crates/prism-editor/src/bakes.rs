@@ -88,7 +88,7 @@ impl Bakes {
         }
         let sig = signature(def, inst);
         let stale = refs.into_iter().any(|r| {
-            (self.baked_for.get(&(inst.id, r.clone()))).is_some_and(|sigs| !sigs.contains(&sig))
+            (self.baked_for.get(&(inst.id(), r.clone()))).is_some_and(|sigs| !sigs.contains(&sig))
         });
         if stale {
             Freshness::Stale
@@ -174,7 +174,7 @@ fn bake_job_key(id: InstanceId) -> String {
 }
 
 fn bake_now(s: &mut State, id: InstanceId) {
-    if let Some(inst) = s.pending.clone().filter(|p| p.id == id) {
+    if let Some(inst) = s.pending.clone().filter(|p| p.id() == id) {
         let place = crate::stack::place(s);
         s.promote_pending(id);
         s.edit(Quality::Final, |rec| place.insert(rec, inst));
@@ -351,7 +351,7 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
             let def = eng.registry().tool(&inst.tool)?;
             let stale = def.bake_mode() == Some(BakeMode::Auto)
                 && s.bakes.freshness(def, inst) != Freshness::Current;
-            stale.then(|| (inst.id, signature(def, inst), timing_key(def)))
+            stale.then(|| (inst.id(), signature(def, inst), timing_key(def)))
         })
         .collect();
     s.bakes.due.retain(|id, _| wanted.iter().any(|w| w.0 == *id));

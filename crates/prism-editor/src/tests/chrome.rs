@@ -11,13 +11,13 @@ fn the_panel_appears_and_disappears_from_real_taps() {
         .pending
         .as_ref()
         .expect("exposure opened pending")
-        .id;
+        .id();
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     tap(&mut rt, &format!("reset-{}", id.number()));
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
     tap(&mut rt, "tool-builtin.tone");
-    let reopened = rt.state.pending.as_ref().expect("tone pending again").id;
+    let reopened = rt.state.pending.as_ref().expect("tone pending again").id();
     assert_eq!(panel_view(&rt.state), PanelView::Tool(reopened));
     close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");

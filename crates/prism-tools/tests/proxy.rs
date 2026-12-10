@@ -274,7 +274,7 @@ fn cropped_50mp_preview_reuses_one_proxy() {
     );
 
     let exposure = match &rec.stack[0] {
-        StackEntry::Tool(i) => i.id,
+        StackEntry::Tool(i) => i.id(),
         StackEntry::Masked(_) => unreachable!(),
     };
     set_field(
@@ -686,7 +686,7 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
     assert_eq!(after_binned, 1);
 
     let exp_id = match &rec.stack[0] {
-        StackEntry::Tool(i) => i.id,
+        StackEntry::Tool(i) => i.id(),
         StackEntry::Masked(_) => unreachable!(),
     };
     set_field(
@@ -717,10 +717,10 @@ fn rebuilt_raw_block_reuses_the_proxy_as_its_key_ignores_instance_ids() {
     eng.render_pixels(&rec, req).unwrap();
     let builds = eng.debug_stats().proxy_builds;
 
-    let before = rec.raw.as_ref().unwrap().demosaic.id;
+    let before = rec.raw.as_ref().unwrap().demosaic.id();
     eng.set_demosaic(&mut rec, &demosaic).unwrap();
     assert_ne!(
-        rec.raw.as_ref().unwrap().demosaic.id,
+        rec.raw.as_ref().unwrap().demosaic.id(),
         before,
         "a fresh instance"
     );
@@ -748,7 +748,7 @@ fn crop_commit_timing_50mp() {
         eng.render_pixels_native(&rec, req).unwrap();
         let before = eng.debug_stats().proxy_builds;
         let geom = match &rec.stack[1] {
-            StackEntry::Tool(i) => i.id,
+            StackEntry::Tool(i) => i.id(),
             StackEntry::Masked(_) => unreachable!(),
         };
         let (w, h) = (8192.0f32, 6144.0f32);
@@ -810,7 +810,7 @@ fn proxy_peak_bytes_50mp() {
 
     peak = 0;
     let geom = match &rec.stack[1] {
-        StackEntry::Tool(i) => i.id,
+        StackEntry::Tool(i) => i.id(),
         StackEntry::Masked(_) => unreachable!(),
     };
     let (w, h) = (8192.0f32, 6144.0f32);

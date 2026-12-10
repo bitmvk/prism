@@ -13,18 +13,9 @@ fn nested_bool_params_toggle_on_and_off() {
             .into_iter()
             .collect(),
     );
-    rec.stack.push(StackEntry::Tool(Instance {
-        id,
-        tool: ToolId::new("test.bands"),
-        tool_version: 1,
-        enabled: true,
-        params: Params::default()
+    rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new("test.bands")).with_params(Params::default()
             .with("bands", ParamValue::List(vec![band]))
-            .with("horizontal", ParamValue::Bool(false)),
-        opacity: 1.0,
-        blend: Blend::default(),
-        name: None,
-    }));
+            .with("horizontal", ParamValue::Bool(false)))));
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
         label: key.into(),

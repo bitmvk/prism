@@ -329,7 +329,7 @@ fn default_mask_names_are_unique_across_nested_masks() {
     let inner = rec.mask_stack("", Mask::default());
     let named = rec.mask_stack("Mask 2", Mask::default());
     let after = rec.mask_stack("", Mask::default());
-    let ids = (outer.id, inner.id, named.id, after.id);
+    let ids = (outer.id(), inner.id(), named.id(), after.id());
     outer.entries.push(StackEntry::Masked(inner));
     rec.stack.push(StackEntry::Masked(outer));
     rec.stack.push(StackEntry::Masked(named));

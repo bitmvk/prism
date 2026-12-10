@@ -54,11 +54,11 @@ fn add_subject(
         p.set("model", ParamValue::Text("test.threshold".into()));
         f(p);
     });
-    let src_id = src.id;
+    let src_id = src.id();
     let mut l = layer(src, Combine::Add);
     l.invert = invert;
     let ms = masked(rec, "subject", vec![l], vec![]);
-    let id = ms.id;
+    let id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     (id, src_id)
 }

@@ -408,7 +408,7 @@ fn range_mask_export_matches_the_proxy_preview() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(darken)],
     );
-    let ms_id = ms.id;
+    let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
 
     let (size, preview, _) = eng

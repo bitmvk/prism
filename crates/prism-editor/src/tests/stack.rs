@@ -13,7 +13,7 @@ fn tapping_icons_adds_selects_and_edits() {
     assert!(instances(&rt.state).is_empty());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.pending.as_ref().expect("pending again").id;
+    let id = rt.state.pending.as_ref().expect("pending again").id();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     rt.update(|s, _| {
         set_param(
@@ -102,7 +102,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
 fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
     tool_instances(&s.rec.as_ref().unwrap().stack, &ToolId::new(tool))
         .into_iter()
-        .map(|(_, i)| i.id)
+        .map(|(_, i)| i.id())
         .collect()
 }
 
@@ -163,7 +163,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
         "tool bar opens a pending instance"
     );
     assert!(tool_ids(&rt.state, "builtin.vignette").is_empty());
-    let pending = rt.state.pending.as_ref().unwrap().id;
+    let pending = rt.state.pending.as_ref().unwrap().id();
     tap(&mut rt, &format!("add-instance-{}", pending.number()));
     settle(&mut rt, "vignette added", idle);
     assert!(rt.state.pending.is_none());
@@ -224,7 +224,7 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     let pending = rt.state.pending.as_ref().expect("a fresh pending Tone");
     assert_eq!(pending.tool, tone);
     assert!(!rt.state.instance_menu);
-    assert_eq!(panel_view(&rt.state), PanelView::Tool(pending.id));
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(pending.id()));
     rt.frame(0.0);
     assert!(
         rt.find("instance-dropdown-builtin.tone").is_none(),

@@ -250,9 +250,9 @@ fn take_step(s: &mut State, dir: Dir) {
 }
 
 fn restore(s: &mut State, step: Step) {
-    let open = s.pending.as_ref().map(|p| p.id).or(s.selected);
+    let open = s.pending.as_ref().map(|p| p.id()).or(s.selected);
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool.clone()));
-    let pending = s.pending.as_ref().map(|p| p.id);
+    let pending = s.pending.as_ref().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
     let Some(rec) = &mut s.rec else { return };
@@ -276,12 +276,12 @@ fn restore(s: &mut State, step: Step) {
     {
         let replaced = selected.expect("a selected id that is now missing");
         open_tool(s, &tool);
-        if let Some(pending) = s.pending.as_ref().map(|p| p.id) {
+        if let Some(pending) = s.pending.as_ref().map(|p| p.id()) {
             s.history.remember_pending_stand_in(pending, replaced);
         }
     }
     if let (Some(id), selected) = guided
-        && s.pending.as_ref().map(|p| p.id).or(s.selected) == Some(id)
+        && s.pending.as_ref().map(|p| p.id()).or(s.selected) == Some(id)
         && s.find_instance(id).is_some()
     {
         s.guided_open = Some(id);
@@ -353,7 +353,7 @@ fn items(rec: &EditRecord) -> Vec<(InstanceId, Item<'_>)> {
         let (parent, index) = match slot {
             None => (Parent::Raw, raw_index.next().expect("an unbounded range")),
             Some(slot) => (
-                slot.group().map_or(Parent::Stack, |g| Parent::Mask(g.id)),
+                slot.group().map_or(Parent::Stack, |g| Parent::Mask(g.id())),
                 slot.index(),
             ),
         };
@@ -375,7 +375,7 @@ fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
     let find = |list: &[(InstanceId, Item<'_>)], id| list.iter().position(|(i, _)| *i == id);
     let name = |rec: &EditRecord, it: &Item<'_>| match (it.tool, it.mask) {
         (Some(i), _) => crate::instance_name(eng, rec, i),
-        (_, Some(m)) => masks::mask_title(rec, m.id),
+        (_, Some(m)) => masks::mask_title(rec, m.id()),
         _ => String::new(),
     };
     for (id, b) in &old {
@@ -403,10 +403,10 @@ fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
         match (b.tool, a.tool, b.mask, a.mask) {
             (Some(x), Some(y), ..) if x != y => return instance_label(eng, after, x, y),
             (.., Some(x), Some(y)) if x.mask != y.mask || x.opacity != y.opacity => {
-                return format!("Edit {}", masks::mask_title(after, y.id));
+                return format!("Edit {}", masks::mask_title(after, y.id()));
             }
             (.., Some(x), Some(y)) if x.name != y.name => {
-                return format!("Rename {}", masks::mask_title(after, y.id));
+                return format!("Rename {}", masks::mask_title(after, y.id()));
             }
             _ => {}
         }

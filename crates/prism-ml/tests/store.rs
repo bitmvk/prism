@@ -243,7 +243,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     let mut src = rec.instance(&def);
     src.params
         .set("model", ParamValue::Text("test.brightness".into()));
-    let src_id = src.id;
+    let src_id = src.id();
     let ms = rec.mask_stack(
         "",
         Mask {
@@ -257,7 +257,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
             invert: false,
         },
     );
-    let ms_id = ms.id;
+    let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     let blobs = eng.bake(&rec, src_id, Default::default()).unwrap();
     assert!(rec.set_baked(&def, src_id, blobs).unwrap());

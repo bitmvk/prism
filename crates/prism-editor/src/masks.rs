@@ -125,11 +125,11 @@ impl LayerChange {
     fn apply(self, layers: &mut Vec<MaskLayer>) {
         match self {
             LayerChange::Toggle(id) => {
-                if let Some(l) = layers.iter_mut().find(|l| l.source.id == id) {
+                if let Some(l) = layers.iter_mut().find(|l| l.source.id() == id) {
                     l.source.enabled = !l.source.enabled;
                 }
             }
-            LayerChange::Delete(id) => layers.retain(|l| l.source.id != id),
+            LayerChange::Delete(id) => layers.retain(|l| l.source.id() != id),
             LayerChange::Move { from, to } => {
                 if from < layers.len() && to < layers.len() {
                     let l = layers.remove(from);
@@ -344,7 +344,7 @@ impl Masks {
 
 pub(crate) fn layer(rec: &EditRecord, id: InstanceId) -> Option<(&MaskStack, &MaskLayer)> {
     let m = rec.mask_holding(id)?;
-    let l = m.mask.layers.iter().find(|l| l.source.id == id)?;
+    let l = m.mask.layers.iter().find(|l| l.source.id() == id)?;
     Some((m, l))
 }
 
@@ -386,7 +386,7 @@ fn is_first_enabled_layer(layers: &[MaskLayer], i: usize) -> bool {
 
 fn edit_layer(s: &mut State, id: InstanceId, quality: Quality, f: impl FnOnce(&mut MaskLayer)) {
     edit_mask(s, quality, |m| {
-        if let Some(l) = m.mask.layers.iter_mut().find(|l| l.source.id == id) {
+        if let Some(l) = m.mask.layers.iter_mut().find(|l| l.source.id() == id) {
             f(l);
         }
     });
@@ -417,11 +417,11 @@ fn layer_that_would_turn_add(s: &State, change: LayerChange) -> Option<String> {
         .layers
         .iter()
         .find(|l| l.source.enabled)
-        .map(|l| l.source.id);
+        .map(|l| l.source.id());
     let mut layers = m.mask.layers.clone();
     change.apply(&mut layers);
     let after = layers.iter().find(|l| l.source.enabled)?;
-    (after.combine != Combine::Add && Some(after.source.id) != before)
+    (after.combine != Combine::Add && Some(after.source.id()) != before)
         .then(|| instance_name(eng, rec, &after.source))
 }
 
@@ -435,8 +435,8 @@ fn apply_change(s: &mut State, change: LayerChange) {
         select_mask(s, mask);
     }
     match current(s) {
-        Some(m) if m.mask.layers.iter().all(|l| l.source.id == id) => {
-            delete_mask(s, m.id);
+        Some(m) if m.mask.layers.iter().all(|l| l.source.id() == id) => {
+            delete_mask(s, m.id());
             s.show_toast("Last layer deleted \u{2014} mask removed", ToastKind::Info);
         }
         _ => edit_mask(s, Quality::Final, |m| change.apply(&mut m.mask.layers)),
@@ -464,7 +464,7 @@ fn shown_names(rec: &EditRecord, plain: Option<InstanceId>) -> Vec<(InstanceId, 
     let own = |m: &MaskStack| {
         m.name
             .as_deref()
-            .filter(|n| !n.trim().is_empty() && Some(m.id) != plain)
+            .filter(|n| !n.trim().is_empty() && Some(m.id()) != plain)
             .map(str::to_string)
     };
     let masks = all_masks(rec);
@@ -482,7 +482,7 @@ fn shown_names(rec: &EditRecord, plain: Option<InstanceId>) -> Vec<(InstanceId, 
                 taken.insert(n.clone());
                 n
             });
-            (m.id, name)
+            (m.id(), name)
         })
         .collect()
 }
@@ -539,7 +539,7 @@ pub(crate) fn create_mask_with(
         let mut m = rec.mask_stack("", Mask::default());
         let mut l = new_layer(rec, &def, Combine::Add);
         init(&def, &mut l);
-        added = Some((m.id, l.source.id));
+        added = Some((m.id(), l.source.id()));
         m.mask.layers.push(l);
         rec.stack.insert(idx, StackEntry::Masked(m));
     });
@@ -564,14 +564,14 @@ fn add_layer_with(
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
     };
-    let Some(mask) = current(s).map(|m| m.id) else {
+    let Some(mask) = current(s).map(|m| m.id()) else {
         return;
     };
     let mut added = None;
     s.edit(Quality::Final, |rec| {
         let mut layer = new_layer(rec, &def, combine);
         init(&def, &mut layer);
-        added = Some(layer.source.id);
+        added = Some(layer.source.id());
         if let Some(m) = rec.find_mask_stack_mut(mask) {
             m.mask.layers.push(layer);
             make_first_enabled_layer_add(m);
@@ -672,7 +672,7 @@ fn delete_mask(s: &mut State, id: InstanceId) {
         let next = s
             .rec
             .as_ref()
-            .and_then(|r| top_masks(r).last().map(|m| m.id));
+            .and_then(|r| top_masks(r).last().map(|m| m.id()));
         select_mask(s, next);
     }
 }
@@ -690,7 +690,7 @@ fn duplicate_mask(s: &mut State, id: InstanceId) {
             let base = name.split(" copy").next().unwrap_or_default();
             m.name = Some(mask_name(rec, &format!("{base} copy")));
         }
-        copied = Some(m.id);
+        copied = Some(m.id());
         rec.stack.insert(at + 1, StackEntry::Masked(m));
     });
     if copied.is_some() {
@@ -726,7 +726,7 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
     let mask = mask.or_else(|| {
         s.rec
             .as_ref()
-            .and_then(|r| top_masks(r).last().map(|m| m.id))
+            .and_then(|r| top_masks(r).last().map(|m| m.id()))
     });
     select_mask(s, mask);
 }
@@ -989,7 +989,7 @@ pub(crate) fn restored(s: &mut State) {
     let (mask, open) = (v.mask, s.masks.open_layer());
     let Some(rec) = &s.rec else { return };
     if mask.is_none_or(|m| rec.find_mask_stack(m).is_none()) {
-        let next = top_masks(rec).last().map(|m| m.id);
+        let next = top_masks(rec).last().map(|m| m.id());
         select_mask(s, next);
     } else if open.is_some_and(|id| layer(rec, id).is_none()) {
         select_mask(s, mask);
@@ -1026,9 +1026,9 @@ pub(crate) fn panel_view(s: &State) -> Option<PanelView> {
             if v.feather
                 && let Some(f) = feather_of(m)
             {
-                return Some(PanelView::MaskFeather(f.id));
+                return Some(PanelView::MaskFeather(f.id()));
             }
-            v.layers.then_some(PanelView::MaskLayers(m.id))
+            v.layers.then_some(PanelView::MaskLayers(m.id()))
         }
     }
 }
@@ -1069,7 +1069,7 @@ fn overlay_mask(s: &State) -> Option<InstanceId> {
     let v = s.masks.view.as_ref()?;
     let on = v.overlay_pinned() || v.flash != Flash::Off;
     let id = v.mask.filter(|_| on)?;
-    s.rec.as_ref()?.find_mask_stack(id).map(|m| m.id)
+    s.rec.as_ref()?.find_mask_stack(id).map(|m| m.id())
 }
 
 fn overlay_on(s: &State) -> bool {
@@ -1253,7 +1253,7 @@ const PICK_PREVIEW_LONG_EDGE_PX: f32 = QUICK_LONG_EDGE;
 
 pub(crate) fn preview_mask(s: &State, id: InstanceId) -> Option<InstanceId> {
     let (m, l) = layer(s.rec.as_ref()?, id)?;
-    (l.source.enabled && s.masks.open_mask() == Some(m.id)).then_some(m.id)
+    (l.source.enabled && s.masks.open_mask() == Some(m.id())).then_some(m.id())
 }
 
 pub(crate) fn overlay_follows(s: &State) -> bool {
@@ -1388,7 +1388,7 @@ fn reads_pixels(eng: &Engine, m: &MaskStack) -> bool {
 
 fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, open_gen: u64) -> PinKey {
     PinKey {
-        mask: m.id,
+        mask: m.id(),
         content: mask_content(eng, rec, m),
         open_gen,
     }
@@ -1403,13 +1403,13 @@ fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
         })
         .collect();
     let pixels_before = reads_pixels(eng, m)
-        .then(|| rec.stack.iter().take_while(|e| e.id() != m.id).collect::<Vec<_>>());
-    (&m.mask, mask_path(&rec.stack, m.id), geometry, &rec.raw, pixels_before).content_hash()
+        .then(|| rec.stack.iter().take_while(|e| e.id() != m.id()).collect::<Vec<_>>());
+    (&m.mask, mask_path(&rec.stack, m.id()), geometry, &rec.raw, pixels_before).content_hash()
 }
 
 fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
     let found = walk_entries(entries, |n, slot| match n {
-        Node::Mask(m) if m.id == id => {
+        Node::Mask(m) if m.id() == id => {
             let mut path: Vec<usize> = slot.levels().map(|l| l.index()).collect();
             path.reverse();
             ControlFlow::Break(path)
@@ -1485,7 +1485,7 @@ fn poll_pins(s: &mut State) -> bool {
         if s.masks.pins.get(&key.mask).is_some_and(|p| p.key == key) {
             continue;
         }
-        let Some(m) = top_masks(rec).find(|m| m.id == key.mask) else {
+        let Some(m) = top_masks(rec).find(|m| m.id() == key.mask) else {
             continue;
         };
         match pin_source(&eng, m) {
@@ -1582,8 +1582,8 @@ impl Mapping {
         let holds = |e: &StackEntry| match (e, pending) {
             (_, Some(Place::Stack)) => false,
             (e, Some(Place::Mask(id))) => e.id() == id,
-            (StackEntry::Tool(i), None) => i.id == inst.id,
-            (StackEntry::Masked(_), None) => e.holds(inst.id),
+            (StackEntry::Tool(i), None) => i.id() == inst.id(),
+            (StackEntry::Masked(_), None) => e.holds(inst.id()),
         };
         let at = match pending {
             Some(Place::Stack) => Place::Stack.insert_index(rec),
@@ -1597,12 +1597,13 @@ impl Mapping {
         for key in strokes_keys {
             stand_in.params.strokes_mut(&key).expect("collected as strokes").clear();
         }
-        let stand_in = match layer(rec, inst.id) {
-            Some((m, _)) => StackEntry::Masked(MaskStack {
-                id: m.id,
-                name: None,
-                enabled: true,
-                mask: Mask {
+        let stand_in = match layer(rec, inst.id()) {
+            Some((m, _)) => {
+                let mut alone = m.with_entries(Vec::new());
+                alone.name = None;
+                alone.enabled = true;
+                alone.opacity = 1.0;
+                alone.mask = Mask {
                     layers: vec![MaskLayer {
                         source: stand_in,
                         combine: Combine::Add,
@@ -1610,10 +1611,9 @@ impl Mapping {
                         invert: false,
                     }],
                     ..Mask::default()
-                },
-                opacity: 1.0,
-                entries: Vec::new(),
-            }),
+                };
+                StackEntry::Masked(alone)
+            }
             None => StackEntry::Tool(stand_in),
         };
         let geometry = |entries: &[StackEntry]| -> Vec<StackEntry> {
@@ -1635,7 +1635,7 @@ impl Mapping {
         let px = eng.render_size(&map, RenderRequest::full(1.0)).ok()?;
         Some(Self {
             rec: map,
-            id: inst.id,
+            id: inst.id(),
             frame_pt: Rect::from_size(px.w as f32 / long, px.h as f32 / long),
         })
     }
@@ -2114,7 +2114,7 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
     select_mask(s, Some(mask));
     if let Some(id) = current(s)
         .and_then(|m| m.mask.layers.first())
-        .map(|l| l.source.id)
+        .map(|l| l.source.id())
     {
         select_layer(s, id);
     }
@@ -2193,13 +2193,13 @@ pub(crate) fn scene_overlay(s: &mut State) {
             None => None,
             Some(PinSource::Handles(inst)) => handles_centre(&eng, &rec, inst),
             Some(PinSource::Centroid) => {
-                render_overlay(&eng, &rec, m.id, PIN_RENDER_LONG_EDGE_PX, PIN_RENDER_LONG_EDGE_PX, false)
+                render_overlay(&eng, &rec, m.id(), PIN_RENDER_LONG_EDGE_PX, PIN_RENDER_LONG_EDGE_PX, false)
                     .ok()
                     .and_then(|img| centroid(img.w, img.h, &img.rgba))
             }
         };
         let key = pin_key(&eng, &rec, m, open_gen);
-        s.masks.pins.insert(m.id, Pin { key, at });
+        s.masks.pins.insert(m.id(), Pin { key, at });
     }
 }
 

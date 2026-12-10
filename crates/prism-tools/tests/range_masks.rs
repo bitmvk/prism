@@ -101,7 +101,7 @@ fn push_range(eng: &Engine, rec: &mut EditRecord, layers: Vec<MaskLayer>) -> Ins
         set_field(p, "tone", "exposure", 1.0f32)
     });
     let ms = masked(rec, "range", layers, vec![StackEntry::Tool(exp)]);
-    let id = ms.id;
+    let id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     id
 }
@@ -248,7 +248,7 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     let eng = engine();
     let mut rec = step_record(&eng, "cache");
     let first = range_layer(&eng, &mut rec, 0.3, 0.7);
-    let first_id = first.source.id;
+    let first_id = first.source.id();
     let second = range_layer(&eng, &mut rec, 0.0, 1.0);
     let id = push_range(&eng, &mut rec, vec![first, second]);
     let above = push(&eng, &mut rec, "builtin.tone", |p| {
@@ -353,7 +353,7 @@ fn color_range_snaps_to_an_equal_luminance_color_edge() {
     let eng = engine();
     let mut rec = color_record(&eng, "color-edge");
     let l = color_layer(&eng, &mut rec, [0.0, 0.0, 0.0]);
-    let color_id = l.source.id;
+    let color_id = l.source.id();
     let id = push_range(&eng, &mut rec, vec![l]);
     let pick = eng
         .probe(
@@ -458,7 +458,7 @@ fn nested_mask_prefix_includes_outer_entries_before_it() {
     });
     let inner_layer = range_layer(&eng, &mut rec, 0.3, 0.7);
     let inner = masked(&mut rec, "inner", vec![inner_layer], vec![]);
-    let inner_id = inner.id;
+    let inner_id = inner.id();
     let outer = masked(
         &mut rec,
         "outer",
@@ -476,7 +476,7 @@ fn nested_mask_prefix_includes_outer_entries_before_it() {
     plain.stack.clear();
     let l = range_layer(&eng, &mut plain, 0.3, 0.7);
     let inner = masked(&mut plain, "inner", vec![l], vec![]);
-    let plain_id = inner.id;
+    let plain_id = inner.id();
     plain.stack.push(StackEntry::Masked(inner));
     let m2 = mask(&eng, &plain, plain_id, FULL).2;
     assert!(m2[(100 * W + 100) as usize] < 0.1);

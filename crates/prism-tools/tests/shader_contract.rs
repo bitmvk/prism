@@ -135,7 +135,7 @@ fn run_form_passes_render_like_their_raw_originals() {
 
 fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&mut prism_core::Params)) {
     let src = inst(eng, rec, tool, f);
-    let src_id = src.id;
+    let src_id = src.id();
     let boost = inst(eng, rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
     let ms = masked(rec, "subject", vec![layer(src, Combine::Add)], vec![StackEntry::Tool(boost)]);
     rec.stack.push(StackEntry::Masked(ms));
@@ -188,7 +188,7 @@ fn stress(on: bool) -> (prism_core::engine::Pixels, Vec<f32>) {
         unreachable!()
     };
     ms.mask.modifiers.push(feather);
-    let ms_id: InstanceId = ms.id;
+    let ms_id: InstanceId = ms.id();
     let img = render(&eng, &rec);
     let (_, mask, _) = eng
         .render_mask(&rec, ms_id, RenderRequest::full(1.0))

@@ -325,7 +325,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(sat)],
     );
-    let ms_id = ms.id;
+    let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     let probe = |rec: &prism_core::EditRecord| {
         let b = eng

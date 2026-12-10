@@ -163,7 +163,7 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
         let mut rec = scene(&eng, &format!("masked-{case}"));
         let t = inst(&eng, &mut rec, "builtin.tone", |_| {});
         let p = inst(&eng, &mut rec, "builtin.presence", |_| {});
-        let (tone, presence) = (t.id, p.id);
+        let (tone, presence) = (t.id(), p.id());
         let all = everything(&eng, &mut rec);
         let ms = masked(&mut rec, "all", vec![all], vec![StackEntry::Tool(t), StackEntry::Tool(p)]);
         rec.stack.push(StackEntry::Masked(ms));
@@ -179,7 +179,7 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
     let mut rec = scene(&eng, "strong-masked");
     let t = inst(&eng, &mut rec, "builtin.tone", |_| {});
     let p = inst(&eng, &mut rec, "builtin.presence", |_| {});
-    let (tone, presence) = (t.id, p.id);
+    let (tone, presence) = (t.id(), p.id());
     let all = everything(&eng, &mut rec);
     let ms = masked(&mut rec, "all", vec![all], vec![StackEntry::Tool(t), StackEntry::Tool(p)]);
     rec.stack.push(StackEntry::Masked(ms));

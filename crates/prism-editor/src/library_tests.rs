@@ -439,7 +439,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     assert_eq!(source, rt.state.rec.as_ref().unwrap().source.id);
 
     tap(&mut rt, "tool-builtin.tone");
-    let tool = rt.state.pending.as_ref().unwrap().id;
+    let tool = rt.state.pending.as_ref().unwrap().id();
     rt.update(|s, _| {
         set_param(
             s,
@@ -658,7 +658,7 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
         saved.and_then(|saved| s.engine.as_ref()?.admit(saved).ok()) == s.rec
     };
     tap(&mut rt, "tool-builtin.tone");
-    let tool = rt.state.pending.as_ref().unwrap().id;
+    let tool = rt.state.pending.as_ref().unwrap().id();
     let path = ParamPath::from("tone.exposure");
 
     rt.update(|s, _| set_param(s, tool, &path, 0.7, Quality::Interactive));
@@ -767,7 +767,7 @@ fn edit_exposure(rt: &mut Rt, x: f32) {
         .state
         .pending
         .as_ref()
-        .map(|p| p.id)
+        .map(|p| p.id())
         .or(rt.state.selected)
         .unwrap();
     rt.update(|s, _| {
@@ -1644,16 +1644,7 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
         id: SourceId("x".into()),
         content_hash: 0,
     });
-    rec.stack = vec![StackEntry::Tool(Instance {
-        id: rec.alloc_id(),
-        tool: prism_core::ToolId("builtin.mask.linear".into()),
-        tool_version: 1,
-        enabled: true,
-        params: Default::default(),
-        opacity: 1.0,
-        blend: Default::default(),
-        name: None,
-    })];
+    rec.stack = vec![StackEntry::Tool(Instance::for_test(rec.alloc_id(), prism_core::ToolId("builtin.mask.linear".into())))];
     rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(rt.state.engine.as_ref().unwrap().registry(), &rec).unwrap()));
     long_press(&mut rt, &format!("lib-photo-{a}"));
     tap(&mut rt, &format!("lib-photo-{c}"));
@@ -2323,7 +2314,7 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         let photo = rt.state.lib.editing.expect("editing");
         rt.state.settings.unapplied_guides = setting;
         tap(&mut rt, "tool-builtin.geometry");
-        let id = rt.state.pending.as_ref().map(|p| p.id).or(rt.state.selected).unwrap();
+        let id = rt.state.pending.as_ref().map(|p| p.id()).or(rt.state.selected).unwrap();
         rt.update(|s, _| {
             crate::open_guided(s, id);
             crate::pending_guides::stage(
@@ -2347,7 +2338,7 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         let guides = saved(&rt, photo)
             .and_then(|rec| {
                 rec.stack.iter().find_map(|e| match e {
-                    prism_core::edit::StackEntry::Tool(i) if i.id == id => {
+                    prism_core::edit::StackEntry::Tool(i) if i.id() == id => {
                         Some(crate::instance_guides(i).len())
                     }
                     _ => None,
@@ -2464,16 +2455,7 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
         let id = rec.alloc_id();
         let mut params = prism_core::Params::default();
         params.set("amount", 60.0f32);
-        rec.stack.push(StackEntry::Tool(Instance {
-            id,
-            tool: prism_core::ToolId::new("builtin.grain"),
-            tool_version: 1,
-            enabled: true,
-            params,
-            opacity: 1.0,
-            blend: Default::default(),
-            name: None,
-        }));
+        rec.stack.push(StackEntry::Tool(Instance::for_test(id, prism_core::ToolId::new("builtin.grain")).with_params(params)));
         s.edit_rev += 1;
         s.render(crate::Quality::Final);
         at = Some(id);
