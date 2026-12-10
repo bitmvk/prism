@@ -89,3 +89,24 @@ fn a_refused_write_to_a_pending_tool_leaves_it_pending_and_adds_no_undo_step() {
     assert_eq!(rt.state.rec, before, "the record did not take the tool");
     assert_eq!(rt.state.history.len(history::Dir::Undo), 0, "no undo step");
 }
+
+#[test]
+fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.white_balance")));
+    settle(&mut rt, "white balance added", idle);
+    let id = rt.state.selected.expect("white balance selected");
+    let eng = rt.state.engine.clone().unwrap();
+    let mut rec = rt.state.rec.clone().unwrap();
+    let def = eng.registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
+    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let (as_shot_temperature, _) = crate::white_balance::as_shot(def, &ctx);
+    let mode = |rec: &EditRecord| rec.find(id).unwrap().params.at_as::<prism_core::params::OptionKey>(param_path!("mode")).unwrap();
+    let choose = |rec: &mut EditRecord, path: &ParamPath, v: ParamValue| {
+        crate::choose_in_record(&eng, rec, id, path, v, Quality::Final).unwrap();
+    };
+    choose(&mut rec, param_path!("temperature"), ParamValue::Float(as_shot_temperature + 500.0));
+    assert_eq!(mode(&rec).as_str(), "custom", "moving off as-shot switches to custom");
+    choose(&mut rec, param_path!("temperature"), ParamValue::Float(as_shot_temperature));
+    assert_eq!(mode(&rec).as_str(), "as_shot", "white balance settles back to as-shot");
+}

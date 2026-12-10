@@ -29,8 +29,7 @@ pub fn scene_photo(s: &mut State) {
     s.lib.screen = library_ui::Screen::Editor;
     let set = |s: &mut State, path: &ParamPath, v: ParamValue| {
         if let (Some(rec), Some(id)) = (&mut s.rec, s.selected) {
-            eng.set_param(rec, id, path, v)
-                .expect("scene value");
+            crate::choose_in_record(&eng, rec, id, path, v, Quality::Final).expect("scene value");
             s.edit_rev += 1;
         }
     };

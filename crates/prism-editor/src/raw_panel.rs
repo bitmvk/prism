@@ -1,5 +1,4 @@
 use super::*;
-use prism_core::engine::EngineError;
 
 impl State {
     pub(crate) fn add_lens_profile(&mut self, name: &str, bytes: &[u8]) {
@@ -303,7 +302,7 @@ fn switch_lens_correction(
     rec: &mut EditRecord,
     key: &str,
     available: [bool; 2],
-) -> Result<(), EngineError> {
+) -> Result<(), ChoiceRefused> {
     let shown_on = |p: &Params, i: usize, k: &str| {
         p.at_as::<bool>(&ParamPath::key(k)).unwrap_or(true) && (i == 0 || available[i - 1])
     };
@@ -341,8 +340,8 @@ fn choose_lens_switch(
     id: InstanceId,
     key: &str,
     on: bool,
-) -> Result<(), EngineError> {
-    eng.set_param(rec, id, &ParamPath::key(key), ParamValue::Bool(on))
+) -> Result<(), ChoiceRefused> {
+    choose_in_record(eng, rec, id, &ParamPath::key(key), ParamValue::Bool(on), Quality::Final)
 }
 
 fn switch(def: &ToolDef, params: &mut Params, key: &str, on: bool) {

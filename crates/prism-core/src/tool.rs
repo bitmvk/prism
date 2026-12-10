@@ -661,7 +661,7 @@ impl ToolDef {
         self.apply_param_with(params, path, value, || ctx.clone())
     }
 
-    pub(crate) fn apply_param_with(
+    pub fn apply_param_with(
         &self,
         params: &mut Params,
         path: &ParamPath,

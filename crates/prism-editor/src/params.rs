@@ -102,7 +102,7 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>)
     s.shown_params(id)?.at(path).and_then(|v| scalar_at(v, *comp))
 }
 
-pub(crate) fn geometry_follow_ups(
+fn geometry_follow_ups(
     def: &ToolDef,
     had_guides: bool,
     params: &mut Params,
@@ -173,53 +173,110 @@ pub(crate) fn write_param(
     if def.check_param(&schema, &value).is_err() || (unchanged && (is_pending || quality == Quality::Interactive)) {
         return;
     }
-    let had_guides = has_guides(&inst.params);
     let place = is_pending.then(|| place(s));
-    let ctx = if is_pending || def.callbacks.on_change.is_some() {
-        let Some(ctx) = s.tool_ctx_cached(&eng, rec, inst, place) else {
-            return;
-        };
-        Some(ctx)
-    } else {
-        None
-    };
-    let write_with_hooks = |params: &mut Params, ctx: &Ctx, value: ParamValue| {
-        def.apply_param(params, ctx, &schema, value)?;
-        geometry_follow_ups(def, had_guides, params, ctx, &schema, quality);
-        white_balance::settle(def, ctx, &schema, params);
-        Ok::<(), ParamError>(())
+    let ctx = match &def.callbacks.on_change {
+        Some(_) => s.tool_ctx_cached(&eng, rec, inst, place),
+        None => None,
     };
     if let Some(place) = place {
         let Some(mut pending) = s.pending.take() else {
             return;
         };
-        let written = write_with_hooks(
-            &mut pending.params,
-            ctx.as_ref().expect("a pending instance always has a context"),
-            value,
-        );
-        if written.is_err() {
+        if let Err(refused) = apply_choice(def, &mut pending.params, &schema, value, quality, ctx.as_ref()) {
             s.pending = Some(pending);
-            return;
+            return report_refused_choice(s, def, &refused);
         }
         s.promote_pending(id);
         s.edit(quality, |rec| place.insert(rec, pending));
         return;
     }
     s.live_edit = (quality == Quality::Interactive).then_some(id);
-    s.edit(quality, |rec| match &ctx {
-        Some(ctx) => {
-            if let Some(inst) = rec.find_mut(id) {
-                let _ = write_with_hooks(&mut inst.params, ctx, value);
-            }
-        }
-        None => {
-            let _ = eng.set_param(rec, id, &schema, value);
+    let mut chosen = Ok(());
+    s.edit(quality, |rec| {
+        if let Some(inst) = rec.find_mut(id) {
+            chosen = apply_choice(def, &mut inst.params, &schema, value, quality, ctx.as_ref());
         }
     });
+    if let Err(refused) = chosen {
+        report_refused_choice(s, def, &refused);
+    }
 }
 
-pub(crate) fn report_refused_choice(s: &mut State, tool: &ToolDef, refused: &impl std::fmt::Display) {
+#[derive(Debug)]
+pub(crate) enum ChoiceRefused {
+    UnknownInstance(InstanceId),
+    UnknownTool(ToolId),
+    NoContext,
+    Param(ParamError),
+}
+
+impl std::fmt::Display for ChoiceRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownInstance(id) => write!(f, "no instance {}", id.number()),
+            Self::UnknownTool(tool) => write!(f, "the tool `{tool}` is not installed"),
+            Self::NoContext => f.write_str("the tool's on_change has no context to run in"),
+            Self::Param(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<ParamError> for ChoiceRefused {
+    fn from(e: ParamError) -> Self {
+        Self::Param(e)
+    }
+}
+
+pub(crate) fn apply_choice(
+    def: &ToolDef,
+    params: &mut Params,
+    path: &ParamPath,
+    value: ParamValue,
+    quality: Quality,
+    ctx_for_on_change: Option<&Ctx>,
+) -> Result<(), ChoiceRefused> {
+    if def.callbacks.on_change.is_some() && ctx_for_on_change.is_none() {
+        return Err(ChoiceRefused::NoContext);
+    }
+    let had_guides = has_guides(params);
+    def.apply_param_with(params, path, value, || {
+        ctx_for_on_change.cloned().expect("checked above: a tool with on_change has its context")
+    })?;
+    if let Some(ctx) = ctx_for_on_change {
+        geometry_follow_ups(def, had_guides, params, ctx, path, quality);
+        white_balance::settle(def, ctx, path, params);
+    }
+    Ok(())
+}
+
+pub(crate) fn choose_in_record(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    id: InstanceId,
+    path: &ParamPath,
+    value: ParamValue,
+    quality: Quality,
+) -> Result<(), ChoiceRefused> {
+    let inst = rec.find(id).ok_or(ChoiceRefused::UnknownInstance(id))?;
+    let def = eng.registry().tool(&inst.tool).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool.clone()))?;
+    let ctx = match &def.callbacks.on_change {
+        Some(_) => Some(eng.tool_ctx(rec, id).map_err(|_| ChoiceRefused::NoContext)?),
+        None => None,
+    };
+    let inst = rec.find_mut(id).expect("found above");
+    apply_choice(def, &mut inst.params, path, value, quality, ctx.as_ref())
+}
+
+pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<(), ChoiceRefused>) {
+    let Err(refused) = chosen else { return };
+    let tool = (s.engine.clone()).zip(s.find_instance(id)).and_then(|(eng, inst)| eng.registry().tool(&inst.tool).cloned());
+    match tool {
+        Some(def) => report_refused_choice(s, &def, &refused),
+        None => s.show_toast(refused.to_string(), ToastKind::Error),
+    }
+}
+
+pub(crate) fn report_refused_choice(s: &mut State, tool: &ToolDef, refused: &ChoiceRefused) {
     s.show_toast(format!("{}: {refused}", tool.name), ToastKind::Error);
 }
 

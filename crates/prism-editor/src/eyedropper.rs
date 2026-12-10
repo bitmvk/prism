@@ -420,7 +420,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
                 if stale() {
                     return Err("superseded".into());
                 }
-                eng.set_param(&mut rec, id, &schema, value)
+                crate::choose_in_record(&eng, &mut rec, id, &schema, value, Quality::Final)
                     .map_err(|e| e.to_string())?;
                 let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                 if stale() {

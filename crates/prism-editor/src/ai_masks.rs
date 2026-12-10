@@ -1,10 +1,10 @@
-use crate::Quality;
+use crate::{Quality, choose_in_record, report_refusal_of};
 use crate::jobs::Jobs;
 use crate::settings::Targets;
 use crate::settings_ui::radio_row;
 use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::InstanceId;
-use prism_core::params::{ParamPath, ParamValue};
+use prism_core::params::ParamValue;
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality, Refine};
@@ -738,17 +738,16 @@ pub(crate) fn close_dialog(s: &mut State) -> bool {
 
 fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<ModelQuality>) {
     let Some(eng) = s.engine.clone() else { return };
+    let choices = [
+        model.map(|m| (param_path!("model"), ParamValue::Text(m))),
+        quality.map(|q| (param_path!("quality"), ParamValue::Enum(q.key().into()))),
+    ];
+    let mut chosen = Ok(());
     s.edit(Quality::Final, |rec| {
-        let mut choose = |key: &str, v: ParamValue| {
-            let _ = eng.set_param(rec, id, &ParamPath::key(key), v);
-        };
-        if let Some(m) = &model {
-            choose("model", ParamValue::Text(m.clone()));
-        }
-        if let Some(q) = quality {
-            choose("quality", ParamValue::Enum(q.key().into()));
-        }
+        chosen = (choices.into_iter().flatten())
+            .try_for_each(|(path, v)| choose_in_record(&eng, rec, id, path, v, Quality::Final));
     });
+    report_refusal_of(s, id, chosen);
 }
 
 pub(crate) fn popup(s: &State) -> Option<[El; 2]> {

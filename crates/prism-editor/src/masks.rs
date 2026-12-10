@@ -4,7 +4,7 @@ use crate::{
     StageLayout, State, ToastKind, close_panels, entry_button, entry_row, eyedropper,
     guard, header_button, history, icon, instance_header, instance_name, reorder_handle,
     reorder_row, segment_button, segmented_control, tool_label,
-    value_entry, widgets,
+    value_entry, widgets, choose_in_record, report_refusal_of,
 };
 use prism_core::edit::{
     Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, StackEntry, index_holding,
@@ -919,24 +919,28 @@ fn pick(s: &mut State, tool: &ToolId) {
 
 pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: String) {
     let tool = ToolId::new(ty.tool);
-    let init = move |eng: &Engine, rec: &mut EditRecord, id: InstanceId| {
+    let mut chosen = None;
+    let init = |eng: &Engine, rec: &mut EditRecord, id: InstanceId| {
         if let Some(l) = layer_mut(rec, id) {
             l.invert = ty.invert;
             l.source.name = Some(ty.name.to_string());
         }
-        let _ = eng.set_param(rec, id, param_path!("model"), ParamValue::Text(model));
+        let model = ParamValue::Text(model);
+        chosen = Some((id, choose_in_record(eng, rec, id, param_path!("model"), model, Quality::Final)));
     };
     match join {
         Some(combine) => add_layer_with(s, &tool, combine, init),
         None => {
-            let Some((mask, id)) = create_mask_with(s, &tool, init) else {
-                return;
-            };
-            select_mask(s, Some(mask));
-            if let Some(def) = s.engine.clone().and_then(|e| e.registry().tool(&tool).cloned()) {
-                layer_added(s, id, &def);
+            if let Some((mask, id)) = create_mask_with(s, &tool, init) {
+                select_mask(s, Some(mask));
+                if let Some(def) = s.engine.clone().and_then(|e| e.registry().tool(&tool).cloned()) {
+                    layer_added(s, id, &def);
+                }
             }
         }
+    }
+    if let Some((id, chosen)) = chosen {
+        report_refusal_of(s, id, chosen);
     }
 }
 
@@ -2063,10 +2067,12 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
         return;
     };
     let layer = h.layer;
+    let mut chosen = Ok(());
     let write = |rec: &mut EditRecord| {
         for (key, value) in params.iter() {
-            if rec.find(layer).and_then(|i| i.params.at(&prism_core::ParamPath::key(key))) != Some(value) {
-                let _ = eng.set_param(rec, layer, &ParamPath::key(key), value.clone());
+            let path = ParamPath::key(key);
+            if chosen.is_ok() && rec.find(layer).and_then(|i| i.params.at(&path)) != Some(value) {
+                chosen = choose_in_record(&eng, rec, layer, &path, value.clone(), quality);
             }
         }
     };
@@ -2075,6 +2081,7 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
     } else {
         s.edit(quality, write);
     }
+    report_refusal_of(s, layer, chosen);
 }
 
 fn cancel_handle(s: &mut State) {
