@@ -1,6 +1,3 @@
-//! Prism core engine: color, parameters, tool registry, edit records and the GPU executor.
-//! The core has no tools of its own; every tool is an extension (`ToolDef`).
-
 pub mod color;
 mod dng;
 pub mod edit;

@@ -1,9 +1,3 @@
-//! Tool packages: a folder with `tool.toml` (manifest + param schema), an icon and WGSL.
-//! Callbacks are attached afterwards by Rust code (and later by `tool.luau`).
-//!
-//! `#include "path"` in WGSL resolves from the package root, never relative to the including
-//! file, so a shared helper is written the same way from every package file.
-
 use crate::params::{ParamKind, ParamSpec, Params, Unit};
 use crate::tool::{
     Advisory, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, GeometryMap, HaloFn,
@@ -33,29 +27,16 @@ struct Manifest {
     input: InputKind,
     output: ToolOutput,
     placement: Placement,
-    /// The tools browser section: one of "light", "color", "effects", "detail", "optics",
-    /// "geometry", "masking" (any other value is refused). Without it the tool is listed only
-    /// under All.
     #[serde(default)]
     category: Option<Category>,
-    /// `gesture = false` keeps every slider of the tool out of the app's drag-on-the-photo
-    /// adjustment; a single slider opts out with its own `gesture = false`.
     #[serde(default = "yes")]
     gesture: bool,
-    /// Opt in when the tool's default params are a no-op (exposure 0, radius 0, an
-    /// identity matrix…). The engine then skips an instance whose params still equal
-    /// `ToolDef::default_params()` and its opacity/blend are default: no dispatch, no
-    /// halo, no geometry step, and no fusion break. Only set it when a stack with the
-    /// tool at its defaults must render the same image as the same stack without it
-    /// (skipping makes that exact). Not allowed on demosaic tools.
     #[serde(default)]
     identity_at_default: bool,
     #[serde(default)]
     advisories: Vec<Advisory>,
     #[serde(default)]
     params: Vec<ParamSpec>,
-    /// A top-level enum param with `icons` whose selected option's icon stands for the tool
-    /// ([`ToolDef::icon_from`]).
     #[serde(default)]
     icon_from: Option<String>,
     #[serde(default)]
@@ -63,9 +44,6 @@ struct Manifest {
     kind: KindManifest,
 }
 
-/// Pixels of context a tool needs around each output pixel (drives tiling):
-/// `halo = 2`, or `halo = { param = "radius", factor = 3.0, add = 2 }` for
-/// `ceil(radius_in_render_px * factor + add)`.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum HaloManifest {
@@ -84,9 +62,6 @@ enum HaloManifest {
 enum KindManifest {
     Pixel {
         wgsl: String,
-        /// Mask sources only: the response reads the image (`px`), not just geometry.
-        /// The core evaluates these once at a fixed analysis resolution (see
-        /// [`crate::tool::ToolKind::Pixel`]); `true` is rejected on image tools.
         #[serde(default)]
         reads_image: bool,
     },
@@ -102,7 +77,6 @@ enum KindManifest {
     },
     Demosaic {
         passes: Vec<PassManifest>,
-        /// CFA pattern sizes handled, e.g. `[[2, 2]]`. Omit for any pattern.
         #[serde(default)]
         patterns: Vec<[u32; 2]>,
     },
@@ -164,10 +138,7 @@ fn tex_ref(s: &str) -> TexRef {
     }
 }
 
-/// Normalises an `#include` path for lookup, dedup and error messages. Includes always
-/// resolve from the package root (never relative to the including file), so `.` segments and
-/// repeated or leading slashes are dropped. `..` is refused: it could leave the package.
-fn normalize_include(path: &str) -> Result<String, PackageError> {
+fn normalize_include_from_package_root(path: &str) -> Result<String, PackageError> {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -188,10 +159,6 @@ fn normalize_include(path: &str) -> Result<String, PackageError> {
     Ok(parts.join("/"))
 }
 
-/// Expands `#include "path"` lines in a WGSL source using `text`. Paths resolve from the
-/// package root, and each file is emitted at most once per shader (preventing duplicate
-/// declarations when two helpers include the same file). A trailing `// comment` after the
-/// closing quote is allowed. Cyclic includes return `PackageError::Invalid`.
 fn expand_wgsl(
     name: &str,
     text: &dyn Fn(&str) -> Result<String, PackageError>,
@@ -200,7 +167,7 @@ fn expand_wgsl(
         name: &str,
         text: &dyn Fn(&str) -> Result<String, PackageError>,
         stack: &mut Vec<String>,
-        included: &mut std::collections::HashSet<String>,
+        emitted_once_per_shader: &mut std::collections::HashSet<String>,
         out: &mut String,
     ) -> Result<(), PackageError> {
         if stack.iter().any(|s| s == name) {
@@ -228,9 +195,9 @@ fn expand_wgsl(
                         "malformed #include in `{name}`: `{trimmed}`"
                     )));
                 }
-                let inc = normalize_include(inc)?;
-                if included.insert(inc.clone()) {
-                    walk(&inc, text, stack, included, out)?;
+                let inc = normalize_include_from_package_root(inc)?;
+                if emitted_once_per_shader.insert(inc.clone()) {
+                    walk(&inc, text, stack, emitted_once_per_shader, out)?;
                 }
             } else {
                 out.push_str(line);
@@ -242,14 +209,12 @@ fn expand_wgsl(
     }
     let mut out = String::new();
     let mut stack = Vec::new();
-    let mut included = std::collections::HashSet::new();
-    let name = normalize_include(name)?;
-    walk(&name, text, &mut stack, &mut included, &mut out)?;
+    let mut emitted_once_per_shader = std::collections::HashSet::new();
+    let name = normalize_include_from_package_root(name)?;
+    walk(&name, text, &mut stack, &mut emitted_once_per_shader, &mut out)?;
     Ok(out)
 }
 
-/// Loads the icon files that enum params name in `icons`, anywhere in `params` (struct
-/// fields and list items included). Each enum must name one icon per option.
 fn option_icons(
     params: &[ParamSpec],
     load: &dyn Fn(&str) -> Result<Icon, PackageError>,
@@ -293,7 +258,6 @@ fn option_icons(
 }
 
 impl ToolDef {
-    /// Builds a tool from package files provided by `read` (relative names → bytes).
     pub fn from_files(read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<ToolDef, PackageError> {
         let text = |name: &str| -> Result<String, PackageError> {
             let b = read(name).ok_or_else(|| PackageError::MissingFile(name.to_string()))?;
@@ -450,13 +414,12 @@ impl ToolDef {
             {
                 return None;
             }
-            // Resolve symlinks and refuse any file that points outside the package: a
-            // package may include its own files, never arbitrary ones on disk.
-            let path = root.join(rel).canonicalize().ok()?;
-            if !path.starts_with(&root) {
+            let resolved_through_symlinks = root.join(rel).canonicalize().ok()?;
+            let stays_inside_the_package = resolved_through_symlinks.starts_with(&root);
+            if !stays_inside_the_package {
                 return None;
             }
-            std::fs::read(path).ok()
+            std::fs::read(resolved_through_symlinks).ok()
         })
     }
 }
@@ -497,7 +460,6 @@ writes = { name = "out", format = "rgba32f" }
         haystack.matches(needle).count()
     }
 
-    /// [`MANIFEST`] with `icon_from` and an enum param whose icons are `icons`.
     fn with_mode(icon_from: &str, icons: &str) -> String {
         MANIFEST.replace(
             "placement = \"middle\"\n",
@@ -628,7 +590,6 @@ writes = { name = "out", format = "rgba32f" }
             other => panic!("expected the escaping include to be refused, got {other:?}"),
         }
 
-        // A symlink that stays inside the package is fine.
         std::fs::write(pkg.join("real.wgsl"), "// inside\n").unwrap();
         symlink(pkg.join("real.wgsl"), pkg.join("inside.wgsl")).unwrap();
         std::fs::write(
@@ -636,7 +597,7 @@ writes = { name = "out", format = "rgba32f" }
             "#include \"inside.wgsl\"\nfn main() {}\n",
         )
         .unwrap();
-        ToolDef::from_dir(&pkg).unwrap();
+        ToolDef::from_dir(&pkg).expect("a symlink that stays inside the package is fine");
         let _ = std::fs::remove_dir_all(base);
     }
 
@@ -697,9 +658,16 @@ kind = { float = { default = 0.0, min = -10.0, max = 10.0 } }
         };
         assert!(!fields[0].hidden);
         assert!(fields[1].hidden);
-        // Defaults still include hidden params and struct fields.
         let defaults = def.default_params();
-        assert_eq!(defaults.get::<bool>("secret"), Some(false));
-        assert_eq!(defaults.get_at_as::<f32>("group.internal"), Some(0.0));
+        assert_eq!(
+            defaults.get::<bool>("secret"),
+            Some(false),
+            "defaults still include hidden params"
+        );
+        assert_eq!(
+            defaults.get_at_as::<f32>("group.internal"),
+            Some(0.0),
+            "defaults still include hidden struct fields"
+        );
     }
 }

@@ -1,6 +1,3 @@
-//! WGSL code generation: the `Params` struct for a schema, its uniform byte layout,
-//! identifier mangling (so several tools can share one fused shader) and shader assembly.
-
 use crate::params::{ParamKind, ParamSpec, ParamValue, Params, Stroke, Unit};
 use regex::Regex;
 use std::collections::HashSet;
@@ -10,10 +7,9 @@ pub mod assemble;
 
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
 
-/// Format of working-space images between tools.
 pub const WORKING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 
-// ── uniform layout ──────────────────────────────────────────────────
+const UNIFORM_STRUCT_MEMBER_ALIGN: usize = 16;
 
 #[derive(Clone, Debug)]
 enum WTy {
@@ -33,8 +29,12 @@ impl WTy {
             WTy::F32 | WTy::U32 | WTy::I32 => 4,
             WTy::Vec2 => 8,
             WTy::Vec3 | WTy::Vec4 | WTy::Mat3 => 16,
-            // Uniform address space: struct members are 16-byte aligned.
-            WTy::Struct(_, f) => f.iter().map(|(_, t)| t.align()).max().unwrap_or(4).max(16),
+            WTy::Struct(_, f) => f
+                .iter()
+                .map(|(_, t)| t.align())
+                .max()
+                .unwrap_or(4)
+                .max(UNIFORM_STRUCT_MEMBER_ALIGN),
         }
     }
     fn size(&self) -> usize {
@@ -92,8 +92,6 @@ fn data_ref() -> WTy {
     )
 }
 
-/// WGSL type for a param kind. `None` = not a struct field (Blob textures are bindings,
-/// but they still get a `u32` presence flag, see `field_ty`).
 fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
     use ParamKind as K;
     match kind {
@@ -138,8 +136,7 @@ fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
     }
 }
 
-/// Hidden fields appended to every generated `Params` struct.
-fn hidden_fields() -> Vec<(String, WTy)> {
+fn hidden_core_fields_appended_to_every_params_struct() -> Vec<(String, WTy)> {
     vec![
         ("core_opacity".into(), WTy::F32),
         ("core_blend".into(), WTy::U32),
@@ -157,19 +154,17 @@ fn params_ty(specs: &[ParamSpec]) -> WTy {
             )
         })
         .collect();
-    fields.extend(hidden_fields());
+    fields.extend(hidden_core_fields_appended_to_every_params_struct());
     WTy::Struct("Params".into(), fields)
 }
 
-/// WGSL declarations for the user-defined (non-core) structs, innermost first.
 fn struct_decls(t: &WTy, out: &mut Vec<String>) {
     if let WTy::Struct(name, fields) = t {
         for (_, ft) in fields {
             struct_decls(ft, out);
         }
         if !name.starts_with("Core") {
-            // Uniform layout: struct members are 16-aligned and padded to a multiple of 16.
-            let body: Vec<String> = fields
+            let body_with_struct_members_16_aligned_and_padded_to_16: Vec<String> = fields
                 .iter()
                 .map(|(n, t)| match t {
                     WTy::Struct(..) => {
@@ -178,7 +173,10 @@ fn struct_decls(t: &WTy, out: &mut Vec<String>) {
                     _ => format!("    {n}: {},", t.name()),
                 })
                 .collect();
-            let decl = format!("struct {name} {{\n{}\n}}", body.join("\n"));
+            let decl = format!(
+                "struct {name} {{\n{}\n}}",
+                body_with_struct_members_16_aligned_and_padded_to_16.join("\n")
+            );
             if !out.contains(&decl) {
                 out.push(decl);
             }
@@ -186,8 +184,6 @@ fn struct_decls(t: &WTy, out: &mut Vec<String>) {
     }
 }
 
-/// Generated block for one tool: struct decls, the params uniform and blob bindings,
-/// starting at `binding` in group 1. Returns (source, number of bindings used).
 pub fn tool_decls(specs: &[ParamSpec], binding: u32) -> (String, u32) {
     let ty = params_ty(specs);
     let mut decls = Vec::new();
@@ -208,7 +204,6 @@ pub fn tool_decls(specs: &[ParamSpec], binding: u32) -> (String, u32) {
     (src, n)
 }
 
-/// Keys of Blob params, in binding order.
 pub fn blob_keys(specs: &[ParamSpec]) -> Vec<String> {
     specs
         .iter()
@@ -217,15 +212,10 @@ pub fn blob_keys(specs: &[ParamSpec]) -> Vec<String> {
         .collect()
 }
 
-// ── resources referenced from uniforms ──────────────────────────────
-
-/// Collects per-render resources that uniforms point into: atlas rows (curves,
-/// gradients, encode tables), the flat `core_data` buffer and 3D LUT slots.
 #[derive(Default)]
 pub struct Resources {
     pub atlas_rows: Vec<Vec<[f32; 4]>>,
     pub data: Vec<f32>,
-    /// 33³ LUTs (RGB), each `33*33*33` entries, r fastest.
     pub luts: Vec<Vec<[f32; 3]>>,
 }
 
@@ -242,7 +232,6 @@ impl Resources {
     }
 }
 
-/// Needed to resolve Blob / Lut3d references while serializing params.
 pub trait BlobLookup {
     fn lut(&self, r: &crate::params::BlobRef) -> Option<Vec<[f32; 3]>>;
 }
@@ -268,8 +257,6 @@ fn put_u32s(buf: &mut Vec<u8>, off: usize, v: &[u32]) {
     put(buf, off, bytemuck::cast_slice(v));
 }
 
-/// Flattens a list item for `core_data`, fields in declaration order
-/// (only plain numeric kinds are allowed in lists).
 pub fn flatten_value(kind: &ParamKind, v: &ParamValue, out: &mut Vec<f32>) {
     use ParamValue as V;
     match (kind, v) {
@@ -296,7 +283,6 @@ pub fn flatten_value(kind: &ParamKind, v: &ParamValue, out: &mut Vec<f32>) {
     }
 }
 
-/// Whether a kind may appear inside a `List` item.
 pub fn list_item_ok(kind: &ParamKind) -> bool {
     use ParamKind as K;
     match kind {
@@ -316,45 +302,44 @@ pub fn list_item_ok(kind: &ParamKind) -> bool {
     }
 }
 
-/// Floats per dab in `core_data`.
 pub(crate) const DAB_LEN: usize = 6;
 
-/// Converts strokes to dabs (x, y, radius, hardness, flow, erase) at ¼-radius spacing.
 pub fn stroke_dabs(strokes: &[Stroke]) -> Vec<f32> {
+    const DAB_SPACING_PER_RADIUS: f32 = 0.25;
     let mut out = Vec::new();
     for s in strokes {
-        let spacing = (s.radius * 0.25).max(1e-5);
+        let spacing = (s.radius * DAB_SPACING_PER_RADIUS).max(1e-5);
         let mut emit = |p: crate::geom::Pt, pressure: f32| {
-            out.extend([
+            let dab: [f32; DAB_LEN] = [
                 p.x,
                 p.y,
                 s.radius,
                 s.hardness,
                 s.flow * pressure,
                 if s.erase { 1.0 } else { 0.0 },
-            ]);
+            ];
+            out.extend(dab);
         };
         let Some(first) = s.points.first() else {
             continue;
         };
         emit(first.at, first.pressure);
-        // Path length since the last dab, carried over points closer than the spacing.
-        let mut since = 0.0f32;
+        let mut path_length_since_last_dab_carried_over_close_points = 0.0f32;
         for w in s.points.windows(2) {
             let d = w[0].at.dist(w[1].at);
             if d <= 0.0 {
                 continue;
             }
-            let n = ((since + d) / spacing).floor() as usize;
+            let n = ((path_length_since_last_dab_carried_over_close_points + d) / spacing).floor() as usize;
             for k in 1..=n {
-                let t = ((k as f32 * spacing - since) / d).clamp(0.0, 1.0);
+                let t = ((k as f32 * spacing - path_length_since_last_dab_carried_over_close_points) / d).clamp(0.0, 1.0);
                 let p = crate::geom::Pt::new(
                     w[0].at.x + (w[1].at.x - w[0].at.x) * t,
                     w[0].at.y + (w[1].at.y - w[0].at.y) * t,
                 );
                 emit(p, w[0].pressure + (w[1].pressure - w[0].pressure) * t);
             }
-            since = (since + d - n as f32 * spacing).max(0.0);
+            path_length_since_last_dab_carried_over_close_points = (path_length_since_last_dab_carried_over_close_points + d - n as f32 * spacing).max(0.0);
         }
     }
     out
@@ -465,7 +450,6 @@ fn write_value(
     }
 }
 
-/// Byte offset of param `key` in the uniform `serialize_params` writes.
 pub(crate) fn param_offset(specs: &[ParamSpec], key: &str) -> Option<usize> {
     let WTy::Struct(_, fields) = params_ty(specs) else {
         unreachable!()
@@ -475,7 +459,6 @@ pub(crate) fn param_offset(specs: &[ParamSpec], key: &str) -> Option<usize> {
     Some(round_up(before, fields[i].1.align()))
 }
 
-/// Serializes `params` into the uniform layout of the generated `Params` struct.
 pub fn serialize_params(
     specs: &[ParamSpec],
     params: &Params,
@@ -510,8 +493,6 @@ pub fn serialize_params(
     buf.resize(ty.size(), 0);
     buf
 }
-
-// ── mangling & validation ───────────────────────────────────────────
 
 fn declared_names(m: &naga::Module) -> HashSet<String> {
     let mut s = HashSet::new();
@@ -553,8 +534,6 @@ pub fn validate(src: &str) -> Result<naga::Module, ShaderError> {
     Ok(module)
 }
 
-/// Prefixes every identifier `block` declares with `prefix`, so several tools can live in
-/// one shader. Member accesses (`.name`) and attributes (`@name`) are left alone.
 pub fn mangle(block: &str, prefix: &str) -> Result<String, ShaderError> {
     let module = parse(&format!("{PRELUDE}\n{block}"))?;
     let names: HashSet<String> = declared_names(&module)

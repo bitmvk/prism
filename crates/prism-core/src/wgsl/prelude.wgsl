@@ -1,44 +1,34 @@
-// Prism core prelude: prepended to every shader. Tools may call any `core_*` function except
-// `core_internal_*`, which are not part of the tool API.
-// Group 0 is owned by the core. Group 1 holds tool params/blobs, group 2 pass I/O.
-
-// Images are tiles: a texture covers `region_size` px starting at `origin` (px at
-// `scale`, in the current frame). Texture coordinates (`id.xy`, `PixelCtx.px`) are
-// tile-local; positions (`Pt`) are always absolute. Use the core_* helpers to convert.
 struct CoreGlobals {
-    to_xyz: mat3x3f,      // working → XYZ (D65-relative to the working white)
+    to_xyz: mat3x3f,
     from_xyz: mat3x3f,
-    frame: vec2f,         // current frame size, Pt units
-    scale: f32,           // render px per source px
-    long_edge: f32,       // source long edge, full-res px
-    origin: vec2i,        // tile origin of this dispatch's full-scale images (px)
-    input_origin: vec2i,  // tile origin of core_input (px; differs only for geometry/resampling)
-    render_size: vec2u,   // dispatch grid size in px
-    region_size: vec2u,   // size of this dispatch's full-scale tile in px
-    cfa_size: vec2u,      // raw CFA pattern width, height (up to 8×8)
-    source_scale: f32,    // render px per full-resolution source px (= scale / proxy bin)
-    probe_len: u32,       // floats of the active tool's probe data (`core_probe_data`)
-    cfa: array<vec4u, 16>, // raw CFA colors (0 R, 1 G, 2 B), row-major, 4 per vec4
-    probe: vec4f,         // tile-consistent whole-frame probe statistic for the active tool
-    // Lens focal length as a fraction of the sensor diagonal; 0 = unknown (tools fall back).
+    frame: vec2f,
+    scale: f32,
+    long_edge: f32,
+    origin: vec2i,
+    input_origin: vec2i,
+    render_size: vec2u,
+    region_size: vec2u,
+    cfa_size: vec2u,
+    source_scale: f32,
+    probe_len: u32,
+    cfa: array<vec4u, 16>,
+    probe: vec4f,
     lens_focal: f32,
-    // The source's as-shot white as (kelvin, Lightroom tint), inside White Balance's ranges;
-    // (6500, 0) when it has none.
     as_shot: vec2f,
 }
 
 @group(0) @binding(0) var<uniform> core_globals: CoreGlobals;
 @group(0) @binding(1) var core_input: texture_2d<f32>;
-@group(0) @binding(2) var core_atlas: texture_2d<f32>;      // 4096-wide rows: curves, gradients, tables
-@group(0) @binding(3) var core_luts: texture_3d<f32>;      // 33³ LUT slots stacked in z
+@group(0) @binding(2) var core_atlas: texture_2d<f32>;
+@group(0) @binding(3) var core_luts: texture_3d<f32>;
 @group(0) @binding(4) var<storage, read> core_data: array<f32>;
-@group(0) @binding(5) var core_probe_tex: texture_2d<f32>;   // probe data, 4096 floats per row
+@group(0) @binding(5) var core_probe_tex: texture_2d<f32>;
 
 struct PixelCtx {
-    pos: vec2f,    // Pt units (normalized to the original long edge), frame origin
-    px: vec2i,     // tile-local render pixel (texture coordinate)
-    scale: f32,    // render px per source px
-    frame: vec2f,  // the tool's input frame size, Pt units
+    pos: vec2f,
+    px: vec2i,
+    scale: f32,
+    frame: vec2f,
 }
 
 struct CoreRange { lo: f32, hi: f32, feather: f32 }
@@ -49,33 +39,26 @@ struct CoreLut3d { slot: u32, size: u32, present: u32 }
 struct CoreDataRef { offset: u32, count: u32, stride: u32 }
 struct CoreDab { pos: vec2f, radius: f32, hardness: f32, flow: f32, erase: f32 }
 
-// ── coordinates & units ─────────────────────────────────────────────
-// Tile-local px ↔ absolute Pt position.
 fn core_px_to_pos(px: vec2f) -> vec2f { return (px + vec2f(core_globals.origin)) / (core_globals.scale * core_globals.long_edge); }
 fn core_pos_to_px(pos: vec2f) -> vec2f { return pos * core_globals.scale * core_globals.long_edge - vec2f(core_globals.origin); }
 fn core_source_px(v: f32) -> f32 { return v * core_globals.source_scale; }
 fn core_frame_size() -> vec2f { return core_globals.frame; }
 fn core_probe() -> vec4f { return core_globals.probe; }
-// The source's as-shot white (kelvin, Lightroom tint, clamped to White Balance's ranges):
-// the scene light its develop made neutral.
-// (6500, 0), White Balance's neutral, for sources without one (already balanced pixels).
 fn core_as_shot() -> vec2f { return core_globals.as_shot; }
-// The active tool's `ProbeValue::data`: `core_probe_len()` floats (0 without data).
 fn core_probe_len() -> u32 { return core_globals.probe_len; }
 fn core_probe_data(i: u32) -> f32 {
-    return textureLoad(core_probe_tex, vec2i(i32(i % 4096u), i32(i / 4096u)), 0).r;
+    let floats_per_probe_row = 4096u;
+    return textureLoad(core_probe_tex, vec2i(i32(i % floats_per_probe_row), i32(i / floats_per_probe_row)), 0).r;
 }
 
 fn core_ctx(px: vec2i, frame: vec2f) -> PixelCtx {
     return PixelCtx(core_px_to_pos(vec2f(px) + 0.5), px, core_globals.scale, frame);
 }
 
-// ── color (working space aware) ─────────────────────────────────────
 fn core_to_xyz(rgb: vec3f) -> vec3f { return core_globals.to_xyz * rgb; }
 fn core_from_xyz(xyz: vec3f) -> vec3f { return core_globals.from_xyz * xyz; }
 fn core_luminance(rgb: vec3f) -> f32 { return core_to_xyz(rgb).y; }
 
-// Working space ↔ linear sRGB / Rec.709 (D65), for tools with sRGB conventions (.cube LUTs).
 fn core_to_srgb_linear(rgb: vec3f) -> vec3f {
     return core_to_xyz(rgb) * mat3x3f(
         vec3f(3.2404542, -1.5371385, -0.4985314),
@@ -89,7 +72,6 @@ fn core_from_srgb_linear(rgb: vec3f) -> vec3f {
         vec3f(0.0193339, 0.1191920, 0.9503041)));
 }
 
-// Oklab via XYZ (D65).
 fn core_to_oklab(rgb: vec3f) -> vec3f {
     let xyz = core_to_xyz(rgb);
     let lms = xyz * mat3x3f(
@@ -116,14 +98,12 @@ fn core_from_oklab(lab: vec3f) -> vec3f {
     return core_from_xyz(xyz);
 }
 
-// LCh: L, chroma, hue in degrees 0..360.
 fn core_to_oklch(rgb: vec3f) -> vec3f {
     let lab = core_to_oklab(rgb);
     let c = length(lab.yz);
-    // atan2(0, 0) is undefined (and NaN on some mobile Vulkan drivers): a neutral has no
-    // hue, so pin it to 0 instead of letting NaN propagate through the hue curves.
     var h = 0.0;
-    if (c > 1e-8) {
+    let atan2_of_neutral_is_nan_on_some_mobile_vulkan_drivers = c <= 1e-8;
+    if (!atan2_of_neutral_is_nan_on_some_mobile_vulkan_drivers) {
         h = degrees(atan2(lab.z, lab.y));
         if (h < 0.0) { h += 360.0; }
     }
@@ -157,9 +137,8 @@ fn core_from_hsv(c: vec3f) -> vec3f {
     return c.z * mix(vec3f(1.0), clamp(p - 1.0, vec3f(0.0), vec3f(1.0)), c.y);
 }
 
-// Planckian locus (Kim et al.) + tint (±150 ≈ ±0.015 Δuv, positive = magenta).
-fn core_planck_xy(t_in: f32) -> vec2f {
-    let t = t_in; // inside `cct_to_xy`'s domain (or one tangent step past its top)
+fn core_planck_xy(kelvin_in_domain_or_one_tangent_step_past_its_top: f32) -> vec2f {
+    let t = kelvin_in_domain_or_one_tangent_step_past_its_top;
     let t1 = 1.0 / t;
     var x: f32;
     if (t <= 4000.0) {
@@ -181,20 +160,20 @@ fn core_planck_xy(t_in: f32) -> vec2f {
 fn core_xy_to_uv(p: vec2f) -> vec2f { let d = -2.0 * p.x + 12.0 * p.y + 3.0; return vec2f(4.0 * p.x, 6.0 * p.y) / d; }
 fn core_uv_to_xy(p: vec2f) -> vec2f { let d = 2.0 * p.x - 8.0 * p.y + 4.0; return vec2f(3.0 * p.x, 2.0 * p.y) / d; }
 
-// `cct_to_xy`: `tint` in 1e-4 Δuv toward magenta. White Balance's (Lightroom) tint `t` is
-// `-t / 0.3` here.
-fn core_cct_to_xy(kelvin: f32, tint: f32) -> vec2f {
-    let k = clamp(kelvin, 1667.0, 50000.0); // `cct_to_xy`'s domain, extrapolated past 25000 K
+fn core_cct_to_xy(kelvin: f32, tint_1e4_duv_toward_magenta: f32) -> vec2f {
+    let locus_domain_extrapolated_past_25000k = vec2f(1667.0, 50000.0);
+    let k = clamp(kelvin, locus_domain_extrapolated_past_25000k.x, locus_domain_extrapolated_past_25000k.y);
     let uv = core_xy_to_uv(core_planck_xy(k));
-    let uv2 = core_xy_to_uv(core_planck_xy(k * 1.002)); // relative: f32 at 50000 K
+    let tangent_step_relative_since_fixed_is_lost_in_f32 = 1.002;
+    let uv2 = core_xy_to_uv(core_planck_xy(k * tangent_step_relative_since_fixed_is_lost_in_f32));
     let tangent = normalize(uv2 - uv);
-    let normal = vec2f(-tangent.y, tangent.x);
-    return core_uv_to_xy(uv + normal * (tint * 1e-4)); // normal points to the magenta side
+    let normal_to_the_magenta_side = vec2f(-tangent.y, tangent.x);
+    let locus_tint_unit_duv = 1e-4;
+    return core_uv_to_xy(uv + normal_to_the_magenta_side * (tint_1e4_duv_toward_magenta * locus_tint_unit_duv));
 }
 
 fn core_xy_to_xyz(p: vec2f) -> vec3f { return vec3f(p.x / p.y, 1.0, (1.0 - p.x - p.y) / p.y); }
 
-// Bradford adaptation of a working-space color between two white chromaticities.
 fn core_adapt(rgb: vec3f, from_white: vec2f, to_white: vec2f) -> vec3f {
     let b = mat3x3f(vec3f(0.8951, -0.7502, 0.0389), vec3f(0.2664, 1.7135, -0.0685), vec3f(-0.1614, 0.0367, 1.0296));
     let bi = mat3x3f(vec3f(0.9869929, 0.4323053, -0.0085287), vec3f(-0.1470543, 0.5183603, 0.0400428), vec3f(0.1599627, 0.0492912, 0.9684867));
@@ -220,14 +199,11 @@ fn core_decode_pq(x: vec3f) -> vec3f {
 }
 fn core_log2_safe(x: vec3f) -> vec3f { return log2(max(x, vec3f(1e-10))); }
 
-// ── sampling ────────────────────────────────────────────────────────
 fn core_load(t: texture_2d<f32>, px: vec2i) -> vec4f {
     let d = vec2i(textureDimensions(t));
     return textureLoad(t, clamp(px, vec2i(0), d - 1), 0);
 }
 
-// Bilinear sample at `pos` (Pt units) of a texture covering a whole frame of size `frame`
-// (blobs: baked masks, displacement fields).
 fn core_sample_frame(t: texture_2d<f32>, pos: vec2f, frame: vec2f) -> vec4f {
     let d = vec2f(textureDimensions(t));
     let p = pos / frame * d - 0.5;
@@ -238,7 +214,6 @@ fn core_sample_frame(t: texture_2d<f32>, pos: vec2f, frame: vec2f) -> vec4f {
     return mix(a, b, f.y);
 }
 
-// Bilinear sample of a tile texture (full scale or a scaled intermediate) at absolute `pos`.
 fn core_sample(t: texture_2d<f32>, pos: vec2f) -> vec4f {
     let u = core_pos_to_px(pos) / vec2f(core_globals.region_size);
     let p = u * vec2f(textureDimensions(t)) - 0.5;
@@ -255,7 +230,6 @@ fn core_cubic_w(t: f32) -> vec4f {
     return vec4f(-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2);
 }
 
-// Catmull-Rom sample at texel coordinate `p` (texel centers are integers).
 fn core_sample_bicubic_texel(t: texture_2d<f32>, p: vec2f) -> vec4f {
     let i = vec2i(floor(p));
     let f = p - floor(p);
@@ -272,12 +246,10 @@ fn core_sample_bicubic_texel(t: texture_2d<f32>, p: vec2f) -> vec4f {
     return acc;
 }
 
-// Catmull-Rom sample of a whole-frame texture (blobs).
 fn core_sample_bicubic_frame(t: texture_2d<f32>, pos: vec2f, frame: vec2f) -> vec4f {
     return core_sample_bicubic_texel(t, pos / frame * vec2f(textureDimensions(t)) - 0.5);
 }
 
-// Catmull-Rom sample of a full-scale tile texture at absolute `pos`.
 fn core_sample_bicubic(t: texture_2d<f32>, pos: vec2f) -> vec4f {
     return core_sample_bicubic_texel(t, core_pos_to_px(pos) - 0.5);
 }
@@ -323,11 +295,6 @@ fn core_dab(r: CoreDataRef, i: u32) -> CoreDab {
     return CoreDab(vec2f(core_data[b], core_data[b + 1u]), core_data[b + 2u], core_data[b + 3u], core_data[b + 4u], core_data[b + 5u]);
 }
 
-// Internal: the mask value to start folding dabs from. A Pixel mask tool with one Strokes
-// param that reads this promises that its result is its dabs applied in order, starting from this
-// value, that a dab only changes pixels closer than its radius, and that nothing else in
-// the image affects it (`px` is 0). The core may then hand it only some of the dabs at a
-// time, with the result of the earlier ones here. 0 without earlier dabs.
 var<private> core_internal_dab_base_value: f32;
 fn core_internal_dab_base() -> f32 { return core_internal_dab_base_value; }
 
@@ -336,8 +303,6 @@ fn core_path_point(r: CoreDataRef, i: u32) -> vec2f {
     return vec2f(core_data[b], core_data[b + 1u]);
 }
 
-// ── misc ────────────────────────────────────────────────────────────
-// Position-stable noise in [0,1): keyed on source pixels, so grain matches at any zoom.
 fn core_hash(pos: vec2f, seed: u32) -> f32 {
     let q = vec2u(vec2i(floor(pos * core_globals.long_edge)) + vec2i(1 << 20));
     var h = q.x * 1664525u + q.y * 22695477u + seed * 2654435761u;
@@ -350,7 +315,6 @@ fn core_smoothstep_range(x: f32, r: CoreRange) -> f32 {
     return smoothstep(r.lo - f, r.lo, x) * (1.0 - smoothstep(r.hi, r.hi + f, x));
 }
 
-// CFA color (0 R, 1 G, 2 B) of the photosite at tile-local `px`.
 fn core_cfa(px: vec2i) -> u32 {
     let q = px + core_globals.origin;
     let s = vec2i(core_globals.cfa_size);
@@ -359,7 +323,6 @@ fn core_cfa(px: vec2i) -> u32 {
     return core_globals.cfa[i / 4u][i % 4u];
 }
 
-// Blend modes: 0 normal, 1 luminosity, 2 color, 3 multiply.
 fn core_blend(a: vec4f, b: vec4f, opacity: f32, mode: u32) -> vec4f {
     var r = b;
     if (mode == 1u) {

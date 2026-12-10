@@ -1,8 +1,3 @@
-//! Schema-driven tool parameters.
-//!
-//! A tool declares `ParamSpec`s; the schema drives the generated UI, the sidecar format,
-//! the WGSL `Params` struct and (later) the Luau bindings. Values live in `Params`.
-
 use crate::geom::{Mat3, Pt, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,8 +11,6 @@ pub enum Unit {
     Kelvin,
     Degrees,
     Percent,
-    /// Detail size in pixels of the full-resolution source. The core scales it to render
-    /// pixels before the shader sees it, so previews match the export.
     SourcePixels,
 }
 
@@ -28,13 +21,8 @@ pub struct ParamSpec {
     pub kind: ParamKind,
     #[serde(default)]
     pub group: Option<String>,
-    /// Hidden from generic UI controls; still saved, validated, migrated and available to
-    /// `on_change` and shaders like any other parameter.
     #[serde(default)]
     pub hidden: bool,
-    /// A float slider takes part in the app's drag-on-the-photo adjustment unless this is
-    /// false (or its tool opts out with `ToolDef::gesture`). False on a struct opts out all of
-    /// its fields. Ignored for other kinds.
     #[serde(default = "yes")]
     pub gesture: bool,
 }
@@ -50,7 +38,6 @@ pub struct RangeVal {
     pub feather: f32,
 }
 
-/// Color wheel value: hue in degrees, saturation 0..1, luminance offset -1..1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WheelVal {
     pub hue: f32,
@@ -58,7 +45,6 @@ pub struct WheelVal {
     pub lum: f32,
 }
 
-/// Monotone cubic curve through control points in 0..1 × 0..1.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Curve {
     pub points: Vec<Pt>,
@@ -82,7 +68,6 @@ impl Curve {
         }
     }
 
-    /// Evaluates the curve. `periodic` curves wrap x (hue curves).
     pub fn eval(&self, x: f32, periodic: bool) -> f32 {
         let mut pts = self.points.clone();
         pts.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -91,14 +76,7 @@ impl Curve {
         }
         let x = if periodic { x.rem_euclid(1.0) } else { x };
         if periodic {
-            // x = 0 and x = 1 are the same angle. Keeping both as real knots would add
-            // zero-length ghost segments when wrapping, which forces the Fritsch–Carlson
-            // tangents at the seam to zero and pinches the spline. Treat them as one knot
-            // so the wrap joins the actual neighbours on either side.
-            let (first, last) = (pts[0], pts[pts.len() - 1]);
-            if first.x.abs() <= 1e-5 && (last.x - 1.0).abs() <= 1e-5 {
-                pts.pop();
-            }
+            merge_seam_knots_at_0_and_1_into_one_angle_so_the_tangent_is_not_pinched(&mut pts);
             let (first, last) = (pts[0], pts[pts.len() - 1]);
             pts.insert(0, Pt::new(last.x - 1.0, last.y));
             pts.push(Pt::new(first.x + 1.0, first.y));
@@ -112,44 +90,54 @@ impl Curve {
         if x >= pts[pts.len() - 1].x {
             return pts[pts.len() - 1].y;
         }
-        // Fritsch–Carlson monotone cubic Hermite.
-        let n = pts.len();
-        let d: Vec<f32> = (0..n - 1)
-            .map(|i| (pts[i + 1].y - pts[i].y) / (pts[i + 1].x - pts[i].x).max(1e-6))
-            .collect();
-        let mut m = vec![0.0f32; n];
-        m[0] = d[0];
-        m[n - 1] = d[n - 2];
-        for i in 1..n - 1 {
-            m[i] = if d[i - 1] * d[i] <= 0.0 {
-                0.0
-            } else {
-                (d[i - 1] + d[i]) * 0.5
-            };
-        }
-        for i in 0..n - 1 {
-            if d[i] == 0.0 {
-                m[i] = 0.0;
-                m[i + 1] = 0.0;
-            } else {
-                let (a, b) = (m[i] / d[i], m[i + 1] / d[i]);
-                let s = a * a + b * b;
-                if s > 9.0 {
-                    let t = 3.0 / s.sqrt();
-                    m[i] = t * a * d[i];
-                    m[i + 1] = t * b * d[i];
-                }
+        fritsch_carlson_monotone_cubic_hermite(&pts, x)
+    }
+}
+
+fn merge_seam_knots_at_0_and_1_into_one_angle_so_the_tangent_is_not_pinched(pts: &mut Vec<Pt>) {
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
+    if first.x.abs() <= 1e-5 && (last.x - 1.0).abs() <= 1e-5 {
+        pts.pop();
+    }
+}
+
+fn fritsch_carlson_monotone_cubic_hermite(pts: &[Pt], x: f32) -> f32 {
+    let n = pts.len();
+    let d: Vec<f32> = (0..n - 1)
+        .map(|i| (pts[i + 1].y - pts[i].y) / (pts[i + 1].x - pts[i].x).max(1e-6))
+        .collect();
+    let mut m = vec![0.0f32; n];
+    m[0] = d[0];
+    m[n - 1] = d[n - 2];
+    for i in 1..n - 1 {
+        m[i] = if d[i - 1] * d[i] <= 0.0 {
+            0.0
+        } else {
+            (d[i - 1] + d[i]) * 0.5
+        };
+    }
+    for i in 0..n - 1 {
+        if d[i] == 0.0 {
+            m[i] = 0.0;
+            m[i + 1] = 0.0;
+        } else {
+            let (a, b) = (m[i] / d[i], m[i + 1] / d[i]);
+            let s = a * a + b * b;
+            if s > 9.0 {
+                let t = 3.0 / s.sqrt();
+                m[i] = t * a * d[i];
+                m[i + 1] = t * b * d[i];
             }
         }
-        let i = (0..n - 1).find(|&i| x < pts[i + 1].x).unwrap_or(n - 2);
-        let h = pts[i + 1].x - pts[i].x;
-        let t = (x - pts[i].x) / h;
-        let (t2, t3) = (t * t, t * t * t);
-        (2.0 * t3 - 3.0 * t2 + 1.0) * pts[i].y
-            + (t3 - 2.0 * t2 + t) * h * m[i]
-            + (-2.0 * t3 + 3.0 * t2) * pts[i + 1].y
-            + (t3 - t2) * h * m[i + 1]
     }
+    let i = (0..n - 1).find(|&i| x < pts[i + 1].x).unwrap_or(n - 2);
+    let h = pts[i + 1].x - pts[i].x;
+    let t = (x - pts[i].x) / h;
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * pts[i].y
+        + (t3 - 2.0 * t2 + t) * h * m[i]
+        + (-2.0 * t3 + 3.0 * t2) * pts[i + 1].y
+        + (t3 - t2) * h * m[i + 1]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -158,7 +146,6 @@ pub struct RampStop {
     pub color: [f32; 3],
 }
 
-/// Color ramp (gradient map, split toning). Colors are working-space linear.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ColorRamp {
     pub stops: Vec<RampStop>,
@@ -209,7 +196,6 @@ impl ColorRamp {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PathPoint {
     pub at: Pt,
-    /// Bezier handles, relative to `at`.
     pub handle_in: Pt,
     pub handle_out: Pt,
 }
@@ -221,8 +207,8 @@ pub struct BezierPath {
 }
 
 impl BezierPath {
-    /// Flattens to a polyline (16 segments per curve).
     pub fn flatten(&self) -> Vec<Pt> {
+        const SEGMENTS_PER_CURVE: usize = 16;
         let n = self.points.len();
         let segs = if self.closed { n } else { n.saturating_sub(1) };
         let mut out = Vec::new();
@@ -230,8 +216,8 @@ impl BezierPath {
             let (a, b) = (self.points[i], self.points[(i + 1) % n]);
             let p1 = Pt::new(a.at.x + a.handle_out.x, a.at.y + a.handle_out.y);
             let p2 = Pt::new(b.at.x + b.handle_in.x, b.at.y + b.handle_in.y);
-            for k in 0..16 {
-                let t = k as f32 / 16.0;
+            for k in 0..SEGMENTS_PER_CURVE {
+                let t = k as f32 / SEGMENTS_PER_CURVE as f32;
                 let u = 1.0 - t;
                 let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
                 out.push(Pt::new(
@@ -255,8 +241,6 @@ pub struct StrokePoint {
     pub pressure: f32,
 }
 
-/// A brush stroke. Radius is a position-like size (Pt units), so it stays attached to
-/// image content regardless of render scale.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stroke {
     pub points: Vec<StrokePoint>,
@@ -266,7 +250,6 @@ pub struct Stroke {
     pub erase: bool,
 }
 
-/// Reference to a blob stored in `EditRecord::blobs`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlobRef(pub String);
 
@@ -293,14 +276,9 @@ pub enum ParamKind {
     Enum {
         default: usize,
         options: Vec<String>,
-        /// Optional icon files of the tool package, one per option (`icons = ["a.svg", …]`).
-        /// An enum with icons is shown as icons only, and can name the tool's icon
-        /// ([`crate::tool::ToolDef::icon_from`]). The package loader resolves them into
-        /// [`crate::tool::ToolDef::option_icons`].
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         icons: Vec<String>,
     },
-    /// Degrees.
     Angle {
         default: f32,
     },
@@ -340,8 +318,6 @@ pub enum ParamKind {
     Strokes,
     Lut3d,
     Blob,
-    /// A string, such as an id naming a model. Shaders see only whether it is non-empty
-    /// (a `u32`), and the editor shows no slider for it.
     Text {
         #[serde(default)]
         default: String,
@@ -349,7 +325,6 @@ pub enum ParamKind {
     Struct {
         fields: Vec<ParamSpec>,
     },
-    /// A list whose items all have the same kind; starts with `default_len` default items.
     List {
         item: Box<ParamKind>,
         #[serde(default)]
@@ -382,8 +357,6 @@ pub enum ParamValue {
 }
 
 impl ParamValue {
-    /// Traverses nested `Struct` fields and `List` indices (`"bands.0.sat"`).
-    /// A leading numeric segment indexes this value when it is a `List`.
     pub fn get_at(&self, path: &str) -> Option<&ParamValue> {
         if path.is_empty() {
             return Some(self);
@@ -433,7 +406,6 @@ impl ParamKind {
         }
     }
 
-    /// Whether `v` has the right shape for this kind.
     pub fn accepts(&self, v: &ParamValue) -> bool {
         use ParamKind as K;
         use ParamValue as V;
@@ -464,7 +436,6 @@ impl ParamKind {
     }
 }
 
-/// Parameter values of one tool instance, keyed by `ParamSpec::key`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Params(pub BTreeMap<String, ParamValue>);
 
@@ -490,15 +461,13 @@ impl Params {
     pub fn value(&self, key: &str) -> Option<&ParamValue> {
         self.0.get(key)
     }
-    /// Looks up a nested path: `"bands.0.sat"` reads list item 0's `sat` field.
     pub fn get_at(&self, path: &str) -> Option<&ParamValue> {
-        // The common top-level case does not need a parsed path (or its allocation).
-        if !path.contains('.') {
+        let top_level_key_needs_no_parsed_path_allocation = !path.contains('.');
+        if top_level_key_needs_no_parsed_path_allocation {
             return self.0.get(path);
         }
         self.at(&ParamPath::parse(path))
     }
-    /// `get_at` converted with `FromParam` (e.g. `get_at_as::<bool>("bands.0.enabled")`).
     pub fn get_at_as<T: FromParam>(&self, path: &str) -> Option<T> {
         self.get_at(path).and_then(T::from_param)
     }
@@ -544,18 +513,12 @@ param_conv!(Option<BlobRef>, Blob | Lut3d => Blob);
 param_conv!(Vec<ParamValue>, List => List);
 param_conv!(BTreeMap<String, ParamValue>, Struct => Struct);
 
-// ── addressing and validating one value ─────────────────────────────
-
-/// One step of a [`ParamPath`]: a top-level or struct field key, or a list index.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum PathSeg {
     Key(String),
     Index(usize),
 }
 
-/// Address of one value inside a tool's `Params`: a top-level key, then struct fields and
-/// list indices. Written and parsed as the dotted form `Params::get_at` walks
-/// (`"crop.straighten"`, `"bands.0.sat"`); a numeric segment after the first is an index.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ParamPath(pub Vec<PathSeg>);
 
@@ -573,12 +536,10 @@ impl ParamPath {
         )
     }
 
-    /// Whether this path is exactly `dotted` (`changed.is("crop.straighten")`).
     pub fn is(&self, dotted: &str) -> bool {
         *self == Self::parse(dotted)
     }
 
-    /// Whether this path is `dotted` or lies inside it (`"crop.rect"` is under `"crop"`).
     pub fn is_under(&self, dotted: &str) -> bool {
         let prefix = Self::parse(dotted);
         self.0.starts_with(&prefix.0)
@@ -606,7 +567,6 @@ impl std::fmt::Display for ParamPath {
     }
 }
 
-/// Why a single-value write was refused.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum ParamError {
     #[error("no parameter at `{0}`")]
@@ -628,7 +588,6 @@ pub enum ParamError {
     Callback { path: String, at: String },
 }
 
-/// The schema kind at `path`, walking struct fields and list items.
 pub(crate) fn kind_at<'a>(specs: &'a [ParamSpec], path: &ParamPath) -> Option<&'a ParamKind> {
     let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
         return None;
@@ -646,7 +605,6 @@ pub(crate) fn kind_at<'a>(specs: &'a [ParamSpec], path: &ParamPath) -> Option<&'
     Some(kind)
 }
 
-/// Whether every float (or matrix element) inside a leaf `ParamValue` is finite.
 fn floats_are_finite(v: &ParamValue) -> bool {
     use ParamValue as V;
     match v {
@@ -679,7 +637,6 @@ fn floats_are_finite(v: &ParamValue) -> bool {
                     .iter()
                     .all(|p| p.at.x.is_finite() && p.at.y.is_finite() && p.pressure.is_finite())
         }),
-        // Structs and lists are traversed by `check_value`, which checks each field and item.
         V::Float(_)
         | V::Int(_)
         | V::Bool(_)
@@ -692,14 +649,9 @@ fn floats_are_finite(v: &ParamValue) -> bool {
     }
 }
 
-/// Checks `v` against `kind`: the shape (`ParamKind::accepts`), finite floats, and the
-/// declared `min..=max` of Float and Int values, recursively through structs and lists.
-/// `path` names the value in errors.
 pub(crate) fn check_value(kind: &ParamKind, v: &ParamValue, path: &str) -> Result<(), ParamError> {
     use ParamKind as K;
     use ParamValue as V;
-    // Structs and lists are traversed here rather than through `accepts`, which is
-    // all-or-nothing and would hide which field is missing or wrong.
     match (kind, v) {
         (K::Struct { fields }, V::Struct(m)) => {
             return fields.iter().try_for_each(|f| {
@@ -740,8 +692,6 @@ pub(crate) fn check_value(kind: &ParamKind, v: &ParamValue, path: &str) -> Resul
     match (kind, v) {
         (K::Float { min, max, .. }, V::Float(x)) => range(*x, *min, *max),
         (K::Angle { .. }, V::Float(x)) => range(*x, f32::MIN, f32::MAX),
-        // Compare integers as integers: casting to f32 would let values above 2^24 slip past
-        // a bound they exceed by less than one float ulp.
         (K::Int { min, max, .. }, V::Int(x)) => {
             if *x < *min || *x > *max {
                 Err(ParamError::OutOfRange {
@@ -759,7 +709,6 @@ pub(crate) fn check_value(kind: &ParamKind, v: &ParamValue, path: &str) -> Resul
 }
 
 impl Params {
-    /// The value at `path` (struct fields and list items).
     pub(crate) fn at(&self, path: &ParamPath) -> Option<&ParamValue> {
         let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
             return None;
@@ -775,7 +724,6 @@ impl Params {
         Some(cur)
     }
 
-    /// Mutable [`Params::at`].
     pub(crate) fn at_mut(&mut self, path: &ParamPath) -> Option<&mut ParamValue> {
         let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
             return None;
@@ -802,8 +750,6 @@ mod tests {
         }
     }
 
-    /// Both seam knots describe the same angle: the spline must join through the real
-    /// neighbours with one continuous, non-zero tangent instead of flattening at 0/1.
     #[test]
     fn periodic_curve_has_a_smooth_nonzero_tangent_at_the_seam() {
         let c = curve(&[(0.0, 0.5), (0.25, 0.7), (0.75, 0.3), (1.0, 0.5)]);
@@ -821,7 +767,6 @@ mod tests {
         assert!((c.eval(0.0, true) - c.eval(1.0, true)).abs() < 1e-6);
     }
 
-    /// A plain flat seam (the schema default for hue curves) stays flat everywhere.
     #[test]
     fn periodic_flat_curve_with_seam_knots_stays_flat() {
         let c = Curve::flat(0.5);

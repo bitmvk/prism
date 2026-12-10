@@ -1,6 +1,3 @@
-//! Builds complete shaders ("units") from tool definitions: fused pixel chains,
-//! composed geometry chains and individual filter passes.
-
 pub use super::WORKING;
 use super::{PRELUDE, ShaderError, blob_keys, mangle, tool_decls, validate};
 use crate::tool::{FilterGraph, GeometryMap, Pass, TexFormat, TexRef, ToolDef, ToolKind};
@@ -14,7 +11,6 @@ pub enum Bind {
     StorageRw,
 }
 
-/// A complete shader plus the layout of its tool (group 1) and I/O (group 2) bindings.
 #[derive(Clone, Debug)]
 pub struct Unit {
     pub src: String,
@@ -58,7 +54,6 @@ fn finish(src: String, g1: Vec<Bind>, g2: Vec<Bind>, entry: &str) -> Result<Unit
     })
 }
 
-/// One tool's mangled block (generated decls + its WGSL) and its group-1 bindings.
 fn tool_block(
     def: &ToolDef,
     i: usize,
@@ -72,7 +67,6 @@ fn tool_block(
     Ok((block, g1))
 }
 
-/// Fused chain of Pixel tools. All image tools, or a single mask tool (`mask_out`).
 pub fn pixel_unit(
     tools: &[&ToolDef],
     out: wgpu::TextureFormat,
@@ -91,7 +85,7 @@ pub fn pixel_unit(
             _ => return Err(ShaderError(format!("{} is not a Pixel tool", def.id))),
         };
         let (block, binds) = tool_block(def, i, g1.len() as u32, wgsl)?;
-        src.push_str(&format!("\n// ── tool {i}: {} ──\n{block}\n", def.id));
+        src.push_str(&format!("\n{block}\n"));
         g1.extend(binds);
         let ctx = format!("core_ctx(px, t{i}_params.core_frame)");
         if mask_out {
@@ -117,16 +111,13 @@ pub fn pixel_unit(
     finish(src, g1, vec![Bind::StorageTex(out)], "core_main")
 }
 
-/// One chunk of dabs of a mask tool that folds them (`ToolDef::dab_param`): starts from the
-/// mask so far (`core_prior`, the whole tile) and writes the `core_out` rectangle of the
-/// tile that begins at `input_origin` (absolute px).
 pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
     let ToolKind::Pixel { wgsl, .. } = &def.kind else {
         return Err(ShaderError(format!("{} is not a Pixel tool", def.id)));
     };
     let (block, g1) = tool_block(def, 0, 0, wgsl)?;
     let src = format!(
-        "{PRELUDE}\n// ── {} ──\n{block}\n\
+        "{PRELUDE}\n{block}\n\
          @group(2) @binding(0) var core_prior: texture_2d<f32>;\n\
          @group(2) @binding(1) var core_out: texture_storage_2d<r32float, write>;\n\
          @compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
@@ -135,17 +126,12 @@ pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
          \x20   let px = vec2i(id.xy) + core_globals.input_origin - core_globals.origin;\n\
          \x20   core_internal_dab_base_value = textureLoad(core_prior, px, 0).r;\n\
          \x20   let m = t0_apply(vec4f(0.0), core_ctx(px, t0_params.core_frame), t0_params);\n\
-         \x20   textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));\n}}\n",
-        def.id
+         \x20   textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));\n}}\n"
     );
     let r32 = Bind::StorageTex(wgpu::TextureFormat::R32Float);
     finish(src, g1, vec![Bind::Texture, r32], "core_main")
 }
 
-/// Composed geometry chain: one resample for all tools. Output → input mapping runs
-/// from the last tool to the first, then the source is sampled once (Catmull-Rom).
-/// A position that leaves any tool's input frame on the way back has no source pixel and
-/// is filled opaque white.
 pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
     let mut src = String::from(PRELUDE);
     let mut g1 = Vec::new();
@@ -162,12 +148,12 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
             ),
         };
         let (block, binds) = tool_block(def, i, g1.len() as u32, &body)?;
-        src.push_str(&format!("\n// ── tool {i}: {} ──\n{block}\n", def.id));
+        src.push_str(&format!("\n{block}\n"));
         g1.extend(binds);
     }
-    let mut chain = String::new();
+    let mut inverse_maps_last_tool_first = String::new();
     for i in (0..tools.len()).rev() {
-        chain.push_str(&format!(
+        inverse_maps_last_tool_first.push_str(&format!(
             "    q = t{i}_inverse(q, PixelCtx(q, px, core_globals.scale, t{i}_params.core_frame), t{i}_params);\n\
              \x20   inside = inside && all(q >= vec2f(0.0)) && all(q <= t{i}_params.core_frame);\n"
         ));
@@ -178,11 +164,11 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
          \x20   let dims = textureDimensions(core_out);\n\
          \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
          \x20   let px = vec2i(id.xy);\n\
-         \x20   // Padding px beyond the output frame replicate its edge (like a clamped load).\n\
-         \x20   var q = min(core_px_to_pos(vec2f(px) + 0.5), core_globals.frame - vec2f(1e-6));\n\
-         \x20   var inside = true;\n{chain}\
-         \x20   // Output no input covers (a tilt without auto-zoom) is opaque white.\n\
-         \x20   var c = vec4f(1.0);\n\
+         \x20   let pos_clamped_so_padding_replicates_the_frame_edge = min(core_px_to_pos(vec2f(px) + 0.5), core_globals.frame - vec2f(1e-6));\n\
+         \x20   var q = pos_clamped_so_padding_replicates_the_frame_edge;\n\
+         \x20   var inside = true;\n{inverse_maps_last_tool_first}\
+         \x20   let uncovered_by_any_input_is_opaque_white = vec4f(1.0);\n\
+         \x20   var c = uncovered_by_any_input_is_opaque_white;\n\
          \x20   if (inside) {{\n\
          \x20       let t = q * core_globals.scale * core_globals.long_edge - vec2f(core_globals.input_origin) - 0.5;\n\
          \x20       c = core_sample_bicubic_texel(core_input, t);\n\
@@ -200,7 +186,6 @@ fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::Te
         .find(|w| w.name == name)
 }
 
-/// One pass of a Filter / MaskModifier tool. Group 2 = reads (in order), then the write.
 pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit, ShaderError> {
     let mut src = String::from(PRELUDE);
     let (decls, n) = tool_decls(&def.params, 0);
@@ -263,9 +248,6 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
             g2.push(Bind::StorageTex(fmt));
         }
     }
-    src.push_str(&format!(
-        "\n// ── {} / pass {} ──\n{}\n",
-        def.id, pass.name, pass.wgsl
-    ));
+    src.push_str(&format!("\n{}\n", pass.wgsl));
     finish(src, g1, g2, "main")
 }

@@ -1,5 +1,3 @@
-//! GPU context, images, pipeline building and readback.
-
 use crate::util::LockExt;
 use crate::geom::Size;
 use crate::wgsl::assemble::{Bind, Unit};
@@ -7,17 +5,14 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
-/// Total bytes written to GPU textures by `Img::upload` (diagnostic counter; the number
-/// only grows, so callers diff it between renders to measure per-render uploads).
 #[cfg(feature = "test-util")]
-static UPLOADED_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static UPLOADED_BYTES_ONLY_GROWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(feature = "test-util")]
 pub(crate) fn uploaded_bytes() -> u64 {
-    UPLOADED_BYTES.load(std::sync::atomic::Ordering::Relaxed)
+    UPLOADED_BYTES_ONLY_GROWS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Bytes per texel of a texture format the engine reads back, or `None` if unsupported.
 fn texel_bytes(format: wgpu::TextureFormat) -> Option<u32> {
     use wgpu::TextureFormat as F;
     Some(match format {
@@ -44,23 +39,19 @@ pub enum GpuError {
     Format(wgpu::TextureFormat),
 }
 
-/// Shared device. The app passes in Rune's device so the viewport needs no copy.
 #[derive(Clone, Debug)]
 pub struct GpuContext {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    /// Set when the device is lost (driver reset); the engine must be recreated.
-    lost: Arc<std::sync::atomic::AtomicBool>,
+    device_lost: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl GpuContext {
-    /// Wraps a device. GPU errors outside the engine's error scopes are logged instead of
-    /// panicking (wgpu's default), and device loss is recorded (`is_lost`).
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Self {
         let lost = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        device.on_uncaptured_error(Arc::new(|e: wgpu::Error| {
-            eprintln!("prism: uncaptured GPU error: {e}")
-        }));
+        let log_errors_outside_engine_scopes_instead_of_wgpu_default_panic =
+            Arc::new(|e: wgpu::Error| eprintln!("prism: uncaptured GPU error: {e}"));
+        device.on_uncaptured_error(log_errors_outside_engine_scopes_instead_of_wgpu_default_panic);
         let flag = lost.clone();
         device.set_device_lost_callback(move |_reason, msg| {
             eprintln!("prism: GPU device lost: {msg}");
@@ -69,33 +60,28 @@ impl GpuContext {
         Self {
             device,
             queue,
-            lost,
+            device_lost: lost,
         }
     }
 
-    /// Wraps a device owned by someone else (the UI's): their error and device-lost
-    /// callbacks stay in place, and the owner reports loss with [`GpuContext::mark_lost`].
     pub fn shared(device: wgpu::Device, queue: wgpu::Queue) -> Self {
+        let owner_keeps_its_callbacks_and_calls_mark_lost =
+            Arc::new(std::sync::atomic::AtomicBool::new(false));
         Self {
             device,
             queue,
-            lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            device_lost: owner_keeps_its_callbacks_and_calls_mark_lost,
         }
     }
 
-    /// Records that the device is gone; every later `with_error_scopes` fails with `Lost`.
     pub fn mark_lost(&self) {
-        self.lost.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.device_lost.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn is_lost(&self) -> bool {
-        self.lost.load(std::sync::atomic::Ordering::SeqCst)
+        self.device_lost.load(std::sync::atomic::Ordering::SeqCst)
     }
 
-    /// Runs `f` with validation, out-of-memory and internal error scopes active.
-    ///
-    /// Any captured GPU error (or a lost device) is returned as a `GpuError` instead of
-    /// reaching wgpu's uncaptured-error handler and terminating the process.
     pub fn with_error_scopes<T, E: From<GpuError>>(
         &self,
         f: impl FnOnce() -> std::result::Result<T, E>,
@@ -105,12 +91,12 @@ impl GpuContext {
         let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
         let result = f();
         let mut captured = None;
-        // Pop in reverse order of creation.
-        for (kind, guard) in [
+        let scopes_popped_in_reverse_creation_order = [
             ("internal", internal),
             ("out-of-memory", oom),
             ("validation", validation),
-        ] {
+        ];
+        for (kind, guard) in scopes_popped_in_reverse_creation_order {
             if let Some(e) = pollster::block_on(guard.pop()) {
                 captured.get_or_insert(format!("{kind}: {e}"));
             }
@@ -124,15 +110,14 @@ impl GpuContext {
         result
     }
 
-    /// Headless device for tests and batch export (honors `WGPU_BACKEND` etc.).
     pub fn headless() -> Result<Self, GpuError> {
         #[allow(unused_mut)]
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-        // Prism needs compute + storage textures: on Android only Vulkan provides them
-        // reliably (GLES drivers would fail at pipeline creation).
         #[cfg(target_os = "android")]
         {
-            desc.backends = wgpu::Backends::VULKAN;
+            let only_backend_with_reliable_compute_and_storage_textures_on_android =
+                wgpu::Backends::VULKAN;
+            desc.backends = only_backend_with_reliable_compute_and_storage_textures_on_android;
         }
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -151,11 +136,10 @@ impl GpuContext {
                 GpuError::Adapter(e.to_string())
             }
         })?;
+        let adapter_limits_since_phones_miss_some_desktop_defaults = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("prism"),
-            // Exactly what the adapter supports: always satisfiable (phones often fall short
-            // of desktop defaults in some limit), and includes the real max texture size.
-            required_limits: adapter.limits(),
+            required_limits: adapter_limits_since_phones_miss_some_desktop_defaults,
             ..Default::default()
         }))
         .map_err(|e| GpuError::Device(e.to_string()))?;
@@ -170,7 +154,6 @@ impl GpuContext {
     }
 }
 
-/// A GPU image (texture + view) at render resolution.
 #[derive(Clone, Debug)]
 pub struct Img {
     pub tex: wgpu::Texture,
@@ -205,7 +188,6 @@ impl Img {
         self.tex.format()
     }
 
-    /// Uploads RGBA f32 data (converted to the image format: rgba32f, rgba16f or r32f).
     pub fn upload(
         gpu: &GpuContext,
         size: Size,
@@ -231,7 +213,7 @@ impl Img {
             f => panic!("upload: unsupported format {f:?}"),
         };
         #[cfg(feature = "test-util")]
-        UPLOADED_BYTES.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        UPLOADED_BYTES_ONLY_GROWS.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let bpp = (bytes.len() / (size.w as usize * size.h as usize).max(1)) as u32;
         let row_bytes = (size.w * bpp) as usize;
         let band = chunk_rows(row_bytes as u64);
@@ -257,29 +239,27 @@ impl Img {
                     depth_or_array_layers: 1,
                 },
             );
-            // Flush each band so staging memory stays bounded.
-            gpu.queue.submit([]);
+            flush_band_to_bound_staging_memory(gpu);
             y0 += rows;
         }
         img
     }
 
-    /// Reads the image back as RGBA f32 (single-channel formats fill R, A = 1).
     pub fn read(&self, gpu: &GpuContext) -> Result<Vec<[f32; 4]>, GpuError> {
         read_texture(gpu, &self.tex)
     }
 }
 
-/// Rows per transfer chunk, keeping each staging buffer near `CHUNK_BYTES` (well under
-/// the default 256 MB `max_buffer_size`, so full-resolution raws work on every device).
-const CHUNK_BYTES: u64 = 32 << 20;
+const STAGING_CHUNK_BYTES_WELL_UNDER_256MB_MAX_BUFFER_SIZE: u64 = 32 << 20;
 
-fn chunk_rows(row_bytes: u64) -> u32 {
-    (CHUNK_BYTES / row_bytes.max(1)).max(1) as u32
+fn flush_band_to_bound_staging_memory(gpu: &GpuContext) {
+    gpu.queue.submit([]);
 }
 
-/// Reads any rgba8unorm / rgba16f / rgba32f / r32f / rgb10a2 texture back as RGBA f32,
-/// in row bands.
+fn chunk_rows(row_bytes: u64) -> u32 {
+    (STAGING_CHUNK_BYTES_WELL_UNDER_256MB_MAX_BUFFER_SIZE / row_bytes.max(1)).max(1) as u32
+}
+
 pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4]>, GpuError> {
     use wgpu::TextureFormat as F;
     let (w, h) = (tex.width(), tex.height());
@@ -357,9 +337,6 @@ pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4
     Ok(out)
 }
 
-/// Reads a texture back as tightly packed raw bytes (row alignment stripped), with no
-/// format conversion. Used for the output-bit-depth readback path, which copies the
-/// encoded texture's bytes verbatim instead of widening to `[f32; 4]`.
 pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>, GpuError> {
     let (w, h) = (tex.width(), tex.height());
     let bpp = texel_bytes(tex.format()).ok_or(GpuError::Format(tex.format()))? as usize;
@@ -421,7 +398,6 @@ pub enum Res<'a> {
     Tex(&'a wgpu::TextureView),
 }
 
-/// Compiled pipeline for a `Unit` plus its bind group layouts.
 pub struct Compiled {
     pub pipeline: wgpu::ComputePipeline,
     pub layouts: [wgpu::BindGroupLayout; 3],
@@ -461,8 +437,7 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// Group 0 (core) layout, shared by every unit.
-fn core_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+fn core_group0_layout_entries_shared_by_every_unit() -> Vec<wgpu::BindGroupLayoutEntry> {
     let mut e: Vec<_> = [Bind::Uniform, Bind::Texture, Bind::Texture]
         .iter()
         .enumerate()
@@ -479,20 +454,17 @@ fn core_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         count: None,
     });
     e.push(entry(4, &Bind::StorageRead));
-    // Probe data (`core_probe_data`): a texture, since storage buffers per stage are scarce
-    // on mobile GPUs.
-    e.push(entry(5, &Bind::Texture));
+    let probe_data_as_texture_since_mobile_storage_buffers_are_scarce = Bind::Texture;
+    e.push(entry(5, &probe_data_as_texture_since_mobile_storage_buffers_are_scarce));
     e
 }
 
-/// Pipeline cache keyed by shader source.
 #[derive(Default)]
 pub struct PipelineCache {
     map: Mutex<HashMap<u64, Arc<Compiled>>>,
 }
 
 impl PipelineCache {
-    /// Compiled pipelines so far (a diagnostic counter).
     #[cfg(feature = "test-util")]
     pub(crate) fn len(&self) -> usize {
         self.map.lock_ok().len()
@@ -522,7 +494,7 @@ impl PipelineCache {
             .enumerate()
             .map(|(i, b)| entry(i as u32, b))
             .collect();
-        let layouts = [mk(&core_layout_entries()), mk(&g1), mk(&g2)];
+        let layouts = [mk(&core_group0_layout_entries_shared_by_every_unit()), mk(&g1), mk(&g2)];
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
             bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1]), Some(&layouts[2])],

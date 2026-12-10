@@ -1,6 +1,3 @@
-//! Minimal ICC support for matrix/TRC RGB profiles: parse (for sources and display
-//! profiles) and write (embedded in exports). LUT-based profiles are not supported.
-
 use crate::color::{Chromaticity, ColorSpace, IccParametric, Primaries, TransferFn, bradford};
 use crate::geom::Mat3;
 use std::sync::Arc;
@@ -86,12 +83,11 @@ fn trc(t: &[u8]) -> Result<TransferFn, IccError> {
             if function == 0 {
                 return Ok(TransferFn::Gamma(para.g));
             }
-            // Recognize the sRGB curve so it uses the exact analytic path.
-            let srgb = function == 3
+            let is_srgb_so_use_the_exact_analytic_curve = function == 3
                 && (para.g - 2.4).abs() < 1e-3
                 && (para.a - 1.0 / 1.055).abs() < 1e-3
                 && (para.c - 1.0 / 12.92).abs() < 1e-3;
-            Ok(if srgb {
+            Ok(if is_srgb_so_use_the_exact_analytic_curve {
                 TransferFn::Srgb
             } else {
                 TransferFn::Parametric(para)
@@ -118,8 +114,7 @@ pub fn parse(b: &[u8]) -> Result<ColorSpace, IccError> {
         xyz(need("gXYZ")?)?,
         xyz(need("bXYZ")?)?,
     );
-    // Colorants are adapted to D50. Undo that adaptation to recover the real primaries.
-    let (unadapt, white) = match tag(b, b"chad")? {
+    let (undo_d50_adaptation_of_colorants, white) = match tag(b, b"chad")? {
         Some(t) => {
             let mut m = [[0.0; 3]; 3];
             for (i, row) in m.iter_mut().enumerate() {
@@ -141,9 +136,9 @@ pub fn parse(b: &[u8]) -> Result<ColorSpace, IccError> {
         }
     };
     let primaries = Primaries {
-        r: chroma(unadapt.apply(r)),
-        g: chroma(unadapt.apply(g)),
-        b: chroma(unadapt.apply(bl)),
+        r: chroma(undo_d50_adaptation_of_colorants.apply(r)),
+        g: chroma(undo_d50_adaptation_of_colorants.apply(g)),
+        b: chroma(undo_d50_adaptation_of_colorants.apply(bl)),
         white,
     };
     Ok(ColorSpace {
@@ -217,13 +212,12 @@ fn trc_tag(tf: &TransferFn) -> Vec<u8> {
             f: 0.,
         }),
         TransferFn::Parametric(p) => para(*p),
-        // PQ/HLG/tables: sampled curve. Absolute-luminance semantics of PQ are not
-        // expressible in a matrix/TRC profile; HDR exports should rely on CICP instead.
-        other => table(&|v| other.decode(v)),
+        pq_hlg_or_table_as_relative_sampled_curve => {
+            table(&|v| pq_hlg_or_table_as_relative_sampled_curve.decode(v))
+        }
     }
 }
 
-/// Writes an ICC v4 matrix/TRC display profile describing `space`.
 pub fn write(space: &ColorSpace) -> Vec<u8> {
     let to_d50 = bradford(space.primaries.white, D50);
     let m = to_d50.mul(&space.primaries.to_xyz());
