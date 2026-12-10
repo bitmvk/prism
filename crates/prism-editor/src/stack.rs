@@ -216,7 +216,7 @@ pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_
     let Some(entries) = place.entries_mut(&mut candidate) else {
         return false;
     };
-    let Some(from) = entries.iter().position(|e| e.id() == id) else {
+    let Some(from) = index_of_entry(entries, id) else {
         return false;
     };
     let to = target_idx.min(entries.len() - 1);
@@ -365,7 +365,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
         return masks::delete_layer(s, id);
     }
     let entries = entries_with(rec, Place::Stack, id);
-    let Some(from) = entries.iter().position(|e| e.id() == id) else {
+    let Some(from) = index_of_entry(entries, id) else {
         return;
     };
     let StackEntry::Tool(inst) = &entries[from] else {

@@ -175,11 +175,15 @@ pub fn retain_entries(entries: &mut Vec<StackEntry>, keep: &mut impl FnMut(&mut 
     }
 }
 
+pub fn index_of_entry(entries: &[StackEntry], id: InstanceId) -> Option<usize> {
+    entries.iter().position(|e| e.id() == id)
+}
+
 pub fn level_holding_mut(
     entries: &mut Vec<StackEntry>,
     id: InstanceId,
 ) -> Option<(&mut Vec<StackEntry>, usize)> {
-    if let Some(at) = entries.iter().position(|e| e.id() == id) {
+    if let Some(at) = index_of_entry(entries, id) {
         return Some((entries, at));
     }
     entries.iter_mut().find_map(|e| match e {

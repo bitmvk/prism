@@ -2847,9 +2847,9 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
-            let m = rec.stack.iter().position(|e| e.id() == mask).unwrap();
+            let m = prism_core::edit::index_of_entry(&rec.stack, mask).unwrap();
             let e = rec.stack.remove(m);
-            let t = rec.stack.iter().position(|e| e.id() == above).unwrap();
+            let t = prism_core::edit::index_of_entry(&rec.stack, above).unwrap();
             rec.stack.insert(t, e);
         });
     });

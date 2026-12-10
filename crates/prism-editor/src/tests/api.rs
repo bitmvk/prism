@@ -35,7 +35,7 @@ fn history_steps_are_named_by_what_they_changed() {
     settle(&mut rt, "moved", idle);
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
-            let i = rec.stack.iter().position(|e| e.id() == second).unwrap();
+            let i = prism_core::edit::index_of_entry(&rec.stack, second).unwrap();
             let entry = rec.stack.remove(i);
             let mut ms = rec.mask_stack("", Default::default());
             ms.entries = vec![entry];

@@ -8,7 +8,7 @@ use crate::{
 };
 use prism_core::edit::{
     Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, StackEntry, index_holding,
-    index_holding_mask, walk_entries,
+    index_holding_mask, index_of_entry, walk_entries,
 };
 use prism_core::util::ContentHash;
 use std::ops::ControlFlow;
@@ -704,7 +704,7 @@ fn delete_mask(s: &mut State, id: InstanceId) {
 fn duplicate_mask(s: &mut State, id: InstanceId) {
     let mut copied = None;
     s.edit(Quality::Final, |rec| {
-        let Some(at) = rec.stack.iter().position(|e| e.id() == id) else {
+        let Some(at) = index_of_entry(&rec.stack, id) else {
             return;
         };
         let StackEntry::Masked(mut m) = rec.adopt(rec.stack[at].clone()) else {

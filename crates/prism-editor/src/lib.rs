@@ -3,7 +3,7 @@ extern crate prism_core;
 use prism_core::color::{BitDepth, OutputTarget};
 use prism_core::edit::{
     EditRecord, InstanceId, MaskStack, Node, RawBlock, Role, Slot, SourceId, SourceRef,
-    StackEntry, level_holding_mut, take_entry, walk_entries,
+    StackEntry, index_of_entry, take_entry, walk_entries,
 };
 use prism_core::engine::{Issue, RenderRequest};
 use prism_core::geom::{Pt, Rect};

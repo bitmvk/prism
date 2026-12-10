@@ -2369,7 +2369,7 @@ impl<'a> Exec<'a> {
     fn finish_mask(&mut self, mut mask: Frm, id: InstanceId, tile: Region) -> Result<Frm> {
         let (invert, above) = self.geometry_above(id)?;
         if let Some(last) = above.last() {
-            let top = self.rec.stack.iter().position(|e| e.id() == last.id);
+            let top = crate::edit::index_of_entry(&self.rec.stack, last.id);
             let region = match (top, &self.reqs) {
                 (Some(i), Some(r)) => r.need_out[i],
                 _ => mask.region(),

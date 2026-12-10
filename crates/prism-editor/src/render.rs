@@ -1395,26 +1395,28 @@ pub(crate) fn original_fit_record(rec: &EditRecord) -> EditRecord {
 }
 
 pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {
-    let names_a_mask = level_holding_mut(&mut rec.stack, mask)
-        .is_some_and(|(level, at)| matches!(level[at], StackEntry::Masked(_)));
-    if names_a_mask {
-        disable_from_mask_onwards(eng, &mut rec.stack, mask);
+    let Some(innermost_first) = walk_entries(&rec.stack, |n, slot| match n {
+        Node::Mask(m) if m.id() == mask => ControlFlow::Break(slot.levels().map(|l| l.index()).collect::<Vec<_>>()),
+        _ => ControlFlow::Continue(()),
+    }) else {
+        return rec;
+    };
+    let (&mask_at, enclosing_innermost_first) = innermost_first.split_first().expect("a slot has its own level");
+    let mut level = &mut rec.stack[..];
+    for &at in enclosing_innermost_first.iter().rev() {
+        let (up_to_enclosing, after_enclosing) = level.split_at_mut(at + 1);
+        disable_all_but_geometry(eng, after_enclosing);
+        let StackEntry::Masked(enclosing) = &mut up_to_enclosing[at] else {
+            unreachable!("an enclosing level is a mask stack");
+        };
+        level = &mut enclosing.entries;
     }
+    disable_all_but_geometry(eng, &mut level[mask_at..]);
     rec
 }
 
-fn disable_from_mask_onwards(eng: &Engine, entries: &mut [StackEntry], mask: InstanceId) {
-    let Some(at) = entries.iter().position(|e| e.holds(mask)) else {
-        return;
-    };
-    let first_disabled = match &mut entries[at] {
-        StackEntry::Masked(enclosing) if enclosing.id() != mask => {
-            disable_from_mask_onwards(eng, &mut enclosing.entries, mask);
-            at + 1
-        }
-        _ => at,
-    };
-    for e in &mut entries[first_disabled..] {
+fn disable_all_but_geometry(eng: &Engine, entries: &mut [StackEntry]) {
+    for e in entries {
         match e {
             StackEntry::Tool(i) => {
                 if !eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry()) {

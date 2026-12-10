@@ -220,7 +220,7 @@ pub(crate) enum Move {
 
 pub(crate) fn move_target(s: &State, place: Place, id: InstanceId, to: Move) -> Option<usize> {
     let entries = place.entries(s.rec.as_ref()?);
-    let at = entries.iter().position(|e| e.id() == id)?;
+    let at = index_of_entry(entries, id)?;
     match to {
         Move::Up => (at + 1 < entries.len()).then_some(at + 1),
         Move::Down => at.checked_sub(1),
