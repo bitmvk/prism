@@ -58,11 +58,25 @@ pub(crate) struct History {
     in_gesture: bool,
     quiet_since: Option<f64>,
     waiting: Option<(Dir, u8)>,
+    pending_stand_in: Option<(InstanceId, InstanceId)>,
 }
 
 impl History {
     pub(crate) fn in_gesture(&self) -> bool {
         self.in_gesture
+    }
+
+    pub(crate) fn remember_pending_stand_in(&mut self, pending: InstanceId, selected: InstanceId) {
+        self.pending_stand_in = Some((pending, selected));
+    }
+
+    pub(crate) fn forget_pending_stand_in(&mut self) {
+        self.pending_stand_in = None;
+    }
+
+    fn restored_selection(&mut self, pending: Option<InstanceId>) -> Option<InstanceId> {
+        let (stand_in, selected) = self.pending_stand_in.take()?;
+        (pending == Some(stand_in)).then_some(selected)
     }
 
     fn steps(&self, dir: Dir) -> &Vec<Step> {
@@ -238,6 +252,8 @@ fn take_step(s: &mut State, dir: Dir) {
 fn restore(s: &mut State, step: Step) {
     let open = s.pending.as_ref().map(|p| p.id).or(s.selected);
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool.clone()));
+    let pending = s.pending.as_ref().map(|p| p.id);
+    let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
     let Some(rec) = &mut s.rec else { return };
     step.restore(rec);
@@ -248,10 +264,21 @@ fn restore(s: &mut State, step: Step) {
     s.end_original_hold();
     eyedropper::drop_answers(s);
     masks::restored(s);
-    if let Some(tool) = tool
-        && (s.pending.is_some() || s.selected.is_some_and(|id| s.find_instance(id).is_none()))
+    let restored = s
+        .history
+        .restored_selection(pending)
+        .filter(|id| s.find_instance(*id).is_some());
+    if let Some(id) = restored {
+        s.promote_pending(id);
+    } else if s.pending.is_none()
+        && let Some(tool) = tool
+        && selected.is_some_and(|id| s.find_instance(id).is_none())
     {
+        let replaced = selected.expect("a selected id that is now missing");
         open_tool(s, &tool);
+        if let Some(pending) = s.pending.as_ref().map(|p| p.id) {
+            s.history.remember_pending_stand_in(pending, replaced);
+        }
     }
     if let (Some(id), selected) = guided
         && s.pending.as_ref().map(|p| p.id).or(s.selected) == Some(id)

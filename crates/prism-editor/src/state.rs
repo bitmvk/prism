@@ -482,6 +482,7 @@ impl State {
     pub(crate) fn set_pending(&mut self, inst: Option<Instance>) {
         if self.pending.as_ref().map(|p| p.id) != inst.as_ref().map(|p| p.id) {
             self.clear_drags();
+            self.history.forget_pending_stand_in();
         }
         if let Some(inst) = &inst {
             self.last_tool = Some(inst.tool.clone());
@@ -492,6 +493,7 @@ impl State {
     pub(crate) fn promote_pending(&mut self, id: InstanceId) {
         self.pending = None;
         self.selected = Some(id);
+        self.history.forget_pending_stand_in();
         if let Some(entry) = self.curve_histograms.remove(&(id, true)) {
             self.curve_histograms.insert((id, false), entry);
         }
@@ -521,6 +523,7 @@ impl State {
             self.tabs.remove(&inst.id);
             self.clear_drags();
         }
+        self.history.forget_pending_stand_in();
     }
 
     pub(crate) fn reset_view_state(&mut self) {

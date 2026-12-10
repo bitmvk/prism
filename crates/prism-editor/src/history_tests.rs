@@ -253,6 +253,28 @@ fn undo_during_a_live_drag_cancels_it_first() {
 }
 
 #[test]
+fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
+    let mut rt = opened();
+    tone(&mut rt, 1.0);
+    tap(&mut rt, "tool-builtin.geometry");
+    settled(&mut rt);
+    let geometry = rt.state.pending.as_ref().expect("a pending Geometry").id;
+    tap(&mut rt, &format!("tab-{}-geometry", geometry.number()));
+    settled(&mut rt);
+    tap(&mut rt, &format!("guides-open-{}", geometry.number()));
+    settled(&mut rt);
+    assert_eq!(rt.state.guided_open, Some(geometry), "the Guided panel opened");
+    undo(&mut rt);
+    assert_eq!(
+        rt.state.pending.as_ref().map(|p| p.id),
+        Some(geometry),
+        "the pending Geometry keeps its id"
+    );
+    assert_eq!(rt.state.guided_open, Some(geometry), "the Guided panel stays open");
+    assert!(rt.find("guided-title").is_some(), "the Guided panel is shown");
+}
+
+#[test]
 fn what_is_open_follows_what_is_there() {
     let mut rt = opened();
     let id = tone(&mut rt, 1.0);
