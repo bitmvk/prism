@@ -28,7 +28,7 @@ fn example(name: &str) -> ToolDef {
 fn presence() -> (ToolDef, Params) {
     let def = prism_tools::tools().into_iter().find(|t| t.id.0 == "builtin.presence").unwrap();
     let mut p = def.default_params();
-    let ParamValue::Struct(s) = p.0.get_mut("presence").unwrap() else {
+    let ParamValue::Struct(s) = p.value_mut("presence").unwrap() else {
         panic!("presence is a struct")
     };
     for key in ["dehaze", "texture", "clarity"] {

@@ -1458,13 +1458,10 @@ fn radial(eng: &Engine, rec: &mut EditRecord, center: [f32; 2], r: f32) -> MaskL
         .unwrap()
         .clone();
     let mut source = rec.instance(&def);
-    let p = &mut source.params.0;
-    p.insert(
-        "center".into(),
-        ParamValue::Point(Pt::new(center[0], center[1])),
-    );
-    p.insert("radius_x".into(), ParamValue::Float(r));
-    p.insert("radius_y".into(), ParamValue::Float(r));
+    let p = &mut source.params;
+    p.set("center", ParamValue::Point(Pt::new(center[0], center[1])));
+    p.set("radius_x", ParamValue::Float(r));
+    p.set("radius_y", ParamValue::Float(r));
     MaskLayer {
         source,
         combine: Combine::Add,

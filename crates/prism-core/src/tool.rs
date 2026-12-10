@@ -1,6 +1,6 @@
 use crate::geom::{Pt, Rect, Size};
 use crate::params::{
-    ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, Params, check_value, kind_at,
+    ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, Params, check_value,
 };
 use serde::{Deserialize, Serialize};
 use crate::util::ContentHash;
@@ -428,7 +428,7 @@ pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) + Send + Sync>;
 pub type LensWarpFn = Arc<dyn Fn(&Params) -> LensWarpParts + Send + Sync>;
 pub type IdentityFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Result<Params, String> + Send + Sync>;
-pub type OnChangeFn = Arc<dyn Fn(&mut Params, &Ctx, &ParamPath) + Send + Sync>;
+pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> Option<Params> + Send + Sync>;
 pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> Option<String> + Send + Sync>;
 pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> Picked + Send + Sync>;
 
@@ -556,7 +556,7 @@ impl ToolDef {
         match &self.probe_params {
             Some(keys) => {
                 let read: Vec<(&str, Option<&crate::params::ParamValue>)> =
-                    keys.iter().map(|k| (k.as_str(), params.0.get(k))).collect();
+                    keys.iter().map(|k| (k.as_str(), params.value(k))).collect();
                 read.content_hash()
             }
             None => params.content_hash(),
@@ -639,9 +639,7 @@ impl ToolDef {
     }
 
     pub fn check_param(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
-        let kind =
-            kind_at(&self.params, path).ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
-        check_value(kind, value, &path.to_string())
+        self.params.check(path, value)
     }
 
     pub fn apply_param(
@@ -662,38 +660,56 @@ impl ToolDef {
         ctx: impl FnOnce() -> Option<Ctx>,
     ) -> Result<(), ParamError> {
         self.check_param(path, &value)?;
-        let mut next = params.clone();
-        let slot = next
-            .at_mut(path)
-            .ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
-        *slot = value.clone();
-        if let Some(cb) = &self.callbacks.on_change
-            && let Some(ctx) = ctx()
-        {
-            cb(&mut next, &ctx, path);
-            let slot = next.at_mut(path).ok_or_else(|| ParamError::Callback {
-                path: path.to_string(),
-                at: path.to_string(),
-            })?;
-            *slot = value;
-            for spec in &self.params {
-                let v = next.0.get(&spec.key).ok_or_else(|| ParamError::Callback {
-                    path: path.to_string(),
-                    at: spec.key.clone(),
-                })?;
-                check_value(&spec.kind, v, &spec.key).map_err(|e| ParamError::Callback {
-                    path: path.to_string(),
-                    at: match e {
-                        ParamError::WrongKind { path }
-                        | ParamError::MissingField { path }
-                        | ParamError::OutOfRange { path, .. }
-                        | ParamError::NotFinite { path } => path,
-                        other => other.to_string(),
-                    },
-                })?;
+        let linked = match &self.callbacks.on_change {
+            Some(on_change) => {
+                let ctx = ctx().ok_or_else(|| ParamError::NoContext { path: path.to_string() })?;
+                Some((on_change, ctx, value.clone()))
+            }
+            None => None,
+        };
+        let replaced = self.params.replace_at(params, path, value)?;
+        let Some((on_change, ctx, written)) = linked else {
+            return Ok(());
+        };
+        let Some(mut proposed) = on_change(params, &ctx, path) else {
+            return Ok(());
+        };
+        match self.settle_proposal(&mut proposed, path, written) {
+            Ok(()) => {
+                *params = proposed;
+                Ok(())
+            }
+            Err(e) => {
+                replaced.roll_back(params);
+                Err(e)
             }
         }
-        *params = next;
+    }
+
+    fn settle_proposal(
+        &self,
+        proposed: &mut Params,
+        path: &ParamPath,
+        written: ParamValue,
+    ) -> Result<(), ParamError> {
+        let callback_error = |at: String| ParamError::Callback {
+            path: path.to_string(),
+            at,
+        };
+        let slot = proposed.at_mut(path).ok_or_else(|| callback_error(path.to_string()))?;
+        *slot = written;
+        for spec in &self.params {
+            let v = proposed.value(&spec.key).ok_or_else(|| callback_error(spec.key.clone()))?;
+            check_value(&spec.kind, v, &spec.key).map_err(|e| {
+                callback_error(match e {
+                    ParamError::WrongKind { path }
+                    | ParamError::MissingField { path }
+                    | ParamError::OutOfRange { path, .. }
+                    | ParamError::NotFinite { path } => path,
+                    other => other.to_string(),
+                })
+            })?;
+        }
         Ok(())
     }
 }

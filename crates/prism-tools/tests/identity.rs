@@ -511,14 +511,14 @@ fn a_record_saved_before_a_param_or_struct_field_existed_is_still_identity() {
         let def = reg.tool(&ToolId::new(tool)).unwrap();
         for spec in def.params.iter() {
             let mut without_param = def.default_params();
-            without_param.0.remove(&spec.key);
+            without_param.remove(&spec.key);
             assert!(def.reports_identity(&without_param), "{tool} saved before `{}`", spec.key);
-            let Some(ParamValue::Struct(fields)) = def.default_params().0.remove(&spec.key) else {
+            let Some(ParamValue::Struct(fields)) = def.default_params().remove(&spec.key) else {
                 continue;
             };
             for field in fields.keys() {
                 let mut without_field = def.default_params();
-                if let Some(ParamValue::Struct(f)) = without_field.0.get_mut(&spec.key) {
+                if let Some(ParamValue::Struct(f)) = without_field.value_mut(&spec.key) {
                     f.remove(field);
                 }
                 assert!(

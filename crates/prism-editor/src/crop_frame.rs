@@ -3,6 +3,8 @@ use crate::{
     Quality, Rect, Seg, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
 };
 use prism_core::edit::Instance;
+use prism_core::params::ParamPath;
+use prism_core::tool::ToolId;
 use prism_core::tool::HandleShape;
 use std::borrow::Cow;
 use std::time::Duration;
@@ -11,8 +13,9 @@ impl State {
     pub(crate) fn crop_view_params(&self, id: InstanceId) -> Option<Params> {
         let (eng, rec) = (self.engine.as_ref()?, self.rec.as_ref()?);
         let inst = self.find_instance(id)?;
+        let def = eng.registry().tool(&inst.tool)?;
         let ctx = self.tool_ctx_cached(eng, rec, inst, self.pending_place(id))?;
-        prism_tools::geometry_crop_view(&inst.params, ctx.frame)
+        prism_tools::geometry_crop_view(&def.params, &inst.params, ctx.frame)
     }
 
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {
@@ -26,13 +29,19 @@ impl State {
         if let Some(view) = view {
             drawn.params = view;
         }
-        if let Some((_, rect)) = draft
-            && let Some(ParamValue::Struct(crop)) = drawn.params.0.get_mut("crop")
-        {
-            crop.insert("rect".into(), rect.clone());
+        if let Some((_, rect)) = draft {
+            write_crop_rect(self, &drawn.tool, &mut drawn.params, rect.clone());
         }
         Some(Cow::Owned(drawn))
     }
+}
+
+pub(crate) fn write_crop_rect(s: &State, tool: &ToolId, params: &mut Params, rect: ParamValue) -> Option<()> {
+    let def = s.engine.as_ref()?.registry().tool(tool)?;
+    let Some(ParamValue::Struct(_)) = params.value("crop") else {
+        return None;
+    };
+    def.params.write_result(params, &ParamPath::parse("crop.rect"), rect).ok()
 }
 
 pub(crate) fn shown_value(s: &State, id: InstanceId, path: &[Seg]) -> Option<ParamValue> {
@@ -124,7 +133,7 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     let def = eng.registry().tool(&inst.tool)?;
     let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
     let drawn = s.drawn_instance(id)?;
-    let uncropped = prism_tools::geometry_uncropped(&drawn.params)?;
+    let uncropped = prism_tools::geometry_uncropped(&def.params, &drawn.params)?;
     let frame = def.callbacks.bounds.as_ref()?(&uncropped, &ctx, ctx.frame);
     let rect = def.callbacks.handles.as_ref()?(&drawn.params, &ctx)
         .into_iter()

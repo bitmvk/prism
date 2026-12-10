@@ -256,7 +256,9 @@ fn upsampling_follows_an_edge_in_colour_alone() {
             hits as f32 / (n * n) as f32
         })
         .collect::<Vec<f32>>();
+    let subject = eng.registry().tool(&rec.find(src).unwrap().tool).unwrap().clone();
     rec.set_baked(
+        &subject,
         src,
         vec![(
             "bitmap".into(),
@@ -267,7 +269,8 @@ fn upsampling_follows_an_edge_in_colour_alone() {
                 data: prism_core::tool::BlobData::u8_from(&cover),
             },
         )],
-    );
+    )
+    .unwrap();
     let e = error(&mask(&eng, &rec, ms));
     assert!(e < 0.003, "about 0.7 px off along the edge on average (bilinear: 3 px): error {e}");
 }

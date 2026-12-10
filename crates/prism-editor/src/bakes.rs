@@ -1,7 +1,7 @@
 use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
-use prism_core::params::{BlobRef, ParamKind, ParamValue};
+use prism_core::params::{BlobRef, ParamKind, ParamPath, ParamValue, Params};
 use prism_core::tool::{BakeMode, Blob, ToolDef};
 use prism_core::util::ContentHash;
 use rune::{El, Tx, Waker, col, el, row, text};
@@ -107,7 +107,7 @@ pub(crate) enum Freshness {
 }
 
 fn signature(def: &ToolDef, inst: &Instance) -> u64 {
-    let p: BTreeMap<&String, &ParamValue> = (inst.params.0.iter())
+    let p: BTreeMap<&str, &ParamValue> = (inst.params.iter())
         .filter(|(k, v)| !matches!(v, ParamValue::Blob(_)) && def.bake_reads(k))
         .collect();
     p.content_hash()
@@ -122,10 +122,8 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
         return None;
     };
     let inst = rec.find_mut(id)?;
-    for (k, v) in &ask.params_to_set {
-        inst.params.set(k, v.clone());
-    }
     let def = eng.registry().tool(&inst.tool)?;
+    write_asked(def, &mut inst.params, ask.params_to_set.iter().cloned());
     let sig = signature(def, inst);
     cancel(s, id);
     s.bakes.errors.remove(&id);
@@ -288,7 +286,10 @@ fn land(s: &mut State, b: Landed) {
     let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
         return;
     };
-    let Some(def) = s.engine.as_ref().and_then(|e| e.registry().tool(&inst.tool)) else {
+    let Some(eng) = s.engine.clone() else {
+        return;
+    };
+    let Some(def) = eng.registry().tool(&inst.tool) else {
         return;
     };
     let baked_for_current_params = signature(def, inst) == req.sig;
@@ -297,11 +298,9 @@ fn land(s: &mut State, b: Landed) {
         let set = req.ask.params_to_set;
         s.edit(Quality::Final, |rec| {
             if let Some(inst) = rec.find_mut(id) {
-                for (k, v) in set {
-                    inst.params.set(&k, v);
-                }
+                write_asked(def, &mut inst.params, set);
             }
-            rec.set_baked(id, blobs);
+            let _ = rec.set_baked(def, id, blobs);
         });
     } else {
         if !baked_for_current_params {
@@ -309,13 +308,21 @@ fn land(s: &mut State, b: Landed) {
         }
         let Some(rec) = &mut s.rec else { return };
         let before = rec.find(id).map(|i| i.params.clone());
-        rec.set_baked(id, blobs);
+        let _ = rec.set_baked(def, id, blobs);
         if rec.find(id).map(|i| i.params.clone()) != before {
             s.edit_rev += 1;
             s.render(Quality::Final);
         }
     }
     remember(s, id, &keys, req.sig);
+}
+
+fn write_asked(def: &ToolDef, params: &mut Params, asked: impl IntoIterator<Item = (String, ParamValue)>) {
+    for (key, value) in asked {
+        def.params
+            .write_result(params, &ParamPath::key(&key), value)
+            .expect("a bake asks only for values of its tool's params");
+    }
 }
 
 fn remember(s: &mut State, id: InstanceId, keys: &[String], sig: u64) {

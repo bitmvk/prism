@@ -309,7 +309,7 @@ const MIN_RESOLUTION_GAIN_FOR_A_SECOND_PASS: f32 = 1.2;
 const MATTING_INPUT: u32 = 2;
 
 pub fn model_of(p: &Params) -> String {
-    match p.0.get("model") {
+    match p.value("model") {
         Some(prism_core::ParamValue::Text(t)) => t.clone(),
         _ => String::new(),
     }
@@ -317,7 +317,7 @@ pub fn model_of(p: &Params) -> String {
 
 #[cfg(test)]
 pub(crate) fn unbaked(p: &Params) -> bool {
-    !matches!(p.0.get("bitmap"), Some(prism_core::ParamValue::Blob(Some(_))))
+    !matches!(p.value("bitmap"), Some(prism_core::ParamValue::Blob(Some(_))))
 }
 
 #[cfg(test)]

@@ -93,7 +93,7 @@ fn main() {
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
         if let Some(prism_core::ParamValue::Struct(crop)) =
-            rec.find_mut(geom).unwrap().params.0.get_mut("crop")
+            rec.find_mut(geom).unwrap().params.value_mut("crop")
         {
             crop.insert(
                 "rect".into(),
@@ -134,7 +134,7 @@ fn main() {
     for i in 0..n {
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
         if let Some(prism_core::ParamValue::Struct(tone)) =
-            rec.find_mut(exposure).unwrap().params.0.get_mut("tone")
+            rec.find_mut(exposure).unwrap().params.value_mut("tone")
         {
             tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
         }

@@ -49,7 +49,7 @@ fn set_exposure(rec: &mut EditRecord, id: InstanceId, v: f32) {
 }
 
 fn set_exposure_params(p: &mut prism_core::Params, v: f32) {
-    let Some(prism_core::ParamValue::Struct(tone)) = p.0.get_mut("tone") else {
+    let Some(prism_core::ParamValue::Struct(tone)) = p.value_mut("tone") else {
         panic!("tone has no tone group");
     };
     tone.insert("exposure".into(), prism_core::ParamValue::Float(v));

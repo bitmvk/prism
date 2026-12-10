@@ -1,6 +1,6 @@
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::LensWarp;
-use prism_core::params::{OptionKey, ParamValue};
+use prism_core::params::{OptionKey, ParamPath, ParamSchema, ParamValue, PathSeg};
 use prism_core::registry::{Extension, RegisterError, Registry};
 use prism_core::tool::{Ctx, ToolDef};
 use prism_core::Params;
@@ -602,45 +602,45 @@ pub fn geometry_can_constrain(p: &Params, ctx: &Ctx) -> bool {
     covers_crop(&g, in_frame, ctx.lens_warp.as_deref())
 }
 
-fn set_struct_field(p: &mut Params, group: &str, key: &str, v: ParamValue) -> bool {
-    if let Some(ParamValue::Struct(m)) = p.0.get_mut(group) {
-        m.insert(key.to_string(), v);
-        true
-    } else {
-        false
-    }
+fn set_struct_field(schema: &ParamSchema, p: &mut Params, group: &str, key: &str, v: ParamValue) -> bool {
+    let Some(ParamValue::Struct(_)) = p.value(group) else {
+        return false;
+    };
+    let path = ParamPath(vec![PathSeg::Key(group.to_string()), PathSeg::Key(key.to_string())]);
+    schema.write_result(p, &path, v).is_ok()
 }
 
 fn default_crop_rect() -> Rect {
     Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))
 }
 
-pub fn geometry_uncropped(p: &Params) -> Option<Params> {
-    let mut out = without_constrain_scale(p);
+pub fn geometry_uncropped(schema: &ParamSchema, p: &Params) -> Option<Params> {
+    let mut out = without_constrain_scale(schema, p);
     if !set_struct_field(
+        schema,
         &mut out,
         "crop",
         "rect",
         ParamValue::Rect(default_crop_rect()),
-    ) || !set_struct_field(&mut out, "crop", "aspect", ParamValue::Enum(ASPECT_KEYS[ASPECT_FREE].into()))
+    ) || !set_struct_field(schema, &mut out, "crop", "aspect", ParamValue::Enum(ASPECT_KEYS[ASPECT_FREE].into()))
     {
         return None;
     }
     Some(out)
 }
 
-fn without_constrain_scale(p: &Params) -> Params {
+fn without_constrain_scale(schema: &ParamSchema, p: &Params) -> Params {
     let mut out = p.clone();
     if geometry_constrain(p) && GeomParams::from_params(p).scale > 100.0 {
-        set_struct_field(&mut out, "geometry", "scale", ParamValue::Float(100.0));
-        set_struct_field(&mut out, "geometry", "scale_manual", ParamValue::Bool(false));
+        set_struct_field(schema, &mut out, "geometry", "scale", ParamValue::Float(100.0));
+        set_struct_field(schema, &mut out, "geometry", "scale_manual", ParamValue::Bool(false));
     }
     out
 }
 
-pub fn geometry_crop_view(p: &Params, frame: Rect) -> Option<Params> {
+pub fn geometry_crop_view(schema: &ParamSchema, p: &Params, frame: Rect) -> Option<Params> {
     let g = GeomParams::from_params(p);
-    let mut out = without_constrain_scale(p);
+    let mut out = without_constrain_scale(schema, p);
     let Some(ParamValue::Struct(_)) = p.get_at("crop") else {
         return None;
     };
@@ -680,6 +680,7 @@ pub fn geometry_crop_view(p: &Params, frame: Rect) -> Option<Params> {
     };
     let (dx, dy) = (shift(lo.x, hi.x, pre[0]), shift(lo.y, hi.y, pre[1]));
     set_struct_field(
+        schema,
         &mut out,
         "crop",
         "rect",

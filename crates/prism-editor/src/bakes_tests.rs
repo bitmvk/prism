@@ -492,9 +492,11 @@ fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
         channels: 1,
         data: BlobData::F32(vec![v]),
     };
+    let eng = rt.state.engine.clone().unwrap();
+    let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     for v in [0.25, 0.75] {
         rt.state.edit(Quality::Final, |rec| {
-            rec.set_baked(id, vec![("subject".into(), mask(v))]);
+            rec.set_baked(&def, id, vec![("subject".into(), mask(v))]).unwrap();
         });
         settled(&mut rt);
     }

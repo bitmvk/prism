@@ -812,7 +812,7 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
     .unwrap();
     let cropped = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
     assert!(cropped.w < H && cropped.h < W, "{cropped:?}");
-    let full = prism_tools::geometry_uncropped(&rec.find(id).unwrap().params).unwrap();
+    let full = prism_tools::geometry_uncropped(&geometry_schema(&eng), &rec.find(id).unwrap().params).unwrap();
     assert_eq!(
         full.get_at("geometry"),
         rec.find(id).unwrap().params.get_at("geometry")
@@ -1028,7 +1028,7 @@ fn a_hand_built_nan_crop_rect_does_not_panic() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-nan");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    if let Some(ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.0.get_mut("crop") {
+    if let Some(ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.value_mut("crop") {
         m.insert(
             "rect".to_string(),
             ParamValue::Rect(Rect::new(Pt::new(f32::NAN, 0.0), Pt::new(1.0, 1.0))),
@@ -1211,11 +1211,11 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
         let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
         let inst = rec.find_mut(id).unwrap();
         inst.tool_version = 2;
-        if let Some(V::Struct(m)) = inst.params.0.get_mut("geometry") {
+        if let Some(V::Struct(m)) = inst.params.value_mut("geometry") {
             m.remove("constrain");
         }
         if let Some(v) = old_constrain
-            && let Some(V::Struct(m)) = inst.params.0.get_mut("crop")
+            && let Some(V::Struct(m)) = inst.params.value_mut("crop")
         {
             m.insert("constrain".into(), V::Bool(v));
         }
@@ -1459,7 +1459,7 @@ fn v4_guides_migrate_to_shown_v5_guides() {
     let want = rec.find(id).unwrap().params.clone();
     let inst = rec.find_mut(id).unwrap();
     inst.tool_version = 4;
-    if let Some(ParamValue::Struct(g)) = inst.params.0.get_mut("geometry") {
+    if let Some(ParamValue::Struct(g)) = inst.params.value_mut("geometry") {
         g.insert(
             "guides".into(),
             ParamValue::List(vec![ParamValue::Struct(BTreeMap::from([
@@ -1492,7 +1492,7 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
         Pt::new(pre[0] * 0.6, pre[1] * 0.5),
     );
     let mut p = rec.find(id).unwrap().params.clone();
-    if let Some(ParamValue::Struct(c)) = p.0.get_mut("crop") {
+    if let Some(ParamValue::Struct(c)) = p.value_mut("crop") {
         c.insert("rect".into(), ParamValue::Rect(start));
         c.insert("aspect".into(), ParamValue::Enum("free".into()));
     }
@@ -2009,10 +2009,10 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
         let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
         let inst = rec.find_mut(id).unwrap();
         inst.tool_version = 5;
-        if let Some(V::Struct(c)) = inst.params.0.get_mut("crop") {
+        if let Some(V::Struct(c)) = inst.params.value_mut("crop") {
             c.insert("straighten".into(), V::Float(10.0));
         }
-        if let Some(V::Struct(g)) = inst.params.0.get_mut("geometry") {
+        if let Some(V::Struct(g)) = inst.params.value_mut("geometry") {
             g.insert("rotate".into(), V::Float(10.0));
             for (k, v) in fields {
                 g.insert(k.into(), v);
@@ -2035,7 +2035,7 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
         let mut rest = i.params.clone();
         let mut old = before.clone();
         for p in [&mut rest, &mut old] {
-            if let Some(V::Struct(g)) = p.0.get_mut("geometry") {
+            if let Some(V::Struct(g)) = p.value_mut("geometry") {
                 g.remove("constrain");
             }
         }
@@ -2129,7 +2129,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
                 .zip(&b)
                 .all(|(p, q)| (p.x - q.x).abs() < tol && (p.y - q.y).abs() < tol)
         };
-        let view = prism_tools::geometry_crop_view(&params(&rec), ctx.frame).unwrap();
+        let view = prism_tools::geometry_crop_view(&geometry_schema(&eng), &params(&rec), ctx.frame).unwrap();
         assert_eq!(view.get_at_as::<f32>("geometry.scale"), Some(100.0), "{name}");
         assert!(
             same(corners(&view), before),
@@ -2149,7 +2149,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         set(&mut rec, "geometry.constrain", ParamValue::Bool(false));
         set(&mut rec, "geometry.scale", ParamValue::Float(130.0));
         let off = params(&rec);
-        assert_eq!(prism_tools::geometry_crop_view(&off, ctx.frame).unwrap(), off);
+        assert_eq!(prism_tools::geometry_crop_view(&geometry_schema(&eng), &off, ctx.frame).unwrap(), off);
     }
 
     let mut rec = pattern_record(&eng, "geom-view-offset");
@@ -2164,7 +2164,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
     let ctx = eng.tool_ctx(&rec, id).unwrap();
     let p = rec.find(id).unwrap().params.clone();
     assert!(geom_f(&rec, id, "geometry.scale") > 150.0);
-    let view = prism_tools::geometry_crop_view(&p, ctx.frame).unwrap();
+    let view = prism_tools::geometry_crop_view(&geometry_schema(&eng), &p, ctx.frame).unwrap();
     let r = view.get_at_as::<Rect>("crop.rect").unwrap();
     let pre = prism_tools::geometry_pre_crop_frame(&view, ctx.frame);
     let eps = 1e-5;
@@ -2191,7 +2191,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let view = prism_tools::geometry_crop_view(&rec.find(id).unwrap().params, ctx.frame).unwrap();
+    let view = prism_tools::geometry_crop_view(&geometry_schema(&eng), &rec.find(id).unwrap().params, ctx.frame).unwrap();
     let start = view.get_at_as::<Rect>("crop.rect").unwrap();
     assert!(
         prism_tools::geometry_crop_covered(&view, &ctx),
@@ -2219,4 +2219,8 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     assert!(prism_tools::geometry_crop_covered(&q, &ctx));
     set(&mut rec, "crop.rect", ParamValue::Rect(r));
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
+}
+
+fn geometry_schema(eng: &prism_core::Engine) -> prism_core::params::ParamSchema {
+    eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().params.clone()
 }

@@ -10,6 +10,7 @@ mlua = { version = "0.12", features = ["luau", "luau-jit", "vendored", "send"] }
 
 [dev-dependencies]
 pollster.workspace = true
+prism-core = { path = "../prism-core", features = ["test-util"] }
 
 [build-dependencies]
 prism-lint = { path = "../prism-lint" }

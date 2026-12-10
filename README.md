@@ -50,6 +50,9 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 - **One validated write path**: every value change goes through `Engine::set_param` (or
   `ToolDef::apply_param` for a tool not in the stack yet), which checks it against the schema
   and runs the tool's `on_change` once so linked values follow (Straighten ↔ Geometry › Rotate).
+  A failed write rolls back only what it changed. Values the app computes itself (bake results,
+  frozen masks, crop views) go through `ParamSchema::write_result`, which checks the kind and
+  runs no hook.
   Rust tools set `on_change` today; data-only `tool.toml` tools get it with Luau later.
 - **Tiling**: renders are split into tiles from each tool's declared halo; tiled output is
   identical to untiled output.

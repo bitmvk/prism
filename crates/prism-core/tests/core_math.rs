@@ -244,13 +244,9 @@ fn nested_param_path_lookup_reads_structs_and_lists() {
             ("sat".to_string(), ParamValue::Float(sat)),
         ]))
     };
-    let params = Params(BTreeMap::from([
-        (
-            "bands".to_string(),
-            ParamValue::List(vec![band(true, 0.2), band(false, 0.8)]),
-        ),
-        ("enabled".to_string(), ParamValue::Bool(true)),
-    ]));
+    let params = Params::default()
+        .with("bands", ParamValue::List(vec![band(true, 0.2), band(false, 0.8)]))
+        .with("enabled", ParamValue::Bool(true));
     assert_eq!(params.get_at_as::<bool>("bands.0.enabled"), Some(true));
     assert_eq!(params.get_at_as::<bool>("bands.1.enabled"), Some(false));
     assert_eq!(params.get_at_as::<f32>("bands.1.sat"), Some(0.8));
@@ -384,7 +380,6 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
         defaults,
         "a reset writes default_params(), so a saved record must give back the same floats"
     );
-    assert_eq!(Params::defaults(&def.params), defaults);
 
     assert!(
         !build(&pixel.replace("identity_at_default = true\n", "")).identity_at_default,

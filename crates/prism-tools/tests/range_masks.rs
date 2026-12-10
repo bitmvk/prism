@@ -678,7 +678,7 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
     eng.freeze_mask(&mut rec, id).unwrap();
     let ms = rec.find_mask_stack_mut(id).unwrap();
     let bitmap = ms.mask.layers[0].source.params.clone();
-    let Some(prism_core::ParamValue::Blob(Some(r))) = bitmap.0.get("bitmap") else {
+    let Some(prism_core::ParamValue::Blob(Some(r))) = bitmap.value("bitmap") else {
         panic!("no bitmap");
     };
     let blob = &rec.blobs[r];

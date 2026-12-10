@@ -520,13 +520,13 @@ fn new_layer(rec: &mut EditRecord, def: &ToolDef, combine: Combine) -> MaskLayer
 }
 
 fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)> {
-    create_mask_with(s, tool, |_| {})
+    create_mask_with(s, tool, |_, _| {})
 }
 
 pub(crate) fn create_mask_with(
     s: &mut State,
     tool: &ToolId,
-    init: impl FnOnce(&mut MaskLayer),
+    init: impl FnOnce(&ToolDef, &mut MaskLayer),
 ) -> Option<(InstanceId, InstanceId)> {
     let eng = s.engine.clone()?;
     let def = eng.registry().tool(tool).cloned()?;
@@ -538,7 +538,7 @@ pub(crate) fn create_mask_with(
         let idx = Place::Stack.insert_index(rec);
         let mut m = rec.mask_stack("", Mask::default());
         let mut l = new_layer(rec, &def, Combine::Add);
-        init(&mut l);
+        init(&def, &mut l);
         added = Some((m.id, l.source.id));
         m.mask.layers.push(l);
         rec.stack.insert(idx, StackEntry::Masked(m));
@@ -551,14 +551,14 @@ pub(crate) fn add_layer(s: &mut State, tool: &ToolId, combine: Combine) {
         let model = crate::ai_masks::default_model(s);
         return add_ai_layer(s, AI_LAYER_TYPES[0], Some(combine), model);
     }
-    add_layer_with(s, tool, combine, |_| {});
+    add_layer_with(s, tool, combine, |_, _| {});
 }
 
 fn add_layer_with(
     s: &mut State,
     tool: &ToolId,
     combine: Combine,
-    init: impl FnOnce(&mut MaskLayer),
+    init: impl FnOnce(&ToolDef, &mut MaskLayer),
 ) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
@@ -570,7 +570,7 @@ fn add_layer_with(
     let mut added = None;
     s.edit(Quality::Final, |rec| {
         let mut layer = new_layer(rec, &def, combine);
-        init(&mut layer);
+        init(&def, &mut layer);
         added = Some(layer.source.id);
         if let Some(m) = rec.find_mask_stack_mut(mask) {
             m.mask.layers.push(layer);
@@ -882,10 +882,11 @@ fn pick(s: &mut State, tool: &ToolId) {
 
 pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: String) {
     let tool = ToolId::new(ty.tool);
-    let init = move |l: &mut MaskLayer| {
+    let init = move |def: &ToolDef, l: &mut MaskLayer| {
         l.invert = ty.invert;
         l.source.name = Some(ty.name.to_string());
-        (l.source.params).set("model", ParamValue::Text(model));
+        let model = ParamValue::Text(model);
+        let _ = def.params.write_result(&mut l.source.params, &ParamPath::key("model"), model);
     };
     match join {
         Some(combine) => add_layer_with(s, &tool, combine, init),
@@ -1589,10 +1590,12 @@ impl Mapping {
             _ => rec.stack.iter().position(holds)?,
         };
         let mut stand_in = inst.clone();
-        for v in stand_in.params.0.values_mut() {
-            if let ParamValue::Strokes(s) = v {
-                s.clear();
-            }
+        let strokes_keys: Vec<String> = (inst.params.iter())
+            .filter(|(_, v)| matches!(v, ParamValue::Strokes(_)))
+            .map(|(k, _)| k.to_string())
+            .collect();
+        for key in strokes_keys {
+            stand_in.params.strokes_mut(&key).expect("collected as strokes").clear();
         }
         let stand_in = match layer(rec, inst.id) {
             Some((m, _)) => StackEntry::Masked(MaskStack {
@@ -1757,24 +1760,14 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
         return;
     };
     let img = s.zoom.image_rect(stage[0], stage[1], aspect);
-    let mut scratch = Params::default();
-    let mut base = 0;
-    for (k, v) in &l.source.params.0 {
-        let v = match v {
-            ParamValue::Strokes(strokes) => {
-                base = strokes.len();
-                ParamValue::Strokes(Vec::new())
-            }
-            v => v.clone(),
-        };
-        scratch.0.insert(k.clone(), v);
-    }
+    let mut scratch = l.source.params.clone();
+    let base = strokes_mut(&mut scratch).map_or(0, |strokes| std::mem::take(strokes).len());
     let radius = brush_radius_pt(&l.source.params, &s.zoom, stage, aspect);
     if let Some(ParamKind::Float { max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
     {
-        scratch.set("size", r.min(*max));
+        let _ = def.params.write_result(&mut scratch, &ParamPath::key("size"), ParamValue::Float(r.min(*max)));
     }
     let layer = map.id;
     if let Some(v) = &mut s.masks.view {
@@ -1824,10 +1817,12 @@ fn stroke_point(
 }
 
 fn strokes_mut(params: &mut Params) -> Option<&mut Vec<Stroke>> {
-    params.0.values_mut().find_map(|v| match v {
-        ParamValue::Strokes(s) => Some(s),
-        _ => None,
-    })
+    let key = strokes_key(params)?.to_string();
+    params.strokes_mut(&key)
+}
+
+fn strokes_key(params: &Params) -> Option<&str> {
+    params.iter().find(|(_, v)| matches!(v, ParamValue::Strokes(_))).map(|(k, _)| k)
 }
 
 fn write_strokes(rec: &mut EditRecord, layer: InstanceId, base: usize, live: &[Stroke]) {
@@ -2024,9 +2019,9 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
     };
     let layer = h.layer;
     let write = |rec: &mut EditRecord| {
-        for (key, value) in params.0 {
-            if rec.find(layer).and_then(|i| i.params.value(&key)) != Some(&value) {
-                let _ = eng.set_param(rec, layer, &ParamPath::parse(&key), value);
+        for (key, value) in params.iter() {
+            if rec.find(layer).and_then(|i| i.params.value(key)) != Some(value) {
+                let _ = eng.set_param(rec, layer, &ParamPath::key(key), value.clone());
             }
         }
     };

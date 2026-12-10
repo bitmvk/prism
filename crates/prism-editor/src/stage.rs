@@ -819,7 +819,7 @@ pub(crate) fn crop_view(s: &State) -> Option<CropView> {
     let shows_rect = visible_specs(s, id, def)
         .iter()
         .any(|p| !p.hidden && kind_has_rect(&p.kind));
-    (def.changes_frame() && shows_rect && prism_tools::geometry_uncropped(&inst.params).is_some())
+    (def.changes_frame() && shows_rect && prism_tools::geometry_uncropped(&def.params, &inst.params).is_some())
         .then_some(CropView::Crop(id))
 }
 
@@ -829,9 +829,9 @@ pub(crate) enum CropView {
 }
 
 impl CropView {
-    pub(crate) fn params(self, p: &Params) -> Option<Params> {
+    pub(crate) fn params(self, schema: &ParamSchema, p: &Params) -> Option<Params> {
         match self {
-            CropView::Crop(_) => prism_tools::geometry_uncropped(p),
+            CropView::Crop(_) => prism_tools::geometry_uncropped(schema, p),
         }
     }
 

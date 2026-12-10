@@ -3,7 +3,7 @@ use prism_core::tool::ProbeValue;
 #[cfg(test)]
 use {
     prism_core::tool::{CpuImage, Ctx, FrameProbe, LensWarpParts, ProbeCtx},
-    prism_core::{ParamValue, Params},
+    prism_core::Params,
     std::f32::consts::{PI, TAU},
     std::sync::Arc,
 };
@@ -124,9 +124,9 @@ pub fn pixels_unchanged(p: &Params) -> bool {
 pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
     let vignetting_only = from < 2;
     if vignetting_only {
-        p.0.insert("vignetting".into(), ParamValue::Bool(true));
-        p.0.insert("distortion".into(), ParamValue::Bool(false));
-        p.0.insert("chromatic_aberration".into(), ParamValue::Bool(false));
+        p.set("vignetting", true);
+        p.set("distortion", false);
+        p.set("chromatic_aberration", false);
     }
     p
 }

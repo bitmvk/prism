@@ -43,9 +43,13 @@ pub(crate) fn shown(def: &ToolDef, p: &Params, ctx: &Ctx) -> Params {
         return p.clone();
     }
     let (temperature, tint) = as_shot(def, ctx);
-    p.clone()
-        .with("temperature", temperature)
-        .with("tint", tint)
+    let mut shown = p.clone();
+    for (key, v) in [("temperature", temperature), ("tint", tint)] {
+        def.params
+            .write_result(&mut shown, &ParamPath::key(key), ParamValue::Float(v))
+            .expect("temperature and tint are float params");
+    }
+    shown
 }
 
 pub(crate) fn settle(def: &ToolDef, ctx: &Ctx, changed: &ParamPath, p: &mut Params) {
@@ -57,7 +61,9 @@ pub(crate) fn settle(def: &ToolDef, ctx: &Ctx, changed: &ParamPath, p: &mut Para
         let defaults = def.default_params();
         for key in ["mode", "temperature", "tint"] {
             if let Some(v) = defaults.value(key) {
-                p.set(key, v.clone());
+                def.params
+                    .write_result(p, &ParamPath::key(key), v.clone())
+                    .expect("a default is a valid value of its param");
             }
         }
     }

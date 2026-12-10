@@ -305,7 +305,11 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     let eng = rt.state.engine.clone().unwrap();
     let mut uncropped = rt.state.rec.clone().unwrap();
     uncropped.find_mut(id).unwrap().params =
-        prism_tools::geometry_uncropped(&rt.state.find_instance(id).unwrap().params).unwrap();
+        prism_tools::geometry_uncropped(
+            &eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().params,
+            &rt.state.find_instance(id).unwrap().params,
+        )
+        .unwrap();
     let want_frame = eng
         .render_size(&uncropped, RenderRequest::full(1.0))
         .unwrap();

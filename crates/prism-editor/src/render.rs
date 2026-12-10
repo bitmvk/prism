@@ -678,7 +678,10 @@ impl State {
         };
         let pre = prism_tools::geometry_pre_crop_frame(&inst.params, ctx.frame);
         let crop = bounds(&inst.params, &ctx, ctx.frame);
-        let Some(shown) = prism_tools::geometry_crop_view(&inst.params, ctx.frame)
+        let Some(shown) = eng
+            .registry()
+            .tool(&inst.tool)
+            .and_then(|def| prism_tools::geometry_crop_view(&def.params, &inst.params, ctx.frame))
             .map(|view| bounds(&view, &ctx, ctx.frame))
         else {
             return false;
@@ -1047,8 +1050,10 @@ impl State {
     pub(crate) fn view_record(&self, view: Option<CropView>) -> Option<EditRecord> {
         let mut rec = self.rec.clone()?;
         if let Some(view) = view
+            && let Some(eng) = self.engine.as_ref()
             && let Some(inst) = rec.find_mut(view.id())
-            && let Some(p) = view.params(&inst.params)
+            && let Some(def) = eng.registry().tool(&inst.tool)
+            && let Some(p) = view.params(&def.params, &inst.params)
         {
             inst.params = p;
         }

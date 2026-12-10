@@ -313,7 +313,7 @@ fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
         .clone();
     let mut manual = rec.instance(&geometry);
     let set = |i: &mut prism_core::edit::Instance, k: &str, v: ParamValue| {
-        let Some(ParamValue::Struct(m)) = i.params.0.get_mut("geometry") else {
+        let Some(ParamValue::Struct(m)) = i.params.value_mut("geometry") else {
             panic!("geometry struct");
         };
         m.insert(k.into(), v);
@@ -657,7 +657,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
     let v5 = |rec: &mut EditRecord, id: InstanceId, fields: &[(&str, ParamValue)]| {
         let i = rec.find_mut(id).unwrap();
         i.tool_version = 5;
-        let Some(ParamValue::Struct(g)) = i.params.0.get_mut("geometry") else {
+        let Some(ParamValue::Struct(g)) = i.params.value_mut("geometry") else {
             panic!("geometry struct");
         };
         for (k, v) in fields {

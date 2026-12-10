@@ -63,8 +63,7 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, path: &[Seg]) -> Option<
         return None;
     };
     s.shown_params(id)?
-        .0
-        .get(key)
+        .value(key)
         .and_then(|v| scalar_at(v, rest))
 }
 
@@ -86,7 +85,7 @@ pub(crate) fn split_path(path: &[Seg]) -> (ParamPath, &[Seg]) {
 
 pub(crate) fn geometry_follow_ups(
     def: &ToolDef,
-    before: &Params,
+    had_guides: bool,
     params: &mut Params,
     ctx: &Ctx,
     schema: &ParamPath,
@@ -100,7 +99,7 @@ pub(crate) fn geometry_follow_ups(
     };
     if quality != Quality::Interactive && is_scale_reset_under_constrain(params, schema) {
         apply(params, "geometry.constrain", ParamValue::Bool(true));
-    } else if is_first_guide_added(before, params, schema) {
+    } else if schema.is("geometry.guides") && !had_guides && has_guides(params) {
         for key in MANUAL_CORRECTIONS_FIRST_GUIDE_ZEROES {
             apply(params, key, ParamValue::Float(0.0));
         }
@@ -119,9 +118,8 @@ fn is_scale_reset_under_constrain(params: &Params, schema: &ParamPath) -> bool {
         && prism_tools::geometry_constrain(params)
 }
 
-fn is_first_guide_added(before: &Params, params: &Params, schema: &ParamPath) -> bool {
-    let has_guides = |p: &Params| matches!(p.get_at("geometry.guides"), Some(ParamValue::List(l)) if !l.is_empty());
-    schema.is("geometry.guides") && !has_guides(before) && has_guides(params)
+pub(crate) fn has_guides(p: &Params) -> bool {
+    matches!(p.get_at("geometry.guides"), Some(ParamValue::List(l)) if !l.is_empty())
 }
 
 pub(crate) fn write_param(
@@ -138,78 +136,56 @@ pub(crate) fn write_param(
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return;
     };
-    let Some(mut value) = s
-        .find_instance(id)
-        .and_then(|i| i.params.get_at(&schema.to_string()))
-        .cloned()
-    else {
-        return;
-    };
-    edit(&mut value);
-    if let Some(pending) = s.pending.as_ref().filter(|p| p.id == id) {
-        let Some(def) = eng.registry().tool(&pending.tool) else {
-            return;
-        };
-        let place = place(s);
-        let Some(ctx) = s.tool_ctx_cached(&eng, rec, pending, Some(place)) else {
-            return;
-        };
-        let mut inst = pending.clone();
-        if def
-            .apply_param(&mut inst.params, &ctx, &schema, value)
-            .is_err()
-        {
-            return;
-        }
-        geometry_follow_ups(
-            def,
-            &pending.params,
-            &mut inst.params,
-            &ctx,
-            &schema,
-            quality,
-        );
-        white_balance::settle(def, &ctx, &schema, &mut inst.params);
-        if inst.params == pending.params {
-            return;
-        }
-        s.promote_pending(id);
-        s.edit(quality, |rec| place.insert(rec, inst));
-        return;
-    }
-    let Some(inst) = rec.find(id) else {
+    let Some(inst) = s.find_instance(id) else {
         return;
     };
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return;
     };
-    let mut params = inst.params.clone();
-    if def.callbacks.on_change.is_some() {
-        let Some(ctx) = s.tool_ctx_cached(&eng, rec, inst, None) else {
-            return;
-        };
-        if def.apply_param(&mut params, &ctx, &schema, value).is_err() {
-            return;
-        }
-        geometry_follow_ups(def, &inst.params, &mut params, &ctx, &schema, quality);
-        white_balance::settle(def, &ctx, &schema, &mut params);
-    } else {
-        let mut next = rec.clone();
-        if eng.set_param(&mut next, id, &schema, value).is_err() {
-            return;
-        }
-        params = match next.find(id) {
-            Some(i) => i.params.clone(),
-            None => return,
-        };
+    let Some(current) = inst.params.at(&schema) else {
+        return;
+    };
+    let mut value = current.clone();
+    edit(&mut value);
+    let is_pending = s.pending.as_ref().is_some_and(|p| p.id == id);
+    let unchanged = *current == value;
+    if def.check_param(&schema, &value).is_err() || (unchanged && (is_pending || quality == Quality::Interactive)) {
+        return;
     }
-    if quality == Quality::Interactive && params == inst.params {
+    let had_guides = has_guides(&inst.params);
+    let place = is_pending.then(|| place(s));
+    let ctx = if is_pending || def.callbacks.on_change.is_some() {
+        let Some(ctx) = s.tool_ctx_cached(&eng, rec, inst, place) else {
+            return;
+        };
+        Some(ctx)
+    } else {
+        None
+    };
+    let write_with_hooks = |params: &mut Params, ctx: &Ctx, value: ParamValue| {
+        if def.apply_param(params, ctx, &schema, value).is_ok() {
+            geometry_follow_ups(def, had_guides, params, ctx, &schema, quality);
+            white_balance::settle(def, ctx, &schema, params);
+        }
+    };
+    if let Some(place) = place {
+        let Some(mut pending) = s.pending.take() else {
+            return;
+        };
+        write_with_hooks(&mut pending.params, ctx.as_ref().expect("a pending instance always has a context"), value);
+        s.promote_pending(id);
+        s.edit(quality, |rec| place.insert(rec, pending));
         return;
     }
     s.live_edit = (quality == Quality::Interactive).then_some(id);
-    s.edit(quality, |rec| {
-        if let Some(inst) = rec.find_mut(id) {
-            inst.params = params;
+    s.edit(quality, |rec| match &ctx {
+        Some(ctx) => {
+            if let Some(inst) = rec.find_mut(id) {
+                write_with_hooks(&mut inst.params, ctx, value);
+            }
+        }
+        None => {
+            let _ = eng.set_param(rec, id, &schema, value);
         }
     });
 }
@@ -250,8 +226,7 @@ pub(crate) fn current_value<'a>(s: &'a State, id: InstanceId, path: &[Seg]) -> O
     };
     s.find_instance(id)?
         .params
-        .0
-        .get(key)
+        .value(key)
         .and_then(|v| value_at(v, rest))
 }
 
@@ -309,12 +284,17 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
             &ParamPath::parse("geometry.constrain"),
             ParamValue::Bool(true),
         );
+        let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(&i.tool)) else {
+            continue;
+        };
+        let write = |i: &mut Instance, path: &str, v: ParamValue| {
+            let _ = def.params.write_result(&mut i.params, &ParamPath::parse(path), v);
+        };
         if let Ok(ctx) = eng.tool_ctx(rec, id)
             && let Some(i) = rec.find_mut(id)
             && !prism_tools::geometry_can_constrain(&i.params, &ctx)
-            && let Some(ParamValue::Struct(g)) = i.params.0.get_mut("geometry")
         {
-            g.insert("constrain".into(), ParamValue::Bool(false));
+            write(i, "geometry.constrain", ParamValue::Bool(false));
             continue;
         }
         let refit = rec
@@ -322,12 +302,10 @@ pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
             .and_then(|i| i.params.get_at_as::<f32>("geometry.scale"));
         if let (Some(scale), Some(refit)) = (manual, refit)
             && refit < scale
-            && let Some(ParamValue::Struct(g)) = rec
-                .find_mut(id)
-                .and_then(|i| i.params.0.get_mut("geometry"))
+            && let Some(i) = rec.find_mut(id)
         {
-            g.insert("scale".into(), ParamValue::Float(scale));
-            g.insert("scale_manual".into(), ParamValue::Bool(true));
+            write(i, "geometry.scale", ParamValue::Float(scale));
+            write(i, "geometry.scale_manual", ParamValue::Bool(true));
         }
     }
 }

@@ -303,7 +303,7 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
         let Some(raw) = rec.raw.as_mut() else { return };
         match raw.tools.iter().position(|t| t.tool == def.id) {
             Some(i) => {
-                raw.tools[i].params.set(key, !on);
+                switch(&def, &mut raw.tools[i].params, key, !on);
                 let p = &raw.tools[i].params;
                 if LENS_SWITCHES
                     .iter()
@@ -316,7 +316,7 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
             None => {
                 let mut inst = fresh;
                 for k in LENS_SWITCHES {
-                    inst.params.set(k, k == key);
+                    switch(&def, &mut inst.params, k, k == key);
                 }
                 raw.tools.push(inst);
             }
@@ -325,6 +325,12 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
             refit_constrained_geometry(&eng, rec);
         }
     });
+}
+
+fn switch(def: &ToolDef, params: &mut Params, key: &str, on: bool) {
+    def.params
+        .write_result(params, &ParamPath::key(key), ParamValue::Bool(on))
+        .expect("lens corrections are switched by bool params");
 }
 
 pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
@@ -341,7 +347,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
             let mut probe = EditRecord::new(rec.source.clone());
             let mut inst = probe.instance(def);
             for (i, k) in LENS_SWITCHES.iter().enumerate() {
-                inst.params.set(k, i == on);
+                switch(def, &mut inst.params, k, i == on);
             }
             probe.raw = Some(RawBlock {
                 demosaic: raw.demosaic.clone(),
@@ -415,7 +421,10 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             let ctx = eng.tool_ctx(rec, raw.demosaic.id).ok()?;
             let params = match inst {
                 Some(i) => i.params.clone(),
-                None => (LENS_SWITCHES.iter()).fold(def.default_params(), |p, k| p.with(k, false)),
+                None => (LENS_SWITCHES.iter()).fold(def.default_params(), |mut p, k| {
+                    switch(def, &mut p, k, false);
+                    p
+                }),
             };
             let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
             match status(&params, &ctx, probe.as_deref()) {

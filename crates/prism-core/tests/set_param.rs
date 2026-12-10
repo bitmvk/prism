@@ -273,10 +273,14 @@ fn partial_struct_values_fail_without_panicking() {
     );
     assert_eq!(p, before, "a failed write changes nothing");
 
-    let bad_on_change_removes_a_field = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
-        if let Some(ParamValue::Struct(m)) = p.0.get_mut("group") {
-            m.remove("y");
-        }
+    let bad_on_change_removes_a_field = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
+        let mut p = p.clone();
+        let Some(ParamValue::Struct(mut group)) = p.remove("group") else {
+            unreachable!("the tool has a group")
+        };
+        group.remove("y");
+        p.set("group", ParamValue::Struct(group));
+        Some(p)
     })));
     let mut p = bad_on_change_removes_a_field.default_params();
     let before = p.clone();
@@ -407,8 +411,10 @@ fn integer_bounds_compare_without_losing_precision() {
 
 #[test]
 fn on_change_that_deletes_the_changed_list_item_rolls_back() {
-    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
+    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
+        let mut p = p.clone();
         p.set("list", Vec::<ParamValue>::new());
+        Some(p)
     })));
     let mut p = def.default_params();
     let before = p.clone();
@@ -427,7 +433,8 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
     let calls = Arc::new(Mutex::new(Vec::<String>::new()));
     let seen = calls.clone();
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
-        move |p: &mut Params, cx: &Ctx, changed: &ParamPath| {
+        move |p: &Params, cx: &Ctx, changed: &ParamPath| {
+        let mut p = p.clone();
             seen.lock().unwrap().push(changed.to_string());
             assert_eq!(cx.frame.height(), 0.75, "on_change gets the caller's ctx");
             if changed.is("a") {
@@ -437,7 +444,8 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
                 let b = p.get::<f32>("b").unwrap();
                 p.set("a", b / 10.0);
             }
-        },
+        Some(p)
+    },
     )));
     let mut p = def.default_params();
     def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(4.0))
@@ -467,12 +475,14 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
 #[test]
 fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
-        |p: &mut Params, _: &Ctx, changed: &ParamPath| {
+        |p: &Params, _: &Ctx, changed: &ParamPath| {
+        let mut p = p.clone();
             if changed.is("a") {
                 p.set("a", 0.0f32);
                 p.set("mode", OptionKey::new("three"));
             }
-        },
+        Some(p)
+    },
     )));
     let mut p = def.default_params();
     def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(3.0))
@@ -480,8 +490,10 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
     assert_eq!(p.get::<f32>("a"), Some(3.0), "the written value stands");
     assert_eq!(p.get::<OptionKey>("mode"), Some("three".into()), "other writes are kept");
 
-    let bad_on_change_leaves_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &mut Params, _: &Ctx, _: &ParamPath| {
+    let bad_on_change_leaves_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
+        let mut p = p.clone();
         p.set("b", 1000.0f32);
+        Some(p)
     })));
     let mut p = bad_on_change_leaves_b_out_of_range.default_params();
     let before = p.clone();

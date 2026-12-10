@@ -147,7 +147,9 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
             ((dx * dx + dy * dy).sqrt() < 8.0) as u32 as f32
         })
         .collect();
+    let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
     rec.set_baked(
+        &def,
         src_id,
         vec![(
             "bitmap".into(),
@@ -158,7 +160,8 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
                 data: BlobData::u8_from(&disk),
             },
         )],
-    );
+    )
+    .unwrap();
 }
 
 fn stress(on: bool) -> (prism_core::engine::Pixels, Vec<f32>) {

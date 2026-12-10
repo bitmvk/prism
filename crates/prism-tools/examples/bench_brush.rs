@@ -41,7 +41,7 @@ fn stroke(i: usize, dabs: usize) -> Stroke {
 }
 
 fn strokes_of(rec: &mut EditRecord, id: InstanceId) -> &mut Vec<Stroke> {
-    match rec.find_mut(id).unwrap().params.0.get_mut("strokes") {
+    match rec.find_mut(id).unwrap().params.value_mut("strokes") {
         Some(ParamValue::Strokes(s)) => s,
         _ => unreachable!("the brush has a strokes param"),
     }

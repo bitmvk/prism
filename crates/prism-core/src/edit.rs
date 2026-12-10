@@ -1,5 +1,5 @@
 use crate::color::{OutputTarget, WorkingSpace};
-use crate::params::{BlobRef, Params};
+use crate::params::{BlobRef, ParamPath, ParamValue, Params};
 use crate::tool::{Blob, ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use serde::{Deserialize, Serialize};
@@ -261,7 +261,7 @@ impl EditRecord {
     fn referenced_blobs(&self) -> BTreeSet<&BlobRef> {
         let mut used = BTreeSet::new();
         self.walk(|n, _| {
-            for v in n.instance().into_iter().flat_map(|i| i.params.0.values()) {
+            for v in n.instance().into_iter().flat_map(|i| i.params.values()) {
                 v.for_each_blob_ref(&mut |r| {
                     used.insert(r);
                 });
@@ -289,7 +289,7 @@ impl EditRecord {
             .map(|(old, blob)| (renamed.get(&old).cloned().unwrap_or(old), blob))
             .collect();
         self.walk_mut(|i, _| {
-            for v in i.params.0.values_mut() {
+            for v in i.params.values_mut() {
                 v.for_each_blob_ref_mut(&mut |r| {
                     if let Some(new) = renamed.get(r) {
                         *r = new.clone();
@@ -348,19 +348,30 @@ impl EditRecord {
         r
     }
 
-    pub fn set_baked(&mut self, inst: InstanceId, blobs: Vec<(String, Blob)>) -> bool {
+    pub fn set_baked(
+        &mut self,
+        def: &ToolDef,
+        inst: InstanceId,
+        blobs: Vec<(String, Blob)>,
+    ) -> Result<bool, crate::params::ParamError> {
         if self.find(inst).is_none() {
-            return false;
+            return Ok(false);
         }
-        for (key, blob) in blobs {
-            let r = self.put_blob(blob);
+        let baked: Vec<(ParamPath, ParamValue, Blob)> = blobs
+            .into_iter()
+            .map(|(key, blob)| {
+                let path = ParamPath::parse(&key);
+                let value = ParamValue::Blob(Some(blob.content_ref()));
+                def.check_param(&path, &value).map(|()| (path, value, blob))
+            })
+            .collect::<Result<_, _>>()?;
+        for (path, value, blob) in baked {
+            self.put_blob(blob);
             let target = self.find_mut(inst).expect("checked above");
-            target
-                .params
-                .set(&key, crate::params::ParamValue::Blob(Some(r)));
+            def.params.write_result(&mut target.params, &path, value)?;
         }
         self.drop_unreferenced_blobs();
-        true
+        Ok(true)
     }
 }
 
@@ -487,6 +498,32 @@ mod blob_tests {
         }
     }
 
+    fn baking_tool() -> ToolDef {
+        let manifest = r#"
+id = "t"
+version = 1
+name = "Baked"
+icon = "icon.svg"
+output = "mask"
+
+[[params]]
+key = "bitmap"
+label = "Bitmap"
+kind = "blob"
+
+[kind]
+type = "pixel"
+wgsl = "main.wgsl"
+"#;
+        ToolDef::from_files(&|name| match name {
+            "tool.toml" => Some(manifest.as_bytes().to_vec()),
+            "icon.svg" => Some(b"<svg/>".to_vec()),
+            "main.wgsl" => Some(b"fn main() {}\n".to_vec()),
+            _ => None,
+        })
+        .expect("a minimal baking tool")
+    }
+
     fn record_with_a_tool() -> (EditRecord, InstanceId) {
         let mut rec = EditRecord::new(SourceRef {
             id: SourceId("blobs".into()),
@@ -509,8 +546,8 @@ mod blob_tests {
     #[test]
     fn a_rebake_drops_the_blob_the_previous_bake_left() {
         let (mut rec, id) = record_with_a_tool();
-        rec.set_baked(id, vec![("bitmap".into(), mask(0.25))]);
-        rec.set_baked(id, vec![("bitmap".into(), mask(0.75))]);
+        rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.25))]).unwrap();
+        rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.75))]).unwrap();
         let now = mask(0.75).content_ref();
         assert_eq!(rec.blobs.keys().collect::<Vec<_>>(), [&now]);
         assert_eq!(
@@ -522,7 +559,7 @@ mod blob_tests {
     #[test]
     fn cloning_a_record_shares_its_blob_pixels() {
         let (mut rec, id) = record_with_a_tool();
-        rec.set_baked(id, vec![("bitmap".into(), mask(0.5))]);
+        rec.set_baked(&baking_tool(), id, vec![("bitmap".into(), mask(0.5))]).unwrap();
         let copy = rec.clone();
         let (r, blob) = rec.blobs.iter().next().unwrap();
         assert!(Arc::ptr_eq(blob, &copy.blobs[r]));

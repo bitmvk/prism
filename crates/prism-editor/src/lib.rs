@@ -7,7 +7,7 @@ use prism_core::engine::{Issue, RenderRequest};
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource, SourcePixels};
 use prism_core::params::{
-    Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
+    Curve, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, PathSeg, Unit, WheelVal,
 };
 use prism_core::tool::{
     Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,

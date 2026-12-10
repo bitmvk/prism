@@ -438,10 +438,10 @@ impl ParamKind {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Params(pub BTreeMap<String, ParamValue>);
+pub struct Params(BTreeMap<String, ParamValue>);
 
 impl Params {
-    pub fn defaults(specs: &[ParamSpec]) -> Self {
+    fn defaults(specs: &[ParamSpec]) -> Self {
         Self(
             specs
                 .iter()
@@ -452,15 +452,46 @@ impl Params {
     pub fn get<T: FromParam>(&self, key: &str) -> Option<T> {
         self.0.get(key).and_then(T::from_param)
     }
+    #[cfg(any(test, feature = "test-util"))]
     pub fn set(&mut self, key: &str, v: impl Into<ParamValue>) {
         self.0.insert(key.to_string(), v.into());
     }
+    #[cfg(any(test, feature = "test-util"))]
     pub fn with(mut self, key: &str, v: impl Into<ParamValue>) -> Self {
         self.set(key, v);
         self
     }
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn value_mut(&mut self, key: &str) -> Option<&mut ParamValue> {
+        self.0.get_mut(key)
+    }
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn remove(&mut self, key: &str) -> Option<ParamValue> {
+        self.0.remove(key)
+    }
     pub fn value(&self, key: &str) -> Option<&ParamValue> {
         self.0.get(key)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &ParamValue)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v))
+    }
+    pub fn values(&self) -> impl Iterator<Item = &ParamValue> {
+        self.0.values()
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn strokes_mut(&mut self, key: &str) -> Option<&mut Vec<Stroke>> {
+        match self.0.get_mut(key)? {
+            ParamValue::Strokes(strokes) => Some(strokes),
+            _ => None,
+        }
+    }
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut ParamValue> {
+        self.0.values_mut()
     }
     pub fn get_at(&self, path: &str) -> Option<&ParamValue> {
         if !path.contains('.') {
@@ -493,6 +524,61 @@ impl ParamSchema {
         self.specs
     }
 
+    pub fn write_result(
+        &self,
+        params: &mut Params,
+        path: &ParamPath,
+        value: ParamValue,
+    ) -> Result<(), ParamError> {
+        self.check(path, &value)?;
+        self.replace_at(params, path, value).map(|_| ())
+    }
+
+    pub fn params_from(
+        &self,
+        values: impl IntoIterator<Item = (String, ParamValue)>,
+    ) -> Result<Params, ParamError> {
+        let mut out = Params::default();
+        for (key, value) in values {
+            self.check(&ParamPath::key(&key), &value)?;
+            out.0.insert(key, value);
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn check(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
+        let kind = kind_at(&self.specs, path).ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
+        check_value(kind, value, &path.to_string())
+    }
+
+    pub(crate) fn replace_at(
+        &self,
+        params: &mut Params,
+        path: &ParamPath,
+        value: ParamValue,
+    ) -> Result<Replaced, ParamError> {
+        let unknown = || ParamError::UnknownPath(path.to_string());
+        let [PathSeg::Key(head), ..] = path.0.as_slice() else {
+            return Err(unknown());
+        };
+        let top_level_was_absent = !params.0.contains_key(head);
+        if top_level_was_absent {
+            let default = self.defaults.0.get(head).ok_or_else(unknown)?.clone();
+            params.0.insert(head.clone(), default);
+        }
+        let Some(slot) = params.at_mut(path) else {
+            if top_level_was_absent {
+                params.0.remove(head);
+            }
+            return Err(unknown());
+        };
+        let previous = std::mem::replace(slot, value);
+        Ok(Replaced {
+            path: path.clone(),
+            previous: (!top_level_was_absent).then_some(previous),
+        })
+    }
+
     pub fn all_default(&self, params: &Params) -> bool {
         self.specs.iter().all(|spec| {
             let default = &self.defaults.0[&spec.key];
@@ -507,6 +593,30 @@ impl ParamSchema {
         match self.defaults.at(path) {
             Some(default) => value.matches_default(default),
             None => kind_at(&self.specs, path).is_none_or(|k| value.matches_default(&k.default_value())),
+        }
+    }
+}
+
+#[must_use = "a replaced value is either kept or rolled back"]
+pub(crate) struct Replaced {
+    path: ParamPath,
+    previous: Option<ParamValue>,
+}
+
+impl Replaced {
+    pub(crate) fn roll_back(self, params: &mut Params) {
+        match self.previous {
+            Some(previous) => {
+                *params
+                    .at_mut(&self.path)
+                    .expect("a rollback restores a value written at this path") = previous
+            }
+            None => {
+                let Some(PathSeg::Key(head)) = self.path.0.first() else {
+                    unreachable!("a replaced path starts at a top-level key")
+                };
+                params.0.remove(head);
+            }
         }
     }
 }
@@ -614,6 +724,10 @@ pub enum PathSeg {
 pub struct ParamPath(pub Vec<PathSeg>);
 
 impl ParamPath {
+    pub fn key(key: &str) -> Self {
+        Self(vec![PathSeg::Key(key.to_string())])
+    }
+
     pub fn parse(dotted: &str) -> Self {
         Self(
             dotted
@@ -675,6 +789,8 @@ pub enum ParamError {
     },
     #[error("`{path}`: value is not finite")]
     NotFinite { path: String },
+    #[error("`{path}`: the tool's on_change needs the tool's context, which is not available")]
+    NoContext { path: String },
     #[error("`{path}`: the tool's on_change left an invalid value at `{at}`")]
     Callback { path: String, at: String },
 }
@@ -791,7 +907,7 @@ pub(crate) fn check_value(kind: &ParamKind, v: &ParamValue, path: &str) -> Resul
 }
 
 impl Params {
-    pub(crate) fn at(&self, path: &ParamPath) -> Option<&ParamValue> {
+    pub fn at(&self, path: &ParamPath) -> Option<&ParamValue> {
         let [PathSeg::Key(head), rest @ ..] = path.0.as_slice() else {
             return None;
         };

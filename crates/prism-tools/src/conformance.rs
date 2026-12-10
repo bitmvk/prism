@@ -1,7 +1,7 @@
 use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
-use prism_core::params::{Curve, ParamValue, Params, Stroke, StrokePoint, WheelVal};
-use prism_core::tool::{CpuImage, Ctx, Phase, ProbeCtx, StrokeEvent, ToolDef};
+use prism_core::params::{Curve, ParamPath, ParamValue, Params, Stroke, StrokePoint, WheelVal};
+use prism_core::tool::{CpuImage, Ctx, OnChangeFn, Phase, ProbeCtx, StrokeEvent, ToolDef};
 use std::collections::BTreeMap;
 
 fn tool(id: &str) -> ToolDef {
@@ -30,13 +30,21 @@ fn assert_no_luau_hook_failed() {
     assert!(errors.is_empty(), "a failing Luau hook falls back to nothing silently: {errors:?}");
 }
 
+fn run_on_change(hook: &OnChangeFn, p: &mut Params, c: &Ctx, path: &ParamPath) {
+    if let Some(proposed) = hook(p, c, path) {
+        *p = proposed;
+    }
+}
+
 fn bit_identical<T: std::fmt::Debug>(a: &T, b: &T) -> bool {
     format!("{a:?}") == format!("{b:?}")
 }
 
 fn with_missing_params_at_default(def: &ToolDef, mut p: Params) -> Params {
-    for (k, v) in def.default_params().0 {
-        p.0.entry(k).or_insert(v);
+    for (k, v) in def.default_params().iter() {
+        if p.value(k).is_none() {
+            p.set(k, v.clone());
+        }
     }
     p
 }
@@ -85,7 +93,7 @@ fn ctx(scale: f32) -> Ctx {
 
 fn presence_params(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32) -> Params {
     let mut p = def.default_params();
-    let Some(ParamValue::Struct(s)) = p.0.get_mut("presence") else {
+    let Some(ParamValue::Struct(s)) = p.value_mut("presence") else {
         panic!("presence is a struct")
     };
     for (k, v) in [("dehaze", dehaze), ("texture", texture), ("clarity", clarity)] {
@@ -488,8 +496,8 @@ fn white_balance_on_change() {
             .with("tint", rng.uniform_or_edge(-150.0, 150.0, &[-150.0, 0.0, 150.0]));
         let path = &paths[rng.below(paths.len())];
         let (mut a, mut b) = (p.clone(), p.clone());
-        lua(&mut a, &c, path);
-        rust(&mut b, &c, path);
+        run_on_change(&lua, &mut a, &c, path);
+        run_on_change(&rust, &mut b, &c, path);
         assert!(bit_identical(&a, &b), "{path} on {p:?} with {:?}: {a:?} vs {b:?}", c.as_shot);
     }
     assert_no_luau_hook_failed();
@@ -503,7 +511,7 @@ fn white_balance_migrate() {
     let rust = |from, p| rust_migrate(from, p).unwrap();
     let mut rng = Rng(11);
     for i in 0..5000 {
-        let mut v1 = Params(BTreeMap::new());
+        let mut v1 = Params::default();
         if i % 9 != 0 {
             v1.set("temperature", rng.uniform_or_edge(2000.0, 12000.0, &[6500.0, 2000.0, 12000.0]));
         }
@@ -589,7 +597,10 @@ fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32
 const GEOMETRY_INPUT_FRAMES_PT: [[f32; 2]; 4] = [[1.0, 2.0 / 3.0], [2.0 / 3.0, 1.0], [1.0, 1.0], [1.0, 0.5625]];
 
 fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<ParamValue>) {
-    assert!(crate::set_struct_field(p, group, key, v.into()), "{group}.{key}");
+    let Some(ParamValue::Struct(m)) = p.value_mut(group) else {
+        panic!("missing struct param `{group}`");
+    };
+    m.insert(key.to_string(), v.into());
 }
 
 fn guide(start: Pt, end: Pt, enabled: Option<bool>) -> ParamValue {
@@ -771,7 +782,7 @@ fn geometry_on_change() {
         let c = geometry_ctx(&mut rng, frame);
         let path = &paths[rng.below(paths.len())];
         let (mut a, mut b) = (p.clone(), p.clone());
-        lua(&mut a, &c, path);
+        run_on_change(&lua, &mut a, &c, path);
         rust::geometry_on_change(&mut b, &c, path);
         let solves = (path.is("geometry.guides") || path.is("geometry.distortion")) && !rust::guides_from(&p).is_empty();
         let exact = geometry_transcendentals_correctly_rounded(&p) && geometry_transcendentals_correctly_rounded(&b) && !solves;
@@ -841,14 +852,14 @@ fn geometry_migrate() {
         let current = geometry_params(&mut rng, &def, frame);
         migrate_both(&def, &rust::migrate_geometry, 6, &current);
         let mut p = current;
-        if let Some(ParamValue::Struct(g)) = p.0.get_mut("geometry")
+        if let Some(ParamValue::Struct(g)) = p.value_mut("geometry")
             && rng.chance(2)
         {
             g.remove("constrain");
         }
         for from in 2..=5 {
             let mut p = p.clone();
-            if let Some(ParamValue::Struct(g)) = p.0.get_mut("geometry")
+            if let Some(ParamValue::Struct(g)) = p.value_mut("geometry")
                 && let Some(ParamValue::List(guides)) = g.get_mut("guides")
                 && from < 5
             {
@@ -858,7 +869,7 @@ fn geometry_migrate() {
                     }
                 }
             }
-            if let Some(ParamValue::Struct(c)) = p.0.get_mut("crop")
+            if let Some(ParamValue::Struct(c)) = p.value_mut("crop")
                 && from == 2
                 && rng.chance(2)
             {
@@ -1186,9 +1197,9 @@ fn timings() {
     let path = prism_core::ParamPath::parse("temperature");
     let p = wb.default_params().with("mode", option(&WB_MODES, 1)).with("temperature", 4800.0f32);
     let mut q = p.clone();
-    let t_rust = per_call(20_000, || rust(&mut q, &shot, &path));
+    let t_rust = per_call(20_000, || run_on_change(&rust, &mut q, &shot, &path));
     let mut q = p.clone();
-    let t_lua = per_call(20_000, || lua(&mut q, &shot, &path));
+    let t_lua = per_call(20_000, || run_on_change(&lua, &mut q, &shot, &path));
     show("white balance on_change", t_rust, t_lua);
 
     let pick = wb.callbacks.pick.clone().unwrap();
@@ -1235,7 +1246,7 @@ fn timings() {
         }];
         let p = brush.default_params().with("strokes", strokes);
         let ev = StrokeEvent { phase: Phase::Move, at: Pt::new(0.5, 0.5), pressure: 1.0 };
-        let unappend = |q: &mut Params| match q.0.get_mut("strokes") {
+        let unappend = |q: &mut Params| match q.value_mut("strokes") {
             Some(ParamValue::Strokes(s)) => drop(s[0].points.pop()),
             _ => unreachable!(),
         };
@@ -1292,7 +1303,7 @@ fn timings() {
     show(
         "geometry on_change (Constrain fit)",
         per_call(200, || rust::geometry_on_change(&mut q, &c, &path)),
-        per_call(200, || on_change(&mut r, &c, &path)),
+        per_call(200, || run_on_change(&on_change, &mut r, &c, &path)),
     );
 
     let mut p = geometry.default_params();
@@ -1307,7 +1318,7 @@ fn timings() {
     show(
         "geometry on_change (guide solve, worst)",
         per_call(20, || rust::geometry_on_change(&mut p.clone(), &square, &path)),
-        per_call(20, || on_change(&mut p.clone(), &square, &path)),
+        per_call(20, || run_on_change(&on_change, &mut p.clone(), &square, &path)),
     );
 
     let vignette = tool("builtin.raw.vignette");

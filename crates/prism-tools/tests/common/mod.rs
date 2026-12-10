@@ -182,7 +182,7 @@ pub fn max_diff(a: &prism_core::engine::Pixels, b: &prism_core::engine::Pixels) 
 }
 
 pub fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<prism_core::ParamValue>) {
-    let Some(prism_core::ParamValue::Struct(m)) = p.0.get_mut(group) else {
+    let Some(prism_core::ParamValue::Struct(m)) = p.value_mut(group) else {
         panic!("missing struct param `{group}`");
     };
     m.insert(key.to_string(), v.into());

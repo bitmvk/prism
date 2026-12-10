@@ -7,16 +7,20 @@ use prism_core::tool::{
 use prism_core::Params;
 use std::sync::Arc;
 
+fn set_if_absent(p: &mut Params, key: &str, v: ParamValue) {
+    if p.value(key).is_none() {
+        p.set(key, v);
+    }
+}
+
 pub(crate) fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
     if from >= 2 {
         return p;
     }
-    p.0.entry("luminance".into())
-        .or_insert_with(|| ParamValue::Curve(Curve::identity()));
+    set_if_absent(&mut p, "luminance", ParamValue::Curve(Curve::identity()));
     const VS_CURVE_FLAT_AT_NO_CHANGE: f32 = 0.5;
     for key in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
-        p.0.entry(key.into())
-            .or_insert_with(|| ParamValue::Curve(Curve::flat(VS_CURVE_FLAT_AT_NO_CHANGE)));
+        set_if_absent(&mut p, key, ParamValue::Curve(Curve::flat(VS_CURVE_FLAT_AT_NO_CHANGE)));
     }
     p
 }
@@ -28,10 +32,10 @@ pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
     if from >= 2 {
         return p;
     }
-    if let Some(ParamValue::Bool(erase)) = p.0.remove("erase") {
+    if let Some(ParamValue::Bool(erase)) = p.remove("erase") {
         p.set("mode", ParamValue::Enum(if erase { BRUSH_ERASE } else { BRUSH_PAINT }.into()));
     }
-    if let Some(ParamValue::Float(h)) = p.0.remove("hardness") {
+    if let Some(ParamValue::Float(h)) = p.remove("hardness") {
         p.set("feather", ParamValue::Float(100.0 - h));
     }
     p
@@ -85,7 +89,8 @@ impl WbSchema {
 pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
     let wb = WbSchema::of(def);
     Arc::new(move |p, ctx, changed| {
-        let custom = wb.is_custom(p);
+        let mut p = p.clone();
+        let custom = wb.is_custom(&p);
         let (temperature, tint) = if changed.is("mode") {
             if custom {
                 wb.as_shot(ctx)
@@ -99,10 +104,11 @@ pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
             );
             wb.as_shot(ctx)
         } else {
-            return;
+            return Some(p);
         };
         p.set("temperature", temperature);
         p.set("tint", tint);
+        Some(p)
     })
 }
 
@@ -236,7 +242,7 @@ pub(crate) fn migrate_color_grading(from: u32, mut p: Params) -> Params {
     if from < 2 {
         color_grading_v1_to_v2(&mut p);
     }
-    if from < 3 && !p.0.contains_key("global") {
+    if from < 3 && p.value("global").is_none() {
         p.set("global", WheelVal::default());
     }
     p
@@ -499,7 +505,7 @@ pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
 }
 
 use crate::{
-    effective_crop, fwd_rotate90, fwd_transform, inverse_geom, set_struct_field,
+    effective_crop, fwd_rotate90, fwd_transform, inverse_geom,
     target_aspect, covers_crop, default_crop_rect, geometry_constrain, GeomParams, OUTSIDE,
     GUIDE_MAX, HORIZONTAL_RANGE, ROTATE_RANGE, SCALE_RANGE, VERTICAL_RANGE, ASPECT_KEYS,
     ORIENTATION_KEYS, TURN_KEYS,
@@ -1131,9 +1137,15 @@ fn geometry_v1_to_v2(p: &Params) -> Params {
     }
 }
 
+fn set_struct_field(p: &mut Params, group: &str, key: &str, v: ParamValue) {
+    if let Some(ParamValue::Struct(m)) = p.value_mut(group) {
+        m.insert(key.to_string(), v);
+    }
+}
+
 fn geometry_v2_to_v3(p: &mut Params) {
     {
-        let old = match p.0.get_mut("crop") {
+        let old = match p.value_mut("crop") {
             Some(ParamValue::Struct(m)) => m.remove("constrain"),
             _ => None,
         };
@@ -1153,7 +1165,7 @@ fn geometry_v3_to_v4(p: &mut Params) {
 }
 
 fn geometry_v4_to_v5(p: &mut Params) {
-    if let Some(ParamValue::Struct(geometry)) = p.0.get_mut("geometry")
+    if let Some(ParamValue::Struct(geometry)) = p.value_mut("geometry")
         && let Some(ParamValue::List(guides)) = geometry.get_mut("guides")
     {
         for guide in guides {

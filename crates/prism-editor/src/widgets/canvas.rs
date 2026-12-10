@@ -117,7 +117,7 @@ pub(crate) fn on_canvas(
     let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
     let uncropped = def
         .changes_frame()
-        .then(|| prism_tools::geometry_uncropped(&inst.params))
+        .then(|| prism_tools::geometry_uncropped(&def.params, &inst.params))
         .flatten();
     let is_geom_crop =
         uncropped.is_some() && targets.iter().any(|t| matches!(t.kind, TargetKind::Rect));
@@ -426,17 +426,10 @@ fn apply_geometry_crop_drag(
         .zip(s.rec.as_ref())
         .and_then(|(eng, rec)| eng.tool_ctx(rec, id).ok());
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
-    set_crop_rect(&mut params, cd.start_val.clone())?;
+    let tool = s.find_instance(id)?.tool.clone();
+    crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
     drag_cb(&mut params, tool_ctx, crop_handle_id(cd.comp), p);
     params.get_at("crop.rect").cloned()
-}
-
-fn set_crop_rect(params: &mut Params, rect: ParamValue) -> Option<()> {
-    let Some(ParamValue::Struct(crop)) = params.0.get_mut("crop") else {
-        return None;
-    };
-    crop.insert("rect".into(), rect);
-    Some(())
 }
 
 fn crop_handle_id(comp: usize) -> &'static str {

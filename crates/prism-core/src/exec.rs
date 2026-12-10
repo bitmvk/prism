@@ -1385,7 +1385,7 @@ impl<'a> Exec<'a> {
         let data = &self.plan.res.data[first..first + count * DAB_LEN];
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
-        let others: Vec<_> = inst.params.0.iter().filter(|(k, _)| *k != param).collect();
+        let others: Vec<_> = inst.params.iter().filter(|(k, _)| *k != param).collect();
         let raster_key = mix(
             (inst.id, &inst.tool, def.version, inst.opacity, inst.blend).content_hash(),
             (

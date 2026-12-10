@@ -159,8 +159,9 @@ fn raw_block_instances_have_a_source_frame_context() {
     def.id = prism_core::ToolId::new("test.raw.highlight_clip");
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
-    def.callbacks.on_change = Some(Arc::new(move |_params, ctx, _path| {
+    def.callbacks.on_change = Some(Arc::new(move |params, ctx, _path| {
         *seen_cb.lock().unwrap() = Some(ctx.clone());
+        Some(params.clone())
     }));
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
@@ -694,9 +695,9 @@ fn migrate_upgrades_old_params() {
     def.params = specs.into();
     def.callbacks.migrate = Some(Arc::new(|from, mut p| {
         if from < 2
-            && let Some(v) = p.0.remove("amount")
+            && let Some(v) = p.remove("amount")
         {
-            p.0.insert("strength".into(), v);
+            p.set("strength", v);
         }
         Ok(p)
     }));
@@ -705,7 +706,7 @@ fn migrate_upgrades_old_params() {
     let mut rec = pattern_record(&eng, "migrate");
     let mut i = rec.instance(&def);
     i.tool_version = 1;
-    i.params.0.remove("strength");
+    i.params.remove("strength");
     i.params.set("amount", 0.7f32);
     let src = layer(i, Combine::Add);
     let ms = masked(&mut rec, "m", vec![src], vec![]);

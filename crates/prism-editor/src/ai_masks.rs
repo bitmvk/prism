@@ -4,7 +4,7 @@ use crate::settings::Targets;
 use crate::settings_ui::radio_row;
 use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::InstanceId;
-use prism_core::params::ParamValue;
+use prism_core::params::{ParamPath, ParamValue};
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality, Refine};
@@ -737,13 +737,19 @@ pub(crate) fn close_dialog(s: &mut State) -> bool {
 }
 
 fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<ModelQuality>) {
+    let Some(eng) = s.engine.clone() else { return };
     s.edit(Quality::Final, |rec| {
-        if let Some(inst) = rec.find_mut(id) {
+        if let Some(inst) = rec.find_mut(id)
+            && let Some(def) = eng.registry().tool(&inst.tool)
+        {
+            let mut write = |key: &str, v: ParamValue| {
+                let _ = def.params.write_result(&mut inst.params, &ParamPath::key(key), v);
+            };
             if let Some(m) = &model {
-                inst.params.set("model", ParamValue::Text(m.clone()));
+                write("model", ParamValue::Text(m.clone()));
             }
             if let Some(q) = quality {
-                inst.params.set("quality", ParamValue::Enum(q.key().into()));
+                write("quality", ParamValue::Enum(q.key().into()));
             }
         }
     });

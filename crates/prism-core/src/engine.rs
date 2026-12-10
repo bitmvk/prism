@@ -812,7 +812,7 @@ impl Engine {
             if inst.tool_version > def.version || self.migrate_failed(rec, inst) {
                 return None;
             }
-            for (k, v) in &inst.params.0 {
+            for (k, v) in inst.params.iter() {
                 match def.params.iter().find(|p| &p.key == k) {
                     None => issues.push(err(Some(inst.id), format!("unknown param `{k}`"))),
                     Some(p) if !p.kind.accepts(v) => issues.push(err(
@@ -2475,7 +2475,8 @@ impl Engine {
 
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
         let blobs = self.bake(rec, inst, Arc::default())?;
-        rec.set_baked(inst, blobs);
+        let def = self.def(rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?)?;
+        rec.set_baked(&def, inst, blobs)?;
         Ok(())
     }
 
@@ -2562,7 +2563,7 @@ impl Engine {
             data: BlobData::u8_from(&data),
         });
         let mut source = rec.instance(&def);
-        source.params.set("bitmap", ParamValue::Blob(Some(r)));
+        def.params.write_result(&mut source.params, &crate::params::ParamPath::parse("bitmap"), ParamValue::Blob(Some(r)))?;
         let ms = rec.find_mask_stack_mut(stack).unwrap();
         ms.mask = Mask {
             layers: vec![MaskLayer {
@@ -2909,17 +2910,12 @@ impl Engine {
     ) -> Result<()> {
         let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
         let def = self.def(inst)?;
-        let mut params = inst.params.clone();
-        let mut ctx_err = None;
-        def.apply_param_with(&mut params, path, value, || {
-            self.tool_ctx(rec, id).map_err(|e| ctx_err = Some(e)).ok()
-        })?;
-        if let Some(e) = ctx_err {
-            return Err(e);
-        }
-        if let Some(inst) = rec.find_mut(id) {
-            inst.params = params;
-        }
+        let ctx = match def.callbacks.on_change {
+            Some(_) => Some(self.tool_ctx(rec, id)?),
+            None => None,
+        };
+        let inst = rec.find_mut(id).expect("found above");
+        def.apply_param_with(&mut inst.params, path, value, || ctx)?;
         Ok(())
     }
 

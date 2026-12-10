@@ -123,7 +123,6 @@ impl History {
 fn stroke_bytes(entries: &[StackEntry]) -> usize {
     let of = |i: &Instance| -> usize {
         i.params
-            .0
             .values()
             .map(|v| match v {
                 ParamValue::Strokes(s) => s
@@ -397,27 +396,25 @@ fn instance_label(eng: &Engine, rec: &EditRecord, before: &Instance, after: &Ins
     }
     eng.registry()
         .tool(&after.tool)
-        .and_then(|d| changed_label(&d.params, &before.params.0, &after.params.0))
+        .and_then(|d| changed_label(&d.params, &|k| before.params.value(k), &|k| after.params.value(k)))
         .unwrap_or_else(name)
 }
 
-fn changed_label(
-    specs: &[ParamSpec],
-    before: &BTreeMap<String, ParamValue>,
-    after: &BTreeMap<String, ParamValue>,
-) -> Option<String> {
+type ValueOf<'a> = &'a dyn Fn(&str) -> Option<&'a ParamValue>;
+
+fn changed_label(specs: &[ParamSpec], before: ValueOf, after: ValueOf) -> Option<String> {
     let mut changed = specs
         .iter()
-        .filter(|p| before.get(&p.key) != after.get(&p.key));
+        .filter(|p| before(&p.key) != after(&p.key));
     let (spec, None) = (changed.next()?, changed.next()) else {
         return None;
     };
-    match (&spec.kind, before.get(&spec.key), after.get(&spec.key)) {
+    match (&spec.kind, before(&spec.key), after(&spec.key)) {
         (
             ParamKind::Struct { fields, .. },
             Some(ParamValue::Struct(b)),
             Some(ParamValue::Struct(a)),
-        ) => changed_label(fields, b, a).or_else(|| Some(spec.label.clone())),
+        ) => changed_label(fields, &|k| b.get(k), &|k| a.get(k)).or_else(|| Some(spec.label.clone())),
         _ => Some(spec.label.clone()),
     }
 }

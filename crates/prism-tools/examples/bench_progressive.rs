@@ -33,7 +33,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
 }
 
 fn set_group(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
-    let Some(prism_core::ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.0.get_mut(group)
+    let Some(prism_core::ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.value_mut(group)
     else {
         panic!("missing struct `{group}`");
     };

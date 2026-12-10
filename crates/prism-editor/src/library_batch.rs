@@ -105,7 +105,7 @@ fn holds_pixel_derived_blob(i: &prism_core::edit::Instance) -> bool {
             _ => false,
         }
     }
-    i.params.0.values().any(holds)
+    i.params.values().any(holds)
 }
 
 pub(crate) enum Done {
@@ -354,14 +354,12 @@ mod tests {
     fn masks_and_tools_holding_the_photos_pixels_are_left_out() {
         let blob = |name: &str| ParamValue::Blob(Some(BlobRef(name.into())));
         let mut frozen = instance(3, "bitmap");
-        frozen.params.0.insert("bitmap".into(), blob("b1"));
+        frozen.params.set("bitmap", blob("b1"));
         let mut lut = instance(6, "lut");
-        lut.params
-            .0
-            .insert("lut".into(), ParamValue::Lut3d(Some(BlobRef("l1".into()))));
+        lut.params.set("lut", ParamValue::Lut3d(Some(BlobRef("l1".into()))));
         let mut baked = instance(7, "heal");
-        baked.params.0.insert(
-            "spots".into(),
+        baked.params.set(
+            "spots",
             ParamValue::List(vec![ParamValue::Struct(
                 [("patch".to_string(), blob("b2"))].into(),
             )]),
@@ -424,7 +422,7 @@ mod tests {
         let mut only = record();
         only.stack = vec![masked(2, {
             let mut f = instance(3, "bitmap");
-            f.params.0.insert("bitmap".into(), blob("b1"));
+            f.params.set("bitmap", blob("b1"));
             f
         })];
         assert!(Copied::of(&only).is_none(), "nothing left once pixel data is out: nothing to copy");

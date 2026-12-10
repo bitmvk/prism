@@ -336,7 +336,7 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
     let (halo, drag) = (def.callbacks.halo.as_ref().unwrap(), def.callbacks.drag.as_ref().unwrap());
     let a = def.default_params().with("amount", 0.5f32);
     let mut b = a.clone().with("count", 3).with("amount", -0.1f32);
-    b.0.remove("model");
+    b.remove("model");
     for _ in 0..2 {
         assert_eq!(halo(&a, &ctx()), 1050, "{:?}", errors_of("t.cache"));
         assert_eq!(halo(&b, &ctx()), 7990, "{:?}", errors_of("t.cache"));
@@ -451,7 +451,7 @@ fn geometry_handles_and_strokes_convert() {
     assert_eq!(strokes.len(), 2);
     assert_eq!(strokes[0].points, [point(0.7, 0.1, 0.5), point(0.4, 0.2, 1.0)]);
     assert_eq!((strokes[0].radius, strokes[1].points.len()), (amount, 1));
-    assert_eq!(q.0.len(), p.0.len(), "nothing else changes");
+    assert_eq!(q.len(), p.len(), "nothing else changes");
     assert!((cb.identity.as_ref().unwrap())(&p));
     assert_eq!((cb.bake_size.as_ref().unwrap())(&p, &ctx()), 512);
     assert!(cb.forward.is_none() && cb.drag.is_none());

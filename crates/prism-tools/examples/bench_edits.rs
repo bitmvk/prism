@@ -175,7 +175,7 @@ fn main() {
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
         if let Some(prism_core::ParamValue::Struct(crop)) =
-            rec.find_mut(geom).unwrap().params.0.get_mut("crop")
+            rec.find_mut(geom).unwrap().params.value_mut("crop")
         {
             crop.insert(
                 "rect".into(),

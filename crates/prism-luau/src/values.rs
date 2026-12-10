@@ -1,8 +1,7 @@
 use mlua::{Lua, Table, Value, Vector};
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
-    OptionKey,
-    BlobRef, ColorRamp, Curve, ParamKind, ParamSpec, ParamValue, Params, RampStop, RangeVal,
+    BlobRef, ColorRamp, Curve, OptionKey, ParamKind, ParamSchema, ParamSpec, ParamValue, Params, RampStop, RangeVal,
     Stroke, StrokePoint, WheelVal,
 };
 use crate::{LensProfile, LensProfileFor};
@@ -17,10 +16,16 @@ fn lua_err(e: mlua::Error) -> String {
     e.to_string()
 }
 
+pub(crate) type Entries<'p> = Box<dyn Iterator<Item = (&'p str, &'p ParamValue)> + 'p>;
+
 pub(crate) fn params_to_lua(lua: &Lua, specs: &[ParamSpec], p: &Params) -> mlua::Result<Table> {
+    entries_to_lua(lua, specs, Box::new(p.iter()))
+}
+
+pub(crate) fn entries_to_lua(lua: &Lua, specs: &[ParamSpec], entries: Entries) -> mlua::Result<Table> {
     let t = lua.create_table()?;
-    for (key, v) in &p.0 {
-        t.raw_set(key.as_str(), param_to_lua(lua, specs, key, v)?)?;
+    for (key, v) in entries {
+        t.raw_set(key, param_to_lua(lua, specs, key, v)?)?;
     }
     Ok(t)
 }
@@ -35,25 +40,26 @@ fn param_to_lua(lua: &Lua, specs: &[ParamSpec], key: &str, v: &ParamValue) -> ml
 pub(crate) fn update_params(
     lua: &Lua,
     specs: &[ParamSpec],
-    old: &mut Params,
+    old: &mut BTreeMap<String, ParamValue>,
     t: &Table,
-    new: &Params,
+    new: Entries,
 ) -> mlua::Result<()> {
-    if old == new {
+    let new: Vec<_> = new.collect();
+    if old.len() == new.len() && new.iter().all(|(k, v)| old.get(*k) == Some(*v)) {
         return Ok(());
     }
     t.set_readonly(false);
-    let gone: Vec<String> = old.0.keys().filter(|k| !new.0.contains_key(*k)).cloned().collect();
+    let gone: Vec<String> = old.keys().filter(|k| !new.iter().any(|(n, _)| n == k)).cloned().collect();
     for key in gone {
         t.raw_set(key.as_str(), Value::Nil)?;
-        old.0.remove(&key);
+        old.remove(&key);
     }
-    for (key, v) in &new.0 {
-        if old.0.get(key) != Some(v) {
+    for (key, v) in new {
+        if old.get(key) != Some(v) {
             let lv = param_to_lua(lua, specs, key, v)?;
             freeze(&lv);
-            t.raw_set(key.as_str(), lv)?;
-            old.0.insert(key.clone(), v.clone());
+            t.raw_set(key, lv)?;
+            old.insert(key.to_string(), v.clone());
         }
     }
     t.set_readonly(true);
@@ -347,14 +353,14 @@ pub(crate) fn stroke_to_lua(lua: &Lua, ev: StrokeEvent) -> mlua::Result<Value> {
     )
 }
 
-pub(crate) fn params_from_lua(specs: &[ParamSpec], t: &Table, old: &Params) -> Conv<Params> {
-    only_keys(t, &specs.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), "", "param")?;
-    let mut out = BTreeMap::new();
-    for s in specs {
+pub(crate) fn params_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> Conv<Params> {
+    only_keys(t, &schema.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), "", "param")?;
+    let mut out = Vec::with_capacity(schema.len());
+    for s in schema.iter() {
         let v: Value = t.raw_get(s.key.as_str()).map_err(lua_err)?;
-        out.insert(s.key.clone(), value_from_lua(&s.kind, v, &s.key, old.value(&s.key))?);
+        out.push((s.key.clone(), value_from_lua(&s.kind, v, &s.key, old.value(&s.key))?));
     }
-    Ok(Params(out))
+    schema.params_from(out).map_err(|e| e.to_string())
 }
 
 fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValue>) -> Conv<ParamValue> {
@@ -743,11 +749,11 @@ pub(crate) fn vec3_to_lua(v: [f32; 3]) -> Value {
     vec3(v[0], v[1], v[2])
 }
 
-pub(crate) fn picked_from_lua(specs: &[ParamSpec], r: &mlua::MultiValue, old: &Params) -> Conv<Picked> {
+pub(crate) fn picked_from_lua(schema: &ParamSchema, r: &mlua::MultiValue, old: &Params) -> Conv<Picked> {
     let mut vals = r.iter();
     let params = match vals.next() {
         None | Some(Value::Nil) => None,
-        Some(Value::Table(t)) => Some(params_from_lua(specs, t, old)?),
+        Some(Value::Table(t)) => Some(params_from_lua(schema, t, old)?),
         Some(v) => return Err(format!("pick: expected the params table or nil, got {}", type_of(v))),
     };
     let message = match vals.next() {

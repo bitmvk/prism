@@ -13,7 +13,7 @@ use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
     BakeCtx, Blob, Ctx, FrameProbe, LuauScript, ProbeCtx, ToolData, ToolDef, ToolId,
 };
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
 use std::thread::ThreadId;
@@ -422,27 +422,32 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
             "stroke" => {
                 let key = strokes_param(&s.specs).expect("checked by load_hooks").to_string();
                 cb.stroke = Some(Arc::new(move |p, ctx, ev| {
-                    let others = Params(p.0.iter().filter(|(k, _)| **k != key).map(|(k, v)| (k.clone(), v.clone())).collect());
                     let add = s.call(hook, |a, f| {
-                        let r = f.call::<Value>((a.read_only_params(&others)?, a.ctx(ctx)?, values::stroke_to_lua(a.lua, ev)?))?;
+                        let others = a.read_only_params_without(p, &key)?;
+                        let r = f.call::<Value>((others, a.ctx(ctx)?, values::stroke_to_lua(a.lua, ev)?))?;
                         conv(values::stroke_add_from_lua(&r))
                     });
                     let Some(Some(add)) = add else { return };
-                    let strokes = p.0.entry(key.clone()).or_insert_with(|| ParamValue::Strokes(Vec::new()));
-                    match (strokes, add) {
-                        (ParamValue::Strokes(v), StrokeAdd::Stroke(new)) => v.push(new),
-                        (ParamValue::Strokes(v), StrokeAdd::Point(pt)) => {
-                            if let Some(last) = v.last_mut() {
+                    if p.strokes_mut(&key).is_none() {
+                        let path = ParamPath::key(&key);
+                        s.specs
+                            .write_result(p, &path, ParamValue::Strokes(Vec::new()))
+                            .expect("load_hooks checked that the key is a strokes param");
+                    }
+                    let strokes = p.strokes_mut(&key).expect("written above as strokes");
+                    match add {
+                        StrokeAdd::Stroke(new) => strokes.push(new),
+                        StrokeAdd::Point(pt) => {
+                            if let Some(last) = strokes.last_mut() {
                                 last.points.push(pt);
                             }
                         }
-                        _ => {}
                     }
                 }))
             }
             "on_change" => {
                 cb.on_change = Some(Arc::new(move |p, ctx, path: &ParamPath| {
-                    s.mutate(hook, ON_CHANGE_TIME, p, |a, f, t| {
+                    s.propose(hook, ON_CHANGE_TIME, p, |a, f, t| {
                         f.call::<()>((t, a.ctx(ctx)?, path.to_string()))
                     })
                 }))
@@ -686,14 +691,23 @@ impl Script {
         p: &mut Params,
         f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
     ) {
-        let new = self.call_timed(hook, time, |a, func| {
+        if let Some(new) = self.propose(hook, time, p, f) {
+            *p = new;
+        }
+    }
+
+    fn propose(
+        &self,
+        hook: &str,
+        time: Duration,
+        p: &Params,
+        f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
+    ) -> Option<Params> {
+        self.call_timed(hook, time, |a, func| {
             let t = a.writable_params(p)?;
             f(a, func, t.clone())?;
             conv(params_from_lua(a.specs, &t, p))
-        });
-        if let Some(new) = new {
-            *p = new;
-        }
+        })
     }
 }
 
@@ -738,7 +752,7 @@ impl Drop for VmLease<'_> {
 
 #[derive(Default)]
 struct Cache {
-    params: Option<(Params, Table)>,
+    params: Option<(BTreeMap<String, ParamValue>, Table)>,
     ctx: Option<(CtxKey, Value)>,
 }
 
@@ -788,19 +802,31 @@ impl CtxKey {
 
 struct Args<'a> {
     lua: &'a Lua,
-    specs: &'a [ParamSpec],
+    specs: &'a ParamSchema,
     cache: &'a mut Cache,
     lens_profile: &'a LensProfileFor,
 }
 
 impl Args<'_> {
     fn read_only_params(&mut self, p: &Params) -> mlua::Result<Table> {
+        self.read_only(Box::new(p.iter()))
+    }
+
+    fn read_only_params_without(&mut self, p: &Params, hidden: &str) -> mlua::Result<Table> {
+        self.read_only(Box::new(p.iter().filter(move |(k, _)| *k != hidden)))
+    }
+
+    fn read_only(&mut self, entries: values::Entries) -> mlua::Result<Table> {
         let r = match &mut self.cache.params {
-            Some((old, t)) => values::update_params(self.lua, self.specs, old, t, p).map(|_| t.clone()),
-            None => params_to_lua(self.lua, self.specs, p).inspect(|t| {
-                values::freeze(&Value::Table(t.clone()));
-                self.cache.params = Some((p.clone(), t.clone()));
-            }),
+            Some((old, t)) => values::update_params(self.lua, self.specs, old, t, entries).map(|_| t.clone()),
+            None => {
+                let entries: Vec<_> = entries.collect();
+                let seen = entries.iter().map(|(k, v)| (k.to_string(), (*v).clone())).collect();
+                values::entries_to_lua(self.lua, self.specs, Box::new(entries.into_iter())).inspect(|t| {
+                    values::freeze(&Value::Table(t.clone()));
+                    self.cache.params = Some((seen, t.clone()));
+                })
+            }
         };
         if r.is_err() {
             self.cache.params = None;

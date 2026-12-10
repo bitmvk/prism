@@ -178,7 +178,7 @@ fn v1_edits_keep_their_tint_direction() {
         };
         assert_eq!(inst.id, id);
         inst.tool_version = 1;
-        inst.params.0.remove("global");
+        inst.params.remove("global");
         grey.rec = reopen(&grey.eng, &grey.rec);
         let StackEntry::Tool(inst) = &grey.rec.stack[0] else {
             panic!("the graded instance");
@@ -224,7 +224,7 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
         panic!("the graded instance");
     };
     inst.params.set("midtones", v2_wheel);
-    inst.params.0.remove("global");
+    inst.params.remove("global");
     inst.tool_version = 2;
     grey.rec = reopen(&grey.eng, &grey.rec);
     let StackEntry::Tool(inst) = &grey.rec.stack[0] else {
@@ -244,7 +244,7 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
 
     let mut untouched = grey.rec.instance(&def);
     untouched.tool_version = 2;
-    untouched.params.0.remove("global");
+    untouched.params.remove("global");
     grey.rec.stack = vec![StackEntry::Tool(untouched)];
     grey.rec = reopen(&grey.eng, &grey.rec);
     let StackEntry::Tool(inst) = &grey.rec.stack[0] else {
@@ -261,7 +261,7 @@ fn upgrading_leaves_wheels_without_a_tint_alone() {
     let def = eng.registry().tool(&ToolId::new(TOOL)).unwrap().clone();
     let mut inst = rec.instance(&def);
     inst.tool_version = 1;
-    inst.params.0.remove("global");
+    inst.params.remove("global");
     let luminance_only = WheelVal {
         hue: 0.0,
         sat: 0.0,
@@ -289,7 +289,7 @@ fn upgrading_leaves_wheels_without_a_tint_alone() {
 
     inst.tool_version = 1;
     inst.params = def.default_params();
-    inst.params.0.remove("global");
+    inst.params.remove("global");
     rec = reopen(&eng, &rec);
     let StackEntry::Tool(inst) = &rec.stack[0] else {
         panic!("the graded instance");

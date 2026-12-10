@@ -33,5 +33,8 @@ rav1e = { version = "0.8", default-features = false, features = ["threading", "a
 [target.'cfg(not(target_arch = "aarch64"))'.dependencies]
 rav1e = { version = "0.8", default-features = false, features = ["threading"] }
 
+[dev-dependencies]
+prism-core = { path = ".", features = ["test-util"] }
+
 [build-dependencies]
 prism-lint = { path = "../prism-lint" }
