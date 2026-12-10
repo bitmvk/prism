@@ -8,22 +8,17 @@
         android:minSdkVersion="26"
         android:targetSdkVersion="35" />
 
-    <!-- The photo library's import picker reads the phone's photos (MediaStore). -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
-    <!-- Android 14+: access to only the photos the user selects ("Select photos"). -->
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
-    <!-- Exports go to the "Prism" album: before Android 10 that is the public Pictures/Prism
-         folder, which needs this. Later versions write through MediaStore without it. -->
+
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
-    <!-- AI masks: Settings downloads the list of models and the models themselves. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- Prism renders with Vulkan compute (wgpu). -->
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="true" />
 
     <application
@@ -33,10 +28,7 @@
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:largeHeap="true"
         android:hasCode="true">
-        <!-- AI masks (LiteRT): from Android 12 an app may load the phone's own GPU and NPU
-             libraries only if it declares them. Same list as LiteRT's Kotlin AAR manifest:
-             OpenCL (GPU), Qualcomm, Google Tensor and MediaTek NeuroPilot (NPU). Optional, so
-             phones without them still install. -->
+
         <uses-native-library android:name="libOpenCL.so" android:required="false" />
         <uses-native-library android:name="libOpenCL-car.so" android:required="false" />
         <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />

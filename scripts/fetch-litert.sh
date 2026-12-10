@@ -1,21 +1,11 @@
 #!/usr/bin/env bash
-# Downloads LiteRT's prebuilt runtime (Google's official binaries) for AI masks, checked
-# against pinned sha256s, into target/litert/<platform>/. prism-ml loads them at run time:
-# build-apk.sh packs the Android ones into the APK; prism-ml's tests use linux_x86_64's.
-#
-# Usage: scripts/fetch-litert.sh [android_arm64|android_x86_64|linux_x86_64]...  (default: all)
-#
-# Per platform: the runtime (libLiteRt.so), the GPU accelerator (OpenCL / OpenGL) on Android,
-# and on arm64 the NPU vendors' dispatch libraries and on-device compiler plugins (MediaTek
-# NeuroPilot, Google Tensor), which drive the NPU through the device's own vendor libraries.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_ROOT="${CARGO_TARGET_DIR:-$ROOT/target}/litert"
 BASE=https://storage.googleapis.com/litert/binaries
 
-# platform  version  file  sha256
-FILES="
+PINNED_FILES="
 android_arm64 2.4.1 libLiteRt.so b584dd9f6541ba0fea6141b8ada096ed3a9d7da8373c40bc6a1288bc852e33d5
 android_arm64 2.4.1 libLiteRtClGlAccelerator.so 4247f093398c4bc2e1fc0a814145d2ca6831fe80a34e83b347c4fbe070e98c78
 android_arm64 2.4.1 libLiteRtDispatch_MediaTek.so 3ee451bf2b24867f15b8b370acd9554659efc1a5811e6bc671985385ff9455d1
@@ -27,10 +17,11 @@ android_x86_64 2.4.1 libLiteRtClGlAccelerator.so 47024fefa846ee8c16568c900f2e99f
 linux_x86_64 2.4.1 libLiteRt.so 4c7e2a4d63b9c83d43bd89eeea5826cec38947763031881658a442a96fdc5e15
 "
 
+ALL_PLATFORMS=(android_arm64 android_x86_64 linux_x86_64)
 WANT=("$@")
-[ ${#WANT[@]} -gt 0 ] || WANT=(android_arm64 android_x86_64 linux_x86_64)
+[ ${#WANT[@]} -gt 0 ] || WANT=("${ALL_PLATFORMS[@]}")
 
-echo "$FILES" | while read -r platform version file sha; do
+echo "$PINNED_FILES" | while read -r platform version file sha; do
   [ -n "$platform" ] || continue
   [[ " ${WANT[*]} " == *" $platform "* ]] || continue
   dest="$OUT_ROOT/$platform/$file"

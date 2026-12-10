@@ -1,4 +1,3 @@
-# Builds Prism's encode shim and the parts of the vendored libjxl it links (see build.rs).
 cmake_minimum_required(VERSION 3.16)
 project(prism_jxl C CXX)
 

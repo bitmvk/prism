@@ -326,7 +326,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
             let (p8, p16);
             let samples = if sixteen_bit {
                 p16 = img.to_rgb16();
-                prism_jxl::Samples::U16(&p16)
+                prism_jxl::Samples::U16NativeEndian(&p16)
             } else {
                 p8 = img.to_rgb8();
                 prism_jxl::Samples::U8(&p8)
@@ -339,7 +339,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 &prism_jxl::Image {
                     width: w,
                     height: h,
-                    alpha: false,
+                    has_alpha: false,
                     samples,
                 },
                 &prism_jxl::Options {
@@ -352,7 +352,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                         LIBJXL_LOSSLESS_EFFORT
                     },
                     colour,
-                    exif,
+                    exif_tiff: exif,
                 },
             )
             .map_err(|e| fail("JPEG XL", e))

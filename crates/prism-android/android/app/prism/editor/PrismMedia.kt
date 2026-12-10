@@ -29,35 +29,22 @@ import android.util.Size
 import java.io.File
 import java.nio.ByteBuffer
 
-/**
- * The phone's photos for Prism's photo library, called from Rust (`media_android.rs`) on any
- * thread: the app's files folder, the read-photos permission, a MediaStore query of every
- * image, which images still exist, thumbnails, and file descriptors for reading a photo by its
- * content URI. Also exports: the export location (the "Prism" album, or a folder the user
- * picked), writing files there, and the HEIC encoder.
- */
 object PrismMedia {
     @Volatile
     private var activity: Activity? = null
 
-    /**
-     * The application context, kept past the activity: exports (a Library batch) go on while
-     * the activity is recreated.
-     */
     @Volatile
-    private var app: Context? = null
+    private var appContext: Context? = null
 
-    /** Hands this class to the native side (it keeps the JavaVM and a reference to the class). */
     @JvmStatic
     private external fun nativeAttach()
 
-    /** Tells the native side the app came back to the foreground. */
     @JvmStatic
     private external fun nativeResumed()
 
     fun attach(a: Activity) {
         activity = a
-        app = a.applicationContext
+        appContext = a.applicationContext
         nativeAttach()
     }
 
@@ -69,7 +56,6 @@ object PrismMedia {
         if (activity === a) activity = null
     }
 
-    /** The app's private files folder (`Context.getFilesDir()`), or null. */
     @JvmStatic
     fun filesDir(): String? = try {
         activity?.filesDir?.absolutePath
@@ -77,46 +63,53 @@ object PrismMedia {
         null
     }
 
+    private const val ACCESS_NONE = 0
+    private const val ACCESS_SELECTED_PHOTOS = 1
+    private const val ACCESS_FULL = 2
+
+    private const val FD_PHOTO_GONE = -1
+    private const val FD_FAILED = -2
+
+    private const val ERROR_PREFIX = "!"
+
+    private const val MILLIS_PER_SECOND = 1000L
+
+    private const val SIZE_HEADER_BYTES = 8
+    private const val SIZE_AND_ROW_BYTES_HEADER_BYTES = 12
+
     private fun granted(a: Activity, p: String) =
         a.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
-    /** 2 when every photo may be read, 1 for only the photos the user selected, else 0. */
     @JvmStatic
     fun access(): Int {
-        val a = activity ?: return 0
+        val a = activity ?: return ACCESS_NONE
         return when {
-            Build.VERSION.SDK_INT >= 33 && granted(a, Manifest.permission.READ_MEDIA_IMAGES) -> 2
-            Build.VERSION.SDK_INT >= 34 &&
-                granted(a, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> 1
-            Build.VERSION.SDK_INT < 33 && granted(a, Manifest.permission.READ_EXTERNAL_STORAGE) -> 2
-            else -> 0
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && granted(a, Manifest.permission.READ_MEDIA_IMAGES) -> ACCESS_FULL
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                granted(a, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> ACCESS_SELECTED_PHOTOS
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU && granted(a, Manifest.permission.READ_EXTERNAL_STORAGE) -> ACCESS_FULL
+            else -> ACCESS_NONE
         }
     }
 
-    /**
-     * Shows the system's permission dialog (nothing once the user refused for good). On
-     * Android 14+ it offers "Select photos" too, and asking again picks more.
-     */
     @JvmStatic
     fun requestAccess() {
         val a = activity ?: return
         val wanted = when {
-            Build.VERSION.SDK_INT >= 34 -> arrayOf(
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
                 Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
             )
-            Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
-            // Before Android 10 the Prism album is a public folder: writing it needs this too.
-            Build.VERSION.SDK_INT < 29 -> arrayOf(
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> arrayOf(
                 Manifest.permission.READ_EXTERNAL_STORAGE,
                 Manifest.permission.WRITE_EXTERNAL_STORAGE,
             )
             else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
-        a.runOnUiThread { a.requestPermissions(wanted, REQUEST_CODE) }
+        a.runOnUiThread { a.requestPermissions(wanted, REQUEST_PERMISSIONS) }
     }
 
-    /** Opens the app's page in the system settings. */
     @JvmStatic
     fun openAppSettings(): Boolean {
         val a = activity ?: return false
@@ -130,20 +123,12 @@ object PrismMedia {
         }
     }
 
-    /** Separates the fields of one image in [query]'s answer. */
-    private const val FIELD = '\u001f'
-    /** Ends each image in [query]'s answer. */
-    private const val RECORD = '\u001e'
+    private const val FIELD_END = '\u001f'
+    private const val RECORD_END = '\u001e'
 
     private fun clean(s: String?): String =
-        (s ?: "").replace(FIELD, ' ').replace(RECORD, ' ')
+        (s ?: "").replace(FIELD_END, ' ').replace(RECORD_END, ' ')
 
-    /**
-     * Every image the app may read, as UTF-8 text: per image, the fields content URI, file
-     * name, album id, album name, MIME type and date (seconds since 1970: when it was taken,
-     * else when it was last modified), each ended by [FIELD], then [RECORD]. Null when the
-     * query fails. Rust sorts them.
-     */
     @JvmStatic
     fun query(): ByteArray? {
         val a = activity ?: return null
@@ -162,16 +147,16 @@ object PrismMedia {
             a.contentResolver.query(collection, projection, null, null, null)?.use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
-                    // DATE_TAKEN is milliseconds and often missing; DATE_MODIFIED is seconds.
-                    val taken = if (c.isNull(5)) 0L else c.getLong(5) / 1000
-                    val date = if (taken > 0) taken else c.getLong(6)
-                    out.append(ContentUris.withAppendedId(collection, id).toString()).append(FIELD)
-                    out.append(clean(c.getString(1))).append(FIELD)
-                    out.append(clean(c.getString(2))).append(FIELD)
-                    out.append(clean(c.getString(3))).append(FIELD)
-                    out.append(clean(c.getString(4))).append(FIELD)
-                    out.append(date).append(FIELD)
-                    out.append(RECORD)
+                    val takenSeconds = if (c.isNull(5)) 0L else c.getLong(5) / MILLIS_PER_SECOND
+                    val modifiedSeconds = c.getLong(6)
+                    val date = if (takenSeconds > 0) takenSeconds else modifiedSeconds
+                    out.append(ContentUris.withAppendedId(collection, id).toString()).append(FIELD_END)
+                    out.append(clean(c.getString(1))).append(FIELD_END)
+                    out.append(clean(c.getString(2))).append(FIELD_END)
+                    out.append(clean(c.getString(3))).append(FIELD_END)
+                    out.append(clean(c.getString(4))).append(FIELD_END)
+                    out.append(date).append(FIELD_END)
+                    out.append(RECORD_END)
                 }
             } ?: return null
             out.toString().toByteArray(Charsets.UTF_8)
@@ -180,7 +165,6 @@ object PrismMedia {
         }
     }
 
-    /** The `_ID` of every image in MediaStore, or null when they can't be listed. */
     @JvmStatic
     fun existingIds(): LongArray? {
         val a = activity ?: return null
@@ -198,32 +182,19 @@ object PrismMedia {
         }
     }
 
-    /**
-     * The system's thumbnail of [uri], about [size] pixels on its long edge: 8 bytes of width
-     * and height (big-endian ints) followed by straight (not premultiplied) RGBA pixels, or null
-     * when there is none.
-     */
     @JvmStatic
     fun thumbnail(uri: String, size: Int): ByteArray? {
         val a = activity ?: return null
         return try {
             val u = Uri.parse(uri)
-            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= 29) {
-                // Upright already.
+            val bmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 a.contentResolver.loadThumbnail(u, Size(size, size), null)
             } else {
-                @Suppress("DEPRECATION")
-                val mini = MediaStore.Images.Thumbnails.getThumbnail(
-                    a.contentResolver, ContentUris.parseId(u),
-                    MediaStore.Images.Thumbnails.MINI_KIND, BitmapFactory.Options(),
-                )
-                // MINI_KIND thumbnails are stored unturned: turn them by the photo's
-                // orientation, as the newer API does.
-                mini?.let { upright(it, orientation(u)) }
+                uprightMiniThumbnail(a, u)
             }
             bmp?.let {
                 try {
-                    rgba(it)
+                    straightRgbaAfterSize(it)
                 } finally {
                     it.recycle()
                 }
@@ -233,7 +204,15 @@ object PrismMedia {
         }
     }
 
-    /** MediaStore's clockwise rotation of image `u`, in degrees (0 when unknown). */
+    private fun uprightMiniThumbnail(a: Activity, u: Uri): Bitmap? {
+        @Suppress("DEPRECATION")
+        val unturned = MediaStore.Images.Thumbnails.getThumbnail(
+            a.contentResolver, ContentUris.parseId(u),
+            MediaStore.Images.Thumbnails.MINI_KIND, BitmapFactory.Options(),
+        )
+        return unturned?.let { upright(it, orientation(u)) }
+    }
+
     private fun orientation(u: Uri): Int {
         val a = activity ?: return 0
         @Suppress("DEPRECATION")
@@ -247,7 +226,6 @@ object PrismMedia {
         }
     }
 
-    /** `bmp` turned clockwise by `degrees` (the same bitmap when 0; the old one is recycled). */
     private fun upright(bmp: Bitmap, degrees: Int): Bitmap {
         if (degrees % 360 == 0) return bmp
         val m = Matrix().apply { postRotate(degrees.toFloat()) }
@@ -256,18 +234,17 @@ object PrismMedia {
         return turned
     }
 
-    /** `getPixels` gives unpremultiplied 0xAARRGGBB for any bitmap config, without row padding. */
-    private fun rgba(bmp: Bitmap): ByteArray {
+    private fun straightRgbaAfterSize(bmp: Bitmap): ByteArray {
         val w = bmp.width
         val h = bmp.height
         val px = IntArray(w * h)
         bmp.getPixels(px, 0, w, 0, 0, w, h)
-        val out = ByteArray(8 + px.size * 4)
+        val out = ByteArray(SIZE_HEADER_BYTES + px.size * 4)
         for (i in 0 until 4) {
             out[i] = (w ushr (24 - 8 * i)).toByte()
             out[4 + i] = (h ushr (24 - 8 * i)).toByte()
         }
-        var o = 8
+        var o = SIZE_HEADER_BYTES
         for (c in px) {
             out[o] = (c ushr 16).toByte()
             out[o + 1] = (c ushr 8).toByte()
@@ -278,18 +255,9 @@ object PrismMedia {
         return out
     }
 
-    /**
-     * Image file [bytes] (a direct buffer over Rust's memory, read only during the call)
-     * decoded by the platform, for what Rust can't decode itself (HEIC/HEIF; a raw it can't
-     * read): upright, sRGB, scaled down to [size] pixels on its long edge (0: full size). Laid
-     * out in a direct buffer (native memory, as the bitmap's pixels are: a large photo never
-     * sits on the Java heap) as width, height and row bytes (big-endian 32-bit) then the rows
-     * of premultiplied RGBA. Null when the platform can't decode it, or when it is larger than
-     * [maxPixels] (checked from its header, before its pixels are decoded).
-     */
     @JvmStatic
     fun decodeImage(bytes: ByteBuffer, size: Int, maxPixels: Long): ByteBuffer? = try {
-        val bmp = if (Build.VERSION.SDK_INT >= 28) {
+        val bmp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             decodeNew(bytes, size, maxPixels)
         } else {
             val copy = ByteArray(bytes.remaining())
@@ -298,7 +266,7 @@ object PrismMedia {
         }
         bmp?.let {
             try {
-                pixelBuffer(it)
+                premultipliedRowsAfterHeader(it)
             } finally {
                 it.recycle()
             }
@@ -309,11 +277,9 @@ object PrismMedia {
         null
     }
 
-    /** Refuses a decode larger than allowed ([decodeImage]'s `maxPixels`). */
     private class TooLarge : Exception()
 
-    /** [decodeImage] on API 28+: ImageDecoder scales while decoding and turns by the EXIF orientation. */
-    @android.annotation.TargetApi(28)
+    @android.annotation.TargetApi(Build.VERSION_CODES.P)
     private fun decodeNew(bytes: ByteBuffer, size: Int, maxPixels: Long): Bitmap {
         val src = android.graphics.ImageDecoder.createSource(bytes)
         return android.graphics.ImageDecoder.decodeBitmap(src) { d, info, _ ->
@@ -331,10 +297,6 @@ object PrismMedia {
         }
     }
 
-    /**
-     * [decodeImage] before API 28 (anything BitmapFactory reads: not HEIF, which needs API 28):
-     * BitmapFactory subsampled by powers of two, then scaled and turned by EXIF.
-     */
     private fun decodeOld(bytes: ByteArray, size: Int, maxPixels: Long): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -364,16 +326,15 @@ object PrismMedia {
         return upright(bmp, degrees)
     }
 
-    /** [bmp]'s pixels as [decodeImage] lays them out; null when they don't fit one buffer. */
-    private fun pixelBuffer(bmp: Bitmap): ByteBuffer? {
+    private fun premultipliedRowsAfterHeader(bmp: Bitmap): ByteBuffer? {
         var b = bmp
         if (b.config != Bitmap.Config.ARGB_8888) {
             b = bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return null
         }
         try {
             val bytes = b.rowBytes.toLong() * b.height
-            if (bytes + 12 > Int.MAX_VALUE) return null
-            val out = ByteBuffer.allocateDirect(12 + bytes.toInt())
+            if (bytes + SIZE_AND_ROW_BYTES_HEADER_BYTES > Int.MAX_VALUE) return null
+            val out = ByteBuffer.allocateDirect(SIZE_AND_ROW_BYTES_HEADER_BYTES + bytes.toInt())
             out.putInt(b.width).putInt(b.height).putInt(b.rowBytes)
             b.copyPixelsToBuffer(out)
             out.rewind()
@@ -383,43 +344,30 @@ object PrismMedia {
         }
     }
 
-    /**
-     * A file descriptor for reading [uri] (the caller owns and closes it); -1 when the photo is
-     * gone, -2 for any other failure (no permission, I/O).
-     */
     @JvmStatic
     fun openFd(uri: String): Int {
-        val a = activity ?: return -2
+        val a = activity ?: return FD_FAILED
         return try {
-            a.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() ?: -2
+            a.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.detachFd() ?: FD_FAILED
         } catch (e: java.io.FileNotFoundException) {
-            -1
+            FD_PHOTO_GONE
         } catch (e: Exception) {
-            -2
+            FD_FAILED
         }
     }
 
+    private const val ALBUM_FOLDER = "Prism"
 
-    // ---- Exports ----
-
-    /** The Prism album's folder under Pictures. */
-    private const val ALBUM = "Prism"
-
-    /** The Prism album before Android 10: a public folder. */
     @Suppress("DEPRECATION")
-    private fun legacyAlbum(): File =
-        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), ALBUM)
+    private fun publicPicturesAlbum(): File =
+        File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), ALBUM_FOLDER)
 
     private fun treeParent(tree: Uri): Uri =
         DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
 
-    /**
-     * The names of the files in the export location: the folder [treeUri], or the Prism album
-     * when null. Null when they can't be listed.
-     */
     @JvmStatic
     fun exportNames(treeUri: String?): Array<String>? {
-        val a = app ?: return null
+        val a = appContext ?: return null
         return try {
             val names = ArrayList<String>()
             if (treeUri != null) {
@@ -430,16 +378,16 @@ object PrismMedia {
                 a.contentResolver.query(
                     children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null,
                 )?.use { c -> while (c.moveToNext()) c.getString(0)?.let { names.add(it) } } ?: return null
-            } else if (Build.VERSION.SDK_INT >= 29) {
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 a.contentResolver.query(
                     MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
                     "${MediaStore.MediaColumns.RELATIVE_PATH} = ?",
-                    arrayOf("${Environment.DIRECTORY_PICTURES}/$ALBUM/"),
+                    arrayOf("${Environment.DIRECTORY_PICTURES}/$ALBUM_FOLDER/"),
                     null,
                 )?.use { c -> while (c.moveToNext()) c.getString(0)?.let { names.add(it) } } ?: return null
             } else {
-                legacyAlbum().list()?.let { names.addAll(it) }
+                publicPicturesAlbum().list()?.let { names.addAll(it) }
             }
             names.toTypedArray()
         } catch (e: Exception) {
@@ -447,50 +395,44 @@ object PrismMedia {
         }
     }
 
-    /**
-     * Creates the export file [name] ([mime]) in the folder [treeUri], or in the Prism album
-     * when null, and returns its URI (a `file://` one in the pre-Android 10 album). An error
-     * comes back as "!" and a message.
-     */
     @JvmStatic
     fun createExport(treeUri: String?, name: String, mime: String): String {
-        val a = app ?: return "!the app isn't ready"
+        val a = appContext ?: return ERROR_PREFIX + "the app isn't ready"
         return try {
             if (treeUri != null) {
                 DocumentsContract.createDocument(
                     a.contentResolver, treeParent(Uri.parse(treeUri)), mime, name,
-                )?.toString() ?: "!the folder refused the file"
-            } else if (Build.VERSION.SDK_INT >= 29) {
+                )?.toString() ?: ERROR_PREFIX + "the folder refused the file"
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name)
                     put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/$ALBUM_FOLDER")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 a.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?.toString() ?: "!the Prism album refused the file"
+                    ?.toString() ?: ERROR_PREFIX + "the Prism album refused the file"
             } else {
                 if (a.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
                     PackageManager.PERMISSION_GRANTED
                 ) {
                     requestAccess()
-                    return "!Prism needs permission to save photos: allow it and export again"
+                    return ERROR_PREFIX + "Prism needs permission to save photos: allow it and export again"
                 }
-                val dir = legacyAlbum()
-                if (!dir.isDirectory && !dir.mkdirs()) return "!can't create Pictures/$ALBUM"
+                val dir = publicPicturesAlbum()
+                if (!dir.isDirectory && !dir.mkdirs()) return ERROR_PREFIX + "can't create Pictures/$ALBUM_FOLDER"
                 val f = File(dir, name)
-                if (!f.createNewFile()) return "!${f.name} already exists"
+                if (!f.createNewFile()) return ERROR_PREFIX + "${f.name} already exists"
                 Uri.fromFile(f).toString()
             }
         } catch (e: Exception) {
-            "!" + (e.message ?: e.toString())
+            ERROR_PREFIX + (e.message ?: e.toString())
         }
     }
 
-    /** A file descriptor for writing the export [uri] (the caller owns and closes it), or -1. */
     @JvmStatic
     fun openExportFd(uri: String): Int {
-        val a = app ?: return -1
+        val a = appContext ?: return FD_FAILED
         return try {
             val u = Uri.parse(uri)
             val pfd = if (u.scheme == "file") {
@@ -501,20 +443,15 @@ object PrismMedia {
             } else {
                 a.contentResolver.openFileDescriptor(u, "w")
             }
-            pfd?.detachFd() ?: -1
+            pfd?.detachFd() ?: FD_FAILED
         } catch (e: Exception) {
-            -1
+            FD_FAILED
         }
     }
 
-    /**
-     * Ends an export: when [ok], publishes it (MediaStore's pending flag cleared, or the
-     * media scanner told) and returns its file name, or "!" and why it couldn't be published;
-     * else deletes it and returns null.
-     */
     @JvmStatic
     fun finishExport(uri: String, mime: String, ok: Boolean): String? {
-        val a = app ?: return if (ok) "!the app isn't ready" else null
+        val a = appContext ?: return if (ok) ERROR_PREFIX + "the app isn't ready" else null
         val u = Uri.parse(uri)
         return try {
             if (u.scheme == "file") {
@@ -531,14 +468,12 @@ object PrismMedia {
                 else DocumentsContract.deleteDocument(a.contentResolver, u)
                 return null
             }
-            if (u.authority == MediaStore.AUTHORITY && Build.VERSION.SDK_INT >= 29) {
+            if (u.authority == MediaStore.AUTHORITY && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                // A row left pending stays hidden and is deleted after a week: an error.
                 if (a.contentResolver.update(u, values, null, null) != 1) {
-                    return "!the Prism album didn't publish the file"
+                    return ERROR_PREFIX + "the Prism album didn't publish the file"
                 }
             }
-            // The name the storage gave it; the caller keeps its own when this can't be read.
             try {
                 a.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: ""
@@ -546,17 +481,15 @@ object PrismMedia {
                 ""
             }
         } catch (e: Exception) {
-            if (ok) "!" + (e.message ?: e.toString()) else null
+            if (ok) ERROR_PREFIX + (e.message ?: e.toString()) else null
         }
     }
 
     private const val REQUEST_FOLDER = 0x5053
 
-    /** The folder picker's answer for [takePickedFolder]. */
     @Volatile
     private var pickedFolder: String? = null
 
-    /** Opens the system folder picker (its answer arrives in [onActivityResult]). */
     @JvmStatic
     fun pickExportFolder(): Boolean {
         val a = activity ?: return false
@@ -576,10 +509,6 @@ object PrismMedia {
         return true
     }
 
-    /**
-     * The activity's result: a picked folder keeps its permission across restarts. False when
-     * it was not the folder picker's.
-     */
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         if (requestCode != REQUEST_FOLDER) return false
         val a = activity
@@ -596,7 +525,7 @@ object PrismMedia {
                     treeParent(tree), arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
                     null, null, null,
                 )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                tree.toString() + FIELD + clean(name ?: tree.lastPathSegment)
+                tree.toString() + FIELD_END + clean(name ?: tree.lastPathSegment)
             } catch (e: Exception) {
                 ""
             }
@@ -604,24 +533,18 @@ object PrismMedia {
         return true
     }
 
-    /** Gives up the kept permission on the folder [treeUri] (no longer the export location). */
     @JvmStatic
     fun releaseExportFolder(treeUri: String) {
-        val a = app ?: return
+        val a = appContext ?: return
         try {
             a.contentResolver.releasePersistableUriPermission(
                 Uri.parse(treeUri),
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-        } catch (e: Exception) {
-            // Not held (already released, or revoked by the user): nothing to give up.
+        } catch (notHeld: Exception) {
         }
     }
 
-    /**
-     * The folder picker's answer, once: the tree URI and its name separated by [FIELD], "" when
-     * cancelled, null while there is none.
-     */
     @JvmStatic
     fun takePickedFolder(): String? {
         val p = pickedFolder
@@ -629,53 +552,33 @@ object PrismMedia {
         return p
     }
 
-    // ---- HEIC ----
+    private const val BUFFER_FLAG_MUXER_DATA = 16
 
-    /**
-     * MediaCodec's hidden BUFFER_FLAG_MUXER_DATA: a sample the muxer stores as metadata (the
-     * value androidx's HeifWriter passes too).
-     */
-    private const val MUXER_DATA_FLAG = 16
+    private const val GRID_TILE_PX = 512
 
-    /** HEIC grid tiles (as androidx's HeifWriter). */
-    private const val TILE = 512
-
-    /** An HEVC encoder that takes [TILE]-sized frames, or null. */
     private fun hevcEncoder(): MediaCodecInfo? = try {
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
             info.isEncoder &&
                 info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) } &&
                 info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_HEVC)
-                    .videoCapabilities.isSizeSupported(TILE, TILE)
+                    .videoCapabilities.isSizeSupported(GRID_TILE_PX, GRID_TILE_PX)
         }
     } catch (e: Exception) {
         null
     }
 
-    /**
-     * HEIC can be written: Android 9+ (MediaMuxer's HEIF output) with an HEVC encoder. It walks
-     * the codec list; the native side asks once per process.
-     */
     @JvmStatic
-    fun heicSupported(): Boolean = Build.VERSION.SDK_INT >= 28 && hevcEncoder() != null
+    fun heicSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && hevcEncoder() != null
 
-    /**
-     * Encodes a HEIC file at [outPath] from [yuv]: 8-bit full-range BT.709-matrix I420 (Y,
-     * then U, then V, each row-major) of an even [width] × [height] sRGB image, at [quality]
-     * 0–100, with [exif] (a TIFF block) when given. An image larger than a [TILE] on either side
-     * is encoded as a grid of [TILE] tiles (the grid's size crops the edge tiles); a smaller one
-     * as one frame of exactly its size, as androidx's HeifWriter does, so no padding reaches
-     * the file. Returns null, or what went wrong.
-     */
     @JvmStatic
     fun encodeHeic(yuv: ByteArray, width: Int, height: Int, quality: Int, exif: ByteArray?, outPath: String): String? {
-        if (Build.VERSION.SDK_INT < 28) return "HEIC needs Android 9 or later"
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return "HEIC needs Android 9 or later"
         val info = hevcEncoder() ?: return "this phone has no HEVC encoder"
         val mime = MediaFormat.MIMETYPE_VIDEO_HEVC
         val caps = info.getCapabilitiesForType(mime)
-        val grid = width > TILE || height > TILE
-        val tw = if (grid) TILE else width
-        val th = if (grid) TILE else height
+        val grid = width > GRID_TILE_PX || height > GRID_TILE_PX
+        val tw = if (grid) GRID_TILE_PX else width
+        val th = if (grid) GRID_TILE_PX else height
         val cols = (width + tw - 1) / tw
         val rows = (height + th - 1) / th
         val tiles = cols * rows
@@ -688,12 +591,7 @@ object PrismMedia {
         }
         fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 0)
         fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
-        // The pixels are sRGB, so BT.709 primaries and (in `i420`) BT.709 matrix coefficients,
-        // full range. MediaFormat has no sRGB transfer: SDR_VIDEO (BT.709's curve) is the
-        // closest it offers, and what the muxer's nclx box will say.
-        fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-        fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
-        fmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+        setFullRangeBt709ColorAspects(fmt)
         fmt.setInteger(MediaFormat.KEY_FRAME_RATE, tiles)
         fmt.setInteger(MediaFormat.KEY_OPERATING_RATE, if (tiles > 1) 120 else 30)
         val enc = caps.encoderCapabilities
@@ -703,8 +601,7 @@ object PrismMedia {
             fmt.setInteger(MediaFormat.KEY_QUALITY, (r.lower + (r.upper - r.lower) * quality / 100.0).toInt())
         } else {
             fmt.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
-            // Bits for one image (the frame rate is the tile count), as HeifWriter sizes them.
-            val bits = (width.toLong() * height * 1.5 * 8 * 0.25 * quality / 100.0).toLong()
+            val bits = heifWriterImageBits(width, height, quality)
             fmt.setInteger(MediaFormat.KEY_BIT_RATE, caps.videoCapabilities.bitrateRange.clamp(bits.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()))
         }
 
@@ -720,26 +617,24 @@ object PrismMedia {
             var queued = 0
             var written = 0
             var inputDone = false
-            val deadline = System.nanoTime() + 300_000_000_000L
+            val deadline = System.nanoTime() + ENCODE_TIMEOUT_NS
             while (written < tiles) {
                 if (System.nanoTime() > deadline) return "the HEVC encoder timed out"
                 if (!inputDone) {
-                    val i = codec.dequeueInputBuffer(10_000)
+                    val i = codec.dequeueInputBuffer(DEQUEUE_TIMEOUT_US)
                     if (i >= 0) {
                         if (queued < tiles) {
                             val image = codec.getInputImage(i) ?: return "the HEVC encoder gave no input image"
                             copyTile(yuv, width, height, image, (queued % cols) * tw, (queued / cols) * th, tw, th)
-                            // One frame's I420 size: fetching the input buffer again would
-                            // invalidate the image just filled.
-                            codec.queueInputBuffer(i, 0, tw * th * 3 / 2, queued * 1_000_000L / tiles, 0)
+                            codec.queueInputBuffer(i, 0, i420FrameBytes(tw, th), queued * MICROS_PER_SECOND / tiles, 0)
                             queued++
                         } else {
-                            codec.queueInputBuffer(i, 0, 0, 1_000_000L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            codec.queueInputBuffer(i, 0, 0, MICROS_PER_SECOND, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         }
                     }
                 }
-                val o = codec.dequeueOutputBuffer(out, 10_000)
+                val o = codec.dequeueOutputBuffer(out, DEQUEUE_TIMEOUT_US)
                 if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val f = codec.outputFormat
                     f.setString(MediaFormat.KEY_MIME, MediaFormat.MIMETYPE_IMAGE_ANDROID_HEIC)
@@ -754,12 +649,10 @@ object PrismMedia {
                     track = muxer.addTrack(f)
                     muxer.start()
                     if (exif != null) {
-                        // MediaMuxer makes a sample starting "Exif\0\0" the image's Exif item.
-                        val header = byteArrayOf(0x45, 0x78, 0x69, 0x66, 0, 0)
-                        val b = ByteBuffer.allocateDirect(header.size + exif.size)
-                        b.put(header).put(exif).flip()
+                        val b = ByteBuffer.allocateDirect(EXIF_ITEM_SAMPLE_PREFIX.size + exif.size)
+                        b.put(EXIF_ITEM_SAMPLE_PREFIX).put(exif).flip()
                         val bi = MediaCodec.BufferInfo()
-                        bi.set(0, b.remaining(), 0, MUXER_DATA_FLAG)
+                        bi.set(0, b.remaining(), 0, BUFFER_FLAG_MUXER_DATA)
                         muxer.writeSampleData(track, b, bi)
                     }
                 } else if (o >= 0) {
@@ -790,7 +683,26 @@ object PrismMedia {
         }
     }
 
-    /** Copies the tile at ([left], [top]) of the I420 [src] into the encoder's [dst] image. */
+    private const val ENCODE_TIMEOUT_NS = 300_000_000_000L
+    private const val DEQUEUE_TIMEOUT_US = 10_000L
+    private const val MICROS_PER_SECOND = 1_000_000L
+
+    private val EXIF_ITEM_SAMPLE_PREFIX = "Exif\u0000\u0000".toByteArray(Charsets.US_ASCII)
+
+    private fun i420FrameBytes(w: Int, h: Int): Int = w * h * 3 / 2
+
+    private const val I420_BYTES_PER_PIXEL = 1.5
+    private const val HEIF_WRITER_BITS_PER_I420_BIT = 0.25
+
+    private fun heifWriterImageBits(width: Int, height: Int, quality: Int): Long =
+        (width.toLong() * height * I420_BYTES_PER_PIXEL * 8 * HEIF_WRITER_BITS_PER_I420_BIT * quality / 100.0).toLong()
+
+    private fun setFullRangeBt709ColorAspects(fmt: MediaFormat) {
+        fmt.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+        fmt.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL)
+        fmt.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+    }
+
     private fun copyTile(src: ByteArray, w: Int, h: Int, dst: Image, left: Int, top: Int, tw: Int, th: Int) {
         val planes = dst.planes
         for (n in 0 until 3) {
@@ -819,5 +731,5 @@ object PrismMedia {
         }
     }
 
-    private const val REQUEST_CODE = 0x5052
+    private const val REQUEST_PERMISSIONS = 0x5052
 }
