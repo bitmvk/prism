@@ -357,13 +357,21 @@ pub(crate) fn stroke_to_lua(lua: &Lua, ev: StrokeEvent) -> mlua::Result<Value> {
 }
 
 pub(crate) fn params_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> Conv<Params> {
+    schema.params_from(values_from_lua(schema, t, old)?).map_err(|e| e.to_string())
+}
+
+pub(crate) fn migrated_params_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> Conv<Params> {
+    schema.migrated_params_from(values_from_lua(schema, t, old)?).map_err(|e| e.to_string())
+}
+
+fn values_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> Conv<Vec<(String, ParamValue)>> {
     only_keys(t, &schema.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), "", "param")?;
     let mut out = Vec::with_capacity(schema.len());
     for s in schema.iter() {
         let v: Value = t.raw_get(s.key.as_str()).map_err(lua_err)?;
         out.push((s.key.clone(), value_from_lua(&s.kind, v, &s.key, old.at(&ParamPath::key(&s.key)))?));
     }
-    schema.params_from(out).map_err(|e| e.to_string())
+    Ok(out)
 }
 
 fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValue>) -> Conv<ParamValue> {
@@ -400,6 +408,14 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
             Value::Boolean(b) => V::Bool(b),
             _ => return Err(format!("{path}: expected a boolean")),
         },
+        K::Enum { .. } if matches!(v, Value::Table(_)) => {
+            let [index] = fields(&v, [UNRESOLVED_ENUM_INDEX_FIELD], path)?;
+            let index = num(&index, path)?;
+            if index.fract() != 0.0 || !(0.0..=u32::MAX as f64).contains(&index) {
+                return Err(format!("{path}: {index} is not an unresolved enum index"));
+            }
+            V::UnresolvedEnumIndex(index as u32)
+        }
         K::Enum { options, .. } => {
             let key = OptionKey::new(&string(&v, path)?);
             if prism_core::params::option_index(options, &key).is_none() {

@@ -587,6 +587,18 @@ impl ParamSchema {
         Ok(out)
     }
 
+    pub fn migrated_params_from(
+        &self,
+        values: impl IntoIterator<Item = (String, ParamValue)>,
+    ) -> Result<Params, ParamError> {
+        self.params_from(values.into_iter().map(|(key, mut value)| {
+            if let Some(spec) = self.specs.iter().find(|s| s.key == key) {
+                resolve_enum_index(&spec.kind, &mut value);
+            }
+            (key, value)
+        }))
+    }
+
     pub fn kind_at(&self, path: &ParamPath) -> Option<&ParamKind> {
         kind_at(&self.specs, path)
     }

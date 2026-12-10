@@ -1292,3 +1292,44 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     let reopened = eng.with_registry(installed).admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
     assert_eq!(key(&reopened.find(missing).unwrap().params, "mode"), Some("custom".into()));
 }
+
+#[test]
+fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_option_key() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "format-v3-migrate");
+    let saved_id = push(&eng, &mut rec, "builtin.white_balance", |p| p.set("temperature", 6000.0f32));
+    let mut json = serde_json::to_value(&rec).unwrap();
+    json["format_version"] = 3.into();
+    let tool = &mut json["stack"][0]["Tool"];
+    tool["tool"] = "ann.white_balance".into();
+    tool["tool_version"] = 1.into();
+    tool["params"]["mode"] = serde_json::json!({ "enum": 1 });
+    let without_the_tool = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
+    let saved = serde_json::to_value(&without_the_tool).unwrap();
+
+    let mut v2 = registry().tool(&ToolId::new("builtin.white_balance")).unwrap().clone();
+    v2.id = ToolId::new("ann.white_balance");
+    v2.version = 2;
+    v2.luau = Some(prism_core::tool::LuauScript {
+        api: 1,
+        source: "return { migrate = function(from, p)\n\
+                   p.temperature = p.temperature / 2\n\
+                   return p\n\
+                 end }"
+            .into(),
+    });
+    prism_luau::attach(&mut v2).unwrap();
+    let mut installed = registry();
+    installed.add_tool(v2).unwrap();
+    let eng = eng.with_registry(installed);
+    let opened = eng.admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
+    assert!(eng.skipped(&opened).is_empty(), "{:?}", prism_luau::take_errors());
+    let migrated = opened.find(saved_id).unwrap();
+    assert_eq!(migrated.tool_version, 2);
+    assert_eq!(migrated.params.at_as::<f32>(param_path!("temperature")), Some(3000.0), "the migrate ran");
+    assert_eq!(
+        migrated.params.at_as::<prism_core::params::OptionKey>(param_path!("mode")),
+        Some("custom".into()),
+        "the index resolved against the migrated schema"
+    );
+}

@@ -466,7 +466,7 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
             "migrate" => {
                 cb.migrate = Some(Arc::new(move |from, p| {
                     s.call(hook, |a, f| match f.call::<Value>((from, a.writable_params(&p)?))? {
-                        Value::Table(t) => conv(params_from_lua(&s.specs, &t, &p)),
+                        Value::Table(t) => conv(values::migrated_params_from_lua(&s.specs, &t, &p)),
                         v => conv(Err(format!("migrate: expected the params table, got {}", values::type_of(&v)))),
                     })
                     .ok_or_else(|| format!("{}: migrate failed", s.name))
