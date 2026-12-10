@@ -283,7 +283,14 @@ pub(crate) fn stack_row(
     handle: El,
 ) -> El {
     let id = entry.id();
-    let name = entry_label(eng, rec, entry);
+    // A tool render skips (missing, or older than the edit) is drawn dimmed and says so; its
+    // edit button explains, and offers to install it.
+    let skipped = match entry {
+        StackEntry::Tool(inst) => crate::tool_sources_ui::skipped_name(s, eng, inst),
+        StackEntry::Masked(_) => None,
+    };
+    let missing = skipped.is_some();
+    let name = skipped.unwrap_or_else(|| entry_label(eng, rec, entry));
     let delete_label = format!("Delete {name}");
     let (icon_id, enabled, edit_icon, edit_label) = match entry {
         StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "ui:raw", "Edit tool"),
@@ -298,7 +305,9 @@ pub(crate) fn stack_row(
         |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.0), ic, label);
     let edit = move |s: &mut State| {
         s.stack_drag = None;
-        if is_mask {
+        if missing {
+            crate::tool_sources_ui::open_missing(s, id);
+        } else if is_mask {
             masks::enter(s, Some(id));
         } else if let Some(mask) = mask {
             masks::enter(s, Some(mask));
@@ -309,8 +318,8 @@ pub(crate) fn stack_row(
     };
     entry_row(format!("entry-{}", id.0), s.selected == Some(id))
         .child(handle)
-        .child(icon(s, icon_id, 20.0))
-        .child(rename::name_button(s, id, name, enabled).h(48.0))
+        .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }))
+        .child(rename::name_button(s, id, name, enabled && !missing).h(48.0))
         .child(
             el().key(format!("entry-open-{}", id.0))
                 .grow(1.0)

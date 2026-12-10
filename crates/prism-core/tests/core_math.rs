@@ -195,7 +195,6 @@ fn curves_and_params() {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            soft: None,
             unit: Default::default(),
         }),
         default_len: 3,

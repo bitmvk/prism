@@ -1,3 +1,4 @@
+#include "core/srgb.wgsl"
 fn dehaze_min_radius() -> i32 {
     return clamp(i32(round(core_source_px(8.0) * 0.25)), 1, 12);
 }

@@ -2,8 +2,6 @@ id = "builtin.tone"
 version = 1
 name = "Tone"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "early"
 category = "light"
 

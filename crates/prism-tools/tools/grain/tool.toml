@@ -2,8 +2,6 @@ id = "builtin.grain"
 version = 1
 name = "Grain"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "late"
 category = "effects"
 

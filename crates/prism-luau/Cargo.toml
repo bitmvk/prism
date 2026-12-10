@@ -1,0 +1,15 @@
+[package]
+name = "prism-luau"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+prism-core = { path = "../prism-core" }
+# Luau, built from its vendored C++ sources with `cc` (works with the NDK); `send` lets a VM
+# move between the render and UI threads; `luau-jit` compiles hooks to native code
+# (x86-64 with AVX, arm64) and falls back to the interpreter where it can't.
+mlua = { version = "0.12", features = ["luau", "luau-jit", "vendored", "send"] }
+
+[dev-dependencies]
+pollster.workspace = true

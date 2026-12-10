@@ -386,9 +386,17 @@ pub(super) fn opened() -> Runtime<State> {
 }
 
 pub(super) fn opened_at(size: (f32, f32)) -> Runtime<State> {
+    opened_with(size, vec![])
+}
+
+/// [`opened_at`] with the `extra` tools registered besides the built-ins.
+pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<State> {
     let mut rt = runtime_at(size);
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
+    if !extra.is_empty() {
+        rt.state.engine = Some(engine_with(extra));
+    }
     assert!(
         rt.state.icons.contains_key("builtin.tone"),
         "tool icons rasterized"

@@ -1,3 +1,4 @@
+#include "core/oklab.wgsl"
 fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {
     let a = core_to_oklab(px.rgb);
     let b = core_to_oklab(p.color);

@@ -1224,6 +1224,38 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     assert_eq!(eng.source_count(), 0, "the batch frees what it decoded");
 }
 
+/// A batch export whose photos' edits use a missing tool asks first, as the editor's export
+/// does; "Export anyway" exports them without it.
+#[test]
+fn a_batch_export_with_missing_tools_asks_first() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 1.0);
+    rt.update(|s, _| {
+        s.edit(Quality::Final, |rec| {
+            if let Some(prism_core::edit::StackEntry::Tool(i)) = rec.stack.first_mut() {
+                i.tool = prism_core::tool::ToolId::new("acme.gone");
+            }
+        });
+    });
+    settle(&mut rt, "edited", quiet);
+    leave_editor(&mut rt);
+    settle(&mut rt, "saved", quiet);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    long_press(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, "library-export");
+    assert!(has(&rt, "export-missing-dialog"));
+    assert!(crate::tests::texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
+    assert!(rt.state.lib.batch.is_none(), "nothing exported yet");
+    tap(&mut rt, "export-missing-ok");
+    settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
+    assert_eq!(toast_text(&rt.state), "Exported 2 photos");
+}
+
 #[test]
 fn settings_choose_the_export_folder_and_go_back_to_the_album() {
     let media = phone();
@@ -1610,7 +1642,9 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     });
     rec.stack = vec![StackEntry::Tool(Instance {
         id: InstanceId(1),
-        tool: prism_core::ToolId("no-such-tool".into()),
+        // A mask tool in the main stack: an edit the engine refuses (a tool it doesn't
+        // have is only left out).
+        tool: prism_core::ToolId("builtin.mask.linear".into()),
         tool_version: 1,
         enabled: true,
         params: Default::default(),
@@ -1626,7 +1660,7 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     settle(&mut rt, "refused", |s| s.lib.batch.is_none() && quiet(s));
     let msg = toast_text(&rt.state);
     assert!(
-        msg.contains("2 failed") && msg.contains("unknown tool"),
+        msg.contains("2 failed") && msg.contains("mask tool"),
         "{msg}"
     );
     for id in [a, c] {
@@ -2413,4 +2447,63 @@ fn unreadable_headers_and_failed_reads_still_show_the_photos() {
     wait_for(&mut rt, "a failed read's photos shown", |rt| {
         tile_of(rt, "fake:boom").is_some() && tile_of(rt, "fake:d").is_some()
     });
+}
+
+/// A GPU lost while a tool ran (decision 10): that instance is skipped like a missing tool,
+/// the photo comes back on the new engine with the tool's notice, and Retry runs it again.
+#[test]
+fn gpu_loss_skips_the_running_tool_until_retry() {
+    use prism_core::edit::{Instance, StackEntry};
+    use prism_core::engine::Skip;
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    let photo = rt.state.lib.editing.expect("editing");
+    let mut at = None;
+    rt.update(|s, _| {
+        let rec = s.rec.as_mut().unwrap();
+        let id = rec.alloc_id();
+        let mut params = prism_core::Params::default();
+        params.set("amount", 60.0f32);
+        rec.stack.push(StackEntry::Tool(Instance {
+            id,
+            tool: prism_core::ToolId::new("builtin.grain"),
+            tool_version: 1,
+            enabled: true,
+            params,
+            opacity: 1.0,
+            blend: Default::default(),
+            name: None,
+        }));
+        s.edit_rev += 1;
+        s.render(crate::Quality::Final);
+        at = Some(id);
+    });
+    let at = at.unwrap();
+    settle(&mut rt, "rendered", |s| s.has_preview && quiet(s));
+    let source = rt.state.rec.as_ref().unwrap().source.id.clone();
+    rt.update(|s, _| {
+        s.engine.as_ref().unwrap().debug_hang(vec![prism_core::GpuSuspect {
+            source: source.clone(),
+            at,
+            tool: prism_core::ToolId::new("builtin.grain"),
+        }]);
+        s.engine_lost();
+    });
+    assert!(toast_text(&rt.state).contains("while Grain ran"), "{}", toast_text(&rt.state));
+    settle(&mut rt, "reopened", |s| {
+        s.lib.editing == Some(photo) && s.has_preview && quiet(s)
+    });
+    let skipped = |rt: &Rt| {
+        let s = &rt.state;
+        s.engine.as_ref().unwrap().skipped(s.rec.as_ref().unwrap())
+    };
+    assert_eq!(skipped(&rt).iter().map(|k| k.why).collect::<Vec<_>>(), [Skip::GpuLost]);
+    assert!(rt.state.rec.as_ref().unwrap().find(at).is_some(), "the instance stays");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "missing-dialog"), "the notice with Retry");
+    tap(&mut rt, "missing-retry");
+    settle(&mut rt, "rendered", |s| s.has_preview && quiet(s));
+    assert!(skipped(&rt).is_empty());
+    assert!(!has(&rt, "missing-dialog"));
 }

@@ -2,8 +2,6 @@ id = "builtin.gradient_map"
 version = 1
 name = "Gradient Map"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "late"
 category = "color"
 

@@ -1060,6 +1060,7 @@ impl State {
     }
 
     pub(crate) fn engine_lost(&mut self) {
+        let blamed = crate::gpu_loss::blame(self);
         pending_guides::settle(self);
         library_ui::save_now(self);
         self.lib.editing = None;
@@ -1087,7 +1088,7 @@ impl State {
         self.source_exif = None;
         self.open_key = None;
         self.export_panel = None;
-        self.show_toast("GPU reset — reopen the photo", ToastKind::Error);
+        crate::gpu_loss::notice(self, blamed);
         if let Some(gpu) = own_gpu() {
             self.start_engine(gpu);
         }
@@ -1107,12 +1108,16 @@ impl State {
     }
 
     pub(crate) fn start_engine(&mut self, gpu: GpuContext) {
-        self.startup
-            .request(gpu, |gpu| guard(move || make_engine(gpu), |e| e));
+        let tools = self.sources.tool_set();
+        self.startup.request(gpu, move |gpu| {
+            guard(move || make_engine_with(gpu, tools.registry()), |e| e)
+        });
     }
 
     pub(crate) fn set_engine(&mut self, eng: Arc<Engine>) {
+        crate::gpu_loss::engine_ready(self, &eng);
         self.app_data.apply_lens_profiles(&eng);
+        crate::tool_sources::learn_tools(self, &eng);
         let raster = |icon: &Icon| match icon {
             Icon::Svg(svg) => svg_pixels(svg),
             Icon::Raster(png) => png_pixels(png),
@@ -1131,6 +1136,7 @@ impl State {
             eng.set_tool_data(models);
         }
         self.engine = Some(eng);
+        crate::gpu_loss::reopen(self);
         if let Some(scene) = self.scene_pending.take() {
             scene(self);
         }
@@ -1167,10 +1173,16 @@ pub(crate) fn own_gpu() -> Option<GpuContext> {
     crate::tests::shared_test_gpu_context().ok()
 }
 
+#[cfg(test)]
 pub(crate) fn make_engine(gpu: GpuContext) -> Result<Arc<Engine>, String> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins)
         .map_err(|e| e.to_string())?;
+    make_engine_with(gpu, reg)
+}
+
+/// An engine with `reg`'s tools on `gpu`, with the app's limits and budgets.
+pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<Arc<Engine>, String> {
     let eng = Engine::new(gpu, reg);
     eng.set_max_tile(MAX_TILE_SIDE_PX.min(eng.max_tile()));
     #[cfg(target_os = "android")]
@@ -1440,11 +1452,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= library_ui::poll(s, clock, tx);
+    // Bakes first: the AI mask progress dialog closes once its bake is over.
+    changed |= crate::bakes::poll(s, tx);
     changed |= ai_masks::poll(s);
     changed |= crate::ai_bench::poll(s);
-    if s.ai.run.is_some() {
-        tx.wake_after(Duration::from_millis(100));
-    }
+    changed |= crate::tool_sources::poll(s);
     pending_guides::poll(s);
     if s.matrix_last_tap
         .as_ref()

@@ -3,7 +3,6 @@ version = 1
 name = "Bilinear (any CFA)"
 icon = "icon.svg"
 input = "mosaic"
-output = "image"
 placement = "early"
 category = "detail"
 halo = 2
@@ -14,5 +13,4 @@ type = "demosaic"
 [[kind.passes]]
 name = "main"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "out", format = "rgba32f" }

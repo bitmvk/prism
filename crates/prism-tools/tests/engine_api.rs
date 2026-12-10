@@ -493,11 +493,16 @@ fn bake_tool() -> ToolDef {
         identity_at_default: false,
         option_icons: Default::default(),
         icon_from: None,
+        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+        luau: None,
+        bake: None,
+        bake_params: None,
+        probe_params: None,
+        pick: None,
         params: vec![ParamSpec {
             key: "bits".into(),
             label: "Bits".into(),
             kind: ParamKind::Blob,
-            group: None,
             hidden: false,
             gesture: true,
         }],
@@ -587,7 +592,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
 fn bake_size_renders_the_input_at_the_asked_size() {
     let seen = Arc::new(std::sync::Mutex::new(None));
     let mut def = bake_tool();
-    def.callbacks.bake_size = Some(Arc::new(|_: &prism_core::Params, _: &ToolData| W / 2));
+    def.callbacks.bake_size = Some(Arc::new(|_: &prism_core::Params, _: &Ctx| W / 2));
     let inner = def.callbacks.bake.clone().unwrap();
     let log = seen.clone();
     def.callbacks.bake = Some(Arc::new(move |cx: BakeCtx| {
@@ -680,10 +685,8 @@ fn migrate_upgrades_old_params() {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            soft: None,
             unit: Default::default(),
         },
-        group: None,
         hidden: false,
         gesture: true,
     });
@@ -693,7 +696,7 @@ fn migrate_upgrades_old_params() {
         {
             p.0.insert("strength".into(), v);
         }
-        p
+        Ok(p)
     }));
     reg.add_tool(def.clone()).unwrap();
     let eng = prism_core::Engine::new(gpu(), reg);
@@ -741,7 +744,6 @@ type = "filter"
 [[kind.passes]]
 name = "out"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "out", format = "rgba32f" }
 "#,
     )
@@ -844,7 +846,7 @@ wgsl = "shader.wgsl"
     )
     .unwrap();
     match registry().load_dir(&dir) {
-        Err(RegisterError::Shader { msg, .. }) => assert!(msg.contains("error"), "{msg}"),
+        Err(RegisterError::Shader { msg, .. }) => assert!(msg.starts_with("shader.wgsl:1: "), "{msg}"),
         other => panic!("expected shader error, got {:?}", other.err()),
     }
 }
@@ -857,7 +859,7 @@ fn mobile_limits_reject_large_workgroups() {
             "@compute @workgroup_size({wg})\nfn main(@builtin(global_invocation_id) id: vec3u) {{\n\
              textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0));\n}}"
         ),
-        reads: vec![TexRef::Input],
+        reads: vec![],
         writes: TexDecl {
             name: "out".into(),
             scale: 1.0,
@@ -880,6 +882,12 @@ fn mobile_limits_reject_large_workgroups() {
         identity_at_default: false,
         option_icons: Default::default(),
         icon_from: None,
+        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+        luau: None,
+        bake: None,
+        bake_params: None,
+        probe_params: None,
+        pick: None,
         params: vec![],
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],
@@ -1121,14 +1129,12 @@ type = "filter"
 [[kind.passes]]
 name = "a"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "a", format = "rgba32f" }
 when = ["a"]
 
 [[kind.passes]]
 name = "b"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "b", format = "rgba32f" }
 when = ["b"]
 fallback = "a"

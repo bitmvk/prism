@@ -2,10 +2,15 @@ id = "builtin.mask.subject"
 version = 1
 name = "Subject"
 icon = "icon.svg"
-input = "rgb"
 output = "mask"
-placement = "middle"
 category = "masking"
+bake = "manual"
+# What the bake reads: the model and its input size. Feather, Shift Edge and Edge Contrast
+# only change how the mask renders.
+bake_params = ["model", "quality"]
+
+[luau]
+api = 1
 
 [kind]
 type = "filter"
@@ -13,7 +18,6 @@ type = "filter"
 [[kind.passes]]
 name = "refine"
 wgsl = "refine.wgsl"
-reads = ["input"]
 writes = { name = "refined", format = "r32f" }
 
 [[kind.passes]]

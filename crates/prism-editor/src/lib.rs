@@ -11,7 +11,9 @@ use prism_core::params::{
 use prism_core::tool::{
     Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use prism_core::{Blend, DeviceLimits, Engine, GpuContext, Instance, Registry};
+use prism_core::{Blend, Engine, GpuContext, Instance, Registry};
+#[cfg(test)]
+use prism_core::DeviceLimits;
 use prism_tools::GUIDE_MAX;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
@@ -43,10 +45,15 @@ fn setup(s: &mut State, waker: Waker) {
     s.curve_hist_req.set_waker(waker.clone());
     s.masks.set_waker(waker.clone());
     s.ai.set_waker(waker.clone());
+    s.bakes.set_waker(waker.clone());
     s.ai_bench.set_waker(waker.clone());
+    s.sources.set_waker(waker.clone());
     eyedropper::set_waker(s, waker.clone());
     s.exported.set_waker(waker.clone());
     s.lib.set_waker(waker);
+    if !cfg!(test) {
+        tool_sources::check_due(s);
+    }
     if s.engine.is_none()
         && let Some(gpu) = own_gpu()
     {
@@ -156,6 +163,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         masks::first_layer_dialog(s),
         pending_guides::dialog(s),
         ai_masks::run_dialog(s),
+        tool_sources_ui::missing_dialog(s),
     ];
     for layer in layers.into_iter().flatten() {
         body = body.children(layer);
@@ -205,6 +213,7 @@ pub mod editor;
 
 mod chrome;
 mod gpu_image;
+mod gpu_loss;
 mod guided;
 mod open;
 mod params;
@@ -233,6 +242,7 @@ use tool_panel::*;
 
 mod ai_bench;
 mod ai_masks;
+mod bakes;
 mod spinner;
 mod app_data;
 mod bento;
@@ -257,6 +267,8 @@ mod settings_ui;
 mod stack_move;
 mod tiles;
 mod tool_row;
+mod tool_sources;
+mod tool_sources_ui;
 mod value_entry;
 mod white_balance;
 mod widgets;

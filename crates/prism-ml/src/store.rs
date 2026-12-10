@@ -665,6 +665,14 @@ impl MaskRunner for ModelStore {
         Ok(unsqueeze_to_frame_aspect_at_model_resolution(mask, image.size))
     }
 
+    fn subject_models(&self) -> Vec<String> {
+        (self.installed().into_iter())
+            .map(|i| i.manifest)
+            .filter(|m| m.kind == Kind::Subject && m.can_run())
+            .map(|m| m.id)
+            .collect()
+    }
+
     fn matting_models(&self) -> Vec<MattingModel> {
         let mut models = self.matting_models();
         models.retain(|m| m.can_run());

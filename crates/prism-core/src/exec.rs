@@ -4,12 +4,12 @@ use crate::edit::{Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, St
 use crate::engine::{
     Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderStats, Result,
 };
-use crate::geom::{Pt, PxRect, Rect, Size};
-use crate::gpu::{GpuContext, Img, Res, bind_group, storage, uniform};
+use crate::geom::{Pt, Rect, Size};
+use crate::gpu::{GpuContext, GpuSuspect, Img, Res, bind_group, uniform};
 use crate::io::{SourceImage, SourcePixels};
 use crate::params::{BlobRef, Params};
 use crate::raw::Original;
-use crate::tool::{Ctx, GeometryMap, MapFn, ProbeValue, TexFormat, TexRef, ToolDef, ToolKind};
+use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolKind};
 use crate::util::{hash_of, mix};
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{DAB_LEN, Resources, param_offset};
@@ -648,19 +648,6 @@ impl<'a> Exec<'a> {
         if sees_captured_frame(&def) {
             ctx.lens_warp = None;
         }
-        if let Some(roi) = &def.callbacks.input_roi {
-            let p = roi(
-                &inst.params,
-                &ctx,
-                PxRect {
-                    x: r.x,
-                    y: r.y,
-                    w: r.w.max(0) as u32,
-                    h: r.h.max(0) as u32,
-                },
-            );
-            return Ok(r.union(Region::new(p.x, p.y, p.w as i32, p.h as i32)));
-        }
         Ok(match &def.callbacks.halo {
             Some(h) => r.expand(h(&inst.params, &ctx) as i32),
             None => r,
@@ -675,12 +662,9 @@ impl<'a> Exec<'a> {
         let fin = self.plan.frames[&inst.id];
         let fout = self.plan.frames_out[&inst.id];
         let bound = self.padded_px(fin, self.scale);
-        let (Some(inv), ToolKind::Geometry(g)) = (&def.callbacks.inverse, &def.kind) else {
+        let (Some(inv), ToolKind::Geometry(_)) = (&def.callbacks.inverse, &def.kind) else {
             return Ok(bound);
         };
-        if matches!(g.map, GeometryMap::Displacement { .. }) {
-            return Ok(bound);
-        }
         let ctx = self.ctx(fin, self.scale);
         let k = self.scale * self.long_edge;
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
@@ -1004,6 +988,7 @@ impl<'a> Exec<'a> {
     fn dispatch(
         &mut self,
         unit: &Unit,
+        tools: &[&Instance],
         input: &Img,
         input_origin: [i32; 2],
         site: Site,
@@ -1049,6 +1034,14 @@ impl<'a> Exec<'a> {
             );
         }
         self.gpu().queue.submit([enc.finish()]);
+        let suspects = (tools.iter())
+            .map(|i| GpuSuspect {
+                source: self.rec.source.id.clone(),
+                at: i.id,
+                tool: i.tool.clone(),
+            })
+            .collect();
+        self.eng.in_flight.submitted(self.gpu(), suspects);
         self.stats.dispatches += 1;
     }
 
@@ -1138,6 +1131,7 @@ impl<'a> Exec<'a> {
         }
         self.dispatch(
             &unit,
+            tools,
             &input.img,
             input.origin,
             site,
@@ -1177,6 +1171,7 @@ impl<'a> Exec<'a> {
         };
         self.dispatch(
             &unit,
+            tools,
             &input.img,
             input.origin,
             site,
@@ -1205,28 +1200,22 @@ impl<'a> Exec<'a> {
         })?;
         let defs = vec![(def.clone(), inst)];
         let (bufs, blobs) = self.tool_binds(&defs);
-        #[derive(Clone)]
-        enum Inter {
-            Tex(Img),
-            Buf(Arc<wgpu::Buffer>),
-        }
-        let mut inter: HashMap<String, Inter> = HashMap::new();
+        let mut inter: HashMap<String, Img> = HashMap::new();
         let mut site = self.site_of(input, scale);
         site.probe = Some(inst.id);
         for pass in &graph.passes {
             if !def.pass_enabled(pass, &inst.params) {
                 if let Some(fb) = &pass.fallback {
                     let alias = match fb {
-                        TexRef::Input => Inter::Tex(input.img.clone()),
-                        TexRef::Mask => Inter::Tex(
-                            mask.ok_or_else(|| {
+                        TexRef::Input => input.img.clone(),
+                        TexRef::Mask => mask
+                            .ok_or_else(|| {
                                 crate::engine::EngineError::Other(format!(
                                     "`{}` fallback reads a mask outside a mask stack",
                                     def.id
                                 ))
                             })?
                             .clone(),
-                        ),
                         TexRef::Intermediate(n) => {
                             inter.get(n).cloned().ok_or_else(|| {
                                 crate::engine::EngineError::Other(format!(
@@ -1234,12 +1223,6 @@ impl<'a> Exec<'a> {
                                     def.id, pass.name
                                 ))
                             })?
-                        }
-                        TexRef::Param(k) => {
-                            return Err(crate::engine::EngineError::Other(format!(
-                                "`{}` pass `{}` cannot fall back to param `{k}`",
-                                def.id, pass.name
-                            )));
                         }
                     };
                     inter.insert(pass.writes.name.clone(), alias);
@@ -1253,29 +1236,17 @@ impl<'a> Exec<'a> {
                 let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
                 Size::new(f(s.w), f(s.h))
             };
-            let out = match pass.writes.format {
-                TexFormat::Reduction { len } => Inter::Buf(Arc::new(storage(
-                    self.gpu(),
-                    &vec![0u8; len.max(1) as usize * 4],
-                    true,
-                ))),
-                f => Inter::Tex(Img::new(
-                    self.gpu(),
-                    size,
-                    crate::wgsl::assemble::tex_format(f),
-                    &pass.name,
-                )),
-            };
-            let grid = if matches!(out, Inter::Buf(_)) {
-                input.img.size
-            } else {
-                size
-            };
+            let out = Img::new(
+                self.gpu(),
+                size,
+                crate::wgsl::assemble::tex_format(pass.writes.format),
+                &pass.name,
+            );
             {
                 let mut g2: Vec<Res> = Vec::new();
                 for r in &pass.reads {
                     match r {
-                        TexRef::Input | TexRef::Param(_) => {}
+                        TexRef::Input => {}
                         TexRef::Mask => {
                             let m = mask.ok_or_else(|| {
                                 crate::engine::EngineError::Other(format!(
@@ -1286,30 +1257,25 @@ impl<'a> Exec<'a> {
                             g2.push(Res::Tex(&m.view));
                         }
                         TexRef::Intermediate(n) => {
-                            match inter.get(n).ok_or_else(|| {
+                            let t = inter.get(n).ok_or_else(|| {
                                 crate::engine::EngineError::Other(format!(
                                     "`{}` pass `{}` reads `{n}`, which no pass left available (its writer was skipped)",
                                     def.id, pass.name
                                 ))
-                            })? {
-                                Inter::Tex(t) => g2.push(Res::Tex(&t.view)),
-                                Inter::Buf(b) => g2.push(Res::Buffer(b.as_ref())),
-                            }
+                            })?;
+                            g2.push(Res::Tex(&t.view));
                         }
                     }
                 }
-                match &out {
-                    Inter::Tex(t) => g2.push(Res::Tex(&t.view)),
-                    Inter::Buf(b) => g2.push(Res::Buffer(b.as_ref())),
-                }
+                g2.push(Res::Tex(&out.view));
                 let g1 = Self::g1(&defs, &bufs, &blobs);
-                self.dispatch(&unit, &input.img, input.origin, site, &g1, &g2, grid);
+                self.dispatch(&unit, &[inst], &input.img, input.origin, site, &g1, &g2, size);
             }
             inter.insert(pass.writes.name.clone(), out);
         }
         match inter.remove("out") {
-            Some(Inter::Tex(t)) => Ok(t),
-            _ => Err(crate::engine::EngineError::Other(format!(
+            Some(t) => Ok(t),
+            None => Err(crate::engine::EngineError::Other(format!(
                 "`{}` did not produce its `out` texture",
                 def.id
             ))),
@@ -1331,6 +1297,7 @@ impl<'a> Exec<'a> {
         let ub = uniform(self.gpu(), u);
         self.dispatch(
             &unit,
+            &[],
             &input.img,
             input.origin,
             site,
@@ -1481,6 +1448,7 @@ impl<'a> Exec<'a> {
                 let site = self.site_of(input, self.scale);
                 self.dispatch(
                     &unit,
+                    &[inst],
                     &input.img,
                     r.origin(),
                     site,
@@ -2580,7 +2548,7 @@ impl<'a> Exec<'a> {
                                     i += 1;
                                 }
                                 ToolKind::Pixel { .. } => unreachable!(),
-                                ToolKind::MaskModifier(_) | ToolKind::Demosaic(_) => {
+                                ToolKind::Demosaic(_) => {
                                     return Err(crate::engine::EngineError::Other(format!(
                                         "`{}` cannot run in the normal stack",
                                         def.id

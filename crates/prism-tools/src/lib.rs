@@ -1,18 +1,24 @@
-use prism_core::color::Cct;
-use prism_core::geom::{Pt, Rect, rotate};
+use prism_core::geom::{Pt, Rect};
 use prism_core::io::LensWarp;
-use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
+use prism_core::params::ParamValue;
 use prism_core::registry::{Extension, RegisterError, Registry};
-use prism_core::tool::{
-    Ctx, FrameProbe, Handle, HandleShape, MigrateFn, OnChangeFn, Phase, ProbeCtx, ToolDef,
-};
-use prism_core::{ParamPath, Params};
+use prism_core::tool::{Ctx, ToolDef};
+use prism_core::Params;
 use std::sync::Arc;
 
 pub mod ai_mask;
+#[cfg(test)]
+mod conformance;
+pub mod installed;
 pub mod lensfun;
 pub mod matting;
+#[cfg(test)]
+mod reference;
+pub mod sources;
 pub mod vignette_correction;
+/// The Luau hook runtime the installed packages' hooks run on ([`attach_hooks`]), for the app
+/// to show their errors ([`prism_luau::take_errors`]).
+pub use prism_luau as luau;
 
 const SHARED_WGSL: &[(&str, &[u8])] = &[
     (
@@ -62,6 +68,7 @@ fn packages() -> Vec<ToolDef> {
             "presence",
             [
                 "tool.toml",
+                "tool.luau",
                 "icon.svg",
                 "pixel.wgsl",
                 "post.wgsl",
@@ -83,10 +90,10 @@ fn packages() -> Vec<ToolDef> {
                 "clarity_combine.wgsl",
             ]
         ),
-        package!("white_balance", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("tone_curve", ["tool.toml", "shader.wgsl", "icon.svg"]),
+        package!("white_balance", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
+        package!("tone_curve", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
         package!("hsl", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("color_grading", ["tool.toml", "shader.wgsl", "icon.svg"]),
+        package!("color_grading", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
         package!("channel_mixer", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("lut", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("gradient_map", ["tool.toml", "shader.wgsl", "icon.svg"]),
@@ -102,16 +109,18 @@ fn packages() -> Vec<ToolDef> {
                 "icon.svg"
             ]
         ),
-        package!("geometry", ["tool.toml", "inverse.wgsl", "icon.svg"]),
-        package!("mask/linear", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("mask/radial", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("mask/brush", ["tool.toml", "shader.wgsl", "icon.svg", "eraser.svg"]),
+        package!("geometry", ["tool.toml", "tool.luau", "inverse.wgsl", "icon.svg"]),
+        package!("mask/linear", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
+        package!("mask/radial", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
+        package!("mask/brush", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg", "eraser.svg"]),
         package!("mask/luminance", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!("mask/color", ["tool.toml", "shader.wgsl", "icon.svg"]),
+        package!("mask/bitmap", ["tool.toml", "shader.wgsl", "icon.svg"]),
         package!(
             "mask/subject",
             [
                 "tool.toml",
+                "tool.luau",
                 "common.wgsl",
                 "refine.wgsl",
                 "feather_h.wgsl",
@@ -124,6 +133,7 @@ fn packages() -> Vec<ToolDef> {
             "mask/feather",
             [
                 "tool.toml",
+                "tool.luau",
                 "common.wgsl",
                 "down.wgsl",
                 "lo_h.wgsl",
@@ -137,145 +147,12 @@ fn packages() -> Vec<ToolDef> {
             "raw/highlight_clip",
             ["tool.toml", "shader.wgsl", "icon.svg"]
         ),
-        package!("raw/vignette", ["tool.toml", "shader.wgsl", "icon.svg"]),
+        package!("raw/vignette", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
         package!("demosaic/bilinear", ["tool.toml", "main.wgsl", "icon.svg"]),
         package!("demosaic/mhc", ["tool.toml", "main.wgsl", "icon.svg"]),
     ]
 }
 
-fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
-    if from >= 2 {
-        return p;
-    }
-    p.0.entry("luminance".into())
-        .or_insert_with(|| ParamValue::Curve(Curve::identity()));
-    const VS_CURVE_FLAT_AT_NO_CHANGE: f32 = 0.5;
-    for key in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
-        p.0.entry(key.into())
-            .or_insert_with(|| ParamValue::Curve(Curve::flat(VS_CURVE_FLAT_AT_NO_CHANGE)));
-    }
-    p
-}
-
-const BRUSH_ERASE: usize = 1;
-
-fn migrate_brush(from: u32, mut p: Params) -> Params {
-    if from >= 2 {
-        return p;
-    }
-    if let Some(ParamValue::Bool(erase)) = p.0.remove("erase") {
-        p.set("mode", ParamValue::Enum(if erase { BRUSH_ERASE } else { 0 }));
-    }
-    if let Some(ParamValue::Float(h)) = p.0.remove("hardness") {
-        p.set("feather", ParamValue::Float(100.0 - h));
-    }
-    p
-}
-
-struct WbSchema {
-    defaults: Params,
-    custom: usize,
-}
-
-impl WbSchema {
-    fn of(def: &ToolDef) -> Self {
-        let custom = def
-            .params
-            .iter()
-            .find_map(|p| match (&p.key[..], &p.kind) {
-                ("mode", ParamKind::Enum { options, .. }) => {
-                    options.iter().position(|o| o == "Custom")
-                }
-                _ => None,
-            })
-            .expect("White Balance's `mode` has a Custom option");
-        Self {
-            defaults: def.default_params(),
-            custom,
-        }
-    }
-
-    fn is_custom(&self, p: &Params) -> bool {
-        p.get::<usize>("mode") == Some(self.custom)
-    }
-
-    fn values(p: &Params) -> (f32, f32) {
-        (
-            p.get::<f32>("temperature").unwrap_or_default(),
-            p.get::<f32>("tint").unwrap_or_default(),
-        )
-    }
-
-    fn identity_defaults(&self) -> (f32, f32) {
-        Self::values(&self.defaults)
-    }
-
-    fn as_shot(&self, ctx: &Ctx) -> (f32, f32) {
-        ctx.as_shot
-            .map(|c| (c.kelvin as f32, c.tint as f32))
-            .unwrap_or_else(|| Self::values(&self.defaults))
-    }
-}
-
-fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
-    let wb = WbSchema::of(def);
-    Arc::new(move |p, ctx, changed| {
-        let custom = wb.is_custom(p);
-        let (temperature, tint) = if changed.is("mode") {
-            if custom {
-                wb.as_shot(ctx)
-            } else {
-                wb.identity_defaults()
-            }
-        } else if !custom && (changed.is("temperature") || changed.is("tint")) {
-            p.set(
-                "mode",
-                ParamValue::Enum(wb.custom),
-            );
-            wb.as_shot(ctx)
-        } else {
-            return;
-        };
-        p.set("temperature", temperature);
-        p.set("tint", tint);
-    })
-}
-
-fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
-    let wb = WbSchema::of(def);
-    Arc::new(move |from, mut p| {
-        if from < 2 {
-            let (t0, n0) = WbSchema::values(&wb.defaults);
-            let temperature = p.get::<f32>("temperature").unwrap_or(t0);
-            const V1_MAGENTA_1E4_DUV_TO_LIGHTROOM_GREEN_3000_DUV: f32 = -0.3;
-            let tint = p
-                .get::<f32>("tint")
-                .map_or(n0, |n| n * V1_MAGENTA_1E4_DUV_TO_LIGHTROOM_GREEN_3000_DUV);
-            let at_v1_defaults = (temperature, tint) == (t0, n0);
-            if at_v1_defaults {
-                return wb.defaults.clone();
-            }
-            p.set("mode", ParamValue::Enum(wb.custom));
-            p.set("temperature", temperature);
-            p.set("tint", tint);
-        }
-        p
-    })
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn v1_light_on(
-    light: Cct,
-    as_shot: Cct,
-) -> Option<Cct> {
-    let xyz =
-        prism_core::color::bradford(Cct::NEUTRAL.xy(), as_shot.xy()).apply(light.xy().to_xyz());
-    let sum: f64 = xyz.iter().sum();
-    Cct::from_xy(prism_core::color::Chromaticity::new(
-        xyz[0] / sum,
-        xyz[1] / sum,
-    ))
-}
 
 const PERSP_MAX_DEG: f32 = 22.0;
 const UNKNOWN_LENS_FOCAL_LONG_EDGES: f32 = 1.0;
@@ -290,12 +167,6 @@ const VERTICAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const HORIZONTAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const ROTATE_RANGE: (f32, f32) = (-45.0, 45.0);
 pub const GUIDE_MAX: usize = 4;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Guide {
-    start: Pt,
-    end: Pt,
-}
 
 #[derive(Clone, Copy, Debug)]
 struct GeomParams {
@@ -313,7 +184,6 @@ struct GeomParams {
     scale: f32,
     offset_x: f32,
     offset_y: f32,
-    scale_manual: bool,
     guide_vertical: f32,
     guide_horizontal: f32,
     guide_rotate: f32,
@@ -348,7 +218,6 @@ impl GeomParams {
             scale: f("geometry.scale", 100.0),
             offset_x: f("geometry.offset_x", 0.0),
             offset_y: f("geometry.offset_y", 0.0),
-            scale_manual: p.get_at_as("geometry.scale_manual").unwrap_or(false),
             guide_vertical: f("geometry.guide_vertical", 0.0),
             guide_horizontal: f("geometry.guide_horizontal", 0.0),
             guide_rotate: f("geometry.guide_rotate", 0.0),
@@ -391,45 +260,6 @@ impl GeomParams {
     }
 }
 
-fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
-    let Some(ParamValue::List(items)) = p.get_at("geometry.guides") else {
-        return Vec::new();
-    };
-    let field = |v: &ParamValue, key: &str| match v {
-        ParamValue::Struct(m) => m.get(key).cloned(),
-        _ => None,
-    };
-    let point = |v: &ParamValue, key: &str| match field(v, key) {
-        Some(ParamValue::Point(p)) => Some(p),
-        _ => None,
-    };
-    items
-        .iter()
-        .filter_map(|v| {
-            let enabled = !matches!(field(v, "enabled"), Some(ParamValue::Bool(false)));
-            Some((
-                Guide {
-                    start: point(v, "start")?,
-                    end: point(v, "end")?,
-                },
-                enabled,
-            ))
-        })
-        .take(GUIDE_MAX)
-        .collect()
-}
-
-fn guides_from(p: &Params) -> Vec<Guide> {
-    stored_guides(p)
-        .into_iter()
-        .filter_map(|(g, enabled)| enabled.then_some(g))
-        .collect()
-}
-
-fn has_guides(p: &Params) -> bool {
-    !stored_guides(p).is_empty()
-}
-
 fn lens_focal(ctx: &Ctx, in_frame: [f32; 2]) -> f32 {
     let Some(lens) = &ctx.lens else {
         return UNKNOWN_LENS_FOCAL_LONG_EDGES;
@@ -449,252 +279,6 @@ fn lens_focal(ctx: &Ctx, in_frame: [f32; 2]) -> f32 {
     } else {
         UNKNOWN_LENS_FOCAL_LONG_EDGES
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GuideAxis {
-    Vertical,
-    Horizontal,
-}
-
-fn guide_axis(guide: &Guide) -> GuideAxis {
-    let dx = guide.end.x - guide.start.x;
-    let dy = guide.end.y - guide.start.y;
-    if dy.abs() >= dx.abs() {
-        GuideAxis::Vertical
-    } else {
-        GuideAxis::Horizontal
-    }
-}
-
-fn guide_residual(g: &GeomParams, in_frame: [f32; 2], guide: &Guide, axis: GuideAxis) -> f64 {
-    let a = fwd_transform(guide.start, in_frame, g);
-    let b = fwd_transform(guide.end, in_frame, g);
-    if a == OUTSIDE || b == OUTSIDE {
-        return 1.0;
-    }
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let len = dx.hypot(dy).max(1e-6);
-    let diff = match axis {
-        GuideAxis::Vertical => dx,
-        GuideAxis::Horizontal => dy,
-    };
-    let sine_error = diff / len;
-    sine_error as f64
-}
-
-fn with_guide_offsets(base: &GeomParams, x: [f64; 3]) -> GeomParams {
-    let mut g = *base;
-    g.guide_vertical = x[0] as f32;
-    g.guide_horizontal = x[1] as f32;
-    g.guide_rotate = x[2] as f32;
-    g
-}
-
-fn guide_bounds(base: &GeomParams) -> [[f64; 2]; 3] {
-    let bound = |lo: f32, hi: f32, manual: f32, field: (f32, f32)| {
-        let lo = (lo - manual).max(field.0);
-        let hi = (hi - manual).min(field.1);
-        [lo.min(hi) as f64, lo.max(hi) as f64]
-    };
-    [
-        bound(
-            VERTICAL_RANGE.0,
-            VERTICAL_RANGE.1,
-            base.vertical,
-            VERTICAL_RANGE,
-        ),
-        bound(
-            HORIZONTAL_RANGE.0,
-            HORIZONTAL_RANGE.1,
-            base.horizontal,
-            HORIZONTAL_RANGE,
-        ),
-        bound(ROTATE_RANGE.0, ROTATE_RANGE.1, base.rotate, ROTATE_RANGE),
-    ]
-}
-
-fn guide_residuals(
-    base: &GeomParams,
-    in_frame: [f32; 2],
-    guides: &[Guide],
-    axes: &[GuideAxis],
-    x: [f64; 3],
-) -> Vec<f64> {
-    let g = with_guide_offsets(base, x);
-    guides
-        .iter()
-        .zip(axes)
-        .map(|(guide, axis)| guide_residual(&g, in_frame, guide, *axis))
-        .collect()
-}
-
-fn solve3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
-    for col in 0..3 {
-        let piv = (col..3).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
-        if a[piv][col].abs() < 1e-12 {
-            return None;
-        }
-        a.swap(col, piv);
-        b.swap(col, piv);
-        let pivot = a[col];
-        for row in col + 1..3 {
-            let f = a[row][col] / pivot[col];
-            for (k, v) in a[row][col..].iter_mut().enumerate() {
-                *v -= f * pivot[col + k];
-            }
-            b[row] -= f * b[col];
-        }
-    }
-    let mut x = [0.0; 3];
-    for i in (0..3).rev() {
-        let s: f64 = (i + 1..3).map(|k| a[i][k] * x[k]).sum();
-        x[i] = (b[i] - s) / a[i][i];
-    }
-    Some(x)
-}
-
-fn without_manual_sliders(base: &GeomParams) -> GeomParams {
-    let mut solve_base = *base;
-    solve_base.vertical = 0.0;
-    solve_base.horizontal = 0.0;
-    solve_base.rotate = 0.0;
-    solve_base.guide_vertical = 0.0;
-    solve_base.guide_horizontal = 0.0;
-    solve_base.guide_rotate = 0.0;
-    solve_base
-}
-
-fn solve_guide_offsets(base: &GeomParams, in_frame: [f32; 2], guides: &[Guide]) -> [f32; 3] {
-    const REG: f64 = 1e-9;
-    if guides.is_empty() {
-        return [0.0; 3];
-    }
-    let solve_base = without_manual_sliders(base);
-    let axes: Vec<GuideAxis> = guides.iter().map(guide_axis).collect();
-    let mut active = [true; 3];
-    let single_guide = guides.len() == 1;
-    if single_guide {
-        active[0] = false;
-        active[1] = false;
-    } else {
-        active[0] = axes.contains(&GuideAxis::Vertical);
-        active[1] = axes.contains(&GuideAxis::Horizontal);
-    }
-    let bounds = guide_bounds(&solve_base);
-    let clamp = |x: [f64; 3]| {
-        [
-            x[0].clamp(bounds[0][0], bounds[0][1]),
-            x[1].clamp(bounds[1][0], bounds[1][1]),
-            x[2].clamp(bounds[2][0], bounds[2][1]),
-        ]
-    };
-    let residual_cost = |x: [f64; 3]| {
-        let residuals: f64 = guide_residuals(&solve_base, in_frame, guides, &axes, x)
-            .iter()
-            .map(|v| v * v)
-            .sum();
-        let regulariser: f64 = x.iter().map(|v| v * v).sum::<f64>() * REG;
-        residuals + regulariser
-    };
-    let mut x = [0.0; 3];
-    let mut cost = residual_cost(x);
-    let mut lambda = 1e-3;
-    for _ in 0..64 {
-        let r = guide_residuals(&solve_base, in_frame, guides, &axes, x);
-        if r.iter().all(|v| v.abs() < 1e-7) {
-            break;
-        }
-        let mut jac = vec![[0.0; 3]; r.len()];
-        for j in 0..3 {
-            if !active[j] {
-                continue;
-            }
-            let h = 0.25;
-            let mut xp = x;
-            xp[j] = (xp[j] + h).min(bounds[j][1]);
-            if xp[j] - x[j] < 1e-6 {
-                xp[j] = (x[j] - h).max(bounds[j][0]);
-                let step = x[j] - xp[j];
-                if step < 1e-6 {
-                    continue;
-                }
-                let rp = guide_residuals(&solve_base, in_frame, guides, &axes, xp);
-                for k in 0..r.len() {
-                    jac[k][j] = (r[k] - rp[k]) / step;
-                }
-            } else {
-                let step = xp[j] - x[j];
-                let rp = guide_residuals(&solve_base, in_frame, guides, &axes, xp);
-                for k in 0..r.len() {
-                    jac[k][j] = (rp[k] - r[k]) / step;
-                }
-            }
-        }
-        let mut a = [[0.0; 3]; 3];
-        let mut b = [0.0; 3];
-        for i in 0..3 {
-            if !active[i] {
-                a[i][i] = 1.0;
-                continue;
-            }
-            for k in 0..r.len() {
-                b[i] -= jac[k][i] * r[k];
-            }
-            b[i] -= REG * x[i];
-            for j in 0..3 {
-                if active[j] {
-                    a[i][j] = (0..r.len()).map(|k| jac[k][i] * jac[k][j]).sum();
-                }
-            }
-            a[i][i] += REG;
-            a[i][i] = a[i][i] * (1.0 + lambda) + 1e-12;
-        }
-        let Some(delta) = solve3(a, b) else {
-            break;
-        };
-        let trial = clamp([x[0] + delta[0], x[1] + delta[1], x[2] + delta[2]]);
-        let trial_cost = residual_cost(trial);
-        if trial_cost < cost {
-            let step = (0..3).map(|i| (trial[i] - x[i]).abs()).fold(0.0, f64::max);
-            x = trial;
-            cost = trial_cost;
-            lambda = (lambda * 0.3).max(1e-9);
-            if step < 1e-4 {
-                break;
-            }
-        } else {
-            lambda = (lambda * 10.0).min(1e9);
-            if lambda >= 1e9 {
-                break;
-            }
-        }
-    }
-    [x[0] as f32, x[1] as f32, x[2] as f32]
-}
-
-fn update_guide_solution(p: &mut Params, ctx: &Ctx, solve: bool) {
-    let in_frame = [ctx.frame.width(), ctx.frame.height()];
-    let guides = guides_from(p);
-    if guides.is_empty() {
-        for key in ["guide_vertical", "guide_horizontal", "guide_rotate"] {
-            set_struct_field(p, "geometry", key, ParamValue::Float(0.0));
-        }
-        return;
-    }
-    if !solve {
-        return;
-    }
-    let g = GeomParams::new(p, ctx);
-    let [vertical, horizontal, rotate] = solve_guide_offsets(&g, in_frame, &guides);
-    set_struct_field(p, "geometry", "guide_vertical", ParamValue::Float(vertical));
-    set_struct_field(
-        p,
-        "geometry",
-        "guide_horizontal",
-        ParamValue::Float(horizontal),
-    );
-    set_struct_field(p, "geometry", "guide_rotate", ParamValue::Float(rotate));
 }
 
 pub fn geometry_target_aspect(
@@ -795,6 +379,7 @@ fn distortion_k(g: &GeomParams, in_frame: [f32; 2], d: f32) -> (f32, f32) {
     (k, half_diag2)
 }
 
+#[cfg(test)]
 fn fwd_transform(p: Pt, in_frame: [f32; 2], g: &GeomParams) -> Pt {
     if g.transform_is_identity() {
         return p;
@@ -841,6 +426,7 @@ fn fwd_transform(p: Pt, in_frame: [f32; 2], g: &GeomParams) -> Pt {
     Pt::new(c[0] + ux * d, c[1] + uy * d)
 }
 
+#[cfg(test)]
 fn solve_ro_times_1_plus_k_ro2_eq_ri_on_monotone_branch(ri: f32, k: f32) -> Option<f32> {
     let r_max = if k < 0.0 {
         (1.0 / (-3.0 * k)).sqrt()
@@ -921,11 +507,6 @@ fn undistort([mut ux, mut uy]: [f32; 2], in_frame: [f32; 2], g: &GeomParams) -> 
     Pt::new(c[0] + ux * d, c[1] + uy * d)
 }
 
-fn geometry_inverse(p: &Params, ctx: &Ctx, out_pos: Pt) -> Pt {
-    let g = GeomParams::new(p, ctx);
-    inverse_geom(&g, [ctx.frame.width(), ctx.frame.height()], out_pos)
-}
-
 fn inverse_geom(g: &GeomParams, in_frame: [f32; 2], out_pos: Pt) -> Pt {
     inv_transform(uncrop(g, in_frame, out_pos), in_frame, g)
 }
@@ -941,23 +522,6 @@ fn uncrop(g: &GeomParams, in_frame: [f32; 2], out_pos: Pt) -> Pt {
         q.y = pre_frame[1] - q.y;
     }
     inv_rotate90(q, in_frame, g.rotate90)
-}
-
-fn geometry_forward(p: &Params, ctx: &Ctx, in_pos: Pt) -> Pt {
-    let g = GeomParams::new(p, ctx);
-    let in_frame = [ctx.frame.width(), ctx.frame.height()];
-    let pre_frame = g.pre_crop_frame(in_frame);
-    let crop = effective_crop(&g, pre_frame);
-
-    let mut q = fwd_transform(in_pos, in_frame, &g);
-    q = fwd_rotate90(q, in_frame, g.rotate90);
-    if g.flip_h {
-        q.x = pre_frame[0] - q.x;
-    }
-    if g.flip_v {
-        q.y = pre_frame[1] - q.y;
-    }
-    Pt::new(q.x - crop.min.x, q.y - crop.min.y)
 }
 
 fn covers_crop(g: &GeomParams, in_frame: [f32; 2], lens: Option<&LensWarp>) -> bool {
@@ -1017,60 +581,6 @@ fn axis_crossings_inside(
     })
 }
 
-fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
-    let in_frame = [ctx.frame.width(), ctx.frame.height()];
-    let g = GeomParams::new(p, ctx);
-    let lens = ctx.lens_warp.as_deref();
-    if g.warp_is_identity() && lens.is_none() {
-        return (100.0, true);
-    }
-    let covers = |pct: f32| {
-        let mut t = g;
-        t.scale = pct;
-        covers_crop(&t, in_frame, lens)
-    };
-    let (base, hi_pct) = (100.0f32, SCALE_RANGE.1);
-    if covers(base) {
-        return (base, true);
-    }
-    if !covers(hi_pct) {
-        return (hi_pct, false);
-    }
-    let (mut lo, mut hi) = (base, hi_pct);
-    let current =
-        g.scale.clamp(lo, hi);
-    if current > lo && current < hi {
-        if covers(current) {
-            hi = current;
-        } else {
-            lo = current;
-        }
-    }
-    for _ in 0..16 {
-        let mid = (lo + hi) * 0.5;
-        if covers(mid) {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    (((hi * 100.0).ceil() / 100.0).clamp(base, hi_pct), true)
-}
-
-fn geometry_is_untouched(p: &Params) -> bool {
-    let g = GeomParams::from_params(p);
-    geometry_warps_default(&g) && !has_guides(p) && !g.scale_manual
-}
-
-fn geometry_warps_default(g: &GeomParams) -> bool {
-    g.distortion == 0.0
-        && g.total_vertical() == 0.0
-        && g.total_horizontal() == 0.0
-        && g.aspect == 0.0
-        && g.offset_x == 0.0
-        && g.offset_y == 0.0
-}
-
 pub fn geometry_constrain(p: &Params) -> bool {
     p.get_at_as::<bool>("geometry.constrain").unwrap_or(true)
 }
@@ -1089,130 +599,6 @@ fn set_struct_field(p: &mut Params, group: &str, key: &str, v: ParamValue) -> bo
     } else {
         false
     }
-}
-
-fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
-    let in_frame = [ctx.frame.width(), ctx.frame.height()];
-    let set = |p: &mut Params, path: &str, v: ParamValue| {
-        if let Some((group, key)) = path.split_once('.') {
-            set_struct_field(p, group, key, v);
-        }
-    };
-    let get = |p: &Params, path: &str, d: f32| p.get_at_as::<f32>(path).unwrap_or(d);
-
-    if changed.is("crop") {
-        let v = get(p, "crop.straighten", 0.0);
-        set(p, "geometry.rotate", ParamValue::Float(v));
-    } else if changed.is("geometry") {
-        return sync_straighten(p);
-    } else if changed.is("crop.straighten") {
-        let v = get(p, "crop.straighten", 0.0);
-        set(p, "geometry.rotate", ParamValue::Float(v));
-    } else if changed.is("geometry.rotate") {
-        let v = get(p, "geometry.rotate", 0.0);
-        set(p, "crop.straighten", ParamValue::Float(v));
-    } else if changed.is("crop.rotate90") {
-        set(
-            p,
-            "crop.rect",
-            ParamValue::Rect(default_crop_rect()),
-        );
-    } else if changed.is("crop.flip_h") || changed.is("crop.flip_v") {
-        let g = GeomParams::from_params(p);
-        let pre = g.pre_crop_frame(in_frame);
-        let r = if changed.is("crop.flip_h") {
-            let (lo, hi) = (
-                g.crop_rect.min.x.clamp(0.0, pre[0]),
-                g.crop_rect.max.x.clamp(0.0, pre[0]),
-            );
-            let full_width =
-                g.crop_rect.min.x <= 0.0 && g.crop_rect.max.x >= pre[0];
-            if full_width {
-                g.crop_rect
-            } else {
-                Rect::new(
-                    Pt::new(pre[0] - hi, g.crop_rect.min.y),
-                    Pt::new(pre[0] - lo, g.crop_rect.max.y),
-                )
-            }
-        } else {
-            let (lo, hi) = (
-                g.crop_rect.min.y.clamp(0.0, pre[1]),
-                g.crop_rect.max.y.clamp(0.0, pre[1]),
-            );
-            let full_height =
-                g.crop_rect.min.y <= 0.0 && g.crop_rect.max.y >= pre[1];
-            if full_height {
-                g.crop_rect
-            } else {
-                Rect::new(
-                    Pt::new(g.crop_rect.min.x, pre[1] - hi),
-                    Pt::new(g.crop_rect.max.x, pre[1] - lo),
-                )
-            }
-        };
-        set(
-            p,
-            "crop.rect",
-            ParamValue::Rect(r),
-        );
-    }
-    let guide_inputs_moved =
-        changed.is("geometry.guides") || changed.is("geometry.distortion");
-    update_guide_solution(
-        p,
-        ctx,
-        guide_inputs_moved,
-    );
-    let constrain = geometry_constrain(p);
-    let uncovers = [
-        "geometry.distortion",
-        "geometry.vertical",
-        "geometry.horizontal",
-        "geometry.rotate",
-        "geometry.aspect",
-        "geometry.offset_x",
-        "geometry.offset_y",
-        "geometry.guides",
-    ]
-    .iter()
-    .any(|k| changed.is(k));
-    if changed.is("geometry.constrain") {
-        if constrain {
-            let (scale, _) =
-                fit_scale(p, ctx);
-            set(p, "geometry.scale", ParamValue::Float(scale));
-        } else {
-            set(p, "geometry.scale", ParamValue::Float(100.0));
-        }
-        set(p, "geometry.scale_manual", ParamValue::Bool(false));
-    } else if changed.is("geometry.scale") {
-        let sc = get(p, "geometry.scale", 100.0);
-        let manual = sc != 100.0;
-        set(p, "geometry.scale_manual", ParamValue::Bool(manual));
-        if manual && constrain && sc < fit_scale(p, ctx).0 {
-            set(p, "geometry.constrain", ParamValue::Bool(false));
-        }
-    } else if changed.is("crop.rect") {
-        let zoomed_in =
-            constrain && get(p, "geometry.scale", 100.0) > 100.0;
-        if zoomed_in {
-            set(p, "geometry.scale", ParamValue::Float(100.0));
-            set(p, "geometry.scale_manual", ParamValue::Bool(false));
-        }
-    } else if constrain && uncovers {
-        let (scale, covered) = fit_scale(p, ctx);
-        set(p, "geometry.scale", ParamValue::Float(scale));
-        set(p, "geometry.scale_manual", ParamValue::Bool(false));
-        if !covered {
-            set(p, "geometry.constrain", ParamValue::Bool(false));
-        }
-    }
-}
-
-fn sync_straighten(p: &mut Params) {
-    let v = p.get_at_as::<f32>("geometry.rotate").unwrap_or(0.0);
-    set_struct_field(p, "crop", "straighten", ParamValue::Float(v));
 }
 
 fn default_crop_rect() -> Rect {
@@ -1303,597 +689,35 @@ pub fn geometry_crop_covered(p: &Params, ctx: &Ctx) -> bool {
     )
 }
 
-fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
-    let frame = ctx.frame;
-    let g = GeomParams::from_params(p);
-    let pre = g.pre_crop_frame([frame.width(), frame.height()]);
-    let r = effective_crop(&g, pre);
-    if id == "rect" {
-        let next = crop_move(p, ctx, r, pos);
-        set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
-        return;
-    }
-    let (anchor, sx, sy) = match id {
-        "tl" => (r.max, -1.0f32, -1.0f32),
-        "tr" => (Pt::new(r.min.x, r.max.y), 1.0, -1.0),
-        "br" => (r.min, 1.0, 1.0),
-        "bl" => (Pt::new(r.max.x, r.min.y), -1.0, 1.0),
-        _ => return,
-    };
-    let max_w = if sx > 0.0 {
-        pre[0] - anchor.x
-    } else {
-        anchor.x
-    }
-    .max(1e-4);
-    let max_h = if sy > 0.0 {
-        pre[1] - anchor.y
-    } else {
-        anchor.y
-    }
-    .max(1e-4);
-    let min_side = (pre[0].min(pre[1]) * 0.02).max(1e-3);
-    let mut w = ((pos.x - anchor.x) * sx).clamp(min_side.min(max_w), max_w);
-    let mut h = ((pos.y - anchor.y) * sy).clamp(min_side.min(max_h), max_h);
-    if let Some(ar) = target_aspect(g.crop_aspect, g.orientation, pre) {
-        let t_max = (max_w / ar).min(max_h);
-        let t_min = (min_side / ar).max(min_side).min(t_max);
-        let t = ((w * ar + h) / (ar * ar + 1.0)).clamp(t_min, t_max);
-        w = t * ar;
-        h = t;
-    }
-    let other = Pt::new(anchor.x + sx * w, anchor.y + sy * h);
-    let next = Rect::new(
-        Pt::new(anchor.x.min(other.x), anchor.y.min(other.y)),
-        Pt::new(anchor.x.max(other.x), anchor.y.max(other.y)),
-    );
-    set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
+pub fn attach_hooks(def: &mut ToolDef) -> Result<(), String> {
+    prism_luau::attach_with(def, luau_app())?;
+    def.check_hooks()
 }
 
-fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
-    let pre = GeomParams::from_params(p).pre_crop_frame([ctx.frame.width(), ctx.frame.height()]);
-    let (w, h) = (r.width().min(pre[0]), r.height().min(pre[1]));
-    let x = (pos.x - w * 0.5).clamp(0.0, pre[0] - w);
-    let y = (pos.y - h * 0.5).clamp(0.0, pre[1] - h);
-    Rect::new(Pt::new(x, y), Pt::new(x + w, y + h))
-}
-
-fn migrate_geometry(from: u32, mut p: Params) -> Params {
-    if from < 2 {
-        p = geometry_v1_to_v2(&p);
-    }
-    if from < 3 {
-        geometry_v2_to_v3(&mut p);
-    }
-    if from < 4 {
-        geometry_v3_to_v4(&mut p);
-    }
-    if from < 5 {
-        geometry_v4_to_v5(&mut p);
-    }
-    if from < 6 {
-        geometry_v5_to_v6(&mut p);
-    }
-    p
-}
-
-fn geometry_v1_to_v2(p: &Params) -> Params {
-    {
-        let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
-        let b = |k: &str| p.get_at_as::<bool>(k).unwrap_or(false);
-        let aspect: usize = p.get_at_as("crop.aspect").unwrap_or(0).min(7);
-        let orientation = match (b("crop.portrait"), aspect) {
-            (true, _) => 2,
-            (false, 2..) => 1,
-            (false, _) => 0,
-        };
-        let rotate =
-            (f("rotate.straighten", 0.0) + f("perspective.rotate", 0.0)).clamp(-45.0, 45.0);
-        let geometry: [(&str, f32); 8] = [
-            ("distortion", 0.0),
-            ("vertical", f("perspective.vertical", 0.0)),
-            ("horizontal", f("perspective.horizontal", 0.0)),
-            ("rotate", rotate),
-            ("aspect", f("perspective.aspect", 0.0)),
-            (
-                "scale",
-                f("perspective.scale", 100.0).clamp(SCALE_RANGE.0, SCALE_RANGE.1),
-            ),
-            ("offset_x", f("perspective.offset_x", 0.0)),
-            ("offset_y", f("perspective.offset_y", 0.0)),
-        ];
-        let crop = [
-            (
-                "rect",
-                ParamValue::Rect(p.get_at_as("crop.rect").unwrap_or_else(default_crop_rect)),
-            ),
-            ("aspect", ParamValue::Enum(aspect)),
-            ("orientation", ParamValue::Enum(orientation)),
-            ("straighten", ParamValue::Float(rotate)),
-            (
-                "rotate90",
-                ParamValue::Enum(p.get_at_as::<usize>("rotate.rotate90").unwrap_or(0).min(3)),
-            ),
-            ("flip_h", ParamValue::Bool(b("rotate.flip_h"))),
-            ("flip_v", ParamValue::Bool(b("rotate.flip_v"))),
-            ("constrain", ParamValue::Bool(true)),
-        ];
-        let mut out = Params::default();
-        out.set(
-            "crop",
-            ParamValue::Struct(crop.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
-        );
-        out.set(
-            "geometry",
-            ParamValue::Struct(
-                geometry
-                    .into_iter()
-                    .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
-                    .collect(),
-            ),
-        );
-        out
+pub fn luau_app() -> prism_luau::App {
+    prism_luau::App {
+        ml: Arc::new(luau_ml),
+        lens_profile: Arc::new(|ctx| {
+            let p = lensfun::profile(ctx.lens.as_deref()?, lensfun::user_profiles(ctx))?;
+            Some(prism_luau::LensProfile {
+                lens: p.lens,
+                k: p.k_r1_at_photo_corners,
+                imported: p.imported,
+            })
+        }),
     }
 }
 
-fn geometry_v2_to_v3(p: &mut Params) {
-    {
-        let old = match p.0.get_mut("crop") {
-            Some(ParamValue::Struct(m)) => m.remove("constrain"),
-            _ => None,
-        };
-        let constrain = matches!(old, Some(ParamValue::Bool(true)));
-        set_struct_field(p, "geometry", "constrain", ParamValue::Bool(constrain));
-    }
-}
-
-fn geometry_v3_to_v4(p: &mut Params) {
-    {
-        set_struct_field(p, "geometry", "scale_manual", ParamValue::Bool(false));
-        set_struct_field(p, "geometry", "guides", ParamValue::List(Vec::new()));
-        for key in ["guide_vertical", "guide_horizontal", "guide_rotate"] {
-            set_struct_field(p, "geometry", key, ParamValue::Float(0.0));
-        }
-    }
-}
-
-fn geometry_v4_to_v5(p: &mut Params) {
-    if let Some(ParamValue::Struct(geometry)) = p.0.get_mut("geometry")
-        && let Some(ParamValue::List(guides)) = geometry.get_mut("guides")
-    {
-        for guide in guides {
-            if let ParamValue::Struct(m) = guide {
-                m.entry("enabled".to_string())
-                    .or_insert(ParamValue::Bool(true));
-            }
-        }
-    }
-}
-
-fn geometry_v5_to_v6(p: &mut Params) {
-    let constrain = geometry_is_untouched(p)
-        || p.get_at_as::<bool>("geometry.constrain")
-            .unwrap_or(false);
-    set_struct_field(
-        p,
-        "geometry",
-        "constrain",
-        ParamValue::Bool(constrain),
-    );
-}
-
-fn hue_srgb(hue: f32) -> [f32; 3] {
-    const RGB_PEAK_HUES: [f32; 3] = [0.0, 120.0, 240.0];
-    RGB_PEAK_HUES.map(|peak| {
-        let sectors_of_60_from_peak = ((hue - peak + 180.0).rem_euclid(360.0) - 180.0).abs() / 60.0;
-        let hsv_corner_rounded_over_15_deg =
-            |corner: f32| (1.0 - (sectors_of_60_from_peak - corner).abs() * 4.0).max(0.0).powi(3);
-        (2.0 - sectors_of_60_from_peak).clamp(0.0, 1.0) + (hsv_corner_rounded_over_15_deg(2.0) - hsv_corner_rounded_over_15_deg(1.0)) / 24.0
-    })
-}
-
-fn tint_angle(hue: f32) -> f32 {
-    let [r, g, b] = hue_srgb(hue).map(|v| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    let [a, b] = ottosson_linear_srgb_to_oklab_ab(r, g, b);
-    b.atan2(a).to_degrees().rem_euclid(360.0)
-}
-
-fn ottosson_linear_srgb_to_oklab_ab(r: f32, g: f32, b: f32) -> [f32; 2] {
-    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
-    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
-    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
-    let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
-    [a, b]
-}
-
-fn hue_for_tint_angle(angle: f32) -> f32 {
-    let red = tint_angle(0.0);
-    let travel = |hue: f32| (tint_angle(hue) - red).rem_euclid(360.0);
-    let wanted = (angle - red).rem_euclid(360.0);
-    let (mut lo, mut hi) = (0.0f32, 360.0f32);
-    for _ in 0..32 {
-        let mid = (lo + hi) * 0.5;
-        if travel(mid) < wanted {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    ((lo + hi) * 0.5).rem_euclid(360.0)
-}
-
-fn color_grading_v1_to_v2(p: &mut Params) {
-    for key in ["shadows", "midtones", "highlights"] {
-        let untouched = |w: &WheelVal| w.sat == 0.0;
-        if let Some(mut wheel) = p.get::<WheelVal>(key)
-            && !untouched(&wheel)
-        {
-            wheel.hue = hue_for_tint_angle(wheel.hue);
-            p.set(key, wheel);
-        }
-    }
-}
-
-fn migrate_color_grading(from: u32, mut p: Params) -> Params {
-    if from < 2 {
-        color_grading_v1_to_v2(&mut p);
-    }
-    if from < 3 && !p.0.contains_key("global") {
-        p.set("global", WheelVal::default());
-    }
-    p
-}
-
-fn presence_halo(p: &Params, ctx: &Ctx) -> u32 {
-    let f = |k: &str| p.get_at_as::<f32>(k).unwrap_or(0.0);
-    let mut halo = 0u32;
-    if f("presence.dehaze") != 0.0 {
-        let r_min = (8.0 * ctx.scale * 0.25).round().clamp(1.0, 12.0);
-        let r_g = (20.0 * ctx.scale * 0.25).round().clamp(2.0, 20.0);
-        halo += (4.0 * (r_min + 2.0 * r_g) + 16.0).ceil() as u32;
-    }
-    if f("presence.texture") != 0.0 {
-        let sigma_hi = (6.0 * ctx.scale).max(0.4);
-        let r_hi = (sigma_hi * 3.0).ceil().min(32.0);
-        halo += (r_hi + 4.0).ceil() as u32;
-    }
-    if f("presence.clarity") != 0.0 {
-        halo += (40.0 * ctx.scale * 1.5 + 16.0).ceil() as u32;
-    }
-    halo
-}
-
-fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
-    let w = probe.input.size.w as usize;
-    let h = probe.input.size.h as usize;
-    let n = w * h;
-    if n == 0 || probe.input.data.len() < n {
-        return [1.0, 1.0, 1.0, 1.0];
-    }
-
-    let rgb_img: Vec<[f32; 3]> = probe.input.data[..n]
-        .iter()
-        .map(|px| [px[0], px[1], px[2]])
-        .collect();
-    let dark_channel_before_patch_min: Vec<f32> = rgb_img
-        .iter()
-        .map(|c| c[0].min(c[1]).min(c[2]).max(0.0))
-        .collect();
-
-    let r = ((w.max(h) as f32 * 0.015).round() as isize).clamp(1, 3);
-    let mut min_h = vec![0.0f32; n];
-    for y in 0..h {
-        let row = y * w;
-        for x in 0..w {
-            let x0 = (x as isize - r).max(0) as usize;
-            let x1 = (x as isize + r).min(w as isize - 1) as usize;
-            let mut m = f32::INFINITY;
-            for xi in x0..=x1 {
-                m = m.min(dark_channel_before_patch_min[row + xi]);
-            }
-            min_h[row + x] = m;
-        }
-    }
-    let mut dark = vec![0.0f32; n];
-    for y in 0..h {
-        let y0 = (y as isize - r).max(0) as usize;
-        let y1 = (y as isize + r).min(h as isize - 1) as usize;
-        for x in 0..w {
-            let mut m = f32::INFINITY;
-            for yi in y0..=y1 {
-                m = m.min(min_h[yi * w + x]);
-            }
-            dark[y * w + x] = m;
-        }
-    }
-
-    const BRIGHTEST_DARK_CHANNEL_SHARE: f32 = 0.001;
-    let k = ((n as f32 * BRIGHTEST_DARK_CHANNEL_SHARE).ceil() as usize).clamp(1, n);
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by(|&a, &b| dark[b].total_cmp(&dark[a]).then_with(|| a.cmp(&b)));
-
-    let mut sum = [0.0f64; 3];
-    for &idx in &order[..k] {
-        for c in 0..3 {
-            sum[c] += rgb_img[idx][c].max(0.0) as f64;
-        }
-    }
-    let inv = 1.0 / k as f64;
-    const MIN_AIRLIGHT: f64 = 0.02;
-    [
-        (sum[0] * inv).max(MIN_AIRLIGHT) as f32,
-        (sum[1] * inv).max(MIN_AIRLIGHT) as f32,
-        (sum[2] * inv).max(MIN_AIRLIGHT) as f32,
-        1.0,
-    ]
-}
-
-fn feather_halo(p: &Params, ctx: &Ctx) -> u32 {
-    const THREE_SIGMA_IN_RADII: f32 = 1.5;
-    const EIGHTH_SIZE_MIN_REACH: f32 = 63.0;
-    const EIGHTH_SIZE_PAD: f32 = 24.0;
-    let reach = p.get::<f32>("radius").unwrap_or(0.0) * ctx.scale * THREE_SIGMA_IN_RADII;
-    let extra = if reach > EIGHTH_SIZE_MIN_REACH {
-        EIGHTH_SIZE_PAD
-    } else {
-        2.0
-    };
-    (reach + extra).max(0.0).ceil() as u32
-}
-
-fn point_handle(id: &str, at: Pt) -> Handle {
-    Handle {
-        id: id.into(),
-        shape: HandleShape::Point,
-        at,
-    }
-}
-
-fn linear_ends(p: &Params) -> (Pt, Pt) {
-    (
-        p.get("start").unwrap_or_default(),
-        p.get("end").unwrap_or_default(),
-    )
-}
-
-fn midpoint(a: Pt, b: Pt) -> Pt {
-    Pt::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
-}
-
-fn linear_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
-    let (start, end) = linear_ends(p);
-    vec![
-        Handle {
-            id: "start".into(),
-            shape: HandleShape::Line(end),
-            at: start,
-        },
-        point_handle("end", end),
-        point_handle("move", midpoint(start, end)),
-    ]
-}
-
-fn linear_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
-    match id {
-        "start" | "end" => p.set(id, pos),
-        "move" => {
-            let (start, end) = linear_ends(p);
-            let mid = midpoint(start, end);
-            let shift = |q: Pt| Pt::new(q.x + pos.x - mid.x, q.y + pos.y - mid.y);
-            p.set("start", shift(start));
-            p.set("end", shift(end));
-        }
-        _ => {}
-    }
-}
-
-const ROTATION_HANDLE_GAP_ABOVE_ELLIPSE_TOP_PT: f32 = 0.04;
-const RADIUS_RANGE: (f32, f32) = (0.001, 2.0);
-
-struct Ellipse {
-    center: Pt,
-    rx: f32,
-    ry: f32,
-    angle: f32,
-    feather_share_of_radius: f32,
-}
-
-impl Ellipse {
-    fn from_params(p: &Params) -> Self {
-        let f = |k: &str| p.get::<f32>(k).unwrap_or(0.0);
-        Self {
-            center: p.get("center").unwrap_or_default(),
-            rx: f("radius_x"),
-            ry: f("radius_y"),
-            angle: f("angle"),
-            feather_share_of_radius: f("feather") / 100.0,
-        }
-    }
-
-    fn to_frame(&self, local: Pt) -> Pt {
-        let p = Pt::new(self.center.x + local.x, self.center.y + local.y);
-        rotate(p, self.angle, self.center)
-    }
-
-    fn to_local(&self, pos: Pt) -> Pt {
-        let p = rotate(pos, -self.angle, self.center);
-        Pt::new(p.x - self.center.x, p.y - self.center.y)
-    }
-}
-
-fn radial_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
-    let e = Ellipse::from_params(p);
-    vec![
-        Handle {
-            id: "center".into(),
-            shape: HandleShape::Ellipse {
-                rx: e.rx,
-                ry: e.ry,
-                angle: e.angle,
-            },
-            at: e.center,
-        },
-        point_handle("width", e.to_frame(Pt::new(e.rx, 0.0))),
-        point_handle("height", e.to_frame(Pt::new(0.0, e.ry))),
-        point_handle("rotation", e.to_frame(Pt::new(0.0, -e.ry - ROTATION_HANDLE_GAP_ABOVE_ELLIPSE_TOP_PT))),
-        point_handle(
-            "feather",
-            e.to_frame(Pt::new(-e.rx * (1.0 - e.feather_share_of_radius), 0.0)),
-        ),
-    ]
-}
-
-fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
-    let e = Ellipse::from_params(p);
-    let local = e.to_local(pos);
-    let radius = |v: f32| v.abs().clamp(RADIUS_RANGE.0, RADIUS_RANGE.1);
-    match id {
-        "center" => p.set("center", pos),
-        "width" => p.set("radius_x", radius(local.x)),
-        "height" => p.set("radius_y", radius(local.y)),
-        "rotation" if pos.dist(e.center) > 1e-6 => {
-            let d = Pt::new(pos.x - e.center.x, pos.y - e.center.y);
-            let angle_deg = d.x.atan2(-d.y).to_degrees();
-            p.set("angle", angle_deg);
-        }
-        "feather" => {
-            let r = (local.x / e.rx).hypot(local.y / e.ry);
-            p.set("feather", (100.0 * (1.0 - r)).clamp(0.0, 100.0));
-        }
-        _ => {}
-    }
-}
-
-fn attach_callbacks(def: &mut ToolDef) {
-    if def.id.0 == "builtin.white_balance" {
-        let (on_change, migrate) =
-            (white_balance_on_change(def), white_balance_migrate(def));
-        def.callbacks.on_change = Some(on_change);
-        def.callbacks.migrate = Some(migrate);
-        return;
-    }
-    let cb = &mut def.callbacks;
-    match def.id.0.as_str() {
-        "builtin.presence" => {
-            cb.halo = Some(Arc::new(presence_halo));
-            cb.frame_probe = Some(FrameProbe {
-                needed: Arc::new(|p, _| {
-                    p.get_at_as::<f32>("presence.dehaze").unwrap_or(0.0) != 0.0
-                }),
-                compute: Arc::new(|_, probe| presence_airlight_probe(probe).into()),
-            });
-        }
-        "builtin.color_grading" => cb.migrate = Some(Arc::new(migrate_color_grading)),
-        "builtin.tone_curve" => cb.migrate = Some(Arc::new(migrate_tone_curve)),
-        "builtin.geometry" => {
-            cb.inverse = Some(Arc::new(geometry_inverse));
-            cb.forward = Some(Arc::new(geometry_forward));
-            cb.bounds = Some(Arc::new(|p, _ctx, frame| {
-                let g = GeomParams::from_params(p);
-                let pre = g.pre_crop_frame([frame.width(), frame.height()]);
-                effective_crop(&g, pre)
-            }));
-            cb.handles = Some(Arc::new(|p, ctx| {
-                let g = GeomParams::from_params(p);
-                let pre = g.pre_crop_frame([ctx.frame.width(), ctx.frame.height()]);
-                let r = effective_crop(&g, pre);
-                vec![
-                    Handle {
-                        id: "rect".into(),
-                        shape: HandleShape::Rect(r),
-                        at: r.center(),
-                    },
-                    Handle {
-                        id: "tl".into(),
-                        shape: HandleShape::Point,
-                        at: r.min,
-                    },
-                    Handle {
-                        id: "tr".into(),
-                        shape: HandleShape::Point,
-                        at: Pt::new(r.max.x, r.min.y),
-                    },
-                    Handle {
-                        id: "br".into(),
-                        shape: HandleShape::Point,
-                        at: r.max,
-                    },
-                    Handle {
-                        id: "bl".into(),
-                        shape: HandleShape::Point,
-                        at: Pt::new(r.min.x, r.max.y),
-                    },
-                ]
-            }));
-            cb.drag = Some(Arc::new(|p, ctx, id, pos| {
-                geometry_drag(p, ctx, id, pos);
-            }));
-            cb.on_change = Some(Arc::new(geometry_on_change));
-            cb.migrate = Some(Arc::new(migrate_geometry));
-        }
-        "builtin.raw.vignette" => {
-            cb.frame_probe = Some(vignette_correction::frame_probe());
-            cb.lens_warp = Some(Arc::new(vignette_correction::lens_warp_parts));
-            cb.identity = Some(Arc::new(vignette_correction::pixels_unchanged));
-            cb.migrate = Some(Arc::new(vignette_correction::migrate));
-        }
-        "builtin.mask.feather" => cb.halo = Some(Arc::new(feather_halo)),
-        ai_mask::SUBJECT => {
-            cb.halo = Some(Arc::new(ai_mask::halo));
-            cb.bake = Some(Arc::new(ai_mask::bake));
-            cb.bake_size = Some(Arc::new(ai_mask::bake_size));
-            cb.identity = Some(Arc::new(ai_mask::unbaked));
-        }
-        "builtin.mask.linear" => {
-            cb.handles = Some(Arc::new(linear_handles));
-            cb.drag = Some(Arc::new(linear_drag));
-        }
-        "builtin.mask.radial" => {
-            cb.handles = Some(Arc::new(radial_handles));
-            cb.drag = Some(Arc::new(radial_drag));
-        }
-        "builtin.mask.brush" => {
-            cb.migrate = Some(Arc::new(migrate_brush));
-            cb.stroke = Some(Arc::new(|p, _, ev| {
-                let mut strokes: Vec<Stroke> = p.get("strokes").unwrap_or_default();
-                let pt = StrokePoint {
-                    at: ev.at,
-                    pressure: ev.pressure,
-                };
-                match ev.phase {
-                    Phase::Begin => strokes.push(Stroke {
-                        points: vec![pt],
-                        radius: p.get("size").unwrap_or(0.03),
-                        hardness: 1.0 - p.get::<f32>("feather").unwrap_or(50.0) / 100.0,
-                        flow: p.get::<f32>("flow").unwrap_or(100.0) / 100.0,
-                        erase: p.get::<usize>("mode") == Some(BRUSH_ERASE),
-                    }),
-                    Phase::Move => {
-                        if let Some(s) = strokes.last_mut() {
-                            s.points.push(pt);
-                        }
-                    }
-                    Phase::End => {}
-                }
-                p.set("strokes", strokes);
-            }));
-        }
-        _ => {}
-    }
+pub fn luau_ml(ctx: &Ctx) -> Option<Arc<dyn prism_luau::Ml>> {
+    let models = ctx.tool_data::<ai_mask::MaskModels>()?;
+    Some(Arc::new(models.clone()))
 }
 
 pub fn tools() -> Vec<ToolDef> {
     packages()
         .into_iter()
         .map(|mut d| {
-            attach_callbacks(&mut d);
+            attach_hooks(&mut d).expect("the built-in tools' hooks load");
             d
         })
         .collect()
@@ -1910,54 +734,11 @@ impl Extension for Builtins {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reference::{Guide, GuideAxis, guide_axis, guide_residual, solve_guide_offsets};
 
-    #[test]
-    fn brush_v1_migrates_erase_and_hardness() {
-        let mut p = Params::default();
-        p.set("erase", ParamValue::Bool(true));
-        p.set("hardness", ParamValue::Float(80.0));
-        let p = migrate_brush(1, p);
-        assert_eq!(p.value("mode"), Some(&ParamValue::Enum(BRUSH_ERASE)));
-        assert_eq!(p.value("feather"), Some(&ParamValue::Float(20.0)));
-        assert!(p.value("erase").is_none() && p.value("hardness").is_none());
-        let kept = migrate_brush(2, p.clone());
-        assert_eq!(kept, p, "v2 params are left alone");
-    }
+    use prism_core::color::Cct;
+    use prism_core::params::ParamKind;
     use prism_core::{Pt, Size};
-
-    #[test]
-    fn v1_light_on_keeps_the_cone_ratio() {
-        use prism_core::color::bradford;
-        let light = Cct {
-            kelvin: 4300.0,
-            tint: -6.0,
-        };
-        let same = v1_light_on(light, Cct::NEUTRAL).unwrap();
-        assert!((same.kelvin - 4300.0).abs() < 1.0 && (same.tint + 6.0).abs() < 0.05);
-        for as_shot in [
-            Cct {
-                kelvin: 3100.0,
-                tint: 4.0,
-            },
-            Cct {
-                kelvin: 5600.0,
-                tint: 12.0,
-            },
-        ] {
-            let v1 = bradford(light.xy(), Cct::NEUTRAL.xy());
-            let v2 = bradford(v1_light_on(light, as_shot).unwrap().xy(), as_shot.xy());
-            let k = v2.0[1][1] / v1.0[1][1];
-            for r in 0..3 {
-                for c in 0..3 {
-                    assert!(
-                        (v2.0[r][c] - k * v1.0[r][c]).abs() < 1e-4,
-                        "{as_shot:?}: {v2:?} vs {k} × {v1:?}"
-                    );
-                }
-            }
-            assert!((k - 1.0).abs() < 0.05, "brightness {k}");
-        }
-    }
 
     #[test]
     fn white_balance_ranges_match_the_as_shot_clamp() {
@@ -2124,8 +905,8 @@ mod tests {
             assert_eq!(float_range(&geometry, Some("geometry"), key), range, "geometry.{key}");
         }
         let radial = builtin("builtin.mask.radial");
-        assert_eq!(float_range(&radial, None, "radius_x"), RADIUS_RANGE);
-        assert_eq!(float_range(&radial, None, "radius_y"), RADIUS_RANGE);
+        assert_eq!(float_range(&radial, None, "radius_x"), crate::reference::RADIUS_RANGE);
+        assert_eq!(float_range(&radial, None, "radius_y"), crate::reference::RADIUS_RANGE);
     }
 
     #[test]

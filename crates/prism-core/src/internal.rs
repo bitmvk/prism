@@ -1,18 +1,11 @@
 use crate::wgsl::assemble::{Bind, Unit};
-use crate::wgsl::{PRELUDE, WORKING};
+use crate::wgsl::{PRELUDE, WORKING, core_module};
 
 fn unit(body: &str, g1: Vec<Bind>, g2: Vec<Bind>) -> Unit {
     let src = format!("{PRELUDE}\n{body}");
     let module =
         crate::wgsl::validate(&src).unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
-    let workgroup = module.entry_points[0].workgroup_size;
-    Unit {
-        src,
-        g1,
-        g2,
-        entry: "main".into(),
-        workgroup,
-    }
+    Unit::core(src, module, g1, g2)
 }
 
 const WORK_OUT: Bind = Bind::StorageTex(WORKING);
@@ -95,8 +88,8 @@ fn sample_source_over_footprint(q: vec2f, fp: vec2f) -> vec4f {{
         let t = q - 0.5;
         let i = vec2i(floor(t));
         let f = t - floor(t);
-        let wx = core_cubic_w(f.x);
-        let wy = core_cubic_w(f.y);
+        let wx = core_internal_cubic_w(f.x);
+        let wy = core_internal_cubic_w(f.y);
         var acc = vec4f(0.0);
         for (var y = 0; y < 4; y++) {{
             var row = vec4f(0.0);
@@ -470,7 +463,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let px = vec2i(id.xy);
-    textureStore(core_out, px, core_blend(textureLoad(core_input, px, 0), textureLoad(tex_result, px, 0), p.opacity, p.blend));
+    textureStore(core_out, px, core_internal_blend(textureLoad(core_input, px, 0), textureLoad(tex_result, px, 0), p.opacity, p.blend));
 }
 "#,
         vec![Bind::Uniform],
@@ -505,7 +498,8 @@ pub fn encode_src() -> String {
         T::Hlg.code(),
     );
     format!(
-        "{PRELUDE}\n{transfer_codes}{}",
+        "{PRELUDE}\n{transfer_codes}{}\n{}",
+        core_module("core/srgb.wgsl").expect("core/srgb.wgsl exists"),
         r#"
 struct E {
     m: mat3x3f,
@@ -525,6 +519,11 @@ struct E {
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
     return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn encode_pq(x: vec3f) -> vec3f {
+    let p = pow(max(x, vec3f(0.0)), vec3f(0.1593017578125));
+    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), vec3f(78.84375));
 }
 
 fn hlg(x: f32) -> f32 {
@@ -548,7 +547,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         case TF_LINEAR: { v = clamp(t, vec3f(0.0), vec3f(1.0)); }
         case TF_GAMMA: { v = pow(clamp(t, vec3f(0.0), vec3f(1.0)), vec3f(1.0 / e.gamma)); }
         case TF_SRGB: { v = core_encode_srgb(clamp(t, vec3f(0.0), vec3f(1.0))); }
-        case TF_PQ: { v = core_encode_pq(clamp(t * e.pq_linear_per_working_one, vec3f(0.0), vec3f(e.pq_peak_linear))); }
+        case TF_PQ: { v = encode_pq(clamp(t * e.pq_linear_per_working_one, vec3f(0.0), vec3f(e.pq_peak_linear))); }
         case TF_HLG: {
             let hlg_sdr_white_scene_light = 0.26496;
             let s = clamp(t * hlg_sdr_white_scene_light, vec3f(0.0), vec3f(1.0));
@@ -556,7 +555,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         }
         default: {
             let c = clamp(t, vec3f(0.0), vec3f(1.0));
-            v = vec3f(core_atlas_row(e.row, c.r).r, core_atlas_row(e.row, c.g).r, core_atlas_row(e.row, c.b).r);
+            v = vec3f(core_internal_atlas_row(e.row, c.r).r, core_internal_atlas_row(e.row, c.g).r, core_internal_atlas_row(e.row, c.b).r);
         }
     }
     var out = vec4f(v, clamp(src.a, 0.0, 1.0));

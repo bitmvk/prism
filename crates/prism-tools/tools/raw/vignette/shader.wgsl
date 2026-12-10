@@ -28,7 +28,7 @@ fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
         gain = 1.0 / (1.0 + r2_one_at_corners * (k.x + r2_one_at_corners * (k.y + r2_one_at_corners * k.z)));
     } else if (k.w == PROBE_MODE_GAIN_GRIDS_IN_DATA) {
         let period = vec2u(u32(core_probe_data(0u)), u32(core_probe_data(1u)));
-        let site = vec2u(ctx.px + core_globals.origin) % period;
+        let site = vec2u(ctx.px + core_origin()) % period;
         gain = grid_gain(site.y * period.x + site.x, ctx.pos / ctx.frame);
     }
     return vec4f(px.r * gain, 0.0, 0.0, 1.0);

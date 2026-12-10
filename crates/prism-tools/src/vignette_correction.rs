@@ -1,13 +1,21 @@
 use prism_core::io::GainMap;
-use prism_core::tool::{CpuImage, Ctx, FrameProbe, LensWarpParts, ProbeCtx, ProbeValue};
-use prism_core::{ParamValue, Params};
-use std::f32::consts::{PI, TAU};
-use std::sync::Arc;
+use prism_core::tool::ProbeValue;
+#[cfg(test)]
+use {
+    prism_core::tool::{CpuImage, Ctx, FrameProbe, LensWarpParts, ProbeCtx},
+    prism_core::{ParamValue, Params},
+    std::f32::consts::{PI, TAU},
+    std::sync::Arc,
+};
 
+#[cfg(test)]
 const PROBE_MODE_NONE: f32 = 0.0;
+#[cfg(test)]
 const PROBE_MODE_RADIAL_K_IN_XYZ: f32 = 1.0;
+#[cfg(test)]
 const PROBE_MODE_GAIN_GRIDS_IN_DATA: f32 = 2.0;
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
     Camera,
@@ -16,6 +24,7 @@ pub enum Source {
     Unavailable,
 }
 
+#[cfg(test)]
 impl std::fmt::Display for Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -33,6 +42,7 @@ impl std::fmt::Display for Source {
     }
 }
 
+#[cfg(test)]
 pub fn source(ctx: &Ctx, mosaic: bool, probe: Option<&ProbeValue>) -> Source {
     if !mosaic {
         return Source::Unavailable;
@@ -52,6 +62,7 @@ pub fn source(ctx: &Ctx, mosaic: bool, probe: Option<&ProbeValue>) -> Source {
     }
 }
 
+#[cfg(test)]
 pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
     if let Some(data) = ctx.shading.as_deref().and_then(encode_gain_map) {
         return ProbeValue {
@@ -66,16 +77,19 @@ pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
     }
 }
 
+#[cfg(test)]
 fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
     let info = ctx.lens.as_deref()?;
     crate::lensfun::profile(info, crate::lensfun::user_profiles(ctx))
         .filter(|p| gains_in_range(p.k_r1_at_photo_corners))
 }
 
+#[cfg(test)]
 fn switch(p: &Params, key: &str) -> bool {
     p.get::<bool>(key).unwrap_or(true)
 }
 
+#[cfg(test)]
 pub(crate) fn frame_probe() -> FrameProbe {
     FrameProbe {
         needed: Arc::new(|p: &Params, ctx: &Ctx| {
@@ -93,6 +107,7 @@ pub(crate) fn frame_probe() -> FrameProbe {
     }
 }
 
+#[cfg(test)]
 pub fn lens_warp_parts(p: &Params) -> LensWarpParts {
     LensWarpParts {
         distortion: switch(p, "distortion"),
@@ -100,10 +115,12 @@ pub fn lens_warp_parts(p: &Params) -> LensWarpParts {
     }
 }
 
+#[cfg(test)]
 pub fn pixels_unchanged(p: &Params) -> bool {
     !switch(p, "vignetting")
 }
 
+#[cfg(test)]
 pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
     let vignetting_only = from < 2;
     if vignetting_only {
@@ -116,6 +133,7 @@ pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
 
 pub const GAIN_RANGE: [f32; 2] = [0.25, 8.0];
 
+#[cfg(test)]
 fn gains_in_range(k: [f32; 3]) -> bool {
     (0..=64).all(|i| {
         let c = falloff_at(k, i as f32 / 64.0);
@@ -168,6 +186,7 @@ pub fn falloff_at(k: [f32; 3], r: f32) -> f32 {
     1.0 + r2 * (k[0] + r2 * (k[1] + r2 * k[2]))
 }
 
+#[cfg(test)]
 fn fit(samples: &[(f32, f32, f32)], terms: usize) -> Option<[f32; 3]> {
     let mut a = [[0.0f64; 3]; 3];
     let mut b = [0.0f64; 3];
@@ -206,6 +225,7 @@ fn fit(samples: &[(f32, f32, f32)], terms: usize) -> Option<[f32; 3]> {
     k.iter().all(|v| v.is_finite()).then_some(k)
 }
 
+#[cfg(test)]
 fn only_brightens_towards_edges_by_at_most_1_over_floor(k: [f32; 3], floor: f32) -> bool {
     let mut prev = 1.0f32 + 1e-3;
     (0..=20).all(|i| {
@@ -216,8 +236,10 @@ fn only_brightens_towards_edges_by_at_most_1_over_floor(k: [f32; 3], floor: f32)
     })
 }
 
+#[cfg(test)]
 const MAX_ESTIMATE_GAIN_1_EV: f32 = 2.0;
 
+#[cfg(test)]
 pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     let (w, h) = (img.size.w as usize, img.size.h as usize);
     if w < 16 || h < 16 || img.data.len() < w * h {
@@ -342,6 +364,7 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     Some(k)
 }
 
+#[cfg(test)]
 fn median(v: &mut [f32]) -> f32 {
     v.sort_by(f32::total_cmp);
     let n = v.len();

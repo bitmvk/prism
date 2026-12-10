@@ -1,14 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["crates/prism-lint", "crates/prism-core", "crates/prism-tools", "crates/prism-ml", "crates/prism-editor", "crates/prism-android", "crates/prism-jxl"]
+members = ["crates/prism-lint", "crates/prism-core", "crates/prism-tools", "crates/prism-ml", "crates/prism-editor", "crates/prism-android", "crates/prism-jxl", "crates/prism-luau"]
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.10.144+settings"
+version = "0.10.147+arm64-fix"
 
 [workspace.dependencies]
-wgpu = "=30.0.1"
+wgpu = { version = "=30.0.1", features = ["naga-ir"] }
 naga = { version = "=30.0.1", features = ["wgsl-in"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "exr"] }
 half = { version = "2", features = ["bytemuck"] }

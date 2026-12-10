@@ -2,7 +2,8 @@ use crate::util::LockExt;
 use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
-    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceRef, StackEntry,
+    Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, RawBlock, SourceId, SourceRef,
+    StackEntry,
 };
 use crate::exec::{
     CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, RangeInput, Region, Stop,
@@ -10,8 +11,8 @@ use crate::exec::{
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
-    GpuContext, GpuError, Img, PipelineCache, Res, bind_group, read_texture, read_texture_raw,
-    storage, uniform,
+    GpuContext, GpuError, GpuSuspect, Img, InFlight, PipelineCache, Res, bind_group,
+    read_texture, read_texture_raw, storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, LensWarp, SourceImage, SourceIo, SourcePixels};
 use crate::params::{BlobRef, ParamValue, Params};
@@ -26,7 +27,7 @@ use crate::wgsl::assemble::Unit;
 use crate::wgsl::{
     ATLAS_WIDTH, BlobLookup, LUT_SIZE, Resources, SerializeCtx, ShaderError, serialize_params,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -60,6 +61,32 @@ pub type Result<T> = std::result::Result<T, EngineError>;
 pub enum Issue {
     Error { at: Option<InstanceId>, msg: String },
     Advisory { at: InstanceId, msg: String },
+}
+
+/// Why the engine leaves an instance out of every render ([`Engine::skipped`]). The instance
+/// stays in the record untouched, so saving keeps it, and it runs again once its tool is
+/// back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// No tool with its id is loaded (never installed, or its source was removed).
+    Missing,
+    /// It was saved with a newer version of its tool (`saved`) than the one loaded
+    /// (`loaded`), whose params it may not read (e.g. after a Revert).
+    Newer { saved: u32, loaded: u32 },
+    /// The GPU was lost while it ran ([`Engine::gpu_loss_suspects`]), and the app skips it
+    /// until the user retries it ([`Engine::set_gpu_skips`]).
+    GpuLost,
+    /// Its tool's `migrate` failed when the record was upgraded ([`Engine::upgrade`]), so its
+    /// params are still the older version's, which the tool can't read.
+    MigrateFailed,
+}
+
+/// An instance the engine skips, and why ([`Engine::skipped`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Skipped {
+    pub at: InstanceId,
+    pub tool: ToolId,
+    pub why: Skip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -231,6 +258,13 @@ const RANGE_MASK_BUDGET: u64 = 128 << 20;
 type CachedFrame = (Img, [f32; 2], [i32; 2]);
 
 #[derive(Clone, Copy)]
+struct Probe {
+    key: u64,
+    stat_key: u64,
+    needed: bool,
+}
+
+#[derive(Clone, Copy)]
 enum ProbeMode {
     Compute,
     Lookup(InstanceId),
@@ -281,6 +315,13 @@ pub struct Engine {
     encoders: Mutex<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
     zero_tex: Img,
     pub(crate) tool_data: Mutex<ToolData>,
+    /// The dispatches the GPU hasn't finished, for [`Self::gpu_loss_suspects`].
+    pub(crate) in_flight: Arc<InFlight>,
+    /// Instances render skips because the GPU was lost while they ran ([`Skip::GpuLost`]),
+    /// by photo.
+    gpu_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
+    /// Instances whose `migrate` failed ([`Skip::MigrateFailed`]), by photo.
+    migrate_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
 }
 
 struct Lookup<'a>(&'a EditRecord);
@@ -400,6 +441,9 @@ impl Engine {
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
             zero_tex,
             tool_data: Mutex::default(),
+            in_flight: Arc::default(),
+            gpu_skips: Mutex::default(),
+            migrate_skips: Mutex::default(),
         }
     }
 
@@ -409,6 +453,87 @@ impl Engine {
 
     pub fn gpu(&self) -> &GpuContext {
         &self.gpu
+    }
+
+    pub fn with_registry(&self, registry: Registry) -> Engine {
+        let eng = Engine::new(self.gpu.clone(), registry);
+        *eng.sources.lock_ok() = self.sources.lock_ok().clone();
+        *eng.binned_sources.lock_ok() = self.binned_sources.lock_ok().clone();
+        eng.set_max_tile(self.max_tile());
+        eng.set_max_megapixels(self.max_megapixels());
+        eng.set_cache_budget(self.cache_budget());
+        eng.set_upload_budget(self.upload_budget());
+        eng.proxy_enabled
+            .store(self.proxy_enabled(), Ordering::Relaxed);
+        *eng.tool_data.lock_ok() = self.tool_data();
+        *eng.migrate_skips.lock_ok() = self.migrate_skips.lock_ok().clone();
+        eng
+    }
+
+    pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
+        self.tool_skip(inst).or_else(|| {
+            let key = (rec.source.id.clone(), inst.id);
+            if self.gpu_skips.lock_ok().contains(&key) {
+                Some(Skip::GpuLost)
+            } else {
+                self.migrate_failed(rec, inst).then_some(Skip::MigrateFailed)
+            }
+        })
+    }
+
+    fn migrate_failed(&self, rec: &EditRecord, inst: &Instance) -> bool {
+        (self.migrate_skips.lock_ok()).contains(&(rec.source.id.clone(), inst.id))
+    }
+
+    fn tool_skip(&self, inst: &Instance) -> Option<Skip> {
+        match self.registry.tool(&inst.tool) {
+            None => Some(Skip::Missing),
+            Some(d) if inst.tool_version > d.version => Some(Skip::Newer {
+                saved: inst.tool_version,
+                loaded: d.version,
+            }),
+            Some(_) => None,
+        }
+    }
+
+    pub fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {
+        let demosaic = rec.raw.as_ref().map(|r| r.demosaic.id);
+        (rec.instances().into_iter())
+            .filter(|i| Some(i.id) != demosaic)
+            .filter_map(|i| {
+                Some(Skipped {
+                    at: i.id,
+                    tool: i.tool.clone(),
+                    why: self.skip_of(rec, i)?,
+                })
+            })
+            .collect()
+    }
+
+    fn runnable<'a>(&self, rec: &'a EditRecord) -> std::borrow::Cow<'a, EditRecord> {
+        if self.skipped(rec).is_empty() {
+            return std::borrow::Cow::Borrowed(rec);
+        }
+        fn keep(entries: &mut Vec<StackEntry>, runs: &dyn Fn(&Instance) -> bool) {
+            entries.retain(|e| match e {
+                StackEntry::Tool(i) => runs(i),
+                StackEntry::Masked(_) => true,
+            });
+            for e in entries {
+                if let StackEntry::Masked(m) = e {
+                    m.mask.layers.retain(|l| runs(&l.source));
+                    m.mask.modifiers.retain(|i| runs(i));
+                    keep(&mut m.entries, runs);
+                }
+            }
+        }
+        let runs = |i: &Instance| self.skip_of(rec, i).is_none();
+        let mut out = rec.clone();
+        if let Some(raw) = &mut out.raw {
+            raw.tools.retain(|i| runs(i));
+        }
+        keep(&mut out.stack, &runs);
+        std::borrow::Cow::Owned(out)
     }
 
     pub fn embedded_preview(src: &dyn SourceIo) -> Result<Option<(Size, Vec<u8>)>> {
@@ -618,16 +743,26 @@ impl Engine {
 
     pub fn upgrade(&self, rec: &mut EditRecord) {
         rec.format_version = rec.format_version.max(crate::edit::FORMAT_VERSION);
+        let mut failed = Vec::new();
         for inst in rec.instances_mut() {
             if let Some(def) = self.registry.tool(&inst.tool)
                 && inst.tool_version < def.version
             {
                 if let Some(m) = &def.callbacks.migrate {
-                    inst.params = m(inst.tool_version, std::mem::take(&mut inst.params));
+                    match m(inst.tool_version, inst.params.clone()) {
+                        Ok(p) => inst.params = p,
+                        Err(_) => {
+                            failed.push(inst.id);
+                            continue;
+                        }
+                    }
                 }
                 inst.tool_version = def.version;
             }
         }
+        let mut skips = self.migrate_skips.lock_ok();
+        skips.retain(|(src, _)| *src != rec.source.id);
+        skips.extend(failed.into_iter().map(|id| (rec.source.id.clone(), id)));
     }
 
     pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {
@@ -679,16 +814,11 @@ impl Engine {
     fn validate_with(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Vec<Issue> {
         let mut issues = Vec::new();
         let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
+        // An instance render skips ([`Skip`]) is not checked: it stays as it was saved.
         let check = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
-            let Some(def) = self.registry.tool_arc(&inst.tool) else {
-                issues.push(err(Some(inst.id), format!("unknown tool `{}`", inst.tool)));
+            let def = self.registry.tool_arc(&inst.tool)?;
+            if inst.tool_version > def.version || self.migrate_failed(rec, inst) {
                 return None;
-            };
-            if inst.tool_version > def.version {
-                issues.push(err(
-                    Some(inst.id),
-                    format!("saved with newer `{}` v{}", inst.tool, inst.tool_version),
-                ));
             }
             for (k, v) in &inst.params.0 {
                 match def.params.iter().find(|p| &p.key == k) {
@@ -703,6 +833,24 @@ impl Engine {
             Some(def)
         };
         if let Some(raw) = &rec.raw {
+            // Nothing develops without the demosaic, so it can't be skipped.
+            match self.tool_skip(&raw.demosaic) {
+                Some(Skip::Missing) => issues.push(err(
+                    Some(raw.demosaic.id),
+                    format!("unknown tool `{}`", raw.demosaic.tool),
+                )),
+                Some(Skip::Newer { saved, .. }) => issues.push(err(
+                    Some(raw.demosaic.id),
+                    format!("saved with newer `{}` v{saved}", raw.demosaic.tool),
+                )),
+                Some(Skip::GpuLost | Skip::MigrateFailed) | None => {}
+            }
+            if self.migrate_failed(rec, &raw.demosaic) {
+                issues.push(err(
+                    Some(raw.demosaic.id),
+                    format!("`{}` can't read this edit's settings", raw.demosaic.tool),
+                ));
+            }
             if let Some(d) = check(&raw.demosaic, &mut issues) {
                 let cfa = src.and_then(|s| match &s.pixels {
                     SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
@@ -758,9 +906,7 @@ impl Engine {
                                 format!("`{}` needs mosaic input; put it in the raw block", d.id),
                             ));
                         }
-                        if d.output == ToolOutput::Mask
-                            || matches!(d.kind, ToolKind::MaskModifier(_))
-                        {
+                        if d.output == ToolOutput::Mask {
                             issues.push(err(
                                 inst.id,
                                 format!("`{}` is a mask tool; use it inside a mask", d.id),
@@ -797,8 +943,7 @@ impl Engine {
                     StackEntry::Masked(ms) => {
                         for l in &ms.mask.layers {
                             if let Some(d) = check(&l.source, issues)
-                                && (d.output != ToolOutput::Mask
-                                    || matches!(d.kind, ToolKind::MaskModifier(_)))
+                                && (d.output != ToolOutput::Mask || d.input == InputKind::Mask)
                             {
                                 issues.push(err(
                                     l.source.id,
@@ -808,7 +953,7 @@ impl Engine {
                         }
                         for m in &ms.mask.modifiers {
                             if let Some(d) = check(m, issues)
-                                && !matches!(d.kind, ToolKind::MaskModifier(_))
+                                && d.input != InputKind::Mask
                             {
                                 issues
                                     .push(err(m.id, format!("`{}` is not a mask modifier", d.id)));
@@ -1123,7 +1268,7 @@ impl Engine {
         CoreRes {
             atlas,
             lut: lut_tex.create_view(&Default::default()),
-            data: storage(&self.gpu, bytemuck::cast_slice(&data), false),
+            data: storage(&self.gpu, bytemuck::cast_slice(&data)),
             no_probe_data: Img::upload(
                 &self.gpu,
                 Size::new(1, 1),
@@ -1339,30 +1484,32 @@ impl Engine {
         prefix: &[StackEntry],
         frame: Frame,
     ) -> Result<()> {
+        if matches!(walk.mode, ProbeMode::Lookup(id) if id != inst.id) {
+            return Ok(());
+        }
+        let warp = (!sees_captured_frame(def))
+            .then(|| self.lens_warp(input_rec, src))
+            .flatten();
+        let ctx = Self::ctx_for_src(src, walk.probe_scale, frame, walk.tool_data.clone(), warp.as_ref());
         let key = Self::probe_input_key(src, input_rec, prefix, walk.tool_data.generation());
-        let stat_key = mix(key, hash_of(&inst.params));
+        let needed = (fp.needed)(&inst.params, &ctx);
+        let stat_key = Self::probe_stat_key(key, def, &inst.params, needed);
         let value = match walk.mode {
-            ProbeMode::Lookup(id) if id != inst.id => return Ok(()),
             ProbeMode::Lookup(_) => match self.probe_stats.lock_ok().get(&stat_key) {
                 Some(v) => v,
                 None => return Ok(()),
             },
             ProbeMode::Compute => {
-                let warp = (!sees_captured_frame(def))
-                    .then(|| self.lens_warp(input_rec, src))
-                    .flatten();
-                let ctx = Self::ctx_for_src(
-                    src,
-                    walk.probe_scale,
-                    frame,
-                    walk.tool_data.clone(),
-                    warp.as_ref(),
-                );
-                self.run_probe(fp, inst, def, input_rec, src, prefix, walk.probe_scale, ctx)?
+                let probe = Probe { key, stat_key, needed };
+                self.run_probe(fp, inst, def, input_rec, src, prefix, walk.probe_scale, ctx, probe)?
             }
         };
         walk.probes.insert(inst.id, PlannedProbe::new(value));
         Ok(())
+    }
+
+    fn probe_stat_key(key: u64, def: &ToolDef, params: &Params, needed: bool) -> u64 {
+        mix(key, mix(def.probe_key(params), needed as u64))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1376,13 +1523,13 @@ impl Engine {
         prefix: &[StackEntry],
         probe_scale: f32,
         ctx: Ctx,
+        probe: Probe,
     ) -> Result<Arc<ProbeValue>> {
-        let key = Self::probe_input_key(src, input_rec, prefix, ctx.data.generation());
-        let stat_key = mix(key, hash_of(&inst.params));
+        let Probe { key, stat_key, needed } = probe;
         if let Some(v) = self.probe_stats.lock_ok().get(&stat_key) {
             return Ok(v);
         }
-        let input = if (fp.needed)(&inst.params, &ctx) {
+        let input = if needed {
             (*self.probe_input(input_rec, src, prefix, probe_scale, key, &ctx.data)?).clone()
         } else {
             CpuImage {
@@ -1658,6 +1805,24 @@ impl Engine {
         self.gpu.is_lost()
     }
 
+    pub fn gpu_loss_suspects(&self) -> Vec<GpuSuspect> {
+        self.in_flight.suspects()
+    }
+
+    pub fn set_gpu_skips(&self, skips: impl IntoIterator<Item = (SourceId, InstanceId)>) {
+        *self.gpu_skips.lock_ok() = skips.into_iter().collect();
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn debug_hang(&self, suspects: Vec<GpuSuspect>) {
+        self.in_flight.hang(suspects);
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn set_loop_budget(&self, on: bool) {
+        self.pipelines.set_budget(on);
+    }
+
     fn out_region(&self, plan: &Plan, long: f32, req: RenderRequest) -> Region {
         match req.roi {
             None => {
@@ -1710,6 +1875,8 @@ impl Engine {
     }
 
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         let plan = self.plan_for(rec, &src, req.scale, self.tool_data())?;
         let long = src.size.long_edge() as f32;
@@ -1735,6 +1902,8 @@ impl Engine {
         caching: bool,
         sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
     ) -> Result<RenderStats> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, caching)?;
@@ -1828,6 +1997,8 @@ impl Engine {
         stale: &(dyn Fn() -> bool + Sync),
         live: Option<InstanceId>,
     ) -> Result<(wgpu::Texture, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, true)?;
@@ -1873,6 +2044,8 @@ impl Engine {
         req: RenderRequest,
         caching: bool,
     ) -> Result<(Pixels, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
             let mut ex = self.executor_with(rec, src, req, None, caching)?;
@@ -1915,6 +2088,8 @@ impl Engine {
         rec: &EditRecord,
         req: RenderRequest,
     ) -> Result<(Size, RenderedPixels, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let depth = rec.output.bit_depth;
         let format = encode_format(depth);
         let (src, req) = self.resolve_render_source(rec, req)?;
@@ -1979,6 +2154,8 @@ impl Engine {
         caching: bool,
         convert: impl Fn([f32; 4]) -> [u8; N],
     ) -> Result<(Size, Vec<u8>, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.render_cpu_bytes_from(rec, src, req, caching, convert)
     }
@@ -2047,6 +2224,8 @@ impl Engine {
         request: RenderRequest,
         caching: bool,
     ) -> Result<(Size, Vec<f32>, RenderStats)> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         if mask_index(&rec.stack, stack_id).is_none() {
             return Err(EngineError::UnknownInstance(stack_id));
         }
@@ -2124,6 +2303,8 @@ impl Engine {
         out: &mut dyn std::io::Write,
         fmt: ExportFormat,
     ) -> Result<()> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         use image::ImageEncoder;
         let icc = (!matches!(rec.output.space.transfer, TransferFn::Pq | TransferFn::Hlg))
             .then(|| crate::icc::write(&rec.output.space));
@@ -2197,6 +2378,8 @@ impl Engine {
         size: ExportSize,
         sharpening: Option<Sharpening>,
     ) -> Result<ExportImage> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let result = self
             .export_source(rec)
             .and_then(|src| self.export_image_from(rec, src, depth, size, sharpening));
@@ -2268,6 +2451,8 @@ impl Engine {
     }
 
     pub fn export_jpeg_bytes(&self, rec: &EditRecord, quality: u8) -> Result<Vec<u8>> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let result = (|| {
             use image::ImageEncoder;
             let src = self.export_source(rec)?;
@@ -2299,6 +2484,8 @@ impl Engine {
     }
 
     pub fn probe(&self, rec: &EditRecord, at: ProbePoint, pos: Pt) -> Result<Sample> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let long = self.source(rec)?.size.long_edge() as f32;
         let (size, data, origin) = match at {
             ProbePoint::Final => {
@@ -2338,6 +2525,8 @@ impl Engine {
     }
 
     pub fn histogram(&self, rec: &EditRecord, at: ProbePoint, scale: f32) -> Result<Histogram> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let data = match at {
             ProbePoint::Final => self.render_pixels(rec, RenderRequest::full(scale))?.0.data,
             ProbePoint::Before(id) => self.read_working(rec, scale, Some(Stop::Before(id)))?.1,
@@ -2361,12 +2550,19 @@ impl Engine {
     }
 
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
-        let blobs = self.bake(rec, inst)?;
+        let blobs = self.bake(rec, inst, Arc::default())?;
         rec.set_baked(inst, blobs);
         Ok(())
     }
 
-    pub fn bake(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<(String, Blob)>> {
+    pub fn bake(
+        &self,
+        rec: &EditRecord,
+        inst: InstanceId,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<(String, Blob)>> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = self.def(target)?;
         let Some(bake) = def.callbacks.bake.clone() else {
@@ -2379,9 +2575,13 @@ impl Engine {
             Some(ms) => Stop::Before(ms),
             None => Stop::Before(inst),
         };
-        let want =
-            (def.callbacks.bake_size.as_ref()).map(|f| f(&target.params, &self.tool_data()).max(1));
-        let long = self.source(rec)?.size.long_edge() as f32;
+        let src = self.source(rec)?;
+        let whole_source_at_scale_1 =
+            Self::ctx_for_src(&src, 1.0, source_frame(src.size), self.tool_data(), None);
+        let want = (def.callbacks.bake_size.as_ref())
+            .map(|f| f(&target.params, &whole_source_at_scale_1).max(1));
+        let long = src.size.long_edge() as f32;
+        drop(src);
         const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
         let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
         let (frm, ex) = loop {
@@ -2413,6 +2613,7 @@ impl Engine {
             working: rec.working,
             ctx,
             params: target.params.clone(),
+            cancel,
         }))
         .map_err(EngineError::Other)
     }
@@ -2421,6 +2622,11 @@ impl Engine {
         if mask_index(&rec.stack, stack).is_none() {
             return Err(EngineError::UnknownInstance(stack));
         }
+        let def = self
+            .registry
+            .tool(&crate::tool::ToolId::new(BITMAP_MASK))
+            .ok_or_else(|| EngineError::UnknownTool(BITMAP_MASK.into()))?
+            .clone();
         let mut upto = rec.clone();
         upto.stack = through_mask(&rec.stack, stack);
         let (size, data, _) =
@@ -2431,11 +2637,6 @@ impl Engine {
             channels: 1,
             data: BlobData::u8_from(&data),
         });
-        let def = self
-            .registry
-            .tool(&crate::tool::ToolId::new(BITMAP_MASK))
-            .unwrap()
-            .clone();
         let mut source = rec.instance(&def);
         source.params.set("bitmap", ParamValue::Blob(Some(r)));
         let ms = rec.find_mask_stack_mut(stack).unwrap();
@@ -2495,6 +2696,8 @@ impl Engine {
     }
 
     pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = self.def(i)?;
         let Some(hf) = &def.callbacks.handles else {
@@ -2524,6 +2727,8 @@ impl Engine {
     }
 
     pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let src = self.source(rec)?;
         let plan = self.plan_for(rec, &src, 1.0, self.tool_data())?;
         let after = self.geometry_after(rec, &src, inst, &plan)?;
@@ -2537,6 +2742,8 @@ impl Engine {
     }
 
     pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
+        let (from, to) = (self.runnable(from), self.runnable(to));
+        let (from, to) = (&*from, &*to);
         if from.source != to.source {
             return Ok(None);
         }
@@ -2623,6 +2830,8 @@ impl Engine {
         rec: &EditRecord,
         inst: InstanceId,
     ) -> Result<Option<Arc<ProbeValue>>> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let full = self.source(rec)?;
         let binned = self
             .binned_sources
@@ -2660,6 +2869,8 @@ impl Engine {
     }
 
     pub fn tool_ctx(&self, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
+        let rec = self.runnable(rec);
+        let rec = &*rec;
         let src = self.source(rec)?;
         let data = self.tool_data();
         let frame = self
@@ -3032,7 +3243,7 @@ mod tests {
     use crate::color::Primaries;
     use crate::edit::SourceId;
     use crate::io::SourcePixels;
-    use crate::tool::{Callbacks, FilterGraph, Icon, Pass, Placement, TexDecl, TexFormat, TexRef};
+    use crate::tool::{Callbacks, FilterGraph, Icon, Pass, Placement, TexDecl, TexFormat};
 
     fn probe_tool() -> ToolDef {
         ToolDef {
@@ -3049,12 +3260,18 @@ mod tests {
             identity_at_default: false,
             option_icons: Default::default(),
             icon_from: None,
+            loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            luau: None,
+            bake: None,
+            bake_params: None,
+            probe_params: None,
+            pick: None,
             params: vec![],
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {
                     name: "add_probe".into(),
                     wgsl: "@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) { let dims = textureDimensions(core_out); if (id.x >= dims.x || id.y >= dims.y) { return; } let px = textureLoad(core_input, vec2i(id.xy), 0); textureStore(core_out, vec2i(id.xy), vec4f(px.rgb + vec3f(core_probe().x), px.a)); }".into(),
-                    reads: vec![TexRef::Input],
+                    reads: vec![],
                     writes: TexDecl {
                         name: "out".into(),
                         scale: 1.0,

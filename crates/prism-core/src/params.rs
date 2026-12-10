@@ -14,13 +14,13 @@ pub enum Unit {
     SourcePixels,
 }
 
+/// One parameter of a tool's schema (`[[params]]` in `tool.toml`; unknown keys are refused).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ParamSpec {
     pub key: String,
     pub label: String,
     pub kind: ParamKind,
-    #[serde(default)]
-    pub group: Option<String>,
     #[serde(default)]
     pub hidden: bool,
     #[serde(default = "yes")]
@@ -194,48 +194,6 @@ impl ColorRamp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PathPoint {
-    pub at: Pt,
-    pub handle_in: Pt,
-    pub handle_out: Pt,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct BezierPath {
-    pub closed: bool,
-    pub points: Vec<PathPoint>,
-}
-
-impl BezierPath {
-    pub fn flatten(&self) -> Vec<Pt> {
-        const SEGMENTS_PER_CURVE: usize = 16;
-        let n = self.points.len();
-        let segs = if self.closed { n } else { n.saturating_sub(1) };
-        let mut out = Vec::new();
-        for i in 0..segs {
-            let (a, b) = (self.points[i], self.points[(i + 1) % n]);
-            let p1 = Pt::new(a.at.x + a.handle_out.x, a.at.y + a.handle_out.y);
-            let p2 = Pt::new(b.at.x + b.handle_in.x, b.at.y + b.handle_in.y);
-            for k in 0..SEGMENTS_PER_CURVE {
-                let t = k as f32 / SEGMENTS_PER_CURVE as f32;
-                let u = 1.0 - t;
-                let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-                out.push(Pt::new(
-                    w[0] * a.at.x + w[1] * p1.x + w[2] * p2.x + w[3] * b.at.x,
-                    w[0] * a.at.y + w[1] * p1.y + w[2] * p2.y + w[3] * b.at.y,
-                ));
-            }
-        }
-        if !self.closed
-            && let Some(last) = self.points.last()
-        {
-            out.push(last.at);
-        }
-        out
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StrokePoint {
     pub at: Pt,
     pub pressure: f32,
@@ -253,15 +211,83 @@ pub struct Stroke {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct BlobRef(pub String);
 
+/// One option of an enum param: `"As Shot"` or `{ key = "as_shot", label = "As Shot" }` in
+/// `tool.toml`. The key is the option's stable id (what Luau hooks see), so the label can be
+/// reworded without breaking scripts; it defaults to the label in snake_case
+/// ([`EnumOption::key_of`]). Saved edits store the option's index, not its key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "OptionManifest")]
+pub struct EnumOption {
+    pub key: String,
+    pub label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum OptionManifest {
+    Label(String),
+    Keyed {
+        #[serde(default)]
+        key: Option<String>,
+        label: String,
+    },
+}
+
+impl From<OptionManifest> for EnumOption {
+    fn from(m: OptionManifest) -> Self {
+        match m {
+            OptionManifest::Label(label) | OptionManifest::Keyed { key: None, label } => {
+                Self::new(&label)
+            }
+            OptionManifest::Keyed {
+                key: Some(key),
+                label,
+            } => Self { key, label },
+        }
+    }
+}
+
+impl EnumOption {
+    /// An option keyed by its label in snake_case.
+    pub fn new(label: &str) -> Self {
+        Self {
+            key: Self::key_of(label),
+            label: label.to_string(),
+        }
+    }
+
+    /// `label` in snake_case: ASCII letters and digits lowercased, every other run of
+    /// characters one `_`, none at either end (`"As Shot"` → `as_shot`, `"4:5"` → `4_5`,
+    /// `"90°"` → `90`). Empty when the label has no ASCII letter or digit.
+    pub fn key_of(label: &str) -> String {
+        let mut key = String::with_capacity(label.len());
+        for c in label.chars() {
+            if c.is_ascii_alphanumeric() {
+                key.push(c.to_ascii_lowercase());
+            } else if !key.is_empty() && !key.ends_with('_') {
+                key.push('_');
+            }
+        }
+        while key.ends_with('_') {
+            key.pop();
+        }
+        key
+    }
+}
+
+impl From<&str> for EnumOption {
+    fn from(label: &str) -> Self {
+        Self::new(label)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ParamKind {
     Float {
         default: f32,
         min: f32,
         max: f32,
-        #[serde(default)]
-        soft: Option<(f32, f32)>,
         #[serde(default)]
         unit: Unit,
     },
@@ -274,16 +300,18 @@ pub enum ParamKind {
         default: bool,
     },
     Enum {
+        /// Index of the default option.
         default: usize,
-        options: Vec<String>,
+        options: Vec<EnumOption>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         icons: Vec<String>,
     },
-    Angle {
-        default: f32,
-    },
     Range {
         default: RangeVal,
+        /// Offer the eyedropper: picking a spot on the photo centres the range on its
+        /// perceptual luminance.
+        #[serde(default)]
+        picker: bool,
     },
     Color {
         default: [f32; 3],
@@ -314,7 +342,6 @@ pub enum ParamKind {
     Rect {
         default: Rect,
     },
-    Path,
     Strokes,
     Lut3d,
     Blob,
@@ -347,7 +374,6 @@ pub enum ParamValue {
     Matrix3(Mat3),
     Point(Pt),
     Rect(Rect),
-    Path(BezierPath),
     Strokes(Vec<Stroke>),
     Lut3d(Option<BlobRef>),
     Blob(Option<BlobRef>),
@@ -382,8 +408,7 @@ impl ParamKind {
             K::Int { default, .. } => V::Int(*default),
             K::Bool { default } => V::Bool(*default),
             K::Enum { default, .. } => V::Enum(*default),
-            K::Angle { default } => V::Float(*default),
-            K::Range { default } => V::Range(*default),
+            K::Range { default, .. } => V::Range(*default),
             K::Color { default, .. } => V::Color(*default),
             K::Wheel { default } => V::Wheel(*default),
             K::Curve { default, .. } => V::Curve(default.clone()),
@@ -391,7 +416,6 @@ impl ParamKind {
             K::Matrix3 { default } => V::Matrix3(*default),
             K::Point { default } => V::Point(*default),
             K::Rect { default } => V::Rect(*default),
-            K::Path => V::Path(BezierPath::default()),
             K::Strokes => V::Strokes(Vec::new()),
             K::Lut3d => V::Lut3d(None),
             K::Blob => V::Blob(None),
@@ -410,7 +434,7 @@ impl ParamKind {
         use ParamKind as K;
         use ParamValue as V;
         match (self, v) {
-            (K::Float { .. } | K::Angle { .. }, V::Float(_))
+            (K::Float { .. }, V::Float(_))
             | (K::Int { .. }, V::Int(_))
             | (K::Bool { .. }, V::Bool(_))
             | (K::Range { .. }, V::Range(_))
@@ -421,7 +445,6 @@ impl ParamKind {
             | (K::Matrix3 { .. }, V::Matrix3(_))
             | (K::Point { .. }, V::Point(_))
             | (K::Rect { .. }, V::Rect(_))
-            | (K::Path, V::Path(_))
             | (K::Strokes, V::Strokes(_))
             | (K::Lut3d, V::Lut3d(_))
             | (K::Blob, V::Blob(_))
@@ -506,7 +529,6 @@ param_conv!(ColorRamp, Gradient => Gradient);
 param_conv!(Mat3, Matrix3 => Matrix3);
 param_conv!(Pt, Point => Point);
 param_conv!(Rect, Rect => Rect);
-param_conv!(BezierPath, Path => Path);
 param_conv!(Vec<Stroke>, Strokes => Strokes);
 param_conv!(Option<BlobRef>, Blob | Lut3d => Blob);
 param_conv!(Vec<ParamValue>, List => List);
@@ -620,14 +642,6 @@ fn floats_are_finite(v: &ParamValue) -> bool {
         V::Rect(r) => {
             r.min.x.is_finite() && r.min.y.is_finite() && r.max.x.is_finite() && r.max.y.is_finite()
         }
-        V::Path(p) => p.points.iter().all(|p| {
-            p.at.x.is_finite()
-                && p.at.y.is_finite()
-                && p.handle_in.x.is_finite()
-                && p.handle_in.y.is_finite()
-                && p.handle_out.x.is_finite()
-                && p.handle_out.y.is_finite()
-        }),
         V::Strokes(strokes) => strokes.iter().all(|s| {
             s.radius.is_finite()
                 && s.hardness.is_finite()
@@ -690,7 +704,6 @@ pub(crate) fn check_value(kind: &ParamKind, v: &ParamValue, path: &str) -> Resul
     };
     match (kind, v) {
         (K::Float { min, max, .. }, V::Float(x)) => range(*x, *min, *max),
-        (K::Angle { .. }, V::Float(x)) => range(*x, f32::MIN, f32::MAX),
         (K::Int { min, max, .. }, V::Int(x)) => {
             if *x < *min || *x > *max {
                 Err(ParamError::OutOfRange {

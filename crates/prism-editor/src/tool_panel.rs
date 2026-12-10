@@ -2,7 +2,7 @@ use super::*;
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
-pub(crate) type RowsKey = (PanelView, u32, u64);
+pub(crate) type RowsKey = (PanelView, u32, u64, u64);
 
 pub(crate) type CachedPrefixSig = ((u64, u64, InstanceId, Option<Place>, ToolId), u64);
 
@@ -274,7 +274,7 @@ impl Ctl<'_> {
                 if matches!(path.last(), Some(Seg::Key(k)) if k == "aspect")
                     && let (ParamKind::Enum { options, .. }, ParamValue::Enum(i)) = (kind, value)
                 {
-                    Some((path.clone(), options.clone(), *i))
+                    Some((path.clone(), labels(options), *i))
                 } else {
                     None
                 }
@@ -283,7 +283,7 @@ impl Ctl<'_> {
                 if matches!(path.last(), Some(Seg::Key(k)) if k == "orientation")
                     && let (ParamKind::Enum { options, .. }, ParamValue::Enum(i)) = (kind, value)
                 {
-                    Some((path.clone(), options.clone(), *i))
+                    Some((path.clone(), labels(options), *i))
                 } else {
                     None
                 }
@@ -349,19 +349,7 @@ impl Ctl<'_> {
                 0.0,
                 *unit,
                 self.width,
-                self.neutral_eyedropper(&path),
-                self.track_h,
-            ),
-            (K::Angle { default }, V::Float(x)) => widgets::slider(
-                id,
-                &path,
-                label,
-                *x,
-                *default,
-                (-180.0, 180.0),
-                0.0,
-                Unit::Degrees,
-                self.width,
+                self.eyedropper(label, kind, &path, eyedropper::Size::Label),
                 self.track_h,
             ),
             (K::Int { default, min, max }, V::Int(x)) => widgets::slider(
@@ -393,7 +381,7 @@ impl Ctl<'_> {
                         let p = path.clone();
                         let key = format!("{}-{n}", param_key(id, &path));
                         let icon_id = option_icon_id(tool.as_deref().unwrap_or(""), file);
-                        icon_segment_button(self.state, key, &icon_id, o, n == *i).on_press(
+                        icon_segment_button(self.state, key, &icon_id, &o.label, n == *i).on_press(
                             move |s: &mut State| set_param(s, id, &p, n as f32, Quality::Final),
                         )
                     })
@@ -401,7 +389,8 @@ impl Ctl<'_> {
                 segmented_control(buttons)
             }
             (K::Enum { options, .. }, V::Enum(i)) => {
-                let compact_bar = options.len() <= 4 && options.iter().all(|o| o.len() <= 12);
+                let compact_bar =
+                    options.len() <= 4 && options.iter().all(|o| o.label.len() <= 12);
                 let control = if compact_bar {
                     let buttons = options
                         .iter()
@@ -409,7 +398,7 @@ impl Ctl<'_> {
                         .map(|(n, o)| {
                             let (id, p) = (self.id, path.clone());
                             let key = format!("{}-{n}", param_key(self.id, &path));
-                            segment_button(key, o, n == *i).on_press(move |s: &mut State| {
+                            segment_button(key, &o.label, n == *i).on_press(move |s: &mut State| {
                                 set_param(s, id, &p, n as f32, Quality::Final)
                             })
                         })
@@ -420,7 +409,7 @@ impl Ctl<'_> {
                     for (n, o) in options.iter().enumerate() {
                         let (id, p) = (self.id, path.clone());
                         let key = format!("{}-{n}", param_key(self.id, &path));
-                        r = r.child(pill_button(key, o, n == *i).on_press(move |s: &mut State| {
+                        r = r.child(pill_button(key, &o.label, n == *i).on_press(move |s: &mut State| {
                             set_param(s, id, &p, n as f32, Quality::Final)
                         }));
                     }
@@ -428,7 +417,7 @@ impl Ctl<'_> {
                 };
                 self.group(label, vec![control])
             }
-            (K::Range { default }, V::Range(r)) => {
+            (K::Range { default, .. }, V::Range(r)) => {
                 let pick = self.eyedropper(label, kind, &path, eyedropper::Size::Label);
                 widgets::range(id, &path, label, *r, *default, self.width, pick)
             }
@@ -515,11 +504,15 @@ pub(crate) fn list_item_names(label: &str, n: usize) -> Vec<String> {
 pub(crate) fn editable(kind: &ParamKind) -> bool {
     use ParamKind as K;
     match kind {
-        K::Gradient { .. } | K::Path | K::Strokes | K::Lut3d | K::Blob | K::Text { .. } => false,
+        K::Gradient { .. } | K::Strokes | K::Lut3d | K::Blob | K::Text { .. } => false,
         K::Struct { fields } => fields.iter().any(|f| !f.hidden && editable(&f.kind)),
         K::List { item, .. } => editable(item),
         _ => true,
     }
+}
+
+fn labels(options: &[prism_core::params::EnumOption]) -> Vec<String> {
+    options.iter().map(|o| o.label.clone()).collect()
 }
 
 pub(crate) fn addable(def: &ToolDef) -> bool {
@@ -584,9 +577,10 @@ pub(crate) fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
 }
 
 pub(crate) fn frame_sensitive(def: &ToolDef) -> bool {
-    const READS: [&str; 5] = [
+    const READS: [&str; 6] = [
         "ctx.pos",
         "ctx.frame",
+        "core_origin()",
         "core_globals.frame",
         "core_globals.origin",
         "core_globals.probe",
@@ -596,7 +590,7 @@ pub(crate) fn frame_sensitive(def: &ToolDef) -> bool {
         || def.callbacks.frame_probe.is_some()
         || match &def.kind {
             ToolKind::Pixel { wgsl, .. } => reads(wgsl),
-            ToolKind::Filter(g) | ToolKind::MaskModifier(g) => {
+            ToolKind::Filter(g) => {
                 g.passes.iter().any(|p| reads(&p.wgsl))
                     || g.pixel_wgsl.as_deref().is_some_and(reads)
             }
@@ -836,6 +830,7 @@ pub(crate) fn tool_panel(
     if white_balance::is_white_balance(&inst.tool) {
         c = c.child(white_balance::rows(s, def, id, width));
     }
+    c = c.children(crate::bakes::status(s, def, id));
 
     if tabbed(def) {
         let open = active_tab(s, id, def).map(|t| t.key.clone());
@@ -1035,7 +1030,7 @@ impl std::ops::Add for Rows {
 pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
     use ParamKind as K;
     match kind {
-        K::Float { .. } | K::Int { .. } | K::Angle { .. } => Some(Rows::sliders(1)),
+        K::Float { .. } | K::Int { .. } => Some(Rows::sliders(1)),
         K::Bool { .. } => Some(Rows::fixed(widgets::SWITCH_ROW_H)),
         K::Matrix3 { .. } => Some(Rows::fixed(widgets::MATRIX_H)),
         K::Color { .. } => Some(Rows::fixed(widgets::color_height(width))),
@@ -1045,7 +1040,7 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
 }
 
 pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
-    let key = (view, panel_width().to_bits(), s.edit_rev);
+    let key = (view, panel_width().to_bits(), s.edit_rev, s.bakes.rev);
     if let Some((k, rows)) = s.rows_cache.get()
         && k == key
     {
@@ -1072,7 +1067,7 @@ pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows>
         white_balance::rows_height(s, id)
     } else {
         0.0
-    };
+    } + crate::bakes::status_h(s, def, id);
     kinds.iter().try_fold(Rows::fixed(wb), |rows, k| {
         Some(rows + control_rows(k, width)?)
     })
@@ -1184,16 +1179,6 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option
             ParamValue::Matrix3(m) => {
                 for x in m.0.iter().flatten() {
                     (if *x == 0.0 { 0.0f64 } else { *x }).to_bits().hash(h);
-                }
-            }
-            ParamValue::Path(path) => {
-                path.closed.hash(h);
-                path.points.len().hash(h);
-                for p in &path.points {
-                    for pt in [p.at, p.handle_in, p.handle_out] {
-                        hash_f32(h, pt.x);
-                        hash_f32(h, pt.y);
-                    }
                 }
             }
             ParamValue::Strokes(strokes) => {

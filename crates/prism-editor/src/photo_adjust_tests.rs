@@ -178,7 +178,7 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
 
     tap(&mut rt, "tool-builtin.white_balance");
     let id = open_id(&rt);
-    tap(&mut rt, &format!("eyedropper-{}-neutral", id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", id.0));
     assert!(eyedropper::any_armed(&rt.state));
     assert!(!start(&mut rt.state));
 }
@@ -343,10 +343,8 @@ fn float_spec(key: &str) -> ParamSpec {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            soft: None,
             unit: Unit::None,
         },
-        group: None,
         hidden: false,
         gesture: true,
     }
@@ -365,7 +363,6 @@ fn only_float_sliders_that_did_not_opt_out_take_part() {
         kind: ParamKind::Struct {
             fields: vec![float("inner"), out_opt.clone()],
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -378,7 +375,6 @@ fn only_float_sliders_that_did_not_opt_out_take_part() {
             }),
             default_len: 2,
         },
-        group: None,
         hidden: false,
         gesture: true,
     };
@@ -388,7 +384,6 @@ fn only_float_sliders_that_did_not_opt_out_take_part() {
         kind: ParamKind::Wheel {
             default: Default::default(),
         },
-        group: None,
         hidden: false,
         gesture: true,
     };

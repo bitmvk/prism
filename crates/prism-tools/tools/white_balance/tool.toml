@@ -2,13 +2,16 @@ id = "builtin.white_balance"
 version = 2
 name = "White Balance"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "early"
 category = "color"
 advisories = [{ before = "builtin.tone" }]
 
 identity_at_default = true
+
+pick = "temperature"
+
+[luau]
+api = 1
 
 [kind]
 type = "pixel"

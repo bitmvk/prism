@@ -12,39 +12,9 @@ use std::sync::{Arc, Mutex};
 
 const W: u32 = 640;
 const H: u32 = 480;
-const MODEL_INPUT: u32 = 64;
 
 fn inside(x: f32, y: f32) -> bool {
     (x - 300.0).powi(2) + (y - 250.0).powi(2) < 150.0f32.powi(2)
-}
-
-struct Threshold(Mutex<Vec<(String, Quality, Size)>>);
-
-impl MaskRunner for Threshold {
-    fn input_size(&self, model: &str, _: Quality) -> Option<u32> {
-        (model == "test.threshold").then_some(MODEL_INPUT)
-    }
-
-    fn run(
-        &self,
-        model: &str,
-        quality: Quality,
-        image: &CpuImage,
-        _: &WorkingSpace,
-    ) -> Result<ModelMask, String> {
-        self.0
-            .lock()
-            .unwrap()
-            .push((model.into(), quality, image.size));
-        Ok(ModelMask {
-            size: image.size,
-            values: image
-                .data
-                .iter()
-                .map(|p| if p[1] > 0.2 { 1.0 } else { 0.0 })
-                .collect(),
-        })
-    }
 }
 
 fn setup(name: &str) -> (Engine, EditRecord, Arc<Threshold>) {
@@ -150,7 +120,8 @@ fn bake_fails_without_a_model_or_a_runner() {
     let mut rec = flat_record(&plain, "ai-no-runner", 0.5);
     let (_, src) = add_subject(&plain, &mut rec, false, |_| {});
     let e = plain.rebake(&mut rec, src).unwrap_err().to_string();
-    assert!(e.contains("not available"), "{e}");
+    // Without the app's models `prism.ml` has none installed.
+    assert!(e.contains("no subject model installed"), "{e}");
 }
 
 #[test]
@@ -352,6 +323,7 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
             runner: runner.clone(),
             refine,
             matting: None,
+            subject: None,
         });
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
@@ -466,6 +438,7 @@ fn bake_matting(
         runner,
         refine,
         matting: matting.map(String::from),
+        subject: None,
     });
     let data = (0..h)
         .flat_map(|y| (0..w).map(move |x| (x, y)))

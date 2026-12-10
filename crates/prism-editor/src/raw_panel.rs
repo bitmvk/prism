@@ -411,19 +411,21 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
     let source = match cached {
         Some((rev, text)) if rev == s.edit_rev => text,
         _ => {
-            use prism_tools::vignette_correction::{Source, source};
+            let status = def.callbacks.status.as_ref()?;
             let ctx = eng.tool_ctx(rec, raw.demosaic.id).ok()?;
-            let probe = inst
-                .filter(|_| on)
-                .and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
-            let found = source(&ctx, true, probe.as_deref());
-            if on && probe.is_none() && found == Source::Estimated {
-                cached.map_or_else(|| "…".to_string(), |(_, text)| text)
-            } else {
-                let text = found.to_string();
-                s.vignette_source
-                    .replace(Some((rec.source.clone(), s.edit_rev, text.clone())));
-                text
+            let params = match inst {
+                Some(i) => i.params.clone(),
+                None => (LENS_SWITCHES.iter()).fold(def.default_params(), |p, k| p.with(k, false)),
+            };
+            let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id).ok().flatten());
+            match status(&params, &ctx, probe.as_deref()) {
+                Some(text) => {
+                    s.vignette_source
+                        .replace(Some((rec.source.clone(), s.edit_rev, text.clone())));
+                    text
+                }
+                None if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),
+                None => String::new(),
             }
         }
     };
@@ -433,7 +435,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             "Vignetting",
             on,
             false,
-            Some(&source),
+            (!source.is_empty()).then_some(source.as_str()),
         )
         .on_press(|s: &mut State| toggle_lens_switch(s, "vignetting")),
     )

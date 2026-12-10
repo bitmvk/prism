@@ -11,7 +11,7 @@ use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, Unit};
 use prism_core::tool::{
-    Ctx, DragFn, PointerKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind,
+    Category, Ctx, DragFn, InputKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
@@ -29,13 +29,27 @@ use std::time::Duration;
 mod panels;
 pub(crate) use panels::*;
 
-const LAYER_TOOLS: [&str; 5] = [
+const LAYER_ORDER: [&str; 5] = [
     "builtin.mask.brush",
     "builtin.mask.linear",
     "builtin.mask.radial",
     "builtin.mask.color",
     "builtin.mask.luminance",
 ];
+pub(crate) fn layer_tools(eng: &Engine) -> Vec<&ToolDef> {
+    let mut defs: Vec<&ToolDef> = (eng.registry().tools())
+        .filter(|d| {
+            d.output == ToolOutput::Mask
+                && d.input != InputKind::Mask
+                && d.category == Some(Category::Masking)
+                && !AI_LAYER_TYPES.iter().any(|t| t.tool == d.id.0)
+        })
+        .collect();
+    let rank = |d: &ToolDef| LAYER_ORDER.iter().position(|t| *t == d.id.0).unwrap_or(LAYER_ORDER.len());
+    defs.sort_by(|a, b| (rank(a), &a.name, &a.id).cmp(&(rank(b), &b.name, &b.id)));
+    defs
+}
+
 pub(crate) const AI_LAYER_TYPES: [LayerType; 2] = [
     LayerType {
         key: "subject",
@@ -1872,8 +1886,6 @@ fn stroke_point(
         phase,
         at,
         pressure: FULL_PRESSURE,
-        tilt: None,
-        pointer: PointerKind::Touch,
     };
     (st.callback)(&mut st.scratch, &st.ctx, ev);
     st.dirty = true;

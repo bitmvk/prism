@@ -148,6 +148,46 @@ impl GpuContext {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GpuSuspect {
+    pub source: crate::edit::SourceId,
+    pub at: crate::edit::InstanceId,
+    pub tool: crate::tool::ToolId,
+}
+
+#[derive(Default)]
+pub struct InFlight {
+    next: std::sync::atomic::AtomicU64,
+    pending: Mutex<std::collections::VecDeque<(u64, Arc<[GpuSuspect]>)>>,
+}
+
+impl InFlight {
+    pub fn submitted(self: &Arc<Self>, gpu: &GpuContext, suspects: Arc<[GpuSuspect]>) {
+        let seq = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.pending.lock_ok().push_back((seq, suspects));
+        let (me, lost) = (Arc::downgrade(self), gpu.device_lost.clone());
+        gpu.queue.on_submitted_work_done(move || {
+            if lost.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            if let Some(me) = me.upgrade() {
+                me.pending.lock_ok().retain(|(s, _)| *s > seq);
+            }
+        });
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn hang(&self, suspects: Vec<GpuSuspect>) {
+        self.pending.lock_ok().push_front((0, suspects.into()));
+    }
+
+    pub fn suspects(&self) -> Vec<GpuSuspect> {
+        (self.pending.lock_ok().front())
+            .map(|(_, s)| s.to_vec())
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Img {
     pub tex: wgpu::Texture,
@@ -411,10 +451,8 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
             format: *f,
             view_dimension: wgpu::TextureViewDimension::D2,
         },
-        Bind::StorageRead | Bind::StorageRw => wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage {
-                read_only: *b == Bind::StorageRead,
-            },
+        Bind::StorageRead => wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
             has_dynamic_offset: false,
             min_binding_size: None,
         },
@@ -448,9 +486,20 @@ fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
     e
 }
 
-#[derive(Default)]
 pub struct PipelineCache {
     map: Mutex<HashMap<u64, Arc<Compiled>>>,
+    /// Whether tool pipelines get their loop budget. Always on in the app; a test switch
+    /// (`Engine::set_loop_budget`) compares renders without it.
+    budget: std::sync::atomic::AtomicBool,
+}
+
+impl Default for PipelineCache {
+    fn default() -> Self {
+        Self {
+            map: Default::default(),
+            budget: true.into(),
+        }
+    }
 }
 
 impl PipelineCache {
@@ -459,8 +508,15 @@ impl PipelineCache {
         self.map.lock_ok().len()
     }
 
+    /// Turns the loop budget of tool pipelines built from now on on or off (a test switch).
+    #[cfg(feature = "test-util")]
+    pub(crate) fn set_budget(&self, on: bool) {
+        self.budget.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn get(&self, gpu: &GpuContext, unit: &Unit) -> Arc<Compiled> {
-        let key = crate::util::hash_bytes(unit.src.as_bytes());
+        let budget = self.budget.load(std::sync::atomic::Ordering::Relaxed);
+        let key = crate::util::hash_bytes(unit.src.as_bytes()) ^ (budget && unit.budget.is_some()) as u64;
         if let Some(c) = self.map.lock_ok().get(&key) {
             return c.clone();
         }
@@ -491,7 +547,7 @@ impl PipelineCache {
         });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(&unit.entry),
-            source: wgpu::ShaderSource::Wgsl(unit.src.clone().into()),
+            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(unit.shader(budget))),
         });
         let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
@@ -520,16 +576,13 @@ pub fn uniform(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
         })
 }
 
-pub fn storage(gpu: &GpuContext, bytes: &[u8], rw: bool) -> wgpu::Buffer {
-    let mut usage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
-    if rw {
-        usage |= wgpu::BufferUsages::COPY_DST;
-    }
+/// A read-only storage buffer holding `bytes`.
+pub fn storage(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
     gpu.device
         .create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytes,
-            usage,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         })
 }
 

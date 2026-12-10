@@ -65,6 +65,14 @@ const CATEGORIES: &[Category] = &[
         page: crate::ai_masks::settings_page,
     },
     Category {
+        id: "tools",
+        title: "Tool sources",
+        icon: "ui:import",
+        hue: 2,
+        summary: crate::tool_sources_ui::settings_summary,
+        page: crate::tool_sources_ui::settings_page,
+    },
+    Category {
         id: "about",
         title: "About",
         icon: "ui:info",
@@ -78,6 +86,8 @@ const CATEGORIES: &[Category] = &[
 pub(crate) struct Nav {
     pub(crate) page: Option<&'static str>,
     pub(crate) dialog: Option<fn(&State) -> Choices>,
+    /// On the Tool sources page, the source whose own page is open, by address.
+    pub(crate) source: Option<String>,
 }
 
 pub(crate) struct Choices {
@@ -139,6 +149,8 @@ pub(crate) fn open(s: &mut State) {
 pub(crate) fn back(s: &mut State) {
     if s.lib.settings.dialog.is_some() {
         close_dialog(s);
+    } else if s.lib.settings.source.is_some() {
+        s.lib.settings.source = None;
     } else if s.phone() && s.lib.settings.page.is_some() {
         s.lib.settings.page = None;
     } else {
@@ -149,6 +161,7 @@ pub(crate) fn back(s: &mut State) {
 
 fn open_page(s: &mut State, id: &'static str) {
     s.lib.settings.page = Some(id);
+    s.lib.settings.source = None;
 }
 
 fn open_dialog(s: &mut State, build: fn(&State) -> Choices) {
@@ -158,6 +171,7 @@ fn open_dialog(s: &mut State, build: fn(&State) -> Choices) {
 fn close_dialog(s: &mut State) {
     s.lib.settings.dialog = None;
     s.export_edge = None;
+    s.sources.adding = None;
 }
 
 pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
@@ -170,9 +184,13 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
     let [top, right, bottom, left] = area;
     let (heading, body) = if s.phone() {
         match open {
-            Some(c) => (c.title, page_body(s, c, bottom, false)),
+            // A tool source's own page is headed by its name.
+            Some(c) => (
+                crate::tool_sources_ui::page_title(s).unwrap_or_else(|| c.title.to_string()),
+                page_body(s, c, bottom, false),
+            ),
             None => (
-                "Settings",
+                "Settings".to_string(),
                 scroller("settings-body", bottom).child(list(s, None)),
             ),
         }
@@ -182,7 +200,7 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
             .child(list(s, Some(c.id)));
         let detail = page_body(s, c, bottom, true).w(0.0).min_w(0.0).grow(1.0);
         (
-            "Settings",
+            "Settings".to_string(),
             row().w_full().grow(1.0).min_h(0.0).gap(8.0).child(list).child(detail),
         )
     };
@@ -194,7 +212,7 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
         .gap(2.0)
         .child(back)
         .child(
-            text(heading.to_string())
+            text(heading)
                 .key("settings-title")
                 .font(TextStyle::new(18.0, 600.0))
                 .color(t.text)
@@ -483,6 +501,17 @@ pub(crate) fn switch_row(
     on: bool,
     set: fn(&mut State, bool),
 ) -> El {
+    switch_row_with(key, title, detail, on, Rc::new(move |s: &mut State| set(s, !on)))
+}
+
+/// [`switch_row`] whose tap runs `flip`.
+pub(crate) fn switch_row_with(
+    key: &str,
+    title: &str,
+    detail: &str,
+    on: bool,
+    flip: Rc<dyn Fn(&mut State)>,
+) -> El {
     let t = tok::theme(true);
     base(key)
         .role("switch")
@@ -493,7 +522,7 @@ pub(crate) fn switch_row(
         .press(t.press)
         .child(lines(key, title, Some(detail.to_string()), t.text))
         .child(crate::widgets::switch_track(key, on))
-        .on_press(move |s: &mut State| set(s, !on))
+        .on_press(move |s: &mut State| flip(s))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

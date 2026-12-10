@@ -325,7 +325,6 @@ patterns = [[2, 2]]
 [[kind.passes]]
 name = "main"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "out", format = "rgba32f" }
 "#,
     )
@@ -339,7 +338,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
     if (id.x >= dims.x || id.y >= dims.y) { return; }
     let p = vec2i(id.xy);
-    let abs = p + core_globals.origin;
+    let abs = p + core_origin();
     let cell = p - (((abs % 2) + 2) % 2);
     var rgb = vec3f(0.0);
     var n = vec3f(0.0);

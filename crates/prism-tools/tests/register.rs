@@ -61,7 +61,6 @@ fn registration_rejects_a_reader_of_a_conditional_pass() {
 [[kind.passes]]
 name = "a"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "a", format = "rgba32f" }
 when = ["a"]
 
@@ -86,7 +85,6 @@ fn registration_accepts_a_reader_gated_like_its_writer() {
 [[kind.passes]]
 name = "a"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "a", format = "rgba32f" }
 when = ["a"]
 
@@ -106,13 +104,11 @@ fn registration_rejects_a_fallback_with_a_mismatched_texture() {
 [[kind.passes]]
 name = "small"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "small", scale = 0.25, format = "rgba32f" }
 
 [[kind.passes]]
 name = "out"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "out", format = "rgba32f" }
 fallback = "small"
 "#;
@@ -131,7 +127,6 @@ fn registration_rejects_a_reduced_scale_fallback_to_input() {
 [[kind.passes]]
 name = "half"
 wgsl = "main.wgsl"
-reads = ["input"]
 writes = { name = "half", scale = 0.5, format = "rgba32f" }
 fallback = "input"
 
@@ -153,21 +148,22 @@ writes = { name = "out", format = "rgba32f" }
 fn every_builtin_has_its_category() {
     use prism_core::tool::Category as C;
     let expected = |id: &str| match id {
-        "builtin.tone" | "builtin.presence" | "builtin.tone_curve" | "builtin.raw.highlight_clip" => C::Light,
+        prism_core::registry::BITMAP_MASK => None,
+        "builtin.tone" | "builtin.presence" | "builtin.tone_curve" | "builtin.raw.highlight_clip" => Some(C::Light),
         "builtin.white_balance"
         | "builtin.hsl"
         | "builtin.color_grading"
         | "builtin.channel_mixer"
         | "builtin.gradient_map"
-        | "builtin.lut" => C::Color,
-        "builtin.grain" | "builtin.vignette" => C::Effects,
-        "builtin.sharpen" | "builtin.demosaic.bilinear" | "builtin.demosaic.mhc" => C::Detail,
-        "builtin.raw.vignette" => C::Optics,
-        "builtin.geometry" => C::Geometry,
-        id if id.starts_with("builtin.mask.") => C::Masking,
+        | "builtin.lut" => Some(C::Color),
+        "builtin.grain" | "builtin.vignette" => Some(C::Effects),
+        "builtin.sharpen" | "builtin.demosaic.bilinear" | "builtin.demosaic.mhc" => Some(C::Detail),
+        "builtin.raw.vignette" => Some(C::Optics),
+        "builtin.geometry" => Some(C::Geometry),
+        id if id.starts_with("builtin.mask.") => Some(C::Masking),
         other => panic!("no expected category for {other}"),
     };
     for def in prism_tools::tools() {
-        assert_eq!(def.category, Some(expected(&def.id.0)), "{}", def.id);
+        assert_eq!(def.category, expected(&def.id.0), "{}", def.id);
     }
 }

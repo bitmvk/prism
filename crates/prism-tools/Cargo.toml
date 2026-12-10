@@ -6,9 +6,17 @@ version.workspace = true
 
 [dependencies]
 prism-core = { path = "../prism-core" }
+prism-luau = { path = "../prism-luau" }
 miniz_oxide = "0.8"
 regex.workspace = true
 roxmltree = "0.21"
+# Tool sources (`sources`, `installed`): the index, package checks and unpacking.
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2 = "0.10"
+# Reads downloaded tool packages; pure Rust, deflate through miniz_oxide.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 half.workspace = true

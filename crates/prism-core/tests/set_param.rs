@@ -1,8 +1,8 @@
 
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
-    BezierPath, ColorRamp, Curve, ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params,
-    PathPoint, RangeVal, Stroke, StrokePoint, WheelVal,
+    ColorRamp, Curve, ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params,
+    RangeVal, Stroke, StrokePoint, WheelVal,
 };
 use prism_core::tool::{
     Callbacks, Ctx, Icon, InputKind, OnChangeFn, Placement, ToolDef, ToolKind, ToolOutput,
@@ -15,7 +15,6 @@ fn spec(key: &str, kind: ParamKind) -> ParamSpec {
         key: key.into(),
         label: key.into(),
         kind,
-        group: None,
         hidden: false,
         gesture: true,
     }
@@ -26,7 +25,6 @@ fn float(default: f32, min: f32, max: f32) -> ParamKind {
         default,
         min,
         max,
-        soft: None,
         unit: Default::default(),
     }
 }
@@ -46,6 +44,12 @@ fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
         identity_at_default: false,
         option_icons: Default::default(),
         icon_from: None,
+        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+        luau: None,
+        bake: None,
+        bake_params: None,
+        probe_params: None,
+        pick: None,
         params: vec![
             spec("a", float(0.0, -10.0, 10.0)),
             spec("b", float(0.0, 0.0, 100.0)),
@@ -122,6 +126,7 @@ fn tool_with_every_float_compound_kind_and_an_int_at_the_f32_exact_limit() -> To
                     hi: 1.0,
                     feather: 0.1,
                 },
+                picker: false,
             },
         ),
         spec(
@@ -143,7 +148,6 @@ fn tool_with_every_float_compound_kind_and_an_int_at_the_f32_exact_limit() -> To
                 default: Mat3::IDENTITY,
             },
         ),
-        spec("path", ParamKind::Path),
         spec("strokes", ParamKind::Strokes),
         spec(
             "count",
@@ -329,17 +333,6 @@ fn compound_float_values_must_be_finite() {
             ])),
         ),
         (
-            "path",
-            ParamValue::Path(BezierPath {
-                closed: false,
-                points: vec![PathPoint {
-                    at: p,
-                    handle_in: Pt::default(),
-                    handle_out: Pt::default(),
-                }],
-            }),
-        ),
-        (
             "strokes",
             ParamValue::Strokes(vec![Stroke {
                 points: vec![StrokePoint {
@@ -354,7 +347,7 @@ fn compound_float_values_must_be_finite() {
         ),
     ];
     for path_s in [
-        "point", "rect", "color", "wheel", "range", "curve", "gradient", "matrix", "path",
+        "point", "rect", "color", "wheel", "range", "curve", "gradient", "matrix",
         "strokes",
     ] {
         let v = bad.remove(0).1;

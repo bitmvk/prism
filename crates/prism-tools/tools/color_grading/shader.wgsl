@@ -1,3 +1,5 @@
+#include "core/oklab.wgsl"
+#include "core/srgb.wgsl"
 fn hue_srgb(hue: f32) -> vec3f {
     let away = abs(fract((vec3f(hue) - vec3f(0.0, 120.0, 240.0)) / 360.0 + 0.5) - 0.5) * 6.0;
     let near1 = max(1.0 - abs(away - 1.0) * 4.0, vec3f(0.0));

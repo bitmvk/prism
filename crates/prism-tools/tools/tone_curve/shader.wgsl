@@ -1,3 +1,5 @@
+#include "core/oklab.wgsl"
+#include "core/srgb.wgsl"
 fn channel(v: f32, c: CoreCurve, m: CoreCurve) -> f32 {
     let outside_0_1 = v > 1.0 || v < 0.0;
     if (outside_0_1) { return v; }

@@ -374,7 +374,18 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         .gap(STACK_ROW_GAP);
     for (i, l) in m.mask.layers.iter().enumerate() {
         let id = l.source.id;
-        let name = instance_name(eng, rec, &l.source);
+        // A layer whose tool render skips is dimmed and says so, as stack rows do; opening it
+        // explains, and offers to install the tool.
+        let skipped = crate::tool_sources_ui::skipped_name(s, eng, &l.source);
+        let missing = skipped.is_some();
+        let name = skipped.unwrap_or_else(|| instance_name(eng, rec, &l.source));
+        let open = move |s: &mut State| {
+            if missing {
+                crate::tool_sources_ui::open_missing(s, id);
+            } else {
+                select_layer(s, id);
+            }
+        };
         let handle = reorder_handle(
             drag,
             id,
@@ -392,11 +403,12 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                     &l.source.tool.0,
                     name.clone(),
                     combine_name(l.combine),
-                    l.source.enabled,
+                    l.source.enabled && !missing,
+                    missing,
                     id,
                 )
                 .key(format!("mask-layer-open-{}", id.0))
-                .on_press(move |s: &mut State| select_layer(s, id)),
+                .on_press(open),
             )
             .child(toggle_button(
                 s,
@@ -411,7 +423,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
                     "ui:raw",
                     &format!("Edit {name}"),
                 )
-                .on_press(move |s: &mut State| select_layer(s, id)),
+                .on_press(open),
             )
             .child(
                 entry_button(
@@ -730,6 +742,7 @@ fn row_main(
     name: String,
     detail: &str,
     enabled: bool,
+    missing: bool,
     renames: InstanceId,
 ) -> El {
     let t = tok::theme(true);
@@ -753,7 +766,7 @@ fn row_main(
         .h(STACK_ROW_H)
         .gap(2.0)
         .center_y()
-        .child(icon(s, icon_id, 20.0));
+        .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }));
     r.radius(12.0)
         .hover(t.hover)
         .press(t.press)
@@ -883,6 +896,8 @@ pub(crate) fn layer_panel(
     }
     if def.id.0 == crate::ai_masks::SUBJECT {
         c = c.child(crate::ai_masks::layer_status(s, id));
+    } else {
+        c = c.children(crate::bakes::status(s, def, id));
     }
     for spec in layer_specs(def) {
         let path = vec![Seg::Key(spec.key.clone())];
@@ -961,7 +976,7 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
         + if def.id.0 == crate::ai_masks::SUBJECT {
             crate::ai_masks::status_h(s, id)
         } else {
-            0.0
+            crate::bakes::status_h(s, def, id)
         };
     let controls = layer_specs(def)
         .into_iter()
@@ -985,10 +1000,8 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
         rune::memo::layout_size("app").map_or(MENU_W, |[w, _]| w).min(MENU_W) - 2.0 * DIALOG_PAD;
     let cell_w = (inner - GAP * (PER_ROW as f32 - 1.0)) / PER_ROW as f32;
     let mut cells = Vec::new();
-    for tool in LAYER_TOOLS {
-        let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
-            continue;
-        };
+    for def in layer_tools(eng) {
+        let tool = def.id.clone();
         cells.push(
             crate::tool_cell_w(
                 s,
@@ -999,7 +1012,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
                 false,
                 cell_w,
             )
-            .on_press(move |s: &mut State| pick(s, &ToolId::new(tool))),
+            .on_press(move |s: &mut State| pick(s, &tool)),
         );
     }
     for ty in AI_LAYER_TYPES {

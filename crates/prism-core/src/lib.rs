@@ -31,11 +31,12 @@ pub use export::{
     Sharpening,
 };
 pub use engine::{
-    Engine, ExportFormat, Issue, OutputMap, ProbePoint, RenderRequest, RenderStats,
+    Engine, ExportFormat, Issue, OutputMap, ProbePoint, RenderRequest, RenderStats, Skip,
+    Skipped,
     RenderedPixels,
 };
 pub use geom::{Pt, Rect, Size};
-pub use gpu::GpuContext;
+pub use gpu::{GpuContext, GpuSuspect};
 pub use params::{ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg};
 pub use registry::{DeviceLimits, Extension, RegisterError, Registry};
 pub use tool::{ToolDef, ToolId};

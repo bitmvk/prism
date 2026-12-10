@@ -1,0 +1,71 @@
+//! The example third-party tool with Luau hooks (`docs/examples/spotlight`) installs from a
+//! zip like a downloaded one, and its hooks run.
+
+use prism_core::geom::{Pt, Rect, Size};
+use prism_core::tool::{Ctx, HandleShape};
+use prism_tools::installed::{Files, Store, pack, verify};
+use prism_tools::sources::{Entry, Requires};
+use std::path::Path;
+
+fn files() -> Files {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spotlight");
+    ["tool.toml", "icon.svg", "shader.wgsl", "tool.luau"]
+        .into_iter()
+        .map(|n| (n.to_string(), std::fs::read(dir.join(n)).unwrap()))
+        .collect()
+}
+
+#[test]
+fn the_spotlight_example_installs_and_its_hooks_run() {
+    let (zip, sha256) = pack(&files());
+    let entry = Entry {
+        id: "example.spotlight".into(),
+        rev: 1,
+        name: "Spotlight".into(),
+        category: Some("effects".into()),
+        zip: "https://example.com/example.spotlight.zip".into(),
+        sha256,
+        bytes: zip.len() as u64,
+        requires: Requires {
+            package: prism_core::package::PACKAGE_VERSION,
+            luau: Some(1),
+            app: None,
+        },
+        notes: None,
+    };
+    assert!(entry.runs_here());
+    verify(&entry, &zip).unwrap();
+    let dir = std::env::temp_dir().join(format!("prism-luau-example-{}", std::process::id()));
+    let store = Store::new(&dir);
+    store.install("example", &entry, &zip).unwrap();
+    let loaded = store.load(&|_| true);
+    let _ = std::fs::remove_dir_all(&dir);
+    let def = loaded.into_iter().next().unwrap().1.unwrap();
+    let cb = &def.callbacks;
+
+    // A 3:2 landscape frame: the default centre is its middle.
+    let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
+    let mut p = def.default_params();
+    let handles = (cb.handles.as_ref().unwrap())(&p, &ctx);
+    let c = Pt::new(0.5, 1.0 / 3.0);
+    assert_eq!(handles.len(), 2);
+    assert_eq!((handles[0].id.as_str(), handles[0].at), ("center", c));
+    let r = 0.3 * 2.0 / 3.0;
+    assert!(matches!(handles[0].shape, HandleShape::Ellipse { rx, .. } if (rx - r).abs() < 1e-6));
+    assert_eq!(handles[1].shape, HandleShape::Line(c));
+
+    let drag = cb.drag.as_ref().unwrap();
+    drag(&mut p, &ctx, "center", Pt::new(0.25, 0.5));
+    let center = p.get::<Pt>("center").unwrap();
+    assert!(center.dist(Pt::new(0.25, 0.75)) < 1e-6, "{center:?}");
+    drag(&mut p, &ctx, "edge", Pt::new(0.25 + 1.0 / 3.0, 0.5));
+    assert!((p.get::<f32>("radius").unwrap() - 0.5).abs() < 1e-6);
+    drag(&mut p, &ctx, "edge", Pt::new(5.0, 0.5));
+    assert_eq!(p.get::<f32>("radius"), Some(1.0), "clamped to its max");
+
+    let v1 = prism_core::params::Params::default().with("strength", 0.4f32);
+    let v2 = (cb.migrate.as_ref().unwrap())(1, v1).unwrap();
+    assert_eq!(v2.get::<f32>("amount"), Some(40.0));
+    assert!(v2.value("strength").is_none());
+    assert!(prism_luau::take_errors().is_empty());
+}

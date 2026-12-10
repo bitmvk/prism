@@ -57,14 +57,6 @@ impl Size {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PxRect {
-    pub x: i32,
-    pub y: i32,
-    pub w: u32,
-    pub h: u32,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mat3(pub [[f64; 3]; 3]);
 
@@ -135,6 +127,32 @@ impl Mat3 {
             [-c(1, 0, 2, 2) / d, c(0, 0, 2, 2) / d, -c(0, 0, 1, 2) / d],
             [c(1, 0, 2, 1) / d, -c(0, 0, 2, 1) / d, c(0, 0, 1, 1) / d],
         ]))
+    }
+
+    pub fn solve(&self, mut b: [f64; 3]) -> Option<[f64; 3]> {
+        let mut a = self.0;
+        for col in 0..3 {
+            let piv = (col..3).max_by(|&i, &j| a[i][col].abs().total_cmp(&a[j][col].abs()))?;
+            if a[piv][col].abs() < 1e-12 {
+                return None;
+            }
+            a.swap(col, piv);
+            b.swap(col, piv);
+            let pivot = a[col];
+            for row in col + 1..3 {
+                let f = a[row][col] / pivot[col];
+                for (k, v) in a[row][col..].iter_mut().enumerate() {
+                    *v -= f * pivot[col + k];
+                }
+                b[row] -= f * b[col];
+            }
+        }
+        let mut x = [0.0; 3];
+        for i in (0..3).rev() {
+            let s: f64 = (i + 1..3).map(|k| a[i][k] * x[k]).sum();
+            x[i] = (b[i] - s) / a[i][i];
+        }
+        Some(x)
     }
 
     pub fn to_wgsl(&self) -> [f32; 12] {

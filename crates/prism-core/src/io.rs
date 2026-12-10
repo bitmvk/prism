@@ -251,6 +251,14 @@ pub struct LensWarp {
 }
 
 impl LensWarp {
+    pub fn centre(&self) -> [f32; 2] {
+        self.centre
+    }
+
+    pub fn ratios(&self) -> &[Vec<f32>; 3] {
+        &self.captured_over_corrected_radius
+    }
+
     pub(crate) fn ratio(&self, plane: usize, r: f32) -> f32 {
         let Some(t) = self.captured_over_corrected_radius.get(plane) else {
             return 1.0;

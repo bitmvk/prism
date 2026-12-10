@@ -50,16 +50,7 @@ impl Catalog {
     }
 
     pub fn fetch(url: &str) -> Result<Self> {
-        let mut resp = ureq::get(url)
-            .call()
-            .map_err(|e| MlError::Http(e.to_string()))?;
-        let body = resp
-            .body_mut()
-            .with_config()
-            .limit(MAX_CATALOG_BYTES)
-            .read_to_vec()
-            .map_err(|e| MlError::Http(e.to_string()))?;
-        Self::parse(&body)
+        Self::parse(&fetch(url, MAX_CATALOG_BYTES)?)
     }
 }
 
@@ -71,6 +62,17 @@ fn runnable_entry(
     let entry = serde_json::from_value::<CatalogEntry>(raw).ok()?;
     let valid = entry.manifest.validate().is_ok() && is_sha256(&entry.sha256);
     (valid && entry.manifest.format.runs_here()).then_some(entry)
+}
+
+pub fn fetch(url: &str, limit: u64) -> Result<Vec<u8>> {
+    let mut resp = ureq::get(url)
+        .call()
+        .map_err(|e| MlError::Http(e.to_string()))?;
+    resp.body_mut()
+        .with_config()
+        .limit(limit)
+        .read_to_vec()
+        .map_err(|e| MlError::Http(e.to_string()))
 }
 
 fn is_sha256(s: &str) -> bool {

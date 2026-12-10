@@ -607,6 +607,7 @@ pub(crate) struct LibraryUi {
     pub(crate) confirm_delete: bool,
     pub(crate) confirm_reset: bool,
     pub(crate) confirm_paste: Option<usize>,
+    pub(crate) confirm_export: Option<usize>,
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<Done>,
@@ -658,6 +659,7 @@ impl LibraryUi {
             confirm_delete: false,
             confirm_reset: false,
             confirm_paste: None,
+            confirm_export: None,
             copied: None,
             batch: None,
             batch_jobs: Jobs::new("prism-batch", 1),
@@ -1669,6 +1671,33 @@ fn ask_paste(s: &mut State) {
     }
 }
 
+fn ask_export(s: &mut State) {
+    if s.lib.selection.is_empty() {
+        return;
+    }
+    let missing = missing_tools(s);
+    if missing > 0 {
+        s.lib.confirm_export = Some(missing);
+    } else {
+        start_batch(s, BatchKind::Export);
+    }
+}
+
+fn missing_tools(s: &State) -> usize {
+    let Some(eng) = s.engine.as_ref() else {
+        return 0;
+    };
+    batch_targets(s)
+        .into_iter()
+        .filter_map(|id| {
+            let p = s.lib.library.get(id).filter(|p| p.edited)?;
+            let key = prism_core::edit::SourceId(Library::record_of(p)?.to_string());
+            s.lib.library.store_for(id).load(&key).ok().flatten()
+        })
+        .map(|rec| eng.skipped(&rec).len())
+        .sum()
+}
+
 fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
     let mut c = s.settings.export_choice();
     let fallback =
@@ -1686,6 +1715,7 @@ pub(crate) fn exporting(s: &State) -> bool {
 fn start_batch(s: &mut State, kind: BatchKind) {
     s.lib.confirm_paste = None;
     s.lib.confirm_reset = false;
+    s.lib.confirm_export = None;
     if s.lib.batch.is_some() {
         return;
     }
@@ -2018,10 +2048,15 @@ fn reset_selected(s: &mut State) {
 pub(crate) fn on_back(s: &mut State) -> bool {
     match s.lib.screen {
         Screen::Library => {
-            if s.lib.confirm_delete || s.lib.confirm_reset || s.lib.confirm_paste.is_some() {
+            if s.lib.confirm_delete
+                || s.lib.confirm_reset
+                || s.lib.confirm_paste.is_some()
+                || s.lib.confirm_export.is_some()
+            {
                 s.lib.confirm_delete = false;
                 s.lib.confirm_reset = false;
                 s.lib.confirm_paste = None;
+                s.lib.confirm_export = None;
             } else if s.lib.selecting {
                 stop_selecting(s);
             } else {
@@ -2381,8 +2416,19 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
                 ),
             );
         }
+        // A dot on Settings while a tool source has updates.
+        let updates = crate::tool_sources::has_updates(s);
+        let label = if updates { "Settings, tool updates available" } else { "Settings" };
         bar.push(
-            header_button(s, "library-settings", "ui:settings", "Settings", false)
+            header_button(s, "library-settings", "ui:settings", label, false)
+                .children(updates.then(|| {
+                    el().key("library-settings-dot")
+                        .size(9.0, 9.0)
+                        .radius(4.5)
+                        .absolute(crate::HEADER_H - 16.0, 9.0)
+                        .fill(tok::accent(0, true))
+                        .a11y_hidden()
+                }))
                 .on_press(crate::settings_ui::open),
         );
     }
@@ -2484,6 +2530,18 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
             |s: &mut State| start_batch(s, BatchKind::Paste),
         );
         out = out.children(modal_layers("paste", 0.55, card, [area[0], area[2]]));
+    } else if let Some(k) = lib.confirm_export {
+        let card = dialog(
+            "export-missing-dialog",
+            &crate::export_ui::missing_text(k),
+            "The photos export without them.",
+            "export-missing-cancel",
+            "export-missing-ok",
+            "Export anyway",
+            |s: &mut State| s.lib.confirm_export = None,
+            |s: &mut State| start_batch(s, BatchKind::Export),
+        );
+        out = out.children(modal_layers("export-missing", 0.55, card, [area[0], area[2]]));
     }
     out
 }
@@ -2605,11 +2663,7 @@ fn action_bar(s: &State) -> El {
                 "Export",
                 n > 0 && !s.export_running(),
             )
-            .on_press(|s: &mut State| {
-                if !s.lib.selection.is_empty() {
-                    start_batch(s, BatchKind::Export);
-                }
-            }),
+            .on_press(ask_export),
         )
         .child(action("library-copy", None, "Copy edits", n == 1).on_press(copy_edits))
         .child(

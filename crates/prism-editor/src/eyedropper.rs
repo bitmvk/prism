@@ -1,10 +1,10 @@
 use crate::masks::{self, Mapping, OverlayImage, full};
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, Quality, Seg, StageLayout, State, ToastKind, current_value,
-    guard, history, input_record, panel_view, set_param, set_param_value, widgets,
+    guard, history, input_record, panel_view, set_param_value, widgets,
 };
 use prism_core::Engine;
-use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
+use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
 use prism_core::geom::{Mat3, Pt, Rect};
@@ -15,20 +15,15 @@ use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const LUMINANCE_RANGE: &str = "builtin.mask.luminance";
 const PICK_SQUARE_SIDE_PREVIEW_PX: f32 = 3.0;
 const LOUPE_RADIUS_PT: f32 = 24.0;
 const LOUPE_OFFSET_FROM_FINGER_PT: f32 = 64.0;
-const NEUTRAL_MIN_WORKING_LINEAR: f32 = 0.004;
-const NEUTRAL_MAX_WORKING_LINEAR: f32 = 0.95;
 const MIN_SECS_BETWEEN_PREVIEW_STARTS: f64 = 0.1;
 const BUTTON_TOUCH_AREA_PT: f32 = 48.0;
-const NEUTRAL_MAX_REC709_LINEAR: f32 = 0.99;
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pick {
     Param(Vec<Seg>),
-    Neutral,
+    Hook,
 }
 
 #[derive(Default)]
@@ -73,10 +68,9 @@ struct PreviewJob {
     mask: InstanceId,
 }
 
-fn samples(tool: &ToolId, kind: &ParamKind) -> bool {
+fn samples(kind: &ParamKind) -> bool {
     match kind {
-        ParamKind::Color { picker, .. } => *picker,
-        ParamKind::Range { .. } => tool.0 == LUMINANCE_RANGE,
+        ParamKind::Color { picker, .. } | ParamKind::Range { picker, .. } => *picker,
         _ => false,
     }
 }
@@ -475,57 +469,35 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
             };
             set_param_value(s, id, path, value, Quality::Final);
         }
-        Pick::Neutral => {
-            let range = |key: &str| {
-                let spec = eng
-                    .registry()
-                    .tool(tool)?
-                    .params
-                    .iter()
-                    .find(|p| p.key == key)?;
-                match spec.kind {
-                    ParamKind::Float { min, max, .. } => Some((min, max)),
-                    _ => None,
-                }
-            };
-            let (Some(temps), Some(tints)) = (range("temperature"), range("tint")) else {
-                return;
-            };
-            let max = rgb[0].max(rgb[1]).max(rgb[2]);
-            let problem = if max < NEUTRAL_MIN_WORKING_LINEAR {
-                Some("Too dark to pick")
-            } else if max > NEUTRAL_MAX_WORKING_LINEAR || (!is_raw && max_709(&working, rgb) > NEUTRAL_MAX_REC709_LINEAR) {
-                Some("Too bright to pick")
-            } else {
-                None
-            };
-            if let Some(msg) = problem {
-                s.show_toast(msg, ToastKind::Info);
-                return;
-            }
-            let (Some(ctx), Some(def)) = (s.instance_ctx(id), eng.registry().tool(tool)) else {
-                return;
-            };
-            let (kelvin, tint) = crate::white_balance::as_shot(def, &ctx);
-            let as_shot = Cct {
-                kelvin: kelvin.into(),
-                tint: tint.into(),
-            }
-            .xy();
-            let Some((temp, tint)) = neutral_light(&working, rgb, as_shot, temps, tints) else {
-                s.show_toast("That color can't be made neutral", ToastKind::Info);
-                return;
-            };
-            let key = |k: &str| [Seg::Key(k.into())];
-            set_param(s, id, &key("temperature"), temp, Quality::Interactive);
-            set_param(s, id, &key("tint"), tint, Quality::Final);
-        }
+        Pick::Hook => apply_hook(s, &eng, id, tool, working.to_xyz_d65().apply(rgb.map(f64::from)), is_raw),
     }
 }
 
-fn max_709(working: &WorkingSpace, rgb: [f32; 3]) -> f32 {
-    let c = rgb_matrix(&working.primaries, &Primaries::REC709).apply(rgb.map(f64::from));
-    c.into_iter().fold(0.0, f64::max) as f32
+fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [f64; 3], raw: bool) {
+    let Some(def) = eng.registry().tool(tool).cloned() else {
+        return;
+    };
+    let (Some(pick), Some(ctx), Some(inst)) = (&def.callbacks.pick, s.instance_ctx(id), s.find_instance(id)) else {
+        return;
+    };
+    let picked = pick(&inst.params, &ctx, xyz.map(|v| v as f32), raw);
+    if let Some(msg) = picked.message {
+        s.show_toast(msg, ToastKind::Info);
+    }
+    let Some(new) = picked.params else { return };
+    let mut last = None;
+    for spec in &def.params {
+        let want = new.value(&spec.key).cloned().unwrap_or_else(|| spec.kind.default_value());
+        let path = [Seg::Key(spec.key.clone())];
+        let now = current_value(s, id, &path).cloned().unwrap_or_else(|| spec.kind.default_value());
+        if want != now {
+            set_param_value(s, id, &path, want.clone(), Quality::Interactive);
+            last = Some((path, want));
+        }
+    }
+    if let Some((path, v)) = last {
+        set_param_value(s, id, &path, v, Quality::Final);
+    }
 }
 
 fn tone(working: &WorkingSpace, rgb: [f32; 3]) -> f32 {
@@ -542,24 +514,6 @@ fn centred(r: RangeVal, mid: f32) -> RangeVal {
         hi: (lo + 2.0 * half).min(1.0),
         ..r
     }
-}
-
-fn neutral_light(
-    working: &WorkingSpace,
-    rgb: [f32; 3],
-    as_shot: Chromaticity,
-    temps: (f32, f32),
-    tints: (f32, f32),
-) -> Option<(f32, f32)> {
-    let xyz = working.to_xyz().apply(rgb.map(f64::from));
-    let light = bradford(working.primaries.white, as_shot).apply(xyz);
-    let sum: f64 = light.iter().sum();
-    if light.iter().any(|v| !v.is_finite() || *v <= 0.0) {
-        return None;
-    }
-    let xy = Chromaticity::new(light[0] / sum, light[1] / sum);
-    let c = Cct::from_xy_within(xy, (temps.0.into(), temps.1.into()))?;
-    Some((c.kelvin as f32, (c.tint as f32).clamp(tints.0, tints.1)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -627,29 +581,14 @@ impl Ctl<'_> {
         size: Size,
     ) -> Option<El> {
         let s = self.state;
-        let tool = &s.find_instance(self.id)?.tool;
-        samples(tool, kind).then(|| {
-            let pick = Pick::Param(path.to_vec());
-            let label = format!("Pick {label} from the photo");
-            button(s, self.id, &crate::seg_path(path), &label, pick, size)
-        })
-    }
-
-    pub(crate) fn neutral_eyedropper(&self, path: &[Seg]) -> Option<El> {
-        let s = self.state;
-        let at_temp = matches!(path, [Seg::Key(k)] if k == "temperature");
-        (at_temp && crate::white_balance::is_white_balance(&s.find_instance(self.id)?.tool)).then(
-            || {
-                button(
-                    s,
-                    self.id,
-                    "neutral",
-                    "Pick a neutral from the photo",
-                    Pick::Neutral,
-                    Size::Label,
-                )
-            },
-        )
+        let inst = s.find_instance(self.id)?;
+        let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+        let key = crate::seg_path(path);
+        let label = format!("Pick {label} from the photo");
+        if def.callbacks.pick.is_some() && def.pick.as_deref() == Some(key.as_str()) {
+            return Some(button(s, self.id, "#pick", &label, Pick::Hook, size));
+        }
+        samples(kind).then(|| button(s, self.id, &key, &label, Pick::Param(path.to_vec()), size))
     }
 }
 
@@ -710,7 +649,7 @@ pub(crate) fn scene(s: &mut State) {
     let Some(id) = s.pending.as_ref().map(|p| p.id) else {
         return;
     };
-    arm(s, id, Pick::Neutral);
+    arm(s, id, Pick::Hook);
     let (Some(eng), Some(map), Some(rec)) = (s.engine.clone(), mapping(s, id), &s.rec) else {
         return;
     };

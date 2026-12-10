@@ -259,7 +259,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     );
     let ms_id = ms.id;
     rec.stack.push(StackEntry::Masked(ms));
-    let blobs = eng.bake(&rec, src_id).unwrap();
+    let blobs = eng.bake(&rec, src_id, Default::default()).unwrap();
     assert!(rec.set_baked(src_id, blobs));
     let (size, m, _) = eng
         .render_mask(&rec, ms_id, RenderRequest::full(1.0))

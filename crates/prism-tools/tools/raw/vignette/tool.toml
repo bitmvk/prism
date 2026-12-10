@@ -3,9 +3,11 @@ version = 2
 name = "Lens Corrections"
 icon = "icon.svg"
 input = "mosaic"
-output = "image"
 placement = "early"
 category = "optics"
+
+[luau]
+api = 1
 
 [kind]
 type = "pixel"

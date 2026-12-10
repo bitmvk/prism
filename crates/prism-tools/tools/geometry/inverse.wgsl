@@ -66,7 +66,7 @@ fn inv_transform(q: vec2f, in_frame: vec2f, g: Params_geometry) -> vec2f {
     let vertical = clamp(g.vertical + g.guide_vertical, -100.0, 100.0);
     let horizontal = clamp(g.horizontal + g.guide_horizontal, -100.0, 100.0);
     let rotate = clamp(g.rotate + g.guide_rotate, -45.0, 45.0);
-    let lens = core_globals.lens_focal;
+    let lens = core_lens_focal();
     let diagonal_per_long_edge = length(in_frame) / max(in_frame.x, in_frame.y);
     let focal_long_edges = select(
         UNKNOWN_LENS_FOCAL_LONG_EDGES,

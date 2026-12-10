@@ -466,6 +466,26 @@ fn a_layer_saved_before_invert_loads_unchanged() {
     assert_eq!(loaded, rec);
 }
 
+#[test]
+fn a_mask_saved_before_the_tool_api_cleanup_loads_and_renders_the_same() {
+    let eng = engine();
+    let mut rec = gray(&eng, "pre-cleanup", Size::new(256, 192), 0.25);
+    let l = ellipse(&eng, &mut rec);
+    let id = push_masked(&eng, &mut rec, vec![l]);
+    let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
+        p.set("radius", 12.0f32)
+    });
+    stack_mut(&mut rec, id).mask.modifiers.push(feather);
+    let old = r#"{"float":25.0}"#;
+    let json = serde_json::to_string(&rec).unwrap();
+    assert!(json.contains(&format!(r#""angle":{old}"#)), "{json}");
+    let loaded: EditRecord = serde_json::from_str(&json).unwrap();
+    assert!(eng.validate(&loaded).is_empty(), "{:?}", eng.validate(&loaded));
+    let want = mask(&eng, &rec, id, FULL);
+    assert!(want.iter().any(|v| *v > 0.5) && want.iter().any(|v| *v < 0.01));
+    assert_eq!(mask(&eng, &loaded, id, FULL), want);
+}
+
 fn wave(i: usize, erase: bool) -> Stroke {
     let y = 0.1 + 0.13 * i as f32;
     Stroke {
@@ -519,6 +539,33 @@ fn set_strokes(rec: &mut EditRecord, brush: InstanceId, s: &[Stroke]) {
         .unwrap()
         .params
         .set("strokes", s.to_vec());
+}
+
+/// A brush layer saved by Brush v1 (`erase` and `hardness`, before `mode` and `feather`),
+/// in its exact JSON form, opens as the v2 brush it upgrades to and masks the same.
+#[test]
+fn a_brush_saved_by_v1_opens_and_masks_the_same() {
+    let eng = engine();
+    let (mut rec, id, brush) = brush_record(&eng);
+    set_strokes(&mut rec, brush, &[wave(0, false), wave(1, true), wave(2, false)]);
+    let p = &mut rec.find_mut(brush).unwrap().params;
+    p.set("mode", ParamValue::Enum(1));
+    p.set("feather", 20.0f32);
+    let mut old = serde_json::to_value(&rec).unwrap();
+    let source = &mut old["stack"][1]["Masked"]["mask"]["layers"][0]["source"];
+    assert_eq!(source["tool"], "builtin.mask.brush");
+    source["tool_version"] = 1.into();
+    let params = source["params"].as_object_mut().unwrap();
+    assert_eq!(params.remove("mode"), Some(serde_json::json!({ "enum": 1 })));
+    assert_eq!(params.remove("feather"), Some(serde_json::json!({ "float": 20.0 })));
+    params.insert("erase".into(), serde_json::json!({ "bool": true }));
+    params.insert("hardness".into(), serde_json::json!({ "float": 80.0 }));
+    let mut loaded: EditRecord = serde_json::from_value(old).unwrap();
+    eng.upgrade(&mut loaded);
+    let upgraded = loaded.find(brush).unwrap();
+    assert_eq!(upgraded.tool_version, 2);
+    assert_eq!(upgraded.params, rec.find(brush).unwrap().params);
+    assert_eq!(mask(&eng, &loaded, id, FULL), mask(&eng, &rec, id, FULL));
 }
 
 #[test]

@@ -2,9 +2,6 @@ id = "builtin.channel_mixer"
 version = 1
 name = "Channel Mixer"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
-placement = "middle"
 category = "color"
 
 identity_at_default = true

@@ -2,9 +2,6 @@ id = "builtin.lut"
 version = 1
 name = "LUT"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
-placement = "middle"
 category = "color"
 
 identity_at_default = true

@@ -3,10 +3,21 @@ mod common;
 use common::{engine, px, render, srgb_decode};
 use prism_core::edit::SourceId;
 use prism_core::io::{GainGrid, GainMap, LensInfo, Mosaic, SourceImage, SourcePixels};
-use prism_core::tool::{FrameProbe, ProbeValue};
+use prism_core::tool::{Ctx, FrameProbe, ProbeValue};
 use prism_core::{EditRecord, Engine, Primaries, Size, ToolId};
-use prism_tools::vignette_correction::{Source, falloff_at, source};
+use prism_tools::vignette_correction::falloff_at;
 use std::sync::Arc;
+
+/// Lens Corrections' panel status, from its `status` hook, at its defaults.
+fn status(ctx: &Ctx, probe: Option<&ProbeValue>) -> Option<String> {
+    static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
+    let def = DEF.get_or_init(|| {
+        (prism_tools::tools().into_iter())
+            .find(|d| d.id.0 == "builtin.raw.vignette")
+            .unwrap()
+    });
+    (def.callbacks.status.as_ref().unwrap())(&def.default_params(), ctx, probe)
+}
 
 const W: u32 = 120;
 const H: u32 = 80;
@@ -257,7 +268,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat, [0.0; 4]);
     let ctx = eng.tool_ctx(&rec, inst).unwrap();
-    assert_eq!(source(&ctx, true, Some(&value)), Source::Unavailable);
+    assert_eq!(status(&ctx, Some(&value)).as_deref(), Some("Unavailable"));
 
     let rec = with_tool(&eng, record(&eng, "vig-some", K, |_| {}));
     let inst = rec.raw.as_ref().unwrap().tools[0].id;
@@ -265,7 +276,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 1.0);
     let ctx = eng.tool_ctx(&rec, inst).unwrap();
-    assert_eq!(source(&ctx, true, Some(&value)), Source::Estimated);
+    assert_eq!(status(&ctx, Some(&value)).as_deref(), Some("Estimated"));
 
     let demosaic = rec.raw.as_ref().unwrap().demosaic.id;
     assert_eq!(eng.frame_probe_value(&rec, demosaic).unwrap(), None);
@@ -354,7 +365,7 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
     let inst = rec.raw.as_ref().unwrap().tools[0].id;
     let status = |eng: &Engine| {
         let value = eng.frame_probe_value(&rec, inst).unwrap();
-        source(&eng.tool_ctx(&rec, inst).unwrap(), true, value.as_deref()).to_string()
+        status(&eng.tool_ctx(&rec, inst).unwrap(), value.as_deref()).unwrap()
     };
     render(&eng, &rec);
     assert_eq!(status(&eng), "Estimated");

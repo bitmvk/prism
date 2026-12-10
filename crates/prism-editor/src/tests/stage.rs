@@ -2451,7 +2451,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     settle(&mut rt, "wb open", idle);
     zoom_in(&mut rt);
     let wb_id = rt.state.selected.expect("wb selected");
-    tap(&mut rt, &format!("eyedropper-{}-neutral", wb_id.0));
+    tap(&mut rt, &format!("eyedropper-{}-#pick", wb_id.0));
     rt.frame(1.0 / 60.0);
     assert!(eyedropper::any_armed(&rt.state), "eyedropper armed");
     let (cx, cy) = preview_center(&rt);

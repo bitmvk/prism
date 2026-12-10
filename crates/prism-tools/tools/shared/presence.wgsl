@@ -1,3 +1,4 @@
+#include "core/oklab.wgsl"
 fn apply_presence(px: vec4f, vibrance: f32, saturation: f32) -> vec4f {
     if (vibrance == 0.0 && saturation == 0.0) { return px; }
     var lch = core_to_oklch(px.rgb);

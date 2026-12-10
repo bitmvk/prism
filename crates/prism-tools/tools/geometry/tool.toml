@@ -2,17 +2,18 @@ id = "builtin.geometry"
 version = 6
 name = "Geometry"
 icon = "icon.svg"
-input = "rgb"
-output = "image"
 placement = "late"
 category = "geometry"
 
 identity_at_default = true
 
+# The hooks (point maps, crop handles, level linking, migrate) are in tool.luau.
+[luau]
+api = 1
+
 [kind]
 type = "geometry"
-map = "analytic"
-inverse_wgsl = "inverse.wgsl"
+wgsl = "inverse.wgsl"
 changes_frame = true
 
 [[params]]

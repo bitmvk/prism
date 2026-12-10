@@ -2,8 +2,7 @@ use crate::io::Cfa;
 use crate::package::PackageError;
 use crate::params::ParamKind;
 use crate::tool::{
-    GeometryMap, InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind,
-    ToolOutput,
+    InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::wgsl::assemble::{Unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::list_item_ok;
@@ -56,13 +55,10 @@ pub const BITMAP_MASK: &str = "core.bitmap_mask";
 
 impl Registry {
     pub fn new(limits: DeviceLimits) -> Self {
-        let mut r = Self {
+        Self {
             tools: BTreeMap::new(),
             limits,
-        };
-        r.add_tool(bitmap_mask_tool())
-            .expect("core tools are valid");
-        r
+        }
     }
 
     pub fn limits(&self) -> DeviceLimits {
@@ -96,13 +92,30 @@ impl Registry {
         if self.tools.contains_key(&def.id) {
             return Err(RegisterError::Duplicate(def.id));
         }
+        self.check(&def)?;
+        self.tools.insert(def.id.clone(), Arc::new(def));
+        Ok(())
+    }
+
+    /// Registers `def` in place of the tool with its id, if there is one (an installed
+    /// package over a compiled-in built-in). A tool that fails the checks of
+    /// [`Self::add_tool`] leaves the registry as it was.
+    pub fn replace_tool(&mut self, def: ToolDef) -> Result<(), RegisterError> {
+        self.check(&def)?;
+        self.tools.insert(def.id.clone(), Arc::new(def));
+        Ok(())
+    }
+
+    /// Checks `def` as [`Self::add_tool`] does, its shaders assembled and validated, without
+    /// registering it.
+    pub fn check(&self, def: &ToolDef) -> Result<(), RegisterError> {
         let invalid = |msg: String| RegisterError::Invalid {
             tool: def.id.clone(),
             msg,
         };
-        check_schema(&def).map_err(invalid)?;
-        check_kind(&def).map_err(invalid)?;
-        for unit in self.build_units(&def)? {
+        check_schema(def).map_err(invalid)?;
+        check_kind(def).map_err(invalid)?;
+        for unit in self.build_units(def)? {
             let n: u32 = unit.workgroup.iter().product();
             if n > self.limits.max_workgroup_invocations {
                 return Err(RegisterError::Limits {
@@ -114,7 +127,6 @@ impl Registry {
                 });
             }
         }
-        self.tools.insert(def.id.clone(), Arc::new(def));
         Ok(())
     }
 
@@ -136,7 +148,7 @@ impl Registry {
                 ])
             }
             ToolKind::Geometry(_) => Ok(vec![geometry_unit(&[def]).map_err(|e| shader(None, e))?]),
-            ToolKind::Filter(_) | ToolKind::MaskModifier(_) | ToolKind::Demosaic(_) => {
+            ToolKind::Filter(_) | ToolKind::Demosaic(_) => {
                 let g = def.kind.graph().unwrap();
                 let mut units = Vec::with_capacity(g.passes.len() + 1);
                 if g.pixel_wgsl.is_some() {
@@ -173,19 +185,40 @@ fn check_schema(def: &ToolDef) -> Result<(), String> {
                 p.key
             ));
         }
-        fn nested(k: &ParamKind, top: bool) -> Result<(), String> {
+        fn nested(k: &ParamKind, key: &str, top: bool) -> Result<(), String> {
             match k {
                 ParamKind::Blob if !top => Err("Blob params can't be nested in Struct/List".into()),
                 ParamKind::List { item, .. } if !list_item_ok(item) => {
                     Err("List items may only contain plain numeric kinds".into())
                 }
-                ParamKind::Struct { fields } => {
-                    fields.iter().try_for_each(|f| nested(&f.kind, false))
+                ParamKind::List { item, .. } => nested(item, key, false),
+                ParamKind::Struct { fields } => fields
+                    .iter()
+                    .try_for_each(|f| nested(&f.kind, &f.key, false)),
+                ParamKind::Enum { options, .. } => {
+                    let mut seen = std::collections::HashSet::new();
+                    for o in options {
+                        let ok = !o.key.is_empty()
+                            && o.key
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+                        if !ok {
+                            return Err(format!(
+                                "enum `{key}`: option `{}` needs a key of [a-z0-9_] (got `{}`); \
+                                 write it as {{ key = \"…\", label = \"{}\" }}",
+                                o.label, o.key, o.label
+                            ));
+                        }
+                        if !seen.insert(&o.key) {
+                            return Err(format!("enum `{key}`: two options have the key `{}`", o.key));
+                        }
+                    }
+                    Ok(())
                 }
                 _ => Ok(()),
             }
         }
-        nested(&p.kind, true)?;
+        nested(&p.kind, &p.key, true)?;
     }
     Ok(())
 }
@@ -236,21 +269,16 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                 "Mosaic tools must be Pixel tools with Image output, or Demosaic tools".into(),
             );
         }
-        (ToolKind::Geometry(g), _, ToolOutput::Image) => {
-            if let GeometryMap::Analytic { .. } = g.map
-                && cb.inverse.is_none()
-            {
-                return Err("Analytic geometry needs `callbacks.inverse`".into());
-            }
-            if let GeometryMap::Displacement { field_param } = &g.map
-                && !def
-                    .params
-                    .iter()
-                    .any(|p| &p.key == field_param && p.kind == ParamKind::Blob)
-            {
-                return Err(format!(
-                    "displacement field `{field_param}` must be a Blob param"
-                ));
+        (ToolKind::Filter(_), InputKind::Mask, ToolOutput::Mask) => {}
+        (_, InputKind::Mask, _) => {
+            return Err(
+                "`input = \"mask\"` tools (mask modifiers) must be Filter tools with Mask output"
+                    .into(),
+            );
+        }
+        (ToolKind::Geometry(g), InputKind::Rgb, ToolOutput::Image) => {
+            if cb.inverse.is_none() {
+                return Err("Geometry needs `callbacks.inverse`".into());
             }
             if g.changes_frame && cb.bounds.is_none() {
                 return Err("frame-changing geometry needs `callbacks.bounds`".into());
@@ -258,9 +286,6 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         }
         (ToolKind::Geometry(_), _, ToolOutput::Mask) => {
             return Err("Geometry tools output images".into());
-        }
-        (ToolKind::MaskModifier(_), _, ToolOutput::Image) => {
-            return Err("MaskModifier tools output masks".into());
         }
         _ => {}
     }
@@ -300,9 +325,9 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                         format: TexFormat::Rgba32f,
                     },
                     TexRef::Mask => {
-                        if !matches!(def.kind, ToolKind::MaskModifier(_)) {
+                        if def.input != InputKind::Mask {
                             return Err(format!(
-                                "pass `{}` fallback reads `mask`, only MaskModifier tools can",
+                                "pass `{}` fallback reads `mask`, only `input = \"mask\"` tools can",
                                 p.name
                             ));
                         }
@@ -321,12 +346,6 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                         })?;
                         g.passes[w].writes.clone()
                     }
-                    TexRef::Param(k) => {
-                        return Err(format!(
-                            "pass `{}` fallback reads param `{k}`, only textures can be aliased",
-                            p.name
-                        ));
-                    }
                 };
                 if fb_decl.format != p.writes.format || fb_decl.scale != p.writes.scale {
                     return Err(format!(
@@ -336,6 +355,12 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                 }
             }
             for r in &p.reads {
+                if *r == TexRef::Input {
+                    return Err(format!(
+                        "pass `{}` lists `input` in `reads`: `core_input` is always bound, drop it",
+                        p.name
+                    ));
+                }
                 if let TexRef::Intermediate(n) = r {
                     let w = *last_writer_pass_of.get(n).ok_or_else(|| {
                         format!("pass `{}` reads `{n}` before any pass writes it", p.name)
@@ -348,9 +373,9 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                         ));
                     }
                 }
-                if *r == TexRef::Mask && !matches!(def.kind, ToolKind::MaskModifier(_)) {
+                if *r == TexRef::Mask && def.input != InputKind::Mask {
                     return Err(format!(
-                        "pass `{}` reads `mask`, only MaskModifier tools can",
+                        "pass `{}` reads `mask`, only `input = \"mask\"` tools can",
                         p.name
                     ));
                 }
@@ -368,7 +393,6 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
             TexFormat::R32f => want_mask,
             TexFormat::Rgba32f => !want_mask,
             TexFormat::Rgba16f => !want_mask && !demosaic,
-            TexFormat::Reduction { .. } => false,
         };
         if !ok || out.writes.scale != 1.0 {
             return Err(
@@ -377,35 +401,6 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn bitmap_mask_tool() -> ToolDef {
-    use crate::params::ParamSpec;
-    use crate::tool::*;
-    ToolDef {
-        id: ToolId::new(BITMAP_MASK),
-        version: 1,
-        name: "Bitmap mask".into(),
-        icon: Icon::Svg(r#"<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="currentColor"/></svg>"#.into()),
-        input: InputKind::Rgb,
-        output: ToolOutput::Mask,
-        placement: Placement::Middle,
-        category: None,
-        gesture: true,
-        advisories: vec![],
-        params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, group: None, hidden: false, gesture: true }],
-        identity_at_default: false,
-        option_icons: Default::default(),
-        icon_from: None,
-        kind: ToolKind::Pixel {
-            wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
-                   \x20   if (p.bitmap == 0u) { return 0.0; }\n\
-                   \x20   return core_sample_frame(blob_bitmap, ctx.pos, ctx.frame).r;\n}\n"
-                .into(),
-            reads_image: false,
-        },
-        callbacks: Callbacks::default(),
-    }
 }
 
 #[cfg(test)]
@@ -429,6 +424,12 @@ mod tests {
             identity_at_default: false,
             option_icons: Default::default(),
             icon_from: None,
+            loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            luau: None,
+            bake: None,
+            bake_params: None,
+            probe_params: None,
+            pick: None,
             kind: ToolKind::Pixel {
                 wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }"
                     .into(),
@@ -436,6 +437,103 @@ mod tests {
             },
             callbacks: Callbacks::default(),
         }
+    }
+
+    /// A one-pass filter that copies the mask (when it reads it) or the input to `out`.
+    fn filter(id: &str, input: InputKind, output: ToolOutput, reads: Vec<TexRef>) -> ToolDef {
+        let (src, format) = match (reads.first(), output) {
+            (Some(TexRef::Mask), _) => ("textureLoad(core_mask, p, 0)", TexFormat::R32f),
+            (_, ToolOutput::Mask) => ("textureLoad(core_input, p, 0)", TexFormat::R32f),
+            _ => ("textureLoad(core_input, p, 0)", TexFormat::Rgba32f),
+        };
+        let mut def = pixel(id, output, false);
+        def.input = input;
+        def.kind = ToolKind::Filter(crate::tool::FilterGraph {
+            passes: vec![crate::tool::Pass {
+                name: "out".into(),
+                wgsl: format!(
+                    "@compute @workgroup_size(8, 8)\nfn main(@builtin(global_invocation_id) id: vec3u) {{\n\
+                     \x20   let p = vec2i(id.xy);\n    textureStore(core_out, p, {src});\n}}\n"
+                ),
+                reads,
+                writes: TexDecl {
+                    name: "out".into(),
+                    scale: 1.0,
+                    format,
+                },
+                when: vec![],
+                fallback: None,
+            }],
+            pixel_wgsl: None,
+            pixel_when_default: vec![],
+        });
+        def
+    }
+
+    fn add_err(def: ToolDef) -> String {
+        Registry::new(DeviceLimits::MOBILE)
+            .add_tool(def)
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn mask_modifiers_are_mask_input_filters_and_only_they_read_the_mask() {
+        Registry::new(DeviceLimits::MOBILE)
+            .add_tool(filter("test.modifier", InputKind::Mask, ToolOutput::Mask, vec![TexRef::Mask]))
+            .unwrap();
+        let rgb = filter("test.rgb", InputKind::Rgb, ToolOutput::Mask, vec![TexRef::Mask]);
+        let err = add_err(rgb);
+        assert!(err.contains("input = \"mask\""), "{err}");
+        let image = filter("test.image", InputKind::Mask, ToolOutput::Image, vec![]);
+        let err = add_err(image);
+        assert!(err.contains("mask modifiers"), "{err}");
+        let mut pixel_modifier = pixel("test.pixel", ToolOutput::Mask, false);
+        pixel_modifier.input = InputKind::Mask;
+        let err = add_err(pixel_modifier);
+        assert!(err.contains("mask modifiers"), "{err}");
+    }
+
+    #[test]
+    fn input_is_always_bound_and_refused_in_reads() {
+        let def = filter("test.input", InputKind::Rgb, ToolOutput::Image, vec![TexRef::Input]);
+        let err = add_err(def);
+        assert!(err.contains("always bound"), "{err}");
+        Registry::new(DeviceLimits::MOBILE)
+            .add_tool(filter("test.none", InputKind::Rgb, ToolOutput::Image, vec![]))
+            .unwrap();
+    }
+
+    #[test]
+    fn enum_option_keys_must_be_snake_case_and_unique() {
+        use crate::params::{EnumOption, ParamSpec};
+        let with = |options: Vec<EnumOption>| {
+            let mut def = pixel("test.enum", ToolOutput::Mask, false);
+            def.params = vec![ParamSpec {
+                key: "mode".into(),
+                label: "Mode".into(),
+                kind: ParamKind::Enum {
+                    default: 0,
+                    options,
+                    icons: vec![],
+                },
+                hidden: false,
+                gesture: true,
+            }];
+            Registry::new(DeviceLimits::MOBILE)
+                .add_tool(def)
+                .map_err(|e| e.to_string())
+        };
+        with(vec!["As Shot".into(), "Custom".into()]).unwrap();
+        let err = with(vec!["°".into()]).unwrap_err();
+        assert!(err.contains("needs a key"), "{err}");
+        let err = with(vec!["A b".into(), "a-b".into()]).unwrap_err();
+        assert!(err.contains("two options"), "{err}");
+        let upper = EnumOption {
+            key: "Shot".into(),
+            label: "Shot".into(),
+        };
+        assert!(with(vec![upper]).is_err());
     }
 
     #[test]

@@ -614,9 +614,11 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     });
     let raw = rec.raw.as_ref().unwrap();
     let ctx = fresh.tool_ctx(&rec, raw.tools[0].id).unwrap();
+    let def = fresh.registry().tool(&raw.tools[0].tool).unwrap();
+    let status = def.callbacks.status.as_ref().unwrap();
     assert_eq!(
-        prism_tools::vignette_correction::source(&ctx, true, None).to_string(),
-        "Lens profile: Testmaker TM 50mm f/2 (imported)"
+        status(&raw.tools[0].params, &ctx, None).as_deref(),
+        Some("Lens profile: Testmaker TM 50mm f/2 (imported)")
     );
     rt.update(|s, _| s.set_engine(eng.clone()));
 
