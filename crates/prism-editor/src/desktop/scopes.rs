@@ -193,7 +193,7 @@ fn downsample(w: u32, h: u32, rgba: &[u8], edge: u32) -> (u32, u32, Vec<u8>) {
 }
 
 fn luma(r: u8, g: u8, b: u8) -> f32 {
-    0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32
+    crate::export::bt709_luma(f32::from(r), f32::from(g), f32::from(b))
 }
 
 fn row_of(v: f32) -> usize {

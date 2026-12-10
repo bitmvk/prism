@@ -176,7 +176,7 @@ pub(crate) fn histogram_of(w: u32, h: u32, rgba: &[u8]) -> Histogram {
         hist.red[r as usize] += 1;
         hist.green[g as usize] += 1;
         hist.blue[b as usize] += 1;
-        let y = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
+        let y = crate::export::bt709_luma(f32::from(r), f32::from(g), f32::from(b));
         hist.luma[(y.round() as usize).min(255)] += 1;
     }
     hist

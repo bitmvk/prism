@@ -425,7 +425,7 @@ const BT709_CB_DIVISOR: f32 = 1.8556;
 const BT709_CR_DIVISOR: f32 = 1.5748;
 const FULL_RANGE_CHROMA_ZERO: f32 = 128.0;
 
-fn bt709_luma(r: f32, g: f32, b: f32) -> f32 {
+pub(crate) fn bt709_luma(r: f32, g: f32, b: f32) -> f32 {
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
