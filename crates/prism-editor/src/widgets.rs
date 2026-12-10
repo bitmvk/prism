@@ -1592,6 +1592,10 @@ pub(crate) fn band_group(
         })
         .collect();
 
+    let shown_defaults: Vec<(&str, ParamValue)> = (fields.iter())
+        .filter(|f| !f.hidden)
+        .map(|f| (f.key.as_str(), f.kind.default_value()))
+        .collect();
     let mut selector = row().w_full().center_y();
     if n > 8 {
         selector = selector.gap(4.0);
@@ -1604,10 +1608,8 @@ pub(crate) fn band_group(
             .unwrap_or_else(|| format!("Band {}", i + 1));
         let swatch = oklch_vivid(hues[i]);
         let modified = match item {
-            ParamValue::Struct(map) => fields.iter().filter(|f| !f.hidden).any(|f| {
-                map.get(&f.key)
-                    .is_some_and(|v| v != &f.kind.default_value())
-            }),
+            ParamValue::Struct(map) => (shown_defaults.iter())
+                .any(|(key, default)| map.get(*key).is_some_and(|v| !v.matches_default(default))),
             _ => false,
         };
         let mut disc_el = el()
