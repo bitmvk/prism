@@ -14,7 +14,7 @@ pub mod lensfun;
 pub mod matting;
 pub mod vignette_correction;
 
-const SHARED_WGSL_KEEPING_PRESENCE_SPATIAL_AND_FUSED_PATHS_ON_ONE_MATH: &[(&str, &[u8])] = &[
+const SHARED_WGSL: &[(&str, &[u8])] = &[
     (
         "shared/exposure.wgsl",
         include_bytes!("../tools/shared/exposure.wgsl"),
@@ -47,7 +47,7 @@ macro_rules! package {
         ToolDef::from_files(&|n| {
             files
                 .iter()
-                .chain(SHARED_WGSL_KEEPING_PRESENCE_SPATIAL_AND_FUSED_PATHS_ON_ONE_MATH.iter())
+                .chain(SHARED_WGSL.iter())
                 .find(|(f, _)| *f == n)
                 .map(|(_, b)| b.to_vec())
         })
@@ -206,15 +206,11 @@ impl WbSchema {
         )
     }
 
-    fn as_shot_resets_to_identity_defaults_so_nothing_photo_specific_is_saved(&self) -> (f32, f32) {
+    fn identity_defaults(&self) -> (f32, f32) {
         Self::values(&self.defaults)
     }
 
-    fn custom_starts_from_as_shot_so_the_photo_does_not_change(&self, ctx: &Ctx) -> (f32, f32) {
-        self.white_custom_adapts_from_like_shader_core_as_shot(ctx)
-    }
-
-    fn white_custom_adapts_from_like_shader_core_as_shot(&self, ctx: &Ctx) -> (f32, f32) {
+    fn as_shot(&self, ctx: &Ctx) -> (f32, f32) {
         ctx.as_shot
             .map(|c| (c.kelvin as f32, c.tint as f32))
             .unwrap_or_else(|| Self::values(&self.defaults))
@@ -227,17 +223,16 @@ fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
         let custom = wb.is_custom(p);
         let (temperature, tint) = if changed.is("mode") {
             if custom {
-                wb.custom_starts_from_as_shot_so_the_photo_does_not_change(ctx)
+                wb.as_shot(ctx)
             } else {
-                wb.as_shot_resets_to_identity_defaults_so_nothing_photo_specific_is_saved()
+                wb.identity_defaults()
             }
         } else if !custom && (changed.is("temperature") || changed.is("tint")) {
-            let moving_temp_or_tint_in_as_shot_switches_to_custom = wb.custom;
             p.set(
                 "mode",
-                ParamValue::Enum(moving_temp_or_tint_in_as_shot_switches_to_custom),
+                ParamValue::Enum(wb.custom),
             );
-            wb.custom_starts_from_as_shot_so_the_photo_does_not_change(ctx)
+            wb.as_shot(ctx)
         } else {
             return;
         };
@@ -256,8 +251,8 @@ fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
             let tint = p
                 .get::<f32>("tint")
                 .map_or(n0, |n| n * V1_MAGENTA_1E4_DUV_TO_LIGHTROOM_GREEN_3000_DUV);
-            let v1_at_defaults_becomes_as_shot = (temperature, tint) == (t0, n0);
-            if v1_at_defaults_becomes_as_shot {
+            let at_v1_defaults = (temperature, tint) == (t0, n0);
+            if at_v1_defaults {
                 return wb.defaults.clone();
             }
             p.set("mode", ParamValue::Enum(wb.custom));
@@ -269,7 +264,7 @@ fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
-fn v1_light_on_a_raw_needs_the_as_shot_white_a_params_only_migration_lacks(
+fn v1_light_on(
     light: Cct,
     as_shot: Cct,
 ) -> Option<Cct> {
@@ -288,14 +283,13 @@ const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
 const LENS_FOCAL_MAX: f32 = 1000.0;
 const FOCAL_RANGE: (f32, f32) = (0.05, 50.0);
 const DISTORT_MAX_K: f32 = 0.25;
-const OUTSIDE_NO_INPUT_CORE_FILLS_WHITE: Pt = Pt { x: -1e6, y: -1e6 };
+const OUTSIDE: Pt = Pt { x: -1e6, y: -1e6 };
 const ASPECT_FREE: usize = 1;
 const SCALE_RANGE: (f32, f32) = (50.0, 400.0);
 const VERTICAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const HORIZONTAL_RANGE: (f32, f32) = (-100.0, 100.0);
 const ROTATE_RANGE: (f32, f32) = (-45.0, 45.0);
 pub const GUIDE_MAX: usize = 4;
-const GUIDE_MAX_AS_ON_CHANGE_CANNOT_SHORTEN_THE_LIST_IT_WAS_CALLED_FOR: usize = GUIDE_MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Guide {
@@ -323,15 +317,15 @@ struct GeomParams {
     guide_vertical: f32,
     guide_horizontal: f32,
     guide_rotate: f32,
-    focal_long_edges_from_lens_metadata_not_params: f32,
+    lens_focal_long_edges: f32,
 }
 
 impl GeomParams {
     fn new(p: &Params, ctx: &Ctx) -> Self {
-        Self::with_focal(p, lens_focal_assuming_input_has_the_sensor_aspect(ctx, [ctx.frame.width(), ctx.frame.height()]))
+        Self::with_focal(p, lens_focal(ctx, [ctx.frame.width(), ctx.frame.height()]))
     }
 
-    fn for_reading_params_not_keystone_maps(p: &Params) -> Self {
+    fn from_params(p: &Params) -> Self {
         Self::with_focal(p, UNKNOWN_LENS_FOCAL_LONG_EDGES)
     }
 
@@ -358,7 +352,7 @@ impl GeomParams {
             guide_vertical: f("geometry.guide_vertical", 0.0),
             guide_horizontal: f("geometry.guide_horizontal", 0.0),
             guide_rotate: f("geometry.guide_rotate", 0.0),
-            focal_long_edges_from_lens_metadata_not_params: focal,
+            lens_focal_long_edges: focal,
         }
     }
 
@@ -374,7 +368,7 @@ impl GeomParams {
         (self.rotate + self.guide_rotate).clamp(ROTATE_RANGE.0, ROTATE_RANGE.1)
     }
 
-    fn warp_is_identity_ignoring_scale_which_still_moves_pixels(&self) -> bool {
+    fn warp_is_identity(&self) -> bool {
         self.distortion == 0.0
             && self.total_vertical() == 0.0
             && self.total_horizontal() == 0.0
@@ -385,7 +379,7 @@ impl GeomParams {
     }
 
     fn transform_is_identity(&self) -> bool {
-        self.warp_is_identity_ignoring_scale_which_still_moves_pixels() && self.scale == 100.0
+        self.warp_is_identity() && self.scale == 100.0
     }
 
     fn pre_crop_frame(&self, in_frame: [f32; 2]) -> [f32; 2] {
@@ -421,7 +415,7 @@ fn stored_guides(p: &Params) -> Vec<(Guide, bool)> {
                 enabled,
             ))
         })
-        .take(GUIDE_MAX_AS_ON_CHANGE_CANNOT_SHORTEN_THE_LIST_IT_WAS_CALLED_FOR)
+        .take(GUIDE_MAX)
         .collect()
 }
 
@@ -436,7 +430,7 @@ fn has_guides(p: &Params) -> bool {
     !stored_guides(p).is_empty()
 }
 
-fn lens_focal_assuming_input_has_the_sensor_aspect(ctx: &Ctx, in_frame: [f32; 2]) -> f32 {
+fn lens_focal(ctx: &Ctx, in_frame: [f32; 2]) -> f32 {
     let Some(lens) = &ctx.lens else {
         return UNKNOWN_LENS_FOCAL_LONG_EDGES;
     };
@@ -463,7 +457,7 @@ enum GuideAxis {
     Horizontal,
 }
 
-fn guide_axis_in_input_frame_as_crop_turns_come_after(guide: &Guide) -> GuideAxis {
+fn guide_axis(guide: &Guide) -> GuideAxis {
     let dx = guide.end.x - guide.start.x;
     let dy = guide.end.y - guide.start.y;
     if dy.abs() >= dx.abs() {
@@ -476,7 +470,7 @@ fn guide_axis_in_input_frame_as_crop_turns_come_after(guide: &Guide) -> GuideAxi
 fn guide_residual(g: &GeomParams, in_frame: [f32; 2], guide: &Guide, axis: GuideAxis) -> f64 {
     let a = fwd_transform(guide.start, in_frame, g);
     let b = fwd_transform(guide.end, in_frame, g);
-    if a == OUTSIDE_NO_INPUT_CORE_FILLS_WHITE || b == OUTSIDE_NO_INPUT_CORE_FILLS_WHITE {
+    if a == OUTSIDE || b == OUTSIDE {
         return 1.0;
     }
     let (dx, dy) = (b.x - a.x, b.y - a.y);
@@ -485,8 +479,8 @@ fn guide_residual(g: &GeomParams, in_frame: [f32; 2], guide: &Guide, axis: Guide
         GuideAxis::Vertical => dx,
         GuideAxis::Horizontal => dy,
     };
-    let sine_of_angle_error_so_long_guides_do_not_dominate_short_ones = diff / len;
-    sine_of_angle_error_so_long_guides_do_not_dominate_short_ones as f64
+    let sine_error = diff / len;
+    sine_error as f64
 }
 
 fn with_guide_offsets(base: &GeomParams, x: [f64; 3]) -> GeomParams {
@@ -497,7 +491,7 @@ fn with_guide_offsets(base: &GeomParams, x: [f64; 3]) -> GeomParams {
     g
 }
 
-fn guide_bounds_keeping_rendered_totals_in_slider_ranges(base: &GeomParams) -> [[f64; 2]; 3] {
+fn guide_bounds(base: &GeomParams) -> [[f64; 2]; 3] {
     let bound = |lo: f32, hi: f32, manual: f32, field: (f32, f32)| {
         let lo = (lo - manual).max(field.0);
         let hi = (hi - manual).min(field.1);
@@ -560,7 +554,7 @@ fn solve3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
     Some(x)
 }
 
-fn without_manual_sliders_as_rendering_adds_them_on_top(base: &GeomParams) -> GeomParams {
+fn without_manual_sliders(base: &GeomParams) -> GeomParams {
     let mut solve_base = *base;
     solve_base.vertical = 0.0;
     solve_base.horizontal = 0.0;
@@ -572,23 +566,22 @@ fn without_manual_sliders_as_rendering_adds_them_on_top(base: &GeomParams) -> Ge
 }
 
 fn solve_guide_offsets(base: &GeomParams, in_frame: [f32; 2], guides: &[Guide]) -> [f32; 3] {
-    const REG_ONLY_KEEPS_NORMAL_EQUATIONS_SOLVABLE_TOO_SMALL_TO_PICK_MIN_NORM: f64 = 1e-9;
-    const REG: f64 = REG_ONLY_KEEPS_NORMAL_EQUATIONS_SOLVABLE_TOO_SMALL_TO_PICK_MIN_NORM;
+    const REG: f64 = 1e-9;
     if guides.is_empty() {
         return [0.0; 3];
     }
-    let solve_base = without_manual_sliders_as_rendering_adds_them_on_top(base);
-    let axes: Vec<GuideAxis> = guides.iter().map(guide_axis_in_input_frame_as_crop_turns_come_after).collect();
+    let solve_base = without_manual_sliders(base);
+    let axes: Vec<GuideAxis> = guides.iter().map(guide_axis).collect();
     let mut active = [true; 3];
-    let one_line_cannot_fix_a_keystone_so_it_only_levels = guides.len() == 1;
-    if one_line_cannot_fix_a_keystone_so_it_only_levels {
+    let single_guide = guides.len() == 1;
+    if single_guide {
         active[0] = false;
         active[1] = false;
     } else {
         active[0] = axes.contains(&GuideAxis::Vertical);
         active[1] = axes.contains(&GuideAxis::Horizontal);
     }
-    let bounds = guide_bounds_keeping_rendered_totals_in_slider_ranges(&solve_base);
+    let bounds = guide_bounds(&solve_base);
     let clamp = |x: [f64; 3]| {
         [
             x[0].clamp(bounds[0][0], bounds[0][1]),
@@ -734,7 +727,7 @@ pub fn geometry_target_aspect(
 }
 
 pub fn geometry_pre_crop_frame(p: &Params, frame: Rect) -> [f32; 2] {
-    GeomParams::for_reading_params_not_keystone_maps(p).pre_crop_frame([frame.width(), frame.height()])
+    GeomParams::from_params(p).pre_crop_frame([frame.width(), frame.height()])
 }
 
 fn target_aspect(aspect: usize, orientation: usize, pre_frame: [f32; 2]) -> Option<f32> {
@@ -742,9 +735,8 @@ fn target_aspect(aspect: usize, orientation: usize, pre_frame: [f32; 2]) -> Opti
 }
 
 fn effective_crop(g: &GeomParams, pre_frame: [f32; 2]) -> Rect {
-    let finite_or_uncropped_side_so_migrated_records_never_panic_in_clamp =
+    let finite_or =
         |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
-    let finite_or = finite_or_uncropped_side_so_migrated_records_never_panic_in_clamp;
     let lo = Pt::new(
         finite_or(g.crop_rect.min.x, 0.0).clamp(0.0, pre_frame[0]),
         finite_or(g.crop_rect.min.y, 0.0).clamp(0.0, pre_frame[1]),
@@ -814,7 +806,7 @@ fn fwd_transform(p: Pt, in_frame: [f32; 2], g: &GeomParams) -> Pt {
         let ri = ((ux * ux + uy * uy) / half_diag2).sqrt();
         if ri > 0.0 {
             let Some(r) = solve_ro_times_1_plus_k_ro2_eq_ri_on_monotone_branch(ri, k) else {
-                return OUTSIDE_NO_INPUT_CORE_FILLS_WHITE;
+                return OUTSIDE;
             };
             let s = r / ri;
             ux *= s;
@@ -825,12 +817,12 @@ fn fwd_transform(p: Pt, in_frame: [f32; 2], g: &GeomParams) -> Pt {
     let vertical = g.total_vertical();
     let horizontal = g.total_horizontal();
     if vertical != 0.0 || horizontal != 0.0 {
-        let focal = g.focal_long_edges_from_lens_metadata_not_params;
+        let focal = g.lens_focal_long_edges;
         let (sa, ca) = (vertical / 100.0 * PERSP_MAX_DEG).to_radians().sin_cos();
         let (sb, cb) = (horizontal / 100.0 * PERSP_MAX_DEG).to_radians().sin_cos();
         let w = 1.0 + (sb * ux + sa * cb * uy) / focal;
         if w <= 1e-5 {
-            return OUTSIDE_NO_INPUT_CORE_FILLS_WHITE;
+            return OUTSIDE;
         }
         (ux, uy) = ((cb * ux - sa * sb * uy) / w, (ca * uy) / w);
     }
@@ -875,13 +867,13 @@ fn inv_transform(q: Pt, in_frame: [f32; 2], g: &GeomParams) -> Pt {
     if g.transform_is_identity() {
         return q;
     }
-    match inv_to_distortion_through_affine_and_homography_stages_keeping_lines_straight(q, in_frame, g) {
+    match inv_to_distortion(q, in_frame, g) {
         Some(u) => undistort(u, in_frame, g),
-        None => OUTSIDE_NO_INPUT_CORE_FILLS_WHITE,
+        None => OUTSIDE,
     }
 }
 
-fn inv_to_distortion_through_affine_and_homography_stages_keeping_lines_straight(q: Pt, in_frame: [f32; 2], g: &GeomParams) -> Option<[f32; 2]> {
+fn inv_to_distortion(q: Pt, in_frame: [f32; 2], g: &GeomParams) -> Option<[f32; 2]> {
     let ([mut ux, mut uy], _, _) = centred(q, in_frame);
 
     let sc = (g.scale / 100.0).max(1e-4);
@@ -901,7 +893,7 @@ fn inv_to_distortion_through_affine_and_homography_stages_keeping_lines_straight
     let vertical = g.total_vertical();
     let horizontal = g.total_horizontal();
     if vertical != 0.0 || horizontal != 0.0 {
-        let focal = g.focal_long_edges_from_lens_metadata_not_params;
+        let focal = g.lens_focal_long_edges;
         let (sa, ca) = (vertical / 100.0 * PERSP_MAX_DEG).to_radians().sin_cos();
         let (sb, cb) = (horizontal / 100.0 * PERSP_MAX_DEG).to_radians().sin_cos();
         let w = 1.0 - (sb / (focal * cb)) * ux - (sa / (focal * ca * cb)) * uy;
@@ -920,7 +912,7 @@ fn undistort([mut ux, mut uy]: [f32; 2], in_frame: [f32; 2], g: &GeomParams) -> 
         let (k, half_diag2) = distortion_k(g, in_frame, d);
         let r2 = (ux * ux + uy * uy) / half_diag2;
         if k < 0.0 && r2 * (-3.0 * k) >= 1.0 {
-            return OUTSIDE_NO_INPUT_CORE_FILLS_WHITE;
+            return OUTSIDE;
         }
         let s = 1.0 + k * r2;
         ux *= s;
@@ -931,10 +923,10 @@ fn undistort([mut ux, mut uy]: [f32; 2], in_frame: [f32; 2], g: &GeomParams) -> 
 
 fn geometry_inverse(p: &Params, ctx: &Ctx, out_pos: Pt) -> Pt {
     let g = GeomParams::new(p, ctx);
-    inverse_geom_shared_by_renderer_and_constrain_so_both_read_the_same(&g, [ctx.frame.width(), ctx.frame.height()], out_pos)
+    inverse_geom(&g, [ctx.frame.width(), ctx.frame.height()], out_pos)
 }
 
-fn inverse_geom_shared_by_renderer_and_constrain_so_both_read_the_same(g: &GeomParams, in_frame: [f32; 2], out_pos: Pt) -> Pt {
+fn inverse_geom(g: &GeomParams, in_frame: [f32; 2], out_pos: Pt) -> Pt {
     inv_transform(uncrop(g, in_frame, out_pos), in_frame, g)
 }
 
@@ -969,8 +961,7 @@ fn geometry_forward(p: &Params, ctx: &Ctx, in_pos: Pt) -> Pt {
 }
 
 fn covers_crop(g: &GeomParams, in_frame: [f32; 2], lens: Option<&LensWarp>) -> bool {
-    const STEPS_PER_EDGE_AS_8_MISSED_A_4PX_BULGE_AT_4000PX: usize = 32;
-    const N: usize = STEPS_PER_EDGE_AS_8_MISSED_A_4PX_BULGE_AT_4000PX;
+    const STEPS_PER_EDGE: usize = 32;
     let crop = effective_crop(g, g.pre_crop_frame(in_frame));
     let (w, h) = (crop.width(), crop.height());
     let tol = 1e-5 * in_frame[0].max(in_frame[1]);
@@ -987,37 +978,34 @@ fn covers_crop(g: &GeomParams, in_frame: [f32; 2], lens: Option<&LensWarp>) -> b
         Pt::new(w, h),
         Pt::new(0.0, h),
     ];
-    let mapped = |p: Pt| inside(inverse_geom_shared_by_renderer_and_constrain_so_both_read_the_same(g, in_frame, p));
-    let straight_edges_stay_straight_so_mapped_corners_bound_the_crop =
+    let mapped = |p: Pt| inside(inverse_geom(g, in_frame, p));
+    let edges_straight =
         g.distortion == 0.0 && lens.is_none();
-    if straight_edges_stay_straight_so_mapped_corners_bound_the_crop {
+    if edges_straight {
         return corners.iter().all(|&p| mapped(p));
     }
     (0..4).all(|e| {
         let (a, b) = (corners[e], corners[(e + 1) % 4]);
-        let uniform = (0..=N).all(|i| {
-            let t = i as f32 / N as f32;
+        let uniform = (0..=STEPS_PER_EDGE).all(|i| {
+            let t = i as f32 / STEPS_PER_EDGE as f32;
             let p = Pt::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
             mapped(p)
         });
-        uniform && distortion_axis_crossings_where_edges_bow_most_are_inside(g, in_frame, a, b, &inside)
+        uniform && axis_crossings_inside(g, in_frame, a, b, &inside)
     })
 }
 
-fn distortion_axis_crossings_where_edges_bow_most_are_inside(
+fn axis_crossings_inside(
     g: &GeomParams,
     in_frame: [f32; 2],
     a: Pt,
     b: Pt,
     inside: &impl Fn(Pt) -> bool,
 ) -> bool {
-    let u = |p: Pt| inv_to_distortion_through_affine_and_homography_stages_keeping_lines_straight(uncrop(g, in_frame, p), in_frame, g);
-    const PAST_THE_KEYSTONE_HORIZON_ALREADY_FAILED_THE_UNIFORM_SAMPLES: bool = true;
+    let u = |p: Pt| inv_to_distortion(uncrop(g, in_frame, p), in_frame, g);
     let (Some(ua), Some(ub)) = (u(a), u(b)) else {
-        return PAST_THE_KEYSTONE_HORIZON_ALREADY_FAILED_THE_UNIFORM_SAMPLES;
+        return true;
     };
-    let edge_is_straight_in_u_up_to_distortion_so_crossings_are_exact = (ua, ub);
-    let (ua, ub) = edge_is_straight_in_u_up_to_distortion_so_crossings_are_exact;
     (0..2).all(|axis| {
         let (p, q) = (ua[axis], ub[axis]);
         if (p > 0.0) == (q > 0.0) || p == q {
@@ -1029,11 +1017,11 @@ fn distortion_axis_crossings_where_edges_bow_most_are_inside(
     })
 }
 
-fn fit_scale_zooming_in_only_and_whether_max_covers(p: &Params, ctx: &Ctx) -> (f32, bool) {
+fn fit_scale(p: &Params, ctx: &Ctx) -> (f32, bool) {
     let in_frame = [ctx.frame.width(), ctx.frame.height()];
     let g = GeomParams::new(p, ctx);
     let lens = ctx.lens_warp.as_deref();
-    if g.warp_is_identity_ignoring_scale_which_still_moves_pixels() && lens.is_none() {
+    if g.warp_is_identity() && lens.is_none() {
         return (100.0, true);
     }
     let covers = |pct: f32| {
@@ -1049,9 +1037,8 @@ fn fit_scale_zooming_in_only_and_whether_max_covers(p: &Params, ctx: &Ctx) -> (f
         return (hi_pct, false);
     }
     let (mut lo, mut hi) = (base, hi_pct);
-    let coverage_grows_with_scale_so_seed_the_bracket_from_current_for_small_drags =
+    let current =
         g.scale.clamp(lo, hi);
-    let current = coverage_grows_with_scale_so_seed_the_bracket_from_current_for_small_drags;
     if current > lo && current < hi {
         if covers(current) {
             hi = current;
@@ -1070,12 +1057,12 @@ fn fit_scale_zooming_in_only_and_whether_max_covers(p: &Params, ctx: &Ctx) -> (f
     (((hi * 100.0).ceil() / 100.0).clamp(base, hi_pct), true)
 }
 
-fn geometry_is_untouched_so_v5_kept_the_crop_constrained(p: &Params) -> bool {
-    let g = GeomParams::for_reading_params_not_keystone_maps(p);
-    warps_default_ignoring_rotate_as_straighten_owns_it(&g) && !has_guides(p) && !g.scale_manual
+fn geometry_is_untouched(p: &Params) -> bool {
+    let g = GeomParams::from_params(p);
+    geometry_warps_default(&g) && !has_guides(p) && !g.scale_manual
 }
 
-fn warps_default_ignoring_rotate_as_straighten_owns_it(g: &GeomParams) -> bool {
+fn geometry_warps_default(g: &GeomParams) -> bool {
     g.distortion == 0.0
         && g.total_vertical() == 0.0
         && g.total_horizontal() == 0.0
@@ -1117,7 +1104,7 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
         let v = get(p, "crop.straighten", 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
     } else if changed.is("geometry") {
-        return sync_straighten_only_as_whole_geometry_writes_are_restored_after_on_change(p);
+        return sync_straighten(p);
     } else if changed.is("crop.straighten") {
         let v = get(p, "crop.straighten", 0.0);
         set(p, "geometry.rotate", ParamValue::Float(v));
@@ -1125,23 +1112,22 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
         let v = get(p, "geometry.rotate", 0.0);
         set(p, "crop.straighten", ParamValue::Float(v));
     } else if changed.is("crop.rotate90") {
-        let reset_as_the_rect_lived_in_the_old_orientation = default_crop_rect();
         set(
             p,
             "crop.rect",
-            ParamValue::Rect(reset_as_the_rect_lived_in_the_old_orientation),
+            ParamValue::Rect(default_crop_rect()),
         );
     } else if changed.is("crop.flip_h") || changed.is("crop.flip_v") {
-        let g = GeomParams::for_reading_params_not_keystone_maps(p);
+        let g = GeomParams::from_params(p);
         let pre = g.pre_crop_frame(in_frame);
         let r = if changed.is("crop.flip_h") {
             let (lo, hi) = (
                 g.crop_rect.min.x.clamp(0.0, pre[0]),
                 g.crop_rect.max.x.clamp(0.0, pre[0]),
             );
-            let full_width_framed_and_mirroring_would_push_the_sentinel_out_of_bounds =
+            let full_width =
                 g.crop_rect.min.x <= 0.0 && g.crop_rect.max.x >= pre[0];
-            if full_width_framed_and_mirroring_would_push_the_sentinel_out_of_bounds {
+            if full_width {
                 g.crop_rect
             } else {
                 Rect::new(
@@ -1154,9 +1140,9 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
                 g.crop_rect.min.y.clamp(0.0, pre[1]),
                 g.crop_rect.max.y.clamp(0.0, pre[1]),
             );
-            let full_height_framed_and_mirroring_would_push_the_sentinel_out_of_bounds =
+            let full_height =
                 g.crop_rect.min.y <= 0.0 && g.crop_rect.max.y >= pre[1];
-            if full_height_framed_and_mirroring_would_push_the_sentinel_out_of_bounds {
+            if full_height {
                 g.crop_rect
             } else {
                 Rect::new(
@@ -1165,22 +1151,21 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
                 )
             }
         };
-        let mirrored_in_the_pre_crop_frame_keeping_the_same_content_framed = r;
         set(
             p,
             "crop.rect",
-            ParamValue::Rect(mirrored_in_the_pre_crop_frame_keeping_the_same_content_framed),
+            ParamValue::Rect(r),
         );
     }
-    let only_guides_and_distortion_move_where_a_guide_lands_in_the_input_frame =
+    let guide_inputs_moved =
         changed.is("geometry.guides") || changed.is("geometry.distortion");
     update_guide_solution(
         p,
         ctx,
-        only_guides_and_distortion_move_where_a_guide_lands_in_the_input_frame,
+        guide_inputs_moved,
     );
     let constrain = geometry_constrain(p);
-    let geometry_tab_changes_refit_as_crop_and_rotate_works_at_100_percent = [
+    let uncovers = [
         "geometry.distortion",
         "geometry.vertical",
         "geometry.horizontal",
@@ -1192,11 +1177,10 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
     ]
     .iter()
     .any(|k| changed.is(k));
-    let uncovers = geometry_tab_changes_refit_as_crop_and_rotate_works_at_100_percent;
     if changed.is("geometry.constrain") {
         if constrain {
-            let (scale, _app_disables_the_toggle_when_uncoverable_as_changed_cannot_be_rewritten) =
-                fit_scale_zooming_in_only_and_whether_max_covers(p, ctx);
+            let (scale, _) =
+                fit_scale(p, ctx);
             set(p, "geometry.scale", ParamValue::Float(scale));
         } else {
             set(p, "geometry.scale", ParamValue::Float(100.0));
@@ -1204,21 +1188,20 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
         set(p, "geometry.scale_manual", ParamValue::Bool(false));
     } else if changed.is("geometry.scale") {
         let sc = get(p, "geometry.scale", 100.0);
-        let reset_to_100_is_refit_by_the_app_rerunning_the_constrain_switch = sc == 100.0;
-        let manual = !reset_to_100_is_refit_by_the_app_rerunning_the_constrain_switch;
+        let manual = sc != 100.0;
         set(p, "geometry.scale_manual", ParamValue::Bool(manual));
-        if manual && constrain && sc < fit_scale_zooming_in_only_and_whether_max_covers(p, ctx).0 {
+        if manual && constrain && sc < fit_scale(p, ctx).0 {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if changed.is("crop.rect") {
-        let box_was_set_over_the_photo_at_100_percent_in_the_crop_view =
+        let zoomed_in =
             constrain && get(p, "geometry.scale", 100.0) > 100.0;
-        if box_was_set_over_the_photo_at_100_percent_in_the_crop_view {
+        if zoomed_in {
             set(p, "geometry.scale", ParamValue::Float(100.0));
             set(p, "geometry.scale_manual", ParamValue::Bool(false));
         }
     } else if constrain && uncovers {
-        let (scale, covered) = fit_scale_zooming_in_only_and_whether_max_covers(p, ctx);
+        let (scale, covered) = fit_scale(p, ctx);
         set(p, "geometry.scale", ParamValue::Float(scale));
         set(p, "geometry.scale_manual", ParamValue::Bool(false));
         if !covered {
@@ -1227,7 +1210,7 @@ fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath) {
     }
 }
 
-fn sync_straighten_only_as_whole_geometry_writes_are_restored_after_on_change(p: &mut Params) {
+fn sync_straighten(p: &mut Params) {
     let v = p.get_at_as::<f32>("geometry.rotate").unwrap_or(0.0);
     set_struct_field(p, "crop", "straighten", ParamValue::Float(v));
 }
@@ -1252,7 +1235,7 @@ pub fn geometry_uncropped(p: &Params) -> Option<Params> {
 
 fn without_constrain_scale(p: &Params) -> Params {
     let mut out = p.clone();
-    if geometry_constrain(p) && GeomParams::for_reading_params_not_keystone_maps(p).scale > 100.0 {
+    if geometry_constrain(p) && GeomParams::from_params(p).scale > 100.0 {
         set_struct_field(&mut out, "geometry", "scale", ParamValue::Float(100.0));
         set_struct_field(&mut out, "geometry", "scale_manual", ParamValue::Bool(false));
     }
@@ -1260,7 +1243,7 @@ fn without_constrain_scale(p: &Params) -> Params {
 }
 
 pub fn geometry_crop_view(p: &Params, frame: Rect) -> Option<Params> {
-    let g = GeomParams::for_reading_params_not_keystone_maps(p);
+    let g = GeomParams::from_params(p);
     let mut out = without_constrain_scale(p);
     let Some(ParamValue::Struct(_)) = p.get_at("crop") else {
         return None;
@@ -1272,12 +1255,12 @@ pub fn geometry_crop_view(p: &Params, frame: Rect) -> Option<Params> {
     let pre = g.pre_crop_frame(in_frame);
     let crop = effective_crop(&g, pre);
     let d = in_frame[0].max(in_frame[1]);
-    let scale_pivot_is_centre_moved_by_offset_as_scale_applies_before_offset = Pt::new(
+    let scale_pivot = Pt::new(
         in_frame[0] * 0.5 + g.offset_x / 200.0 * d,
         in_frame[1] * 0.5 + g.offset_y / 200.0 * d,
     );
     let mut q = fwd_rotate90(
-        scale_pivot_is_centre_moved_by_offset_as_scale_applies_before_offset,
+        scale_pivot,
         in_frame,
         g.rotate90,
     );
@@ -1290,7 +1273,7 @@ pub fn geometry_crop_view(p: &Params, frame: Rect) -> Option<Params> {
     let k = 100.0 / g.scale;
     let at = |x: Pt| Pt::new(q.x + (x.x - q.x) * k, q.y + (x.y - q.y) * k);
     let (lo, hi) = (at(crop.min), at(crop.max));
-    let shift_back_inside_when_a_large_offset_pushed_the_pivot_out = |lo: f32, hi: f32, max: f32| {
+    let shift = |lo: f32, hi: f32, max: f32| {
         if lo < 0.0 {
             -lo
         } else if hi > max {
@@ -1299,7 +1282,6 @@ pub fn geometry_crop_view(p: &Params, frame: Rect) -> Option<Params> {
             0.0
         }
     };
-    let shift = shift_back_inside_when_a_large_offset_pushed_the_pivot_out;
     let (dx, dy) = (shift(lo.x, hi.x, pre[0]), shift(lo.y, hi.y, pre[1]));
     set_struct_field(
         &mut out,
@@ -1323,11 +1305,11 @@ pub fn geometry_crop_covered(p: &Params, ctx: &Ctx) -> bool {
 
 fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
     let frame = ctx.frame;
-    let g = GeomParams::for_reading_params_not_keystone_maps(p);
+    let g = GeomParams::from_params(p);
     let pre = g.pre_crop_frame([frame.width(), frame.height()]);
     let r = effective_crop(&g, pre);
     if id == "rect" {
-        let next = crop_move_unlimited_by_constrain_which_acts_on_the_geometry_tab_only(p, ctx, r, pos);
+        let next = crop_move(p, ctx, r, pos);
         set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
         return;
     }
@@ -1368,8 +1350,8 @@ fn geometry_drag(p: &mut Params, ctx: &Ctx, id: &str, pos: Pt) {
     set_struct_field(p, "crop", "rect", ParamValue::Rect(next));
 }
 
-fn crop_move_unlimited_by_constrain_which_acts_on_the_geometry_tab_only(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
-    let pre = GeomParams::for_reading_params_not_keystone_maps(p).pre_crop_frame([ctx.frame.width(), ctx.frame.height()]);
+fn crop_move(p: &Params, ctx: &Ctx, r: Rect, pos: Pt) -> Rect {
+    let pre = GeomParams::from_params(p).pre_crop_frame([ctx.frame.width(), ctx.frame.height()]);
     let (w, h) = (r.width().min(pre[0]), r.height().min(pre[1]));
     let x = (pos.x - w * 0.5).clamp(0.0, pre[0] - w);
     let y = (pos.y - h * 0.5).clamp(0.0, pre[1] - h);
@@ -1378,24 +1360,24 @@ fn crop_move_unlimited_by_constrain_which_acts_on_the_geometry_tab_only(p: &Para
 
 fn migrate_geometry(from: u32, mut p: Params) -> Params {
     if from < 2 {
-        p = v1_to_v2_keeps_the_frame_so_constrain_starts_on_like_v1_auto_crop(&p);
+        p = geometry_v1_to_v2(&p);
     }
     if from < 3 {
-        v2_to_v3_moves_constrain_from_crop_to_geometry(&mut p);
+        geometry_v2_to_v3(&mut p);
     }
     if from < 4 {
-        v3_to_v4_adds_hidden_fields_at_defaults_as_no_user_edits_existed(&mut p);
+        geometry_v3_to_v4(&mut p);
     }
     if from < 5 {
-        v4_to_v5_enables_every_guide_as_v4_showed_and_solved_all(&mut p);
+        geometry_v4_to_v5(&mut p);
     }
     if from < 6 {
-        v5_to_v6_makes_constrain_the_only_truth_keeping_renders(&mut p);
+        geometry_v5_to_v6(&mut p);
     }
     p
 }
 
-fn v1_to_v2_keeps_the_frame_so_constrain_starts_on_like_v1_auto_crop(p: &Params) -> Params {
+fn geometry_v1_to_v2(p: &Params) -> Params {
     {
         let f = |k: &str, d: f32| p.get_at_as::<f32>(k).unwrap_or(d);
         let b = |k: &str| p.get_at_as::<bool>(k).unwrap_or(false);
@@ -1454,7 +1436,7 @@ fn v1_to_v2_keeps_the_frame_so_constrain_starts_on_like_v1_auto_crop(p: &Params)
     }
 }
 
-fn v2_to_v3_moves_constrain_from_crop_to_geometry(p: &mut Params) {
+fn geometry_v2_to_v3(p: &mut Params) {
     {
         let old = match p.0.get_mut("crop") {
             Some(ParamValue::Struct(m)) => m.remove("constrain"),
@@ -1465,7 +1447,7 @@ fn v2_to_v3_moves_constrain_from_crop_to_geometry(p: &mut Params) {
     }
 }
 
-fn v3_to_v4_adds_hidden_fields_at_defaults_as_no_user_edits_existed(p: &mut Params) {
+fn geometry_v3_to_v4(p: &mut Params) {
     {
         set_struct_field(p, "geometry", "scale_manual", ParamValue::Bool(false));
         set_struct_field(p, "geometry", "guides", ParamValue::List(Vec::new()));
@@ -1475,7 +1457,7 @@ fn v3_to_v4_adds_hidden_fields_at_defaults_as_no_user_edits_existed(p: &mut Para
     }
 }
 
-fn v4_to_v5_enables_every_guide_as_v4_showed_and_solved_all(p: &mut Params) {
+fn geometry_v4_to_v5(p: &mut Params) {
     if let Some(ParamValue::Struct(geometry)) = p.0.get_mut("geometry")
         && let Some(ParamValue::List(guides)) = geometry.get_mut("guides")
     {
@@ -1488,34 +1470,30 @@ fn v4_to_v5_enables_every_guide_as_v4_showed_and_solved_all(p: &mut Params) {
     }
 }
 
-fn v5_to_v6_makes_constrain_the_only_truth_keeping_renders(p: &mut Params) {
-    let missing_meant_v5s_default_false = false;
-    let constrain = geometry_is_untouched_so_v5_kept_the_crop_constrained(p)
+fn geometry_v5_to_v6(p: &mut Params) {
+    let constrain = geometry_is_untouched(p)
         || p.get_at_as::<bool>("geometry.constrain")
-            .unwrap_or(missing_meant_v5s_default_false);
-    let written_out_so_the_new_default_true_does_not_change_it = constrain;
+            .unwrap_or(false);
     set_struct_field(
         p,
         "geometry",
         "constrain",
-        ParamValue::Bool(written_out_so_the_new_default_true_does_not_change_it),
+        ParamValue::Bool(constrain),
     );
 }
 
-fn hue_srgb_cpu_copy_of_color_grading_shader(hue: f32) -> [f32; 3] {
+fn hue_srgb(hue: f32) -> [f32; 3] {
     const RGB_PEAK_HUES: [f32; 3] = [0.0, 120.0, 240.0];
     RGB_PEAK_HUES.map(|peak| {
         let sectors_of_60_from_peak = ((hue - peak + 180.0).rem_euclid(360.0) - 180.0).abs() / 60.0;
-        let away = sectors_of_60_from_peak;
         let hsv_corner_rounded_over_15_deg =
-            |corner: f32| (1.0 - (away - corner).abs() * 4.0).max(0.0).powi(3);
-        let near = hsv_corner_rounded_over_15_deg;
-        (2.0 - away).clamp(0.0, 1.0) + (near(2.0) - near(1.0)) / 24.0
+            |corner: f32| (1.0 - (sectors_of_60_from_peak - corner).abs() * 4.0).max(0.0).powi(3);
+        (2.0 - sectors_of_60_from_peak).clamp(0.0, 1.0) + (hsv_corner_rounded_over_15_deg(2.0) - hsv_corner_rounded_over_15_deg(1.0)) / 24.0
     })
 }
 
 fn tint_angle(hue: f32) -> f32 {
-    let [r, g, b] = hue_srgb_cpu_copy_of_color_grading_shader(hue).map(|v| {
+    let [r, g, b] = hue_srgb(hue).map(|v| {
         if v <= 0.04045 {
             v / 12.92
         } else {
@@ -1535,7 +1513,7 @@ fn ottosson_linear_srgb_to_oklab_ab(r: f32, g: f32, b: f32) -> [f32; 2] {
     [a, b]
 }
 
-fn hue_for_tint_angle_bisecting_the_monotone_travel_from_red(angle: f32) -> f32 {
+fn hue_for_tint_angle(angle: f32) -> f32 {
     let red = tint_angle(0.0);
     let travel = |hue: f32| (tint_angle(hue) - red).rem_euclid(360.0);
     let wanted = (angle - red).rem_euclid(360.0);
@@ -1551,13 +1529,13 @@ fn hue_for_tint_angle_bisecting_the_monotone_travel_from_red(angle: f32) -> f32 
     ((lo + hi) * 0.5).rem_euclid(360.0)
 }
 
-fn v1_to_v2_turns_oklab_tint_angles_into_hsv_wheel_hues_keeping_the_render(p: &mut Params) {
+fn color_grading_v1_to_v2(p: &mut Params) {
     for key in ["shadows", "midtones", "highlights"] {
-        let untouched_wheels_stay_at_default = |w: &WheelVal| w.sat == 0.0;
+        let untouched = |w: &WheelVal| w.sat == 0.0;
         if let Some(mut wheel) = p.get::<WheelVal>(key)
-            && !untouched_wheels_stay_at_default(&wheel)
+            && !untouched(&wheel)
         {
-            wheel.hue = hue_for_tint_angle_bisecting_the_monotone_travel_from_red(wheel.hue);
+            wheel.hue = hue_for_tint_angle(wheel.hue);
             p.set(key, wheel);
         }
     }
@@ -1565,7 +1543,7 @@ fn v1_to_v2_turns_oklab_tint_angles_into_hsv_wheel_hues_keeping_the_render(p: &m
 
 fn migrate_color_grading(from: u32, mut p: Params) -> Params {
     if from < 2 {
-        v1_to_v2_turns_oklab_tint_angles_into_hsv_wheel_hues_keeping_the_render(&mut p);
+        color_grading_v1_to_v2(&mut p);
     }
     if from < 3 && !p.0.contains_key("global") {
         p.set("global", WheelVal::default());
@@ -1600,11 +1578,10 @@ fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
         return [1.0, 1.0, 1.0, 1.0];
     }
 
-    let below_presence_with_tone_and_wb_applied: Vec<[f32; 3]> = probe.input.data[..n]
+    let rgb_img: Vec<[f32; 3]> = probe.input.data[..n]
         .iter()
         .map(|px| [px[0], px[1], px[2]])
         .collect();
-    let rgb_img = below_presence_with_tone_and_wb_applied;
     let dark_channel_before_patch_min: Vec<f32> = rgb_img
         .iter()
         .map(|c| c[0].min(c[1]).min(c[2]).max(0.0))
@@ -1649,23 +1626,22 @@ fn presence_airlight_probe(probe: &ProbeCtx) -> [f32; 4] {
         }
     }
     let inv = 1.0 / k as f64;
-    const MIN_AIRLIGHT_SO_BLACK_FRAMES_DO_NOT_DIVIDE_BY_ZERO: f64 = 0.02;
-    let floor = MIN_AIRLIGHT_SO_BLACK_FRAMES_DO_NOT_DIVIDE_BY_ZERO;
+    const MIN_AIRLIGHT: f64 = 0.02;
     [
-        (sum[0] * inv).max(floor) as f32,
-        (sum[1] * inv).max(floor) as f32,
-        (sum[2] * inv).max(floor) as f32,
+        (sum[0] * inv).max(MIN_AIRLIGHT) as f32,
+        (sum[1] * inv).max(MIN_AIRLIGHT) as f32,
+        (sum[2] * inv).max(MIN_AIRLIGHT) as f32,
         1.0,
     ]
 }
 
 fn feather_halo(p: &Params, ctx: &Ctx) -> u32 {
     const THREE_SIGMA_IN_RADII: f32 = 1.5;
-    const EIGHTH_SIZE_PATH_STARTS_ABOVE_64_LESS_ONE_FOR_ROUNDING: f32 = 63.0;
-    const EIGHTH_SIZE_PATH_8PX_BLOCKS_ROUNDED_AND_INTERPOLATED: f32 = 24.0;
+    const EIGHTH_SIZE_MIN_REACH: f32 = 63.0;
+    const EIGHTH_SIZE_PAD: f32 = 24.0;
     let reach = p.get::<f32>("radius").unwrap_or(0.0) * ctx.scale * THREE_SIGMA_IN_RADII;
-    let extra = if reach > EIGHTH_SIZE_PATH_STARTS_ABOVE_64_LESS_ONE_FOR_ROUNDING {
-        EIGHTH_SIZE_PATH_8PX_BLOCKS_ROUNDED_AND_INTERPOLATED
+    let extra = if reach > EIGHTH_SIZE_MIN_REACH {
+        EIGHTH_SIZE_PAD
     } else {
         2.0
     };
@@ -1784,8 +1760,8 @@ fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
         "height" => p.set("radius_y", radius(local.y)),
         "rotation" if pos.dist(e.center) > 1e-6 => {
             let d = Pt::new(pos.x - e.center.x, pos.y - e.center.y);
-            let handle_points_up_at_0_deg = d.x.atan2(-d.y).to_degrees();
-            p.set("angle", handle_points_up_at_0_deg);
+            let angle_deg = d.x.atan2(-d.y).to_degrees();
+            p.set("angle", angle_deg);
         }
         "feather" => {
             let r = (local.x / e.rx).hypot(local.y / e.ry);
@@ -1797,9 +1773,8 @@ fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
 
 fn attach_callbacks(def: &mut ToolDef) {
     if def.id.0 == "builtin.white_balance" {
-        let built_from_the_manifest_before_borrowing_callbacks =
+        let (on_change, migrate) =
             (white_balance_on_change(def), white_balance_migrate(def));
-        let (on_change, migrate) = built_from_the_manifest_before_borrowing_callbacks;
         def.callbacks.on_change = Some(on_change);
         def.callbacks.migrate = Some(migrate);
         return;
@@ -1821,12 +1796,12 @@ fn attach_callbacks(def: &mut ToolDef) {
             cb.inverse = Some(Arc::new(geometry_inverse));
             cb.forward = Some(Arc::new(geometry_forward));
             cb.bounds = Some(Arc::new(|p, _ctx, frame| {
-                let g = GeomParams::for_reading_params_not_keystone_maps(p);
+                let g = GeomParams::from_params(p);
                 let pre = g.pre_crop_frame([frame.width(), frame.height()]);
                 effective_crop(&g, pre)
             }));
             cb.handles = Some(Arc::new(|p, ctx| {
-                let g = GeomParams::for_reading_params_not_keystone_maps(p);
+                let g = GeomParams::from_params(p);
                 let pre = g.pre_crop_frame([ctx.frame.width(), ctx.frame.height()]);
                 let r = effective_crop(&g, pre);
                 vec![
@@ -1874,7 +1849,7 @@ fn attach_callbacks(def: &mut ToolDef) {
             cb.halo = Some(Arc::new(ai_mask::halo));
             cb.bake = Some(Arc::new(ai_mask::bake));
             cb.bake_size = Some(Arc::new(ai_mask::bake_size));
-            cb.identity = Some(Arc::new(ai_mask::unbaked_so_the_engine_skips_it_and_background_selects_nothing_yet));
+            cb.identity = Some(Arc::new(ai_mask::unbaked));
         }
         "builtin.mask.linear" => {
             cb.handles = Some(Arc::new(linear_handles));
@@ -1957,7 +1932,7 @@ mod tests {
             kelvin: 4300.0,
             tint: -6.0,
         };
-        let same = v1_light_on_a_raw_needs_the_as_shot_white_a_params_only_migration_lacks(light, Cct::NEUTRAL).unwrap();
+        let same = v1_light_on(light, Cct::NEUTRAL).unwrap();
         assert!((same.kelvin - 4300.0).abs() < 1.0 && (same.tint + 6.0).abs() < 0.05);
         for as_shot in [
             Cct {
@@ -1970,7 +1945,7 @@ mod tests {
             },
         ] {
             let v1 = bradford(light.xy(), Cct::NEUTRAL.xy());
-            let v2 = bradford(v1_light_on_a_raw_needs_the_as_shot_white_a_params_only_migration_lacks(light, as_shot).unwrap().xy(), as_shot.xy());
+            let v2 = bradford(v1_light_on(light, as_shot).unwrap().xy(), as_shot.xy());
             let k = v2.0[1][1] / v1.0[1][1];
             for r in 0..3 {
                 for c in 0..3 {
@@ -2009,7 +1984,7 @@ mod tests {
     const GUIDE_FRAME: [f32; 2] = [1.0, 0.75];
 
     fn geom_defaults() -> GeomParams {
-        GeomParams::for_reading_params_not_keystone_maps(&Params::default())
+        GeomParams::from_params(&Params::default())
     }
 
     fn solved_guides(g: &GeomParams) -> Vec<Guide> {
@@ -2029,7 +2004,7 @@ mod tests {
         guides
             .iter()
             .map(|guide| {
-                let axis = guide_axis_in_input_frame_as_crop_turns_come_after(guide);
+                let axis = guide_axis(guide);
                 guide_residual(g, GUIDE_FRAME, guide, axis).abs()
             })
             .fold(0.0, f64::max)
@@ -2054,8 +2029,8 @@ mod tests {
                 "solve changed with crop orientation: {straight:?} vs {rotated:?}"
             );
         }
-        assert_eq!(guide_axis_in_input_frame_as_crop_turns_come_after(&guides[0]), GuideAxis::Vertical);
-        assert_eq!(guide_axis_in_input_frame_as_crop_turns_come_after(&guides[2]), GuideAxis::Horizontal);
+        assert_eq!(guide_axis(&guides[0]), GuideAxis::Vertical);
+        assert_eq!(guide_axis(&guides[2]), GuideAxis::Horizontal);
     }
 
     #[test]
@@ -2081,13 +2056,13 @@ mod tests {
         known.vertical = 25.0;
         known.horizontal = -15.0;
         known.rotate = 5.0;
-        known.focal_long_edges_from_lens_metadata_not_params = 1.6;
+        known.lens_focal_long_edges = 1.6;
         let guides = solved_guides(&known);
         let mut base = geom_defaults();
-        base.focal_long_edges_from_lens_metadata_not_params = 1.6;
+        base.lens_focal_long_edges = 1.6;
         let [v, h, r] = solve_guide_offsets(&base, GUIDE_FRAME, &guides);
         let mut solved = geom_defaults();
-        solved.focal_long_edges_from_lens_metadata_not_params = 1.6;
+        solved.lens_focal_long_edges = 1.6;
         solved.guide_vertical = v;
         solved.guide_horizontal = h;
         solved.guide_rotate = r;
@@ -2163,7 +2138,7 @@ mod tests {
     #[test]
     fn lens_focal_uses_focal_length_and_crop_factor() {
         let mut ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
-        assert_eq!(lens_focal_assuming_input_has_the_sensor_aspect(&ctx, GUIDE_FRAME), UNKNOWN_LENS_FOCAL_LONG_EDGES);
+        assert_eq!(lens_focal(&ctx, GUIDE_FRAME), UNKNOWN_LENS_FOCAL_LONG_EDGES);
         ctx.lens = Some(Arc::new(prism_core::io::LensInfo {
             focal_length: Some(50.0),
             crop_factor: Some(1.0),
@@ -2171,7 +2146,7 @@ mod tests {
         }));
         let frame_3_2 = [1.0, 2.0 / 3.0];
         assert!(
-            (lens_focal_assuming_input_has_the_sensor_aspect(&ctx, frame_3_2) - 50.0 / 36.0).abs()
+            (lens_focal(&ctx, frame_3_2) - 50.0 / 36.0).abs()
                 < 1e-5,
             "50 mm on the 36 mm width of a 3:2 full frame, in long-edge units"
         );
@@ -2180,6 +2155,6 @@ mod tests {
             crop_factor: None,
             ..Default::default()
         }));
-        assert_eq!(lens_focal_assuming_input_has_the_sensor_aspect(&ctx, GUIDE_FRAME), UNKNOWN_LENS_FOCAL_LONG_EDGES);
+        assert_eq!(lens_focal(&ctx, GUIDE_FRAME), UNKNOWN_LENS_FOCAL_LONG_EDGES);
     }
 }

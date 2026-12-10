@@ -69,7 +69,7 @@ pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
 fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
     let info = ctx.lens.as_deref()?;
     crate::lensfun::profile(info, crate::lensfun::user_profiles(ctx))
-        .filter(|p| gains_in_range_else_unused_rather_than_clamped(p.k_r1_at_photo_corners))
+        .filter(|p| gains_in_range(p.k_r1_at_photo_corners))
 }
 
 fn switch(p: &Params, key: &str) -> bool {
@@ -79,9 +79,7 @@ fn switch(p: &Params, key: &str) -> bool {
 pub(crate) fn frame_probe() -> FrameProbe {
     FrameProbe {
         needed: Arc::new(|p: &Params, ctx: &Ctx| {
-            let develop_only_for_an_estimate_as_shading_and_profiles_are_metadata =
-                switch(p, "vignetting");
-            develop_only_for_an_estimate_as_shading_and_profiles_are_metadata
+            switch(p, "vignetting")
                 && ctx.shading.as_deref().and_then(encode_gain_map).is_none()
                 && lens_profile(ctx).is_none()
         }),
@@ -107,8 +105,8 @@ pub fn pixels_unchanged(p: &Params) -> bool {
 }
 
 pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
-    let v1_keeps_vignetting_only_so_old_crops_and_masks_do_not_move = from < 2;
-    if v1_keeps_vignetting_only_so_old_crops_and_masks_do_not_move {
+    let vignetting_only = from < 2;
+    if vignetting_only {
         p.0.insert("vignetting".into(), ParamValue::Bool(true));
         p.0.insert("distortion".into(), ParamValue::Bool(false));
         p.0.insert("chromatic_aberration".into(), ParamValue::Bool(false));
@@ -118,15 +116,14 @@ pub(crate) fn migrate(from: u32, mut p: Params) -> Params {
 
 pub const GAIN_RANGE: [f32; 2] = [0.25, 8.0];
 
-fn gains_in_range_else_unused_rather_than_clamped(k: [f32; 3]) -> bool {
+fn gains_in_range(k: [f32; 3]) -> bool {
     (0..=64).all(|i| {
         let c = falloff_at(k, i as f32 / 64.0);
         c > 0.0 && (GAIN_RANGE[0]..=GAIN_RANGE[1]).contains(&(1.0 / c))
     })
 }
 
-const GRID_HEADER_COLUMNS_ROWS_ORIGIN_UV_SPACING_UV_GAINS_OFFSET: usize = 7;
-const GRID_HEADER: usize = GRID_HEADER_COLUMNS_ROWS_ORIGIN_UV_SPACING_UV_GAINS_OFFSET;
+const GRID_HEADER: usize = 7;
 const PERIOD_HEADER_W_H: usize = 2;
 
 pub fn encode_gain_map(g: &GainMap) -> Option<Vec<f32>> {
@@ -226,7 +223,7 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     if w < 16 || h < 16 || img.data.len() < w * h {
         return None;
     }
-    let log_luminance_with_black_and_clipped_as_nan: Vec<f32> = img.data[..w * h]
+    let log_luminance: Vec<f32> = img.data[..w * h]
         .iter()
         .map(|p| {
             let y = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
@@ -238,8 +235,7 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
             }
         })
         .collect();
-    let lum = log_luminance_with_black_and_clipped_as_nan;
-    let at = |x: usize, y: usize| lum[y * w + x];
+    let at = |x: usize, y: usize| log_luminance[y * w + x];
     let mut smooth = vec![f32::NAN; w * h];
     for y in 1..h - 1 {
         for x in 1..w - 1 {
@@ -258,7 +254,6 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     let half_diag = 0.5 * (fw * fw + fh * fh).sqrt();
     let mut cells: Vec<Vec<f32>> = vec![Vec::new(); RINGS * SECTORS];
     let radius_band_every_direction_reaches = (0.2, fw.min(fh) * 0.5 / half_diag);
-    let band = radius_band_every_direction_reaches;
     let mut slopes_horizontal_vertical_diagonal: [Vec<f32>; 3] = Default::default();
     let s = |x: usize, y: usize| smooth[y * w + x];
     for y in 2..h - 2 {
@@ -277,12 +272,11 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
                 continue;
             }
  let radial_log_brightness_slope_per_unit_r = (gx * dx + gy * dy) / d * half_diag;
-            let radial = radial_log_brightness_slope_per_unit_r;
             let ring = ((r * RINGS as f32) as usize).min(RINGS - 1);
             let angle = dy.atan2(dx) + PI;
             let sector = ((angle / TAU * SECTORS as f32) as usize).min(SECTORS - 1);
-            cells[ring * SECTORS + sector].push(radial);
-            if r >= band.0 && r <= band.1 {
+            cells[ring * SECTORS + sector].push(radial_log_brightness_slope_per_unit_r);
+            if r >= radius_band_every_direction_reaches.0 && r <= radius_band_every_direction_reaches.1 {
                 let (ax, ay) = (dx.abs(), dy.abs());
                 let dir = if ay < ax * 0.414 {
                     0
@@ -291,13 +285,12 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
                 } else {
                     2
                 };
-                slopes_horizontal_vertical_diagonal[dir].push(radial);
+                slopes_horizontal_vertical_diagonal[dir].push(radial_log_brightness_slope_per_unit_r);
             }
         }
     }
     let mut slopes: Vec<Option<f32>> = vec![None; RINGS];
-    let innermost_ring_is_too_close_to_the_centre_for_a_direction = Some(0.0);
-    slopes[0] = innermost_ring_is_too_close_to_the_centre_for_a_direction;
+    slopes[0] = Some(0.0);
     for ring in 1..RINGS {
         let mut v: Vec<f32> = cells[ring * SECTORS..(ring + 1) * SECTORS]
             .iter_mut()
@@ -310,9 +303,9 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
         let m = median(&mut v);
         let mut dev: Vec<f32> = v.iter().map(|x| (x - m).abs()).collect();
         let spread = median(&mut dev);
-        let median_of_sector_medians_shrunk_by_their_spread_so_one_sided_scenes_cancel =
+        let shrunk_median =
             m.signum() * (m.abs() - 0.25 * spread).max(0.0);
-        slopes[ring] = Some(median_of_sector_medians_shrunk_by_their_spread_so_one_sided_scenes_cancel);
+        slopes[ring] = Some(shrunk_median);
     }
     if slopes.iter().flatten().count() < 4 || slopes_horizontal_vertical_diagonal.iter().any(|d| d.len() < 30) {
         return None;
@@ -323,17 +316,16 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
         return None;
     }
     let weakest = falls.iter().copied().fold(f32::MAX, f32::min);
-    let isotropy_as_a_lens_darkens_every_direction_alike_unlike_a_lit_wall =
+    let confidence =
         ((weakest / strongest - 0.4) / 0.3).clamp(0.0, 1.0);
-    let confidence = isotropy_as_a_lens_darkens_every_direction_alike_unlike_a_lit_wall;
     let mut samples = Vec::new();
     let mut log_c = 0.0f32;
     let mut last = 0.0f32;
     for (ring, slope) in slopes.iter().enumerate() {
-        let rings_without_data_keep_the_last_slope = slope.unwrap_or(last);
-        last = rings_without_data_keep_the_last_slope;
-        let lens_falloff_never_brightens_outwards = last.min(0.0);
-        log_c += confidence * lens_falloff_never_brightens_outwards / RINGS as f32;
+        let ring_slope = slope.unwrap_or(last);
+        last = ring_slope;
+        let falloff = last.min(0.0);
+        log_c += confidence * falloff / RINGS as f32;
         samples.push(((ring + 1) as f32 / RINGS as f32, log_c.exp(), 1.0));
     }
     samples.push((0.0, 1.0, 1.0));
@@ -343,8 +335,7 @@ pub fn estimate(img: &CpuImage) -> Option<[f32; 3]> {
     }
     let k = fit(&samples, 2)?;
     if !only_brightens_towards_edges_by_at_most_1_over_floor(k, 1.0 / MAX_ESTIMATE_GAIN_1_EV) {
-        let r2_alone_as_the_polynomial_cannot_follow_this_monotonically = fit(&samples, 1)?;
-        let k1 = r2_alone_as_the_polynomial_cannot_follow_this_monotonically;
+        let k1 = fit(&samples, 1)?;
         let k1 = [k1[0].max(1.0 / MAX_ESTIMATE_GAIN_1_EV - 1.0), 0.0, 0.0];
         return only_brightens_towards_edges_by_at_most_1_over_floor(k1, 1.0 / MAX_ESTIMATE_GAIN_1_EV - 1e-3).then_some(k1);
     }
@@ -417,11 +408,10 @@ mod tests {
 
     #[test]
     fn radial_falloffs_must_stay_within_the_gain_range() {
-        let ok = gains_in_range_else_unused_rather_than_clamped;
-        assert!(ok([-0.5, 0.0, 0.0]), "2× at the corners");
-        assert!(!ok([-0.9, 0.0, 0.0]), "10×");
-        assert!(!ok([4.0, 0.0, 0.0]), "darkens to 1/5");
-        assert!(!ok([-1.2, 0.0, 0.0]), "negative falloff");
+        assert!(gains_in_range([-0.5, 0.0, 0.0]), "2× at the corners");
+        assert!(!gains_in_range([-0.9, 0.0, 0.0]), "10×");
+        assert!(!gains_in_range([4.0, 0.0, 0.0]), "darkens to 1/5");
+        assert!(!gains_in_range([-1.2, 0.0, 0.0]), "negative falloff");
     }
 
     #[test]

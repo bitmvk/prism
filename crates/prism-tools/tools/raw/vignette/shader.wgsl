@@ -25,13 +25,11 @@ fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {
         let half = ctx.frame * 0.5;
         let d = (ctx.pos - half) / length(half);
         let r2_one_at_corners = dot(d, d);
-        let r2 = r2_one_at_corners;
-        gain = 1.0 / (1.0 + r2 * (k.x + r2 * (k.y + r2 * k.z)));
+        gain = 1.0 / (1.0 + r2_one_at_corners * (k.x + r2_one_at_corners * (k.y + r2_one_at_corners * k.z)));
     } else if (k.w == PROBE_MODE_GAIN_GRIDS_IN_DATA) {
         let period = vec2u(u32(core_probe_data(0u)), u32(core_probe_data(1u)));
         let site = vec2u(ctx.px + core_globals.origin) % period;
         gain = grid_gain(site.y * period.x + site.x, ctx.pos / ctx.frame);
     }
-    let unclamped_as_the_cpu_sends_only_gains_within_gain_range = px.r * gain;
-    return vec4f(unclamped_as_the_cpu_sends_only_gains_within_gain_range, 0.0, 0.0, 1.0);
+    return vec4f(px.r * gain, 0.0, 0.0, 1.0);
 }

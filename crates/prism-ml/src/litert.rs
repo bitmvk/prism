@@ -88,9 +88,9 @@ const TAG_DISPATCH_DIR: c_int = 1;
 const TAG_COMPILER_CACHE_DIR: c_int = 18;
 const TAG_RUNTIME_LIBRARY_DIR: c_int = 22;
 const TAG_MIN_LOGGER_SEVERITY: c_int = 25;
-const MIN_LOG_SEVERITY_WARNING_KEEPS_INFO_LINES_QUIET: usize = 2;
+const LOG_WARNING: usize = 2;
 
-macro_rules! bind_litert_2_4_c_api_declared_in_litert_c_headers {
+macro_rules! api {
     ($($name:ident: fn($($arg:ty),*) $(-> $ret:ty)?;)*) => {
         #[allow(non_snake_case)]
         struct Api {
@@ -115,7 +115,7 @@ macro_rules! bind_litert_2_4_c_api_declared_in_litert_c_headers {
     };
 }
 
-bind_litert_2_4_c_api_declared_in_litert_c_headers! {
+api! {
     LiteRtCreateEnvironment: fn(c_int, *const EnvOption, *mut Handle) -> Status;
     LiteRtDestroyEnvironment: fn(Handle);
     LiteRtCreateModelFromFile: fn(Handle, *const c_char, *mut Handle) -> Status;
@@ -186,7 +186,7 @@ fn library_dir(api: &Api) -> Option<PathBuf> {
     None
 }
 
-fn dir_linking_only_this_socs_npu_libs_as_the_apk_packs_every_vendors(
+fn vendor_npu_dir(
     lib: &Path,
     cache: &Path,
 ) -> Option<PathBuf> {
@@ -210,13 +210,13 @@ fn dir_linking_only_this_socs_npu_libs_as_the_apk_packs_every_vendors(
     std::fs::create_dir_all(&dir).ok()?;
     #[cfg(unix)]
     for f in files {
-        relink_every_time_as_the_app_lib_dir_moves_with_each_update(&lib.join(f), &dir.join(f))?;
+        relink(&lib.join(f), &dir.join(f))?;
     }
     Some(dir)
 }
 
 #[cfg(unix)]
-fn relink_every_time_as_the_app_lib_dir_moves_with_each_update(
+fn relink(
     target: &Path,
     link: &Path,
 ) -> Option<()> {
@@ -229,9 +229,7 @@ pub fn npu_available() -> bool {
 }
 
 pub fn npu_runs_a16w8() -> bool {
-    let only_mediatek_confirmed_on_dimensity_9400_unknown_npus_say_no =
-        matches!(soc_vendor(), Some(SocVendor::MediaTek));
-    only_mediatek_confirmed_on_dimensity_9400_unknown_npus_say_no
+    matches!(soc_vendor(), Some(SocVendor::MediaTek))
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -250,10 +248,9 @@ fn soc_vendor() -> Option<SocVendor> {
             let v = unsafe { CStr::from_ptr(buf.as_ptr()) };
             (n > 0).then(|| v.to_string_lossy().to_ascii_lowercase())
         };
-        let maker_on_android_12_plus = prop(c"ro.soc.manufacturer").unwrap_or_default();
-        let maker = &maker_on_android_12_plus;
-        let platform_like_mt6xxx_on_older_phones = prop(c"ro.board.platform").unwrap_or_default();
-        if maker.contains("mediatek") || platform_like_mt6xxx_on_older_phones.starts_with("mt") {
+        let maker = prop(c"ro.soc.manufacturer").unwrap_or_default();
+        let platform = prop(c"ro.board.platform").unwrap_or_default();
+        if maker.contains("mediatek") || platform.starts_with("mt") {
             return Some(SocVendor::MediaTek);
         }
         if maker.as_str() == "google" {
@@ -271,11 +268,11 @@ fn check(api: &Api, status: Status, what: &str) -> Result<()> {
         return Err(MlError::Cancelled);
     }
     let _ = api;
-    let text = litert_status_text_as_the_library_exports_no_names(status);
+    let text = status_text(status);
     Err(MlError::Runtime(format!("{what}: {text} ({status})")))
 }
 
-fn litert_status_text_as_the_library_exports_no_names(status: Status) -> &'static str {
+fn status_text(status: Status) -> &'static str {
     match status {
         1 => "invalid argument",
         2 => "out of memory",
@@ -294,7 +291,7 @@ fn litert_status_text_as_the_library_exports_no_names(status: Status) -> &'stati
     }
 }
 
-fn with_recent_log_where_npu_libs_write_the_real_reason(e: MlError) -> MlError {
+fn with_recent_log(e: MlError) -> MlError {
     #[cfg(target_os = "android")]
     if let MlError::Runtime(msg) = &e {
         let out = std::process::Command::new("logcat")
@@ -308,7 +305,7 @@ fn with_recent_log_where_npu_libs_write_the_real_reason(e: MlError) -> MlError {
                 .lines()
                 .filter(|l| !l.starts_with("---------"))
                 .collect();
-            const LITERT_AND_NPU_VENDOR_KEYS_PREFERRED_OVER_APP_WARNINGS: [&str; 7] = [
+            const KEYS: [&str; 7] = [
                 "litert", "tflite", "neuron", "mtk", "apu", "npu", "dispatch",
             ];
             let ours: Vec<&str> = lines
@@ -316,7 +313,7 @@ fn with_recent_log_where_npu_libs_write_the_real_reason(e: MlError) -> MlError {
                 .copied()
                 .filter(|l| {
                     let l = l.to_ascii_lowercase();
-                    LITERT_AND_NPU_VENDOR_KEYS_PREFERRED_OVER_APP_WARNINGS.iter().any(|k| l.contains(k))
+                    KEYS.iter().any(|k| l.contains(k))
                 })
                 .collect();
             let lines = if ours.is_empty() { lines } else { ours };
@@ -357,7 +354,7 @@ impl Model {
         let api = api()?;
         let lib = library_dir(api);
         let npu = lib.as_deref().zip(cache).and_then(|(l, c)| {
-            dir_linking_only_this_socs_npu_libs_as_the_apk_packs_every_vendors(l, c)
+            vendor_npu_dir(l, c)
         });
         let cstr = |d: &Path| {
             CString::new(d.to_string_lossy().as_bytes())
@@ -383,7 +380,7 @@ impl Model {
             tag: TAG_MIN_LOGGER_SEVERITY,
             value: Any {
                 kind: ANY_INT,
-                value: MIN_LOG_SEVERITY_WARNING_KEEPS_INFO_LINES_QUIET as *const c_void,
+                value: LOG_WARNING as *const c_void,
             },
         }];
         if let Some(d) = &dir {
@@ -442,7 +439,7 @@ impl Model {
                 )
             });
             (api.LiteRtDestroyOptions)(opts);
-            compiled.map_err(with_recent_log_where_npu_libs_write_the_real_reason)?;
+            compiled.map_err(with_recent_log)?;
             let mut full = false;
             if (api.LiteRtCompiledModelIsFullyAccelerated)(m.compiled, &mut full) == OK {
                 m.fully_accelerated = full;
@@ -631,12 +628,11 @@ impl Model {
                 ),
                 "running the model",
             )
-            .map_err(|cancelled_runs_fail_as_plain_runtime_failures| {
-                let e = cancelled_runs_fail_as_plain_runtime_failures;
+            .map_err(|e| {
                 if self.cancelled() {
                     MlError::Cancelled
                 } else {
-                    with_recent_log_where_npu_libs_write_the_real_reason(e)
+                    with_recent_log(e)
                 }
             })?;
             let dims = out_ty.dims();
@@ -727,11 +723,11 @@ fn f16_value(b: u16) -> f32 {
 }
 
 unsafe fn cpu_options(api: &Api, opts: Handle) -> Result<()> {
-    const MAX_THREADS_OVER_LITERTS_DEFAULT_OF_ONE: usize = 8;
+    const MAX_THREADS: usize = 8;
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
-        .min(MAX_THREADS_OVER_LITERTS_DEFAULT_OF_ONE);
-    let cpu_options_toml_as_litert_sdk_encodes_them = CString::new(format!("num_threads = {threads}\n")).expect("no NUL");
+        .min(MAX_THREADS);
+    let cpu_options_toml = CString::new(format!("num_threads = {threads}\n")).expect("no NUL");
     unsafe extern "C" fn free_payload(made_by_cstring_into_raw: *mut c_void) {
         drop(unsafe { CString::from_raw(made_by_cstring_into_raw.cast()) });
     }
@@ -741,7 +737,7 @@ unsafe fn cpu_options(api: &Api, opts: Handle) -> Result<()> {
             api,
             (api.LiteRtCreateOpaqueOptions)(
                 c"cpu_options".as_ptr(),
-                cpu_options_toml_as_litert_sdk_encodes_them.into_raw().cast(),
+                cpu_options_toml.into_raw().cast(),
                 Some(free_payload),
                 &mut opaque,
             ),

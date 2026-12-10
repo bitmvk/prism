@@ -23,7 +23,7 @@ class Matting(torch.nn.Module):
 litert_torch.convert(Matting().eval(), (torch.rand(1, 3, T, T),)).export("raw.tflite")
 
 
-def name_tensors_over_the_converters_args_0_names():
+def name_tensors():
     buf = bytearray(open("raw.tflite", "rb").read())
     m = S.ModelT.InitFromObj(S.Model.GetRootAsModel(buf, 0))
     g = m.subgraphs[0]
@@ -38,4 +38,4 @@ def name_tensors_over_the_converters_args_0_names():
     open("matting-image.tflite", "wb").write(b.Output())
 
 
-name_tensors_over_the_converters_args_0_names()
+name_tensors()

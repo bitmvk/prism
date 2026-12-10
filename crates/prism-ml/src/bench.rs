@@ -93,7 +93,7 @@ impl BenchSpec {
             photo: raw.photo,
             mask: raw.mask,
             cases: (raw.cases.into_iter())
-                .filter_map(skip_cases_this_build_cannot_read_like_the_catalog)
+                .filter_map(readable_case)
                 .collect(),
         })
     }
@@ -159,10 +159,9 @@ impl BenchSpec {
     ) -> Result<()> {
         let total = self.missing_bytes(store, model);
         std::fs::create_dir_all(store.dir())?;
-        let all_up_front_so_a_full_phone_gets_nothing_half_downloaded = total;
         crate::store::check_space(
             store.dir(),
-            all_up_front_so_a_full_phone_gets_nothing_half_downloaded,
+            total,
         )?;
         let mut done = 0u64;
         for (name, file) in std::iter::once((PHOTO, &self.photo)).chain(self.extras(model)) {
@@ -212,7 +211,7 @@ impl BenchSpec {
             .map(|p| p.0.map(|v| v as f32 / 255.0))
             .collect();
         let mut reference: Option<Vec<f32>> = None;
-        let mut matting_inputs_made_once_per_model: Option<Result<MattingInput>> = None;
+        let mut matting_inputs: Option<Result<MattingInput>> = None;
         for c in self.runnable(model) {
             let m = &c.entry.manifest;
             let accels: Vec<Accelerator> = match m.format {
@@ -222,7 +221,7 @@ impl BenchSpec {
             for accel in accels {
                 let label = format!("{} · {}", m.name, accel.name());
                 let result = if m.kind == crate::Kind::Matting {
-                    let input = matting_inputs_made_once_per_model
+                    let input = matting_inputs
                         .get_or_insert_with(|| MattingInput::new(store, &srgb, size));
                     match input {
                         Ok(input) => run_matting_case(store, m, accel, input),
@@ -231,7 +230,7 @@ impl BenchSpec {
                 } else {
                     run_case(store, m, accel, &srgb, size)
                 };
-                let band = matting_inputs_made_once_per_model.as_ref().and_then(|i| i.as_ref().ok());
+                let band = matting_inputs.as_ref().and_then(|i| i.as_ref().ok());
                 let result = result.map(|(mut t, mask)| {
                     match &reference {
                         Some(r) => {
@@ -241,8 +240,7 @@ impl BenchSpec {
                             }
                         }
                         None if c.reference && accel == Accelerator::Cpu => {
-                            let first_reference_cpu_run_is_the_baseline = mask;
-                            reference = Some(first_reference_cpu_run_is_the_baseline)
+                            reference = Some(mask)
                         }
                         None => {}
                     }
@@ -258,7 +256,7 @@ impl BenchSpec {
     }
 }
 
-fn skip_cases_this_build_cannot_read_like_the_catalog(raw: serde_json::Value) -> Option<BenchCase> {
+fn readable_case(raw: serde_json::Value) -> Option<BenchCase> {
     serde_json::from_value(raw).ok()
 }
 
@@ -271,7 +269,7 @@ fn runs_here(c: &BenchCase) -> bool {
 
 const PHOTO: &str = "photo";
 const MASK: &str = "mask";
-const MATTING_LONG_EDGE_PX_AS_IN_THE_STUDY_SO_1024_TILES_FIT: u32 = 2000;
+const MATTING_LONG_EDGE_PX: u32 = 2000;
 
 struct MattingInput {
     size: Size,
@@ -291,7 +289,7 @@ impl MattingInput {
         if (mask.width(), mask.height()) != (size.w, size.h) {
             return Err(MlError::Runtime("the test mask isn't the photo's size".into()));
         }
-        let s = MATTING_LONG_EDGE_PX_AS_IN_THE_STUDY_SO_1024_TILES_FIT as f32 / size.w.max(size.h) as f32;
+        let s = MATTING_LONG_EDGE_PX as f32 / size.w.max(size.h) as f32;
         let to = Size::new(
             (size.w as f32 * s).round() as u32,
             (size.h as f32 * s).round() as u32,

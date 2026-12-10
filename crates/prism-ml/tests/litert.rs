@@ -18,8 +18,7 @@ fn have_litert() -> bool {
             eprintln!("no host libLiteRt.so: run scripts/fetch-litert.sh");
             return false;
         }
-        let set_before_litert_loads_once_lazily = lib;
-        unsafe { std::env::set_var("PRISM_LITERT_LIB", set_before_litert_loads_once_lazily) };
+        unsafe { std::env::set_var("PRISM_LITERT_LIB", lib) };
     }
     true
 }
@@ -90,8 +89,7 @@ fn the_store_runs_a_tflite_model() {
     )
     .unwrap();
     assert_eq!(s.installed().len(), 1);
-    let a_tflite_has_no_default_target_on_the_host = vec![Accelerator::Cpu];
-    s.set_targets("test.brightness", a_tflite_has_no_default_target_on_the_host);
+    s.set_targets("test.brightness", vec![Accelerator::Cpu]);
     let size = Size::new(64, 64);
     let image = CpuImage {
         size,
@@ -229,7 +227,7 @@ fn real_bench() {
         println!("{}: {:?}", r.label, r.result)
     })
     .unwrap();
-    let _large_model_copies_and_tmp_may_be_memory = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -309,7 +307,7 @@ fn real_tflite_model() {
              filter here, PIL bilinear there): IoU {iou}, mean diff {mae}"
         );
     }
-    let _large_model_copy_and_tmp_may_be_memory = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn matting_fixture() -> PathBuf {
@@ -392,8 +390,7 @@ fn the_store_runs_a_matting_tile() {
         data: vec![[0.2, 0.2, 0.2, 1.0]; T * T],
     };
     let ws = WorkingSpace::default();
-    let a_tflite_has_no_default_target_on_the_host = vec![Accelerator::Cpu];
-    s.set_targets("test.matting", a_tflite_has_no_default_target_on_the_host);
+    s.set_targets("test.matting", vec![Accelerator::Cpu]);
     let out = s.run_matting("test.matting", &image, &ws, &dist(3.0, 1.0)).unwrap();
     assert_eq!(out.alpha.len(), T * T);
     assert!(

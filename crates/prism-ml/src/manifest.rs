@@ -168,8 +168,7 @@ impl Device {
 }
 
 fn eight_bit_file_targets(d: Device) -> Vec<(Accelerator, bool)> {
-    let cpu_takes_minutes_and_other_npus_get_the_mask_wrong = !d.npu_a16w8;
-    if cpu_takes_minutes_and_other_npus_get_the_mask_wrong {
+    if !d.npu_a16w8 {
         Vec::new()
     } else {
         vec![(Accelerator::Npu, true)]

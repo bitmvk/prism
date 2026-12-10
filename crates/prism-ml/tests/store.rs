@@ -325,7 +325,7 @@ fn real_model() {
             mask.size.h
         );
     }
-    let _large_model_copy_and_tmp_may_be_memory = std::fs::remove_dir_all(s.dir());
+    let _ = std::fs::remove_dir_all(s.dir());
 }
 
 #[test]

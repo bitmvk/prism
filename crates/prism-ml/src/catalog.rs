@@ -41,7 +41,7 @@ impl Catalog {
         let models = raw
             .models
             .into_iter()
-            .filter_map(entry_this_build_can_run_so_old_apps_survive_newer_catalogs)
+            .filter_map(runnable_entry)
             .collect();
         Ok(Self {
             version: raw.version,
@@ -65,7 +65,7 @@ impl Catalog {
 
 const MAX_CATALOG_BYTES: u64 = 4 << 20;
 
-fn entry_this_build_can_run_so_old_apps_survive_newer_catalogs(
+fn runnable_entry(
     raw: serde_json::Value,
 ) -> Option<CatalogEntry> {
     let entry = serde_json::from_value::<CatalogEntry>(raw).ok()?;

@@ -1,7 +1,7 @@
 const PERSP_MAX_DEG: f32 = 22.0;
 const UNKNOWN_LENS_FOCAL_LONG_EDGES: f32 = 1.0;
 const DISTORT_MAX_K: f32 = 0.25;
-const OUTSIDE_NO_INPUT_CORE_FILLS_WHITE: vec2f = vec2f(-1e6, -1e6);
+const OUTSIDE: vec2f = vec2f(-1e6, -1e6);
 
 fn rotate90_frame(frame: vec2f, rot90: u32) -> vec2f {
     if ((rot90 & 1u) != 0u) {
@@ -63,18 +63,15 @@ fn inv_rotate90(q: vec2f, frame: vec2f, rot90: u32) -> vec2f {
 }
 
 fn inv_transform(q: vec2f, in_frame: vec2f, g: Params_geometry) -> vec2f {
-    let manual_plus_guided_within_slider_range = clamp(g.vertical + g.guide_vertical, -100.0, 100.0);
-    let vertical = manual_plus_guided_within_slider_range;
+    let vertical = clamp(g.vertical + g.guide_vertical, -100.0, 100.0);
     let horizontal = clamp(g.horizontal + g.guide_horizontal, -100.0, 100.0);
     let rotate = clamp(g.rotate + g.guide_rotate, -45.0, 45.0);
-    let lens_focal_of_sensor_diagonal_zero_when_unknown = core_globals.lens_focal;
-    let lens = lens_focal_of_sensor_diagonal_zero_when_unknown;
+    let lens = core_globals.lens_focal;
     let diagonal_per_long_edge = length(in_frame) / max(in_frame.x, in_frame.y);
     let focal_long_edges = select(
         UNKNOWN_LENS_FOCAL_LONG_EDGES,
         clamp(lens * diagonal_per_long_edge, 0.05, 50.0),
         lens > 0.0);
-    let focal = focal_long_edges;
 
     if (g.distortion == 0.0 && vertical == 0.0 && horizontal == 0.0 && rotate == 0.0
         && g.aspect == 0.0 && g.scale == 100.0 && g.offset_x == 0.0 && g.offset_y == 0.0) {
@@ -82,19 +79,16 @@ fn inv_transform(q: vec2f, in_frame: vec2f, g: Params_geometry) -> vec2f {
     }
     let center = in_frame * 0.5;
     let d = max(in_frame.x, in_frame.y);
-    let u_centred_isotropic = (q - center) / d;
-    var u = u_centred_isotropic;
+    var u = (q - center) / d;
 
     u -= vec2f(g.offset_x, g.offset_y) / 200.0;
     u /= max(g.scale / 100.0, 1e-4);
 
-    let forward_scales_x_by_a_and_y_by_1_over_a = exp2(g.aspect / 200.0);
-    let a = forward_scales_x_by_a_and_y_by_1_over_a;
+    let a = exp2(g.aspect / 200.0);
     u = vec2f(u.x / a, u.y * a);
 
     if (rotate != 0.0) {
-        let undo_clockwise_forward_turn = radians(-rotate);
-        let r = undo_clockwise_forward_turn;
+        let r = radians(-rotate);
         let cr = cos(r);
         let sr = sin(r);
         u = vec2f(u.x * cr - u.y * sr, u.x * sr + u.y * cr);
@@ -107,24 +101,22 @@ fn inv_transform(q: vec2f, in_frame: vec2f, g: Params_geometry) -> vec2f {
         let sa = sin(alpha);
         let cb = cos(beta);
         let sb = sin(beta);
-        let w = 1.0 - (sb / (focal * cb)) * u.x - (sa / (focal * ca * cb)) * u.y;
+        let w = 1.0 - (sb / (focal_long_edges * cb)) * u.x - (sa / (focal_long_edges * ca * cb)) * u.y;
         if (w <= 1e-5) {
-            return OUTSIDE_NO_INPUT_CORE_FILLS_WHITE;
+            return OUTSIDE;
         }
         u = vec2f((u.x / cb + (sa * sb / (ca * cb)) * u.y) / w, (u.y / ca) / w);
     }
 
     if (g.distortion != 0.0) {
-        let k_negative_corrects_barrel = -g.distortion / 100.0 * DISTORT_MAX_K;
-        let k = k_negative_corrects_barrel;
+        let k = -g.distortion / 100.0 * DISTORT_MAX_K;
         let half_diag2 = dot(in_frame, in_frame) * 0.25 / (d * d);
         let r2_one_at_corners = dot(u, u) / half_diag2;
-        let r2 = r2_one_at_corners;
-        let past_the_fold_has_no_input = k < 0.0 && r2 * (-3.0 * k) >= 1.0;
-        if (past_the_fold_has_no_input) {
-            return OUTSIDE_NO_INPUT_CORE_FILLS_WHITE;
+        let past_fold = k < 0.0 && r2_one_at_corners * (-3.0 * k) >= 1.0;
+        if (past_fold) {
+            return OUTSIDE;
         }
-        u *= 1.0 + k * r2;
+        u *= 1.0 + k * r2_one_at_corners;
     }
 
     return center + u * d;

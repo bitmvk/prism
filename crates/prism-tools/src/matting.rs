@@ -4,18 +4,18 @@ pub const BG: u8 = 0;
 pub const UNKNOWN: u8 = 1;
 pub const FG: u8 = 2;
 
-const HARD_AT_FOREGROUND_AS_IN_THE_STUDY: f32 = 0.5;
+const HARD_AT: f32 = 0.5;
 const UNSURE_STRICTLY_BETWEEN: (f32, f32) = (0.02, 0.98);
-const NO_SITE_DISTANCE_PAST_THE_MODELS_512PX_CLAMP: f32 = 1e4;
+const NO_SITE: f32 = 1e4;
 
 pub const TILES: [u32; 2] = [512, 1024];
 
 pub fn band_radius(size: Size) -> u32 {
-    const BAND_RADIUS_PX_AT_REFERENCE_EDGE_FROM_THE_OWNERS_CPU_TRIAL: f64 = 16.0;
+    const BAND_RADIUS_PX_AT_REFERENCE_EDGE: f64 = 16.0;
     const REFERENCE_LONG_EDGE_PX: f64 = 2000.0;
     const MIN_BAND_RADIUS_PX: u32 = 2;
     let long = size.w.max(size.h) as f64;
-    ((BAND_RADIUS_PX_AT_REFERENCE_EDGE_FROM_THE_OWNERS_CPU_TRIAL * long / REFERENCE_LONG_EDGE_PX)
+    ((BAND_RADIUS_PX_AT_REFERENCE_EDGE * long / REFERENCE_LONG_EDGE_PX)
         .round_ties_even() as u32)
         .max(MIN_BAND_RADIUS_PX)
 }
@@ -26,9 +26,9 @@ pub fn margin(tile: u32) -> u32 {
 
 pub fn tile_for(size: Size, available: &[u32]) -> Option<u32> {
     let short = size.w.min(size.h);
-    let fits_without_padding_which_hurts_badly = |t: &u32| *t <= short;
+    let fits = |t: &u32| *t <= short;
     let mut sizes: Vec<u32> = (available.iter().copied())
-        .filter(fits_without_padding_which_hurts_badly)
+        .filter(fits)
         .collect();
     sizes.sort_unstable();
     sizes.last().copied()
@@ -37,7 +37,7 @@ pub fn tile_for(size: Size, available: &[u32]) -> Option<u32> {
 pub fn trimap(mask: &[f32], size: Size, r: u32) -> Vec<u8> {
     let (w, h) = (size.w as usize, size.h as usize);
     assert_eq!(mask.len(), w * h, "mask size");
-    let hard: Vec<bool> = mask.iter().map(|v| *v >= HARD_AT_FOREGROUND_AS_IN_THE_STUDY).collect();
+    let hard: Vec<bool> = mask.iter().map(|v| *v >= HARD_AT).collect();
     let mut seed = vec![false; w * h];
     for y in 0..h {
         for x in 0..w {
@@ -55,8 +55,8 @@ pub fn trimap(mask: &[f32], size: Size, r: u32) -> Vec<u8> {
                     all &= b;
                 }
             }
-            let jump_where_3x3_dilate_differs_from_erode_as_the_window_holds_both = any && !all;
-            seed[i] = jump_where_3x3_dilate_differs_from_erode_as_the_window_holds_both;
+            let jump = any && !all;
+            seed[i] = jump;
         }
     }
     let unknown = dilate_ellipse(&seed, size, r);
@@ -80,8 +80,7 @@ fn dilate_ellipse(seed: &[bool], size: Size, r: u32) -> Vec<bool> {
     let (w, h) = (size.w as usize, size.h as usize);
     let rows = opencv_ellipse_half_widths_per_row(r);
     let r = r as usize;
-    let seed_count_before_x_per_row = vec![0u32; h * (w + 1)];
-    let mut prefix = seed_count_before_x_per_row;
+    let mut prefix = vec![0u32; h * (w + 1)];
     let mut row_any = vec![false; h];
     for y in 0..h {
         let p = &mut prefix[y * (w + 1)..(y + 1) * (w + 1)];
@@ -111,23 +110,22 @@ pub fn edt(site: &[bool], size: Size) -> Vec<f32> {
     let (w, h) = (size.w as usize, size.h as usize);
     assert_eq!(site.len(), w * h, "site map size");
     if !site.iter().any(|s| *s) {
-        return vec![NO_SITE_DISTANCE_PAST_THE_MODELS_512PX_CLAMP; w * h];
+        return vec![NO_SITE; w * h];
     }
     const INF: f64 = 1e20;
     let n = w.max(h);
     let (mut f, mut d) = (vec![0.0f64; n], vec![0.0f64; n]);
     let (mut v, mut z) = (vec![0usize; n], vec![0.0f64; n + 1]);
-    let mut columns_squared_distances_then_rows_over_them = vec![0.0f64; w * h];
+    let mut sq = vec![0.0f64; w * h];
     for x in 0..w {
         for y in 0..h {
             f[y] = if site[y * w + x] { 0.0 } else { INF };
         }
         felzenszwalb_huttenlocher_1d(&f[..h], &mut d[..h], &mut v, &mut z);
         for y in 0..h {
-            columns_squared_distances_then_rows_over_them[y * w + x] = d[y];
+            sq[y * w + x] = d[y];
         }
     }
-    let sq = columns_squared_distances_then_rows_over_them;
     let mut out = vec![0.0f32; w * h];
     for y in 0..h {
         f[..w].copy_from_slice(&sq[y * w..(y + 1) * w]);
@@ -145,41 +143,39 @@ fn felzenszwalb_huttenlocher_1d(
     parabola_roots: &mut [usize],
     envelope_bounds: &mut [f64],
 ) {
-    let (v, z) = (parabola_roots, envelope_bounds);
     let n = f.len();
     let mut k = 0usize;
-    v[0] = 0;
-    z[0] = f64::NEG_INFINITY;
-    z[1] = f64::INFINITY;
+    parabola_roots[0] = 0;
+    envelope_bounds[0] = f64::NEG_INFINITY;
+    envelope_bounds[1] = f64::INFINITY;
     for q in 1..n {
         let qf = q as f64;
         loop {
-            let p = v[k] as f64;
-            let s = ((f[q] + qf * qf) - (f[v[k]] + p * p)) / (2.0 * qf - 2.0 * p);
-            if s <= z[k] {
-                debug_assert!(k > 0, "z[0] is -inf, so k never goes below 0");
+            let p = parabola_roots[k] as f64;
+            let s = ((f[q] + qf * qf) - (f[parabola_roots[k]] + p * p)) / (2.0 * qf - 2.0 * p);
+            if s <= envelope_bounds[k] {
+                debug_assert!(k > 0, "envelope_bounds[0] is -inf, so k never goes below 0");
                 k -= 1;
                 continue;
             }
             k += 1;
-            v[k] = q;
-            z[k] = s;
-            z[k + 1] = f64::INFINITY;
+            parabola_roots[k] = q;
+            envelope_bounds[k] = s;
+            envelope_bounds[k + 1] = f64::INFINITY;
             break;
         }
     }
     k = 0;
     for (q, out) in d.iter_mut().enumerate().take(n) {
-        while z[k + 1] < q as f64 {
+        while envelope_bounds[k + 1] < q as f64 {
             k += 1;
         }
-        let dq = q as f64 - v[k] as f64;
-        *out = dq * dq + f[v[k]];
+        let dq = q as f64 - parabola_roots[k] as f64;
+        *out = dq * dq + f[parabola_roots[k]];
     }
 }
 
-pub fn distances(trimap: &[u8], whole_image_as_per_tile_values_near_edges_would_change: Size) -> Vec<f32> {
-    let size = whole_image_as_per_tile_values_near_edges_would_change;
+pub fn distances(trimap: &[u8], size: Size) -> Vec<f32> {
     let mut out = edt(&trimap.iter().map(|t| *t == BG).collect::<Vec<_>>(), size);
     out.extend(edt(
         &trimap.iter().map(|t| *t == FG).collect::<Vec<_>>(),
@@ -217,8 +213,7 @@ pub fn tiles(trimap: &[u8], size: Size, t: u32, m: u32) -> Vec<(u32, u32)> {
 }
 
 pub fn ramp(n: u32, m: u32, lo: bool, hi: bool) -> Vec<f32> {
-    let pure_context_px_then_rise_px = m as f32 / 2.0;
-    let h = pure_context_px_then_rise_px;
+    let h = m as f32 / 2.0;
     (0..n)
         .map(|d| {
             let mut w = 1.0f32;
@@ -306,7 +301,7 @@ pub fn matte_with(
 }
 
 const GUARD_SURE_SUBJECT_AT: f32 = 0.9;
-const GUARD_DROP_SHARE_AS_HAIR_DROPS_3PCT_AND_MISREAD_TILES_40PCT: f32 = 0.05;
+const GUARD_DROP: f32 = 0.05;
 const GUARD_RAMP: (f32, f32) = (0.7, 0.9);
 
 pub fn guard(alpha: &mut [f32], coarse: &[f32]) {
@@ -314,16 +309,15 @@ pub fn guard(alpha: &mut [f32], coarse: &[f32]) {
     for (a, c) in alpha.iter().zip(coarse) {
         if *c >= GUARD_SURE_SUBJECT_AT {
             sure += 1;
-            dropped += usize::from(*a < HARD_AT_FOREGROUND_AS_IN_THE_STUDY);
+            dropped += usize::from(*a < HARD_AT);
         }
     }
-    let tile_only_model_misread_part_of_a_body_without_a_face = dropped as f32
-        > GUARD_DROP_SHARE_AS_HAIR_DROPS_3PCT_AND_MISREAD_TILES_40PCT * sure as f32;
-    if !tile_only_model_misread_part_of_a_body_without_a_face {
+    let misread = dropped as f32
+        > GUARD_DROP * sure as f32;
+    if !misread {
         return;
     }
-    let floored_by_coarse_keeping_strands_outside_and_subject_inside = GUARD_RAMP;
-    let (lo, hi) = floored_by_coarse_keeping_strands_outside_and_subject_inside;
+    let (lo, hi) = GUARD_RAMP;
     for (a, c) in alpha.iter_mut().zip(coarse) {
         *a = a.max(((c - lo) / (hi - lo)).clamp(0.0, 1.0));
     }
@@ -374,7 +368,7 @@ mod tests {
         let mut one = vec![false; 37 * 23];
         one[0] = true;
         assert_eq!(edt(&one, size)[3 * 37 + 4], 5.0, "a single site's distances are exact radii");
-        assert!(edt(&[false; 6], Size::new(3, 2)).iter().all(|d| *d == NO_SITE_DISTANCE_PAST_THE_MODELS_512PX_CLAMP));
+        assert!(edt(&[false; 6], Size::new(3, 2)).iter().all(|d| *d == NO_SITE));
     }
 
     #[test]

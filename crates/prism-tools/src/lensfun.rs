@@ -3,7 +3,7 @@ use prism_core::io::LensInfo;
 use regex::Regex;
 use std::sync::OnceLock;
 
-const EMBEDDED_CC_BY_SA_3_0_EXTRACT_IN_GEN_LENSFUN_PY_FORMAT: &[u8] = include_bytes!("../data/lensfun/vignetting.lf.z");
+const DATA: &[u8] = include_bytes!("../data/lensfun/vignetting.lf.z");
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Camera {
@@ -48,7 +48,7 @@ impl Lens {
         }
     }
 
-    pub fn interpolate_like_lensfun_pa(
+    pub fn interpolate(
         &self,
         focal: f32,
         aperture: f32,
@@ -59,14 +59,13 @@ impl Lens {
         const DISTANCE_TERM: f32 = 0.1;
         const MAX_NEAREST: f32 = 1.0;
         let (lo, hi) = (self.min_focal, self.max_focal);
-        let norm_over_declared_range_in_mm_for_a_single_focal = |f: f32| {
+        let norm = |f: f32| {
             if hi != lo {
                 (f - lo) / (hi - lo)
             } else {
                 f - lo
             }
         };
-        let norm = norm_over_declared_range_in_mm_for_a_single_focal;
         let mut sum = [0.0f64; 3];
         let mut total = 0.0f64;
         let mut nearest = f32::MAX;
@@ -119,7 +118,7 @@ pub struct Db {
 
 pub fn db() -> &'static Db {
     static DB: OnceLock<Db> = OnceLock::new();
-    DB.get_or_init(|| Db::parse(EMBEDDED_CC_BY_SA_3_0_EXTRACT_IN_GEN_LENSFUN_PY_FORMAT).expect("embedded lensfun extract is valid"))
+    DB.get_or_init(|| Db::parse(DATA).expect("embedded lensfun extract is valid"))
 }
 
 impl Db {
@@ -201,9 +200,9 @@ impl Db {
             .iter()
             .filter(|c| same_words(&c.words, &drop, &want));
         let first = found.next()?;
-        let same_name_is_one_camera_else_no_guess =
+        let one_camera =
             found.all(|c| c.crop == first.crop && c.mount == first.mount);
-        same_name_is_one_camera_else_no_guess.then_some(first)
+        one_camera.then_some(first)
     }
 
     pub fn lens_sets(&self, info: &LensInfo, camera: Option<&Camera>) -> Vec<&Lens> {
@@ -234,8 +233,8 @@ impl Db {
             sets.iter()
                 .all(|l| l.maker == sets[0].maker && l.model == sets[0].model)
         };
-        let conservative_a_name_matching_several_lenses_matches_none = !one_lens(&sets);
-        if sets.len() > 1 && conservative_a_name_matching_several_lenses_matches_none {
+        let ambiguous = !one_lens(&sets);
+        if sets.len() > 1 && ambiguous {
             if let Some(cam) = camera {
                 sets.retain(|l| l.mounts.contains(&cam.mount));
             }
@@ -254,7 +253,7 @@ pub struct Profile {
     pub imported: bool,
 }
 
-const UNKNOWN_DISTANCE_AS_LENSFUNS_INFINITY: f32 = 1000.0;
+const UNKNOWN_DISTANCE: f32 = 1000.0;
 
 pub fn profile(info: &LensInfo, user: Option<&Db>) -> Option<Profile> {
     let camera = user
@@ -270,12 +269,11 @@ pub fn profile(info: &LensInfo, user: Option<&Db>) -> Option<Profile> {
             .into_iter()
             .filter(|l| crop / l.crop >= LENSFUN_MIN_CROP_RATIO)
             .min_by(|a, b| (crop / a.crop).total_cmp(&(crop / b.crop)))?;
-        let k = set.interpolate_like_lensfun_pa(focal, aperture, UNKNOWN_DISTANCE_AS_LENSFUNS_INFINITY)?;
-        let calibration_r_per_photo_r_as_a_smaller_sensor_sees_the_inner_part = set.crop / crop;
-        let s = calibration_r_per_photo_r_as_a_smaller_sensor_sees_the_inner_part;
+        let k = set.interpolate(focal, aperture, UNKNOWN_DISTANCE)?;
+        let calibration_r_per_photo_r = set.crop / crop;
         Some(Profile {
             lens: set.name(),
-            k_r1_at_photo_corners: [k[0] * s.powi(2), k[1] * s.powi(4), k[2] * s.powi(6)],
+            k_r1_at_photo_corners: [k[0] * calibration_r_per_photo_r.powi(2), k[1] * calibration_r_per_photo_r.powi(4), k[2] * calibration_r_per_photo_r.powi(6)],
             imported,
         })
     };
@@ -300,9 +298,7 @@ pub fn user_profiles(ctx: &prism_core::tool::Ctx) -> Option<&Db> {
 
 impl Db {
     pub fn from_xml(xml: &str) -> Result<Db, String> {
-        let entity_expansion_could_blow_up_memory_once_dtds_are_allowed_for_lensfuns_doctype =
-            xml.contains("<!ENTITY");
-        if entity_expansion_could_blow_up_memory_once_dtds_are_allowed_for_lensfuns_doctype {
+        if xml.contains("<!ENTITY") {
             return Err("XML entity declarations are not allowed".into());
         }
         let options = roxmltree::ParsingOptions {
@@ -321,7 +317,7 @@ impl Db {
         }
         let elements = |tag: &'static str| root.descendants().filter(move |n| n.has_tag_name(tag));
         let declared: Vec<String> = elements("mount").filter_map(|m| text(m, "name")).collect();
-        let interchangeable_declared_here_or_in_the_embedded_db_else_a_fixed_lens = |mount: &str| {
+        let interchangeable = |mount: &str| {
             declared.iter().any(|d| d == mount)
                 || db().cameras.iter().any(|c| !c.fixed && c.mount == mount)
         };
@@ -339,7 +335,7 @@ impl Db {
                 .ok_or(format!("camera {maker} {model}: bad crop factor `{crop}`"))?;
             out.cameras.push(Camera {
                 words: tokens(&format!("{maker} {model}"), &[&maker]),
-                fixed: !interchangeable_declared_here_or_in_the_embedded_db_else_a_fixed_lens(&mount),
+                fixed: !interchangeable(&mount),
                 maker,
                 model,
                 mount,
@@ -365,7 +361,7 @@ impl Db {
             }
             let name = format!("{maker} {model}");
             let crop = positive(&crop).ok_or(format!("lens {name}: bad crop factor `{crop}`"))?;
-            let (min_focal, max_focal) = focal_range_like_lensfun_guess_parameters_and_gen_lensfun_py(lens, &model);
+            let (min_focal, max_focal) = focal_range(lens, &model);
             for cal in lens.children().filter(|c| c.has_tag_name("calibration")) {
                 let mut entries = Vec::new();
                 for v in cal.children().filter(|c| c.has_tag_name("vignetting")) {
@@ -450,7 +446,7 @@ fn atof(s: &str) -> f32 {
     s[..end].parse().unwrap_or(0.0)
 }
 
-fn focal_range_like_lensfun_guess_parameters_and_gen_lensfun_py(
+fn focal_range(
     lens: roxmltree::Node,
     model: &str,
 ) -> (f32, f32) {
@@ -461,7 +457,7 @@ fn focal_range_like_lensfun_guess_parameters_and_gen_lensfun_py(
     }
     struct Patterns {
         name: [NamePattern; 3],
-        extender_lensfuns_own_pattern_with_its_0_9_class: Regex,
+        extender: Regex,
     }
     let np = |re: Regex, min_focal_group, max_focal_group| NamePattern {
         re,
@@ -481,7 +477,7 @@ fn focal_range_like_lensfun_guess_parameters_and_gen_lensfun_py(
                 np(full(r".*?1:([0-9.]+)[-]?([0-9.]+)?\s+([0-9.]+)[-]?([0-9.]+)?(mm)?.*"), 3, 4),
                 np(full(r".*?([0-9.]+)[-]?([0-9.]+)?[\s]*/[\s]*([0-9.]+)[-]?([0-9.]+)?.*"), 3, 4),
             ],
-            extender_lensfuns_own_pattern_with_its_0_9_class: full(r".*?[0-9](\.[0.9]+)?x.*"),
+            extender: full(r".*?[0-9](\.[0.9]+)?x.*"),
         }
     });
     const NOT_A_LENS: [&str; 6] = [
@@ -512,7 +508,7 @@ fn focal_range_like_lensfun_guess_parameters_and_gen_lensfun_py(
     }
     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     let guess = min_a == 0.0 || min_f == 0.0;
-    if guess && !NOT_A_LENS.iter().any(|w| model.contains(w)) && !p.extender_lensfuns_own_pattern_with_its_0_9_class.is_match(model) {
+    if guess && !NOT_A_LENS.iter().any(|w| model.contains(w)) && !p.extender.is_match(model) {
         for pattern in &p.name {
             if let Some(c) = pattern.re.captures(model) {
                 if let Some(m) = c.get(pattern.min_focal_group) {
@@ -588,9 +584,9 @@ fn words(s: &str) -> Vec<String> {
     for (i, &c) in chars.iter().enumerate() {
         let prev = i.checked_sub(1).and_then(|j| class(chars[j]));
         let next = chars.get(i + 1).and_then(|&n| class(n));
-        let dot_joins_digits_and_dash_joins_runs_of_one_class = (c == '.' && prev == Some(Class::Digit) && next == Some(Class::Digit))
+        let joins = (c == '.' && prev == Some(Class::Digit) && next == Some(Class::Digit))
             || (c == '-' && prev.is_some() && prev == next);
-        if dot_joins_digits_and_dash_joins_runs_of_one_class {
+        if joins {
             cur.push(c);
             continue;
         }
@@ -606,9 +602,9 @@ fn words(s: &str) -> Vec<String> {
     if !cur.is_empty() {
         out.push(cur);
     }
-    let mut mm_peeled_off_letters_after_a_number_as_in_23mmf1_4 = Vec::with_capacity(out.len());
+    let mut peeled = Vec::with_capacity(out.len());
     for w in out {
-        let after_number = mm_peeled_off_letters_after_a_number_as_in_23mmf1_4
+        let after_number = peeled
             .last()
             .is_some_and(|p: &String| p.starts_with(|c: char| c.is_ascii_digit()));
         let w = match w.strip_prefix("mm") {
@@ -616,10 +612,10 @@ fn words(s: &str) -> Vec<String> {
             _ => w,
         };
         if !w.is_empty() && !matches!(w.as_str(), "mm" | "f" | "lens") {
-            mm_peeled_off_letters_after_a_number_as_in_23mmf1_4.push(w);
+            peeled.push(w);
         }
     }
-    mm_peeled_off_letters_after_a_number_as_in_23mmf1_4
+    peeled
 }
 
 #[cfg(test)]
@@ -683,7 +679,7 @@ mod tests {
             .find(|l| l.model == "E 16mm f/2.8")
             .unwrap();
         assert_eq!(
-            l.interpolate_like_lensfun_pa(16.0, 2.8, 1000.0),
+            l.interpolate(16.0, 2.8, 1000.0),
             Some([-1.9875, 1.9757, -0.8192])
         );
     }
@@ -713,11 +709,11 @@ mod tests {
                 },
             ],
         };
-        let k = lens.interpolate_like_lensfun_pa(50.0, 2.5, 1000.0).unwrap()[0];
+        let k = lens.interpolate(50.0, 2.5, 1000.0).unwrap()[0];
         assert!(k < -0.6 && k > -1.0, "{k}");
-        let mid = lens.interpolate_like_lensfun_pa(50.0, 8.0 / 3.0, 1000.0).unwrap()[0];
+        let mid = lens.interpolate(50.0, 8.0 / 3.0, 1000.0).unwrap()[0];
         assert!((mid - -0.6).abs() < 1e-5, "equidistant in 4/N: {mid}");
-        assert_eq!(lens.interpolate_like_lensfun_pa(60.0, 2.0, 1000.0), None);
+        assert_eq!(lens.interpolate(60.0, 2.0, 1000.0), None);
     }
 
     #[test]
@@ -738,10 +734,10 @@ mod tests {
             words: Vec::new(),
             entries: vec![entry(10.0, -1.0), entry(20.0, -0.5)],
         };
-        let k = lens.interpolate_like_lensfun_pa(40.0, 4.0, 1000.0).unwrap()[0];
+        let k = lens.interpolate(40.0, 4.0, 1000.0).unwrap()[0];
         assert!(k > -0.75 && k < -0.5, "nearer the 20 mm calibration: {k}");
         lens.max_focal = 20.0;
-        assert_eq!(lens.interpolate_like_lensfun_pa(40.0, 4.0, 1000.0), None);
+        assert_eq!(lens.interpolate(40.0, 4.0, 1000.0), None);
 
         let range = |model: &str| {
             let l = db().lenses.iter().find(|l| l.model == model).unwrap();
@@ -775,7 +771,7 @@ mod tests {
         })
         .unwrap();
         let s = 1.0 / aps.crop;
-        let k = ff.interpolate_like_lensfun_pa(e.focal, e.aperture, 1000.0).unwrap();
+        let k = ff.interpolate(e.focal, e.aperture, 1000.0).unwrap();
         assert!((p.k_r1_at_photo_corners[0] - k[0] * s * s).abs() < 1e-6);
         assert!((p.k_r1_at_photo_corners[2] - k[2] * s.powi(6)).abs() < 1e-6);
     }

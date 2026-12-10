@@ -45,19 +45,18 @@ pub fn srgb_tensor(srgb: &[[f32; 3]], size: Size, spec: &InputSpec, to: Size) ->
 }
 
 fn area_average_taps_when_shrinking(o: u32, n_from: u32, src_px_per_dst_px: f32) -> Vec<(usize, f32)> {
-    let s = src_px_per_dst_px;
-    let (a, b) = (o as f32 * s, (o + 1) as f32 * s);
+    let (a, b) = (o as f32 * src_px_per_dst_px, (o + 1) as f32 * src_px_per_dst_px);
     let mut taps = Vec::new();
     let mut i = a.floor() as u32;
     while (i as f32) < b && i < n_from {
         let w = (b.min(i as f32 + 1.0) - a.max(i as f32)).max(0.0);
-        taps.push((i as usize, w / s));
+        taps.push((i as usize, w / src_px_per_dst_px));
         i += 1;
     }
     taps
 }
 
-fn center_aligned_bilinear_taps_so_masks_resampled_back_line_up(
+fn center_aligned_bilinear_taps(
     o: u32,
     n_from: u32,
     src_px_per_dst_px: f32,
@@ -85,7 +84,7 @@ pub fn resample<const C: usize>(src: &[[f32; C]], from: Size, to: Size) -> Vec<[
                 if src_px_per_dst_px > 1.0 {
                     area_average_taps_when_shrinking(o, n_from, src_px_per_dst_px)
                 } else {
-                    center_aligned_bilinear_taps_so_masks_resampled_back_line_up(
+                    center_aligned_bilinear_taps(
                         o,
                         n_from,
                         src_px_per_dst_px,

@@ -539,7 +539,7 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
         .collect();
     assert_eq!(names, ["My Lens.xml", "a.xml", "broken.xml"]);
     assert!(data.lens_profiles()[2].profiles.is_err());
-    let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k[0];
+    let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k_r1_at_calibration_crop_corners[0];
     assert_eq!(k1, -0.4);
     assert!(data.hide_first_layer_warning());
     let eng = make_engine(gpu_context().unwrap()).unwrap();

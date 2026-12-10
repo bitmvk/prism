@@ -4,14 +4,12 @@ const SIGMA_RANGE_PERCEPTUAL_RGB = 0.06;
 
 fn guide(px: vec2i) -> vec3f {
     let c = clamp(core_load(core_input, px).rgb, vec3f(0.0), vec3f(1.0));
-    let colour_not_luma_so_equal_brightness_hue_edges_count = c;
-    let gamma_spreads_shadows_as_the_model_and_eye_see_them = 1.0 / 2.2;
-    return pow(colour_not_luma_so_equal_brightness_hue_edges_count, vec3f(gamma_spreads_shadows_as_the_model_and_eye_see_them));
+    let inv_gamma = 1.0 / 2.2;
+    return pow(c, vec3f(inv_gamma));
 }
 
 fn texel_guide(c: vec2f, texel_px: vec2f) -> vec3f {
-    let quarter_texel_so_one_noisy_pixel_does_not_decide = 0.25 * texel_px;
-    let q = quarter_texel_so_one_noisy_pixel_does_not_decide;
+    let q = 0.25 * texel_px;
     var g = guide(vec2i(floor(c)));
     g += guide(vec2i(floor(c + vec2f(q.x, 0.0))));
     g += guide(vec2i(floor(c - vec2f(q.x, 0.0))));

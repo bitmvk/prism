@@ -54,7 +54,7 @@ fn npy(bytes: &[u8]) -> (Vec<usize>, Vec<f32>) {
     (shape, values)
 }
 
-fn npz_stored_uncompressed_as_np_savez_writes(bytes: &[u8], name: &str) -> (Vec<usize>, Vec<f32>) {
+fn npz(bytes: &[u8], name: &str) -> (Vec<usize>, Vec<f32>) {
     let key = format!("{name}.npy");
     let at = (bytes.windows(key.len()))
         .position(|w| w == key.as_bytes())
@@ -95,9 +95,9 @@ fn manifest(tile: u32, file: &str) -> Manifest {
     m
 }
 
-struct TfliteMattingOnHostWhereTfliteIsNotTheNativeFormat<'a>(&'a ModelStore, String, u32);
+struct Matting<'a>(&'a ModelStore, String, u32);
 
-impl MaskRunner for TfliteMattingOnHostWhereTfliteIsNotTheNativeFormat<'_> {
+impl MaskRunner for Matting<'_> {
     fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
         None
     }
@@ -157,14 +157,12 @@ fn fba_files_match_the_pytorch_references() {
         let lib = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/litert/linux_x86_64/libLiteRt.so");
         assert!(lib.exists(), "run scripts/fetch-litert.sh linux_x86_64");
-        let set_before_litert_loads_once_lazily = lib;
-        unsafe { std::env::set_var("PRISM_LITERT_LIB", set_before_litert_loads_once_lazily) };
+        unsafe { std::env::set_var("PRISM_LITERT_LIB", lib) };
     }
     let cache = cache();
-    let photos_are_linear_rec709 = WorkingSpace {
+    let ws = WorkingSpace {
         primaries: prism_core::Primaries::REC709,
     };
-    let ws = photos_are_linear_rec709;
     let photos: Vec<(String, CpuImage, ModelMask)> = PHOTOS
         .iter()
         .map(|name| {
@@ -210,8 +208,7 @@ fn fba_files_match_the_pytorch_references() {
         let mut src = bytes.as_slice();
         (store.install_from(&m, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)))
             .unwrap();
-        let a_tflite_has_no_default_target_on_the_host = vec![prism_ml::Accelerator::Cpu];
-        store.set_targets(&m.id, a_tflite_has_no_default_target_on_the_host);
+        store.set_targets(&m.id, vec![prism_ml::Accelerator::Cpu]);
         drop(bytes);
         let (mut tiled, mut whole) = (Diff::default(), Diff::default());
         let (mut worst_photo, mut worst_mad) = (String::new(), 0.0);
@@ -220,14 +217,14 @@ fn fba_files_match_the_pytorch_references() {
             let tri = matting::trimap(&coarse.values, img.size, matting::band_radius(img.size));
             let n = matting::tiles(&tri, img.size, tile, matting::margin(tile)).len();
             let t = std::time::Instant::now();
-            let runner = TfliteMattingOnHostWhereTfliteIsNotTheNativeFormat(&store, m.id.clone(), tile);
+            let runner = Matting(&store, m.id.clone(), tile);
             let alpha = refine_edges(img, &ws, coarse.clone(), &runner, None).unwrap();
             secs += t.elapsed().as_secs_f64();
             tiles += n;
             assert_eq!(alpha.size, img.size);
             let refs = |kind: &str| {
                 let b = std::fs::read(cache.join(format!("refs/{name}-{kind}.npz"))).unwrap();
-                npz_stored_uncompressed_as_np_savez_writes(&b, "alpha").1
+                npz(&b, "alpha").1
             };
             let mut one = Diff::default();
             let want = refs(&format!("{tile}-{}", matting::margin(tile)));
@@ -258,13 +255,12 @@ fn real_matting_bench() {
     if std::env::var_os("PRISM_LITERT_LIB").is_none() {
         let lib = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/litert/linux_x86_64/libLiteRt.so");
-        let set_before_litert_loads_once_lazily = lib;
-        unsafe { std::env::set_var("PRISM_LITERT_LIB", set_before_litert_loads_once_lazily) };
+        unsafe { std::env::set_var("PRISM_LITERT_LIB", lib) };
     }
     let mut spec = BenchSpec::parse(include_bytes!("../../../models/bench.json")).unwrap();
-    let eight_bit_file_takes_far_too_long_on_a_host_cpu =
+    let is_eight_bit =
         |c: &prism_ml::bench::BenchCase| c.entry.manifest.id.contains("a16w8");
-    spec.cases.retain(|c| !eight_bit_file_takes_far_too_long_on_a_host_cpu(c));
+    spec.cases.retain(|c| !is_eight_bit(c));
     for c in &mut spec.cases {
         c.accelerators = vec![BenchAccelerator::Cpu];
     }

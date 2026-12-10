@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const MANIFEST_FILE: &str = "manifest.json";
-const LITERT_CACHE_SO_NPU_MODELS_COMPILE_ONCE_PER_DEVICE: &str = ".litert-cache";
+const COMPILER_CACHE: &str = ".litert-cache";
 
 pub(crate) struct MattingOutput {
     pub(crate) shape: Vec<usize>,
@@ -35,9 +35,9 @@ pub type Progress<'a> = &'a dyn Fn(u64, u64);
 
 pub struct ModelStore {
     dir: PathBuf,
-    last_run_kept_alone_as_models_are_large: Mutex<Option<(String, Accelerator, Session)>>,
+    session: Mutex<Option<(String, Accelerator, Session)>>,
     running: Mutex<Running>,
-    failed_loads_skipped_later: Mutex<HashMap<(String, Accelerator), String>>,
+    unsupported: Mutex<HashMap<(String, Accelerator), String>>,
     targets: Mutex<HashMap<String, Vec<Accelerator>>>,
 }
 
@@ -59,9 +59,9 @@ impl ModelStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             dir: dir.into(),
-            last_run_kept_alone_as_models_are_large: Mutex::new(None),
+            session: Mutex::new(None),
             running: Mutex::default(),
-            failed_loads_skipped_later: Mutex::default(),
+            unsupported: Mutex::default(),
             targets: Mutex::default(),
         }
     }
@@ -211,22 +211,21 @@ impl ModelStore {
     }
 
     fn drop_session(&self, id: &str) {
-        let mut s = lock(&self.last_run_kept_alone_as_models_are_large);
+        let mut s = lock(&self.session);
         if s.as_ref().is_some_and(|(k, _, _)| k == id) {
             *s = None;
         }
     }
 
     fn session(&self, m: &Manifest, accelerator: Accelerator) -> Result<Session> {
-        let mut s = lock(&self.last_run_kept_alone_as_models_are_large);
+        let mut s = lock(&self.session);
         if let Some((k, a, sess)) = s.as_ref()
             && *k == m.id
             && *a == accelerator
         {
             return Ok(sess.clone());
         }
-        let free_the_previous_model_before_loading_the_next = s.take();
-        drop(free_the_previous_model_before_loading_the_next);
+        drop(s.take());
         let sess = self.open(m, accelerator)?;
         *s = Some((m.id.clone(), accelerator, sess.clone()));
         Ok(sess)
@@ -253,7 +252,7 @@ impl ModelStore {
                 )));
             }
             Format::Tflite => {
-                let cache = self.dir.join(LITERT_CACHE_SO_NPU_MODELS_COMPILE_ONCE_PER_DEVICE);
+                let cache = self.dir.join(COMPILER_CACHE);
                 let model = litert::Model::open(&path, accelerator, Some(&cache))?;
                 Session::LiteRt(Arc::new(Mutex::new(model)))
             }
@@ -289,14 +288,14 @@ impl ModelStore {
 
     fn load_on(&self, m: &Manifest, accel: Accelerator) -> Result<()> {
         let key = (m.id.clone(), accel);
-        if let Some(e) = lock(&self.failed_loads_skipped_later).get(&key) {
+        if let Some(e) = lock(&self.unsupported).get(&key) {
             return Err(MlError::Runtime(e.clone()));
         }
         match self.load(m, accel) {
             Err(MlError::Cancelled) => Err(MlError::Cancelled),
             Err(e) => {
                 eprintln!("prism: {} does not load on the {}: {e}", m.name, accel.name());
-                lock(&self.failed_loads_skipped_later).insert(key, reason(&e));
+                lock(&self.unsupported).insert(key, reason(&e));
                 Err(e)
             }
             Ok(_) => Ok(()),
@@ -312,7 +311,7 @@ impl ModelStore {
             .collect()
     }
 
-    fn matting_models_runnable_here_or_not_so_host_tests_run_tflite(&self) -> Vec<Manifest> {
+    fn matting_models(&self) -> Vec<Manifest> {
         (self.installed().into_iter())
             .map(|i| i.manifest)
             .filter(|m| m.kind == Kind::Matting)
@@ -326,7 +325,7 @@ impl ModelStore {
         working: &WorkingSpace,
         dist: &[f32],
     ) -> Result<MattedTile> {
-        let m = (self.matting_models_runnable_here_or_not_so_host_tests_run_tflite())
+        let m = (self.matting_models())
             .into_iter()
             .find(|m| m.id == id)
             .ok_or_else(|| MlError::NotInstalled(format!("matting model `{id}`")))?;
@@ -476,7 +475,7 @@ impl ModelStore {
                 .ok_or_else(|| MlError::Runtime(format!("no output {}", m.output.index)))?,
         };
         let opts = Arc::new(ort::session::RunOptions::new()?);
-        let token = self.register_options_then_read_token_so_a_cancel_cannot_slip_between(&opts);
+        let token = self.register_options_then_read_token(&opts);
         let cancelled = || token.as_ref().is_some_and(|t| t.load(Ordering::SeqCst));
         let outputs = if cancelled() {
             Err(MlError::Cancelled)
@@ -503,7 +502,7 @@ impl ModelStore {
 
 impl ModelStore {
     #[cfg(not(target_os = "android"))]
-    fn register_options_then_read_token_so_a_cancel_cannot_slip_between(
+    fn register_options_then_read_token(
         &self,
         opts: &Arc<ort::session::RunOptions>,
     ) -> Option<Arc<AtomicBool>> {
@@ -548,10 +547,8 @@ fn reason(e: &MlError) -> String {
 #[cfg(not(target_os = "android"))]
 pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
     use ort::session::builder::GraphOptimizationLevel;
-    let all_not_level3_which_ort_maps_to_layout_that_ort_before_1_23_rejects =
-        GraphOptimizationLevel::All;
     let mut b = ort::session::Session::builder(crate::runtime::env()?)?
-        .with_optimization_level(all_not_level3_which_ort_maps_to_layout_that_ort_before_1_23_rejects)
+        .with_optimization_level(GraphOptimizationLevel::All)
         .map_err(ort::Error::from)?;
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
@@ -564,7 +561,7 @@ pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> 
     let (c, h, w, nhwc) = match dims {
         [h, w] | [1, h, w] => (1, *h, *w, false),
         [1, a, b, d] => {
-            if mask_output_is_nchw_though_converters_may_relayout_outputs(*a, *d, m.input.layout) {
+            if mask_output_is_nchw(*a, *d, m.input.layout) {
                 (*a, *b, *d, false)
             } else {
                 (*d, *a, *b, true)
@@ -614,7 +611,7 @@ pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> 
     })
 }
 
-fn mask_output_is_nchw_though_converters_may_relayout_outputs(
+fn mask_output_is_nchw(
     dim1: usize,
     dim3: usize,
     input_layout: crate::Layout,
@@ -624,7 +621,7 @@ fn mask_output_is_nchw_though_converters_may_relayout_outputs(
     match (is_channel_axis(dim1), is_channel_axis(dim3)) {
         (true, false) => true,
         (false, true) => false,
-        _both_or_neither_short_so_laid_out_like_the_input => input_layout == crate::Layout::Nchw,
+        _ => input_layout == crate::Layout::Nchw,
     }
 }
 
@@ -669,7 +666,7 @@ impl MaskRunner for ModelStore {
     }
 
     fn matting_models(&self) -> Vec<MattingModel> {
-        let mut models = self.matting_models_runnable_here_or_not_so_host_tests_run_tflite();
+        let mut models = self.matting_models();
         models.retain(|m| m.can_run());
         let gpu_files_before_npu_ones = |m: &Manifest| m.runs_on != RunsOn::Gpu;
         models.sort_by_key(gpu_files_before_npu_ones);
@@ -692,13 +689,13 @@ impl MaskRunner for ModelStore {
     }
 }
 
-const SPARE_BYTES_SO_THE_DISK_IS_NEVER_FILLED_TO_THE_BRIM: u64 = 500 << 20;
+const SPARE: u64 = 500 << 20;
 
 pub(crate) fn check_space(dir: &Path, bytes: u64) -> Result<()> {
     let Some(free) = free_bytes(dir) else {
         return Ok(());
     };
-    let need = bytes + SPARE_BYTES_SO_THE_DISK_IS_NEVER_FILLED_TO_THE_BRIM;
+    let need = bytes + SPARE;
     if free < need {
         return Err(MlError::NoSpace {
             need_mb: need.div_ceil(1 << 20),

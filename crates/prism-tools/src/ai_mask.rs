@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 pub const SUBJECT: &str = "builtin.mask.subject";
 
-const FALLBACK_INPUT_WHEN_NO_RUNNER_KNOWS_THE_MODEL_SO_THE_BAKE_FAILS: u32 = 1024;
+const FALLBACK_INPUT: u32 = 1024;
 
 const COMMON_WGSL_MAX_REACH_PX: u32 = 48;
-const QUARTER_TEXEL_SPREAD_OF_GUIDE_SAMPLES_AS_A_TEXEL_IS_AT_MOST_MAX_REACH: u32 =
+const GUIDE_SPREAD_PX: u32 =
     COMMON_WGSL_MAX_REACH_PX / 4;
 const UPSAMPLE_REACH: u32 =
-    COMMON_WGSL_MAX_REACH_PX + QUARTER_TEXEL_SPREAD_OF_GUIDE_SAMPLES_AS_A_TEXEL_IS_AT_MOST_MAX_REACH + 1;
+    COMMON_WGSL_MAX_REACH_PX + GUIDE_SPREAD_PX + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quality {
@@ -140,12 +140,12 @@ impl MaskModels {
     }
 }
 
-const TWO_PASS_INPUT_SIZES_SO_A_THIRD_WIDE_CROP_GETS_FULL_MODEL_RES: u32 = 3;
+const TWO_PASS_INPUT: u32 = 3;
 const SUBJECT_AT_MASK_VALUE: f32 = 0.5;
-const PAD_PER_SIDE_AS_SHARE_OF_SUBJECT_SPAN: f32 = 0.1;
-const PAD_TEXELS_AS_FIRST_PASS_EXTREMES_ARE_ONLY_THAT_PRECISE: f32 = 2.0;
+const PAD: f32 = 0.1;
+const PAD_TEXELS: f32 = 2.0;
 const MIN_RESOLUTION_GAIN_FOR_A_SECOND_PASS: f32 = 1.2;
-const MATTING_INPUT_SIZES_AS_TUNED_AT_2000PX_AND_FULL_RES_TAKES_4X_THE_TILES: u32 = 2;
+const MATTING_INPUT: u32 = 2;
 
 pub fn model_of(p: &Params) -> String {
     match p.0.get("model") {
@@ -154,27 +154,26 @@ pub fn model_of(p: &Params) -> String {
     }
 }
 
-pub(crate) fn unbaked_so_the_engine_skips_it_and_background_selects_nothing_yet(p: &Params) -> bool {
+pub(crate) fn unbaked(p: &Params) -> bool {
     !matches!(p.0.get("bitmap"), Some(prism_core::ParamValue::Blob(Some(_))))
 }
 
 pub(crate) fn bake_size(p: &Params, data: &ToolData) -> u32 {
     let Some(m) = data.get::<MaskModels>() else {
-        return FALLBACK_INPUT_WHEN_NO_RUNNER_KNOWS_THE_MODEL_SO_THE_BAKE_FAILS;
+        return FALLBACK_INPUT;
     };
     let size = (m.runner)
         .input_size(&model_of(p), Quality::of(p))
-        .unwrap_or(FALLBACK_INPUT_WHEN_NO_RUNNER_KNOWS_THE_MODEL_SO_THE_BAKE_FAILS);
+        .unwrap_or(FALLBACK_INPUT);
     let coarse = if m.refine.two_pass() {
-        size * TWO_PASS_INPUT_SIZES_SO_A_THIRD_WIDE_CROP_GETS_FULL_MODEL_RES
+        size * TWO_PASS_INPUT
     } else {
         size
     };
-    let bake_skips_matting_without_a_matting_model = m.runner.matting_models().is_empty();
-    if m.refine.matting() && !bake_skips_matting_without_a_matting_model {
-        let two_pass_keeps_its_larger_input_so_matting_keeps_its_detail = coarse;
-        two_pass_keeps_its_larger_input_so_matting_keeps_its_detail
-            .max(size * MATTING_INPUT_SIZES_AS_TUNED_AT_2000PX_AND_FULL_RES_TAKES_4X_THE_TILES)
+    let no_matting_model = m.runner.matting_models().is_empty();
+    if m.refine.matting() && !no_matting_model {
+        coarse
+            .max(size * MATTING_INPUT)
     } else {
         coarse
     }
@@ -240,14 +239,13 @@ pub(crate) fn two_pass(
     };
     let (iw, ih) = (input.size.w as f32, input.size.h as f32);
  let long = (bbox[2] - bbox[0]).max(bbox[3] - bbox[1]);
-    let out_texel_input_px_crop_long_side_over_m_never_finer_than_the_input = (long / m as f32).max(iw.max(ih) / (TWO_PASS_INPUT_SIZES_SO_A_THIRD_WIDE_CROP_GETS_FULL_MODEL_RES * m) as f32);
-    let t = out_texel_input_px_crop_long_side_over_m_never_finer_than_the_input;
-    if iw.max(ih) / m as f32 / t < MIN_RESOLUTION_GAIN_FOR_A_SECOND_PASS {
+    let out_texel_input_px = (long / m as f32).max(iw.max(ih) / (TWO_PASS_INPUT * m) as f32);
+    if iw.max(ih) / m as f32 / out_texel_input_px < MIN_RESOLUTION_GAIN_FOR_A_SECOND_PASS {
         return Ok(first);
     }
-    let out = Size::new(((iw / t).round() as u32).max(1), ((ih / t).round() as u32).max(1));
+    let out = Size::new(((iw / out_texel_input_px).round() as u32).max(1), ((ih / out_texel_input_px).round() as u32).max(1));
     let (tx, ty) = (iw / out.w as f32, ih / out.h as f32);
-    let span = |a: f32, b: f32, t: f32| ((b - a) / t).ceil() as u32;
+    let span = |a: f32, b: f32, texel_px: f32| ((b - a) / texel_px).ceil() as u32;
     let (mut nx, mut ny) = (span(bbox[0], bbox[2], tx), span(bbox[1], bbox[3], ty));
     if nx >= ny {
         (nx, ny) = (m, ny.min(m));
@@ -257,11 +255,10 @@ pub(crate) fn two_pass(
     if nx > out.w || ny > out.h {
         return Ok(first);
     }
-    let place_centered_on_the_box_snapped_to_the_output_grid_so_masks_line_up = |a: f32, b: f32, t: f32, n: u32, total: u32| {
-        let center = (a + b) / 2.0 / t;
+    let place = |a: f32, b: f32, texel_px: f32, n: u32, total: u32| {
+        let center = (a + b) / 2.0 / texel_px;
         ((center - n as f32 / 2.0).round().max(0.0) as u32).min(total - n)
     };
-    let place = place_centered_on_the_box_snapped_to_the_output_grid_so_masks_line_up;
     let x0 = place(bbox[0], bbox[2], tx, nx, out.w);
     let y0 = place(bbox[1], bbox[3], ty, ny, out.h);
     let crop = CpuImage {
@@ -285,16 +282,15 @@ pub(crate) fn two_pass(
         first.size.w as f32 / out.w as f32,
         first.size.h as f32 / out.h as f32,
     );
-    let ramp_from_crop_sides_inside_the_frame_none_on_frame_edges = |k: u32, n: u32, start: u32, total: u32| {
-        let lo = if start == 0 { 1.0 } else { (k as f32 + 0.5) / BLEND_TEXELS_FROM_SECOND_PASS_INTO_FIRST };
+    let ramp = |k: u32, n: u32, start: u32, total: u32| {
+        let lo = if start == 0 { 1.0 } else { (k as f32 + 0.5) / BLEND };
         let hi = if start + n == total {
             1.0
         } else {
-            ((n - k) as f32 - 0.5) / BLEND_TEXELS_FROM_SECOND_PASS_INTO_FIRST
+            ((n - k) as f32 - 0.5) / BLEND
         };
         lo.min(hi).clamp(0.0, 1.0)
     };
-    let ramp = ramp_from_crop_sides_inside_the_frame_none_on_frame_edges;
     let mut values = Vec::with_capacity(out.w as usize * out.h as usize);
     for j in 0..out.h {
         for i in 0..out.w {
@@ -361,7 +357,7 @@ pub fn refine_edges(
     Ok(ModelMask { size, values })
 }
 
-const BLEND_TEXELS_FROM_SECOND_PASS_INTO_FIRST: f32 = 4.0;
+const BLEND: f32 = 4.0;
 
 fn subject_box(mask: &ModelMask, input: Size) -> Option<[f32; 4]> {
     let w = mask.size.w as usize;
@@ -385,8 +381,8 @@ fn subject_box(mask: &ModelMask, input: Size) -> Option<[f32; 4]> {
     let (ax, bx) = (x0 as f32 * tx, x1 as f32 * tx);
     let (ay, by) = (y0 as f32 * ty, y1 as f32 * ty);
     let (pad, pad_texels) = (
-        PAD_PER_SIDE_AS_SHARE_OF_SUBJECT_SPAN,
-        PAD_TEXELS_AS_FIRST_PASS_EXTREMES_ARE_ONLY_THAT_PRECISE,
+        PAD,
+        PAD_TEXELS,
     );
     let px = (bx - ax) * pad + pad_texels * tx;
     let py = (by - ay) * pad + pad_texels * ty;
@@ -475,12 +471,12 @@ mod tests {
     #[test]
     fn a_layer_is_identity_until_its_mask_is_made() {
         let mut p = Params::default();
-        assert!(unbaked_so_the_engine_skips_it_and_background_selects_nothing_yet(&p));
+        assert!(unbaked(&p));
         p.set("bitmap", prism_core::ParamValue::Blob(None));
-        assert!(unbaked_so_the_engine_skips_it_and_background_selects_nothing_yet(&p));
+        assert!(unbaked(&p));
         let r = prism_core::params::BlobRef("00".into());
         p.set("bitmap", prism_core::ParamValue::Blob(Some(r)));
-        assert!(!unbaked_so_the_engine_skips_it_and_background_selects_nothing_yet(&p));
+        assert!(!unbaked(&p));
     }
 
     #[test]
@@ -521,8 +517,8 @@ mod tests {
                     ((4..6).contains(&x) && (4..6).contains(&y)) as u32 as f32
                 })
             } else {
-                let second_pass_values_are_their_own_texel_index = |x: u32, y: u32| (y * img.size.w + x) as f32;
-                mask(img.size, second_pass_values_are_their_own_texel_index)
+                let texel_index = |x: u32, y: u32| (y * img.size.w + x) as f32;
+                mask(img.size, texel_index)
             })
         })
         .unwrap();
