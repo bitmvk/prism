@@ -167,7 +167,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
         .as_ref()
         .map(|rec| masks::mask_title(rec, id))
         .unwrap_or_default();
-    let enabled = s.find_instance(id).is_none_or(|i| i.enabled);
+    let enabled = m.enabled;
     let head = row()
         .key(format!("desk-mask-{}", id.number()))
         .w_full()
@@ -466,7 +466,7 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
 }
 
 fn mask_menu(s: &mut State, id: InstanceId, at: rune::PointerPress, tx: &mut Tx) {
-    let enabled = s.find_instance(id).is_none_or(|i| i.enabled);
+    let enabled = s.rec.as_ref().and_then(|rec| rec.find_mask_stack(id)).is_none_or(|m| m.enabled);
     let menu = context_menu([
         ("rename", "Rename…".to_string(), true),
         (

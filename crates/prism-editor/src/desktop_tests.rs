@@ -567,3 +567,22 @@ fn a_menu_item_takes_a_click_held_across_frames() {
     assert_eq!(m.mask.layers.len(), 1, "the held click picked the item");
     assert!(rt.state.popup_request.is_none(), "the menu closed");
 }
+
+#[test]
+fn a_hidden_mask_shows_its_eye_closed() {
+    let mut rt = desk();
+    step(&mut rt, "desk-tab-masks");
+    step(&mut rt, "desk-mask-new");
+    let id = masks_of(&rt)[0];
+    let eye_says = |rt: &Rt, label: &str| {
+        rt.accessibility_tree()
+            .nodes
+            .into_iter()
+            .any(|(_, n)| n.label() == Some(label))
+    };
+    assert!(eye_says(&rt, "Hide this mask"));
+    step(&mut rt, &format!("desk-mask-eye-{}", id.number()));
+    let rec = rt.state.rec.as_ref().unwrap();
+    assert!(!rec.find_mask_stack(id).unwrap().enabled);
+    assert!(eye_says(&rt, "Show this mask"), "the eye offers to show the hidden mask");
+}
