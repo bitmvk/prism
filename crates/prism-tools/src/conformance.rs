@@ -1405,7 +1405,7 @@ fn bitmap_mask_package_equals_the_former_core_definition_so_saved_masks_load() {
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
                    \x20   if (p.bitmap == 0u) { return 0.0; }\n\
-                   \x20   return core_sample_frame(blob_bitmap, ctx.pos, ctx.frame).r;\n}\n"
+                   \x20   return blob_bitmap_sample(ctx.pos, ctx.frame).r;\n}\n"
                 .into(),
             reads_image: false,
         },

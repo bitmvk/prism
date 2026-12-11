@@ -9,14 +9,14 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         textureStore(core_out, px, vec4f(0.0, 0.0, 0.0, 1.0));
         return;
     }
-    let d = vec2f(textureDimensions(blob_bitmap));
+    let d = vec2f(blob_bitmap_size());
     let frame = core_frame_size();
     let texel_px = frame / d * core_px_per_pt();
     let here = vec2f(px) + 0.5;
     let tp = core_px_to_pos(here) / frame * d - 0.5;
     let base = vec2i(floor(tp));
     let g = guide(px);
-    let bilinear = core_sample_frame(blob_bitmap, core_px_to_pos(here), frame).r;
+    let bilinear = blob_bitmap_sample(core_px_to_pos(here), frame).r;
     var acc = 1e-4 * bilinear;
     var ws = 1e-4;
     for (var j = -1; j <= 2; j++) {
@@ -24,7 +24,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
             let t = base + vec2i(i, j);
             let c = core_pos_to_px((vec2f(t) + 0.5) / d * frame);
             if (any(abs(c - here) > vec2f(MAX_REACH))) { continue; }
-            let m = core_load(blob_bitmap, t).r;
+            let m = blob_bitmap_load(t).r;
             let ds = vec2f(t) - tp;
             let dg = g - texel_guide(c, texel_px);
             let dg2 = dot(dg, dg);

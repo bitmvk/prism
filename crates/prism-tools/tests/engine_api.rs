@@ -508,7 +508,7 @@ fn bake_tool() -> ToolDef {
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
                    if (p.bits == 0u) { return 0.0; }\n\
-                   return core_sample_frame(blob_bits, ctx.pos, ctx.frame).r;\n}"
+                   return blob_bits_sample(ctx.pos, ctx.frame).r;\n}"
                 .into(),
             reads_image: false,
         },
@@ -649,16 +649,8 @@ fn mask_modifier_feathers_edges() {
     let soft_count = |rec: &mut prism_core::EditRecord| {
         let mut r = rec.clone();
         eng.freeze_mask(&mut r, ms_id).unwrap();
-        r.blobs()
-            .iter()
-            .next()
-            .unwrap()
-            .1
-            .data
-            .to_f32()
-            .into_iter()
-            .filter(|v| *v > 0.05 && *v < 0.95)
-            .count()
+        let frozen = &r.blobs().iter().next().unwrap().1.data;
+        (0..frozen.len()).map(|i| frozen.get(i)).filter(|v| *v > 0.05 && *v < 0.95).count()
     };
     let hard = soft_count(&mut rec);
     let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {

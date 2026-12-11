@@ -133,7 +133,9 @@ impl WgslEnum for Blend {
 fn shared_constants() -> String {
     format!(
         "const core_internal_probe_row_floats: u32 = {PROBE_DATA_WIDTH}u;\n\
-         const core_internal_atlas_width: u32 = {ATLAS_WIDTH}u;\n"
+         const core_internal_atlas_width: u32 = {ATLAS_WIDTH}u;\n\
+         const core_internal_largest_code: f32 = {}.0;\n",
+        u8::MAX
     )
 }
 
@@ -147,10 +149,11 @@ pub fn prelude() -> &'static str {
             .map(|t| struct_decl(t) + "\n")
             .collect();
         format!(
-            "{}{bindings}{param_structs}{}{}{}",
+            "{}{bindings}{param_structs}{}{}{}{}",
             CoreGlobals::decl(),
             shared_constants(),
             wgsl_consts::<Blend>(),
+            wgsl_consts::<super::BlobTexels>(),
             include_str!("prelude.wgsl")
         )
     })

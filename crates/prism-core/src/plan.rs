@@ -8,7 +8,7 @@ use crate::params::BlobRef;
 use crate::resolve::Resolved;
 use crate::tool::{Blob, Ctx, ToolData, ToolDef};
 use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
-use crate::wgsl::{BlobLookup, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
+use crate::wgsl::{BlobLookup, BlobTexels, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use crate::gpu::{BufferRange, GpuContext, uniform};
@@ -262,6 +262,11 @@ impl Uniforms {
 struct Lookup<'a>(&'a EditRecord);
 
 impl BlobLookup for Lookup<'_> {
+    fn texels(&self, r: &BlobRef) -> BlobTexels {
+        const A_MISSING_BLOB_READS_AS_ZERO_VALUES: BlobTexels = BlobTexels::Values;
+        self.0.blobs().get(r).map_or(A_MISSING_BLOB_READS_AS_ZERO_VALUES, |b| BlobTexels::of(&b.data))
+    }
+
     fn lut(&self, r: &BlobRef) -> Option<(BlobContent, LutFn)> {
         let (content, b) = self.0.blobs().shared(r)?;
         let n = b.width as usize;

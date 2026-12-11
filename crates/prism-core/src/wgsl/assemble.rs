@@ -170,7 +170,7 @@ fn validate_tool_unit(
 fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
     static INTERNAL: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let internal = INTERNAL
-        .get_or_init(|| regex::Regex::new(r"\b(core_globals|core_internal_\w*)").unwrap());
+        .get_or_init(|| regex::Regex::new(&format!(r"\b(core_globals|{}\w*)", super::GENERATED_PREFIX)).unwrap());
     let (mut file, mut n) = (label.to_string(), 0);
     for (code, raw) in without_comments(wgsl).lines().zip(wgsl.lines()) {
         if let Some((f, l)) = super::marker(raw) {
@@ -427,11 +427,9 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
         }
     };
     let unit = validate_tool_unit(src, g1, g2, entry, &[def])?;
-    let generated_names = ["core_out", "core_mask", "core_internal_params", "core_main"];
+    let generated_names = ["core_out", "core_mask", "core_main"];
     let names = super::declared_names(&unit.module);
-    check_tool_names(names.iter().filter(|n| {
-        !generated_names.contains(&n.as_str()) && !n.starts_with("core_internal_read_")
-    }))?;
+    check_tool_names(names.iter().filter(|n| !generated_names.contains(&n.as_str())))?;
     Ok(unit)
 }
 

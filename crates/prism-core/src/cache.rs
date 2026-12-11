@@ -311,11 +311,9 @@ impl Store {
     }
 }
 
-pub(crate) const PHONE_LARGEST_SOURCE: crate::geom::Size = crate::geom::Size::new(8192, 6144);
-const BAKED_MASK_CHANNELS: u64 = 1;
-const BLOB_TEXEL_BYTES_PER_CHANNEL: u64 = 4;
-pub(crate) const LARGEST_BLOB_TEXTURE: u64 =
-    PHONE_LARGEST_SOURCE.w as u64 * PHONE_LARGEST_SOURCE.h as u64 * BAKED_MASK_CHANNELS * BLOB_TEXEL_BYTES_PER_CHANNEL;
+const BAKED_MASK_BYTES_PER_PX: u64 = 1;
+const LARGEST_SOURCE_PX: u64 = crate::io::SourceImage::DEFAULT_MAX_MEGAPIXELS as u64 * crate::io::PX_PER_MEGAPIXEL;
+const LARGEST_BLOB_TEXTURE: u64 = (LARGEST_SOURCE_PX * BAKED_MASK_BYTES_PER_PX).div_ceil(MIB) * MIB;
 
 #[derive(Clone, Copy)]
 enum ShareTable {
@@ -688,9 +686,8 @@ impl Caches {
 mod tests {
     use super::*;
 
+    const PHONE_LARGEST_SOURCE: crate::geom::Size = crate::geom::Size::new(8192, 6144);
     const PHONE_MAX_TILE_SIDE: u64 = 2048;
-    const LARGEST_MODEL_INPUT_PX: u32 = 4096;
-    const TWO_PASS_INPUT_MULTIPLE: u32 = 3;
     const PHONE_LARGEST_MASK_SIDE: u64 = 3072;
     const PHONE_PREVIEW_PROXY_LONG_EDGE: u64 = 2263;
     const ANALYSIS_LONG_EDGE: u64 = crate::engine::RANGE_ANALYSIS_LONG_EDGE as u64;
@@ -718,14 +715,7 @@ mod tests {
         match store {
             Store::Frames | Store::Uploads => square(PHONE_MAX_TILE_SIDE, RGBA32F_BYTES),
             Store::MaskLayers => square(PHONE_LARGEST_MASK_SIDE, R32F_BYTES),
-            Store::BlobTextures => {
-                let largest_subject_bake = LARGEST_MODEL_INPUT_PX * TWO_PASS_INPUT_MULTIPLE;
-                assert!(
-                    largest_subject_bake >= PHONE_LARGEST_SOURCE.long_edge(),
-                    "the largest subject bake renders the whole source, one channel"
-                );
-                LARGEST_BLOB_TEXTURE
-            }
+            Store::BlobTextures => LARGEST_SOURCE_PX * BAKED_MASK_BYTES_PER_PX,
             Store::RangeInputs => square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES),
             Store::RangeMasks => square(ANALYSIS_LONG_EDGE, R32F_BYTES),
             Store::ProbeInputs => square(PROBE_LONG_EDGE, RGBA32F_BYTES),
@@ -769,7 +759,7 @@ mod tests {
         assert!(at_phone(Store::RangeInputs) >= 64 * MIB);
         assert!(at_phone(Store::RangeMasks) >= 128 * MIB);
         assert!(at_phone(Store::Proxies) >= 64 * MIB);
-        assert_eq!(PHONE_CACHE_TOTAL, 952 * MIB);
+        assert_eq!(PHONE_CACHE_TOTAL, 822 * MIB);
     }
 
     #[test]
@@ -783,7 +773,7 @@ mod tests {
         assert!(at_desktop(Store::ProbeInputs) >= 8 * MIB);
         assert!(at_desktop(Store::ProbeStats) >= 8 * MIB);
         assert!(at_desktop(Store::Proxies) >= 256 * MIB);
-        assert_eq!(DESKTOP_CACHE_TOTAL, 1656 * MIB);
+        assert_eq!(DESKTOP_CACHE_TOTAL, 1526 * MIB);
     }
 
     #[test]

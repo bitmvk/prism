@@ -32,7 +32,7 @@ use crate::wgsl::assemble::Unit;
 use crate::wgsl::block::{GpuBlock, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
 use crate::wgsl::{
-    ATLAS_WIDTH, LUT_SIZE, LUT_TEXELS, Resources, ShaderError,
+    ATLAS_WIDTH, BlobTexels, LUT_SIZE, LUT_TEXELS, Resources, ShaderError,
 };
 use crate::util::ContentHash;
 use crate::error::{EngineError, Issue, Result};
@@ -1648,23 +1648,32 @@ impl Engine {
 }
 
 fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, Vec<u8>) {
-    const OPAQUE: f32 = 1.0;
+    use wgpu::TextureFormat as F;
     assert!(
         (1..=4).contains(&b.channels),
         "validation rejects blobs with {} channels before they are uploaded",
         b.channels
     );
-    let values = b.data.to_f32();
-    let (format, texels) = match b.channels {
-        1 => (wgpu::TextureFormat::R32Float, values),
-        2 => (wgpu::TextureFormat::Rg32Float, values),
-        3 => (
-            wgpu::TextureFormat::Rgba32Float,
-            values.chunks(3).flat_map(|c| [c[0], c[1], c[2], OPAQUE]).collect(),
-        ),
-        _ => (wgpu::TextureFormat::Rgba32Float, values),
-    };
-    (format, bytemuck::cast_slice(&texels).to_vec())
+    fn opaque_alpha<T: Copy>(texels: &[T], opaque: T) -> Vec<T> {
+        texels.chunks(3).flat_map(|c| [c[0], c[1], c[2], opaque]).collect()
+    }
+    match &b.data {
+        BlobData::F32(values) => {
+            let (format, texels) = match b.channels {
+                1 => (F::R32Float, values.clone()),
+                2 => (F::Rg32Float, values.clone()),
+                3 => (F::Rgba32Float, opaque_alpha(values, 1.0)),
+                _ => (F::Rgba32Float, values.clone()),
+            };
+            (format, bytemuck::cast_slice(&texels).to_vec())
+        }
+        BlobData::U8(codes) => match b.channels {
+            1 => (F::R8Unorm, codes.clone()),
+            2 => (F::Rg8Unorm, codes.clone()),
+            3 => (F::Rgba8Unorm, opaque_alpha(codes, u8::MAX)),
+            _ => (F::Rgba8Unorm, codes.clone()),
+        },
+    }
 }
 
 fn writes_codes(format: wgpu::TextureFormat) -> bool {
@@ -1783,6 +1792,13 @@ fn engine_constants(gpu: &GpuContext) -> EngineConstants {
         no_luts: Arc::new(lut_volume(gpu, NO_LUTS, None)),
         no_data: Arc::new(storage(gpu, bytemuck::cast_slice(&[NOTHING]))),
         no_probe_data: Img::upload_pod(gpu, ONE_TEXEL, wgpu::TextureFormat::R32Float, &[NOTHING], "no probe data"),
+        value_of_each_code: Img::upload_pod(
+            gpu,
+            Size::new(BlobTexels::CODE_COUNT as u32, 1),
+            wgpu::TextureFormat::R32Float,
+            &BlobTexels::value_of_each_code(),
+            "value of each code",
+        ),
     }
 }
 

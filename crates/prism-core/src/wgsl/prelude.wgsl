@@ -41,6 +41,18 @@ fn core_load(t: texture_2d<f32>, px: vec2i) -> vec4f {
     return textureLoad(t, clamp(px, vec2i(0), d - 1), 0);
 }
 
+fn core_internal_blob_texel(t: texture_2d<f32>, value_of_each_code: texture_2d<f32>, px: vec2i, texels: u32) -> vec4f {
+    let v = core_load(t, px);
+    if (texels != core_internal_blob_codes) { return v; }
+    let code = vec4i(round(v * core_internal_largest_code));
+    return vec4f(
+        textureLoad(value_of_each_code, vec2i(code.x, 0), 0).r,
+        textureLoad(value_of_each_code, vec2i(code.y, 0), 0).r,
+        textureLoad(value_of_each_code, vec2i(code.z, 0), 0).r,
+        textureLoad(value_of_each_code, vec2i(code.w, 0), 0).r,
+    );
+}
+
 fn core_sample_frame(t: texture_2d<f32>, pos: vec2f, frame: vec2f) -> vec4f {
     let d = vec2f(textureDimensions(t));
     let p = pos / frame * d - 0.5;

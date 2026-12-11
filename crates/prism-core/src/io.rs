@@ -23,12 +23,14 @@ pub enum IoError {
     Record(#[from] serde_json::Error),
 }
 
+pub(crate) const PX_PER_MEGAPIXEL: u64 = 1_000_000;
+
 pub(crate) fn check_megapixels(
     width: u32,
     height: u32,
     max_megapixels: u32,
 ) -> Result<(), IoError> {
-    if max_megapixels > 0 && width as u64 * height as u64 > max_megapixels as u64 * 1_000_000 {
+    if max_megapixels > 0 && width as u64 * height as u64 > max_megapixels as u64 * PX_PER_MEGAPIXEL {
         return Err(IoError::TooLarge {
             width,
             height,

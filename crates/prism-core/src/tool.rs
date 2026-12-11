@@ -419,10 +419,6 @@ impl BlobData {
             Self::U8(v) => v[i] as f32 / 255.0,
         }
     }
-
-    pub fn to_f32(&self) -> Vec<f32> {
-        (0..self.len()).map(|i| self.get(i)).collect()
-    }
 }
 
 impl From<Vec<f32>> for BlobData {

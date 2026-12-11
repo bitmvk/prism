@@ -33,11 +33,17 @@ fn core_names() -> &'static HashSet<String> {
     })
 }
 
+pub(crate) const GENERATED_PREFIX: &str = "core_internal_";
+
+fn generated_by_the_app(name: &str) -> bool {
+    name.starts_with(GENERATED_PREFIX)
+}
+
 pub(crate) fn check_tool_names<'a>(
     names: impl IntoIterator<Item = &'a String>,
 ) -> Result<(), ShaderError> {
     let mut bad: Vec<&str> = (names.into_iter())
-        .filter(|n| n.starts_with("core_") && !core_names().contains(*n))
+        .filter(|n| n.starts_with("core_") && !generated_by_the_app(n) && !core_names().contains(*n))
         .map(String::as_str)
         .collect();
     bad.sort();
@@ -310,6 +316,81 @@ pub(crate) fn struct_decl(t: &WTy) -> String {
     format!("struct {name} {{\n{}\n}}", members.join("\n"))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlobTexels {
+    Absent,
+    Values,
+    Codes,
+}
+
+impl BlobTexels {
+    pub(crate) const CODE_COUNT: usize = 1 << u8::BITS;
+
+    pub(crate) fn of(data: &crate::tool::BlobData) -> BlobTexels {
+        match data {
+            crate::tool::BlobData::F32(_) => BlobTexels::Values,
+            crate::tool::BlobData::U8(_) => BlobTexels::Codes,
+        }
+    }
+
+    pub(crate) fn value_of_each_code() -> Vec<f32> {
+        (0..Self::CODE_COUNT).map(|code| code as f32 / u8::MAX as f32).collect()
+    }
+}
+
+impl block::WgslEnum for BlobTexels {
+    const ALL: &'static [Self] = &[BlobTexels::Absent, BlobTexels::Values, BlobTexels::Codes];
+
+    fn wgsl_name(self) -> &'static str {
+        match self {
+            BlobTexels::Absent => "core_internal_blob_absent",
+            BlobTexels::Values => "core_internal_blob_values",
+            BlobTexels::Codes => "core_internal_blob_codes",
+        }
+    }
+
+    fn code(self) -> u32 {
+        const _: () = assert!(BlobTexels::Absent as u32 == 0, "a shader tests an absent blob as `== 0u`");
+        self as u32
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ToolTexture {
+    Blob(String),
+    ValueOfEachCode,
+}
+
+pub(crate) fn tool_textures(specs: &[ParamSpec]) -> Vec<ToolTexture> {
+    let mut textures: Vec<ToolTexture> = (specs.iter())
+        .filter(|s| matches!(s.kind, ParamKind::Blob))
+        .map(|s| ToolTexture::Blob(s.key.clone()))
+        .collect();
+    if !textures.is_empty() {
+        textures.push(ToolTexture::ValueOfEachCode);
+    }
+    textures
+}
+
+const VALUE_OF_EACH_CODE: &str = "core_internal_value_of_each_code";
+
+fn blob_accessors(key: &str, uniform: &str) -> String {
+    format!(
+        "fn blob_{key}_size() -> vec2u {{ return textureDimensions(core_internal_blob_{key}); }}\n\
+         fn blob_{key}_load(px: vec2i) -> vec4f {{\n\
+         \x20   return core_internal_blob_texel(core_internal_blob_{key}, {VALUE_OF_EACH_CODE}, px, {uniform}.{key});\n\
+         }}\n\
+         fn blob_{key}_sample(pos: vec2f, frame: vec2f) -> vec4f {{\n\
+         \x20   let p = pos / frame * vec2f(blob_{key}_size()) - 0.5;\n\
+         \x20   let i = vec2i(floor(p));\n\
+         \x20   let f = p - floor(p);\n\
+         \x20   let a = mix(blob_{key}_load(i), blob_{key}_load(i + vec2i(1, 0)), f.x);\n\
+         \x20   let b = mix(blob_{key}_load(i + vec2i(0, 1)), blob_{key}_load(i + vec2i(1, 1)), f.x);\n\
+         \x20   return mix(a, b, f.y);\n\
+         }}\n"
+    )
+}
+
 pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, u32) {
     let ty = params_ty(specs);
     let mut decls = Vec::new();
@@ -318,24 +399,20 @@ pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, 
     src.push_str(&format!(
         "\n@group({PARAMS_GROUP}) @binding({binding}) var<uniform> {uniform}: Params;\n"
     ));
-    let mut n = 1;
-    for s in specs.iter().filter(|s| matches!(s.kind, ParamKind::Blob)) {
-        src.push_str(&format!(
-            "@group({PARAMS_GROUP}) @binding({}) var blob_{}: texture_2d<f32>;\n",
-            binding + n,
-            s.key
-        ));
-        n += 1;
+    let textures = tool_textures(specs);
+    for (n, t) in (binding + 1..).zip(&textures) {
+        let name = match t {
+            ToolTexture::Blob(key) => format!("core_internal_blob_{key}"),
+            ToolTexture::ValueOfEachCode => VALUE_OF_EACH_CODE.to_string(),
+        };
+        src.push_str(&format!("@group({PARAMS_GROUP}) @binding({n}) var {name}: texture_2d<f32>;\n"));
     }
-    (src, n)
-}
-
-pub fn blob_keys(specs: &[ParamSpec]) -> Vec<String> {
-    specs
-        .iter()
-        .filter(|s| matches!(s.kind, ParamKind::Blob))
-        .map(|s| s.key.clone())
-        .collect()
+    for t in &textures {
+        if let ToolTexture::Blob(key) = t {
+            src.push_str(&blob_accessors(key, uniform));
+        }
+    }
+    (src, 1 + textures.len() as u32)
 }
 
 pub(crate) type AtlasRowFn = Arc<dyn Fn(f32) -> [f32; 4] + Send + Sync>;
@@ -424,6 +501,7 @@ impl Resources {
 
 pub trait BlobLookup {
     fn lut(&self, r: &crate::params::BlobRef) -> Option<(crate::edit::BlobContent, LutFn)>;
+    fn texels(&self, r: &crate::params::BlobRef) -> BlobTexels;
 }
 
 pub struct SerializeCtx<'a> {
@@ -621,7 +699,10 @@ fn write_value(
                 None => put_u32s(buf, off, &[NO_SLOT, LUT_SIZE as u32, false as u32]),
             }
         }
-        (_, V::Blob(r)) => put_u32s(buf, off, &[r.is_some() as u32]),
+        (_, V::Blob(r)) => {
+            let texels = r.as_ref().map_or(BlobTexels::Absent, |r| cx.blobs.texels(r));
+            put_u32s(buf, off, &[block::WgslEnum::code(texels)])
+        }
         (_, V::Text(t)) => put_u32s(buf, off, &[!t.is_empty() as u32]),
         (K::Struct { fields }, V::Struct(m)) => {
             let ty = kind_ty(kind, "S");

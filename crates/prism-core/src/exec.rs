@@ -229,6 +229,7 @@ pub(crate) struct EngineConstants {
     pub no_luts: Arc<LutVolume>,
     pub no_data: Arc<wgpu::Buffer>,
     pub no_probe_data: Img,
+    pub value_of_each_code: Img,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1329,31 +1330,36 @@ impl<'a> Exec<'a> {
     }
 
     fn tool_binds(&self, defs: &[(Arc<ToolDef>, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
+        use crate::wgsl::ToolTexture;
         let mut bufs = Vec::new();
-        let mut blobs = Vec::new();
+        let mut textures = Vec::new();
         for (def, inst) in defs {
             bufs.push(self.pass.plan.uniforms.bound(self.gpu(), inst));
-            for k in crate::wgsl::blob_keys(&def.params) {
-                let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&k)).flatten();
-                blobs.push(self.eng.blob_view(self.rec(), r.as_ref(), &self.ctx.hold));
+            for t in crate::wgsl::tool_textures(&def.params) {
+                textures.push(match t {
+                    ToolTexture::Blob(key) => {
+                        let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&key)).flatten();
+                        self.eng.blob_view(self.rec(), r.as_ref(), &self.ctx.hold)
+                    }
+                    ToolTexture::ValueOfEachCode => self.eng.constants.value_of_each_code.clone(),
+                });
             }
         }
-        (bufs, blobs)
+        (bufs, textures)
     }
 
     fn g1<'b>(
         defs: &[(Arc<ToolDef>, &Instance)],
         bufs: &'b [(wgpu::Buffer, BufferRange)],
-        blobs: &'b [Img],
+        textures: &'b [Img],
     ) -> Vec<Res<'b>> {
         let mut out = Vec::new();
-        let mut bi = 0;
+        let mut textures = textures.iter();
         for (i, (def, _)) in defs.iter().enumerate() {
             let (buffer, range) = &bufs[i];
             out.push(Res::BufferAt(buffer, *range));
-            for _ in crate::wgsl::blob_keys(&def.params) {
-                out.push(Res::Tex(&blobs[bi]));
-                bi += 1;
+            for _ in crate::wgsl::tool_textures(&def.params) {
+                out.push(Res::Tex(textures.next().expect("tool_binds made one texture per tool texture")));
             }
         }
         out

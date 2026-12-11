@@ -672,7 +672,7 @@ fn shading(raw: &RawImage, dev: &Develop, lists: &[Option<Vec<u8>>; 2]) -> Optio
 }
 
 fn over_cap(w: u32, h: u32, max_megapixels: u32) -> bool {
-    max_megapixels > 0 && w as u64 * h as u64 > max_megapixels as u64 * 1_000_000
+    max_megapixels > 0 && w as u64 * h as u64 > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL
 }
 
 fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
@@ -695,7 +695,7 @@ fn decode_real(src: &RawSource) -> Result<Option<RawImage>, IoError> {
 fn bin_factor(w: u32, h: u32, period: u32, max_megapixels: u32) -> u32 {
     let period = period.max(1);
     let mut n = period;
-    while (w.div_ceil(n) as u64) * (h.div_ceil(n) as u64) > max_megapixels as u64 * 1_000_000 {
+    while (w.div_ceil(n) as u64) * (h.div_ceil(n) as u64) > max_megapixels as u64 * crate::io::PX_PER_MEGAPIXEL {
         n += period;
     }
     n
