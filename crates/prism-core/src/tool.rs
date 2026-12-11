@@ -573,7 +573,8 @@ mod base64_bytes {
 }
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HookFault {
     Errored,
     OverBudget,
