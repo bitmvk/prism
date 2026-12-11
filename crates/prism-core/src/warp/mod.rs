@@ -2,7 +2,7 @@ mod bounds;
 mod lens;
 pub(crate) mod vendor;
 
-pub(crate) use bounds::warped_bounds;
+pub(crate) use bounds::{max_footprint_half_extent, warped_bounds};
 pub use lens::LensWarp;
 
 use crate::tool::LensWarpParts;

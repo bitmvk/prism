@@ -57,3 +57,15 @@ pub(crate) fn warped_bounds(w: &crate::io::LensWarp, size: [f32; 2], r: [f32; 4]
     let m = 1.0 + slack;
     [b[0] - m, b[1] - m, b[2] + m, b[3] + m]
 }
+
+pub(crate) fn max_footprint_half_extent(w: &crate::io::LensWarp) -> f32 {
+    let n = crate::warp::SAMPLES;
+    (0..3)
+        .flat_map(|p| (1..n).map(move |i| (p, i)))
+        .map(|(p, i)| {
+            let (r0, r1) = ((i - 1) as f32 / (n - 1) as f32, i as f32 / (n - 1) as f32);
+            let (k0, k1) = (w.ratio(p, r0), w.ratio(p, r1));
+            k0.max(k1) + r1 * ((k1 - k0) / (r1 - r0)).abs()
+        })
+        .fold(1.0f32, f32::max)
+}

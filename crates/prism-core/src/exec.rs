@@ -1164,15 +1164,7 @@ impl<'a> Exec<'a> {
                 q[2].clamp(x0 + 1.0, size[0]),
                 q[3].clamp(y0 + 1.0, size[1]),
             ];
-            let n = crate::warp::SAMPLES;
-            let max_footprint_half_extent = (0..3)
-                .flat_map(|p| (1..n).map(move |i| (p, i)))
-                .map(|(p, i)| {
-                    let (r0, r1) = ((i - 1) as f32 / (n - 1) as f32, i as f32 / (n - 1) as f32);
-                    let (k0, k1) = (w.ratio(p, r0), w.ratio(p, r1));
-                    k0.max(k1) + r1 * ((k1 - k0) / (r1 - r0)).abs()
-                })
-                .fold(1.0f32, f32::max);
+            let max_footprint_half_extent = crate::warp::max_footprint_half_extent(w);
             const CATMULL_ROM_REACH_PX: i32 = 2;
             halo += CATMULL_ROM_REACH_PX + (max_footprint_half_extent * inv[0].max(inv[1])).ceil() as i32;
         }
