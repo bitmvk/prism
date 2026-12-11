@@ -2,7 +2,7 @@ use crate::edit::{EditRecord, InstanceId, index_holding_mask};
 use crate::color::{ColorSpace, WorkingSpace};
 use crate::cache::Hold;
 use crate::engine::{Engine, EngineError, RenderRequest, RenderStats, Result, display_texture};
-use crate::exec::{Exec, Flow, Region, Stop, Switches};
+use crate::exec::{Exec, Region, Stop, Switches};
 use crate::geom::Size;
 use crate::io::SourceImage;
 use std::sync::Arc;
@@ -60,11 +60,11 @@ impl<'a> Render<'a> {
     }
 }
 
+#[cfg(any(test, feature = "test-util"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stage {
     Before(InstanceId),
     After(InstanceId),
-    Final,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,7 +108,9 @@ pub struct Encoded;
 pub struct Rgb8;
 pub struct Rgb16;
 pub struct Coverage(pub InstanceId);
-pub struct Working(pub Stage);
+pub struct Working;
+#[cfg(any(test, feature = "test-util"))]
+pub struct WorkingAt(pub Stage);
 
 pub struct StopAt(Option<Stop>);
 
@@ -223,20 +225,37 @@ impl Target for Working {
     type Output = Pixels<LinearIn>;
 
     fn stop(&self) -> StopAt {
-        StopAt(match self.0 {
-            Stage::Before(id) => Some(Stop::Before(id)),
-            Stage::After(id) => Some(Stop::After(id)),
-            Stage::Final => None,
-        })
+        StopAt(None)
     }
 
     fn collect(self, run: Run) -> Result<Pixels<LinearIn>> {
         let space = LinearIn(run.rec.working);
-        let (size, data) = match self.0 {
-            Stage::Final => run.tiles_unencoded(|p| p)?,
-            Stage::Before(_) | Stage::After(_) => run.whole_frame_unencoded()?,
-        };
+        let (size, data) = run.tiles_unencoded(|p| p)?;
         Ok(Pixels { size, data, space })
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl sealed::Sealed for WorkingAt {}
+#[cfg(any(test, feature = "test-util"))]
+impl Target for WorkingAt {
+    type Output = Pixels<LinearIn>;
+
+    fn stop(&self) -> StopAt {
+        StopAt(Some(match self.0 {
+            Stage::Before(id) => Stop::Before(id),
+            Stage::After(id) => Stop::After(id),
+        }))
+    }
+
+    fn collect(self, run: Run) -> Result<Pixels<LinearIn>> {
+        let space = LinearIn(run.rec.working);
+        let stopped = run.eng.read_stopped_frame(run.ex)?;
+        Ok(Pixels {
+            size: stopped.size,
+            data: stopped.data,
+            space,
+        })
     }
 }
 
@@ -262,23 +281,6 @@ impl Run<'_, '_> {
             Ok(())
         })?;
         Ok((size, data))
-    }
-
-    fn whole_frame_unencoded(self) -> Result<(Size, Vec<[f32; 4]>)> {
-        let Run { eng, ex, out, .. } = self;
-        const WHOLE_FRAME: Region = Region::new(0, 0, 0, 0);
-        let frm = match ex.run(WHOLE_FRAME, true)? {
-            Flow::Done(f) | Flow::Stopped(f) => f,
-        };
-        eng.gpu().wait()?;
-        let full = frm.img.read(eng.gpu())?;
-        let at = out.intersect(frm.region());
-        let w = frm.img.size.w as usize;
-        let (sx, sy) = ((at.x - frm.origin[0]) as usize, (at.y - frm.origin[1]) as usize);
-        let data = (0..at.h as usize)
-            .flat_map(|y| full[(sy + y) * w + sx..][..at.w as usize].iter().copied())
-            .collect();
-        Ok((at.size(), data))
     }
 
     fn encoded<T: Copy + Default, const N: usize>(

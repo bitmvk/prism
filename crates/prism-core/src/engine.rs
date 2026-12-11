@@ -180,6 +180,12 @@ pub struct ScreenHandle {
 
 pub use crate::export::ExportFormat;
 
+pub(crate) struct StoppedFrame {
+    pub(crate) frame: Frame,
+    pub(crate) size: Size,
+    pub(crate) data: Vec<[f32; 4]>,
+}
+
 const PROBE_LONG_EDGE: f32 = 128.0;
 pub(crate) const RANGE_ANALYSIS_LONG_EDGE: f32 = 2048.0;
 pub(crate) const RANGE_GUIDE_RADIUS: f32 = 6.0;
@@ -1232,34 +1238,25 @@ impl Engine {
         Ok((CpuImage { size, data }, bytes))
     }
 
-    fn run_full<'a>(
-        &'a self,
-        res: &'a Resolved<'a>,
-        scale: f32,
-        stop: Option<Stop>,
-    ) -> Result<(Frm, Exec<'a>, bool)> {
+    pub(crate) fn read_stopped_frame(&self, ex: &mut Exec) -> Result<StoppedFrame> {
         self.gpu.with_error_scopes(|| {
-            let src = self.source(res.record())?;
-            let hold = Arc::new(Hold::new(&self.caches));
-            let mut ex = self.executor_with(res, src, RenderRequest::full(scale), stop, Switches::uncached(), hold)?;
-            let (frm, stopped) = match ex.run(Region::new(0, 0, 0, 0), true)? {
-                Flow::Done(f) => (f, false),
-                Flow::Stopped(f) => (f, true),
+            const WHOLE_FRAME: Region = Region::new(0, 0, 0, 0);
+            let frm = match ex.run(WHOLE_FRAME, true)? {
+                Flow::Done(f) | Flow::Stopped(f) => f,
             };
             self.gpu.wait()?;
-            Ok((frm, ex, stopped))
-        })
-    }
-
-    fn read_frame(&self, frm: &Frm, long_edge: f32, scale: f32) -> Result<(Size, Vec<[f32; 4]>)> {
-        self.gpu.with_error_scopes(|| {
-            let px = frm.frame.px(long_edge, scale);
-            let full = frm.img.read(&self.gpu)?;
-            let w = frm.img.size.w as usize;
-            let data = (0..px.h as usize)
-                .flat_map(|y| full[y * w..y * w + px.w as usize].iter().copied())
+            assert_eq!(frm.origin, [0, 0], "a whole-frame run starts at the frame's corner");
+            let size = frm.frame.px(ex.long_edge, ex.scale);
+            let texels = frm.img.read(&self.gpu)?;
+            let stride = frm.img.size.w as usize;
+            let data = (0..size.h as usize)
+                .flat_map(|y| texels[y * stride..][..size.w as usize].iter().copied())
                 .collect();
-            Ok((px, data))
+            Ok(StoppedFrame {
+                frame: frm.frame,
+                size,
+                data,
+            })
         })
     }
 
@@ -1606,24 +1603,29 @@ impl Engine {
         drop(src);
         const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
         let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
-        let (frm, ex) = loop {
-            let (frm, ex, _) = self.run_full(&res, scale, Some(stop))?;
-            let got = frm.frame.px(ex.long_edge, scale).long_edge() as f32;
+        let (stopped, ex) = loop {
+            let src = self.source(rec)?;
+            let hold = Arc::new(Hold::new(&self.caches));
+            let mut ex = self.executor_with(&res, src, RenderRequest::full(scale), Some(stop), Switches::uncached(), hold)?;
+            let stopped = self.read_stopped_frame(&mut ex)?;
+            let got = stopped.size.long_edge() as f32;
             match want {
                 Some(w) if scale < 1.0 && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 => {
                     let next = (scale * w as f32 / got).min(1.0);
                     if next <= scale {
-                        break (frm, ex);
+                        break (stopped, ex);
                     }
                     scale = next;
                 }
-                _ => break (frm, ex),
+                _ => break (stopped, ex),
             }
         };
-        let (size, data) = self.read_frame(&frm, ex.long_edge, scale)?;
-        let input = CpuImage { size, data };
-        let ctx = ex.plan.layout.ctx(def, frm.frame, scale);
+        let ctx = ex.plan.layout.ctx(def, stopped.frame, scale);
         drop(ex);
+        let input = CpuImage {
+            size: stopped.size,
+            data: stopped.data,
+        };
         pollster::block_on(bake(BakeCtx {
             input,
             working: rec.working,

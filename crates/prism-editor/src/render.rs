@@ -1,4 +1,4 @@
-use prism_core::render::{Coverage, Display, Render, Stage, Working};
+use prism_core::render::{Coverage, Display, Render, Working};
 use super::*;
 
 pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -1318,7 +1318,7 @@ pub(crate) fn render_curve_histogram(
     if binned {
         req = req.binned();
     }
-    let final_linear = Working(Stage::Final);
+    let final_linear = Working;
     let (px, _) = eng.render(&prefix, &Render::analysis(req), final_linear).map_err(|e| e.to_string())?;
     let (masks, masks_rec) = enclosing_masks(rec, inst, pending);
     let mut weights: Option<Vec<f32>> = None;

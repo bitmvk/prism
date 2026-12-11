@@ -6,7 +6,7 @@ use crate::tests::{
 };
 use crate::{entries_rendered_before, set_param, write_param};
 use prism_core::RenderRequest;
-use prism_core::render::{Render, Stage, Working};
+use prism_core::render::{Render, Stage, WorkingAt};
 use prism_core::params::ParamPath;
 use prism_core::color::Cct;
 use rune::{FileHandle, Key, KeyEvent, TouchPhase};
@@ -37,7 +37,7 @@ fn probe(rt: &Rt, at: Stage, pos: Pt) -> [f32; 3] {
     let s = &rt.state;
     let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
     let whole = Render::analysis(RenderRequest::full(1.0));
-    let (px, _) = eng.render(rec, &whole, Working(at)).unwrap();
+    let (px, _) = eng.render(rec, &whole, WorkingAt(at)).unwrap();
     let long = eng.source_size(rec).unwrap().long_edge() as f32;
     let x = ((pos.x * long) as u32).min(px.size.w - 1);
     let y = ((pos.y * long) as u32).min(px.size.h - 1);

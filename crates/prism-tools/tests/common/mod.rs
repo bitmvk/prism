@@ -272,7 +272,7 @@ pub fn probe(
     at: ProbePoint,
     pos: prism_core::Pt,
 ) -> prism_core::engine::Result<[f32; 4]> {
-    use prism_core::render::{Stage, Working};
+    use prism_core::render::{Stage, WorkingAt};
     let long = eng.source_size(rec)?.long_edge() as f32;
     let px1 = 1.0 / long;
     let one_pixel = RenderRequest {
@@ -281,7 +281,7 @@ pub fn probe(
     };
     let whole = RenderRequest::full(1.0);
     let analysis = |view| Render::analysis(view);
-    let working = |stage| eng.render(rec, &analysis(whole), Working(stage)).map(|(px, _)| (px.size, px.data));
+    let working = |stage| eng.render(rec, &analysis(whole), WorkingAt(stage)).map(|(px, _)| (px.size, px.data));
     let ((size, data), origin) = match at {
         ProbePoint::Final => {
             let (px, _) = eng.render(rec, &analysis(one_pixel), Encoded)?;

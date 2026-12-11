@@ -2224,3 +2224,27 @@ fn geometry(eng: &prism_core::Engine) -> prism_tools::BuiltinGeometry<'_> {
     let def = eng.registry().tool(&ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)).unwrap();
     prism_tools::BuiltinGeometry::of(def).unwrap()
 }
+
+#[test]
+fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows() {
+    use prism_core::render::{Stage, Working, WorkingAt};
+    let eng = engine();
+    let half_crop = |p: &mut prism_core::Params| {
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.1), Pt::new(0.75, 0.4)));
+    };
+    let quarter_turn = |p: &mut prism_core::Params| {
+        set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"))
+    };
+    let analysis = Render::analysis(RenderRequest::full(1.0));
+    for (name, geometry) in [("crop", &half_crop as &dyn Fn(&mut prism_core::Params)), ("rotate", &quarter_turn)] {
+        let mut rec = pattern_record(&eng, name);
+        let tone = push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+        push(&eng, &mut rec, "builtin.geometry", geometry);
+        assert_ne!(eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(), Size::new(W, H), "{name} changes the output size");
+        let (before, _) = eng.render(&rec, &analysis, WorkingAt(Stage::Before(tone))).unwrap();
+        let (source, _) = eng.render(&rec.with_stack(Vec::new()), &analysis, Working).unwrap();
+        assert_eq!(before.size, Size::new(W, H), "{name}: the frame tone reads is the whole source");
+        assert_eq!(before.data, source.data, "{name}");
+    }
+}
