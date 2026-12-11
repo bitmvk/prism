@@ -260,11 +260,11 @@ impl Run<'_, '_> {
     }
 }
 
-pub(crate) fn to_u8(v: f32) -> u8 {
+fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-pub(crate) fn to_u16(v: f32) -> u16 {
+fn to_u16(v: f32) -> u16 {
     (v.clamp(0.0, 1.0) * 65535.0).round() as u16
 }
 
@@ -281,22 +281,36 @@ impl Engine {
         {
             return Err(EngineError::UnknownInstance(id));
         }
-        let rendered = self.render_with(rec, render, stop, into);
+        let rendered = self
+            .render_source(rec, render)
+            .and_then(|(src, view)| self.render_with(rec, render, src, view, stop, into));
         if render.purpose == Purpose::Export {
             self.clear_uploads();
         }
         rendered
     }
 
+    pub(crate) fn render_from<T: Target>(
+        &self,
+        rec: &EditRecord,
+        render: &Render,
+        src: Arc<SourceImage>,
+        into: T,
+    ) -> Result<(T::Output, RenderStats)> {
+        let StopAt(stop) = into.stop();
+        self.render_with(rec, render, src, render.view, stop, into)
+    }
+
     fn render_with<T: Target>(
         &self,
         rec: &EditRecord,
         render: &Render,
+        src: Arc<SourceImage>,
+        view: RenderRequest,
         stop: Option<Stop>,
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
         let res = self.resolve(rec);
-        let (src, view) = self.render_source(rec, render)?;
         self.gpu().with_error_scopes(|| {
             let switches = Switches::of(render.purpose, render.cancel);
             let mut ex = self.executor_with(&res, src, view, stop, switches)?;

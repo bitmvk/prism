@@ -153,7 +153,7 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     let upload_before = eng.upload_bytes();
     assert!(cache_before > 0 && upload_before > 0);
 
-    let jpeg = eng.export_jpeg_bytes(&rec, 90).unwrap();
+    let jpeg = export_bytes(&eng, &rec, prism_core::ExportFormat::Jpeg { quality: 90 });
     let decoded = image::load_from_memory(&jpeg).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (W, H));
     assert_eq!(

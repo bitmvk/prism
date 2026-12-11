@@ -24,7 +24,7 @@ use crate::tool::{
 };
 use crate::resolve::{Resolved, Skip, SkipRule, Skipped};
 use crate::plan::{Layout, LayoutKey, Uniforms, UniformsKey};
-use crate::render::{to_u8, to_u16};
+use crate::render::{Render, Rgb8, Rgb16};
 use crate::util::{ContentHash, Lru, mix};
 use crate::wgsl::assemble::Unit;
 use crate::wgsl::{
@@ -32,7 +32,6 @@ use crate::wgsl::{
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 #[derive(Debug, thiserror::Error)]
@@ -1640,40 +1639,6 @@ impl Engine {
         Ok(read_texture(&self.gpu, &tex)?)
     }
 
-    fn render_cpu_bytes_from<T: Copy + Default, const N: usize>(
-        &self,
-        rec: &EditRecord,
-        src: Arc<SourceImage>,
-        req: RenderRequest,
-        convert: impl Fn([f32; 4]) -> [T; N],
-    ) -> Result<(Size, Vec<T>, RenderStats)> {
-        let res = self.resolve(rec);
-        self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(&res, src, req, None, Switches::uncached())?;
-            let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
-            let size = out.size();
-            let stride = size.w as usize;
-            let mut data = vec![T::default(); stride * size.h as usize * N];
-            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
-                let px = self.encode_to_cpu(rec, frm, rect, core)?;
-                let (w, ox, oy) = (
-                    rect.w as usize,
-                    (rect.x - out.x) as usize,
-                    (rect.y - out.y) as usize,
-                );
-                for y in 0..rect.h as usize {
-                    let dst = ((oy + y) * stride + ox) * N;
-                    for (i, p) in px[y * w..(y + 1) * w].iter().enumerate() {
-                        let at = dst + i * N;
-                        data[at..at + N].copy_from_slice(&convert(*p));
-                    }
-                }
-                Ok(())
-            })?;
-            Ok((size, data, stats))
-        })
-    }
-
     pub(crate) fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
         let src = self.source(rec)?;
         match &src.original {
@@ -1683,95 +1648,6 @@ impl Engine {
             }
             _ => Ok(src),
         }
-    }
-
-    pub fn export(&self, rec: &EditRecord, path: &Path, fmt: ExportFormat) -> Result<()> {
-        let file = std::fs::File::create(path).map_err(IoError::from)?;
-        let mut out = std::io::BufWriter::new(file);
-        self.export_to(rec, &mut out, fmt)?;
-        use std::io::Write;
-        out.flush().map_err(IoError::from)?;
-        Ok(())
-    }
-
-    pub fn export_to(
-        &self,
-        rec: &EditRecord,
-        out: &mut dyn std::io::Write,
-        fmt: ExportFormat,
-    ) -> Result<()> {
-        let result = self.export_to_impl(rec, out, fmt);
-        self.clear_uploads();
-        result
-    }
-
-    fn export_to_impl(
-        &self,
-        rec: &EditRecord,
-        out: &mut dyn std::io::Write,
-        fmt: ExportFormat,
-    ) -> Result<()> {
-        use image::ImageEncoder;
-        let icc = (!matches!(rec.output.space.transfer, TransferFn::Pq | TransferFn::Hlg))
-            .then(|| crate::icc::write(&rec.output.space));
-        let fail = |e: image::ImageError| EngineError::Other(format!("export: {e}"));
-        let src = self.export_source(rec)?;
-        match fmt {
-            ExportFormat::Png8 => {
-                let (size, data, _) = self.render_cpu_bytes_from::<_, 4>(
-                    rec,
-                    src,
-                    RenderRequest::full(1.0),
-                    |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2]), to_u8(p[3])],
-                )?;
-                let mut enc = image::codecs::png::PngEncoder::new(out);
-                if let Some(icc) = icc {
-                    let _ = enc.set_icc_profile(icc);
-                }
-                enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgba8)
-                    .map_err(fail)?;
-            }
-            ExportFormat::Png16 => {
-                let (size, data, _) = self.render_cpu_bytes_from::<_, 8>(
-                    rec,
-                    src,
-                    RenderRequest::full(1.0),
-                    |p| {
-                        let mut b = [0u8; 8];
-                        for (c, v) in p.iter().enumerate() {
-                            b[c * 2..c * 2 + 2].copy_from_slice(&to_u16(*v).to_ne_bytes());
-                        }
-                        b
-                    },
-                )?;
-                let mut enc = image::codecs::png::PngEncoder::new(out);
-                if let Some(icc) = icc {
-                    let _ = enc.set_icc_profile(icc);
-                }
-                enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgba16)
-                    .map_err(fail)?;
-            }
-            ExportFormat::Jpeg { quality } => {
-                let (size, data, _) = self.render_cpu_bytes_from::<_, 3>(
-                    rec,
-                    src,
-                    RenderRequest::full(1.0),
-                    |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])],
-                )?;
-                let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(out, quality);
-                if let Some(icc) = icc {
-                    let _ = enc.set_icc_profile(icc);
-                }
-                enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgb8)
-                    .map_err(fail)?;
-            }
-            _ => {
-                let img = self.export_image_from(rec, src, fmt.depth(), ExportSize::Original, None)?;
-                let file = crate::export::encode(&img, fmt, None)?;
-                std::io::Write::write_all(out, &file).map_err(IoError::from)?;
-            }
-        }
-        Ok(())
     }
 
     pub fn export_image(
@@ -1826,18 +1702,14 @@ impl Engine {
             }
             _ => 1.0,
         };
-        let req = RenderRequest::full(scale);
+        let export = Render::export(RenderRequest::full(scale));
         let (size, pixels) = match depth {
             ExportDepth::Eight => {
-                let (size, data, _) = self.render_cpu_bytes_from(&rec, src, req, |p| {
-                    [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
-                })?;
+                let ((size, data), _) = self.render_from(&rec, &export, src, Rgb8)?;
                 (size, ExportPixels::Rgb8(data))
             }
             ExportDepth::Sixteen => {
-                let (size, data, _) = self.render_cpu_bytes_from(&rec, src, req, |p| {
-                    [to_u16(p[0]), to_u16(p[1]), to_u16(p[2])]
-                })?;
+                let ((size, data), _) = self.render_from(&rec, &export, src, Rgb16)?;
                 (size, ExportPixels::Rgb16(data))
             }
         };
@@ -1850,27 +1722,6 @@ impl Engine {
             img.sharpen(s);
         }
         Ok(img)
-    }
-
-    pub fn export_jpeg_bytes(&self, rec: &EditRecord, quality: u8) -> Result<Vec<u8>> {
-        let result = (|| {
-            use image::ImageEncoder;
-            let src = self.export_source(rec)?;
-            let (size, data, _) =
-                self.render_cpu_bytes_from::<_, 3>(rec, src, RenderRequest::full(1.0), |p| {
-                    [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
-                })?;
-            let mut out = Vec::new();
-            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-            if !matches!(rec.output.space.transfer, TransferFn::Pq | TransferFn::Hlg) {
-                let _ = enc.set_icc_profile(crate::icc::write(&rec.output.space));
-            }
-            enc.write_image(&data, size.w, size.h, image::ExtendedColorType::Rgb8)
-                .map_err(|e| EngineError::Other(format!("export: {e}")))?;
-            Ok(out)
-        })();
-        self.clear_uploads();
-        result
     }
 
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {

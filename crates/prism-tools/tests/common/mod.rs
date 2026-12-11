@@ -293,3 +293,14 @@ pub fn probe(
     let y = ((pos.y * long) as u32).saturating_sub(origin[1]).min(px.size.h - 1);
     Ok(px.data[(y * px.size.w + x) as usize])
 }
+
+pub fn export_bytes(eng: &Engine, rec: &EditRecord, fmt: prism_core::ExportFormat) -> Vec<u8> {
+    let img = eng
+        .export_image(rec, fmt.depth(), prism_core::ExportSize::Original, None)
+        .unwrap();
+    prism_core::export::encode(&img, fmt, None).unwrap()
+}
+
+pub fn export_file(eng: &Engine, rec: &EditRecord, path: &std::path::Path, fmt: prism_core::ExportFormat) {
+    std::fs::write(path, export_bytes(eng, rec, fmt)).unwrap();
+}

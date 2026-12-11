@@ -30,8 +30,7 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
     });
 
     let before = eng.debug_stats().uploaded_bytes;
-    let mut png = Vec::new();
-    eng.export_to(&rec, &mut png, ExportFormat::Png8).unwrap();
+    export_bytes(&eng, &rec, ExportFormat::Png8);
     let uploaded = eng.debug_stats().uploaded_bytes - before;
 
     let output = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();

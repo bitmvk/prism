@@ -93,12 +93,7 @@ fn decodes_and_renders_real_raw_files() {
         if let Some(out) = &out_dir {
             std::fs::create_dir_all(out).unwrap();
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
-            eng.export(
-                &rec,
-                &std::path::Path::new(out).join(format!("{name}.jpg")),
-                ExportFormat::Jpeg { quality: 85 },
-            )
-            .unwrap();
+            export_file(&eng, &rec, &std::path::Path::new(out).join(format!("{name}.jpg")), ExportFormat::Jpeg { quality: 85 });
         }
     }
 }

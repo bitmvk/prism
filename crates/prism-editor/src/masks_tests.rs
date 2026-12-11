@@ -1634,7 +1634,7 @@ fn another_photo_leaves_mask_mode() {
 fn exports_include_the_mask() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let plain = jpeg_export(&eng, rt.state.rec.as_ref().unwrap());
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -1651,7 +1651,7 @@ fn exports_include_the_mask() {
             .unwrap();
         });
     });
-    let masked = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let masked = jpeg_export(&eng, rt.state.rec.as_ref().unwrap());
     let px = |jpeg: &[u8], x, y| {
         image::load_from_memory(jpeg)
             .unwrap()
@@ -2336,7 +2336,7 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
 fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let plain = jpeg_export(&eng, rt.state.rec.as_ref().unwrap());
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -2352,11 +2352,11 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
             .get_pixel(160, 105)
             .0
     };
-    let masked = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let masked = jpeg_export(&eng, rt.state.rec.as_ref().unwrap());
     assert!(px(&masked)[1] > px(&plain)[1] + 30);
     tap(&mut rt, "mask-hide");
     settled(&mut rt);
-    let hidden = eng.export_jpeg_bytes(rt.state.rec.as_ref().unwrap(), 92).unwrap();
+    let hidden = jpeg_export(&eng, rt.state.rec.as_ref().unwrap());
     let (a, b) = (px(&plain), px(&hidden));
     assert!(
         a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6),
@@ -3499,4 +3499,11 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
     tap(&mut rt, &format!("mask-layer-edit-{}", gone.number()));
     assert!(has(&rt, "missing-dialog"));
     assert_ne!(rt.state.masks.open_layer(), Some(gone));
+}
+
+fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
+    let img = eng
+        .export_image(rec, prism_core::ExportDepth::Eight, prism_core::ExportSize::Original, None)
+        .expect("full-res export");
+    prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
 }

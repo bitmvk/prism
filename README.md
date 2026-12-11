@@ -43,7 +43,7 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 
 - **Single output path**: the screen shows exactly the encoded pixels the export writes.
 - **User-ordered stack**; masks are *ministacks* (`out = mix(in, stack(in), mask)`), nestable.
-  `Engine::render_mask` gives a mask as it lies on the rendered photo (for overlays). Brush
+  Rendering into `render::Coverage` gives a mask as it lies on the rendered photo (for overlays). Brush
   strokes stay vectors; painting only rasterizes the new dabs on a cached mask layer.
 - **Tools are data**: WGSL for pixel math (Rust and, later, Luau tools are equally capable),
   a typed parameter schema drives the UI, the sidecar and the shader uniforms.

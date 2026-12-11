@@ -365,7 +365,7 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
 
     let eng = rt.state.engine.clone().unwrap();
     let rec = rt.state.rec.clone().unwrap();
-    let jpeg = eng.export_jpeg_bytes(&rec, 92).expect("full-res export");
+    let jpeg = jpeg_export(&eng, &rec);
     let decoded = image::load_from_memory(&jpeg).expect("valid JPEG");
     assert_eq!((decoded.width(), decoded.height()), (1200, 1000));
 }
@@ -720,4 +720,11 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
     );
     close_panel(&mut rt);
     check(&mut rt, "close", 0.0);
+}
+
+fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
+    let img = eng
+        .export_image(rec, prism_core::ExportDepth::Eight, prism_core::ExportSize::Original, None)
+        .expect("full-res export");
+    prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
 }

@@ -222,7 +222,7 @@ fn export_matches_screen_and_embeds_icc() {
     });
     let dir = tmp("export");
     let png = dir.join("out.png");
-    eng.export(&rec, &png, ExportFormat::Png8).unwrap();
+    export_file(&eng, &rec, &png, ExportFormat::Png8);
 
     use image::ImageDecoder;
     let mut dec = image::codecs::png::PngDecoder::new(std::io::BufReader::new(
@@ -245,19 +245,19 @@ fn export_matches_screen_and_embeds_icc() {
         assert_eq!(s8, f.0, "pixel {i}: screen and file differ");
     }
 
-    eng.export(&rec, &dir.join("out16.png"), ExportFormat::Png16)
-        .unwrap();
+    export_file(&eng, &rec, &dir.join("out16.png"), ExportFormat::Png16);
     let p16 = image::open(dir.join("out16.png")).unwrap().to_rgba16();
-    assert_eq!(
-        p16.get_pixel(10, 10).0[0],
-        (file.get_pixel(10, 10).0[0] as u16) * 257
+    for (wide, narrow) in p16.pixels().zip(file.pixels()) {
+        for c in 0..3 {
+            let rounded = (wide.0[c] as f32 / 257.0).round() as i32;
+            assert!((rounded - narrow.0[c] as i32).abs() <= 1, "{wide:?} vs {narrow:?}");
+        }
+    }
+    assert!(
+        p16.pixels().any(|p| p.0[..3].iter().any(|v| v % 257 != 0)),
+        "a 16-bit export holds 16-bit data, not 8-bit codes widened by 257"
     );
-    eng.export(
-        &rec,
-        &dir.join("out.jpg"),
-        ExportFormat::Jpeg { quality: 90 },
-    )
-    .unwrap();
+    export_file(&eng, &rec, &dir.join("out.jpg"), ExportFormat::Jpeg { quality: 90 });
     assert_eq!(image::open(dir.join("out.jpg")).unwrap().width(), W);
 }
 
@@ -284,7 +284,7 @@ fn export_image_sizes_to_the_long_edge_without_upscaling() {
         ("out.jxl", ExportFormat::Jxl { quality: Some(90), sixteen_bit: false }),
         ("out.avif", ExportFormat::Avif { quality: 80, ten_bit: true }),
     ] {
-        eng.export(&rec, &dir.join(name), fmt).unwrap();
+        export_file(&eng, &rec, &dir.join(name), fmt);
         assert!(std::fs::metadata(dir.join(name)).unwrap().len() > 0, "{name}");
     }
     assert_eq!(image::open(dir.join("out.tif")).unwrap().width(), W);

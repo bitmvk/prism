@@ -299,10 +299,7 @@ fn over_cap_dng_exports_at_full_resolution_like_the_uncapped_render() {
         sharpen(&proxy, &mut rec);
         proxy.set_max_tile(256);
         let _ = proxy.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
-        let mut png = Vec::new();
-        proxy
-            .export_to(&rec, &mut png, ExportFormat::Png16)
-            .unwrap();
+        let png = export_bytes(&proxy, &rec, ExportFormat::Png16);
         assert_eq!(
             png_size(&png),
             (1000, 1200),
@@ -314,9 +311,7 @@ fn over_cap_dng_exports_at_full_resolution_like_the_uncapped_render() {
         assert_eq!(size, Size::new(1000, 1200), "{name}: no cap, same frame");
         assert_eq!(full.source_original_size(&frec).unwrap(), size);
         sharpen(&full, &mut frec);
-        let mut reference = Vec::new();
-        full.export_to(&frec, &mut reference, ExportFormat::Png16)
-            .unwrap();
+        let reference = export_bytes(&full, &frec, ExportFormat::Png16);
         assert!(
             png == reference,
             "{name}: the tiled full-resolution export of the proxy differs from the uncapped render"
@@ -418,8 +413,7 @@ fn range_mask_export_matches_the_proxy_preview() {
     assert_eq!(size, Size::new(W / 2, H / 2));
 
     let export = |rec: &EditRecord| {
-        let mut png = Vec::new();
-        eng.export_to(rec, &mut png, ExportFormat::Png16).unwrap();
+        let png = export_bytes(&eng, rec, ExportFormat::Png16);
         let img = image::load_from_memory(&png).unwrap().into_rgb16();
         assert_eq!(img.dimensions(), (W, H));
         img
