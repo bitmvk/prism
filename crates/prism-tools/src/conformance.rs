@@ -88,95 +88,6 @@ fn ctx(scale: f32) -> Ctx {
     Ctx::new(scale, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0))
 }
 
-fn presence_params(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32) -> Params {
-    let mut p = def.default_params();
-    let Some(ParamValue::Struct(s)) = p.value_mut("presence") else {
-        panic!("presence is a struct")
-    };
-    for (k, v) in [("dehaze", dehaze), ("texture", texture), ("clarity", clarity)] {
-        s.insert(k.into(), ParamValue::Float(v));
-    }
-    p
-}
-
-#[test]
-fn presence_halo() {
-    let def = tool("builtin.presence");
-    let halo = |p: &Params, c: &Ctx| def.reach(p, c).unwrap();
-    let mut rng = Rng(1);
-    let mut scales = RENDER_SCALES.to_vec();
-    scales.extend((1..=3000).map(|i| i as f32 * 0.00123));
-    scales.extend((0..3000).map(|_| rng.uniform(0.0, 8.0)));
-    for scale in scales {
-        let c = ctx(scale);
-        for stages in 0..8u32 {
-            let v = |bit: u32, rng: &mut Rng| {
-                if stages & (1 << bit) != 0 { rng.uniform_or_edge(-100.0, 100.0, &[-100.0, 100.0, 1e-6]) } else { 0.0 }
-            };
-            let p = presence_params(&def, v(0, &mut rng), v(1, &mut rng), v(2, &mut rng));
-            let want = rust::presence_halo(&p, &c);
-            assert_eq!(halo(&p, &c), ReachPx { x: want, y: want }, "scale {scale}, stages {stages:03b}");
-        }
-    }
-}
-
-fn probe_image(rng: &mut Rng, w: u32, h: u32, specials_per_8: usize, levels: usize) -> CpuImage {
-    let special = [0.0, -0.0, -0.5, f32::NAN, f32::INFINITY, 1e30, 1.0, 0.02];
-    let data = (0..w * h)
-        .map(|_| {
-            let mut px = [0.0f32; 4];
-            for c in &mut px[..3] {
-                *c = if rng.below(8) < specials_per_8 {
-                    special[rng.below(special.len())]
-                } else if levels > 0 {
-                    rng.below(levels) as f32 / levels as f32
-                } else {
-                    rng.uniform(-0.1, 1.5)
-                };
-            }
-            px[3] = 1.0;
-            px
-        })
-        .collect();
-    CpuImage {
-        size: Size::new(w, h),
-        data,
-    }
-}
-
-#[test]
-fn presence_probe() {
-    let def = tool("builtin.presence");
-    let probe = def.callbacks.frame_probe().expect("Luau probe").clone();
-    let mut rng = Rng(2);
-    let c = ctx(0.03);
-    for dehaze in [0.0, 30.0, -30.0] {
-        let p = presence_params(&def, dehaze, 0.0, 0.0);
-        assert_eq!(ok(probe.needed(&p, &c)), dehaze != 0.0);
-    }
-    let p = presence_params(&def, 30.0, 0.0, 0.0);
-    let mut sizes = vec![(0, 0), (1, 1), (1, 7), (7, 1), (2, 2), (16, 16), (128, 85), (85, 128), (128, 128)];
-    sizes.extend((0..150).map(|_| (1 + rng.below(128) as u32, 1 + rng.below(128) as u32)));
-    for (i, (w, h)) in sizes.into_iter().enumerate() {
-        let odd = [0, 0, 1, 4, 8][i % 5];
-        let levels = [0, 3, 0, 1, 0, 50][i % 6];
-        let input = probe_image(&mut rng, w, h, odd, levels);
-        let pc = ProbeCtx {
-            input,
-            working: Default::default(),
-            ctx: c.clone(),
-        };
-        let lua = probed_by_luau(&probe, &p, &pc);
-        let want = rust::presence_airlight_probe(&pc);
-        assert!(lua.data.is_empty());
-        assert!(
-            bit_identical(&lua.stat, &want),
-            "{w}×{h} (odd {odd}, levels {levels}): {:?} vs {want:?}",
-            lua.stat
-        );
-    }
-}
-
 #[test]
 fn feather_halo() {
     let def = tool("builtin.mask.feather");
@@ -1046,22 +957,6 @@ fn timings() {
         per_call(20, || { std::hint::black_box(crate::vignette_correction::source(&shaded, true, Some(&probe))); }),
         per_call(20, || { std::hint::black_box(status(&p, &shaded, Some(&probe))); }),
     );
-
-    let presence = tool("builtin.presence");
-    let fp = presence.callbacks.frame_probe().unwrap().clone();
-    let p = presence_params(&presence, 30.0, 0.0, 0.0);
-    for (w, h) in [(128, 85), (128, 128)] {
-        let pc = ProbeCtx {
-            input: probe_image(&mut Rng(13), w, h, 0, 0),
-            working: Default::default(),
-            ctx: ctx(0.03),
-        };
-        show(
-            &format!("presence probe, {w}×{h}"),
-            per_call(20, || { std::hint::black_box(rust::presence_airlight_probe(&pc)); }),
-            per_call(20, || drop(std::hint::black_box(fp.compute(&p, &pc).value.unwrap()))),
-        );
-    }
 
     let grading = tool("builtin.color_grading");
     let migrate = |from: u32, p: Params| ok(grading.callbacks.migrate(from, p));

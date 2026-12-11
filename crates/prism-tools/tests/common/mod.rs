@@ -303,3 +303,43 @@ pub fn upper_extension(path: &std::path::Path) -> Option<String> {
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_uppercase())
 }
+
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    pub fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    pub fn chance(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+
+    pub fn uniform(&mut self, lo: f32, hi: f32) -> f32 {
+        let u = (self.next() >> 40) as f32 / (1u64 << 24) as f32;
+        lo + (hi - lo) * u
+    }
+
+    pub fn uniform_or_edge(&mut self, lo: f32, hi: f32, edges: &[f32]) -> f32 {
+        if !edges.is_empty() && self.chance(4) {
+            edges[self.below(edges.len())]
+        } else {
+            self.uniform(lo, hi)
+        }
+    }
+
+    pub fn pt(&mut self, lo: f32, hi: f32) -> prism_core::Pt {
+        prism_core::Pt::new(self.uniform(lo, hi), self.uniform(lo, hi))
+    }
+}
+
+pub fn hook_ctx(scale: f32) -> prism_core::tool::Ctx {
+    prism_core::tool::Ctx::new(scale, Size::new(6000, 4000), prism_core::Rect::from_size(1.0, 2.0 / 3.0))
+}
