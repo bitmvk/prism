@@ -31,7 +31,7 @@ fn changed(kind: &ParamKind) -> Option<ParamValue> {
                 .map(|f| (f.key.clone(), changed(&f.kind).unwrap_or_else(|| f.kind.default_value())))
                 .collect(),
         ),
-        ParamKind::List { item, default_len } if *default_len > 0 => {
+        ParamKind::List { item, default_len, .. } if *default_len > 0 => {
             ParamValue::List((0..*default_len).map(|_| changed(item).unwrap_or_else(|| item.default_value())).collect())
         }
         _ => return None,

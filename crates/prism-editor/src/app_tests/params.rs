@@ -34,6 +34,7 @@ fn nested_bool_params_toggle_on_and_off() {
                         fields: vec![spec("enabled", bool_kind.clone())],
                     }),
                     default_len: 1,
+                    max_len: None,
                 },
             ),
             spec("horizontal", bool_kind),

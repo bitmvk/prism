@@ -731,12 +731,12 @@ fn guide_count(rt: &Runtime<State>, id: InstanceId) -> usize {
         .rec
         .as_ref()
         .and_then(|rec| rec.find(id))
-        .map(instance_guides)
+        .map(|i| instance_guides(&rt.state, i))
         .map_or(0, |g| g.len())
 }
 
 fn guides_of(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
-    rt.state.find_instance(id).map(instance_guides).unwrap()
+    rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap()
 }
 
 fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32; 4]) {

@@ -150,6 +150,9 @@ pub(crate) const SHAPE: Record<3> = Record {
 
 pub(crate) const HANDLE: Record<3> = Record { name: "Handle", fields: [field("id", "string"), field("at", "vector"), field("shape", "Shape")] };
 
+pub(crate) const FRAMING: Record<2> =
+    Record { name: "Framing", fields: [field("width_over_height", "number?"), field("landscape", "boolean")] };
+
 pub(crate) const LENGTH: Record<2> = Record { name: "Length", fields: [field("render_px", "number?"), field("source_px", "number?")] };
 
 pub(crate) const SUBJECT_OPTIONS: Record<3> = Record {
@@ -179,6 +182,10 @@ fn hook_type(hook: Hook) -> &'static str {
         Hook::LensWarp => "(P) -> LensWarpParts",
         Hook::Status => "(P, Ctx, { number }?) -> string?",
         Hook::Pick => "(P, Ctx, vector, boolean) -> (Writes?, string?)",
+        Hook::Uncropped => "(P) -> Writes",
+        Hook::Cropping | Hook::Cropped | Hook::OnCtxChange => "(P, Ctx) -> Writes?",
+        Hook::Framings => "(P, Ctx) -> { [string]: Framing }",
+        Hook::FillBlocked => "(P, Ctx) -> string?",
     }
 }
 
@@ -215,6 +222,7 @@ fn declared() -> String {
         format!("type {} = \"{SHAPE_POINT}\" | {}", SHAPE.name, SHAPE.table_type()),
         HANDLE.declaration(),
         LENGTH.declaration(),
+        FRAMING.declaration(),
         SUBJECT_OPTIONS.declaration(),
         MATTING_OPTIONS.declaration(),
         hooks_declaration(),

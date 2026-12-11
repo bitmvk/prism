@@ -1,6 +1,5 @@
 use super::*;
 use crate::crop_frame::shown_value;
-use prism_tools::BuiltinGeometry;
 
 #[derive(Clone)]
 struct Target {
@@ -112,7 +111,10 @@ pub(crate) fn on_canvas(
         1.0
     };
     let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
-    let uncropped = BuiltinGeometry::of(def).and_then(|geometry| geometry.uncropped(&inst.params));
+    let uncropped = match def.crop_controls() {
+        Some(_) => s.hook_value(def, def.uncropped(&inst.params)),
+        None => None,
+    };
     let is_geom_crop =
         uncropped.is_some() && targets.iter().any(|t| matches!(t.kind, TargetKind::Rect));
     let display_frame = match &uncropped {
@@ -419,7 +421,7 @@ fn apply_geometry_crop_drag(
     let tool = s.find_instance(id)?.tool.clone();
     crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
     s.hook_value(def, def.drag(&mut params, tool_ctx, crop_handle_id(cd.comp), p))?;
-    params.at(param_path!("crop.rect")).cloned()
+    params.at(&def.crop_controls()?.rect).cloned()
 }
 
 fn crop_handle_id(comp: usize) -> &'static str {

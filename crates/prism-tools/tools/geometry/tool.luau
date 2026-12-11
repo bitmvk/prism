@@ -39,7 +39,6 @@ local FULL_FRAME_DIAGONAL_MM = r32(43.266615)
 local LENS_FOCAL_MAX = 1000
 local OUTSIDE_THE_INPUT = vector.create(OUTSIDE_THE_INPUT_COORDINATE, OUTSIDE_THE_INPUT_COORDINATE)
 local SCALE_PERCENT_MIN, SCALE_PERCENT_MAX = 50, 400
-local GUIDES_READ_HIDDEN_ONES_INCLUDED_MAX = 4
 local F32_RAD_PER_DEG = r32(r32(math.pi) / 180)
 local MIN_POSITIVE = 1.1754943508222875e-38
 
@@ -179,13 +178,17 @@ local function pre_crop_frame(g: Geom, frame: vector): vector
 	return if g.rotate90 % 2 == 1 then vector.create(frame.y, frame.x) else frame
 end
 
+local function frames_landscape(orientation: number, pre: vector): boolean
+	return if orientation == ORIENTATION_LANDSCAPE then true elseif orientation == ORIENTATION_PORTRAIT then false else pre.x >= pre.y
+end
+
 local function preset_width_over_height(aspect: number, orientation: number, pre: vector): number?
 	if aspect == ASPECT_FREE then
 		return nil
 	end
 	local preset = PRESET_ASPECT_WIDTH_OVER_HEIGHT[aspect - FIRST_PRESET_ASPECT + 1]
 	local r = preset or r32(pre.x / math.max(pre.y, SMALLEST_FRAME_SIDE))
-	local landscape = if orientation == ORIENTATION_LANDSCAPE then true elseif orientation == ORIENTATION_PORTRAIT then false else pre.x >= pre.y
+	local landscape = frames_landscape(orientation, pre)
 	local inv = r32(1 / r)
 	return if landscape then math.max(r, inv) else math.min(r, inv)
 end
@@ -623,9 +626,6 @@ local function stored_guides(p: any): { { start: vector, stop: vector, enabled: 
 		return out
 	end
 	for _, v in list do
-		if #out == GUIDES_READ_HIDDEN_ONES_INCLUDED_MAX then
-			break
-		end
 		if type(v) == "table" and typeof(v.start) == "vector" and typeof(v["end"]) == "vector" then
 			table.insert(out, { start = v.start, stop = v["end"], enabled = v.enabled ~= false })
 		end
@@ -1031,6 +1031,126 @@ function hooks.on_change(p: Params, ctx: Ctx, path: string, was: any?): Writes?
 		constrain_crop_keeps_scale_at_the_fit(q, writes, path, ctx)
 	end
 	return writes
+end
+
+local function zoomed_by_constrain(p: any): boolean
+	local geo = p.geometry
+	return geo ~= nil and geo.constrain ~= false and float(geo, "scale", PERCENT) > PERCENT
+end
+
+local function the_constrain_zoom_undone(q: any, writes: Writes)
+	if zoomed_by_constrain(q) then
+		set(q, writes, "geometry", "scale", PERCENT)
+		set(q, writes, "geometry", "scale_manual", false)
+	end
+end
+
+function hooks.uncropped(p: Params): Writes
+	local q, writes = copy_open_to_set_and_its_writes(p)
+	the_constrain_zoom_undone(q, writes)
+	if q.crop then
+		set(q, writes, "crop", "rect", full_frame_crop_rect())
+		set(q, writes, "crop", "aspect", ASPECT_KEYS[ASPECT_FREE + 1])
+	end
+	return writes
+end
+
+local function shift_into(lo: number, hi: number, extent: number): number
+	if lo < 0 then
+		return -lo
+	elseif hi > extent then
+		return r32(extent - hi)
+	end
+	return 0
+end
+
+function hooks.cropping(p: Params, ctx: Ctx): Writes?
+	if not (p.crop and zoomed_by_constrain(p)) then
+		return nil
+	end
+	local g = geom_with(p, FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN)
+	local q, writes = copy_open_to_set_and_its_writes(p)
+	the_constrain_zoom_undone(q, writes)
+	local frame = size_of(ctx.frame_pt)
+	local pre = pre_crop_frame(g, frame)
+	local crop = effective_crop(g, pre)
+	local d = math.max(frame.x, frame.y)
+	local scale_pivot = vector.create(
+		r32(frame.x * 0.5) + r32(r32(g.offset_x / OFFSET_PERCENT_PER_LONG_EDGE) * d),
+		r32(frame.y * 0.5) + r32(r32(g.offset_y / OFFSET_PERCENT_PER_LONG_EDGE) * d)
+	)
+	local at = fwd_rotate90(scale_pivot, frame, g.rotate90)
+	if g.flip_h then
+		at = vector.create(r32(pre.x - at.x), at.y)
+	end
+	if g.flip_v then
+		at = vector.create(at.x, r32(pre.y - at.y))
+	end
+	local k = r32(PERCENT / g.scale)
+	local function towards_the_pivot(x: vector): vector
+		return vector.create(at.x + r32(r32(x.x - at.x) * k), at.y + r32(r32(x.y - at.y) * k))
+	end
+	local lo, hi = towards_the_pivot(crop.min), towards_the_pivot(crop.max)
+	local shift = vector.create(shift_into(lo.x, hi.x, pre.x), shift_into(lo.y, hi.y, pre.y))
+	set(q, writes, "crop", "rect", { min = lo + shift, max = hi + shift })
+	return writes
+end
+
+function hooks.cropped(p: Params, ctx: Ctx): Writes?
+	local geo = p.geometry
+	if not geo or geo.constrain == false then
+		return nil
+	end
+	if covers_crop(geom(p, ctx), size_of(ctx.frame_pt), ctx.lens_warp) then
+		return nil
+	end
+	local the_crop_chosen_uncovers_the_frame_so_constrain_lets_go = false
+	return { ["geometry.constrain"] = the_crop_chosen_uncovers_the_frame_so_constrain_lets_go }
+end
+
+function hooks.on_ctx_change(p: Params, ctx: Ctx): Writes?
+	local geo = p.geometry
+	if not geo or geo.constrain == false then
+		return nil
+	end
+	local q, writes = copy_open_to_set_and_its_writes(p)
+	local scale_chosen_by_hand = if geo.scale_manual then float(geo, "scale", PERCENT) else nil
+	local fit, covered = smallest_covering_scale_and_whether_it_covers(q, ctx)
+	set(q, writes, "geometry", "scale", fit)
+	set(q, writes, "geometry", "scale_manual", false)
+	if not covered then
+		set(q, writes, "geometry", "constrain", false)
+	elseif scale_chosen_by_hand and fit < scale_chosen_by_hand then
+		set(q, writes, "geometry", "scale", scale_chosen_by_hand)
+		set(q, writes, "geometry", "scale_manual", true)
+	end
+	return writes
+end
+
+function hooks.fill_blocked(p: Params, ctx: Ctx): string?
+	local geo = p.geometry
+	if not geo or geo.constrain ~= false then
+		return nil
+	end
+	local at_the_largest_scale = table.clone(geom(p, ctx))
+	at_the_largest_scale.scale = SCALE_PERCENT_MAX
+	if covers_crop(at_the_largest_scale, size_of(ctx.frame_pt), ctx.lens_warp) then
+		return nil
+	end
+	return "Can't fill the crop at these settings"
+end
+
+function hooks.framings(p: Params, ctx: Ctx): { [string]: Framing }
+	local g = geom_with(p, FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN)
+	local pre = pre_crop_frame(g, size_of(ctx.frame_pt))
+	local out: { [string]: Framing } = {}
+	for i, key in ASPECT_KEYS do
+		out[key] = {
+			width_over_height = preset_width_over_height(i - 1, g.orientation, pre),
+			landscape = frames_landscape(g.orientation, pre),
+		}
+	end
+	return out
 end
 
 local function geometry_but_straighten_and_constrain_is_untouched(p: any): boolean

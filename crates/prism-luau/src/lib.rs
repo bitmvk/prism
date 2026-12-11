@@ -502,6 +502,38 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     conv(values::picked_from_lua(a.lua, a.specs, &r, p))
                 })
             })),
+            Hook::Uncropped => cb.set_uncropped(Arc::new(move |p| {
+                s.call(hook, |a, f| {
+                    let r = f.call::<Value>(a.read_only_params(p)?)?;
+                    conv(values::writes_from_lua(a.lua, a.specs, &r, p, hook.name()))
+                })
+            })),
+            Hook::Cropping | Hook::Cropped | Hook::OnCtxChange => {
+                let writes: prism_core::tool::WritesFn = Arc::new(move |p, ctx| {
+                    s.call(hook, |a, f| {
+                        let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
+                        conv(values::writes_from_lua(a.lua, a.specs, &r, p, hook.name()))
+                    })
+                });
+                match hook {
+                    Hook::Cropping => cb.set_cropping(writes),
+                    Hook::Cropped => cb.set_cropped(writes),
+                    _ => cb.set_on_ctx_change(writes),
+                }
+            }
+            Hook::FillBlocked => cb.set_fill_blocked(Arc::new(move |p, ctx| {
+                s.call(hook, |a, f| match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
+                    Value::Nil => Ok(None),
+                    Value::String(t) => Ok(Some(t.to_str()?.to_string())),
+                    v => conv(Err(format!("fill_blocked: expected a string or nil, got {}", values::type_of(&v)))),
+                })
+            })),
+            Hook::Framings => cb.set_framings(Arc::new(move |p, ctx| {
+                s.call(hook, |a, f| {
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
+                    conv(values::framings_from_lua(&r))
+                })
+            })),
             Hook::Bake => cb.set_bake(Arc::new(move |cx: BakeCtx| {
                 let s = s.clone();
                 Box::pin(async move { s.bake(cx) })

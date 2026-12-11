@@ -1168,7 +1168,7 @@ mod tests {
             spec("label", K::Text { default: String::new() }),
             spec("nested", K::Struct { fields: vec![spec("x", float()), spec("c", colour()), spec("p", point())] }),
             spec("after_nested", float()),
-            spec("points", K::List { item: Box::new(point()), default_len: 0 }),
+            spec("points", K::List { item: Box::new(point()), default_len: 0, max_len: None }),
         ]
     }
 

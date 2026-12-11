@@ -332,7 +332,7 @@ fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, Inst
 }
 
 #[test]
-fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
+fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens() {
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
@@ -694,7 +694,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
             rec.raw.as_mut().unwrap().tools.push(inst);
         }
     }
-    refit_constrained_geometry(&eng, &mut rec);
+    follow_a_changed_context(&eng, &mut rec);
     let scale = |id| {
         rec.find(id)
             .unwrap()

@@ -375,6 +375,7 @@ fn only_float_sliders_that_did_not_opt_out_take_part() {
                 fields: vec![float("in_list")],
             }),
             default_len: 2,
+            max_len: None,
         },
         hidden: false,
         gesture: true,

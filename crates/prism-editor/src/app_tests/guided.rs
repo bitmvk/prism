@@ -1,4 +1,5 @@
 use prism_core::param_path;
+const GUIDE_MAX: usize = 4;
 use super::*;
 
 fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f32; 4]) {
@@ -28,7 +29,7 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
     let eng = rt.state.engine.as_ref().unwrap();
     let inst = rt.state.find_instance(id).unwrap();
     let def = eng.registry().tool(&inst.tool).unwrap();
-    let segments = guide_screen_segments(&instance_guides(inst), out_frame, img, |at| {
+    let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
         def.callbacks.forward(&params, &ctx, at).defined().unwrap()
     });
     let (a, b) = segments[0].expect("guide 0 is shown");
@@ -45,7 +46,7 @@ fn guide_segment_on_photo(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f3
     let inst = rt.state.find_instance(id).unwrap();
     let def = eng.registry().tool(&inst.tool).unwrap();
     let preview = element_rect(rt, "preview");
-    let segments = guide_screen_segments(&instance_guides(inst), out_frame, img, |at| {
+    let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
         def.callbacks.forward(&params, &ctx, at).defined().unwrap()
     });
     let (a, b) = segments
@@ -129,7 +130,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         "Constrain crop is on"
     );
     settle(&mut rt, "guided panel", idle);
-    let before = rt.state.find_instance(id).map(instance_guides).unwrap();
+    let before = rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap();
     let (params_before, ctx, out_frame, img) = guide_mapping(&rt, id);
     let preview = element_rect(&rt, "preview");
     let a = handle_centre(&rt, "guide-handle-0");
@@ -153,7 +154,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     rt.pointer_up(target[0], target[1]);
     rt.frame(1.0 / 60.0);
     press_done(&mut rt, id);
-    let after = rt.state.find_instance(id).map(instance_guides).unwrap();
+    let after = rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap();
     assert_eq!(after.len(), GUIDE_MAX, "endpoint drag keeps the guide");
     let k = (0..GUIDE_MAX)
         .find(|&i| after[i] != before[i])
@@ -1024,7 +1025,7 @@ fn another_edit_applies_unapplied_guides_first() {
     open_guided_panel(&mut rt, id);
     sketch_guide_from(&mut rt, id, 0.2, 0.32);
     settle(&mut rt, "sketched", idle);
-    let toggle = param_key(id, &constrain_path());
+    let toggle = param_key(id, param_path!("geometry.constrain"));
     tap(&mut rt, &toggle);
     settle(&mut rt, "constrain off", idle);
     let constrain = |rt: &Runtime<State>| {

@@ -83,6 +83,7 @@ fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
                 ParamKind::List {
                     item: Box::new(float(0.0, 0.0, 1.0)),
                     default_len: 2,
+                    max_len: None,
                 },
             ),
         ].into(),

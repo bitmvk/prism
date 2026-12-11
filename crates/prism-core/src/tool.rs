@@ -275,6 +275,32 @@ pub enum TexFormat {
 pub struct GeometryDef {
     pub inverse_wgsl: String,
     pub frame: FrameEffect,
+    pub crop: Option<CropControls>,
+    pub guides: Option<LineGuides>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CropControls {
+    pub rect: ParamPath,
+    pub aspect: ParamPath,
+    pub orientation: ParamPath,
+    pub fill: Option<ParamPath>,
+}
+
+impl CropControls {
+    pub const HOOKS: [Hook; 3] = [Hook::Uncropped, Hook::Cropping, Hook::Framings];
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineGuides {
+    pub lines: ParamPath,
+    pub at_most: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Framing {
+    pub width_over_height: Option<f32>,
+    pub landscape: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -671,6 +697,10 @@ pub type OnChangeFn =
     Arc<dyn Fn(&Params, &Ctx, &ParamPath, Option<&ParamValue>) -> HookResult<ParamWrites> + Send + Sync>;
 pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> HookResult<Option<String>> + Send + Sync>;
 pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> HookResult<Picked> + Send + Sync>;
+pub type UncroppedFn = Arc<dyn Fn(&Params) -> HookResult<ParamWrites> + Send + Sync>;
+pub type WritesFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<ParamWrites> + Send + Sync>;
+pub type FillBlockedFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Option<String>> + Send + Sync>;
+pub type FramingsFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<HashMap<String, Framing>> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picked {
@@ -697,10 +727,16 @@ pub enum Hook {
     LensWarp,
     Status,
     Pick,
+    Uncropped,
+    Cropping,
+    Cropped,
+    Framings,
+    FillBlocked,
+    OnCtxChange,
 }
 
 impl Hook {
-    pub const ALL: [Hook; 17] = [
+    pub const ALL: [Hook; 23] = [
         Hook::Reach,
         Hook::Inverse,
         Hook::Forward,
@@ -718,6 +754,12 @@ impl Hook {
         Hook::LensWarp,
         Hook::Status,
         Hook::Pick,
+        Hook::Uncropped,
+        Hook::Cropping,
+        Hook::Cropped,
+        Hook::Framings,
+        Hook::FillBlocked,
+        Hook::OnCtxChange,
     ];
 
     pub fn name(self) -> &'static str {
@@ -739,6 +781,12 @@ impl Hook {
             Hook::LensWarp => "lens_warp",
             Hook::Status => "status",
             Hook::Pick => "pick",
+            Hook::Uncropped => "uncropped",
+            Hook::Cropping => "cropping",
+            Hook::Cropped => "cropped",
+            Hook::Framings => "framings",
+            Hook::FillBlocked => "fill_blocked",
+            Hook::OnCtxChange => "on_ctx_change",
         }
     }
 
@@ -832,6 +880,12 @@ pub struct Callbacks {
     identity: Option<IdentityFn>,
     status: Option<StatusFn>,
     pick: Option<PickFn>,
+    uncropped: Option<UncroppedFn>,
+    cropping: Option<WritesFn>,
+    cropped: Option<WritesFn>,
+    framings: Option<FramingsFn>,
+    fill_blocked: Option<FillBlockedFn>,
+    on_ctx_change: Option<WritesFn>,
 }
 
 impl Callbacks {
@@ -854,6 +908,12 @@ impl Callbacks {
             Hook::LensWarp => self.lens_warp.is_some(),
             Hook::Status => self.status.is_some(),
             Hook::Pick => self.pick.is_some(),
+            Hook::Uncropped => self.uncropped.is_some(),
+            Hook::Cropping => self.cropping.is_some(),
+            Hook::Cropped => self.cropped.is_some(),
+            Hook::Framings => self.framings.is_some(),
+            Hook::FillBlocked => self.fill_blocked.is_some(),
+            Hook::OnCtxChange => self.on_ctx_change.is_some(),
         }
     }
 
@@ -923,6 +983,38 @@ impl Callbacks {
 
     pub fn set_pick(&mut self, f: PickFn) {
         self.pick = Some(f);
+    }
+
+    pub fn set_uncropped(&mut self, f: UncroppedFn) {
+        self.uncropped = Some(f);
+    }
+
+    pub fn set_cropping(&mut self, f: WritesFn) {
+        self.cropping = Some(f);
+    }
+
+    pub fn set_cropped(&mut self, f: WritesFn) {
+        self.cropped = Some(f);
+    }
+
+    pub fn set_framings(&mut self, f: FramingsFn) {
+        self.framings = Some(f);
+    }
+
+    pub fn set_fill_blocked(&mut self, f: FillBlockedFn) {
+        self.fill_blocked = Some(f);
+    }
+
+    pub fn fill_blocked(&self, p: &Params, ctx: &Ctx) -> HookOutcome<Option<String>> {
+        HookOutcome::of(Hook::FillBlocked, &self.fill_blocked, |f| f(p, ctx))
+    }
+
+    pub fn set_on_ctx_change(&mut self, f: WritesFn) {
+        self.on_ctx_change = Some(f);
+    }
+
+    pub fn framings(&self, p: &Params, ctx: &Ctx) -> HookOutcome<HashMap<String, Framing>> {
+        HookOutcome::of(Hook::Framings, &self.framings, |f| f(p, ctx))
     }
 
     pub fn reach(&self, p: &Params, ctx: &Ctx, pass: &str) -> HookOutcome<Length> {
@@ -1113,6 +1205,22 @@ impl ToolDef {
             }
             _ => {}
         }
+        let crop_hooks_defined = CropControls::HOOKS.iter().filter(|h| self.callbacks.defines(**h)).count();
+        match (self.crop_controls(), crop_hooks_defined) {
+            (Some(_), n) if n < CropControls::HOOKS.len() => {
+                return Err("`[kind.crop]` in tool.toml needs `uncropped`, `cropping` and `framings` in tool.luau".into());
+            }
+            (None, n) if n > 0 || self.callbacks.defines(Hook::Cropped) => {
+                return Err("`uncropped`, `cropping`, `cropped` and `framings` in tool.luau need `[kind.crop]` in tool.toml".into());
+            }
+            _ => {}
+        }
+        let fill_declared = self.crop_controls().is_some_and(|c| c.fill.is_some());
+        match (fill_declared, self.callbacks.defines(Hook::FillBlocked)) {
+            (true, false) => return Err(needs("kind.crop.fill", "fill_blocked")),
+            (false, true) => return Err("`fill_blocked` in tool.luau needs `fill = \"<bool param>\"` in `[kind.crop]`".into()),
+            _ => {}
+        }
         Ok(())
     }
 
@@ -1277,6 +1385,48 @@ impl ToolDef {
         self.callbacks.drag(p, ctx, handle, at).and_then(|writes| {
             self.params.apply_writes(p, &writes).map_err(|e| HookFailure::wrote(Hook::Drag, e))
         })
+    }
+
+    pub fn uncropped(&self, p: &Params) -> HookOutcome<Params> {
+        self.written(Hook::Uncropped, p, HookOutcome::of(Hook::Uncropped, &self.callbacks.uncropped, |f| f(p)))
+    }
+
+    pub fn cropping(&self, p: &Params, ctx: &Ctx) -> HookOutcome<Params> {
+        self.written(Hook::Cropping, p, HookOutcome::of(Hook::Cropping, &self.callbacks.cropping, |f| f(p, ctx)))
+    }
+
+    pub fn cropped(&self, p: &Params, ctx: &Ctx) -> HookOutcome<ParamWrites> {
+        HookOutcome::of(Hook::Cropped, &self.callbacks.cropped, |f| f(p, ctx)).and_then(|writes| {
+            let mut checked = p.clone();
+            self.params.apply_writes(&mut checked, &writes).map_err(|e| HookFailure::wrote(Hook::Cropped, e))?;
+            Ok(writes)
+        })
+    }
+
+    pub fn on_ctx_change(&self, p: &Params, ctx: &Ctx) -> HookOutcome<Params> {
+        self.written(Hook::OnCtxChange, p, HookOutcome::of(Hook::OnCtxChange, &self.callbacks.on_ctx_change, |f| f(p, ctx)))
+    }
+
+    fn written(&self, hook: Hook, p: &Params, writes: HookOutcome<ParamWrites>) -> HookOutcome<Params> {
+        writes.and_then(|writes| {
+            let mut out = p.clone();
+            self.params.apply_writes(&mut out, &writes).map_err(|e| HookFailure::wrote(hook, e))?;
+            Ok(out)
+        })
+    }
+
+    pub fn crop_controls(&self) -> Option<&CropControls> {
+        match &self.kind {
+            ToolKind::Geometry(g) => g.crop.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn line_guides(&self) -> Option<&LineGuides> {
+        match &self.kind {
+            ToolKind::Geometry(g) => g.guides.as_ref(),
+            _ => None,
+        }
     }
 
     pub fn pick(&self, p: &Params, ctx: &Ctx, xyz: [f32; 3], raw: bool) -> HookOutcome<Picked> {

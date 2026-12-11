@@ -666,9 +666,9 @@ impl State {
         let Some(def) = eng.registry().tool(&inst.tool) else {
             return false;
         };
-        let Some(geometry) = BuiltinGeometry::of(def) else {
+        if def.crop_controls().is_none() {
             return false;
-        };
+        }
         let bounds = |p: &Params, ctx: &Ctx, frame: Rect| def.callbacks.bounds(p, ctx, frame).defined().ok().flatten();
         let (Ok(ctx), Ok(frame)) = (
             eng.tool_ctx(rec, id),
@@ -676,13 +676,14 @@ impl State {
         ) else {
             return false;
         };
-        let pre = geometry.pre_crop_frame(&inst.params, ctx.frame);
-        let (Some(crop), Some(shown)) = (
+        let (Some(uncropped), Some(crop), Some(shown)) = (
+            def.uncropped(&inst.params).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
             bounds(&inst.params, &ctx, ctx.frame),
-            geometry.crop_view(&inst.params, ctx.frame).and_then(|view| bounds(&view, &ctx, ctx.frame)),
+            def.cropping(&inst.params, &ctx).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
         ) else {
             return false;
         };
+        let pre = [uncropped.width(), uncropped.height()];
         let base = self.base_frame_px;
         let share = [crop.width() / pre[0], crop.height() / pre[1]];
         let matches = |share: f32, base: u32, now: u32| {
@@ -1044,8 +1045,8 @@ impl State {
         if let Some(view) = view
             && let Some(eng) = self.engine.as_ref()
             && let Some(inst) = rec.find_mut(view.id())
-            && let Some(geometry) = eng.registry().tool(&inst.tool).and_then(BuiltinGeometry::of)
-            && let Some(p) = view.params(geometry, &inst.params)
+            && let Some(def) = eng.registry().tool(&inst.tool)
+            && let Some(p) = self.hook_value(def, view.params(def, &inst.params))
         {
             inst.params = p;
         }

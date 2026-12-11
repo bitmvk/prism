@@ -19,7 +19,7 @@ pub(crate) struct LeaveDialog {
 pub(crate) fn shown(s: &State, inst: &Instance) -> Vec<Guide> {
     match &s.guides_pending {
         Some(p) if p.instance == inst.id() => p.guides.clone(),
-        _ => instance_guides(inst),
+        _ => instance_guides(s, inst),
     }
 }
 
@@ -28,7 +28,7 @@ pub(crate) fn pending(s: &State, id: InstanceId) -> bool {
 }
 
 pub(crate) fn stage(s: &mut State, id: InstanceId, guides: Vec<Guide>) {
-    let applied = s.find_instance(id).map(instance_guides);
+    let applied = s.find_instance(id).map(|i| instance_guides(s, i));
     s.guides_pending = (applied.as_ref() != Some(&guides)).then_some(Pending {
         instance: id,
         guides,
@@ -37,7 +37,7 @@ pub(crate) fn stage(s: &mut State, id: InstanceId, guides: Vec<Guide>) {
 
 pub(crate) fn apply(s: &mut State, id: InstanceId, guides: &[Guide]) {
     s.guides_pending = None;
-    if s.find_instance(id).is_some_and(|i| instance_guides(i) != guides) {
+    if s.find_instance(id).is_some_and(|i| instance_guides(s, i) != guides) {
         crate::write_guides(s, id, guides, Quality::Final);
     }
 }

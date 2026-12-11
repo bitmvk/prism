@@ -12,14 +12,13 @@ use prism_core::params::{
     Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, ParamUnit, WheelVal,
 };
 use prism_core::tool::{
-    Category, Ctx, Icon, InputKind, Hook, ToolDef, ToolId, ToolKind, ToolOutput,
+    Category, Ctx, HookOutcome, Icon, InputKind, Hook, LineGuides, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use prism_core::{Engine, GpuContext, Instance, Registry};
 #[cfg(test)]
 use prism_core::DeviceLimits;
 use prism_core::util::ContentHash;
 use prism_core::ParamError;
-use prism_tools::{BuiltinGeometry, GUIDE_MAX};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,

@@ -2173,6 +2173,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
                     ],
                 }),
                 default_len: 3,
+                max_len: None,
             },
             hidden: false,
             gesture: true,
@@ -2299,6 +2300,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
                 fields: vec![float, boolean],
             }),
             default_len: 2,
+            max_len: None,
         },
         hidden: false,
         gesture: true,
@@ -2819,11 +2821,17 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     let (_, _, stp) = a11y_node(&rt, &format!("{orient_base}-2"));
     assert!(stp.contains(&"checked".to_string()), "{stp:?}");
 
-    use prism_tools::{CropAspect, CropOrientation};
-    let land = prism_tools::geometry_target_aspect(CropAspect::FourByFive, CropOrientation::Landscape, [320.0, 200.0]);
-    let port = prism_tools::geometry_target_aspect(CropAspect::FourByFive, CropOrientation::Portrait, [320.0, 200.0]);
-    let (lw, lh) = widgets::aspect_box_dims(land, true, 20.0);
-    let (pw, ph) = widgets::aspect_box_dims(port, false, 20.0);
+    let four_by_five = |orientation: &str| {
+        let def = rt.state.cropping_tool(id).unwrap();
+        let mut p = rt.state.find_instance(id).unwrap().params.clone();
+        let orientation = prism_core::params::OptionKey::from(orientation);
+        def.params.write_computed_value(&mut p, param_path!("crop.orientation"), ParamValue::Enum(orientation)).unwrap();
+        let ctx = Ctx::new(1.0, prism_core::Size::new(1, 1), prism_core::Rect::from_size(1.0, 0.625));
+        def.callbacks.framings(&p, &ctx).defined().unwrap().unwrap()["4_5"]
+    };
+    let (land, port) = (four_by_five("landscape"), four_by_five("portrait"));
+    let (lw, lh) = widgets::aspect_box_dims(land.width_over_height, land.landscape, 20.0);
+    let (pw, ph) = widgets::aspect_box_dims(port.width_over_height, port.landscape, 20.0);
     assert!(
         lw > lh && pw < ph,
         "landscape {lw}x{lh}, portrait {pw}x{ph}"
@@ -3106,7 +3114,7 @@ fn enum_spec(key: &str, options: &[&str]) -> ParamSpec {
 }
 
 fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
-    let mut def = prism_tools::builtin_variant(prism_tools::BuiltinGeometry::TOOL_ID);
+    let mut def = prism_tools::builtin_variant("builtin.geometry");
     let mut specs: Vec<ParamSpec> = def.params.iter().cloned().collect();
     let crop = specs.iter_mut().find(|s| s.key == "crop").unwrap();
     let ParamKind::Struct { fields } = &mut crop.kind else {
@@ -3143,14 +3151,16 @@ fn aspect_grid_shown(rt: &Runtime<State>, id: InstanceId) -> bool {
 }
 
 #[test]
-fn a_newer_built_in_geometry_with_an_unknown_aspect_opens_without_the_aspect_picker_and_renders() {
+fn a_newer_built_in_geometry_with_an_aspect_its_script_does_not_frame_still_shows_it_in_the_picker() {
     let mut rt = opened_with_engine(engine_with(vec![geometry_with_an_aspect_this_app_does_not_know()]));
-    rt.update(|s, _| add_tool(s, &ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
     reopen_with_aspect(&mut rt, "16_9");
     assert_eq!(rt.state.find_instance(id).unwrap().params.at(param_path!("crop.aspect")), Some(&ParamValue::Enum("16_9".into())));
-    assert!(!aspect_grid_shown(&rt, id), "an aspect the app cannot draw falls back to the plain option control");
+    assert!(aspect_grid_shown(&rt, id), "the picker draws every option the manifest lists");
+    let sixteen_by_nine = format!("{}-8", param_key(id, param_path!("crop.aspect")));
+    assert!(rt.find(&sixteen_by_nine).is_some(), "the unframed 16:9 has its cell");
 }
 
 #[test]
@@ -3189,7 +3199,7 @@ fn with_strings_replaced(v: &mut serde_json::Value, from: &str, to: &str) {
 fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
     let eng = rt.state.engine.clone().unwrap();
     let mut json = serde_json::to_value(rt.state.rec.as_ref().unwrap()).unwrap();
-    with_strings_replaced(&mut json, prism_tools::CropAspect::Original.key(), saved_aspect);
+    with_strings_replaced(&mut json, "original", saved_aspect);
     let rec = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
     rt.update(|s, _| {
         s.rec = Some(rec);
@@ -3203,7 +3213,7 @@ fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
 #[test]
 fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_opens() {
     let mut rt = opened();
-    rt.update(|s, _| add_tool(s, &ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)));
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
     reopen_with_aspect(&mut rt, "21_9");

@@ -329,7 +329,7 @@ fn switch_lens_correction(
     }
     let refits = key == "distortion" && available[0];
     if refits {
-        refit_constrained_geometry(eng, rec);
+        follow_a_changed_context(eng, rec);
     }
     Ok(())
 }
@@ -359,7 +359,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
     let found = (|| {
         let raw = rec.raw.as_ref()?;
         let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
-        let geometry = eng.registry().tool(&ToolId::new("builtin.geometry"))?;
+        let a_cropping_tool = eng.registry().tools().find(|t| t.crop_controls().is_some())?;
         let demosaic_def = eng.registry().tool(&raw.demosaic.tool)?;
         Some([1, 2].map(|on| {
             let mut scratch = EditRecord::new(rec.source.clone());
@@ -373,7 +373,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
                 demosaic,
                 tools: vec![inst],
             });
-            let first = scratch.instance(geometry);
+            let first = scratch.instance(a_cropping_tool);
             let id = first.id();
             scratch.stack.push(StackEntry::Tool(first));
             eng.tool_ctx(&scratch, id)

@@ -833,12 +833,11 @@ pub(crate) fn crop_view(s: &State) -> Option<CropView> {
     if !inst.enabled {
         return None;
     }
-    let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
-    let geometry = BuiltinGeometry::of(def)?;
+    let def = s.cropping_tool(id)?;
     let shows_rect = visible_specs(s, id, def)
         .iter()
         .any(|p| !p.hidden && kind_has_rect(&p.kind));
-    (shows_rect && geometry.uncropped(&inst.params).is_some()).then_some(CropView::Crop(id))
+    shows_rect.then_some(CropView::Crop(id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -847,9 +846,9 @@ pub(crate) enum CropView {
 }
 
 impl CropView {
-    pub(crate) fn params(self, geometry: BuiltinGeometry<'_>, p: &Params) -> Option<Params> {
+    pub(crate) fn params(self, def: &ToolDef, p: &Params) -> HookOutcome<Params> {
         match self {
-            CropView::Crop(_) => geometry.uncropped(p),
+            CropView::Crop(_) => def.uncropped(p),
         }
     }
 
@@ -1374,8 +1373,8 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
         return None;
     }
     let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
-    if active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
-        && (s.guided_open == Some(id) || !instance_guides(inst).is_empty())
+    if guides_tab_open(s, id, def)
+        && (s.guided_open == Some(id) || !instance_guides(s, inst).is_empty())
     {
         return guide_canvas(s, id, def, inst, ctx, lay, hide_visuals);
     }

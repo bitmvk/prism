@@ -37,12 +37,12 @@ impl Tab {
         }
     }
 
-    fn icon(self) -> &'static str {
+    fn icon(self, s: &State) -> String {
         match self {
-            Tab::Geometry => crate::editor::GEOMETRY,
-            Tab::Edit => "ui:adjust",
-            Tab::Masks => "ui:mask",
-            Tab::Export => "ui:export",
+            Tab::Geometry => crate::editor::cropping_tool_id(s).map(|t| t.0).unwrap_or_default(),
+            Tab::Edit => "ui:adjust".into(),
+            Tab::Masks => "ui:mask".into(),
+            Tab::Export => "ui:export".into(),
         }
     }
 
@@ -82,7 +82,9 @@ impl Tab {
         match self {
             Tab::Geometry => {
                 close_panels(s);
-                open_cell(s, crate::editor::GEOMETRY);
+                if let Some(tool) = crate::editor::cropping_tool_id(s) {
+                    open_cell(s, &tool.0);
+                }
             }
             Tab::Masks => {
                 close_panels(s);
@@ -119,7 +121,7 @@ pub(super) fn bar(s: &State) -> El {
                 .label(tab.title())
                 .help(format!("{} ({})", tab.title(), tab.shortcut()))
                 .child(
-                    icon(s, tab.icon(), TAB_ICON)
+                    icon(s, &tab.icon(s), TAB_ICON)
                         .opacity(if on { 1.0 } else { 0.55 })
                         .a11y_hidden(),
                 )

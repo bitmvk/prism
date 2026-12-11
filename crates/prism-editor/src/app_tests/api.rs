@@ -152,7 +152,7 @@ fn shells_build_panels_and_act_through_the_editor_api() {
         "a PNG has no RAW panel"
     );
     assert!(api::geometry_panel(&rt.state, 330.0, 3.0).is_none());
-    rt.update(|s, _| api::select_tool(s, &ToolId::new(api::GEOMETRY)));
+    rt.update(|s, _| api::select_tool(s, &api::cropping_tool_id(s).expect("a built-in crops")));
     let id = api::open_instance(&rt.state).expect("Geometry opens");
     assert!(api::geometry_panel(&rt.state, 330.0, 3.0).is_some());
     let panel = api::tool_panel(&rt.state, id, 330.0, 3.0).expect("its panel");

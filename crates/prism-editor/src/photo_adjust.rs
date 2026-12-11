@@ -1,6 +1,6 @@
 use crate::settings::PhotoDrag;
 use crate::{
-    PanelView, Quality, Field, State, active_tab, child, crop_view, current_scalar, eyedropper,
+    PanelView, Quality, Field, State, child, guides_tab_open, crop_view, current_scalar, eyedropper,
     has_canvas_targets, panel_view, set_param, slider_text,
     visible_specs,
 };
@@ -90,7 +90,7 @@ fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
     let inst = s.find_instance(id)?;
     let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
     let specs = visible_specs(s, id, def);
-    let drawing_guide = active_tab(s, id, def).is_some_and(|t| t.key == "geometry")
+    let drawing_guide = guides_tab_open(s, id, def)
         && s.guided_open == Some(id)
         && s.guide_armed;
     if !def.gesture || has_canvas_targets(specs) || drawing_guide {

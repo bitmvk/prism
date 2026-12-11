@@ -103,7 +103,8 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                 .truncate()
                 .role("heading"),
         );
-    let full = guides.len() >= GUIDE_MAX;
+    let at_most = guides_at_most(s, inst);
+    let full = guides.len() >= at_most;
     let drawing = s.guide_armed && !full;
     let add = row()
         .key(format!("guide-add-{}", id.number()))
@@ -117,7 +118,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .press(t.press)
         .role("button")
         .label(if full {
-            format!("Add guide, at most {GUIDE_MAX}")
+            format!("Add guide, at most {at_most}")
         } else {
             "Add guide".to_string()
         })
@@ -133,7 +134,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                     text(if drawing {
                         "Drag on the photo along an edge".to_string()
                     } else {
-                        format!("{}/{GUIDE_MAX}", guides.len())
+                        format!("{}/{at_most}", guides.len())
                     })
                     .font(type_::LABEL)
                     .color(t.text_secondary)
@@ -232,20 +233,53 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                 ),
         );
     }
-    list = list.children(constrain_toggle(s, id, "Constrain crop"));
+    let fill = fill_path(s, id).and_then(|path| {
+        let label = label_at(s.cropping_tool(id)?, &path)?;
+        fill_toggle(s, id, &path, &label)
+    });
+    list = list.children(fill);
     PanelParts::new(header, list).with_footer(pending_guides::done_button(s, id))
 }
 
 pub(crate) fn add_guide(s: &mut State, id: InstanceId) {
-    let count = s
+    let room = s
         .find_instance(id)
-        .map_or(GUIDE_MAX, |i| pending_guides::shown(s, i).len());
-    s.guide_armed = !s.guide_armed && count < GUIDE_MAX;
+        .is_some_and(|i| pending_guides::shown(s, i).len() < guides_at_most(s, i));
+    s.guide_armed = !s.guide_armed && room;
     s.clear_photo_tap();
 }
 
-pub(crate) fn instance_guides(inst: &Instance) -> Vec<Guide> {
-    let Some(ParamValue::List(items)) = inst.params.at(param_path!("geometry.guides")) else {
+fn label_at(def: &ToolDef, path: &ParamPath) -> Option<String> {
+    let top = def.params.iter().find(|p| p.key == path.top_key())?;
+    match (&top.kind, path.segments()) {
+        (_, [_]) => Some(top.label.clone()),
+        (ParamKind::Struct { fields }, [_, PathSeg::Key(key)]) => {
+            fields.iter().find(|f| f.key == *key).map(|f| f.label.clone())
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn line_guides<'a>(s: &'a State, inst: &Instance) -> Option<&'a LineGuides> {
+    s.engine.as_ref()?.registry().tool(&inst.tool)?.line_guides()
+}
+
+pub(crate) fn guides_at_most(s: &State, inst: &Instance) -> usize {
+    line_guides(s, inst).map_or(0, |g| g.at_most)
+}
+
+pub(crate) fn guides_tab_open(s: &State, id: InstanceId, def: &ToolDef) -> bool {
+    let Some(guides) = def.line_guides() else {
+        return false;
+    };
+    active_tab(s, id, def).is_some_and(|t| t.key == guides.lines.top_key())
+}
+
+pub(crate) fn instance_guides(s: &State, inst: &Instance) -> Vec<Guide> {
+    let Some(guides) = line_guides(s, inst) else {
+        return Vec::new();
+    };
+    let Some(ParamValue::List(items)) = inst.params.at(&guides.lines) else {
         return Vec::new();
     };
     let field = |v: &ParamValue, key: &str| match v {
@@ -265,7 +299,7 @@ pub(crate) fn instance_guides(inst: &Instance) -> Vec<Guide> {
                 enabled: !matches!(field(v, "enabled"), Some(ParamValue::Bool(false))),
             })
         })
-        .take(GUIDE_MAX)
+        .take(guides.at_most)
         .collect()
 }
 
@@ -285,13 +319,10 @@ pub(crate) fn guides_value(guides: &[Guide]) -> ParamValue {
 }
 
 pub(crate) fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], quality: Quality) {
-    set_param_value(
-        s,
-        id,
-        param_path!("geometry.guides"),
-        guides_value(guides),
-        quality,
-    );
+    let Some(path) = s.find_instance(id).and_then(|i| line_guides(s, i)).map(|g| g.lines.clone()) else {
+        return;
+    };
+    set_param_value(s, id, &path, guides_value(guides), quality);
 }
 
 pub(crate) type GuideSegment = ([f32; 2], [f32; 2]);
@@ -455,6 +486,7 @@ pub(crate) fn guide_canvas(
 ) -> Option<(El, El)> {
     let aspect = lay.aspect;
     let guides = pending_guides::shown(s, inst);
+    let at_most = guides_at_most(s, inst);
     let armed = s.guided_open == Some(id);
     if guides.is_empty() && !armed {
         return None;
@@ -618,7 +650,7 @@ pub(crate) fn guide_canvas(
                     let Some(at) = inverse_at(s, &params, out) else {
                         return;
                     };
-                    if s.guided_open == Some(id) && s.guide_armed && committed.len() < GUIDE_MAX {
+                    if s.guided_open == Some(id) && s.guide_armed && committed.len() < at_most {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
                         s.guide_drag = Some(GuideDrag {
@@ -675,7 +707,7 @@ pub(crate) fn guide_canvas(
                                 if d.dx.hypot(d.dy) < widgets::DRAG_SLOP {
                                     return;
                                 }
-                                if cd.guides.len() >= GUIDE_MAX {
+                                if cd.guides.len() >= at_most {
                                     s.guide_drag = None;
                                     return;
                                 }

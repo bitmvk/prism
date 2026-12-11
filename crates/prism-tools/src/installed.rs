@@ -580,7 +580,9 @@ mod tests {
                 })
             }
         };
-        let luau = "return { inverse = function(p, ctx) return function(pt) return vector.create(9, 9) end end }";
+        let luau = "local function none() return {} end \
+            return { inverse = function(p, ctx) return function(pt) return vector.create(9, 9) end end, \
+            uncropped = none, cropping = none, framings = none, fill_blocked = function() return nil end }";
         let mut geo = ToolDef::from_files(&files(luau)).unwrap();
         crate::attach_hooks(&mut geo).unwrap();
         let ctx = prism_core::tool::Ctx::new(1.0, prism_core::geom::Size::new(10, 10), Default::default());

@@ -3,25 +3,23 @@ use crate::{
     Quality, Rect, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
 };
 use prism_core::edit::Instance;
-use prism_tools::BuiltinGeometry;
 use prism_core::params::ParamPath;
-use prism_core::tool::ToolId;
-use prism_core::tool::HandleShape;
+use prism_core::tool::{HandleShape, ToolDef, ToolId};
 use std::borrow::Cow;
 use std::time::Duration;
 
 impl State {
-    pub(crate) fn builtin_geometry(&self, id: InstanceId) -> Option<BuiltinGeometry<'_>> {
+    pub(crate) fn cropping_tool(&self, id: InstanceId) -> Option<&ToolDef> {
         let def = self.engine.as_ref()?.registry().tool(&self.find_instance(id)?.tool)?;
-        BuiltinGeometry::of(def)
+        def.crop_controls().is_some().then_some(def)
     }
 
     pub(crate) fn crop_view_params(&self, id: InstanceId) -> Option<Params> {
         let (eng, rec) = (self.engine.as_ref()?, self.rec.as_ref()?);
         let inst = self.find_instance(id)?;
-        let geometry = self.builtin_geometry(id)?;
+        let def = self.cropping_tool(id)?;
         let ctx = self.tool_ctx_cached(eng, rec, inst, self.pending_place(id))?;
-        geometry.crop_view(&inst.params, ctx.frame)
+        self.hook_value(def, def.cropping(&inst.params, &ctx))
     }
 
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {
@@ -44,14 +42,12 @@ impl State {
 
 pub(crate) fn write_crop_rect(s: &State, tool: &ToolId, params: &mut Params, rect: ParamValue) -> Option<()> {
     let def = s.engine.as_ref()?.registry().tool(tool)?;
-    let Some(ParamValue::Struct(_)) = params.at(param_path!("crop")) else {
-        return None;
-    };
-    def.params.write_computed_value(params, &rect_path(), rect).ok()
+    let path = &def.crop_controls()?.rect;
+    def.params.write_computed_value(params, path, rect).ok()
 }
 
 pub(crate) fn shown_value(s: &State, id: InstanceId, path: &ParamPath) -> Option<ParamValue> {
-    if *path == rect_path() {
+    if rect_path(s, id).as_ref() == Some(path) {
         return s.drawn_instance(id)?.params.at(path).cloned();
     }
     crate::current_value(s, id, path).cloned()
@@ -59,7 +55,7 @@ pub(crate) fn shown_value(s: &State, id: InstanceId, path: &ParamPath) -> Option
 
 pub(crate) fn draft_value<'a>(s: &'a State, id: InstanceId, path: &ParamPath) -> Option<&'a ParamValue> {
     let (d, rect) = s.crop_draft.as_ref()?;
-    (*d == id && *path == rect_path()).then_some(rect)
+    (*d == id && rect_path(s, id).as_ref() == Some(path)).then_some(rect)
 }
 
 pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, rect: ParamValue) {
@@ -71,8 +67,11 @@ pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
     let Some((id, rect)) = s.crop_draft.take() else {
         return false;
     };
+    let Some(path) = rect_path(s, id) else {
+        return false;
+    };
     let shown = s.crop_view_params(id);
-    let stored = shown.as_ref().and_then(|p| p.at(&rect_path()));
+    let stored = shown.as_ref().and_then(|p| p.at(&path));
     let unchanged = match (stored, &rect) {
         (Some(ParamValue::Rect(a)), ParamValue::Rect(b)) => rects_equal_up_to_float_noise(a, b),
         (stored, rect) => stored == Some(rect),
@@ -80,7 +79,7 @@ pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
     if unchanged {
         return false;
     }
-    set_param_value(s, id, &rect_path(), rect, Quality::Final);
+    set_param_value(s, id, &path, rect, Quality::Final);
     true
 }
 
@@ -99,20 +98,23 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     let Some(inst) = s.find_instance(id) else {
         return;
     };
-    let Some(geometry) = eng.registry().tool(&inst.tool).and_then(BuiltinGeometry::of) else {
+    let Some(def) = s.cropping_tool(id) else {
         return;
     };
     let Some(ctx) = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id)) else {
         return;
     };
-    if geometry.constrain(&inst.params)
-        && !geometry.crop_covered(&inst.params, &ctx)
-    {
-        let path = param_path!("geometry.constrain").clone();
-        if !s.history.in_gesture() {
-            s.history.join_last();
-        }
-        set_param_value(s, id, &path, ParamValue::Bool(false), Quality::Final);
+    let Some(writes) = s.hook_value(def, def.cropped(&inst.params, &ctx)) else {
+        return;
+    };
+    if writes.is_empty() {
+        return;
+    }
+    if !s.history.in_gesture() {
+        s.history.join_last();
+    }
+    for (path, value) in writes.iter() {
+        set_param_value(s, id, path, value.clone(), Quality::Final);
     }
 }
 
@@ -139,10 +141,10 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
 fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
     let inst = s.find_instance(id)?;
-    let def = eng.registry().tool(&inst.tool)?;
+    let def = s.cropping_tool(id)?;
     let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
     let drawn = s.drawn_instance(id)?;
-    let uncropped = BuiltinGeometry::of(def)?.uncropped(&drawn.params)?;
+    let uncropped = s.hook_value(def, def.uncropped(&drawn.params))?;
     let frame = s.hook_value(def, def.callbacks.bounds(&uncropped, &ctx, ctx.frame))?;
     let rect = s
         .hook_value(def, def.callbacks.handles(&drawn.params, &ctx))?
@@ -286,8 +288,8 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     }
 }
 
-fn rect_path() -> ParamPath {
-    param_path!("crop.rect").clone()
+fn rect_path(s: &State, id: InstanceId) -> Option<ParamPath> {
+    Some(s.cropping_tool(id)?.crop_controls()?.rect.clone())
 }
 
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {

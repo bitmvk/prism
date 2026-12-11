@@ -1,5 +1,4 @@
 use super::*;
-use crate::editor::GEOMETRY;
 use crate::tool_row::{CATEGORIES, Cell, offered, open_cell};
 use rune::{Edge, GrowthSpec, Transition};
 
@@ -16,11 +15,11 @@ fn open_tool(s: &State) -> Option<ToolId> {
 }
 
 pub(super) fn geometry_open(s: &State) -> bool {
-    open_tool(s).is_some_and(|t| t.0 == GEOMETRY)
+    open_tool(s).is_some_and(|t| crate::editor::cropping_tool_id(s) == Some(t))
 }
 
 fn listed(cell: &Cell) -> bool {
-    matches!(cell, Cell::Tool(def) if def.id.0 != GEOMETRY)
+    matches!(cell, Cell::Tool(def) if def.crop_controls().is_none())
 }
 
 pub(super) fn opens_in_place(s: &State) -> bool {

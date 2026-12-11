@@ -1,7 +1,7 @@
 use crate::geom::Pt;
 use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamUnit};
 use crate::tool::{
-    Advisory, Along, BakeMode, BrushDef, Callbacks, Category, DemosaicDef, FilterGraph, FrameEffect,
+    Advisory, Along, BakeMode, BrushDef, Callbacks, Category, CropControls, DemosaicDef, LineGuides, FilterGraph, FrameEffect,
     GeometryDef, Icon, Identity, InputKind, LuauScript, ParamReach, Pass, PassForm, PassWrites, PixelShortcut,
     Placement, Reach, ReachLength, ReachTerms, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
@@ -117,7 +117,74 @@ enum KindManifest {
         wgsl: String,
         #[serde(default)]
         frame: FrameEffect,
+        #[serde(default)]
+        crop: Option<CropManifest>,
+        #[serde(default)]
+        guides: Option<GuidesManifest>,
     },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CropManifest {
+    rect: ParamPath,
+    aspect: ParamPath,
+    orientation: ParamPath,
+    #[serde(default)]
+    fill: Option<ParamPath>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuidesManifest {
+    lines: ParamPath,
+}
+
+const GUIDE_LINE_FIELDS: [(&str, fn(&ParamKind) -> bool); 3] = [
+    ("start", |k| matches!(k, ParamKind::Point { .. })),
+    ("end", |k| matches!(k, ParamKind::Point { .. })),
+    ("enabled", |k| matches!(k, ParamKind::Bool { .. })),
+];
+
+fn crop_controls(schema: &ParamSchema, m: CropManifest) -> Result<CropControls, PackageError> {
+    let invalid = |field: &str, path: &ParamPath, what: &str| {
+        PackageError::Invalid(format!("`kind.crop.{field}` names `{path}`, which is not {what}"))
+    };
+    if !matches!(named_kind(schema, "kind.crop.rect", &m.rect)?, ParamKind::Rect { .. }) {
+        return Err(invalid("rect", &m.rect, "a rect param"));
+    }
+    for (field, path) in [("aspect", &m.aspect), ("orientation", &m.orientation)] {
+        if !matches!(named_kind(schema, field, path)?, ParamKind::Enum { .. }) {
+            return Err(invalid(field, path, "an enum param"));
+        }
+    }
+    if let Some(fill) = &m.fill
+        && !matches!(named_kind(schema, "kind.crop.fill", fill)?, ParamKind::Bool { .. })
+    {
+        return Err(invalid("fill", fill, "a bool param"));
+    }
+    Ok(CropControls { rect: m.rect, aspect: m.aspect, orientation: m.orientation, fill: m.fill })
+}
+
+fn line_guides(schema: &ParamSchema, m: GuidesManifest) -> Result<LineGuides, PackageError> {
+    let not_lines = || {
+        let fields: Vec<&str> = GUIDE_LINE_FIELDS.iter().map(|(k, _)| *k).collect();
+        PackageError::Invalid(format!(
+            "`kind.guides.lines` names `{}`, which is not a list with `max_len` of structs with the fields {fields:?}",
+            m.lines
+        ))
+    };
+    let ParamKind::List { item, max_len: Some(at_most), .. } = named_kind(schema, "kind.guides.lines", &m.lines)? else {
+        return Err(not_lines());
+    };
+    let ParamKind::Struct { fields } = item.as_ref() else {
+        return Err(not_lines());
+    };
+    let has = |key: &str, fits: fn(&ParamKind) -> bool| fields.iter().any(|f| f.key == key && fits(&f.kind));
+    if !GUIDE_LINE_FIELDS.iter().all(|(key, fits)| has(key, *fits)) {
+        return Err(not_lines());
+    }
+    Ok(LineGuides { lines: m.lines, at_most: *at_most })
 }
 
 #[derive(Deserialize)]
@@ -517,9 +584,11 @@ impl ToolDef {
                 graph: graph(passes, output, None)?,
                 patterns,
             }),
-            KindManifest::Geometry { wgsl: w, frame } => ToolKind::Geometry(GeometryDef {
+            KindManifest::Geometry { wgsl: w, frame, crop, guides } => ToolKind::Geometry(GeometryDef {
                 inverse_wgsl: wgsl(&w)?,
                 frame,
+                crop: crop.map(|c| crop_controls(&schema, c)).transpose()?,
+                guides: guides.map(|g| line_guides(&schema, g)).transpose()?,
             }),
         };
         let loop_budget = match m.loop_budget {
@@ -751,6 +820,81 @@ writes = { name = "out", format = "rgba32f" }
         assert!(nested.contains("may only name a top-level param"), "{nested}");
         let malformed = with("icon_from = \"band..hue\"").unwrap_err().to_string();
         assert!(malformed.contains("empty segment"), "{malformed}");
+    }
+
+    const CROPPING_MANIFEST: &str = r#"
+id = "test.cropping"
+version = 1
+name = "Cropping"
+icon = "icon.svg"
+
+[kind]
+type = "geometry"
+wgsl = "main.wgsl"
+frame = "changes"
+CROP_AND_GUIDES
+
+[[params]]
+key = "rect"
+label = "Rect"
+kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 1.0, y = 1.0 } }, unit = "long_edge_fraction" } }
+
+[[params]]
+key = "aspect"
+label = "Aspect"
+kind = { enum = { default = "a", options = [{ key = "a", label = "A" }] } }
+
+[[params]]
+key = "fill"
+label = "Fill"
+kind = { bool = { default = true } }
+
+[[params]]
+key = "lines"
+label = "Lines"
+kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
+    { key = "start", label = "Start", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "long_edge_fraction" } } },
+    { key = "end", label = "End", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "long_edge_fraction" } } },
+    { key = "enabled", label = "Enabled", kind = { bool = { default = true } } },
+] } } } }
+"#;
+
+    fn cropping(crop_and_guides: &str, lines_max: &str) -> Result<ToolDef, PackageError> {
+        let manifest = CROPPING_MANIFEST.replace("CROP_AND_GUIDES", crop_and_guides).replace("LINES_MAX", lines_max);
+        build(&[("tool.toml", manifest.as_str()), ("icon.svg", "<svg/>"), ("main.wgsl", "fn main() {}\n")])
+    }
+
+    #[test]
+    fn a_crop_view_and_line_guides_are_declared_by_the_params_they_edit() {
+        let crop = "[kind.crop]\nrect = \"rect\"\naspect = \"aspect\"\norientation = \"aspect\"\nfill = \"fill\"";
+        let guides = "[kind.guides]\nlines = \"lines\"";
+        let def = cropping(&format!("{crop}\n{guides}"), "max_len = 4,").unwrap();
+        let controls = def.crop_controls().expect("declared");
+        assert_eq!((&controls.rect, controls.fill.as_ref()), (param_path!("rect"), Some(param_path!("fill"))));
+        assert_eq!(def.line_guides(), Some(&LineGuides { lines: param_path!("lines").clone(), at_most: 4 }));
+
+        let not_a_rect = crop.replace("rect = \"rect\"", "rect = \"fill\"");
+        assert!(cropping(&not_a_rect, "").unwrap_err().to_string().contains("`kind.crop.rect` names `fill`, which is not a rect param"));
+        let not_a_bool = crop.replace("fill = \"fill\"", "fill = \"aspect\"");
+        assert!(cropping(&not_a_bool, "").unwrap_err().to_string().contains("which is not a bool param"));
+        let unbounded = cropping(guides, "").unwrap_err().to_string();
+        assert!(unbounded.contains("not a list with `max_len`"), "{unbounded}");
+
+        let needs = def.check_hooks().unwrap_err();
+        assert!(needs.contains("needs `uncropped`, `cropping` and `framings`"), "{needs}");
+        let mut undeclared = cropping("", "").unwrap();
+        undeclared.callbacks.set_cropped(std::sync::Arc::new(|_, _| Ok(Default::default())));
+        assert!(undeclared.check_hooks().unwrap_err().contains("need `[kind.crop]`"));
+    }
+
+    #[test]
+    fn a_list_longer_than_its_max_len_is_refused() {
+        let def = cropping("", "max_len = 1,").unwrap();
+        let kind = def.params.kind_at(param_path!("lines")).unwrap();
+        let ParamKind::List { item, .. } = kind else { panic!("{kind:?}") };
+        let line = item.default_value();
+        assert!(kind.accepts(&crate::params::ParamValue::List(vec![line.clone()])));
+        assert!(!kind.accepts(&crate::params::ParamValue::List(vec![line.clone(), line])), "two lines in a list of at most one");
     }
 
     #[test]

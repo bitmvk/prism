@@ -2180,9 +2180,45 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     assert_eq!(geom_f(&rec, id, "geometry.scale"), 100.0);
 }
 
-fn geometry(eng: &prism_core::Engine) -> prism_tools::BuiltinGeometry<'_> {
-    let def = eng.registry().tool(&ToolId::new(prism_tools::BuiltinGeometry::TOOL_ID)).unwrap();
-    prism_tools::BuiltinGeometry::of(def).unwrap()
+struct WhatTheCropViewAsks<'a> {
+    def: &'a prism_core::tool::ToolDef,
+}
+
+impl WhatTheCropViewAsks<'_> {
+    fn ctx_of(frame: Rect) -> Ctx {
+        Ctx::new(1.0, Size::new(1, 1), frame)
+    }
+
+    fn uncropped(&self, p: &prism_core::Params) -> Option<prism_core::Params> {
+        Some(value(self.def.uncropped(p)))
+    }
+
+    fn crop_view(&self, p: &prism_core::Params, frame: Rect) -> Option<prism_core::Params> {
+        Some(value(self.def.cropping(p, &Self::ctx_of(frame))))
+    }
+
+    fn pre_crop_frame(&self, p: &prism_core::Params, frame: Rect) -> [f32; 2] {
+        let whole = value(self.def.callbacks.bounds(&value(self.def.uncropped(p)), &Self::ctx_of(frame), frame));
+        [whole.width(), whole.height()]
+    }
+
+    fn crop_covered(&self, p: &prism_core::Params, ctx: &Ctx) -> bool {
+        let mut constrained = p.clone();
+        set_field(&mut constrained, "geometry", "constrain", true);
+        value(self.def.cropped(&constrained, ctx)).is_empty()
+    }
+
+    fn can_constrain(&self, p: &prism_core::Params, ctx: &Ctx) -> bool {
+        let mut free = p.clone();
+        set_field(&mut free, "geometry", "constrain", false);
+        value(self.def.callbacks.fill_blocked(&free, ctx)).is_none()
+    }
+}
+
+fn geometry(eng: &prism_core::Engine) -> WhatTheCropViewAsks<'_> {
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    assert!(def.crop_controls().is_some(), "geometry declares a crop view");
+    WhatTheCropViewAsks { def }
 }
 
 #[test]
@@ -2297,4 +2333,60 @@ fn a_saved_rect_covering_every_frame_migrates_to_the_full_frame_default() {
 
 fn current_geometry_version(eng: &prism_core::Engine) -> u32 {
     eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().version
+}
+
+#[test]
+fn framings_give_each_aspect_choice_its_ratio_in_the_chosen_orientation() {
+    let eng = engine();
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let landscape_frame = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
+    let framings = |p: &prism_core::Params| value(def.callbacks.framings(p, &landscape_frame));
+    let close = |a: Option<f32>, b: f32| a.is_some_and(|a| (a - b).abs() < 1e-5);
+    let mut p = def.default_params();
+    let auto = framings(&p);
+    assert!(close(auto["1_1"].width_over_height, 1.0));
+    assert!(close(auto["4_5"].width_over_height, 1.25), "auto on a landscape frame lies the preset down");
+    assert!(close(auto["original"].width_over_height, 1.0 / 0.75));
+    assert_eq!((auto["free"].width_over_height, auto["free"].landscape), (None, true), "free has no ratio");
+    set_field(&mut p, "crop", "orientation", prism_core::params::OptionKey::new("portrait"));
+    let portrait = framings(&p);
+    assert!(close(portrait["4_5"].width_over_height, 0.8));
+    assert!(close(portrait["original"].width_over_height, 0.75));
+    assert!(!portrait["free"].landscape);
+    set_field(&mut p, "crop", "orientation", prism_core::params::OptionKey::new("auto"));
+    set_field(&mut p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
+    assert!(close(framings(&p)["original"].width_over_height, 0.75), "a quarter turn stands the frame up");
+}
+
+#[test]
+fn a_constrained_crop_refits_to_a_new_context_and_keeps_a_larger_hand_set_scale() {
+    let eng = engine();
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
+    let mut p = def.default_params();
+    set_field(&mut p, "geometry", "rotate", 10.0f32);
+    let refit = value(def.on_ctx_change(&p, &ctx));
+    let fit = refit.at_as::<f32>(param_path!("geometry.scale")).unwrap();
+    assert!(fit > 100.0, "a tilt needs a zoom to fill the crop: {fit}");
+    assert_eq!(refit.at_as::<bool>(param_path!("geometry.scale_manual")), Some(false));
+    set_field(&mut p, "geometry", "scale", 300.0f32);
+    set_field(&mut p, "geometry", "scale_manual", true);
+    let kept = value(def.on_ctx_change(&p, &ctx));
+    assert_eq!(kept.at_as::<f32>(param_path!("geometry.scale")), Some(300.0));
+    assert_eq!(kept.at_as::<bool>(param_path!("geometry.scale_manual")), Some(true));
+    set_field(&mut p, "geometry", "constrain", false);
+    assert_eq!(value(def.on_ctx_change(&p, &ctx)), p, "an unconstrained crop is left alone");
+}
+
+#[test]
+fn leaving_the_crop_view_lets_constrain_go_only_when_the_crop_is_uncovered() {
+    let eng = engine();
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
+    let mut p = def.default_params();
+    assert!(value(def.cropped(&p, &ctx)).is_empty(), "an untouched photo covers its crop");
+    set_field(&mut p, "geometry", "rotate", 10.0f32);
+    let writes = value(def.cropped(&p, &ctx));
+    let wrote: Vec<_> = writes.iter().map(|(path, v)| (path.to_string(), v.clone())).collect();
+    assert_eq!(wrote, [("geometry.constrain".to_string(), ParamValue::Bool(false))], "a tilt at 100% uncovers the corners");
 }

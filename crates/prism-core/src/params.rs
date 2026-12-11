@@ -364,6 +364,8 @@ pub enum ParamKind {
         item: Box<ParamKind>,
         #[serde(default)]
         default_len: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_len: Option<usize>,
     },
 }
 
@@ -417,7 +419,7 @@ impl ParamKind {
                     .map(|f| (f.key.clone(), f.kind.default_value()))
                     .collect(),
             ),
-            K::List { item, default_len } => V::List(vec![item.default_value(); *default_len]),
+            K::List { item, default_len, .. } => V::List(vec![item.default_value(); *default_len]),
         }
     }
 
@@ -443,7 +445,9 @@ impl ParamKind {
             (K::Struct { fields }, V::Struct(m)) => fields
                 .iter()
                 .all(|f| m.get(&f.key).is_some_and(|v| f.kind.accepts(v))),
-            (K::List { item, .. }, V::List(items)) => items.iter().all(|v| item.accepts(v)),
+            (K::List { item, max_len, .. }, V::List(items)) => {
+                max_len.is_none_or(|max| items.len() <= max) && items.iter().all(|v| item.accepts(v))
+            }
             _ => false,
         }
     }
@@ -1152,7 +1156,7 @@ mod tests {
         let list = |key: &str, default_len| ParamSpec {
             key: key.into(),
             label: key.into(),
-            kind: ParamKind::List { item: Box::new(band.clone()), default_len },
+            kind: ParamKind::List { item: Box::new(band.clone()), default_len, max_len: None },
             hidden: false,
             gesture: true,
         };

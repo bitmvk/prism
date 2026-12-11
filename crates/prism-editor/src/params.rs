@@ -278,56 +278,29 @@ pub(crate) fn current_bool(s: &State, id: InstanceId, path: &ParamPath) -> bool 
         .unwrap_or(false)
 }
 
-pub(crate) fn refit_constrained_geometry(eng: &Engine, rec: &mut EditRecord) {
-    let Some(def) = eng.registry().tool(&ToolId::new(BuiltinGeometry::TOOL_ID)) else {
-        return;
-    };
-    let Some(geometry) = BuiltinGeometry::of(def) else {
-        return;
-    };
+pub(crate) fn follow_a_changed_context(eng: &Engine, rec: &mut EditRecord) {
     let mut ids = Vec::new();
     walk_entries(&rec.stack, |n, _| {
         if let Node::Instance(i, Role::Tool) = n
             && i.enabled
-            && i.tool == def.id
-            && geometry.constrain(&i.params)
+            && eng.registry().tool(&i.tool).is_some_and(|def| def.callbacks.defines(Hook::OnCtxChange))
         {
             ids.push(i.id());
         }
         ControlFlow::<()>::Continue(())
     });
     for id in ids {
-        let manual = rec.find(id).and_then(|i| {
-            i.params
-                .at_as::<bool>(param_path!("geometry.scale_manual"))
-                .filter(|m| *m)
-                .and_then(|_| i.params.at_as::<f32>(param_path!("geometry.scale")))
-        });
-        let _ = eng.set_param(
-            rec,
-            id,
-            param_path!("geometry.constrain"),
-            ParamValue::Bool(true),
-        );
-        let write = |i: &mut Instance, path: &ParamPath, v: ParamValue| {
-            let _ = def.params.write_computed_value(&mut i.params, path, v);
-        };
-        if let Ok(ctx) = eng.tool_ctx(rec, id)
-            && let Some(i) = rec.find_mut(id)
-            && !geometry.can_constrain(&i.params, &ctx)
-        {
-            write(i, param_path!("geometry.constrain"), ParamValue::Bool(false));
+        let Ok(ctx) = eng.tool_ctx(rec, id) else {
             continue;
-        }
-        let refit = rec
-            .find(id)
-            .and_then(|i| i.params.at_as::<f32>(param_path!("geometry.scale")));
-        if let (Some(scale), Some(refit)) = (manual, refit)
-            && refit < scale
-            && let Some(i) = rec.find_mut(id)
-        {
-            write(i, param_path!("geometry.scale"), ParamValue::Float(scale));
-            write(i, param_path!("geometry.scale_manual"), ParamValue::Bool(true));
+        };
+        let Some(i) = rec.find_mut(id) else {
+            continue;
+        };
+        let Some(def) = eng.registry().tool(&i.tool) else {
+            continue;
+        };
+        if let HookOutcome::Value(followed) = def.on_ctx_change(&i.params, &ctx) {
+            i.params = followed;
         }
     }
 }

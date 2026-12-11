@@ -2373,7 +2373,7 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
             .and_then(|rec| {
                 rec.stack.iter().find_map(|e| match e {
                     prism_core::edit::StackEntry::Tool(i) if i.id() == id => {
-                        Some(crate::instance_guides(i).len())
+                        Some(crate::instance_guides(&rt.state, i).len())
                     }
                     _ => None,
                 })

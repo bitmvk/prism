@@ -94,7 +94,7 @@ impl Ctl<'_> {
     pub(crate) fn guided_row(&self, inst: &Instance) -> El {
         let id = self.id;
         let t = tok::theme(true);
-        let guides = instance_guides(inst);
+        let guides = instance_guides(self.state, inst);
         let shown = guides.iter().filter(|g| g.enabled).count();
         let detail = match (guides.len(), shown) {
             (0, _) => "Draw lines that should be straight".to_string(),
@@ -163,7 +163,7 @@ impl Ctl<'_> {
                 })
                 .collect();
             let mut out = self.children(Some(&ParamPath::key(&tab.key)), items);
-            if tab.key == "geometry" {
+            if def.line_guides().is_some_and(|g| g.lines.top_key() == tab.key) {
                 out.insert(0, self.guided_row(inst));
             }
             return out;
@@ -269,14 +269,11 @@ impl Ctl<'_> {
                 panel_room(self.state),
             ));
         }
-        let crop_aspect_pair = if self.state.builtin_geometry(self.id).is_some()
-            && parent.is_some_and(|p| p == param_path!("crop"))
-        {
-            known_options_named(&items, "aspect", prism_tools::CropAspect::from_key)
-                .zip(known_options_named(&items, "orientation", prism_tools::CropOrientation::from_key))
-        } else {
-            None
-        };
+        let crop_aspect_pair = self
+            .state
+            .cropping_tool(self.id)
+            .and_then(|def| def.crop_controls())
+            .and_then(|c| known_options_at(&items, &c.aspect).zip(known_options_at(&items, &c.orientation)));
         for (label, kind, value, path) in items {
             if wheels.len() >= 2 && matches!(kind, ParamKind::Wheel { .. }) {
                 continue;
@@ -285,11 +282,11 @@ impl Ctl<'_> {
                 continue;
             }
             if let Some((aspects, orientations)) = &crop_aspect_pair {
-                if names(&path, "aspect") {
+                if path == aspects.path {
                     out.push(widgets::aspect_picker(self.state, self.id, aspects, orientations));
                     continue;
                 }
-                if names(&path, "orientation") {
+                if path == orientations.path {
                     continue;
                 }
             }
@@ -348,8 +345,7 @@ impl Ctl<'_> {
                 self.fit,
             ),
             (K::Bool { .. }, V::Bool(b)) => {
-                if path == constrain_path()
-                    && let Some(toggle) = constrain_toggle(self.state, id, label)
+                if let Some(toggle) = fill_toggle(self.state, id, &path, label)
                 {
                     toggle
                 } else {
@@ -773,7 +769,7 @@ pub(crate) fn tool_panel(
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return PanelParts::body(col());
     };
-    if s.guided_open == Some(id) && active_tab(s, id, def).is_some_and(|t| t.key == "geometry") {
+    if s.guided_open == Some(id) && guides_tab_open(s, id, def) {
         return guided_panel(s, inst);
     }
     let ctl = Ctl {
@@ -816,43 +812,39 @@ pub(crate) fn tool_panel(
     PanelParts::new(instance_header(s, def, inst), c.children(packed_tail(s)))
 }
 
-fn names(path: &ParamPath, key: &str) -> bool {
-    matches!(path.segments().last(), Some(PathSeg::Key(k)) if k == key)
-}
-
-fn known_options_named<T: Copy>(
+fn known_options_at(
     items: &[(String, ParamKind, ParamValue, ParamPath)],
-    key: &str,
-    from_key: impl Fn(&str) -> Option<T>,
-) -> Option<widgets::KnownOptions<T>> {
+    at: &ParamPath,
+) -> Option<widgets::KnownOptions> {
     items.iter().find_map(|(_, kind, value, path)| match (kind, value) {
-        (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) if names(path, key) => {
-            widgets::KnownOptions::parse(path, options, chosen, &from_key)
-        }
+        (ParamKind::Enum { options, .. }, ParamValue::Enum(chosen)) if path == at => Some(widgets::KnownOptions {
+            path: path.clone(),
+            options: options.clone(),
+            chosen: chosen.clone(),
+        }),
         _ => None,
     })
 }
 
-pub(crate) fn constrain_path() -> ParamPath {
-    param_path!("geometry.constrain").clone()
+pub(crate) fn fill_path(s: &State, id: InstanceId) -> Option<ParamPath> {
+    s.cropping_tool(id)?.crop_controls()?.fill.clone()
 }
 
-pub(crate) fn constrain_toggle(s: &State, id: InstanceId, label: &str) -> Option<El> {
+pub(crate) fn fill_toggle(s: &State, id: InstanceId, path: &ParamPath, label: &str) -> Option<El> {
+    (fill_path(s, id).as_ref() == Some(path)).then_some(())?;
     let inst = s.find_instance(id)?;
-    let geometry = s.builtin_geometry(id)?;
-    let p = &inst.params;
-    let on = geometry.constrain(p);
-    let cannot_cover = !on
-        && s.engine
-            .as_ref()
-            .zip(s.rec.as_ref())
-            .and_then(|(eng, rec)| {
-                let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
-                Some(!geometry.can_constrain(p, &ctx))
-            })
-            .unwrap_or(false);
-    let hint = cannot_cover.then_some("Can't fill the crop at these settings");
-    Some(widgets::toggle(id, &constrain_path(), label, on, cannot_cover, hint))
+    let def = s.cropping_tool(id)?;
+    let on = inst.params.at_as::<bool>(path).unwrap_or(false);
+    let blocked = s
+        .engine
+        .as_ref()
+        .zip(s.rec.as_ref())
+        .and_then(|(eng, rec)| {
+            let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+            s.hook_value(def, def.callbacks.fill_blocked(&inst.params, &ctx))
+        })
+        .flatten();
+    Some(widgets::toggle(id, path, label, on, blocked.is_some(), blocked.as_deref()))
 }
 
 pub(crate) fn wheel_group(kinds: &[&ParamKind]) -> bool {
@@ -913,7 +905,7 @@ pub(crate) fn all_shown_fields_are_floats(fields: &[ParamSpec]) -> bool {
 
 pub(crate) fn kind_has_band_group(kind: &ParamKind) -> bool {
     match kind {
-        ParamKind::List { item, default_len } => {
+        ParamKind::List { item, default_len, .. } => {
             *default_len >= 2
                 && matches!(item.as_ref(), ParamKind::Struct { fields } if all_shown_fields_are_floats(fields))
         }

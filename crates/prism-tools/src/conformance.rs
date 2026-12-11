@@ -13,13 +13,6 @@ fn option_key<T: Copy>(rng: &mut Rng, all: &[T], key: impl Fn(T) -> &'static str
     ParamValue::Enum(key(all[rng.below(all.len())]).into())
 }
 
-fn saved_option<T: Copy>(all: &[T], key: impl Fn(T) -> &'static str, index: usize) -> ParamValue {
-    match all.get(index) {
-        Some(&option) => ParamValue::Enum(key(option).into()),
-        None => ParamValue::UnresolvedEnumIndex(index as u32),
-    }
-}
-
 #[track_caller]
 fn ok<T: std::fmt::Debug>(outcome: HookOutcome<T>) -> T {
     match outcome {
@@ -580,7 +573,6 @@ fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32
     assert!(picked > 5000 && refused > 1000, "{picked} {refused}");
 }
 
-const GEOMETRY_INPUT_FRAMES_PT: [[f32; 2]; 4] = [[1.0, 2.0 / 3.0], [2.0 / 3.0, 1.0], [1.0, 1.0], [1.0, 0.5625]];
 
 fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<ParamValue>) {
     let Some(ParamValue::Struct(m)) = p.value_mut(group) else {
@@ -595,270 +587,6 @@ fn guide(start: Pt, end: Pt, enabled: Option<bool>) -> ParamValue {
         m.insert("enabled".into(), ParamValue::Bool(e));
     }
     ParamValue::Struct(m)
-}
-
-fn geometry_params(rng: &mut Rng, def: &ToolDef, frame: [f32; 2]) -> Params {
-    let mut p = def.default_params();
-    if !rng.chance(4) {
-        let edges = [-0.1, 0.0, 1e-5, frame[0].min(frame[1]), 100.0];
-        let (a, b) = (rng.uniform_or_edge(-0.1, frame[0] + 0.1, &edges), rng.uniform_or_edge(-0.1, frame[0] + 0.1, &edges));
-        let (c, d) = (rng.uniform_or_edge(-0.1, frame[1] + 0.1, &edges), rng.uniform_or_edge(-0.1, frame[1] + 0.1, &edges));
-        set_field(&mut p, "crop", "rect", Rect::new(Pt::new(a.min(b), c.min(d)), Pt::new(a.max(b), c.max(d))));
-    }
-    set_field(&mut p, "crop", "aspect", option_key(rng, crate::CropAspect::ALL, crate::CropAspect::key));
-    set_field(&mut p, "crop", "orientation", option_key(rng, crate::CropOrientation::ALL, crate::CropOrientation::key));
-    set_field(&mut p, "crop", "rotate90", option_key(rng, crate::RightAngleTurn::ALL, crate::RightAngleTurn::key));
-    set_field(&mut p, "crop", "flip_h", rng.chance(3));
-    set_field(&mut p, "crop", "flip_v", rng.chance(3));
-    let mut slider = |rng: &mut Rng, key: &str, lo: f32, hi: f32| {
-        if !rng.chance(2) {
-            set_field(&mut p, "geometry", key, rng.uniform_or_edge(lo, hi, &[lo, hi, lo + 1e-3, hi - 0.5]));
-        }
-    };
-    for key in ["distortion", "vertical", "horizontal", "aspect", "offset_x", "offset_y"] {
-        slider(rng, key, -100.0, 100.0);
-    }
-    slider(rng, "rotate", -45.0, 45.0);
-    slider(rng, "scale", 50.0, 400.0);
-    for key in ["guide_vertical", "guide_horizontal", "guide_rotate"] {
-        if rng.chance(4) {
-            slider(rng, key, -20.0, 20.0);
-        }
-    }
-    let straighten = p.at_as::<f32>(param_path!("geometry.rotate")).unwrap();
-    set_field(&mut p, "crop", "straighten", straighten);
-    set_field(&mut p, "geometry", "constrain", !rng.chance(4));
-    set_field(&mut p, "geometry", "scale_manual", rng.chance(4));
-    if rng.chance(3) {
-        let guides = (0..1 + rng.below(5))
-            .map(|_| {
-                let (a, b) = (rng.pt(0.0, frame[0].min(frame[1])), rng.pt(0.0, frame[0].min(frame[1])));
-                guide(a, b, Some(!rng.chance(3)))
-            })
-            .collect();
-        set_field(&mut p, "geometry", "guides", ParamValue::List(guides));
-    }
-    p
-}
-
-fn geometry_ctx(rng: &mut Rng, frame: [f32; 2]) -> Ctx {
-    let mut c = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(frame[0], frame[1]));
-    if rng.chance(2) {
-        c.lens = Some(std::sync::Arc::new(prism_core::io::LensInfo {
-            focal_length: (!rng.chance(4)).then(|| rng.uniform_or_edge(8.0, 600.0, &[24.0, 50.0, 0.0, f32::NAN])),
-            crop_factor: Some(rng.uniform_or_edge(0.5, 7.0, &[1.0, 1.5, 0.0])),
-            ..Default::default()
-        }));
-    }
-    if rng.chance(4) {
-        let k = rng.uniform(-0.06, 0.06);
-        let n = 2 + rng.below(30);
-        let plane: Vec<f32> = (0..n).map(|i| 1.0 + k * (i as f32 / (n - 1) as f32).powi(2)).collect();
-        let centre = [rng.uniform(0.4, 0.6), rng.uniform(0.4, 0.6)];
-        c.lens_warp = Some(std::sync::Arc::new(prism_core::io::LensWarp::for_tests(
-            centre,
-            [plane.clone(), plane.clone(), plane],
-        )));
-    }
-    c
-}
-
-fn sin_cos_correctly_rounded(degrees: f32) -> bool {
-    let a = degrees.to_radians();
-    a.sin() == (a as f64).sin() as f32 && a.cos() == (a as f64).cos() as f32
-}
-
-fn geometry_transcendentals_correctly_rounded(p: &Params) -> bool {
-    let g = crate::GeomParams::from_params(p);
-    let x = g.aspect / 200.0;
-    sin_cos_correctly_rounded(g.total_vertical() / 100.0 * 22.0)
-        && sin_cos_correctly_rounded(g.total_horizontal() / 100.0 * 22.0)
-        && sin_cos_correctly_rounded(g.total_rotate())
-        && sin_cos_correctly_rounded(-g.total_rotate())
-        && x.exp2() == (x as f64).exp2() as f32
-}
-
-#[test]
-fn geometry_maps() {
-    let def = tool("builtin.geometry");
-    let cb = &def.callbacks;
-    let inverse = |p: &Params, c: &Ctx, at: Pt| ok(cb.inverse(p, c, at));
-    let forward = |p: &Params, c: &Ctx, at: Pt| ok(cb.forward(p, c, at));
-    let bounds = |p: &Params, c: &Ctx, frame: Rect| ok(cb.bounds(p, c, frame));
-    let rust_bounds = |p: &Params, frame: Rect| {
-        let g = crate::GeomParams::from_params(p);
-        crate::effective_crop(&g, g.pre_crop_frame([frame.width(), frame.height()]))
-    };
-    let mut rng = Rng(20);
-    let mut inexact = 0;
-    for i in 0..4000 {
-        let frame = GEOMETRY_INPUT_FRAMES_PT[i % GEOMETRY_INPUT_FRAMES_PT.len()];
-        let p = geometry_params(&mut rng, &def, frame);
-        let c = geometry_ctx(&mut rng, frame);
-        let exact = geometry_transcendentals_correctly_rounded(&p);
-        inexact += usize::from(!exact);
-        let check = |a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug| if exact { format!("{a:?}") == format!("{b:?}") } else { close(a, b) };
-        let out = bounds(&p, &c, c.frame);
-        assert!(bit_identical(&out, &rust_bounds(&p, c.frame)), "bounds of {p:?}");
-        let mut points = vec![Pt::new(0.0, 0.0), Pt::new(out.width(), out.height()), Pt::new(out.width() * 0.5, 0.0)];
-        points.extend((0..8).map(|_| rng.pt(-0.2, 1.2)));
-        for at in points {
-            let (a, b) = (inverse(&p, &c, at), rust::geometry_inverse(&p, &c, at));
-            assert!(check(&a, &b), "inverse {at:?} of {p:?} with {:?}: {a:?} vs {b:?}", c.lens);
-            let (a, b) = (forward(&p, &c, at), rust::geometry_forward(&p, &c, at));
-            assert!(check(&a, &b), "forward {at:?} of {p:?} with {:?}: {a:?} vs {b:?}", c.lens);
-        }
-    }
-    println!("geometry maps: {inexact} of 4000 params compared loosely");
-    assert!(inexact < 4000 / 4, "{inexact}");
-}
-
-#[test]
-fn geometry_handles_and_drag() {
-    let def = tool("builtin.geometry");
-    let handles = |p: &Params, c: &Ctx| ok(def.callbacks.handles(p, c));
-    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(def.drag(p, c, id, at));
-    let mut rng = Rng(21);
-    for i in 0..3000 {
-        let frame = GEOMETRY_INPUT_FRAMES_PT[i % GEOMETRY_INPUT_FRAMES_PT.len()];
-        let p = geometry_params(&mut rng, &def, frame);
-        let c = geometry_ctx(&mut rng, frame);
-        let rust_handles = rust::geometry_handles(&p, &c);
-        let a = handles(&p, &c);
-        assert!(bit_identical(&a, &rust_handles), "{p:?}: {a:?} vs {rust_handles:?}");
-        for id in ["rect", "tl", "tr", "br", "bl", "nothing"] {
-            let centre = a[0].at;
-            for at in [rng.pt(-0.3, 1.3), centre, Pt::new(centre.x + 1e-6, centre.y), rng.pt(0.0, 0.01)] {
-                let (mut x, mut y) = (p.clone(), p.clone());
-                drag(&mut x, &c, id, at);
-                rust::geometry_drag(&mut y, &c, id, at);
-                assert!(bit_identical(&x, &y), "drag {id} to {at:?} on {p:?}: {x:?} vs {y:?}");
-            }
-        }
-    }
-}
-
-fn guided_upright_squared_residuals(p: &Params, c: &Ctx) -> f64 {
-    let mut g = crate::GeomParams::new(p, c);
-    (g.vertical, g.horizontal, g.rotate) = (0.0, 0.0, 0.0);
-    let frame = [c.frame.width(), c.frame.height()];
-    (rust::guides_from(p).iter())
-        .map(|guide| rust::guide_residual(&g, frame, guide, rust::guide_axis(guide)).powi(2))
-        .sum()
-}
-
-#[test]
-fn geometry_on_change() {
-    let def = tool("builtin.geometry");
-    let lua = luau_on_change(&def);
-    let paths = [
-        "crop", "geometry", "crop.straighten", "geometry.rotate", "crop.rotate90", "crop.flip_h", "crop.flip_v",
-        "crop.rect", "crop.aspect", "geometry.guides", "geometry.distortion", "geometry.constrain", "geometry.scale",
-        "geometry.vertical", "geometry.horizontal", "geometry.aspect", "geometry.offset_x", "geometry.offset_y",
-        "geometry.guides.0", "nothing",
-    ]
-    .map(|dotted| prism_core::ParamPath::parse(dotted).unwrap());
-    let mut rng = Rng(22);
-    let (mut inexact, mut loose, n) = (0, 0, 3000);
-    for i in 0..n {
-        let frame = GEOMETRY_INPUT_FRAMES_PT[i % GEOMETRY_INPUT_FRAMES_PT.len()];
-        let p = geometry_params(&mut rng, &def, frame);
-        let c = geometry_ctx(&mut rng, frame);
-        let path = &paths[rng.below(paths.len())];
-        let (mut a, mut b) = (p.clone(), p.clone());
-        lua(&mut a, &c, path);
-        rust::geometry_on_change(&mut b, &c, path);
-        let solves = (path == param_path!("geometry.guides") || path == param_path!("geometry.distortion")) && !rust::guides_from(&p).is_empty();
-        let exact = geometry_transcendentals_correctly_rounded(&p) && geometry_transcendentals_correctly_rounded(&b) && !solves;
-        inexact += usize::from(!exact);
-        let ok = if exact {
-            bit_identical(&a, &b)
-        } else if solves && !close(&a, &b) {
-            loose += 1;
-            close_relative(&a, &b, 1e-2) || {
-                let (ca, cb) = (guided_upright_squared_residuals(&a, &c), guided_upright_squared_residuals(&b, &c));
-                (ca - cb).abs() <= 1e-9 + 1e-3 * cb
-            }
-        } else {
-            close(&a, &b)
-        };
-        assert!(
-            ok,
-            "{path} on {p:?} with {:?} {:?}, guide costs {} vs {}:\n{a:?}\nvs\n{b:?}",
-            c.lens,
-            c.lens_warp.is_some(),
-            guided_upright_squared_residuals(&a, &c),
-            guided_upright_squared_residuals(&b, &c),
-        );
-    }
-    println!("geometry on_change: {inexact} of {n} compared closely, {loose} solves of them by 1e-2 or their cost");
-}
-
-#[test]
-fn geometry_migrate() {
-    let def = tool("builtin.geometry");
-    let mut rng = Rng(23);
-    let group = |fields: Vec<(&str, ParamValue)>| {
-        ParamValue::Struct(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
-    };
-    for i in 0..1500 {
-        let mut crop = vec![
-            ("rect", ParamValue::Rect(Rect::new(rng.pt(0.0, 0.3), rng.pt(0.4, 0.66)))),
-            ("aspect", saved_option(crate::CropAspect::ALL, crate::CropAspect::key, rng.below(10))),
-            ("portrait", ParamValue::Bool(rng.chance(2))),
-        ];
-        let mut rotate = vec![
-            ("straighten", ParamValue::Float(rng.uniform_or_edge(-45.0, 45.0, &[0.0, 45.0]))),
-            ("rotate90", saved_option(crate::RightAngleTurn::ALL, crate::RightAngleTurn::key, rng.below(6))),
-            ("flip_h", ParamValue::Bool(rng.chance(2))),
-            ("flip_v", ParamValue::Bool(rng.chance(2))),
-        ];
-        let mut perspective: Vec<(&str, ParamValue)> = ["vertical", "horizontal", "rotate", "aspect", "offset_x", "offset_y"]
-            .into_iter()
-            .map(|k| (k, ParamValue::Float(rng.uniform_or_edge(-100.0, 100.0, &[0.0]))))
-            .collect();
-        perspective.push(("scale", ParamValue::Float(rng.uniform_or_edge(10.0, 600.0, &[100.0, 50.0, 400.0]))));
-        for list in [&mut crop, &mut rotate, &mut perspective] {
-            list.retain(|_| !rng.chance(6));
-        }
-        let mut v1 = Params::default();
-        for (key, fields) in [("crop", crop), ("rotate", rotate), ("perspective", perspective)] {
-            if i % 13 != 0 || key != "rotate" {
-                v1.set(key, group(fields));
-            }
-        }
-        migrate_both(&def, &rust::migrate_geometry, 1, &v1);
-
-        let frame = GEOMETRY_INPUT_FRAMES_PT[i % GEOMETRY_INPUT_FRAMES_PT.len()];
-        let current = geometry_params(&mut rng, &def, frame);
-        migrate_both(&def, &rust::migrate_geometry, 6, &current);
-        let mut p = current;
-        if let Some(ParamValue::Struct(g)) = p.value_mut("geometry")
-            && rng.chance(2)
-        {
-            g.remove("constrain");
-        }
-        for from in 2..=5 {
-            let mut p = p.clone();
-            if let Some(ParamValue::Struct(g)) = p.value_mut("geometry")
-                && let Some(ParamValue::List(guides)) = g.get_mut("guides")
-                && from < 5
-            {
-                for v in guides {
-                    if let ParamValue::Struct(m) = v {
-                        m.remove("enabled");
-                    }
-                }
-            }
-            if let Some(ParamValue::Struct(c)) = p.value_mut("crop")
-                && from == 2
-                && rng.chance(2)
-            {
-                c.insert("constrain".into(), ParamValue::Bool(rng.chance(2)));
-            }
-            migrate_both(&def, &rust::migrate_geometry, from, &p);
-        }
-    }
 }
 
 fn vignetted(rng: &mut Rng, w: u32, h: u32, k: [f32; 3]) -> CpuImage {
@@ -1249,16 +977,11 @@ fn timings() {
     }
     set_field(&mut p, "crop", "rect", Rect::new(Pt::new(0.1, 0.1), Pt::new(0.8, 0.6)));
     let at = Pt::new(0.3, 0.4);
-    show(
-        "geometry inverse, per point",
-        per_call(20_000, || { std::hint::black_box(rust::geometry_inverse(&p, &c, at)); }),
-        per_call(20_000, || { std::hint::black_box(inverse(&p, &c, at)); }),
-    );
-    show(
-        "geometry forward, per point",
-        per_call(20_000, || { std::hint::black_box(rust::geometry_forward(&p, &c, at)); }),
-        per_call(20_000, || { std::hint::black_box(forward(&p, &c, at)); }),
-    );
+    let luau_only = |what: &str, lua: std::time::Duration| {
+        println!("{what:<34} luau {lua:>10.2?}");
+    };
+    luau_only("geometry inverse, per point", per_call(20_000, || { std::hint::black_box(inverse(&p, &c, at)); }));
+    luau_only("geometry forward, per point", per_call(20_000, || { std::hint::black_box(forward(&p, &c, at)); }));
     let region_samples: Vec<Pt> = (0..36).map(|k| Pt::new(0.1 + 0.02 * k as f32, 0.2 + 0.01 * k as f32)).collect();
     let mut other = p.clone();
     set_field(&mut other, "geometry", "vertical", 21.0f32);
@@ -1268,39 +991,24 @@ fn timings() {
         call += 1;
         alternating[call % 2]
     };
-    show(
+    luau_only(
         "geometry inverse, 36 region samples, params changing every call",
-        per_call(2_000, || {
-            let q = next_params();
-            for &at in &region_samples {
-                std::hint::black_box(rust::geometry_inverse(q, &c, at));
-            }
-        }),
         per_call(2_000, || {
             std::hint::black_box(ok(cb.inverse_each(next_params(), &c, &region_samples)));
         }),
     );
     let mut i = 0u32;
-    let (mut q, mut r) = (p.clone(), p.clone());
-    let t_rust = per_call(20_000, || {
-        i += 1;
-        drop(std::hint::black_box(rust::geometry_handles(&q, &c)));
-        rust::geometry_drag(&mut q, &c, "br", Pt::new(0.7 + (i % 100) as f32 * 0.001, 0.55));
-    });
+    let mut r = p.clone();
     let t_lua = per_call(20_000, || {
         i += 1;
         drop(std::hint::black_box(handles(&r, &c)));
         drag(&mut r, &c, "br", Pt::new(0.7 + (i % 100) as f32 * 0.001, 0.55));
     });
-    show("geometry crop drag (handles + drag)", t_rust, t_lua);
+    luau_only("geometry crop drag (handles + drag)", t_lua);
     let on_change = luau_on_change(&geometry);
     let path = param_path!("geometry.vertical").clone();
-    let (mut q, mut r) = (p.clone(), p.clone());
-    show(
-        "geometry on_change (Constrain fit)",
-        per_call(200, || rust::geometry_on_change(&mut q, &c, &path)),
-        per_call(200, || on_change(&mut r, &c, &path)),
-    );
+    let mut r = p.clone();
+    luau_only("geometry on_change (Constrain fit)", per_call(200, || on_change(&mut r, &c, &path)));
 
     let mut p = geometry.default_params();
     set_field(&mut p, "geometry", "distortion", 72.43039f32);
@@ -1311,11 +1019,7 @@ fn timings() {
     set_field(&mut p, "geometry", "guides", ParamValue::List(guides.to_vec()));
     let square = Ctx::new(0.25, Size::new(4000, 4000), Rect::from_size(1.0, 1.0));
     let path = param_path!("geometry.guides").clone();
-    show(
-        "geometry on_change (guide solve, worst)",
-        per_call(20, || rust::geometry_on_change(&mut p.clone(), &square, &path)),
-        per_call(20, || on_change(&mut p.clone(), &square, &path)),
-    );
+    luau_only("geometry on_change (guide solve, worst)", per_call(20, || on_change(&mut p.clone(), &square, &path)));
 
     let vignette = tool("builtin.raw.vignette");
     let fp = vignette.callbacks.frame_probe().unwrap().clone();

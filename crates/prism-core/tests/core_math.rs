@@ -198,6 +198,7 @@ fn curves_and_params() {
             unit: prism_core::params::ParamUnit::Plain,
         }),
         default_len: 3,
+        max_len: None,
     };
     assert_eq!(
         k.default_value(),

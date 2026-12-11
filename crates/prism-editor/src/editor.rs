@@ -59,11 +59,14 @@ pub fn tool_panel(s: &State, id: InstanceId, width: f32, scale: f32) -> Option<P
 
 pub fn geometry_panel(s: &State, width: f32, scale: f32) -> Option<Panel> {
     let id = open_instance(s)?;
-    (s.find_instance(id)?.tool.0 == GEOMETRY).then_some(())?;
+    s.cropping_tool(id)?;
     tool_panel(s, id, width, scale)
 }
 
-pub const GEOMETRY: &str = prism_tools::BuiltinGeometry::TOOL_ID;
+pub fn cropping_tool_id(s: &State) -> Option<ToolId> {
+    let eng = s.engine.as_ref()?;
+    eng.registry().tools().find(|t| t.crop_controls().is_some()).map(|t| t.id.clone())
+}
 
 pub fn stack_panel(s: &State) -> Option<Panel> {
     let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);

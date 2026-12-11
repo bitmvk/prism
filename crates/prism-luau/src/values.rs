@@ -6,12 +6,12 @@ use prism_core::params::{
 };
 use crate::LensProfileFor;
 use crate::host_types::{
-    AS_SHOT, CTX, CtxOnDemand, GAIN_GRID, GRADIENT_STOP, HANDLE, LENGTH, LENS, LENS_PROFILE, LENS_WARP, LENS_WARP_PARTS, RECT,
+    AS_SHOT, CTX, CtxOnDemand, FRAMING, GAIN_GRID, GRADIENT_STOP, HANDLE, LENGTH, LENS, LENS_PROFILE, LENS_WARP, LENS_WARP_PARTS, RECT,
     SHADING, SHAPE, SHAPE_POINT, STROKE, STROKE_EVENT, STROKE_POINT,
 };
 use prism_core::host::LensProfile;
 use prism_core::io::{GainMap, LensInfo, LensWarp};
-use prism_core::tool::{Ctx, Handle, HandleShape, Length, LensWarpParts, Phase, Picked, ProbeValue, StrokeEvent};
+use prism_core::tool::{Ctx, Framing, Handle, HandleShape, Length, LensWarpParts, Phase, Picked, ProbeValue, StrokeEvent};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -921,6 +921,29 @@ pub(crate) fn handles_from_lua(v: &Value) -> Conv<Vec<Handle>> {
             })
         })
         .collect()
+}
+
+pub(crate) fn framings_from_lua(v: &Value) -> Conv<std::collections::HashMap<String, Framing>> {
+    let Value::Table(t) = v else {
+        return Err(format!("framings: expected a table of option keys to framings, got {}", type_of(v)));
+    };
+    let mut out = std::collections::HashMap::new();
+    for pair in t.clone().pairs::<Value, Value>() {
+        let (key, framing) = pair.map_err(|e| e.to_string())?;
+        let key = string(&key, "framings")?;
+        let path = format!("framings.{key}");
+        let [width_over_height, landscape] = fields(&framing, FRAMING.keys(), &path)?;
+        let width_over_height = match width_over_height {
+            Value::Nil => None,
+            r => Some(num(&r, &format!("{path}.width_over_height"))? as f32).filter(|r| r.is_finite() && *r > 0.0),
+        };
+        let landscape = match landscape {
+            Value::Boolean(b) => b,
+            v => return Err(format!("{path}.landscape: expected a boolean, got {}", type_of(&v))),
+        };
+        out.insert(key, Framing { width_over_height, landscape });
+    }
+    Ok(out)
 }
 
 fn shape_from_lua(v: &Value, path: &str) -> Conv<HandleShape> {

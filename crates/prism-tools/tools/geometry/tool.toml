@@ -15,6 +15,15 @@ type = "geometry"
 wgsl = "inverse.wgsl"
 frame = "changes"
 
+[kind.crop]
+rect = "crop.rect"
+aspect = "crop.aspect"
+orientation = "crop.orientation"
+fill = "geometry.constrain"
+
+[kind.guides]
+lines = "geometry.guides"
+
 [[params]]
 key = "crop"
 label = "Crop & Rotate"
@@ -113,7 +122,7 @@ kind = { bool = { default = false } }
 key = "guides"
 label = "Guides"
 hidden = true
-kind = { list = { default_len = 0, item = { struct = { fields = [
+kind = { list = { default_len = 0, max_len = 4, item = { struct = { fields = [
     { key = "start", label = "Start", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "long_edge_fraction" } } },
     { key = "end", label = "End", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "long_edge_fraction" } } },
     { key = "enabled", label = "Enabled", kind = { bool = { default = true } } },

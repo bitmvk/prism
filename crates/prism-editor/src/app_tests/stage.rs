@@ -307,7 +307,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     let eng = rt.state.engine.clone().unwrap();
     let mut uncropped = rt.state.rec.clone().unwrap();
     uncropped.find_mut(id).unwrap().params =
-        rt.state.builtin_geometry(id).unwrap().uncropped(&rt.state.find_instance(id).unwrap().params).unwrap();
+        rt.state.cropping_tool(id).unwrap().uncropped(&rt.state.find_instance(id).unwrap().params).defined().unwrap().unwrap();
     let want_frame = eng
         .render_size(&uncropped, RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
@@ -2856,7 +2856,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
         "the view's box frames the edit's picture"
     );
     let constrain = |rt: &Runtime<State>| {
-        rt.state.builtin_geometry(id).unwrap().constrain(&rt.state.find_instance(id).unwrap().params)
+        rt.state.find_instance(id).unwrap().params.at_as::<bool>(param_path!("geometry.constrain")).unwrap()
     };
     let (x, y) = rt.find("preview").expect("preview");
     rt.frame(1.0);
