@@ -110,3 +110,36 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     choose(&mut rec, param_path!("temperature"), ParamValue::Float(as_shot_temperature));
     assert_eq!(mode(&rec).as_str(), "as_shot", "white balance settles back to as-shot");
 }
+
+#[test]
+fn choices_land_together_or_not_at_all() {
+    let float = |key: &str| ParamSpec {
+        key: key.into(),
+        label: key.into(),
+        kind: ParamKind::Float { default: 0.0, min: 0.0, max: 1.0, unit: Default::default() },
+        hidden: false,
+        gesture: true,
+    };
+    let mut def = test_tool("t.pair", vec![float("a"), float("b")]);
+    def.luau = Some(prism_core::tool::LuauScript {
+        api: 1,
+        needs: Vec::new(),
+        source: "return { on_change = function(p, ctx, path)\n\
+                   if path == 'b' then error('b is refused') end\n\
+                   return { b = p.a / 2 }\n\
+                 end }"
+            .into(),
+    });
+    prism_tools::luau::attach(&mut def, &prism_tools::luau::Host::without_capabilities()).unwrap();
+    let ctx = prism_core::tool::Ctx::new(1.0, prism_core::geom::Size::new(10, 10), Default::default());
+    let mut params = def.default_params();
+    let both = [
+        (prism_core::ParamPath::key("a"), ParamValue::Float(0.5)),
+        (prism_core::ParamPath::key("b"), ParamValue::Float(0.75)),
+    ];
+    let refused = crate::params::apply_choices(&def, &mut params, &both, Some(&ctx));
+    assert!(refused.is_err(), "the second choice is refused");
+    assert_eq!(params, def.default_params(), "so the first, though accepted, does not land");
+    crate::params::apply_choices(&def, &mut params, &both[..1], Some(&ctx)).unwrap();
+    assert_eq!((params.at_as::<f32>(param_path!("a")), params.at_as::<f32>(param_path!("b"))), (Some(0.5), Some(0.25)));
+}

@@ -122,10 +122,28 @@ pub(crate) fn write_param(
     quality: Quality,
     edit: impl FnOnce(&mut ParamValue),
 ) {
-    if let Some(p) = s.guides_pending.take() {
-        pending_guides::apply(s, p.instance, &p.guides);
+    commit_pending_guides(s);
+    let (Some(eng), Some(inst)) = (s.engine.clone(), s.find_instance(id)) else {
+        return;
+    };
+    let Some(def) = eng.registry().tool(&inst.tool) else {
+        return;
+    };
+    let Some(current) = inst.params.at(schema) else {
+        return;
+    };
+    let mut value = current.clone();
+    edit(&mut value);
+    let is_pending = s.pending.as_ref().is_some_and(|p| p.id() == id);
+    let unchanged = *current == value;
+    if def.check_param(schema, &value).is_err() || (unchanged && (is_pending || quality == Quality::Interactive)) {
+        return;
     }
-    let schema = schema.clone();
+    choose(s, id, vec![(schema.clone(), value)], quality);
+}
+
+pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, ParamValue)>, quality: Quality) {
+    commit_pending_guides(s);
     let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
         return;
     };
@@ -135,16 +153,7 @@ pub(crate) fn write_param(
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return;
     };
-    let Some(current) = inst.params.at(&schema) else {
-        return;
-    };
-    let mut value = current.clone();
-    edit(&mut value);
     let is_pending = s.pending.as_ref().is_some_and(|p| p.id() == id);
-    let unchanged = *current == value;
-    if def.check_param(&schema, &value).is_err() || (unchanged && (is_pending || quality == Quality::Interactive)) {
-        return;
-    }
     let place = is_pending.then(|| place(s));
     let ctx = match def.callbacks.defines(Hook::OnChange) {
         true => s.tool_ctx_cached(&eng, rec, inst, place),
@@ -154,7 +163,7 @@ pub(crate) fn write_param(
         let Some(mut pending) = s.pending.take() else {
             return;
         };
-        if let Err(refused) = apply_choice(def, &mut pending.params, &schema, value, ctx.as_ref()) {
+        if let Err(refused) = apply_choices(def, &mut pending.params, &choices, ctx.as_ref()) {
             s.pending = Some(pending);
             return report_refused_choice(s, def, &refused);
         }
@@ -166,11 +175,17 @@ pub(crate) fn write_param(
     let mut chosen = Ok(());
     s.edit(quality, |rec| {
         if let Some(inst) = rec.find_mut(id) {
-            chosen = apply_choice(def, &mut inst.params, &schema, value, ctx.as_ref());
+            chosen = apply_choices(def, &mut inst.params, &choices, ctx.as_ref());
         }
     });
     if let Err(refused) = chosen {
         report_refused_choice(s, def, &refused);
+    }
+}
+
+fn commit_pending_guides(s: &mut State) {
+    if let Some(p) = s.guides_pending.take() {
+        pending_guides::apply(s, p.instance, &p.guides);
     }
 }
 
@@ -199,23 +214,26 @@ impl From<ParamError> for ChoiceRefused {
     }
 }
 
-pub(crate) fn apply_choice(
+pub(crate) fn apply_choices(
     def: &ToolDef,
     params: &mut Params,
-    path: &ParamPath,
-    value: ParamValue,
+    choices: &[(ParamPath, ParamValue)],
     ctx_for_on_change: Option<&Ctx>,
 ) -> Result<(), ChoiceRefused> {
     if def.callbacks.defines(Hook::OnChange) && ctx_for_on_change.is_none() {
         return Err(ChoiceRefused::NoContext);
     }
-    let had_guides = has_guides(params);
-    def.apply_param_with(params, path, value, || {
-        ctx_for_on_change.cloned().expect("checked above: a tool with on_change has its context")
-    })?;
-    if let Some(ctx) = ctx_for_on_change {
-        zero_manual_corrections_for_a_first_guide(def, had_guides, params, ctx, path);
+    let mut chosen = params.clone();
+    for (path, value) in choices {
+        let had_guides = has_guides(&chosen);
+        def.apply_param_with(&mut chosen, path, value.clone(), || {
+            ctx_for_on_change.cloned().expect("checked above: a tool with on_change has its context")
+        })?;
+        if let Some(ctx) = ctx_for_on_change {
+            zero_manual_corrections_for_a_first_guide(def, had_guides, &mut chosen, ctx, path);
+        }
     }
+    *params = chosen;
     Ok(())
 }
 
@@ -233,7 +251,7 @@ pub(crate) fn choose_in_record(
         false => None,
     };
     let inst = rec.find_mut(id).expect("found above");
-    apply_choice(def, &mut inst.params, path, value, ctx.as_ref())
+    apply_choices(def, &mut inst.params, &[(path.clone(), value)], ctx.as_ref())
 }
 
 pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<(), ChoiceRefused>) {

@@ -472,15 +472,12 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
     if let Some(msg) = picked.message {
         s.show_toast(msg, ToastKind::Info);
     }
-    let mut last = None;
-    for (path, want) in picked.writes {
-        if crate::current_value(s, id, &path) != Some(&want) {
-            set_param_value(s, id, &path, want.clone(), Quality::Interactive);
-            last = Some((path, want));
-        }
-    }
-    if let Some((path, v)) = last {
-        set_param_value(s, id, &path, v, Quality::Final);
+    let changed: Vec<_> = (picked.writes.iter())
+        .filter(|(path, want)| crate::current_value(s, id, path) != Some(*want))
+        .map(|(path, want)| (path.clone(), want.clone()))
+        .collect();
+    if !changed.is_empty() {
+        crate::params::choose(s, id, changed, Quality::Final);
     }
 }
 
