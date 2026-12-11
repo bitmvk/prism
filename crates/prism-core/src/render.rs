@@ -399,13 +399,12 @@ impl Engine {
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
         let res = self.resolve(rec);
-        self.gpu().with_error_scopes(|| {
-            let ctx = RenderCtx::new(self, render.cancel);
-            let mut ex = ctx.executor(&res, src, view, stop, Switches::of(render.purpose))?;
+        let ctx = RenderCtx::new(self, render.cancel);
+        ctx.run(&res, src, view, stop, Switches::of(render.purpose), |ex| {
             let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
             let output = into.collect(Run {
                 eng: self,
-                ex: &mut ex,
+                ex,
                 rec,
                 out,
             })?;

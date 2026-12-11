@@ -149,3 +149,15 @@ fn a_bake_larger_than_the_tile_limit_sees_the_untiled_input() {
         .fold(0.0f32, f32::max);
     assert!(worst < DRIVER_TOL, "a bake read in {TILE} px tiles differs from one read whole by {worst}");
 }
+
+#[test]
+fn a_bake_whose_render_raises_a_gpu_error_returns_it_and_writes_no_blob() {
+    let (eng, mut rec, id) = setup("luau-bake-gpu-error");
+    let runner = Arc::new(KeepsInput(Mutex::default()));
+    eng.set_tool_data(MaskModels::new(runner.clone()));
+    eng.fail_next_run_with_a_gpu_error();
+    let e = eng.rebake(&mut rec, id).unwrap_err();
+    assert!(matches!(e, prism_core::engine::EngineError::Gpu(_)), "{e}");
+    assert!(runner.0.lock().unwrap().is_none(), "the model never sees a render that failed");
+    assert!(matches!(rec.find(id).unwrap().params.at(param_path!("subject")), Some(ParamValue::Blob(None)) | None));
+}

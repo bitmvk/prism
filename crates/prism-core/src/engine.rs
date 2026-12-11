@@ -371,18 +371,23 @@ impl RenderCtx<'_> {
         })
     }
 
-    pub(crate) fn executor<'r>(
+    pub(crate) fn run<'r, T>(
         &'r self,
         res: &'r Resolved<'r>,
         src: Arc<SourceImage>,
         view: ReadView,
         stop: Option<Stop>,
         switches: Switches,
-    ) -> Result<Exec<'r>> {
-        let pass = Pass::new(self, res, src, view, stop, switches)?;
-        let mut ex = Exec::new(self, res, pass);
-        ex.plan_probes()?;
-        Ok(ex)
+        work: impl FnOnce(&mut Exec<'r>) -> Result<T>,
+    ) -> Result<T> {
+        self.eng.gpu().with_error_scopes(|| {
+            #[cfg(feature = "test-util")]
+            self.eng.raise_injected_gpu_error();
+            let pass = Pass::new(self, res, src, view, stop, switches)?;
+            let mut ex = Exec::new(self, res, pass);
+            ex.plan_probes()?;
+            work(&mut ex)
+        })
     }
 }
 
@@ -414,6 +419,8 @@ pub struct Engine {
     pub(crate) tool_data: Mutex<ToolData>,
     pub(crate) in_flight: Arc<InFlight>,
     gpu_skips: Mutex<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
+    #[cfg(feature = "test-util")]
+    inject_gpu_error: AtomicBool,
 }
 
 pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
@@ -488,6 +495,8 @@ impl Engine {
             tool_data: Mutex::default(),
             in_flight: Arc::default(),
             gpu_skips: Mutex::default(),
+            #[cfg(feature = "test-util")]
+            inject_gpu_error: AtomicBool::new(false),
         }
     }
 
@@ -1111,6 +1120,25 @@ impl Engine {
     }
 
     #[cfg(feature = "test-util")]
+    pub fn fail_next_run_with_a_gpu_error(&self) {
+        self.inject_gpu_error.store(true, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn raise_injected_gpu_error(&self) {
+        if self.inject_gpu_error.swap(false, Ordering::Relaxed) {
+            const READ_AND_WRITE_MAPPING_IS_INVALID: wgpu::BufferUsages =
+                wgpu::BufferUsages::MAP_READ.union(wgpu::BufferUsages::MAP_WRITE);
+            drop(self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("injected gpu error"),
+                size: 4,
+                usage: READ_AND_WRITE_MAPPING_IS_INVALID,
+                mapped_at_creation: false,
+            }));
+        }
+    }
+
+    #[cfg(feature = "test-util")]
     pub fn set_loop_budget(&self, on: bool) {
         self.pipelines.set_loop_budget(on);
     }
@@ -1313,22 +1341,21 @@ impl Engine {
             let src = self.source(rec)?;
             let render = RenderCtx::final_render(self);
             let view = ReadView::whole(RenderScale::new(scale).reading_opened());
-            let mut ex = render.executor(&res, src, view, Some(stop), Switches::of(Purpose::Final))?;
-            let stopped = ex.read_whole()?;
+            let (stopped, ctx) = render.run(&res, src, view, Some(stop), Switches::of(Purpose::Final), |ex| {
+                let stopped = ex.read_whole()?;
+                let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, view.scale);
+                Ok((stopped, ctx))
+            })?;
             let got = stopped.size.long_edge() as f32;
             match want {
                 Some(w) if scale < 1.0 && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 => {
                     let next = (scale * w as f32 / got).min(1.0);
                     if next <= scale {
-                        let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, view.scale);
                         break (stopped, ctx);
                     }
                     scale = next;
                 }
-                _ => {
-                    let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, view.scale);
-                    break (stopped, ctx);
-                }
+                _ => break (stopped, ctx),
             }
         };
         let input = CpuImage {
@@ -1925,29 +1952,28 @@ mod tests {
         eng.set_tool_data(0.25f32);
         let preview = || RenderCtx::new(&eng, None);
         let switches = || Switches::of(Purpose::Preview { live: None });
+        let at = |scale: f32| ReadView::whole(ReadScale::from_policy(scale));
         let (stale_proxy_ctx, stale_direct_ctx) = (preview(), preview());
-        let mut stale_proxy = stale_proxy_ctx
-            .executor(&res, src.clone(), ReadView::whole(ReadScale::from_policy(0.5)), None, switches())
-            .unwrap();
-        let mut stale_direct = stale_direct_ctx
-            .executor(&res, src.clone(), ReadView::whole(ReadScale::from_policy(1.0)), None, switches())
-            .unwrap();
-        let g1 = stale_direct.pass.plan.layout.tool_data.generation();
-        let reqs_g1 = stale_direct
-            .requirements(Region::new(0, 0, 64, 64))
-            .unwrap();
-        let base_key_g1 = stale_direct.base_key(&reqs_g1);
-        let proxy_key_g1 = stale_proxy.proxy_key();
+        let (g1, reqs_g1, base_key_g1, proxy_key_g1) = stale_proxy_ctx
+            .run(&res, src.clone(), at(0.5), None, switches(), |stale_proxy| {
+                stale_direct_ctx.run(&res, src.clone(), at(1.0), None, switches(), |stale_direct| {
+                    let g1 = stale_direct.pass.plan.layout.tool_data.generation();
+                    let reqs_g1 = stale_direct.requirements(Region::new(0, 0, 64, 64)).unwrap();
+                    let base_key_g1 = stale_direct.base_key(&reqs_g1);
+                    let proxy_key_g1 = stale_proxy.proxy_key();
 
-        eng.set_tool_data(0.75f32);
+                    eng.set_tool_data(0.75f32);
+                    stale_proxy.run(Region::new(0, 0, 32, 32)).unwrap();
+                    stale_direct.run(Region::new(0, 0, 64, 64)).unwrap();
+                    Ok((g1, reqs_g1, base_key_g1, proxy_key_g1))
+                })
+            })
+            .unwrap();
         let g2 = eng.tool_data().generation();
         assert_ne!(
             g1, g2,
-            "the UI thread advances tool data without render_lock, starting a new generation"
+            "the UI thread advances tool data while a render runs, starting a new generation"
         );
-
-        stale_proxy.run(Region::new(0, 0, 32, 32)).unwrap();
-        stale_direct.run(Region::new(0, 0, 64, 64)).unwrap();
 
         assert!(
             eng.caches.bytes(crate::cache::Store::Proxies) == 0,
@@ -1958,31 +1984,21 @@ mod tests {
             "G2 lookup must not hit G1 probe_stats entry"
         );
 
-        drop((stale_proxy, stale_direct));
         drop((stale_proxy_ctx, stale_direct_ctx));
         let (fresh_direct_ctx, fresh_proxy_ctx) = (preview(), preview());
-        let fresh_direct = fresh_direct_ctx
-            .executor(&res, src.clone(), ReadView::whole(ReadScale::from_policy(1.0)), None, switches())
+        let fresh_base_key = fresh_direct_ctx
+            .run(&res, src.clone(), at(1.0), None, switches(), |ex| Ok(ex.base_key(&reqs_g1)))
             .unwrap();
-        let fresh_proxy = fresh_proxy_ctx
-            .executor(&res, src.clone(), ReadView::whole(ReadScale::from_policy(0.5)), None, switches())
+        let fresh_proxy_key = fresh_proxy_ctx
+            .run(&res, src.clone(), at(0.5), None, switches(), |ex| Ok(ex.proxy_key()))
             .unwrap();
-        assert_ne!(
-            base_key_g1,
-            fresh_direct.base_key(&reqs_g1),
-            "base_key must include tool_data generation"
-        );
-        assert_ne!(
-            proxy_key_g1,
-            fresh_proxy.proxy_key(),
-            "proxy_key must include tool_data generation"
-        );
+        assert_ne!(base_key_g1, fresh_base_key, "base_key must include tool_data generation");
+        assert_ne!(proxy_key_g1, fresh_proxy_key, "proxy_key must include tool_data generation");
         assert_ne!(
             Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), NOTHING_RENDERED, g1),
             Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), NOTHING_RENDERED, g2),
             "probe_input_key must include tool_data generation"
         );
-        drop((fresh_direct, fresh_proxy));
         drop((fresh_direct_ctx, fresh_proxy_ctx));
 
         let (out_direct, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(1.0))), crate::render::Encoded).unwrap();
