@@ -3,9 +3,9 @@ use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render, Rgb16};
 use prism_core::param_path;
 use common::*;
-use prism_core::edit::{EditRecord, SourceId, StackEntry};
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
-use prism_core::{BitDepth, Engine, Primaries, Pt, Rect, RenderRequest, Size};
+use prism_core::edit::{EditRecord, StackEntry};
+use prism_core::io::Cfa;
+use prism_core::{BitDepth, Engine, Pt, Rect, RenderRequest, Size};
 
 const TW: u32 = 320;
 const TH: u32 = 240;
@@ -20,18 +20,7 @@ fn mosaiced(eng: &Engine, name: &str) -> Photo {
         .collect();
     add_photo(
         eng,
-        SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        Size::new(TW, TH),
-        Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data,
-            wb: [1.0; 3],
-            cam_to_xyz: Primaries::REC709.to_xyz(),
-        }),
-    )
+        mosaic_texels_source(name, Size::new(TW, TH), Cfa::bayer("RGGB"), data)
     )
 }
 
@@ -218,18 +207,7 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, Photo, f32) {
         .collect();
     let mut rec = add_photo(
         &eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(W, H),
-            Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data,
-                wb: [1.0; 3],
-                cam_to_xyz: Primaries::REC709.to_xyz(),
-            }),
-        )
+        mosaic_texels_source(name, Size::new(W, H), Cfa::bayer("RGGB"), data)
     );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
@@ -396,13 +374,7 @@ fn grating(eng: &Engine, name: &str, f: f32) -> Photo {
         .collect();
     let mut rec = add_photo(
         eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(GW, GH),
-            Primaries::REC709,
-            SourcePixels::Rgb(data),
-        )
+        rgba_texels_source(name, Size::new(GW, GH), data)
     );
     rec.output.bit_depth = BitDepth::F16;
     rec
@@ -571,18 +543,7 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
         .collect();
     let mut rec = add_photo(
         &eng,
-        SourceImage::new(
-            SourceId("binned-4k".into()),
-            prism_core::util::hash_bytes(b"binned-4k"),
-            Size::new(W, H),
-            Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data,
-                wb: [1.0; 3],
-                cam_to_xyz: Primaries::REC709.to_xyz(),
-            }),
-        )
+        mosaic_texels_source("binned-4k", Size::new(W, H), Cfa::bayer("RGGB"), data)
     );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.35f32)
@@ -801,13 +762,7 @@ fn two_renders_of_a_large_rgb_source_bin_it_once_at_the_phone_budget() {
     let pixels = (0..W * H).map(|i| [0.1 + 0.8 * (i % W) as f32 / W as f32, 0.4, 0.3, 1.0]).collect();
     let rec = add_photo(
         &eng,
-        SourceImage::new(
-            SourceId("binned-once".into()),
-            prism_core::util::hash_bytes(b"binned-once"),
-            Size::new(W, H),
-            Primaries::REC709,
-            SourcePixels::Rgb(pixels),
-        )
+        rgba_texels_source("binned-once", Size::new(W, H), pixels)
     );
     let preview = Render::preview(RenderRequest::full(RenderScale::new(0.1)).binned());
     eng.render(&rec, &preview, Encoded).unwrap();

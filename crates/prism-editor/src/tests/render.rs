@@ -283,7 +283,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     use std::time::Instant;
 
-    let eng = make_engine(shared_test_gpu_context().unwrap()).expect("GPU");
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
     let (w, h) = (2400u32, 1600u32);
     let data: Vec<f32> = (0..(w * h) as usize)
         .map(|i| 0.15 + 0.5 * ((i % 257) as f32 / 256.0))
@@ -779,7 +779,7 @@ fn big_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
 
 #[test]
 fn originals_keep_the_raw_block() {
-    let eng = make_engine(shared_test_gpu_context().unwrap()).unwrap();
+    let eng = make_engine(prism_core::testing::gpu()).unwrap();
     let (_source, mut rec) = big_raw(&eng, "raw-original-keeps-raw");
     let bilinear = ToolId::new("builtin.demosaic.bilinear");
     assert_ne!(rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
@@ -795,7 +795,7 @@ fn originals_keep_the_raw_block() {
 
 #[test]
 fn the_original_fit_still_skips_a_raw_tool_left_unmigrated() {
-    let eng = make_engine(shared_test_gpu_context().unwrap()).unwrap();
+    let eng = make_engine(prism_core::testing::gpu()).unwrap();
     let (_source, mut rec) = big_raw(&eng, "raw-original-unmigrated");
     let def = eng.registry().tool(&ToolId::new("builtin.raw.highlight_clip")).unwrap().clone();
     let mut older = rec.instance(&def);
@@ -966,7 +966,7 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
 fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 
-    let eng = make_engine(shared_test_gpu_context().unwrap()).expect("GPU");
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
     let (w, h) = (2400u32, 1600u32);
     let mut data = vec![0.0f32; (w * h) as usize];
     for y in 0..h {
@@ -1398,7 +1398,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     use std::time::Instant;
 
-    let eng = make_engine(shared_test_gpu_context().unwrap()).expect("GPU");
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
     let (w, h) = (8704u32, 5800u32);
     let mut data = vec![0.0f32; (w * h) as usize];
     for (i, px) in data.iter_mut().enumerate() {

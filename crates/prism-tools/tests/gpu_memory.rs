@@ -1,12 +1,11 @@
 mod common;
 use prism_core::RenderScale;
 use common::*;
-use prism_core::edit::{EditRecord, SourceId, StackEntry};
+use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::gpu::ENCODER_RETAINS_AT_MOST;
-use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::{Stroke, StrokePoint};
 use prism_core::render::{Encoded, Render, Working};
-use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, Primaries, Pt, RenderRequest, Size};
+use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, Pt, RenderRequest, Size};
 
 const MIB: u64 = 1 << 20;
 const CACHE_TOTAL: u64 = 16 * MIB;
@@ -15,23 +14,7 @@ const SHARPENS_IN_A_LONG_STACK: usize = 12;
 const TEXTURES_ONE_SHARPEN_PASS_BINDS: u64 = 4;
 
 fn gradient(eng: &Engine, name: &str, size: Size) -> Photo {
-    let px = (0..size.h)
-        .flat_map(|y| (0..size.w).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let (u, v) = (x as f32 / size.w as f32, y as f32 / size.h as f32);
-            [u, v, 0.5 * (u + v), 1.0]
-        })
-        .collect();
-    add_photo(
-        eng,
-        SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        size,
-        Primaries::REC709,
-        SourcePixels::Rgb(px),
-    )
-    )
+    add_photo(eng, rgb_source(name, size, uv_ramp(size)))
 }
 
 fn small_cache_engine(max_tile: u32) -> Engine {

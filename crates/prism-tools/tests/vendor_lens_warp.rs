@@ -5,15 +5,8 @@ use prism_core::render::{Encoded, Render};
 use prism_core::edit::{RawBlock, StackEntry};
 use prism_core::io::{LensWarp, PathSource, SourceImage};
 use prism_core::{RenderRequest, ToolId};
-use common::add_photo;
+use common::{add_photo, upper_extension};
 use std::collections::BTreeMap;
-use std::path::Path;
-
-fn extension(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_uppercase())
-}
 
 fn check_warp(name: &str, w: &LensWarp, size: [f32; 2], vendor: bool) {
     assert!(
@@ -60,7 +53,7 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.is_file())
-        .filter(|p| matches!(extension(p).as_deref(), Some("ARW" | "RAF" | "DNG")))
+        .filter(|p| matches!(upper_extension(p).as_deref(), Some("ARW" | "RAF" | "DNG")))
         .collect();
     files.sort();
     assert!(!files.is_empty(), "no raw files in {dir}");
@@ -78,7 +71,7 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
     let mut warped: BTreeMap<String, usize> = BTreeMap::new();
     for path in files {
-        let ext = extension(&path).unwrap();
+        let ext = upper_extension(&path).unwrap();
         *seen.entry(ext.clone()).or_default() += 1;
         let img = match SourceImage::decode(&PathSource(path.clone())) {
             Ok(img) => img,
@@ -310,7 +303,7 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
     for kind in ["ARW", "RAF", "DNG"] {
         let found = files
             .iter()
-            .filter(|p| extension(p).as_deref() == Some(kind))
+            .filter(|p| upper_extension(p).as_deref() == Some(kind))
             .find_map(|path| {
                 let img = SourceImage::decode(&PathSource(path.clone())).ok()?;
                 img.lens_warp.as_ref()?;

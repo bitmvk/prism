@@ -3,10 +3,9 @@ use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
 use common::*;
 use prism_core::color::WorkingSpace;
-use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
-use prism_core::io::{SourceImage, SourcePixels};
+use prism_core::edit::{EditRecord, InstanceId, StackEntry};
 use prism_core::tool::CpuImage;
-use prism_core::{Combine, Engine, ParamValue, Primaries, RenderRequest, Size};
+use prism_core::{Combine, Engine, ParamValue, RenderRequest, Size};
 use prism_tools::ai_mask::{
     MaskModels, MaskRunner, MattedTile, MattingModel, ModelMask, Quality, Refine, SUBJECT,
 };
@@ -23,27 +22,15 @@ fn setup(name: &str) -> (Engine, Photo, Arc<Threshold>) {
     let eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
     eng.set_tool_data(MaskModels::new(runner.clone()));
-    let data = (0..H)
-        .flat_map(|y| (0..W).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let v = if inside(x as f32 + 0.5, y as f32 + 0.5) {
-                0.5
-            } else {
-                0.03
-            };
-            [v, v, v, 1.0]
-        })
-        .collect();
-    let rec = add_photo(
-        &eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(W, H),
-            Primaries::REC709,
-            SourcePixels::Rgb(data),
-        )
-    );
+    let scene = |x: u32, y: u32| {
+        let v = if inside(x as f32 + 0.5, y as f32 + 0.5) {
+            0.5
+        } else {
+            0.03
+        };
+        [v; 3]
+    };
+    let rec = add_photo(&eng, rgb_source(name, Size::new(W, H), scene));
     (eng, rec, runner)
 }
 
@@ -228,26 +215,14 @@ fn upsampling_follows_an_edge_in_colour_alone() {
     let runner = Arc::new(Threshold(Mutex::default()));
     eng.set_tool_data(MaskModels::new(runner));
     let k = 0.3 * 0.2126 / 0.7152;
-    let data = (0..H)
-        .flat_map(|y| (0..W).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            if inside(x as f32 + 0.5, y as f32 + 0.5) {
-                [0.4, 0.1, 0.1, 1.0]
-            } else {
-                [0.1, 0.1 + k, 0.1, 1.0]
-            }
-        })
-        .collect();
-    let mut rec = add_photo(
-        &eng,
-        SourceImage::new(
-            SourceId("ai-hue".into()),
-            1,
-            Size::new(W, H),
-            Primaries::REC709,
-            SourcePixels::Rgb(data),
-        )
-    );
+    let scene = |x: u32, y: u32| {
+        if inside(x as f32 + 0.5, y as f32 + 0.5) {
+            [0.4, 0.1, 0.1]
+        } else {
+            [0.1, 0.1 + k, 0.1]
+        }
+    };
+    let mut rec = add_photo(&eng, rgb_source("ai-hue", Size::new(W, H), scene));
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     let (bw, bh) = (MODEL_INPUT, 48);
     let cover = (0..bh)
@@ -447,24 +422,11 @@ fn bake_matting(
         matting: matting.map(String::from),
         settings_subject_model: None,
     });
-    let data = (0..h)
-        .flat_map(|y| (0..w).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();
-            let v = if d < 300.0 { 0.5 } else { 0.03 };
-            [v, v, v, 1.0]
-        })
-        .collect();
-    let mut rec = add_photo(
-        &eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(w, h),
-            Primaries::REC709,
-            SourcePixels::Rgb(data),
-        )
-    );
+    let scene = |x: u32, y: u32| {
+        let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();
+        [if d < 300.0 { 0.5 } else { 0.03 }; 3]
+    };
+    let mut rec = add_photo(&eng, rgb_source(name, Size::new(w, h), scene));
     let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
     eng.rebake(&mut rec, src).unwrap();
     let blob = rec.blobs().iter().next().unwrap().1;

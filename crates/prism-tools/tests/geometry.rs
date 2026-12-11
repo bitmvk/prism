@@ -580,16 +580,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
 fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
     let eng = engine();
     let (sw, sh) = (256u32, 192u32);
-    let mut rec = add_photo(
-        &eng,
-        prism_core::io::SourceImage::new(
-            prism_core::edit::SourceId("vig-after-straighten".into()),
-            prism_core::util::hash_bytes(b"vig-after-straighten"),
-            Size::new(sw, sh),
-            prism_core::Primaries::REC709,
-            prism_core::io::SourcePixels::Rgb(vec![[0.5, 0.5, 0.5, 1.0]; (sw * sh) as usize]),
-        )
-    );
+    let mut rec = add_photo(&eng, flat_source("vig-after-straighten", Size::new(sw, sh), [0.5; 3]));
     rec.output.dither = false;
 
     let g_idx = eng.insert_index(&rec, &ToolId::new("builtin.geometry"));
@@ -718,21 +709,8 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
 fn all_extreme_sliders_render_finite_and_tile_exactly() {
     let (sw, sh) = (256u32, 192u32);
     let source = |eng: &prism_core::Engine, name: &str| {
-        let data = (0..sh)
-            .flat_map(|y| {
-                (0..sw).map(move |x| [x as f32 / sw as f32, y as f32 / sh as f32, 0.3, 1.0])
-            })
-            .collect();
-        add_photo(
-        eng,
-        prism_core::io::SourceImage::new(
-            prism_core::edit::SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(sw, sh),
-            prism_core::Primaries::REC709,
-            prism_core::io::SourcePixels::Rgb(data),
-        )
-    )
+        let ramp = |x: u32, y: u32| [x as f32 / sw as f32, y as f32 / sh as f32, 0.3];
+        add_photo(eng, rgb_source(name, Size::new(sw, sh), ramp))
     };
     let keys = [
         "distortion",
@@ -883,14 +861,7 @@ fn constrain_only_zooms_in_and_returns_to_100_after_the_tilt_is_removed() {
 fn constrain_covers_a_bowed_edge_under_distortion_and_offset() {
     let eng = engine();
     let (sw, sh) = (1024u32, 1024u32);
-    let img = prism_core::io::SourceImage::new(
-        prism_core::edit::SourceId("geom-bowed".into()),
-        prism_core::util::hash_bytes(b"geom-bowed"),
-        Size::new(sw, sh),
-        prism_core::Primaries::REC709,
-        prism_core::io::SourcePixels::Rgb(vec![[0.5, 0.5, 0.5, 1.0]; (sw * sh) as usize]),
-    );
-    let mut rec = add_photo(&eng, img);
+    let mut rec = add_photo(&eng, flat_source("geom-bowed", Size::new(sw, sh), [0.5; 3]));
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     eng.set_param(
         &mut rec,
@@ -1917,16 +1888,7 @@ fn guided_offsets_add_to_the_manual_values_for_rendering() {
 #[test]
 fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
     let eng = engine();
-    let mut rec = add_photo(
-        &eng,
-        prism_core::io::SourceImage::new(
-            prism_core::edit::SourceId("geom-drag-cache".into()),
-            prism_core::util::hash_bytes(b"geom-drag-cache"),
-            Size::new(256, 192),
-            prism_core::Primaries::REC709,
-            prism_core::io::SourcePixels::Rgb(vec![[0.3, 0.2, 0.12, 1.0]; 256 * 192]),
-        )
-    );
+    let mut rec = add_photo(&eng, flat_source("geom-drag-cache", Size::new(256, 192), [0.3, 0.2, 0.12]));
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });

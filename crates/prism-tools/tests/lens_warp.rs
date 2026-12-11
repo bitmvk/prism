@@ -3,12 +3,11 @@ mod common;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
-use common::{add_photo, engine, push, reopen, Photo};
-use prism_core::edit::SourceId;
+use common::{Photo, add_photo, engine, max_diff, mosaic_source, push, reopen};
 type Pixels = prism_core::render::Pixels<prism_core::render::EncodedIn>;
-use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
+use prism_core::io::{Cfa, LensWarp};
 use prism_core::{
-    BitDepth, ColorSpace, EditRecord, Engine, OutputTarget, ParamValue, Primaries,
+    BitDepth, ColorSpace, EditRecord, Engine, OutputTarget, ParamValue,
     RenderRequest, Size, ToolId,
 };
 use std::sync::Arc;
@@ -46,22 +45,8 @@ fn record_of(
     scene: impl Fn(f32, f32) -> f32,
     w: Option<LensWarp>,
 ) -> Photo {
-    let data = (0..h_px)
-        .flat_map(|y| (0..w_px).map(move |x| (x, y)))
-        .map(|(x, y)| scene(x as f32 + 0.5, y as f32 + 0.5))
-        .collect();
-    let mut img = SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        Size::new(w_px, h_px),
-        Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: Cfa::bayer("RGGB"),
-            data,
-            wb: [1.0, 1.0, 1.0],
-            cam_to_xyz: Primaries::REC709.to_xyz(),
-        }),
-    );
+    let sensor = |x: u32, y: u32| scene(x as f32 + 0.5, y as f32 + 0.5);
+    let mut img = mosaic_source(name, Size::new(w_px, h_px), Cfa::bayer("RGGB"), sensor);
     img.lens_warp = w.map(Arc::new);
     let mut rec = add_photo(eng, img);
     rec.output = OutputTarget {
@@ -119,10 +104,6 @@ fn expected(w: Option<&LensWarp>, x: f32, y: f32, c: usize) -> f32 {
     }
 }
 
-fn diff(a: &Pixels, b: &Pixels) -> f32 {
-    common::max_diff(a, b)
-}
-
 #[test]
 fn each_plane_is_read_where_the_lens_put_it() {
     let eng = engine();
@@ -150,9 +131,9 @@ fn switches_choose_distortion_chromatic_aberration_or_neither() {
     };
     let off = render(&eng, &with_tool(&eng, rec.clone(), set(false, false)));
     assert!(
-        diff(&off, &plain) < 1e-6,
+        max_diff(&off, &plain) < 1e-6,
         "both off: {}",
-        diff(&off, &plain)
+        max_diff(&off, &plain)
     );
     let d = render(&eng, &with_tool(&eng, rec.clone(), set(true, false)));
     let err = max_error(&d, 3, |x, y, _| expected(Some(&w), x, y, 1));
@@ -182,9 +163,9 @@ fn tiles_and_the_preview_proxy_match_the_whole_frame() {
     let tiled = render(&eng, &rec);
     eng.set_max_tile(eng.gpu().device.limits().max_texture_dimension_2d);
     assert!(
-        diff(&whole, &tiled) < 1e-5,
+        max_diff(&whole, &tiled) < 1e-5,
         "tiled: {}",
-        diff(&whole, &tiled)
+        max_diff(&whole, &tiled)
     );
 
     let req = RenderRequest::full(RenderScale::new(0.5)).develop_at(RenderScale::new(0.5));
@@ -193,9 +174,9 @@ fn tiles_and_the_preview_proxy_match_the_whole_frame() {
     eng.set_proxy_enabled(true);
     let proxied = render_at(&eng, &rec, req);
     assert!(
-        diff(&direct, &proxied) < 2e-3,
+        max_diff(&direct, &proxied) < 2e-3,
         "proxy: {}",
-        diff(&direct, &proxied)
+        max_diff(&direct, &proxied)
     );
     let w = barrel();
     let err = max_error(&direct, 2, |x, y, c| {
@@ -280,7 +261,7 @@ fn version_one_instances_keep_vignetting_only() {
         },
     );
     let plain = render(&eng, &plain);
-    assert!(diff(&render(&eng, &rec), &plain) < 1e-6);
+    assert!(max_diff(&render(&eng, &rec), &plain) < 1e-6);
 }
 
 fn assert_tiles_match(eng: &Engine, rec: &EditRecord, what: &str) {
@@ -289,9 +270,9 @@ fn assert_tiles_match(eng: &Engine, rec: &EditRecord, what: &str) {
     let tiled = render(eng, rec);
     eng.set_max_tile(eng.gpu().device.limits().max_texture_dimension_2d);
     assert!(
-        diff(&whole, &tiled) < 1e-5,
+        max_diff(&whole, &tiled) < 1e-5,
         "{what}: {}",
-        diff(&whole, &tiled)
+        max_diff(&whole, &tiled)
     );
 }
 
@@ -345,7 +326,7 @@ fn a_preview_proxy_developed_in_tiles_matches_one_developed_whole() {
         |_| {},
     );
     let tiled = render_at(&eng, &rec, req);
-    assert!(diff(&whole, &tiled) < 1e-5, "{}", diff(&whole, &tiled));
+    assert!(max_diff(&whole, &tiled) < 1e-5, "{}", max_diff(&whole, &tiled));
 }
 
 #[test]
@@ -450,5 +431,5 @@ fn vignetting_off_skips_the_tools_pixel_pass() {
         off.dispatches,
         on.dispatches
     );
-    assert!(diff(&on_px, &off_px) < 1e-3, "the flat test scene has no vignetting estimate to apply either way: {}", diff(&on_px, &off_px));
+    assert!(max_diff(&on_px, &off_px) < 1e-3, "the flat test scene has no vignetting estimate to apply either way: {}", max_diff(&on_px, &off_px));
 }

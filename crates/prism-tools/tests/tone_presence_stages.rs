@@ -2,11 +2,11 @@ mod common;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render, Rgb8};
 use common::*;
-use prism_core::edit::{EditRecord, SourceId};
+use prism_core::edit::EditRecord;
 type Pixels = prism_core::render::Pixels<prism_core::render::EncodedIn>;
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::io::Cfa;
 use prism_core::{
-    BitDepth, Engine, ParamPath, ParamValue, Primaries, Pt, Rect, RenderRequest, Size,
+    BitDepth, Engine, ParamPath, ParamValue, Pt, Rect, RenderRequest, Size,
 };
 
 const TW: u32 = 384;
@@ -73,13 +73,7 @@ fn rich_scene(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
         .collect();
     let mut rec = add_photo(
         eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(w, h),
-            Primaries::REC709,
-            SourcePixels::Rgb(data),
-        )
+        rgba_texels_source(name, Size::new(w, h), data)
     );
     rec.output.bit_depth = BitDepth::F16;
     rec
@@ -98,18 +92,7 @@ fn raw_scene(eng: &Engine, name: &str) -> Photo {
         .collect();
     let mut rec = add_photo(
         eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(W, H),
-            Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa,
-                data,
-                wb: [1.6, 1.0, 1.4],
-                cam_to_xyz: Primaries::REC709.to_xyz(),
-            }),
-        )
+        with_camera_white_balance(mosaic_texels_source(name, Size::new(W, H), cfa, data), [1.6, 1.0, 1.4])
     );
     rec.output.bit_depth = BitDepth::F16;
     rec
@@ -225,13 +208,7 @@ fn tone_presence_stages_match_their_known_math() {
         let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
         let mut rec = add_photo(
         &eng,
-        SourceImage::new(
-                SourceId(name.into()),
-                prism_core::util::hash_bytes(name.as_bytes()),
-                Size::new(W, H),
-                Primaries::REC709,
-                SourcePixels::Rgb(data),
-            )
+        rgba_texels_source(name, Size::new(W, H), data)
     );
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.vibrance", vibrance);
@@ -660,13 +637,7 @@ fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
     let make = |name: &str| {
         let mut rec = add_photo(
         &eng,
-        SourceImage::new(
-                SourceId(name.into()),
-                prism_core::util::hash_bytes(name.as_bytes()),
-                Size::new(w, h),
-                Primaries::REC709,
-                SourcePixels::Rgb(data.clone()),
-            )
+        rgba_texels_source(name, Size::new(w, h), data.clone())
     );
         rec.output.bit_depth = BitDepth::F16;
         rec
@@ -728,13 +699,7 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
         let name = format!("tex-p{period_px}-t{texture}");
         let mut rec = add_photo(
         &eng,
-        SourceImage::new(
-                SourceId(name.clone()),
-                prism_core::util::hash_bytes(name.as_bytes()),
-                Size::new(w, h),
-                Primaries::REC709,
-                SourcePixels::Rgb(data),
-            )
+        rgba_texels_source(&name, Size::new(w, h), data)
     );
         rec.output.bit_depth = BitDepth::F16;
         let before = render(&eng, &rec);
@@ -873,13 +838,7 @@ fn render_tone_presence_visual_crops() {
     let make = |name: &str| {
         add_photo(
         &eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(w, h),
-            Primaries::REC709,
-            SourcePixels::Rgb(data.clone()),
-        )
+        rgba_texels_source(name, Size::new(w, h), data.clone())
     )
     };
 

@@ -7,7 +7,7 @@ use prism_core::edit::{SourceId, StackEntry};
 use prism_core::Issue;
 use prism_core::engine::ExportFormat;
 use prism_core::io::{
-    CatalogStore, EditStore, Mosaic, PathSource, SidecarStore, SourceImage, SourcePixels,
+    CatalogStore, EditStore, PathSource, SidecarStore,
 };
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 use prism_core::tool::*;
@@ -16,12 +16,6 @@ use prism_core::{
     RegisterError, Registry, RenderRequest, Size, TransferFn, TransferTable,
 };
 use std::sync::Arc;
-
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("prism-test-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
 
 fn errors(issues: &[Issue]) -> usize {
     issues
@@ -116,23 +110,7 @@ fn mosaic_record(
     name: &str,
     f: impl Fn(u32, u32) -> f32,
 ) -> Photo {
-    let data = (0..H)
-        .flat_map(|y| (0..W).map(move |x| (x, y)))
-        .map(|(x, y)| f(x, y))
-        .collect();
-    let img = SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        Size::new(W, H),
-        Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: prism_core::io::Cfa::bayer("RGGB"),
-            data,
-            wb: [1.0, 1.0, 1.0],
-            cam_to_xyz: Primaries::REC709.to_xyz(),
-        }),
-    );
-    add_photo(eng, img)
+    add_photo(eng, mosaic_source(name, Size::new(W, H), prism_core::io::Cfa::bayer("RGGB"), f))
 }
 
 #[test]
@@ -243,7 +221,7 @@ fn export_matches_screen_and_embeds_icc() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -40.0f32)
     });
-    let dir = tmp("export");
+    let dir = temp_dir("export");
     let png = dir.join("out.png");
     export_file(&eng, &rec, &png, ExportFormat::Png8);
 
@@ -300,7 +278,7 @@ fn export_image_sizes_to_the_long_edge_without_upscaling() {
     assert_eq!(big.size, prism_core::Size::new(W, H));
     assert!(matches!(big.pixels, ExportPixels::Rgb16(_)));
 
-    let dir = tmp("export-formats");
+    let dir = temp_dir("export-formats");
     for (name, fmt) in [
         ("out.webp", ExportFormat::WebP { quality: None }),
         ("out.tif", ExportFormat::Tiff16),
@@ -722,7 +700,7 @@ fn migrate_upgrades_old_params() {
 
 #[test]
 fn filter_tools_read_frame_probe_data() {
-    let dir = tmp("probe-data");
+    let dir = temp_dir("probe-data");
     std::fs::write(
         dir.join("tool.toml"),
         r#"
@@ -792,7 +770,7 @@ writes = { name = "out", format = "rgba32f" }
 
 #[test]
 fn user_tool_package_from_a_folder() {
-    let dir = tmp("pkg");
+    let dir = temp_dir("pkg");
     std::fs::write(
         dir.join("tool.toml"),
         r#"
@@ -907,7 +885,7 @@ fn mobile_limits_reject_large_workgroups() {
 #[test]
 fn open_from_path_and_stores_roundtrip() {
     let eng = engine();
-    let dir = tmp("open");
+    let dir = temp_dir("open");
     let path = dir.join("pattern.png");
     let bytes: Vec<u8> = pattern_u8().into_iter().flatten().collect();
     image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();
@@ -1203,7 +1181,7 @@ fn renaming_reuses_every_cached_result() {
 #[test]
 fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     let eng = engine();
-    let dir = tmp("format-v1");
+    let dir = temp_dir("format-v1");
     let path = dir.join("pattern.png");
     let bytes: Vec<u8> = pattern_u8().into_iter().flatten().collect();
     image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();

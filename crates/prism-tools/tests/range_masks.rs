@@ -3,10 +3,9 @@ use prism_core::RenderScale;
 use prism_core::render::{Coverage, Encoded, Render, Rgb8};
 use prism_core::param_path;
 use common::*;
-use prism_core::edit::{EditRecord, InstanceId, MaskLayer, SourceId, StackEntry};
-use prism_core::io::{SourceImage, SourcePixels};
+use prism_core::edit::{EditRecord, InstanceId, MaskLayer, StackEntry};
 use prism_core::params::RangeVal;
-use prism_core::{Combine, Engine, Primaries, RenderRequest, Size};
+use prism_core::{Combine, Engine, RenderRequest, Size};
 
 const W: u32 = 2560;
 const H: u32 = 1920;
@@ -20,23 +19,7 @@ fn record_with(
     size: Size,
     f: impl Fn(u32, u32) -> [f32; 3],
 ) -> Photo {
-    let data = (0..size.h)
-        .flat_map(|y| (0..size.w).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let c = f(x, y);
-            [c[0], c[1], c[2], 1.0]
-        })
-        .collect();
-    add_photo(
-        eng,
-        SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        size,
-        Primaries::REC709,
-        SourcePixels::Rgb(data),
-    )
-    )
+    add_photo(eng, rgb_source(name, size, f))
 }
 
 fn step_record(eng: &Engine, name: &str) -> Photo {
@@ -533,30 +516,11 @@ fn editing_below_invalidates_the_analysis_and_changes_the_mask() {
 
 #[test]
 fn binned_preview_and_export_select_the_same_regions() {
-    use prism_core::io::{Cfa, Mosaic};
-
     const BW: u32 = 3600;
     const BH: u32 = 2700;
     let eng = engine();
-    let data: Vec<f32> = (0..BH)
-        .flat_map(|y| (0..BW).map(move |x| (x, y)))
-        .map(|(x, _)| if x < 1800 { 0.05 } else { 0.4 })
-        .collect();
-    let mut rec = add_photo(
-        &eng,
-        SourceImage::new(
-            SourceId("binned-range".into()),
-            prism_core::util::hash_bytes(b"binned-range"),
-            Size::new(BW, BH),
-            Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data,
-                wb: [1.0; 3],
-                cam_to_xyz: Primaries::REC709.to_xyz(),
-            }),
-        )
-    );
+    let halves = |x: u32, _| if x < BW / 2 { 0.05 } else { 0.4 };
+    let mut rec = add_photo(&eng, mosaic_source("binned-range", Size::new(BW, BH), prism_core::io::Cfa::bayer("RGGB"), halves));
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
     let (w, h, preview) = mask(&eng, &rec, id, RenderRequest::full(RenderScale::SOURCE).binned());

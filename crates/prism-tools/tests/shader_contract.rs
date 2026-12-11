@@ -3,11 +3,11 @@ mod common;
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
 use common::*;
-use prism_core::edit::{Combine, EditRecord, InstanceId, SourceId, StackEntry};
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::edit::{Combine, EditRecord, InstanceId, StackEntry};
+use prism_core::io::Cfa;
 use prism_core::tool::{Blob, BlobData, ToolDef, ToolKind};
 use prism_core::wgsl::assemble::PassForm;
-use prism_core::{DeviceLimits, Engine, Primaries, Registry, RenderRequest, Size, ToolId};
+use prism_core::{DeviceLimits, Engine, Registry, RenderRequest, Size, ToolId};
 
 const TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools");
 const RAW: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/raw_passes");
@@ -113,18 +113,7 @@ fn run_form_passes_render_like_their_raw_originals() {
             .collect();
         let mut rec = add_photo(
         &eng,
-        SourceImage::new(
-                SourceId(name.into()),
-                prism_core::util::hash_bytes(name.as_bytes()),
-                Size::new(W, H),
-                Primaries::REC709,
-                SourcePixels::Mosaic(Mosaic {
-                    cfa,
-                    data,
-                    wb: [1.0; 3],
-                    cam_to_xyz: Primaries::REC709.to_xyz(),
-                }),
-            )
+        mosaic_texels_source(name, Size::new(W, H), cfa, data)
     );
         eng.set_demosaic(&mut rec, &ToolId::new(tool)).unwrap();
         render(&eng, &rec)

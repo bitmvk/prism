@@ -807,9 +807,7 @@ mod tests {
 
     #[test]
     fn an_entry_only_its_tile_reads_is_not_pinned_by_the_render() {
-        let Ok(gpu) = crate::gpu::GpuContext::headless() else {
-            return;
-        };
+        let gpu = crate::testing::gpu();
         let caches = Caches::new(0);
         let key = || Key::<UploadKey>::new("s".into(), 1);
         let hold = Hold::new(&caches);

@@ -2,23 +2,12 @@ mod common;
 
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
-use common::{add_photo, engine, px, render, srgb_decode, Photo};
-use prism_core::edit::SourceId;
-use prism_core::io::{GainGrid, GainMap, LensInfo, Mosaic, SourceImage, SourcePixels};
-use prism_core::tool::{Ctx, FrameProbe, ProbeValue};
-use prism_core::{EditRecord, Engine, Primaries, Size, ToolId};
+use common::{Photo, add_photo, engine, mosaic_texels_source, px, raw_vignette_status, render, srgb_decode};
+use prism_core::io::{GainGrid, GainMap, LensInfo, SourceImage};
+use prism_core::tool::{FrameProbe, ProbeValue};
+use prism_core::{EditRecord, Engine, Size, ToolId};
 use prism_tools::vignette_correction::falloff_at;
 use std::sync::Arc;
-
-fn status(ctx: &Ctx, probe: Option<&ProbeValue>) -> Option<String> {
-    static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
-    let def = DEF.get_or_init(|| {
-        (prism_tools::tools().into_iter())
-            .find(|d| d.id.0 == "builtin.raw.vignette")
-            .unwrap()
-    });
-    (def.callbacks.status.as_ref().unwrap())(&def.default_params(), ctx, probe)
-}
 
 const W: u32 = 120;
 const H: u32 = 80;
@@ -39,18 +28,7 @@ fn record(
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| 0.3 * falloff_at(k, radius(x as f32 + 0.5, y as f32 + 0.5)))
         .collect();
-    let mut img = SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        Size::new(W, H),
-        Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: prism_core::io::Cfa::bayer("RGGB"),
-            data,
-            wb: [1.0, 1.0, 1.0],
-            cam_to_xyz: Primaries::REC709.to_xyz(),
-        }),
-    );
+    let mut img = mosaic_texels_source(name, Size::new(W, H), prism_core::io::Cfa::bayer("RGGB"), data);
     meta(&mut img);
     add_photo(eng, img)
 }
@@ -171,18 +149,7 @@ fn shaded_record(eng: &Engine, name: &str) -> Photo {
             0.3 * shading_falloff((x % 2, y % 2), u, v)
         })
         .collect();
-    let mut img = SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        Size::new(W, H),
-        Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa: prism_core::io::Cfa::bayer("RGGB"),
-            data,
-            wb: [1.0, 1.0, 1.0],
-            cam_to_xyz: Primaries::REC709.to_xyz(),
-        }),
-    );
+    let mut img = mosaic_texels_source(name, Size::new(W, H), prism_core::io::Cfa::bayer("RGGB"), data);
     img.shading = Some(Arc::new(shading_map()));
     add_photo(eng, img)
 }
@@ -255,7 +222,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat, [0.0; 4]);
     let ctx = eng.tool_ctx(&rec, inst).unwrap();
-    assert_eq!(status(&ctx, Some(&value)).as_deref(), Some("Unavailable"));
+    assert_eq!(raw_vignette_status(&ctx, Some(&value)).as_deref(), Some("Unavailable"));
 
     let rec = with_tool(&eng, record(&eng, "vig-some", K, |_| {}));
     let inst = rec.raw.as_ref().unwrap().tools[0].id();
@@ -263,7 +230,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 1.0);
     let ctx = eng.tool_ctx(&rec, inst).unwrap();
-    assert_eq!(status(&ctx, Some(&value)).as_deref(), Some("Estimated"));
+    assert_eq!(raw_vignette_status(&ctx, Some(&value)).as_deref(), Some("Estimated"));
 
     let demosaic = rec.raw.as_ref().unwrap().demosaic.id();
     assert_eq!(eng.frame_probe_value(&rec, demosaic).unwrap(), None);
@@ -398,7 +365,7 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
     let inst = rec.raw.as_ref().unwrap().tools[0].id();
     let status = |eng: &Engine| {
         let value = eng.frame_probe_value(&rec, inst).unwrap();
-        status(&eng.tool_ctx(&rec, inst).unwrap(), value.as_deref()).unwrap()
+        raw_vignette_status(&eng.tool_ctx(&rec, inst).unwrap(), value.as_deref()).unwrap()
     };
     render(&eng, &rec);
     assert_eq!(status(&eng), "Estimated");

@@ -3,8 +3,7 @@ use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::*;
-use prism_core::edit::{SourceId, StackEntry};
-use prism_core::io::{SourceImage, SourcePixels};
+use prism_core::edit::StackEntry;
 use prism_core::params::Curve;
 use prism_core::{Engine, Params, Primaries, Pt, RenderRequest, Size, ToolId};
 
@@ -12,13 +11,7 @@ fn color_record(eng: &Engine, name: &str, rgb: [f32; 3]) -> Photo {
     let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
     let mut rec = add_photo(
         eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(W, H),
-            Primaries::REC709,
-            SourcePixels::Rgb(data),
-        )
+        rgba_texels_source(name, Size::new(W, H), data)
     );
     rec.working = prism_core::WorkingSpace {
         primaries: Primaries::REC709,

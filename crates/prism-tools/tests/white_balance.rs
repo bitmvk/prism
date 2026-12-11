@@ -2,8 +2,7 @@ mod common;
 use prism_core::param_path;
 use common::*;
 use prism_core::color::{Cct, Chromaticity, Primaries, bradford, cct_to_xy, rgb_matrix};
-use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
-use prism_core::io::{SourceImage, SourcePixels};
+use prism_core::edit::{EditRecord, InstanceId, StackEntry};
 use prism_core::params::{ParamPath, ParamValue};
 use prism_core::{Engine, Pt, Size, ToolId};
 
@@ -30,13 +29,7 @@ fn flat(eng: &Engine, name: &str, rgb: [f32; 3], as_shot: Option<Cct>) -> Photo 
 }
 
 fn source(eng: &Engine, name: &str, data: Vec<[f32; 4]>, as_shot: Option<Cct>) -> Photo {
-    let mut img = SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        Size::new(W, H),
-        Primaries::REC709,
-        SourcePixels::Rgb(data),
-    );
+    let mut img = rgba_texels_source(name, Size::new(W, H), data);
     img.as_shot = as_shot;
     add_photo(eng, img)
 }

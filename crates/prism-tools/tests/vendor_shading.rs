@@ -1,18 +1,9 @@
+mod common;
+use common::{raw_vignette_status, upper_extension};
 use prism_core::geom::Rect;
 use prism_core::io::{PathSource, SourceImage};
-use prism_core::{Size, tool::{Ctx, ProbeValue}};
+use prism_core::{Size, tool::Ctx};
 use std::collections::BTreeMap;
-use std::path::Path;
-
-fn status(ctx: &Ctx, probe: Option<&ProbeValue>) -> Option<String> {
-    static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
-    let def = DEF.get_or_init(|| {
-        (prism_tools::tools().into_iter())
-            .find(|d| d.id.0 == "builtin.raw.vignette")
-            .unwrap()
-    });
-    (def.callbacks.status.as_ref().unwrap())(&def.default_params(), ctx, probe)
-}
 
 fn ctx_for(img: &SourceImage) -> Ctx {
     let mut ctx = Ctx::new(
@@ -24,11 +15,6 @@ fn ctx_for(img: &SourceImage) -> Ctx {
     ctx
 }
 
-fn extension(path: &Path) -> Option<String> {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_uppercase())
-}
 
 #[test]
 fn vendor_shading_tables_are_plausible_and_used() {
@@ -40,7 +26,7 @@ fn vendor_shading_tables_are_plausible_and_used() {
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.is_file())
-        .filter(|p| matches!(extension(p).as_deref(), Some("ARW" | "RAF" | "ORF" | "RW2")))
+        .filter(|p| matches!(upper_extension(p).as_deref(), Some("ARW" | "RAF" | "ORF" | "RW2")))
         .collect();
     files.sort();
     assert!(!files.is_empty(), "no raw files in {dir}");
@@ -48,7 +34,7 @@ fn vendor_shading_tables_are_plausible_and_used() {
     let mut shaded: BTreeMap<String, usize> = BTreeMap::new();
     let mut found = 0usize;
     for path in files {
-        let Some(ext) = extension(&path) else {
+        let Some(ext) = upper_extension(&path) else {
             continue;
         };
         *seen.entry(ext.clone()).or_default() += 1;
@@ -64,7 +50,7 @@ fn vendor_shading_tables_are_plausible_and_used() {
             eprintln!("{name}: no vendor shading table");
             let ctx = ctx_for(&img);
             assert_ne!(
-                status(&ctx, None).as_deref(),
+                raw_vignette_status(&ctx, None).as_deref(),
                 Some("Camera data"),
                 "{name}: no table, but the tool claims camera data"
             );
@@ -109,7 +95,7 @@ fn vendor_shading_tables_are_plausible_and_used() {
         );
         let ctx = ctx_for(&img);
         assert_eq!(
-            status(&ctx, None).as_deref(),
+            raw_vignette_status(&ctx, None).as_deref(),
             Some("Camera data"),
             "{name}: the tool must use the file's table"
         );
@@ -135,5 +121,5 @@ fn vendor_shading_tables_are_plausible_and_used() {
 fn a_file_without_shading_is_not_reported_as_camera() {
     let mut ctx = Ctx::new(1.0, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     ctx.shading = None;
-    assert_ne!(status(&ctx, None).as_deref(), Some("Camera data"));
+    assert_ne!(raw_vignette_status(&ctx, None).as_deref(), Some("Camera data"));
 }

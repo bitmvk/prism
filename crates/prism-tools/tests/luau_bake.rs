@@ -1,10 +1,8 @@
 mod common;
 use prism_core::param_path;
 use common::*;
-use prism_core::edit::SourceId;
-use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::tool::{BlobData, ToolDef};
-use prism_core::{Engine, ParamValue, Primaries, Size};
+use prism_core::{Engine, ParamValue, Size};
 use prism_tools::ai_mask::{MaskModels, Quality};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -26,23 +24,8 @@ fn setup(name: &str) -> (Engine, Photo, prism_core::edit::InstanceId) {
     let mut reg = registry();
     reg.add_tool(def).unwrap();
     let eng = Engine::new(gpu(), reg);
-    let data = (0..H)
-        .flat_map(|y| (0..W).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let v = if inside(x, y) { 0.5 } else { 0.1 };
-            [v, v, v, 1.0]
-        })
-        .collect();
-    let mut rec = add_photo(
-        &eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(W, H),
-            Primaries::REC709,
-            SourcePixels::Rgb(data),
-        )
-    );
+    let disc = |x, y| [if inside(x, y) { 0.5 } else { 0.1 }; 3];
+    let mut rec = add_photo(&eng, rgb_source(name, Size::new(W, H), disc));
     let id = push(&eng, &mut rec, ID, |p| {
         p.set("amount", 100.0f32);
         p.set("size", 100.0f32);

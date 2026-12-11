@@ -163,7 +163,7 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
 
 #[test]
 fn a_superseded_open_never_wipes_the_newer_photos_source() {
-    let eng = make_engine(shared_test_gpu_context().unwrap()).expect("GPU");
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
     let gens = Arc::new(AtomicU64::new(0));
     let current = open_photo(
         &eng,

@@ -1,34 +1,17 @@
 mod common;
 use prism_core::RenderScale;
 use common::*;
-use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
+use prism_core::edit::{EditRecord, InstanceId, StackEntry};
 use prism_core::gpu::GpuCounts;
-use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::{Curve, Stroke, StrokePoint};
 use prism_core::render::{Encoded, Render};
-use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, ParamValue, Primaries, Pt, RenderRequest, Size};
+use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, ParamValue, Pt, RenderRequest, Size};
 
 const SIDE: Size = Size::new(256, 192);
 const TILE: u32 = 128;
 
 fn gradient_source(eng: &Engine, name: &str) -> Photo {
-    let px = (0..SIDE.h)
-        .flat_map(|y| (0..SIDE.w).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let (u, v) = (x as f32 / SIDE.w as f32, y as f32 / SIDE.h as f32);
-            [u, v, 0.5 * (u + v), 1.0]
-        })
-        .collect();
-    add_photo(
-        eng,
-        SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        SIDE,
-        Primaries::REC709,
-        SourcePixels::Rgb(px),
-    )
-    )
+    add_photo(eng, rgb_source(name, SIDE, uv_ramp(SIDE)))
 }
 
 fn identity_cube() -> prism_core::tool::Blob {

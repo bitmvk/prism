@@ -215,7 +215,7 @@ fn a_catalog_entry_of_an_unknown_kind_is_skipped() {
 fn engine_bakes_a_subject_mask_with_the_store() {
     let s = Arc::new(store("engine"));
     install(&s, &manifest(r#"{"type":"stretch"}"#), SHA).unwrap();
-    let gpu = prism_core::GpuContext::headless().unwrap();
+    let gpu = prism_core::testing::gpu();
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     let eng = Engine::new(gpu, reg);

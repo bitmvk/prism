@@ -20,6 +20,8 @@ pub mod registry;
 pub mod resolve;
 pub mod scale;
 pub mod source;
+#[cfg(any(test, feature = "test-util"))]
+pub mod testing;
 mod cache;
 mod plan;
 pub mod render;

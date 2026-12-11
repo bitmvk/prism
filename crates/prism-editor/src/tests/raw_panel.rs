@@ -495,7 +495,7 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k_r1_at_calibration_crop_corners[0];
     assert_eq!(k1, -0.4);
     assert!(data.hide_first_layer_warning());
-    let eng = make_engine(shared_test_gpu_context().unwrap()).unwrap();
+    let eng = make_engine(prism_core::testing::gpu()).unwrap();
     data.apply_lens_profiles(&eng);
 
     data.remove_lens_profile("broken.xml").unwrap();
@@ -611,7 +611,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         .unwrap();
     assert_eq!(value.stat, [-0.3, 0.0, 0.0, 1.0]);
 
-    let fresh = make_engine(shared_test_gpu_context().unwrap()).unwrap();
+    let fresh = make_engine(prism_core::testing::gpu()).unwrap();
     let (_source, rec) = testmaker_raw(&fresh, "raw-testmaker-2");
     rt.update(|s, _| {
         s.app_data = AppData::load(Some(&dir));

@@ -1,0 +1,103 @@
+use crate::color::Primaries;
+use crate::edit::{EditRecord, SourceId};
+use crate::geom::Size;
+use crate::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use crate::util::{hash_bytes, mix};
+use crate::{Engine, GpuContext, Source};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+pub fn gpu() -> GpuContext {
+    static GPU: OnceLock<GpuContext> = OnceLock::new();
+    GPU.get_or_init(|| GpuContext::headless().expect("tests need a GPU adapter (lavapipe is fine)"))
+        .clone()
+}
+
+#[derive(Clone, Debug)]
+#[must_use = "the photo's source closes when it drops"]
+pub struct Photo {
+    pub handle: Source,
+    pub rec: EditRecord,
+}
+
+impl std::ops::Deref for Photo {
+    type Target = EditRecord;
+    fn deref(&self) -> &EditRecord {
+        &self.rec
+    }
+}
+
+impl std::ops::DerefMut for Photo {
+    fn deref_mut(&mut self) -> &mut EditRecord {
+        &mut self.rec
+    }
+}
+
+pub fn add_photo(eng: &Engine, img: SourceImage) -> Photo {
+    let (handle, rec) = eng.add_source(img).expect("a test source opens");
+    Photo { handle, rec }
+}
+
+fn row_major<T>(size: Size, px: impl Fn(u32, u32) -> T) -> Vec<T> {
+    (0..size.h)
+        .flat_map(|y| (0..size.w).map(move |x| (x, y)))
+        .map(|(x, y)| px(x, y))
+        .collect()
+}
+
+fn content_hash_of(name: &str, texels: &[u8]) -> u64 {
+    mix(hash_bytes(name.as_bytes()), hash_bytes(texels))
+}
+
+pub fn rgb_source(name: &str, size: Size, px: impl Fn(u32, u32) -> [f32; 3]) -> SourceImage {
+    let texels = row_major(size, |x, y| {
+        let [r, g, b] = px(x, y);
+        [r, g, b, 1.0]
+    });
+    rgba_texels_source(name, size, texels)
+}
+
+pub fn rgba_texels_source(name: &str, size: Size, texels: Vec<[f32; 4]>) -> SourceImage {
+    assert_eq!(texels.len(), size.w as usize * size.h as usize, "one texel per pixel of {size:?}, row by row");
+    let hash = content_hash_of(name, bytemuck::cast_slice(&texels));
+    SourceImage::new(SourceId(name.into()), hash, size, Primaries::REC709, SourcePixels::Rgb(texels))
+}
+
+pub fn flat_source(name: &str, size: Size, rgb: [f32; 3]) -> SourceImage {
+    rgb_source(name, size, |_, _| rgb)
+}
+
+pub fn mosaic_source(name: &str, size: Size, cfa: Cfa, sensor: impl Fn(u32, u32) -> f32) -> SourceImage {
+    mosaic_texels_source(name, size, cfa, row_major(size, sensor))
+}
+
+pub fn mosaic_texels_source(name: &str, size: Size, cfa: Cfa, data: Vec<f32>) -> SourceImage {
+    assert_eq!(data.len(), size.w as usize * size.h as usize, "one sample per pixel of {size:?}, row by row");
+    let hash = content_hash_of(name, bytemuck::cast_slice(&data));
+    let mosaic = Mosaic {
+        cfa,
+        data,
+        wb: [1.0; 3],
+        cam_to_xyz: Primaries::REC709.to_xyz(),
+    };
+    SourceImage::new(SourceId(name.into()), hash, size, Primaries::REC709, SourcePixels::Mosaic(mosaic))
+}
+
+pub fn with_camera_white_balance(mut img: SourceImage, wb: [f32; 3]) -> SourceImage {
+    let SourcePixels::Mosaic(mosaic) = &mut img.pixels else {
+        panic!("only a mosaic carries the camera's white balance");
+    };
+    mosaic.wb = wb;
+    img
+}
+
+pub fn mosaic_of_rgb(name: &str, size: Size, cfa: Cfa, scene: impl Fn(u32, u32) -> [f32; 3]) -> SourceImage {
+    let colors = cfa.clone();
+    mosaic_source(name, size, cfa, move |x, y| scene(x, y)[colors.color_at(x, y) as usize])
+}
+
+pub fn temp_dir(test: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("prism-test-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("the temp dir is writable");
+    dir
+}

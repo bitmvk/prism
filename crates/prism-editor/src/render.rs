@@ -1167,7 +1167,7 @@ pub(crate) fn own_gpu() -> Option<GpuContext> {
 
 #[cfg(test)]
 pub(crate) fn own_gpu() -> Option<GpuContext> {
-    crate::tests::shared_test_gpu_context().ok()
+    Some(prism_core::testing::gpu())
 }
 
 #[cfg(test)]

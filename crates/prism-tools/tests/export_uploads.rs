@@ -8,16 +8,7 @@ use prism_core::{Pt, Rect, RenderRequest, Size};
 fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
     let eng = engine();
     let (w, h) = (1024u32, 768u32);
-    let mut rec = add_photo(
-        &eng,
-        prism_core::io::SourceImage::new(
-            prism_core::edit::SourceId("geom-export-crop".into()),
-            prism_core::util::hash_bytes(b"geom-export-crop"),
-            Size::new(w, h),
-            prism_core::Primaries::REC709,
-            prism_core::io::SourcePixels::Rgb(vec![[0.3, 0.2, 0.12, 1.0]; (w * h) as usize]),
-        )
-    );
+    let mut rec = add_photo(&eng, flat_source("geom-export-crop", Size::new(w, h), [0.3, 0.2, 0.12]));
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });

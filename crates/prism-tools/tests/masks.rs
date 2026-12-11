@@ -3,31 +3,21 @@ use prism_core::RenderScale;
 use prism_core::render::{Coverage, Encoded, Render, Rgb8};
 use prism_core::param_path;
 use common::*;
-use prism_core::edit::{EditRecord, Instance, InstanceId, MaskLayer, SourceId, StackEntry};
+use prism_core::edit::{EditRecord, Instance, InstanceId, MaskLayer, StackEntry};
 use prism_core::EngineError;
 use prism_core::engine::RenderStats;
 use prism_core::geom::rotate;
-use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::{Stroke, StrokePoint};
 use prism_core::tool::{Handle, HandleShape};
 use prism_core::{
-    BitDepth, ColorSpace, Combine, Engine, OutputTarget, ParamValue, Params, Primaries, Pt, Rect,
+    BitDepth, ColorSpace, Combine, Engine, OutputTarget, ParamValue, Params, Pt, Rect,
     RenderRequest, Size, ToolId,
 };
 
 const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
 
 fn gray(eng: &Engine, name: &str, size: Size, v: f32) -> Photo {
-    let mut rec = add_photo(
-        eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(format!("{name}{v}").as_bytes()),
-            size,
-            Primaries::REC709,
-            SourcePixels::Rgb(vec![[v, v, v, 1.0]; (size.w * size.h) as usize]),
-        )
-    );
+    let mut rec = add_photo(eng, flat_source(name, size, [v; 3]));
     rec.output = OutputTarget {
         space: ColorSpace::builtin("linear-srgb").unwrap(),
         bit_depth: BitDepth::F16,
@@ -1064,24 +1054,10 @@ fn an_8_bit_bitmap_reads_back_from_the_gpu_as_exactly_code_over_255() {
 
 #[test]
 fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
-    use prism_core::io::{Cfa, Mosaic};
     let eng = engine();
     let size = Size::new(128, 96);
-    let mut rec = add_photo(
-        &eng,
-        SourceImage::new(
-            SourceId("raw-brush".into()),
-            prism_core::util::hash_bytes(b"raw-brush"),
-            size,
-            Primaries::REC709,
-            SourcePixels::Mosaic(Mosaic {
-                cfa: Cfa::bayer("RGGB"),
-                data: (0..size.w * size.h).map(|i| 0.1 + 0.5 * (i % size.w) as f32 / size.w as f32).collect(),
-                wb: [1.0; 3],
-                cam_to_xyz: Primaries::REC709.to_xyz(),
-            }),
-        )
-    );
+    let ramp = |x: u32, _| 0.1 + 0.5 * x as f32 / size.w as f32;
+    let mut rec = add_photo(&eng, mosaic_source("raw-brush", size, prism_core::io::Cfa::bayer("RGGB"), ramp));
     let clip = inst(&eng, &mut rec, "builtin.raw.highlight_clip", |p| p.set("threshold", 0.9f32));
     let clip_id = clip.id();
     rec.raw.as_mut().unwrap().tools.push(clip);

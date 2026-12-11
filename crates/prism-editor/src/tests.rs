@@ -7,17 +7,10 @@ use prism_core::params::{Curve, RangeVal, WheelVal};
 use prism_core::util::hash_bytes;
 use prism_core::{Params};
 use rune::{App, Env, Runtime};
-use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-pub(super) fn shared_test_gpu_context() -> Result<GpuContext, String> {
-    static GPU: OnceLock<Result<GpuContext, String>> = OnceLock::new();
-    GPU.get_or_init(|| GpuContext::headless().map_err(|e| e.to_string()))
-        .clone()
-}
-
 pub(super) fn gpu_image(w: u32, h: u32, rgba: &[u8]) -> GpuImage {
-    GpuImage::upload(&shared_test_gpu_context().unwrap(), w, h, rgba)
+    GpuImage::upload(&prism_core::testing::gpu(), w, h, rgba)
 }
 
 pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
@@ -506,7 +499,7 @@ pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Arc<Engi
     for def in extra_or_replacing_builtins {
         reg.replace_tool(def).unwrap();
     }
-    Arc::new(Engine::new(shared_test_gpu_context().unwrap(), reg))
+    Arc::new(Engine::new(prism_core::testing::gpu(), reg))
 }
 
 pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {

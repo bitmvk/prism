@@ -613,7 +613,7 @@ fn oklab_hue(srgb: [f32; 3]) -> f32 {
 
 #[test]
 fn wheel_hue_ramp_is_the_applied_tint() {
-    let eng = make_engine(shared_test_gpu_context().unwrap()).expect("GPU");
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
     let (_source, mut rec) = eng
         .add_source(prism_core::io::SourceImage::new(
             SourceId("grey".into()),

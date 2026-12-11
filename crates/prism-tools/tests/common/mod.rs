@@ -3,14 +3,18 @@
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{
-    EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, SourceId, StackEntry,
+    EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry,
 };
-use prism_core::io::{SourceImage, SourcePixels};
+use prism_core::Size;
 use prism_core::{
-    BitDepth, ColorSpace, DeviceLimits, Engine, GpuContext, OutputTarget, Params, Primaries,
+    BitDepth, ColorSpace, DeviceLimits, Engine, OutputTarget, Params,
     Registry, RenderRequest, ToolId,
 };
-use std::sync::OnceLock;
+#[allow(unused_imports)]
+pub use prism_core::testing::{
+    Photo, add_photo, flat_source, gpu, mosaic_of_rgb, mosaic_source, rgb_source, rgba_texels_source, temp_dir,
+    mosaic_texels_source, with_camera_white_balance,
+};
 
 pub const DRIVER_TOL: f32 = 0.01;
 
@@ -21,12 +25,6 @@ pub const DEHAZE_TOL: f32 = 0.03;
 pub const W: u32 = 64;
 pub const H: u32 = 48;
 
-pub fn gpu() -> GpuContext {
-    static G: OnceLock<GpuContext> = OnceLock::new();
-    G.get_or_init(|| GpuContext::headless().expect("a GPU adapter (lavapipe is fine)"))
-        .clone()
-}
-
 pub fn registry() -> Registry {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
@@ -35,31 +33,6 @@ pub fn registry() -> Registry {
 
 pub fn engine() -> Engine {
     Engine::new(gpu(), registry())
-}
-
-#[derive(Clone, Debug)]
-#[must_use = "the photo's source closes when it drops"]
-pub struct Photo {
-    pub handle: prism_core::Source,
-    pub rec: EditRecord,
-}
-
-impl std::ops::Deref for Photo {
-    type Target = EditRecord;
-    fn deref(&self) -> &EditRecord {
-        &self.rec
-    }
-}
-
-impl std::ops::DerefMut for Photo {
-    fn deref_mut(&mut self) -> &mut EditRecord {
-        &mut self.rec
-    }
-}
-
-pub fn add_photo(eng: &Engine, img: SourceImage) -> Photo {
-    let (handle, rec) = eng.add_source(img).unwrap();
-    Photo { handle, rec }
 }
 
 pub fn reopen(eng: &Engine, rec: &EditRecord) -> EditRecord {
@@ -76,19 +49,24 @@ pub fn srgb_decode(v: f32) -> f32 {
     }
 }
 
+pub fn uv_ramp(size: Size) -> impl Fn(u32, u32) -> [f32; 3] {
+    move |x, y| {
+        let (u, v) = (x as f32 / size.w as f32, y as f32 / size.h as f32);
+        [u, v, 0.5 * (u + v)]
+    }
+}
+
+pub fn pattern_code(x: u32, y: u32) -> [u8; 4] {
+    [(x * 255 / (W - 1)) as u8, (y * 255 / (H - 1)) as u8, 128, 255]
+}
+
+pub fn pattern_linear(x: u32, y: u32) -> [f32; 3] {
+    let code = pattern_code(x, y);
+    [0, 1, 2].map(|c| srgb_decode(code[c] as f32 / 255.0))
+}
+
 pub fn pattern_u8() -> Vec<[u8; 4]> {
-    (0..H)
-        .flat_map(|y| {
-            (0..W).map(move |x| {
-                [
-                    (x * 255 / (W - 1)) as u8,
-                    (y * 255 / (H - 1)) as u8,
-                    128,
-                    255,
-                ]
-            })
-        })
-        .collect()
+    (0..H).flat_map(|y| (0..W).map(move |x| pattern_code(x, y))).collect()
 }
 
 pub fn pattern_record(eng: &Engine, name: &str) -> Photo {
@@ -100,18 +78,7 @@ pub fn pattern_record_with_lens(
     name: &str,
     lens: Option<prism_core::io::LensInfo>,
 ) -> Photo {
-    let data = pattern_u8()
-        .iter()
-        .map(|p| [0, 1, 2].map(|c| srgb_decode(p[c] as f32 / 255.0)))
-        .map(|c| [c[0], c[1], c[2], 1.0])
-        .collect();
-    let mut img = SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        prism_core::Size::new(W, H),
-        Primaries::REC709,
-        SourcePixels::Rgb(data),
-    );
+    let mut img = rgb_source(name, Size::new(W, H), pattern_linear);
     img.lens = lens.map(std::sync::Arc::new);
     let mut rec = add_photo(eng, img);
     rec.output = OutputTarget {
@@ -124,14 +91,7 @@ pub fn pattern_record_with_lens(
 }
 
 pub fn flat_record(eng: &Engine, name: &str, v: f32) -> Photo {
-    let img = SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(format!("{name}{v}").as_bytes()),
-        prism_core::Size::new(W, H),
-        Primaries::REC709,
-        SourcePixels::Rgb(vec![[v, v, v, 1.0]; (W * H) as usize]),
-    );
-    add_photo(eng, img)
+    add_photo(eng, flat_source(name, Size::new(W, H), [v; 3]))
 }
 
 pub fn inst(
@@ -323,4 +283,20 @@ pub fn export_bytes(eng: &Engine, rec: &EditRecord, fmt: prism_core::ExportForma
 
 pub fn export_file(eng: &Engine, rec: &EditRecord, path: &std::path::Path, fmt: prism_core::ExportFormat) {
     std::fs::write(path, export_bytes(eng, rec, fmt)).unwrap();
+}
+
+pub fn raw_vignette_status(ctx: &prism_core::tool::Ctx, probe: Option<&prism_core::tool::ProbeValue>) -> Option<String> {
+    static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
+    let def = DEF.get_or_init(|| {
+        (prism_tools::tools().into_iter())
+            .find(|d| d.id.0 == "builtin.raw.vignette")
+            .unwrap()
+    });
+    (def.callbacks.status.as_ref().unwrap())(&def.default_params(), ctx, probe)
+}
+
+pub fn upper_extension(path: &std::path::Path) -> Option<String> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_uppercase())
 }

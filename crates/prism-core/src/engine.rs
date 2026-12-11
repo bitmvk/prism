@@ -1892,9 +1892,7 @@ mod tests {
 
     #[test]
     fn stale_render_after_set_tool_data_does_not_poison_caches_or_proxy() {
-        let Ok(gpu) = GpuContext::headless() else {
-            return;
-        };
+        let gpu = crate::testing::gpu();
         let mut reg = Registry::new(crate::registry::DeviceLimits::DESKTOP);
         let def = probe_tool();
         reg.add_tool(def.clone()).unwrap();

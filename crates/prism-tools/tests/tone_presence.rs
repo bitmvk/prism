@@ -2,9 +2,8 @@ mod common;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use common::*;
-use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
-use prism_core::io::{SourceImage, SourcePixels};
-use prism_core::{BitDepth, Combine, Engine, ParamPath, ParamValue, Primaries, RenderRequest, Size};
+use prism_core::edit::{EditRecord, InstanceId, StackEntry};
+use prism_core::{BitDepth, Combine, Engine, ParamPath, ParamValue, RenderRequest, Size};
 
 const RW: u32 = 48;
 const RH: u32 = 32;
@@ -77,13 +76,7 @@ fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
         .collect();
     let mut rec = add_photo(
         eng,
-        SourceImage::new(
-            SourceId(name.into()),
-            prism_core::util::hash_bytes(name.as_bytes()),
-            Size::new(w, h),
-            Primaries::REC709,
-            SourcePixels::Rgb(data),
-        )
+        rgba_texels_source(name, Size::new(w, h), data)
     );
     rec.output.bit_depth = BitDepth::F16;
     rec

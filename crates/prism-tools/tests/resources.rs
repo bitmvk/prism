@@ -7,33 +7,14 @@ use prism_core::EngineError;
 use prism_core::engine::RenderRequest;
 use prism_core::io::{IoError, MemorySource, PathSource, SidecarStore, SourceImage, SourcePixels};
 
-fn tmp(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("prism-res-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
 fn big_record(eng: &prism_core::Engine, name: &str) -> Photo {
     const BW: u32 = 256;
     const BH: u32 = 192;
-    let data = (0..BH)
-        .flat_map(|y| {
-            (0..BW).map(move |x| {
-                let v = 0.15 + 0.6 * (x as f32 / BW as f32) * (y as f32 / BH as f32);
-                [v, v * 0.8, v * 0.6, 1.0]
-            })
-        })
-        .collect();
-    add_photo(
-        eng,
-        SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        prism_core::Size::new(BW, BH),
-        prism_core::Primaries::REC709,
-        SourcePixels::Rgb(data),
-    )
-    )
+    let warm_ramp = |x: u32, y: u32| {
+        let v = 0.15 + 0.6 * (x as f32 / BW as f32) * (y as f32 / BH as f32);
+        [v, v * 0.8, v * 0.6]
+    };
+    add_photo(eng, rgb_source(name, prism_core::Size::new(BW, BH), warm_ramp))
 }
 
 #[test]
@@ -108,7 +89,7 @@ fn dropping_a_source_frees_only_its_caches() {
 #[test]
 fn megapixel_limit_rejects_before_full_decode() {
     let eng = engine();
-    let dir = tmp("mp");
+    let dir = temp_dir("mp");
     let path = dir.join("big.png");
     let (w, h) = (1200u32, 1000u32);
     let bytes = vec![128u8; (w * h * 4) as usize];
@@ -185,7 +166,7 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
 #[test]
 fn opening_from_memory_bytes_matches_path_decoding() {
     let eng = engine();
-    let dir = tmp("bytes");
+    let dir = temp_dir("bytes");
     let path = dir.join("pattern.png");
     let bytes: Vec<u8> = pattern_u8().into_iter().flatten().collect();
     image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();

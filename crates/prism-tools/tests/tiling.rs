@@ -2,13 +2,13 @@ mod common;
 use prism_core::{Region, RenderScale};
 use prism_core::render::{Display, Encoded, Render};
 use common::*;
-use prism_core::edit::{EditRecord, SourceId, StackEntry};
+use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::engine::RenderStats;
 use prism_core::render::EncodedIn;
 type Pixels = prism_core::render::Pixels<EncodedIn>;
-use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
+use prism_core::io::Cfa;
 use prism_core::params::Curve;
-use prism_core::{Combine, Engine, Primaries, Pt, Rect, RenderRequest, Size, ToolId};
+use prism_core::{Combine, Engine, Pt, Rect, RenderRequest, Size, ToolId};
 
 const TW: u32 = 400;
 const TH: u32 = 272;
@@ -36,13 +36,7 @@ fn textured(eng: &Engine, name: &str) -> Photo {
         .collect();
     add_photo(
         eng,
-        SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        Size::new(TW, TH),
-        Primaries::REC709,
-        SourcePixels::Rgb(data),
-    )
+        rgba_texels_source(name, Size::new(TW, TH), data)
     )
 }
 
@@ -53,18 +47,7 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> Photo {
         .collect();
     add_photo(
         eng,
-        SourceImage::new(
-        SourceId(name.into()),
-        prism_core::util::hash_bytes(name.as_bytes()),
-        Size::new(TW, TH),
-        Primaries::REC709,
-        SourcePixels::Mosaic(Mosaic {
-            cfa,
-            data,
-            wb: [1.0; 3],
-            cam_to_xyz: Primaries::REC709.to_xyz(),
-        }),
-    )
+        mosaic_texels_source(name, Size::new(TW, TH), cfa, data)
     )
 }
 

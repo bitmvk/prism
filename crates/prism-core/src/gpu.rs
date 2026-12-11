@@ -1309,9 +1309,7 @@ mod tests {
 
     #[test]
     fn a_dispatch_reserves_its_parameters_and_globals_together() {
-        let Ok(gpu) = GpuContext::headless() else {
-            return;
-        };
+        let gpu = crate::testing::gpu();
         let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
         let mut ring = UniformRing::new();
         let room = UniformRing::BYTES as usize;
@@ -1327,7 +1325,7 @@ mod tests {
 
     #[test]
     fn only_textures_lent_from_the_pool_count_toward_what_an_encoder_retains() {
-        let gpu = GpuContext::headless().expect("a GPU adapter (lavapipe is fine)");
+        let gpu = crate::testing::gpu();
         let pool = Caches::new(crate::cache::PHONE_CACHE_TOTAL);
         let in_flight = Arc::new(InFlight::default());
         let rec = EditRecord::new(SourceRef {
@@ -1345,9 +1343,7 @@ mod tests {
 
     #[test]
     fn a_texture_another_recording_still_reads_does_not_go_back_to_the_pool() {
-        let Ok(gpu) = GpuContext::headless() else {
-            return;
-        };
+        let gpu = crate::testing::gpu();
         let pool = Caches::new(crate::cache::PHONE_CACHE_TOTAL);
         let in_flight = Arc::new(InFlight::default());
         let rec = EditRecord::new(SourceRef {
