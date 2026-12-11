@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 thread_local! {
     static LEAVES_HELD: Cell<usize> = const { Cell::new(0) };
@@ -65,11 +66,23 @@ pub(crate) enum TurnClass {
 struct TurnState {
     taken: bool,
     interactive_waiting: usize,
+    background_waiting_since: Vec<Instant>,
 }
 
+pub(crate) const A_BACKGROUND_RENDER_WAITS_AT_MOST: Duration = Duration::from_millis(500);
+
 impl TurnState {
+    fn a_background_render_waited_too_long(&self) -> bool {
+        (self.background_waiting_since.iter()).any(|since| since.elapsed() >= A_BACKGROUND_RENDER_WAITS_AT_MOST)
+    }
+
     fn free_for(&self, class: TurnClass) -> bool {
-        !self.taken && (class == TurnClass::Interactive || self.interactive_waiting == 0)
+        let starved = self.a_background_render_waited_too_long();
+        !self.taken
+            && match class {
+                TurnClass::Interactive => !starved,
+                TurnClass::Background => self.interactive_waiting == 0 || starved,
+            }
     }
 }
 
@@ -116,8 +129,19 @@ impl RenderTurn {
     }
 
     fn wait_until_free_for<'a>(&self, mut state: MutexGuard<'a, TurnState>, class: TurnClass) -> MutexGuard<'a, TurnState> {
+        let since = Instant::now();
+        if class == TurnClass::Background {
+            state.background_waiting_since.push(since);
+        }
         while !state.free_for(class) {
-            state = self.given_back.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = (self.given_back.wait_timeout(state, A_BACKGROUND_RENDER_WAITS_AT_MOST))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if class == TurnClass::Background {
+            let waits = &mut state.background_waiting_since;
+            let mine = waits.iter().position(|w| *w == since).expect("a waiting background render noted when it began");
+            waits.swap_remove(mine);
         }
         state
     }
@@ -187,6 +211,38 @@ mod tests {
     #[test]
     fn the_turn_guard_stays_on_the_thread_that_took_the_turn() {
         <TurnGuard as ResolvesOnlyWhenNotSend<_>>::resolved();
+    }
+
+    #[test]
+    fn a_background_render_gets_the_turn_between_back_to_back_interactive_renders() {
+        let turn = Arc::new(RenderTurn::default());
+        let interactive_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let interactive = {
+            let (turn, done) = (turn.clone(), interactive_done.clone());
+            std::thread::spawn(move || {
+                let until = Instant::now() + 6 * A_BACKGROUND_RENDER_WAITS_AT_MOST;
+                const INTERACTIVE_THREADS_KEEPING_ONE_WAITING: usize = 2;
+                std::thread::scope(|s| {
+                    for _ in 0..INTERACTIVE_THREADS_KEEPING_ONE_WAITING {
+                        s.spawn(|| {
+                            while Instant::now() < until {
+                                let _render = turn.take(TurnClass::Interactive);
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        });
+                    }
+                });
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        let asked = Instant::now();
+        let _background = turn.take(TurnClass::Background);
+        let waited = asked.elapsed();
+        assert!(!interactive_done.load(std::sync::atomic::Ordering::SeqCst), "the background render got the turn while interactive renders kept coming");
+        assert!(waited < 2 * A_BACKGROUND_RENDER_WAITS_AT_MOST, "waited {waited:?}");
+        drop(_background);
+        interactive.join().unwrap();
     }
 
     #[test]
