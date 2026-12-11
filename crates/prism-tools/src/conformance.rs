@@ -40,7 +40,7 @@ fn run_on_change(hook: &dyn Fn(&Params, &Ctx, &ParamPath) -> HookResult<Params>,
 fn luau_on_change(def: &ToolDef) -> impl Fn(&Params, &Ctx, &ParamPath) -> HookResult<Params> + '_ {
     |p, c, path| match def.callbacks.on_change(p, c, path) {
         HookOutcome::Value(v) => Ok(v),
-        HookOutcome::Failed(f) => Err(f.reason),
+        HookOutcome::Failed(f) => Err(f.reason.into()),
         HookOutcome::NotDefined => panic!("{} has no on_change", def.name),
     }
 }

@@ -374,9 +374,9 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         .gap(STACK_ROW_GAP);
     for (i, l) in m.mask.layers.iter().enumerate() {
         let id = l.source.id();
-        let skipped = crate::tool_sources_ui::skipped_name(s, eng, &l.source);
-        let missing = skipped.is_some();
-        let name = skipped.unwrap_or_else(|| instance_name(eng, rec, &l.source));
+        let flag = crate::tool_sources_ui::row_flag(s, eng, &l.source);
+        let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
+        let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| instance_name(eng, rec, &l.source));
         let open = move |s: &mut State| {
             if missing {
                 crate::tool_sources_ui::open_missing(s, id);

@@ -40,8 +40,8 @@ use crate::tool::{
 };
 use crate::exec::tool_failed;
 use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
-use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeStatKey};
-pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
+use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome, ProbeStatKey};
+pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL, RETRY_A_TIMED_OUT_PROBE_AFTER};
 use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::render::{MaskOverlay, Purpose, Render, RenderCtx, Rgb8, Rgb16};
 use crate::internal::EncodeParams;
@@ -53,7 +53,7 @@ use crate::wgsl::{
 };
 use crate::util::ContentHash;
 use crate::error::{EngineError, Issue, Result};
-use crate::error::{Advice, CfaSize, Problem, ToolFailure, ToolFailures};
+use crate::error::{Advice, CfaSize, Problem, ToolFailure};
 use crate::scale::{ReadScale, RenderScale};
 use crate::source::{Source, SourceTable};
 use std::collections::{HashMap, HashSet};
@@ -236,7 +236,6 @@ pub struct Engine {
     pub(crate) tool_data: Leaf<ToolData>,
     pub(crate) in_flight: Arc<InFlight>,
     gpu_skips: Leaf<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
-    pub(crate) tool_failures: ToolFailures,
     #[cfg(feature = "test-util")]
     inject_gpu_error: AtomicBool,
 }
@@ -318,7 +317,6 @@ impl Engine {
             tool_data: Leaf::default(),
             in_flight: Arc::default(),
             gpu_skips: Leaf::default(),
-            tool_failures: ToolFailures::default(),
             #[cfg(feature = "test-util")]
             inject_gpu_error: AtomicBool::new(false),
         }

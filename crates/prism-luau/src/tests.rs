@@ -580,9 +580,12 @@ fn a_runaway_hook_is_stopped_and_fails() {
     .unwrap();
     let p = def.default_params();
     let t = Instant::now();
-    assert!(failure(def.callbacks.halo(&p, &ctx())).contains("ran longer than 20 ms"));
+    let HookOutcome::Failed(slow) = def.callbacks.halo(&p, &ctx()) else { panic!("the runaway halo fails") };
+    assert!(slow.reason.contains("ran longer than 20 ms"), "{slow}");
+    assert!(slow.timed_out(), "a timeout is told apart from an error: {slow:?}");
     assert!(t.elapsed() < Duration::from_millis(500));
-    assert!(failure(def.callbacks.handles(&p, &ctx())).contains("used more than 16 MB of memory"));
+    let HookOutcome::Failed(big) = def.callbacks.handles(&p, &ctx()) else { panic!("the greedy handles fail") };
+    assert!(big.reason.contains("used more than 16 MB of memory") && !big.timed_out(), "{big:?}");
 }
 
 #[test]

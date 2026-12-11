@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Attempt {
+    First,
+    Retry,
+}
+
 pub(crate) struct PlannedProbe {
     pub value: Arc<ProbeValue>,
     pub hash: u64,
@@ -60,16 +66,31 @@ impl<'a> Exec<'a> {
         let src = pass.src.clone();
         for site in probe_sites(self.res, &src, &layout, pass.stop, None)? {
             let id = site.inst.id();
-            let value = match self.eng.caches.get(&site.stat_key, &self.ctx.hold) {
-                Some(v) => v,
-                None => self.compute_probe(site)?,
+            let at = (self.rec().source.id.clone(), id);
+            let failures = &self.eng.caches.tool_failures;
+            let cached = self.eng.caches.get(&site.stat_key, &self.ctx.hold);
+            let value = match cached.as_deref() {
+                Some(ProbeOutcome::Computed(value)) => {
+                    failures.forget(&at);
+                    Some(value.clone())
+                }
+                Some(ProbeOutcome::TimedOutOnce { at: when, .. }) if when.elapsed() >= crate::cache::RETRY_A_TIMED_OUT_PROBE_AFTER => {
+                    self.compute_probe(site, Attempt::Retry)?
+                }
+                Some(ProbeOutcome::Failed(failure) | ProbeOutcome::TimedOutOnce { failure, .. }) => {
+                    failures.remember(at, site.def.id.clone(), failure.clone());
+                    None
+                }
+                None => self.compute_probe(site, Attempt::First)?,
             };
+            let a_failed_probe_renders_as_no_probe = || Arc::new(ProbeValue::default());
+            let value = value.unwrap_or_else(a_failed_probe_renders_as_no_probe);
             self.pass.plan.probes.insert(id, Arc::new(PlannedProbe::new(value)));
         }
         Ok(())
     }
 
-    fn compute_probe(&mut self, site: ProbeSite) -> Result<Arc<ProbeValue>> {
+    fn compute_probe(&mut self, site: ProbeSite, attempt: Attempt) -> Result<Option<Arc<ProbeValue>>> {
         let input = if site.needed {
             let ctx = self.ctx;
             let render = || self.render_probe_input(site.input);
@@ -95,18 +116,25 @@ impl<'a> Exec<'a> {
             }),
             _ => Ok(value),
         });
-        let failures = &self.eng.tool_failures;
+        let caches = &self.eng.caches;
         let at = (self.rec().source.id.clone(), site.inst.id());
         match checked {
             Ok(value) => {
-                failures.forget(&at);
+                caches.tool_failures.forget(&at);
                 let bytes = 64 + 4 * value.data.len() as u64;
-                Ok(self.eng.caches.put(site.stat_key, value, bytes, &self.ctx.hold))
+                let value = Arc::new(value);
+                drop(caches.put(site.stat_key, ProbeOutcome::Computed(value.clone()), bytes, &self.ctx.hold));
+                Ok(Some(value))
             }
             Err(failure) => {
-                failures.remember(at, site.def.id.clone(), failure);
-                let a_failed_probe_renders_this_render_as_no_probe = ProbeValue::default();
-                Ok(Arc::new(a_failed_probe_renders_this_render_as_no_probe))
+                let first_timeout = matches!(&failure, ToolFailure::Hook(h) if h.timed_out()) && attempt == Attempt::First;
+                let outcome = match first_timeout {
+                    true => ProbeOutcome::TimedOutOnce { failure: failure.clone(), at: std::time::Instant::now() },
+                    false => ProbeOutcome::Failed(failure.clone()),
+                };
+                caches.tool_failures.remember(at, site.def.id.clone(), failure);
+                drop(caches.put(site.stat_key, outcome, ProbeOutcome::FAILURE_BYTES, &self.ctx.hold));
+                Ok(None)
             }
         }
     }

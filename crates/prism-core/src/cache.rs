@@ -4,6 +4,7 @@ use crate::io::SourceImage;
 use crate::edit::BlobContent;
 use crate::plan::{Layout, Uniforms};
 use crate::resolve::Resolved;
+use crate::error::{ToolFailure, ToolFailures};
 use crate::tool::{CpuImage, ProbeValue};
 use crate::util::{ContentHash, Lru, mix};
 use std::any::Any;
@@ -186,7 +187,19 @@ cached!(UploadKey => Img, uploads, OnlyByLaterRenders);
 cached!(RangeInputKey => RangeInput, range_inputs, ByLaterStepsOfTheRender);
 cached!(RangeMaskKey => Img, range_masks, ByLaterStepsOfTheRender);
 cached!(ProbeInputKey => CpuImage, probe_inputs, ByLaterStepsOfTheRender);
-cached!(ProbeStatKey => ProbeValue, probe_stats, ByLaterStepsOfTheRender);
+cached!(ProbeStatKey => ProbeOutcome, probe_stats, ByLaterStepsOfTheRender);
+
+pub(crate) enum ProbeOutcome {
+    Computed(Arc<ProbeValue>),
+    Failed(ToolFailure),
+    TimedOutOnce { failure: ToolFailure, at: std::time::Instant },
+}
+
+pub const RETRY_A_TIMED_OUT_PROBE_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+impl ProbeOutcome {
+    pub(crate) const FAILURE_BYTES: u64 = 256;
+}
 cached!(LayoutKey => Layout, layouts, ByLaterStepsOfTheRender);
 cached!(UniformsKey => Uniforms, uniforms, ByLaterStepsOfTheRender);
 cached!(AtlasKey => Img, atlases, ByLaterStepsOfTheRender);
@@ -470,7 +483,7 @@ pub(crate) struct Caches {
     range_inputs: Leaf<Lru<Key<RangeInputKey>, RangeInput>>,
     range_masks: Leaf<Lru<Key<RangeMaskKey>, Img>>,
     probe_inputs: Leaf<Lru<Key<ProbeInputKey>, CpuImage>>,
-    probe_stats: Leaf<Lru<Key<ProbeStatKey>, ProbeValue>>,
+    probe_stats: Leaf<Lru<Key<ProbeStatKey>, ProbeOutcome>>,
     layouts: Leaf<Lru<Key<LayoutKey>, Layout>>,
     uniforms: Leaf<Lru<Key<UniformsKey>, Uniforms>>,
     uploads: Leaf<Lru<Key<UploadKey>, Img>>,
@@ -482,6 +495,7 @@ pub(crate) struct Caches {
     luts: Leaf<Lru<Key<LutKey>, LutVolume>>,
     data_buffers: Leaf<Lru<Key<DataKey>, wgpu::Buffer>>,
     scratch: Leaf<ScratchPool>,
+    pub(crate) tool_failures: ToolFailures,
 }
 
 impl Caches {
@@ -508,6 +522,7 @@ impl Caches {
             luts: lru(Store::Luts, total),
             data_buffers: lru(Store::DataBuffers, total),
             scratch: Leaf::new(ScratchPool::new(Store::Scratch.share_of(total))),
+            tool_failures: ToolFailures::default(),
         }
     }
 
@@ -570,6 +585,7 @@ impl Caches {
         for s in Store::ALL {
             self.store(s).lock().forget_source(id);
         }
+        self.tool_failures.forget_source(id);
     }
 
     pub(crate) fn get<K: Cached>(&self, key: &Key<K>, hold: &Hold) -> Option<Arc<K::Value>> {
@@ -827,7 +843,7 @@ mod tests {
             stat: [0.0; 4],
             data: Vec::new(),
         };
-        drop(caches.put(key(), value, 64, &hold));
+        drop(caches.put(key(), ProbeOutcome::Computed(Arc::new(value)), 64, &hold));
         assert!(caches.probe_stats.lock().contains(&key()), "over a zero budget, still held by the render");
         drop(hold);
         assert!(!caches.probe_stats.lock().contains(&key()), "trimmed when the render's hold ends");

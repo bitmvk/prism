@@ -460,6 +460,8 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             }
         }
     };
+    let failed = inst.and_then(|i| eng.remembered_failure(rec, i.id()));
+    let source = failed.map_or(source, |failure| failure.to_string());
     Some(
         widgets::switch_row(
             "raw-vignette".into(),

@@ -187,7 +187,11 @@ impl Engine {
         for src in [Some(full), binned].into_iter().flatten() {
             let layout = ctx.layout(&res, &src, ReadScale::SOURCE)?;
             let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
-            if let Some(v) = sites.iter().find_map(|site| self.caches.get(&site.stat_key, &ctx.hold)) {
+            let computed = |site: &ProbeSite| match self.caches.get(&site.stat_key, &ctx.hold).as_deref() {
+                Some(ProbeOutcome::Computed(value)) => Some(value.clone()),
+                _ => None,
+            };
+            if let Some(v) = sites.iter().find_map(computed) {
                 return Ok(Some(v));
             }
         }

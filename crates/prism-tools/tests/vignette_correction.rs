@@ -280,29 +280,85 @@ fn probe_data_over_the_limit_renders_without_the_probe_and_is_reported() {
     );
 }
 
-#[test]
-fn a_probe_that_failed_once_runs_again_on_the_next_render() {
-    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+fn counted_probe(calls: &Arc<std::sync::atomic::AtomicU32>, answer: impl Fn(u32) -> prism_core::tool::HookResult<ProbeValue> + Send + Sync + 'static) -> prism_core::tool::ProbeComputeFn {
     let counted = calls.clone();
+    Arc::new(move |_, _| answer(counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
+}
+
+fn estimated() -> prism_core::tool::HookResult<ProbeValue> {
+    Ok(ProbeValue {
+        stat: [0.5, 0.0, 0.0, 1.0],
+        data: vec![],
+    })
+}
+
+fn probe_failure(reason: &str, fault: prism_core::tool::HookFault) -> Option<prism_core::ToolFailure> {
+    let hook = prism_core::tool::Hook::Probe;
+    Some(prism_core::ToolFailure::Hook(prism_core::tool::HookFailure { hook, reason: reason.into(), fault }))
+}
+
+#[test]
+fn a_failed_probe_is_cached_as_a_failure_until_the_record_changes() {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (eng, mut rec, id) = engine_with_probe("broken-probe", counted_probe(&calls, |_| Err("the estimate broke".into())));
+    let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
+    for _ in 0..3 {
+        eng.render(&rec, &full, Encoded).unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the failure is cached under the probe's key");
+    assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None, "a failure is never read as the probe's value");
+    assert_eq!(failure_reported(&eng, &rec, id), probe_failure("the estimate broke", prism_core::tool::HookFault::Errored));
+    rec.raw.as_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap().params.set("chromatic_aberration", false);
+    eng.render(&rec, &full, Encoded).unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "a changed record changes the key and so runs the probe again");
+}
+
+#[test]
+fn a_probe_that_timed_out_runs_once_more_after_the_retry_delay() {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let timed_out_once = counted_probe(&calls, |n| match n {
+        0 => Err(prism_core::tool::HookError::timed_out("ran longer than 100 ms")),
+        _ => estimated(),
+    });
+    let (eng, rec, id) = engine_with_probe("slow-once-probe", timed_out_once);
+    let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
+    eng.render(&rec, &full, Encoded).unwrap();
+    eng.render(&rec, &full, Encoded).unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "no retry before the delay");
+    assert_eq!(failure_reported(&eng, &rec, id), probe_failure("ran longer than 100 ms", prism_core::tool::HookFault::TimedOut));
+    std::thread::sleep(prism_core::engine::RETRY_A_TIMED_OUT_PROBE_AFTER);
+    eng.render(&rec, &full, Encoded).unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(eng.frame_probe_value(&rec, id).unwrap().unwrap().stat[0], 0.5);
+    assert_eq!(failure_reported(&eng, &rec, id), None, "a probe that succeeds clears its failure");
+}
+
+#[test]
+fn a_probe_that_times_out_twice_is_cached_as_a_failure() {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let (eng, rec, id) = engine_with_probe(
-        "flaky-probe",
-        Arc::new(move |_, _| match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => Err("timed out under load".into()),
-            _ => Ok(ProbeValue {
-                stat: [0.5, 0.0, 0.0, 1.0],
-                data: vec![],
-            }),
-        }),
+        "always-slow-probe",
+        counted_probe(&calls, |_| Err(prism_core::tool::HookError::timed_out("ran longer than 100 ms"))),
     );
     let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     eng.render(&rec, &full, Encoded).unwrap();
-    assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None);
-    assert_eq!(failure_reported(&eng, &rec, id), Some(prism_core::ToolFailure::Hook(prism_core::tool::HookFailure { hook: prism_core::tool::Hook::Probe, reason: "timed out under load".into() })));
-
+    std::thread::sleep(prism_core::engine::RETRY_A_TIMED_OUT_PROBE_AFTER);
     eng.render(&rec, &full, Encoded).unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "the failure was not cached as the probe's value");
-    assert_eq!(eng.frame_probe_value(&rec, id).unwrap().unwrap().stat[0], 0.5);
-    assert_eq!(failure_reported(&eng, &rec, id), None, "a probe that succeeds clears its failure");
+    std::thread::sleep(prism_core::engine::RETRY_A_TIMED_OUT_PROBE_AFTER);
+    eng.render(&rec, &full, Encoded).unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "one retry, then the second timeout is cached");
+    assert!(failure_reported(&eng, &rec, id).is_some());
+}
+
+#[test]
+fn closing_the_source_drops_its_probe_failures() {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (eng, rec, id) = engine_with_probe("closed-probe", counted_probe(&calls, |_| Err("the estimate broke".into())));
+    eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    assert!(eng.remembered_failure(&rec, id).is_some());
+    let Photo { handle, rec } = rec;
+    drop(handle);
+    assert_eq!(eng.remembered_failure(&rec, id), None);
 }
 
 #[test]

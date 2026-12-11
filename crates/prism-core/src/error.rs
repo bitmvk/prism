@@ -186,6 +186,17 @@ impl ToolFailures {
         self.0.lock().remove(at);
     }
 
+    pub(crate) fn at(&self, at: &(SourceId, InstanceId)) -> Option<ToolFailure> {
+        match self.0.lock().get(at)? {
+            Advice::Failed { failure, .. } => Some(failure.clone()),
+            Advice::UsuallyBefore { .. } | Advice::UsuallyAfter { .. } => None,
+        }
+    }
+
+    pub(crate) fn forget_source(&self, source: &str) {
+        self.0.lock().retain(|(s, _), _| s.0 != source);
+    }
+
     pub(crate) fn of(&self, source: &SourceId, present: impl Fn(InstanceId) -> bool) -> Vec<Issue> {
         let failures = self.0.lock();
         failures

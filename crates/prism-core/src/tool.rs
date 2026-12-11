@@ -295,7 +295,7 @@ pub struct ProbeCtx {
 }
 
 pub type ProbeNeededFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<bool> + Send + Sync>;
-pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> Result<ProbeValue, String> + Send + Sync>;
+pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> HookResult<ProbeValue> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProbeValue {
@@ -445,7 +445,38 @@ mod base64_bytes {
 }
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
-pub type HookResult<T> = Result<T, String>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HookFault {
+    Errored,
+    TimedOut,
+}
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("{reason}")]
+pub struct HookError {
+    pub reason: String,
+    pub fault: HookFault,
+}
+
+impl HookError {
+    pub fn timed_out(reason: impl Into<String>) -> Self {
+        Self { reason: reason.into(), fault: HookFault::TimedOut }
+    }
+}
+
+impl From<String> for HookError {
+    fn from(reason: String) -> Self {
+        Self { reason, fault: HookFault::Errored }
+    }
+}
+
+impl From<&str> for HookError {
+    fn from(reason: &str) -> Self {
+        reason.to_string().into()
+    }
+}
+
+pub type HookResult<T> = Result<T, HookError>;
 pub type BakeFn =
     Arc<dyn Fn(BakeCtx) -> BoxFuture<Result<Vec<(String, Blob)>, String>> + Send + Sync>;
 pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<u32> + Send + Sync>;
@@ -548,6 +579,17 @@ impl std::fmt::Display for Hook {
 pub struct HookFailure {
     pub hook: Hook,
     pub reason: String,
+    pub fault: HookFault,
+}
+
+impl HookFailure {
+    pub fn of(hook: Hook, error: HookError) -> Self {
+        Self { hook, reason: error.reason, fault: error.fault }
+    }
+
+    pub fn timed_out(&self) -> bool {
+        self.fault == HookFault::TimedOut
+    }
 }
 
 #[must_use = "a hook that failed must be handled, never read as a neutral value"]
@@ -564,7 +606,7 @@ impl<T> HookOutcome<T> {
             None => HookOutcome::NotDefined,
             Some(f) => match call(f) {
                 Ok(v) => HookOutcome::Value(v),
-                Err(reason) => HookOutcome::Failed(HookFailure { hook, reason }),
+                Err(error) => HookOutcome::Failed(HookFailure::of(hook, error)),
             },
         }
     }
@@ -756,13 +798,13 @@ impl FrameProbe {
             None => HookOutcome::Value(true),
             Some(needed) => match needed(p, ctx) {
                 Ok(v) => HookOutcome::Value(v),
-                Err(reason) => HookOutcome::Failed(HookFailure { hook: Hook::ProbeNeeded, reason }),
+                Err(error) => HookOutcome::Failed(HookFailure::of(Hook::ProbeNeeded, error)),
             },
         }
     }
 
     pub fn compute(&self, p: &Params, pc: &ProbeCtx) -> Result<ProbeValue, HookFailure> {
-        (self.compute)(p, pc).map_err(|reason| HookFailure { hook: Hook::Probe, reason })
+        (self.compute)(p, pc).map_err(|error| HookFailure::of(Hook::Probe, error))
     }
 }
 

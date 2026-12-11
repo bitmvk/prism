@@ -724,3 +724,22 @@ fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
     let toast = rt.state.toast.as_ref().map(|t| t.message.clone()).unwrap_or_default();
     assert!(toast.contains("the hook broke"), "the refusal is reported: {toast:?}");
 }
+
+#[test]
+fn a_failed_vignette_probe_shows_its_reason_on_the_vignetting_row() {
+    let mut vignette = prism_tools::tools().into_iter().find(|d| d.id.0 == VIGNETTE_CORRECTION).unwrap();
+    let compute: prism_core::tool::ProbeComputeFn = Arc::new(|_, _| Err("the estimate broke".into()));
+    vignette.callbacks.set_frame_probe(prism_core::tool::FrameProbe { needed: None, compute });
+    let mut rt = runtime();
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    rt.state.engine = Some(engine_with(vec![vignette]));
+    open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
+    settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
+    tap(&mut rt, "tool-raw");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t.contains("the estimate broke")), "{shown:?}");
+}

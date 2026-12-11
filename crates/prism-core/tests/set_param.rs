@@ -539,7 +539,7 @@ fn on_change_cannot_rewrite_the_changed_value_or_leave_invalid_values() {
 #[test]
 fn a_failing_on_change_refuses_the_write_and_leaves_params_untouched() {
     let failing = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath| {
-        Err("the hook could not run".to_string())
+        Err("the hook could not run".into())
     })));
     let mut p = failing.default_params();
     let before = p.clone();

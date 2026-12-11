@@ -113,8 +113,12 @@ impl Engine {
     pub fn validate(&self, rec: &EditRecord) -> Vec<Issue> {
         let src = self.source(rec).ok();
         let mut issues = self.validate_with(&self.resolve(rec), src.as_deref());
-        issues.extend(self.tool_failures.of(&rec.source.id, |at| rec.find(at).is_some()));
+        issues.extend(self.caches.tool_failures.of(&rec.source.id, |at| rec.find(at).is_some()));
         issues
+    }
+
+    pub fn remembered_failure(&self, rec: &EditRecord, inst: InstanceId) -> Option<ToolFailure> {
+        self.caches.tool_failures.at(&(rec.source.id.clone(), inst))
     }
 
     pub(super) fn validate_with(&self, res: &Resolved, src: Option<&SourceImage>) -> Vec<Issue> {

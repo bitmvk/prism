@@ -25,7 +25,7 @@ use crate::edit::{
 };
 use crate::cache::{
     AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Key, MaskLayerKey, ProxyContentKey, ProxyEntry,
-    ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
+    ProbeOutcome, ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
 use crate::resolve::Resolved;
 use crate::plan::{Layout, LayoutAt, Uniforms};

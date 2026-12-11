@@ -418,17 +418,38 @@ pub(crate) fn skipped_label(name: &str, why: Skip) -> String {
     }
 }
 
-pub(crate) fn skipped_name(
+pub(crate) enum RowFlag {
+    Skipped(String),
+    Failed(String),
+}
+
+impl RowFlag {
+    pub(crate) fn skipped(&self) -> bool {
+        matches!(self, RowFlag::Skipped(_))
+    }
+
+    pub(crate) fn into_label(self) -> String {
+        match self {
+            RowFlag::Skipped(label) | RowFlag::Failed(label) => label,
+        }
+    }
+}
+
+pub(crate) fn row_flag(
     s: &State,
     eng: &prism_core::Engine,
     inst: &prism_core::edit::Instance,
-) -> Option<String> {
-    let why = eng.skip_of(s.rec.as_ref()?, inst)?;
-    let base = match inst.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+) -> Option<RowFlag> {
+    let rec = s.rec.as_ref()?;
+    let base = || match inst.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         Some(own) => own.to_string(),
         None => ts::tool_name(s, &inst.tool.0),
     };
-    Some(skipped_label(&base, why))
+    if let Some(why) = eng.skip_of(rec, inst) {
+        return Some(RowFlag::Skipped(skipped_label(&base(), why)));
+    }
+    let failure = eng.remembered_failure(rec, inst.id())?;
+    Some(RowFlag::Failed(format!("{} ({failure})", base())))
 }
 
 pub(crate) fn open_missing(s: &mut State, id: prism_core::InstanceId) {

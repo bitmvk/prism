@@ -3565,6 +3565,7 @@ dependencies = [
  "pollster 0.4.0",
  "prism-core",
  "prism-lint",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

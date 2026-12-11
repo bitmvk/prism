@@ -81,12 +81,12 @@ fn entry_row(
 ) -> El {
     let t = tok::theme(true);
     let id = entry.id();
-    let skipped = match entry {
-        StackEntry::Tool(inst) => crate::tool_sources_ui::skipped_name(s, eng, inst),
+    let flag = match entry {
+        StackEntry::Tool(inst) => crate::tool_sources_ui::row_flag(s, eng, inst),
         StackEntry::Masked(_) => None,
     };
-    let missing = skipped.is_some();
-    let name = skipped.unwrap_or_else(|| entry_label(eng, rec, entry));
+    let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
+    let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(eng, rec, entry));
     let (icon_id, enabled) = match entry {
         StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled),
         StackEntry::Masked(m) => ("ui:mask", m.enabled),

@@ -11,7 +11,7 @@ use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
-    BakeCtx, Blob, Ctx, FrameProbe, Hook, HookResult, LuauScript, ProbeCtx, ToolData, ToolDef,
+    BakeCtx, Blob, Ctx, FrameProbe, Hook, HookError, HookFault, HookResult, LuauScript, ProbeCtx, ToolData, ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -199,7 +199,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
             Ok(VmState::Continue)
         } else if c.epoch.elapsed().as_nanos() as u64 > c.deadline_ns_since_epoch.load(Ordering::Relaxed) {
             let limit = Duration::from_nanos(c.limit_ns.load(Ordering::Relaxed));
-            Err(mlua::Error::runtime(format!("ran longer than {}", format_duration(limit))))
+            Err(mlua::Error::external(TimedOut(format!("ran longer than {}", format_duration(limit)))))
         } else if (lua.app_data_ref::<bake::BakeState>())
             .is_some_and(|s| s.cancel.load(Ordering::Relaxed))
         {
@@ -363,7 +363,7 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                         StrokeAdd::Stroke(new) => StrokeEdit::Begin(new),
                         StrokeAdd::Point(pt) => StrokeEdit::AddPoint(pt),
                     };
-                    s.specs.edit_strokes(p, &key, edit).map_err(|e| s.failed(format!("stroke: {e}")))
+                    s.specs.edit_strokes(p, &key, edit).map_err(|e| s.failed(format!("stroke: {e}").into()))
                 }))
             }
             Hook::OnChange => cb.set_on_change(Arc::new(move |p, ctx, path: &ParamPath| {
@@ -461,6 +461,22 @@ fn conv<T>(r: Conv<T>) -> mlua::Result<T> {
     r.map_err(mlua::Error::runtime)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct TimedOut(String);
+
+fn fault_of(e: &mlua::Error) -> HookFault {
+    match e {
+        mlua::Error::ExternalError(e) if e.downcast_ref::<TimedOut>().is_some() => HookFault::TimedOut,
+        mlua::Error::CallbackError { cause, .. } => fault_of(cause),
+        _ => HookFault::Errored,
+    }
+}
+
+fn hook_error(e: &mlua::Error, heap_limit_bytes: usize) -> HookError {
+    HookError { reason: describe(e, heap_limit_bytes), fault: fault_of(e) }
+}
+
 fn describe(e: &mlua::Error, heap_limit_bytes: usize) -> String {
     let s = match e {
         mlua::Error::RuntimeError(m) => m.clone(),
@@ -512,9 +528,9 @@ impl Failures {
 }
 
 impl Script {
-    fn failed(&self, reason: String) -> String {
-        self.failures.note(&reason);
-        reason
+    fn failed(&self, error: HookError) -> HookError {
+        self.failures.note(&error.reason);
+        error
     }
 
     fn call<R>(&self, hook: Hook, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> HookResult<R> {
@@ -528,7 +544,7 @@ impl Script {
         f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
     ) -> HookResult<R> {
         if let Some(off) = self.failures.turned_hooks_off() {
-            return Err(off);
+            return Err(off.into());
         }
         let mut lease = self.lease()?;
         let vm = lease.vm.as_mut().expect("held until dropped");
@@ -539,7 +555,7 @@ impl Script {
             cache: &mut vm.cache,
             lens_profile: &self.app.lens_profile,
         };
-        timed(&vm.clock, time, || f(&mut args, func)).map_err(|e| self.failed(describe(&e, vm.limits.heap_bytes)))
+        timed(&vm.clock, time, || f(&mut args, func)).map_err(|e| self.failed(hook_error(&e, vm.limits.heap_bytes)))
     }
 
     fn lease(&self) -> HookResult<VmLease<'_>> {
@@ -563,7 +579,7 @@ impl Script {
                     Ok(vm) => Ok(VmLease { pool, vm: Some(vm) }),
                     Err(e) => {
                         pool.state.lock().unwrap_or_else(|e| e.into_inner()).made -= 1;
-                        Err(self.failed(format!("{}'s Luau did not load: {e}", self.name)))
+                        Err(self.failed(format!("{}'s Luau did not load: {e}", self.name).into()))
                     }
                 };
             }
