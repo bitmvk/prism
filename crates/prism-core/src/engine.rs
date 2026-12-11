@@ -1,5 +1,5 @@
 use crate::util::LockExt;
-use crate::color::{BitDepth, OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
+use crate::color::{OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, Node, RawBlock, Role, Slot,
@@ -1464,7 +1464,8 @@ impl Engine {
 
     pub(crate) fn encode_to_cpu(
         &self,
-        rec: &EditRecord,
+        working: &WorkingSpace,
+        target: &OutputTarget,
         frm: &Frm,
         rect: Region,
         core: &CoreRes,
@@ -1474,8 +1475,8 @@ impl Engine {
         let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
         self.encode(
             &frm.img,
-            &rec.working,
-            &rec.output,
+            working,
+            target,
             texel,
             rect.origin(),
             core,
@@ -1500,10 +1501,11 @@ impl Engine {
     pub fn export_image(
         &self,
         rec: &EditRecord,
-        depth: ExportDepth,
+        depth: impl Into<ExportDepth>,
         size: ExportSize,
         sharpening: Option<Sharpening>,
     ) -> Result<ExportImage> {
+        let depth = depth.into();
         let result = self
             .export_source(rec)
             .and_then(|src| self.export_image_from(rec, src, depth, size, sharpening));
@@ -1519,12 +1521,7 @@ impl Engine {
         size: ExportSize,
         sharpening: Option<Sharpening>,
     ) -> Result<ExportImage> {
-        let mut rec = rec.clone();
-        rec.output.bit_depth = match depth {
-            ExportDepth::Eight => BitDepth::U8,
-            ExportDepth::Sixteen => BitDepth::U16,
-        };
-        let res = self.resolve(&rec);
+        let res = self.resolve(rec);
         let hold = Hold::new(&self.caches);
         let size_at = |scale: f32| -> Result<Size> {
             let layout = self.layout(&res, &src, scale, &self.tool_data(), &hold)?;
@@ -1553,11 +1550,11 @@ impl Engine {
         let export = Render::export(RenderRequest::full(scale));
         let (size, pixels) = match depth {
             ExportDepth::Eight => {
-                let ((size, data), _) = self.render_from(&rec, &export, src, Rgb8)?;
+                let ((size, data), _) = self.render_from(rec, &export, src, Rgb8)?;
                 (size, ExportPixels::Rgb8(data))
             }
             ExportDepth::Sixteen => {
-                let ((size, data), _) = self.render_from(&rec, &export, src, Rgb16)?;
+                let ((size, data), _) = self.render_from(rec, &export, src, Rgb16)?;
                 (size, ExportPixels::Rgb16(data))
             }
         };

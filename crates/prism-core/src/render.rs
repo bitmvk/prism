@@ -1,5 +1,5 @@
 use crate::edit::{EditRecord, InstanceId, index_holding_mask};
-use crate::color::{ColorSpace, WorkingSpace};
+use crate::color::{BitDepth, ColorSpace, OutputTarget, WorkingSpace};
 use crate::cache::Hold;
 use crate::engine::{Engine, EngineError, RenderRequest, RenderStats, Result, display_texture};
 use crate::exec::{Exec, Region, Stop, Switches};
@@ -176,7 +176,8 @@ impl Target for Encoded {
 
     fn collect(self, run: Run) -> Result<Pixels<EncodedIn>> {
         let space = EncodedIn(run.rec.output.space.clone());
-        let (size, data) = run.encoded::<[f32; 4], 1>(|p| [p])?;
+        let depth = run.rec.output.bit_depth;
+        let (size, data) = run.encoded::<[f32; 4], 1>(depth, |p| [p])?;
         Ok(Pixels { size, data, space })
     }
 }
@@ -190,7 +191,7 @@ impl Target for Rgb8 {
     }
 
     fn collect(self, run: Run) -> Result<(Size, Vec<u8>)> {
-        run.encoded(|p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])])
+        run.encoded(BitDepth::U8, |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])])
     }
 }
 
@@ -203,7 +204,7 @@ impl Target for Rgb16 {
     }
 
     fn collect(self, run: Run) -> Result<(Size, Vec<u16>)> {
-        run.encoded(|p| [to_u16(p[0]), to_u16(p[1]), to_u16(p[2])])
+        run.encoded(BitDepth::U16, |p| [to_u16(p[0]), to_u16(p[1]), to_u16(p[2])])
     }
 }
 
@@ -285,14 +286,19 @@ impl Run<'_, '_> {
 
     fn encoded<T: Copy + Default, const N: usize>(
         self,
+        quantized_to: BitDepth,
         convert: impl Fn([f32; 4]) -> [T; N],
     ) -> Result<(Size, Vec<T>)> {
         let Run { eng, ex, rec, out } = self;
+        let target = OutputTarget {
+            bit_depth: quantized_to,
+            ..rec.output.clone()
+        };
         let size = out.size();
         let stride = size.w as usize;
         let mut data = vec![T::default(); stride * size.h as usize * N];
         eng.render_tiles_from(ex, out, |frm, rect, _, core| {
-            let px = eng.encode_to_cpu(rec, frm, rect, core)?;
+            let px = eng.encode_to_cpu(&rec.working, &target, frm, rect, core)?;
             let (w, ox, oy) = (
                 rect.w as usize,
                 (rect.x - out.x) as usize,

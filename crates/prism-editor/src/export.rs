@@ -335,6 +335,8 @@ impl ExportChoice {
     }
 }
 
+const PLATFORM_HEIC_ENCODER_DEPTH: ExportDepth = ExportDepth::Eight;
+
 pub(crate) struct Rendered {
     pub(crate) bytes: Vec<u8>,
     pub(crate) warning: Option<String>,
@@ -350,7 +352,7 @@ pub(crate) fn render_file(
     let mut out = rec.clone();
     out.output.space = choice.effective_space().core().color_space();
     let core = choice.core_format();
-    let depth = core.map_or(ExportDepth::Eight, |f| f.depth());
+    let depth = core.map_or(PLATFORM_HEIC_ENCODER_DEPTH, ExportDepth::from);
     let mut img = eng
         .export_image(&out, depth, choice.size.core(), choice.sharpen.core())
         .map_err(|e| e.to_string())?;

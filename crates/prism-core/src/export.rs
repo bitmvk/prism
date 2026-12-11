@@ -54,6 +54,12 @@ pub enum ExportDepth {
     Sixteen,
 }
 
+impl From<ExportFormat> for ExportDepth {
+    fn from(fmt: ExportFormat) -> Self {
+        fmt.depth()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportSize {
     Original,
@@ -141,6 +147,15 @@ pub struct ExportImage {
     pub space: ColorSpace,
 }
 
+impl ExportPixels {
+    pub fn depth(&self) -> ExportDepth {
+        match self {
+            Self::Rgb8(_) => ExportDepth::Eight,
+            Self::Rgb16(_) => ExportDepth::Sixteen,
+        }
+    }
+}
+
 impl ExportImage {
     pub fn to_rgb8(&self) -> Cow<'_, [u8]> {
         match &self.pixels {
@@ -149,10 +164,17 @@ impl ExportImage {
         }
     }
 
-    pub fn to_rgb16(&self) -> Cow<'_, [u16]> {
+    fn rgb8_for(&self, fmt: ExportFormat) -> Result<&[u8]> {
         match &self.pixels {
-            ExportPixels::Rgb8(p) => p.iter().map(|&v| v as u16 * 257).collect(),
-            ExportPixels::Rgb16(p) => Cow::Borrowed(p),
+            ExportPixels::Rgb8(p) => Ok(p),
+            ExportPixels::Rgb16(_) => Err(depth_mismatch(fmt, ExportDepth::Sixteen)),
+        }
+    }
+
+    fn rgb16_for(&self, fmt: ExportFormat) -> Result<&[u16]> {
+        match &self.pixels {
+            ExportPixels::Rgb16(p) => Ok(p),
+            ExportPixels::Rgb8(_) => Err(depth_mismatch(fmt, ExportDepth::Eight)),
         }
     }
 
@@ -270,6 +292,13 @@ fn fail(what: &str, e: impl std::fmt::Display) -> EngineError {
     EngineError::Other(format!("export ({what}): {e}"))
 }
 
+fn depth_mismatch(fmt: ExportFormat, given: ExportDepth) -> EngineError {
+    fail(
+        "depth",
+        format!("{fmt:?} holds {:?}-bit samples but the image has {given:?}-bit ones", fmt.depth()),
+    )
+}
+
 pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Result<Vec<u8>> {
     let (w, h) = (img.size.w, img.size.h);
     if w == 0 || h == 0 {
@@ -280,16 +309,12 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
     match fmt {
         ExportFormat::Png8 | ExportFormat::Png16 | ExportFormat::Jpeg { .. } => {
             use image::ImageEncoder;
-            let (p16, p8);
-            let (bytes, color): (&[u8], _) = match fmt {
-                ExportFormat::Png16 => {
-                    p16 = img.to_rgb16();
-                    (bytemuck::cast_slice(&p16), image::ExtendedColorType::Rgb16)
-                }
-                _ => {
-                    p8 = img.to_rgb8();
-                    (&p8, image::ExtendedColorType::Rgb8)
-                }
+            let (bytes, color): (&[u8], _) = match fmt.depth() {
+                ExportDepth::Sixteen => (
+                    bytemuck::cast_slice(img.rgb16_for(fmt)?),
+                    image::ExtendedColorType::Rgb16,
+                ),
+                ExportDepth::Eight => (img.rgb8_for(fmt)?, image::ExtendedColorType::Rgb8),
             };
             let mut out = Vec::new();
             macro_rules! write_with_image_crate_encoder_and_metadata {
@@ -315,7 +340,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
             Ok(out)
         }
         ExportFormat::WebP { quality } => {
-            let bitstream = webp_bitstream(&img.to_rgb8(), w, h, quality)?;
+            let bitstream = webp_bitstream(img.rgb8_for(fmt)?, w, h, quality)?;
             Ok(webp_with_metadata(&bitstream, w, h, icc.as_deref(), exif))
         }
         ExportFormat::Tiff8 | ExportFormat::Tiff16 => tiff(img, fmt, icc.as_deref(), exif),
@@ -323,13 +348,10 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
             quality,
             sixteen_bit,
         } => {
-            let (p8, p16);
             let samples = if sixteen_bit {
-                p16 = img.to_rgb16();
-                prism_jxl::Samples::U16NativeEndian(&p16)
+                prism_jxl::Samples::U16NativeEndian(img.rgb16_for(fmt)?)
             } else {
-                p8 = img.to_rgb8();
-                prism_jxl::Samples::U8(&p8)
+                prism_jxl::Samples::U8(img.rgb8_for(fmt)?)
             };
             let colour = match jxl_enum(&img.space) {
                 Some((p, t)) => prism_jxl::Colour::Enum(p, t),
@@ -618,9 +640,9 @@ fn tiff(
         }};
     }
     if fmt == ExportFormat::Tiff16 {
-        write_image!(colortype::RGB16, &img.to_rgb16());
+        write_image!(colortype::RGB16, img.rgb16_for(fmt)?);
     } else {
-        write_image!(colortype::RGB8, &img.to_rgb8());
+        write_image!(colortype::RGB8, img.rgb8_for(fmt)?);
     }
     Ok(cursor.into_inner())
 }
@@ -702,8 +724,9 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
         [y, cb, cr].map(|v| (v * max).round().clamp(0.0, max))
     };
     let av1 = |e: rav1e::EncoderStatus| fail("AVIF", e);
+    let fmt = ExportFormat::Avif { quality, ten_bit };
     let data = if ten_bit {
-        let px = img.to_rgb16();
+        let px = img.rgb16_for(fmt)?;
         av1_frame::<u16>(&cfg, w, h, |i| {
             let p = &px[i * 3..i * 3 + 3];
             full_range_ycbcr_of_samples_0_to_1(p[0] as f32 / 65535.0, p[1] as f32 / 65535.0, p[2] as f32 / 65535.0)
@@ -711,7 +734,7 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
         })
         .map_err(av1)?
     } else {
-        let px = img.to_rgb8();
+        let px = img.rgb8_for(fmt)?;
         av1_frame::<u8>(&cfg, w, h, |i| {
             let p = &px[i * 3..i * 3 + 3];
             full_range_ycbcr_of_samples_0_to_1(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0).map(|v| v as u8)
@@ -861,8 +884,31 @@ mod tests {
                 );
             }
             if matches!(fmt, ExportFormat::Png16 | ExportFormat::Tiff16) {
-                assert_eq!(dec.to_rgb16().into_raw(), &img.to_rgb16()[..], "{fmt:?}");
+                assert_eq!(dec.to_rgb16().into_raw(), img.rgb16_for(fmt).unwrap(), "{fmt:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_format_refuses_pixels_of_another_depth_instead_of_widening_or_narrowing() {
+        for fmt in [
+            ExportFormat::Png8,
+            ExportFormat::Png16,
+            ExportFormat::Jpeg { quality: 90 },
+            ExportFormat::WebP { quality: None },
+            ExportFormat::Tiff8,
+            ExportFormat::Tiff16,
+            ExportFormat::Jxl { quality: None, sixteen_bit: false },
+            ExportFormat::Jxl { quality: None, sixteen_bit: true },
+            ExportFormat::Avif { quality: 80, ten_bit: false },
+            ExportFormat::Avif { quality: 80, ten_bit: true },
+        ] {
+            let other = match fmt.depth() {
+                ExportDepth::Eight => ExportDepth::Sixteen,
+                ExportDepth::Sixteen => ExportDepth::Eight,
+            };
+            let err = encode(&gradient(8, 8, other), fmt, None).unwrap_err();
+            assert!(err.to_string().contains("depth"), "{fmt:?}: {err}");
         }
     }
 

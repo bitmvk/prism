@@ -1,5 +1,5 @@
 mod common;
-use prism_core::render::{Encoded, Render};
+use prism_core::render::{Encoded, Render, Rgb16};
 use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
@@ -127,6 +127,33 @@ fn tiling_record(eng: &Engine, name: &str) -> EditRecord {
         p.set("radius", 1.0f32);
     });
     rec
+}
+
+#[test]
+fn sixteen_bit_output_of_an_8_bit_record_survives_a_readback_split_across_tiles() {
+    const WHOLE_FRAME_TILE: u32 = 4096;
+    const SPLITTING_TILE: u32 = 96;
+    const EIGHT_TO_SIXTEEN_BIT_STEP: u16 = 257;
+    let req = RenderRequest::full(0.5);
+    let render_at = |max_tile: u32| {
+        let eng = engine();
+        eng.set_max_tile(max_tile);
+        let rec = tiling_record(&eng, "readback-sixteen");
+        assert_eq!(rec.output.bit_depth, BitDepth::U8);
+        let ((size, data), stats) = eng.render(&rec, &Render::final_render(req), Rgb16).unwrap();
+        assert_eq!(max_tile == SPLITTING_TILE, stats.tiles > 1, "{stats:?}");
+        (size, data)
+    };
+    let whole = render_at(WHOLE_FRAME_TILE);
+    let tiled = render_at(SPLITTING_TILE);
+    assert_eq!(whole.0, tiled.0);
+    assert!(whole.1 == tiled.1, "16-bit readback differs once split across tiles");
+    let off_the_8_bit_grid = whole.1.iter().filter(|&&v| v % EIGHT_TO_SIXTEEN_BIT_STEP != 0).count();
+    assert!(
+        off_the_8_bit_grid > whole.1.len() / 2,
+        "Rgb16 quantizes to 16 bits whatever the record's output depth: {off_the_8_bit_grid} of {}",
+        whole.1.len()
+    );
 }
 
 #[test]
