@@ -469,15 +469,8 @@ pub fn refine_edges(
     };
     let tile = model.tile;
     let size = input.size;
-    let (fx, fy) = (
-        coarse.size.w as f32 / size.w as f32,
-        coarse.size.h as f32 / size.h as f32,
-    );
-    let up: Vec<f32> = (0..size.h)
-        .flat_map(|j| (0..size.w).map(move |i| (i, j)))
-        .map(|(i, j)| sample(&coarse, (i as f32 + 0.5) * fx, (j as f32 + 0.5) * fy))
-        .collect();
-    let values = crate::matting::matte(&up, size, tile, |t| {
+    let upsampled = Upsampled { coarse: &coarse, size };
+    let values = crate::matting::matte(&upsampled, tile, |t| {
         let w = size.w as usize;
         let crop = CpuImage {
             size: Size::new(t.size, t.size),
@@ -490,18 +483,29 @@ pub fn refine_edges(
         };
         let mut out = runner.run_matting(&model.id, &crop, working, t.dist)?;
         if !out.trimap {
-            let n = t.size as usize;
-            let tile_coarse: Vec<f32> = (0..n)
-                .flat_map(|j| {
-                    let row = (t.y as usize + j) * w + t.x as usize;
-                    up[row..row + n].iter().copied()
-                })
-                .collect();
-            crate::matting::guard(&mut out.alpha, &tile_coarse);
+            crate::matting::guard(&mut out.alpha, t.coarse);
         }
         Ok(out.alpha)
     })?;
     Ok(ModelMask { size, values })
+}
+
+struct Upsampled<'a> {
+    coarse: &'a ModelMask,
+    size: Size,
+}
+
+impl crate::matting::MaskRows for Upsampled<'_> {
+    fn size(&self) -> Size {
+        self.size
+    }
+
+    fn span(&self, x: u32, y: u32, out: &mut [f32]) {
+        let (fx, fy) = (self.coarse.size.w as f32 / self.size.w as f32, self.coarse.size.h as f32 / self.size.h as f32);
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = sample(self.coarse, ((x + i as u32) as f32 + 0.5) * fx, (y as f32 + 0.5) * fy);
+        }
+    }
 }
 
 const BLEND: f32 = 4.0;

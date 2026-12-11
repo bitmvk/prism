@@ -348,13 +348,7 @@ fn run_matting_case(
             .and_then(|out| {
                 let mut alpha = mask_from_output(m, &out.shape, &out.values)?.values;
                 if !out.fed_distance_maps {
-                    let coarse: Vec<f32> = (0..n)
-                        .flat_map(|j| {
-                            let row = (t.y as usize + j) * w + t.x as usize;
-                            input.coarse[row..row + n].iter().copied()
-                        })
-                        .collect();
-                    matting::guard(&mut alpha, &coarse);
+                    matting::guard(&mut alpha, t.coarse);
                 }
                 Ok(alpha)
             });
@@ -365,7 +359,7 @@ fn run_matting_case(
             msg
         })
     };
-    let alpha = matting::matte_with(&input.trimap, &input.dist, input.size, tile, &mut run);
+    let alpha = matting::matte_with(&input.trimap, &input.dist, &input.coarse, input.size, tile, &mut run);
     let alpha = match (alpha, failed) {
         (_, Some(e)) => return Err(e),
         (Err(e), None) => return Err(MlError::Runtime(e)),

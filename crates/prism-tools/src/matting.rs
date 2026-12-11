@@ -1,5 +1,8 @@
 use prism_core::geom::Size;
 
+mod banded;
+pub use banded::{MaskRows, MaskValues, matte};
+
 pub const BG: u8 = 0;
 pub const UNKNOWN: u8 = 1;
 pub const FG: u8 = 2;
@@ -233,38 +236,31 @@ pub struct Tile<'a> {
     pub y: u32,
     pub size: u32,
     pub dist: &'a [f32],
+    pub coarse: &'a [f32],
 }
 
-pub fn matte(
-    coarse: &[f32],
-    size: Size,
-    tile: u32,
-    mut run: impl FnMut(Tile<'_>) -> Result<Vec<f32>, String>,
-) -> Result<Vec<f32>, String> {
-    let tri = trimap(coarse, size, band_radius(size));
-    let dist = distances(&tri, size);
-    matte_with(&tri, &dist, size, tile, &mut run)
+fn refused_as_smaller_than_the_tile(size: Size, tile: u32) -> String {
+    format!("a {}×{} image is smaller than a {tile} px matting tile", size.w, size.h)
 }
 
 pub fn matte_with(
     tri: &[u8],
     dist: &[f32],
+    coarse: &[f32],
     size: Size,
     tile: u32,
     run: &mut dyn FnMut(Tile<'_>) -> Result<Vec<f32>, String>,
 ) -> Result<Vec<f32>, String> {
     let (w, h) = (size.w as usize, size.h as usize);
     if size.w < tile || size.h < tile {
-        return Err(format!(
-            "a {}×{} image is smaller than a {tile} px matting tile",
-            size.w, size.h
-        ));
+        return Err(refused_as_smaller_than_the_tile(size, tile));
     }
     let m = margin(tile);
     let t = tile as usize;
     let mut acc = vec![0.0f32; w * h];
     let mut wsum = vec![0.0f32; w * h];
     let mut crop = vec![0.0f32; 2 * t * t];
+    let mut tile_coarse = vec![0.0f32; t * t];
     for (x, y) in tiles(tri, size, tile, m) {
         let (x0, y0) = (x as usize, y as usize);
         for c in 0..2 {
@@ -274,11 +270,16 @@ pub fn matte_with(
                     .copy_from_slice(&dist[src..src + t]);
             }
         }
+        for j in 0..t {
+            let src = (y0 + j) * w + x0;
+            tile_coarse[j * t..(j + 1) * t].copy_from_slice(&coarse[src..src + t]);
+        }
         let alpha = run(Tile {
             x,
             y,
             size: tile,
             dist: &crop,
+            coarse: &tile_coarse,
         })?;
         if alpha.len() != t * t {
             return Err(format!(
@@ -467,7 +468,7 @@ mod tests {
             .map(|i| ((i % 1200) < 600) as u32 as f32)
             .collect();
         let mut seen = Vec::new();
-        let alpha = matte(&coarse, size, 512, |t| {
+        let alpha = matte(&MaskValues { values: &coarse, size }, 512, |t| {
             seen.push((t.x, t.y));
             assert_eq!(t.dist.len(), 2 * 512 * 512);
             Ok(vec![0.4; 512 * 512])
@@ -490,7 +491,8 @@ mod tests {
         let tri = vec![UNKNOWN; 600 * 512];
         let dist = vec![0.0; 2 * 600 * 512];
         let mut run = |t: Tile<'_>| Ok(vec![if t.x == 0 { 0.0 } else { 1.0 }; 512 * 512]);
-        let alpha = matte_with(&tri, &dist, size, 512, &mut run).unwrap();
+        let coarse = vec![0.5; 600 * 512];
+        let alpha = matte_with(&tri, &dist, &coarse, size, 512, &mut run).unwrap();
         let wa = ramp(512, 64, false, true);
         let wb = ramp(512, 64, true, false);
         for x in [100usize, 130, 200, 450, 480] {
@@ -504,8 +506,60 @@ mod tests {
 
     #[test]
     fn matte_refuses_an_image_smaller_than_the_tile() {
-        let r = matte(&[0.0; 100 * 600], Size::new(100, 600), 512, |_| Ok(vec![]));
+        let r = matte(&MaskValues { values: &[0.0; 100 * 600], size: Size::new(100, 600) }, 512, |_| Ok(vec![]));
         assert!(r.is_err());
+    }
+
+    fn a_tile_reads_its_distances_and_coarse_mask(t: Tile<'_>) -> Result<Vec<f32>, String> {
+        let n = (t.size * t.size) as usize;
+        Ok((0..n)
+            .map(|k| {
+                let (to_bg, to_fg) = (t.dist[k], t.dist[n + k]);
+                0.5 * to_bg / (to_bg + to_fg + 1.0) + 0.5 * t.coarse[k]
+            })
+            .collect())
+    }
+
+    fn full_frame(coarse: &[f32], size: Size, tile: u32) -> Vec<f32> {
+        let tri = trimap(coarse, size, band_radius(size));
+        let dist = distances(&tri, size);
+        matte_with(&tri, &dist, coarse, size, tile, &mut a_tile_reads_its_distances_and_coarse_mask).unwrap()
+    }
+
+    fn masks() -> Vec<(&'static str, Size, Vec<f32>)> {
+        let soft_disc = |size: Size, cx: f32, cy: f32, r: f32, soft: f32| -> Vec<f32> {
+            (0..size.h)
+                .flat_map(|y| (0..size.w).map(move |x| (x, y)))
+                .map(|(x, y)| (((r - ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt()) / soft) + 0.5).clamp(0.0, 1.0))
+                .collect()
+        };
+        let wide = Size::new(1500, 1100);
+        let mut two = soft_disc(wide, 300.0, 300.0, 120.0, 6.0);
+        for (a, b) in two.iter_mut().zip(soft_disc(wide, 1200.0, 800.0, 200.0, 30.0)) {
+            *a = a.max(b);
+        }
+        let edge = Size::new(1100, 700);
+        vec![
+            ("a small subject in a large frame", Size::new(2000, 1400), soft_disc(Size::new(2000, 1400), 900.0, 600.0, 150.0, 4.0)),
+            ("two subjects far apart", wide, two),
+            ("a subject cut by the frame edge", edge, soft_disc(edge, 1050.0, 650.0, 400.0, 10.0)),
+            ("a hard-edged half", Size::new(1200, 600), (0..1200 * 600).map(|i| ((i % 1200) < 700) as u32 as f32).collect()),
+            ("nothing but subject", Size::new(600, 600), vec![1.0; 600 * 600]),
+            ("nothing but background", Size::new(600, 600), vec![0.0; 600 * 600]),
+            ("all unsure", Size::new(600, 520), vec![0.3; 600 * 520]),
+        ]
+    }
+
+    #[test]
+    fn the_banded_matte_equals_the_full_frame_matte_on_every_mask() {
+        for (name, size, coarse) in masks() {
+            for tile in [512u32] {
+                let banded = matte(&MaskValues { values: &coarse, size }, tile, a_tile_reads_its_distances_and_coarse_mask).unwrap();
+                let whole = full_frame(&coarse, size, tile);
+                let first_difference = banded.iter().zip(&whole).position(|(a, b)| a.to_bits() != b.to_bits());
+                assert_eq!(first_difference, None, "{name}: banded {:?} vs full frame {:?}", first_difference.map(|i| banded[i]), first_difference.map(|i| whole[i]));
+            }
+        }
     }
 
     #[test]
