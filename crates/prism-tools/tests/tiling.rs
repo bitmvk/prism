@@ -128,7 +128,7 @@ fn render_with(
     }
     eng.set_proxy_enabled(false);
     let rec = build(&eng);
-    eng.render(&rec, &Render::analysis(req), Encoded)
+    eng.render(&rec, &Render::preview(req), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -359,7 +359,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         );
     }
     eng.set_max_tile(96);
-    let tiled = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let tiled = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(tiled.1.tiles > 1);
     assert_same(&out, &tiled.0, "user demosaic tiled");
 }

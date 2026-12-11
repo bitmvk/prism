@@ -208,7 +208,7 @@ fn binned_proxy_keeps_the_sensor_color() {
                 dither: false,
                 peak_nits: None,
             };
-            let out = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap().0;
+            let out = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap().0;
             for y in 8..out.size.h - 8 {
                 for x in 8..out.size.w - 8 {
                     let got = px(&out, x, y);
@@ -244,11 +244,11 @@ fn proxy_mosaic_matches_full_res_downscaled() {
     let (proxy_eng, proxy) = open_capped("oc-proxy", 1, &sensor);
 
     let a = full_eng
-        .render(&full, &Render::analysis(RenderRequest::full(0.5)), Encoded)
+        .render(&full, &Render::preview(RenderRequest::full(0.5)), Encoded)
         .unwrap()
         .0;
     let b = proxy_eng
-        .render(&proxy, &Render::analysis(RenderRequest::full(1.0)), Encoded)
+        .render(&proxy, &Render::preview(RenderRequest::full(1.0)), Encoded)
         .unwrap()
         .0;
     assert_eq!(a.size, b.size);
@@ -298,7 +298,7 @@ fn over_cap_dng_exports_at_full_resolution_like_the_uncapped_render() {
         );
         sharpen(&proxy, &mut rec);
         proxy.set_max_tile(256);
-        let _ = proxy.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+        let _ = proxy.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
         let png = export_bytes(&proxy, &rec, ExportFormat::Png16);
         assert_eq!(
             png_size(&png),
@@ -332,11 +332,11 @@ fn halos_scale_with_the_proxy_bin() {
     proxy.output.bit_depth = BitDepth::F16;
 
     let whole = proxy_eng
-        .render(&proxy, &Render::analysis(RenderRequest::full(1.0)), Encoded)
+        .render(&proxy, &Render::preview(RenderRequest::full(1.0)), Encoded)
         .unwrap()
         .0;
     let reference = full_eng
-        .render(&full, &Render::analysis(RenderRequest::full(0.5)), Encoded)
+        .render(&full, &Render::preview(RenderRequest::full(0.5)), Encoded)
         .unwrap()
         .0;
     let worst = max_diff(&reference, &whole);
@@ -344,7 +344,7 @@ fn halos_scale_with_the_proxy_bin() {
 
     proxy_eng.set_max_tile(120);
     let (tiled, stats) = proxy_eng
-        .render(&proxy, &Render::analysis(RenderRequest::full(1.0)), Encoded)
+        .render(&proxy, &Render::preview(RenderRequest::full(1.0)), Encoded)
         .unwrap();
     assert!(stats.tiles > 1, "should tile: {stats:?}");
     let d = max_diff(&whole, &tiled);
@@ -364,11 +364,11 @@ fn detail_sizes_scale_with_the_proxy_bin() {
     }
 
     let a = full_eng
-        .render(&full, &Render::analysis(RenderRequest::full(0.5)), Encoded)
+        .render(&full, &Render::preview(RenderRequest::full(0.5)), Encoded)
         .unwrap()
         .0;
     let b = proxy_eng
-        .render(&proxy, &Render::analysis(RenderRequest::full(1.0)), Encoded)
+        .render(&proxy, &Render::preview(RenderRequest::full(1.0)), Encoded)
         .unwrap()
         .0;
     assert_eq!(a.size, b.size);
@@ -408,7 +408,7 @@ fn range_mask_export_matches_the_proxy_preview() {
     rec.stack.push(StackEntry::Masked(ms));
 
     let ((size, preview), _) = eng
-        .render(&rec, &Render::analysis(RenderRequest::full(1.0)), Coverage(ms_id))
+        .render(&rec, &Render::preview(RenderRequest::full(1.0)), Coverage(ms_id))
         .unwrap();
     assert_eq!(size, Size::new(W / 2, H / 2));
 

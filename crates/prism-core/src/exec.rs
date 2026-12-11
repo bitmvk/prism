@@ -447,7 +447,6 @@ impl<'a> Switches<'a> {
     pub(crate) fn of(purpose: Purpose, cancel: Option<Cancel<'a>>) -> Self {
         let (caching, live) = match purpose {
             Purpose::Preview { live } => (true, live),
-            Purpose::Analysis => (true, None),
             Purpose::Final | Purpose::Export => (false, None),
         };
         Self {
@@ -459,15 +458,11 @@ impl<'a> Switches<'a> {
         }
     }
 
-    pub(crate) fn uncached() -> Self {
-        Self::of(Purpose::Final, None)
-    }
-
     pub(crate) fn direct_from(base: Option<(Img, f32)>) -> Self {
         Self {
             develops_through_proxy: false,
             base,
-            ..Self::uncached()
+            ..Self::of(Purpose::Final, None)
         }
     }
 }
@@ -1573,7 +1568,7 @@ impl<'a> Exec<'a> {
             self.canonical(),
             crate::engine::RenderRequest::full(input.scale),
             Some(Stop::MaskOf(ms.id)),
-            Switches::uncached(),
+            Switches::of(Purpose::Final, None),
             self.plan.layout.tool_data.clone(),
             self.hold.clone(),
         )?;

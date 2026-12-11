@@ -1274,7 +1274,7 @@ pub(crate) fn render_preview_with(
     }
 
     let t0 = std::time::Instant::now();
-    let (tex, stats) = match eng.render(rec, &Render::preview(req).live(live).cancel_when(stale), Display) {
+    let (tex, stats) = match eng.render(rec, &preview_with(req, live).cancel_when(stale), Display) {
         Ok(r) => r,
         Err(prism_core::engine::EngineError::Abandoned) => {
             return Ok(PreviewOut::skip(generation, quality));
@@ -1300,6 +1300,13 @@ pub(crate) fn render_preview_with(
 
 pub(crate) const HIST_SIZE_MISMATCH: &str = "histogram: the masks and the image differ in size";
 
+pub(crate) fn preview_with<'a>(req: RenderRequest, dragged: Option<InstanceId>) -> Render<'a> {
+    match dragged {
+        Some(inst) => Render::live_preview(req, inst),
+        None => Render::preview(req),
+    }
+}
+
 pub(crate) fn render_curve_histogram(
     eng: &Engine,
     rec: &EditRecord,
@@ -1319,12 +1326,12 @@ pub(crate) fn render_curve_histogram(
         req = req.binned();
     }
     let final_linear = Working;
-    let (px, _) = eng.render(&prefix, &Render::analysis(req), final_linear).map_err(|e| e.to_string())?;
+    let (px, _) = eng.render(&prefix, &Render::preview(req), final_linear).map_err(|e| e.to_string())?;
     let (masks, masks_rec) = enclosing_masks(rec, inst, pending);
     let mut weights: Option<Vec<f32>> = None;
     for id in masks {
         let ((size, mask), _) = eng
-            .render(&masks_rec, &Render::analysis(req), Coverage(id))
+            .render(&masks_rec, &Render::preview(req), Coverage(id))
             .map_err(|e| e.to_string())?;
         if (size.w, size.h) != (px.size.w, px.size.h) {
             return Err(HIST_SIZE_MISMATCH.into());

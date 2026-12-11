@@ -294,6 +294,7 @@ trait Budgeted {
     fn trim(&mut self);
     fn clear(&mut self);
     fn forget_source(&mut self, id: &str);
+    #[cfg(any(test, feature = "test-util"))]
     fn bytes(&self) -> u64;
 }
 
@@ -314,6 +315,7 @@ impl<K: Eq + Hash + Clone + OfSource, V> Budgeted for Lru<K, V> {
         self.retain(|k| !k.of_source(id));
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn bytes(&self) -> u64 {
         Lru::bytes(self)
     }
@@ -418,6 +420,7 @@ impl Caches {
         s.share_of(self.total())
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn bytes(&self, s: Store) -> u64 {
         self.store(s).lock_ok().bytes()
     }
@@ -517,6 +520,7 @@ impl Caches {
         self.binned_sources.lock_ok().put(id, binned, bytes);
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn upload_stats(&self) -> (usize, u64) {
         let uploads = self.uploads.lock_ok();
         (uploads.len(), uploads.bytes())

@@ -252,7 +252,7 @@ fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool) -> Result
     if binned {
         req = req.binned();
     }
-    let (px, _) = eng.render(rec, &Render::analysis(req), Working).map_err(err)?;
+    let (px, _) = eng.render(rec, &Render::preview(req), Working).map_err(err)?;
     let n = px.data.len().max(1) as f32;
     let mut rgb = [0.0; 3];
     for p in &px.data {

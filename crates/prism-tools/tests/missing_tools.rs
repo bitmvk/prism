@@ -47,7 +47,7 @@ fn render_skips_missing_and_too_new_tools() {
         eng.render_size(&rec, RenderRequest::full(0.5)).unwrap(),
         eng.render_size(&plain, RenderRequest::full(0.5)).unwrap()
     );
-    assert!(eng.render(&rec, &Render::analysis(RenderRequest::full(0.25)), Encoded).is_ok());
+    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(0.25)), Encoded).is_ok());
 }
 
 #[test]

@@ -47,7 +47,7 @@ fn validation_rules() {
     );
     rec.stack.push(StackEntry::Masked(ms));
     assert_eq!(errors(&eng.validate(&rec)), 1);
-    assert!(eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).is_err());
+    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).is_err());
 
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.vignette", |p| {
@@ -61,7 +61,7 @@ fn validation_rules() {
         "{issues:?}"
     );
     assert!(
-        eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).is_ok(),
+        eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).is_ok(),
         "advisories never block"
     );
 }
@@ -82,7 +82,7 @@ fn validation_ignores_tools_that_will_not_run() {
     eng.set_gpu_skips([(source.clone(), geometry), (source, bad)]);
     assert_eq!(errors(&eng.validate(&rec)), 0, "a GPU-skipped tool is not validated");
     assert!(
-        eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).is_ok(),
+        eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).is_ok(),
         "nor does it block the render"
     );
 }
@@ -138,7 +138,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     let eng = engine();
     let rec = mosaic_record(&eng, "raw-gray", |_, _| 0.18);
     assert!(rec.raw.is_some());
-    let s = probe(&eng, &rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+    let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     let want = (srgb_encode(0.18) * 255.0).round() / 255.0;
     for c in 0..3 {
@@ -153,7 +153,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     let mut clip = rec.instance(&def);
     clip.params.set("threshold", 0.5f32);
     rec.raw.as_mut().unwrap().tools.push(clip);
-    let s = probe(&eng, &rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+    let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     assert!(
         (s[0] - (srgb_encode(0.5) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
@@ -324,12 +324,12 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
     let last = push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (_, s1) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
-    let (_, s2) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (_, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s2.cache_hits, 1);
     assert_eq!(s2.dispatches, 0, "fully cached (first: {s1:?})");
     rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
-    let (_, s3) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         (s3.cache_hits, s3.dispatches),
         (1, 1),
@@ -347,7 +347,7 @@ fn probe_roi_and_scale() {
 
     let roi = Rect::new(Pt::new(0.25, 0.125), Pt::new(0.5, 0.375));
     let (part, _) = eng
-        .render(&rec, &Render::analysis(RenderRequest {
+        .render(&rec, &Render::preview(RenderRequest {
                 roi: Some(roi),
                 ..RenderRequest::full(1.0)
             }), Encoded)
@@ -356,10 +356,10 @@ fn probe_roi_and_scale() {
     assert_eq!(px(&part, 0, 0), px(&full, 16, 8));
     assert_eq!(px(&part, 15, 15), px(&full, 31, 23));
 
-    let (half, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(0.5)), Encoded).unwrap();
+    let (half, _) = eng.render(&rec, &Render::preview(RenderRequest::full(0.5)), Encoded).unwrap();
     assert_eq!((half.size.w, half.size.h), (32, 24));
 
-    let s = probe(&eng, &rec, ProbePoint::Final, Pt::new(10.0 / 64.0, 5.0 / 64.0))
+    let s = probe_encoded(&eng, &rec, Pt::new(10.0 / 64.0, 5.0 / 64.0))
         .unwrap();
     assert_eq!(s, px(&full, 10, 5));
 }
@@ -786,7 +786,7 @@ writes = { name = "out", format = "rgba32f" }
     let eng = prism_core::Engine::new(gpu(), reg);
     let mut rec = flat_record(&eng, "probe-data", 0.25);
     push(&eng, &mut rec, "user.probe_data_cb", |_| {});
-    let s = probe(&eng, &rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+    let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     for c in 0..3 {
         assert!((srgb_decode(s[c]) - 0.5).abs() < 0.01, "{s:?}");
@@ -827,7 +827,7 @@ wgsl = "shader.wgsl"
     let eng = prism_core::Engine::new(gpu(), reg);
     let mut rec = flat_record(&eng, "invert", 0.25);
     push(&eng, &mut rec, "user.invert", |_| {});
-    let s = probe(&eng, &rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+    let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     assert!(
         (s[0] - (srgb_encode(0.75) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
@@ -1059,7 +1059,7 @@ fn output_targets_match_the_cpu_reference() {
             dither: false,
             peak_nits: peak,
         };
-        let got = probe(&eng, &rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+        let got = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
             .unwrap();
         let working = prism_core::color::rgb_matrix(&Primaries::REC709, &rec.working.primaries)
             .apply([0.3; 3]);
@@ -1079,7 +1079,7 @@ fn output_targets_match_the_cpu_reference() {
         dither: false,
         peak_nits: None,
     };
-    let got = probe(&eng, &rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+    let got = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     assert!((got[0] - 0.3f32.sqrt()).abs() < 3e-3, "{got:?}");
 }
@@ -1163,7 +1163,7 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
     let mut rec = pattern_record(&eng, "missing-intermediate");
     push(&eng, &mut rec, "test.conditional", |_| {});
     let err = eng
-        .render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded)
         .expect_err("the fallback's writer was skipped");
     assert!(err.to_string().contains("falls back to `a`"), "{err}");
 }
@@ -1192,12 +1192,12 @@ fn renaming_reuses_every_cached_result() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (before, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (before, _) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     for id in [tone, source_id, adjustment_id] {
         rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.number()));
     }
     rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into());
-    let (after, stats) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (after, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(stats.dispatches, 0, "names are not render input: {stats:?}");
     assert_eq!(stats.cache_hits, 1);
     assert_eq!(before.data, after.data);

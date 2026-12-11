@@ -1,4 +1,4 @@
-use prism_core::render::{Display, Render};
+use prism_core::render::Display;
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
 use prism_core::engine::RenderRequest;
@@ -980,7 +980,7 @@ pub(crate) fn render_tile_batch_unless(
         binned: job.binned,
     };
     let t0 = std::time::Instant::now();
-    let (tex, _) = match eng.render(&job.rec, &Render::preview(req).live(job.live).cancel_when(stale), Display) {
+    let (tex, _) = match eng.render(&job.rec, &crate::render::preview_with(req, job.live).cancel_when(stale), Display) {
         Ok(r) => r,
         Err(prism_core::engine::EngineError::Abandoned) => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -1068,7 +1068,7 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
         binned: false,
     };
     let (tex, _) = eng
-        .render(&job.rec, &Render::preview(req), Display)
+        .render(&job.rec, &prism_core::render::Render::preview(req), Display)
         .map_err(|e| e.to_string())?;
     Ok(TileResult {
         key: job.key,

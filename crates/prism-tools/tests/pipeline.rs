@@ -2,7 +2,6 @@ mod common;
 use prism_core::render::{Encoded, Render};
 use common::*;
 use prism_core::edit::StackEntry;
-use common::{ProbePoint, probe};
 use prism_core::{Combine, Pt, Rect, RenderRequest};
 
 #[test]
@@ -29,9 +28,9 @@ fn exposure_plus_one_doubles_linear_light() {
     let id = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
-    let before = probe(&eng, &rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+    let before = probe_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
         .unwrap();
-    let after = probe(&eng, &rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+    let after = probe_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
         .unwrap();
     for c in 0..3 {
         assert!(
@@ -78,7 +77,7 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1);
 
     let mut split = pattern_record(&eng, "fuse");
@@ -91,9 +90,9 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut split, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let (b, s2) = eng.render(&split, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (b, s2) = eng.render(&split, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s2.pixel_units, 2);
-    let (a, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (a, _) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(max_diff(&a, &b) <= 1.0 / 255.0 + 1e-6);
 }
 
@@ -113,7 +112,7 @@ fn consecutive_geometry_resamples_once() {
             Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
         );
     });
-    let (out, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (out, s) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s.resamples, 1);
     assert_eq!((out.size.w, out.size.h), (32, 19));
 
@@ -133,7 +132,7 @@ fn consecutive_geometry_resamples_once() {
             Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
         );
     });
-    let (_, s2) = eng.render(&split, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (_, s2) = eng.render(&split, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s2.resamples, 2);
 }
 
@@ -325,9 +324,9 @@ fn luminance_range_mask_follows_the_image_below_it() {
     let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     let probe = |rec: &prism_core::EditRecord| {
-        let b = probe(&eng, rec, ProbePoint::Before(ms_id), Pt::new(0.5, 0.3))
+        let b = probe_working(&eng, rec, Stage::Before(ms_id), Pt::new(0.5, 0.3))
             .unwrap()[1];
-        let a = probe(&eng, rec, ProbePoint::After(ms_id), Pt::new(0.5, 0.3))
+        let a = probe_working(&eng, rec, Stage::After(ms_id), Pt::new(0.5, 0.3))
             .unwrap()[1];
         a / b
     };

@@ -114,7 +114,7 @@ fn mask(
     id: InstanceId,
     req: RenderRequest,
 ) -> (u32, u32, Vec<f32>) {
-    let ((size, data), _) = eng.render(rec, &Render::analysis(req), Coverage(id)).unwrap();
+    let ((size, data), _) = eng.render(rec, &Render::preview(req), Coverage(id)).unwrap();
     (size.w, size.h, data)
 }
 
@@ -258,7 +258,7 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     });
 
     let render = |rec: &EditRecord| {
-        eng.render(rec, &Render::analysis(RenderRequest::full(0.5)), Encoded).unwrap();
+        eng.render(rec, &Render::preview(RenderRequest::full(0.5)), Encoded).unwrap();
         let d = eng.debug_stats();
         (d.range_inputs, d.range_masks)
     };
@@ -357,8 +357,8 @@ fn color_range_snaps_to_an_equal_luminance_color_edge() {
     let l = color_layer(&eng, &mut rec, [0.0, 0.0, 0.0]);
     let color_id = l.source.id();
     let id = push_range(&eng, &mut rec, vec![l]);
-    let pick = probe(&eng, &rec,
-            common::ProbePoint::Before(id),
+    let pick = probe_working(&eng, &rec,
+            common::Stage::Before(id),
             prism_core::Pt::new(0.1, 0.5),
         )
         .unwrap();

@@ -41,7 +41,7 @@ fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> (f64, f64, Stats) 
     let proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
     let scale = (long_edge / frame.long_edge().max(1) as f32).min(1.0);
     let (px, stats) = eng
-        .render(rec, &Render::analysis(RenderRequest::full(scale).develop_at(proxy_scale)), Encoded)
+        .render(rec, &Render::preview(RenderRequest::full(scale).develop_at(proxy_scale)), Encoded)
         .unwrap();
     std::hint::black_box(px.data.len());
     (

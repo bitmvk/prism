@@ -11,7 +11,7 @@ fn geometry_identity_at_defaults() {
     let base = render(&eng, &pattern_record(&eng, "geom-id"));
     let mut rec = pattern_record(&eng, "geom-id");
     push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let (out, stats) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (out, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(stats.resamples, 0);
     assert_eq!(out.size, base.size);
     assert_eq!(out.data, base.data);
@@ -238,7 +238,7 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "distortion", 0.0f32);
     });
-    let (out, stats) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (out, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(stats.resamples, 0);
     assert_eq!(out.data, base.data);
 
@@ -554,7 +554,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
         rec
     };
     let rec = build(&eng, "geom-comp");
-    let (whole, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (whole, s) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         s.resamples, 1,
         "two consecutive geometry tools compose into one resample"
@@ -564,7 +564,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
     eng_tiled.set_max_tile(48);
     let rec_tiled = build(&eng_tiled, "geom-comp");
     let (tiled, st) = eng_tiled
-        .render(&rec_tiled, &Render::analysis(RenderRequest::full(1.0)), Encoded)
+        .render(&rec_tiled, &Render::preview(RenderRequest::full(1.0)), Encoded)
         .unwrap();
     assert!(st.tiles > 1, "must tile at max_tile 48");
     assert_eq!(whole.size, tiled.size);
@@ -768,7 +768,7 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
             whole.data.iter().flatten().all(|v| v.is_finite()),
             "combo {n}"
         );
-        let tiled = eng_tiled.render(&build(&eng_tiled), &Render::analysis(RenderRequest::full(1.0)), Encoded);
+        let tiled = eng_tiled.render(&build(&eng_tiled), &Render::preview(RenderRequest::full(1.0)), Encoded);
         let (tiled, st) = match tiled {
             Ok(t) => t,
             Err(e) if vals[5] < 100.0 && e.to_string().contains("cannot tile") => {
@@ -1936,7 +1936,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         set_field(p, "geometry", "rotate", 5.0f32)
     });
     let preview = || RenderRequest::full(0.5).develop_at(0.5);
-    let (_, first) = eng.render(&rec, &Render::analysis(preview()), Encoded).unwrap();
+    let (_, first) = eng.render(&rec, &Render::preview(preview()), Encoded).unwrap();
     assert!(first.dispatches >= 2, "base + resample: {first:?}");
 
     eng.set_param(
@@ -1946,7 +1946,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         ParamValue::Float(20.0),
     )
     .unwrap();
-    let (_, second) = eng.render(&rec, &Render::analysis(preview()), Encoded).unwrap();
+    let (_, second) = eng.render(&rec, &Render::preview(preview()), Encoded).unwrap();
     assert_eq!(
         (second.cache_hits, second.pixel_units, second.resamples),
         (1, 0, 1),
@@ -1960,7 +1960,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         ParamValue::Float(38.0),
     )
     .unwrap();
-    let (_, third) = eng.render(&rec, &Render::analysis(preview()), Encoded).unwrap();
+    let (_, third) = eng.render(&rec, &Render::preview(preview()), Encoded).unwrap();
     assert_eq!(
         (third.cache_hits, third.pixel_units, third.resamples),
         (1, 0, 1),
@@ -1969,7 +1969,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
 
     let roi = Rect::new(Pt::new(0.2, 0.2), Pt::new(0.6, 0.6));
     let (_, roi_stats) = eng
-        .render(&rec, &Render::analysis(RenderRequest {
+        .render(&rec, &Render::preview(RenderRequest {
                 roi: Some(roi),
                 ..preview()
             }), Encoded)
@@ -2236,7 +2236,7 @@ fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows
     let quarter_turn = |p: &mut prism_core::Params| {
         set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"))
     };
-    let analysis = Render::analysis(RenderRequest::full(1.0));
+    let analysis = Render::preview(RenderRequest::full(1.0));
     for (name, geometry) in [("crop", &half_crop as &dyn Fn(&mut prism_core::Params)), ("rotate", &quarter_turn)] {
         let mut rec = pattern_record(&eng, name);
         let tone = push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));

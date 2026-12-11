@@ -65,7 +65,7 @@ fn add_subject(
 }
 
 fn mask(eng: &Engine, rec: &EditRecord, ms: InstanceId) -> Vec<f32> {
-    let ((size, m), _) = eng.render(rec, &Render::analysis(RenderRequest::full(1.0)), Coverage(ms)).unwrap();
+    let ((size, m), _) = eng.render(rec, &Render::preview(RenderRequest::full(1.0)), Coverage(ms)).unwrap();
     assert_eq!(size, Size::new(W, H));
     m
 }
@@ -210,7 +210,7 @@ fn tiled_mask_equals_untiled() {
     eng.rebake(&mut rec, src).unwrap();
     let whole = mask(&eng, &rec, ms);
     eng.set_max_tile(192);
-    let ((_, tiled), stats) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Coverage(ms)).unwrap();
+    let ((_, tiled), stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Coverage(ms)).unwrap();
     assert!(stats.tiles > 1, "{stats:?}");
     let d = whole
         .iter()

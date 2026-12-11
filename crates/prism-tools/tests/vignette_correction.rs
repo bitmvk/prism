@@ -288,7 +288,7 @@ fn probe_data_over_the_limit_fails_the_render() {
     let mut rec = record(&eng, "vig-big", [0.0; 3], |_| {});
     let inst = rec.instance(&def);
     rec.raw.as_mut().unwrap().tools.push(inst);
-    let Err(err) = eng.render(&rec, &Render::analysis(prism_core::RenderRequest::full(1.0)), Encoded) else {
+    let Err(err) = eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(1.0)), Encoded) else {
         panic!("the render must fail");
     };
     assert!(err.to_string().contains("limit"), "{err}");

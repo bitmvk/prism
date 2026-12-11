@@ -1194,7 +1194,7 @@ fn render_overlay(
     if binned {
         req = req.binned();
     }
-    let ((size, mask), _) = eng.render(rec, &Render::analysis(req), Coverage(mask)).map_err(|e| e.to_string())?;
+    let ((size, mask), _) = eng.render(rec, &Render::preview(req), Coverage(mask)).map_err(|e| e.to_string())?;
     let [r, g, b] = OVERLAY_RGB;
     let rgba = mask
         .iter()

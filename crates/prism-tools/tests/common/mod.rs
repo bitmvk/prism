@@ -164,7 +164,7 @@ pub fn layer(source: Instance, combine: prism_core::Combine) -> MaskLayer {
 }
 
 pub fn render(eng: &Engine, rec: &EditRecord) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
-    eng.render(rec, &Render::analysis(RenderRequest::full(1.0)), Encoded)
+    eng.render(rec, &Render::preview(RenderRequest::full(1.0)), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
         .0
 }
@@ -259,40 +259,35 @@ impl prism_tools::ai_mask::MaskRunner for Threshold {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ProbePoint {
-    Before(InstanceId),
-    After(InstanceId),
-    Final,
+pub use prism_core::render::Stage;
+
+fn pixel_at(px: &[[f32; 4]], size: prism_core::Size, origin: [u32; 2], long: f32, pos: prism_core::Pt) -> [f32; 4] {
+    let x = ((pos.x * long) as u32).saturating_sub(origin[0]).min(size.w - 1);
+    let y = ((pos.y * long) as u32).saturating_sub(origin[1]).min(size.h - 1);
+    px[(y * size.w + x) as usize]
 }
 
-pub fn probe(
-    eng: &Engine,
-    rec: &EditRecord,
-    at: ProbePoint,
-    pos: prism_core::Pt,
-) -> prism_core::engine::Result<[f32; 4]> {
-    use prism_core::render::{Stage, WorkingAt};
+pub fn probe_encoded(eng: &Engine, rec: &EditRecord, pos: prism_core::Pt) -> prism_core::engine::Result<[f32; 4]> {
     let long = eng.source_size(rec)?.long_edge() as f32;
     let px1 = 1.0 / long;
     let one_pixel = RenderRequest {
         roi: Some(prism_core::Rect::new(pos, prism_core::Pt::new(pos.x + px1, pos.y + px1))),
         ..RenderRequest::full(1.0)
     };
-    let whole = RenderRequest::full(1.0);
-    let analysis = |view| Render::analysis(view);
-    let working = |stage| eng.render(rec, &analysis(whole), WorkingAt(stage)).map(|(px, _)| (px.size, px.data));
-    let ((size, data), origin) = match at {
-        ProbePoint::Final => {
-            let (px, _) = eng.render(rec, &analysis(one_pixel), Encoded)?;
-            ((px.size, px.data), [(pos.x * long).round() as u32, (pos.y * long).round() as u32])
-        }
-        ProbePoint::Before(id) => (working(Stage::Before(id))?, [0, 0]),
-        ProbePoint::After(id) => (working(Stage::After(id))?, [0, 0]),
-    };
-    let x = ((pos.x * long) as u32).saturating_sub(origin[0]).min(size.w - 1);
-    let y = ((pos.y * long) as u32).saturating_sub(origin[1]).min(size.h - 1);
-    Ok(data[(y * size.w + x) as usize])
+    let (px, _) = eng.render(rec, &Render::preview(one_pixel), Encoded)?;
+    let origin = [(pos.x * long).round() as u32, (pos.y * long).round() as u32];
+    Ok(pixel_at(&px.data, px.size, origin, long, pos))
+}
+
+pub fn probe_working(
+    eng: &Engine,
+    rec: &EditRecord,
+    at: Stage,
+    pos: prism_core::Pt,
+) -> prism_core::engine::Result<[f32; 4]> {
+    let long = eng.source_size(rec)?.long_edge() as f32;
+    let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(1.0)), prism_core::render::WorkingAt(at))?;
+    Ok(pixel_at(&px.data, px.size, [0, 0], long, pos))
 }
 
 pub fn export_bytes(eng: &Engine, rec: &EditRecord, fmt: prism_core::ExportFormat) -> Vec<u8> {

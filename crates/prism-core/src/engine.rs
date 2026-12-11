@@ -23,7 +23,7 @@ use crate::tool::{
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::resolve::{Resolved, Skip, SkipRule, Skipped};
-use crate::cache::{Caches, DevelopInputs, Hold, Key, ProbeInputKey, ProbeStatKey, Store};
+use crate::cache::{Caches, DevelopInputs, Hold, Key, ProbeInputKey, ProbeStatKey};
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, Uniforms};
 use crate::render::{Render, Rgb8, Rgb16};
@@ -360,7 +360,7 @@ impl Engine {
         *eng.sources.lock_ok() = self.sources.lock_ok().clone();
         eng.set_max_tile(self.max_tile());
         eng.set_max_megapixels(self.max_megapixels());
-        eng.set_cache_budget(self.cache_budget());
+        eng.set_cache_budget(self.caches.total());
         eng.proxy_enabled
             .store(self.proxy_enabled(), Ordering::Relaxed);
         *eng.tool_data.lock_ok() = self.tool_data();
@@ -368,7 +368,7 @@ impl Engine {
         eng
     }
 
-    pub fn resolve<'r>(&self, rec: &'r EditRecord) -> Resolved<'r> {
+    pub(crate) fn resolve<'r>(&self, rec: &'r EditRecord) -> Resolved<'r> {
         Resolved::new(rec, &self.skip_rule(&self.gpu_skips_of(&rec.source.id)))
     }
 
@@ -465,6 +465,7 @@ impl Engine {
         }
     }
 
+    #[cfg(feature = "test-util")]
     pub fn remove_source(&self, id: &str) {
         if self.sources.lock_ok().remove(id).is_none() {
             return;
@@ -477,6 +478,7 @@ impl Engine {
         self.caches.clear();
     }
 
+    #[cfg(feature = "test-util")]
     pub fn source_count(&self) -> usize {
         self.sources.lock_ok().len()
     }
@@ -1282,14 +1284,11 @@ impl Engine {
         self.caches.set_total(total);
     }
 
-    pub fn cache_budget(&self) -> u64 {
-        self.caches.total()
-    }
-
     pub fn cache_bytes(&self) -> u64 {
         self.caches.frame_stats().1
     }
 
+    #[cfg(feature = "test-util")]
     pub fn upload_bytes(&self) -> u64 {
         self.caches.upload_stats().1
     }
@@ -1312,7 +1311,7 @@ impl Engine {
             cache_bytes,
             upload_entries,
             upload_bytes,
-            proxy_bytes: self.caches.bytes(Store::Proxies),
+            proxy_bytes: self.caches.bytes(crate::cache::Store::Proxies),
             proxy_builds: self.proxy_builds.load(Ordering::Relaxed),
             probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
             range_inputs: self.range_inputs.load(Ordering::Relaxed),
@@ -1325,6 +1324,7 @@ impl Engine {
         }
     }
 
+    #[cfg(feature = "test-util")]
     pub fn clear_caches(&self) {
         self.caches.clear();
     }
@@ -1608,7 +1608,7 @@ impl Engine {
         let (stopped, ex) = loop {
             let src = self.source(rec)?;
             let hold = Arc::new(Hold::new(&self.caches));
-            let mut ex = self.executor_with(&res, src, RenderRequest::full(scale), Some(stop), Switches::uncached(), hold)?;
+            let mut ex = self.executor_with(&res, src, RenderRequest::full(scale), Some(stop), Switches::of(crate::render::Purpose::Final, None), hold)?;
             let stopped = self.read_stopped_frame(&mut ex)?;
             let got = stopped.size.long_edge() as f32;
             match want {
@@ -2222,10 +2222,10 @@ mod tests {
 
         eng.set_tool_data(0.25f32);
         let mut stale_proxy = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Analysis, None), Arc::new(Hold::new(&eng.caches)))
+            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Preview { live: None }, None), Arc::new(Hold::new(&eng.caches)))
             .unwrap();
         let mut stale_direct = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Analysis, None), Arc::new(Hold::new(&eng.caches)))
+            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Preview { live: None }, None), Arc::new(Hold::new(&eng.caches)))
             .unwrap();
         let g1 = stale_direct.plan.layout.tool_data.generation();
         let reqs_g1 = stale_direct
@@ -2245,7 +2245,7 @@ mod tests {
         stale_direct.run(Region::new(0, 0, 64, 64), false).unwrap();
 
         assert!(
-            eng.caches.bytes(Store::Proxies) == 0,
+            eng.caches.bytes(crate::cache::Store::Proxies) == 0,
             "stale render must not insert into engine proxy cache"
         );
         assert!(
@@ -2254,10 +2254,10 @@ mod tests {
         );
 
         let fresh_direct = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Analysis, None), Arc::new(Hold::new(&eng.caches)))
+            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Preview { live: None }, None), Arc::new(Hold::new(&eng.caches)))
             .unwrap();
         let fresh_proxy = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Analysis, None), Arc::new(Hold::new(&eng.caches)))
+            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Preview { live: None }, None), Arc::new(Hold::new(&eng.caches)))
             .unwrap();
         assert_ne!(
             base_key_g1,
@@ -2277,8 +2277,8 @@ mod tests {
         drop(fresh_direct);
         drop(fresh_proxy);
 
-        let (out_direct, _) = eng.render(&rec, &crate::render::Render::analysis(RenderRequest::full(1.0)), crate::render::Encoded).unwrap();
-        let (out_proxy, _) = eng.render(&rec, &crate::render::Render::analysis(RenderRequest::full(0.5)), crate::render::Encoded).unwrap();
+        let (out_direct, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(1.0)), crate::render::Encoded).unwrap();
+        let (out_proxy, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(0.5)), crate::render::Encoded).unwrap();
         let probe = eng.frame_probe_value(&rec, inst_id).unwrap().unwrap();
         assert_eq!(probe.stat[0], 0.75, "a fresh render sees the new generation's probe");
         assert!(

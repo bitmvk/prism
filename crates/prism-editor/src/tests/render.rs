@@ -359,7 +359,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     for scale in [0.75f32, 0.85, 0.95] {
         let t = Instant::now();
         let _ = eng
-            .render(&rec, &Render::analysis(RenderRequest {
+            .render(&rec, &Render::preview(RenderRequest {
                     roi: Some(roi),
                     scale,
                     proxy_scale: Some(scale),
@@ -1081,7 +1081,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                 Pt::new((ux0 + uw) as f32 * inv, (uy0 + uh) as f32 * inv),
             );
             let (out, _) = eng
-                .render(&rec, &Render::analysis(RenderRequest {
+                .render(&rec, &Render::preview(RenderRequest {
                         roi: Some(roi),
                         scale,
                         proxy_scale: Some(proxy_scale),

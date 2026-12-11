@@ -106,7 +106,7 @@ fn main() {
     let fit_req = |edge: f32| RenderRequest::full((edge / long).min(1.0)).develop_at(fit);
     let time = |what: &str, rec: &EditRecord, req: RenderRequest| {
         let t = Instant::now();
-        let (prism_core::render::Pixels { size, .. }, st) = eng.render(rec, &Render::analysis(req), Encoded).unwrap();
+        let (prism_core::render::Pixels { size, .. }, st) = eng.render(rec, &Render::preview(req), Encoded).unwrap();
         let s = eng.debug_stats();
         println!(
             "{what:<34} {:>8.1} ms  {}×{} tiles={} disp={} hits={} base={:.0}ms cache={}MB/{} up={}MB pipes={} units={}",
@@ -151,7 +151,7 @@ fn main() {
     for a in [70.0, 80.0] {
         set_amount(&mut rec, a);
         let t = Instant::now();
-        let ((_, _), st) = eng.render(&rec, &Render::analysis(fit_req(1600.0)), Coverage(mask_id)).unwrap();
+        let ((_, _), st) = eng.render(&rec, &Render::preview(fit_req(1600.0)), Coverage(mask_id)).unwrap();
         println!(
             "{:<34} {:>8.1} ms  disp={} hits={}",
             format!("mask overlay after sharpen {a}"),

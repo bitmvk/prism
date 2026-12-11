@@ -64,7 +64,7 @@ fn mask_stats(
     req: RenderRequest,
 ) -> (Vec<f32>, RenderStats) {
     let ((size, data), stats) = eng
-        .render(rec, &Render::analysis(req), Coverage(id))
+        .render(rec, &Render::preview(req), Coverage(id))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(size, eng.render_size(rec, req).unwrap());
     assert_eq!(data.len(), (size.w * size.h) as usize);
@@ -139,7 +139,7 @@ fn render_mask_lies_where_the_render_shows_the_mask() {
                 let before = rec.clone();
                 let m = mask(&eng, &rec, id, req);
                 assert_eq!(rec, before);
-                let shown = eng.render(&rec, &Render::analysis(req), Encoded).unwrap().0;
+                let shown = eng.render(&rec, &Render::preview(req), Encoded).unwrap().0;
                 let mut uncovered = 0;
                 for (i, p) in shown.data.iter().enumerate() {
                     if p[0] > 0.9 {
@@ -205,7 +205,7 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
     }
     let unknown = rec.clone().alloc_id();
     assert!(matches!(
-        eng.render(&rec, &Render::analysis(FULL), Coverage(unknown)),
+        eng.render(&rec, &Render::preview(FULL), Coverage(unknown)),
         Err(EngineError::UnknownInstance(i)) if i == unknown
     ));
 }
@@ -303,14 +303,14 @@ fn render_mask_reuses_the_render_and_runs_nothing_above_but_geometry() {
         });
     }
     for req in [RenderRequest::full(1.0), RenderRequest::full(0.5)] {
-        eng.render(&rec, &Render::analysis(req), Encoded).unwrap();
+        eng.render(&rec, &Render::preview(req), Encoded).unwrap();
         let (m, s) = mask_stats(&eng, &rec, id, req);
         assert_eq!(s.cache_hits, 1, "{s:?}");
         assert_eq!(s.base_micros, 0, "{s:?}");
         assert_eq!((s.dispatches, s.resamples), (3, 1), "the layer is cached: combine, warp, finish: {s:?}");
         let fresh = engine_with(&rec);
-        let (a, _) = eng.render(&rec, &Render::analysis(req), Encoded).unwrap();
-        let (b, _) = fresh.render(&rec, &Render::analysis(req), Encoded).unwrap();
+        let (a, _) = eng.render(&rec, &Render::preview(req), Encoded).unwrap();
+        let (b, _) = fresh.render(&rec, &Render::preview(req), Encoded).unwrap();
         assert!(max_diff(&a, &b) < 1e-6);
         assert!(diff(&m, &mask(&fresh, &rec, id, req)) < 1e-6);
     }
@@ -590,8 +590,8 @@ fn incremental_brush_equals_a_full_rebuild() {
                 assert!((v - want).abs() < 1e-4, "{what}: px {i}: {v} vs {want}");
             }
         }
-        let (a, _) = eng.render(rec, &Render::analysis(req), Encoded).unwrap();
-        let (b, _) = fresh.render(rec, &Render::analysis(req), Encoded).unwrap();
+        let (a, _) = eng.render(rec, &Render::preview(req), Encoded).unwrap();
+        let (b, _) = fresh.render(rec, &Render::preview(req), Encoded).unwrap();
         assert!(max_diff(&a, &b) < 1e-6, "{what}: the render differs");
         s
     };
@@ -968,15 +968,15 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let color_id = color.id();
     let id = push_masked(&eng, &mut rec, vec![layer(color, Combine::Add)]);
     let at = (30 * W + 20) as usize;
-    let s = probe(&eng, &rec, ProbePoint::Before(id), pick).unwrap();
+    let s = probe_working(&eng, &rec, Stage::Before(id), pick).unwrap();
     let set =
         |rec: &mut EditRecord, c: [f32; 3]| rec.find_mut(color_id).unwrap().params.set("color", c);
     set(&mut rec, [s[0], s[1], s[2]]);
     let m = mask(&eng, &rec, id, FULL);
     assert_eq!(m[at], 1.0);
     assert_eq!(m[(5 * W + 50) as usize], 0.0, "another color");
-    for other in [ProbePoint::After(id), ProbePoint::Before(rec.stack[0].id())] {
-        let o = probe(&eng, &rec, other, pick).unwrap();
+    for other in [Stage::After(id), Stage::Before(rec.stack[0].id())] {
+        let o = probe_working(&eng, &rec, other, pick).unwrap();
         set(&mut rec, [o[0], o[1], o[2]]);
         assert_eq!(mask(&eng, &rec, id, FULL)[at], 0.0, "{other:?}");
     }

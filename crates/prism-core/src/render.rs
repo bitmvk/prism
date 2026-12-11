@@ -1,5 +1,5 @@
 use crate::edit::{EditRecord, InstanceId, index_holding_mask};
-use crate::color::{BitDepth, ColorSpace, OutputTarget, WorkingSpace};
+use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::cache::Hold;
 use crate::engine::{Engine, EngineError, RenderRequest, RenderStats, Result, display_texture};
 use crate::exec::{Exec, Region, Stop, Switches};
@@ -8,9 +8,8 @@ use crate::io::SourceImage;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Purpose {
+pub(crate) enum Purpose {
     Preview { live: Option<InstanceId> },
-    Analysis,
     Final,
     Export,
 }
@@ -19,9 +18,9 @@ pub type Cancel<'a> = &'a (dyn Fn() -> bool + Sync);
 
 #[derive(Clone, Copy)]
 pub struct Render<'a> {
-    pub view: RenderRequest,
-    pub purpose: Purpose,
-    pub cancel: Option<Cancel<'a>>,
+    pub(crate) view: RenderRequest,
+    pub(crate) purpose: Purpose,
+    pub(crate) cancel: Option<Cancel<'a>>,
 }
 
 impl<'a> Render<'a> {
@@ -29,8 +28,8 @@ impl<'a> Render<'a> {
         Self::new(view, Purpose::Preview { live: None })
     }
 
-    pub fn analysis(view: RenderRequest) -> Self {
-        Self::new(view, Purpose::Analysis)
+    pub fn live_preview(view: RenderRequest, dragged: InstanceId) -> Self {
+        Self::new(view, Purpose::Preview { live: Some(dragged) })
     }
 
     pub fn final_render(view: RenderRequest) -> Self {
@@ -49,11 +48,6 @@ impl<'a> Render<'a> {
         }
     }
 
-    pub fn live(mut self, inst: Option<InstanceId>) -> Self {
-        self.purpose = Purpose::Preview { live: inst };
-        self
-    }
-
     pub fn cancel_when(mut self, stale: Cancel<'a>) -> Self {
         self.cancel = Some(stale);
         self
@@ -67,27 +61,12 @@ pub enum Stage {
     After(InstanceId),
 }
 
+#[cfg(feature = "test-util")]
 #[derive(Clone, Debug, PartialEq)]
-pub struct EncodedIn(pub ColorSpace);
+pub struct EncodedIn(pub crate::color::ColorSpace);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LinearIn(pub WorkingSpace);
-
-pub trait PixelSpace {
-    fn luma_weights(&self) -> [f32; 3];
-}
-
-impl PixelSpace for EncodedIn {
-    fn luma_weights(&self) -> [f32; 3] {
-        self.0.to_xyz().0[1].map(|w| w as f32)
-    }
-}
-
-impl PixelSpace for LinearIn {
-    fn luma_weights(&self) -> [f32; 3] {
-        self.0.to_xyz().0[1].map(|w| w as f32)
-    }
-}
 
 #[derive(Clone, Debug)]
 pub struct Pixels<S> {
@@ -96,14 +75,15 @@ pub struct Pixels<S> {
     pub space: S,
 }
 
-impl<S: PixelSpace> Pixels<S> {
+impl Pixels<LinearIn> {
     pub fn luma(&self, px: [f32; 4]) -> f32 {
-        let w = self.space.luma_weights();
+        let w = self.space.0.to_xyz().0[1].map(|w| w as f32);
         w[0] * px[0] + w[1] * px[1] + w[2] * px[2]
     }
 }
 
 pub struct Display;
+#[cfg(feature = "test-util")]
 pub struct Encoded;
 pub struct Rgb8;
 pub struct Rgb16;
@@ -166,7 +146,9 @@ impl Target for Display {
     }
 }
 
+#[cfg(feature = "test-util")]
 impl sealed::Sealed for Encoded {}
+#[cfg(feature = "test-util")]
 impl Target for Encoded {
     type Output = Pixels<EncodedIn>;
 

@@ -41,7 +41,7 @@ pub use export::{
 pub use engine::{
     Engine, ExportFormat, Issue, OutputMap, RenderRequest, RenderStats,
 };
-pub use resolve::{Resolved, Skip, Skipped};
+pub use resolve::{Skip, Skipped};
 pub use geom::{Pt, Rect, Size};
 pub use gpu::{GpuContext, GpuSuspect};
 pub use params::{
