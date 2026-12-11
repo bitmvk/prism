@@ -1029,7 +1029,7 @@ impl<'a> Exec<'a> {
                 1,
             );
         }
-        self.gpu().queue.submit([enc.finish()]);
+        self.gpu().submit([enc.finish()]);
         let suspects = (tools.iter())
             .map(|i| GpuSuspect {
                 source: self.rec().source.id.clone(),
@@ -1480,7 +1480,7 @@ impl<'a> Exec<'a> {
             },
             src.tex.size(),
         );
-        self.gpu().queue.submit([enc.finish()]);
+        self.gpu().submit([enc.finish()]);
     }
 
     fn analysis_base(&mut self, canon: &Arc<SourceImage>, scale: f32) -> Result<Img> {

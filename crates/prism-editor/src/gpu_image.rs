@@ -47,7 +47,7 @@ impl GpuImage {
         if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
             return Self::new();
         }
-        let tex = display_texture(&gpu.device, Size::new(w, h));
+        let tex = display_texture(gpu, Size::new(w, h));
         gpu.queue.write_texture(
             tex.as_image_copy(),
             rgba,
@@ -70,7 +70,7 @@ impl GpuImage {
         if w == 0 || h == 0 || x1 > s.tex.width() || y1 > s.tex.height() {
             return Self::new();
         }
-        let tex = display_texture(&s.gpu.device, Size::new(w, h));
+        let tex = display_texture(&s.gpu, Size::new(w, h));
         let mut enc = s.gpu.device.create_command_encoder(&Default::default());
         enc.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {

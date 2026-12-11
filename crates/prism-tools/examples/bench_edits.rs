@@ -215,7 +215,7 @@ fn main() {
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
         rec.find_mut(exposure).unwrap().params.set("exposure", v);
         let _full = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
-        let up0 = eng.debug_stats().uploaded_bytes;
+        let up0 = eng.debug_stats().gpu.uploaded_bytes;
         let t = Instant::now();
         let (px, st) = eng
             .render(&rec, &Render::preview(RenderRequest::full(scale)), Encoded)
@@ -235,7 +235,7 @@ fn main() {
                 i,
                 ms,
                 st.base_micros as f64 / 1000.0,
-                (d.uploaded_bytes - up0) as f64 / (1 << 20) as f64,
+                (d.gpu.uploaded_bytes - up0) as f64 / (1 << 20) as f64,
                 st.cache_hits,
                 st.cache_queries,
                 st.cache_entry_hits,

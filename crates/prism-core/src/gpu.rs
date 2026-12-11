@@ -2,15 +2,36 @@ use crate::util::LockExt;
 use crate::geom::Size;
 use crate::wgsl::assemble::{Bind, Unit};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
-#[cfg(feature = "test-util")]
-static UPLOADED_BYTES_ONLY_GROWS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[derive(Debug, Default)]
+struct GpuCounters {
+    textures_created: AtomicU64,
+    buffers_created: AtomicU64,
+    submits: AtomicU64,
+    uploaded_bytes: AtomicU64,
+}
 
-#[cfg(feature = "test-util")]
-pub(crate) fn uploaded_bytes() -> u64 {
-    UPLOADED_BYTES_ONLY_GROWS.load(std::sync::atomic::Ordering::Relaxed)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuCounts {
+    pub textures_created: u64,
+    pub buffers_created: u64,
+    pub submits: u64,
+    pub uploaded_bytes: u64,
+}
+
+impl std::ops::Sub for GpuCounts {
+    type Output = GpuCounts;
+    fn sub(self, before: GpuCounts) -> GpuCounts {
+        GpuCounts {
+            textures_created: self.textures_created - before.textures_created,
+            buffers_created: self.buffers_created - before.buffers_created,
+            submits: self.submits - before.submits,
+            uploaded_bytes: self.uploaded_bytes - before.uploaded_bytes,
+        }
+    }
 }
 
 fn texel_bytes(format: wgpu::TextureFormat) -> Option<u32> {
@@ -44,6 +65,7 @@ pub struct GpuContext {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     device_lost: Arc<std::sync::atomic::AtomicBool>,
+    counters: Arc<GpuCounters>,
 }
 
 impl GpuContext {
@@ -61,6 +83,7 @@ impl GpuContext {
             device,
             queue,
             device_lost: lost,
+            counters: Arc::default(),
         }
     }
 
@@ -69,7 +92,57 @@ impl GpuContext {
             device,
             queue,
             device_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            counters: Arc::default(),
         }
+    }
+
+    pub(crate) fn counted_separately(self) -> Self {
+        Self {
+            counters: Arc::default(),
+            ..self
+        }
+    }
+
+    pub(crate) fn counts(&self) -> GpuCounts {
+        let c = &self.counters;
+        GpuCounts {
+            textures_created: c.textures_created.load(Ordering::Relaxed),
+            buffers_created: c.buffers_created.load(Ordering::Relaxed),
+            submits: c.submits.load(Ordering::Relaxed),
+            uploaded_bytes: c.uploaded_bytes.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn create_texture(&self, desc: &wgpu::TextureDescriptor) -> wgpu::Texture {
+        self.counters.textures_created.fetch_add(1, Ordering::Relaxed);
+        self.device.create_texture(desc)
+    }
+
+    pub(crate) fn create_buffer(&self, desc: &wgpu::BufferDescriptor) -> wgpu::Buffer {
+        self.counters.buffers_created.fetch_add(1, Ordering::Relaxed);
+        self.device.create_buffer(desc)
+    }
+
+    pub(crate) fn create_buffer_init(&self, desc: &wgpu::util::BufferInitDescriptor) -> wgpu::Buffer {
+        self.counters.buffers_created.fetch_add(1, Ordering::Relaxed);
+        self.counters.uploaded_bytes.fetch_add(desc.contents.len() as u64, Ordering::Relaxed);
+        self.device.create_buffer_init(desc)
+    }
+
+    pub(crate) fn write_texture(
+        &self,
+        texture: wgpu::TexelCopyTextureInfo,
+        data: &[u8],
+        layout: wgpu::TexelCopyBufferLayout,
+        size: wgpu::Extent3d,
+    ) {
+        self.counters.uploaded_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+        self.queue.write_texture(texture, data, layout, size);
+    }
+
+    pub(crate) fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(&self, commands: I) {
+        self.counters.submits.fetch_add(1, Ordering::Relaxed);
+        self.queue.submit(commands);
     }
 
     pub fn mark_lost(&self) {
@@ -205,7 +278,7 @@ impl Img {
     }
 
     fn with_usage(gpu: &GpuContext, size: Size, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, label: &str) -> Img {
-        let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let tex = gpu.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
                 width: size.w.max(1),
@@ -273,14 +346,12 @@ impl Img {
             (size.w * size.h * bpp) as usize,
             "an upload fills the whole texture"
         );
-        #[cfg(feature = "test-util")]
-        UPLOADED_BYTES_ONLY_GROWS.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
         let row_bytes = (size.w * bpp) as usize;
         let band = chunk_rows(row_bytes as u64);
         let mut y0 = 0;
         while y0 < size.h {
             let rows = band.min(size.h - y0);
-            gpu.queue.write_texture(
+            gpu.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.tex,
                     mip_level: 0,
@@ -299,7 +370,7 @@ impl Img {
                     depth_or_array_layers: 1,
                 },
             );
-            gpu.queue.submit([]);
+            gpu.submit([]);
             y0 += rows;
         }
     }
@@ -345,7 +416,7 @@ pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4
     let mut y0 = 0;
     while y0 < h {
         let rows = band.min(h - y0);
-        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let buf = gpu.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: (row * rows) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -373,7 +444,7 @@ pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4
                 depth_or_array_layers: 1,
             },
         );
-        gpu.queue.submit([enc.finish()]);
+        gpu.submit([enc.finish()]);
         let slice = buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         gpu.wait()?;
@@ -401,7 +472,7 @@ pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>
     let mut y0 = 0;
     while y0 < h {
         let rows = band.min(h - y0);
-        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let buf = gpu.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: (row * rows as usize) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -429,7 +500,7 @@ pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>
                 depth_or_array_layers: 1,
             },
         );
-        gpu.queue.submit([enc.finish()]);
+        gpu.submit([enc.finish()]);
         let slice = buf.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         gpu.wait()?;
@@ -575,8 +646,7 @@ impl PipelineCache {
 }
 
 pub fn uniform(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
-    gpu.device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    gpu.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytes,
             usage: wgpu::BufferUsages::UNIFORM,
@@ -584,8 +654,7 @@ pub fn uniform(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
 }
 
 pub fn storage(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
-    gpu.device
-        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    gpu.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytes,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,

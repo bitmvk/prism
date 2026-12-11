@@ -153,7 +153,7 @@ impl Target for Display {
         if out.size().w == 0 || out.size().h == 0 {
             return Err(EngineError::Other("render: empty output".into()));
         }
-        let tex = display_texture(&eng.gpu().device, out.size());
+        let tex = display_texture(eng.gpu(), out.size());
         let view = tex.create_view(&Default::default());
         let into = EncodeTarget {
             view: &view,

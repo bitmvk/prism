@@ -11,7 +11,7 @@ use crate::exec::{
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
-    GpuContext, GpuError, GpuSuspect, Img, InFlight, PipelineCache, Res, bind_group,
+    GpuContext, GpuCounts, GpuError, GpuSuspect, Img, InFlight, PipelineCache, Res, bind_group,
     read_texture, storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
@@ -135,7 +135,7 @@ pub struct DebugStats {
     pub source_bins: u64,
     pub units: usize,
     pub pipelines: usize,
-    pub uploaded_bytes: u64,
+    pub gpu: GpuCounts,
 }
 
 pub struct OutputMap {
@@ -610,6 +610,7 @@ pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
 
 impl Engine {
     pub fn new(gpu: GpuContext, registry: Registry) -> Self {
+        let gpu = gpu.counted_separately();
         let max_tile = gpu.device.limits().max_texture_dimension_2d;
         let zero_tex = Img::upload(
             &gpu,
@@ -1128,7 +1129,7 @@ impl Engine {
         );
         let n = res.luts.len().max(1);
         let depth = (LUT_SIZE * n) as u32;
-        let lut_tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+        let lut_tex = self.gpu.create_texture(&wgpu::TextureDescriptor {
             label: Some("luts"),
             size: wgpu::Extent3d {
                 width: LUT_SIZE as u32,
@@ -1149,7 +1150,7 @@ impl Engine {
                 .flatten()
                 .flat_map(|c| [c[0], c[1], c[2], 1.0])
                 .collect();
-            self.gpu.queue.write_texture(
+            self.gpu.write_texture(
                 lut_tex.as_image_copy(),
                 bytemuck::cast_slice(&flat),
                 wgpu::TexelCopyBufferLayout {
@@ -1302,7 +1303,7 @@ impl Engine {
             source_bins: self.source_bins.load(Ordering::Relaxed),
             units: self.units.lock_ok().len(),
             pipelines: self.pipelines.len(),
-            uploaded_bytes: crate::gpu::uploaded_bytes(),
+            gpu: self.gpu.counts(),
         }
     }
 
@@ -1428,7 +1429,7 @@ impl Engine {
     }
 
     fn tile_texture(&self, size: Size, format: wgpu::TextureFormat) -> wgpu::Texture {
-        self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+        self.gpu.create_texture(&wgpu::TextureDescriptor {
             label: Some("tile"),
             size: wgpu::Extent3d {
                 width: size.w.max(1),
@@ -1979,7 +1980,7 @@ impl Engine {
             pass.set_bind_group(1, &g1, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.gpu.queue.submit([enc.finish()]);
+        self.gpu.submit([enc.finish()]);
     }
 }
 
@@ -2003,8 +2004,8 @@ fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, Vec<u8>) {
     (format, bytemuck::cast_slice(&texels).to_vec())
 }
 
-pub fn display_texture(device: &wgpu::Device, size: Size) -> wgpu::Texture {
-    device.create_texture(&wgpu::TextureDescriptor {
+pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
+    gpu.create_texture(&wgpu::TextureDescriptor {
         label: Some("display"),
         size: wgpu::Extent3d {
             width: size.w.max(1),
