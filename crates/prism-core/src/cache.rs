@@ -1,5 +1,5 @@
 use crate::exec::{CachedFrame, LayerRaster, LutVolume, RangeInput};
-use crate::gpu::Img;
+use crate::gpu::{Img, ScratchPool};
 use crate::io::SourceImage;
 use crate::params::BlobRef;
 use crate::plan::{Layout, Uniforms};
@@ -224,12 +224,13 @@ pub(crate) enum Store {
     Atlases,
     Luts,
     DataBuffers,
+    Scratch,
 }
 
 const MIB: u64 = 1 << 20;
 
 impl Store {
-    pub(crate) const ALL: [Store; 16] = [
+    pub(crate) const ALL: [Store; 17] = [
         Store::Frames,
         Store::Uploads,
         Store::MaskLayers,
@@ -246,6 +247,7 @@ impl Store {
         Store::Atlases,
         Store::Luts,
         Store::DataBuffers,
+        Store::Scratch,
     ];
 
     const fn phone_share(self) -> u64 {
@@ -266,6 +268,7 @@ impl Store {
             Store::Atlases => 4 * MIB,
             Store::Luts => 6 * MIB,
             Store::DataBuffers => 4 * MIB,
+            Store::Scratch => 64 * MIB,
         }
     }
 
@@ -287,6 +290,7 @@ impl Store {
             Store::Atlases => 8 * MIB,
             Store::Luts => 12 * MIB,
             Store::DataBuffers => 8 * MIB,
+            Store::Scratch => 192 * MIB,
         }
     }
 
@@ -396,6 +400,27 @@ impl<K: Eq + Hash + Clone + OfSource, V> Budgeted for Lru<K, V> {
     }
 }
 
+impl Budgeted for ScratchPool {
+    fn set_budget(&mut self, bytes: u64) {
+        ScratchPool::set_budget(self, bytes);
+    }
+
+    fn trim(&mut self) {
+        ScratchPool::trim(self);
+    }
+
+    fn clear(&mut self) {
+        ScratchPool::clear(self);
+    }
+
+    fn forget_source(&mut self, _: &str) {}
+
+    #[cfg(any(test, feature = "test-util"))]
+    fn bytes(&self) -> u64 {
+        ScratchPool::bytes(self)
+    }
+}
+
 pub(crate) struct Hold<'c> {
     caches: &'c Caches,
     held: Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
@@ -447,6 +472,7 @@ pub(crate) struct Caches {
     atlases: Mutex<Lru<Key<AtlasKey>, Img>>,
     luts: Mutex<Lru<Key<LutKey>, LutVolume>>,
     data_buffers: Mutex<Lru<Key<DataKey>, wgpu::Buffer>>,
+    scratch: Mutex<ScratchPool>,
 }
 
 impl Caches {
@@ -472,6 +498,7 @@ impl Caches {
             atlases: lru(Store::Atlases, total),
             luts: lru(Store::Luts, total),
             data_buffers: lru(Store::DataBuffers, total),
+            scratch: Mutex::new(ScratchPool::new(Store::Scratch.share_of(total))),
         }
     }
 
@@ -493,6 +520,7 @@ impl Caches {
             Store::Atlases => &self.atlases,
             Store::Luts => &self.luts,
             Store::DataBuffers => &self.data_buffers,
+            Store::Scratch => &self.scratch,
         }
     }
 
@@ -567,6 +595,14 @@ impl Caches {
         match self.get_or_build(key, hold, || Ok::<_, std::convert::Infallible>(make())) {
             Ok(value) => value,
         }
+    }
+
+    pub(crate) fn scratch_texture(&self, size: crate::geom::Size, format: wgpu::TextureFormat) -> Option<Img> {
+        self.scratch.lock_ok().take(size, format)
+    }
+
+    pub(crate) fn return_scratch(&self, img: Img) {
+        self.scratch.lock_ok().give(img);
     }
 
     pub(crate) fn blob_texture(&self, blob: &BlobRef, hold: &Hold, build: impl FnOnce() -> Option<Img>) -> Option<Arc<Img>> {
@@ -680,6 +716,7 @@ mod tests {
                 let long = PHONE_PREVIEW_PROXY_LONG_EDGE;
                 long * (long * 3).div_ceil(4) * RGBA16F_BYTES
             }
+            Store::Scratch => square(PHONE_MAX_TILE_SIDE, RGBA32F_BYTES),
             Store::AnalysisBases => ANALYSIS_BASES_KEPT_TOGETHER * square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES),
             Store::BinnedSources => binned_bytes_of(PHONE_LARGEST_SOURCE),
         }
@@ -709,7 +746,7 @@ mod tests {
         assert!(at_phone(Store::RangeInputs) >= 64 * MIB);
         assert!(at_phone(Store::RangeMasks) >= 128 * MIB);
         assert!(at_phone(Store::Proxies) >= 64 * MIB);
-        assert_eq!(PHONE_CACHE_TOTAL, 696 * MIB);
+        assert_eq!(PHONE_CACHE_TOTAL, 760 * MIB);
     }
 
     #[test]
@@ -723,7 +760,7 @@ mod tests {
         assert!(at_desktop(Store::ProbeInputs) >= 8 * MIB);
         assert!(at_desktop(Store::ProbeStats) >= 8 * MIB);
         assert!(at_desktop(Store::Proxies) >= 256 * MIB);
-        assert_eq!(DESKTOP_CACHE_TOTAL, 1400 * MIB);
+        assert_eq!(DESKTOP_CACHE_TOTAL, 1592 * MIB);
     }
 
     #[test]

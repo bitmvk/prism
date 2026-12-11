@@ -16,8 +16,19 @@ pub enum Bind {
     StorageRead,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct UnitId(u64);
+
+impl UnitId {
+    fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        UnitId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Unit {
+    pub(crate) id: UnitId,
     pub src: String,
     pub module: Arc<naga::Module>,
     pub budget: Option<u32>,
@@ -32,6 +43,7 @@ impl Unit {
         let workgroup = module.entry_points[0].workgroup_size;
         let entry = module.entry_points[0].name.clone();
         Unit {
+            id: UnitId::next(),
             src,
             module: Arc::new(module),
             budget: None,
@@ -140,6 +152,7 @@ fn validate_tool_unit(
     let workgroup = ep.workgroup_size;
     let budget = tools.iter().map(|d| d.loop_budget).sum();
     let unit = Unit {
+        id: UnitId::next(),
         src,
         module: Arc::new(module),
         budget: Some(budget),

@@ -16,13 +16,14 @@ use crate::engine::{
     Result,
 };
 use crate::geom::{Pt, Rect, Size};
-use crate::gpu::{GpuContext, GpuSuspect, Img, Res, bind_group, uniform};
+use crate::gpu::{BindGroups, BufferRange, GpuContext, GpuSuspect, Img, Res, UniformRing, bind_group};
 use crate::io::{SourceImage, SourcePixels, scale_for_full_res_source_px};
 use crate::params::{BlobRef, ParamPath, Params};
 use crate::raw::Original;
-use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolKind};
+use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolId, ToolKind};
 use crate::util::{ContentHash, mix};
 use crate::internal::{
+    Internal,
     FilterBlendParams, GuidedAbVParams, GuidedBoxHParams, GuidedInitParams, GuidedMomentsVParams,
     InternalParams, MaskCombineParams, MaskFinishParams, MaskMixParams, ProxyDownsampleParams,
     RangeSampleParams, ResampleParams, ResampleWarpParams, StampFromProxyParams,
@@ -35,7 +36,7 @@ use crate::wgsl::{DAB_LEN, param_offset};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(crate) const ALIGN: i32 = 8;
 const GEOMETRY_MARGIN: i32 = 3;
@@ -183,20 +184,32 @@ impl PlannedProbe {
         Some(self.tex.get_or_init(|| {
             let w = data.len().min(crate::wgsl::globals::PROBE_DATA_WIDTH);
             let h = data.len().div_ceil(crate::wgsl::globals::PROBE_DATA_WIDTH);
-            let mut texels = vec![[0.0f32; 4]; w * h];
-            for (t, v) in texels.iter_mut().zip(data) {
-                t[0] = *v;
+            let size = Size::new(w as u32, h as u32);
+            let format = wgpu::TextureFormat::R32Float;
+            if data.len() == w * h {
+                Img::upload_pod(gpu, size, format, data, "probe data")
+            } else {
+                let mut padded = data.clone();
+                padded.resize(w * h, 0.0);
+                Img::upload_pod(gpu, size, format, &padded, "probe data")
             }
-            Img::upload(
-                gpu,
-                Size::new(w as u32, h as u32),
-                wgpu::TextureFormat::R32Float,
-                &texels,
-                "probe data",
-            )
         }))
     }
 }
+
+fn rows_of<T: Copy>(
+    pixels: &[T],
+    width: usize,
+    x: std::ops::Range<usize>,
+    y: std::ops::Range<usize>,
+) -> std::borrow::Cow<'_, [T]> {
+    if x.start == 0 && x.end == width {
+        return std::borrow::Cow::Borrowed(&pixels[y.start * width..y.end * width]);
+    }
+    std::borrow::Cow::Owned(y.flat_map(|r| pixels[r * width + x.start..r * width + x.end].iter().copied()).collect())
+}
+
+const ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT: usize = 1024;
 
 pub(crate) struct LutVolume {
     pub view: wgpu::TextureView,
@@ -209,6 +222,7 @@ pub(crate) struct CoreRes {
 }
 
 pub(crate) struct EngineConstants {
+    pub no_globals: wgpu::Buffer,
     pub no_rows: Arc<Img>,
     pub no_luts: Arc<LutVolume>,
     pub no_data: Arc<wgpu::Buffer>,
@@ -528,6 +542,22 @@ pub(crate) struct Exec<'a> {
     working_inputs: WorkingInputs,
     develop_inputs: DevelopInputs,
     proxy_content: OnceLock<Key<ProxyContentKey>>,
+    pending: Option<wgpu::CommandEncoder>,
+    pending_tools: Vec<InstanceId>,
+    ring: UniformRing,
+    tool_groups: BindGroups,
+    lent: Mutex<Vec<Img>>,
+}
+
+impl Drop for Exec<'_> {
+    fn drop(&mut self) {
+        self.submit();
+        self.range_inputs.clear();
+        self.range_masks.clear();
+        self.range_scratch.clear();
+        self.tool_groups = BindGroups::default();
+        self.recycle_submitted_textures();
+    }
 }
 
 fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
@@ -587,12 +617,39 @@ fn is_pixel_run(def: &ToolDef, inst: &Instance) -> bool {
     matches!(def.kind, ToolKind::Pixel { .. }) || def.uses_pixel_fast_path(&inst.params)
 }
 
-fn unit_key(prefix: &str, defs: &[(Arc<ToolDef>, &Instance)]) -> String {
-    let ids: Vec<String> = defs
-        .iter()
-        .map(|(d, _)| format!("{}@{}", d.id, d.version))
-        .collect();
-    format!("{prefix}:{}", ids.join(","))
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ToolVersion {
+    id: ToolId,
+    version: u32,
+}
+
+impl ToolVersion {
+    fn of(def: &ToolDef) -> Self {
+        Self {
+            id: def.id.clone(),
+            version: def.version,
+        }
+    }
+
+    fn all(defs: &[(Arc<ToolDef>, &Instance)]) -> Vec<Self> {
+        defs.iter().map(|(d, _)| Self::of(d)).collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum UnitKey {
+    Internal(Internal),
+    Pixel {
+        format: wgpu::TextureFormat,
+        mask_out: bool,
+        tools: Vec<ToolVersion>,
+    },
+    Geometry(Vec<ToolVersion>),
+    Dabs(ToolVersion),
+    Pass {
+        tool: ToolVersion,
+        pass: String,
+    },
 }
 
 impl<'a> Exec<'a> {
@@ -663,7 +720,81 @@ impl<'a> Exec<'a> {
             working_inputs,
             develop_inputs,
             proxy_content,
+            pending: None,
+            pending_tools: Vec::new(),
+            ring: UniformRing::new(),
+            tool_groups: BindGroups::default(),
+            lent: Mutex::default(),
         }
+    }
+
+    fn texture(&self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
+        let img = (self.eng.caches.scratch_texture(size, format))
+            .unwrap_or_else(|| Img::new(self.gpu(), size, format, label));
+        self.lent.lock_ok().push(img.clone());
+        img
+    }
+
+    fn recycle_submitted_textures(&mut self) {
+        assert!(self.pending.is_none(), "only textures no unsubmitted work reads go back to the pool");
+        let lent = std::mem::take(&mut *self.lent.lock_ok());
+        let (free, held): (Vec<Img>, Vec<Img>) = lent.into_iter().partition(Img::only_holder_is_the_caller);
+        for img in free {
+            self.eng.caches.return_scratch(img);
+        }
+        *self.lent.lock_ok() = held;
+    }
+
+    fn zeroed_texture(&self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
+        let img = Img::new(self.gpu(), size, format, label);
+        self.lent.lock_ok().push(img.clone());
+        img
+    }
+
+    fn reserve_ring(&mut self, bytes: usize) {
+        const LARGEST_UNIFORM_OFFSET_ALIGNMENT: usize = 256;
+        assert!(
+            CoreGlobals::size() + LARGEST_UNIFORM_OFFSET_ALIGNMENT <= ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT,
+            "the room kept for a dispatch's globals holds them at any alignment"
+        );
+        let room = vec![0u8; bytes + ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT];
+        if !self.ring.fits(self.eng.gpu(), &room) {
+            self.submit();
+        }
+    }
+
+    fn stage(&mut self, bytes: &[u8]) -> (wgpu::Buffer, BufferRange) {
+        self.ring.stage(self.eng.gpu(), bytes)
+    }
+
+    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+        let device = &self.eng.gpu().device;
+        self.pending
+            .get_or_insert_with(|| device.create_command_encoder(&Default::default()))
+    }
+
+    pub(crate) fn submit(&mut self) {
+        let Some(enc) = self.pending.take() else {
+            return;
+        };
+        self.ring.write_out(self.eng.gpu());
+        self.gpu().submit([enc.finish()]);
+        let mut ids = std::mem::take(&mut self.pending_tools);
+        ids.sort_unstable();
+        ids.dedup();
+        let suspects = ids.into_iter().filter_map(|id| self.suspect(id)).collect();
+        self.eng.in_flight.submitted(self.gpu(), suspects);
+    }
+
+    fn suspect(&self, id: InstanceId) -> Option<GpuSuspect> {
+        let rec = self.rec();
+        let raw = rec.raw.iter().flat_map(|r| r.tools.iter().chain([&r.demosaic]));
+        let inst = raw.chain(rec.find(id)).find(|i| i.id == id)?;
+        Some(GpuSuspect {
+            source: rec.source.id.clone(),
+            at: inst.id,
+            tool: inst.tool.clone(),
+        })
     }
 
 
@@ -949,7 +1080,7 @@ impl<'a> Exec<'a> {
         )))
     }
 
-    fn globals(&self, site: Site, input_origin: [i32; 2], grid: Size) -> wgpu::Buffer {
+    fn globals(&self, site: Site, input_origin: [i32; 2], grid: Size) -> Vec<u8> {
         let to = self.rec().working.to_xyz();
         let from = to.inverse().unwrap();
         const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
@@ -990,7 +1121,7 @@ impl<'a> Exec<'a> {
             lens_focal: focal_per_sensor_diagonal,
             as_shot: [as_shot.kelvin as f32, as_shot.tint as f32],
         };
-        uniform(self.gpu(), &globals.bytes())
+        globals.bytes()
     }
 
     fn dispatch(
@@ -1004,6 +1135,8 @@ impl<'a> Exec<'a> {
     ) {
         let c = self.eng.pipelines.get(self.gpu(), unit);
         let globals = self.globals(site, input.origin, grid);
+        self.reserve_ring(0);
+        let (ring, globals_at) = self.stage(&globals);
         let probe_data = site
             .probe
             .and_then(|id| self.plan.probes.get(&id))
@@ -1013,7 +1146,7 @@ impl<'a> Exec<'a> {
             self.gpu(),
             &c.layouts[0],
             &[
-                Res::Buffer(&globals),
+                Res::BufferAt(&ring, globals_at),
                 Res::Tex(&input.img.view),
                 Res::Tex(&self.core.atlas.view),
                 Res::Tex(&self.core.luts.view),
@@ -1021,14 +1154,11 @@ impl<'a> Exec<'a> {
                 Res::Tex(&probe_data.view),
             ],
         );
-        let b1 = bind_group(self.gpu(), &c.layouts[1], binds.g1);
+        let b1 = self.tool_groups.get(self.eng.gpu(), &c.layouts[1], binds.g1);
         let b2 = bind_group(self.gpu(), &c.layouts[2], binds.g2);
-        let mut enc = self
-            .gpu()
-            .device
-            .create_command_encoder(&Default::default());
+        self.pending_tools.extend(tools.iter().map(|i| i.id));
         {
-            let mut pass = enc.begin_compute_pass(&Default::default());
+            let mut pass = self.encoder().begin_compute_pass(&Default::default());
             pass.set_pipeline(&c.pipeline);
             pass.set_bind_group(0, &g0, &[]);
             pass.set_bind_group(1, &b1, &[]);
@@ -1039,23 +1169,14 @@ impl<'a> Exec<'a> {
                 1,
             );
         }
-        self.gpu().submit([enc.finish()]);
-        let suspects = (tools.iter())
-            .map(|i| GpuSuspect {
-                source: self.rec().source.id.clone(),
-                at: i.id,
-                tool: i.tool.clone(),
-            })
-            .collect();
-        self.eng.in_flight.submitted(self.gpu(), suspects);
         self.stats.dispatches += 1;
     }
 
-    fn tool_binds(&self, defs: &[(Arc<ToolDef>, &Instance)]) -> (Vec<wgpu::Buffer>, Vec<Img>) {
+    fn tool_binds(&self, defs: &[(Arc<ToolDef>, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
         let mut bufs = Vec::new();
         let mut blobs = Vec::new();
         for (def, inst) in defs {
-            bufs.push(uniform(self.gpu(), self.plan.uniforms.of(inst)));
+            bufs.push(self.plan.uniforms.bound(self.gpu(), inst));
             for k in crate::wgsl::blob_keys(&def.params) {
                 let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&k)).flatten();
                 blobs.push(self.eng.blob_view(self.rec(), r.as_ref(), &self.ctx.hold));
@@ -1066,13 +1187,14 @@ impl<'a> Exec<'a> {
 
     fn g1<'b>(
         defs: &[(Arc<ToolDef>, &Instance)],
-        bufs: &'b [wgpu::Buffer],
+        bufs: &'b [(wgpu::Buffer, BufferRange)],
         blobs: &'b [Img],
     ) -> Vec<Res<'b>> {
         let mut out = Vec::new();
         let mut bi = 0;
         for (i, (def, _)) in defs.iter().enumerate() {
-            out.push(Res::Buffer(&bufs[i]));
+            let (buffer, range) = &bufs[i];
+            out.push(Res::BufferAt(buffer, *range));
             for _ in crate::wgsl::blob_keys(&def.params) {
                 out.push(Res::Tex(&blobs[bi].view));
                 bi += 1;
@@ -1120,7 +1242,11 @@ impl<'a> Exec<'a> {
         } else {
             crate::wgsl::WORKING
         };
-        let key = unit_key(&format!("pixel:{fmt:?}:{mask_out}"), &defs);
+        let key = UnitKey::Pixel {
+            format: fmt,
+            mask_out,
+            tools: ToolVersion::all(&defs),
+        };
         let unit = self.eng.unit(key, || {
             pixel_unit(
                 &defs.iter().map(|(d, _)| d.as_ref()).collect::<Vec<_>>(),
@@ -1128,7 +1254,7 @@ impl<'a> Exec<'a> {
                 mask_out,
             )
         })?;
-        let out = Img::new(self.gpu(), input.img.size, fmt, "pixel");
+        let out = self.texture(input.img.size, fmt, "pixel");
         let (bufs, blobs) = self.tool_binds(&defs);
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let mut site = self.site_of(input, scale);
@@ -1163,11 +1289,11 @@ impl<'a> Exec<'a> {
             .iter()
             .map(|i| Ok((self.res.def(i)?.clone(), *i)))
             .collect::<Result<Vec<_>>>()?;
-        let unit = self.eng.unit(unit_key("geom", &defs), || {
+        let unit = self.eng.unit(UnitKey::Geometry(ToolVersion::all(&defs)), || {
             geometry_unit(&defs.iter().map(|(d, _)| d.as_ref()).collect::<Vec<_>>())
         })?;
         let size = out_region.size();
-        let out = Img::new(self.gpu(), size, crate::wgsl::WORKING, "geometry");
+        let out = self.texture(size, crate::wgsl::WORKING, "geometry");
         let (bufs, blobs) = self.tool_binds(&defs);
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let site = Site {
@@ -1237,16 +1363,17 @@ impl<'a> Exec<'a> {
                 }
                 continue;
             }
-            let key = format!("pass:{}@{}:{}", def.id, def.version, pass.name);
+            let key = UnitKey::Pass {
+                tool: ToolVersion::of(&def),
+                pass: pass.name.clone(),
+            };
             let unit = self.eng.unit(key, || pass_unit(&def, graph, pass))?;
             let size = {
                 let s = input.img.size;
                 let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
                 Size::new(f(s.w), f(s.h))
             };
-            let out = Img::new(
-                self.gpu(),
-                size,
+            let out = self.texture(size,
                 crate::wgsl::assemble::tex_format(pass.writes.format),
                 &pass.name,
             );
@@ -1299,15 +1426,17 @@ impl<'a> Exec<'a> {
         grid: Size,
     ) -> Result<()> {
         let shader = P::SHADER;
-        let unit = self.eng.unit(format!("{shader:?}"), || Ok(shader.unit()))?;
-        let ub = uniform(self.gpu(), &params.bytes());
+        let unit = self.eng.unit(UnitKey::Internal(shader), || Ok(shader.unit()))?;
+        let bytes = params.bytes();
+        self.reserve_ring(bytes.len());
+        let (ring, at) = self.stage(&bytes);
         self.dispatch(
             &unit,
             &[],
             Input::of(input),
             site,
             Binds {
-                g1: &[Res::Buffer(&ub)],
+                g1: &[Res::BufferAt(&ring, at)],
                 g2: outputs,
             },
             grid,
@@ -1326,7 +1455,7 @@ impl<'a> Exec<'a> {
                 ..input.clone()
             });
         }
-        let out = Img::new(self.gpu(), input.img.size, crate::wgsl::WORKING, "blend");
+        let out = self.texture(input.img.size, crate::wgsl::WORKING, "blend");
         let site = self.site_of(input, self.scale);
         self.internal(
             FilterBlendParams {
@@ -1417,9 +1546,7 @@ impl<'a> Exec<'a> {
         {
             return Ok(c.img.clone());
         }
-        let acc = Img::new(
-            self.gpu(),
-            region.size(),
+        let acc = self.zeroed_texture(region.size(),
             wgpu::TextureFormat::R32Float,
             "dabs",
         );
@@ -1430,7 +1557,7 @@ impl<'a> Exec<'a> {
             done = c.dabs.len();
         }
         let defs = [(def.clone(), inst)];
-        let unit = self.eng.unit(unit_key("dabs", &defs), || dab_unit(def))?;
+        let unit = self.eng.unit(UnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
         let (mut bufs, blobs) = self.tool_binds(&defs);
         while done < dabs.len() {
             let n = dab_chunk(&dabs[done..]);
@@ -1440,9 +1567,10 @@ impl<'a> Exec<'a> {
                 let mut u = uniform_bytes.clone();
                 let part = [(first + done * DAB_LEN) as u32, n as u32];
                 u[at..at + 8].copy_from_slice(bytemuck::cast_slice(&part));
-                bufs[0] = uniform(self.gpu(), &u);
+                self.reserve_ring(u.len());
+                bufs[0] = self.stage(&u);
                 let g1 = Self::g1(&defs, &bufs, &blobs);
-                let out = Img::new(self.gpu(), r.size(), acc.format(), "dab chunk");
+                let out = self.texture(r.size(), acc.format(), "dab chunk");
                 let site = self.site_of(input, self.scale);
                 self.dispatch(
                     &unit,
@@ -1461,6 +1589,7 @@ impl<'a> Exec<'a> {
                 self.copy_into(&out, &acc, [r.x - region.x, r.y - region.y]);
                 queued_bytes += img_bytes(&out);
                 if queued_bytes > DAB_QUEUE_BYTES {
+                    self.submit();
                     self.gpu().wait()?;
                     queued_bytes = 0;
                 }
@@ -1473,12 +1602,8 @@ impl<'a> Exec<'a> {
         Ok(acc)
     }
 
-    fn copy_into(&self, src: &Img, dst: &Img, at: [i32; 2]) {
-        let mut enc = self
-            .gpu()
-            .device
-            .create_command_encoder(&Default::default());
-        enc.copy_texture_to_texture(
+    fn copy_into(&mut self, src: &Img, dst: &Img, at: [i32; 2]) {
+        self.encoder().copy_texture_to_texture(
             src.tex.as_image_copy(),
             wgpu::TexelCopyTextureInfo {
                 origin: wgpu::Origin3d {
@@ -1490,10 +1615,10 @@ impl<'a> Exec<'a> {
             },
             src.tex.size(),
         );
-        self.gpu().submit([enc.finish()]);
     }
 
     fn analysis_base(&mut self, canon: &Arc<SourceImage>, scale: f32) -> Result<Img> {
+        self.submit();
         let rec = self.rec().with_stack(Vec::new());
         let res = self.eng.resolve(&rec);
         let mut ex = self.ctx.executor(
@@ -1545,12 +1670,11 @@ impl<'a> Exec<'a> {
                 .ok_or(crate::engine::EngineError::UnknownInstance(ms.id()))?;
             let base = self.analysis_base(&canon, scale)?;
             let size = padded(frame.px(canon.size.long_edge() as f32, scale)).size();
-            let dst = Img::new(
-                self.gpu(),
-                size,
+            let dst = self.zeroed_texture(size,
                 wgpu::TextureFormat::Rgba16Float,
                 "range input",
             );
+            self.submit();
             self.ctx.render_prefix(
                 &self.rec().with_stack(prefix),
                 canon.clone(),
@@ -1584,6 +1708,7 @@ impl<'a> Exec<'a> {
         input: &RangeInput,
     ) -> Result<Img> {
         let key: Key<RangeMaskKey> = input.key.derive(self.res.instance_key(inst));
+        self.submit();
         let mut analysis_exec = self.ctx.executor(
             self.res,
             self.canonical(),
@@ -1636,9 +1761,7 @@ impl<'a> Exec<'a> {
     }
 
     fn sample_range_mask(&mut self, guide: &Frm, mask: &Img, ratio: f32) -> Result<Img> {
-        let out = Img::new(
-            self.gpu(),
-            guide.img.size,
+        let out = self.texture(guide.img.size,
             wgpu::TextureFormat::R32Float,
             "range mask",
         );
@@ -1664,8 +1787,8 @@ impl<'a> Exec<'a> {
         if let Some((a, b)) = self.range_scratch.get(&key) {
             return (a.clone(), b.clone());
         }
-        let a = Img::new(self.gpu(), size, crate::wgsl::WORKING, "range moments");
-        let b = Img::new(self.gpu(), size, crate::wgsl::WORKING, "range moments");
+        let a = self.texture(size, crate::wgsl::WORKING, "range moments");
+        let b = self.texture(size, crate::wgsl::WORKING, "range moments");
         self.range_scratch.insert(key, (a.clone(), b.clone()));
         (a, b)
     }
@@ -1728,9 +1851,7 @@ impl<'a> Exec<'a> {
             &[Res::Tex(&blurred.view)],
             blurred.size,
         )?;
-        let out = Img::new(
-            self.gpu(),
-            guide.img.size,
+        let out = self.texture(guide.img.size,
             wgpu::TextureFormat::R32Float,
             "range mask",
         );
@@ -1761,9 +1882,7 @@ impl<'a> Exec<'a> {
         for layer in mask.layers.iter().filter(|l| !self.res.noop(&l.source)) {
             let def = self.res.def(&layer.source)?.clone();
             let m = self.mask_source(ms, &layer.source, &def, input, input_key)?;
-            let out = Img::new(
-                self.gpu(),
-                input.img.size,
+            let out = self.texture(input.img.size,
                 wgpu::TextureFormat::R32Float,
                 "mask",
             );
@@ -1785,9 +1904,7 @@ impl<'a> Exec<'a> {
         }
         let mut acc = match acc {
             Some(a) => a,
-            None => Img::new(
-                self.gpu(),
-                input.img.size,
+            None => self.zeroed_texture(input.img.size,
                 wgpu::TextureFormat::R32Float,
                 "empty mask",
             ),
@@ -1825,9 +1942,7 @@ impl<'a> Exec<'a> {
             Flow::Done(f) => f,
             stopped => return Ok(stopped),
         };
-        let out = Img::new(
-            self.gpu(),
-            input.img.size,
+        let out = self.texture(input.img.size,
             crate::wgsl::WORKING,
             "ministack",
         );
@@ -1862,25 +1977,25 @@ impl<'a> Exec<'a> {
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return (*i).clone();
         }
-        let (w, sw) = (region.w as usize, src.size.w as usize);
-        let rows = (region.y as usize..region.y1() as usize).map(|y| y * sw + region.x as usize);
-        let rgba_texels_with_mosaic_in_r: Vec<[f32; 4]> = match (&src.original, &src.pixels) {
-            (Some(Original::FullRes(full_res)), _) => {
-                full_res.texels(
-                region.x as usize..region.x1() as usize,
-                region.y as usize..region.y1() as usize,
-                )
+        let (x, y) = (region.x as usize..region.x1() as usize, region.y as usize..region.y1() as usize);
+        let img = match (&src.original, &src.pixels) {
+            (Some(Original::FullRes(full_res)), SourcePixels::Rgb(_)) => {
+                let texels = full_res.texels(x, y);
+                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::Rgba32Float, &texels, "source")
             }
-            (_, SourcePixels::Rgb(d)) => rows.flat_map(|i| d[i..i + w].iter().copied()).collect(),
-            (_, SourcePixels::Mosaic(m)) => rows
-                .flat_map(|i| m.data[i..i + w].iter().map(|&v| [v, 0.0, 0.0, 1.0]))
-                .collect(),
+            (Some(Original::FullRes(full_res)), SourcePixels::Mosaic(_)) => {
+                let texels: Vec<f32> = full_res.texels(x, y).iter().map(|t| t[0]).collect();
+                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::R32Float, &texels, "mosaic")
+            }
+            (_, SourcePixels::Rgb(d)) => {
+                let texels = rows_of(d, src.size.w as usize, x, y);
+                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::Rgba32Float, &texels, "source")
+            }
+            (_, SourcePixels::Mosaic(m)) => {
+                let texels = rows_of(&m.data, src.size.w as usize, x, y);
+                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::R32Float, &texels, "mosaic")
+            }
         };
-        let (format, label) = match &src.pixels {
-            SourcePixels::Rgb(_) => (wgpu::TextureFormat::Rgba32Float, "source"),
-            SourcePixels::Mosaic(_) => (wgpu::TextureFormat::R32Float, "mosaic"),
-        };
-        let img = Img::upload(self.gpu(), region.size(), format, &rgba_texels_with_mosaic_in_r, label);
         if self.switches.caching {
             let bytes = img_bytes(&img);
             self.eng.caches.put(key, img.clone(), bytes, &self.ctx.hold);
@@ -1913,9 +2028,7 @@ impl<'a> Exec<'a> {
                     let img = self.run_pixel(&[t], &linear, true, false, 1.0)?;
                     linear = Frm { img, ..linear };
                 }
-                let wb = Img::new(
-                    self.gpu(),
-                    linear.img.size,
+                let wb = self.texture(linear.img.size,
                     wgpu::TextureFormat::R32Float,
                     "wb",
                 );
@@ -1935,7 +2048,7 @@ impl<'a> Exec<'a> {
             }
         };
         let fpx = frame.px(self.long_edge, scale);
-        let out = Img::new(self.gpu(), reqs_base.size(), crate::wgsl::WORKING, "base");
+        let out = self.texture(reqs_base.size(), crate::wgsl::WORKING, "base");
         let inv = [
             src.size.w as f32 / fpx.w as f32,
             src.size.h as f32 / fpx.h as f32,
@@ -2059,9 +2172,7 @@ impl<'a> Exec<'a> {
         };
         let frame = source_frame(self.src.size);
         let full = self.padded_px(frame, self.proxy_scale);
-        let proxy = Img::new(
-            self.gpu(),
-            full.size(),
+        let proxy = self.zeroed_texture(full.size(),
             wgpu::TextureFormat::Rgba16Float,
             "proxy",
         );
@@ -2137,9 +2248,7 @@ impl<'a> Exec<'a> {
         }
         let frame = source_frame(self.src.size);
         let full = self.padded_px(frame, scale);
-        let base = Img::new(
-            self.gpu(),
-            full.size(),
+        let base = self.zeroed_texture(full.size(),
             wgpu::TextureFormat::Rgba16Float,
             "analysis base",
         );
@@ -2171,7 +2280,7 @@ impl<'a> Exec<'a> {
 
     fn base_from_whole(&mut self, src: &Img, src_scale: f32, base_region: Region) -> Result<Frm> {
         let frame = source_frame(self.src.size);
-        let out = Img::new(self.gpu(), base_region.size(), crate::wgsl::WORKING, "base");
+        let out = self.texture(base_region.size(), crate::wgsl::WORKING, "base");
         let site = Site {
             frame,
             scale: self.scale,
@@ -2206,6 +2315,12 @@ impl<'a> Exec<'a> {
     }
 
     pub fn run(&mut self, out: Region, full: bool) -> Result<Flow> {
+        let flow = self.flow(out, full);
+        self.submit();
+        flow
+    }
+
+    fn flow(&mut self, out: Region, full: bool) -> Result<Flow> {
         let reqs = self.requirements(out, full)?;
         let entries = &self.rec().stack;
         let base_key = self.base_key(&reqs);
@@ -2296,13 +2411,17 @@ impl<'a> Exec<'a> {
     }
 
     pub fn run_tile(&mut self, tile: Region) -> Result<Frm> {
-        match (self.run(tile, false)?, self.stop) {
-            (Flow::Done(f), None) => Ok(f),
-            (Flow::Stopped(mask), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile),
+        let frm = match (self.flow(tile, false), self.stop) {
+            (Ok(Flow::Done(f)), None) => Ok(f),
+            (Ok(Flow::Stopped(mask)), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile),
+            (Err(e), _) => Err(e),
             _ => Err(crate::engine::EngineError::Other(
                 "render did not reach its stop point".into(),
             )),
-        }
+        };
+        self.submit();
+        self.recycle_submitted_textures();
+        frm
     }
 
     fn finish_mask(&mut self, mut mask: Frm, id: InstanceId, tile: Region) -> Result<Frm> {
@@ -2315,9 +2434,7 @@ impl<'a> Exec<'a> {
             };
             mask = self.run_geometry(&above, &mask, self.plan.layout.frames_out[&last.id], region)?;
         }
-        let out = Img::new(
-            self.gpu(),
-            tile.size(),
+        let out = self.texture(tile.size(),
             wgpu::TextureFormat::R32Float,
             "mask",
         );

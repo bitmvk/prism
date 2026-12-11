@@ -6,7 +6,7 @@ use crate::edit::{
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
-    CoreRes, EngineConstants, Exec, Flow, LutVolume, Switches, Frame, Frm, Plan, PlannedProbe, Region, Stop,
+    CoreRes, EngineConstants, Exec, Flow, LutVolume, Switches, UnitKey, Frame, Frm, Plan, PlannedProbe, Region, Stop,
     asks_mask_in, source_frame, through_mask,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
@@ -483,6 +483,7 @@ impl RenderCtx<'_> {
                 continue;
             }
             sink(&mut ex, tile, rect, out)?;
+            ex.submit();
         }
         self.eng.gpu.wait()?;
         Ok(())
@@ -552,7 +553,7 @@ pub struct Engine {
     gpu: GpuContext,
     registry: Registry,
     pub(crate) pipelines: PipelineCache,
-    units: Mutex<HashMap<String, Arc<Unit>>>,
+    units: Mutex<HashMap<UnitKey, Arc<Unit>>>,
     sources: Mutex<HashMap<String, Arc<SourceImage>>>,
     pub(crate) caches: Caches,
     pub(crate) proxy_builds: AtomicU64,
@@ -1160,7 +1161,7 @@ impl Engine {
 
     pub(crate) fn unit(
         &self,
-        key: String,
+        key: UnitKey,
         build: impl FnOnce() -> std::result::Result<Unit, ShaderError>,
     ) -> Result<Arc<Unit>> {
         if let Some(u) = self.units.lock_ok().get(&key) {
@@ -1905,14 +1906,13 @@ impl Engine {
             framebuffer_origin_px: abs_origin,
         };
         let e = self.encoder(into.format);
-        let globals = uniform(&self.gpu, &vec![0u8; CoreGlobals::size()]);
         let k = &self.constants;
         let atlas_view = &table.as_ref().unwrap_or(&k.no_rows).view;
         let g0 = bind_group(
             &self.gpu,
             &e.1[0],
             &[
-                Res::Buffer(&globals),
+                Res::Buffer(&k.no_globals),
                 Res::Tex(&frm.img.view),
                 Res::Tex(atlas_view),
                 Res::Tex(&k.no_luts.view),
@@ -2090,6 +2090,7 @@ fn engine_constants(gpu: &GpuContext) -> EngineConstants {
     const ONE_TEXEL: Size = Size::new(1, 1);
     const NO_LUTS: usize = 0;
     EngineConstants {
+        no_globals: uniform(gpu, &vec![0u8; CoreGlobals::size()]),
         no_rows: Arc::new(upload_atlas(gpu, 1, &vec![[NOTHING; 4]; ATLAS_WIDTH])),
         no_luts: Arc::new(lut_volume(gpu, NO_LUTS, None)),
         no_data: Arc::new(storage(gpu, bytemuck::cast_slice(&[NOTHING]))),

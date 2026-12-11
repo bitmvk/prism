@@ -10,7 +10,8 @@ use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
 use crate::wgsl::{BlobLookup, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use crate::gpu::{BufferRange, GpuContext, uniform};
+use std::sync::{Arc, OnceLock};
 
 const SMALLEST_FRAME_SIDE: f32 = 1e-4;
 
@@ -159,6 +160,12 @@ fn lens_warp_of(res: &Resolved, src: &SourceImage) -> Option<Arc<LensWarp>> {
 pub(crate) struct Uniforms {
     by_instance: HashMap<InstanceId, Vec<u8>>,
     pub res: Resources,
+    on_gpu: OnceLock<UniformsOnGpu>,
+}
+
+struct UniformsOnGpu {
+    buffer: wgpu::Buffer,
+    at: HashMap<InstanceId, BufferRange>,
 }
 
 impl Uniforms {
@@ -168,6 +175,7 @@ impl Uniforms {
         let mut out = Uniforms {
             by_instance: HashMap::new(),
             res: Resources::default(),
+            on_gpu: OnceLock::new(),
         };
         const RAW_TOOLS_RUN_AT_SOURCE_SCALE: f32 = 1.0;
         if let Some(raw) = &rec.raw {
@@ -205,6 +213,30 @@ impl Uniforms {
         );
         self.by_instance.insert(inst.id(), bytes);
         Ok(())
+    }
+
+    pub(crate) fn bound(&self, gpu: &GpuContext, inst: &Instance) -> (wgpu::Buffer, BufferRange) {
+        let on_gpu = self.on_gpu.get_or_init(|| {
+            let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
+            let mut bytes = Vec::new();
+            let mut at = HashMap::new();
+            for (id, block) in &self.by_instance {
+                let offset = bytes.len().div_ceil(align) * align;
+                bytes.resize(offset, 0);
+                bytes.extend_from_slice(block);
+                let range = BufferRange {
+                    offset: offset as u64,
+                    size: block.len() as u64,
+                };
+                at.insert(*id, range);
+            }
+            UniformsOnGpu {
+                buffer: uniform(gpu, &bytes),
+                at,
+            }
+        });
+        let range = on_gpu.at.get(&inst.id()).expect("uniforms are serialized for every instance that runs");
+        (on_gpu.buffer.clone(), *range)
     }
 
     pub(crate) fn of(&self, inst: &Instance) -> &[u8] {

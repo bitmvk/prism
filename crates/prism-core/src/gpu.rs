@@ -1,6 +1,6 @@
 use crate::util::LockExt;
 use crate::geom::Size;
-use crate::wgsl::assemble::{Bind, Unit};
+use crate::wgsl::assemble::{Bind, Unit, UnitId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -140,6 +140,11 @@ impl GpuContext {
         self.queue.write_texture(texture, data, layout, size);
     }
 
+    pub(crate) fn write_buffer(&self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
+        self.counters.uploaded_bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
+        self.queue.write_buffer(buffer, offset, data);
+    }
+
     pub(crate) fn submit<I: IntoIterator<Item = wgpu::CommandBuffer>>(&self, commands: I) {
         self.counters.submits.fetch_add(1, Ordering::Relaxed);
         self.queue.submit(commands);
@@ -263,7 +268,7 @@ impl InFlight {
 
 #[derive(Clone, Debug)]
 pub struct Img {
-    pub tex: wgpu::Texture,
+    pub tex: Arc<wgpu::Texture>,
     pub view: wgpu::TextureView,
     pub size: Size,
 }
@@ -293,7 +298,15 @@ impl Img {
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
-        Img { tex, view, size }
+        Img {
+            tex: Arc::new(tex),
+            view,
+            size,
+        }
+    }
+
+    pub(crate) fn only_holder_is_the_caller(&self) -> bool {
+        Arc::strong_count(&self.tex) == 1
     }
 
     pub fn format(&self) -> wgpu::TextureFormat {
@@ -308,23 +321,40 @@ impl Img {
         label: &str,
     ) -> Img {
         let img = Img::new(gpu, size, format, label);
-        let bytes: Vec<u8> = match format {
-            wgpu::TextureFormat::Rgba32Float => bytemuck::cast_slice(data).to_vec(),
+        match format {
+            wgpu::TextureFormat::Rgba32Float => img.write(gpu, bytemuck::cast_slice(data)),
             wgpu::TextureFormat::Rgba16Float => {
                 let h: Vec<half::f16> = data
                     .iter()
                     .flatten()
                     .map(|&v| half::f16::from_f32(v))
                     .collect();
-                bytemuck::cast_slice(&h).to_vec()
+                img.write(gpu, bytemuck::cast_slice(&h));
             }
             wgpu::TextureFormat::R32Float => {
                 let r: Vec<f32> = data.iter().map(|p| p[0]).collect();
-                bytemuck::cast_slice(&r).to_vec()
+                img.write(gpu, bytemuck::cast_slice(&r));
             }
             f => panic!("upload: unsupported format {f:?}"),
-        };
-        img.write(gpu, &bytes);
+        }
+        img
+    }
+
+    pub(crate) fn upload_pod<T: bytemuck::Pod>(
+        gpu: &GpuContext,
+        size: Size,
+        format: wgpu::TextureFormat,
+        texels: &[T],
+        label: &str,
+    ) -> Img {
+        assert_eq!(
+            format.block_copy_size(None),
+            Some(std::mem::size_of::<T>() as u32),
+            "one {} per {format:?} texel",
+            std::any::type_name::<T>()
+        );
+        let img = Img::new(gpu, size, format, label);
+        img.write(gpu, bytemuck::cast_slice(texels));
         img
     }
 
@@ -370,8 +400,11 @@ impl Img {
                     depth_or_array_layers: 1,
                 },
             );
-            gpu.submit([]);
             y0 += rows;
+            let more_bands_to_stage = y0 < size.h;
+            if more_bands_to_stage {
+                gpu.submit([]);
+            }
         }
     }
 
@@ -521,7 +554,94 @@ pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>
 
 pub enum Res<'a> {
     Buffer(&'a wgpu::Buffer),
+    BufferAt(&'a wgpu::Buffer, BufferRange),
     Tex(&'a wgpu::TextureView),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BufferRange {
+    pub offset: u64,
+    pub size: u64,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum HeldRes {
+    Buffer(wgpu::Buffer, Option<BufferRange>),
+    Tex(wgpu::TextureView),
+}
+
+impl HeldRes {
+    fn of(r: &Res) -> Self {
+        match r {
+            Res::Buffer(b) => HeldRes::Buffer((*b).clone(), None),
+            Res::BufferAt(b, range) => HeldRes::Buffer((*b).clone(), Some(*range)),
+            Res::Tex(v) => HeldRes::Tex((*v).clone()),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct BindGroups(HashMap<(wgpu::BindGroupLayout, Vec<HeldRes>), wgpu::BindGroup>);
+
+impl BindGroups {
+    pub(crate) fn get(&mut self, gpu: &GpuContext, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
+        let key = (layout.clone(), res.iter().map(HeldRes::of).collect());
+        self.0.entry(key).or_insert_with(|| bind_group(gpu, layout, res)).clone()
+    }
+}
+
+pub(crate) struct UniformRing {
+    buffer: Option<wgpu::Buffer>,
+    staged: Vec<u8>,
+}
+
+impl UniformRing {
+    const BYTES: u64 = 256 << 10;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            buffer: None,
+            staged: Vec::new(),
+        }
+    }
+
+    pub(crate) fn fits(&self, gpu: &GpuContext, bytes: &[u8]) -> bool {
+        (self.aligned_len(gpu) + bytes.len()) as u64 <= Self::BYTES
+    }
+
+    fn aligned_len(&self, gpu: &GpuContext) -> usize {
+        let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
+        self.staged.len().div_ceil(align) * align
+    }
+
+    pub(crate) fn stage(&mut self, gpu: &GpuContext, bytes: &[u8]) -> (wgpu::Buffer, BufferRange) {
+        assert!(self.fits(gpu, bytes), "the ring is written out before it overflows");
+        let offset = self.aligned_len(gpu);
+        self.staged.resize(offset, 0);
+        self.staged.extend_from_slice(bytes);
+        let buffer = self.buffer.get_or_insert_with(|| {
+            gpu.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("uniform ring"),
+                size: Self::BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        });
+        let range = BufferRange {
+            offset: offset as u64,
+            size: bytes.len() as u64,
+        };
+        (buffer.clone(), range)
+    }
+
+    pub(crate) fn write_out(&mut self, gpu: &GpuContext) {
+        if let Some(buffer) = &self.buffer
+            && !self.staged.is_empty()
+        {
+            gpu.write_buffer(buffer, 0, &self.staged);
+        }
+        self.staged.clear();
+    }
 }
 
 pub struct Compiled {
@@ -568,7 +688,7 @@ pub(crate) fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
 }
 
 pub struct PipelineCache {
-    map: Mutex<HashMap<u64, Arc<Compiled>>>,
+    map: Mutex<HashMap<(UnitId, bool), Arc<Compiled>>>,
     loop_budget_on: std::sync::atomic::AtomicBool,
 }
 
@@ -594,7 +714,7 @@ impl PipelineCache {
 
     pub fn get(&self, gpu: &GpuContext, unit: &Unit) -> Arc<Compiled> {
         let budget = self.loop_budget_on.load(std::sync::atomic::Ordering::Relaxed);
-        let key = crate::util::hash_bytes(unit.src.as_bytes()) ^ (budget && unit.budget.is_some()) as u64;
+        let key = (unit.id, budget && unit.budget.is_some());
         if let Some(c) = self.map.lock_ok().get(&key) {
             return c.clone();
         }
@@ -673,6 +793,11 @@ pub fn bind_group(
             binding: i as u32,
             resource: match r {
                 Res::Buffer(b) => b.as_entire_binding(),
+                Res::BufferAt(b, range) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: b,
+                    offset: range.offset,
+                    size: std::num::NonZeroU64::new(range.size),
+                }),
                 Res::Tex(v) => wgpu::BindingResource::TextureView(v),
             },
         })
@@ -682,4 +807,62 @@ pub fn bind_group(
         layout,
         entries: &entries,
     })
+}
+
+#[derive(Default)]
+pub(crate) struct ScratchPool {
+    free: std::collections::VecDeque<Img>,
+    bytes: u64,
+    budget: u64,
+}
+
+impl ScratchPool {
+    pub(crate) fn new(budget: u64) -> Self {
+        Self {
+            budget,
+            ..Self::default()
+        }
+    }
+
+    fn bytes_of(img: &Img) -> u64 {
+        let texel = img.format().block_copy_size(None).unwrap_or(0) as u64;
+        img.size.w as u64 * img.size.h as u64 * texel
+    }
+
+    pub(crate) fn take(&mut self, size: Size, format: wgpu::TextureFormat) -> Option<Img> {
+        let at = (self.free.iter()).position(|i| i.size == size && i.format() == format)?;
+        let img = self.free.remove(at)?;
+        self.bytes -= Self::bytes_of(&img);
+        Some(img)
+    }
+
+    pub(crate) fn give(&mut self, img: Img) {
+        self.bytes += Self::bytes_of(&img);
+        self.free.push_back(img);
+        self.trim();
+    }
+
+    pub(crate) fn set_budget(&mut self, bytes: u64) {
+        self.budget = bytes;
+        self.trim();
+    }
+
+    pub(crate) fn trim(&mut self) {
+        while self.bytes > self.budget {
+            let Some(oldest) = self.free.pop_front() else {
+                break;
+            };
+            self.bytes -= Self::bytes_of(&oldest);
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.free.clear();
+        self.bytes = 0;
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
 }
