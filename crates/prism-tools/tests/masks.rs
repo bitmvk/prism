@@ -1074,3 +1074,39 @@ fn an_8_bit_bitmap_samples_bit_identical_to_its_float_widening() {
     let from_floats = coverage(prism_core::tool::BlobData::F32(widened));
     assert_eq!(from_codes.1, from_floats.1, "an 8-bit blob samples as exactly code / 255");
 }
+
+#[test]
+fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
+    use prism_core::io::{Cfa, Mosaic};
+    let eng = engine();
+    let size = Size::new(128, 96);
+    let mut rec = eng
+        .add_source(SourceImage::new(
+            SourceId("raw-brush".into()),
+            prism_core::util::hash_bytes(b"raw-brush"),
+            size,
+            Primaries::REC709,
+            SourcePixels::Mosaic(Mosaic {
+                cfa: Cfa::bayer("RGGB"),
+                data: (0..size.w * size.h).map(|i| 0.1 + 0.5 * (i % size.w) as f32 / size.w as f32).collect(),
+                wb: [1.0; 3],
+                cam_to_xyz: Primaries::REC709.to_xyz(),
+            }),
+        ))
+        .unwrap();
+    let clip = inst(&eng, &mut rec, "builtin.raw.highlight_clip", |p| p.set("threshold", 0.9f32));
+    let clip_id = clip.id();
+    rec.raw.as_mut().unwrap().tools.push(clip);
+    let brush = inst(&eng, &mut rec, "builtin.mask.brush", |p| {
+        p.set("strokes", vec![wave(0, false), wave(1, false)])
+    });
+    push_masked(&eng, &mut rec, vec![layer(brush, Combine::Add)]);
+    let preview = Render::preview(FULL);
+    let (_, cold) = eng.render(&rec, &preview, Encoded).unwrap();
+    rec.find_mut(clip_id).unwrap().params.set("threshold", 0.8f32);
+    let (_, drag) = eng.render(&rec, &preview, Encoded).unwrap();
+    assert!(
+        drag.dispatches < cold.dispatches,
+        "the drag redevelops and reruns everything but the dab rasterization: {drag:?} vs {cold:?}"
+    );
+}

@@ -2,7 +2,7 @@ use crate::edit::{EditRecord, Instance, InstanceId, Node, StackEntry, walk_entri
 use crate::engine::Result;
 use crate::exec::{Frame, sees_captured_frame, source_frame};
 use crate::geom::Size;
-use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
+use crate::io::{GainMap, LensInfo, LensWarp, SourceImage, scale_for_full_res_source_px};
 use crate::params::BlobRef;
 use crate::resolve::Resolved;
 use crate::tool::{Ctx, ToolData, ToolDef};
@@ -125,7 +125,7 @@ impl Layout {
     fn ctx_seeing_lens_warp(&self, sees_lens_warp: bool, frame: Frame, scale: f32) -> Ctx {
         let at_source_frame = frame == source_frame(self.source.size);
         Ctx {
-            scale: scale / self.source.bin_factor as f32,
+            scale: scale_for_full_res_source_px(scale, self.source.bin_factor),
             source_size: self.source.size,
             frame: frame.rect(),
             lens: self.source.lens.clone(),
@@ -191,7 +191,7 @@ impl Uniforms {
         }
         let def = res.def(inst)?;
         let mut cx = SerializeCtx {
-            scale: scale / layout.source.bin_factor as f32,
+            scale: scale_for_full_res_source_px(scale, layout.source.bin_factor),
             res: &mut self.res,
             blobs: lookup,
         };

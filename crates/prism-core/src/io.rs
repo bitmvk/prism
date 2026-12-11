@@ -416,6 +416,10 @@ pub enum SourcePixels {
     Mosaic(Mosaic),
 }
 
+pub(crate) fn scale_for_full_res_source_px(render_scale: f32, proxy_bin_factor: u32) -> f32 {
+    render_scale / proxy_bin_factor as f32
+}
+
 #[derive(Clone, Debug)]
 pub struct SourceImage {
     pub id: SourceId,
@@ -460,10 +464,6 @@ impl SourceImage {
             Some(Original::QuickProxy { bin }) => (*bin).max(1),
             _ => 1,
         }
-    }
-
-    pub(crate) fn scale_for_full_res_source_px(&self, render_scale: f32) -> f32 {
-        render_scale / self.proxy_bin_factor() as f32
     }
 
     pub(crate) fn pixel_bytes(&self) -> u64 {

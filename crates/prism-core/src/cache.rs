@@ -62,6 +62,7 @@ impl<K> std::fmt::Debug for Key<K> {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct SourceInputs {
     id: Arc<str>,
     hash: u64,
@@ -80,8 +81,38 @@ impl SourceInputs {
     }
 }
 
-pub(crate) struct DevelopInputs {
+#[derive(Clone)]
+pub(crate) struct WorkingInputs {
     source: SourceInputs,
+    hash: u64,
+}
+
+impl WorkingInputs {
+    pub(crate) fn of(src: &SourceImage, res: &Resolved, data_gen: u64) -> Self {
+        let source = SourceInputs::of(src);
+        let hash = mix(source.hash, (data_gen, res.working_key()).content_hash());
+        Self { source, hash }
+    }
+
+    pub(crate) fn source(&self) -> &SourceInputs {
+        &self.source
+    }
+
+    pub(crate) fn key<K>(&self, rest: impl ContentHash) -> Key<K> {
+        Key::new(self.source.id.clone(), mix(self.hash, rest.content_hash()))
+    }
+
+    pub(crate) fn developed_by(&self, raw_key: u64) -> DevelopInputs {
+        DevelopInputs {
+            source: self.source.id.clone(),
+            hash: mix(self.hash, raw_key),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct DevelopInputs {
+    source: Arc<str>,
     hash: u64,
 }
 
@@ -91,17 +122,11 @@ impl DevelopInputs {
     }
 
     pub(crate) fn with_raw_key(src: &SourceImage, res: &Resolved, raw_key: u64, data_gen: u64) -> Self {
-        let source = SourceInputs::of(src);
-        let hash = mix(source.hash, (data_gen, res.working_key(), raw_key).content_hash());
-        Self { source, hash }
+        WorkingInputs::of(src, res, data_gen).developed_by(raw_key)
     }
 
     pub(crate) fn key<K>(&self, rest: impl ContentHash) -> Key<K> {
-        Key::new(self.source.id.clone(), mix(self.hash, rest.content_hash()))
-    }
-
-    pub(crate) fn content(&self) -> u64 {
-        self.hash
+        Key::new(self.source.clone(), mix(self.hash, rest.content_hash()))
     }
 }
 
@@ -114,6 +139,9 @@ pub(crate) enum ProbeStatKey {}
 pub(crate) enum LayoutKey {}
 pub(crate) enum UniformsKey {}
 pub(crate) enum UploadKey {}
+pub(crate) enum ProxyContentKey {}
+pub(crate) enum ProxyKey {}
+pub(crate) enum AnalysisBaseKey {}
 
 pub(crate) trait Cached: Sized {
     type Value: Send + Sync + 'static;
@@ -142,9 +170,14 @@ cached!(UniformsKey => Uniforms, uniforms);
 cached!(UploadKey => Img, uploads);
 
 pub(crate) struct ProxyEntry {
-    pub(crate) key: u64,
-    pub(crate) content_key: u64,
+    pub(crate) key: Key<ProxyKey>,
+    pub(crate) content_key: Key<ProxyContentKey>,
     pub(crate) scale: f32,
+    pub(crate) img: Img,
+}
+
+pub(crate) struct AnalysisBase {
+    pub(crate) key: Key<AnalysisBaseKey>,
     pub(crate) img: Img,
 }
 
@@ -325,7 +358,7 @@ pub(crate) struct Caches {
     uploads: Mutex<Lru<Key<UploadKey>, Img>>,
     blob_textures: Mutex<Lru<BlobRef, Img>>,
     proxies: Mutex<Lru<ProxySlot, ProxyEntry>>,
-    analysis_bases: Mutex<Lru<Arc<str>, ProxyEntry>>,
+    analysis_bases: Mutex<Lru<Arc<str>, AnalysisBase>>,
     binned_sources: Mutex<Lru<Arc<str>, SourceImage>>,
 }
 
@@ -461,16 +494,17 @@ impl Caches {
         }
     }
 
-    pub(crate) fn analysis_base(&self, source: &Arc<str>, key: u64, hold: &Hold) -> Option<Img> {
-        let hit = self.analysis_bases.lock_ok().get(source)?;
+    pub(crate) fn analysis_base(&self, key: &Key<AnalysisBaseKey>, hold: &Hold) -> Option<Img> {
+        let hit = self.analysis_bases.lock_ok().get(&key.source)?;
         let hit = hold.keep(hit);
-        (hit.key == key).then(|| hit.img.clone())
+        (hit.key == *key).then(|| hit.img.clone())
     }
 
-    pub(crate) fn keep_analysis_base(&self, source: Arc<str>, entry: ProxyEntry, hold: &Hold) {
-        let bytes = crate::exec::img_bytes(&entry.img);
-        let entry = hold.keep(Arc::new(entry));
-        self.analysis_bases.lock_ok().put(source, entry, bytes);
+    pub(crate) fn keep_analysis_base(&self, base: AnalysisBase, hold: &Hold) {
+        let bytes = crate::exec::img_bytes(&base.img);
+        let source = base.key.source.clone();
+        let base = hold.keep(Arc::new(base));
+        self.analysis_bases.lock_ok().put(source, base, bytes);
     }
 
     pub(crate) fn binned_source(&self, id: &str) -> Option<Arc<SourceImage>> {

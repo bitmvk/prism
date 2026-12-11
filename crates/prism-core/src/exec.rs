@@ -5,8 +5,8 @@ use crate::edit::{
     index_holding_mask, walk_entries,
 };
 use crate::cache::{
-    DevelopInputs, FrameKey, Hold, Key, MaskLayerKey, ProxyEntry, ProxySlot, RangeInputKey, RangeMaskKey,
-    SourceInputs, Store, UploadKey,
+    AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Hold, Key, MaskLayerKey, ProxyContentKey, ProxyEntry,
+    ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
 use crate::resolve::Resolved;
 use crate::plan::{Layout, Uniforms};
@@ -16,7 +16,7 @@ use crate::engine::{
 };
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{GpuContext, GpuSuspect, Img, Res, bind_group, uniform};
-use crate::io::{SourceImage, SourcePixels};
+use crate::io::{SourceImage, SourcePixels, scale_for_full_res_source_px};
 use crate::params::{BlobRef, ParamPath, Params};
 use crate::raw::Original;
 use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolKind};
@@ -495,6 +495,9 @@ pub(crate) struct Exec<'a> {
     base_override: Option<(Img, f32)>,
     canonical: OnceLock<Arc<SourceImage>>,
     hold: Arc<Hold<'a>>,
+    working_inputs: WorkingInputs,
+    develop_inputs: DevelopInputs,
+    proxy_content: Key<ProxyContentKey>,
 }
 
 fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
@@ -538,7 +541,7 @@ fn proxy_too_dense(cached: f32, develop: f32) -> bool {
     cached > proxy_step(develop) * std::f32::consts::SQRT_2 * 1.001
 }
 
-fn proxy_content_key(src: &SourceImage, res: &Resolved, data_gen: u64) -> u64 {
+fn proxy_content_key(src: &SourceImage, res: &Resolved, data_gen: u64) -> Key<ProxyContentKey> {
     let hash_without_id = |i: &Instance| {
         (&i.tool, i.tool_version, res.runs(i), &i.params, i.opacity, i.blend).content_hash()
     };
@@ -547,7 +550,7 @@ fn proxy_content_key(src: &SourceImage, res: &Resolved, data_gen: u64) -> u64 {
             .iter()
             .fold(hash_without_id(&r.demosaic), |h, t| mix(h, hash_without_id(t)))
     });
-    DevelopInputs::with_raw_key(src, res, raw_ignoring_ids, data_gen).content()
+    WorkingInputs::of(src, res, data_gen).developed_by(raw_ignoring_ids).key(())
 }
 
 fn is_pixel_run(def: &ToolDef, inst: &Instance) -> bool {
@@ -580,17 +583,20 @@ impl<'a> Exec<'a> {
         hold: Arc<Hold<'a>>,
     ) -> Self {
         let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
+        let data_gen = plan.layout.tool_data.generation();
+        let working_inputs = WorkingInputs::of(&src, res, data_gen);
+        let develop_inputs = working_inputs.developed_by(res.raw_key());
+        let proxy_content = proxy_content_key(&src, res, data_gen);
         let mut use_proxy = false;
         let previews = matches!(stop, None | Some(Stop::MaskOf(_)));
         if switches.develops_through_proxy && proxy_scale < 1.0 && previews && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
-            let content = proxy_content_key(&src, res, plan.layout.tool_data.generation());
             let slot = (src.id.0.as_str().into(), is_binned);
             let cached = eng
                 .caches
                 .proxy(&slot, &hold)
-                .filter(|e| e.content_key == content)
+                .filter(|e| e.content_key == proxy_content)
                 .map(|e| e.scale)
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
             let stepped_scale = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
@@ -630,6 +636,9 @@ impl<'a> Exec<'a> {
             base_override: switches.base,
             canonical: OnceLock::new(),
             hold,
+            working_inputs,
+            develop_inputs,
+            proxy_content,
         }
     }
 
@@ -942,7 +951,7 @@ impl<'a> Exec<'a> {
         b[128..136].copy_from_slice(bytemuck::cast_slice(&[grid.w, grid.h]));
         let rs = site.region.size();
         b[136..144].copy_from_slice(bytemuck::cast_slice(&[rs.w, rs.h]));
-        let full_res_source_px_to_proxy_px = self.src.scale_for_full_res_source_px(site.scale);
+        let full_res_source_px_to_proxy_px = scale_for_full_res_source_px(site.scale, self.src.proxy_bin_factor());
         b[152..156].copy_from_slice(&full_res_source_px_to_proxy_px.to_le_bytes());
         if let SourcePixels::Mosaic(m) = &self.src.pixels {
             b[144..152].copy_from_slice(bytemuck::cast_slice(&[m.cfa.width, m.cfa.height]));
@@ -1377,7 +1386,7 @@ impl<'a> Exec<'a> {
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
         let others: Vec<_> = inst.params.iter().filter(|(k, _)| *k != param).collect();
-        let raster_key: Key<MaskLayerKey> = self.develop_inputs().key((
+        let raster_key: Key<MaskLayerKey> = self.working_inputs.key((
             (inst.id, &inst.tool, def.version, inst.opacity, inst.blend),
             others,
             (input.frame.pt, self.scale.to_bits(), region),
@@ -1857,7 +1866,7 @@ impl<'a> Exec<'a> {
 
     fn upload_source(&self, region: Region) -> Img {
         let src = &self.src;
-        let key: Key<UploadKey> = SourceInputs::of(src).key(region);
+        let key: Key<UploadKey> = self.working_inputs.source().key(region);
         if let Some(i) = self.eng.caches.get(&key, &self.hold) {
             return (*i).clone();
         }
@@ -1980,10 +1989,6 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn develop_inputs(&self) -> DevelopInputs {
-        DevelopInputs::of(&self.src, self.res, self.plan.layout.tool_data.generation())
-    }
-
     pub(crate) fn base_key(&self, reqs: &Reqs) -> Key<FrameKey> {
         const DEVELOPED_DIRECTLY: u32 = 0;
         let proxy_scale_bits = if self.proxy_mode() {
@@ -1991,15 +1996,12 @@ impl<'a> Exec<'a> {
         } else {
             DEVELOPED_DIRECTLY
         };
-        self.develop_inputs()
+        self.develop_inputs
             .key((self.scale.to_bits(), proxy_scale_bits, reqs.base, reqs.source))
     }
 
-    pub(crate) fn proxy_key(&self) -> u64 {
-        mix(
-            proxy_content_key(&self.src, self.res, self.plan.layout.tool_data.generation()),
-            self.proxy_scale.to_bits() as u64,
-        )
+    pub(crate) fn proxy_key(&self) -> Key<ProxyKey> {
+        self.proxy_content.derive(self.proxy_scale.to_bits())
     }
 
     fn develop_tiles(&self, full: Region, scale: f32) -> Result<Vec<Region>> {
@@ -2041,7 +2043,7 @@ impl<'a> Exec<'a> {
         let slot: ProxySlot = (self.src.id.0.as_str().into(), self.is_binned);
         let key = self.proxy_key();
         let data_gen = self.plan.layout.tool_data.generation();
-        let content_key = proxy_content_key(&self.src, self.res, data_gen);
+        let content_key = self.proxy_content.clone();
         enum Found {
             Same(Img),
             Denser(Img, f32),
@@ -2132,11 +2134,9 @@ impl<'a> Exec<'a> {
     }
 
     fn get_or_build_analysis_base(&mut self) -> Result<Img> {
-        let id: Arc<str> = self.src.id.0.as_str().into();
         let scale = self.scale;
-        let content_key = proxy_content_key(&self.src, self.res, self.plan.layout.tool_data.generation());
-        let key = mix(content_key, scale.to_bits() as u64);
-        if let Some(img) = self.eng.caches.analysis_base(&id, key, &self.hold) {
+        let key: Key<AnalysisBaseKey> = self.proxy_content.derive(scale.to_bits());
+        if let Some(img) = self.eng.caches.analysis_base(&key, &self.hold) {
             return Ok(img);
         }
         let frame = source_frame(self.src.size);
@@ -2153,11 +2153,8 @@ impl<'a> Exec<'a> {
             self.stamp_to_proxy(&b, &base, tile.origin())?;
         }
         self.eng.caches.keep_analysis_base(
-            id,
-            ProxyEntry {
+            AnalysisBase {
                 key,
-                content_key,
-                scale,
                 img: base.clone(),
             },
             &self.hold,
