@@ -36,7 +36,7 @@ impl Drop for Opened {
         let id = &self.image.id.0;
         let released = {
             let mut open = self.table.open.lock();
-            let still_this_one = open.get(id).is_some_and(|w| w.strong_count() == 0);
+            let still_this_one = open.get(id).is_some_and(|entry| std::ptr::eq(entry.as_ptr(), self));
             if still_this_one {
                 open.remove(id);
             }
@@ -61,12 +61,21 @@ impl SourceTable {
 
     pub(crate) fn insert(self: &Arc<Self>, image: SourceImage) -> Source {
         let id = image.id.0.clone();
+        let mut open = self.open.lock();
+        let live = open.get(&id).and_then(Weak::upgrade);
+        if let Some(same) = live.as_ref().filter(|live| live.image.content_hash == image.content_hash) {
+            let shared = Source(same.clone());
+            drop(open);
+            return shared;
+        }
         let opened = Arc::new(Opened {
             image: Arc::new(image),
             table: self.clone(),
         });
-        let replaced = self.open.lock().insert(id.clone(), Arc::downgrade(&opened));
-        if replaced.is_some() {
+        let replaced = open.insert(id.clone(), Arc::downgrade(&opened)).is_some();
+        drop(open);
+        drop(live);
+        if replaced {
             self.forget_everywhere(&id);
         }
         Source(opened)

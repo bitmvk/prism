@@ -87,6 +87,35 @@ fn dropping_a_source_frees_only_its_caches() {
 }
 
 #[test]
+fn opening_the_same_photo_twice_shares_it_and_dropping_one_handle_keeps_the_other() {
+    let eng = engine();
+    let image = || rgb_source("opened-twice", prism_core::Size::new(W, H), pattern_linear);
+    let first = add_photo(&eng, image());
+    let before = render(&eng, &first);
+    let second = add_photo(&eng, image());
+    assert_eq!(eng.source_count(), 1, "both handles name one open source");
+    let (_, shared) = eng.render(&second, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    assert_eq!(shared.dispatches, 0, "the second handle renders from the first one's cache: {shared:?}");
+    drop(second);
+    assert_eq!(eng.source_count(), 1);
+    assert_eq!(render(&eng, &first).data, before.data, "the first handle still renders its photo");
+}
+
+#[test]
+fn reopening_an_id_with_new_content_replaces_it_and_the_old_handle_leaves_it_open() {
+    let eng = engine();
+    let old = add_photo(&eng, flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.2; 3]));
+    let _ = render(&eng, &old);
+    let new = add_photo(&eng, flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.6; 3]));
+    drop(old);
+    assert_eq!(eng.source_count(), 1, "the new content stays open");
+    let shown = render(&eng, &new);
+    let fresh = engine();
+    let expected = render(&fresh, &add_photo(&fresh, flat_source("changed-on-disk", prism_core::Size::new(W, H), [0.6; 3])));
+    assert_eq!(shown.data, expected.data, "renders show the new content, not the old one's cache");
+}
+
+#[test]
 fn megapixel_limit_rejects_before_full_decode() {
     let eng = engine();
     let dir = temp_dir("mp");
