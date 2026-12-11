@@ -3,7 +3,7 @@ use prism_core::ParamPath;
 use crate::masks::tests::{
     Rt, add, add_layer_of, adjust, done, drag, layer_ids, on_photo, rotate_photo, settled,
 };
-use crate::tests::{close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap};
+use crate::app_tests::{close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap};
 use crate::{PanelView, Field, panel_view, set_param};
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;

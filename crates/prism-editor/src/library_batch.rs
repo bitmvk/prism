@@ -272,9 +272,9 @@ mod tests {
         };
         let mut registry = Registry::new(prism_core::DeviceLimits::DESKTOP);
         for def in [
-            crate::tests::test_tool("bitmap", vec![spec("bitmap", ParamKind::Blob)]),
-            crate::tests::test_tool("lut", vec![spec("lut", ParamKind::Lut3d)]),
-            crate::tests::test_tool("heal", vec![spec("stamp", ParamKind::Blob)]),
+            crate::app_tests::test_tool("bitmap", vec![spec("bitmap", ParamKind::Blob)]),
+            crate::app_tests::test_tool("lut", vec![spec("lut", ParamKind::Lut3d)]),
+            crate::app_tests::test_tool("heal", vec![spec("stamp", ParamKind::Blob)]),
         ] {
             registry.add_tool(def).unwrap();
         }
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn pasting_edits_made_with_tool_v1_brings_them_in_at_the_installed_v2() {
-        let mut v2 = crate::tests::test_tool("grade", vec![]);
+        let mut v2 = crate::app_tests::test_tool("grade", vec![]);
         v2.version = 2;
         v2.callbacks.set_migrate(prism_core::tool::Migrations {
             steps_from: [1].into(),

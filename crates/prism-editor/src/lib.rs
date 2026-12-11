@@ -303,4 +303,4 @@ mod editor_ui_tests;
 #[cfg(test)]
 mod library_tests;
 #[cfg(test)]
-mod tests;
+mod app_tests;

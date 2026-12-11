@@ -1,7 +1,7 @@
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
-use crate::tests::{opened, settle, tap};
+use crate::app_tests::{opened, settle, tap};
 use prism_ml::Manifest;
 use rune::{Key, KeyEvent};
 
@@ -204,7 +204,7 @@ fn without_a_model_the_layer_says_to_download_one() {
     assert!(status_note(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
     rt.frame(1.0 / 60.0);
-    assert!(crate::tests::element_rect(&rt, &format!("ai-status-{}", id.number()))[3] > 0.0);
+    assert!(crate::app_tests::element_rect(&rt, &format!("ai-status-{}", id.number()))[3] > 0.0);
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
         v["children"].as_array()?.iter().find_map(|c| find(c, key))
     }
     let check = |rt: &Rt, prefix: &str, chosen: Refine| {
-        let list = crate::tests::element_rect(rt, &format!("{prefix}-list"));
+        let list = crate::app_tests::element_rect(rt, &format!("{prefix}-list"));
         let json = rt.accessibility_json();
         let group = find(&json, &format!("{prefix}-list")).expect("the list's a11y node");
         assert_eq!(group["role"], "radio-group");
@@ -286,7 +286,7 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
             assert!(text.rect[0] + text.rect[2] <= b[0] + b[2] + 0.5, "{key}");
         }
     };
-    let mut rt = crate::tests::opened_at((320.0, 700.0));
+    let mut rt = crate::app_tests::opened_at((320.0, 700.0));
     with_store(&mut rt, "radio", false);
     let id = add_ai(&mut rt, "subject");
     tap(&mut rt, &format!("ai-settings-{}", id.number()));
@@ -428,7 +428,7 @@ fn targets_are_saved_per_file() {
 
 #[test]
 fn settings_lists_installed_models_and_removes_one() {
-    let mut rt = rune::App::new(crate::tests::phone_app())
+    let mut rt = rune::App::new(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     with_store(&mut rt, "settings", false);
     rt.state.ai.catalog = CatalogState::Loaded(Catalog {
@@ -492,7 +492,7 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
 
 #[test]
 fn settings_offers_the_performance_test() {
-    let mut rt = rune::App::new(crate::tests::phone_app())
+    let mut rt = rune::App::new(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     with_store(&mut rt, "bench-ui", true);
     rt.state.ai_bench = crate::ai_bench::Bench::new(Some(&std::env::temp_dir()));
@@ -510,7 +510,7 @@ fn settings_offers_the_performance_test() {
 #[test]
 fn a_model_with_a_newer_catalog_file_offers_update() {
     for (extra, update) in [(1, true), (0, false)] {
-        let mut rt = rune::App::new(crate::tests::phone_app())
+        let mut rt = rune::App::new(crate::app_tests::phone_app())
             .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
         with_store(&mut rt, &format!("update-{extra}"), false);
         let entry: CatalogEntry = serde_json::from_value(serde_json::json!({
@@ -540,7 +540,7 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
     set_refine(&mut rt.state, Refine::Matting);
     let id = add_ai(&mut rt, "subject");
     tap(&mut rt, &format!("ai-make-{}", id.number()));
-    let toast = crate::tests::toast_text(&rt.state);
+    let toast = crate::app_tests::toast_text(&rt.state);
     assert!(
         toast.contains("No matting model") && toast.contains("Settings"),
         "{toast}"
@@ -552,7 +552,7 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
 
 #[test]
 fn the_matting_model_list_picks_the_file_bakes_run() {
-    let mut rt = crate::tests::opened_at((320.0, 700.0));
+    let mut rt = crate::app_tests::opened_at((320.0, 700.0));
     with_store(&mut rt, "matting-list", false);
     for (id, name, tile) in [("fba", "FBA (1024)", 1024), ("modnet", "MODNet (512)", 512)] {
         let mut manifest: Manifest = serde_json::from_str(&format!(
@@ -582,13 +582,13 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
         node["states"].as_array().is_some_and(|s| s.iter().any(|v| v == "checked"))
     };
     assert!(checked(&rt, "ai-matting-fba") && !checked(&rt, "ai-matting-modnet"));
-    let refine = crate::tests::element_rect(&rt, "ai-refine-list");
-    let list = crate::tests::element_rect(&rt, "ai-matting-list");
+    let refine = crate::app_tests::element_rect(&rt, "ai-refine-list");
+    let list = crate::app_tests::element_rect(&rt, "ai-matting-list");
     assert!(list[1] >= refine[1] + refine[3] - 0.5, "below Edge refinement");
 
     for _ in 0..20 {
-        let card = crate::tests::element_rect(&rt, "ai-dialog");
-        let r = crate::tests::element_rect(&rt, "ai-matting-modnet");
+        let card = crate::app_tests::element_rect(&rt, "ai-dialog");
+        let r = crate::app_tests::element_rect(&rt, "ai-matting-modnet");
         if r[1] + r[3] <= card[1] + card[3] - 12.0 {
             break;
         }

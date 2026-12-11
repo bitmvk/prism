@@ -1,6 +1,6 @@
 use super::*;
 use crate::masks::tests::{Rt, temp_app_dir};
-use crate::tests::{opened, settle, tap, texts, toggle_stack};
+use crate::app_tests::{opened, settle, tap, texts, toggle_stack};
 use prism_core::edit::{Instance, StackEntry};
 use prism_core::tool::ToolId;
 use prism_tools::installed::{Files, pack};
@@ -68,7 +68,7 @@ fn with_sources(rt: &mut Rt, name: &str, web: HashMap<String, Vec<u8>>) -> std::
 }
 
 fn app() -> Rt {
-    let mut rt = rune::App::new(crate::tests::phone_app())
+    let mut rt = rune::App::new(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
@@ -255,7 +255,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
         s.lib.settings = Default::default();
     });
     let id = add_instance(&mut rt, "ann.glow");
-    settle(&mut rt, "rendered", crate::tests::idle);
+    settle(&mut rt, "rendered", crate::app_tests::idle);
     assert_eq!(rt.state.engine.as_ref().unwrap().skipped(rt.state.rec.as_ref().unwrap()).len(), 1);
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "Glow (missing)"), "{:?}", texts(&rt));
@@ -273,7 +273,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     assert!(has(&rt, "missing-dialog"));
     tap(&mut rt, "missing-install");
     settle(&mut rt, "installed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
-    settle(&mut rt, "rendered", crate::tests::idle);
+    settle(&mut rt, "rendered", crate::app_tests::idle);
     let s = &rt.state;
     assert!(s.engine.as_ref().unwrap().skipped(s.rec.as_ref().unwrap()).is_empty());
     rt.update(|s, _| s.sources.missing = None);
@@ -291,7 +291,7 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
         inst.params.set("future", 1.0f32);
         s.render(Quality::Final);
     });
-    settle(&mut rt, "rendered", crate::tests::idle);
+    settle(&mut rt, "rendered", crate::app_tests::idle);
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "needs a newer Grain"), "{:?}", texts(&rt));
     let rec = rt.state.rec.clone().unwrap();

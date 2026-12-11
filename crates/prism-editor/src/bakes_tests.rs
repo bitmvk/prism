@@ -1,7 +1,7 @@
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
-use crate::tests::{engine_with, idle, open_via, opened, photo_png2, settle, tap, test_tool};
+use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle, tap, test_tool};
 use prism_core::ToolId;
 use prism_core::edit::StackEntry;
 use prism_core::params::{ParamKind, ParamSpec, ParamUnit};

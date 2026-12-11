@@ -1,6 +1,6 @@
 use super::*;
 use prism_core::param_path;
-use crate::tests::{opened_at, settle, tap};
+use crate::app_tests::{opened_at, settle, tap};
 use rune::{Key, KeyEvent, Mods, Runtime};
 
 type Rt = Runtime<State>;
@@ -9,7 +9,7 @@ fn desk() -> Rt {
     let mut rt = opened_at((1440.0, 900.0));
     rt.update(|s, _| crate::editor::set_layout(s, crate::Layout::Desktop));
     rt.frame(1.0);
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     rt
 }
 
@@ -29,7 +29,7 @@ fn ctrl(shift: bool) -> Mods {
 
 fn open_tone(rt: &mut Rt) {
     tap(rt, "desk-add-builtin.tone");
-    settle(rt, "idle", crate::tests::idle);
+    settle(rt, "idle", crate::app_tests::idle);
     rt.frame(1.0);
 }
 
@@ -82,7 +82,7 @@ fn tab_hides_both_panels_and_brings_back_the_ones_that_were_open() {
 
     press(&mut rt, Key::Tab, Mods::default());
     assert!(!shown(&rt, "panel"), "Tab hides the right panel too");
-    let photo_hidden = crate::tests::element_rect(&rt, "desk-center")[2];
+    let photo_hidden = crate::app_tests::element_rect(&rt, "desk-center")[2];
 
     press(&mut rt, Key::Tab, Mods::default());
     assert!(shown(&rt, "panel"));
@@ -90,7 +90,7 @@ fn tab_hides_both_panels_and_brings_back_the_ones_that_were_open() {
         !shown(&rt, "desk-left-scroll"),
         "the left panel stays as it was"
     );
-    let back = crate::tests::element_rect(&rt, "desk-center")[2];
+    let back = crate::app_tests::element_rect(&rt, "desk-center")[2];
     assert!(back < photo_hidden, "{back} {photo_hidden}");
 }
 
@@ -103,26 +103,26 @@ fn ctrl_z_takes_back_an_added_tool_and_delete_removes_the_selected_one() {
         panic!("Tone opens")
     };
     let path = param_path!("tone.contrast");
-    let track = crate::tests::element_rect(&rt, &crate::param_key(id, path));
+    let track = crate::app_tests::element_rect(&rt, &crate::param_key(id, path));
     let (x, y) = (track[0] + track[2] * 0.9, track[1] + track[3] * 0.5);
     rt.pointer_down(x, y);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(x, y);
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(stack_len(&rt), before + 1, "the first edit adds Tone");
 
     press(&mut rt, Key::Command('z'), ctrl(false));
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(stack_len(&rt), before, "undone");
 
     press(&mut rt, Key::Command('z'), ctrl(true));
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(stack_len(&rt), before + 1, "redone");
 
     let id = rt.state.rec.as_ref().unwrap().stack.last().unwrap().id();
     rt.update(|s, _| s.selected = Some(id));
     press(&mut rt, Key::Delete, Mods::default());
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(stack_len(&rt), before, "deleted");
 }
 
@@ -130,7 +130,7 @@ fn ctrl_z_takes_back_an_added_tool_and_delete_removes_the_selected_one() {
 fn a_panel_edge_follows_the_pointer_for_the_whole_drag() {
     let mut rt = desk();
     let start = rt.state.sides.width(Side::Right);
-    let edge = crate::tests::element_rect(&rt, "desk-resize-right");
+    let edge = crate::app_tests::element_rect(&rt, "desk-resize-right");
     let (x, y) = (edge[0] + edge[2] * 0.5, edge[1] + edge[3] * 0.5);
     rt.pointer_down(x, y);
     for i in 1..=8 {
@@ -145,13 +145,13 @@ fn a_panel_edge_follows_the_pointer_for_the_whole_drag() {
 #[test]
 fn an_opened_tool_grows_open_under_its_row_and_its_row_collapses_it() {
     let mut rt = desk();
-    let closed_h = crate::tests::element_rect(&rt, "desk-tool-builtin.tone")[3];
+    let closed_h = crate::app_tests::element_rect(&rt, "desk-tool-builtin.tone")[3];
     tap(&mut rt, "desk-add-builtin.tone");
     rt.frame(1.0 / 60.0);
-    let mid_h = crate::tests::element_rect(&rt, "desk-tool-builtin.tone")[3];
-    settle(&mut rt, "idle", crate::tests::idle);
+    let mid_h = crate::app_tests::element_rect(&rt, "desk-tool-builtin.tone")[3];
+    settle(&mut rt, "idle", crate::app_tests::idle);
     rt.frame(1.0);
-    let open_h = crate::tests::element_rect(&rt, "desk-tool-builtin.tone")[3];
+    let open_h = crate::app_tests::element_rect(&rt, "desk-tool-builtin.tone")[3];
     assert!(
         closed_h < mid_h && mid_h < open_h,
         "grows over frames: {closed_h} {mid_h} {open_h}"
@@ -160,10 +160,10 @@ fn an_opened_tool_grows_open_under_its_row_and_its_row_collapses_it() {
         crate::panel_view(&rt.state),
         crate::PanelView::Tool(_)
     ));
-    let head = crate::tests::element_rect(&rt, "desk-add-builtin.tone");
+    let head = crate::app_tests::element_rect(&rt, "desk-add-builtin.tone");
     assert_eq!(head[3], ROW_H, "the header keeps the row's size");
-    let open = crate::tests::element_rect(&rt, "desk-tool-builtin.tone");
-    let next = crate::tests::element_rect(&rt, "desk-tool-builtin.presence");
+    let open = crate::app_tests::element_rect(&rt, "desk-tool-builtin.tone");
+    let next = crate::app_tests::element_rect(&rt, "desk-tool-builtin.presence");
     assert!(
         next[1] >= open[1] + open[3] - 0.5,
         "the next tool sits below it"
@@ -174,7 +174,7 @@ fn an_opened_tool_grows_open_under_its_row_and_its_row_collapses_it() {
     );
 
     tap(&mut rt, "desk-add-builtin.tone");
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(crate::panel_view(&rt.state), crate::PanelView::Hidden);
 }
 
@@ -183,7 +183,7 @@ fn the_tabs_switch_between_geometry_edit_masks_and_export() {
     let mut rt = desk();
     let tab = |rt: &mut Rt, key: &str| {
         tap(rt, key);
-        settle(rt, "idle", crate::tests::idle);
+        settle(rt, "idle", crate::app_tests::idle);
         rt.frame(1.0);
         tabs::Tab::of(&rt.state)
     };
@@ -220,16 +220,16 @@ fn a_slider_shows_its_label_and_number_above_the_track() {
         panic!("Tone opens")
     };
     let key = crate::param_key(id, param_path!("tone.contrast"));
-    let track = crate::tests::element_rect(&rt, &key);
-    let value = crate::tests::element_rect(&rt, &format!("{key}-value"));
-    let label = crate::tests::element_rect(&rt, &format!("{key}-label"));
+    let track = crate::app_tests::element_rect(&rt, &key);
+    let value = crate::app_tests::element_rect(&rt, &format!("{key}-value"));
+    let label = crate::app_tests::element_rect(&rt, &format!("{key}-label"));
     assert!(value[1] + value[3] <= track[1] + 0.5);
     assert!((label[1] - value[1]).abs() < 1.0, "on one line");
     assert!(value[0] > label[0], "the number at the end");
 }
 
 fn photo_centre(rt: &Rt) -> (f32, f32) {
-    let p = crate::tests::element_rect(rt, "preview");
+    let p = crate::app_tests::element_rect(rt, "preview");
     (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5)
 }
 
@@ -237,7 +237,7 @@ fn settled_view(rt: &mut Rt) {
     for _ in 0..4 {
         rt.frame(1.0);
     }
-    settle(rt, "idle", crate::tests::idle);
+    settle(rt, "idle", crate::app_tests::idle);
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
     );
     assert!(shown(&rt, "desk-nav-viewport"));
 
-    let f = crate::tests::element_rect(&rt, "desk-navigator-frame");
+    let f = crate::app_tests::element_rect(&rt, "desk-navigator-frame");
     rt.pointer_down(f[0] + f[2] * 0.5, f[1] + f[3] * 0.5);
     rt.pointer_move(f[0] + 1.0, f[1] + 1.0);
     rt.frame(1.0 / 60.0);
@@ -332,19 +332,19 @@ fn the_scope_switches_views_and_j_paints_clipping_on_the_photo() {
 fn r_d_and_m_switch_tabs_like_lightroom() {
     let mut rt = desk();
     press(&mut rt, Key::Text("m".into()), Mods::default());
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Masks);
     press(&mut rt, Key::Text("r".into()), Mods::default());
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Geometry);
     press(&mut rt, Key::Text("d".into()), Mods::default());
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Edit);
 }
 
 fn step(rt: &mut Rt, key: &str) {
     tap(rt, key);
-    settle(rt, "idle", crate::tests::idle);
+    settle(rt, "idle", crate::app_tests::idle);
     rt.frame(1.0);
 }
 
@@ -431,8 +431,8 @@ fn the_plus_inside_a_mask_adds_a_part_and_a_part_opens_to_its_settings() {
     let first_key = format!("desk-mask-part-{}", first.number());
     step(&mut rt, &first_key);
     assert_eq!(crate::panel_view(&rt.state), crate::PanelView::Layer(first));
-    let head = crate::tests::element_rect(&rt, &first_key)[3];
-    let block = crate::tests::element_rect(&rt, &format!("desk-mask-part-block-{}", first.number()))[3];
+    let head = crate::app_tests::element_rect(&rt, &first_key)[3];
+    let block = crate::app_tests::element_rect(&rt, &format!("desk-mask-part-block-{}", first.number()))[3];
     assert!(
         block > head + 20.0,
         "the part's settings open under its row"
@@ -459,13 +459,13 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
     step(&mut rt, &cell);
     assert!(shown(&rt, "value-entry-inline"));
     assert!(!shown(&rt, "value-entry-dialog"), "no modal dialog");
-    let at = crate::tests::element_rect(&rt, &cell);
-    let field = crate::tests::element_rect(&rt, "value-entry-inline");
+    let at = crate::app_tests::element_rect(&rt, &cell);
+    let field = crate::app_tests::element_rect(&rt, "value-entry-inline");
     assert!(
         (field[1] - at[1]).abs() < 4.0 && (field[0] + field[2] - at[0] - at[2]).abs() < 1.0,
         "the field sits on the number: {field:?} over {at:?}"
     );
-    crate::tests::type_value(&mut rt, "25");
+    crate::app_tests::type_value(&mut rt, "25");
     press(&mut rt, Key::Enter, Mods::default());
     assert_eq!(contrast(&rt), 25.0, "Enter applies");
     assert!(!shown(&rt, "value-entry-inline"));
@@ -491,12 +491,12 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
     assert!(!shown(&rt, "value-entry-inline"));
 
     step(&mut rt, &cell);
-    crate::tests::type_value(&mut rt, "-40");
+    crate::app_tests::type_value(&mut rt, "-40");
     let (x, y) = photo_centre(&rt);
     rt.pointer_down(x, y);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(x, y);
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(contrast(&rt), -40.0, "clicking away applies");
     assert!(!shown(&rt, "value-entry-inline"));
 }
@@ -505,7 +505,7 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
 fn f2_and_double_click_rename_a_stack_row_in_place() {
     let mut rt = desk();
     rt.update(|s, _| crate::add_tool(s, &crate::ToolId::new("builtin.tone")));
-    settle(&mut rt, "idle", crate::tests::idle);
+    settle(&mut rt, "idle", crate::app_tests::idle);
     let id = rt.state.selected.expect("tone selected");
     let row = format!("desk-entry-{}", id.number());
     let name = |rt: &Rt| rt.state.find_instance(id).unwrap().name.clone();
@@ -513,8 +513,8 @@ fn f2_and_double_click_rename_a_stack_row_in_place() {
     press(&mut rt, Key::Function(2), Mods::default());
     assert!(shown(&rt, "rename-inline"));
     assert!(!shown(&rt, "rename-dialog"), "no modal dialog");
-    let field = crate::tests::element_rect(&rt, "rename-inline");
-    let at = crate::tests::element_rect(&rt, &row);
+    let field = crate::app_tests::element_rect(&rt, "rename-inline");
+    let at = crate::app_tests::element_rect(&rt, &row);
     let centre = |r: [f32; 4]| r[1] + r[3] * 0.5;
     assert!(
         (centre(field) - centre(at)).abs() < 1.0
@@ -550,7 +550,7 @@ fn click_held(rt: &mut Rt, key: &str) {
         rt.frame(1.0 / 60.0);
     }
     rt.pointer_up(x, y);
-    settle(rt, "idle", crate::tests::idle);
+    settle(rt, "idle", crate::app_tests::idle);
     rt.frame(1.0);
 }
 

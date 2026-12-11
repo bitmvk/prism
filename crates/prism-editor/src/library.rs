@@ -1224,7 +1224,7 @@ mod tests {
 
     #[test]
     fn queued_saves_coalesce_and_loads_see_the_newest() {
-        let eng = crate::tests::engine_with(Vec::new());
+        let eng = crate::app_tests::engine_with(Vec::new());
         let dir = temp_dir("saves");
         let mut lib = Library::load(Some(&dir));
         lib.import(&[pair("a")], 0);

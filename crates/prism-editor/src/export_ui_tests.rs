@@ -2,7 +2,7 @@ use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, FileFormat, Medium,
     SharpenChoice,
 };
-use crate::tests::{
+use crate::app_tests::{
     element_rect, exported_files, exports_of, opened, settle, tap, toast_text,
 };
 use crate::State;
@@ -165,12 +165,12 @@ fn keep_location_is_per_export() {
 fn a_second_export_waits_for_the_first_and_says_so() {
     let mut rt = opened();
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
-    crate::tests::export_now(&mut rt);
+    crate::app_tests::export_now(&mut rt);
     assert!(rt.state.export_running());
     tap(&mut rt, "export");
     assert!(shown(&rt, "export-blocked"), "the panel says an export is running");
     assert!(
-        crate::tests::texts(&rt).iter().any(|t| t == "An export is still running")
+        crate::app_tests::texts(&rt).iter().any(|t| t == "An export is still running")
     );
     tap(&mut rt, "export-go");
     assert!(rt.state.export_panel.is_some(), "Export did nothing: the panel stays");
@@ -218,7 +218,7 @@ fn a_typed_extension_is_not_doubled() {
 
 #[test]
 fn the_panel_fits_a_320_point_window() {
-    let mut rt = crate::tests::opened_at((320.0, 640.0));
+    let mut rt = crate::app_tests::opened_at((320.0, 640.0));
     rt.state.lib.media.exports().unwrap().heic.store(true, std::sync::atomic::Ordering::SeqCst);
     tap(&mut rt, "export");
     tap(&mut rt, "export-sharpen-glossy");
@@ -252,8 +252,8 @@ fn the_panel_fits_a_320_point_window() {
 fn a_jpeg_export_carries_the_originals_exif() {
     let mut rt = opened();
     let tiff = crate::exif::tests::sample_tiff();
-    crate::tests::open_via(&mut rt, "camera.jpg", crate::jpeg::tests::jpeg(40, 30, Some(&tiff)));
-    settle(&mut rt, "the camera JPEG opens", |s| s.name == "camera.jpg" && crate::tests::idle(s));
+    crate::app_tests::open_via(&mut rt, "camera.jpg", crate::jpeg::tests::jpeg(40, 30, Some(&tiff)));
+    settle(&mut rt, "the camera JPEG opens", |s| s.name == "camera.jpg" && crate::app_tests::idle(s));
     tap(&mut rt, "export");
     tap(&mut rt, "export-format-jpg");
     let f = press_export(&mut rt);

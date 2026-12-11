@@ -3645,7 +3645,7 @@ fn phone_sized_opened() -> Runtime<State> {
 
 #[test]
 fn hiding_a_nested_mask_disables_what_follows_it_at_every_enclosing_level() {
-    let eng = crate::tests::engine_with(Vec::new());
+    let eng = crate::app_tests::engine_with(Vec::new());
     let id = InstanceId::for_test;
     let tool = |n: u64| StackEntry::Tool(Instance::for_test(id(n), ToolId::new("builtin.tone")));
     let geometry = StackEntry::Tool(Instance::for_test(id(9), ToolId::new("builtin.geometry")));

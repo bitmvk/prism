@@ -1,7 +1,7 @@
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, add, add_picking, adjust, on_photo, photo_rect, rotate_photo, settled, tap_at};
-use crate::tests::{
+use crate::app_tests::{
     close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text,
 };
 use crate::{entries_rendered_before, set_param, write_param};

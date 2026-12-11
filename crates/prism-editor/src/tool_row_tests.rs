@@ -1,7 +1,7 @@
 use super::{DEFAULT_PINS, MASKS_CELL, Over, Source, move_pin, pins, toggle_pin};
 use crate::app_data::AppData;
 use crate::masks::tests::{Rt, settled};
-use crate::tests::{
+use crate::app_tests::{
     close_panel, element_rect, idle, open_via, opened, photo_png2, pull_up, settle, tap,
     toggle_stack,
 };
@@ -836,9 +836,9 @@ fn a_tool_without_a_category_shows_under_all_only() {
         hidden: false,
         gesture: true,
     };
-    let mut def = crate::tests::test_tool("test.extra", vec![amount]);
+    let mut def = crate::app_tests::test_tool("test.extra", vec![amount]);
     def.category = None;
-    rt.state.engine = Some(crate::tests::engine_with(vec![def]));
+    rt.state.engine = Some(crate::app_tests::engine_with(vec![def]));
     tap(&mut rt, "tool-all");
     settled(&mut rt);
     assert!(has(&rt, "browse-test.extra"));

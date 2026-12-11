@@ -2,7 +2,7 @@ use super::{AXIS_TRAVEL_PT, PICK_STEP_PT, collect, start};
 use crate::history::{self, Dir};
 use crate::masks::tests::{Rt, drag as drag_on, settled};
 use crate::settings::PhotoDrag;
-use crate::tests::{close_panel, element_rect, opened, tap};
+use crate::app_tests::{close_panel, element_rect, opened, tap};
 use crate::{
     DOUBLE_TAP_WINDOW_SECS, PanelView, Quality, crop_view, current_scalar, eyedropper,
     panel_view, set_param,
@@ -321,10 +321,10 @@ fn a_slightly_diagonal_horizontal_drag_changes_the_value() {
 #[test]
 fn a_tool_that_opts_out_is_not_adjusted_from_the_photo() {
     let mut rt = opened();
-    let mut def = crate::tests::test_tool("test.no_drag", vec![float_spec("amount")]);
+    let mut def = crate::app_tests::test_tool("test.no_drag", vec![float_spec("amount")]);
     def.gesture = false;
     let tool = def.id.clone();
-    rt.state.engine = Some(crate::tests::engine_with(vec![def]));
+    rt.state.engine = Some(crate::app_tests::engine_with(vec![def]));
     rt.update(|s, _| crate::tap_tool(s, &tool));
     settled(&mut rt);
     open_id(&rt);

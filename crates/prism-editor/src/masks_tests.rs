@@ -2,7 +2,7 @@ use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render, Working};
 use super::*;
 use crate::history::Dir;
-use crate::tests::{
+use crate::app_tests::{
     element_rect, idle, open_via, opened, opened_at, photo_png2, pull_up, reveal_in_layers, settle, settle_still,
     tap, toast_text, toggle_stack,
 };
@@ -49,7 +49,7 @@ pub(crate) fn settled(rt: &mut Rt) {
 
 pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
     rt.frame(0.0);
-    crate::tests::past_stage_motion(rt);
+    crate::app_tests::past_stage_motion(rt);
     reveal_in_layers(rt, key);
     let row = element_rect(rt, key);
     let (x, y) = (row[0] + row[2] - 8.0, row[1] + row[3] - 6.0);
@@ -57,7 +57,7 @@ pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.rename.is_none(), "{key}: the tap missed the name");
-    crate::tests::past_stage_motion(rt);
+    crate::app_tests::past_stage_motion(rt);
 }
 
 pub(crate) fn enter_mode(rt: &mut Rt) {
@@ -350,7 +350,7 @@ fn the_layer_types_come_from_the_manifests() {
     let mut hidden = copy("test.hidden", "Hidden");
     hidden.category = None;
     let extra = vec![copy("test.spot", "Spot"), copy("test.aardvark", "Aardvark"), hidden];
-    let mut rt = crate::tests::opened_with((390.0, 844.0), extra);
+    let mut rt = crate::app_tests::opened_with((390.0, 844.0), extra);
     assert_eq!(
         layer_tool_ids(&rt.state),
         [
@@ -1956,7 +1956,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
 
 #[test]
 fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
-    let mut rt = crate::tests::opened_at((320.0, 700.0));
+    let mut rt = crate::app_tests::opened_at((320.0, 700.0));
     let editor = rt
         .elements()
         .into_iter()
@@ -2272,7 +2272,7 @@ fn the_rail_never_moves_as_layers_opens_and_closes() {
                     same(&now, &still),
                     "{size:?} {what}: frame {i}: {now:?} vs {still:?}"
                 );
-                if i > 2 && crate::tests::stage_settled(&rt.state) && idle(&rt.state) {
+                if i > 2 && crate::app_tests::stage_settled(&rt.state) && idle(&rt.state) {
                     break;
                 }
             }
@@ -2577,7 +2577,7 @@ fn layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             let mut rt = opened_at(size);
             let id = add(&mut rt, tool);
             rt.frame(1.0);
-            let fits = crate::tests::panel_fits(
+            let fits = crate::app_tests::panel_fits(
                 &rt,
                 &format!("panel-layer-{}", id.number()),
                 &layer_sliders(&rt.state, id),
@@ -2600,7 +2600,7 @@ fn later_layer_panels_size_to_their_rows_and_pack_sliders_to_fit() {
             let id = add_layer_of(&mut rt, tool);
             rt.frame(1.0);
             assert_ne!(layer_ids(&rt.state)[0], id, "not the first layer");
-            crate::tests::panel_fits(
+            crate::app_tests::panel_fits(
                 &rt,
                 &format!("panel-layer-{}", id.number()),
                 &layer_sliders(&rt.state, id),
@@ -2644,7 +2644,7 @@ fn packed_sliders_leave_the_controls_above_them_their_touches() {
                 let r = element_rect(&rt, &key);
                 let x = r[0] + r[2] * 0.5;
                 for y in [r[1] + r[3] * 0.5, r[1] + r[3] - 2.0] {
-                    let hit = crate::tests::hit_key(&rt, x, y);
+                    let hit = crate::app_tests::hit_key(&rt, x, y);
                     eprintln!(
                         "{size:?} layer {} track {track_h}: {key} at {y} -> {hit:?}",
                         id.number()
@@ -3166,7 +3166,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     });
     let tiles = |rt: &mut Rt, ns: TileNamespace| {
         settle(rt, "tiles", |s| idle(s) && s.visible_tiles_fresh(ns));
-        let slots = crate::tests::current_visible_tiles(&rt.state, ns);
+        let slots = crate::app_tests::current_visible_tiles(&rt.state, ns);
         assert!(!slots.is_empty());
         slots
             .iter()
@@ -3487,7 +3487,7 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
     let s = &rt.state;
     assert_eq!(s.engine.as_ref().unwrap().skipped(s.rec.as_ref().unwrap()).len(), 1);
     open_layers(&mut rt);
-    let texts = crate::tests::texts(&rt);
+    let texts = crate::app_tests::texts(&rt);
     assert!(texts.iter().any(|t| t == "acme.gone (missing)"), "{texts:?}");
     tap(&mut rt, &format!("mask-layer-edit-{}", gone.number()));
     assert!(has(&rt, "missing-dialog"));

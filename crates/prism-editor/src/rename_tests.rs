@@ -2,7 +2,7 @@ use super::*;
 use crate::history::{self, Dir};
 use crate::masks::tests::{add, adjust, done, new_mask, settled, tap_off_name};
 use crate::masks::mask_title;
-use crate::tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
+use crate::app_tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
 use crate::{PanelView, Field, add_tool, value_entry};
 use prism_core::edit::{EditRecord, Mask, StackEntry};
 use prism_core::tool::ToolId;

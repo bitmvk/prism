@@ -1,6 +1,6 @@
 use super::*;
 use crate::masks::tests::{Rt, settled};
-use crate::tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
+use crate::app_tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
 use rune::Pick;
 
 fn element(rt: &Rt, key: &str) -> rune::ElementInfo {
@@ -172,7 +172,7 @@ fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
     for (open, card) in [("mask-new", "mask-picker"), ("mask-actions", "mask-menu")] {
         tap(&mut rt, open);
         settled(&mut rt);
-        crate::tests::come_to_rest(&mut rt, card);
+        crate::app_tests::come_to_rest(&mut rt, card);
         let r = element_rect(&rt, card);
         let before = photo_state(&rt);
         for (x, y) in [
@@ -429,7 +429,7 @@ fn photo_taps_follow_the_photo_zoomed_panned_and_rotated() {
     photo_taps_hide_and_show(&mut rt, "panned");
 
     let mut rt = opened();
-    let id = crate::tests::open_geometry_tab(&mut rt);
+    let id = crate::app_tests::open_geometry_tab(&mut rt);
     let rotate90 = param_path!("crop.rotate90").clone();
     rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Quality::Final));
     close_panels(&mut rt.state);
@@ -455,8 +455,8 @@ fn photo_taps_neither_hide_nor_zoom_in_crop_or_guided() {
     check(&mut rt, "crop");
 
     let mut rt = opened();
-    let id = crate::tests::open_geometry_tab(&mut rt);
-    crate::tests::open_guided_panel(&mut rt, id);
+    let id = crate::app_tests::open_geometry_tab(&mut rt);
+    crate::app_tests::open_guided_panel(&mut rt, id);
     check(&mut rt, "guided");
 }
 
@@ -588,12 +588,12 @@ fn every_panel_pins_its_header() {
     tap(&mut rt, "tool-all");
     assert_pinned_header(&mut rt, "tools-header");
 
-    let id = crate::tests::open_geometry_tab(&mut rt);
-    crate::tests::open_guided_panel(&mut rt, id);
+    let id = crate::app_tests::open_geometry_tab(&mut rt);
+    crate::app_tests::open_guided_panel(&mut rt, id);
     assert_pinned_header(&mut rt, "guided-header");
 
     let mut rt = opened_at((390.0, 600.0));
-    crate::tests::open_via(&mut rt, "raw.dng", crate::tests::synthetic_dng(96, 64));
+    crate::app_tests::open_via(&mut rt, "raw.dng", crate::app_tests::synthetic_dng(96, 64));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     tap(&mut rt, "tool-raw");
     assert_eq!(panel_view(&rt.state), PanelView::Raw);
@@ -620,7 +620,7 @@ fn mask_layer_and_feather_panels_pin_their_headers() {
 #[test]
 fn the_raw_entry_has_no_delete() {
     let mut rt = opened();
-    crate::tests::open_via(&mut rt, "raw.dng", crate::tests::synthetic_dng(96, 64));
+    crate::app_tests::open_via(&mut rt, "raw.dng", crate::app_tests::synthetic_dng(96, 64));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     toggle_stack(&mut rt);
     settled(&mut rt);
@@ -668,7 +668,7 @@ const THUMB_SWIPE_UP: [(f32, f32); 8] = [
 
 #[test]
 fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
-    let mut rt = crate::tests::opened_at((390.0, 560.0));
+    let mut rt = crate::app_tests::opened_at((390.0, 560.0));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "mixer", idle);
     let id = rt.state.selected.unwrap();
@@ -1504,7 +1504,7 @@ fn in_mask_mode_the_photo_at_fit_eases_when_the_bar_comes_and_goes() {
     settled(&mut rt);
     let top = |rt: &Rt| {
         let sc = rt.window_scale();
-        crate::tests::drawn_photos(rt)
+        crate::app_tests::drawn_photos(rt)
             .into_iter()
             .map(|(r, _)| r[1] / sc)
             .next()

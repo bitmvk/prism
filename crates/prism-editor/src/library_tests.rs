@@ -2,7 +2,7 @@ use super::*;
 use crate::library::THUMB_BUCKETS;
 use crate::library_ui::{LibraryUi, Screen};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
-use crate::tests::{idle, settle, tap, toast_text};
+use crate::app_tests::{idle, settle, tap, toast_text};
 use rune::{Env, Runtime};
 use std::sync::atomic::AtomicBool;
 
@@ -234,7 +234,7 @@ fn app_on(media: Arc<FakeMedia>, dir: Option<&std::path::Path>) -> Rt {
 }
 
 fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> Rt {
-    let mut rt = rune::App::new(crate::tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
+    let mut rt = rune::App::new(crate::app_tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
     rt.update(|s, _| {
         if let Some(dir) = dir {
             s.app_data = app_data::AppData::load(Some(dir));
@@ -863,7 +863,7 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
-    crate::tests::export_now(&mut rt);
+    crate::app_tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.exported.is_pending());
     escape(&mut rt);
@@ -893,7 +893,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     open_from_library(&mut rt, "fake:a");
     assert!(!rt.state.rec.as_ref().unwrap().stack.is_empty());
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
-    crate::tests::export_now(&mut rt);
+    crate::app_tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     leave_editor(&mut rt);
     let c = photo_id(&rt.state, "fake:c");
@@ -905,7 +905,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     settle(&mut rt, "written and opened", |s| {
         s.lib.editing == Some(c) && s.has_preview && quiet(s)
     });
-    let files = crate::tests::exports_of(&rt.state);
+    let files = crate::app_tests::exports_of(&rt.state);
     assert!(files[0].bytes.starts_with(&[0xFF, 0xD8]));
     assert_eq!(rt.state.lib.screen, Screen::Editor);
     assert!(
@@ -1249,7 +1249,7 @@ fn a_batch_export_with_missing_tools_asks_first() {
     tap(&mut rt, &format!("lib-photo-{c}"));
     tap(&mut rt, "library-export");
     assert!(has(&rt, "export-missing-dialog"));
-    assert!(crate::tests::texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
+    assert!(crate::app_tests::texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
     assert!(rt.state.lib.batch.is_none(), "nothing exported yet");
     tap(&mut rt, "export-missing-ok");
     settle(&mut rt, "exported", |s| s.lib.batch.is_none() && quiet(s));
@@ -1457,8 +1457,8 @@ fn a_desktop_layout_shows_the_list_beside_the_page() {
     tap(&mut rt, "settings-cat-export");
     assert!(has(&rt, "settings-cat-general") && has(&rt, "settings-page-export"));
     assert!(!has(&rt, "settings-page-general"));
-    let list = crate::tests::element_rect(&rt, "settings-list");
-    let page = crate::tests::element_rect(&rt, "settings-body");
+    let list = crate::app_tests::element_rect(&rt, "settings-list");
+    let page = crate::app_tests::element_rect(&rt, "settings-body");
     assert!(page[0] >= list[0] + list[2] - 0.5, "the page is beside the list");
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen, Screen::Library);
@@ -1482,7 +1482,7 @@ fn a_library_export_waits_for_the_editors() {
     settle(&mut rt, "imported", quiet);
     open_from_library(&mut rt, "fake:a");
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
-    crate::tests::export_now(&mut rt);
+    crate::app_tests::export_now(&mut rt);
     leave_editor(&mut rt);
     let c = photo_id(&rt.state, "fake:c");
     long_press(&mut rt, &format!("lib-photo-{c}"));
@@ -1577,7 +1577,7 @@ fn saved(rt: &Rt, id: u64) -> Option<prism_core::edit::EditRecord> {
     let p = rt.state.lib.library.get(id)?;
     let key = crate::library::Library::record_of(p)?.to_string();
     let saved = rt.state.lib.library.store().load(&SourceId(key)).unwrap()?;
-    Some(crate::tests::engine_with(Vec::new()).admit(saved).unwrap())
+    Some(crate::app_tests::engine_with(Vec::new()).admit(saved).unwrap())
 }
 
 fn edited_library(dir: &std::path::Path) -> (Rt, [u64; 3]) {
