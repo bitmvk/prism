@@ -43,6 +43,18 @@ pub enum EngineError {
     InstanceFailed { at: InstanceId, tool: ToolId, failure: ToolFailure },
     #[error("render abandoned: no longer wanted")]
     Abandoned,
+    #[error("not exported, a tool failed: {0}")]
+    ToolsFailedInExport(FailedTools),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FailedTools(pub Vec<(ToolId, ToolFailure)>);
+
+impl std::fmt::Display for FailedTools {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let each: Vec<String> = self.0.iter().map(|(tool, failure)| format!("`{tool}` {failure}")).collect();
+        f.write_str(&each.join("; "))
+    }
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;

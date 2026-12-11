@@ -507,7 +507,13 @@ impl Engine {
             Ok((output, ex.pass.stats))
         });
         self.settle_failures_of_plan(&res);
-        rendered
+        let failed = res.plan_failures();
+        match (render.purpose, rendered) {
+            (Purpose::Export, Ok(_)) if !failed.is_empty() => Err(EngineError::ToolsFailedInExport(
+                crate::error::FailedTools(failed.into_iter().map(|f| (f.tool, f.failure)).collect()),
+            )),
+            (_, rendered) => rendered,
+        }
     }
 
     fn render_source(

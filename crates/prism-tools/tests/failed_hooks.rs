@@ -154,3 +154,32 @@ fn a_canvas_call_after_a_failed_render_leaves_the_row_failed() {
     eng.screen_to_tool(&rec, id, prism_core::Pt::new(0.5, 0.5)).unwrap();
     assert!(eng.remembered_failure(&rec, id).is_some(), "calls that never asked the failing hook do not clear it");
 }
+
+#[test]
+fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
+    let mut def = halo_fails_above_half();
+    def.callbacks.set_reach(std::sync::Arc::new(|_, ctx, _| match ctx.scale {
+        s if s > 0.9 => Err("no reach at full resolution".to_string().into()),
+        _ => Ok(prism_core::tool::Length::RenderPx(2.0)),
+    }));
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "export-fails");
+    let inst = rec.instance(&def);
+    rec.stack.push(StackEntry::Tool(inst));
+    let half = prism_core::render::Render::preview(
+        prism_core::RenderRequest::full(prism_core::RenderScale::new(0.5)),
+        prism_core::render::NEVER_STALE,
+    );
+    eng.render(&rec, &half, prism_core::render::Encoded).expect("the preview runs the tool");
+    let exported = eng.export_image(
+        &rec,
+        prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8),
+        prism_core::ExportSize::Original,
+        None,
+    );
+    let Err(prism_core::EngineError::ToolsFailedInExport(failed)) = exported else {
+        panic!("the export is refused, got {:?}", exported.map(|_| ()))
+    };
+    let reason = failed.to_string();
+    assert!(reason.contains("test.halo_fails_above_half") && reason.contains("no reach at full resolution"), "{reason}");
+}

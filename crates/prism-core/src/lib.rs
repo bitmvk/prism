@@ -45,7 +45,7 @@ pub use export::{
     Sharpening,
 };
 pub use engine::{Engine, ExportFormat, OutputMap, RenderRequest, RenderStats};
-pub use error::{Advice, CfaSize, EngineError, Issue, Problem, Result, TileBound, ToolFailure, TooLargeToTile};
+pub use error::{Advice, CfaSize, EngineError, FailedTools, Issue, Problem, Result, TileBound, ToolFailure, TooLargeToTile};
 pub use exec::Region;
 pub use scale::RenderScale;
 pub use source::Source;
