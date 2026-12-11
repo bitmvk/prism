@@ -2369,12 +2369,14 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         }
         settle(&mut rt, "saved", quiet);
         assert!(rt.state.guides_pending.is_none());
+        let lines = prism_tools::builtin("builtin.geometry").def().line_guides().expect("geometry has guides").lines.clone();
         let guides = saved(&rt, photo)
             .and_then(|rec| {
                 rec.stack.iter().find_map(|e| match e {
-                    prism_core::edit::StackEntry::Tool(i) if i.id() == id => {
-                        Some(crate::instance_guides(&rt.state, i).len())
-                    }
+                    prism_core::edit::StackEntry::Tool(i) if i.id() == id => match i.params.at(&lines) {
+                        Some(prism_core::ParamValue::List(items)) => Some(items.len()),
+                        _ => Some(0),
+                    },
                     _ => None,
                 })
             })
