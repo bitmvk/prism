@@ -5,11 +5,11 @@ local hooks: Hooks<any> = {}
 local DEGREES_PER_SECTOR = 60
 local RED_PEAK, GREEN_PEAK, BLUE_PEAK = 0, 120, 240
 local CORNERS_ROUNDED_OVER_SECTORS = 0.25
-local RAMP_TURNS_AT_SECTOR = { first = 1, second = 2 }
+local RAMP_TURNS_AT_SECTOR = table.freeze({ first = 1, second = 2 })
 local ROUNDED_CORNER_SCALE = 24
 local DEG_PER_RAD = f32(57.29577951308232)
 local BISECTION_STEPS = 32
-local WHEELS_SAVED_AS_TINT_ANGLES = { "shadows", "midtones", "highlights" }
+local WHEELS_SAVED_AS_TINT_ANGLES = table.freeze({ "shadows", "midtones", "highlights" })
 
 local function modulo_into_0_to(x: number, m: number): number
 	local r = math.fmod(x, m)

@@ -7,9 +7,9 @@ local f32 = prism.f32
 local hooks: Hooks<Params> = {}
 
 local RENDER_PX_PER_QUARTER_SIZE_TEXEL = 4
-local AIRLIGHT_WHEN_THERE_IS_NO_FRAME = { 1, 1, 1, 1 }
+local AIRLIGHT_WHEN_THERE_IS_NO_FRAME = table.freeze({ 1, 1, 1, 1 })
 local DARK_CHANNEL_PATCH_RADIUS_PER_LONG_EDGE = f32(0.015)
-local DARK_CHANNEL_PATCH_RADIUS_PX = { min = 1, max = 3 }
+local DARK_CHANNEL_PATCH_RADIUS_PX = table.freeze({ min = 1, max = 3 })
 local BRIGHTEST_SHARE_OF_DARK_CHANNEL = f32(0.001)
 local AIRLIGHT_CHANNEL_FLOOR = 0.02
 local RGBA_F32_BYTES = 16

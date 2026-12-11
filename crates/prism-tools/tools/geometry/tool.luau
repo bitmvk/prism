@@ -42,12 +42,12 @@ local SCALE_PERCENT_MIN, SCALE_PERCENT_MAX = 50, 400
 local F32_RAD_PER_DEG = r32(r32(math.pi) / 180)
 local MIN_POSITIVE = 1.1754943508222875e-38
 
-local ASPECTS = { original = 0, free = 1, ["1_1"] = 2, ["4_5"] = 3, ["5_7"] = 4, ["3_4"] = 5, ["2_3"] = 6, ["9_16"] = 7 }
-local ASPECT_KEYS = { "original", "free", "1_1", "4_5", "5_7", "3_4", "2_3", "9_16" }
-local ORIENTATIONS = { auto = 0, landscape = 1, portrait = 2 }
-local ORIENTATION_KEYS = { "auto", "landscape", "portrait" }
-local TURNS = { ["0"] = 0, ["90"] = 1, ["180"] = 2, ["270"] = 3 }
-local TURN_KEYS = { "0", "90", "180", "270" }
+local ASPECTS = table.freeze({ original = 0, free = 1, ["1_1"] = 2, ["4_5"] = 3, ["5_7"] = 4, ["3_4"] = 5, ["2_3"] = 6, ["9_16"] = 7 })
+local ASPECT_KEYS = table.freeze({ "original", "free", "1_1", "4_5", "5_7", "3_4", "2_3", "9_16" })
+local ORIENTATIONS = table.freeze({ auto = 0, landscape = 1, portrait = 2 })
+local ORIENTATION_KEYS = table.freeze({ "auto", "landscape", "portrait" })
+local TURNS = table.freeze({ ["0"] = 0, ["90"] = 1, ["180"] = 2, ["270"] = 3 })
+local TURN_KEYS = table.freeze({ "0", "90", "180", "270" })
 
 local function enum_index_from_key_or_unnamed_saved_index(v: any, keys: { [string]: number }): number?
 	if type(v) == "table" and type(v.unresolved_enum_index) == "number" then
@@ -899,7 +899,7 @@ function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
 	return { ["crop.rect"] = { min = vector.min(opposite_corner, other), max = vector.max(opposite_corner, other) } }
 end
 
-local GEOMETRY_CHANGES_THAT_CAN_UNCOVER_THE_CROP = {
+local GEOMETRY_CHANGES_THAT_CAN_UNCOVER_THE_CROP = table.freeze({
 	["geometry.distortion"] = true,
 	["geometry.vertical"] = true,
 	["geometry.horizontal"] = true,
@@ -908,7 +908,7 @@ local GEOMETRY_CHANGES_THAT_CAN_UNCOVER_THE_CROP = {
 	["geometry.offset_x"] = true,
 	["geometry.offset_y"] = true,
 	["geometry.guides"] = true,
-}
+})
 
 local function full_frame_crop_rect(): Rect
 	local every_frame_fits_in_one_long_edge = { min = vector.create(0, 0), max = vector.create(1, 1) }

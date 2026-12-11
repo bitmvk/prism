@@ -7,9 +7,9 @@ local function r32(x: number): number
 	return vector.create(x, 0, 0).x
 end
 
-local PROBE_MODE = { none = 0, radial = 1, gain_grids = 2 }
-local NO_CORRECTION = { PROBE_MODE.none }
-local USABLE_GAIN = { min = 0.25, max = 8 }
+local PROBE_MODE = table.freeze({ none = 0, radial = 1, gain_grids = 2 })
+local NO_CORRECTION = table.freeze({ PROBE_MODE.none })
+local USABLE_GAIN = table.freeze({ min = 0.25, max = 8 })
 local NUMBERS_PER_GRID_HEADER = 7
 local PERIOD_NUMBERS = 2
 local PROBE_DATA_MAX_NUMBERS = 65536
@@ -177,7 +177,7 @@ local CONFIDENCE_ZERO_AT_WEAKEST_OVER_STRONGEST = r32(0.4)
 local CONFIDENCE_RAMP_WIDTH = r32(0.3)
 local NO_FALLOFF_WHEN_THE_EDGE_KEEPS_MORE_THAN = r32(0.97)
 local F32_MAX = 3.4028234663852886e38
-local DIRECTION = { horizontal = 1, vertical = 2, diagonal = 3 }
+local DIRECTION = table.freeze({ horizontal = 1, vertical = 2, diagonal = 3 })
 
 local function brightest_channel_ignoring_nan(r: number, g: number, b: number): number
 	local m = r

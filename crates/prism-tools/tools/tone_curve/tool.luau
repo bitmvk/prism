@@ -1,9 +1,9 @@
 --!strict
 local hooks: Hooks<any> = {}
 
-local IDENTITY_CURVE = { vector.create(0, 0), vector.create(1, 1) }
-local VS_CURVE_THAT_CHANGES_NOTHING = { vector.create(0, 0.5), vector.create(1, 0.5) }
-local VS_CURVES_ADDED_IN_V2 = { "lum_sat", "hue_hue", "hue_sat", "hue_lum" }
+local IDENTITY_CURVE = table.freeze({ vector.create(0, 0), vector.create(1, 1) })
+local VS_CURVE_THAT_CHANGES_NOTHING = table.freeze({ vector.create(0, 0.5), vector.create(1, 0.5) })
+local VS_CURVES_ADDED_IN_V2 = table.freeze({ "lum_sat", "hue_hue", "hue_sat", "hue_lum" })
 
 local function v1_gains_luminance_and_vs_curves_that_change_nothing(p: any): Writes
 	local writes: Writes = {}

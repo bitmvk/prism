@@ -143,6 +143,23 @@ writes = { name = "out", format = "rgba32f" }
 }
 
 #[test]
+fn every_module_level_constant_table_of_a_builtin_script_is_frozen() {
+    let opens_an_unfrozen_constant_table = |line: &str| {
+        let Some((name, value)) = line.strip_prefix("local ").and_then(|rest| rest.split_once(" = ")) else {
+            return false;
+        };
+        let name = name.split(':').next().unwrap_or_default();
+        name.starts_with(|c: char| c.is_ascii_uppercase()) && value.starts_with('{')
+    };
+    for def in prism_tools::builtins().iter().map(|t| t.def()) {
+        let Some(luau) = &def.luau else { continue };
+        for line in luau.source.lines().filter(|l| opens_an_unfrozen_constant_table(l)) {
+            panic!("{}: a constant table a hook may return is frozen: {line}", def.id);
+        }
+    }
+}
+
+#[test]
 fn every_builtin_names_its_category() {
     for def in prism_tools::builtins().iter().map(|t| t.def()) {
         assert!(def.category.is_some(), "{} names no category", def.id);

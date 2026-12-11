@@ -51,9 +51,9 @@ function hooks.on_change(p: Params, ctx: Ctx, path: string): Writes?
 	return nil
 end
 
-local WORKING_SPACE_CHANNEL_TELLS_A_CAST = { min = f32(0.004), max = f32(0.95) }
+local WORKING_SPACE_CHANNEL_TELLS_A_CAST = table.freeze({ min = f32(0.004), max = f32(0.95) })
 local NON_RAW_CHANNEL_CLIPS_IN_REC709_ABOVE = f32(0.99)
-local TEMP_SLIDER = { min = 2000, max = 50000 }
+local TEMP_SLIDER = table.freeze({ min = 2000, max = 50000 })
 local D65_X, D65_Y = 0.3127, 0.3290
 local DUV_PER_LOCUS_TINT_UNIT = 1e-4
 local LIGHTROOM_TINT_OF_ONE_LOCUS_TINT_UNIT = -0.3
