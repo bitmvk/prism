@@ -1,11 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Attempt {
-    First,
-    Retry,
-}
-
 pub(crate) struct PlannedProbe {
     pub value: Arc<ProbeValue>,
     pub hash: u64,
@@ -69,20 +63,17 @@ impl<'a> Exec<'a> {
             let cached = self.eng.caches.get(&site.stat_key, &self.ctx.hold);
             let value = match cached.as_deref() {
                 Some(ProbeOutcome::Computed(value)) => value.clone(),
-                Some(ProbeOutcome::TimedOutOnce { at: when, .. }) if when.elapsed() >= crate::cache::RETRY_A_TIMED_OUT_PROBE_AFTER => {
-                    self.compute_probe(site, Attempt::Retry)?
-                }
-                Some(ProbeOutcome::Failed(failure) | ProbeOutcome::TimedOutOnce { failure, .. }) => {
+                Some(ProbeOutcome::Failed(failure)) => {
                     return Err(instance_failed(site.inst, failure.clone()));
                 }
-                None => self.compute_probe(site, Attempt::First)?,
+                None => self.compute_probe(site)?,
             };
             self.pass.plan.probes.insert(id, Arc::new(PlannedProbe::new(value)));
         }
         Ok(())
     }
 
-    fn compute_probe(&mut self, site: ProbeSite, attempt: Attempt) -> Result<Arc<ProbeValue>> {
+    fn compute_probe(&mut self, site: ProbeSite) -> Result<Arc<ProbeValue>> {
         let input = if site.needed {
             let ctx = self.ctx;
             let render = || self.render_probe_input(site.input);
@@ -117,12 +108,7 @@ impl<'a> Exec<'a> {
                 Ok(value)
             }
             Err(failure) => {
-                let first_timeout = matches!(&failure, ToolFailure::Hook(h) if h.timed_out()) && attempt == Attempt::First;
-                let outcome = match first_timeout {
-                    true => ProbeOutcome::TimedOutOnce { failure: failure.clone(), at: std::time::Instant::now() },
-                    false => ProbeOutcome::Failed(failure.clone()),
-                };
-                drop(caches.put(site.stat_key, outcome, ProbeOutcome::FAILURE_BYTES, &self.ctx.hold));
+                drop(caches.put(site.stat_key, ProbeOutcome::Failed(failure.clone()), ProbeOutcome::FAILURE_BYTES, &self.ctx.hold));
                 Err(instance_failed(site.inst, failure))
             }
         }

@@ -192,10 +192,7 @@ cached!(ProbeStatKey => ProbeOutcome, probe_stats, ByLaterStepsOfTheRender);
 pub(crate) enum ProbeOutcome {
     Computed(Arc<ProbeValue>),
     Failed(ToolFailure),
-    TimedOutOnce { failure: ToolFailure, at: std::time::Instant },
 }
-
-pub const RETRY_A_TIMED_OUT_PROBE_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl ProbeOutcome {
     pub(crate) const FAILURE_BYTES: u64 = 256;

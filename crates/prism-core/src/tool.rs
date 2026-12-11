@@ -459,12 +459,6 @@ pub struct HookError {
     pub fault: HookFault,
 }
 
-impl HookError {
-    pub fn timed_out(reason: impl Into<String>) -> Self {
-        Self { reason: reason.into(), fault: HookFault::TimedOut }
-    }
-}
-
 impl From<String> for HookError {
     fn from(reason: String) -> Self {
         Self { reason, fault: HookFault::Errored }
@@ -586,10 +580,6 @@ pub struct HookFailure {
 impl HookFailure {
     pub fn of(hook: Hook, error: HookError) -> Self {
         Self { hook, reason: error.reason, fault: error.fault }
-    }
-
-    pub fn timed_out(&self) -> bool {
-        self.fault == HookFault::TimedOut
     }
 
     pub fn wrote(hook: Hook, bad_write: ParamError) -> Self {

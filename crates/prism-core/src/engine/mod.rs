@@ -41,7 +41,7 @@ use crate::tool::{
 use crate::exec::{instance_failed, tool_failed};
 use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
 use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome, ProbeStatKey};
-pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL, RETRY_A_TIMED_OUT_PROBE_AFTER};
+pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::render::{MaskOverlay, Purpose, Render, RenderCtx, Rgb8, Rgb16};
 use crate::internal::EncodeParams;
