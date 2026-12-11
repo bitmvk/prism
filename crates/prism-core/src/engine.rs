@@ -187,8 +187,8 @@ pub struct ScreenHandle {
 pub use crate::export::ExportFormat;
 
 pub(crate) struct EncodeTarget<'t> {
+    pub(crate) texture: &'t wgpu::Texture,
     pub(crate) view: &'t wgpu::TextureView,
-    pub(crate) format: wgpu::TextureFormat,
     pub(crate) region: Region,
 }
 
@@ -1154,8 +1154,8 @@ impl Engine {
     ) {
         let view = tile.create_view(&Default::default());
         let into = EncodeTarget {
+            texture: tile,
             view: &view,
-            format: tile.format(),
             region: rect,
         };
         self.encode(work, frm, rect, &into, spaces, hold);
@@ -1613,7 +1613,7 @@ impl Engine {
         };
         let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
         assert!(
-            levels > 0.0 || !writes_codes(into.format),
+            levels > 0.0 || !writes_codes(into.texture.format()),
             "an integer target holds codes of a quantized depth, not {:?}",
             out.bit_depth
         );
@@ -1629,7 +1629,7 @@ impl Engine {
             pq_peak_linear: out.peak_nits.unwrap_or(PQ_SIGNAL_ONE_NITS as f32) / PQ_SIGNAL_ONE_NITS as f32,
             framebuffer_origin_px: abs_origin,
         };
-        let e = self.encoder(into.format);
+        let e = self.encoder(into.texture.format());
         let k = &self.constants;
         let atlas = table.as_ref().unwrap_or(&k.no_rows);
         let no_globals = BufferRange {
@@ -1647,7 +1647,7 @@ impl Engine {
         let params = params.bytes();
         work.reserve(&[params.len()]);
         let (ring, at) = work.stage(&params);
-        work.draw(&e.0, &e.1, [&g0, &[Res::Ring(&ring, at)]], into.view, scissor);
+        work.draw(&e.0, &e.1, [&g0, &[Res::Ring(&ring, at)]], (into.texture, into.view), scissor);
     }
 }
 

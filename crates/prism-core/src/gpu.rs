@@ -349,12 +349,20 @@ impl LutVolume {
 
 #[derive(Clone, Debug)]
 pub struct Img {
-    pub tex: Arc<GpuTexture>,
-    pub view: wgpu::TextureView,
+    tex: Arc<GpuTexture>,
+    view: wgpu::TextureView,
     pub size: Size,
 }
 
 impl Img {
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.tex
+    }
+
+    pub(crate) fn same_texture(&self, other: &Img) -> bool {
+        self.identity() == other.identity()
+    }
+
     pub fn new(gpu: &GpuContext, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
         let usage = wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::STORAGE_BINDING
@@ -1077,7 +1085,8 @@ pub(crate) struct Recording<'a> {
     ring: UniformRing,
     reused_groups: BindGroups,
     retained: HashMap<usize, Img>,
-    retained_bytes: u64,
+    retained_targets: Vec<wgpu::Texture>,
+    retained_lent_bytes: u64,
     lent: Vec<Img>,
     tools: Vec<InstanceId>,
 }
@@ -1093,7 +1102,8 @@ impl<'a> Recording<'a> {
             ring: UniformRing::new(),
             reused_groups: BindGroups::default(),
             retained: HashMap::new(),
-            retained_bytes: 0,
+            retained_targets: Vec::new(),
+            retained_lent_bytes: 0,
             lent: Vec::new(),
             tools: Vec::new(),
         }
@@ -1152,16 +1162,17 @@ impl<'a> Recording<'a> {
         pipeline: &wgpu::RenderPipeline,
         layouts: &[wgpu::BindGroupLayout; 2],
         [g0, g1]: [&[Res]; 2],
-        target: &wgpu::TextureView,
+        (target, target_view): (&wgpu::Texture, &wgpu::TextureView),
         scissor: Region,
     ) {
+        self.retained_targets.push(target.clone());
         let res = [g0, g1];
         let groups = [self.group(&layouts[0], g0), self.group(&layouts[1], g1)];
         {
             let mut pass = self.encoder().begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("encode"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: target_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1207,13 +1218,14 @@ impl<'a> Recording<'a> {
             self.in_flight.submitted(self.gpu, suspects);
         }
         self.retained.clear();
-        self.retained_bytes = 0;
+        self.retained_targets.clear();
+        self.retained_lent_bytes = 0;
         self.recycle_lent();
         self.reused_groups.forget_dead_textures();
     }
 
     fn passed(&mut self) {
-        if self.retained_bytes > ENCODER_RETAINS_AT_MOST {
+        if self.retained_lent_bytes > ENCODER_RETAINS_AT_MOST {
             self.submit();
         }
     }
@@ -1225,7 +1237,9 @@ impl<'a> Recording<'a> {
 
     fn retain(&mut self, img: &Img) {
         if let std::collections::hash_map::Entry::Vacant(v) = self.retained.entry(img.identity()) {
-            self.retained_bytes += img.bytes();
+            if self.lent.iter().any(|l| l.same_texture(img)) {
+                self.retained_lent_bytes += img.bytes();
+            }
             v.insert(img.clone());
         }
     }
@@ -1308,6 +1322,24 @@ mod tests {
             !ring.fits(&gpu, &[params, globals]),
             "both do not, once each starts on an aligned offset"
         );
+    }
+
+    #[test]
+    fn only_textures_lent_from_the_pool_count_toward_what_an_encoder_retains() {
+        let gpu = GpuContext::headless().expect("a GPU adapter (lavapipe is fine)");
+        let pool = Caches::new(crate::cache::PHONE_CACHE_TOTAL);
+        let in_flight = Arc::new(InFlight::default());
+        let rec = EditRecord::new(SourceRef {
+            id: SourceId("retained".into()),
+            content_hash: 0,
+        });
+        let mut work = Recording::new(&gpu, &pool, &in_flight, &rec);
+        let (kept_by_a_cache, also_kept) = (filled(&gpu, 0.25), filled(&gpu, 0.75));
+        work.copy(&kept_by_a_cache, &also_kept, [0, 0]);
+        assert_eq!(work.retained_lent_bytes, 0, "a submit cannot free textures a cache keeps");
+        let lent = work.lend(SIDE, FORMAT, "lent");
+        work.copy(&kept_by_a_cache, &lent, [0, 0]);
+        assert_eq!(work.retained_lent_bytes, lent.bytes(), "a lent texture goes back to the pool at the submit");
     }
 
     #[test]

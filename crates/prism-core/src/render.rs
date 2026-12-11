@@ -193,8 +193,8 @@ impl Target for Display {
         let tex = display_texture(eng.gpu(), out.size());
         let view = tex.create_view(&Default::default());
         let into = EncodeTarget {
+            texture: &tex,
             view: &view,
-            format: tex.format(),
             region: out,
         };
         let spaces = Spaces {
@@ -325,7 +325,7 @@ impl Run<'_, '_> {
         let mut stitch = Stitcher::new(out);
         eng.render_tiles_from(ex, out, |work, frm, rect, _| {
             let rgba = rgba_f32(frm.img.format())?;
-            Ok(stitch.place(work, &frm.img.tex, frm.origin, rect, |b| take(rgba(b)))?)
+            Ok(stitch.place(work, frm.img.texture(), frm.origin, rect, |b| take(rgba(b)))?)
         })?;
         Ok(stitch.finish())
     }

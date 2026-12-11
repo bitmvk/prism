@@ -941,7 +941,7 @@ impl<'a> Exec<'a> {
         let mut stitch = Stitcher::new(out);
         self.each_tile(out, |ex, frm, rect| {
             let rgba = rgba_f32(frm.img.format())?;
-            Ok(stitch.place(&mut ex.work, &frm.img.tex, frm.origin, rect, rgba)?)
+            Ok(stitch.place(&mut ex.work, frm.img.texture(), frm.origin, rect, rgba)?)
         })?;
         self.eng.gpu().wait()?;
         let (size, data) = stitch.finish();
@@ -958,6 +958,10 @@ impl<'a> Exec<'a> {
 
     fn zeroed_texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
         self.work.lend_zeroed(size, format, label)
+    }
+
+    fn texture_a_cache_keeps(&self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
+        Img::new(self.gpu(), size, format, label)
     }
 
     pub(crate) fn submit(&mut self) {
@@ -1778,7 +1782,7 @@ impl<'a> Exec<'a> {
             self.eng.range_inputs.fetch_add(1, Ordering::Relaxed);
             let base = self.analysis_base(&canon, scale)?;
             let size = padded(frame.px(canon.size.long_edge() as f32, scale)).size();
-            let dst = self.zeroed_texture(size,
+            let dst = self.texture_a_cache_keeps(size,
                 wgpu::TextureFormat::Rgba16Float,
                 "range input",
             );
@@ -2245,7 +2249,7 @@ impl<'a> Exec<'a> {
         };
         let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, self.pass.proxy_scale);
-        let proxy = self.zeroed_texture(full.size(),
+        let proxy = self.texture_a_cache_keeps(full.size(),
             wgpu::TextureFormat::Rgba16Float,
             "proxy",
         );
@@ -2317,7 +2321,7 @@ impl<'a> Exec<'a> {
         }
         let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, scale);
-        let base = self.zeroed_texture(full.size(),
+        let base = self.texture_a_cache_keeps(full.size(),
             wgpu::TextureFormat::Rgba16Float,
             "analysis base",
         );
@@ -2594,7 +2598,7 @@ impl<'a> Exec<'a> {
                 return Err(EngineError::Abandoned);
             }
             let first = i;
-            let before = img.img.tex.clone();
+            let before = img.img.clone();
             let stops_after = |e: &StackEntry| stop == Some(Stop::After(e.id()));
             let stops_before = |e: &StackEntry| stop == Some(Stop::Before(e.id()));
             match &entries[i] {
@@ -2664,7 +2668,7 @@ impl<'a> Exec<'a> {
             if stop.is_some_and(|s| entries[first..i].iter().any(|e| s.is_after(e.id()))) {
                 return Ok(Flow::Stopped(img));
             }
-            let changed = img.img.tex != before;
+            let changed = !img.img.same_texture(&before);
             if let Some(keys) = keys
                 && i > first
                 && changed
