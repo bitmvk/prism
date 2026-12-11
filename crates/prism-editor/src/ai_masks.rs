@@ -632,6 +632,12 @@ pub(crate) fn mask_models(s: &State) -> Option<MaskModels> {
     })
 }
 
+pub(crate) fn give_the_engine_the_mask_models(s: &State) {
+    if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
+        eng.set_ml(Some(std::sync::Arc::new(models)));
+    }
+}
+
 fn matting_files(s: &State) -> Vec<&Installed> {
     let mut files: Vec<&Installed> = (s.ai.installed.iter())
         .filter(|m| m.manifest.kind == Kind::Matting && m.manifest.can_run())
@@ -654,25 +660,19 @@ pub(crate) fn matting_choice(s: &State) -> Option<String> {
 fn set_matting(s: &mut State, id: &str) {
     s.settings.ai_matting = Some(id.to_string());
     crate::settings::save(s);
-    if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
-        eng.set_ml(Some(std::sync::Arc::new(models)));
-    }
+    give_the_engine_the_mask_models(s);
 }
 
 fn set_refine(s: &mut State, r: Refine) {
     s.settings.ai_refine = r;
     crate::settings::save(s);
-    if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
-        eng.set_ml(Some(std::sync::Arc::new(models)));
-    }
+    give_the_engine_the_mask_models(s);
 }
 
 fn set_default(s: &mut State, id: &str) {
     s.settings.default_model = Some(id.to_string());
     crate::settings::save(s);
-    if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
-        eng.set_ml(Some(std::sync::Arc::new(models)));
-    }
+    give_the_engine_the_mask_models(s);
 }
 
 pub(crate) fn targets(s: &State, m: &prism_ml::Manifest) -> Targets {
