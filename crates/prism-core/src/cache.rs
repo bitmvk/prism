@@ -220,10 +220,15 @@ struct ProbeOutcomeFor {
 impl ProbeOutcomes {
     const KEPT_PER_SITE: usize = 8;
 
-    pub(crate) fn for_params(&self, params: &Params) -> Option<&ProbeOutcome> {
-        (self.0.iter())
-            .find(|o| o.reads.values_in(params) == o.values_read)
-            .map(|o| &o.outcome)
+    fn position_for(&self, params: &Params) -> Option<usize> {
+        self.0.iter().position(|o| o.reads.values_in(params) == o.values_read)
+    }
+
+    fn promoted(&self, at: usize) -> Self {
+        let mut outcomes = self.0.clone();
+        let hit = outcomes.remove(at);
+        outcomes.insert(0, hit);
+        Self(outcomes)
     }
 
     fn with(&self, params: &Params, recorded: Recorded<ProbeOutcome>) -> Self {
@@ -242,7 +247,15 @@ impl ProbeOutcomes {
 
 impl Caches {
     pub(crate) fn probe_outcome(&self, site: &Key<ProbeSiteKey>, params: &Params, hold: &Hold) -> Option<ProbeOutcome> {
-        self.get(site, hold)?.for_params(params).cloned()
+        let outcomes = self.get(site, hold)?;
+        let at = outcomes.position_for(params)?;
+        let hit = outcomes.0[at].outcome.clone();
+        if at > 0 {
+            let promoted = outcomes.promoted(at);
+            let bytes = promoted.bytes();
+            drop(self.put(site.clone(), promoted, bytes, hold));
+        }
+        Some(hit)
     }
 
     pub(crate) fn remember_probe(&self, site: Key<ProbeSiteKey>, params: &Params, recorded: Recorded<ProbeOutcome>, hold: &Hold) {
@@ -896,6 +909,30 @@ mod tests {
         assert!(hold.held.lock().is_empty(), "the render's hold does not keep it");
         caches.trim();
         assert!(!caches.uploads.lock().contains(&key()), "trimmed while the render still runs, once its tile let go");
+    }
+
+    #[test]
+    fn a_probe_outcome_read_again_outlives_newer_ones_it_was_older_than() {
+        let caches = Caches::new(u64::MAX);
+        let hold = Hold::new(&caches);
+        let site = || Key::<ProbeSiteKey>::new("s".into(), 1);
+        let params_with = |a: f32| {
+            let mut p = Params::default();
+            p.set("a", a);
+            p
+        };
+        let reads_a = || crate::tool::ParamReads::Paths(vec![crate::params::ParamPath::key("a")]);
+        let remember = |a: f32| {
+            let outcome = ProbeOutcome::Computed(Arc::new(ProbeValue { stat: [a, 0.0, 0.0, 0.0], data: Vec::new() }));
+            caches.remember_probe(site(), &params_with(a), Recorded { value: outcome, reads: reads_a() }, &hold);
+        };
+        for a in 0..ProbeOutcomes::KEPT_PER_SITE {
+            remember(a as f32);
+        }
+        assert!(caches.probe_outcome(&site(), &params_with(0.0), &hold).is_some(), "the oldest is still kept");
+        remember(100.0);
+        assert!(caches.probe_outcome(&site(), &params_with(0.0), &hold).is_some(), "read again, it moved ahead of the others");
+        assert!(caches.probe_outcome(&site(), &params_with(1.0), &hold).is_none(), "the least recently read went instead");
     }
 
     #[test]
