@@ -100,29 +100,4 @@ mod tests {
             )
         );
     }
-
-    fn float_range(def: &ToolDef, group: Option<&str>, key: &str) -> (f32, f32) {
-        let specs = match group {
-            None => &def.params[..],
-            Some(g) => match &def.params.iter().find(|p| p.key == g).unwrap().kind {
-                ParamKind::Struct { fields } => fields,
-                other => panic!("{g}: {other:?}"),
-            },
-        };
-        match &specs.iter().find(|p| p.key == key).unwrap().kind {
-            ParamKind::Float { min, max, .. } => (*min, *max),
-            other => panic!("{key}: {other:?}"),
-        }
-    }
-
-    fn builtin(id: &str) -> ToolDef {
-        builtin_variant(id)
-    }
-
-    #[test]
-    fn slider_ranges_in_code_match_the_tool_tomls() {
-        let radial = builtin("builtin.mask.radial");
-        assert_eq!(float_range(&radial, None, "radius_x"), crate::reference::RADIUS_RANGE);
-        assert_eq!(float_range(&radial, None, "radius_y"), crate::reference::RADIUS_RANGE);
-    }
 }

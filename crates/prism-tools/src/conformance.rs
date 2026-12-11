@@ -88,105 +88,6 @@ fn ctx(scale: f32) -> Ctx {
     Ctx::new(scale, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0))
 }
 
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn handles_and_drags(
-    id: &str,
-    ids: &[&str],
-    n: usize,
-    rng: &mut Rng,
-    params: &dyn Fn(&mut Rng, Params) -> Params,
-    positions: &dyn Fn(&mut Rng, &Params) -> Vec<Pt>,
-    handles: fn(&Params, &Ctx) -> Vec<prism_core::tool::Handle>,
-    drag: fn(&mut Params, &Ctx, &str, Pt),
-    exact: &dyn Fn(&Params) -> bool,
-) -> usize {
-    let def = tool(id);
-    let lh = |p: &Params, c: &Ctx| ok(def.callbacks.handles(p, c));
-    let ld = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(def.drag(p, c, id, at));
-    let c = ctx(0.25);
-    let mut inexact = 0;
-    for _ in 0..n {
-        let p = params(rng, def.default_params());
-        let check: &dyn Fn(&dyn std::fmt::Debug, &dyn std::fmt::Debug) -> bool =
-            if exact(&p) { &|a, b| format!("{a:?}") == format!("{b:?}") } else { &close };
-        inexact += usize::from(!exact(&p));
-        let (a, b) = (lh(&p, &c), handles(&p, &c));
-        assert!(check(&a, &b), "{p:?}: handles {a:?} vs {b:?}");
-        for &hid in ids.iter().chain(&["nothing"]) {
-            for at in positions(rng, &p) {
-                let (mut a, mut b) = (p.clone(), p.clone());
-                ld(&mut a, &c, hid, at);
-                drag(&mut b, &c, hid, at);
-                assert!(check(&a, &with_missing_params_at_default(&def, b.clone())), "{p:?}: drag {hid} to {at:?}: {a:?} vs {b:?}");
-            }
-        }
-    }
-    inexact
-}
-
-fn close(a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug) -> bool {
-    close_relative(a, b, 1e-3)
-}
-
-fn close_relative(a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug, rel_tol: f64) -> bool {
-    let split = |s: String| -> Vec<String> {
-        let mut parts = Vec::new();
-        let mut cur = String::new();
-        let mut num = false;
-        for ch in s.chars() {
-            let n = ch.is_ascii_digit() || ch == '.' || ch == '-' || ch == 'e';
-            if n != num && !cur.is_empty() {
-                parts.push(std::mem::take(&mut cur));
-            }
-            num = n;
-            cur.push(ch);
-        }
-        parts.push(cur);
-        parts
-    };
-    let (a, b) = (split(format!("{a:?}")), split(format!("{b:?}")));
-    a.len() == b.len()
-        && a.iter().zip(&b).all(|(x, y)| match (x.parse::<f64>(), y.parse::<f64>()) {
-            (Ok(x), Ok(y)) => (x - y).abs() <= rel_tol * (1.0 + y.abs()),
-            _ => x == y,
-        })
-}
-
-#[test]
-fn radial_handles_and_drag_exact_where_rust_sinf_cosf_round_correctly() {
-    let mut rng = Rng(5);
-    let inexact = handles_and_drags(
-        "builtin.mask.radial",
-        &["center", "width", "height", "rotation", "feather"],
-        3000,
-        &mut rng,
-        &|rng, p| {
-            p.with("center", rng.pt(-0.5, 1.5))
-                .with("radius_x", rng.uniform_or_edge(0.001, 2.0, &[0.001, 2.0, 0.2]))
-                .with("radius_y", rng.uniform_or_edge(0.001, 2.0, &[0.001, 2.0, 0.15]))
-                .with("angle", rng.uniform_or_edge(-180.0, 180.0, &[-180.0, 180.0, 0.0, 90.0, -90.0, 45.0, 30.0]))
-                .with("feather", rng.uniform_or_edge(0.0, 100.0, &[0.0, 100.0, 50.0]))
-        },
-        &|rng, p| {
-            let center: Pt = p.at_as(param_path!("center")).unwrap();
-            vec![
-                rng.pt(-1.0, 3.0),
-                center,
-                Pt::new(center.x + 1e-7, center.y),
-                Pt::new(center.x, center.y - rng.uniform(0.0, 0.5)),
-            ]
-        },
-        rust::radial_handles,
-        rust::radial_drag,
-        &|p| {
-            let a = p.at_as::<f32>(param_path!("angle")).unwrap().to_radians();
-            a.sin() == (a as f64).sin() as f32 && a.cos() == (a as f64).cos() as f32
-        },
-    );
-    println!("radial: {inexact} of 3000 angles compared loosely");
-    assert!(inexact < 3000 / 20, "{inexact} of 3000 angles where Rust's sinf or cosf is off");
-}
-
 #[test]
 fn brush_strokes() {
     let def = tool("builtin.mask.brush");
@@ -782,28 +683,6 @@ fn timings() {
         per_call(2000, || { let _ = std::hint::black_box(rust::white_balance_pick(&wb, &shot, &working, rgb, true)); }),
         per_call(2000, || { std::hint::black_box(pick(&p, &shot, xyz, true)); }),
     );
-
-    let radial = tool("builtin.mask.radial");
-    let p = radial.default_params().with("angle", 30.0f32);
-    let lh = |p: &Params, c: &Ctx| ok(radial.callbacks.handles(p, c));
-    let ld = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(radial.drag(p, c, id, at));
-    show(
-        "radial handles",
-        per_call(20_000, || drop(std::hint::black_box(rust::radial_handles(&p, &c)))),
-        per_call(20_000, || drop(std::hint::black_box(lh(&p, &c)))),
-    );
-    let mut i = 0u32;
-    let mut q = p.clone();
-    let t_rust = per_call(20_000, || {
-        i += 1;
-        rust::radial_drag(&mut q, &c, "width", Pt::new(0.5 + (i % 100) as f32 * 0.002, 0.4));
-    });
-    let mut q = p.clone();
-    let t_lua = per_call(20_000, || {
-        i += 1;
-        ld(&mut q, &c, "width", Pt::new(0.5 + (i % 100) as f32 * 0.002, 0.4));
-    });
-    show("radial drag", t_rust, t_lua);
 
     let brush = tool("builtin.mask.brush");
     let stroke = |p: &mut Params, c: &Ctx, ev: StrokeEvent| ok(brush.callbacks.stroke(p, c, ev));

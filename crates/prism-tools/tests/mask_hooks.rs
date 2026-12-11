@@ -96,3 +96,91 @@ fn dragging_a_linear_gradients_handle_puts_it_where_it_is_dropped_and_move_carri
         assert_eq!(dragged(&def, &p, "nothing", to), p, "an unknown handle moves nothing");
     }
 }
+
+fn manifest_range(def: &ToolDef, key: &str) -> (f32, f32) {
+    match def.params.iter().find(|p| p.key == key).map(|p| &p.kind) {
+        Some(prism_core::params::ParamKind::Float { min, max, .. }) => (*min, *max),
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+fn unit_from(c: Pt, to: Pt) -> Pt {
+    let d = to.dist(c);
+    Pt::new((to.x - c.x) / d, (to.y - c.y) / d)
+}
+
+fn along(c: Pt, unit: Pt, by: f32) -> Pt {
+    Pt::new(c.x + unit.x * by, c.y + unit.y * by)
+}
+
+fn radial_params(def: &ToolDef, rng: &mut Rng) -> Params {
+    def.default_params()
+        .with("center", rng.pt(-0.5, 1.5))
+        .with("radius_x", rng.uniform_or_edge(0.01, 2.0, &[2.0, 0.2]))
+        .with("radius_y", rng.uniform_or_edge(0.01, 2.0, &[2.0, 0.15]))
+        .with("angle", rng.uniform_or_edge(-180.0, 180.0, &[-180.0, 180.0, 0.0, 90.0, -90.0, 45.0, 30.0]))
+        .with("feather", rng.uniform_or_edge(0.0, 100.0, &[0.0, 100.0, 50.0]))
+}
+
+fn float(p: &Params, key: &str) -> f32 {
+    p.at_as(&prism_core::ParamPath::key(key)).unwrap_or_else(|| panic!("{key} is a float"))
+}
+
+#[track_caller]
+fn assert_close(a: f32, b: f32, what: &str) {
+    assert!((a - b).abs() <= 1e-4 * (1.0 + b.abs()), "{what}: {a} vs {b}");
+}
+
+#[test]
+fn a_radial_gradients_handles_lie_on_its_axes_at_its_radii() {
+    let def = mask_tool("builtin.mask.radial");
+    let mut rng = Rng(6);
+    for _ in 0..500 {
+        let p = radial_params(&def, &mut rng);
+        let (c, rx, ry, angle, feather) = (point(&p, "center"), float(&p, "radius_x"), float(&p, "radius_y"), float(&p, "angle"), float(&p, "feather"));
+        let centre = handle(&def, &p, "center");
+        assert_eq!((centre.at, centre.shape), (c, HandleShape::Ellipse { rx, ry, angle }), "the centre handle draws the ellipse");
+        let (width, height) = (handle(&def, &p, "width").at, handle(&def, &p, "height").at);
+        assert_close(width.dist(c), rx, "the width handle sits on the x radius");
+        assert_close(height.dist(c), ry, "the height handle sits on the y radius");
+        let (along_x, along_y) = (unit_from(c, width), unit_from(c, height));
+        assert_close(along_x.x * along_y.x + along_x.y * along_y.y, 0.0, "the axes are perpendicular");
+        let rotation = handle(&def, &p, "rotation").at;
+        assert!(rotation.dist(c) > ry, "the rotation handle sits beyond the ellipse");
+        assert_near(unit_from(c, rotation), Pt::new(-along_y.x, -along_y.y), "the rotation handle sits opposite the height handle");
+        let feathered = handle(&def, &p, "feather").at;
+        assert_near(feathered, along(c, Pt::new(-along_x.x, -along_x.y), rx * (1.0 - feather / 100.0)), "the feather handle marks where the fade starts");
+    }
+}
+
+#[test]
+fn dragging_a_radial_gradients_handle_sets_the_value_whose_handle_lands_under_the_finger() {
+    let def = mask_tool("builtin.mask.radial");
+    let (radius_min, radius_max) = manifest_range(&def, "radius_x");
+    assert_eq!(manifest_range(&def, "radius_y"), (radius_min, radius_max));
+    let mut rng = Rng(7);
+    for _ in 0..500 {
+        let p = radial_params(&def, &mut rng);
+        let c = point(&p, "center");
+        let to = rng.pt(-1.0, 2.0);
+        assert_eq!(point(&dragged(&def, &p, "center", to), "center"), to);
+        for (id, key) in [("width", "radius_x"), ("height", "radius_y")] {
+            let axis = unit_from(c, handle(&def, &p, id).at);
+            let wanted = rng.uniform(0.0, 3.0);
+            let q = dragged(&def, &p, id, along(c, axis, wanted));
+            assert_close(float(&q, key), wanted.clamp(radius_min, radius_max), id);
+        }
+        let toward = rng.pt(-1.0, 2.0);
+        if toward.dist(c) > 1e-3 {
+            let q = dragged(&def, &p, "rotation", toward);
+            assert_near(unit_from(c, handle(&def, &q, "rotation").at), unit_from(c, toward), "the rotation handle turns toward the finger");
+        }
+        const FEATHER_PERCENT_TOL: f32 = 0.01;
+        let width = handle(&def, &p, "width").at;
+        let on_the_ellipse = float(&dragged(&def, &p, "feather", width), "feather");
+        assert!(on_the_ellipse.abs() <= FEATHER_PERCENT_TOL, "on the ellipse nothing is faded in: {on_the_ellipse}");
+        let at_the_centre = float(&dragged(&def, &p, "feather", c), "feather");
+        assert!((at_the_centre - 100.0).abs() <= FEATHER_PERCENT_TOL, "at the centre it all fades: {at_the_centre}");
+        assert_eq!(dragged(&def, &p, "nothing", to), p, "an unknown handle moves nothing");
+    }
+}

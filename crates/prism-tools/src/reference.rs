@@ -1,8 +1,7 @@
 use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
-use prism_core::geom::{Pt, rotate};
 use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::tool::{
-    Ctx, Handle, HandleShape, MigrateFn, Phase, StrokeEvent, ToolDef,
+    Ctx, MigrateFn, Phase, StrokeEvent, ToolDef,
 };
 use prism_core::{ParamPath, Params};
 use std::sync::Arc;
@@ -261,91 +260,6 @@ fn color_grading_v1_to_v2(p: &mut Params) {
             wheel.hue = hue_for_tint_angle(wheel.hue);
             p.set(key, wheel);
         }
-    }
-}
-
-pub(crate) fn point_handle(id: &str, at: Pt) -> Handle {
-    Handle {
-        id: id.into(),
-        shape: HandleShape::Point,
-        at,
-    }
-}
-
-const ROTATION_HANDLE_GAP_ABOVE_ELLIPSE_TOP_PT: f32 = 0.04;
-pub(crate) const RADIUS_RANGE: (f32, f32) = (0.001, 2.0);
-
-pub(crate) struct Ellipse {
-    center: Pt,
-    rx: f32,
-    ry: f32,
-    angle: f32,
-    feather_share_of_radius: f32,
-}
-
-impl Ellipse {
-    fn from_params(p: &Params) -> Self {
-        let f = |k: &ParamPath| p.at_as::<f32>(k).unwrap_or(0.0);
-        Self {
-            center: p.at_as(param_path!("center")).unwrap_or_default(),
-            rx: f(param_path!("radius_x")),
-            ry: f(param_path!("radius_y")),
-            angle: f(param_path!("angle")),
-            feather_share_of_radius: f(param_path!("feather")) / 100.0,
-        }
-    }
-
-    fn to_frame(&self, local: Pt) -> Pt {
-        let p = Pt::new(self.center.x + local.x, self.center.y + local.y);
-        rotate(p, self.angle, self.center)
-    }
-
-    fn to_local(&self, pos: Pt) -> Pt {
-        let p = rotate(pos, -self.angle, self.center);
-        Pt::new(p.x - self.center.x, p.y - self.center.y)
-    }
-}
-
-pub(crate) fn radial_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
-    let e = Ellipse::from_params(p);
-    vec![
-        Handle {
-            id: "center".into(),
-            shape: HandleShape::Ellipse {
-                rx: e.rx,
-                ry: e.ry,
-                angle: e.angle,
-            },
-            at: e.center,
-        },
-        point_handle("width", e.to_frame(Pt::new(e.rx, 0.0))),
-        point_handle("height", e.to_frame(Pt::new(0.0, e.ry))),
-        point_handle("rotation", e.to_frame(Pt::new(0.0, -e.ry - ROTATION_HANDLE_GAP_ABOVE_ELLIPSE_TOP_PT))),
-        point_handle(
-            "feather",
-            e.to_frame(Pt::new(-e.rx * (1.0 - e.feather_share_of_radius), 0.0)),
-        ),
-    ]
-}
-
-pub(crate) fn radial_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
-    let e = Ellipse::from_params(p);
-    let local = e.to_local(pos);
-    let radius = |v: f32| v.abs().clamp(RADIUS_RANGE.0, RADIUS_RANGE.1);
-    match id {
-        "center" => p.set("center", pos),
-        "width" => p.set("radius_x", radius(local.x)),
-        "height" => p.set("radius_y", radius(local.y)),
-        "rotation" if pos.dist(e.center) > 1e-6 => {
-            let d = Pt::new(pos.x - e.center.x, pos.y - e.center.y);
-            let angle_deg = d.x.atan2(-d.y).to_degrees();
-            p.set("angle", angle_deg);
-        }
-        "feather" => {
-            let r = (local.x / e.rx).hypot(local.y / e.ry);
-            p.set("feather", (100.0 * (1.0 - r)).clamp(0.0, 100.0));
-        }
-        _ => {}
     }
 }
 
