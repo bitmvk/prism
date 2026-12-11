@@ -1883,8 +1883,11 @@ impl<'a> Exec<'a> {
             SourcePixels::Mosaic(_) => (wgpu::TextureFormat::R32Float, "mosaic"),
         };
         let img = Img::upload(self.gpu(), region.size(), format, &rgba_texels_with_mosaic_in_r, label);
-        let bytes = img_bytes(&img);
-        (*self.eng.caches.put(key, img, bytes, &self.ctx.hold)).clone()
+        if self.switches.caching {
+            let bytes = img_bytes(&img);
+            self.eng.caches.put(key, img.clone(), bytes, &self.ctx.hold);
+        }
+        img
     }
 
     fn base(&mut self, reqs_base: Region, sreg: Region, scale: f32) -> Result<Frm> {
@@ -2375,7 +2378,7 @@ impl<'a> Exec<'a> {
         let bytes = img_bytes(&f.img);
         self.eng
             .caches
-            .keep_for_later_renders(key, (f.img.clone(), f.frame.pt, f.origin), bytes);
+            .put(key, (f.img.clone(), f.frame.pt, f.origin), bytes, &self.ctx.hold);
     }
 
     fn stack(

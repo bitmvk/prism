@@ -597,6 +597,10 @@ fn within_one_render_nothing_is_built_twice_however_small_the_budget() {
         (1, 3, 2),
         "one range input, three range masks and two blobs, each built once: {d:?}"
     );
+    assert!(
+        d.upload_bytes <= d.upload_share,
+        "tile uploads are not pinned for the render, so the uploads share holds: {d:?}"
+    );
 }
 
 #[test]

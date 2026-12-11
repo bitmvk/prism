@@ -147,15 +147,23 @@ pub(crate) enum ProxyContentKey {}
 pub(crate) enum ProxyKey {}
 pub(crate) enum AnalysisBaseKey {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadAgain {
+    ByLaterStepsOfTheRender,
+    OnlyByLaterRenders,
+}
+
 pub(crate) trait Cached: Sized {
     type Value: Send + Sync + 'static;
+    const READ_AGAIN: ReadAgain;
     fn lru(caches: &Caches) -> &Mutex<Lru<Key<Self>, Self::Value>>;
 }
 
 macro_rules! cached {
-    ($kind:ty => $value:ty, $field:ident) => {
+    ($kind:ty => $value:ty, $field:ident, $read_again:ident) => {
         impl Cached for $kind {
             type Value = $value;
+            const READ_AGAIN: ReadAgain = ReadAgain::$read_again;
             fn lru(caches: &Caches) -> &Mutex<Lru<Key<Self>, $value>> {
                 &caches.$field
             }
@@ -163,15 +171,15 @@ macro_rules! cached {
     };
 }
 
-cached!(FrameKey => CachedFrame, frames);
-cached!(MaskLayerKey => LayerRaster, mask_layers);
-cached!(RangeInputKey => RangeInput, range_inputs);
-cached!(RangeMaskKey => Img, range_masks);
-cached!(ProbeInputKey => CpuImage, probe_inputs);
-cached!(ProbeStatKey => ProbeValue, probe_stats);
-cached!(LayoutKey => Layout, layouts);
-cached!(UniformsKey => Uniforms, uniforms);
-cached!(UploadKey => Img, uploads);
+cached!(FrameKey => CachedFrame, frames, OnlyByLaterRenders);
+cached!(MaskLayerKey => LayerRaster, mask_layers, OnlyByLaterRenders);
+cached!(UploadKey => Img, uploads, OnlyByLaterRenders);
+cached!(RangeInputKey => RangeInput, range_inputs, ByLaterStepsOfTheRender);
+cached!(RangeMaskKey => Img, range_masks, ByLaterStepsOfTheRender);
+cached!(ProbeInputKey => CpuImage, probe_inputs, ByLaterStepsOfTheRender);
+cached!(ProbeStatKey => ProbeValue, probe_stats, ByLaterStepsOfTheRender);
+cached!(LayoutKey => Layout, layouts, ByLaterStepsOfTheRender);
+cached!(UniformsKey => Uniforms, uniforms, ByLaterStepsOfTheRender);
 
 pub(crate) struct ProxyEntry {
     pub(crate) key: Key<ProxyKey>,
@@ -342,6 +350,13 @@ impl<'c> Hold<'c> {
         self.held.lock_ok().push(value.clone());
         value
     }
+
+    fn keep_if_read_again<K: Cached>(&self, value: Arc<K::Value>) -> Arc<K::Value> {
+        match K::READ_AGAIN {
+            ReadAgain::ByLaterStepsOfTheRender => self.keep(value),
+            ReadAgain::OnlyByLaterRenders => value,
+        }
+    }
 }
 
 impl Drop for Hold<'_> {
@@ -449,17 +464,13 @@ impl Caches {
 
     pub(crate) fn get<K: Cached>(&self, key: &Key<K>, hold: &Hold) -> Option<Arc<K::Value>> {
         let hit = K::lru(self).lock_ok().get(key)?;
-        Some(hold.keep(hit))
+        Some(hold.keep_if_read_again::<K>(hit))
     }
 
     pub(crate) fn put<K: Cached>(&self, key: Key<K>, value: K::Value, bytes: u64, hold: &Hold) -> Arc<K::Value> {
-        let value = hold.keep(Arc::new(value));
+        let value = hold.keep_if_read_again::<K>(Arc::new(value));
         K::lru(self).lock_ok().put(key, value.clone(), bytes);
         value
-    }
-
-    pub(crate) fn keep_for_later_renders<K: Cached>(&self, key: Key<K>, value: K::Value, bytes: u64) {
-        K::lru(self).lock_ok().put(key, Arc::new(value), bytes);
     }
 
     pub(crate) fn get_or_build<K: Cached, E>(
@@ -569,6 +580,21 @@ mod tests {
         assert!(at_phone(Store::RangeMasks) >= 128 * MIB);
         assert!(at_phone(Store::Proxies) >= 64 * MIB);
         assert_eq!(PHONE_CACHE_TOTAL, 576 * MIB);
+    }
+
+    #[test]
+    fn an_entry_only_its_tile_reads_is_not_pinned_by_the_render() {
+        let Ok(gpu) = crate::gpu::GpuContext::headless() else {
+            return;
+        };
+        let caches = Caches::new(0);
+        let key = || Key::<UploadKey>::new("s".into(), 1);
+        let hold = Hold::new(&caches);
+        let upload = Img::new(&gpu, crate::geom::Size::new(4, 4), wgpu::TextureFormat::R32Float, "upload");
+        drop(caches.put(key(), upload, 1 << 20, &hold));
+        assert!(hold.held.lock_ok().is_empty(), "the render's hold does not keep it");
+        caches.trim();
+        assert!(!caches.uploads.lock_ok().contains(&key()), "trimmed while the render still runs, once its tile let go");
     }
 
     #[test]

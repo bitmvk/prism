@@ -769,3 +769,19 @@ fn proxy_peak_bytes_50mp() {
         eng.debug_stats().proxy_builds
     );
 }
+
+#[test]
+fn a_proxy_build_and_an_export_over_many_tiles_keep_uploads_within_their_share() {
+    let eng = engine();
+    eng.set_max_tile(128);
+    eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL / 128);
+    let rec = tiling_record(&eng, "uploads-per-tile");
+    let (_, preview) = eng.render(&rec, &Render::preview(RenderRequest::full(0.75)), Encoded).unwrap();
+    let d = eng.debug_stats();
+    assert_eq!(d.proxy_builds, 1, "the preview developed a proxy");
+    assert!(d.upload_bytes <= d.upload_share, "proxy build: {} > {}", d.upload_bytes, d.upload_share);
+    let (_, export) = eng.render(&rec, &Render::export(RenderRequest::full(1.0)), Rgb16).unwrap();
+    assert!(preview.tiles > 1 && export.tiles > 3, "both span many tiles: {preview:?} {export:?}");
+    let d = eng.debug_stats();
+    assert!(d.upload_bytes <= d.upload_share, "export: {} > {}", d.upload_bytes, d.upload_share);
+}
