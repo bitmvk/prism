@@ -322,19 +322,26 @@ fn skip_long_bracket(cursor: &mut Cursor, level: usize, lines: Option<&mut Vec<u
     cursor.advance_by(closing.chars().count());
 }
 
-const LUAU_MODE_DIRECTIVE: &str = "--!";
+const LUAU_DIRECTIVE_OPENING: &str = "--!";
+
+fn luau_directive_length(cursor: &Cursor) -> Option<usize> {
+    if !cursor.starts_with(LUAU_DIRECTIVE_OPENING) {
+        return None;
+    }
+    let opening = LUAU_DIRECTIVE_OPENING.chars().count();
+    let word = (opening..).take_while(|&i| cursor.peek(i).is_some_and(|c| c.is_ascii_alphabetic())).count();
+    let ends_the_token = cursor.peek(opening + word).is_none_or(char::is_whitespace);
+    (word > 0 && ends_the_token).then_some(opening + word)
+}
 
 fn dash_comment_lines(source: &str) -> Vec<usize> {
     let chars: Vec<char> = source.chars().collect();
     let mut cursor = Cursor { chars: &chars, at: 0, line: 1 };
     let mut lines = Vec::new();
-    if cursor.starts_with(LUAU_MODE_DIRECTIVE) {
-        while cursor.peek(0).is_some_and(|c| c != '\n') {
-            cursor.advance();
-        }
-    }
     while let Some(c) = cursor.peek(0) {
-        if cursor.starts_with("--") {
+        if let Some(directive) = luau_directive_length(&cursor) {
+            cursor.advance_by(directive);
+        } else if cursor.starts_with("--") {
             lines.push(cursor.line);
             match long_bracket_level(&cursor, 2) {
                 Some(level) => {
@@ -349,13 +356,50 @@ fn dash_comment_lines(source: &str) -> Vec<usize> {
             }
         } else if let Some(level) = long_bracket_level(&cursor, 0) {
             skip_long_bracket(&mut cursor, level, None);
-        } else if c == '"' || c == '\'' || c == '`' {
+        } else if c == '`' {
+            skip_interpolated_string(&mut cursor);
+        } else if c == '"' || c == '\'' {
             skip_string(&mut cursor, &c.to_string(), Escapes::Honoured, &mut Vec::new());
         } else {
             cursor.advance();
         }
     }
     lines
+}
+
+fn skip_interpolated_string(cursor: &mut Cursor) {
+    cursor.advance();
+    while let Some(c) = cursor.advance() {
+        match c {
+            '\\' => {
+                cursor.advance();
+            }
+            '`' => return,
+            '{' => skip_interpolation(cursor),
+            _ => {}
+        }
+    }
+}
+
+fn skip_interpolation(cursor: &mut Cursor) {
+    let mut depth = 1;
+    while let Some(c) = cursor.peek(0) {
+        match c {
+            '`' => skip_interpolated_string(cursor),
+            '"' | '\'' => skip_string(cursor, &c.to_string(), Escapes::Honoured, &mut Vec::new()),
+            _ => {
+                cursor.advance();
+                depth += match c {
+                    '{' => 1,
+                    '}' => -1,
+                    _ => 0,
+                };
+                if depth == 0 {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 fn xml_comment_lines(source: &str) -> Vec<usize> {
@@ -420,6 +464,18 @@ mod tests {
     fn luau_dashes_outside_strings_are_comments_and_long_ones_cover_every_line() {
         let source = "--!strict\nlocal a = 1 -- c\nlocal s = \"--x\" .. '--y' .. `--{z}`\nlocal l = [==[\n-- kept\n]==]\n--[[ one\ntwo ]] b()\nlocal n = 2 - -1\n";
         assert_eq!(comment_lines(source, Syntax::Luau), vec![2, 7, 8], "the first line's mode directive is not a comment");
+    }
+
+    #[test]
+    fn only_a_luau_directive_token_is_exempt_and_the_rest_of_its_line_is_checked() {
+        let source = "--!strict\n--!native -- c\nlocal a = 1 --!strict\n--! strict\n--!strict-ish\nlocal b = 2 --!optimize x\n";
+        assert_eq!(comment_lines(source, Syntax::Luau), vec![2, 4, 5]);
+    }
+
+    #[test]
+    fn a_backtick_inside_an_interpolation_does_not_end_the_string() {
+        let source = "local s = `a {f(`--{b}`, { k = \"}\" })} --c`\nlocal t = 1 -- d\n";
+        assert_eq!(comment_lines(source, Syntax::Luau), vec![2]);
     }
 
     #[test]
