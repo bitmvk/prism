@@ -185,7 +185,7 @@ fn normalize_include_from_package_root(path: &str) -> Result<String, PackageErro
 
 pub const MAX_SHADER_BYTES: usize = 256 << 10;
 
-fn expand_wgsl(
+pub(crate) fn expand_wgsl(
     name: &str,
     text: &dyn Fn(&str) -> Result<String, PackageError>,
 ) -> Result<String, PackageError> {
