@@ -478,3 +478,45 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
         assert!(worst < DRIVER_TOL, "{name}: read in {TILE} px tiles it differs from the whole by {worst}");
     }
 }
+
+#[test]
+fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_still_matches() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const SMALL_TILE: u32 = 32;
+    const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+    let eng = engine();
+    eng.set_max_tile(SMALL_TILE);
+    let mut rec = pattern_record(&eng, "turn-classes");
+    push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -30.0f32));
+    let full = || Render::final_render(RenderRequest::full(RenderScale::SOURCE));
+    let (alone, _) = eng.render(&rec, &full(), Encoded).unwrap();
+    let (started, interactive_ran, background_saw_it) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+    let wait_for_an_interactive_render = || {
+        if !started.swap(true, Ordering::SeqCst) {
+            let since = std::time::Instant::now();
+            while eng.interactive_renders_waiting() == 0 {
+                assert!(since.elapsed() < WAIT_LIMIT, "the interactive render never asked for the turn");
+                std::thread::yield_now();
+            }
+        }
+        if interactive_ran.load(Ordering::SeqCst) {
+            background_saw_it.store(true, Ordering::SeqCst);
+        }
+        false
+    };
+    let note_interactive_ran = || {
+        interactive_ran.store(true, Ordering::SeqCst);
+        false
+    };
+    let (background, stats) = std::thread::scope(|scope| {
+        let background = scope.spawn(|| eng.render(&rec, &full().cancel_when(&wait_for_an_interactive_render), Encoded).unwrap());
+        while !started.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)).cancel_when(&note_interactive_ran), Encoded).unwrap();
+        background.join().unwrap()
+    });
+    assert!(stats.tiles > 4, "the background render is tiled: {stats:?}");
+    assert!(background_saw_it.load(Ordering::SeqCst), "the interactive render finished while the background one still had tiles to do");
+    assert_eq!(background.data, alone.data, "giving the turn away between tiles leaves the result unchanged");
+}

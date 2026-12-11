@@ -14,13 +14,22 @@ use crate::cache::{Key, ProxyContentKey, WorkingInputs};
 use crate::exec::proxy_content_key;
 use crate::resolve::Resolved;
 use std::sync::{Arc, OnceLock};
-use crate::lock::Leaf;
+use crate::lock::{Leaf, TurnClass};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Purpose {
     Preview { live: Option<InstanceId> },
     Final,
     Export,
+}
+
+impl Purpose {
+    pub(crate) fn turn_class(self) -> TurnClass {
+        match self {
+            Purpose::Preview { .. } => TurnClass::Interactive,
+            Purpose::Final | Purpose::Export => TurnClass::Background,
+        }
+    }
 }
 
 pub type Cancel<'a> = &'a (dyn Fn() -> bool + Sync);
@@ -31,6 +40,7 @@ pub(crate) struct RenderCtx<'a> {
     pub(crate) tool_data: ToolData,
     pub(crate) cancel: Option<Cancel<'a>>,
     sources: Leaf<Vec<Arc<SourceInputs>>>,
+    class: TurnClass,
     turn: std::cell::OnceCell<crate::lock::TurnGuard>,
 }
 
@@ -48,19 +58,26 @@ impl SourceInputs {
 }
 
 impl<'a> RenderCtx<'a> {
-    pub(crate) fn new(eng: &'a Engine, cancel: Option<Cancel<'a>>) -> Self {
+    pub(crate) fn new(eng: &'a Engine, class: TurnClass, cancel: Option<Cancel<'a>>) -> Self {
         Self {
             eng,
             hold: Hold::new(&eng.caches),
             tool_data: eng.tool_data(),
             cancel,
             sources: Leaf::new(Vec::new()),
+            class,
             turn: std::cell::OnceCell::new(),
         }
     }
 
     pub(crate) fn take_the_render_turn(&self) {
-        self.turn.get_or_init(|| self.eng.turn.take());
+        self.turn.get_or_init(|| self.eng.turn.take(self.class));
+    }
+
+    pub(crate) fn let_waiting_interactive_renders_go_first(&self) {
+        if let Some(turn) = self.turn.get() {
+            turn.let_waiting_interactive_renders_go_first();
+        }
     }
 
     pub(crate) fn inputs_of(&self, src: &Arc<SourceImage>, res: &Resolved) -> Arc<SourceInputs> {
@@ -80,7 +97,7 @@ impl<'a> RenderCtx<'a> {
     }
 
     pub(crate) fn final_render(eng: &'a Engine) -> Self {
-        Self::new(eng, None)
+        Self::new(eng, TurnClass::Background, None)
     }
 
     pub(crate) fn is_stale(&self) -> bool {
@@ -444,7 +461,7 @@ impl Engine {
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
         let res = self.resolve(rec);
-        let ctx = RenderCtx::new(self, render.cancel);
+        let ctx = RenderCtx::new(self, render.purpose.turn_class(), render.cancel);
         ctx.run(&res, src, view, stop, Switches::of(render.purpose), |ex| {
             let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
             let output = into.collect(Run {

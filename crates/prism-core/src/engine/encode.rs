@@ -52,18 +52,11 @@ impl Engine {
         out: Region,
         mut sink: impl FnMut(&mut Recording, &FramePixels, Region, &Hold) -> Result<()>,
     ) -> Result<RenderStats> {
-        for tile in ex.tiles(out)? {
-            let rect = tile.region.intersect(out);
-            if rect.is_empty() {
-                continue;
-            }
-            let frame_px = ex.run_tile(tile)?;
+        ex.each_tile(out, |ex, frame_px, rect| {
             ex.pass.stats.tiles += 1;
             let ctx = ex.ctx;
-            sink(&mut ex.work, &frame_px, rect, &ctx.hold)?;
-            drop(frame_px);
-            ex.submit();
-        }
+            sink(&mut ex.work, frame_px, rect, &ctx.hold)
+        })?;
         self.gpu.wait()?;
         Ok(ex.pass.stats)
     }

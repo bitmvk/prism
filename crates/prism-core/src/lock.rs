@@ -55,30 +55,92 @@ impl<T: ?Sized> DerefMut for LeafGuard<'_, T> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TurnClass {
+    Interactive,
+    Background,
+}
+
+#[derive(Debug, Default)]
+struct TurnState {
+    taken: bool,
+    interactive_waiting: usize,
+}
+
+impl TurnState {
+    fn free_for(&self, class: TurnClass) -> bool {
+        !self.taken && (class == TurnClass::Interactive || self.interactive_waiting == 0)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct RenderTurn {
-    taken: Mutex<bool>,
+    state: Mutex<TurnState>,
     given_back: Condvar,
 }
 
 pub struct TurnGuard {
     held: Option<Arc<RenderTurn>>,
+    class: TurnClass,
+    not_send: std::marker::PhantomData<*const ()>,
 }
 
 impl RenderTurn {
-    pub(crate) fn take(self: &Arc<Self>) -> TurnGuard {
+    pub(crate) fn take(self: &Arc<Self>, class: TurnClass) -> TurnGuard {
         assert_no_leaf_held("the render turn");
         let already_this_threads = TURNS_HELD.with(Cell::get) > 0;
         TURNS_HELD.with(|n| n.set(n.get() + 1));
+        let guard = |held| TurnGuard { held, class, not_send: std::marker::PhantomData };
         if already_this_threads {
-            return TurnGuard { held: None };
+            return guard(None);
         }
-        let mut taken = self.taken.lock().unwrap_or_else(PoisonError::into_inner);
-        while *taken {
-            taken = self.given_back.wait(taken).unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock_state();
+        if class == TurnClass::Interactive {
+            state.interactive_waiting += 1;
         }
-        *taken = true;
-        TurnGuard { held: Some(self.clone()) }
+        state = self.wait_until_free_for(state, class);
+        if class == TurnClass::Interactive {
+            state.interactive_waiting -= 1;
+        }
+        state.taken = true;
+        guard(Some(self.clone()))
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn interactive_waiting(&self) -> usize {
+        self.lock_state().interactive_waiting
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, TurnState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait_until_free_for<'a>(&self, mut state: MutexGuard<'a, TurnState>, class: TurnClass) -> MutexGuard<'a, TurnState> {
+        while !state.free_for(class) {
+            state = self.given_back.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+
+    fn give_back(&self, mut state: MutexGuard<'_, TurnState>) {
+        state.taken = false;
+        drop(state);
+        self.given_back.notify_all();
+    }
+}
+
+impl TurnGuard {
+    pub(crate) fn let_waiting_interactive_renders_go_first(&self) {
+        let Some(turn) = self.held.as_ref().filter(|_| self.class == TurnClass::Background) else {
+            return;
+        };
+        let state = turn.lock_state();
+        if state.interactive_waiting == 0 {
+            return;
+        }
+        turn.give_back(state);
+        let mut state = turn.wait_until_free_for(turn.lock_state(), TurnClass::Background);
+        state.taken = true;
     }
 }
 
@@ -86,8 +148,7 @@ impl Drop for TurnGuard {
     fn drop(&mut self) {
         TURNS_HELD.with(|n| n.set(n.get() - 1));
         if let Some(turn) = &self.held {
-            *turn.taken.lock().unwrap_or_else(PoisonError::into_inner) = false;
-            turn.given_back.notify_one();
+            turn.give_back(turn.lock_state());
         }
     }
 }
@@ -120,7 +181,7 @@ mod tests {
     #[test]
     fn a_thread_takes_the_render_turn_again_without_waiting_for_itself() {
         let turn = Arc::new(RenderTurn::default());
-        let _outer = turn.take();
-        let _inner = turn.take();
+        let _outer = turn.take(TurnClass::Background);
+        let _inner = turn.take(TurnClass::Interactive);
     }
 }

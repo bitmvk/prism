@@ -56,7 +56,12 @@ impl Engine {
 
     #[cfg(feature = "test-util")]
     pub fn hold_renders(&self) -> crate::lock::TurnGuard {
-        self.turn.take()
+        self.turn.take(crate::lock::TurnClass::Interactive)
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn interactive_renders_waiting(&self) -> usize {
+        self.turn.interactive_waiting()
     }
 
     #[cfg(feature = "test-util")]

@@ -67,7 +67,7 @@ impl<'a> Exec<'a> {
         Engine::out_region(self.pass.out_frame(), self.pass.long_edge, ReadView::whole(self.pass.scale))
     }
 
-    pub(super) fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>) -> Result<()> {
+    pub(crate) fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>) -> Result<()> {
         for tile in self.tiles(out)? {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {
@@ -77,6 +77,7 @@ impl<'a> Exec<'a> {
             sink(self, &frame_px, rect)?;
             drop(frame_px);
             self.submit();
+            self.ctx.let_waiting_interactive_renders_go_first();
         }
         Ok(())
     }

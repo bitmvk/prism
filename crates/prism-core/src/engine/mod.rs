@@ -435,7 +435,7 @@ mod tests {
         let res = eng.resolve(&rec);
 
         eng.set_tool_data(0.25f32);
-        let preview = || RenderCtx::new(&eng, None);
+        let preview = || RenderCtx::new(&eng, crate::lock::TurnClass::Interactive, None);
         let switches = || Switches::of(Purpose::Preview { live: None });
         let at = |scale: f32| ReadView::whole(ReadScale::from_policy(scale));
         let (stale_proxy_ctx, stale_direct_ctx) = (preview(), preview());

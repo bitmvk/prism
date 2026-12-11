@@ -98,6 +98,16 @@ fn bake_runs_the_model_at_its_input_size_and_stores_a_u8_mask() {
 }
 
 #[test]
+fn a_cancelled_bake_stops_while_reading_its_input_and_runs_no_model() {
+    let (eng, mut rec, runner) = setup("ai-cancelled");
+    let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let e = eng.bake(&rec, src, cancelled).unwrap_err();
+    assert!(matches!(e, prism_core::EngineError::Abandoned), "{e}");
+    assert!(runner.0.lock().unwrap().is_empty(), "the model never ran");
+}
+
+#[test]
 fn bake_fails_without_a_model_or_a_runner() {
     let (eng, mut rec, _) = setup("ai-no-model");
     let (_, src) = add_subject(&eng, &mut rec, false, |p| {

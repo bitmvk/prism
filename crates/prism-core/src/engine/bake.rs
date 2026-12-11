@@ -37,9 +37,10 @@ impl Engine {
         drop(src);
         const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
         let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
+        let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
         let (stopped, ctx) = loop {
             let src = self.source(rec)?;
-            let render = RenderCtx::final_render(self);
+            let render = RenderCtx::new(self, crate::lock::TurnClass::Background, Some(&cancelled));
             let view = ReadView::whole(RenderScale::new(scale).reading_opened());
             let (stopped, ctx) = render.run(&res, src, view, Some(stop), Switches::of(Purpose::Final), |ex| {
                 let stopped = ex.read_whole()?;
