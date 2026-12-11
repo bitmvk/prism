@@ -1,5 +1,6 @@
 use prism_core::render::{Render, Working};
-use crate::masks::{self, Mapping, OverlayImage, full};
+use crate::gpu_image::GpuImage;
+use crate::masks::{self, Mapping, full};
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, Quality, StageLayout, State, ToastKind, current_value,
     guard, history, input_record, panel_view, set_param_value, widgets,
@@ -32,7 +33,7 @@ pub(crate) enum Pick {
 pub(crate) struct Eyedropper {
     armed: Option<Armed>,
     req: Latest<(Job, Result<[f32; 3], String>)>,
-    preview_req: Latest<(PreviewJob, Result<OverlayImage, String>)>,
+    preview_req: Latest<(PreviewJob, Result<GpuImage, String>)>,
     last_preview_start_clock: Option<f64>,
     #[cfg(test)]
     pub(crate) previews: usize,

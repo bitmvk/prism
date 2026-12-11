@@ -1,4 +1,5 @@
-use prism_core::render::{Coverage, Render};
+use prism_core::render::{Coverage, MaskOverlay, Render};
+use crate::gpu_image::GpuImage;
 use crate::{
     Ctl, HEADER_H, PANEL_HEADER_H, RUNE_TOUCH_SLOP_PT, PREVIEW_LONG_EDGE,
     PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Field,
@@ -23,7 +24,7 @@ use prism_core::tool::{
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
 use rune::{
-    Color, Drag, Edge, El, HasPopup, Latest, Live, Phase, Pixels, ScrollSpec, Shape, Transition,
+    Color, Drag, Edge, El, HasPopup, Latest, Live, Phase, ScrollSpec, Shape, Transition,
     Tx, Waker, col, el, row, text,
 };
 use rune_kit::Kit;
@@ -90,19 +91,19 @@ const STROKE_POINT_GAP_PT: f32 = 1.0;
 const FULL_PRESSURE: f32 = 1.0;
 const STROKE_CANCEL_SECS: f64 = 0.3;
 const STROKE_SHOW_SLOP_PT: f32 = 4.0;
-const PIN_RENDER_LONG_EDGE_PX: f32 = QUICK_LONG_EDGE;
+const PIN_CENTROID_LONG_EDGE_PX: f32 = 128.0;
 
 pub(crate) struct Masks {
     view: Option<View>,
     overlay_req: Latest<Result<OverlayOut, String>>,
     epoch: Arc<AtomicU64>,
-    overlay_px: Pixels,
+    overlay: GpuImage,
     shown: Option<OverlayKey>,
     requested: Option<(OverlayKey, u64)>,
     failed: Option<OverlayKey>,
     content: std::cell::Cell<Option<(u64, InstanceId, u64)>>,
     preview: Option<PreviewShown>,
-    preview_px: Pixels,
+    preview_overlay: GpuImage,
     cursor: Live<[f32; 2]>,
     confirm: Option<Confirm>,
     pins: HashMap<InstanceId, Pin>,
@@ -155,13 +156,13 @@ impl Default for Masks {
             view: None,
             overlay_req: Latest::default(),
             epoch: Arc::new(AtomicU64::new(0)),
-            overlay_px: Pixels::new(),
+            overlay: GpuImage::new(),
             shown: None,
             requested: None,
             failed: None,
             content: std::cell::Cell::new(None),
             preview: None,
-            preview_px: Pixels::new(),
+            preview_overlay: GpuImage::new(),
             cursor: Live::new([0.0, 0.0]),
             confirm: None,
             pins: HashMap::new(),
@@ -234,13 +235,7 @@ impl OverlayKey {
 struct OverlayOut {
     key: OverlayKey,
     edit_rev: u64,
-    img: OverlayImage,
-}
-
-pub(crate) struct OverlayImage {
-    w: u32,
-    h: u32,
-    rgba: Vec<u8>,
+    img: GpuImage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1187,29 +1182,30 @@ fn render_overlay(
     long_edge: f32,
     develop: f32,
     binned: bool,
-) -> Result<OverlayImage, String> {
+) -> Result<GpuImage, String> {
+    let req = mask_request(eng, rec, long_edge, develop, binned)?;
+    let overlay = MaskOverlay {
+        mask,
+        color: OVERLAY_RGB,
+        opacity: OVERLAY_ALPHA,
+    };
+    let (tex, _) = eng.render(rec, &Render::preview(req), overlay).map_err(|e| e.to_string())?;
+    Ok(GpuImage::of(eng.gpu(), tex, None))
+}
+
+fn mask_request(eng: &Engine, rec: &EditRecord, long_edge: f32, develop: f32, binned: bool) -> Result<RenderRequest, String> {
     let frame = eng
         .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
     let scale = |long: f32| RenderScale::fitting(long, frame);
-    let mut req = RenderRequest::full(scale(long_edge)).develop_at(scale(develop));
-    if binned {
-        req = req.binned();
-    }
-    let ((size, mask), _) = eng.render(rec, &Render::preview(req), Coverage(mask)).map_err(|e| e.to_string())?;
-    let [r, g, b] = OVERLAY_RGB;
-    let rgba = mask
-        .iter()
-        .flat_map(|m| {
-            let a = (m.clamp(0.0, 1.0) * OVERLAY_ALPHA * 255.0).round() as u8;
-            [r, g, b, a]
-        })
-        .collect();
-    Ok(OverlayImage {
-        w: size.w,
-        h: size.h,
-        rgba,
-    })
+    let req = RenderRequest::full(scale(long_edge)).develop_at(scale(develop));
+    Ok(if binned { req.binned() } else { req })
+}
+
+fn coverage_centroid(eng: &Engine, rec: &EditRecord, mask: InstanceId, binned: bool) -> Result<Option<[f32; 2]>, String> {
+    let req = mask_request(eng, rec, PIN_CENTROID_LONG_EDGE_PX, PIN_CENTROID_LONG_EDGE_PX, binned)?;
+    let ((size, coverage), _) = eng.render(rec, &Render::preview(req), Coverage(mask)).map_err(|e| e.to_string())?;
+    Ok(centroid(size.w, &coverage))
 }
 
 fn content_of(s: &State, mask: InstanceId) -> Option<u64> {
@@ -1281,7 +1277,7 @@ fn apply_overlay(s: &mut State, out: OverlayOut) -> bool {
     if out.key.epoch != epoch || Some(out.key.mask) != overlay_mask(s) {
         return false;
     }
-    s.masks.overlay_px.set(out.img.w, out.img.h, out.img.rgba);
+    s.masks.overlay = out.img;
     s.masks.shown = Some(out.key);
     if s.masks.preview.is_some_and(|p| out.edit_rev > p.edit_rev) {
         s.masks.preview = None;
@@ -1305,7 +1301,7 @@ pub(crate) fn render_preview(
     rec: &EditRecord,
     mask: InstanceId,
     binned: bool,
-) -> Result<OverlayImage, String> {
+) -> Result<GpuImage, String> {
     render_overlay(
         eng,
         rec,
@@ -1316,11 +1312,11 @@ pub(crate) fn render_preview(
     )
 }
 
-pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: OverlayImage) {
+pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: GpuImage) {
     if s.masks.open_mask() != Some(mask) {
         return;
     }
-    s.masks.preview_px.set(img.w, img.h, img.rgba);
+    s.masks.preview_overlay = img;
     s.masks.preview = Some(PreviewShown {
         mask,
         edit_rev: s.edit_rev,
@@ -1404,10 +1400,11 @@ fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<[f3
     }
 }
 
-fn centroid(w: u32, h: u32, rgba: &[u8]) -> Option<[f32; 2]> {
+fn centroid(w: u32, coverage: &[f32]) -> Option<[f32; 2]> {
+    let h = coverage.len() as u32 / w.max(1);
     let (mut sum, mut x, mut y) = (0.0f64, 0.0f64, 0.0f64);
-    for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
-        let a = px[3] as f64;
+    for (i, c) in coverage.iter().enumerate() {
+        let a = c.clamp(0.0, 1.0) as f64;
         if a > 0.0 {
             let (px_x, px_y) = ((i as u32 % w) as f64, (i as u32 / w) as f64);
             sum += a;
@@ -1534,15 +1531,6 @@ fn poll_pins(s: &mut State) -> bool {
                 key,
                 at: handles_centre(&eng, rec, inst),
             }),
-            Some(PinSource::Centroid) if Some(key.mask) == selected => {
-                let wanted = wanted_overlay(s);
-                let coming = wanted.is_some() && s.masks.failed != wanted;
-                if let Some(at) = overlay_centroid(s, key.mask) {
-                    found.push(Pin { key, at });
-                } else if !coming && render.is_none() {
-                    render = Some(key);
-                }
-            }
             Some(PinSource::Centroid) if render.is_none() => render = Some(key),
             Some(PinSource::Centroid) => {}
         }
@@ -1563,17 +1551,6 @@ fn poll_pins(s: &mut State) -> bool {
     changed
 }
 
-fn overlay_centroid(s: &State, mask: InstanceId) -> Option<Option<[f32; 2]>> {
-    let shown = s.masks.shown?;
-    let now = shown.mask == mask
-        && Some(shown.content) == content_of(s, mask)
-        && shown.epoch == s.masks.epoch.load(Ordering::SeqCst);
-    if !now {
-        return None;
-    }
-    s.masks.overlay_px.with_rgba(centroid)
-}
-
 const SUPERSEDED: &str = "superseded";
 
 fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
@@ -1589,11 +1566,9 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
                 if open_gens.load(Ordering::SeqCst) != key.open_gen {
                     return Err(SUPERSEDED.into());
                 }
-                let img =
-                    render_overlay(&eng, &rec, key.mask, PIN_RENDER_LONG_EDGE_PX, PIN_RENDER_LONG_EDGE_PX, binned)?;
                 Ok(Pin {
                     key,
-                    at: centroid(img.w, img.h, &img.rgba),
+                    at: coverage_centroid(&eng, &rec, key.mask, binned)?,
                 })
             },
             |e| e,
@@ -2247,11 +2222,7 @@ pub(crate) fn scene_overlay(s: &mut State) {
         let at = match pin_source(&eng, m) {
             None => None,
             Some(PinSource::Handles(inst)) => handles_centre(&eng, &rec, inst),
-            Some(PinSource::Centroid) => {
-                render_overlay(&eng, &rec, m.id(), PIN_RENDER_LONG_EDGE_PX, PIN_RENDER_LONG_EDGE_PX, false)
-                    .ok()
-                    .and_then(|img| centroid(img.w, img.h, &img.rgba))
-            }
+            Some(PinSource::Centroid) => coverage_centroid(&eng, &rec, m.id(), false).ok().flatten(),
         };
         let key = pin_key(&eng, &rec, m, open_gen);
         s.masks.pins.insert(m.id(), Pin { key, at });

@@ -588,17 +588,17 @@ pub(crate) fn full(e: El) -> El {
         .transition(Transition::none())
 }
 
-fn overlay_shown(s: &State) -> Option<&Pixels> {
+pub(crate) fn overlay_shown(s: &State) -> Option<&GpuImage> {
     if let Some(p) = s.masks.preview
         && s.masks.open_mask() == Some(p.mask)
         && !s.holding_original
     {
-        return Some(&s.masks.preview_px);
+        return Some(&s.masks.preview_overlay);
     }
     let mask = overlay_mask(s).filter(|_| overlay_on(s))?;
     let shown = s.masks.shown.filter(|k| k.mask == mask)?;
     let current = wanted_overlay(s).is_some_and(|w| shown.same(w));
-    (current || overlay_up(s)).then_some(&s.masks.overlay_px)
+    (current || overlay_up(s)).then_some(&s.masks.overlay)
 }
 
 #[cfg(test)]
@@ -613,12 +613,13 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     };
     let [x, y, w, h] = lay.baked.image_rect(lay.size[0], lay.size[1], lay.aspect);
     host.child(
-        el().key("mask-overlay")
-            .absolute(x, y)
-            .size(w, h)
-            .pixels(px)
-            .transition(Transition::none())
-            .a11y_hidden(),
+        px.paint_over(
+            el().key("mask-overlay")
+                .absolute(x, y)
+                .size(w, h)
+                .transition(Transition::none())
+                .a11y_hidden(),
+        ),
     )
 }
 

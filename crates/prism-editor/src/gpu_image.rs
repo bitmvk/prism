@@ -118,6 +118,10 @@ impl GpuImage {
         self.slot(e, false, true)
     }
 
+    pub(crate) fn paint_over(&self, e: El) -> El {
+        self.slot(e, false, false)
+    }
+
     fn slot(&self, e: El, nearest: bool, fit: bool) -> El {
         let Some(mark) = self.mark() else {
             return e;
@@ -130,12 +134,19 @@ impl GpuImage {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drawn {
+    Opaque,
+    OverWhatIsBelow,
+}
+
 pub(crate) struct ShownImage {
     tex: wgpu::Texture,
     uv: [f32; 4],
     warp: Option<Arc<Warp>>,
     fades_in: bool,
     fills: bool,
+    drawn: Drawn,
 }
 
 const FADE_SECS: f32 = 0.15;
@@ -150,7 +161,7 @@ impl ShownImage {
 pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
     let mut out = HashMap::new();
     let fills = s.base_crop_view == crop_view(s);
-    let mut add = |img: &GpuImage, uv: [f32; 4], fades_in: bool, warps: bool| {
+    let mut add_drawn = |img: &GpuImage, uv: [f32; 4], fades_in: bool, warps: bool, drawn: Drawn| {
         if let Some(sh) = &img.0 {
             let warp = sh.placed.as_ref().filter(|_| warps).and_then(|r| s.warp_for(r));
             out.insert(
@@ -161,9 +172,16 @@ pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
                     warp,
                     fades_in,
                     fills,
+                    drawn,
                 },
             );
         }
+    };
+    if let Some(overlay) = crate::masks::overlay_shown(s) {
+        add_drawn(overlay, [0.0, 0.0, 1.0, 1.0], false, false, Drawn::OverWhatIsBelow);
+    }
+    let mut add = |img: &GpuImage, uv: [f32; 4], fades_in: bool, warps: bool| {
+        add_drawn(img, uv, fades_in, warps, Drawn::Opaque);
     };
     add(&s.preview, [0.0, 0.0, 1.0, 1.0], false, true);
     if let Some(o) = &s.original_fit {
@@ -173,6 +191,13 @@ pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
         add(&tile.pixels, tile.uv, tile.fades_in_over_fit, true);
     }
     out
+}
+
+#[cfg(test)]
+pub(crate) fn drawn_over_what_is_below(s: &State, img: &GpuImage) -> bool {
+    shown_images(s)
+        .get(&img.mark().unwrap_or(u32::MAX))
+        .is_some_and(|i| i.drawn == Drawn::OverWhatIsBelow && i.warp.is_none())
 }
 
 #[cfg(test)]
@@ -318,6 +343,22 @@ fn bilinear_in_blend_space(p: vec2f, size: vec2i) -> vec3f {
     let o = a * u.fade_in_opacity;
     return vec4f(rgb * o, o);
 }
+fn premultiplied_in_blend_space(p: vec2i, size: vec2i) -> vec4f {
+    let c = textureLoad(img, clamp(p, vec2i(0), size - 1), 0);
+    return vec4f(select(srgb_decode(c.rgb), c.rgb, u.srgb_blend > 0.5) * c.a, c.a);
+}
+@fragment fn fs_over(v: V) -> @location(0) vec4f {
+    let part = u.part_xywh_of_image_frame;
+    let uv = (v.q - part.xy) / part.zw;
+    let size = vec2i(textureDimensions(img));
+    let q = uv * vec2f(size) - 0.5;
+    let i = vec2i(floor(q));
+    let f = q - floor(q);
+    let top = mix(premultiplied_in_blend_space(i, size), premultiplied_in_blend_space(i + vec2i(1, 0), size), f.x);
+    let bottom = mix(premultiplied_in_blend_space(i + vec2i(0, 1), size), premultiplied_in_blend_space(i + vec2i(1, 1), size), f.x);
+    let o = clip_alpha(v.pos.xy + u.frame.xy, u.clip, u.fade) * u.fade_in_opacity;
+    return mix(top, bottom, f.y) * o;
+}
 ";
 
 #[repr(C)]
@@ -354,8 +395,14 @@ impl PhotoCompositor {
 
 struct Gpu {
     layout: wgpu::BindGroupLayout,
-    pipelines: Vec<(wgpu::TextureFormat, [wgpu::RenderPipeline; 2])>,
+    pipelines: Vec<(wgpu::TextureFormat, Pipelines)>,
     slots: HashMap<u32, Slot>,
+}
+
+struct Pipelines {
+    quad: wgpu::RenderPipeline,
+    warped: wgpu::RenderPipeline,
+    over: wgpu::RenderPipeline,
 }
 
 struct Slot {
@@ -426,7 +473,7 @@ impl Gpu {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &attrs,
         })];
-        let make = |entry: &str, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], topology| {
+        let make = |entry: &str, fragment: &str, buffers: &[Option<wgpu::VertexBufferLayout<'_>>], topology| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("photo"),
                 layout: Some(&layout),
@@ -444,7 +491,7 @@ impl Gpu {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs"),
+                    entry_point: Some(fragment),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
@@ -456,10 +503,11 @@ impl Gpu {
                 cache: None,
             })
         };
-        let pipe = [
-            make("vs", &[], wgpu::PrimitiveTopology::TriangleStrip),
-            make("vs_mesh", &mesh_buffer, wgpu::PrimitiveTopology::TriangleList),
-        ];
+        let pipe = Pipelines {
+            quad: make("vs", "fs", &[], wgpu::PrimitiveTopology::TriangleStrip),
+            warped: make("vs_mesh", "fs", &mesh_buffer, wgpu::PrimitiveTopology::TriangleList),
+            over: make("vs", "fs_over", &[], wgpu::PrimitiveTopology::TriangleStrip),
+        };
         self.pipelines.push((format, pipe));
         self.pipelines.len() - 1
     }
@@ -565,7 +613,11 @@ impl Gpu {
         queue.write_buffer(&slot.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let group = slot.group.clone();
         let p = self.pipeline(device, site.format);
-        let [quad, warped] = &self.pipelines[p].1;
+        let Pipelines { quad, warped, over } = &self.pipelines[p].1;
+        let quad = match image.drawn {
+            Drawn::Opaque => quad,
+            Drawn::OverWhatIsBelow => over,
+        };
         match mesh {
             Some((_, 0)) => {}
             Some((vertices, count)) => {

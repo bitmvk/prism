@@ -1098,3 +1098,28 @@ fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
         "the drag redevelops and reruns everything but the dab rasterization: {drag:?} vs {cold:?}"
     );
 }
+
+#[test]
+fn a_mask_overlay_is_its_coverage_coloured_on_the_gpu_at_any_tiling() {
+    const COLOR: [u8; 3] = [235, 40, 40];
+    const OPACITY: f32 = 0.5;
+    let eng = engine();
+    let mut rec = gray(&eng, "overlay", Size::new(256, 192), 0.25);
+    let l = ellipse(&eng, &mut rec);
+    let id = push_masked(&eng, &mut rec, vec![l]);
+    let overlay = || prism_core::render::MaskOverlay { mask: id, color: COLOR, opacity: OPACITY };
+    for max_tile in [4096, 64] {
+        eng.set_max_tile(max_tile);
+        let (coverage, _) = mask_stats(&eng, &rec, id, FULL);
+        let (tex, stats) = eng.render(&rec, &Render::preview(FULL), overlay()).unwrap();
+        assert_eq!(stats.tiles > 1, max_tile == 64, "{stats:?}");
+        let size = eng.render_size(&rec, FULL).unwrap();
+        assert_eq!((tex.width(), tex.height()), (size.w, size.h));
+        let rgba = prism_core::gpu::read_texture_raw(eng.gpu(), &tex).unwrap();
+        for (i, (px, c)) in rgba.as_chunks::<4>().0.iter().zip(&coverage).enumerate() {
+            let alpha = (c.clamp(0.0, 1.0) * OPACITY * u8::MAX as f32).round() as u8;
+            assert_eq!(*px, [COLOR[0], COLOR[1], COLOR[2], alpha], "px {i} for coverage {c}");
+        }
+        assert!(coverage.iter().any(|c| *c > 0.5) && coverage.iter().any(|c| *c < 0.01));
+    }
+}

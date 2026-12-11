@@ -25,7 +25,7 @@ use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
 use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeStatKey};
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, LayoutAt, Uniforms};
-use crate::render::{Purpose, Render, RenderCtx, Rgb8, Rgb16};
+use crate::render::{MaskOverlay, Purpose, Render, RenderCtx, Rgb8, Rgb16};
 use crate::internal::EncodeParams;
 use crate::wgsl::assemble::Unit;
 use crate::wgsl::block::{GpuBlock, WgslEnum};
@@ -369,6 +369,12 @@ pub(crate) fn probe_scale_for(src: &SourceImage) -> ReadScale {
 }
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Encoding {
+    OutputSpace,
+    MaskOverlay,
+}
+
 pub struct Engine {
     gpu: GpuContext,
     registry: Registry,
@@ -388,7 +394,7 @@ pub struct Engine {
     proxy_enabled: AtomicBool,
     max_tile: AtomicU32,
     max_megapixels: AtomicU32,
-    encoders: Leaf<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
+    encoders: Leaf<HashMap<(Encoding, wgpu::TextureFormat), Arc<Encoder>>>,
     zero_tex: Img,
     pub(crate) constants: EngineConstants,
     pub(crate) tool_data: Leaf<ToolData>,
@@ -1517,10 +1523,20 @@ impl Engine {
         Ok(())
     }
 
-    fn encoder(&self, format: wgpu::TextureFormat) -> Arc<Encoder> {
-        if let Some(e) = self.encoders.lock().get(&format) {
+    fn encoder(&self, encoding: Encoding, format: wgpu::TextureFormat) -> Arc<Encoder> {
+        if let Some(e) = self.encoders.lock().get(&(encoding, format)) {
             return e.clone();
         }
+        let (src, fragment) = match encoding {
+            Encoding::OutputSpace => (
+                crate::internal::encode_src(),
+                if writes_codes(format) { "fs_codes" } else { "fs" },
+            ),
+            Encoding::MaskOverlay => {
+                assert!(!writes_codes(format), "a mask overlay is drawn into a display texture, not {format:?}");
+                (crate::internal::mask_overlay_src(), "fs")
+            }
+        };
         let d = &self.gpu.device;
         let g0 = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
@@ -1541,7 +1557,7 @@ impl Engine {
         });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("encode"),
-            source: wgpu::ShaderSource::Wgsl(crate::internal::encode_src().into()),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
         });
         let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: None,
@@ -1562,7 +1578,7 @@ impl Engine {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some(if writes_codes(format) { "fs_codes" } else { "fs" }),
+                entry_point: Some(fragment),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -1574,7 +1590,7 @@ impl Engine {
             cache: None,
         });
         let e = Arc::new((pipeline, [g0, g1]));
-        self.encoders.lock().insert(format, e.clone());
+        self.encoders.lock().insert((encoding, format), e.clone());
         e
     }
 
@@ -1612,9 +1628,33 @@ impl Engine {
             pq_peak_linear: out.peak_nits.unwrap_or(PQ_SIGNAL_ONE_NITS as f32) / PQ_SIGNAL_ONE_NITS as f32,
             framebuffer_origin_px: abs_origin,
         };
-        let e = self.encoder(into.texture.format());
+        let atlas = table.as_ref().unwrap_or(&self.constants.no_rows);
+        self.draw_encoded(work, Encoding::OutputSpace, frm, atlas, &params.bytes(), into, scissor);
+    }
+
+    pub(crate) fn encode_mask_overlay(&self, work: &mut Recording, frm: &Frm, rect: Region, into: &EncodeTarget, overlay: &MaskOverlay) {
+        let scissor = Region::new(rect.x - into.region.x, rect.y - into.region.y, rect.w, rect.h);
+        let params = crate::internal::MaskOverlayParams {
+            origin: [into.region.x - frm.origin[0], into.region.y - frm.origin[1]],
+            opacity: overlay.opacity,
+            color: overlay.color.map(|c| c as f32 / u8::MAX as f32),
+        };
+        self.draw_encoded(work, Encoding::MaskOverlay, frm, &self.constants.no_rows, &params.bytes(), into, scissor);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_encoded(
+        &self,
+        work: &mut Recording,
+        encoding: Encoding,
+        frm: &Frm,
+        atlas: &Img,
+        params: &[u8],
+        into: &EncodeTarget,
+        scissor: Region,
+    ) {
+        let e = self.encoder(encoding, into.texture.format());
         let k = &self.constants;
-        let atlas = table.as_ref().unwrap_or(&k.no_rows);
         let no_globals = BufferRange {
             offset: 0,
             size: CoreGlobals::size() as u64,
@@ -1627,9 +1667,8 @@ impl Engine {
             Res::Buffer(&k.no_data),
             Res::Tex(&k.no_probe_data),
         ];
-        let params = params.bytes();
         work.reserve(&[params.len()]);
-        let (ring, at) = work.stage(&params);
+        let (ring, at) = work.stage(params);
         work.draw(&e.0, &e.1, [&g0, &[Res::Ring(&ring, at)]], (into.texture, into.view), scissor);
     }
 }

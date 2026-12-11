@@ -160,6 +160,11 @@ pub struct Encoded;
 pub struct Rgb8;
 pub struct Rgb16;
 pub struct Coverage(pub InstanceId);
+pub struct MaskOverlay {
+    pub mask: InstanceId,
+    pub color: [u8; 3],
+    pub opacity: f32,
+}
 pub struct Working;
 #[cfg(any(test, feature = "test-util"))]
 pub struct WorkingAt(pub Stage);
@@ -274,6 +279,34 @@ impl Target for Coverage {
 
     fn collect(self, run: Run) -> Result<(Size, Vec<f32>)> {
         run.tiles_unencoded(|p| p[0])
+    }
+}
+
+impl sealed::Sealed for MaskOverlay {}
+impl Target for MaskOverlay {
+    type Output = wgpu::Texture;
+
+    fn stop(&self) -> StopAt {
+        StopAt(Some(Stop::MaskOf(self.mask)))
+    }
+
+    fn collect(self, run: Run) -> Result<wgpu::Texture> {
+        let Run { eng, ex, out, .. } = run;
+        if out.size().w == 0 || out.size().h == 0 {
+            return Err(EngineError::EmptyRegion);
+        }
+        let tex = display_texture(eng.gpu(), out.size());
+        let view = tex.create_view(&Default::default());
+        let into = EncodeTarget {
+            texture: &tex,
+            view: &view,
+            region: out,
+        };
+        eng.render_tiles_from(ex, out, |work, frm, rect, _| {
+            eng.encode_mask_overlay(work, frm, rect, &into, &self);
+            Ok(())
+        })?;
+        Ok(tex)
     }
 }
 

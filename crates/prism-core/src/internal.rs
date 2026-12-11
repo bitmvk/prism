@@ -602,6 +602,35 @@ gpu_block! {
     }
 }
 
+gpu_block! {
+    pub(crate) struct MaskOverlayParams as "O" {
+        origin: [i32; 2],
+        opacity: f32,
+        color: [f32; 3],
+    }
+}
+
+pub fn mask_overlay_src() -> String {
+    format!(
+        "{}\n{}{}",
+        prelude(),
+        MaskOverlayParams::uniform_decl(PARAMS_GROUP, PARAMS_BINDING, "o"),
+        r#"
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4f(uv * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let coverage = clamp(core_load(core_input, vec2i(pos.xy) + o.origin).r, 0.0, 1.0);
+    return vec4f(o.color, coverage * o.opacity);
+}
+"#
+    )
+}
+
 pub fn encode_src() -> String {
     format!(
         "{}\n{}{}\n{}{}",
@@ -699,6 +728,7 @@ mod tests {
             shader.unit();
         }
         crate::wgsl::validate(&encode_src()).unwrap();
+        crate::wgsl::validate(&mask_overlay_src()).unwrap();
     }
 
     #[test]
@@ -709,5 +739,10 @@ mod tests {
     #[test]
     fn encode_params_lay_out_as_the_encode_shader_reads_them() {
         assert_matches_naga::<EncodeParams>(&encode_src());
+    }
+
+    #[test]
+    fn mask_overlay_params_lay_out_as_the_overlay_shader_reads_them() {
+        assert_matches_naga::<MaskOverlayParams>(&mask_overlay_src());
     }
 }

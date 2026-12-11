@@ -727,7 +727,7 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     let uv = [(at[0] - img[0]) / img[2], (at[1] - img[1]) / img[3]];
     let alpha = |u: f32, v: f32| {
         s.masks
-            .overlay_px
+            .overlay
             .with_rgba(|w, h, px| {
                 let x = ((u * w as f32) as usize).min(w as usize - 1);
                 let y = ((v * h as f32) as usize).min(h as usize - 1);
@@ -923,11 +923,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     let out = OverlayOut {
         key: old,
         edit_rev: 0,
-        img: OverlayImage {
-            w: 1,
-            h: 1,
-            rgba: vec![255; 4],
-        },
+        img: crate::gpu_image::GpuImage::new(),
     };
     rt.update(|s, _| assert!(!apply_overlay(s, out)));
     assert_eq!(rt.state.masks.shown, shown);
@@ -1622,11 +1618,7 @@ fn another_photo_leaves_mask_mode() {
     let out = OverlayOut {
         key: old,
         edit_rev: 0,
-        img: OverlayImage {
-            w: 1,
-            h: 1,
-            rgba: vec![255; 4],
-        },
+        img: crate::gpu_image::GpuImage::new(),
     };
     rt.update(|s, _| assert!(!apply_overlay(s, out)));
 }
@@ -3507,4 +3499,21 @@ fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> 
         .export_image(rec, prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8), prism_core::ExportSize::Original, None)
         .expect("full-res export");
     prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
+}
+
+#[test]
+fn the_overlay_is_a_gpu_texture_the_compositor_draws_over_the_photo() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    overlay_landed(&mut rt);
+    assert!(has(&rt, "mask-overlay"));
+    let shown = overlay_shown(&rt.state).expect("the overlay shows");
+    assert!(crate::gpu_image::drawn_over_what_is_below(&rt.state, shown));
+    assert!(
+        !crate::gpu_image::drawn_over_what_is_below(&rt.state, &rt.state.preview),
+        "the photo itself stays opaque"
+    );
+    let (_, _, rgba) = overlay_rgba(&rt.state).unwrap();
+    let alphas: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+    assert!(alphas.contains(&0) && alphas.iter().any(|a| *a > 100), "it covers part of the photo");
 }
