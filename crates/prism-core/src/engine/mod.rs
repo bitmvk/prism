@@ -214,7 +214,7 @@ pub(crate) const RANGE_GUIDE_EPS: f32 = 1e-3;
 pub struct Engine {
     gpu: GpuContext,
     registry: Registry,
-    pub(crate) pipelines: PipelineCache,
+    pub(crate) pipelines: Arc<PipelineCache>,
     pub(crate) turn: Arc<crate::lock::RenderTurn>,
     units: Leaf<HashMap<ShaderUnitKey, Arc<ShaderUnit>>>,
     sources: Arc<SourceTable>,
@@ -295,7 +295,7 @@ impl Engine {
         Self {
             gpu,
             registry,
-            pipelines: PipelineCache::default(),
+            pipelines: Arc::default(),
             units: Leaf::default(),
             sources,
             turn: Arc::default(),
@@ -335,6 +335,7 @@ impl Engine {
         eng.sources = self.sources.clone();
         eng.sources.caches_follow(&eng.caches);
         eng.turn = self.turn.clone();
+        eng.pipelines = self.pipelines.clone();
         eng.set_max_tile(self.max_tile());
         eng.set_max_megapixels(self.max_megapixels());
         eng.set_cache_budget(self.caches.total());

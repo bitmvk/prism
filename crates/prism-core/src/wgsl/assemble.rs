@@ -8,7 +8,7 @@ use super::{
 use crate::tool::{FilterGraph, Pass, PassForm, TexFormat, TexRef, ToolDef, ToolKind};
 use std::sync::Arc;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Bind {
     Uniform,
     RingUniform,
@@ -17,13 +17,52 @@ pub enum Bind {
     StorageRead,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ShaderUnitId(u64);
+#[derive(Debug, PartialEq, Eq, Hash)]
+struct ShaderContent {
+    src: String,
+    g1: Vec<Bind>,
+    g2: Vec<Bind>,
+    entry: String,
+    budget: Option<u32>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ShaderUnitId {
+    content: Arc<ShaderContent>,
+    content_hash: u64,
+}
 
 impl ShaderUnitId {
-    fn next() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        ShaderUnitId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    fn of(content: ShaderContent) -> Self {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        let content_hash =
+            BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(&content);
+        ShaderUnitId { content: Arc::new(content), content_hash }
+    }
+
+    fn of_unit(src: &str, g1: &[Bind], g2: &[Bind], entry: &str, budget: Option<u32>) -> Self {
+        Self::of(ShaderContent {
+            src: src.to_string(),
+            g1: g1.to_vec(),
+            g2: g2.to_vec(),
+            entry: entry.to_string(),
+            budget,
+        })
+    }
+}
+
+impl PartialEq for ShaderUnitId {
+    fn eq(&self, other: &Self) -> bool {
+        self.content_hash == other.content_hash
+            && (Arc::ptr_eq(&self.content, &other.content) || self.content == other.content)
+    }
+}
+
+impl Eq for ShaderUnitId {}
+
+impl std::hash::Hash for ShaderUnitId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(self.content_hash);
     }
 }
 
@@ -44,7 +83,7 @@ impl ShaderUnit {
         let workgroup = module.entry_points[0].workgroup_size;
         let entry = module.entry_points[0].name.clone();
         ShaderUnit {
-            id: ShaderUnitId::next(),
+            id: ShaderUnitId::of_unit(&src, &g1, &g2, &entry, None),
             src,
             module: Arc::new(module),
             budget: None,
@@ -153,7 +192,7 @@ fn validate_tool_unit(
     let workgroup = ep.workgroup_size;
     let budget = tools.iter().map(|d| d.loop_budget).sum();
     let unit = ShaderUnit {
-        id: ShaderUnitId::next(),
+        id: ShaderUnitId::of_unit(&src, &g1, &g2, entry, Some(budget)),
         src,
         module: Arc::new(module),
         budget: Some(budget),

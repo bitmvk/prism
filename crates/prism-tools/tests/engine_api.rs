@@ -1345,3 +1345,18 @@ fn a_render_stopping_at_an_instance_outside_the_stack_is_refused() {
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
+
+#[test]
+fn a_reload_keeps_the_compiled_pipelines_of_unchanged_tools() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "reload-pipelines");
+    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+    push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -30.0f32));
+    render(&eng, &rec);
+    let compiled = eng.debug_stats().pipelines;
+    assert!(compiled > 0);
+    let reloaded = eng.with_registry(registry());
+    assert_eq!(reloaded.debug_stats().pipelines, compiled, "the reload starts with the compiled pipelines");
+    render(&reloaded, &rec);
+    assert_eq!(reloaded.debug_stats().pipelines, compiled, "no pipeline was compiled again");
+}

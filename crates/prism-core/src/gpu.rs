@@ -908,7 +908,7 @@ impl PipelineCache {
 
     pub fn get(&self, gpu: &GpuContext, unit: &ShaderUnit) -> Arc<Compiled> {
         let budget = self.loop_budget_on.load(std::sync::atomic::Ordering::Relaxed);
-        let key = (unit.id, budget && unit.budget.is_some());
+        let key = (unit.id.clone(), budget && unit.budget.is_some());
         if let Some(c) = self.map.lock().get(&key) {
             return c.clone();
         }
