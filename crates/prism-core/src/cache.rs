@@ -273,6 +273,24 @@ impl Store {
         }
     }
 
+    const fn desktop_share(self) -> u64 {
+        match self {
+            Store::Frames => 256 * MIB,
+            Store::Uploads => 128 * MIB,
+            Store::MaskLayers => 64 * MIB,
+            Store::RangeInputs => 64 * MIB,
+            Store::RangeMasks => 128 * MIB,
+            Store::ProbeInputs => 8 * MIB,
+            Store::ProbeStats => 8 * MIB,
+            Store::Layouts => 8 * MIB,
+            Store::Uniforms => 32 * MIB,
+            Store::BlobTextures => 128 * MIB,
+            Store::Proxies => 256 * MIB,
+            Store::AnalysisBases => 128 * MIB,
+            Store::BinnedSources => 192 * MIB,
+        }
+    }
+
     fn largest_phone_entry(self) -> u64 {
         match self {
             Store::Frames | Store::Uploads => square(PHONE_MAX_TILE_SIDE, RGBA32F_BYTES),
@@ -297,7 +315,12 @@ impl Store {
     }
 
     pub(crate) fn share_of(self, total: u64) -> u64 {
-        let scaled = |s: Store| (s.phone_share() as u128 * total as u128 / PHONE_CACHE_TOTAL as u128) as u64;
+        let table = if total >= DESKTOP_CACHE_TOTAL {
+            ShareTable::Desktop
+        } else {
+            ShareTable::Phone
+        };
+        let scaled = |s: Store| (table.share(s) as u128 * total as u128 / table.total() as u128) as u64;
         match self {
             Store::Frames => {
                 let rest: u64 = Store::ALL.iter().filter(|&&s| s != Store::Frames).map(|&s| scaled(s)).sum();
@@ -308,18 +331,34 @@ impl Store {
     }
 }
 
-pub const PHONE_CACHE_TOTAL: u64 = {
-    let mut total = 0;
-    let mut i = 0;
-    while i < Store::ALL.len() {
-        total += Store::ALL[i].phone_share();
-        i += 1;
+#[derive(Clone, Copy)]
+enum ShareTable {
+    Phone,
+    Desktop,
+}
+
+impl ShareTable {
+    const fn share(self, s: Store) -> u64 {
+        match self {
+            ShareTable::Phone => s.phone_share(),
+            ShareTable::Desktop => s.desktop_share(),
+        }
     }
-    total
-};
 
-pub const DESKTOP_CACHE_TOTAL: u64 = 2 * PHONE_CACHE_TOTAL;
+    const fn total(self) -> u64 {
+        let mut total = 0;
+        let mut i = 0;
+        while i < Store::ALL.len() {
+            total += self.share(Store::ALL[i]);
+            i += 1;
+        }
+        total
+    }
+}
 
+pub const PHONE_CACHE_TOTAL: u64 = ShareTable::Phone.total();
+
+pub const DESKTOP_CACHE_TOTAL: u64 = ShareTable::Desktop.total();
 
 trait OfSource {
     fn of_source(&self, id: &str) -> bool;
@@ -628,6 +667,20 @@ mod tests {
         assert!(at_phone(Store::RangeMasks) >= 128 * MIB);
         assert!(at_phone(Store::Proxies) >= 64 * MIB);
         assert_eq!(PHONE_CACHE_TOTAL, 696 * MIB);
+    }
+
+    #[test]
+    fn no_desktop_share_is_below_what_the_desktop_cache_had_before_one_total() {
+        let at_desktop = |s: Store| s.share_of(DESKTOP_CACHE_TOTAL);
+        assert!(at_desktop(Store::Frames) >= 256 * MIB);
+        assert!(at_desktop(Store::Uploads) >= 128 * MIB);
+        assert!(at_desktop(Store::MaskLayers) >= 64 * MIB);
+        assert!(at_desktop(Store::RangeInputs) >= 64 * MIB);
+        assert!(at_desktop(Store::RangeMasks) >= 128 * MIB);
+        assert!(at_desktop(Store::ProbeInputs) >= 8 * MIB);
+        assert!(at_desktop(Store::ProbeStats) >= 8 * MIB);
+        assert!(at_desktop(Store::Proxies) >= 256 * MIB);
+        assert_eq!(DESKTOP_CACHE_TOTAL, 1400 * MIB);
     }
 
     #[test]
