@@ -333,11 +333,12 @@ impl EditRecord {
         changed
     }
 
-    pub fn paste_stack(&mut self, stack: &[StackEntry], blobs: &Blobs) {
+    pub fn paste_stack(&mut self, registry: &crate::registry::Registry, stack: &[StackEntry], blobs: &Blobs) {
         self.edit(|rec| {
             rec.stack = stack.iter().map(|e| rec.adopt(e.clone())).collect();
             rec.blobs.merge(blobs);
         });
+        registry.upgrade(self);
     }
 
     pub fn blobs_used_by(&self, entries: &[StackEntry]) -> Blobs {

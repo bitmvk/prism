@@ -37,13 +37,11 @@ impl Step {
         self.raw == rec.raw && self.stack == rec.stack
     }
 
-    fn restore(self, rec: &mut EditRecord, registry: Option<&Registry>) {
+    fn restore(self, rec: &mut EditRecord, registry: &Registry) {
         rec.raw = self.raw;
         rec.stack = self.stack;
         rec.restore_blobs(self.blobs);
-        if let Some(registry) = registry {
-            registry.upgrade(rec);
-        }
+        registry.upgrade(rec);
     }
 }
 
@@ -209,6 +207,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     s.clear_drags();
     if std::mem::take(&mut s.history.in_gesture)
+        && s.engine.is_some()
         && let Some(step) = s.history.undo.pop()
     {
         restore(s, step);
@@ -232,7 +231,9 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn take_step(s: &mut State, dir: Dir) {
-    let Some(rec) = &s.rec else { return };
+    let Some(rec) = s.rec.as_ref().filter(|_| s.engine.is_some()) else {
+        return;
+    };
     let now = Step::of(rec);
     let (from, to) = match dir {
         Dir::Undo => (&mut s.history.undo, &mut s.history.redo),
@@ -253,9 +254,9 @@ fn restore(s: &mut State, step: Step) {
     let pending = s.pending.as_ref().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
-    let eng = s.engine.clone();
+    let eng = s.engine.clone().expect("history steps are taken only once the engine that upgrades them exists");
     let Some(rec) = &mut s.rec else { return };
-    step.restore(rec, eng.as_ref().map(|e| e.registry()));
+    step.restore(rec, eng.registry());
     value_entry::close(s);
     s.instance_menu = false;
     s.stack_drag = None;

@@ -68,8 +68,7 @@ impl Copied {
     }
 
     pub(crate) fn paste_into(&self, registry: &Registry, rec: &mut EditRecord) {
-        rec.paste_stack(&self.stack, &self.blobs);
-        registry.upgrade(rec);
+        rec.paste_stack(registry, &self.stack, &self.blobs);
     }
 }
 
