@@ -1,7 +1,7 @@
 use crate::{Field, Look, Quality, State, current_value, set_at, set_param};
 use prism_core::ParamError;
 use prism_core::edit::InstanceId;
-use prism_core::params::Unit;
+use prism_core::params::ParamUnit;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Align, Color, El, InputMode, Key, KeyEvent, ScrollSpec, Side, TextEdit, col, el, row, text,
@@ -20,22 +20,22 @@ pub(crate) const DANGER: Color = Color {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Units {
-    pub unit: Unit,
+    pub unit: ParamUnit,
     pub scale: f32,
     pub decimals: usize,
 }
 
 impl Units {
-    pub(crate) fn of_slider(unit: Unit, range: (f32, f32), step: f32) -> Self {
+    pub(crate) fn of_slider(unit: ParamUnit, range: (f32, f32), step: f32) -> Self {
         let whole_step = step >= 1.0 && step.fract() == 0.0;
         let whole_range =
             (range.1 - range.0) >= 10.0 && range.0.fract() == 0.0 && range.1.fract() == 0.0;
         let decimals = match unit {
-            Unit::Stops => 2,
-            Unit::Kelvin | Unit::Percent => 0,
-            Unit::Degrees | Unit::SourcePixels => 1,
-            Unit::None if whole_step || whole_range => 0,
-            Unit::None => 2,
+            ParamUnit::Stops => 2,
+            ParamUnit::Kelvin | ParamUnit::Percent => 0,
+            ParamUnit::Degrees | ParamUnit::SourcePixels => 1,
+            ParamUnit::None if whole_step || whole_range => 0,
+            ParamUnit::None => 2,
         };
         Self {
             unit,
@@ -45,19 +45,19 @@ impl Units {
     }
 
     pub(crate) const PERCENT_OF_ONE: Self = Self {
-        unit: Unit::Percent,
+        unit: ParamUnit::Percent,
         scale: 100.0,
         decimals: 0,
     };
 
     fn suffix(self) -> &'static str {
         match self.unit {
-            Unit::Stops => " EV",
-            Unit::Kelvin => " K",
-            Unit::Degrees => "°",
-            Unit::Percent => "%",
-            Unit::SourcePixels => " px",
-            Unit::None => "",
+            ParamUnit::Stops => " EV",
+            ParamUnit::Kelvin => " K",
+            ParamUnit::Degrees => "°",
+            ParamUnit::Percent => "%",
+            ParamUnit::SourcePixels => " px",
+            ParamUnit::None => "",
         }
     }
 
@@ -478,13 +478,13 @@ mod tests {
 
     #[test]
     fn numbers_use_the_label_precision_and_scale() {
-        let k = Units::of_slider(Unit::Kelvin, (2000.0, 12000.0), 0.0);
+        let k = Units::of_slider(ParamUnit::Kelvin, (2000.0, 12000.0), 0.0);
         assert_eq!(k.number(6500.4), "6500");
-        let ev = Units::of_slider(Unit::Stops, (-5.0, 5.0), 0.0);
+        let ev = Units::of_slider(ParamUnit::Stops, (-5.0, 5.0), 0.0);
         assert_eq!(ev.number(0.35), "0.35");
         assert_eq!(ev.number(-0.001), "0");
         assert_eq!(Units::PERCENT_OF_ONE.number(0.42), "42");
-        let plain = Units::of_slider(Unit::None, (-100.0, 100.0), 0.0);
+        let plain = Units::of_slider(ParamUnit::None, (-100.0, 100.0), 0.0);
         assert_eq!(plain.number(-20.0), "-20");
     }
 

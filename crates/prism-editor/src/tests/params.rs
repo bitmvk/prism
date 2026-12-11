@@ -66,7 +66,7 @@ fn tool_whose_on_change_fails(id: &str) -> ToolDef {
         vec![ParamSpec {
             key: "amount".into(),
             label: "Amount".into(),
-            kind: ParamKind::Float { default: 0.0, min: 0.0, max: 100.0, unit: Unit::None },
+            kind: ParamKind::Float { default: 0.0, min: 0.0, max: 100.0, unit: ParamUnit::None },
             hidden: false,
             gesture: true,
         }],

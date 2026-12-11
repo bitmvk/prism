@@ -29,7 +29,7 @@ use crate::internal::{
     RangeSampleParams, ResampleParams, ResampleWarpParams, StampFromProxyParams,
     StampToProxyParams, WARP_TABLE, WbScaleParams,
 };
-use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
+use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
 use crate::wgsl::{CoreDataRef, DAB_LEN, param_offset};
@@ -706,7 +706,7 @@ impl ToolVersion {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum UnitKey {
+pub(crate) enum ShaderUnitKey {
     Internal(Internal),
     Pixel {
         format: wgpu::TextureFormat,
@@ -1298,7 +1298,7 @@ impl<'a> Exec<'a> {
 
     fn dispatch(
         &mut self,
-        unit: &Unit,
+        unit: &ShaderUnit,
         tools: &[&Instance],
         input: Input,
         site: Site,
@@ -1407,7 +1407,7 @@ impl<'a> Exec<'a> {
         } else {
             crate::wgsl::WORKING
         };
-        let key = UnitKey::Pixel {
+        let key = ShaderUnitKey::Pixel {
             format: fmt,
             mask_out,
             tools: ToolVersion::all(&defs),
@@ -1455,7 +1455,7 @@ impl<'a> Exec<'a> {
             .iter()
             .map(|i| Ok((self.res.def(i)?.clone(), *i)))
             .collect::<Result<Vec<_>>>()?;
-        let unit = self.eng.unit(UnitKey::Geometry(ToolVersion::all(&defs)), || {
+        let unit = self.eng.unit(ShaderUnitKey::Geometry(ToolVersion::all(&defs)), || {
             geometry_unit(&defs.iter().map(|(d, _)| d.as_ref()).collect::<Vec<_>>())
         })?;
         let size = out_region.size();
@@ -1520,7 +1520,7 @@ impl<'a> Exec<'a> {
                 }
                 continue;
             }
-            let key = UnitKey::Pass {
+            let key = ShaderUnitKey::Pass {
                 tool: ToolVersion::of(&def),
                 pass: pass.name.clone(),
             };
@@ -1573,7 +1573,7 @@ impl<'a> Exec<'a> {
         grid: Size,
     ) -> Result<()> {
         let shader = P::SHADER;
-        let unit = self.eng.unit(UnitKey::Internal(shader), || Ok(shader.unit()))?;
+        let unit = self.eng.unit(ShaderUnitKey::Internal(shader), || Ok(shader.unit()))?;
         let bytes = params.bytes();
         self.dispatch(
             &unit,
@@ -1699,7 +1699,7 @@ impl<'a> Exec<'a> {
             done = c.dabs.len();
         }
         let defs = [(def.clone(), inst)];
-        let unit = self.eng.unit(UnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
+        let unit = self.eng.unit(ShaderUnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
         let (bufs, blobs) = self.tool_binds(&defs);
         while done < dabs.len() {
             let n = dab_chunk(&dabs[done..]);

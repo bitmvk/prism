@@ -2,7 +2,7 @@ use crate::cache::Caches;
 use crate::edit::{EditRecord, InstanceId};
 use crate::exec::Region;
 use crate::geom::Size;
-use crate::wgsl::assemble::{Bind, Unit, UnitId};
+use crate::wgsl::assemble::{Bind, ShaderUnit, ShaderUnitId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -882,7 +882,7 @@ pub(crate) fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
 }
 
 pub struct PipelineCache {
-    map: Leaf<HashMap<(UnitId, bool), Arc<Compiled>>>,
+    map: Leaf<HashMap<(ShaderUnitId, bool), Arc<Compiled>>>,
     loop_budget_on: std::sync::atomic::AtomicBool,
 }
 
@@ -906,7 +906,7 @@ impl PipelineCache {
         self.loop_budget_on.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
-    pub fn get(&self, gpu: &GpuContext, unit: &Unit) -> Arc<Compiled> {
+    pub fn get(&self, gpu: &GpuContext, unit: &ShaderUnit) -> Arc<Compiled> {
         let budget = self.loop_budget_on.load(std::sync::atomic::Ordering::Relaxed);
         let key = (unit.id, budget && unit.budget.is_some());
         if let Some(c) = self.map.lock().get(&key) {

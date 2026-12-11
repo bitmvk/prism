@@ -365,7 +365,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
             path: Field::from(param_path!("tone.exposure")),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
-            units: value_entry::Units::of_slider(prism_core::params::Unit::Stops, (-5.0, 5.0), 0.0),
+            units: value_entry::Units::of_slider(prism_core::params::ParamUnit::Stops, (-5.0, 5.0), 0.0),
             whole: false,
         };
         value_entry::open(s, field, s.clock);
@@ -424,7 +424,7 @@ fn a_short_landscape_window_keeps_the_buttons_and_title_in_view() {
             path: Field::from(param_path!("tone.exposure")),
             label: "Exposure".into(),
             range: (-5.0, 5.0),
-            units: value_entry::Units::of_slider(prism_core::params::Unit::Stops, (-5.0, 5.0), 0.0),
+            units: value_entry::Units::of_slider(prism_core::params::ParamUnit::Stops, (-5.0, 5.0), 0.0),
             whole: false,
         };
         value_entry::open(s, field, s.clock);

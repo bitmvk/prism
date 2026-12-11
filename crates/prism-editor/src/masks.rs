@@ -17,7 +17,7 @@ use std::ops::ControlFlow;
 use prism_core::engine::RenderRequest;
 use prism_core::RenderScale;
 use prism_core::geom::{Pt, Rect};
-use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit, Unit};
+use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit, ParamUnit};
 use prism_core::tool::{
     Category, Ctx, DragFn, InputKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind, ToolOutput,
 };

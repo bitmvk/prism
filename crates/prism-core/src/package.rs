@@ -1,4 +1,4 @@
-use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, Params, Unit};
+use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, Params, ParamUnit};
 use crate::tool::{
     Advisory, BakeMode, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
     InputKind, LuauScript, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
@@ -425,7 +425,7 @@ impl ToolDef {
                 let source_px = matches!(
                     kind,
                     ParamKind::Float {
-                        unit: Unit::SourcePixels,
+                        unit: ParamUnit::SourcePixels,
                         ..
                     }
                 );

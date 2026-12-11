@@ -44,25 +44,25 @@ impl State {
     }
 }
 
-pub(crate) fn unit_text(v: f32, unit: Unit) -> String {
+pub(crate) fn unit_text(v: f32, unit: ParamUnit) -> String {
     match unit {
-        Unit::Stops => format!("{v:+.2} EV"),
-        Unit::Kelvin => format!("{v:.0} K"),
-        Unit::Degrees => format!("{v:.1}°"),
-        Unit::Percent => format!("{v:.0}%"),
-        Unit::SourcePixels => format!("{v:.1} px"),
-        Unit::None => format!("{v:.2}"),
+        ParamUnit::Stops => format!("{v:+.2} EV"),
+        ParamUnit::Kelvin => format!("{v:.0} K"),
+        ParamUnit::Degrees => format!("{v:.1}°"),
+        ParamUnit::Percent => format!("{v:.0}%"),
+        ParamUnit::SourcePixels => format!("{v:.1} px"),
+        ParamUnit::None => format!("{v:.2}"),
     }
 }
 
 const WHOLE_NUMBER_RANGE_MIN_SPAN: f32 = 10.0;
 
-pub(crate) fn slider_text(v: f32, unit: Unit, range: (f32, f32), step: f32) -> String {
+pub(crate) fn slider_text(v: f32, unit: ParamUnit, range: (f32, f32), step: f32) -> String {
     let whole_step = step >= 1.0 && step.fract() == 0.0;
     let whole_range = (range.1 - range.0) >= WHOLE_NUMBER_RANGE_MIN_SPAN
         && range.0.fract() == 0.0 && range.1.fract() == 0.0;
     match unit {
-        Unit::None if whole_step || whole_range => format!("{v:.0}"),
+        ParamUnit::None if whole_step || whole_range => format!("{v:.0}"),
         _ => unit_text(v, unit),
     }
 }
@@ -343,7 +343,7 @@ impl Ctl<'_> {
                 *default as f32,
                 (*min as f32, *max as f32),
                 1.0,
-                Unit::None,
+                ParamUnit::None,
                 self.width,
                 self.fit,
             ),

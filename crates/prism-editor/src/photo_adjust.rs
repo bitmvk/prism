@@ -5,7 +5,7 @@ use crate::{
     visible_specs,
 };
 use prism_core::edit::InstanceId;
-use prism_core::params::{ParamKind, ParamPath, ParamSpec, Unit};
+use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamUnit};
 use rune::tok::{self, TextStyle, type_};
 use rune::{Color, Direction, Drag, El, Phase, Shadow, Tx, col, el, row, text};
 
@@ -19,7 +19,7 @@ struct Slider {
     path: Field,
     label: String,
     range: (f32, f32),
-    unit: Unit,
+    unit: ParamUnit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

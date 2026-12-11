@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Unit {
+pub enum ParamUnit {
     #[default]
     None,
     Stops,
@@ -291,7 +291,7 @@ pub enum ParamKind {
         min: f32,
         max: f32,
         #[serde(default)]
-        unit: Unit,
+        unit: ParamUnit,
     },
     Int {
         default: i32,
@@ -1098,7 +1098,7 @@ mod tests {
             fields: vec![ParamSpec {
                 key: "hue".into(),
                 label: "Hue".into(),
-                kind: ParamKind::Float { default: 3.0, min: 0.0, max: 10.0, unit: Unit::None },
+                kind: ParamKind::Float { default: 3.0, min: 0.0, max: 10.0, unit: ParamUnit::None },
                 hidden: false,
                 gesture: true,
             }],

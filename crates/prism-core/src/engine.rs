@@ -5,7 +5,7 @@ use crate::edit::{
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
-    CoreRes, EngineConstants, Exec, Switches, UnitKey, Frame, Frm, Region, Stop,
+    CoreRes, EngineConstants, Exec, Switches, ShaderUnitKey, Frame, Frm, Region, Stop,
     Pass, reaches_into, source_frame,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
@@ -27,7 +27,7 @@ pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::render::{MaskOverlay, Purpose, Render, RenderCtx, Rgb8, Rgb16};
 use crate::internal::EncodeParams;
-use crate::wgsl::assemble::Unit;
+use crate::wgsl::assemble::ShaderUnit;
 use crate::wgsl::block::{GpuBlock, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
 use crate::wgsl::{
@@ -380,7 +380,7 @@ pub struct Engine {
     registry: Registry,
     pub(crate) pipelines: PipelineCache,
     pub(crate) turn: Arc<crate::lock::RenderTurn>,
-    units: Leaf<HashMap<UnitKey, Arc<Unit>>>,
+    units: Leaf<HashMap<ShaderUnitKey, Arc<ShaderUnit>>>,
     sources: Arc<SourceTable>,
     pub(crate) caches: Arc<Caches>,
     pub(crate) proxy_builds: AtomicU64,
@@ -913,9 +913,9 @@ impl Engine {
 
     pub(crate) fn unit(
         &self,
-        key: UnitKey,
-        build: impl FnOnce() -> std::result::Result<Unit, ShaderError>,
-    ) -> Result<Arc<Unit>> {
+        key: ShaderUnitKey,
+        build: impl FnOnce() -> std::result::Result<ShaderUnit, ShaderError>,
+    ) -> Result<Arc<ShaderUnit>> {
         if let Some(u) = self.units.lock().get(&key) {
             return Ok(u.clone());
         }

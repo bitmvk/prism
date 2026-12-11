@@ -919,7 +919,7 @@ pub(crate) fn layer_panel(
                     0.0,
                     format!("{:.1}%", x * 100.0),
                     value_entry::Units {
-                        unit: Unit::Percent,
+                        unit: ParamUnit::Percent,
                         scale: 100.0,
                         decimals: 1,
                     },

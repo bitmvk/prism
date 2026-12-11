@@ -4,7 +4,7 @@ use crate::masks::tests::{Rt, settled};
 use crate::tests::{engine_with, idle, open_via, opened, photo_png2, settle, tap, test_tool};
 use prism_core::ToolId;
 use prism_core::edit::StackEntry;
-use prism_core::params::{ParamKind, ParamSpec, Unit};
+use prism_core::params::{ParamKind, ParamSpec, ParamUnit};
 use prism_core::tool::{BakeCtx, BlobData};
 use prism_tools::ai_mask::{MaskModels, MaskRunner, ModelMask, Quality as ModelQuality};
 use std::sync::Mutex;
@@ -33,7 +33,7 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: Unit::None,
+            unit: ParamUnit::None,
         },
         hidden: false,
         gesture: true,

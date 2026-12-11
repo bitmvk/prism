@@ -6,7 +6,7 @@ use crate::{
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::geom::{Mat3, Pt, Rect, Size};
 use prism_core::params::{
-    Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamValue, PathSeg, RangeVal, Unit,
+    Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamValue, PathSeg, RangeVal, ParamUnit,
     WheelVal,
 };
 use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
@@ -338,7 +338,7 @@ pub(crate) fn slider(
     default: f32,
     range: (f32, f32),
     step: f32,
-    unit: Unit,
+    unit: ParamUnit,
     width: f32,
     fit: SliderFit,
 ) -> El {
@@ -356,7 +356,7 @@ pub(crate) fn slider_picking(
     default: f32,
     range: (f32, f32),
     step: f32,
-    unit: Unit,
+    unit: ParamUnit,
     width: f32,
     pick: Option<El>,
     fit: SliderFit,
@@ -952,7 +952,7 @@ pub(crate) fn wheel(
             default.lum,
             (-1.0, 1.0),
             0.0,
-            Unit::None,
+            ParamUnit::None,
             width,
             fit,
         ))
@@ -1063,8 +1063,8 @@ pub(crate) fn wheel_group(
                 entry.default.lum,
                 (-1.0, 1.0),
                 0.0,
-                slider_text(entry.value.lum, Unit::None, (-1.0, 1.0), 0.0),
-                Units::of_slider(Unit::None, (-1.0, 1.0), 0.0),
+                slider_text(entry.value.lum, ParamUnit::None, (-1.0, 1.0), 0.0),
+                Units::of_slider(ParamUnit::None, (-1.0, 1.0), 0.0),
                 width,
                 SliderTrack::Standard,
                 None,
@@ -1144,8 +1144,8 @@ fn hue_slider(
         default,
         range,
         0.0,
-        slider_text(hue, Unit::Degrees, range, 0.0),
-        Units::of_slider(Unit::Degrees, range, 0.0),
+        slider_text(hue, ParamUnit::Degrees, range, 0.0),
+        Units::of_slider(ParamUnit::Degrees, range, 0.0),
         width,
         SliderTrack::Gradient(wheel_hue_track(width, scale)),
         None,
@@ -2928,7 +2928,7 @@ pub(crate) fn range(
             default.feather,
             (0.0, 0.5),
             0.0,
-            Unit::None,
+            ParamUnit::None,
             width,
             fit,
         ))
@@ -3263,7 +3263,7 @@ pub(crate) fn matrix3(
                                     path: cell,
                                     label: name.clone(),
                                     range: MATRIX_RANGE,
-                                    units: Units::of_slider(Unit::None, MATRIX_RANGE, 0.0),
+                                    units: Units::of_slider(ParamUnit::None, MATRIX_RANGE, 0.0),
                                     whole: false,
                                 };
                                 s.matrix_last_tap = Some(crate::state::MatrixTap {

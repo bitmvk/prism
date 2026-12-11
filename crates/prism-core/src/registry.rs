@@ -4,7 +4,7 @@ use crate::params::{ParamKind, ParamPath, PathSeg};
 use crate::tool::{
     InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use crate::wgsl::assemble::{Unit, geometry_unit, pass_unit, pixel_unit};
+use crate::wgsl::assemble::{ShaderUnit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::list_item_ok;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -152,7 +152,7 @@ impl Registry {
         Ok(())
     }
 
-    fn build_units(&self, def: &ToolDef) -> Result<Vec<Unit>, RegisterError> {
+    fn build_units(&self, def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
         let shader = |pass: Option<&str>, e: crate::wgsl::ShaderError| RegisterError::Shader {
             tool: def.id.clone(),
             pass: pass.map(str::to_string),

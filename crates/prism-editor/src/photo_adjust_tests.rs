@@ -10,7 +10,7 @@ use crate::{
 
 use prism_core::ParamPath;
 use prism_core::edit::InstanceId;
-use prism_core::params::{ParamKind, ParamSpec, Unit};
+use prism_core::params::{ParamKind, ParamSpec, ParamUnit};
 
 fn tone(key: &str) -> ParamPath {
     param_path!("tone").clone().field(key)
@@ -344,7 +344,7 @@ fn float_spec(key: &str) -> ParamSpec {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: Unit::None,
+            unit: ParamUnit::None,
         },
         hidden: false,
         gesture: true,

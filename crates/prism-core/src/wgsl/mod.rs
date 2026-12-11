@@ -1,4 +1,4 @@
-use crate::params::{ParamKind, ParamSpec, ParamValue, Params, Stroke, Unit};
+use crate::params::{ParamKind, ParamSpec, ParamValue, Params, Stroke, ParamUnit};
 use regex::Regex;
 use crate::util::ContentHash;
 use std::collections::HashSet;
@@ -631,7 +631,7 @@ fn write_value(
     let v = if kind.accepts(v) { v } else { &default };
     match (kind, v) {
         (K::Float { unit, .. }, V::Float(x)) => {
-            let x = if *unit == Unit::SourcePixels {
+            let x = if *unit == ParamUnit::SourcePixels {
                 x * cx.scale
             } else {
                 *x
@@ -997,7 +997,7 @@ mod tests {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: Unit::default(),
+            unit: ParamUnit::default(),
         }
     }
 

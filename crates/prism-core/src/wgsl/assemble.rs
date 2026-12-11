@@ -18,18 +18,18 @@ pub enum Bind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct UnitId(u64);
+pub(crate) struct ShaderUnitId(u64);
 
-impl UnitId {
+impl ShaderUnitId {
     fn next() -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        UnitId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        ShaderUnitId(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct Unit {
-    pub(crate) id: UnitId,
+pub struct ShaderUnit {
+    pub(crate) id: ShaderUnitId,
     pub src: String,
     pub module: Arc<naga::Module>,
     pub budget: Option<u32>,
@@ -39,12 +39,12 @@ pub struct Unit {
     pub workgroup: [u32; 3],
 }
 
-impl Unit {
-    pub(crate) fn core(src: String, module: naga::Module, g1: Vec<Bind>, g2: Vec<Bind>) -> Unit {
+impl ShaderUnit {
+    pub(crate) fn core(src: String, module: naga::Module, g1: Vec<Bind>, g2: Vec<Bind>) -> ShaderUnit {
         let workgroup = module.entry_points[0].workgroup_size;
         let entry = module.entry_points[0].name.clone();
-        Unit {
-            id: UnitId::next(),
+        ShaderUnit {
+            id: ShaderUnitId::next(),
             src,
             module: Arc::new(module),
             budget: None,
@@ -116,7 +116,7 @@ fn validate_tool_unit(
     g2: Vec<Bind>,
     entry: &str,
     tools: &[&ToolDef],
-) -> Result<Unit, ShaderError> {
+) -> Result<ShaderUnit, ShaderError> {
     let module = validate(&src)?;
     let bound = module
         .global_variables
@@ -152,8 +152,8 @@ fn validate_tool_unit(
     }
     let workgroup = ep.workgroup_size;
     let budget = tools.iter().map(|d| d.loop_budget).sum();
-    let unit = Unit {
-        id: UnitId::next(),
+    let unit = ShaderUnit {
+        id: ShaderUnitId::next(),
         src,
         module: Arc::new(module),
         budget: Some(budget),
@@ -221,7 +221,7 @@ pub fn pixel_unit(
     tools: &[&ToolDef],
     out: wgpu::TextureFormat,
     mask_out: bool,
-) -> Result<Unit, ShaderError> {
+) -> Result<ShaderUnit, ShaderError> {
     let mut src = format!("{}\n{}", line_marker(1, "<prelude>"), prelude());
     let mut g1 = Vec::new();
     let mut body = String::new();
@@ -263,7 +263,7 @@ pub fn pixel_unit(
     validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", tools)
 }
 
-pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
+pub(crate) fn dab_unit(def: &ToolDef) -> Result<ShaderUnit, ShaderError> {
     let ToolKind::Pixel { wgsl, .. } = &def.kind else {
         return Err(ShaderError(format!("{} is not a Pixel tool", def.id)));
     };
@@ -290,7 +290,7 @@ pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
     validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", &[def])
 }
 
-pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
+pub fn geometry_unit(tools: &[&ToolDef]) -> Result<ShaderUnit, ShaderError> {
     let mut src = format!("{}\n{}", line_marker(1, "<prelude>"), prelude());
     let mut g1 = Vec::new();
     for (i, def) in tools.iter().enumerate() {
@@ -355,7 +355,7 @@ impl PassForm {
     }
 }
 
-pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit, ShaderError> {
+pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<ShaderUnit, ShaderError> {
     check_tool_text(&pass.wgsl, &format!("{} pass {}", def.id, pass.name))?;
     let form = PassForm::of(&pass.wgsl);
     let uniform = match form {

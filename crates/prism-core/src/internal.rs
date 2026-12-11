@@ -1,6 +1,6 @@
 use crate::edit::Combine;
 use crate::geom::Mat3;
-use crate::wgsl::assemble::{Bind, Unit, output_decls};
+use crate::wgsl::assemble::{Bind, ShaderUnit, output_decls};
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum, gpu_block, wgsl_consts};
 use crate::wgsl::globals::PARAMS_GROUP;
 use crate::wgsl::{WORKING, core_module, prelude};
@@ -64,7 +64,7 @@ internal_params! {
     FilterBlend => FilterBlendParams { opacity: f32, blend: u32 }
 }
 
-fn unit<P: InternalParams>(body: &str, outputs: &[(&str, Bind)]) -> Unit {
+fn unit<P: InternalParams>(body: &str, outputs: &[(&str, Bind)]) -> ShaderUnit {
     let src = format!(
         "{}\n{}{}{body}",
         prelude(),
@@ -74,7 +74,7 @@ fn unit<P: InternalParams>(body: &str, outputs: &[(&str, Bind)]) -> Unit {
     let module =
         crate::wgsl::validate(&src).unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
     let g2 = outputs.iter().map(|(_, b)| b.clone()).collect();
-    Unit::core(src, module, vec![Bind::RingUniform], g2)
+    ShaderUnit::core(src, module, vec![Bind::RingUniform], g2)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,7 +116,7 @@ impl Internal {
         Internal::FilterBlend,
     ];
 
-    pub(crate) fn unit(self) -> Unit {
+    pub(crate) fn unit(self) -> ShaderUnit {
         match self {
             Internal::Resample => resample(),
             Internal::ResampleWarp => resample_warp(),
@@ -140,7 +140,7 @@ impl Internal {
 const WORK_OUT: Bind = Bind::StorageTex(WORKING);
 const R32: Bind = Bind::StorageTex(wgpu::TextureFormat::R32Float);
 
-fn resample() -> Unit {
+fn resample() -> ShaderUnit {
     unit::<ResampleParams>(
         r#"
 @compute @workgroup_size(8, 8)
@@ -173,7 +173,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
 pub const WARP_TABLE: usize = crate::warp::SAMPLES;
 
-fn resample_warp() -> Unit {
+fn resample_warp() -> ShaderUnit {
     let n = WARP_TABLE;
     unit::<ResampleWarpParams>(
         &format!(
@@ -269,7 +269,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     )
 }
 
-fn wb_scale() -> Unit {
+fn wb_scale() -> ShaderUnit {
     unit::<WbScaleParams>(
         r#"
 @compute @workgroup_size(8, 8)
@@ -285,7 +285,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn stamp_to_proxy() -> Unit {
+fn stamp_to_proxy() -> ShaderUnit {
     unit::<StampToProxyParams>(
         r#"
 @compute @workgroup_size(8, 8)
@@ -299,15 +299,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn stamp_from_proxy() -> Unit {
+fn stamp_from_proxy() -> ShaderUnit {
     sample_proxy::<StampFromProxyParams>(wgpu::TextureFormat::Rgba32Float)
 }
 
-fn proxy_downsample() -> Unit {
+fn proxy_downsample() -> ShaderUnit {
     sample_proxy::<ProxyDownsampleParams>(wgpu::TextureFormat::Rgba16Float)
 }
 
-fn sample_proxy<P: InternalParams>(out: wgpu::TextureFormat) -> Unit {
+fn sample_proxy<P: InternalParams>(out: wgpu::TextureFormat) -> ShaderUnit {
     let body = r#"
 fn bilinear(pos: vec2f) -> vec4f {
     let i = vec2i(floor(pos));
@@ -341,7 +341,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     unit::<P>(body, &[("core_out", Bind::StorageTex(out))])
 }
 
-fn mask_combine() -> Unit {
+fn mask_combine() -> ShaderUnit {
     unit::<MaskCombineParams>(
         &format!(
             "{}{}",
@@ -369,7 +369,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn mask_finish() -> Unit {
+fn mask_finish() -> ShaderUnit {
     unit::<MaskFinishParams>(
         r#"
 @compute @workgroup_size(8, 8)
@@ -388,7 +388,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn mask_mix() -> Unit {
+fn mask_mix() -> ShaderUnit {
     unit::<MaskMixParams>(
         r#"
 @compute @workgroup_size(8, 8)
@@ -406,7 +406,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn range_sample() -> Unit {
+fn range_sample() -> ShaderUnit {
     unit::<RangeSampleParams>(
         r#"
 fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
@@ -434,7 +434,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn guided_init() -> Unit {
+fn guided_init() -> ShaderUnit {
     unit::<GuidedInitParams>(
         r#"
 fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
@@ -454,7 +454,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn guided_box_h() -> Unit {
+fn guided_box_h() -> ShaderUnit {
     unit::<GuidedBoxHParams>(
         r#"
 @compute @workgroup_size(8, 8)
@@ -473,7 +473,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn guided_moments_v() -> Unit {
+fn guided_moments_v() -> ShaderUnit {
     unit::<GuidedMomentsVParams>(
         r#"
 @compute @workgroup_size(8, 8)
@@ -497,7 +497,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn guided_ab_v() -> Unit {
+fn guided_ab_v() -> ShaderUnit {
     unit::<GuidedAbVParams>(
         r#"
 fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
@@ -520,7 +520,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn filter_blend() -> Unit {
+fn filter_blend() -> ShaderUnit {
     unit::<FilterBlendParams>(
         r#"
 @compute @workgroup_size(8, 8)
