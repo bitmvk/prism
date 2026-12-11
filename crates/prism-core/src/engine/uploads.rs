@@ -155,7 +155,9 @@ impl Engine {
         if let Some(u) = self.units.lock().get(&key) {
             return Ok(u.clone());
         }
-        let u = Arc::new(build()?);
+        let mut u = build()?;
+        u.made_from = key.tools().into_iter().filter_map(|id| self.registry().shaders_of(id)).collect();
+        let u = Arc::new(u);
         self.units.lock().insert(key, u.clone());
         Ok(u)
     }

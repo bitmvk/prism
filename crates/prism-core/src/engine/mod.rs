@@ -27,7 +27,7 @@ use crate::exec::{
 };
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{
-    BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
+    BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, Recording, Res,
     storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
@@ -214,7 +214,7 @@ pub(crate) const RANGE_GUIDE_EPS: f32 = 1e-3;
 pub struct Engine {
     gpu: GpuContext,
     registry: Registry,
-    pub(crate) pipelines: Arc<PipelineCache>,
+    pub(crate) pipelines: crate::gpu::ServedPipelines,
     pub(crate) turn: Arc<crate::lock::RenderTurn>,
     units: Leaf<HashMap<ShaderUnitKey, Arc<ShaderUnit>>>,
     sources: Arc<SourceTable>,
@@ -294,10 +294,11 @@ impl Engine {
             &[[0.0f32; 4]],
             "zero",
         );
+        let pipelines = crate::gpu::ServedPipelines::new(Arc::default(), &registry);
         Self {
             gpu,
             registry,
-            pipelines: Arc::default(),
+            pipelines,
             units: Leaf::default(),
             sources,
             turn: Arc::default(),
@@ -345,7 +346,7 @@ impl Engine {
         eng.sources = self.sources.clone();
         eng.sources.caches_follow(&eng.caches);
         eng.turn = self.turn.clone();
-        eng.pipelines = self.pipelines.clone();
+        eng.pipelines = crate::gpu::ServedPipelines::new(self.pipelines.cache().clone(), &eng.registry);
         eng.set_max_tile(self.max_tile());
         eng.set_max_megapixels(self.max_megapixels());
         eng.set_cache_budget(self.caches.total());

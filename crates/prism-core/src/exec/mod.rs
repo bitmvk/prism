@@ -260,6 +260,16 @@ impl ToolVersion {
     }
 }
 
+impl ShaderUnitKey {
+    pub(crate) fn tools(&self) -> Vec<&ToolId> {
+        match self {
+            Self::Internal(_) => Vec::new(),
+            Self::Pixel { tools, .. } | Self::Geometry(tools) => tools.iter().map(|t| &t.id).collect(),
+            Self::Dabs(tool) | Self::Pass { tool, .. } => vec![&tool.id],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ShaderUnitKey {
     Internal(Internal),

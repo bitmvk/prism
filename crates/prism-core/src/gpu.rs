@@ -882,8 +882,16 @@ pub(crate) fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
         .collect()
 }
 
+type RegistryShaders = std::collections::HashSet<crate::wgsl::assemble::ToolShaders>;
+
+struct CachedPipeline {
+    compiled: Arc<Compiled>,
+    made_from: Vec<crate::wgsl::assemble::ToolShaders>,
+}
+
 pub struct PipelineCache {
-    map: Leaf<HashMap<(ShaderUnitId, bool), Arc<Compiled>>>,
+    map: Leaf<HashMap<(ShaderUnitId, bool), CachedPipeline>>,
+    registries: Leaf<Vec<std::sync::Weak<RegistryShaders>>>,
     loop_budget_on: std::sync::atomic::AtomicBool,
 }
 
@@ -891,12 +899,56 @@ impl Default for PipelineCache {
     fn default() -> Self {
         Self {
             map: Default::default(),
+            registries: Default::default(),
             loop_budget_on: true.into(),
         }
     }
 }
 
+pub(crate) struct ServedPipelines {
+    cache: Arc<PipelineCache>,
+    registry: Option<Arc<RegistryShaders>>,
+}
+
+impl ServedPipelines {
+    pub(crate) fn new(cache: Arc<PipelineCache>, registry: &crate::Registry) -> Self {
+        let registry = Arc::new(registry.every_tools_shaders());
+        cache.registries.lock().push(Arc::downgrade(&registry));
+        cache.forget_units_in_no_live_registry();
+        Self { cache, registry: Some(registry) }
+    }
+
+    pub(crate) fn cache(&self) -> &Arc<PipelineCache> {
+        &self.cache
+    }
+}
+
+impl std::ops::Deref for ServedPipelines {
+    type Target = PipelineCache;
+
+    fn deref(&self) -> &PipelineCache {
+        &self.cache
+    }
+}
+
+impl Drop for ServedPipelines {
+    fn drop(&mut self) {
+        drop(self.registry.take());
+        self.cache.forget_units_in_no_live_registry();
+    }
+}
+
 impl PipelineCache {
+    fn forget_units_in_no_live_registry(&self) {
+        let live: Vec<Arc<RegistryShaders>> = {
+            let mut registries = self.registries.lock();
+            registries.retain(|r| r.strong_count() > 0);
+            registries.iter().filter_map(std::sync::Weak::upgrade).collect()
+        };
+        let in_a_live_registry = |t: &crate::wgsl::assemble::ToolShaders| live.iter().any(|r| r.contains(t));
+        self.map.lock().retain(|_, p| p.made_from.iter().all(in_a_live_registry));
+    }
+
     #[cfg(feature = "test-util")]
     pub(crate) fn len(&self) -> usize {
         self.map.lock().len()
@@ -911,7 +963,7 @@ impl PipelineCache {
         let budget = self.loop_budget_on.load(std::sync::atomic::Ordering::Relaxed);
         let key = (unit.id.clone(), budget && unit.budget.is_some());
         if let Some(c) = self.map.lock().get(&key) {
-            return c.clone();
+            return c.compiled.clone();
         }
         let d = &gpu.device;
         let mk = |entries: &[wgpu::BindGroupLayoutEntry]| {
@@ -955,7 +1007,7 @@ impl PipelineCache {
             layouts,
             workgroup: unit.workgroup,
         });
-        self.map.lock().insert(key, c.clone());
+        self.map.lock().insert(key, CachedPipeline { compiled: c.clone(), made_from: unit.made_from.clone() });
         c
     }
 }

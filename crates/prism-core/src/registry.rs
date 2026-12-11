@@ -64,6 +64,7 @@ pub struct ValidatedTool {
     def: Arc<ToolDef>,
     widest_workgroup_invocations: u32,
     reads_frame_placement: bool,
+    shaders: crate::wgsl::assemble::ToolShaders,
 }
 
 impl ValidatedTool {
@@ -96,6 +97,7 @@ impl ValidatedTool {
             def: Arc::new(def),
             widest_workgroup_invocations,
             reads_frame_placement,
+            shaders: crate::wgsl::assemble::ToolShaders::of(&units),
         })
     }
 
@@ -250,6 +252,14 @@ impl Registry {
 
     pub fn tool_arc(&self, id: &ToolId) -> Option<Arc<ToolDef>> {
         self.tools.get(id).map(|t| t.def.clone())
+    }
+
+    pub(crate) fn shaders_of(&self, id: &ToolId) -> Option<crate::wgsl::assemble::ToolShaders> {
+        self.tools.get(id).map(|t| t.shaders)
+    }
+
+    pub(crate) fn every_tools_shaders(&self) -> std::collections::HashSet<crate::wgsl::assemble::ToolShaders> {
+        self.tools.values().map(|t| t.shaders).collect()
     }
 
     pub fn tools(&self) -> impl Iterator<Item = &ToolDef> {

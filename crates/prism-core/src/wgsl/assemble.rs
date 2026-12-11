@@ -40,6 +40,10 @@ impl ShaderUnitId {
         ShaderUnitId { content: Arc::new(content), content_hash }
     }
 
+    pub(crate) fn content_hash(&self) -> u64 {
+        self.content_hash
+    }
+
     fn of_unit(src: &str, g1: &[Bind], g2: &[Bind], entry: &str, budget: Option<u32>) -> Self {
         Self::of(ShaderContent {
             src: src.to_string(),
@@ -76,6 +80,18 @@ pub struct ShaderUnit {
     pub g2: Vec<Bind>,
     pub entry: String,
     pub workgroup: [u32; 3],
+    pub(crate) made_from: Vec<ToolShaders>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ToolShaders(pub u64);
+
+impl ToolShaders {
+    pub(crate) fn of(units: &[ShaderUnit]) -> Self {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        let hashes: Vec<u64> = units.iter().map(|u| u.id.content_hash()).collect();
+        Self(BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(hashes))
+    }
 }
 
 impl ShaderUnit {
@@ -91,6 +107,7 @@ impl ShaderUnit {
             g2,
             entry,
             workgroup,
+            made_from: Vec::new(),
         }
     }
 
@@ -200,6 +217,7 @@ fn validate_tool_unit(
         g2,
         entry: entry.to_string(),
         workgroup,
+        made_from: Vec::new(),
     };
     validate_module(&unit.shader(true))
         .map_err(|e| ShaderError::from(format!("loop budget: {}", e.as_inner())))?;

@@ -1361,6 +1361,45 @@ fn a_reload_keeps_the_compiled_pipelines_of_unchanged_tools() {
 }
 
 #[test]
+fn a_swapped_registry_drops_the_pipelines_of_tools_no_live_registry_holds() {
+    let manifest = r#"
+id = "test.halves"
+version = 1
+name = "Halves"
+icon = "icon.svg"
+
+[kind]
+type = "filter"
+output = "out"
+
+[[kind.passes]]
+name = "out"
+wgsl = "out.wgsl"
+writes = { name = "out", format = "rgba16f" }
+"#;
+    let shader = "fn run(ctx: PassCtx, p: Params) -> vec4f { let c = textureLoad(core_input, ctx.px, 0); return vec4f(c.rgb * 0.5, c.a); }";
+    let files: Vec<(&str, &[u8])> = vec![("tool.toml", manifest.as_bytes()), ("icon.svg", b"<svg/>"), ("out.wgsl", shader.as_bytes())];
+    let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
+    let mut with_halves = registry();
+    with_halves.add_tool(def).unwrap();
+    let eng = Engine::new(gpu(), with_halves);
+    let mut rec = pattern_record(&eng, "swap-drops");
+    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+    push(&eng, &mut rec, "test.halves", |_| {});
+    render(&eng, &rec);
+    let with_halves = eng.debug_stats().pipelines;
+
+    let swapped = eng.with_registry(registry());
+    assert_eq!(swapped.debug_stats().pipelines, with_halves, "the replaced engine still holds the halves tool");
+    drop(eng);
+    let kept = swapped.debug_stats().pipelines;
+    assert_eq!(kept, with_halves - 1, "no live registry holds the halves tool, so its one pipeline goes");
+    rec.stack.pop();
+    render(&swapped, &rec);
+    assert_eq!(swapped.debug_stats().pipelines, kept, "the tools both registries hold kept their pipelines");
+}
+
+#[test]
 fn a_raw_pass_outside_the_catalogue_that_claims_every_texel_gets_a_zeroed_output() {
     let manifest = r#"
 id = "test.writes_left_half"
