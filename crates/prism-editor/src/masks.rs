@@ -704,12 +704,13 @@ fn delete_mask(s: &mut State, id: InstanceId) {
 }
 
 fn duplicate_mask(s: &mut State, id: InstanceId) {
+    let Some(eng) = s.engine.clone() else { return };
     let mut copied = None;
     s.edit(Quality::Final, |rec| {
         let Some(at) = index_of_entry(&rec.stack, id) else {
             return;
         };
-        let StackEntry::Masked(mut m) = rec.adopt(rec.stack[at].clone()) else {
+        let StackEntry::Masked(mut m) = rec.adopt(eng.registry(), rec.stack[at].clone()) else {
             return;
         };
         if let Some(name) = m.name.as_deref().filter(|n| !n.trim().is_empty()) {

@@ -56,25 +56,29 @@ pub const BITMAP_MASK: &str = "core.bitmap_mask";
 impl Registry {
     pub fn upgrade(&self, rec: &mut crate::edit::EditRecord) {
         rec.walk_mut(|inst, _| {
-            let Some(def) = self.tool(&inst.tool) else {
-                return std::ops::ControlFlow::<()>::Continue(());
-            };
-            if inst.tool_version < def.version {
-                let migrated = match &def.callbacks.migrate {
-                    Some(migrate) => migrate(inst.tool_version, inst.params.clone()),
-                    None => Ok(inst.params.clone()),
-                };
-                let Ok(params) = migrated else {
-                    return std::ops::ControlFlow::Continue(());
-                };
-                inst.params = params;
-                inst.tool_version = def.version;
-            }
-            if inst.tool_version == def.version {
-                def.params.resolve_enum_indices(&mut inst.params);
-            }
+            self.upgrade_instance(inst);
             std::ops::ControlFlow::<()>::Continue(())
         });
+    }
+
+    pub(crate) fn upgrade_instance(&self, inst: &mut crate::edit::Instance) {
+        let Some(def) = self.tool(&inst.tool) else {
+            return;
+        };
+        if inst.tool_version < def.version {
+            let migrated = match &def.callbacks.migrate {
+                Some(migrate) => migrate(inst.tool_version, inst.params.clone()),
+                None => Ok(inst.params.clone()),
+            };
+            let Ok(params) = migrated else {
+                return;
+            };
+            inst.params = params;
+            inst.tool_version = def.version;
+        }
+        if inst.tool_version == def.version {
+            def.params.resolve_enum_indices(&mut inst.params);
+        }
     }
 
     pub fn new(limits: DeviceLimits) -> Self {

@@ -293,3 +293,31 @@ fn v1_records_get_the_new_curves_on_upgrade() {
         );
     }
 }
+
+#[test]
+fn an_adopted_v1_entry_gets_the_new_curves() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "tc-adopt");
+    let def = eng
+        .registry()
+        .tool(&ToolId::new("builtin.tone_curve"))
+        .unwrap()
+        .clone();
+    let mut inst = rec.instance(&def);
+    let mut params = Params::default();
+    for key in ["master", "red", "green", "blue"] {
+        params.set(key, Curve::identity());
+    }
+    inst.params = params;
+    inst.tool_version = 1;
+
+    let StackEntry::Tool(adopted) = rec.adopt(eng.registry(), StackEntry::Tool(inst)) else {
+        panic!("adopting a tool entry gives a tool entry");
+    };
+    assert_eq!(adopted.tool_version, def.version, "adopting upgrades the instance");
+    assert_eq!(
+        adopted.params.at_as::<Curve>(param_path!("luminance")).unwrap(),
+        Curve::identity(),
+        "the adopted v1 entry gets the identity point curve"
+    );
+}

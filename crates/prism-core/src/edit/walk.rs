@@ -166,6 +166,14 @@ pub(super) fn for_each_id_mut(entry: &mut StackEntry, f: &mut impl FnMut(&mut In
     }
 }
 
+pub(super) fn for_each_instance_mut(entry: &mut StackEntry, f: &mut impl FnMut(&mut Instance)) {
+    let all_visited = walk_level_mut(std::slice::from_mut(entry), &mut |inst, _| {
+        f(inst);
+        ControlFlow::<std::convert::Infallible>::Continue(())
+    });
+    assert!(all_visited.is_continue(), "a visit that never breaks walks every instance");
+}
+
 pub fn retain_entries(entries: &mut Vec<StackEntry>, keep: &mut impl FnMut(&mut StackEntry) -> bool) {
     entries.retain_mut(|e| keep(e));
     for e in entries {

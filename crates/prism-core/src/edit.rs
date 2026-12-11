@@ -314,8 +314,9 @@ impl EditRecord {
         }
     }
 
-    pub fn adopt(&mut self, mut entry: StackEntry) -> StackEntry {
+    pub fn adopt(&mut self, registry: &Registry, mut entry: StackEntry) -> StackEntry {
         walk::for_each_id_mut(&mut entry, &mut |id| *id = self.alloc_id());
+        walk::for_each_instance_mut(&mut entry, &mut |inst| registry.upgrade_instance(inst));
         entry
     }
 
@@ -333,12 +334,11 @@ impl EditRecord {
         changed
     }
 
-    pub fn paste_stack(&mut self, registry: &crate::registry::Registry, stack: &[StackEntry], blobs: &Blobs) {
+    pub fn paste_stack(&mut self, registry: &Registry, stack: &[StackEntry], blobs: &Blobs) {
         self.edit(|rec| {
-            rec.stack = stack.iter().map(|e| rec.adopt(e.clone())).collect();
+            rec.stack = stack.iter().map(|e| rec.adopt(registry, e.clone())).collect();
             rec.blobs.merge(blobs);
         });
-        registry.upgrade(self);
     }
 
     pub fn blobs_used_by(&self, entries: &[StackEntry]) -> Blobs {
