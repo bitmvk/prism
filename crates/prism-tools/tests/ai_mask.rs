@@ -250,7 +250,7 @@ fn upsampling_follows_an_edge_in_colour_alone() {
         &subject,
         src,
         Vec::new(),
-        vec![(
+        prism_core::tool::Recorded::reading_everything(vec![(
             "bitmap".into(),
             prism_core::tool::Blob {
                 width: bw,
@@ -258,7 +258,7 @@ fn upsampling_follows_an_edge_in_colour_alone() {
                 channels: 1,
                 data: prism_core::tool::BlobData::u8_from(&cover),
             },
-        )],
+        )]),
     )
     .unwrap();
     let e = error(&mask(&eng, &rec, ms));

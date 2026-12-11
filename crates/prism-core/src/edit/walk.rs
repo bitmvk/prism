@@ -352,21 +352,12 @@ impl EditRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::{Blend, Mask, MaskLayer, RawBlock, SourceId, SourceRef};
-    use crate::params::Params;
+    use crate::edit::{Mask, MaskLayer, RawBlock, SourceId, SourceRef};
+
     use crate::tool::ToolId;
 
     fn inst(id: u64) -> Instance {
-        Instance {
-            id: InstanceId(id),
-            tool: ToolId::new("t"),
-            tool_version: 1,
-            enabled: true,
-            params: Params::default(),
-            opacity: 1.0,
-            blend: Blend::Normal,
-            name: None,
-        }
+        Instance::for_test(InstanceId(id), ToolId::new("t"))
     }
 
     fn masked(id: u64, source: u64, modifier: u64, entries: Vec<StackEntry>) -> StackEntry {

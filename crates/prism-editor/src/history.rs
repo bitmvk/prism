@@ -2,7 +2,7 @@ use crate::{Quality, State, eyedropper, header_button, masks, open_tool, value_e
 use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, RawBlock, StackEntry, walk_entries};
 use std::ops::ControlFlow;
 use prism_core::edit::Blobs;
-use prism_core::params::{BlobRef, ParamKind, ParamSpec, ParamValue};
+use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 use prism_core::Registry;
 use prism_core::{Engine, Instance};
 use rune::{El, Tx};
@@ -85,10 +85,6 @@ impl History {
     #[cfg(test)]
     pub(crate) fn len(&self, dir: Dir) -> usize {
         self.steps(dir).len()
-    }
-
-    pub(crate) fn holds_blob(&self, r: &BlobRef) -> bool {
-        self.undo.iter().chain(&self.redo).any(|step| step.blobs.contains(r))
     }
 
     pub(crate) fn join_last(&mut self) {

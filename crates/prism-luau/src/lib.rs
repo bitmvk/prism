@@ -339,8 +339,9 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 })
             })),
             Hook::BakeSize => cb.set_bake_size(Arc::new(move |p, ctx| {
-                s.call(hook, |a, f| {
-                    let args = (a.read_only_params(p)?, a.ctx(ctx)?);
+                let log = values::ReadLog::default();
+                let value = s.call(hook, |a, f| {
+                    let args = (values::recording_reads(a.lua, &s.specs, a.read_only_params(p)?, &log)?, a.ctx(ctx)?);
                     a.lua.set_app_data(bake::BakeState {
                         ml: s.host.ml_for(ctx),
                         cancel: Default::default(),
@@ -348,7 +349,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     let r = f.call::<Value>(args);
                     a.lua.remove_app_data::<bake::BakeState>();
                     conv(values::count_from_lua(&r?, "bake_size"))
-                })
+                })?;
+                Ok(Recorded { value, reads: log.reads() })
             })),
             Hook::Inverse | Hook::Forward => {
                 let map: prism_core::tool::MapFn = Arc::new(move |p, ctx, pt| {

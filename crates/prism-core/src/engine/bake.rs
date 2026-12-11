@@ -2,9 +2,9 @@ use super::*;
 
 impl Engine {
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
-        let blobs = self.bake(rec, inst, Arc::default())?.value;
+        let baked = self.bake(rec, inst, Arc::default())?;
         let def = self.resolve(rec).def(rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?)?.clone();
-        rec.set_baked(&def, inst, Vec::new(), blobs)?;
+        rec.set_baked(&def, inst, Vec::new(), baked)?;
         Ok(())
     }
 
@@ -24,6 +24,7 @@ impl Engine {
             Some(ms) => Stop::Before(ms.id),
             None => Stop::Before(inst),
         };
+        let mut size_read = crate::tool::ParamReads::Paths(Vec::new());
         let (stopped, ctx) = self.planned(rec, |res| {
             let src = self.source(rec)?;
             let whole_source_at_source_scale = RenderCtx::final_render(self)
@@ -31,7 +32,10 @@ impl Engine {
                 .ctx(def, source_frame(src.size), ReadScale::SOURCE);
             let want = match def.callbacks.bake_size(&target.params, &whole_source_at_source_scale) {
                 HookOutcome::NotDefined => None,
-                HookOutcome::Value(w) => Some(w.max(1)),
+                HookOutcome::Value(w) => {
+                    size_read = w.reads;
+                    Some(w.value.max(1))
+                }
                 HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
             };
             let long = src.size.long_edge() as f32;
@@ -73,7 +77,7 @@ impl Engine {
             cancel,
         }));
         match baked.value {
-            Ok(blobs) => Ok(Recorded { value: blobs, reads: baked.reads }),
+            Ok(blobs) => Ok(Recorded { value: blobs, reads: baked.reads }.also_reading(size_read)),
             Err(why) => Err(EngineError::Tool { tool: def.id.clone(), failure: ToolFailure::Bake(why) }),
         }
     }

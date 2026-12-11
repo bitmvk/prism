@@ -482,7 +482,7 @@ fn geometry_handles_and_strokes_convert() {
     assert_eq!((strokes[0].radius, strokes[1].points.len()), (amount, 1));
     assert_eq!(q.len(), p.len(), "nothing else changes");
     assert!(value(cb.identity(&p)));
-    assert_eq!(value(cb.bake_size(&p, &ctx())), 512);
+    assert_eq!(value(cb.bake_size(&p, &ctx())).value, 512);
     assert!(!cb.defines(Hook::Forward) && !cb.defines(Hook::Drag));
 }
 
@@ -878,7 +878,7 @@ fn ml_refines_and_says_its_input_size() {
         BAKE_STEPS,
         BAKE_BUFFERS,
     );
-    assert_eq!(value(def.callbacks.bake_size(&def.default_params(), &ctx())), 1025);
+    assert_eq!(value(def.callbacks.bake_size(&def.default_params(), &ctx())).value, 1025);
     let blobs = bake(&def).unwrap();
     assert_eq!((blobs[0].1.width, blobs[0].1.height), (2, 1));
 }
@@ -1211,6 +1211,13 @@ fn probe_runs_on_the_frame_and_gives_stat_and_data() {
     let v = fp.compute(&on, &probe_ctx(input())).value.unwrap();
     assert_eq!(v.stat, [4.0, 2.0, 0.75, 0.1]);
     assert_eq!(v.data, [1.0, 2.0, f32::INFINITY], "numbers pass as they are");
+}
+
+#[test]
+fn bake_size_records_the_param_paths_it_read() {
+    let def = tool("t.size_reads", "return { bake_size = function(p) return p.amount > 0 and 512 or 256 end }").unwrap();
+    let size = value(def.callbacks.bake_size(&def.default_params(), &ctx()));
+    assert_eq!(size.reads, prism_core::tool::ParamReads::Paths(vec![param_path!("amount").clone()]));
 }
 
 #[test]

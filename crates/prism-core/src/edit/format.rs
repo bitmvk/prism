@@ -9,12 +9,13 @@ type Migration = fn(&mut Value, &Registry) -> Result<(), String>;
 
 pub const FIRST_FORMAT_VERSION: u32 = 1;
 
-const MIGRATIONS: [Migration; 5] = [
+const MIGRATIONS: [Migration; 6] = [
     fields_added_with_serde_defaults,
     fields_added_with_serde_defaults,
     enums_saved_by_option_key,
     luts_saved_as_blobs,
     blobs_keyed_by_a_fixed_hash,
+    bakes_saved_with_the_values_they_read,
 ];
 
 pub const FORMAT_VERSION: u32 = FIRST_FORMAT_VERSION + MIGRATIONS.len() as u32;
@@ -127,6 +128,24 @@ fn blobs_keyed_by_a_fixed_hash(json: &mut Value, _: &Registry) -> Result<(), Str
         }
     });
     Ok(())
+}
+
+fn bakes_saved_with_the_values_they_read(json: &mut Value, _: &Registry) -> Result<(), String> {
+    for_each_saved_instance(json, &mut |inst| {
+        let Some(params) = inst.get("params").and_then(Value::as_object) else {
+            return;
+        };
+        let (blobs, values): (Vec<_>, Vec<_>) = params.iter().partition(|(_, v)| saved_blob(v).is_some());
+        if blobs.iter().any(|(_, v)| saved_blob(v).is_some_and(|r| !r.is_null())) {
+            let read: serde_json::Map<String, Value> = values.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            inst["bake_read"] = Value::Object(read);
+        }
+    });
+    Ok(())
+}
+
+fn saved_blob(value: &Value) -> Option<&Value> {
+    value.as_object().filter(|o| o.len() == 1).and_then(|o| o.get("blob"))
 }
 
 fn rename_blob_refs(value: &mut Value, renamed: &BTreeMap<String, String>) {
@@ -300,6 +319,17 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(json[VERSION_FIELD], FORMAT_VERSION);
+    }
+
+    #[test]
+    fn a_format_6_bake_opens_as_having_read_every_value_beside_its_blobs() {
+        let mut json = serde_json::json!({ "stack": [
+            { "Tool": { "params": { "mask": { "blob": "abc" }, "amount": { "float": 0.5 } } } },
+            { "Tool": { "params": { "mask": { "blob": null }, "amount": { "float": 0.5 } } } },
+        ] });
+        bakes_saved_with_the_values_they_read(&mut json, &Registry::new(DeviceLimits::DESKTOP)).unwrap();
+        assert_eq!(json["stack"][0]["Tool"]["bake_read"], serde_json::json!({ "amount": { "float": 0.5 } }));
+        assert!(json["stack"][1]["Tool"].get("bake_read").is_none(), "an instance never baked read nothing");
     }
 
     #[test]

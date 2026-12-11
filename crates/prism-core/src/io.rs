@@ -523,7 +523,7 @@ impl SourceImage {
 #[cfg(test)]
 mod saved_record_tests {
     use super::*;
-    use crate::edit::{Blend, IdError, Instance, InstanceId, RecordError, SourceRef, StackEntry};
+    use crate::edit::{IdError, Instance, InstanceId, RecordError, SourceRef, StackEntry};
     use crate::registry::{DeviceLimits, Registry};
 
     fn admit(saved: SavedRecord) -> Result<EditRecord, RecordError> {
@@ -531,16 +531,7 @@ mod saved_record_tests {
     }
 
     fn tool(id: u64) -> StackEntry {
-        StackEntry::Tool(Instance {
-            id: InstanceId(id),
-            tool: crate::tool::ToolId::new("t"),
-            tool_version: 1,
-            enabled: true,
-            params: Default::default(),
-            opacity: 1.0,
-            blend: Blend::Normal,
-            name: None,
-        })
+        StackEntry::Tool(Instance::for_test(InstanceId(id), crate::tool::ToolId::new("t")))
     }
 
     fn load_saved(name: &str, stack: Vec<StackEntry>, next_id: u64) -> Result<EditRecord, RecordError> {

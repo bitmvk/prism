@@ -1085,7 +1085,7 @@ fn ai_mask_hooks() {
     let cb = &def.callbacks;
     let halo = |p: &Params, c: &Ctx| def.reach(p, c).unwrap();
     let identity = |p: &Params| ok(cb.identity(p));
-    let bake_size = |p: &Params, c: &Ctx| ok(cb.bake_size(p, c));
+    let bake_size = |p: &Params, c: &Ctx| ok(cb.bake_size(p, c)).value;
     let bake = cb.bake().unwrap().clone();
     let mut rng = Rng(25);
     for i in 0..20_000 {

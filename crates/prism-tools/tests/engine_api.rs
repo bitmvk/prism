@@ -588,7 +588,9 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
 fn bake_size_renders_the_input_at_the_asked_size() {
     let seen = Arc::new(std::sync::Mutex::new(None));
     let mut def = bake_tool();
-    def.callbacks.set_bake_size(Arc::new(|_: &prism_core::Params, _: &Ctx| Ok(W / 2)));
+    def.callbacks.set_bake_size(Arc::new(|_: &prism_core::Params, _: &Ctx| {
+        Ok(prism_core::tool::Recorded::reading_everything(W / 2))
+    }));
     let inner = def.callbacks.bake().unwrap().clone();
     let log = seen.clone();
     def.callbacks.set_bake(Arc::new(move |cx: BakeCtx| {

@@ -272,6 +272,7 @@ impl<'r> Resolved<'r> {
             opacity,
             blend,
             name: _,
+            bake_read: _,
         } = i;
         let mut blob_contents = Vec::new();
         for v in params.values() {

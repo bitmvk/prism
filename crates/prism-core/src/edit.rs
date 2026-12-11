@@ -1,7 +1,7 @@
 use crate::color::{OutputTarget, WorkingSpace};
 use crate::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
 use crate::registry::Registry;
-use crate::tool::{Blob, LoadedBlob, SavedBlob, ToolDef, ToolId};
+use crate::tool::{Blob, LoadedBlob, Recorded, SavedBlob, ToolDef, ToolId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -79,6 +79,8 @@ pub struct Instance {
     pub blend: Blend,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bake_read: Option<crate::tool::ValuesABakeRead>,
 }
 
 impl Instance {
@@ -104,6 +106,7 @@ impl Instance {
             opacity: 1.0,
             blend: Blend::Normal,
             name: None,
+            bake_read: None,
         }
     }
 
@@ -401,6 +404,7 @@ impl EditRecord {
             opacity: 1.0,
             blend: Blend::Normal,
             name: None,
+            bake_read: None,
         }
     }
 
@@ -424,9 +428,9 @@ impl EditRecord {
         def: &ToolDef,
         inst: InstanceId,
         asked: Vec<(ParamPath, ParamValue)>,
-        blobs: Vec<(String, Blob)>,
+        baked: Recorded<Vec<(String, Blob)>>,
     ) -> Result<bool, crate::params::ParamError> {
-        self.edit(|rec| rec.write_baked(def, inst, asked, blobs))
+        self.edit(|rec| rec.write_baked(def, inst, asked, baked))
     }
 
     fn write_baked(
@@ -434,15 +438,16 @@ impl EditRecord {
         def: &ToolDef,
         inst: InstanceId,
         asked: Vec<(ParamPath, ParamValue)>,
-        blobs: Vec<(String, Blob)>,
+        baked: Recorded<Vec<(String, Blob)>>,
     ) -> Result<bool, crate::params::ParamError> {
+        let Recorded { value: blobs, reads } = baked;
         if self.find(inst).is_none() {
             return Ok(false);
         }
         for (path, value) in &asked {
             def.check_param(path, value)?;
         }
-        let baked: Vec<(ParamPath, ParamValue, Blob)> = blobs
+        let written: Vec<(ParamPath, ParamValue, Blob)> = blobs
             .into_iter()
             .map(|(key, blob)| {
                 let path = ParamPath::key(&key);
@@ -456,7 +461,8 @@ impl EditRecord {
                 .write_computed_value(&mut target.params, &path, value)
                 .expect("each asked value was checked above");
         }
-        for (path, value, blob) in baked {
+        target.bake_read = Some(crate::tool::ValuesABakeRead::of(&reads, &target.params));
+        for (path, value, blob) in written {
             self.put_blob(blob);
             let target = self.find_mut(inst).expect("checked above");
             def.params
@@ -479,6 +485,7 @@ fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
 mod blob_tests {
     use super::*;
     use crate::params::ParamValue;
+    use crate::tool::ParamReads;
 
     fn mask(v: f32) -> Blob {
         Blob {
@@ -502,6 +509,11 @@ key = "bitmap"
 label = "Bitmap"
 kind = "blob"
 
+[[params]]
+key = "amount"
+label = "Amount"
+kind = { float = { default = 0.5, min = 0.0, max = 1.0 } }
+
 [kind]
 type = "pixel"
 wgsl = "main.wgsl"
@@ -521,24 +533,15 @@ wgsl = "main.wgsl"
             content_hash: 0,
         });
         let id = rec.alloc_id();
-        rec.stack.push(StackEntry::Tool(Instance {
-            id,
-            tool: ToolId::new("t"),
-            tool_version: 1,
-            enabled: true,
-            params: Default::default(),
-            opacity: 1.0,
-            blend: Blend::Normal,
-            name: None,
-        }));
+        rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new("t"))));
         (rec, id)
     }
 
     #[test]
     fn a_rebake_drops_the_blob_the_previous_bake_left() {
         let (mut rec, id) = record_with_a_tool();
-        rec.set_baked(&baking_tool(), id, Vec::new(), vec![("bitmap".into(), mask(0.25))]).unwrap();
-        rec.set_baked(&baking_tool(), id, Vec::new(), vec![("bitmap".into(), mask(0.75))]).unwrap();
+        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))])).unwrap();
+        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap();
         let now = mask(0.75).content_ref();
         assert_eq!(rec.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&now]);
         assert_eq!(
@@ -552,15 +555,53 @@ wgsl = "main.wgsl"
         let (mut rec, id) = record_with_a_tool();
         let before = rec.clone();
         let asked = vec![(param_path!("bitmap").clone(), ParamValue::Blob(None))];
-        let refused = rec.set_baked(&baking_tool(), id, asked, vec![("no_such_param".into(), mask(0.5))]);
+        let refused = rec.set_baked(&baking_tool(), id, asked, Recorded::reading_everything(vec![("no_such_param".into(), mask(0.5))]));
         assert!(refused.is_err());
         assert_eq!(rec, before, "neither the asked value nor any blob was written");
+    }
+
+    fn amount_of(rec: &mut EditRecord, id: InstanceId, amount: f32) {
+        rec.find_mut(id).unwrap().params.set("amount", amount);
+    }
+
+    fn reopened(rec: &EditRecord) -> EditRecord {
+        let json = serde_json::to_value(rec).unwrap();
+        SavedRecord::from_value(json)
+            .into_current(&Registry::new(crate::registry::DeviceLimits::DESKTOP))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_bake_saves_the_values_it_read_and_reopens_stale_after_one_of_them_changes() {
+        let (mut rec, id) = record_with_a_tool();
+        amount_of(&mut rec, id, 0.25);
+        let reads = ParamReads::Paths(vec![param_path!("amount").clone()]);
+        let baked = Recorded { value: vec![("bitmap".into(), mask(0.5))], reads };
+        rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap();
+        let mut rec = reopened(&rec);
+        let inst = rec.find(id).unwrap();
+        let read = inst.bake_read.clone().expect("the bake's reads were saved");
+        assert!(read.still_hold_for(&inst.params));
+        amount_of(&mut rec, id, 0.75);
+        assert!(!read.still_hold_for(&rec.find(id).unwrap().params), "the bake read the amount that changed");
+    }
+
+    #[test]
+    fn a_rebake_replaces_the_values_the_previous_bake_read() {
+        let (mut rec, id) = record_with_a_tool();
+        amount_of(&mut rec, id, 0.25);
+        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))])).unwrap();
+        amount_of(&mut rec, id, 0.75);
+        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap();
+        let inst = rec.find(id).unwrap();
+        let expected = crate::tool::ValuesABakeRead::of(&ParamReads::Everything, &inst.params);
+        assert_eq!(inst.bake_read.as_ref(), Some(&expected), "one entry per bake, from the latest one");
     }
 
     #[test]
     fn cloning_a_record_shares_its_blob_pixels() {
         let (mut rec, id) = record_with_a_tool();
-        rec.set_baked(&baking_tool(), id, Vec::new(), vec![("bitmap".into(), mask(0.5))]).unwrap();
+        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.5))])).unwrap();
         let copy = rec.clone();
         let (r, _) = rec.blobs().iter().next().unwrap();
         assert!(rec.blobs().shares_pixels_with(copy.blobs(), r));

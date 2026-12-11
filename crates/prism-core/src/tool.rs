@@ -5,7 +5,7 @@ use crate::params::{
 use serde::{Deserialize, Serialize};
 use crate::util::ContentHash;
 use std::hash::{Hash, Hasher};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -409,6 +409,33 @@ impl ParamReads {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ValuesABakeRead(BTreeMap<String, Option<crate::params::ParamValue>>);
+
+impl ValuesABakeRead {
+    pub fn of(reads: &ParamReads, params: &Params) -> Self {
+        let not_a_blob = |v: &&crate::params::ParamValue| !matches!(v, crate::params::ParamValue::Blob(_));
+        Self(match reads {
+            ParamReads::Everything => (params.iter())
+                .filter(|(_, v)| not_a_blob(v))
+                .map(|(k, v)| (k.to_string(), Some(v.clone())))
+                .collect(),
+            ParamReads::Paths(paths) => (paths.iter())
+                .map(|p| (p, params.at(p)))
+                .filter(|(_, v)| v.as_ref().is_none_or(not_a_blob))
+                .map(|(p, v)| (p.to_string(), v.cloned()))
+                .collect(),
+        })
+    }
+
+    pub fn still_hold_for(&self, params: &Params) -> bool {
+        self.0.iter().all(|(path, read)| {
+            let now = ParamPath::parse(path).ok().and_then(|p| params.at(&p));
+            now == read.as_ref()
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recorded<T> {
     pub value: T,
@@ -418,6 +445,19 @@ pub struct Recorded<T> {
 impl<T> Recorded<T> {
     pub fn reading_everything(value: T) -> Self {
         Self { value, reads: ParamReads::Everything }
+    }
+
+    pub fn also_reading(self, more: ParamReads) -> Self {
+        let reads = match (self.reads, more) {
+            (ParamReads::Paths(mut a), ParamReads::Paths(b)) => {
+                a.extend(b.into_iter());
+                a.sort_by_key(|p| p.to_string());
+                a.dedup();
+                ParamReads::Paths(a)
+            }
+            _ => ParamReads::Everything,
+        };
+        Self { value: self.value, reads }
     }
 
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Recorded<U> {
@@ -611,7 +651,7 @@ impl From<&str> for HookError {
 pub type HookResult<T> = Result<T, HookError>;
 pub type Baked = Recorded<Result<Vec<(String, Blob)>, String>>;
 pub type BakeFn = Arc<dyn Fn(BakeCtx) -> BoxFuture<Baked> + Send + Sync>;
-pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<u32> + Send + Sync>;
+pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Recorded<u32>> + Send + Sync>;
 pub type ReachFn = Arc<dyn Fn(&Params, &Ctx, &str) -> HookResult<Length> + Send + Sync>;
 pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> HookResult<Pt> + Send + Sync>;
 pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> HookResult<Rect> + Send + Sync>;
@@ -917,7 +957,7 @@ impl Callbacks {
         self.bake.as_ref()
     }
 
-    pub fn bake_size(&self, p: &Params, ctx: &Ctx) -> HookOutcome<u32> {
+    pub fn bake_size(&self, p: &Params, ctx: &Ctx) -> HookOutcome<Recorded<u32>> {
         HookOutcome::of(Hook::BakeSize, &self.bake_size, |f| f(p, ctx))
     }
 

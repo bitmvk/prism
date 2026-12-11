@@ -5,7 +5,7 @@ use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle, 
 use prism_core::ToolId;
 use prism_core::edit::StackEntry;
 use prism_core::params::{ParamKind, ParamSpec, ParamUnit};
-use prism_core::tool::{BakeCtx, BlobData};
+use prism_core::tool::{BakeCtx, BlobData, Recorded};
 use prism_tools::ai_mask::{MaskModels, MaskRunner, ModelMask, Quality as ModelQuality};
 use std::sync::Mutex;
 
@@ -515,7 +515,7 @@ fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     for v in [0.25, 0.75] {
         rt.state.edit(Quality::Final, |rec| {
-            rec.set_baked(&def, id, Vec::new(), vec![("subject".into(), mask(v))]).unwrap();
+            rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask(v))])).unwrap();
         });
         settled(&mut rt);
     }
@@ -539,7 +539,7 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
     let eng = rt.state.engine.clone().unwrap();
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     rt.state.edit(Quality::Final, |rec| {
-        rec.set_baked(&def, id, Vec::new(), vec![("subject".into(), mask.clone())]).unwrap();
+        rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask.clone())])).unwrap();
     });
     settled(&mut rt);
     rt.state.edit(Quality::Final, |rec| rec.stack.retain(|e| e.id() != id));
@@ -550,29 +550,3 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
     assert_eq!(blob(&rt, id, "subject"), Some(mask));
 }
 
-#[test]
-fn bake_signatures_are_forgotten_once_neither_the_record_nor_history_holds_the_blob() {
-    let (def, _fx) = rust_tool(MANUAL, Some(BakeMode::Manual));
-    let mut rt = with_tools(vec![def]);
-    let id = add(&mut rt, MANUAL);
-    let mask_ref = |rt: &Rt| match rt.state.find_instance(id).unwrap().params.at(param_path!("mask")) {
-        Some(ParamValue::Blob(Some(r))) => r.clone(),
-        other => panic!("no baked mask: {other:?}"),
-    };
-    let remembered = |rt: &Rt, r: &BlobRef| rt.state.bakes.baked_for.contains_key(&(id, r.clone()));
-    open_panel(&mut rt, MANUAL);
-    tap(&mut rt, &format!("bake-{}", id.number()));
-    bakes_land(&mut rt);
-    let first = mask_ref(&rt);
-    set_amount(&mut rt, id, 0.5, Quality::Final);
-    tap(&mut rt, &format!("bake-{}", id.number()));
-    bakes_land(&mut rt);
-    let second = mask_ref(&rt);
-    assert!(remembered(&rt, &first) && remembered(&rt, &second), "undo still holds the first bake");
-    rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
-    settled(&mut rt);
-    set_amount(&mut rt, id, 0.25, Quality::Final);
-    settled(&mut rt);
-    assert!(remembered(&rt, &first));
-    assert!(!remembered(&rt, &second), "the new edit dropped the redo step holding the second bake");
-}

@@ -143,7 +143,7 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
         &def,
         src_id,
         Vec::new(),
-        vec![(
+        prism_core::tool::Recorded::reading_everything(vec![(
             "bitmap".into(),
             Blob {
                 width: bw,
@@ -151,7 +151,7 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
                 channels: 1,
                 data: BlobData::u8_from(&disk),
             },
-        )],
+        )]),
     )
     .unwrap();
 }
