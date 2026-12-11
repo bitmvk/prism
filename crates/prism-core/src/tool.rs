@@ -863,8 +863,32 @@ impl<T> HookOutcome<T> {
     }
 }
 
+#[derive(Default)]
+pub struct StalledHooks(std::sync::Mutex<HashMap<Hook, HookError>>);
+
+impl StalledHooks {
+    pub fn stalled(&self, hook: Hook) -> Option<HookError> {
+        self.lock().get(&hook).cloned()
+    }
+
+    pub fn note(&self, hook: Hook, outcome: &HookError) {
+        if outcome.fault == HookFault::TimedOut {
+            self.lock().insert(hook, outcome.clone());
+        }
+    }
+
+    pub fn end_gesture(&self) {
+        self.lock().clear();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Hook, HookError>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Callbacks {
+    stalled: Arc<StalledHooks>,
     reach: Option<ReachFn>,
     inverse: Option<MapFn>,
     forward: Option<MapFn>,
@@ -890,6 +914,10 @@ pub struct Callbacks {
 }
 
 impl Callbacks {
+    pub fn stalled(&self) -> &Arc<StalledHooks> {
+        &self.stalled
+    }
+
     pub fn defines(&self, hook: Hook) -> bool {
         match hook {
             Hook::Reach => self.reach.is_some(),

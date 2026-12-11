@@ -108,6 +108,9 @@ impl History {
     }
 
     fn end_gesture(&mut self, rec: &EditRecord, eng: Option<&Engine>) {
+        if let Some(eng) = eng {
+            eng.end_gesture();
+        }
         if !std::mem::take(&mut self.in_gesture) {
             return;
         }
@@ -202,6 +205,9 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     }
     s.clear_drags();
+    if let Some(eng) = &s.engine {
+        eng.end_gesture();
+    }
     if std::mem::take(&mut s.history.in_gesture)
         && s.engine.is_some()
         && let Some(step) = s.history.undo.pop()

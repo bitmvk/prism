@@ -326,6 +326,12 @@ impl Engine {
         }
     }
 
+    pub fn end_gesture(&self) {
+        for def in self.registry().tools() {
+            def.callbacks.stalled().end_gesture();
+        }
+    }
+
     pub fn registry(&self) -> &Registry {
         &self.registry
     }

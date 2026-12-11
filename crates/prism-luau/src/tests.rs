@@ -780,6 +780,45 @@ fn a_ui_thread_hook_whose_steps_are_slow_is_stopped_by_its_time_limit() {
 }
 
 #[test]
+fn a_ui_hook_that_reaches_its_time_limit_is_not_called_again_until_the_gesture_ends() {
+    let def = tool(
+        "t.stalls",
+        "local calls = 0\n\
+         return {\n\
+           handles = function() return {} end,\n\
+           drag = function(p, ctx, id, at)\n\
+             calls += 1\n\
+             if at.x > 0 then while true do local s = string.rep('x', 1000000); s = string.upper(s) end end\n\
+             error('call ' .. calls)\n\
+           end,\n\
+         }",
+    )
+    .unwrap();
+    let mut p = def.default_params();
+    let mut drag_to = |x: f32| {
+        let started = std::time::Instant::now();
+        let HookOutcome::Failed(failed) = def.drag(&mut p, &ctx(), "h", Pt::new(x, 0.0)) else { panic!("the drag fails") };
+        (failed, started.elapsed())
+    };
+    assert!(drag_to(-1.0).0.reason.contains("call 1"));
+    assert!(drag_to(-1.0).0.reason.contains("call 2"), "a script error does not stall the hook");
+    let (slow, took) = drag_to(1.0);
+    assert_eq!(slow.fault, prism_core::tool::HookFault::TimedOut, "{slow:?}");
+    assert!(took >= A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, "{took:?}");
+    let (stalled, took) = drag_to(-1.0);
+    assert_eq!(stalled, slow, "the rest of the gesture reports the stalled outcome");
+    assert!(took < A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER / 10, "a stalled hook is not called: {took:?}");
+    assert_eq!(value(def.callbacks.handles(&def.default_params(), &ctx())), vec![], "only the hook that stalled is stalled");
+    def.callbacks.stalled().end_gesture();
+    assert!(drag_to(-1.0).0.reason.contains("call 4"), "a new gesture calls the hook again");
+    let timed_out = prism_core::tool::HookError { reason: "ran longer".into(), fault: prism_core::tool::HookFault::TimedOut };
+    def.callbacks.stalled().note(prism_core::tool::Hook::Drag, &timed_out);
+    assert!(def.callbacks.stalled().stalled(prism_core::tool::Hook::Drag).is_some());
+    let fresh = tool("t.stalls", "return { drag = function() error('replaced') end }").unwrap();
+    assert!(failure(fresh.drag(&mut def.default_params(), &ctx(), "h", Pt::new(1.0, 0.0))).contains("replaced"), "a replaced definition starts unstalled");
+}
+
+#[test]
 fn errors_name_the_authors_line_at_o2() {
     let src = "local function check(x)\n\
                  if x > 1 then\n\

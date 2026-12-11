@@ -323,6 +323,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
         bake_vm: Mutex::new(None),
         bake_limits,
         host,
+        stalled: def.callbacks.stalled().clone(),
     });
     let cb = &mut def.callbacks;
     for &hook in &has {
@@ -613,6 +614,7 @@ struct Script {
     bake_vm: Mutex<Option<Vm>>,
     bake_limits: Limits,
     host: Host,
+    stalled: Arc<prism_core::tool::StalledHooks>,
 }
 
 impl Script {
@@ -632,6 +634,23 @@ impl Script {
     }
 
     fn with_vm<R>(
+        &self,
+        hook: Hook,
+        budget: Steps,
+        f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
+    ) -> HookResult<R> {
+        let on_the_ui_thread = stopped_at_a_step_after(hook) == A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER;
+        if on_the_ui_thread && let Some(stalled) = self.stalled.stalled(hook) {
+            return Err(stalled);
+        }
+        let outcome = self.call_in_a_vm(hook, budget, f);
+        if on_the_ui_thread && let Err(e) = &outcome {
+            self.stalled.note(hook, e);
+        }
+        outcome
+    }
+
+    fn call_in_a_vm<R>(
         &self,
         hook: Hook,
         budget: Steps,
