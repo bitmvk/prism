@@ -2594,7 +2594,8 @@ impl<'a> Exec<'a> {
             }
             let first = i;
             let before = img.img.tex.clone();
-            let ends_a_group = |e: &StackEntry| stop.is_some_and(|s| s.at() == Some(e.id()));
+            let stops_after = |e: &StackEntry| stop == Some(Stop::After(e.id()));
+            let stops_before = |e: &StackEntry| stop == Some(Stop::Before(e.id()));
             match &entries[i] {
                 StackEntry::Tool(inst) if stop == Some(Stop::Before(inst.id())) => return Ok(Flow::Stopped(img)),
                 StackEntry::Tool(inst) if self.res.noop(inst) => i += 1,
@@ -2610,7 +2611,7 @@ impl<'a> Exec<'a> {
                         let mut group = vec![inst];
                         let mut last_idx = i;
                         i += 1;
-                        while i < n && has_room(&group) && !ends_a_group(&entries[i - 1]) && !ends_a_group(&entries[i]) {
+                        while i < n && has_room(&group) && !stops_after(&entries[i - 1]) && !stops_before(&entries[i]) {
                             match &entries[i] {
                                 StackEntry::Tool(t) if self.res.noop(t) => i += 1,
                                 StackEntry::Tool(t) if joins(t)? => {

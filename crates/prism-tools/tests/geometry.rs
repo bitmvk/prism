@@ -2246,3 +2246,26 @@ fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows
         assert_eq!(before.data, source.data, "{name}");
     }
 }
+
+#[test]
+fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of_that_prefix() {
+    use prism_core::render::{Stage, Working, WorkingAt};
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "geom-stop-fused");
+    push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "geometry", "rotate", 8.0f32);
+        set_field(p, "geometry", "vertical", 20.0f32);
+    });
+    let second = push(&eng, &mut rec, "builtin.geometry", |p| {
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(p, "crop", "rect", Rect::new(Pt::new(0.05, 0.05), Pt::new(0.55, 0.7)));
+    });
+    let prefix = rec.with_stack(rec.stack.clone());
+    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+    let render = Render::final_render(RenderRequest::full(RenderScale::SOURCE));
+    let (stopped, stats) = eng.render(&rec, &render, WorkingAt(Stage::After(second))).unwrap();
+    let (whole, _) = eng.render(&prefix, &render, Working).unwrap();
+    assert_eq!(stats.resamples, 1, "the stopped render fuses the two geometry tools into one resample");
+    assert_eq!(stopped.size, whole.size);
+    assert_eq!(stopped.data, whole.data, "stopping after the geometry tools reads what the final render of them gives");
+}
