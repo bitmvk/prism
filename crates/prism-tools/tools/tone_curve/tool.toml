@@ -4,7 +4,7 @@ name = "Tone Curve"
 icon = "icon.svg"
 category = "light"
 
-identity_at_default = true
+identity = "at_defaults"
 
 [luau]
 api = 1

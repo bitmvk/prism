@@ -268,11 +268,17 @@ fn reader_may_run_where_writer_skipped_without_fallback(writer: &Pass, reader: &
 
 fn check_kind(def: &ToolDef) -> Result<(), String> {
     let cb = &def.callbacks;
-    if def.identity_at_default && matches!(def.kind, ToolKind::Demosaic(_)) {
-        return Err(
-            "demosaic tools can't be `identity_at_default`: skipping one would leave mosaic data"
-                .into(),
-        );
+    match (def.identity, cb.defines(crate::tool::Hook::Identity)) {
+        (crate::tool::Identity::ByHook, false) => {
+            return Err("`identity = \"hook\"` in tool.toml needs `identity` in tool.luau".into());
+        }
+        (crate::tool::Identity::Never | crate::tool::Identity::AtDefaults, true) => {
+            return Err("`identity` in tool.luau needs `identity = \"hook\"` in tool.toml".into());
+        }
+        _ => {}
+    }
+    if def.identity != crate::tool::Identity::Never && matches!(def.kind, ToolKind::Demosaic(_)) {
+        return Err("a demosaic tool's `identity` is never: skipping one would leave mosaic data".into());
     }
     if let ToolKind::Pixel { reads_image, .. } = &def.kind
         && *reads_image
@@ -452,7 +458,7 @@ mod tests {
             gesture: true,
             advisories: vec![],
             params: vec![].into(),
-            identity_at_default: false,
+            identity: crate::tool::Identity::Never,
             option_icons: Default::default(),
             icon_from: None,
             loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,

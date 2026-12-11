@@ -4,7 +4,7 @@ name = "Subject Vignette"
 icon = "icon.svg"
 placement = "late"
 category = "effects"
-identity_at_default = true
+identity = "at_defaults"
 
 bake_params = []
 

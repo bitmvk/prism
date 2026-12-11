@@ -6,7 +6,7 @@ placement = "early"
 category = "color"
 advisories = [{ before = "builtin.tone" }]
 
-identity_at_default = true
+identity = "at_defaults"
 
 pick = "temperature"
 

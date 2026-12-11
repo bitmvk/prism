@@ -6,7 +6,7 @@ placement = "early"
 category = "light"
 advisories = [{ after = "builtin.tone" }]
 
-identity_at_default = true
+identity = "at_defaults"
 
 probe_params = []
 

@@ -843,7 +843,7 @@ pub struct ToolDef {
     pub gesture: bool,
     pub advisories: Vec<Advisory>,
     pub params: ParamSchema,
-    pub identity_at_default: bool,
+    pub identity: Identity,
     pub option_icons: HashMap<String, Icon>,
     pub icon_from: Option<ParamPath>,
     pub loop_budget: u32,
@@ -861,6 +861,16 @@ pub struct LuauScript {
     pub api: u32,
     pub needs: Vec<HostCapability>,
     pub source: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Identity {
+    #[default]
+    Never,
+    AtDefaults,
+    #[serde(rename = "hook")]
+    ByHook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -885,10 +895,15 @@ impl ToolDef {
     }
 
     pub fn reports_identity(&self, params: &Params) -> Result<bool, HookFailure> {
-        if self.identity_at_default && self.params.all_default(params) {
-            return Ok(true);
+        match self.identity {
+            Identity::Never => Ok(false),
+            Identity::AtDefaults => Ok(self.params.all_default(params)),
+            Identity::ByHook => match self.callbacks.identity(params) {
+                HookOutcome::Value(identity) => Ok(identity),
+                HookOutcome::Failed(failure) => Err(failure),
+                HookOutcome::NotDefined => unreachable!("registration refuses `identity = \"hook\"` without the hook"),
+            },
         }
-        Ok(self.callbacks.identity(params).defined()?.unwrap_or(false))
     }
 
     pub fn bake_mode(&self) -> Option<BakeMode> {

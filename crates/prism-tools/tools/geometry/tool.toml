@@ -5,7 +5,7 @@ icon = "icon.svg"
 placement = "late"
 category = "geometry"
 
-identity_at_default = true
+identity = "at_defaults"
 
 [luau]
 api = 1

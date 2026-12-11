@@ -1,6 +1,7 @@
 id = "builtin.raw.vignette"
 version = 2
 name = "Lens Corrections"
+identity = "hook"
 icon = "icon.svg"
 input = "mosaic"
 placement = "early"

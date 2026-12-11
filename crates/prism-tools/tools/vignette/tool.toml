@@ -6,7 +6,7 @@ placement = "late"
 category = "effects"
 advisories = [{ after = "builtin.geometry" }]
 
-identity_at_default = true
+identity = "at_defaults"
 
 [kind]
 type = "pixel"

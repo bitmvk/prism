@@ -1364,7 +1364,7 @@ fn bitmap_mask_package_equals_the_former_core_definition_so_saved_masks_load() {
         gesture: true,
         advisories: vec![],
         params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, hidden: false, gesture: true }].into(),
-        identity_at_default: false,
+        identity: prism_core::tool::Identity::Never,
         option_icons: Default::default(),
         icon_from: None,
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,

@@ -4,7 +4,7 @@ name = "HSL"
 icon = "icon.svg"
 category = "color"
 
-identity_at_default = true
+identity = "at_defaults"
 
 [kind]
 type = "pixel"

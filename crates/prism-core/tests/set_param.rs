@@ -47,7 +47,7 @@ fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
         category: None,
         gesture: true,
         advisories: vec![],
-        identity_at_default: false,
+        identity: prism_core::tool::Identity::Never,
         option_icons: Default::default(),
         icon_from: None,
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,

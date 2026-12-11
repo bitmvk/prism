@@ -379,7 +379,7 @@ mod tests {
             category: None,
             gesture: true,
             advisories: vec![],
-            identity_at_default: false,
+            identity: crate::tool::Identity::Never,
             option_icons: Default::default(),
             icon_from: None,
             loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,

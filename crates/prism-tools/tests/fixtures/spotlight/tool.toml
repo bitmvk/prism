@@ -4,7 +4,7 @@ name = "Spotlight"
 icon = "icon.svg"
 placement = "late"
 category = "effects"
-identity_at_default = true
+identity = "at_defaults"
 
 [luau]
 api = 1

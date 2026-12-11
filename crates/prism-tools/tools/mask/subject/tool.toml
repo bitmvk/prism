@@ -1,6 +1,7 @@
 id = "builtin.mask.subject"
 version = 1
 name = "Subject"
+identity = "hook"
 icon = "icon.svg"
 output = "mask"
 category = "masking"

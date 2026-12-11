@@ -130,40 +130,25 @@ fn stats(
         .1
 }
 
-#[test]
-fn builtins_mark_their_noop_defaults() {
+fn tools_that_declare_identity_at_defaults() -> Vec<String> {
     let reg = registry();
-    let flagged: Vec<&str> = reg
-        .tools()
-        .filter(|d| d.identity_at_default)
-        .map(|d| d.id.0.as_str())
-        .collect();
-    let expected: Vec<&str> = FLAGGED.iter().map(|(t, _, _)| *t).collect();
-    assert_eq!(flagged, expected);
-
-    for t in [
-        "builtin.gradient_map",
-        "builtin.mask.linear",
-        "builtin.mask.radial",
-        "builtin.mask.luminance",
-        "builtin.mask.color",
-        "builtin.mask.feather",
-        "builtin.raw.highlight_clip",
-        "builtin.demosaic.mhc",
-        "builtin.demosaic.bilinear",
-    ] {
-        let def = reg
-            .tool(&ToolId::new(t))
-            .unwrap_or_else(|| panic!("no tool {t}"));
-        assert!(!def.identity_at_default, "{t} must not be flagged");
-    }
+    reg.tools()
+        .filter(|d| d.identity == prism_core::tool::Identity::AtDefaults)
+        .map(|d| d.id.0.clone())
+        .collect()
 }
 
 #[test]
-fn flagged_defaults_are_invisible() {
+fn every_tool_declaring_identity_at_defaults_has_a_changed_value_to_run_with() {
+    let flagged: Vec<String> = FLAGGED.iter().map(|(t, _, _)| t.to_string()).collect();
+    assert_eq!(tools_that_declare_identity_at_defaults(), flagged);
+}
+
+#[test]
+fn every_tool_declaring_identity_at_defaults_leaves_the_pixels_at_its_defaults() {
     let eng = engine();
     let base = render(&eng, &pattern_record(&eng, "identity-base"));
-    for (tool, _, _) in FLAGGED {
+    for tool in &tools_that_declare_identity_at_defaults() {
         let mut rec = pattern_record(&eng, "identity-base");
         push(&eng, &mut rec, tool, |_| {});
         let out = render(&eng, &rec);

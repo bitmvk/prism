@@ -333,7 +333,7 @@ fn memory_source_reader_does_not_copy() {
 }
 
 #[test]
-fn identity_at_default_manifest_field() {
+fn the_identity_manifest_field() {
     use prism_core::tool::ToolDef;
     use prism_core::{DeviceLimits, RegisterError, Registry};
 
@@ -345,7 +345,7 @@ icon = "icon.svg"
 input = "rgb"
 output = "image"
 placement = "middle"
-identity_at_default = true
+identity = "at_defaults"
 
 [kind]
 type = "pixel"
@@ -373,7 +373,7 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
     };
 
     let def = build(pixel);
-    assert!(def.identity_at_default);
+    assert_eq!(def.identity, prism_core::tool::Identity::AtDefaults);
     let defaults = def.default_params();
     assert_eq!(defaults.at_as::<f32>(param_path!("amount")), Some(0.1));
     let json = serde_json::to_string(&defaults).unwrap();
@@ -383,10 +383,15 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
         "a reset writes default_params(), so a saved record must give back the same floats"
     );
 
-    assert!(
-        !build(&pixel.replace("identity_at_default = true\n", "")).identity_at_default,
-        "identity_at_default omitted from a manifest means false"
+    assert_eq!(
+        build(&pixel.replace("identity = \"at_defaults\"\n", "")).identity,
+        prism_core::tool::Identity::Never,
+        "identity omitted from a manifest means never"
     );
+    match Registry::new(DeviceLimits::MOBILE).add_tool(build(&pixel.replace("\"at_defaults\"", "\"hook\""))) {
+        Err(RegisterError::Invalid { msg, .. }) => assert!(msg.contains("identity"), "{msg}"),
+        other => panic!("`identity = \"hook\"` without the hook is refused, got {:?}", other.err()),
+    }
 
     let demosaic = pixel
         .replace("id = \"user.identity\"", "id = \"user.demosaic\"")
@@ -397,7 +402,7 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
     match Registry::new(DeviceLimits::MOBILE).add_tool(build(&demosaic)) {
         Err(RegisterError::Invalid { msg, .. }) => {
             assert!(
-                msg.contains("identity_at_default"),
+                msg.contains("`identity` is never"),
                 "a demosaic is never skipped, since a raw always needs one: {msg}"
             )
         }

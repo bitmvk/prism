@@ -1,5 +1,5 @@
 use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, Params, ParamUnit};
-use crate::tool::{
+use crate::tool::{Identity, 
     Advisory, BakeMode, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
     InputKind, LuauScript, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
@@ -41,7 +41,7 @@ struct Manifest {
     #[serde(default = "yes")]
     gesture: bool,
     #[serde(default)]
-    identity_at_default: bool,
+    identity: Identity,
     #[serde(default)]
     advisories: Vec<Advisory>,
     #[serde(default)]
@@ -494,7 +494,7 @@ impl ToolDef {
             gesture: m.gesture,
             advisories: m.advisories,
             params: schema,
-            identity_at_default: m.identity_at_default,
+            identity: m.identity,
             option_icons,
             icon_from: m.icon_from,
             loop_budget,
