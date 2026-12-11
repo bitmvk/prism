@@ -234,7 +234,12 @@ impl<'r> Resolved<'r> {
             blend,
             name: _,
         } = i;
-        let key = (i.id(), tool, tool_version, self.tool(i.id()).runs, params, opacity, blend).content_hash();
+        let mut blob_contents = Vec::new();
+        for v in params.values() {
+            v.for_each_blob_ref(&mut |r| blob_contents.push(self.rec.blobs().content_of(r)));
+        }
+        let runs = self.tool(i.id()).runs;
+        let key = (i.id(), tool, tool_version, runs, params, opacity, blend, blob_contents).content_hash();
         self.insert(i.id(), key)
     }
 
@@ -333,6 +338,25 @@ mod tests {
         let registry = registry();
         let rule = SkipRule { registry: &registry, gpu_lost };
         Resolved::new(rec, &rule).stack_key()
+    }
+
+    #[test]
+    fn an_instance_key_covers_the_content_of_the_blobs_its_params_name() {
+        let hand_named = crate::params::BlobRef("hand-named".into());
+        let holding = |value: f32| {
+            let mut inst = Instance::for_test(InstanceId(1), ToolId::new("t"));
+            inst.params.set("image", crate::params::ParamValue::Blob(Some(hand_named.clone())));
+            let mut rec = record(vec![StackEntry::Tool(inst)]);
+            let blob = crate::tool::Blob { width: 1, height: 1, channels: 1, data: crate::tool::BlobData::F32(vec![value]) };
+            rec.restore_blobs(crate::edit::Blobs::from_saved([(hand_named.clone(), blob)].into()));
+            rec
+        };
+        let no_skips = HashSet::new();
+        assert_ne!(
+            resolved_keys(&holding(0.25), &no_skips),
+            resolved_keys(&holding(0.75), &no_skips),
+            "two records with different pixels under one blob name key apart"
+        );
     }
 
     #[test]
