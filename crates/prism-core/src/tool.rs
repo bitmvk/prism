@@ -1077,6 +1077,11 @@ impl ToolDef {
         matches!(self.kind, ToolKind::Geometry(_))
     }
 
+    pub fn content_key(&self) -> u64 {
+        let script = self.luau.as_ref().map(|l| l.source.as_str());
+        (&self.id, self.version, script, self.params.defaults()).content_hash()
+    }
+
     pub fn changes_frame(&self) -> bool {
         matches!(&self.kind, ToolKind::Geometry(g) if g.frame == FrameEffect::Changes)
     }

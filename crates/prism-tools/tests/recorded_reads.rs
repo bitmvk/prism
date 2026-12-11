@@ -45,11 +45,16 @@ return {
 "#;
 
 fn counted(calls: &Arc<AtomicU32>) -> ToolDef {
+    counted_as("test.reads_a_when_b", READS_A_ONLY_WHEN_B, calls)
+}
+
+fn counted_as(id: &str, script: &str, calls: &Arc<AtomicU32>) -> ToolDef {
+    let manifest = MANIFEST.replace("test.reads_a_when_b", id);
     let files: Vec<(&str, &[u8])> = vec![
-        ("tool.toml", MANIFEST.as_bytes()),
+        ("tool.toml", manifest.as_bytes()),
         ("icon.svg", b"<svg/>"),
         ("shader.wgsl", KEEPS_THE_IMAGE.as_bytes()),
-        ("tool.luau", READS_A_ONLY_WHEN_B.as_bytes()),
+        ("tool.luau", script.as_bytes()),
     ];
     let mut def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
@@ -88,4 +93,40 @@ fn a_probe_reruns_for_exactly_the_params_it_read_last_time() {
     assert_eq!(probes_after(&[("b", ParamValue::Bool(true))]), 2, "`b` was read");
     assert_eq!(probes_after(&[("a", ParamValue::Float(0.75))]), 3, "with `b` on it starts reading `a`, so `a` counts");
     assert_eq!(probes_after(&[("b", ParamValue::Bool(false))]), 3, "the first result, which read only `b`, still holds");
+}
+
+const READS_NOTHING: &str = "return { probe = function(p, ctx, img) return { 1, 0, 0, 0 } end }";
+const READS_NOTHING_EITHER: &str = "return { probe = function(p, ctx, img) return { 2, 0, 0, 0 } end }";
+
+#[test]
+fn a_probing_tool_put_where_another_was_runs_its_own_probe() {
+    let (first_calls, second_calls) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let mut reg = registry();
+    reg.add_tool(counted_as("test.first", READS_NOTHING, &first_calls)).unwrap();
+    reg.add_tool(counted_as("test.second", READS_NOTHING_EITHER, &second_calls)).unwrap();
+    let eng = Engine::new(gpu(), reg);
+    let mut rec = pattern_record(&eng, "probe-site-owner");
+    push(&eng, &mut rec, "test.first", |_| {});
+    render(&eng, &rec);
+    rec.stack.pop();
+    push(&eng, &mut rec, "test.second", |_| {});
+    render(&eng, &rec);
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 1, "the probe that read no params is not served to another tool");
+}
+
+#[test]
+fn a_new_revision_of_a_tool_runs_its_own_probe() {
+    let (old_calls, new_calls) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+    let mut reg = registry();
+    reg.add_tool(counted_as("test.revised", READS_NOTHING, &old_calls)).unwrap();
+    let eng = Engine::new(gpu(), reg);
+    let mut rec = pattern_record(&eng, "probe-revision");
+    push(&eng, &mut rec, "test.revised", |_| {});
+    render(&eng, &rec);
+    let mut revised = registry();
+    revised.add_tool(counted_as("test.revised", READS_NOTHING_EITHER, &new_calls)).unwrap();
+    let eng = eng.with_registry(revised);
+    render(&eng, &rec);
+    assert_eq!(new_calls.load(Ordering::SeqCst), 1, "the old script's outcome is not served to the new one");
 }

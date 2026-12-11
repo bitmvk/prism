@@ -83,7 +83,7 @@ impl<'r> ProbeWalk<'_, 'r> {
             HookOutcome::NotDefined => true,
             HookOutcome::Failed(failure) => return Err(instance_failed(inst, failure)),
         };
-        let site_key = key.derive(needed);
+        let site_key = key.derive((inst.id(), &def.id, def.content_key(), needed));
         self.found.push(ProbeSite { probe, inst, input, key, site_key, needed, ctx });
         Ok(())
     }
