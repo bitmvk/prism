@@ -41,11 +41,15 @@ return {
 "#;
 
 fn halo_fails_above_half() -> ToolDef {
+    tool_from(MANIFEST, HOOKS)
+}
+
+fn tool_from(manifest: &str, hooks: &str) -> ToolDef {
     let files: Vec<(&str, &[u8])> = vec![
-        ("tool.toml", MANIFEST.as_bytes()),
+        ("tool.toml", manifest.as_bytes()),
         ("icon.svg", b"<svg/>"),
         ("out.wgsl", HALVES_THE_IMAGE.as_bytes()),
-        ("tool.luau", HOOKS.as_bytes()),
+        ("tool.luau", hooks.as_bytes()),
     ];
     let mut def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
@@ -210,6 +214,28 @@ fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
     };
     let reason = failed.to_string();
     assert!(reason.contains("test.halo_fails_above_half") && reason.contains("no reach at full resolution"), "{reason}");
+}
+
+#[test]
+fn a_tool_whose_identity_hook_fails_is_left_out_marked_on_its_row_and_refuses_export() {
+    let def = tool_from(
+        &MANIFEST.replace("icon = \"icon.svg\"", "icon = \"icon.svg\"\nidentity = \"hook\""),
+        &HOOKS.replace("return {", "return {\n  identity = function() error(\"no identity for this tool\") end,"),
+    );
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "identity-fails");
+    let without = render(&eng, &rec);
+    let inst = rec.instance(&def);
+    let id = inst.id();
+    rec.stack.push(StackEntry::Tool(inst));
+    set_amount(&mut rec, 0.25);
+    assert_eq!(max_diff(&render(&eng, &rec), &without), 0.0, "the tool is left out");
+    let row = eng.remembered_failure(&rec, id).expect("the row is marked").to_string();
+    assert!(row.contains("no identity for this tool"), "{row}");
+    let advised = eng.validate(&rec).into_iter().filter(|i| matches!(i, prism_core::Issue::Advisory { at, .. } if *at == id)).count();
+    assert_eq!(advised, 1, "the row's advice comes from the one failed set, once");
+    let refusal = export_refusal(&eng, &rec);
+    assert!(refusal.contains("no identity for this tool"), "{refusal}");
 }
 
 fn export_refusal(eng: &Engine, rec: &prism_core::EditRecord) -> String {

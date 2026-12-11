@@ -1,7 +1,7 @@
 use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry};
 use crate::registry::Registry;
 use crate::render::IdentityTools;
-use crate::tool::{HookFailure, ToolDef, ToolId};
+use crate::tool::{ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -73,7 +73,6 @@ impl SkipRule<'_> {
 struct ResolvedTool {
     def: Option<Arc<ToolDef>>,
     cannot_run: Option<Skip>,
-    identity_failed: Option<HookFailure>,
     runs: bool,
     noop: bool,
 }
@@ -98,6 +97,7 @@ pub struct Resolved<'r> {
 impl<'r> Resolved<'r> {
     pub(crate) fn new(rec: &'r EditRecord, rule: &SkipRule) -> Self {
         let mut tools = HashMap::new();
+        let mut identity_failures = HashMap::new();
         rec.walk(|n, _| {
             if let Node::Instance(inst, role) = n {
                 let def = rule.registry.tool_arc(&inst.tool);
@@ -107,18 +107,22 @@ impl<'r> Resolved<'r> {
                     (Some(d), true, IdentityTools::Skipped) => inst.is_identity(d),
                     _ => Ok(false),
                 };
-                let (runs, noop, identity_failed) = match identity {
-                    Ok(identity) => (enabled, !enabled || identity, None),
-                    Err(failure) => (false, true, Some(failure)),
+                let noop = match identity {
+                    Ok(identity) => !enabled || identity,
+                    Err(failure) => {
+                        let failed = PlanFailure { at: inst.id(), tool: inst.tool.clone(), failure: failure.into() };
+                        identity_failures.insert(inst.id(), failed);
+                        true
+                    }
                 };
-                tools.insert(inst.id(), ResolvedTool { def, cannot_run, identity_failed, runs, noop });
+                tools.insert(inst.id(), ResolvedTool { def, cannot_run, runs: enabled, noop });
             }
             ControlFlow::<()>::Continue(())
         });
         let mut resolved = Self {
             rec,
             tools,
-            failed_in_plan: Default::default(),
+            failed_in_plan: crate::lock::Leaf::new(identity_failures),
             keys: HashMap::new(),
             rendered_before: HashMap::new(),
             raw_key: 0,
@@ -166,10 +170,6 @@ impl<'r> Resolved<'r> {
 
     pub(crate) fn cannot_run(&self, inst: &Instance) -> Option<Skip> {
         self.tool(inst.id()).cannot_run
-    }
-
-    pub(crate) fn identity_failed(&self, inst: &Instance) -> Option<&HookFailure> {
-        self.tool(inst.id()).identity_failed.as_ref()
     }
 
     pub(crate) fn noop(&self, inst: &Instance) -> bool {
