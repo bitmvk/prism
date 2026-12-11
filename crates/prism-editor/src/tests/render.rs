@@ -3054,6 +3054,30 @@ fn measure_zoom_and_geometry_latency() {
 }
 
 #[test]
+fn the_curve_histogram_counts_values_beyond_zero_and_one_in_its_end_bins_whatever_their_alpha() {
+    let working = prism_core::WorkingSpace {
+        primaries: prism_core::color::Primaries::REC709,
+    };
+    const HIGHLIGHT: [f32; 4] = [2.5, 3.0, 1.5, 7.0];
+    const BELOW_BLACK: [f32; 4] = [-0.2, -0.1, -0.3, -1.0];
+    const HIGHLIGHTS: usize = 3;
+    const BELOW_BLACKS: usize = 5;
+    let data = [vec![HIGHLIGHT; HIGHLIGHTS], vec![BELOW_BLACK; BELOW_BLACKS]].concat();
+    let linear = prism_core::render::Pixels {
+        size: prism_core::Size::new(8, 1),
+        data,
+        space: prism_core::render::LinearIn(working),
+    };
+    let h = widgets::compute_curve_histogram(&linear, None);
+    let top = widgets::CURVE_HIST_BINS - 1;
+    for (name, bins) in [("r", &h.r), ("g", &h.g), ("b", &h.b), ("luma", &h.luma), ("oklab_l", &h.oklab_l)] {
+        let peak_normalised = |count: usize| count as f32 / BELOW_BLACKS as f32;
+        assert_eq!(bins[top], peak_normalised(HIGHLIGHTS), "{name}: the highlights land in the top bin");
+        assert_eq!(bins[0], peak_normalised(BELOW_BLACKS), "{name}: the values below black land in the bottom bin");
+    }
+}
+
+#[test]
 fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits() {
     use prism_core::WorkingSpace;
 

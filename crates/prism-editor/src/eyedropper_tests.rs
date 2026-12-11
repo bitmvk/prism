@@ -491,6 +491,22 @@ fn a_jittery_finger_starts_few_previews() {
 }
 
 #[test]
+fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
+    const TWO_STOPS_OVER: f32 = 2.0;
+    let mut rt = opened();
+    open_flat(&mut rt, "highlight", [200, 200, 200]);
+    expose(&mut rt, TWO_STOPS_OVER);
+    let s = &rt.state;
+    let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
+    let tone = rec.stack[0].id();
+    let pos = Pt::new(0.5, 0.3);
+    let picked = sample_color(eng, rec, pos, false).unwrap();
+    let truth = probe(&rt, Stage::After(tone), pos);
+    assert!(picked.iter().all(|&c| c > 1.0), "{picked:?}");
+    assert!(close(picked, truth), "{picked:?} vs {truth:?}");
+}
+
+#[test]
 fn white_balance_makes_the_picked_pixel_neutral() {
     let mut rt = opened();
     let casts = [
