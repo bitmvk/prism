@@ -1,4 +1,4 @@
-use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, SourceId, StackEntry, walk_entries};
+use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry, walk_entries};
 use crate::registry::Registry;
 use crate::tool::{ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
@@ -23,18 +23,18 @@ pub struct Skipped {
 
 pub(crate) struct SkipRule<'e> {
     pub registry: &'e Registry,
-    pub gpu_skips: &'e HashSet<(SourceId, InstanceId)>,
+    pub gpu_lost: &'e HashSet<InstanceId>,
 }
 
 impl SkipRule<'_> {
-    pub(crate) fn skip_of(&self, rec: &EditRecord, inst: &Instance, role: Role) -> Option<Skip> {
+    pub(crate) fn skip_of(&self, inst: &Instance, role: Role) -> Option<Skip> {
         match role {
             Role::Demosaic => None,
-            _ => self.cannot_run(rec, inst, role),
+            _ => self.cannot_run(inst, role),
         }
     }
 
-    fn cannot_run(&self, rec: &EditRecord, inst: &Instance, role: Role) -> Option<Skip> {
+    fn cannot_run(&self, inst: &Instance, role: Role) -> Option<Skip> {
         let Some(def) = self.registry.tool(&inst.tool) else {
             return Some(Skip::Missing);
         };
@@ -46,7 +46,7 @@ impl SkipRule<'_> {
             return Some(Skip::Unmigrated { saved, loaded });
         }
         let a_demosaic_reruns_after_a_gpu_loss = role == Role::Demosaic;
-        let lost = self.gpu_skips.contains(&(rec.source.id.clone(), inst.id()));
+        let lost = self.gpu_lost.contains(&inst.id());
         (lost && !a_demosaic_reruns_after_a_gpu_loss).then_some(Skip::GpuLost)
     }
 
@@ -54,7 +54,7 @@ impl SkipRule<'_> {
         let mut out = Vec::new();
         rec.walk(|n, _| {
             if let Node::Instance(inst, role) = n
-                && let Some(why) = self.skip_of(rec, inst, role)
+                && let Some(why) = self.skip_of(inst, role)
             {
                 out.push(Skipped {
                     at: inst.id(),
@@ -89,7 +89,7 @@ impl<'r> Resolved<'r> {
         rec.walk(|n, _| {
             if let Node::Instance(inst, role) = n {
                 let def = rule.registry.tool_arc(&inst.tool);
-                let cannot_run = rule.cannot_run(rec, inst, role);
+                let cannot_run = rule.cannot_run(inst, role);
                 let runs = cannot_run.is_none() && (inst.enabled || role == Role::Demosaic);
                 let noop = !runs || def.as_ref().is_some_and(|d| inst.is_identity(d));
                 tools.insert(inst.id(), ResolvedTool { def, cannot_run, runs, noop });
@@ -280,7 +280,7 @@ fn entry_kind_key(e: &StackEntry, own: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::edit::SourceRef;
+    use crate::edit::{SourceId, SourceRef};
 
     fn tool(id: u64) -> StackEntry {
         StackEntry::Tool(Instance::for_test(InstanceId(id), ToolId::new("t")))
@@ -313,9 +313,9 @@ mod tests {
         registry
     }
 
-    fn resolved_keys(rec: &EditRecord, gpu_skips: &HashSet<(SourceId, InstanceId)>) -> u64 {
+    fn resolved_keys(rec: &EditRecord, gpu_lost: &HashSet<InstanceId>) -> u64 {
         let registry = registry();
-        let rule = SkipRule { registry: &registry, gpu_skips };
+        let rule = SkipRule { registry: &registry, gpu_lost };
         Resolved::new(rec, &rule).stack_key()
     }
 
@@ -334,7 +334,7 @@ mod tests {
         ]);
         let registry = registry();
         let no_skips = HashSet::new();
-        let rule = SkipRule { registry: &registry, gpu_skips: &no_skips };
+        let rule = SkipRule { registry: &registry, gpu_lost: &no_skips };
         let resolved = Resolved::new(&rec, &rule);
         let StackEntry::Masked(outer) = &rec.stack[1] else {
             unreachable!("entry 1 is the outer mask stack")
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn an_instance_that_stops_running_changes_the_record_key() {
         let rec = record(vec![tool(1)]);
-        let gpu_lost: HashSet<_> = [(rec.source.id.clone(), InstanceId(1))].into();
+        let gpu_lost: HashSet<_> = [InstanceId(1)].into();
         assert_ne!(resolved_keys(&rec, &HashSet::new()), resolved_keys(&rec, &gpu_lost));
     }
 }

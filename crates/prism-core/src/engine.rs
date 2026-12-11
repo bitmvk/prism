@@ -273,7 +273,7 @@ pub struct Engine {
     zero_tex: Img,
     pub(crate) tool_data: Mutex<ToolData>,
     pub(crate) in_flight: Arc<InFlight>,
-    gpu_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
+    gpu_skips: Mutex<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
 }
 
 pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
@@ -369,26 +369,27 @@ impl Engine {
     }
 
     pub fn resolve<'r>(&self, rec: &'r EditRecord) -> Resolved<'r> {
-        let gpu_skips = self.gpu_skips.lock_ok();
-        Resolved::new(rec, &self.skip_rule(&gpu_skips))
+        Resolved::new(rec, &self.skip_rule(&self.gpu_skips_of(&rec.source.id)))
     }
 
-    fn skip_rule<'e>(&'e self, gpu_skips: &'e HashSet<(SourceId, InstanceId)>) -> SkipRule<'e> {
+    fn gpu_skips_of(&self, source: &SourceId) -> Arc<HashSet<InstanceId>> {
+        self.gpu_skips.lock_ok().get(source).cloned().unwrap_or_default()
+    }
+
+    fn skip_rule<'e>(&'e self, gpu_lost: &'e HashSet<InstanceId>) -> SkipRule<'e> {
         SkipRule {
             registry: &self.registry,
-            gpu_skips,
+            gpu_lost,
         }
     }
 
     pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
         let role = rec.role_of(inst.id()).unwrap_or(Role::Tool);
-        let gpu_skips = self.gpu_skips.lock_ok();
-        self.skip_rule(&gpu_skips).skip_of(rec, inst, role)
+        self.skip_rule(&self.gpu_skips_of(&rec.source.id)).skip_of(inst, role)
     }
 
     pub fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {
-        let gpu_skips = self.gpu_skips.lock_ok();
-        self.skip_rule(&gpu_skips).skipped(rec)
+        self.skip_rule(&self.gpu_skips_of(&rec.source.id)).skipped(rec)
     }
 
     pub fn embedded_preview(src: &dyn SourceIo) -> Result<Option<(Size, Vec<u8>)>> {
@@ -1337,7 +1338,11 @@ impl Engine {
     }
 
     pub fn set_gpu_skips(&self, skips: impl IntoIterator<Item = (SourceId, InstanceId)>) {
-        *self.gpu_skips.lock_ok() = skips.into_iter().collect();
+        let mut by_source: HashMap<SourceId, HashSet<InstanceId>> = HashMap::new();
+        for (source, at) in skips {
+            by_source.entry(source).or_default().insert(at);
+        }
+        *self.gpu_skips.lock_ok() = by_source.into_iter().map(|(source, ids)| (source, Arc::new(ids))).collect();
     }
 
     #[cfg(feature = "test-util")]
