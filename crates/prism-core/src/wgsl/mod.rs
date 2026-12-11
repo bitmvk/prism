@@ -4,9 +4,12 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 pub mod assemble;
+pub(crate) mod block;
 pub mod budget;
+pub(crate) mod globals;
 
-pub const PRELUDE: &str = include_str!("prelude.wgsl");
+pub use globals::prelude;
+use globals::PARAMS_GROUP;
 
 const CORE_MODULES: [(&str, &str); 3] = [
     ("core/oklab.wgsl", include_str!("core/oklab.wgsl")),
@@ -21,7 +24,7 @@ pub fn core_module(path: &str) -> Option<&'static str> {
 fn core_names() -> &'static HashSet<String> {
     static N: OnceLock<HashSet<String>> = OnceLock::new();
     N.get_or_init(|| {
-        let mut src = String::from(PRELUDE);
+        let mut src = String::from(prelude());
         for (_, m) in CORE_MODULES {
             src.push_str(m);
         }
@@ -50,23 +53,28 @@ pub const WORKING: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
 const UNIFORM_STRUCT_MEMBER_ALIGN: usize = 16;
 
 #[derive(Clone, Debug)]
-enum WTy {
+pub(crate) enum WTy {
     F32,
     U32,
     I32,
     Vec2,
+    Vec2i,
+    Vec2u,
     Vec3,
     Vec4,
+    Vec4u,
     Mat3,
+    Array(Box<WTy>, usize),
     Struct(String, Vec<(String, WTy)>),
 }
 
 impl WTy {
-    fn align(&self) -> usize {
+    pub(crate) fn align(&self) -> usize {
         match self {
             WTy::F32 | WTy::U32 | WTy::I32 => 4,
-            WTy::Vec2 => 8,
-            WTy::Vec3 | WTy::Vec4 | WTy::Mat3 => 16,
+            WTy::Vec2 | WTy::Vec2i | WTy::Vec2u => 8,
+            WTy::Vec3 | WTy::Vec4 | WTy::Vec4u | WTy::Mat3 => 16,
+            WTy::Array(item, _) => item.align().max(UNIFORM_STRUCT_MEMBER_ALIGN),
             WTy::Struct(_, f) => f
                 .iter()
                 .map(|(_, t)| t.align())
@@ -75,31 +83,53 @@ impl WTy {
                 .max(UNIFORM_STRUCT_MEMBER_ALIGN),
         }
     }
-    fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         match self {
             WTy::F32 | WTy::U32 | WTy::I32 => 4,
-            WTy::Vec2 => 8,
+            WTy::Vec2 | WTy::Vec2i | WTy::Vec2u => 8,
             WTy::Vec3 => 12,
-            WTy::Vec4 => 16,
+            WTy::Vec4 | WTy::Vec4u => 16,
             WTy::Mat3 => 48,
+            WTy::Array(_, n) => n * self.array_stride(),
             WTy::Struct(_, f) => round_up(struct_end(f), self.align()),
         }
     }
-    fn name(&self) -> String {
+    pub(crate) fn top_level_size(&self) -> usize {
+        match self {
+            WTy::Struct(_, f) => {
+                let natural_align = f.iter().map(|(_, t)| t.align()).max().unwrap_or(4);
+                round_up(struct_end(f), natural_align)
+            }
+            _ => self.size(),
+        }
+    }
+
+    pub(crate) fn array_stride(&self) -> usize {
+        match self {
+            WTy::Array(item, _) => round_up(item.size(), self.align()),
+            _ => self.size(),
+        }
+    }
+
+    pub(crate) fn name(&self) -> String {
         match self {
             WTy::F32 => "f32".into(),
             WTy::U32 => "u32".into(),
             WTy::I32 => "i32".into(),
             WTy::Vec2 => "vec2f".into(),
+            WTy::Vec2i => "vec2i".into(),
+            WTy::Vec2u => "vec2u".into(),
             WTy::Vec3 => "vec3f".into(),
             WTy::Vec4 => "vec4f".into(),
+            WTy::Vec4u => "vec4u".into(),
             WTy::Mat3 => "mat3x3f".into(),
+            WTy::Array(item, n) => format!("array<{}, {n}>", item.name()),
             WTy::Struct(n, _) => n.clone(),
         }
     }
 }
 
-fn round_up(v: usize, a: usize) -> usize {
+pub(crate) fn round_up(v: usize, a: usize) -> usize {
     v.div_ceil(a) * a
 }
 
@@ -130,35 +160,66 @@ fn data_ref() -> WTy {
     )
 }
 
+fn core_range() -> WTy {
+    core_struct(
+        "CoreRange",
+        &[("lo", WTy::F32), ("hi", WTy::F32), ("feather", WTy::F32)],
+    )
+}
+
+fn core_wheel() -> WTy {
+    core_struct(
+        "CoreWheel",
+        &[("hue", WTy::F32), ("sat", WTy::F32), ("lum", WTy::F32)],
+    )
+}
+
+fn core_curve() -> WTy {
+    core_struct("CoreCurve", &[("row", WTy::U32), ("periodic", WTy::U32)])
+}
+
+fn core_gradient() -> WTy {
+    core_struct("CoreGradient", &[("row", WTy::U32)])
+}
+
+fn core_lut3d() -> WTy {
+    core_struct(
+        "CoreLut3d",
+        &[
+            ("slot", WTy::U32),
+            ("size", WTy::U32),
+            ("present", WTy::U32),
+        ],
+    )
+}
+
+pub(crate) fn core_param_structs() -> [WTy; 6] {
+    [
+        core_range(),
+        core_wheel(),
+        core_curve(),
+        core_gradient(),
+        core_lut3d(),
+        data_ref(),
+    ]
+}
+
 fn kind_ty(kind: &ParamKind, struct_name: &str) -> WTy {
     use ParamKind as K;
     match kind {
         K::Float { .. } => WTy::F32,
         K::Int { .. } => WTy::I32,
         K::Bool { .. } | K::Enum { .. } | K::Blob | K::Text { .. } => WTy::U32,
-        K::Range { .. } => core_struct(
-            "CoreRange",
-            &[("lo", WTy::F32), ("hi", WTy::F32), ("feather", WTy::F32)],
-        ),
-        K::Wheel { .. } => core_struct(
-            "CoreWheel",
-            &[("hue", WTy::F32), ("sat", WTy::F32), ("lum", WTy::F32)],
-        ),
+        K::Range { .. } => core_range(),
+        K::Wheel { .. } => core_wheel(),
         K::Color { .. } => WTy::Vec3,
-        K::Curve { .. } => core_struct("CoreCurve", &[("row", WTy::U32), ("periodic", WTy::U32)]),
-        K::Gradient { .. } => core_struct("CoreGradient", &[("row", WTy::U32)]),
+        K::Curve { .. } => core_curve(),
+        K::Gradient { .. } => core_gradient(),
         K::Matrix3 { .. } => WTy::Mat3,
         K::Point { .. } => WTy::Vec2,
         K::Rect { .. } => WTy::Vec4,
         K::Strokes | K::List { .. } => data_ref(),
-        K::Lut3d => core_struct(
-            "CoreLut3d",
-            &[
-                ("slot", WTy::U32),
-                ("size", WTy::U32),
-                ("present", WTy::U32),
-            ],
-        ),
+        K::Lut3d => core_lut3d(),
         K::Struct { fields } => WTy::Struct(
             struct_name.to_string(),
             fields
@@ -202,24 +263,28 @@ fn struct_decls(t: &WTy, out: &mut Vec<String>) {
             struct_decls(ft, out);
         }
         if !name.starts_with("Core") {
-            let members: Vec<String> = fields
-                .iter()
-                .map(|(n, t)| match t {
-                    WTy::Struct(..) => {
-                        format!("    @align(16) @size({}) {n}: {},", t.size(), t.name())
-                    }
-                    _ => format!("    {n}: {},", t.name()),
-                })
-                .collect();
-            let decl = format!(
-                "struct {name} {{\n{}\n}}",
-                members.join("\n")
-            );
+            let decl = struct_decl(t);
             if !out.contains(&decl) {
                 out.push(decl);
             }
         }
     }
+}
+
+pub(crate) fn struct_decl(t: &WTy) -> String {
+    let WTy::Struct(name, fields) = t else {
+        panic!("only a struct type has a declaration, not `{}`", t.name());
+    };
+    let members: Vec<String> = fields
+        .iter()
+        .map(|(n, t)| match t {
+            WTy::Struct(..) => {
+                format!("    @align(16) @size({}) {n}: {},", t.size(), t.name())
+            }
+            _ => format!("    {n}: {},", t.name()),
+        })
+        .collect();
+    format!("struct {name} {{\n{}\n}}", members.join("\n"))
 }
 
 pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, u32) {
@@ -228,12 +293,12 @@ pub fn tool_decls(specs: &[ParamSpec], binding: u32, uniform: &str) -> (String, 
     struct_decls(&ty, &mut decls);
     let mut src = decls.join("\n");
     src.push_str(&format!(
-        "\n@group(1) @binding({binding}) var<uniform> {uniform}: Params;\n"
+        "\n@group({PARAMS_GROUP}) @binding({binding}) var<uniform> {uniform}: Params;\n"
     ));
     let mut n = 1;
     for s in specs.iter().filter(|s| matches!(s.kind, ParamKind::Blob)) {
         src.push_str(&format!(
-            "@group(1) @binding({}) var blob_{}: texture_2d<f32>;\n",
+            "@group({PARAMS_GROUP}) @binding({}) var blob_{}: texture_2d<f32>;\n",
             binding + n,
             s.key
         ));
@@ -548,7 +613,7 @@ fn declared_names(m: &naga::Module) -> HashSet<String> {
 fn prelude_names() -> &'static HashSet<String> {
     static N: OnceLock<HashSet<String>> = OnceLock::new();
     N.get_or_init(|| {
-        declared_names(&naga::front::wgsl::parse_str(PRELUDE).expect("prelude parses"))
+        declared_names(&naga::front::wgsl::parse_str(prelude()).expect("prelude parses"))
     })
 }
 
@@ -698,7 +763,7 @@ pub(crate) fn mangle_names(
     block: &str,
     prefix: &str,
 ) -> Result<(String, HashSet<String>), ShaderError> {
-    let module = parse(&format!("{PRELUDE}\n{block}"))?;
+    let module = parse(&format!("{}\n{block}", prelude()))?;
     let names: HashSet<String> = declared_names(&module)
         .difference(prelude_names())
         .cloned()
@@ -730,6 +795,97 @@ pub(crate) fn mangle_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::params::ParamKind as K;
+
+    fn spec(key: &str, kind: ParamKind) -> ParamSpec {
+        ParamSpec {
+            key: key.into(),
+            label: key.into(),
+            kind,
+            hidden: false,
+            gesture: true,
+        }
+    }
+
+    fn float() -> ParamKind {
+        K::Float {
+            default: 0.0,
+            min: 0.0,
+            max: 1.0,
+            unit: Unit::default(),
+        }
+    }
+
+    fn colour() -> ParamKind {
+        K::Color {
+            default: [0.0; 3],
+            picker: false,
+        }
+    }
+
+    fn point() -> ParamKind {
+        K::Point {
+            default: crate::geom::Pt::new(0.0, 0.0),
+        }
+    }
+
+    fn one_of_every_uniform_kind() -> Vec<ParamSpec> {
+        vec![
+            spec("amount", float()),
+            spec("steps", K::Int { default: 0, min: 0, max: 1 }),
+            spec("on", K::Bool { default: false }),
+            spec("tint", colour()),
+            spec("band", K::Range { default: crate::params::RangeVal { lo: 0.0, hi: 1.0, feather: 0.0 }, picker: false }),
+            spec("wheel", K::Wheel { default: Default::default() }),
+            spec("after_wheel", float()),
+            spec("curve", K::Curve { default: Default::default(), periodic: true }),
+            spec("ramp", K::Gradient { default: Default::default() }),
+            spec("matrix", K::Matrix3 { default: Default::default() }),
+            spec("at", point()),
+            spec("area", K::Rect { default: Default::default() }),
+            spec("strokes", K::Strokes),
+            spec("lut", K::Lut3d),
+            spec("image", K::Blob),
+            spec("label", K::Text { default: String::new() }),
+            spec("nested", K::Struct { fields: vec![spec("x", float()), spec("c", colour()), spec("p", point())] }),
+            spec("after_nested", float()),
+            spec("points", K::List { item: Box::new(point()), default_len: 0 }),
+        ]
+    }
+
+    fn offsets_of(ty: &WTy) -> Vec<usize> {
+        let WTy::Struct(_, fields) = ty else {
+            panic!("offsets belong to a struct");
+        };
+        (0..fields.len())
+            .map(|i| round_up(struct_end(&fields[..i]), fields[i].1.align()))
+            .collect()
+    }
+
+    #[test]
+    fn generated_tool_params_lay_out_as_naga_reads_them() {
+        let specs = one_of_every_uniform_kind();
+        let (decls, _) = tool_decls(&specs, 0, "params");
+        let src = format!("{}\n{decls}", prelude());
+        let ty = params_ty(&specs);
+        let (size, offsets) = block::naga_layout(&src, "Params");
+        assert_eq!(offsets_of(&ty), offsets, "field offsets of `Params`");
+        assert_eq!(ty.top_level_size(), size, "size of `Params`");
+        let WTy::Struct(_, fields) = &ty else { unreachable!() };
+        let (_, nested) = fields.iter().find(|(n, _)| n == "nested").expect("the nested struct is a field");
+        let (nested_size, nested_offsets) = block::naga_layout(&src, &nested.name());
+        assert_eq!(offsets_of(nested), nested_offsets, "field offsets of `{}`", nested.name());
+        assert_eq!(nested.top_level_size(), nested_size, "size of `{}`", nested.name());
+    }
+
+    #[test]
+    fn every_core_param_struct_lays_out_as_naga_reads_it() {
+        for ty in core_param_structs() {
+            let (size, offsets) = block::naga_layout(prelude(), &ty.name());
+            assert_eq!(offsets_of(&ty), offsets, "field offsets of `{}`", ty.name());
+            assert_eq!(ty.top_level_size(), size, "size of `{}`", ty.name());
+        }
+    }
 
     #[test]
     fn errors_name_the_file_and_line_of_the_last_marker() {

@@ -1,7 +1,8 @@
 pub use super::WORKING;
 use super::budget;
+use super::globals::OUTPUT_GROUP;
 use super::{
-    PRELUDE, ShaderError, check_tool_names, line_marker, mangle_names, tool_decls, validate,
+    ShaderError, prelude, check_tool_names, line_marker, mangle_names, tool_decls, validate,
     validate_module, without_comments,
 };
 use crate::tool::{FilterGraph, Pass, TexFormat, TexRef, ToolDef, ToolKind};
@@ -50,6 +51,29 @@ impl Unit {
     }
 }
 
+impl Bind {
+    fn output_wgsl_type(&self) -> String {
+        match self {
+            Bind::Texture => "texture_2d<f32>".into(),
+            Bind::StorageTex(f) => format!("texture_storage_2d<{}, write>", wgsl_format(*f)),
+            Bind::Uniform | Bind::StorageRead => {
+                panic!("an output group binds textures only, not {self:?}")
+            }
+        }
+    }
+}
+
+pub(crate) fn output_decls(outputs: &[(&str, Bind)]) -> String {
+    (outputs.iter().enumerate())
+        .map(|(i, (name, bind))| {
+            format!(
+                "@group({OUTPUT_GROUP}) @binding({i}) var {name}: {};\n",
+                bind.output_wgsl_type()
+            )
+        })
+        .collect()
+}
+
 pub fn wgsl_format(f: wgpu::TextureFormat) -> &'static str {
     match f {
         wgpu::TextureFormat::Rgba16Float => "rgba16float",
@@ -67,7 +91,7 @@ pub fn tex_format(f: TexFormat) -> wgpu::TextureFormat {
     }
 }
 
-const CORE_BINDINGS: usize = 6;
+const CORE_BINDINGS: usize = super::globals::CoreBinding::ALL.len();
 
 fn generated_code_marker() -> String {
     line_marker(1, "<generated>")
@@ -184,7 +208,7 @@ pub fn pixel_unit(
     out: wgpu::TextureFormat,
     mask_out: bool,
 ) -> Result<Unit, ShaderError> {
-    let mut src = format!("{}\n{PRELUDE}", line_marker(1, "<prelude>"));
+    let mut src = format!("{}\n{}", line_marker(1, "<prelude>"), prelude());
     let mut g1 = Vec::new();
     let mut body = String::new();
     for (i, def) in tools.iter().enumerate() {
@@ -210,8 +234,9 @@ pub fn pixel_unit(
             ));
         }
     }
+    let outputs = [("core_out", Bind::StorageTex(out))];
     src.push_str(&format!(
-        "{}\n@group(2) @binding(0) var core_out: texture_storage_2d<{}, write>;\n\
+        "{}\n{}\
          @compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
          \x20   let dims = textureDimensions(core_out);\n\
          \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
@@ -219,9 +244,9 @@ pub fn pixel_unit(
          \x20   var c = textureLoad(core_input, px, 0);\n{body}\
          \x20   textureStore(core_out, px, c);\n}}\n",
         generated_code_marker(),
-        wgsl_format(out)
+        output_decls(&outputs),
     ));
-    validate_tool_unit(src, g1, vec![Bind::StorageTex(out)], "core_main", tools)
+    validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", tools)
 }
 
 pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
@@ -229,10 +254,12 @@ pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
         return Err(ShaderError(format!("{} is not a Pixel tool", def.id)));
     };
     let (block, g1) = tool_block(def, 0, 0, wgsl)?;
+    let outputs = [
+        ("core_prior", Bind::Texture),
+        ("core_out", Bind::StorageTex(wgpu::TextureFormat::R32Float)),
+    ];
     let src = format!(
-        "{}\n{PRELUDE}\n{block}\n{}\n\
-         @group(2) @binding(0) var core_prior: texture_2d<f32>;\n\
-         @group(2) @binding(1) var core_out: texture_storage_2d<r32float, write>;\n\
+        "{}\n{}\n{block}\n{}\n{}\
          @compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
          \x20   let dims = textureDimensions(core_out);\n\
          \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
@@ -241,14 +268,15 @@ pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
          \x20   let m = t0_apply(vec4f(0.0), core_internal_ctx(px, t0_params.core_frame), t0_params);\n\
          \x20   textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));\n}}\n",
         line_marker(1, "<prelude>"),
+        prelude(),
         generated_code_marker(),
+        output_decls(&outputs),
     );
-    let r32 = Bind::StorageTex(wgpu::TextureFormat::R32Float);
-    validate_tool_unit(src, g1, vec![Bind::Texture, r32], "core_main", &[def])
+    validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", &[def])
 }
 
 pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
-    let mut src = format!("{}\n{PRELUDE}", line_marker(1, "<prelude>"));
+    let mut src = format!("{}\n{}", line_marker(1, "<prelude>"), prelude());
     let mut g1 = Vec::new();
     for (i, def) in tools.iter().enumerate() {
         let ToolKind::Geometry(g) = &def.kind else {
@@ -265,8 +293,9 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
              \x20   inside = inside && all(q >= vec2f(0.0)) && all(q <= t{i}_params.core_frame);\n"
         ));
     }
+    let outputs = [("core_out", Bind::StorageTex(WORKING))];
     src.push_str(&format!(
-        "{}\n@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;\n\
+        "{}\n{}\
          @compute @workgroup_size(8, 8)\nfn core_main(@builtin(global_invocation_id) id: vec3u) {{\n\
          \x20   let dims = textureDimensions(core_out);\n\
          \x20   if (id.x >= dims.x || id.y >= dims.y) {{ return; }}\n\
@@ -280,8 +309,9 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<Unit, ShaderError> {
          \x20   }}\n\
          \x20   textureStore(core_out, px, c);\n}}\n",
         generated_code_marker(),
+        output_decls(&outputs),
     ));
-    validate_tool_unit(src, g1, vec![Bind::StorageTex(WORKING)], "core_main", tools)
+    validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", tools)
 }
 
 fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::TexDecl> {
@@ -317,16 +347,16 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
         PassForm::Raw => "params",
         PassForm::Run => "core_internal_params",
     };
-    let mut src = format!("{}\n{PRELUDE}\n{}\n", line_marker(1, "<prelude>"), generated_code_marker());
+    let mut src = format!("{}\n{}\n{}\n", line_marker(1, "<prelude>"), prelude(), generated_code_marker());
     let (decls, n) = tool_decls(&def.params, 0, uniform);
     src.push_str(&format!("{decls}\n"));
     let g1: Vec<Bind> = std::iter::once(Bind::Uniform)
         .chain((1..n).map(|_| Bind::Texture))
         .collect();
-    let mut g2 = Vec::new();
+    let mut outputs: Vec<(String, Bind)> = Vec::new();
     let mut run_texture_args = Vec::new();
     for r in &pass.reads {
-        let b = g2.len();
+        let b = outputs.len();
         let name = match r {
             TexRef::Input => continue,
             TexRef::Mask => "core_mask".to_string(),
@@ -343,19 +373,13 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Unit
                 }
             }
         };
-        src.push_str(&format!(
-            "@group(2) @binding({b}) var {name}: texture_2d<f32>;\n"
-        ));
-        run_texture_args.push(name);
-        g2.push(Bind::Texture);
+        run_texture_args.push(name.clone());
+        outputs.push((name, Bind::Texture));
     }
-    let b = g2.len();
-    let fmt = tex_format(pass.writes.format);
-    src.push_str(&format!(
-        "@group(2) @binding({b}) var core_out: texture_storage_2d<{}, write>;\n",
-        wgsl_format(fmt)
-    ));
-    g2.push(Bind::StorageTex(fmt));
+    outputs.push(("core_out".into(), Bind::StorageTex(tex_format(pass.writes.format))));
+    let named: Vec<(&str, Bind)> = (outputs.iter()).map(|(n, b)| (n.as_str(), b.clone())).collect();
+    src.push_str(&output_decls(&named));
+    let g2: Vec<Bind> = outputs.into_iter().map(|(_, b)| b).collect();
     let label = format!("{} pass {}", def.id, pass.name);
     src.push_str(&format!(
         "\n// ── {} / pass {} ──\n{}\n{}\n",

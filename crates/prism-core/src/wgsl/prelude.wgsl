@@ -1,29 +1,3 @@
-struct CoreGlobals {
-    to_xyz: mat3x3f,
-    from_xyz: mat3x3f,
-    frame: vec2f,
-    scale: f32,
-    long_edge: f32,
-    origin: vec2i,
-    input_origin: vec2i,
-    render_size: vec2u,
-    region_size: vec2u,
-    cfa_size: vec2u,
-    source_scale: f32,
-    probe_len: u32,
-    cfa: array<vec4u, 16>,
-    probe: vec4f,
-    lens_focal: f32,
-    as_shot: vec2f,
-}
-
-@group(0) @binding(0) var<uniform> core_globals: CoreGlobals;
-@group(0) @binding(1) var core_input: texture_2d<f32>;
-@group(0) @binding(2) var core_atlas: texture_2d<f32>;
-@group(0) @binding(3) var core_luts: texture_3d<f32>;
-@group(0) @binding(4) var<storage, read> core_data: array<f32>;
-@group(0) @binding(5) var core_probe_tex: texture_2d<f32>;
-
 struct PixelCtx {
     pos: vec2f,
     px: vec2i,
@@ -36,12 +10,6 @@ struct PassCtx {
     size: vec2u,
 }
 
-struct CoreRange { lo: f32, hi: f32, feather: f32 }
-struct CoreWheel { hue: f32, sat: f32, lum: f32 }
-struct CoreCurve { row: u32, periodic: u32 }
-struct CoreGradient { row: u32 }
-struct CoreLut3d { slot: u32, size: u32, present: u32 }
-struct CoreDataRef { offset: u32, count: u32, stride: u32 }
 struct CoreDab { pos: vec2f, radius: f32, hardness: f32, flow: f32, erase: f32 }
 
 fn core_px_to_pos(px: vec2f) -> vec2f { return (px + vec2f(core_globals.origin)) / (core_globals.scale * core_globals.long_edge); }
@@ -57,8 +25,7 @@ fn core_probe() -> vec4f { return core_globals.probe; }
 fn core_as_shot() -> vec2f { return core_globals.as_shot; }
 fn core_probe_len() -> u32 { return core_globals.probe_len; }
 fn core_probe_data(i: u32) -> f32 {
-    let floats_per_probe_row = 4096u;
-    return textureLoad(core_probe_tex, vec2i(i32(i % floats_per_probe_row), i32(i / floats_per_probe_row)), 0).r;
+    return textureLoad(core_probe_tex, vec2i(i32(i % core_internal_probe_row_floats), i32(i / core_internal_probe_row_floats)), 0).r;
 }
 
 fn core_internal_ctx(px: vec2i, frame: vec2f) -> PixelCtx {
@@ -107,10 +74,11 @@ fn core_internal_sample_bicubic_texel(t: texture_2d<f32>, p: vec2f) -> vec4f {
 }
 
 fn core_internal_atlas_row(row: u32, x: f32) -> vec4f {
-    let p = clamp(x, 0.0, 1.0) * 4095.0;
+    let last = i32(core_internal_atlas_width) - 1;
+    let p = clamp(x, 0.0, 1.0) * f32(last);
     let i = i32(floor(p));
     let a = textureLoad(core_atlas, vec2i(i, i32(row)), 0);
-    let b = textureLoad(core_atlas, vec2i(min(i + 1, 4095), i32(row)), 0);
+    let b = textureLoad(core_atlas, vec2i(min(i + 1, last), i32(row)), 0);
     return mix(a, b, p - floor(p));
 }
 
@@ -172,13 +140,13 @@ fn core_cfa(px: vec2i) -> u32 {
 
 fn core_internal_blend(a: vec4f, b: vec4f, opacity: f32, mode: u32) -> vec4f {
     var r = b;
-    if (mode == 1u) {
+    if (mode == core_internal_blend_luminosity) {
         let la = max(core_luminance(a.rgb), 1e-8);
         r = vec4f(a.rgb * (core_luminance(b.rgb) / la), b.a);
-    } else if (mode == 2u) {
+    } else if (mode == core_internal_blend_color) {
         let lb = max(core_luminance(b.rgb), 1e-8);
         r = vec4f(b.rgb * (core_luminance(a.rgb) / lb), b.a);
-    } else if (mode == 3u) {
+    } else if (mode == core_internal_blend_multiply) {
         r = vec4f(a.rgb * b.rgb, b.a);
     }
     return mix(a, r, opacity);

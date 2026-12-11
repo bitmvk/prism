@@ -1,7 +1,7 @@
 use crate::util::LockExt;
 use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
 use crate::edit::{
-    Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, Slot, StackEntry,
+    EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, Slot, StackEntry,
     index_holding_mask, walk_entries,
 };
 use crate::cache::{
@@ -22,8 +22,15 @@ use crate::params::{BlobRef, ParamPath, Params};
 use crate::raw::Original;
 use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolKind};
 use crate::util::{ContentHash, mix};
-use crate::internal::Internal;
+use crate::internal::{
+    FilterBlendParams, GuidedAbVParams, GuidedBoxHParams, GuidedInitParams, GuidedMomentsVParams,
+    InternalParams, MaskCombineParams, MaskFinishParams, MaskMixParams, ProxyDownsampleParams,
+    RangeSampleParams, ResampleParams, ResampleWarpParams, StampFromProxyParams,
+    StampToProxyParams, WARP_TABLE, WbScaleParams,
+};
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
+use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
+use crate::wgsl::globals::CoreGlobals;
 use crate::wgsl::{DAB_LEN, param_offset};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -154,8 +161,6 @@ pub(crate) struct PlannedProbe {
     tex: OnceLock<Img>,
 }
 
-pub(crate) const PROBE_DATA_WIDTH: usize = 4096;
-
 impl PlannedProbe {
     pub fn new(value: Arc<ProbeValue>) -> Self {
         let hash = value
@@ -176,8 +181,8 @@ impl PlannedProbe {
             return None;
         }
         Some(self.tex.get_or_init(|| {
-            let w = data.len().min(PROBE_DATA_WIDTH);
-            let h = data.len().div_ceil(PROBE_DATA_WIDTH);
+            let w = data.len().min(crate::wgsl::globals::PROBE_DATA_WIDTH);
+            let h = data.len().div_ceil(crate::wgsl::globals::PROBE_DATA_WIDTH);
             let mut texels = vec![[0.0f32; 4]; w * h];
             for (t, v) in texels.iter_mut().zip(data) {
                 t[0] = *v;
@@ -949,35 +954,33 @@ impl<'a> Exec<'a> {
             })
             .unwrap_or(0.0)
             .clamp(0.0, 1000.0);
-        let mut b = vec![0u8; 448];
-        b[0..48].copy_from_slice(bytemuck::cast_slice(&to.to_wgsl()));
-        b[48..96].copy_from_slice(bytemuck::cast_slice(&from.to_wgsl()));
-        b[96..104].copy_from_slice(bytemuck::cast_slice(&site.frame.pt));
-        b[104..108].copy_from_slice(&site.scale.to_le_bytes());
-        b[108..112].copy_from_slice(&self.long_edge.to_le_bytes());
-        b[112..120].copy_from_slice(bytemuck::cast_slice(&site.region.origin()));
-        b[120..128].copy_from_slice(bytemuck::cast_slice(&input_origin));
-        b[128..136].copy_from_slice(bytemuck::cast_slice(&[grid.w, grid.h]));
         let rs = site.region.size();
-        b[136..144].copy_from_slice(bytemuck::cast_slice(&[rs.w, rs.h]));
-        let full_res_source_px_to_proxy_px = scale_for_full_res_source_px(site.scale, self.src.proxy_bin_factor());
-        b[152..156].copy_from_slice(&full_res_source_px_to_proxy_px.to_le_bytes());
-        if let SourcePixels::Mosaic(m) = &self.src.pixels {
-            b[144..152].copy_from_slice(bytemuck::cast_slice(&[m.cfa.width, m.cfa.height]));
-            let colors: Vec<u32> = m.cfa.colors.iter().map(|&c| c as u32).collect();
-            b[160..160 + 4 * colors.len()].copy_from_slice(bytemuck::cast_slice(&colors));
-        }
+        let (cfa_size, cfa) = match &self.src.pixels {
+            SourcePixels::Mosaic(m) => ([m.cfa.width, m.cfa.height], CoreGlobals::cfa_colors(&m.cfa.colors)),
+            _ => ([0, 0], CoreGlobals::cfa_colors(&[])),
+        };
         let probe = site.probe.and_then(|id| self.plan.probes.get(&id));
         let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
-        b[156..160].copy_from_slice(&(len as u32).to_le_bytes());
-        b[416..432].copy_from_slice(bytemuck::cast_slice(&stat));
-        b[432..436].copy_from_slice(&focal_per_sensor_diagonal.to_le_bytes());
         let as_shot = self.src.as_shot.unwrap_or(Cct::NEUTRAL);
-        b[440..448].copy_from_slice(bytemuck::cast_slice(&[
-            as_shot.kelvin as f32,
-            as_shot.tint as f32,
-        ]));
-        uniform(self.gpu(), &b)
+        let globals = CoreGlobals {
+            to_xyz: to,
+            from_xyz: from,
+            frame: site.frame.pt,
+            scale: site.scale,
+            long_edge: self.long_edge,
+            origin: site.region.origin(),
+            input_origin,
+            render_size: [grid.w, grid.h],
+            region_size: [rs.w, rs.h],
+            cfa_size,
+            source_scale: scale_for_full_res_source_px(site.scale, self.src.proxy_bin_factor()),
+            probe_len: len as u32,
+            cfa,
+            probe: stat,
+            lens_focal: focal_per_sensor_diagonal,
+            as_shot: [as_shot.kelvin as f32, as_shot.tint as f32],
+        };
+        uniform(self.gpu(), &globals.bytes())
     }
 
     fn dispatch(
@@ -1277,17 +1280,17 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn internal(
+    fn internal<P: InternalParams>(
         &mut self,
-        shader: Internal,
+        params: P,
         input: &Frm,
         site: Site,
-        params: &[u8],
         outputs: &[Res],
         grid: Size,
     ) -> Result<()> {
+        let shader = P::SHADER;
         let unit = self.eng.unit(format!("{shader:?}"), || Ok(shader.unit()))?;
-        let ub = uniform(self.gpu(), params);
+        let ub = uniform(self.gpu(), &params.bytes());
         self.dispatch(
             &unit,
             &[],
@@ -1314,15 +1317,14 @@ impl<'a> Exec<'a> {
             });
         }
         let out = Img::new(self.gpu(), input.img.size, crate::wgsl::WORKING, "blend");
-        let mut u = [0u8; 16];
-        u[0..4].copy_from_slice(&inst.opacity.to_le_bytes());
-        u[4..8].copy_from_slice(&inst.blend.code().to_le_bytes());
         let site = self.site_of(input, self.scale);
         self.internal(
-            Internal::FilterBlend,
+            FilterBlendParams {
+                opacity: inst.opacity,
+                blend: inst.blend.code(),
+            },
             input,
             site,
-            &u,
             &[Res::Tex(&result.view), Res::Tex(&out.view)],
             out.size,
         )?;
@@ -1630,18 +1632,17 @@ impl<'a> Exec<'a> {
             wgpu::TextureFormat::R32Float,
             "range mask",
         );
-        let mut u = [0u8; 16];
-        u[0..4].copy_from_slice(&ratio.to_le_bytes());
         let input = Frm {
             img: mask.clone(),
             frame: guide.frame,
             origin: [0, 0],
         };
         self.internal(
-            Internal::RangeSample,
+            RangeSampleParams {
+                analysis_px_per_render_px: ratio,
+            },
             &input,
             self.site_of(guide, self.scale),
-            &u,
             &[Res::Tex(&out.view)],
             out.size,
         )?;
@@ -1669,44 +1670,39 @@ impl<'a> Exec<'a> {
     ) -> Result<Img> {
         let site = self.site_of(guide, self.scale);
         let (moments, blurred) = self.guided_scratch(guide.img.size);
-        let mut p = [0u8; 16];
-        p[0..4].copy_from_slice(&ratio.to_le_bytes());
         self.internal(
-            Internal::GuidedInit,
+            GuidedInitParams {
+                analysis_px_per_render_px: ratio,
+            },
             response,
             site,
-            &p,
             &[Res::Tex(&mask.view), Res::Tex(&moments.view)],
             moments.size,
         )?;
-        let mut q = [0u8; 16];
-        q[0..4].copy_from_slice(&r.to_le_bytes());
         let a = Frm {
             img: moments.clone(),
             frame: guide.frame,
             origin: guide.origin,
         };
         self.internal(
-            Internal::GuidedBoxH,
+            GuidedBoxHParams { radius: r },
             &a,
             site,
-            &q,
             &[Res::Tex(&blurred.view)],
             blurred.size,
         )?;
-        let mut ab = [0u8; 16];
-        ab[0..4].copy_from_slice(&r.to_le_bytes());
-        ab[4..8].copy_from_slice(&RANGE_GUIDE_EPS.to_le_bytes());
         let b = Frm {
             img: blurred.clone(),
             frame: guide.frame,
             origin: guide.origin,
         };
         self.internal(
-            Internal::GuidedMomentsV,
+            GuidedMomentsVParams {
+                radius: r,
+                eps: RANGE_GUIDE_EPS,
+            },
             &b,
             site,
-            &ab,
             &[Res::Tex(&moments.view)],
             moments.size,
         )?;
@@ -1716,10 +1712,9 @@ impl<'a> Exec<'a> {
             origin: guide.origin,
         };
         self.internal(
-            Internal::GuidedBoxH,
+            GuidedBoxHParams { radius: r },
             &c,
             site,
-            &q,
             &[Res::Tex(&blurred.view)],
             blurred.size,
         )?;
@@ -1735,10 +1730,9 @@ impl<'a> Exec<'a> {
             origin: guide.origin,
         };
         self.internal(
-            Internal::GuidedAbV,
+            GuidedAbVParams { radius: r },
             &d,
             site,
-            &q,
             &[Res::Tex(&response.img.view), Res::Tex(&out.view)],
             out.size,
         )?;
@@ -1763,22 +1757,17 @@ impl<'a> Exec<'a> {
                 wgpu::TextureFormat::R32Float,
                 "mask",
             );
-            let mode: u32 = match layer.combine {
-                Combine::Add => 0,
-                Combine::Subtract => 1,
-                Combine::Intersect => 2,
+            let params = MaskCombineParams {
+                mode: layer.combine.code(),
+                density: layer.density,
+                has_layers_before: acc.is_some() as u32,
+                invert: layer.invert as u32,
             };
-            let mut u = [0u8; 16];
-            u[0..4].copy_from_slice(&mode.to_le_bytes());
-            u[4..8].copy_from_slice(&layer.density.to_le_bytes());
-            u[8..12].copy_from_slice(&(acc.is_some() as u32).to_le_bytes());
-            u[12..16].copy_from_slice(&(layer.invert as u32).to_le_bytes());
             let a = acc.as_ref().unwrap_or(&m).view.clone();
             self.internal(
-                Internal::MaskCombine,
+                params,
                 input,
                 site,
-                &u,
                 &[Res::Tex(&a), Res::Tex(&m.view), Res::Tex(&out.view)],
                 out.size,
             )?;
@@ -1832,15 +1821,14 @@ impl<'a> Exec<'a> {
             crate::wgsl::WORKING,
             "ministack",
         );
-        let mut u = [0u8; 16];
-        u[0..4].copy_from_slice(&ms.opacity.to_le_bytes());
-        u[4..8].copy_from_slice(&(ms.mask.invert as u32).to_le_bytes());
         let site = self.site_of(input, self.scale);
         self.internal(
-            Internal::MaskMix,
+            MaskMixParams {
+                opacity: ms.opacity,
+                invert: ms.mask.invert as u32,
+            },
             input,
             site,
-            &u,
             &[
                 Res::Tex(&inner.img.view),
                 Res::Tex(&mask.view),
@@ -1921,13 +1909,10 @@ impl<'a> Exec<'a> {
                     wgpu::TextureFormat::R32Float,
                     "wb",
                 );
-                let mut u = [0u8; 16];
-                u[0..12].copy_from_slice(bytemuck::cast_slice(&m.wb));
                 self.internal(
-                    Internal::WbScale,
+                    WbScaleParams { wb: m.wb },
                     &linear,
                     src_site,
-                    &u,
                     &[Res::Tex(&wb.view)],
                     wb.size,
                 )?;
@@ -1945,38 +1930,39 @@ impl<'a> Exec<'a> {
             src.size.w as f32 / fpx.w as f32,
             src.size.h as f32 / fpx.h as f32,
         ];
-        let mut u = vec![0u8; 64];
-        u[0..48].copy_from_slice(bytemuck::cast_slice(&matrix.to_wgsl()));
-        u[48..56].copy_from_slice(bytemuck::cast_slice(&inv));
         let size = [src.size.w as f32, src.size.h as f32];
-        u[56..64].copy_from_slice(bytemuck::cast_slice(&size));
         let site = Site {
             frame,
             scale,
             region: reqs_base,
             probe: None,
         };
-        let shader = match &self.plan.layout.warp {
+        let outputs = [Res::Tex(&out.view)];
+        match &self.plan.layout.warp {
             Some(w) => {
-                let c = [w.centre[0] * size[0], w.centre[1] * size[1]];
-                u.extend(bytemuck::cast_slice(&c));
-                u.extend(w.max_radius(size).to_le_bytes());
-                u.extend([0u8; 4]);
-                for k in crate::warp::table(w, crate::internal::WARP_TABLE) {
-                    u.extend(bytemuck::cast_slice(&[k[0], k[1], k[2], 0.0]));
+                let mut t = [[0.0f32; 4]; WARP_TABLE];
+                for (row, k) in t.iter_mut().zip(crate::warp::table(w, WARP_TABLE)) {
+                    *row = [k[0], k[1], k[2], 0.0];
                 }
-                Internal::ResampleWarp
+                let params = ResampleWarpParams {
+                    source_to_working: matrix,
+                    src_px_per_render_px: inv,
+                    src_size_full_res_px: size,
+                    centre_src_px: [w.centre[0] * size[0], w.centre[1] * size[1]],
+                    radius_normalisation_src_px: w.max_radius(size),
+                    t: UniformArray(t),
+                };
+                self.internal(params, &linear, site, &outputs, out.size)?;
             }
-            None => Internal::Resample,
-        };
-        self.internal(
-            shader,
-            &linear,
-            site,
-            &u,
-            &[Res::Tex(&out.view)],
-            out.size,
-        )?;
+            None => {
+                let params = ResampleParams {
+                    source_to_working: matrix,
+                    src_px_per_render_px: inv,
+                    src_size_full_res_px: size,
+                };
+                self.internal(params, &linear, site, &outputs, out.size)?;
+            }
+        }
         Ok(Frm {
             img: out,
             frame,
@@ -2120,13 +2106,14 @@ impl<'a> Exec<'a> {
             frame,
             origin: [0, 0],
         };
-        let mut u = [0u8; 16];
-        u[8..12].copy_from_slice(&(src_scale / self.proxy_scale).to_le_bytes());
+        let params = ProxyDownsampleParams {
+            proxy_texel_under_tile_top_left: [0.0, 0.0],
+            proxy_px_per_output_px: src_scale / self.proxy_scale,
+        };
         self.internal(
-            Internal::ProxyDownsample,
+            params,
             &input,
             site,
-            &u,
             &[Res::Tex(&dst.view)],
             full.size(),
         )
@@ -2163,13 +2150,10 @@ impl<'a> Exec<'a> {
 
     fn stamp_to_proxy(&mut self, src: &Frm, dst: &Img, offset: [i32; 2]) -> Result<()> {
         let site = self.site_of(src, self.proxy_scale);
-        let mut u = [0u8; 8];
-        u[..].copy_from_slice(bytemuck::cast_slice(&offset));
         self.internal(
-            Internal::StampToProxy,
+            StampToProxyParams { offset },
             src,
             site,
-            &u,
             &[Res::Tex(&dst.view)],
             src.img.size,
         )
@@ -2190,17 +2174,17 @@ impl<'a> Exec<'a> {
             origin: [0, 0],
         };
         let ratio = src_scale / self.scale;
-        let mut u = [0u8; 16];
-        u[0..8].copy_from_slice(bytemuck::cast_slice(&[
-            base_region.x as f32 * ratio,
-            base_region.y as f32 * ratio,
-        ]));
-        u[8..12].copy_from_slice(&ratio.to_le_bytes());
+        let params = StampFromProxyParams {
+            proxy_texel_under_tile_top_left: [
+                base_region.x as f32 * ratio,
+                base_region.y as f32 * ratio,
+            ],
+            proxy_px_per_output_px: ratio,
+        };
         self.internal(
-            Internal::StampFromProxy,
+            params,
             &input,
             site,
-            &u,
             &[Res::Tex(&out.view)],
             out.size,
         )?;
@@ -2327,17 +2311,16 @@ impl<'a> Exec<'a> {
             wgpu::TextureFormat::R32Float,
             "mask",
         );
-        let mut u = [0u8; 16];
-        u[0..4].copy_from_slice(&(invert as u32).to_le_bytes());
         let site = Site {
             region: tile,
             ..self.site_of(&mask, self.scale)
         };
         self.internal(
-            Internal::MaskFinish,
+            MaskFinishParams {
+                invert: invert as u32,
+            },
             &mask,
             site,
-            &u,
             &[Res::Tex(&out.view)],
             out.size,
         )?;

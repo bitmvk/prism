@@ -490,25 +490,10 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
-    let mut e: Vec<_> = [Bind::Uniform, Bind::Texture, Bind::Texture]
-        .iter()
-        .enumerate()
-        .map(|(i, b)| entry(i as u32, b))
-        .collect();
-    e.push(wgpu::BindGroupLayoutEntry {
-        binding: 3,
-        visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-            view_dimension: wgpu::TextureViewDimension::D3,
-            multisampled: false,
-        },
-        count: None,
-    });
-    e.push(entry(4, &Bind::StorageRead));
-    e.push(entry(5, &Bind::Texture));
-    e
+pub(crate) fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
+    (crate::wgsl::globals::CoreBinding::ALL.iter())
+        .map(|b| b.layout_entry())
+        .collect()
 }
 
 pub struct PipelineCache {

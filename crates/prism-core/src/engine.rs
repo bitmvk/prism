@@ -1,5 +1,5 @@
 use crate::util::LockExt;
-use crate::color::{OutputTarget, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
+use crate::color::{OutputTarget, PQ_SIGNAL_ONE_NITS, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, Node, RawBlock, Role, Slot,
@@ -27,7 +27,10 @@ use crate::cache::{Caches, DevelopInputs, Hold, Key, ProbeInputKey, ProbeStatKey
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, Uniforms};
 use crate::render::{Purpose, Render, RenderCtx, Rgb8, Rgb16};
+use crate::internal::EncodeParams;
 use crate::wgsl::assemble::Unit;
+use crate::wgsl::block::{GpuBlock, WgslEnum};
+use crate::wgsl::globals::CoreGlobals;
 use crate::wgsl::{
     ATLAS_WIDTH, LUT_SIZE, Resources, ShaderError,
 };
@@ -1840,39 +1843,22 @@ impl Engine {
             return e.clone();
         }
         let d = &self.gpu.device;
-        let tex = |binding, dim| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: dim,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let buf = |binding, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
         let g0 = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[
-                buf(0, wgpu::BufferBindingType::Uniform),
-                tex(1, wgpu::TextureViewDimension::D2),
-                tex(2, wgpu::TextureViewDimension::D2),
-                tex(3, wgpu::TextureViewDimension::D3),
-                buf(4, wgpu::BufferBindingType::Storage { read_only: true }),
-            ],
+            entries: &crate::gpu::core_group0_layout_entries(),
         });
         let g1 = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[buf(0, wgpu::BufferBindingType::Uniform)],
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
         });
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("encode"),
@@ -1921,16 +1907,17 @@ impl Engine {
         let m = rgb_matrix(&working.primaries, &out.space.primaries);
         let mut table_res = Resources::default();
         use crate::internal::EncodeTransfer as T;
-        let (tf, gamma) = match &out.space.transfer {
-            TransferFn::Linear => (T::Linear, 1.0f32),
-            TransferFn::Gamma(g) => (T::Gamma, *g as f32),
-            TransferFn::Srgb => (T::Srgb, 1.0),
-            TransferFn::Pq => (T::Pq, 1.0),
-            TransferFn::Hlg => (T::Hlg, 1.0),
+        const NO_TABLE_ROW: u32 = 0;
+        let (tf, gamma, row) = match &out.space.transfer {
+            TransferFn::Linear => (T::Linear, 1.0f32, NO_TABLE_ROW),
+            TransferFn::Gamma(g) => (T::Gamma, *g as f32, NO_TABLE_ROW),
+            TransferFn::Srgb => (T::Srgb, 1.0, NO_TABLE_ROW),
+            TransferFn::Pq => (T::Pq, 1.0, NO_TABLE_ROW),
+            TransferFn::Hlg => (T::Hlg, 1.0, NO_TABLE_ROW),
             other => {
                 let other = other.clone();
-                table_res.push_row(move |x| [other.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
-                (T::AtlasTable, 1.0)
+                let row = table_res.push_row(move |x| [other.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
+                (T::AtlasTable, 1.0, row)
             }
         };
         let atlas = if tf == T::AtlasTable {
@@ -1938,21 +1925,21 @@ impl Engine {
         } else {
             None
         };
-        let mut u = vec![0u8; 96];
-        u[0..48].copy_from_slice(bytemuck::cast_slice(&m.to_wgsl()));
-        u[48..56].copy_from_slice(bytemuck::cast_slice(&texel));
-        u[88..96].copy_from_slice(bytemuck::cast_slice(&abs_origin));
         let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
-        let peak = out.peak_nits.unwrap_or(10000.0) / 10000.0;
-        u[56..60].copy_from_slice(&tf.code().to_le_bytes());
-        u[60..64].copy_from_slice(&gamma.to_le_bytes());
-        u[64..68].copy_from_slice(&levels.to_le_bytes());
-        u[68..72].copy_from_slice(&(out.dither as u32).to_le_bytes());
-        u[72..76].copy_from_slice(&0u32.to_le_bytes());
-        u[76..80].copy_from_slice(&((SDR_WHITE_NITS / 10000.0) as f32).to_le_bytes());
-        u[80..84].copy_from_slice(&peak.to_le_bytes());
+        let params = EncodeParams {
+            m,
+            origin: texel,
+            tf: tf.code(),
+            gamma,
+            levels_0_for_float_output: levels,
+            dither: out.dither as u32,
+            row,
+            pq_linear_per_working_one: (SDR_WHITE_NITS / PQ_SIGNAL_ONE_NITS) as f32,
+            pq_peak_linear: out.peak_nits.unwrap_or(PQ_SIGNAL_ONE_NITS as f32) / PQ_SIGNAL_ONE_NITS as f32,
+            framebuffer_origin_px: abs_origin,
+        };
         let e = self.encoder(into.format);
-        let globals = uniform(&self.gpu, &[0u8; 448]);
+        let globals = uniform(&self.gpu, &vec![0u8; CoreGlobals::size()]);
         let atlas_view = atlas
             .as_ref()
             .map(|a| &a.atlas.view)
@@ -1966,9 +1953,10 @@ impl Engine {
                 Res::Tex(atlas_view),
                 Res::Tex(&core.lut),
                 Res::Buffer(&core.data),
+                Res::Tex(&core.no_probe_data.view),
             ],
         );
-        let ub = uniform(&self.gpu, &u);
+        let ub = uniform(&self.gpu, &params.bytes());
         let g1 = bind_group(&self.gpu, &e.1[1], &[Res::Buffer(&ub)]);
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         {

@@ -1,11 +1,80 @@
-use crate::wgsl::assemble::{Bind, Unit};
-use crate::wgsl::{PRELUDE, WORKING, core_module};
+use crate::edit::Combine;
+use crate::geom::Mat3;
+use crate::wgsl::assemble::{Bind, Unit, output_decls};
+use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum, gpu_block, wgsl_consts};
+use crate::wgsl::globals::PARAMS_GROUP;
+use crate::wgsl::{WORKING, core_module, prelude};
 
-fn unit(body: &str, g1: Vec<Bind>, g2: Vec<Bind>) -> Unit {
-    let src = format!("{PRELUDE}\n{body}");
+const PARAMS_BINDING: u32 = 0;
+
+pub(crate) trait InternalParams: GpuBlock {
+    const SHADER: Internal;
+}
+
+macro_rules! internal_params {
+    ($($shader:ident => $name:ident { $($field:ident: $ty:ty),* $(,)? })*) => {
+        $(
+            gpu_block! {
+                pub(crate) struct $name as "P" { $($field: $ty),* }
+            }
+            impl InternalParams for $name {
+                const SHADER: Internal = Internal::$shader;
+            }
+        )*
+
+        #[cfg(test)]
+        fn every_params_block_matches_its_shader() {
+            $(tests::params_block_matches_its_shader::<$name>();)*
+        }
+    };
+}
+
+internal_params! {
+    Resample => ResampleParams {
+        source_to_working: Mat3,
+        src_px_per_render_px: [f32; 2],
+        src_size_full_res_px: [f32; 2],
+    }
+    ResampleWarp => ResampleWarpParams {
+        source_to_working: Mat3,
+        src_px_per_render_px: [f32; 2],
+        src_size_full_res_px: [f32; 2],
+        centre_src_px: [f32; 2],
+        radius_normalisation_src_px: f32,
+        t: UniformArray<[f32; 4], WARP_TABLE>,
+    }
+    WbScale => WbScaleParams { wb: [f32; 3] }
+    StampToProxy => StampToProxyParams { offset: [i32; 2] }
+    StampFromProxy => StampFromProxyParams {
+        proxy_texel_under_tile_top_left: [f32; 2],
+        proxy_px_per_output_px: f32,
+    }
+    ProxyDownsample => ProxyDownsampleParams {
+        proxy_texel_under_tile_top_left: [f32; 2],
+        proxy_px_per_output_px: f32,
+    }
+    MaskCombine => MaskCombineParams { mode: u32, density: f32, has_layers_before: u32, invert: u32 }
+    MaskFinish => MaskFinishParams { invert: u32 }
+    MaskMix => MaskMixParams { opacity: f32, invert: u32 }
+    RangeSample => RangeSampleParams { analysis_px_per_render_px: f32 }
+    GuidedInit => GuidedInitParams { analysis_px_per_render_px: f32 }
+    GuidedBoxH => GuidedBoxHParams { radius: i32 }
+    GuidedMomentsV => GuidedMomentsVParams { radius: i32, eps: f32 }
+    GuidedAbV => GuidedAbVParams { radius: i32 }
+    FilterBlend => FilterBlendParams { opacity: f32, blend: u32 }
+}
+
+fn unit<P: InternalParams>(body: &str, outputs: &[(&str, Bind)]) -> Unit {
+    let src = format!(
+        "{}\n{}{}{body}",
+        prelude(),
+        P::uniform_decl(PARAMS_GROUP, PARAMS_BINDING, "p"),
+        output_decls(outputs)
+    );
     let module =
         crate::wgsl::validate(&src).unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
-    Unit::core(src, module, g1, g2)
+    let g2 = outputs.iter().map(|(_, b)| b.clone()).collect();
+    Unit::core(src, module, vec![Bind::Uniform], g2)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -72,11 +141,8 @@ const WORK_OUT: Bind = Bind::StorageTex(WORKING);
 const R32: Bind = Bind::StorageTex(wgpu::TextureFormat::R32Float);
 
 fn resample() -> Unit {
-    unit(
+    unit::<ResampleParams>(
         r#"
-struct P { source_to_working: mat3x3f, src_px_per_render_px: vec2f, src_size_full_res_px: vec2f }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -101,8 +167,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, vec2i(id.xy), vec4f(p.source_to_working * c.rgb, c.a));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![WORK_OUT],
+        &[("core_out", WORK_OUT)],
     )
 }
 
@@ -110,13 +175,10 @@ pub const WARP_TABLE: usize = crate::warp::SAMPLES;
 
 fn resample_warp() -> Unit {
     let n = WARP_TABLE;
-    unit(
+    unit::<ResampleWarpParams>(
         &format!(
             r#"
 const N: u32 = {n}u;
-struct P {{ source_to_working: mat3x3f, src_px_per_render_px: vec2f, src_size_full_res_px: vec2f, centre_src_px: vec2f, radius_normalisation_src_px: f32, t: array<vec4f, {n}> }}
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
 
 struct Ratios {{ k: vec3f, dk: vec3f }}
 fn ratios_and_slopes_at_normalised_radius(r: f32) -> Ratios {{
@@ -203,17 +265,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
 }}
 "#
         ),
-        vec![Bind::Uniform],
-        vec![WORK_OUT],
+        &[("core_out", WORK_OUT)],
     )
 }
 
 fn wb_scale() -> Unit {
-    unit(
+    unit::<WbScaleParams>(
         r#"
-struct P { wb: vec3f }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<r32float, write>;
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -223,17 +281,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, px, vec4f(v, 0.0, 0.0, 1.0));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![Bind::StorageTex(wgpu::TextureFormat::R32Float)],
+        &[("core_out", R32)],
     )
 }
 
 fn stamp_to_proxy() -> Unit {
-    unit(
+    unit::<StampToProxyParams>(
         r#"
-struct P { offset: vec2i }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<rgba16float, write>;
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) { return; }
@@ -241,24 +295,20 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, px + p.offset, core_load(core_input, px));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![Bind::StorageTex(wgpu::TextureFormat::Rgba16Float)],
+        &[("core_out", Bind::StorageTex(wgpu::TextureFormat::Rgba16Float))],
     )
 }
 
 fn stamp_from_proxy() -> Unit {
-    sample_proxy("rgba32float")
+    sample_proxy::<StampFromProxyParams>(wgpu::TextureFormat::Rgba32Float)
 }
 
 fn proxy_downsample() -> Unit {
-    sample_proxy("rgba16float")
+    sample_proxy::<ProxyDownsampleParams>(wgpu::TextureFormat::Rgba16Float)
 }
 
-fn sample_proxy(format: &str) -> Unit {
+fn sample_proxy<P: InternalParams>(out: wgpu::TextureFormat) -> Unit {
     let body = r#"
-struct P { proxy_texel_under_tile_top_left: vec2f, proxy_px_per_output_px: f32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<FORMAT, write>;
 fn bilinear(pos: vec2f) -> vec4f {
     let i = vec2i(floor(pos));
     let f = pos - floor(pos);
@@ -287,25 +337,16 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
     textureStore(core_out, vec2i(id.xy), acc / max(wsum, 1e-8));
 }
-"#
-    .replace("FORMAT", format);
-    let out = match format {
-        "rgba16float" => wgpu::TextureFormat::Rgba16Float,
-        _ => wgpu::TextureFormat::Rgba32Float,
-    };
-    unit(&body, vec![Bind::Uniform], vec![Bind::StorageTex(out)])
+"#;
+    unit::<P>(body, &[("core_out", Bind::StorageTex(out))])
 }
 
 fn mask_combine() -> Unit {
-    unit(
-        r#"
-const SUBTRACT: u32 = 1u;
-const INTERSECT: u32 = 2u;
-struct P { mode: u32, density: f32, has_layers_before: u32, invert: u32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var tex_a: texture_2d<f32>;
-@group(2) @binding(1) var tex_b: texture_2d<f32>;
-@group(2) @binding(2) var core_out: texture_storage_2d<r32float, write>;
+    unit::<MaskCombineParams>(
+        &format!(
+            "{}{}",
+            wgsl_consts::<Combine>(),
+            r#"
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -318,22 +359,19 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     b = clamp(b * p.density, 0.0, 1.0);
     let add = max(a, b);
     var r = add;
-    if (p.mode == SUBTRACT) { r = a * (1.0 - b); }
-    if (p.mode == INTERSECT) { r = a * b; }
+    if (p.mode == COMBINE_SUBTRACT) { r = a * (1.0 - b); }
+    if (p.mode == COMBINE_INTERSECT) { r = a * b; }
     textureStore(core_out, px, vec4f(r, 0.0, 0.0, 1.0));
 }
-"#,
-        vec![Bind::Uniform],
-        vec![Bind::Texture, Bind::Texture, R32],
+"#
+        ),
+        &[("tex_a", Bind::Texture), ("tex_b", Bind::Texture), ("core_out", R32)],
     )
 }
 
 fn mask_finish() -> Unit {
-    unit(
+    unit::<MaskFinishParams>(
         r#"
-struct P { invert: u32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<r32float, write>;
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -346,19 +384,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, vec2i(id.xy), vec4f(m, 0.0, 0.0, 1.0));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![R32],
+        &[("core_out", R32)],
     )
 }
 
 fn mask_mix() -> Unit {
-    unit(
+    unit::<MaskMixParams>(
         r#"
-struct P { opacity: f32, invert: u32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var tex_inner: texture_2d<f32>;
-@group(2) @binding(1) var tex_mask: texture_2d<f32>;
-@group(2) @binding(2) var core_out: texture_storage_2d<rgba32float, write>;
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -370,17 +402,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, px, mix(textureLoad(core_input, px, 0), textureLoad(tex_inner, px, 0), m));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![Bind::Texture, Bind::Texture, WORK_OUT],
+        &[("tex_inner", Bind::Texture), ("tex_mask", Bind::Texture), ("core_out", WORK_OUT)],
     )
 }
 
 fn range_sample() -> Unit {
-    unit(
+    unit::<RangeSampleParams>(
         r#"
-struct P { analysis_px_per_render_px: f32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<r32float, write>;
 fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -402,18 +430,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, vec2i(id.xy), vec4f(acc / max(wsum, 1e-8), 0.0, 0.0, 1.0));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![R32],
+        &[("core_out", R32)],
     )
 }
 
 fn guided_init() -> Unit {
-    unit(
+    unit::<GuidedInitParams>(
         r#"
-struct P { analysis_px_per_render_px: f32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var tex_mask: texture_2d<f32>;
-@group(2) @binding(1) var core_out: texture_storage_2d<rgba32float, write>;
 fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -427,17 +450,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, px, vec4f(guide, m, guide * guide, guide * m));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![Bind::Texture, WORK_OUT],
+        &[("tex_mask", Bind::Texture), ("core_out", WORK_OUT)],
     )
 }
 
 fn guided_box_h() -> Unit {
-    unit(
+    unit::<GuidedBoxHParams>(
         r#"
-struct P { radius: i32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -450,17 +469,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, px, acc / f32(2 * p.radius + 1));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![WORK_OUT],
+        &[("core_out", WORK_OUT)],
     )
 }
 
 fn guided_moments_v() -> Unit {
-    unit(
+    unit::<GuidedMomentsVParams>(
         r#"
-struct P { radius: i32, eps: f32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var core_out: texture_storage_2d<rgba32float, write>;
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -478,18 +493,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, px, vec4f(a, b, 0.0, 0.0));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![WORK_OUT],
+        &[("core_out", WORK_OUT)],
     )
 }
 
 fn guided_ab_v() -> Unit {
-    unit(
+    unit::<GuidedAbVParams>(
         r#"
-struct P { radius: i32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var tex_guide: texture_2d<f32>;
-@group(2) @binding(1) var core_out: texture_storage_2d<r32float, write>;
 fn range_safe(v: f32) -> f32 { return select(0.0, clamp(v, 0.0, 1.0), v == v); }
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -506,18 +516,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, px, vec4f(q, 0.0, 0.0, 1.0));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![Bind::Texture, R32],
+        &[("tex_guide", Bind::Texture), ("core_out", R32)],
     )
 }
 
 fn filter_blend() -> Unit {
-    unit(
+    unit::<FilterBlendParams>(
         r#"
-struct P { opacity: f32, blend: u32 }
-@group(1) @binding(0) var<uniform> p: P;
-@group(2) @binding(0) var tex_result: texture_2d<f32>;
-@group(2) @binding(1) var core_out: texture_storage_2d<rgba32float, write>;
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {
     let dims = textureDimensions(core_out);
@@ -526,54 +531,85 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     textureStore(core_out, px, core_internal_blend(textureLoad(core_input, px, 0), textureLoad(tex_result, px, 0), p.opacity, p.blend));
 }
 "#,
-        vec![Bind::Uniform],
-        vec![Bind::Texture, WORK_OUT],
+        &[("tex_result", Bind::Texture), ("core_out", WORK_OUT)],
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum EncodeTransfer {
-    Linear = 0,
-    Gamma = 1,
-    Srgb = 2,
-    Pq = 3,
-    Hlg = 4,
-    AtlasTable = 5,
-}
+impl WgslEnum for Combine {
+    const ALL: &'static [Self] = &[Combine::Add, Combine::Subtract, Combine::Intersect];
 
-impl EncodeTransfer {
-    pub(crate) fn code(self) -> u32 {
+    fn wgsl_name(self) -> &'static str {
+        match self {
+            Combine::Add => "COMBINE_ADD",
+            Combine::Subtract => "COMBINE_SUBTRACT",
+            Combine::Intersect => "COMBINE_INTERSECT",
+        }
+    }
+
+    fn code(self) -> u32 {
         self as u32
     }
 }
 
-pub fn encode_src() -> String {
-    use EncodeTransfer as T;
-    let transfer_codes = format!(
-        "const TF_LINEAR: u32 = {}u;\nconst TF_GAMMA: u32 = {}u;\nconst TF_SRGB: u32 = {}u;\nconst TF_PQ: u32 = {}u;\nconst TF_HLG: u32 = {}u;\n",
-        T::Linear.code(),
-        T::Gamma.code(),
-        T::Srgb.code(),
-        T::Pq.code(),
-        T::Hlg.code(),
-    );
-    format!(
-        "{PRELUDE}\n{transfer_codes}{}\n{}",
-        core_module("core/srgb.wgsl").expect("core/srgb.wgsl exists"),
-        r#"
-struct E {
-    m: mat3x3f,
-    origin: vec2i,
-    tf: u32,
-    gamma: f32,
-    levels_0_for_float_output: f32,
-    dither: u32,
-    row: u32,
-    pq_linear_per_working_one: f32,
-    pq_peak_linear: f32,
-    framebuffer_origin_px: vec2i,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EncodeTransfer {
+    Linear,
+    Gamma,
+    Srgb,
+    Pq,
+    Hlg,
+    AtlasTable,
 }
-@group(1) @binding(0) var<uniform> e: E;
+
+impl WgslEnum for EncodeTransfer {
+    const ALL: &'static [Self] = &[
+        EncodeTransfer::Linear,
+        EncodeTransfer::Gamma,
+        EncodeTransfer::Srgb,
+        EncodeTransfer::Pq,
+        EncodeTransfer::Hlg,
+        EncodeTransfer::AtlasTable,
+    ];
+
+    fn wgsl_name(self) -> &'static str {
+        match self {
+            EncodeTransfer::Linear => "TF_LINEAR",
+            EncodeTransfer::Gamma => "TF_GAMMA",
+            EncodeTransfer::Srgb => "TF_SRGB",
+            EncodeTransfer::Pq => "TF_PQ",
+            EncodeTransfer::Hlg => "TF_HLG",
+            EncodeTransfer::AtlasTable => "TF_ATLAS_TABLE",
+        }
+    }
+
+    fn code(self) -> u32 {
+        self as u32
+    }
+}
+
+gpu_block! {
+    pub(crate) struct EncodeParams as "E" {
+        m: Mat3,
+        origin: [i32; 2],
+        tf: u32,
+        gamma: f32,
+        levels_0_for_float_output: f32,
+        dither: u32,
+        row: u32,
+        pq_linear_per_working_one: f32,
+        pq_peak_linear: f32,
+        framebuffer_origin_px: [i32; 2],
+    }
+}
+
+pub fn encode_src() -> String {
+    format!(
+        "{}\n{}{}\n{}{}",
+        prelude(),
+        wgsl_consts::<EncodeTransfer>(),
+        core_module("core/srgb.wgsl").expect("core/srgb.wgsl exists"),
+        EncodeParams::uniform_decl(PARAMS_GROUP, PARAMS_BINDING, "e"),
+        r#"
 
 @vertex
 fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -613,7 +649,7 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
             let s = clamp(t * hlg_sdr_white_scene_light, vec3f(0.0), vec3f(1.0));
             v = vec3f(hlg(s.r), hlg(s.g), hlg(s.b));
         }
-        default: {
+        case TF_ATLAS_TABLE, default: {
             let c = clamp(t, vec3f(0.0), vec3f(1.0));
             v = vec3f(core_internal_atlas_row(e.row, c.r).r, core_internal_atlas_row(e.row, c.g).r, core_internal_atlas_row(e.row, c.b).r);
         }
@@ -638,11 +674,28 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::wgsl::block::assert_matches_naga;
+
+    pub(super) fn params_block_matches_its_shader<P: InternalParams>() {
+        assert_matches_naga::<P>(&P::SHADER.unit().src);
+    }
+
     #[test]
     fn every_core_shader_validates() {
-        for shader in super::Internal::ALL {
+        for shader in Internal::ALL {
             shader.unit();
         }
-        crate::wgsl::validate(&super::encode_src()).unwrap();
+        crate::wgsl::validate(&encode_src()).unwrap();
+    }
+
+    #[test]
+    fn every_internal_params_block_lays_out_as_its_shader_reads_it() {
+        every_params_block_matches_its_shader();
+    }
+
+    #[test]
+    fn encode_params_lay_out_as_the_encode_shader_reads_them() {
+        assert_matches_naga::<EncodeParams>(&encode_src());
     }
 }
