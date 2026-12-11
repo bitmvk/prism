@@ -8,7 +8,7 @@ use crate::{MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
-use prism_tools::ai_mask::{MaskRunner, MattedTile, MattingModel, ModelMask, Quality};
+use prism_tools::ai_mask::{MaskRunner, MattedTile, MattingModel, MlMask, Quality};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -266,7 +266,7 @@ impl ModelStore {
         targets: &[Accelerator],
         image: &CpuImage,
         working: &WorkingSpace,
-    ) -> Result<ModelMask> {
+    ) -> Result<MlMask> {
         let m = self
             .get(id)
             .ok_or_else(|| MlError::NotInstalled(id.into()))?
@@ -557,7 +557,7 @@ pub(crate) fn open_session(path: &Path) -> Result<ort::session::Session> {
     Ok(b.commit_from_file(path)?)
 }
 
-pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> Result<ModelMask> {
+pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> Result<MlMask> {
     let (c, h, w, nhwc) = match dims {
         [h, w] | [1, h, w] => (1, *h, *w, false),
         [1, a, b, d] => {
@@ -605,7 +605,7 @@ pub(crate) fn mask_from_output(m: &Manifest, dims: &[usize], values: &[f32]) -> 
             0.0
         }
     });
-    Ok(ModelMask {
+    Ok(MlMask {
         size: Size::new(w as u32, h as u32),
         values: v,
     })
@@ -625,7 +625,7 @@ fn mask_output_is_nchw(
     }
 }
 
-fn unsqueeze_to_frame_aspect_at_model_resolution(mask: ModelMask, frame: Size) -> ModelMask {
+fn unsqueeze_to_frame_aspect_at_model_resolution(mask: MlMask, frame: Size) -> MlMask {
     let long = mask.size.w.max(mask.size.h) as f32;
     let s = long / frame.w.max(frame.h).max(1) as f32;
     let to = Size::new(
@@ -640,7 +640,7 @@ fn unsqueeze_to_frame_aspect_at_model_resolution(mask: ModelMask, frame: Size) -
         .into_iter()
         .map(|p| p[0])
         .collect();
-    ModelMask { size: to, values }
+    MlMask { size: to, values }
 }
 
 impl MaskRunner for ModelStore {
@@ -654,7 +654,7 @@ impl MaskRunner for ModelStore {
         quality: Quality,
         image: &CpuImage,
         working: &WorkingSpace,
-    ) -> std::result::Result<ModelMask, String> {
+    ) -> std::result::Result<MlMask, String> {
         let m = (self.get(model))
             .ok_or_else(|| MlError::NotInstalled(model.into()).to_string())?
             .manifest;

@@ -7,8 +7,9 @@ use prism_core::edit::{EditRecord, InstanceId, StackEntry};
 use prism_core::tool::CpuImage;
 use prism_core::{Combine, Engine, ParamValue, RenderRequest, Size};
 use prism_tools::ai_mask::{
-    MaskModels, MaskRunner, MattedTile, MattingModel, ModelMask, Quality, Refine, SUBJECT,
+    MaskModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality, SUBJECT,
 };
+use prism_core::host::{MlSetting, MlSettings};
 use std::sync::{Arc, Mutex};
 
 const W: u32 = 640;
@@ -278,7 +279,7 @@ impl MaskRunner for Shrinking {
         _: Quality,
         image: &CpuImage,
         _: &WorkingSpace,
-    ) -> Result<ModelMask, String> {
+    ) -> Result<MlMask, String> {
         self.0.lock().unwrap().push(image.size);
         let (iw, ih) = (image.size.w as f32, image.size.h as f32);
         let s = MODEL_INPUT as f32 / iw.max(ih);
@@ -302,29 +303,28 @@ impl MaskRunner for Shrinking {
                 hit / n
             })
             .collect();
-        Ok(ModelMask { size, values })
+        Ok(MlMask { size, values })
     }
+}
+
+fn stages(second_pass: bool, matting: bool) -> MlSettings {
+    MlSettings { second_pass, matting, ..MlSettings::default() }
 }
 
 #[test]
 fn two_pass_reruns_the_model_on_the_subject_crop() {
-    let one_pass = |refine: Refine| {
-        let (eng, mut rec, _) = setup(&format!("ai-two-pass-{refine:?}"));
+    let one_pass = |second_pass: bool| {
+        let (eng, mut rec, _) = setup(&format!("ai-two-pass-{second_pass}"));
         let runner = Arc::new(Shrinking(Mutex::default()));
-        eng.set_ml(Some(std::sync::Arc::new(MaskModels {
-            runner: runner.clone(),
-            refine,
-            matting: None,
-            settings_subject_model: None,
-        })));
+        eng.set_ml(Some(std::sync::Arc::new(MaskModels { runner: runner.clone(), settings: stages(second_pass, false) })));
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
         let blob = rec.blobs().iter().next().unwrap().1;
         let log = runner.0.lock().unwrap().clone();
         (log, (blob.width, blob.height), error(&mask(&eng, &rec, ms)))
     };
-    let (log1, blob1, e1) = one_pass(Refine::Off);
-    let (log2, blob2, e2) = one_pass(Refine::TwoPass);
+    let (log1, blob1, e1) = one_pass(false);
+    let (log2, blob2, e2) = one_pass(true);
     assert_eq!(log1, vec![Size::new(W / 10, H / 10)]);
     assert_eq!(blob1, (MODEL_INPUT, 48));
     assert_eq!(
@@ -372,7 +372,7 @@ impl MaskRunner for WithMatting {
         _: Quality,
         image: &CpuImage,
         _: &WorkingSpace,
-    ) -> Result<ModelMask, String> {
+    ) -> Result<MlMask, String> {
         self.runs.lock().unwrap().push(image.size);
         let s = self.input as f32 / image.size.w.max(image.size.h) as f32;
         let size = Size::new(
@@ -388,7 +388,7 @@ impl MaskRunner for WithMatting {
                 if p[1] > 0.2 { 1.0 } else { 0.0 }
             })
             .collect();
-        Ok(ModelMask { size, values })
+        Ok(MlMask { size, values })
     }
 
     fn matting_models(&self) -> Vec<MattingModel> {
@@ -421,17 +421,13 @@ impl MaskRunner for WithMatting {
 fn bake_matting(
     name: &str,
     runner: Arc<WithMatting>,
-    refine: Refine,
-    matting: Option<&str>,
+    second_pass: bool,
+    matting_model: Option<&str>,
 ) -> (Size, Vec<u8>) {
     let (w, h) = (1200u32, 800u32);
     let eng = engine();
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels {
-        runner,
-        refine,
-        matting: matting.map(String::from),
-        settings_subject_model: None,
-    })));
+    let settings = MlSettings { matting_model: matting_model.map(String::from), ..stages(second_pass, true) };
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels { runner, settings })));
     let scene = |x: u32, y: u32| {
         let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();
         [if d < 300.0 { 0.5 } else { 0.03 }; 3]
@@ -450,7 +446,7 @@ fn bake_matting(
 #[test]
 fn matting_refines_the_band_in_tiles_at_twice_the_model_input() {
     let runner = Arc::new(WithMatting::new(600, vec![("m512", 512), ("m1024", 1024)]));
-    let (size, v) = bake_matting("ai-matting", runner.clone(), Refine::Matting, None);
+    let (size, v) = bake_matting("ai-matting", runner.clone(), false, None);
     assert_eq!(*runner.runs.lock().unwrap(), [Size::new(1200, 800)]);
     assert_eq!(size, Size::new(1200, 800));
     let mattes = runner.mattes.lock().unwrap().clone();
@@ -473,13 +469,13 @@ fn matting_refines_the_band_in_tiles_at_twice_the_model_input() {
 #[test]
 fn matting_is_skipped_without_a_model_and_follows_two_passes() {
     let runner = Arc::new(WithMatting::new(600, vec![]));
-    let (size, _) = bake_matting("ai-matting-none", runner.clone(), Refine::Matting, None);
+    let (size, _) = bake_matting("ai-matting-none", runner.clone(), false, None);
     assert_eq!(size, Size::new(600, 400));
     assert!(runner.mattes.lock().unwrap().is_empty());
 
     let runner = Arc::new(WithMatting::new(300, vec![("m512", 512)]));
     let (size, _) =
-        bake_matting("ai-matting-two", runner.clone(), Refine::TwoPassMatting, None);
+        bake_matting("ai-matting-two", runner.clone(), true, None);
     let runs = runner.runs.lock().unwrap().clone();
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert_eq!(runs[0], Size::new(900, 600));
@@ -491,12 +487,12 @@ fn matting_is_skipped_without_a_model_and_follows_two_passes() {
 fn matting_runs_the_preferred_file_when_it_fits() {
     let files = || vec![("fba", 512), ("modnet", 512), ("big", 1024)];
     let runner = Arc::new(WithMatting::new(600, files()));
-    bake_matting("ai-matting-pick", runner.clone(), Refine::Matting, Some("modnet"));
+    bake_matting("ai-matting-pick", runner.clone(), false, Some("modnet"));
     let mattes = runner.mattes.lock().unwrap().clone();
     assert!(!mattes.is_empty() && mattes.iter().all(|m| m.0 == "modnet"), "{mattes:?}");
 
     let runner = Arc::new(WithMatting::new(600, files()));
-    bake_matting("ai-matting-big", runner.clone(), Refine::Matting, Some("big"));
+    bake_matting("ai-matting-big", runner.clone(), false, Some("big"));
     let mattes = runner.mattes.lock().unwrap().clone();
     assert!(!mattes.is_empty() && mattes.iter().all(|m| m.0 == "fba"), "{mattes:?}");
 }
@@ -508,7 +504,7 @@ fn a_tile_from_a_file_without_the_trimap_is_guarded_by_the_coarse_mask() {
         trimap: false,
         ..WithMatting::new(600, vec![("modnet", 512)])
     });
-    let (_, v) = bake_matting("ai-matting-guard", runner, Refine::Matting, None);
+    let (_, v) = bake_matting("ai-matting-guard", runner, false, None);
     let at = |x: u32, y: u32| v[(y * 1200 + x) as usize];
     assert_eq!(at(310, 400), 255, "the disk's outline is at x = 300 on the centre row; the band spans both sides: inside \
          the coarse subject");
@@ -518,7 +514,7 @@ fn a_tile_from_a_file_without_the_trimap_is_guarded_by_the_coarse_mask() {
         answer: 0.0,
         ..WithMatting::new(600, vec![("fba", 512)])
     });
-    let (_, v) = bake_matting("ai-matting-trusted", runner, Refine::Matting, None);
+    let (_, v) = bake_matting("ai-matting-trusted", runner, false, None);
     assert_eq!(v[400 * 1200 + 310], 0);
 }
 
@@ -530,4 +526,19 @@ fn clearing_a_baked_blob_through_set_param_drops_the_blob() {
     assert_eq!(rec.blobs().len(), 1);
     eng.set_param(&mut rec, src, prism_core::param_path!("bitmap"), ParamValue::Blob(None)).unwrap();
     assert!(rec.blobs().is_empty(), "the blob no param references is gone");
+}
+
+#[test]
+fn a_subject_bake_reads_the_stage_settings_and_the_matting_model_only_when_it_mattes() {
+    let read = |settings: MlSettings| {
+        let (eng, mut rec, _) = setup("ai-reads");
+        let runner = Arc::new(Threshold(Mutex::default()));
+        eng.set_ml(Some(std::sync::Arc::new(MaskModels { runner, settings })));
+        let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
+        let baked = eng.bake(&rec, src, Arc::default()).unwrap();
+        baked.host.settings().collect::<Vec<_>>()
+    };
+    let unmatted = MlSettings { matting_model: Some("modnet".into()), ..stages(true, false) };
+    assert_eq!(read(unmatted), [MlSetting::SecondPass, MlSetting::Matting]);
+    assert_eq!(read(stages(false, true)), [MlSetting::SecondPass, MlSetting::Matting, MlSetting::MattingModel]);
 }

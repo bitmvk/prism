@@ -24,7 +24,7 @@ impl Engine {
             Some(ms) => Stop::Before(ms.id),
             None => Stop::Before(inst),
         };
-        let mut size_read = crate::tool::ParamReads::Paths(Vec::new());
+        let mut size_read = Recorded::new((), crate::tool::ParamReads::Paths(Vec::new()), Default::default());
         let (stopped, ctx) = self.planned(rec, |res| {
             let src = self.source(rec)?;
             let whole_source_at_source_scale = RenderCtx::final_render(self)
@@ -33,8 +33,9 @@ impl Engine {
             let want = match def.callbacks.bake_size(&target.params, &whole_source_at_source_scale) {
                 HookOutcome::NotDefined => None,
                 HookOutcome::Value(w) => {
-                    size_read = w.reads;
-                    Some(w.value.max(1))
+                    let want = w.value.max(1);
+                    size_read = w.map(drop);
+                    Some(want)
                 }
                 HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
             };
@@ -77,7 +78,7 @@ impl Engine {
             cancel,
         }));
         match baked.value {
-            Ok(blobs) => Ok(Recorded { value: blobs, reads: baked.reads }.also_reading(size_read)),
+            Ok(blobs) => Ok(Recorded::new(blobs, baked.reads, baked.host).also_reading(&size_read)),
             Err(why) => Err(EngineError::Tool { tool: def.id.clone(), failure: ToolFailure::Bake(why) }),
         }
     }

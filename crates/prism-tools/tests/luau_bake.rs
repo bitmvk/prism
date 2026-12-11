@@ -38,7 +38,7 @@ fn the_example_bakes_the_subject_and_spares_it() {
     let (eng, mut rec, id) = setup("luau-bake");
     let runner = Arc::new(Threshold(Mutex::default()));
     let mut models = MaskModels::new(runner.clone());
-    models.settings_subject_model = Some("gone".into());
+    models.settings.subject_model = Some("gone".into());
     eng.set_ml(Some(std::sync::Arc::new(models)));
     let before = render(&eng, &rec);
     eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("{e}"));
@@ -94,9 +94,9 @@ impl prism_tools::ai_mask::MaskRunner for KeepsInput {
         _: Quality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
-    ) -> Result<prism_tools::ai_mask::ModelMask, String> {
+    ) -> Result<prism_tools::ai_mask::MlMask, String> {
         *self.0.lock().unwrap() = Some(image.clone());
-        Ok(prism_tools::ai_mask::ModelMask {
+        Ok(prism_tools::ai_mask::MlMask {
             size: image.size,
             values: vec![1.0; (image.size.w * image.size.h) as usize],
         })

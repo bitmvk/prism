@@ -1,22 +1,12 @@
 use prism_core::Params;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
+use prism_core::host::{Ml, MlKind, MlQuality, MlRequest, MlSettings};
+pub use prism_core::host::MlMask;
 use prism_core::tool::CpuImage;
-#[cfg(test)]
-use prism_core::tool::{BakeCtx, Blob, BlobData, Ctx};
 use std::sync::Arc;
 
 pub const SUBJECT: &str = "builtin.mask.subject";
-
-#[cfg(test)]
-const FALLBACK_INPUT: u32 = 1024;
-
-#[cfg(test)]
-const COMMON_WGSL_MAX_REACH_PX: u32 = 48;
-#[cfg(test)]
-const GUIDE_SPREAD_PX: u32 = COMMON_WGSL_MAX_REACH_PX / 4;
-#[cfg(test)]
-const UPSAMPLE_REACH: u32 = COMMON_WGSL_MAX_REACH_PX + GUIDE_SPREAD_PX + 1;
 
 option_enum!(pub enum Quality default Balanced {
     Fast = "fast",
@@ -30,10 +20,14 @@ impl Quality {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModelMask {
-    pub size: Size,
-    pub values: Vec<f32>,
+impl From<MlQuality> for Quality {
+    fn from(q: MlQuality) -> Self {
+        match q {
+            MlQuality::Fast => Quality::Fast,
+            MlQuality::Balanced => Quality::Balanced,
+            MlQuality::Best => Quality::Best,
+        }
+    }
 }
 
 pub trait MaskRunner: Send + Sync {
@@ -45,7 +39,7 @@ pub trait MaskRunner: Send + Sync {
         quality: Quality,
         image: &CpuImage,
         working: &WorkingSpace,
-    ) -> Result<ModelMask, String>;
+    ) -> Result<MlMask, String>;
 
     fn subject_models(&self) -> Vec<String> {
         Vec::new()
@@ -94,65 +88,43 @@ pub fn matting_for<'a>(
         })
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Refine {
-    #[default]
-    Off,
-    TwoPass,
-    Matting,
-    TwoPassMatting,
-}
-
-impl Refine {
-    pub const ALL: [Refine; 4] = [
-        Refine::Off,
-        Refine::TwoPass,
-        Refine::Matting,
-        Refine::TwoPassMatting,
-    ];
-
-    pub fn two_pass(self) -> bool {
-        matches!(self, Self::TwoPass | Self::TwoPassMatting)
-    }
-
-    pub fn matting(self) -> bool {
-        matches!(self, Self::Matting | Self::TwoPassMatting)
-    }
-}
-
 #[derive(Clone)]
 pub struct MaskModels {
     pub runner: Arc<dyn MaskRunner>,
-    pub refine: Refine,
-    pub matting: Option<String>,
-    pub settings_subject_model: Option<String>,
+    pub settings: MlSettings,
 }
 
 impl MaskModels {
     pub fn new(runner: Arc<dyn MaskRunner>) -> Self {
-        Self {
-            runner,
-            refine: Refine::Off,
-            matting: None,
-            settings_subject_model: None,
-        }
+        Self { runner, settings: MlSettings::default() }
     }
 
-    fn luau_subject_model(&self, model: Option<&str>) -> Result<String, String> {
-        let installed = self.runner.subject_models();
-        if let Some(id) = model {
-            return match installed.iter().any(|m| m == id) {
-                true => Ok(id.to_string()),
-                false => Err(format!("subject model `{id}` is not installed")),
-            };
+    fn subject_model(&self, asked: Option<&str>) -> Result<String, String> {
+        if let Some(id) = asked {
+            return Ok(id.to_string());
         }
-        let chosen = self.settings_subject_model.as_ref().filter(|id| installed.contains(id));
+        let installed = self.runner.subject_models();
+        let chosen = self.settings.subject_model.as_ref().filter(|id| installed.contains(id));
         (chosen.or(installed.first()).cloned()).ok_or_else(|| "no subject model installed".into())
     }
+}
 
-    pub fn mask(&self, input: &CpuImage, working: &WorkingSpace, model: &str, quality: Quality) -> Result<ModelMask, String> {
-        let run = |image: &CpuImage| -> Result<ModelMask, String> {
-            let mask = self.runner.run(model, quality, image, working)?;
+impl Ml for MaskModels {
+    fn models(&self, kind: MlKind) -> Vec<String> {
+        match kind {
+            MlKind::Subject => self.runner.subject_models(),
+            MlKind::Matting => (self.runner.matting_models().into_iter()).map(|m| m.id).collect(),
+        }
+    }
+
+    fn settings(&self) -> &MlSettings {
+        &self.settings
+    }
+
+    fn run(&self, request: &MlRequest, image: &CpuImage, working: &WorkingSpace) -> Result<MlMask, String> {
+        let model = self.subject_model(request.model.as_deref())?;
+        let run = |image: &CpuImage| -> Result<MlMask, String> {
+            let mask = self.runner.run(&model, request.quality.into(), image, working)?;
             let n = mask.size.w as usize * mask.size.h as usize;
             if mask.values.len() != n || n == 0 {
                 return Err(format!(
@@ -164,127 +136,20 @@ impl MaskModels {
             }
             Ok(mask)
         };
-        let mask = if self.refine.two_pass() { two_pass(input, run)? } else { run(input)? };
-        if self.refine.matting() {
-            refine_edges(input, working, mask, &*self.runner, self.matting.as_deref())
-        } else {
-            Ok(mask)
+        let mask = if request.second_pass { two_pass(image, run)? } else { run(image)? };
+        match &request.matting {
+            Some(stage) => refine_edges(image, working, mask, &*self.runner, stage.preferred.as_deref()),
+            None => Ok(mask),
         }
     }
 
-    pub fn input_size(&self, model: &str, quality: Quality, refine: bool) -> Option<u32> {
-        let size = self.runner.input_size(model, quality)?;
-        if !refine {
-            return Some(size);
-        }
-        let coarse = if self.refine.two_pass() { size * TWO_PASS_INPUT } else { size };
-        let bake_runs_matting = self.refine.matting() && !self.runner.matting_models().is_empty();
-        Some(if bake_runs_matting {
-            coarse.max(size * MATTING_INPUT)
-        } else {
-            coarse
-        })
+    fn input_size(&self, request: &MlRequest) -> Option<u32> {
+        let model = self.subject_model(request.model.as_deref()).ok()?;
+        let size = self.runner.input_size(&model, request.quality.into())?;
+        let coarse = if request.second_pass { size * TWO_PASS_INPUT } else { size };
+        let matting_runs = request.matting.is_some() && !self.runner.matting_models().is_empty();
+        Some(if matting_runs { coarse.max(size * MATTING_INPUT) } else { coarse })
     }
-}
-
-impl From<prism_core::host::MlQuality> for Quality {
-    fn from(q: prism_core::host::MlQuality) -> Self {
-        match q {
-            prism_core::host::MlQuality::Fast => Quality::Fast,
-            prism_core::host::MlQuality::Balanced => Quality::Balanced,
-            prism_core::host::MlQuality::Best => Quality::Best,
-        }
-    }
-}
-
-impl prism_core::host::Ml for MaskModels {
-    fn models(&self, kind: prism_core::host::MlKind) -> Vec<String> {
-        match kind {
-            prism_core::host::MlKind::Subject => self.runner.subject_models(),
-            prism_core::host::MlKind::Matting => {
-                (self.runner.matting_models().into_iter()).map(|m| m.id).collect()
-            }
-        }
-    }
-
-    fn subject(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        quality: prism_core::host::MlQuality,
-        model: Option<&str>,
-    ) -> Result<Vec<f32>, String> {
-        let model = self.luau_subject_model(model)?;
-        let mask = self.runner.run(&model, quality.into(), image, working)?;
-        if mask.values.len() != mask.size.w as usize * mask.size.h as usize || mask.values.is_empty() {
-            return Err(format!("model `{model}` returned a malformed mask"));
-        }
-        Ok(resize_bilinear(&mask, image.size).values)
-    }
-
-    fn matting(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        coarse_size: Size,
-        coarse: &[f32],
-        model: Option<&str>,
-    ) -> Result<Vec<f32>, String> {
-        let installed = self.runner.matting_models();
-        if installed.is_empty() {
-            return Err("no matting model installed".into());
-        }
-        if let Some(id) = model
-            && !installed.iter().any(|m| m.id == id)
-        {
-            return Err(format!("matting model `{id}` is not installed"));
-        }
-        let coarse = ModelMask {
-            size: coarse_size,
-            values: coarse.to_vec(),
-        };
-        let preferred = model.or(self.matting.as_deref());
-        let out = refine_edges(image, working, coarse, &*self.runner, preferred)?;
-        Ok(resize_bilinear(&out, image.size).values)
-    }
-
-    fn refined(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        quality: prism_core::host::MlQuality,
-        model: Option<&str>,
-    ) -> Result<(Size, Vec<f32>), String> {
-        let model = match model {
-            Some(m) => m.to_string(),
-            None => self.luau_subject_model(None)?,
-        };
-        let mask = self.mask(image, working, &model, quality.into())?;
-        Ok((mask.size, mask.values))
-    }
-
-    fn input_size(&self, quality: prism_core::host::MlQuality, model: Option<&str>, refine: bool) -> Option<u32> {
-        let model = match model {
-            Some(m) => m.to_string(),
-            None => self.luau_subject_model(None).ok()?,
-        };
-        MaskModels::input_size(self, &model, quality.into(), refine)
-    }
-}
-
-fn resize_bilinear(mask: &ModelMask, size: Size) -> ModelMask {
-    if mask.size == size {
-        return mask.clone();
-    }
-    let (fx, fy) = (
-        mask.size.w as f32 / size.w as f32,
-        mask.size.h as f32 / size.h as f32,
-    );
-    let values = (0..size.h)
-        .flat_map(|j| (0..size.w).map(move |i| (i, j)))
-        .map(|(i, j)| sample(mask, (i as f32 + 0.5) * fx, (j as f32 + 0.5) * fy))
-        .collect();
-    ModelMask { size, values }
 }
 
 const TWO_PASS_INPUT: u32 = 3;
@@ -301,84 +166,10 @@ pub fn model_of(p: &Params) -> String {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn unbaked(p: &Params) -> bool {
-    !matches!(p.at(param_path!("bitmap")), Some(prism_core::ParamValue::Blob(Some(_))))
-}
-
-#[cfg(test)]
-pub(crate) fn bake_size(p: &Params, models: Option<&MaskModels>) -> u32 {
-    let Some(m) = models else {
-        return FALLBACK_INPUT;
-    };
-    let size = (m.runner)
-        .input_size(&model_of(p), Quality::of(p))
-        .unwrap_or(FALLBACK_INPUT);
-    let coarse = if m.refine.two_pass() {
-        size * TWO_PASS_INPUT
-    } else {
-        size
-    };
-    let no_matting_model = m.runner.matting_models().is_empty();
-    if m.refine.matting() && !no_matting_model {
-        coarse
-            .max(size * MATTING_INPUT)
-    } else {
-        coarse
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn bake(
-    cx: BakeCtx,
-    models: Option<MaskModels>,
-) -> prism_core::tool::BoxFuture<Result<Vec<(String, Blob)>, String>> {
-    Box::pin(async move {
-        let model = model_of(&cx.params);
-        if model.is_empty() {
-            return Err("no model is chosen for this mask".into());
-        }
-        let models = models.ok_or("AI masks are not available here")?;
-        let run = |image: &CpuImage| -> Result<ModelMask, String> {
-            let mask = (models.runner).run(&model, Quality::of(&cx.params), image, &cx.working)?;
-            let n = mask.size.w as usize * mask.size.h as usize;
-            if mask.values.len() != n || n == 0 {
-                return Err(format!(
-                    "model `{model}` returned {} values for a {}×{} mask",
-                    mask.values.len(),
-                    mask.size.w,
-                    mask.size.h
-                ));
-            }
-            Ok(mask)
-        };
-        let mask = if models.refine.two_pass() {
-            two_pass(&cx.input, run)?
-        } else {
-            run(&cx.input)?
-        };
-        let mask = if models.refine.matting() {
-            let preferred = models.matting.as_deref();
-            refine_edges(&cx.input, &cx.working, mask, &*models.runner, preferred)?
-        } else {
-            mask
-        };
-        Ok(vec![(
-            "bitmap".to_string(),
-            Blob {
-                width: mask.size.w,
-                height: mask.size.h,
-                channels: 1,
-                data: BlobData::u8_from(&mask.values),
-            },
-        )])
-    })
-}
-
-pub(crate) fn two_pass(
+fn two_pass(
     input: &CpuImage,
-    run: impl Fn(&CpuImage) -> Result<ModelMask, String>,
-) -> Result<ModelMask, String> {
+    run: impl Fn(&CpuImage) -> Result<MlMask, String>,
+) -> Result<MlMask, String> {
     let first = run(input)?;
     let m = first.size.w.max(first.size.h);
     let Some(bbox) = subject_box(&first, input.size) else {
@@ -453,16 +244,16 @@ pub(crate) fn two_pass(
             values.push(a + (b - a) * w);
         }
     }
-    Ok(ModelMask { size: out, values })
+    Ok(MlMask { size: out, values })
 }
 
-pub fn refine_edges(
+fn refine_edges(
     input: &CpuImage,
     working: &WorkingSpace,
-    coarse: ModelMask,
+    coarse: MlMask,
     runner: &dyn MaskRunner,
     preferred: Option<&str>,
-) -> Result<ModelMask, String> {
+) -> Result<MlMask, String> {
     let models = runner.matting_models();
     let Some(model) = matting_for(&models, preferred, input.size) else {
         return Ok(coarse);
@@ -487,11 +278,11 @@ pub fn refine_edges(
         }
         Ok(out.alpha)
     })?;
-    Ok(ModelMask { size, values })
+    Ok(MlMask { size, values })
 }
 
 struct Upsampled<'a> {
-    coarse: &'a ModelMask,
+    coarse: &'a MlMask,
     size: Size,
 }
 
@@ -510,7 +301,7 @@ impl crate::matting::MaskRows for Upsampled<'_> {
 
 const BLEND: f32 = 4.0;
 
-fn subject_box(mask: &ModelMask, input: Size) -> Option<[f32; 4]> {
+fn subject_box(mask: &MlMask, input: Size) -> Option<[f32; 4]> {
     let w = mask.size.w as usize;
     let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
     for (i, v) in mask.values.iter().enumerate() {
@@ -574,7 +365,7 @@ fn box_mean<const C: usize>(
     }
 }
 
-fn sample(mask: &ModelMask, x: f32, y: f32) -> f32 {
+fn sample(mask: &MlMask, x: f32, y: f32) -> f32 {
     let (w, h) = (mask.size.w as i64, mask.size.h as i64);
     let (x, y) = (x - 0.5, y - 0.5);
     let (x0, y0) = (x.floor(), y.floor());
@@ -587,26 +378,15 @@ fn sample(mask: &ModelMask, x: f32, y: f32) -> f32 {
 }
 
 #[cfg(test)]
-pub(crate) fn halo(p: &Params, ctx: &Ctx) -> u32 {
-    const FEATHER_THREE_SIGMA_IN_RADII: f32 = 1.5;
-    let feather =
-        p.at_as::<f32>(param_path!("feather")).unwrap_or(0.0).max(0.0) * ctx.scale * FEATHER_THREE_SIGMA_IN_RADII;
-    if p.at_as::<f32>(param_path!("feather")).unwrap_or(0.0) == 0.0 {
-        return UPSAMPLE_REACH;
-    }
-    UPSAMPLE_REACH + feather.ceil() as u32 + 2
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn mask(size: Size, f: impl Fn(u32, u32) -> f32) -> ModelMask {
+    fn mask(size: Size, f: impl Fn(u32, u32) -> f32) -> MlMask {
         let values = (0..size.h)
             .flat_map(|y| (0..size.w).map(move |x| (x, y)))
             .map(|(x, y)| f(x, y))
             .collect();
-        ModelMask { size, values }
+        MlMask { size, values }
     }
 
     fn flat(size: Size) -> CpuImage {
@@ -621,24 +401,6 @@ mod tests {
         let def = crate::builtin_variant(SUBJECT);
         let kind = &def.params.iter().find(|p| p.key == "quality").unwrap().kind;
         crate::option_enum::assert_matches_manifest(kind, Quality::ALL, Quality::key, Quality::MANIFEST_DEFAULT, "quality");
-    }
-
-    #[test]
-    fn upsample_reach_uses_common_wgsl_max_reach() {
-        let wgsl = include_str!("../tools/mask/subject/common.wgsl");
-        let decl = format!("const MAX_REACH = {:.1};", COMMON_WGSL_MAX_REACH_PX as f32);
-        assert!(wgsl.contains(&decl), "common.wgsl declares `{decl}`");
-    }
-
-    #[test]
-    fn a_layer_is_identity_until_its_mask_is_made() {
-        let mut p = Params::default();
-        assert!(unbaked(&p));
-        p.set("bitmap", prism_core::ParamValue::Blob(None));
-        assert!(unbaked(&p));
-        let r = prism_core::params::BlobRef("00".into());
-        p.set("bitmap", prism_core::ParamValue::Blob(Some(r)));
-        assert!(!unbaked(&p));
     }
 
     #[test]

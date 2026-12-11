@@ -6,7 +6,7 @@ use prism_core::ToolId;
 use prism_core::edit::StackEntry;
 use prism_core::params::{ParamKind, ParamSpec, ParamUnit};
 use prism_core::tool::{BakeCtx, BlobData, Recorded};
-use prism_tools::ai_mask::{MaskModels, MaskRunner, ModelMask, Quality as ModelQuality};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, MlMask, Quality as ModelQuality};
 use std::sync::Mutex;
 
 #[derive(Default)]
@@ -59,7 +59,7 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
         Box::pin(async move {
             let reads = prism_core::tool::ParamReads::of_paths([param_path!("amount").clone()]);
             let blobs = bake_amount(&f, &cx);
-            prism_core::tool::Recorded { value: blobs, reads }
+            prism_core::tool::Recorded::new(blobs, reads, Default::default())
         })
     }));
     def.check_hooks().unwrap();
@@ -395,11 +395,11 @@ impl MaskRunner for Threshold {
         _: ModelQuality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
-    ) -> Result<ModelMask, String> {
+    ) -> Result<MlMask, String> {
         let values = (image.data.iter())
             .map(|p| if p[1] > 0.2 { 1.0 } else { 0.0 })
             .collect();
-        Ok(ModelMask {
+        Ok(MlMask {
             size: image.size,
             values,
         })
@@ -423,7 +423,7 @@ impl MaskRunner for NoModels {
         _: ModelQuality,
         _: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
-    ) -> Result<ModelMask, String> {
+    ) -> Result<MlMask, String> {
         Err(format!("no model {model}"))
     }
 }

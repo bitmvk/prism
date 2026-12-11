@@ -2,9 +2,11 @@ use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
 use prism_ml::{Manifest, ModelStore};
-use prism_tools::ai_mask::{MaskRunner, MattedTile, MattingModel, ModelMask, Quality, refine_edges};
+use prism_core::host::{MattingStage, Ml, MlQuality, MlRequest};
+use prism_tools::ai_mask::{MaskModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality};
 use prism_tools::matting;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 const PHOTOS: [&str; 5] = ["samoyed", "dandelion", "bmx", "tit", "girl-dog"];
@@ -95,21 +97,26 @@ fn manifest(tile: u32, file: &str) -> Manifest {
     m
 }
 
-struct Matting<'a>(&'a ModelStore, String, u32);
+struct Matting {
+    store: Arc<ModelStore>,
+    model: String,
+    tile: u32,
+    coarse: MlMask,
+}
 
-impl MaskRunner for Matting<'_> {
+impl MaskRunner for Matting {
     fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
         None
     }
 
-    fn run(&self, _: &str, _: Quality, _: &CpuImage, _: &WorkingSpace) -> Result<ModelMask, String> {
-        Err("matting only".into())
+    fn run(&self, _: &str, _: Quality, _: &CpuImage, _: &WorkingSpace) -> Result<MlMask, String> {
+        Ok(self.coarse.clone())
     }
 
     fn matting_models(&self) -> Vec<MattingModel> {
         vec![MattingModel {
-            id: self.1.clone(),
-            tile: self.2,
+            id: self.model.clone(),
+            tile: self.tile,
         }]
     }
 
@@ -120,7 +127,7 @@ impl MaskRunner for Matting<'_> {
         working: &WorkingSpace,
         dist: &[f32],
     ) -> Result<MattedTile, String> {
-        (self.0.run_matting(model, image, working, dist)).map_err(|e| e.to_string())
+        (self.store.run_matting(model, image, working, dist)).map_err(|e| e.to_string())
     }
 }
 
@@ -163,7 +170,7 @@ fn fba_files_match_the_pytorch_references() {
     let ws = WorkingSpace {
         primaries: prism_core::Primaries::REC709,
     };
-    let photos: Vec<(String, CpuImage, ModelMask)> = PHOTOS
+    let photos: Vec<(String, CpuImage, MlMask)> = PHOTOS
         .iter()
         .map(|name| {
             let rgb = image::open(cache.join(format!("photos/{name}.png")))
@@ -179,7 +186,7 @@ fn fba_files_match_the_pytorch_references() {
             (
                 name.to_string(),
                 CpuImage { size, data },
-                ModelMask { size, values },
+                MlMask { size, values },
             )
         })
         .collect();
@@ -203,7 +210,7 @@ fn fba_files_match_the_pytorch_references() {
         };
         let dir = std::env::temp_dir().join(format!("prism-fba-{}-{file}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let store = ModelStore::new(&dir);
+        let store = Arc::new(ModelStore::new(&dir));
         let m = manifest(tile, &file);
         let mut src = bytes.as_slice();
         (store.install_from(&m, &sha, &mut src, bytes.len() as u64, &|_, _| {}, &AtomicBool::new(false)))
@@ -217,8 +224,14 @@ fn fba_files_match_the_pytorch_references() {
             let tri = matting::trimap(&coarse.values, img.size, matting::band_radius(img.size));
             let n = matting::tiles(&tri, img.size, tile, matting::margin(tile)).len();
             let t = std::time::Instant::now();
-            let runner = Matting(&store, m.id.clone(), tile);
-            let alpha = refine_edges(img, &ws, coarse.clone(), &runner, None).unwrap();
+            let runner = Matting { store: store.clone(), model: m.id.clone(), tile, coarse: coarse.clone() };
+            let matting_only = MlRequest {
+                model: Some("the coarse mask".into()),
+                quality: MlQuality::Best,
+                second_pass: false,
+                matting: Some(MattingStage::default()),
+            };
+            let alpha = MaskModels::new(Arc::new(runner)).run(&matting_only, img, &ws).unwrap();
             secs += t.elapsed().as_secs_f64();
             tiles += n;
             assert_eq!(alpha.size, img.size);

@@ -2,6 +2,7 @@ use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
+use prism_core::host::HostData;
 use prism_core::tool::{BakeMode, Blob, ParamReads, Recorded, ToolDef, ValuesABakeRead};
 use rune::{El, Tx, Waker, col, el, row, text};
 use std::collections::HashMap;
@@ -47,7 +48,7 @@ pub(crate) struct Bakes {
     pub(crate) errors: HashMap<InstanceId, Failure>,
     due: HashMap<InstanceId, (f64, u64)>,
     open_gen: u64,
-    scanned_edit_rev: Option<u64>,
+    scanned: Option<Scanned>,
     pub(crate) rev: u64,
 }
 
@@ -60,7 +61,7 @@ impl Bakes {
             errors: HashMap::new(),
             due: HashMap::new(),
             open_gen: 0,
-            scanned_edit_rev: None,
+            scanned: None,
             rev: 0,
         }
     }
@@ -74,7 +75,7 @@ impl Bakes {
         Some(&f.message)
     }
 
-    pub(crate) fn freshness(&self, def: &ToolDef, inst: &Instance) -> Freshness {
+    pub(crate) fn freshness(&self, def: &ToolDef, inst: &Instance, host: &HostData) -> Freshness {
         let mut refs: Vec<&BlobRef> = Vec::new();
         def.params.for_each_blob(&inst.params, &mut |r, binding| {
             if binding == BlobBinding::Data {
@@ -84,13 +85,19 @@ impl Bakes {
         if refs.is_empty() {
             return Freshness::NotBaked;
         }
-        let stale = (inst.bake_read.as_ref()).is_some_and(|read| !read.still_hold_for(&inst.params));
+        let stale = (inst.bake_read.as_ref()).is_some_and(|read| !read.still_hold_for(&inst.params, host));
         if stale {
             Freshness::Stale
         } else {
             Freshness::Current
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Scanned {
+    edit_rev: u64,
+    host_generation: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,7 +248,7 @@ fn forget_the_previous_photos_bakes(s: &mut State, open_gen: u64) {
     let b = &mut s.bakes;
     b.errors.clear();
     b.due.clear();
-        b.scanned_edit_rev = None;
+        b.scanned = None;
     b.open_gen = open_gen;
     b.rev += 1;
 }
@@ -278,7 +285,7 @@ fn land(s: &mut State, b: Landed) {
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return;
     };
-    let baked_for_current_params = ValuesABakeRead::of(&baked.reads, &req.params).still_hold_for(&inst.params);
+    let baked_for_current_params = ValuesABakeRead::of(&baked, &req.params).still_hold_for(&inst.params, &eng.host_data());
     let stored = if req.ask.own_undo_step {
         let asked = req.ask.params_to_set.clone();
         let mut stored = Ok(false);
@@ -318,18 +325,23 @@ fn write_asked(def: &ToolDef, params: &mut Params, asked: impl IntoIterator<Item
 }
 
 fn schedule(s: &mut State, tx: &mut Tx) -> bool {
-    if s.bakes.scanned_edit_rev == Some(s.edit_rev) && s.bakes.due.is_empty() {
+    let Some(eng) = s.engine.clone() else {
+        return false;
+    };
+    let host = eng.host_data();
+    let now = Scanned { edit_rev: s.edit_rev, host_generation: host.generation() };
+    if s.bakes.scanned == Some(now) && s.bakes.due.is_empty() {
         return false;
     }
-    s.bakes.scanned_edit_rev = Some(s.edit_rev);
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
+    s.bakes.scanned = Some(now);
+    let Some(rec) = s.rec.as_ref() else {
         return false;
     };
     let wanted: Vec<(InstanceId, u64, String)> = (rec.instances().into_iter())
         .filter_map(|inst| {
             let def = eng.registry().tool(&inst.tool)?;
             let stale = def.bake_mode() == Some(BakeMode::Auto)
-                && s.bakes.freshness(def, inst) != Freshness::Current;
+                && s.bakes.freshness(def, inst, &host) != Freshness::Current;
             stale.then(|| (inst.id(), signature(inst), timing_key(def)))
         })
         .collect();
@@ -436,7 +448,8 @@ fn status_of(s: &State, def: &ToolDef, id: InstanceId) -> Option<Status> {
             button: Some(Button::Bake(if manual { "Bake" } else { "Bake again" })),
         });
     }
-    let note = match (manual, s.bakes.freshness(def, inst)) {
+    let host = s.engine.as_ref().map(|eng| eng.host_data()).unwrap_or_default();
+    let note = match (manual, s.bakes.freshness(def, inst, &host)) {
         (true, Freshness::NotBaked) => Some(Note::Text("Not baked yet")),
         (true, Freshness::Stale) => Some(Note::Text("Settings changed since the last bake")),
         _ => None,

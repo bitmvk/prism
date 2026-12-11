@@ -103,7 +103,7 @@ impl Engine {
         *data = data.with_lens_profiles(lens_profiles);
     }
 
-    pub(crate) fn host_data(&self) -> crate::host::HostData {
+    pub fn host_data(&self) -> crate::host::HostData {
         self.host_data.lock().clone()
     }
 

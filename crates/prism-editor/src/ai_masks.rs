@@ -7,7 +7,9 @@ use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;
 use prism_ml::{Accelerator, Catalog, CatalogEntry, Installed, Kind, ModelStore};
 pub(crate) use prism_tools::ai_mask::SUBJECT;
-use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality, Refine};
+use crate::settings::Refine;
+use prism_core::host::MlSettings;
+use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality};
 use rune::{El, Latest, Waker, col, el, row, text};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -622,20 +624,26 @@ fn model_row(
     )
 }
 
-pub(crate) fn mask_models(s: &State) -> Option<MaskModels> {
-    let store = s.ai.store.clone()?;
-    Some(MaskModels {
-        runner: store,
-        refine: s.settings.ai_refine,
-        matting: s.settings.ai_matting.clone(),
-        settings_subject_model: s.settings.default_model.clone(),
-    })
+fn ml_settings(s: &State) -> MlSettings {
+    MlSettings {
+        subject_model: s.settings.default_model.clone(),
+        second_pass: s.settings.ai_refine.two_pass(),
+        matting: s.settings.ai_refine.matting(),
+        matting_model: s.settings.ai_matting.clone(),
+    }
 }
 
 pub(crate) fn give_the_engine_the_mask_models(s: &State) {
-    if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
+    if let (Some(eng), Some(store)) = (&s.engine, s.ai.store.clone()) {
+        let models = MaskModels { runner: store, settings: ml_settings(s) };
         eng.set_ml(Some(std::sync::Arc::new(models)));
     }
+}
+
+fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::Settings)) {
+    change(&mut s.settings);
+    crate::settings::save(s);
+    give_the_engine_the_mask_models(s);
 }
 
 fn matting_files(s: &State) -> Vec<&Installed> {
@@ -658,21 +666,15 @@ pub(crate) fn matting_choice(s: &State) -> Option<String> {
 }
 
 fn set_matting(s: &mut State, id: &str) {
-    s.settings.ai_matting = Some(id.to_string());
-    crate::settings::save(s);
-    give_the_engine_the_mask_models(s);
+    change_ml_settings(s, |settings| settings.ai_matting = Some(id.to_string()));
 }
 
 fn set_refine(s: &mut State, r: Refine) {
-    s.settings.ai_refine = r;
-    crate::settings::save(s);
-    give_the_engine_the_mask_models(s);
+    change_ml_settings(s, |settings| settings.ai_refine = r);
 }
 
 fn set_default(s: &mut State, id: &str) {
-    s.settings.default_model = Some(id.to_string());
-    crate::settings::save(s);
-    give_the_engine_the_mask_models(s);
+    change_ml_settings(s, |settings| settings.default_model = Some(id.to_string()));
 }
 
 pub(crate) fn targets(s: &State, m: &prism_ml::Manifest) -> Targets {

@@ -440,7 +440,8 @@ impl EditRecord {
         asked: Vec<(ParamPath, ParamValue)>,
         baked: Recorded<Vec<(String, Blob)>>,
     ) -> Result<bool, crate::params::ParamError> {
-        let Recorded { value: blobs, reads } = baked;
+        let Recorded { value: blobs, reads, host } = baked;
+        let reads = Recorded::new((), reads, host);
         if self.find(inst).is_none() {
             return Ok(false);
         }
@@ -485,7 +486,8 @@ fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
 mod blob_tests {
     use super::*;
     use crate::params::ParamValue;
-    use crate::tool::ParamReads;
+    use crate::host::{HostData, Ml, MlMask, MlRequest, MlSetting, MlSettingValue, MlSettings};
+    use crate::tool::{HostValuesRead, ParamReads};
 
     fn mask(v: f32) -> Blob {
         Blob {
@@ -576,14 +578,59 @@ wgsl = "main.wgsl"
         let (mut rec, id) = record_with_a_tool();
         amount_of(&mut rec, id, 0.25);
         let reads = ParamReads::Paths(vec![param_path!("amount").clone()]);
-        let baked = Recorded { value: vec![("bitmap".into(), mask(0.5))], reads };
+        let baked = Recorded::new(vec![("bitmap".into(), mask(0.5))], reads, HostValuesRead::default());
         rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap();
         let mut rec = reopened(&rec);
         let inst = rec.find(id).unwrap();
         let read = inst.bake_read.clone().expect("the bake's reads were saved");
-        assert!(read.still_hold_for(&inst.params));
+        let host = HostData::default();
+        assert!(read.still_hold_for(&inst.params, &host));
         amount_of(&mut rec, id, 0.75);
-        assert!(!read.still_hold_for(&rec.find(id).unwrap().params), "the bake read the amount that changed");
+        assert!(!read.still_hold_for(&rec.find(id).unwrap().params, &host), "the bake read the amount that changed");
+    }
+
+    struct SettingsOnly(MlSettings);
+
+    impl Ml for SettingsOnly {
+        fn models(&self, _: crate::host::MlKind) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn settings(&self) -> &MlSettings {
+            &self.0
+        }
+
+        fn run(&self, _: &MlRequest, _: &crate::tool::CpuImage, _: &crate::color::WorkingSpace) -> Result<MlMask, String> {
+            Err("this host only has settings".into())
+        }
+
+        fn input_size(&self, _: &MlRequest) -> Option<u32> {
+            None
+        }
+    }
+
+    fn host_with(settings: MlSettings) -> HostData {
+        HostData::default().with_ml(Some(std::sync::Arc::new(SettingsOnly(settings))))
+    }
+
+    #[test]
+    fn a_bake_that_read_a_host_setting_reopens_stale_after_that_setting_changes_and_no_other() {
+        let (mut rec, id) = record_with_a_tool();
+        let mut host = HostValuesRead::default();
+        host.note(MlSetting::SecondPass, MlSettingValue::Flag(true));
+        let baked = Recorded::new(vec![("bitmap".into(), mask(0.5))], ParamReads::Paths(Vec::new()), host);
+        rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap();
+        let rec = reopened(&rec);
+        let inst = rec.find(id).unwrap();
+        let read = inst.bake_read.clone().expect("the bake's reads were saved");
+        let as_baked = MlSettings { second_pass: true, ..MlSettings::default() };
+        assert!(read.still_hold_for(&inst.params, &host_with(as_baked.clone())));
+        let other_setting = MlSettings { matting_model: Some("modnet".into()), ..as_baked };
+        assert!(read.still_hold_for(&inst.params, &host_with(other_setting)), "the bake never read the matting model");
+        assert!(
+            !read.still_hold_for(&inst.params, &host_with(MlSettings::default())),
+            "the bake read the second pass setting that changed"
+        );
     }
 
     #[test]
@@ -594,7 +641,7 @@ wgsl = "main.wgsl"
         amount_of(&mut rec, id, 0.75);
         rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap();
         let inst = rec.find(id).unwrap();
-        let expected = crate::tool::ValuesABakeRead::of(&ParamReads::Everything, &inst.params);
+        let expected = crate::tool::ValuesABakeRead::of(&Recorded::reading_everything(()), &inst.params);
         assert_eq!(inst.bake_read.as_ref(), Some(&expected), "one entry per bake, from the latest one");
     }
 

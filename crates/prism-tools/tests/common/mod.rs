@@ -237,12 +237,12 @@ impl prism_tools::ai_mask::MaskRunner for Threshold {
         quality: prism_tools::ai_mask::Quality,
         image: &prism_core::tool::CpuImage,
         _: &prism_core::color::WorkingSpace,
-    ) -> Result<prism_tools::ai_mask::ModelMask, String> {
+    ) -> Result<prism_tools::ai_mask::MlMask, String> {
         self.0
             .lock()
             .unwrap()
             .push((model.into(), quality, image.size));
-        Ok(prism_tools::ai_mask::ModelMask {
+        Ok(prism_tools::ai_mask::MlMask {
             size: image.size,
             values: image
                 .data

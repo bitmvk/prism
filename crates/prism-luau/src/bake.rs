@@ -2,7 +2,8 @@ use mlua::{AnyUserData, Lua, Table, UserData, UserDataMethods, UserDataRef, Valu
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::params::{ParamKind, ParamSpec};
-use prism_core::host::{Ml, MlKind, MlQuality};
+use prism_core::host::{MattingStage, Ml, MlKind, MlMask, MlQuality, MlRequest, MlSetting, MlSettingValue, MlSettings};
+use prism_core::tool::HostValuesRead;
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -215,6 +216,20 @@ pub(crate) enum MlAccess {
 pub(crate) struct BakeState {
     pub ml: MlAccess,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub host_reads: HostReadLog,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct HostReadLog(Arc<std::sync::Mutex<HostValuesRead>>);
+
+impl HostReadLog {
+    fn note(&self, setting: MlSetting, value: MlSettingValue) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).note(setting, value);
+    }
+
+    pub(crate) fn reads(&self) -> HostValuesRead {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()))
+    }
 }
 
 fn pixels(lua: &Lua, what: &str) -> mlua::Result<WorkingSpace> {
@@ -224,12 +239,23 @@ fn pixels(lua: &Lua, what: &str) -> mlua::Result<WorkingSpace> {
 }
 
 fn ml_state(lua: &Lua, what: &str) -> mlua::Result<Option<Arc<dyn Ml>>> {
+    Ok(ml_and_reads(lua, what)?.0)
+}
+
+fn ml_and_reads(lua: &Lua, what: &str) -> mlua::Result<(Option<Arc<dyn Ml>>, HostReadLog)> {
     let state = (lua.app_data_ref::<BakeState>())
         .ok_or_else(|| mlua::Error::runtime(format!("{what} is only available in bake")))?;
     match &state.ml {
-        MlAccess::Declared(ml) => Ok(ml.clone()),
+        MlAccess::Declared(ml) => Ok((ml.clone(), state.host_reads.clone())),
         MlAccess::Undeclared => Err(mlua::Error::runtime(format!("{what}: the tool's [luau] needs does not list `ml`"))),
     }
+}
+
+fn read_setting(lua: &Lua, setting: MlSetting, what: &str) -> mlua::Result<MlSettingValue> {
+    let (ml, reads) = ml_and_reads(lua, what)?;
+    let value = ml.map(|ml| ml.settings().value(setting)).unwrap_or_else(|| MlSettings::default().value(setting));
+    reads.note(setting, value.clone());
+    Ok(value)
 }
 
 fn budget(lua: &Lua) -> mlua::Result<Arc<Budget>> {
@@ -285,9 +311,9 @@ pub(crate) fn register(lua: &Lua, prism: &Table) -> mlua::Result<()> {
     prism.raw_set("min_filter", lua.create_function(min_filter)?)?;
     let ml = lua.create_table()?;
     ml.raw_set("models", lua.create_function(ml_models)?)?;
-    ml.raw_set("subject", lua.create_function(ml_subject)?)?;
-    ml.raw_set("matting", lua.create_function(ml_matting)?)?;
+    ml.raw_set("run", lua.create_function(ml_run)?)?;
     ml.raw_set("input_size", lua.create_function(ml_input_size)?)?;
+    ml.raw_set("settings", ml_settings_view(lua)?)?;
     ml.set_readonly(true);
     prism.raw_set("ml", ml)?;
     Ok(())
@@ -389,19 +415,32 @@ fn ml_models(lua: &Lua, kind: String) -> mlua::Result<Table> {
     lua.create_sequence_from(ids)
 }
 
-fn ml_result(lua: &Lua, size: Size, r: Result<Vec<f32>, String>) -> mlua::Result<(Value, Option<String>)> {
-    let values = match r {
-        Ok(v) if v.len() == size.w as usize * size.h as usize => v,
-        Ok(v) => return Ok((Value::Nil, Some(format!("the model returned {} values for a {}×{} image", v.len(), size.w, size.h)))),
-        Err(e) => return Ok((Value::Nil, Some(e))),
-    };
-    let img = Image::make(lua, size, 1, Format::U8, |out| *out = values)?;
-    Ok((Value::UserData(lua.create_userdata(img)?), None))
+fn ml_settings_view(lua: &Lua) -> mlua::Result<Table> {
+    const WHAT: &str = "prism.ml.settings";
+    let view = lua.create_table()?;
+    let mt = lua.create_table()?;
+    mt.raw_set(
+        "__index",
+        lua.create_function(|lua, (_, key): (Table, String)| {
+            let setting = (MlSetting::ALL.into_iter().find(|s| s.name() == key))
+                .ok_or_else(|| mlua::Error::runtime(format!("{WHAT} has no setting {key:?}")))?;
+            match read_setting(lua, setting, WHAT)? {
+                MlSettingValue::Flag(on) => Ok(Value::Boolean(on)),
+                MlSettingValue::Model(None) => Ok(Value::Nil),
+                MlSettingValue::Model(Some(id)) => Ok(Value::String(lua.create_string(id)?)),
+            }
+        })?,
+    )?;
+    mt.raw_set("__metatable", false)?;
+    mt.set_readonly(true);
+    view.set_metatable(Some(mt))?;
+    view.set_readonly(true);
+    Ok(view)
 }
 
-fn subject_options(opts: Option<Table>, what: &str) -> mlua::Result<(MlQuality, Option<String>, bool)> {
-    let [quality, model, refine]: [Value; 3] =
-        options(opts, &crate::host_types::SUBJECT_OPTIONS.keys(), what)?.try_into().unwrap();
+fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequest> {
+    let [model, quality, second_pass, matting, matting_model]: [Value; 5] =
+        options(opts, &crate::host_types::ML_REQUEST.keys(), what)?.try_into().unwrap();
     let quality = match opt_string(quality, "quality")?.as_deref() {
         None | Some("best") => MlQuality::Best,
         Some("balanced") => MlQuality::Balanced,
@@ -412,58 +451,50 @@ fn subject_options(opts: Option<Table>, what: &str) -> mlua::Result<(MlQuality, 
             )));
         }
     };
-    let refine = match refine {
-        Value::Nil => false,
-        Value::Boolean(b) => b,
-        v => return Err(mlua::Error::runtime(format!("{what}: refine must be a boolean, not {}", crate::values::type_of(&v)))),
+    let flag = |v: Value, name: &str| match v {
+        Value::Nil => Ok(false),
+        Value::Boolean(b) => Ok(b),
+        v => Err(mlua::Error::runtime(format!("{what}: {name} must be a boolean, not {}", crate::values::type_of(&v)))),
     };
-    Ok((quality, opt_string(model, "model")?, refine))
+    let model = match opt_string(model, "model")? {
+        Some(id) => Some(id),
+        None => {
+            read_setting(lua, MlSetting::SubjectModel, what)?;
+            None
+        }
+    };
+    let matting_model = opt_string(matting_model, "matting_model")?;
+    let matting = flag(matting, "matting")?.then_some(MattingStage { preferred: matting_model });
+    Ok(MlRequest { model, quality, second_pass: flag(second_pass, "second_pass")?, matting })
 }
 
-fn ml_subject(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
-    const WHAT: &str = "prism.ml.subject";
+fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
+    const WHAT: &str = "prism.ml.run";
     let ml = ml_state(lua, WHAT)?;
     let working = pixels(lua, WHAT)?;
     let src = image_arg(&src, WHAT, 1)?;
-    let (quality, model, refine) = subject_options(opts, WHAT)?;
+    let request = ml_request(lua, opts, WHAT)?;
     let Some(ml) = ml else {
         return Ok((Value::Nil, Some("no subject model installed".into())));
     };
-    let image = src.cpu(WHAT)?;
-    if refine {
-        return match ml.refined(&image, &working, quality, model.as_deref()) {
-            Ok((size, values)) => ml_result(lua, size, Ok(values)),
-            Err(e) => Ok((Value::Nil, Some(e))),
-        };
+    let mask = match ml.run(&request, &src.cpu(WHAT)?, &working) {
+        Ok(mask) => mask,
+        Err(e) => return Ok((Value::Nil, Some(e))),
+    };
+    let MlMask { size, values } = mask;
+    if values.len() != size.w as usize * size.h as usize || values.is_empty() {
+        let why = format!("the model returned {} values for a {}×{} mask", values.len(), size.w, size.h);
+        return Ok((Value::Nil, Some(why)));
     }
-    let r = ml.subject(&image, &working, quality, model.as_deref());
-    ml_result(lua, src.size, r)
+    let img = Image::make(lua, size, 1, Format::U8, |out| *out = values)?;
+    Ok((Value::UserData(lua.create_userdata(img)?), None))
 }
 
 fn ml_input_size(lua: &Lua, opts: Option<Table>) -> mlua::Result<Option<u32>> {
     const WHAT: &str = "prism.ml.input_size";
     let ml = ml_state(lua, WHAT)?;
-    let (quality, model, refine) = subject_options(opts, WHAT)?;
-    Ok(ml.and_then(|ml| ml.input_size(quality, model.as_deref(), refine)))
-}
-
-fn ml_matting(lua: &Lua, (src, coarse, opts): (Value, Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
-    const WHAT: &str = "prism.ml.matting";
-    let ml = ml_state(lua, WHAT)?;
-    let working = pixels(lua, WHAT)?;
-    let src = image_arg(&src, WHAT, 1)?;
-    let coarse = image_arg(&coarse, WHAT, 2)?;
-    if coarse.channels != 1 {
-        return Err(mlua::Error::runtime(format!("{WHAT}: the coarse mask must have 1 channel, not {}", coarse.channels)));
-    }
-    let [model]: [Value; 1] = options(opts, &crate::host_types::MATTING_OPTIONS.keys(), WHAT)?.try_into().unwrap();
-    let model = opt_string(model, "model")?;
-    let Some(ml) = ml else {
-        return Ok((Value::Nil, Some("no matting model installed".into())));
-    };
-    let image = src.cpu(WHAT)?;
-    let r = ml.matting(&image, &working, coarse.size, &coarse.data, model.as_deref());
-    ml_result(lua, src.size, r)
+    let request = ml_request(lua, opts, WHAT)?;
+    Ok(ml.and_then(|ml| ml.input_size(&request)))
 }
 
 pub(crate) fn blobs_from_lua(specs: &[ParamSpec], v: &Value) -> Result<Vec<(String, Blob)>, String> {

@@ -7,32 +7,78 @@ use std::sync::Arc;
 pub trait Ml: Send + Sync {
     fn models(&self, kind: MlKind) -> Vec<String>;
 
-    fn subject(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        quality: MlQuality,
-        model: Option<&str>,
-    ) -> Result<Vec<f32>, String>;
+    fn settings(&self) -> &MlSettings;
 
-    fn matting(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        coarse_size: Size,
-        coarse: &[f32],
-        model: Option<&str>,
-    ) -> Result<Vec<f32>, String>;
+    fn run(&self, request: &MlRequest, image: &CpuImage, working: &WorkingSpace) -> Result<MlMask, String>;
 
-    fn refined(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        quality: MlQuality,
-        model: Option<&str>,
-    ) -> Result<(Size, Vec<f32>), String>;
+    fn input_size(&self, request: &MlRequest) -> Option<u32>;
+}
 
-    fn input_size(&self, quality: MlQuality, model: Option<&str>, refine: bool) -> Option<u32>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MlRequest {
+    pub model: Option<String>,
+    pub quality: MlQuality,
+    pub second_pass: bool,
+    pub matting: Option<MattingStage>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MattingStage {
+    pub preferred: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MlMask {
+    pub size: Size,
+    pub values: Vec<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MlSettings {
+    pub subject_model: Option<String>,
+    pub second_pass: bool,
+    pub matting: bool,
+    pub matting_model: Option<String>,
+}
+
+impl MlSettings {
+    pub fn value(&self, setting: MlSetting) -> MlSettingValue {
+        match setting {
+            MlSetting::SubjectModel => MlSettingValue::Model(self.subject_model.clone()),
+            MlSetting::SecondPass => MlSettingValue::Flag(self.second_pass),
+            MlSetting::Matting => MlSettingValue::Flag(self.matting),
+            MlSetting::MattingModel => MlSettingValue::Model(self.matting_model.clone()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MlSetting {
+    SubjectModel,
+    SecondPass,
+    Matting,
+    MattingModel,
+}
+
+impl MlSetting {
+    pub const ALL: [MlSetting; 4] = [Self::SubjectModel, Self::SecondPass, Self::Matting, Self::MattingModel];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SubjectModel => "subject_model",
+            Self::SecondPass => "second_pass",
+            Self::Matting => "matting",
+            Self::MattingModel => "matting_model",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum MlSettingValue {
+    Flag(bool),
+    Model(Option<String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +115,10 @@ pub struct HostData {
 impl HostData {
     pub fn ml(&self) -> Option<&Arc<dyn Ml>> {
         self.ml.as_ref()
+    }
+
+    pub fn ml_settings(&self) -> MlSettings {
+        self.ml.as_ref().map(|ml| ml.settings().clone()).unwrap_or_default()
     }
 
     pub fn lens_profiles(&self) -> Option<&dyn LensProfiles> {

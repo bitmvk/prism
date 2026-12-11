@@ -924,7 +924,7 @@ mod tests {
         let reads_a = || crate::tool::ParamReads::Paths(vec![crate::params::ParamPath::key("a")]);
         let remember = |a: f32| {
             let outcome = ProbeOutcome::Computed(Arc::new(ProbeValue { stat: [a, 0.0, 0.0, 0.0], data: Vec::new() }));
-            caches.remember_probe(site(), &params_with(a), Recorded { value: outcome, reads: reads_a() }, &hold);
+            caches.remember_probe(site(), &params_with(a), Recorded::new(outcome, reads_a(), Default::default()), &hold);
         };
         for a in 0..ProbeOutcomes::KEPT_PER_SITE {
             remember(a as f32);

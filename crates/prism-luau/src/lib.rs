@@ -337,17 +337,19 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             })),
             Hook::BakeSize => cb.set_bake_size(Arc::new(move |p, ctx| {
                 let log = values::ReadLog::default();
+                let host_reads = bake::HostReadLog::default();
                 let value = s.call(hook, |a, f| {
                     let args = (values::recording_reads(a.lua, &s.specs, a.read_only_params(p)?, &log)?, a.ctx(ctx)?);
                     a.lua.set_app_data(bake::BakeState {
                         ml: s.host.ml_for(ctx),
                         cancel: Default::default(),
+                        host_reads: host_reads.clone(),
                     });
                     let r = f.call::<Value>(args);
                     a.lua.remove_app_data::<bake::BakeState>();
                     conv(values::count_from_lua(&r?, "bake_size"))
                 })?;
-                Ok(Recorded { value, reads: log.reads() })
+                Ok(Recorded::new(value, log.reads(), host_reads.reads()))
             })),
             Hook::Inverse | Hook::Forward => {
                 let map: prism_core::tool::MapFn = Arc::new(move |p, ctx| {
@@ -471,7 +473,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                             return_images_to_budget(a.lua);
                             r
                         });
-                        Recorded { value, reads: log.reads() }
+                        Recorded::new(value, log.reads(), Default::default())
                     }),
                 });
             }
@@ -700,11 +702,12 @@ impl Script {
 
     fn bake(&self, cx: BakeCtx) -> Baked {
         let log = values::ReadLog::default();
-        let value = self.bake_reading(cx, &log);
-        Recorded { value, reads: log.reads() }
+        let host_reads = bake::HostReadLog::default();
+        let value = self.bake_reading(cx, &log, &host_reads);
+        Recorded::new(value, log.reads(), host_reads.reads())
     }
 
-    fn bake_reading(&self, cx: BakeCtx, log: &values::ReadLog) -> Result<Vec<(String, Blob)>, String> {
+    fn bake_reading(&self, cx: BakeCtx, log: &values::ReadLog, host_reads: &bake::HostReadLog) -> Result<Vec<(String, Blob)>, String> {
         let mut slot = self.bake_vm.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             *slot = Some(load(&self.luau, &self.specs, self.bake_limits)?);
@@ -716,6 +719,7 @@ impl Script {
         lua.set_app_data(bake::BakeState {
             ml: self.host.ml_for(&cx.ctx),
             cancel: cx.cancel.clone(),
+            host_reads: host_reads.clone(),
         });
         let r = vm.metered(|| {
             let input = lua.create_userdata(bake::Image::input(cx.input))?;

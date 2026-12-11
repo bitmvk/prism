@@ -155,12 +155,16 @@ pub(crate) const FRAMING: Record<2> =
 
 pub(crate) const LENGTH: Record<2> = Record { name: "Length", fields: [field("render_px", "number?"), field("source_px", "number?")] };
 
-pub(crate) const SUBJECT_OPTIONS: Record<3> = Record {
-    name: "SubjectOptions",
-    fields: [field("quality", "(\"fast\" | \"balanced\" | \"best\")?"), field("model", "string?"), field("refine", "boolean?")],
+pub(crate) const ML_REQUEST: Record<5> = Record {
+    name: "MlRequest",
+    fields: [
+        field("model", "string?"),
+        field("quality", "(\"fast\" | \"balanced\" | \"best\")?"),
+        field("second_pass", "boolean?"),
+        field("matting", "boolean?"),
+        field("matting_model", "string?"),
+    ],
 };
-
-pub(crate) const MATTING_OPTIONS: Record<1> = Record { name: "MattingOptions", fields: [field("model", "string?")] };
 
 const ALIASES: [(&str, &str); 3] = [("Matrix", "{ { number } }"), ("Writes", "{ [string]: any }"), ("Image", "any")];
 
@@ -223,8 +227,7 @@ fn declared() -> String {
         HANDLE.declaration(),
         LENGTH.declaration(),
         FRAMING.declaration(),
-        SUBJECT_OPTIONS.declaration(),
-        MATTING_OPTIONS.declaration(),
+        ML_REQUEST.declaration(),
         hooks_declaration(),
     ];
     let aliases = ALIASES.iter().map(|(name, luau)| format!("type {name} = {luau}"));

@@ -138,7 +138,7 @@ fn bakes_saved_with_the_values_they_read(json: &mut Value, _: &Registry) -> Resu
         let (blobs, values): (Vec<_>, Vec<_>) = params.iter().partition(|(_, v)| saved_blob(v).is_some());
         if blobs.iter().any(|(_, v)| saved_blob(v).is_some_and(|r| !r.is_null())) {
             let read: serde_json::Map<String, Value> = values.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            inst["bake_read"] = Value::Object(read);
+            inst["bake_read"] = serde_json::json!({ "params": read });
         }
     });
     Ok(())
@@ -328,7 +328,7 @@ mod tests {
             { "Tool": { "params": { "mask": { "blob": null }, "amount": { "float": 0.5 } } } },
         ] });
         bakes_saved_with_the_values_they_read(&mut json, &Registry::new(DeviceLimits::DESKTOP)).unwrap();
-        assert_eq!(json["stack"][0]["Tool"]["bake_read"], serde_json::json!({ "amount": { "float": 0.5 } }));
+        assert_eq!(json["stack"][0]["Tool"]["bake_read"], serde_json::json!({ "params": { "amount": { "float": 0.5 } } }));
         assert!(json["stack"][1]["Tool"].get("bake_read").is_none(), "an instance never baked read nothing");
     }
 

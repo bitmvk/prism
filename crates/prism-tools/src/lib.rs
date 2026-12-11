@@ -8,8 +8,6 @@ use std::sync::Arc;
 mod option_enum;
 pub mod ai_mask;
 pub mod catalogue;
-#[cfg(test)]
-mod conformance;
 pub mod installed;
 pub mod lensfun;
 pub mod matting;

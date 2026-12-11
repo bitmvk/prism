@@ -4,7 +4,6 @@ use crate::export::{
 };
 use crate::{State, ToastKind};
 use prism_ml::Accelerator;
-use prism_tools::ai_mask::Refine;
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -220,6 +219,27 @@ impl UnappliedGuides {
             Self::Apply => "Apply",
             Self::Discard => "Discard",
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Refine {
+    #[default]
+    Off,
+    TwoPass,
+    Matting,
+    TwoPassMatting,
+}
+
+impl Refine {
+    pub(crate) const ALL: [Refine; 4] = [Refine::Off, Refine::TwoPass, Refine::Matting, Refine::TwoPassMatting];
+
+    pub(crate) fn two_pass(self) -> bool {
+        matches!(self, Self::TwoPass | Self::TwoPassMatting)
+    }
+
+    pub(crate) fn matting(self) -> bool {
+        matches!(self, Self::Matting | Self::TwoPassMatting)
     }
 }
 

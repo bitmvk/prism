@@ -36,10 +36,8 @@ fn with_store(rt: &mut Rt, name: &str, empty: bool) {
     if let Some(w) = rt.state.waker.clone() {
         ai.set_waker(w);
     }
-    if let Some(eng) = rt.state.engine.clone() {
-        eng.set_ml(Some(std::sync::Arc::new(ai_mask::MaskModels::new(ai.store.clone().unwrap()))));
-    }
     rt.state.ai = ai;
+    give_the_engine_the_mask_models(&rt.state);
 }
 
 fn manifest_of(rt: &Rt, id: &str) -> Manifest {
@@ -550,6 +548,33 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
     assert!(baked(&rt), "the mask is made without matting");
 }
 
+fn engine_ml_settings(rt: &Rt) -> prism_core::host::MlSettings {
+    rt.state.engine.as_ref().expect("an engine").host_data().ml_settings()
+}
+
+#[test]
+fn a_made_mask_goes_stale_when_a_setting_its_bake_read_changes_and_not_otherwise() {
+    let mut rt = opened();
+    with_store(&mut rt, "stale-setting", false);
+    let id = add_ai(&mut rt, "subject");
+    tap(&mut rt, &format!("ai-make-{}", id.number()));
+    bakes_land(&mut rt);
+    assert!(baked(&rt));
+    let freshness = |rt: &Rt| {
+        let s = &rt.state;
+        let eng = s.engine.as_ref().unwrap();
+        let inst = s.find_instance(id).unwrap();
+        s.bakes.freshness(eng.registry().tool(&inst.tool).unwrap(), inst, &eng.host_data())
+    };
+    assert_eq!(freshness(&rt), crate::bakes::Freshness::Current);
+    set_matting(&mut rt.state, "modnet");
+    assert_eq!(freshness(&rt), crate::bakes::Freshness::Current, "matting is off, so the bake never read its model");
+    set_refine(&mut rt.state, Refine::TwoPass);
+    assert_eq!(freshness(&rt), crate::bakes::Freshness::Stale, "the bake read the second pass setting");
+    set_refine(&mut rt.state, Refine::Off);
+    assert_eq!(freshness(&rt), crate::bakes::Freshness::Current, "back to the settings it was made with");
+}
+
 #[test]
 fn the_matting_model_list_picks_the_file_bakes_run() {
     let mut rt = crate::app_tests::opened_at((320.0, 700.0));
@@ -599,7 +624,7 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
     rt.frame(1.0);
     assert_eq!(rt.state.settings.ai_matting.as_deref(), Some("modnet"));
     assert!(checked(&rt, "ai-matting-modnet") && !checked(&rt, "ai-matting-fba"));
-    assert_eq!(mask_models(&rt.state).unwrap().matting.as_deref(), Some("modnet"));
+    assert_eq!(engine_ml_settings(&rt).matting_model.as_deref(), Some("modnet"));
 
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
@@ -620,5 +645,5 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
     tap(&mut rt, "settings-ai-matting-fba");
     rt.frame(1.0);
     assert_eq!(rt.state.settings.ai_matting.as_deref(), Some("fba"));
-    assert_eq!(mask_models(&rt.state).unwrap().matting.as_deref(), Some("fba"));
+    assert_eq!(engine_ml_settings(&rt).matting_model.as_deref(), Some("fba"));
 }

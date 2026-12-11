@@ -3,6 +3,7 @@ use crate::params::{
     ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, ParamWrites, Params,
 };
 use serde::{Deserialize, Serialize};
+use crate::host::{HostData, MlSetting, MlSettingValue};
 use crate::util::ContentHash;
 use std::hash::{Hash, Hasher};
 use std::collections::{BTreeMap, HashMap};
@@ -435,13 +436,44 @@ impl ParamReads {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostValuesRead(BTreeMap<MlSetting, MlSettingValue>);
+
+impl HostValuesRead {
+    pub fn note(&mut self, setting: MlSetting, value: MlSettingValue) {
+        self.0.insert(setting, value);
+    }
+
+    pub fn settings(&self) -> impl Iterator<Item = MlSetting> + '_ {
+        self.0.keys().copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn still_hold_for(&self, host: &HostData) -> bool {
+        let now = host.ml_settings();
+        self.0.iter().all(|(&setting, read)| now.value(setting) == *read)
+    }
+
+    fn with(mut self, more: HostValuesRead) -> Self {
+        self.0.extend(more.0);
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ValuesABakeRead(BTreeMap<String, Option<crate::params::ParamValue>>);
+pub struct ValuesABakeRead {
+    params: BTreeMap<String, Option<crate::params::ParamValue>>,
+    #[serde(default, skip_serializing_if = "HostValuesRead::is_empty")]
+    host: HostValuesRead,
+}
 
 impl ValuesABakeRead {
-    pub fn of(reads: &ParamReads, params: &Params) -> Self {
+    pub fn of<T>(bake: &Recorded<T>, params: &Params) -> Self {
         let not_a_blob = |v: &&crate::params::ParamValue| !matches!(v, crate::params::ParamValue::Blob(_));
-        Self(match reads {
+        let read = match &bake.reads {
             ParamReads::Everything => (params.iter())
                 .filter(|(_, v)| not_a_blob(v))
                 .map(|(k, v)| (k.to_string(), Some(v.clone())))
@@ -451,14 +483,16 @@ impl ValuesABakeRead {
                 .filter(|(_, v)| v.as_ref().is_none_or(not_a_blob))
                 .map(|(p, v)| (p.to_string(), v.cloned()))
                 .collect(),
-        })
+        };
+        Self { params: read, host: bake.host.clone() }
     }
 
-    pub fn still_hold_for(&self, params: &Params) -> bool {
-        self.0.iter().all(|(path, read)| {
+    pub fn still_hold_for(&self, params: &Params, host: &HostData) -> bool {
+        let params_hold = self.params.iter().all(|(path, read)| {
             let now = ParamPath::parse(path).ok().and_then(|p| params.at(&p));
             now == read.as_ref()
-        })
+        });
+        params_hold && self.host.still_hold_for(host)
     }
 }
 
@@ -466,28 +500,33 @@ impl ValuesABakeRead {
 pub struct Recorded<T> {
     pub value: T,
     pub reads: ParamReads,
+    pub host: HostValuesRead,
 }
 
 impl<T> Recorded<T> {
-    pub fn reading_everything(value: T) -> Self {
-        Self { value, reads: ParamReads::Everything }
+    pub fn new(value: T, reads: ParamReads, host: HostValuesRead) -> Self {
+        Self { value, reads, host }
     }
 
-    pub fn also_reading(self, more: ParamReads) -> Self {
-        let reads = match (self.reads, more) {
+    pub fn reading_everything(value: T) -> Self {
+        Self { value, reads: ParamReads::Everything, host: HostValuesRead::default() }
+    }
+
+    pub fn also_reading<U>(self, more: &Recorded<U>) -> Self {
+        let reads = match (self.reads, &more.reads) {
             (ParamReads::Paths(mut a), ParamReads::Paths(b)) => {
-                a.extend(b);
+                a.extend(b.iter().cloned());
                 a.sort_by_key(|p| p.to_string());
                 a.dedup();
                 ParamReads::Paths(a)
             }
             _ => ParamReads::Everything,
         };
-        Self { value: self.value, reads }
+        Self { value: self.value, reads, host: self.host.with(more.host.clone()) }
     }
 
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Recorded<U> {
-        Recorded { value: f(self.value), reads: self.reads }
+        Recorded { value: f(self.value), reads: self.reads, host: self.host }
     }
 }
 

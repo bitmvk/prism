@@ -3,7 +3,7 @@ use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, ParamWrites, Stroke, StrokePoint};
 use prism_core::param_path;
 use prism_core::tool::{Ctx, HandleShape, Hook, HookOutcome, HostCapability, Phase, Picked, StrokeEvent};
-use prism_core::host::{Ml, MlKind, MlQuality};
+use prism_core::host::{MattingStage, Ml, MlKind, MlMask, MlRequest, MlSetting, MlSettingValue, MlSettings};
 
 const PARAMS: &str = r#"
 [[params]]
@@ -402,7 +402,7 @@ fn ctx_is_cached_until_it_changes() {
     let mut other_lens = a.clone();
     other_lens.lens = Some(std::sync::Arc::new(prism_core::io::LensInfo::default()));
     let mut with_data = a.clone();
-    with_data.host = a.host.with_ml(Some(Arc::new(FakeMl { delay: Duration::ZERO })));
+    with_data.host = a.host.with_ml(Some(Arc::new(FakeMl::taking(Duration::ZERO))));
     let scaled = Ctx::new(0.25, a.source_size, a.frame);
     let calls = [
         (&a, 50),
@@ -936,6 +936,25 @@ fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, steps: Steps, buffers:
 
 struct FakeMl {
     delay: Duration,
+    settings: MlSettings,
+}
+
+impl FakeMl {
+    fn taking(delay: Duration) -> Self {
+        Self { delay, settings: MlSettings::default() }
+    }
+}
+
+const FAKE_INPUT_PX: [u32; 3] = [256, 512, 1024];
+const FAKE_SECOND_PASS_INPUT: u32 = 3;
+
+fn stages_of(request: &MlRequest) -> Vec<f32> {
+    let matting = match &request.matting {
+        None => 0.0,
+        Some(MattingStage { preferred: None }) => 0.5,
+        Some(MattingStage { preferred: Some(_) }) => 1.0,
+    };
+    vec![request.quality as u32 as f32 / 2.0, request.second_pass as u32 as f32, matting]
 }
 
 impl Ml for FakeMl {
@@ -946,51 +965,50 @@ impl Ml for FakeMl {
         }
     }
 
-    fn subject(&self, image: &CpuImage, _: &WorkingSpace, q: MlQuality, model: Option<&str>) -> Result<Vec<f32>, String> {
+    fn settings(&self) -> &MlSettings {
+        &self.settings
+    }
+
+    fn run(&self, request: &MlRequest, image: &CpuImage, _: &WorkingSpace) -> Result<MlMask, String> {
         std::thread::sleep(self.delay);
-        if model.is_some_and(|m| m != "fake.subject") {
-            return Err(format!("subject model `{}` is not installed", model.unwrap()));
+        self.input_size(request).ok_or("not installed")?;
+        if request.second_pass || request.matting.is_some() {
+            return Ok(MlMask { size: Size::new(3, 1), values: stages_of(request) });
         }
-        assert_eq!(q, MlQuality::Best, "best is the default");
-        Ok(image.data.iter().map(|p| (p[0] >= 0.5) as u32 as f32).collect())
+        Ok(MlMask { size: image.size, values: image.data.iter().map(|p| (p[0] >= 0.5) as u32 as f32).collect() })
     }
 
-    fn matting(&self, image: &CpuImage, _: &WorkingSpace, _: Size, coarse: &[f32], _: Option<&str>) -> Result<Vec<f32>, String> {
-        std::thread::sleep(self.delay);
-        let mean = coarse.iter().sum::<f32>() / coarse.len() as f32;
-        Ok(vec![mean; image.data.len()])
-    }
-
-    fn refined(&self, image: &CpuImage, _: &WorkingSpace, q: MlQuality, model: Option<&str>) -> Result<(Size, Vec<f32>), String> {
-        self.input_size(q, model, true).ok_or("not installed")?;
-        Ok((Size::new(2, 1), vec![q as u32 as f32 / 2.0, image.size.w as f32 / 8.0]))
-    }
-
-    fn input_size(&self, q: MlQuality, model: Option<&str>, refine: bool) -> Option<u32> {
-        let size = [256, 512, 1024][q as usize] * if refine { 2 } else { 1 };
-        model.is_none_or(|m| m == "fake.subject").then_some(size)
+    fn input_size(&self, request: &MlRequest) -> Option<u32> {
+        let size = FAKE_INPUT_PX[request.quality as usize] * if request.second_pass { FAKE_SECOND_PASS_INPUT } else { 1 };
+        request.model.as_deref().is_none_or(|m| m == "fake.subject").then_some(size)
     }
 }
 
 #[test]
-fn ml_refines_and_says_its_input_size() {
-    let fake: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::ZERO });
+fn ml_runs_the_stages_a_request_names_and_says_its_input_size() {
+    let fake: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::ZERO));
     let def = limited(
-        "t.refine",
+        "t.stages",
         r#"
         local hooks = {}
         function hooks.bake_size(p, ctx)
-          return prism.ml.input_size({ quality = "balanced", refine = true }) + (prism.ml.input_size({ model = "x" }) or 1)
+          return prism.ml.input_size({ quality = "balanced", second_pass = true }) + (prism.ml.input_size({ model = "x" }) or 1)
         end
         function hooks.bake(input, p, ctx)
-          local m = assert(prism.ml.subject(input, { quality = "fast", refine = true }))
+          local m = assert(prism.ml.run(input, { quality = "fast", second_pass = true, matting = true, matting_model = "fake.matting" }))
           local w, h = m:size()
-          assert(w == 2 and h == 1, "the refined mask keeps its size")
-          assert(m:get(0, 0) == 0 and m:get(1, 0) == 0.5, tostring(m:get(1, 0)))
-          local none, why = prism.ml.subject(input, { model = "x", refine = true })
+          assert(w == 3 and h == 1, "the mask keeps the size the last stage made")
+          assert(m:get(0, 0) == 0 and m:get(1, 0) == 1 and m:get(2, 0) == 1)
+          m = assert(prism.ml.run(input, { matting = true }))
+          assert(m:get(0, 0) == 1 and m:get(1, 0) == 0 and m:get(2, 0) == 0.5, "matting without a model leaves the choice to the host")
+          local none, why = prism.ml.run(input, { model = "x" })
           assert(none == nil and why == "not installed", why)
           local ok, e = pcall(prism.ml.input_size, { quality = "great" })
           assert(not ok and tostring(e):find("quality must be"), e)
+          ok, e = pcall(prism.ml.run, input, { refine = true })
+          assert(not ok and tostring(e):find("unknown option"), e)
+          ok, e = pcall(prism.ml.run, input, { matting = "yes" })
+          assert(not ok and tostring(e):find("matting must be a boolean"), e)
           return { mask = m }
         end
         return hooks
@@ -999,9 +1017,67 @@ fn ml_refines_and_says_its_input_size() {
         BAKE_STEPS,
         BAKE_BUFFERS,
     );
-    assert_eq!(value(def.callbacks.bake_size(&def.default_params(), &ctx())).value, 1025);
+    assert_eq!(value(def.callbacks.bake_size(&def.default_params(), &ctx())).value, 512 * FAKE_SECOND_PASS_INPUT + 1);
     let blobs = bake(&def).unwrap();
-    assert_eq!((blobs[0].1.width, blobs[0].1.height), (2, 1));
+    assert_eq!((blobs[0].1.width, blobs[0].1.height), (3, 1));
+}
+
+#[test]
+fn the_ml_settings_a_bake_reads_are_recorded_with_the_values_it_saw() {
+    let settings = MlSettings {
+        subject_model: Some("fake.subject".into()),
+        second_pass: true,
+        matting: false,
+        matting_model: Some("fake.matting".into()),
+    };
+    let fake: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::ZERO, settings });
+    let def = limited(
+        "t.settings",
+        r#"
+        local hooks = {}
+        local function request(): MlRequest
+          local s = prism.ml.settings
+          return {
+            model = "fake.subject",
+            second_pass = s.second_pass,
+            matting = s.matting,
+            matting_model = if s.matting then s.matting_model else nil,
+          }
+        end
+        function hooks.bake_size(p, ctx)
+          return assert(prism.ml.input_size(request()))
+        end
+        function hooks.bake(input, p, ctx)
+          assert(not pcall(function() return prism.ml.settings.colour end), "unknown settings fail")
+          assert(not pcall(function() prism.ml.settings.matting = true end), "settings are read-only")
+          return { mask = assert(prism.ml.run(input, request())) }
+        end
+        return hooks
+        "#,
+        Some(fake),
+        BAKE_STEPS,
+        BAKE_BUFFERS,
+    );
+    let read = |host: &prism_core::tool::HostValuesRead| host.settings().collect::<Vec<_>>();
+    let size = value(def.callbacks.bake_size(&def.default_params(), &ctx()));
+    assert_eq!(read(&size.host), [MlSetting::SecondPass, MlSetting::Matting], "matting is off, so its model is never read");
+    let cx = BakeCtx { input: input(), working: WorkingSpace::default(), ctx: ctx(), params: def.default_params(), cancel: Default::default() };
+    let baked = pollster::block_on((def.callbacks.bake().unwrap())(cx));
+    assert!(baked.value.is_ok());
+    assert_eq!(read(&baked.host), [MlSetting::SecondPass, MlSetting::Matting]);
+    let mut expected = prism_core::tool::HostValuesRead::default();
+    expected.note(MlSetting::SecondPass, MlSettingValue::Flag(true));
+    expected.note(MlSetting::Matting, MlSettingValue::Flag(false));
+    assert_eq!(baked.host, expected);
+}
+
+#[test]
+fn a_request_without_a_model_reads_the_hosts_subject_model_setting() {
+    let fake: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::ZERO));
+    let def = limited("t.default_model", "return { bake = function(input) return { mask = assert(prism.ml.run(input)) } end }", Some(fake), BAKE_STEPS, BAKE_BUFFERS);
+    let cx = BakeCtx { input: input(), working: WorkingSpace::default(), ctx: ctx(), params: def.default_params(), cancel: Default::default() };
+    let baked = pollster::block_on((def.callbacks.bake().unwrap())(cx));
+    assert_eq!(baked.host.settings().collect::<Vec<_>>(), [MlSetting::SubjectModel]);
 }
 
 #[test]
@@ -1096,8 +1172,10 @@ fn bake_functions_work_only_in_bake() {
         assert(not ok and tostring(e):find("prism.blob is only available in probe and bake"), e)
         return {
           reach = function()
-            local ok, e = pcall(prism.ml.subject, nil)
-            assert(not ok and tostring(e):find("prism.ml.subject is only available in bake"), e)
+            local ok, e = pcall(prism.ml.run, nil)
+            assert(not ok and tostring(e):find("prism.ml.run is only available in bake"), e)
+            ok, e = pcall(function() return prism.ml.settings.matting end)
+            assert(not ok and tostring(e):find("prism.ml.settings is only available in bake"), e)
             ok, e = pcall(prism.ml.models, "subject")
             assert(not ok and tostring(e):find("only available in bake"), e)
             return { render_px = 1 }
@@ -1118,10 +1196,9 @@ fn ml_without_models_returns_nil_and_why() {
         r#"
         return { bake = function(input)
           assert(#prism.ml.models("subject") == 0 and #prism.ml.models("matting") == 0)
-          local m, e = prism.ml.subject(input)
+          local m, e = prism.ml.run(input)
           assert(m == nil and e == "no subject model installed", e)
-          m, e = prism.ml.matting(input, prism.blob(4, 2, 1))
-          assert(m == nil and e == "no matting model installed", e)
+          assert(prism.ml.settings.matting == false and prism.ml.settings.matting_model == nil, "no host, default settings")
           assert(not pcall(prism.ml.models, "depth"), "unknown kinds fail")
           return {}
         end }
@@ -1134,23 +1211,21 @@ fn ml_without_models_returns_nil_and_why() {
 }
 
 #[test]
-fn ml_runs_the_models_at_the_images_size() {
-    let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::ZERO });
+fn ml_runs_the_model_alone_when_the_request_names_no_stage() {
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::ZERO));
     let def = limited(
         "t.ml",
         r#"
         return { bake = function(input)
           local ids = prism.ml.models("subject")
           assert(#ids == 1 and ids[1] == "fake.subject")
-          local m = assert(prism.ml.subject(input))
+          local m = assert(prism.ml.run(input))
           assert(m:channels() == 1 and select(1, m:size()) == 4)
-          local none, e = prism.ml.subject(input, { model = "other" })
+          local none, e = prism.ml.run(input, { model = "other" })
           assert(none == nil and e:find("not installed"), e)
-          assert(not pcall(prism.ml.subject, input, { quality = "huge" }))
-          assert(not pcall(prism.ml.subject, input, { colour = 1 }))
-          assert(not pcall(prism.ml.subject, prism.blob(4, 2, 1)), "needs RGBA")
-          local refined = assert(prism.ml.matting(input, m, { model = "fake.matting" }))
-          assert(refined:get(0, 0) == 0.5)
+          assert(not pcall(prism.ml.run, input, { quality = "huge" }))
+          assert(not pcall(prism.ml.run, input, { colour = 1 }))
+          assert(not pcall(prism.ml.run, prism.blob(4, 2, 1)), "needs RGBA")
           return { mask = m }
         end }
         "#,
@@ -1165,13 +1240,13 @@ fn ml_runs_the_models_at_the_images_size() {
 #[test]
 fn host_calls_dont_count_toward_the_bake_budget() {
     let limit = Steps(10_000);
-    let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::from_millis(300) });
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::from_millis(300)));
     let def = limited(
         "t.clock",
         r#"
         return { bake = function(input)
-          local m = assert(prism.ml.subject(input))
-          m = assert(prism.ml.matting(input, m))
+          local m = assert(prism.ml.run(input))
+          m = assert(prism.ml.run(input, { matting = true }))
           return { mask = m }
         end }
         "#,
@@ -1184,7 +1259,7 @@ fn host_calls_dont_count_toward_the_bake_budget() {
         "t.clock_slow",
         r#"
         return { bake = function(input)
-          prism.ml.subject(input)
+          prism.ml.run(input)
           while true do end
         end }
         "#,
@@ -1261,12 +1336,12 @@ fn bake_limits_stop_runaway_scripts() {
 
 #[test]
 fn a_bake_doesnt_hold_up_the_other_hooks() {
-    let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::from_millis(300) });
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl::taking(Duration::from_millis(300)));
     let def = limited(
         "t.parallel",
         r#"return {
           reach = function() return { render_px = 2 } end,
-          bake = function(input) prism.ml.subject(input); return {} end,
+          bake = function(input) prism.ml.run(input); return {} end,
         }"#,
         Some(ml),
         BAKE_STEPS,
@@ -1372,7 +1447,7 @@ fn probe_has_the_image_helpers_and_a_longer_limit() {
         r#"
         local hooks = {}
         function hooks.probe(p, ctx, img)
-          local ok, e = pcall(prism.ml.subject, img)
+          local ok, e = pcall(prism.ml.run, img)
           assert(not ok and tostring(e):find("only available in bake"), e)
           local w, h = img:size()
           local red = prism.blob(w, h, 1, "f32")
