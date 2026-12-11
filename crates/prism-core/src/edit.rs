@@ -2,7 +2,6 @@ use crate::color::{OutputTarget, WorkingSpace};
 use crate::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
 use crate::registry::Registry;
 use crate::tool::{Blob, LoadedBlob, SavedBlob, ToolDef, ToolId};
-use crate::util::{ContentHash, mix};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -210,6 +209,7 @@ pub struct EditRecord {
     pub output: OutputTarget,
     blobs: Blobs,
     pub(crate) next_id: u64,
+    failed_migrations: BTreeSet<InstanceId>,
 }
 
 impl Serialize for EditRecord {
@@ -234,6 +234,7 @@ impl Serialize for EditRecord {
             output,
             blobs,
             next_id,
+            failed_migrations: _,
         } = self;
         let referenced = self.referenced_blobs();
         Saved {
@@ -282,6 +283,7 @@ impl EditRecord {
             output,
             blobs: Blobs::from_saved(blobs.into_iter().map(|(r, LoadedBlob(blob))| (r, blob)).collect()),
             next_id,
+            failed_migrations: BTreeSet::new(),
         })
     }
 
@@ -294,6 +296,19 @@ impl EditRecord {
             output: OutputTarget::default(),
             blobs: Blobs::default(),
             next_id: 1,
+            failed_migrations: BTreeSet::new(),
+        }
+    }
+
+    pub fn migration_failed(&self, id: InstanceId) -> bool {
+        self.failed_migrations.contains(&id)
+    }
+
+    pub(crate) fn set_migration_failed(&mut self, id: InstanceId, failed: bool) {
+        if failed {
+            self.failed_migrations.insert(id);
+        } else {
+            self.failed_migrations.remove(&id);
         }
     }
 
@@ -312,6 +327,7 @@ impl EditRecord {
             output: self.output.clone(),
             blobs: self.blobs.clone(),
             next_id: self.next_id,
+            failed_migrations: self.failed_migrations.clone(),
         }
     }
 
@@ -472,203 +488,6 @@ fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
         v.for_each_blob_ref(&mut |r| {
             used.insert(r);
         });
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct RenderKeys(std::collections::HashMap<InstanceId, u64>);
-
-impl RenderKeys {
-    pub(crate) fn of_stack(entries: &[StackEntry]) -> Self {
-        let mut keys = Self::default();
-        keys.entries(entries);
-        keys
-    }
-
-    pub(crate) fn instance(&self, i: &Instance) -> u64 {
-        *self
-            .0
-            .get(&i.id)
-            .expect("a render plan keys every instance of the record it was made for")
-    }
-
-    pub(crate) fn entry(&self, e: &StackEntry) -> u64 {
-        let own = *self
-            .0
-            .get(&e.id())
-            .expect("a render plan keys every entry of the record it was made for");
-        self.entry_from(e, own)
-    }
-
-    fn entries(&mut self, entries: &[StackEntry]) -> u64 {
-        entries.iter().fold(entries.len() as u64, |h, e| {
-            let own = match e {
-                StackEntry::Tool(i) => self.add_instance(i),
-                StackEntry::Masked(m) => self.add_mask_stack(m),
-            };
-            mix(h, self.entry_from(e, own))
-        })
-    }
-
-    fn entry_from(&self, e: &StackEntry, own: u64) -> u64 {
-        match e {
-            StackEntry::Tool(_) => mix(0, own),
-            StackEntry::Masked(_) => mix(1, own),
-        }
-    }
-
-    fn add_instance(&mut self, i: &Instance) -> u64 {
-        let key = i.render_key();
-        self.insert(i.id, key)
-    }
-
-    fn insert(&mut self, id: InstanceId, key: u64) -> u64 {
-        assert!(
-            self.0.insert(id, key).is_none(),
-            "instance id {} appears twice in one render plan",
-            id.number()
-        );
-        key
-    }
-
-    pub(crate) fn key_of_entries_rendered_before(&self, entries: &[StackEntry], id: InstanceId) -> Option<u64> {
-        walk_entries(entries, |n, slot| match n {
-            Node::Mask(m) if m.id == id => {
-                let before = slot.entries_rendered_before();
-                let len = before.len() as u64;
-                ControlFlow::Break(
-                    before
-                        .into_iter()
-                        .fold(len, |h, e| mix(h, self.entry(e))),
-                )
-            }
-            _ => ControlFlow::Continue(()),
-        })
-    }
-
-    fn add_mask_stack(&mut self, ms: &MaskStack) -> u64 {
-        let MaskStack {
-            id,
-            name: _,
-            enabled,
-            mask,
-            opacity,
-            entries,
-        } = ms;
-        let Mask {
-            layers,
-            modifiers,
-            invert,
-        } = mask;
-        let layers = layers.iter().fold(0, |h, l| {
-            let MaskLayer {
-                source,
-                combine,
-                density,
-                invert,
-            } = l;
-            mix(h, mix(self.add_instance(source), (combine, density, invert).content_hash()))
-        });
-        let modifiers = modifiers.iter().fold(1, |h, m| mix(h, self.add_instance(m)));
-        let mask = mix(mix(layers, modifiers), *invert as u64);
-        let key = mix(
-            mix((id, enabled, opacity).content_hash(), mask),
-            self.entries(entries),
-        );
-        self.insert(ms.id, key)
-    }
-}
-
-impl Instance {
-    pub(crate) fn render_key(&self) -> u64 {
-        let Instance {
-            id,
-            tool,
-            tool_version,
-            enabled,
-            params,
-            opacity,
-            blend,
-            name: _,
-        } = self;
-        (id, tool, tool_version, enabled, params, opacity, blend).content_hash()
-    }
-}
-
-impl RawBlock {
-    pub(crate) fn render_key(&self) -> u64 {
-        let RawBlock { demosaic, tools } = self;
-        (tools.iter()).fold(demosaic.render_key(), |h, t| mix(h, t.render_key()))
-    }
-}
-
-pub(crate) fn entries_render_key(entries: &[StackEntry]) -> u64 {
-    RenderKeys::default().entries(entries)
-}
-
-#[cfg(test)]
-mod render_keys_tests {
-    use super::*;
-
-    fn tool(id: u64) -> StackEntry {
-        StackEntry::Tool(Instance {
-            id: InstanceId(id),
-            tool: ToolId::new("t"),
-            tool_version: 1,
-            enabled: true,
-            params: Params::default(),
-            opacity: 1.0,
-            blend: Blend::Normal,
-            name: None,
-        })
-    }
-
-    fn masked(id: u64, entries: Vec<StackEntry>) -> StackEntry {
-        StackEntry::Masked(MaskStack {
-            id: InstanceId(id),
-            name: None,
-            enabled: true,
-            mask: crate::edit::Mask::default(),
-            opacity: 1.0,
-            entries,
-        })
-    }
-
-    fn prefix(entries: &[StackEntry], id: InstanceId) -> Vec<StackEntry> {
-        walk_entries(entries, |n, slot| match n {
-            Node::Mask(m) if m.id == id => {
-                ControlFlow::Break(slot.entries_rendered_before().into_iter().cloned().collect())
-            }
-            _ => ControlFlow::Continue(()),
-        })
-        .unwrap()
-    }
-
-    #[test]
-    #[should_panic(expected = "instance id 1 appears twice in one render plan")]
-    fn a_render_plan_refuses_an_instance_id_used_twice() {
-        RenderKeys::of_stack(&[tool(1), masked(2, vec![tool(1)])]);
-    }
-
-    #[test]
-    fn a_prefix_key_from_the_plan_matches_hashing_the_prefix_entries() {
-        let mut rec = EditRecord::new(SourceRef {
-            id: SourceId("prefix".into()),
-            content_hash: 0,
-        });
-        rec.stack = vec![
-            tool(1),
-            masked(2, vec![tool(3), masked(4, vec![tool(5)]), tool(6)]),
-            tool(7),
-        ];
-        let keys = RenderKeys::of_stack(&rec.stack);
-        for id in [2, 4] {
-            assert_eq!(
-                keys.key_of_entries_rendered_before(&rec.stack, InstanceId(id)),
-                Some(entries_render_key(&prefix(&rec.stack, InstanceId(id)))),
-                "prefix of mask {id}"
-            );
-        }
     }
 }
 

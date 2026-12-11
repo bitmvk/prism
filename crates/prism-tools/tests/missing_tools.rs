@@ -2,7 +2,7 @@ mod common;
 use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, StackEntry};
-use prism_core::engine::{Skip, Skipped};
+use prism_core::{Skip, Skipped};
 use prism_core::tool::ToolId;
 use prism_core::{Combine, Issue, RenderRequest};
 

@@ -15,6 +15,7 @@ mod makernote;
 pub mod package;
 pub mod raw;
 pub mod registry;
+pub mod resolve;
 pub mod tool;
 pub mod util;
 mod vendor_warp;
@@ -35,10 +36,9 @@ pub use export::{
     Sharpening,
 };
 pub use engine::{
-    Engine, ExportFormat, Issue, OutputMap, ProbePoint, RenderRequest, RenderStats, Skip,
-    Skipped,
-    RenderedPixels,
+    Engine, ExportFormat, Issue, OutputMap, ProbePoint, RenderRequest, RenderStats, RenderedPixels,
 };
+pub use resolve::{Resolved, Skip, Skipped};
 pub use geom::{Pt, Rect, Size};
 pub use gpu::{GpuContext, GpuSuspect};
 pub use params::{

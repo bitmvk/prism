@@ -2482,7 +2482,7 @@ fn unreadable_headers_and_failed_reads_still_show_the_photos() {
 #[test]
 fn gpu_loss_skips_the_running_tool_until_retry() {
     use prism_core::edit::{Instance, StackEntry};
-    use prism_core::engine::Skip;
+    use prism_core::Skip;
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));

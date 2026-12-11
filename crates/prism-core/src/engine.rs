@@ -22,6 +22,7 @@ use crate::tool::{
     Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, InputKind, ProbeCtx,
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
+use crate::resolve::{Resolved, Skip, SkipRule, Skipped};
 use crate::util::{ContentHash, Lru, mix};
 use crate::wgsl::assemble::Unit;
 use crate::wgsl::{
@@ -64,21 +65,6 @@ pub type Result<T> = std::result::Result<T, EngineError>;
 pub enum Issue {
     Error { at: Option<InstanceId>, msg: String },
     Advisory { at: InstanceId, msg: String },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Skip {
-    Missing,
-    Newer { saved: u32, loaded: u32 },
-    GpuLost,
-    MigrateFailed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Skipped {
-    pub at: InstanceId,
-    pub tool: ToolId,
-    pub why: Skip,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -268,6 +254,46 @@ struct ProbeWalk<'a> {
     probes: &'a mut HashMap<InstanceId, PlannedProbe>,
     probe_scale: f32,
     tool_data: ToolData,
+    warp: Option<Arc<LensWarp>>,
+}
+
+#[derive(Clone, Copy)]
+enum ProbeSite<'p> {
+    RawTools { before: usize },
+    Stack { prefix: &'p [&'p StackEntry] },
+}
+
+impl ProbeSite<'_> {
+    fn raw_key(self, res: &Resolved) -> u64 {
+        match self {
+            ProbeSite::RawTools { before } => res.raw_key_of_first(before),
+            ProbeSite::Stack { .. } => res.raw_key(),
+        }
+    }
+
+    fn entries_key(self, res: &Resolved) -> u64 {
+        match self {
+            ProbeSite::RawTools { .. } => res.key_of_entries(std::iter::empty()),
+            ProbeSite::Stack { prefix } => res.key_of_entries(prefix.iter().copied()),
+        }
+    }
+
+    fn record(self, rec: &EditRecord) -> EditRecord {
+        match self {
+            ProbeSite::RawTools { before } => {
+                let mut input = rec.with_stack(Vec::new());
+                if let Some(raw) = &mut input.raw {
+                    raw.tools.truncate(before);
+                }
+                input
+            }
+            ProbeSite::Stack { prefix } => rec.with_stack(prefix.iter().map(|&e| e.clone()).collect()),
+        }
+    }
+}
+
+fn probe_scale_for(src: &SourceImage) -> f32 {
+    (PROBE_LONG_EDGE / src.size.long_edge().max(1) as f32).min(1.0)
 }
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
 
@@ -308,7 +334,6 @@ pub struct Engine {
     pub(crate) tool_data: Mutex<ToolData>,
     pub(crate) in_flight: Arc<InFlight>,
     gpu_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
-    migrate_skips: Mutex<HashSet<(SourceId, InstanceId)>>,
 }
 
 struct Lookup<'a>(&'a EditRecord);
@@ -430,7 +455,6 @@ impl Engine {
             tool_data: Mutex::default(),
             in_flight: Arc::default(),
             gpu_skips: Mutex::default(),
-            migrate_skips: Mutex::default(),
         }
     }
 
@@ -453,68 +477,31 @@ impl Engine {
         eng.proxy_enabled
             .store(self.proxy_enabled(), Ordering::Relaxed);
         *eng.tool_data.lock_ok() = self.tool_data();
-        *eng.migrate_skips.lock_ok() = self.migrate_skips.lock_ok().clone();
+        *eng.gpu_skips.lock_ok() = self.gpu_skips.lock_ok().clone();
         eng
     }
 
-    pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
-        self.tool_skip(inst).or_else(|| {
-            let key = (rec.source.id.clone(), inst.id);
-            if self.gpu_skips.lock_ok().contains(&key) {
-                Some(Skip::GpuLost)
-            } else {
-                self.migrate_failed(rec, inst).then_some(Skip::MigrateFailed)
-            }
-        })
+    pub fn resolve<'r>(&self, rec: &'r EditRecord) -> Resolved<'r> {
+        let gpu_skips = self.gpu_skips.lock_ok();
+        Resolved::new(rec, &self.skip_rule(&gpu_skips))
     }
 
-    fn migrate_failed(&self, rec: &EditRecord, inst: &Instance) -> bool {
-        (self.migrate_skips.lock_ok()).contains(&(rec.source.id.clone(), inst.id))
-    }
-
-    fn tool_skip(&self, inst: &Instance) -> Option<Skip> {
-        match self.registry.tool(&inst.tool) {
-            None => Some(Skip::Missing),
-            Some(d) if inst.tool_version > d.version => Some(Skip::Newer {
-                saved: inst.tool_version,
-                loaded: d.version,
-            }),
-            Some(_) => None,
+    fn skip_rule<'e>(&'e self, gpu_skips: &'e HashSet<(SourceId, InstanceId)>) -> SkipRule<'e> {
+        SkipRule {
+            registry: &self.registry,
+            gpu_skips,
         }
+    }
+
+    pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
+        let role = rec.role_of(inst.id()).unwrap_or(Role::Tool);
+        let gpu_skips = self.gpu_skips.lock_ok();
+        self.skip_rule(&gpu_skips).skip_of(rec, inst, role)
     }
 
     pub fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {
-        let demosaic = rec.raw.as_ref().map(|r| r.demosaic.id);
-        (rec.instances().into_iter())
-            .filter(|i| Some(i.id) != demosaic)
-            .filter_map(|i| {
-                Some(Skipped {
-                    at: i.id,
-                    tool: i.tool.clone(),
-                    why: self.skip_of(rec, i)?,
-                })
-            })
-            .collect()
-    }
-
-    fn runnable<'a>(&self, rec: &'a EditRecord) -> std::borrow::Cow<'a, EditRecord> {
-        if self.skipped(rec).is_empty() {
-            return std::borrow::Cow::Borrowed(rec);
-        }
-        let runs = |i: &Instance| self.skip_of(rec, i).is_none();
-        let mut out = rec.clone();
-        if let Some(raw) = &mut out.raw {
-            raw.tools.retain(|i| runs(i));
-        }
-        crate::edit::retain_entries(&mut out.stack, &mut |e| match e {
-            StackEntry::Tool(i) => runs(i),
-            StackEntry::Masked(m) => {
-                m.mask.layers.retain(|l| runs(&l.source));
-                m.mask.modifiers.retain(|i| runs(i));
-                true
-            }
-        });
-        std::borrow::Cow::Owned(out)
+        let gpu_skips = self.gpu_skips.lock_ok();
+        self.skip_rule(&gpu_skips).skipped(rec)
     }
 
     pub fn embedded_preview(src: &dyn SourceIo) -> Result<Option<(Size, Vec<u8>)>> {
@@ -724,24 +711,23 @@ impl Engine {
 
     pub fn admit(&self, saved: crate::edit::SavedRecord) -> Result<EditRecord> {
         let mut rec = saved.into_current(&self.registry)?;
-        self.migrate_tools(&mut rec);
+        self.upgrade(&mut rec);
         Ok(rec)
     }
 
-    fn migrate_tools(&self, rec: &mut EditRecord) {
-        let mut failed = Vec::new();
+    pub fn upgrade(&self, rec: &mut EditRecord) {
+        let mut migrations = Vec::new();
         rec.walk_mut(|inst, _| {
             let Some(def) = self.registry.tool(&inst.tool) else {
                 return ControlFlow::<()>::Continue(());
             };
             if inst.tool_version < def.version {
                 if let Some(m) = &def.callbacks.migrate {
-                    match m(inst.tool_version, inst.params.clone()) {
+                    let migrated = m(inst.tool_version, inst.params.clone());
+                    migrations.push((inst.id(), migrated.is_err()));
+                    match migrated {
                         Ok(p) => inst.params = p,
-                        Err(_) => {
-                            failed.push(inst.id);
-                            return ControlFlow::Continue(());
-                        }
+                        Err(_) => return ControlFlow::Continue(()),
                     }
                 }
                 inst.tool_version = def.version;
@@ -749,11 +735,11 @@ impl Engine {
             if inst.tool_version == def.version {
                 def.params.resolve_enum_indices(&mut inst.params);
             }
-            ControlFlow::Continue(())
+            ControlFlow::<()>::Continue(())
         });
-        let mut skips = self.migrate_skips.lock_ok();
-        skips.retain(|(src, _)| *src != rec.source.id);
-        skips.extend(failed.into_iter().map(|id| (rec.source.id.clone(), id)));
+        for (id, failed) in migrations {
+            rec.set_migration_failed(id, failed);
+        }
     }
 
     pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {
@@ -807,7 +793,7 @@ impl Engine {
         let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
         let check_unless_skipped = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
             let def = self.registry.tool_arc(&inst.tool)?;
-            if inst.tool_version > def.version || self.migrate_failed(rec, inst) {
+            if inst.tool_version > def.version || rec.migration_failed(inst.id()) {
                 return None;
             }
             for (k, v) in inst.params.iter() {
@@ -831,23 +817,18 @@ impl Engine {
                 return ControlFlow::<()>::Continue(());
             };
             if role == Role::Demosaic {
-                match self.tool_skip(inst) {
-                    Some(Skip::Missing) => issues.push(err(
-                        Some(inst.id),
-                        format!("unknown tool `{}`", inst.tool),
+                let msg = match self.registry.tool(&inst.tool) {
+                    None => Some(format!("unknown tool `{}`", inst.tool)),
+                    Some(d) if inst.tool_version > d.version => Some(format!(
+                        "saved with newer `{}` v{}",
+                        inst.tool, inst.tool_version
                     )),
-                    Some(Skip::Newer { saved, .. }) => issues.push(err(
-                        Some(inst.id),
-                        format!("saved with newer `{}` v{saved}", inst.tool),
-                    )),
-                    Some(Skip::GpuLost | Skip::MigrateFailed) | None => {}
-                }
-                if self.migrate_failed(rec, inst) {
-                    issues.push(err(
-                        Some(inst.id),
-                        format!("`{}` can't read this edit's settings", inst.tool),
-                    ));
-                }
+                    Some(_) if rec.migration_failed(inst.id()) => {
+                        Some(format!("`{}` can't read this edit's settings", inst.tool))
+                    }
+                    Some(_) => None,
+                };
+                issues.extend(msg.map(|msg| err(Some(inst.id()), msg)));
             }
             let Some(d) = check_unless_skipped(inst, &mut issues) else {
                 return ControlFlow::Continue(());
@@ -992,12 +973,6 @@ impl Engine {
         }
     }
 
-    pub(crate) fn def(&self, inst: &Instance) -> Result<Arc<ToolDef>> {
-        self.registry
-            .tool_arc(&inst.tool)
-            .ok_or_else(|| EngineError::UnknownTool(inst.tool.0.clone()))
-    }
-
     fn ctx_for_src(
         src: &SourceImage,
         scale: f32,
@@ -1017,14 +992,15 @@ impl Engine {
         }
     }
 
-    pub(crate) fn lens_warp(&self, rec: &EditRecord, src: &SourceImage) -> Option<Arc<LensWarp>> {
+    pub(crate) fn lens_warp(&self, res: &Resolved, src: &SourceImage) -> Option<Arc<LensWarp>> {
         let w = src.lens_warp.as_ref()?;
-        let parts = rec
+        let parts = res
+            .record()
             .raw
             .as_ref()?
             .tools
             .iter()
-            .filter(|t| t.enabled)
+            .filter(|t| res.runs(t))
             .find_map(|t| {
                 let def = self.registry.tool(&t.tool)?;
                 def.callbacks.lens_warp.as_ref().map(|f| f(&t.params))
@@ -1046,11 +1022,12 @@ impl Engine {
 
     fn plan_for(
         &self,
-        rec: &EditRecord,
+        res: &Resolved,
         src: &SourceImage,
         scale: f32,
         tool_data: ToolData,
     ) -> Result<Plan> {
+        let rec = res.record();
         self.check_valid_src(rec, Some(src))?;
         let mut plan = Plan {
             uniforms: HashMap::new(),
@@ -1060,16 +1037,13 @@ impl Engine {
             final_frame: source_frame(src.size),
             res: Resources::default(),
             tool_data,
-            warp: self.lens_warp(rec, src),
-            render_keys: crate::edit::RenderKeys::of_stack(&rec.stack),
-            raw_key: rec.raw.as_ref().map_or(0, |r| r.render_key()),
-            working_key: rec.working.content_hash(),
+            warp: self.lens_warp(res, src),
         };
         let lookup = Lookup(rec);
         let start = source_frame(src.size);
         let mut ser = |plan: &mut Plan, inst: &Instance, frame: Frame, scale: f32| -> Result<()> {
-            let def = self.def(inst)?;
-            if !(inst.enabled && inst.is_identity(&def)) {
+            if !res.noop(inst) {
+                let def = res.def(inst)?;
                 let mut cx = SerializeCtx {
                     scale: src.scale_for_full_res_source_px(scale),
                     res: &mut plan.res,
@@ -1095,7 +1069,7 @@ impl Engine {
         }
         #[allow(clippy::too_many_arguments)]
         fn walk(
-            eng: &Engine,
+            res: &Resolved,
             src: &SourceImage,
             entries: &[StackEntry],
             mut frame: Frame,
@@ -1107,8 +1081,8 @@ impl Engine {
                 match e {
                     StackEntry::Tool(inst) => {
                         ser(plan, inst, frame, scale)?;
-                        let def = eng.def(inst)?;
-                        if inst.enabled && def.changes_frame() && !inst.is_identity(&def) {
+                        if !res.noop(inst) && res.def(inst)?.changes_frame() {
+                            let def = res.def(inst)?;
                             let bounds = def.callbacks.bounds.as_ref().ok_or_else(|| {
                                 EngineError::Other(format!(
                                     "`{}` changes the frame but has no bounds callback",
@@ -1137,13 +1111,13 @@ impl Engine {
                         for m in &ms.mask.modifiers {
                             ser(plan, m, frame, scale)?;
                         }
-                        walk(eng, src, &ms.entries, frame, scale, plan, ser)?;
+                        walk(res, src, &ms.entries, frame, scale, plan, ser)?;
                     }
                 }
             }
             Ok(frame)
         }
-        plan.final_frame = walk(self, src, &rec.stack, start, scale, &mut plan, &mut ser)?;
+        plan.final_frame = walk(res, src, &rec.stack, start, scale, &mut plan, &mut ser)?;
         Ok(plan)
     }
 
@@ -1269,36 +1243,36 @@ impl Engine {
 
     fn executor_with<'a>(
         &'a self,
-        rec: &'a EditRecord,
+        res: &'a Resolved<'a>,
         src: Arc<SourceImage>,
         req: RenderRequest,
         stop: Option<Stop>,
         caching: bool,
     ) -> Result<Exec<'a>> {
-        self.executor_with_data(rec, src, req, stop, caching, self.tool_data())
+        self.executor_with_data(res, src, req, stop, caching, self.tool_data())
     }
 
     pub(crate) fn executor_with_data<'a>(
         &'a self,
-        rec: &'a EditRecord,
+        res: &'a Resolved<'a>,
         src: Arc<SourceImage>,
         req: RenderRequest,
         stop: Option<Stop>,
         caching: bool,
         tool_data: ToolData,
     ) -> Result<Exec<'a>> {
-        let mut plan = self.plan_for(rec, &src, req.scale, tool_data)?;
-        self.compute_probes(rec, &src, &mut plan, stop)?;
+        let mut plan = self.plan_for(res, &src, req.scale, tool_data)?;
+        self.compute_probes(res, &src, &mut plan, stop)?;
         let core = self.upload_core(&plan.res);
         let proxy_scale = req.develop_scale();
-        let mut ex = Exec::new(self, rec, src, req.scale, proxy_scale, plan, core, stop);
+        let mut ex = Exec::new(self, res, src, req.scale, proxy_scale, plan, core, stop);
         ex.caching = caching;
         Ok(ex)
     }
 
     fn compute_probes(
         &self,
-        rec: &EditRecord,
+        res: &Resolved,
         src: &Arc<SourceImage>,
         plan: &mut Plan,
         stop: Option<Stop>,
@@ -1307,98 +1281,82 @@ impl Engine {
             mode: ProbeMode::Compute,
             frames: &plan.frames,
             probes: &mut plan.probes,
-            probe_scale: (PROBE_LONG_EDGE / src.size.long_edge().max(1) as f32).min(1.0),
+            probe_scale: probe_scale_for(src),
             tool_data: plan.tool_data.clone(),
+            warp: plan.warp.clone(),
         };
-        self.collect_raw_probes(rec, src, &mut walk)?;
-        let mut prefix: Vec<StackEntry> = Vec::new();
-        self.collect_probes(rec, src, &rec.stack, &mut prefix, stop, &mut walk)
+        self.collect_raw_probes(res, src, &mut walk)?;
+        let mut prefix = Vec::new();
+        self.collect_probes(res, src, &res.record().stack, &mut prefix, stop, &mut walk)
             .map(|_| ())
     }
 
-    fn collect_raw_probes(
-        &self,
-        rec: &EditRecord,
-        src: &Arc<SourceImage>,
-        walk: &mut ProbeWalk,
-    ) -> Result<()> {
-        let Some(raw) = &rec.raw else {
+    fn collect_raw_probes(&self, res: &Resolved, src: &Arc<SourceImage>, walk: &mut ProbeWalk) -> Result<()> {
+        let Some(raw) = &res.record().raw else {
             return Ok(());
         };
         for (i, inst) in raw.tools.iter().enumerate() {
-            let def = self.def(inst)?;
-            if !inst.enabled || inst.is_identity(&def) {
+            if res.noop(inst) {
                 continue;
             }
+            let def = res.def(inst)?;
             let Some(fp) = &def.callbacks.frame_probe else {
                 continue;
             };
-            let mut before = rec.with_stack(Vec::new());
-            before.raw = Some(RawBlock {
-                demosaic: raw.demosaic.clone(),
-                tools: raw.tools[..i].to_vec(),
-            });
-            self.walk_probe(
-                walk,
-                fp,
-                inst,
-                &def,
-                &before,
-                src,
-                &[],
-                source_frame(src.size),
-            )?;
+            let site = ProbeSite::RawTools { before: i };
+            self.walk_probe(walk, fp, inst, def, res, src, site, source_frame(src.size))?;
         }
         Ok(())
     }
 
-    fn collect_probes(
+    fn collect_probes<'r>(
         &self,
-        rec: &EditRecord,
+        res: &Resolved<'r>,
         src: &Arc<SourceImage>,
-        entries: &[StackEntry],
-        prefix: &mut Vec<StackEntry>,
+        entries: &'r [StackEntry],
+        prefix: &mut Vec<&'r StackEntry>,
         stop: Option<Stop>,
         walk: &mut ProbeWalk,
     ) -> Result<bool> {
         for e in entries {
             match e {
                 StackEntry::Tool(inst) => {
-                    if inst.enabled {
-                        if stop == Some(Stop::Before(inst.id)) {
+                    if res.runs(inst) {
+                        if stop == Some(Stop::Before(inst.id())) {
                             return Ok(true);
                         }
-                        let def = self.def(inst)?;
-                        if !inst.is_identity(&def)
+                        let def = res.def(inst)?;
+                        if !res.noop(inst)
                             && let Some(fp) = &def.callbacks.frame_probe
                         {
                             let frame = walk
                                 .frames
-                                .get(&inst.id)
+                                .get(&inst.id())
                                 .copied()
                                 .unwrap_or_else(|| source_frame(src.size));
-                            self.walk_probe(walk, fp, inst, &def, rec, src, prefix, frame)?;
+                            let site = ProbeSite::Stack { prefix };
+                            self.walk_probe(walk, fp, inst, def, res, src, site, frame)?;
                         }
-                        if stop == Some(Stop::After(inst.id)) {
+                        if stop == Some(Stop::After(inst.id())) {
                             return Ok(true);
                         }
                     }
-                    prefix.push(e.clone());
+                    prefix.push(e);
                 }
                 StackEntry::Masked(ms) => {
                     if ms.enabled || asks_mask_in(stop, ms) {
-                        if stop == Some(Stop::Before(ms.id)) || stop == Some(Stop::MaskOf(ms.id)) {
+                        if stop == Some(Stop::Before(ms.id())) || stop == Some(Stop::MaskOf(ms.id())) {
                             return Ok(true);
                         }
                         let mut inner_prefix = prefix.clone();
-                        if self.collect_probes(rec, src, &ms.entries, &mut inner_prefix, stop, walk)? {
+                        if self.collect_probes(res, src, &ms.entries, &mut inner_prefix, stop, walk)? {
                             return Ok(true);
                         }
-                        if stop == Some(Stop::After(ms.id)) {
+                        if stop == Some(Stop::After(ms.id())) {
                             return Ok(true);
                         }
                     }
-                    prefix.push(e.clone());
+                    prefix.push(e);
                 }
             }
         }
@@ -1412,19 +1370,23 @@ impl Engine {
         fp: &FrameProbe,
         inst: &Instance,
         def: &ToolDef,
-        input_rec: &EditRecord,
+        res: &Resolved,
         src: &Arc<SourceImage>,
-        prefix: &[StackEntry],
+        site: ProbeSite,
         frame: Frame,
     ) -> Result<()> {
-        if matches!(walk.mode, ProbeMode::Lookup(id) if id != inst.id) {
+        if matches!(walk.mode, ProbeMode::Lookup(id) if id != inst.id()) {
             return Ok(());
         }
-        let warp = (!sees_captured_frame(def))
-            .then(|| self.lens_warp(input_rec, src))
-            .flatten();
-        let ctx = Self::ctx_for_src(src, walk.probe_scale, frame, walk.tool_data.clone(), warp.as_ref());
-        let key = Self::probe_input_key(src, input_rec, prefix, walk.tool_data.generation());
+        let warp = walk.warp.as_ref().filter(|_| !sees_captured_frame(def));
+        let ctx = Self::ctx_for_src(src, walk.probe_scale, frame, walk.tool_data.clone(), warp);
+        let key = Self::probe_input_key_for_entries(
+            src,
+            res,
+            site.raw_key(res),
+            site.entries_key(res),
+            walk.tool_data.generation(),
+        );
         let needed = (fp.needed)(&inst.params, &ctx);
         let stat_key = Self::probe_stat_key(key, def, &inst.params, needed);
         let value = match walk.mode {
@@ -1434,10 +1396,10 @@ impl Engine {
             },
             ProbeMode::Compute => {
                 let probe = Probe { key, stat_key, needed };
-                self.run_probe(fp, inst, def, input_rec, src, prefix, walk.probe_scale, ctx, probe)?
+                self.run_probe(fp, inst, def, res, src, site, walk.probe_scale, ctx, probe)?
             }
         };
-        walk.probes.insert(inst.id, PlannedProbe::new(value));
+        walk.probes.insert(inst.id(), PlannedProbe::new(value));
         Ok(())
     }
 
@@ -1451,9 +1413,9 @@ impl Engine {
         fp: &FrameProbe,
         inst: &Instance,
         def: &ToolDef,
-        input_rec: &EditRecord,
+        res: &Resolved,
         src: &Arc<SourceImage>,
-        prefix: &[StackEntry],
+        site: ProbeSite,
         probe_scale: f32,
         ctx: Ctx,
         probe: Probe,
@@ -1463,7 +1425,8 @@ impl Engine {
             return Ok(v);
         }
         let input = if needed {
-            (*self.probe_input(input_rec, src, prefix, probe_scale, key, &ctx.data)?).clone()
+            let input_rec = site.record(res.record());
+            (*self.probe_input(&input_rec, src, probe_scale, key, &ctx.data)?).clone()
         } else {
             CpuImage {
                 size: Size::new(0, 0),
@@ -1474,7 +1437,7 @@ impl Engine {
             &inst.params,
             &ProbeCtx {
                 input,
-                working: input_rec.working,
+                working: res.record().working,
                 ctx,
             },
         );
@@ -1495,50 +1458,31 @@ impl Engine {
         Ok(value)
     }
 
-    pub(crate) fn probe_input_key(
-        src: &SourceImage,
-        rec: &EditRecord,
-        prefix: &[StackEntry],
-        data_gen: u64,
-    ) -> u64 {
-        Self::probe_input_key_for_entries(
-            src,
-            rec,
-            crate::edit::entries_render_key(prefix),
-            data_gen,
-        )
-    }
-
     pub(crate) fn probe_input_key_for_entries(
         src: &SourceImage,
-        rec: &EditRecord,
+        res: &Resolved,
+        raw_key: u64,
         entries_key: u64,
         data_gen: u64,
     ) -> u64 {
-        let raw = rec.raw.as_ref().map_or(0, |r| r.render_key());
         mix(
             mix(src.content_hash, (src.size, data_gen).content_hash()),
-            mix(mix(rec.working.content_hash(), raw), entries_key),
+            mix(mix(res.working_key(), raw_key), entries_key),
         )
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "private plumbing: source, stack, scale, sink"
-    )]
     pub(crate) fn render_prefix(
         &self,
-        rec: &EditRecord,
+        prefix_rec: &EditRecord,
         src: Arc<SourceImage>,
-        prefix: &[StackEntry],
         scale: f32,
         tool_data: ToolData,
         base: Option<(Img, f32)>,
         mut sink: impl FnMut(&mut Exec, Region, Region, Region) -> Result<()>,
     ) -> Result<()> {
-        let prefix_rec = rec.with_stack(prefix.to_vec());
+        let res = self.resolve(prefix_rec);
         let req = RenderRequest::full(scale);
-        let mut ex = self.executor_with_data(&prefix_rec, src, req, None, false, tool_data)?;
+        let mut ex = self.executor_with_data(&res, src, req, None, false, tool_data)?;
         ex.set_direct();
         if let Some((img, scale)) = base {
             ex.set_base(img, scale);
@@ -1557,9 +1501,8 @@ impl Engine {
 
     fn probe_input(
         &self,
-        rec: &EditRecord,
+        input_rec: &EditRecord,
         src: &Arc<SourceImage>,
-        prefix: &[StackEntry],
         probe_scale: f32,
         key: u64,
         tool_data: &ToolData,
@@ -1571,9 +1514,8 @@ impl Engine {
         let mut size = Size::new(0, 0);
         let mut data: Vec<[f32; 4]> = Vec::new();
         self.render_prefix(
-            rec,
+            input_rec,
             src.clone(),
-            prefix,
             probe_scale,
             tool_data.clone(),
             None,
@@ -1613,13 +1555,13 @@ impl Engine {
 
     fn run_full<'a>(
         &'a self,
-        rec: &'a EditRecord,
+        res: &'a Resolved<'a>,
         scale: f32,
         stop: Option<Stop>,
     ) -> Result<(Frm, Exec<'a>, bool)> {
         self.gpu.with_error_scopes(|| {
-            let src = self.source(rec)?;
-            let mut ex = self.executor_with(rec, src, RenderRequest::full(scale), stop, false)?;
+            let src = self.source(res.record())?;
+            let mut ex = self.executor_with(res, src, RenderRequest::full(scale), stop, false)?;
             let (frm, stopped) = match ex.run(Region::new(0, 0, 0, 0), true)? {
                 Flow::Done(f) => (f, false),
                 Flow::Stopped(f) => (f, true),
@@ -1808,10 +1750,9 @@ impl Engine {
     }
 
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let (src, req) = self.resolve_render_source(rec, req)?;
-        let plan = self.plan_for(rec, &src, req.scale, self.tool_data())?;
+        let plan = self.plan_for(&res, &src, req.scale, self.tool_data())?;
         let long = src.size.long_edge() as f32;
         Ok(self.out_region(&plan, long, req).size())
     }
@@ -1835,11 +1776,10 @@ impl Engine {
         caching: bool,
         sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
     ) -> Result<RenderStats> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(rec, src, req, None, caching)?;
+            let mut ex = self.executor_with(&res, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             self.render_tiles_from(&mut ex, out, sink)
         })
@@ -1930,11 +1870,10 @@ impl Engine {
         stale: &(dyn Fn() -> bool + Sync),
         live: Option<InstanceId>,
     ) -> Result<(wgpu::Texture, RenderStats)> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(rec, src, req, None, true)?;
+            let mut ex = self.executor_with(&res, src, req, None, true)?;
             ex.stale = Some(stale);
             ex.live = live;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
@@ -1977,11 +1916,10 @@ impl Engine {
         req: RenderRequest,
         caching: bool,
     ) -> Result<(Pixels, RenderStats)> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(rec, src, req, None, caching)?;
+            let mut ex = self.executor_with(&res, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             let size = out.size();
             let mut data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
@@ -2021,13 +1959,12 @@ impl Engine {
         rec: &EditRecord,
         req: RenderRequest,
     ) -> Result<(Size, RenderedPixels, RenderStats)> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let depth = rec.output.bit_depth;
         let format = encode_format(depth);
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(rec, src, req, None, true)?;
+            let mut ex = self.executor_with(&res, src, req, None, true)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             let size = out.size();
             let bpp = match depth {
@@ -2087,8 +2024,6 @@ impl Engine {
         caching: bool,
         convert: impl Fn([f32; 4]) -> [u8; N],
     ) -> Result<(Size, Vec<u8>, RenderStats)> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
         let (src, req) = self.resolve_render_source(rec, req)?;
         self.render_cpu_bytes_from(rec, src, req, caching, convert)
     }
@@ -2101,8 +2036,9 @@ impl Engine {
         caching: bool,
         convert: impl Fn([f32; 4]) -> [T; N],
     ) -> Result<(Size, Vec<T>, RenderStats)> {
+        let res = self.resolve(rec);
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(rec, src, req, None, caching)?;
+            let mut ex = self.executor_with(&res, src, req, None, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             let size = out.size();
             let stride = size.w as usize;
@@ -2157,15 +2093,14 @@ impl Engine {
         request: RenderRequest,
         caching: bool,
     ) -> Result<(Size, Vec<f32>, RenderStats)> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         if index_holding_mask(&rec.stack, stack_id).is_none() {
             return Err(EngineError::UnknownInstance(stack_id));
         }
         let (src, req) = self.resolve_render_source(rec, request)?;
         self.gpu.with_error_scopes(|| {
             let stop = Some(Stop::MaskOf(stack_id));
-            let mut ex = self.executor_with(rec, src, req, stop, caching)?;
+            let mut ex = self.executor_with(&res, src, req, stop, caching)?;
             let out = self.out_region(&ex.plan, ex.long_edge, req);
             let size = out.size();
             let stride = size.w as usize;
@@ -2236,8 +2171,6 @@ impl Engine {
         out: &mut dyn std::io::Write,
         fmt: ExportFormat,
     ) -> Result<()> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
         use image::ImageEncoder;
         let icc = (!matches!(rec.output.space.transfer, TransferFn::Pq | TransferFn::Hlg))
             .then(|| crate::icc::write(&rec.output.space));
@@ -2311,8 +2244,6 @@ impl Engine {
         size: ExportSize,
         sharpening: Option<Sharpening>,
     ) -> Result<ExportImage> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
         let result = self
             .export_source(rec)
             .and_then(|src| self.export_image_from(rec, src, depth, size, sharpening));
@@ -2333,8 +2264,9 @@ impl Engine {
             ExportDepth::Eight => BitDepth::U8,
             ExportDepth::Sixteen => BitDepth::U16,
         };
+        let res = self.resolve(&rec);
         let size_at = |scale: f32| -> Result<Size> {
-            let plan = self.plan_for(&rec, &src, scale, self.tool_data())?;
+            let plan = self.plan_for(&res, &src, scale, self.tool_data())?;
             let long = src.size.long_edge() as f32;
             Ok(self.out_region(&plan, long, RenderRequest::full(scale)).size())
         };
@@ -2384,8 +2316,6 @@ impl Engine {
     }
 
     pub fn export_jpeg_bytes(&self, rec: &EditRecord, quality: u8) -> Result<Vec<u8>> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
         let result = (|| {
             use image::ImageEncoder;
             let src = self.export_source(rec)?;
@@ -2412,13 +2342,12 @@ impl Engine {
         scale: f32,
         stop: Option<Stop>,
     ) -> Result<(Size, Vec<[f32; 4]>)> {
-        let (frm, ex, _) = self.run_full(rec, scale, stop)?;
+        let res = self.resolve(rec);
+        let (frm, ex, _) = self.run_full(&res, scale, stop)?;
         self.read_frame(&frm, ex.long_edge, scale)
     }
 
     pub fn probe(&self, rec: &EditRecord, at: ProbePoint, pos: Pt) -> Result<Sample> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
         let long = self.source(rec)?.size.long_edge() as f32;
         let (size, data, origin) = match at {
             ProbePoint::Final => {
@@ -2458,8 +2387,6 @@ impl Engine {
     }
 
     pub fn histogram(&self, rec: &EditRecord, at: ProbePoint, scale: f32) -> Result<Histogram> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
         let data = match at {
             ProbePoint::Final => self.render_pixels(rec, RenderRequest::full(scale))?.0.data,
             ProbePoint::Before(id) => self.read_working(rec, scale, Some(Stop::Before(id)))?.1,
@@ -2484,7 +2411,7 @@ impl Engine {
 
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
         let blobs = self.bake(rec, inst, Arc::default())?;
-        let def = self.def(rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?)?;
+        let def = self.resolve(rec).def(rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?)?.clone();
         rec.set_baked(&def, inst, Vec::new(), blobs)?;
         Ok(())
     }
@@ -2495,10 +2422,9 @@ impl Engine {
         inst: InstanceId,
         cancel: Arc<AtomicBool>,
     ) -> Result<Vec<(String, Blob)>> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
-        let def = self.def(target)?;
+        let def = res.def(target)?;
         let Some(bake) = def.callbacks.bake.clone() else {
             return Err(EngineError::Other(format!(
                 "`{}` has no bake callback",
@@ -2519,7 +2445,7 @@ impl Engine {
         const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
         let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
         let (frm, ex) = loop {
-            let (frm, ex, _) = self.run_full(rec, scale, Some(stop))?;
+            let (frm, ex, _) = self.run_full(&res, scale, Some(stop))?;
             let got = frm.frame.px(ex.long_edge, scale).long_edge() as f32;
             match want {
                 Some(w) if scale < 1.0 && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 => {
@@ -2589,37 +2515,42 @@ impl Engine {
         })
     }
 
-    fn geometry_after(
-        &self,
-        rec: &EditRecord,
+    fn plan_ctx(src: &SourceImage, plan: &Plan, def: &ToolDef, frame: Frame, scale: f32) -> Ctx {
+        let warp = plan.warp.as_ref().filter(|_| !sees_captured_frame(def));
+        Self::ctx_for_src(src, scale, frame, plan.tool_data.clone(), warp)
+    }
+
+    fn geometry_steps<'r>(
+        res: &Resolved,
         src: &SourceImage,
-        inst: InstanceId,
         plan: &Plan,
-    ) -> Result<Vec<(Instance, Ctx)>> {
-        let top = index_holding(&rec.stack, inst).ok_or(EngineError::UnknownInstance(inst))?;
+        entries: &'r [StackEntry],
+    ) -> Result<Vec<(&'r Instance, Ctx)>> {
         let mut out = Vec::new();
-        for e in &rec.stack[top + 1..] {
+        for e in entries {
             if let StackEntry::Tool(i) = e
-                && i.enabled
+                && res.changes_geometry(i)?
             {
-                let def = self.def(i)?;
-                if def.is_geometry() && !i.is_identity(&def) {
-                    let ctx = Self::ctx_for_src(
-                        src,
-                        1.0,
-                        plan.frames[&i.id],
-                        plan.tool_data.clone(),
-                        plan.warp.as_ref(),
-                    );
-                    out.push((i.clone(), ctx));
-                }
+                let ctx = Self::plan_ctx(src, plan, res.def(i)?, plan.frames[&i.id()], 1.0);
+                out.push((i, ctx));
             }
         }
         Ok(out)
     }
 
-    fn forward(&self, i: &Instance, ctx: &Ctx, p: Pt) -> Result<Pt> {
-        let cb = &self.def(i)?.callbacks;
+    fn geometry_after<'r>(
+        res: &Resolved<'r>,
+        src: &SourceImage,
+        inst: InstanceId,
+        plan: &Plan,
+    ) -> Result<Vec<(&'r Instance, Ctx)>> {
+        let stack = &res.record().stack;
+        let top = index_holding(stack, inst).ok_or(EngineError::UnknownInstance(inst))?;
+        Self::geometry_steps(res, src, plan, &stack[top + 1..])
+    }
+
+    fn forward(res: &Resolved, i: &Instance, ctx: &Ctx, p: Pt) -> Result<Pt> {
+        let cb = &res.def(i)?.callbacks;
         Ok(match (&cb.forward, &cb.inverse) {
             (Some(f), _) => f(&i.params, ctx, p),
             (None, Some(inv)) => solve_inverse(&|q| inv(&i.params, ctx, q), p),
@@ -2628,26 +2559,21 @@ impl Engine {
     }
 
     pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
-        let def = self.def(i)?;
+        let def = res.def(i)?;
         let Some(hf) = &def.callbacks.handles else {
             return Ok(vec![]);
         };
         let src = self.source(rec)?;
-        let plan = self.plan_for(rec, &src, 1.0, self.tool_data())?;
+        let plan = self.plan_for(&res, &src, 1.0, self.tool_data())?;
         let frame = plan.frames.get(&inst).copied().unwrap_or(plan.final_frame);
-        let after = self.geometry_after(rec, &src, inst, &plan)?;
+        let after = Self::geometry_after(&res, &src, inst, &plan)?;
         let mut out = Vec::new();
-        let warp = plan.warp.as_ref().filter(|_| !sees_captured_frame(&def));
-        for h in hf(
-            &i.params,
-            &Self::ctx_for_src(&src, 1.0, frame, plan.tool_data.clone(), warp),
-        ) {
+        for h in hf(&i.params, &Self::plan_ctx(&src, &plan, def, frame, 1.0)) {
             let mut at = h.at;
             for (g, ctx) in &after {
-                at = self.forward(g, ctx, at)?;
+                at = Self::forward(&res, g, ctx, at)?;
             }
             out.push(ScreenHandle {
                 id: h.id,
@@ -2659,14 +2585,13 @@ impl Engine {
     }
 
     pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let src = self.source(rec)?;
-        let plan = self.plan_for(rec, &src, 1.0, self.tool_data())?;
-        let after = self.geometry_after(rec, &src, inst, &plan)?;
+        let plan = self.plan_for(&res, &src, 1.0, self.tool_data())?;
+        let after = Self::geometry_after(&res, &src, inst, &plan)?;
         let mut p = pos;
         for (g, ctx) in after.iter().rev() {
-            if let Some(inv) = &self.def(g)?.callbacks.inverse {
+            if let Some(inv) = &res.def(g)?.callbacks.inverse {
                 p = inv(&g.params, ctx, p);
             }
         }
@@ -2674,45 +2599,53 @@ impl Engine {
     }
 
     pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
-        let (from, to) = (self.runnable(from), self.runnable(to));
-        let (from, to) = (&*from, &*to);
         if from.source != to.source {
             return Ok(None);
         }
-        let src = self.source(to)?;
-        if self.lens_warp(from, &src) != self.lens_warp(to, &src) {
+        let (from, to) = (self.resolve(from), self.resolve(to));
+        let src = self.source(to.record())?;
+        let data = self.tool_data();
+        let (from_plan, to_plan) = (
+            self.plan_for(&from, &src, 1.0, data.clone())?,
+            self.plan_for(&to, &src, 1.0, data)?,
+        );
+        if from_plan.warp != to_plan.warp {
             return Ok(None);
         }
-        let (from_chain, from_frame) = self.geometry_chain(from, &src)?;
-        let (to_chain, to_frame) = self.geometry_chain(to, &src)?;
+        let from_chain = Self::geometry_steps(&from, &src, &from_plan, &from.record().stack)?;
+        let to_chain = Self::geometry_steps(&to, &src, &to_plan, &to.record().stack)?;
         let shared_prefix_len = from_chain
             .iter()
             .zip(&to_chain)
             .take_while(|((a, ac), (b, bc))| {
-                a.id == b.id && a.params == b.params && ac.frame == bc.frame
+                a.id() == b.id() && a.params == b.params && ac.frame == bc.frame
             })
             .count();
-        let steps_above_shared_prefix = |chain: Vec<(Instance, Ctx)>| {
+        let steps_above_shared_prefix = |res: &Resolved, chain: Vec<(&Instance, Ctx)>| {
             chain
                 .into_iter()
                 .skip(shared_prefix_len)
                 .map(|(i, ctx)| {
-                    let cb = &self.def(&i)?.callbacks;
+                    let cb = &res.def(i)?.callbacks;
                     let Some(inverse) = cb.inverse.clone() else {
                         return Ok(None);
                     };
                     Ok(Some(MapStep {
                         inverse,
                         forward: cb.forward.clone(),
-                        params: i.params,
+                        params: i.params.clone(),
                         ctx,
                     }))
                 })
                 .collect::<Result<Option<Vec<_>>>>()
         };
-        let (Some(undo), Some(redo)) = (steps_above_shared_prefix(to_chain)?, steps_above_shared_prefix(from_chain)?) else {
+        let (Some(undo), Some(redo)) = (
+            steps_above_shared_prefix(&to, to_chain)?,
+            steps_above_shared_prefix(&from, from_chain)?,
+        ) else {
             return Ok(None);
         };
+        let (from_frame, to_frame) = (from_plan.final_frame, to_plan.final_frame);
         if undo.is_empty() && redo.is_empty() && from_frame.pt != to_frame.pt {
             return Ok(None);
         }
@@ -2724,46 +2657,12 @@ impl Engine {
         }))
     }
 
-    fn geometry_chain(
-        &self,
-        rec: &EditRecord,
-        src: &SourceImage,
-    ) -> Result<(Vec<(Instance, Ctx)>, Frame)> {
-        let data = self.tool_data();
-        let warp = self.lens_warp(rec, src);
-        let mut frame = source_frame(src.size);
-        let mut chain = Vec::new();
-        for e in &rec.stack {
-            let StackEntry::Tool(i) = e else { continue };
-            let def = self.def(i)?;
-            if !i.enabled || !def.is_geometry() || i.is_identity(&def) {
-                continue;
-            }
-            let ctx = Self::ctx_for_src(src, 1.0, frame, data.clone(), warp.as_ref());
-            if def.changes_frame() {
-                let bounds = def.callbacks.bounds.as_ref().ok_or_else(|| {
-                    EngineError::Other(format!(
-                        "`{}` changes the frame but has no bounds callback",
-                        def.id
-                    ))
-                })?;
-                let r = bounds(&i.params, &ctx, frame.rect());
-                frame = Frame {
-                    pt: [r.width().max(1e-4), r.height().max(1e-4)],
-                };
-            }
-            chain.push((i.clone(), ctx));
-        }
-        Ok((chain, frame))
-    }
-
     pub fn frame_probe_value(
         &self,
         rec: &EditRecord,
         inst: InstanceId,
     ) -> Result<Option<Arc<ProbeValue>>> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let full = self.source(rec)?;
         let binned = self
             .binned_sources
@@ -2773,27 +2672,20 @@ impl Engine {
             .cloned()
             .flatten();
         let tool_data = self.tool_data();
-        let no_frames = HashMap::new();
         for src in [Some(full), binned].into_iter().flatten() {
-            let mut probes = HashMap::new();
+            let mut plan = self.plan_for(&res, &src, 1.0, tool_data.clone())?;
             let mut walk = ProbeWalk {
                 mode: ProbeMode::Lookup(inst),
-                frames: &no_frames,
-                probes: &mut probes,
-                probe_scale: 1.0,
+                frames: &plan.frames,
+                probes: &mut plan.probes,
+                probe_scale: probe_scale_for(&src),
                 tool_data: tool_data.clone(),
+                warp: plan.warp.clone(),
             };
-            self.collect_raw_probes(rec, &src, &mut walk)?;
+            self.collect_raw_probes(&res, &src, &mut walk)?;
             let mut prefix = Vec::new();
-            self.collect_probes(
-                rec,
-                &src,
-                &rec.stack,
-                &mut prefix,
-                Some(Stop::After(inst)),
-                &mut walk,
-            )?;
-            if let Some(p) = probes.remove(&inst) {
+            self.collect_probes(&res, &src, &rec.stack, &mut prefix, Some(Stop::After(inst)), &mut walk)?;
+            if let Some(p) = plan.probes.remove(&inst) {
                 return Ok(Some(p.value));
             }
         }
@@ -2801,114 +2693,17 @@ impl Engine {
     }
 
     pub fn tool_ctx(&self, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
-        let rec = self.runnable(rec);
-        let rec = &*rec;
+        let res = self.resolve(rec);
         let src = self.source(rec)?;
-        let data = self.tool_data();
-        let frame = self
-            .frame_at(rec, &src, inst, 1.0, &data)?
+        let plan = self.plan_for(&res, &src, 1.0, self.tool_data())?;
+        let i = rec.find(inst);
+        let frame = (plan.frames.get(&inst).copied())
+            .filter(|_| i.is_some() || rec.find_mask_stack(inst).is_some())
             .ok_or(EngineError::UnknownInstance(inst))?;
-        let captured = rec
-            .find(inst)
-            .and_then(|i| self.def(i).ok())
-            .is_some_and(|d| sees_captured_frame(&d));
-        let warp = (!captured).then(|| self.lens_warp(rec, &src)).flatten();
-        Ok(Self::ctx_for_src(&src, 1.0, frame, data, warp.as_ref()))
-    }
-
-    fn frame_at(
-        &self,
-        rec: &EditRecord,
-        src: &SourceImage,
-        inst: InstanceId,
-        scale: f32,
-        tool_data: &ToolData,
-    ) -> Result<Option<Frame>> {
-        #[allow(clippy::too_many_arguments)]
-        fn walk(
-            eng: &Engine,
-            src: &SourceImage,
-            entries: &[StackEntry],
-            mut frame: Frame,
-            scale: f32,
-            tool_data: &ToolData,
-            warp: Option<&Arc<LensWarp>>,
-            inst: InstanceId,
-            found: &mut Option<Frame>,
-        ) -> Result<Frame> {
-            for e in entries {
-                match e {
-                    StackEntry::Tool(i) => {
-                        if i.id == inst {
-                            *found = Some(frame);
-                        }
-                        let def = eng.def(i)?;
-                        if i.enabled && def.changes_frame() && !i.is_identity(&def) {
-                            let bounds = def.callbacks.bounds.as_ref().ok_or_else(|| {
-                                EngineError::Other(format!(
-                                    "`{}` changes the frame but has no bounds callback",
-                                    def.id
-                                ))
-                            })?;
-                            let ctx =
-                                Engine::ctx_for_src(src, scale, frame, tool_data.clone(), warp);
-                            let r = bounds(&i.params, &ctx, frame.rect());
-                            frame = Frame {
-                                pt: [r.width().max(1e-4), r.height().max(1e-4)],
-                            };
-                        }
-                    }
-                    StackEntry::Masked(ms) => {
-                        if ms.id == inst {
-                            *found = Some(frame);
-                        }
-                        for l in &ms.mask.layers {
-                            if l.source.id == inst {
-                                *found = Some(frame);
-                            }
-                        }
-                        for m in &ms.mask.modifiers {
-                            if m.id == inst {
-                                *found = Some(frame);
-                            }
-                        }
-                        walk(
-                            eng,
-                            src,
-                            &ms.entries,
-                            frame,
-                            scale,
-                            tool_data,
-                            warp,
-                            inst,
-                            found,
-                        )?;
-                    }
-                }
-            }
-            Ok(frame)
-        }
-
-        let start = source_frame(src.size);
-        if let Some(raw) = &rec.raw
-            && (raw.demosaic.id == inst || raw.tools.iter().any(|t| t.id == inst))
-        {
-            return Ok(Some(start));
-        }
-        let mut found = None;
-        let warp = self.lens_warp(rec, src);
-        walk(
-            self,
-            src,
-            &rec.stack,
-            start,
-            scale,
-            tool_data,
-            warp.as_ref(),
-            inst,
-            &mut found,
-        )?;
-        Ok(found)
+        Ok(match i {
+            Some(i) => Self::plan_ctx(&src, &plan, res.def(i)?, frame, 1.0),
+            None => Self::ctx_for_src(&src, 1.0, frame, plan.tool_data.clone(), plan.warp.as_ref()),
+        })
     }
 
     pub fn set_param(
@@ -2919,7 +2714,7 @@ impl Engine {
         value: ParamValue,
     ) -> Result<()> {
         let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
-        let def = self.def(inst)?;
+        let def = self.resolve(rec).def(inst)?.clone();
         let ctx = match def.callbacks.on_change {
             Some(_) => Some(self.tool_ctx(rec, id)?),
             None => None,
@@ -3278,13 +3073,14 @@ mod tests {
         let inst_id = inst.id;
         rec.stack.push(StackEntry::Tool(inst));
         let src = eng.source(&rec).unwrap();
+        let res = eng.resolve(&rec);
 
         eng.set_tool_data(0.25f32);
         let mut stale_proxy = eng
-            .executor_with(&rec, src.clone(), RenderRequest::full(0.5), None, true)
+            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, true)
             .unwrap();
         let mut stale_direct = eng
-            .executor_with(&rec, src.clone(), RenderRequest::full(1.0), None, true)
+            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, true)
             .unwrap();
         let g1 = stale_direct.plan.tool_data.generation();
         let reqs_g1 = stale_direct
@@ -3313,10 +3109,10 @@ mod tests {
         );
 
         let fresh_direct = eng
-            .executor_with(&rec, src.clone(), RenderRequest::full(1.0), None, true)
+            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, true)
             .unwrap();
         let fresh_proxy = eng
-            .executor_with(&rec, src.clone(), RenderRequest::full(0.5), None, true)
+            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, true)
             .unwrap();
         assert_ne!(
             base_key_g1,
@@ -3329,8 +3125,8 @@ mod tests {
             "proxy_key must include tool_data generation"
         );
         assert_ne!(
-            Engine::probe_input_key(&src, &rec, &[], g1),
-            Engine::probe_input_key(&src, &rec, &[], g2),
+            Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), 0, g1),
+            Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), 0, g2),
             "probe_input_key must include tool_data generation"
         );
         drop(fresh_direct);
