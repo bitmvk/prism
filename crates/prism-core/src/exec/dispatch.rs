@@ -301,6 +301,12 @@ impl<'a> Exec<'a> {
                 true => self.texture(size, format, &pass.name),
                 false => self.zeroed_texture(size, format, &pass.name),
             };
+            #[cfg(feature = "test-util")]
+            if let (crate::tool::PassForm::Raw(crate::tool::PassWrites::EveryTexel), Some(marker)) =
+                (pass.form, self.eng.every_texel_output_marker())
+            {
+                self.work.fill_with(&out, marker);
+            }
             {
                 let mut g2: Vec<Res> = Vec::new();
                 for r in &pass.reads {

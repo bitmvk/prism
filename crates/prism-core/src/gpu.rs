@@ -1212,6 +1212,31 @@ impl<'a> Recording<'a> {
         self.passed();
     }
 
+    #[cfg(feature = "test-util")]
+    pub(crate) fn fill_with(&mut self, img: &Img, marker: f32) {
+        let extent = img.tex.size();
+        let texels = (extent.width * extent.height) as usize;
+        let (texel, channels) = match img.tex.format() {
+            wgpu::TextureFormat::R32Float => (marker.to_le_bytes().to_vec(), 1),
+            wgpu::TextureFormat::Rgba32Float => (marker.to_le_bytes().to_vec(), 4),
+            wgpu::TextureFormat::Rgba16Float => (half::f16::from_f32(marker).to_le_bytes().to_vec(), 4),
+            other => panic!("a marker fills float textures, not {other:?}"),
+        };
+        let texel_bytes = (texel.len() * channels) as u32;
+        let source = Img::new(self.gpu, img.size, img.tex.format(), "marker");
+        self.gpu.queue.write_texture(
+            source.tex.as_image_copy(),
+            &texel.repeat(channels * texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texel_bytes * extent.width),
+                rows_per_image: None,
+            },
+            extent,
+        );
+        self.copy(&source, img, [0, 0]);
+    }
+
     pub(crate) fn submit(&mut self) {
         if let Some(enc) = self.encoder.take() {
             self.ring.write_out(self.gpu);

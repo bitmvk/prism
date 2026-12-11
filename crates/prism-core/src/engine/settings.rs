@@ -119,6 +119,16 @@ impl Engine {
     }
 
     #[cfg(feature = "test-util")]
+    pub fn fill_every_texel_raw_outputs_with(&self, marker: f32) {
+        *self.every_texel_output_marker.lock().unwrap() = Some(marker);
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn every_texel_output_marker(&self) -> Option<f32> {
+        *self.every_texel_output_marker.lock().unwrap()
+    }
+
+    #[cfg(feature = "test-util")]
     pub fn set_loop_budget(&self, on: bool) {
         self.pipelines.set_loop_budget(on);
     }

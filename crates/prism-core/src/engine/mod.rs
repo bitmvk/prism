@@ -238,6 +238,8 @@ pub struct Engine {
     gpu_skips: Leaf<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
     #[cfg(feature = "test-util")]
     inject_gpu_error: AtomicBool,
+    #[cfg(feature = "test-util")]
+    every_texel_output_marker: std::sync::Mutex<Option<f32>>,
 }
 
 pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
@@ -319,6 +321,8 @@ impl Engine {
             gpu_skips: Leaf::default(),
             #[cfg(feature = "test-util")]
             inject_gpu_error: AtomicBool::new(false),
+            #[cfg(feature = "test-util")]
+            every_texel_output_marker: std::sync::Mutex::new(None),
         }
     }
 

@@ -159,33 +159,80 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
 fn stress(on: bool) -> (prism_core::render::Pixels<prism_core::render::EncodedIn>, Vec<f32>) {
     let eng = engine();
     eng.set_loop_budget(on);
-    let mut rec = pattern_record(&eng, "stress");
-    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.3f32));
-    push(&eng, &mut rec, "builtin.presence", |p| {
+    stressed(&eng)
+}
+
+fn stressed(eng: &Engine) -> (prism_core::render::Pixels<prism_core::render::EncodedIn>, Vec<f32>) {
+    let mut rec = pattern_record(eng, "stress");
+    push(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.3f32));
+    push(eng, &mut rec, "builtin.presence", |p| {
         set_field(p, "presence", "texture", 100.0f32);
         set_field(p, "presence", "clarity", 100.0f32);
         set_field(p, "presence", "dehaze", 100.0f32);
     });
-    push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 50.0f32));
-    push(&eng, &mut rec, "builtin.sharpen", |p| {
+    push(eng, &mut rec, "builtin.grain", |p| p.set("amount", 50.0f32));
+    push(eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 300.0f32);
         p.set("radius", 3.0f32);
     });
-    push(&eng, &mut rec, "builtin.geometry", |p| {
+    push(eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "rotate", 7.0f32)
     });
-    subject_mask(&eng, &mut rec, "builtin.mask.subject", |p| p.set("feather", 50.0f32));
-    let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| p.set("radius", 200.0f32));
+    subject_mask(eng, &mut rec, "builtin.mask.subject", |p| p.set("feather", 50.0f32));
+    let feather = inst(eng, &mut rec, "builtin.mask.feather", |p| p.set("radius", 200.0f32));
     let Some(StackEntry::Masked(ms)) = rec.stack.last_mut() else {
         unreachable!()
     };
     ms.mask.modifiers.push(feather);
     let ms_id: InstanceId = ms.id();
-    let img = render(&eng, &rec);
+    let img = render(eng, &rec);
     let ((_, mask), _) = eng
         .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
         .unwrap();
     (img, mask)
+}
+
+fn claims_every_texel(def: &&ToolDef) -> bool {
+    let passes = match &def.kind {
+        ToolKind::Filter(g) => &g.passes,
+        ToolKind::Demosaic(d) => &d.graph.passes,
+        _ => return false,
+    };
+    passes.iter().any(|p| p.form == PassForm::Raw(PassWrites::EveryTexel))
+}
+
+const EVERY_TEXEL_CLAIMANTS_RENDERED: [&str; 4] =
+    ["builtin.demosaic.mhc", "builtin.mask.feather", "builtin.mask.subject", "builtin.presence"];
+
+fn mhc_mosaic(eng: &Engine) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
+    let cfa = Cfa::bayer("RGGB");
+    let data = (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .map(|(x, y)| [x as f32 / W as f32, y as f32 / H as f32, 0.3][cfa.color_at(x, y) as usize])
+        .collect();
+    let mut rec = add_photo(eng, mosaic_texels_source("mhc-marker", Size::new(W, H), cfa, data));
+    eng.set_demosaic(&mut rec, &ToolId::new("builtin.demosaic.mhc")).unwrap();
+    render(eng, &rec)
+}
+
+#[test]
+fn builtin_raw_passes_claiming_every_texel_leave_no_marker_behind() {
+    let mut claimants: Vec<String> = registry().tools().filter(claims_every_texel).map(|d| d.id.0.clone()).collect();
+    claimants.sort();
+    assert_eq!(claimants, EVERY_TEXEL_CLAIMANTS_RENDERED, "every claimant is rendered below");
+    let filled_with = |marker: f32| {
+        let eng = engine();
+        eng.fill_every_texel_raw_outputs_with(marker);
+        (stressed(&eng), mhc_mosaic(&eng))
+    };
+    let ((img, mask), mosaic) = filled_with(0.0);
+    for marker in [1000.0, -1000.0] {
+        let ((img_m, mask_m), mosaic_m) = filled_with(marker);
+        assert!(max_diff(&img, &img_m) <= FLOAT_TOL, "marker {marker} reached the image");
+        assert!(max_diff(&mosaic, &mosaic_m) <= FLOAT_TOL, "marker {marker} reached the demosaiced photo");
+        let mask_diff = mask.iter().zip(&mask_m).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(mask_diff <= FLOAT_TOL, "marker {marker} reached the mask: {mask_diff}");
+    }
 }
 
 #[test]
