@@ -653,7 +653,7 @@ pub type Baked = Recorded<Result<Vec<(String, Blob)>, String>>;
 pub type BakeFn = Arc<dyn Fn(BakeCtx) -> BoxFuture<Baked> + Send + Sync>;
 pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Recorded<u32>> + Send + Sync>;
 pub type ReachFn = Arc<dyn Fn(&Params, &Ctx, &str) -> HookResult<Length> + Send + Sync>;
-pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> HookResult<Pt> + Send + Sync>;
+pub type MapFn = Arc<dyn Fn(&Params, &Ctx, &[Pt]) -> HookResult<Vec<Pt>> + Send + Sync>;
 pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> HookResult<Rect> + Send + Sync>;
 pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Vec<Handle>> + Send + Sync>;
 pub type DragFn = Arc<dyn Fn(&Params, &Ctx, &str, Pt) -> HookResult<ParamWrites> + Send + Sync>;
@@ -788,6 +788,10 @@ impl<T> HookOutcome<T> {
                 Err(error) => HookOutcome::Failed(HookFailure::of(hook, error)),
             },
         }
+    }
+
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> HookOutcome<U> {
+        self.and_then(|v| Ok(f(v)))
     }
 
     pub fn and_then<U>(self, f: impl FnOnce(T) -> Result<U, HookFailure>) -> HookOutcome<U> {
@@ -926,11 +930,15 @@ impl Callbacks {
     }
 
     pub fn inverse(&self, p: &Params, ctx: &Ctx, at: Pt) -> HookOutcome<Pt> {
-        HookOutcome::of(Hook::Inverse, &self.inverse, |f| f(p, ctx, at))
+        self.inverse_each(p, ctx, &[at]).map(the_only_point)
+    }
+
+    pub fn inverse_each(&self, p: &Params, ctx: &Ctx, points: &[Pt]) -> HookOutcome<Vec<Pt>> {
+        HookOutcome::of(Hook::Inverse, &self.inverse, |f| f(p, ctx, points))
     }
 
     pub fn forward(&self, p: &Params, ctx: &Ctx, at: Pt) -> HookOutcome<Pt> {
-        HookOutcome::of(Hook::Forward, &self.forward, |f| f(p, ctx, at))
+        HookOutcome::of(Hook::Forward, &self.forward, |f| f(p, ctx, &[at])).map(the_only_point)
     }
 
     pub fn bounds(&self, p: &Params, ctx: &Ctx, frame: Rect) -> HookOutcome<Rect> {
@@ -1000,6 +1008,11 @@ impl FrameProbe {
     pub fn compute(&self, p: &Params, pc: &ProbeCtx) -> Recorded<Result<ProbeValue, HookFailure>> {
         (self.compute)(p, pc).map(|r| r.map_err(|error| HookFailure::of(Hook::Probe, error)))
     }
+}
+
+fn the_only_point(mapped: Vec<Pt>) -> Pt {
+    let [only]: [Pt; 1] = mapped.try_into().expect("a map hook returns one point per point it was given");
+    only
 }
 
 impl std::fmt::Debug for Callbacks {

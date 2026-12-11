@@ -1259,6 +1259,27 @@ fn timings() {
         per_call(20_000, || { std::hint::black_box(rust::geometry_forward(&p, &c, at)); }),
         per_call(20_000, || { std::hint::black_box(forward(&p, &c, at)); }),
     );
+    let region_samples: Vec<Pt> = (0..36).map(|k| Pt::new(0.1 + 0.02 * k as f32, 0.2 + 0.01 * k as f32)).collect();
+    let mut other = p.clone();
+    set_field(&mut other, "geometry", "vertical", 21.0f32);
+    let alternating = [&p, &other];
+    let mut call = 0usize;
+    let mut next_params = || {
+        call += 1;
+        alternating[call % 2]
+    };
+    show(
+        "geometry inverse, 36 region samples, params changing every call",
+        per_call(2_000, || {
+            let q = next_params();
+            for &at in &region_samples {
+                std::hint::black_box(rust::geometry_inverse(q, &c, at));
+            }
+        }),
+        per_call(2_000, || {
+            std::hint::black_box(ok(cb.inverse_each(next_params(), &c, &region_samples)));
+        }),
+    );
     let mut i = 0u32;
     let (mut q, mut r) = (p.clone(), p.clone());
     let t_rust = per_call(20_000, || {

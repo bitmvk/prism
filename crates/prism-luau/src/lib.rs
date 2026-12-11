@@ -13,8 +13,8 @@ use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
-    BakeCtx, Baked, Blob, Ctx, FrameProbe, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx, Recorded,
-    ToolDef,
+    BakeCtx, Baked, Blob, Ctx, FrameProbe, Handle, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx,
+    ProbeValue, Recorded, ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -349,10 +349,12 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 Ok(Recorded { value, reads: log.reads() })
             })),
             Hook::Inverse | Hook::Forward => {
-                let map: prism_core::tool::MapFn = Arc::new(move |p, ctx, pt| {
+                let map: prism_core::tool::MapFn = Arc::new(move |p, ctx, points| {
                     s.call(hook, |a, f| {
-                        let args = (a.read_only_params(p)?, a.ctx(ctx)?, pt_to_lua(pt));
-                        conv(pt_from_lua(&f.call::<Value>(args)?, hook.name()))
+                        let point_map = a.point_map(hook, f, p, ctx)?;
+                        (points.iter())
+                            .map(|&pt| conv(pt_from_lua(&point_map.call::<Value>(pt_to_lua(pt))?, hook.name())))
+                            .collect()
                     })
                 });
                 if hook == Hook::Inverse {
@@ -369,8 +371,18 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             })),
             Hook::Handles => cb.set_handles(Arc::new(move |p, ctx| {
                 s.call(hook, |a, f| {
-                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
-                    conv(values::handles_from_lua(&r))
+                    let args = (a.read_only_params(p)?, a.ctx(ctx)?);
+                    let seen = a.cache.inputs;
+                    if let Some((at, outcome)) = &a.cache.handles
+                        && *at == seen
+                    {
+                        return outcome.clone();
+                    }
+                    let outcome = f.call::<Value>(args).and_then(|r| conv(values::handles_from_lua(&r)));
+                    if explained_by_its_inputs(&outcome) {
+                        a.cache.handles = Some((seen, outcome.clone()));
+                    }
+                    outcome
                 })
             })),
             Hook::Drag => cb.set_drag(Arc::new(move |p, ctx, id, at| {
@@ -460,15 +472,27 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             Hook::ProbeNeeded => {}
             Hook::Status => cb.set_status(Arc::new(move |p, ctx, probe| {
                 s.call(hook, |a, f| {
-                    let probe = match probe {
+                    let args = (a.read_only_params(p)?, a.ctx(ctx)?);
+                    let seen = a.cache.inputs;
+                    if let Some((at, at_probe, outcome)) = &a.cache.status
+                        && *at == seen
+                        && at_probe.as_ref() == probe
+                    {
+                        return outcome.clone();
+                    }
+                    let probe_value = match probe {
                         Some(v) => values::probe_stat_to_lua(a.lua, v)?,
                         None => Value::Nil,
                     };
-                    match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, probe))? {
+                    let outcome = f.call::<Value>((args.0, args.1, probe_value)).and_then(|r| match r {
                         Value::Nil => Ok(None),
                         Value::String(t) => Ok(Some(t.to_str()?.to_string())),
                         v => conv(Err(format!("status: expected a string or nil, got {}", values::type_of(&v)))),
+                    });
+                    if explained_by_its_inputs(&outcome) {
+                        a.cache.status = Some((seen, probe.cloned(), outcome.clone()));
                     }
+                    outcome
                 })
             })),
             Hook::Pick => cb.set_pick(Arc::new(move |p, ctx, xyz, raw| {
@@ -493,6 +517,10 @@ fn round_to_nearest_f32(x: f64) -> f64 {
 
 fn return_images_to_budget(lua: &Lua) {
     let _ = lua.gc_collect();
+}
+
+fn explained_by_its_inputs<T>(outcome: &mlua::Result<T>) -> bool {
+    outcome.as_ref().err().is_none_or(|e| fault_of(e).explained_by_its_inputs())
 }
 
 fn conv<T>(r: Conv<T>) -> mlua::Result<T> {
@@ -690,6 +718,19 @@ impl Drop for VmLease<'_> {
 struct Cache {
     params: Option<(BTreeMap<String, ParamValue>, Table)>,
     ctx: Option<(CtxKey, Value)>,
+    inputs: InputsSeen,
+    point_maps: HashMap<Hook, (InputsSeen, Function)>,
+    handles: Option<(InputsSeen, mlua::Result<Vec<Handle>>)>,
+    status: Option<(InputsSeen, Option<ProbeValue>, mlua::Result<Option<String>>)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct InputsSeen(u64);
+
+impl InputsSeen {
+    fn changed(&mut self) {
+        self.0 += 1;
+    }
 }
 
 struct CtxKey {
@@ -754,8 +795,14 @@ impl Args<'_> {
 
     fn read_only(&mut self, entries: values::Entries) -> mlua::Result<Table> {
         let r = match &mut self.cache.params {
-            Some((old, t)) => values::update_params(self.lua, self.specs, old, t, entries).map(|_| t.clone()),
+            Some((old, t)) => values::update_params(self.lua, self.specs, old, t, entries).map(|table| {
+                if table == values::ParamsTable::Updated {
+                    self.cache.inputs.changed();
+                }
+                t.clone()
+            }),
             None => {
+                self.cache.inputs.changed();
                 let entries: Vec<_> = entries.collect();
                 let seen = entries.iter().map(|(k, v)| (k.to_string(), (*v).clone())).collect();
                 values::entries_to_lua(self.lua, self.specs, Box::new(entries.into_iter())).inspect(|t| {
@@ -778,7 +825,25 @@ impl Args<'_> {
         }
         let v = ctx_to_lua(self.lua, ctx, self.lens_profiles)?;
         self.cache.ctx = Some((CtxKey::of(ctx), v.clone()));
+        self.cache.inputs.changed();
         Ok(v)
+    }
+
+    fn point_map(&mut self, hook: Hook, build: &Function, p: &Params, ctx: &Ctx) -> mlua::Result<Function> {
+        let args = (self.read_only_params(p)?, self.ctx(ctx)?);
+        let seen = self.cache.inputs;
+        if let Some((at, built)) = self.cache.point_maps.get(&hook)
+            && *at == seen
+        {
+            return Ok(built.clone());
+        }
+        match build.call::<Value>(args)? {
+            Value::Function(built) => {
+                self.cache.point_maps.insert(hook, (seen, built.clone()));
+                Ok(built)
+            }
+            v => conv(Err(format!("{hook}: expected the function that maps one point, got {}", values::type_of(&v)))),
+        }
     }
 }
 

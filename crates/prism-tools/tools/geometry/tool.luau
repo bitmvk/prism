@@ -840,12 +840,18 @@ local function guided_offsets_solved_or_cleared_when_no_guide_is_shown(q: any, w
 	set(q, writes, "geometry", "guide_rotate", r)
 end
 
-function hooks.inverse(p: Params, ctx: Ctx, pt: vector): vector
-	return inverse_map(map_of(geom(p, ctx), size_of(ctx.frame_pt)), pt)
+function hooks.inverse(p: Params, ctx: Ctx): (vector) -> vector
+	local m = map_of(geom(p, ctx), size_of(ctx.frame_pt))
+	return function(pt: vector): vector
+		return inverse_map(m, pt)
+	end
 end
 
-function hooks.forward(p: Params, ctx: Ctx, pt: vector): vector
-	return forward_map(map_of(geom(p, ctx), size_of(ctx.frame_pt)), pt)
+function hooks.forward(p: Params, ctx: Ctx): (vector) -> vector
+	local m = map_of(geom(p, ctx), size_of(ctx.frame_pt))
+	return function(pt: vector): vector
+		return forward_map(m, pt)
+	end
 end
 
 function hooks.bounds(p: Params, ctx: Ctx, frame: Rect): Rect

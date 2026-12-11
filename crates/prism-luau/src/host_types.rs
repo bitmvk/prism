@@ -164,7 +164,7 @@ const ALIASES: [(&str, &str); 3] = [("Matrix", "{ { number } }"), ("Writes", "{ 
 fn hook_type(hook: Hook) -> &'static str {
     match hook {
         Hook::Reach => "(P, Ctx, string) -> Length",
-        Hook::Inverse | Hook::Forward => "(P, Ctx, vector) -> vector",
+        Hook::Inverse | Hook::Forward => "(P, Ctx) -> (vector) -> vector",
         Hook::Bounds => "(P, Ctx, Rect) -> Rect",
         Hook::Handles => "(P, Ctx) -> { Handle }",
         Hook::Drag => "(P, Ctx, string, vector) -> Writes?",

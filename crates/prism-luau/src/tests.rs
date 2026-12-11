@@ -426,7 +426,7 @@ fn geometry_handles_and_strokes_convert() {
         "t.geo",
         r#"
         return {
-          inverse = function(p, ctx, pt) return vector.create(pt.x * 2, pt.y + ctx.render_px_per_source_px) end,
+          inverse = function(p, ctx) return function(pt) return vector.create(pt.x * 2, pt.y + ctx.render_px_per_source_px) end end,
           bounds = function(p, ctx, r) return { min = r.min, max = r.max * vector.create(0.5, 1) } end,
           handles = function(p, ctx)
             return {
@@ -484,6 +484,88 @@ fn geometry_handles_and_strokes_convert() {
     assert!(value(cb.identity(&p)));
     assert_eq!(value(cb.bake_size(&p, &ctx())).value, 512);
     assert!(!cb.defines(Hook::Forward) && !cb.defines(Hook::Drag));
+}
+
+#[test]
+fn a_point_map_is_built_once_for_the_params_and_ctx_it_was_built_from() {
+    let def = tool(
+        "t.point_map",
+        r#"
+        local builds = 0
+        return {
+          inverse = function(p, ctx)
+            builds += 1
+            local shift = p.amount
+            return function(pt) return pt + vector.create(shift, 0) end
+          end,
+          reach = function(p, ctx) return { render_px = builds } end,
+        }
+        "#,
+    )
+    .unwrap();
+    let (cb, p) = (&def.callbacks, def.default_params());
+    let builds = || render_px(cb.reach(&p, &ctx(), "p"));
+    let samples = [Pt::new(0.0, 0.0), Pt::new(0.5, 0.25), Pt::new(1.0, 0.75)];
+    let shifted = value(cb.inverse_each(&p, &ctx(), &samples));
+    assert_eq!(shifted.len(), samples.len(), "one point out for every point in");
+    assert_eq!(builds(), 1.0, "a batch builds the map once");
+    let _ = value(cb.inverse(&p, &ctx(), Pt::new(0.1, 0.1)));
+    assert_eq!(builds(), 1.0, "the same params and ctx reuse the built map");
+    let moved = p.clone().with("amount", 0.9f32);
+    assert_eq!(value(cb.inverse(&moved, &ctx(), Pt::new(0.0, 0.0))), Pt::new(0.9, 0.0));
+    assert_eq!(builds(), 2.0, "new params build a new map");
+    let scaled = Ctx::new(0.25, ctx().source_size, ctx().frame);
+    let _ = value(cb.inverse(&moved, &scaled, Pt::new(0.0, 0.0)));
+    assert_eq!(builds(), 3.0, "a new ctx builds a new map");
+}
+
+#[test]
+fn a_map_hook_that_returns_a_point_instead_of_a_point_map_fails() {
+    let def = tool("t.old_map", "return { inverse = function(p, ctx) return vector.zero end }").unwrap();
+    let reason = failure(def.callbacks.inverse(&def.default_params(), &ctx(), Pt::new(0.0, 0.0)));
+    assert!(reason.contains("expected the function that maps one point"), "{reason}");
+}
+
+#[test]
+fn handles_and_status_run_once_for_the_same_inputs_even_when_they_fail() {
+    let def = tool(
+        "t.ui_hooks",
+        r#"
+        local handle_runs, status_runs = 0, 0
+        return {
+          handles = function(p, ctx)
+            handle_runs += 1
+            if p.amount > 0.8 then error("too much") end
+            return {}
+          end,
+          status = function(p, ctx, probe)
+            status_runs += 1
+            return if probe then "probed" else nil
+          end,
+          reach = function(p, ctx) return { render_px = handle_runs * 100 + status_runs } end,
+        }
+        "#,
+    )
+    .unwrap();
+    let cb = &def.callbacks;
+    let p = def.default_params();
+    let runs = |p: &Params| render_px(cb.reach(p, &ctx(), "p"));
+    let _ = value(cb.handles(&p, &ctx()));
+    let _ = value(cb.handles(&p, &ctx()));
+    assert_eq!(runs(&p), 100.0, "the second call reuses the outcome");
+    let failing = p.clone().with("amount", 0.9f32);
+    failure(cb.handles(&failing, &ctx()));
+    failure(cb.handles(&failing, &ctx()));
+    assert_eq!(runs(&failing), 200.0, "a failure its inputs explain is reused too");
+    let _ = value(cb.handles(&p, &ctx()));
+    assert_eq!(runs(&p), 300.0, "inputs that change back run the hook again");
+
+    let probe = prism_core::tool::ProbeValue::default();
+    assert_eq!(value(cb.status(&p, &ctx(), None)), None);
+    assert_eq!(value(cb.status(&p, &ctx(), None)), None);
+    assert_eq!(value(cb.status(&p, &ctx(), Some(&probe))).as_deref(), Some("probed"));
+    assert_eq!(value(cb.status(&p, &ctx(), Some(&probe))).as_deref(), Some("probed"));
+    assert_eq!(runs(&p), 302.0, "status reruns only when its probe changes");
 }
 
 #[test]

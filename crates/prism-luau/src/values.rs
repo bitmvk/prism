@@ -48,10 +48,10 @@ pub(crate) fn update_params(
     old: &mut BTreeMap<String, ParamValue>,
     t: &Table,
     new: Entries,
-) -> mlua::Result<()> {
+) -> mlua::Result<ParamsTable> {
     let new: Vec<_> = new.collect();
     if old.len() == new.len() && new.iter().all(|(k, v)| old.get(*k) == Some(*v)) {
-        return Ok(());
+        return Ok(ParamsTable::Unchanged);
     }
     t.set_readonly(false);
     let gone: Vec<String> = old.keys().filter(|k| !new.iter().any(|(n, _)| n == k)).cloned().collect();
@@ -68,7 +68,13 @@ pub(crate) fn update_params(
         }
     }
     t.set_readonly(true);
-    Ok(())
+    Ok(ParamsTable::Updated)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ParamsTable {
+    Unchanged,
+    Updated,
 }
 
 pub(crate) fn freeze(v: &Value) {

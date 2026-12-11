@@ -457,19 +457,18 @@ mod tests {
     fn geometry_bound_sampling_rejects_a_single_nan_sample() {
         let r = Region::new(0, 0, 100, 100);
         let fout = FrameExtent { pt: [1.0, 1.0] };
-        let nan_at_one_sample = |p: Pt| {
-            Ok(if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 {
-                Pt::new(f32::NAN, 0.0)
-            } else {
-                p
-            })
+        let nan_at_one_sample = |points: &[Pt]| {
+            Ok(points
+                .iter()
+                .map(|&p| if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 { Pt::new(f32::NAN, 0.0) } else { p })
+                .collect())
         };
         assert_eq!(
             mapped_bounds(nan_at_one_sample, r, fout, 100.0, 1e6),
             Ok(None),
             "one NaN sample makes the whole input be read"
         );
-        let b = mapped_bounds(Ok, r, fout, 100.0, 1e6)
+        let b = mapped_bounds(|points: &[Pt]| Ok(points.to_vec()), r, fout, 100.0, 1e6)
             .expect("the identity map does not fail")
             .expect("finite bounds");
         let want = [0.0, 0.0, 100.0, 100.0];

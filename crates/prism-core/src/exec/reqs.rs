@@ -8,39 +8,40 @@ pub(crate) struct Reqs {
 }
 
 pub(super) fn mapped_bounds(
-    inverse: impl Fn(Pt) -> std::result::Result<Pt, HookFailure>,
+    inverse_each: impl Fn(&[Pt]) -> std::result::Result<Vec<Pt>, HookFailure>,
     r: Region,
     fout: FrameExtent,
     k: f32,
     limit: f32,
 ) -> std::result::Result<Option<[f32; 4]>, HookFailure> {
+    let mapped = inverse_each(&region_edge_samples(r, fout, k))?;
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-    const N: i32 = 8;
-    for i in 0..=N {
-        let t = i as f32 / N as f32;
-        let (xs, ys) = (r.x as f32 + t * r.w as f32, r.y as f32 + t * r.h as f32);
-        for (px, py) in [
-            (xs, r.y as f32),
-            (xs, r.y1() as f32),
-            (r.x as f32, ys),
-            (r.x1() as f32, ys),
-        ] {
-            let pos = Pt::new(
-                (px / k).min(fout.pt[0] - 1e-6),
-                (py / k).min(fout.pt[1] - 1e-6),
-            );
-            let q = inverse(pos)?;
-            let (qx, qy) = (q.x * k, q.y * k);
-            if !qx.is_finite() || !qy.is_finite() || qx.abs() > limit || qy.abs() > limit {
-                return Ok(None);
-            }
-            x0 = x0.min(qx);
-            y0 = y0.min(qy);
-            x1 = x1.max(qx);
-            y1 = y1.max(qy);
+    for q in mapped {
+        let (qx, qy) = (q.x * k, q.y * k);
+        if !qx.is_finite() || !qy.is_finite() || qx.abs() > limit || qy.abs() > limit {
+            return Ok(None);
         }
+        x0 = x0.min(qx);
+        y0 = y0.min(qy);
+        x1 = x1.max(qx);
+        y1 = y1.max(qy);
     }
     Ok(Some([x0, y0, x1, y1]))
+}
+
+const EDGE_SEGMENTS_PER_REGION_SIDE: i32 = 8;
+
+fn region_edge_samples(r: Region, fout: FrameExtent, k: f32) -> Vec<Pt> {
+    let n = EDGE_SEGMENTS_PER_REGION_SIDE;
+    let mut samples = Vec::with_capacity(4 * (n as usize + 1));
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let (xs, ys) = (r.x as f32 + t * r.w as f32, r.y as f32 + t * r.h as f32);
+        for (px, py) in [(xs, r.y as f32), (xs, r.y1() as f32), (r.x as f32, ys), (r.x1() as f32, ys)] {
+            samples.push(Pt::new((px / k).min(fout.pt[0] - 1e-6), (py / k).min(fout.pt[1] - 1e-6)));
+        }
+    }
+    samples
 }
 
 pub(crate) fn tool_failed(def: &ToolDef, failure: HookFailure) -> EngineError {
@@ -79,12 +80,12 @@ impl<'a> Exec<'a> {
         let ctx = self.pass.plan.layout.ctx(def, fin, self.pass.scale);
         let k = self.pass.scale.render_px_per_pt(self.pass.long_edge);
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
-        let inverse = |at| match def.callbacks.inverse(&inst.params, &ctx, at) {
-            HookOutcome::Value(q) => Ok(q),
+        let inverse_each = |points: &[Pt]| match def.callbacks.inverse_each(&inst.params, &ctx, points) {
+            HookOutcome::Value(mapped) => Ok(mapped),
             HookOutcome::Failed(failure) => Err(failure),
             HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
         };
-        let mapped = mapped_bounds(inverse, r, fout, k, limit).map_err(|failure| instance_failed(inst, failure))?;
+        let mapped = mapped_bounds(inverse_each, r, fout, k, limit).map_err(|failure| instance_failed(inst, failure))?;
         let Some([x0, y0, x1, y1]) = mapped else {
             return Ok(bound);
         };
