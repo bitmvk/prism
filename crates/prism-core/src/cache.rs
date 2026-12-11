@@ -1,4 +1,4 @@
-use crate::exec::{CachedFrame, LayerRaster, RangeInput};
+use crate::exec::{CachedFramePixels, LayerRaster, RangeInput};
 use crate::gpu::{Img, LutVolume, ScratchPool};
 use crate::io::SourceImage;
 use crate::edit::BlobContent;
@@ -180,7 +180,7 @@ macro_rules! cached {
     };
 }
 
-cached!(FrameKey => CachedFrame, frames, OnlyByLaterRenders);
+cached!(FrameKey => CachedFramePixels, frames, OnlyByLaterRenders);
 cached!(MaskLayerKey => LayerRaster, mask_layers, OnlyByLaterRenders);
 cached!(UploadKey => Img, uploads, OnlyByLaterRenders);
 cached!(RangeInputKey => RangeInput, range_inputs, ByLaterStepsOfTheRender);
@@ -465,7 +465,7 @@ impl Drop for Hold<'_> {
 
 pub(crate) struct Caches {
     total: Leaf<u64>,
-    frames: Leaf<Lru<Key<FrameKey>, CachedFrame>>,
+    frames: Leaf<Lru<Key<FrameKey>, CachedFramePixels>>,
     mask_layers: Leaf<Lru<Key<MaskLayerKey>, LayerRaster>>,
     range_inputs: Leaf<Lru<Key<RangeInputKey>, RangeInput>>,
     range_masks: Leaf<Lru<Key<RangeMaskKey>, Img>>,

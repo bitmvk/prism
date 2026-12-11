@@ -1,5 +1,5 @@
 use crate::io::LensWarp;
-use crate::makernote::Frame;
+use crate::makernote::SensorFrame;
 use rawler::formats::tiff::reader::TiffReader;
 use rawler::formats::tiff::{Entry, GenericTiffReader, IFD, Value};
 use rawler::tags::ExifTag;
@@ -13,7 +13,7 @@ const FUJI_CHROMATIC_ABERRATION_PARAMS: u16 = 0xf00f;
 const FUJI_DISTORTION_LEN: usize = 1 + 2 * FUJI_KNOTS;
 const FUJI_CA_LEN: usize = 2 + 3 * FUJI_KNOTS;
 
-pub(crate) fn lens_warp(bytes: &[u8], frame: &Frame) -> Option<LensWarp> {
+pub(crate) fn lens_warp(bytes: &[u8], frame: &SensorFrame) -> Option<LensWarp> {
     let model = if bytes.starts_with(b"FUJIFILM") {
         fuji(bytes, frame)?
     } else if crate::makernote::is_plain_tiff(bytes) {
@@ -125,7 +125,7 @@ fn sony_knots(entry: &Entry, planes: usize) -> Option<Vec<Vec<f64>>> {
     )
 }
 
-fn fuji(bytes: &[u8], frame: &Frame) -> Option<Model> {
+fn fuji(bytes: &[u8], frame: &SensorFrame) -> Option<Model> {
     let ifd = crate::makernote::fuji_ifd(bytes)?;
     let [cw, ch] = frame.crop.map(|v| v as f64);
     let half_diag = 0.5 * cw.hypot(ch);
@@ -195,8 +195,8 @@ mod tests {
     use super::*;
     use crate::raw::Orient;
 
-    fn frame(w: u32, h: u32) -> Frame {
-        Frame {
+    fn frame(w: u32, h: u32) -> SensorFrame {
+        SensorFrame {
             sensor: [w + 32, h + 24],
             crop_origin: [12, 12],
             crop: [w, h],

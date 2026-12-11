@@ -5,7 +5,7 @@ use crate::edit::{
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
-    CoreRes, EngineConstants, Exec, Switches, ShaderUnitKey, Frame, Frm, Region, Stop,
+    CoreRes, EngineConstants, Exec, Switches, ShaderUnitKey, FrameExtent, FramePixels, Region, Stop,
     Pass, reaches_into, source_frame,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
@@ -200,7 +200,7 @@ pub(crate) struct Spaces<'s> {
 }
 
 pub(crate) struct StoppedFrame {
-    pub(crate) frame: Frame,
+    pub(crate) frame: FrameExtent,
     pub(crate) size: Size,
     pub(crate) data: Vec<[f32; 4]>,
 }
@@ -1075,7 +1075,7 @@ impl Engine {
         self.pipelines.set_loop_budget(on);
     }
 
-    pub(crate) fn out_region(frame: Frame, long: f32, view: ReadView) -> Region {
+    pub(crate) fn out_region(frame: FrameExtent, long: f32, view: ReadView) -> Region {
         match view.region {
             None => {
                 let px = frame.px(long, view.scale);
@@ -1114,18 +1114,18 @@ impl Engine {
         &self,
         ex: &mut Exec,
         out: Region,
-        mut sink: impl FnMut(&mut Recording, &Frm, Region, &Hold) -> Result<()>,
+        mut sink: impl FnMut(&mut Recording, &FramePixels, Region, &Hold) -> Result<()>,
     ) -> Result<RenderStats> {
         for tile in ex.tiles(out)? {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {
                 continue;
             }
-            let frm = ex.run_tile(tile)?;
+            let frame_px = ex.run_tile(tile)?;
             ex.pass.stats.tiles += 1;
             let ctx = ex.ctx;
-            sink(&mut ex.work, &frm, rect, &ctx.hold)?;
-            drop(frm);
+            sink(&mut ex.work, &frame_px, rect, &ctx.hold)?;
+            drop(frame_px);
             ex.submit();
         }
         self.gpu.wait()?;
@@ -1136,7 +1136,7 @@ impl Engine {
         &self,
         work: &mut Recording,
         spaces: Spaces,
-        frm: &Frm,
+        frame_px: &FramePixels,
         rect: Region,
         tile: &wgpu::Texture,
         hold: &Hold,
@@ -1147,7 +1147,7 @@ impl Engine {
             view: &view,
             region: rect,
         };
-        self.encode(work, frm, rect, &into, spaces, hold);
+        self.encode(work, frame_px, rect, &into, spaces, hold);
     }
 
     pub(crate) fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
@@ -1594,9 +1594,9 @@ impl Engine {
         e
     }
 
-    pub(crate) fn encode(&self, work: &mut Recording, frm: &Frm, rect: Region, into: &EncodeTarget, spaces: Spaces, hold: &Hold) {
+    pub(crate) fn encode(&self, work: &mut Recording, frame_px: &FramePixels, rect: Region, into: &EncodeTarget, spaces: Spaces, hold: &Hold) {
         let Spaces { working, output: out } = spaces;
-        let texel = [into.region.x - frm.origin[0], into.region.y - frm.origin[1]];
+        let texel = [into.region.x - frame_px.origin[0], into.region.y - frame_px.origin[1]];
         let abs_origin = into.region.origin();
         let scissor = Region::new(rect.x - into.region.x, rect.y - into.region.y, rect.w, rect.h);
         let m = rgb_matrix(&working.primaries, &out.space.primaries);
@@ -1629,17 +1629,17 @@ impl Engine {
             framebuffer_origin_px: abs_origin,
         };
         let atlas = table.as_ref().unwrap_or(&self.constants.no_rows);
-        self.draw_encoded(work, Encoding::OutputSpace, frm, atlas, &params.bytes(), into, scissor);
+        self.draw_encoded(work, Encoding::OutputSpace, frame_px, atlas, &params.bytes(), into, scissor);
     }
 
-    pub(crate) fn encode_mask_overlay(&self, work: &mut Recording, frm: &Frm, rect: Region, into: &EncodeTarget, overlay: &MaskOverlay) {
+    pub(crate) fn encode_mask_overlay(&self, work: &mut Recording, frame_px: &FramePixels, rect: Region, into: &EncodeTarget, overlay: &MaskOverlay) {
         let scissor = Region::new(rect.x - into.region.x, rect.y - into.region.y, rect.w, rect.h);
         let params = crate::internal::MaskOverlayParams {
-            origin: [into.region.x - frm.origin[0], into.region.y - frm.origin[1]],
+            origin: [into.region.x - frame_px.origin[0], into.region.y - frame_px.origin[1]],
             opacity: overlay.opacity,
             color: overlay.color.map(|c| c as f32 / u8::MAX as f32),
         };
-        self.draw_encoded(work, Encoding::MaskOverlay, frm, &self.constants.no_rows, &params.bytes(), into, scissor);
+        self.draw_encoded(work, Encoding::MaskOverlay, frame_px, &self.constants.no_rows, &params.bytes(), into, scissor);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1647,7 +1647,7 @@ impl Engine {
         &self,
         work: &mut Recording,
         encoding: Encoding,
-        frm: &Frm,
+        frame_px: &FramePixels,
         atlas: &Img,
         params: &[u8],
         into: &EncodeTarget,
@@ -1661,7 +1661,7 @@ impl Engine {
         };
         let g0 = [
             Res::Ring(&k.no_globals, no_globals),
-            Res::Tex(&frm.img),
+            Res::Tex(&frame_px.img),
             Res::Tex(atlas),
             Res::Luts(&k.no_luts),
             Res::Buffer(&k.no_data),

@@ -6,7 +6,7 @@ use rawler::tags::ExifTag;
 use std::io::Cursor;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Frame {
+pub(crate) struct SensorFrame {
     pub sensor: [u32; 2],
     pub crop_origin: [u32; 2],
     pub crop: [u32; 2],
@@ -24,7 +24,7 @@ const FUJI_VIGNETTING_PARAMS: u16 = 0xf010;
 const FUJI_KNOTS: usize = 9;
 const FUJI_VIGNETTING_LEN: usize = 1 + 2 * FUJI_KNOTS;
 
-pub(crate) fn shading(bytes: &[u8], frame: &Frame) -> Option<GainMap> {
+pub(crate) fn shading(bytes: &[u8], frame: &SensorFrame) -> Option<GainMap> {
     let radial = if bytes.starts_with(b"FUJIFILM") {
         fuji_gains(bytes, frame)?
     } else if is_plain_tiff(bytes) {
@@ -56,7 +56,7 @@ impl Radial {
     }
 }
 
-fn radial_map(frame: &Frame, gain: impl Fn(f32) -> f32) -> Option<GainMap> {
+fn radial_map(frame: &SensorFrame, gain: impl Fn(f32) -> f32) -> Option<GainMap> {
     let [cw, ch] = frame.crop;
     if cw < 2 || ch < 2 {
         return None;
@@ -94,7 +94,7 @@ fn radial_map(frame: &Frame, gain: impl Fn(f32) -> f32) -> Option<GainMap> {
     Some(GainMap::single(grid))
 }
 
-fn fuji_gains(bytes: &[u8], frame: &Frame) -> Option<Radial> {
+fn fuji_gains(bytes: &[u8], frame: &SensorFrame) -> Option<Radial> {
     let ifd = fuji_ifd(bytes)?;
     let params = ifd.get_entry(FUJI_VIGNETTING_PARAMS)?;
     let Value::SRational(values) = &params.value else {
@@ -386,8 +386,8 @@ fn be_u32_at(buf: &[u8], at: usize) -> Option<u32> {
 mod tests {
     use super::*;
 
-    fn sony_frame() -> Frame {
-        Frame {
+    fn sony_frame() -> SensorFrame {
+        SensorFrame {
             sensor: [6048, 4024],
             crop_origin: [12, 12],
             crop: [6000, 4000],
@@ -395,8 +395,8 @@ mod tests {
         }
     }
 
-    fn fuji_frame() -> Frame {
-        Frame {
+    fn fuji_frame() -> SensorFrame {
+        SensorFrame {
             sensor: [6384, 4182],
             crop_origin: [6, 13],
             crop: [6240, 4160],
@@ -667,8 +667,8 @@ mod tests {
         assert!(shading(&raf(&fuji_radii(), &dark, 3749.0, true), &fuji_frame()).is_none());
     }
 
-    fn olympus_frame() -> Frame {
-        Frame {
+    fn olympus_frame() -> SensorFrame {
+        SensorFrame {
             sensor: [4640, 3472],
             crop_origin: [8, 8],
             crop: [4608, 3456],
@@ -870,7 +870,7 @@ mod tests {
 
     #[test]
     fn radial_map_follows_the_frame_orientation() {
-        let f = Frame {
+        let f = SensorFrame {
             orientation: Orient::Rotate90,
             ..sony_frame()
         };

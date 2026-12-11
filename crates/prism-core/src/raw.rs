@@ -573,7 +573,7 @@ fn attach_metadata(
         let is_dng =
             dng_ifd.is_some() || decoder.format_hint() == rawler::decoders::FormatHint::DNG;
         let native_mosaic = !is_dng && dev.cfa.is_some();
-        let vendor_frame = native_mosaic.then_some(crate::makernote::Frame {
+        let vendor_frame = native_mosaic.then_some(crate::makernote::SensorFrame {
             sensor: [raw.width as u32, raw.height as u32],
             crop_origin: [dev.x0 as u32, dev.y0 as u32],
             crop: [dev.w as u32, dev.h as u32],

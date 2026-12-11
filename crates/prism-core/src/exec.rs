@@ -44,11 +44,11 @@ const MASK_ONLY_INSIDE_A_MASK: &str = "validation keeps tools that read the mask
 const GEOMETRY_MARGIN: i32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Frame {
+pub(crate) struct FrameExtent {
     pub pt: [f32; 2],
 }
 
-impl Frame {
+impl FrameExtent {
     pub fn px(&self, long_edge: f32, scale: ReadScale) -> Size {
         let f = |v: f32| ((v * long_edge * scale.get()).round() as u32).max(1);
         Size::new(f(self.pt[0]), f(self.pt[1]))
@@ -62,9 +62,9 @@ pub(crate) fn sees_captured_frame(def: &crate::tool::ToolDef) -> bool {
     def.input == crate::tool::InputKind::Mosaic || matches!(def.kind, ToolKind::Demosaic(_))
 }
 
-pub(crate) fn source_frame(size: Size) -> Frame {
+pub(crate) fn source_frame(size: Size) -> FrameExtent {
     let l = size.long_edge() as f32;
-    Frame {
+    FrameExtent {
         pt: [size.w as f32 / l, size.h as f32 / l],
     }
 }
@@ -89,7 +89,7 @@ impl Region {
         Self { x, y, w, h }
     }
     pub(crate) fn covering(view: Rect, long_edge: f32, scale: ReadScale) -> Self {
-        let size = Frame { pt: [view.width(), view.height()] }.px(long_edge, scale);
+        let size = FrameExtent { pt: [view.width(), view.height()] }.px(long_edge, scale);
         let origin = |v: f32| (v * long_edge * scale.get()).round() as i32;
         Self::new(origin(view.min.x), origin(view.min.y), size.w as i32, size.h as i32)
     }
@@ -293,13 +293,13 @@ fn reach_of(stop: Stop, e: &StackEntry) -> Option<Reach<'_>> {
 }
 
 #[derive(Clone)]
-pub(crate) struct Frm {
+pub(crate) struct FramePixels {
     pub img: Img,
-    pub frame: Frame,
+    pub frame: FrameExtent,
     pub origin: [i32; 2],
 }
 
-impl Frm {
+impl FramePixels {
     pub fn region(&self) -> Region {
         Region::new(
             self.origin[0],
@@ -310,7 +310,7 @@ impl Frm {
     }
 }
 
-pub(crate) type CachedFrame = (Img, [f32; 2], [i32; 2]);
+pub(crate) type CachedFramePixels = (Img, [f32; 2], [i32; 2]);
 
 #[derive(Clone)]
 pub(crate) struct LayerRaster {
@@ -321,14 +321,14 @@ pub(crate) struct LayerRaster {
 #[derive(Clone)]
 pub(crate) struct RangeInput {
     pub img: Img,
-    pub frame: Frame,
+    pub frame: FrameExtent,
     pub scale: ReadScale,
     pub key: Key<RangeInputKey>,
 }
 
 pub(crate) enum Flow {
-    Done(Frm),
-    Stopped(Frm),
+    Done(FramePixels),
+    Stopped(FramePixels),
 }
 
 const DAB_CHUNK: usize = 64;
@@ -374,10 +374,10 @@ struct Input<'i> {
 }
 
 impl<'i> Input<'i> {
-    fn of(frm: &'i Frm) -> Self {
+    fn of(frame_px: &'i FramePixels) -> Self {
         Self {
-            img: &frm.img,
-            origin: frm.origin,
+            img: &frame_px.img,
+            origin: frame_px.origin,
         }
     }
 }
@@ -390,7 +390,7 @@ struct Binds<'b> {
 
 #[derive(Clone, Copy)]
 struct Site {
-    frame: Frame,
+    frame: FrameExtent,
     scale: ReadScale,
     region: Region,
     probe: Option<InstanceId>,
@@ -464,7 +464,7 @@ fn mapped_bounds(
     params: &Params,
     ctx: &Ctx,
     r: Region,
-    fout: Frame,
+    fout: FrameExtent,
     k: f32,
     limit: f32,
 ) -> Option<[f32; 4]> {
@@ -795,7 +795,7 @@ impl Pass {
         })
     }
 
-    pub(crate) fn out_frame(&self) -> Frame {
+    pub(crate) fn out_frame(&self) -> FrameExtent {
         let layout = &self.plan.layout;
         match self.stop {
             None | Some(Stop::MaskOf(_)) => layout.final_frame,
@@ -921,15 +921,15 @@ impl<'a> Exec<'a> {
         Engine::out_region(self.pass.out_frame(), self.pass.long_edge, ReadView::whole(self.pass.scale))
     }
 
-    fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &Frm, Region) -> Result<()>) -> Result<()> {
+    fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>) -> Result<()> {
         for tile in self.tiles(out)? {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {
                 continue;
             }
-            let frm = self.run_tile(tile)?;
-            sink(self, &frm, rect)?;
-            drop(frm);
+            let frame_px = self.run_tile(tile)?;
+            sink(self, &frame_px, rect)?;
+            drop(frame_px);
             self.submit();
         }
         Ok(())
@@ -938,9 +938,9 @@ impl<'a> Exec<'a> {
     pub(crate) fn read_whole(&mut self) -> Result<StoppedFrame> {
         let out = self.whole_out();
         let mut stitch = Stitcher::new(out);
-        self.each_tile(out, |ex, frm, rect| {
-            let rgba = rgba_f32(frm.img.format())?;
-            Ok(stitch.place(&mut ex.work, frm.img.texture(), frm.origin, rect, rgba)?)
+        self.each_tile(out, |ex, frame_px, rect| {
+            let rgba = rgba_f32(frame_px.img.format())?;
+            Ok(stitch.place(&mut ex.work, frame_px.img.texture(), frame_px.origin, rect, rgba)?)
         })?;
         self.eng.gpu().wait()?;
         let (size, data) = stitch.finish();
@@ -975,11 +975,11 @@ impl<'a> Exec<'a> {
         self.res.record()
     }
 
-    fn padded_px(&self, f: Frame, scale: ReadScale) -> Region {
+    fn padded_px(&self, f: FrameExtent, scale: ReadScale) -> Region {
         padded(f.px(self.pass.long_edge, scale))
     }
 
-    fn halo(&self, inst: &Instance, frame: Frame, scale: ReadScale, r: Region) -> Result<Region> {
+    fn halo(&self, inst: &Instance, frame: FrameExtent, scale: ReadScale, r: Region) -> Result<Region> {
         if self.res.noop(inst) {
             return Ok(r);
         }
@@ -1064,7 +1064,7 @@ impl<'a> Exec<'a> {
         source.max(analysis.max(1))
     }
 
-    fn mask_back(&self, mask: &Mask, frame: Frame, r: Region) -> Result<Region> {
+    fn mask_back(&self, mask: &Mask, frame: FrameExtent, r: Region) -> Result<Region> {
         let mut need = r;
         let guided = self.range_guided();
         let radius = self.range_radius(self.range_ratio());
@@ -1368,7 +1368,7 @@ impl<'a> Exec<'a> {
         out
     }
 
-    fn site_of(&self, f: &Frm, scale: ReadScale) -> Site {
+    fn site_of(&self, f: &FramePixels, scale: ReadScale) -> Site {
         Site {
             frame: f.frame,
             scale,
@@ -1393,7 +1393,7 @@ impl<'a> Exec<'a> {
     fn run_pixel(
         &mut self,
         tools: &[&Instance],
-        input: &Frm,
+        input: &FramePixels,
         mosaic: bool,
         mask_out: bool,
         scale: ReadScale,
@@ -1447,10 +1447,10 @@ impl<'a> Exec<'a> {
     fn run_geometry(
         &mut self,
         tools: &[&Instance],
-        input: &Frm,
-        out_frame: Frame,
+        input: &FramePixels,
+        out_frame: FrameExtent,
         out_region: Region,
-    ) -> Result<Frm> {
+    ) -> Result<FramePixels> {
         let defs: Vec<(Arc<ToolDef>, &Instance)> = tools
             .iter()
             .map(|i| Ok((self.res.def(i)?.clone(), *i)))
@@ -1481,7 +1481,7 @@ impl<'a> Exec<'a> {
             size,
         );
         self.pass.stats.resamples += 1;
-        Ok(Frm {
+        Ok(FramePixels {
             img: out,
             frame: out_frame,
             origin: out_region.origin(),
@@ -1491,7 +1491,7 @@ impl<'a> Exec<'a> {
     fn run_graph(
         &mut self,
         inst: &Instance,
-        input: &Frm,
+        input: &FramePixels,
         mask: Option<&Img>,
         scale: ReadScale,
     ) -> Result<Img> {
@@ -1567,7 +1567,7 @@ impl<'a> Exec<'a> {
     fn internal<P: InternalParams>(
         &mut self,
         params: P,
-        input: &Frm,
+        input: &FramePixels,
         site: Site,
         outputs: &[Res],
         grid: Size,
@@ -1590,13 +1590,13 @@ impl<'a> Exec<'a> {
         Ok(())
     }
 
-    fn run_filter_tool(&mut self, inst: &Instance, input: &Frm) -> Result<Frm> {
+    fn run_filter_tool(&mut self, inst: &Instance, input: &FramePixels) -> Result<FramePixels> {
         let result = self.run_graph(inst, input, None, self.pass.scale)?;
         if inst.opacity == 1.0
             && inst.blend == crate::edit::Blend::Normal
             && result.format() == crate::wgsl::WORKING
         {
-            return Ok(Frm {
+            return Ok(FramePixels {
                 img: result,
                 ..input.clone()
             });
@@ -1613,7 +1613,7 @@ impl<'a> Exec<'a> {
             &[Res::Tex(&result), Res::Tex(&out)],
             out.size,
         )?;
-        Ok(Frm {
+        Ok(FramePixels {
             img: out,
             ..input.clone()
         })
@@ -1624,7 +1624,7 @@ impl<'a> Exec<'a> {
         ms: &MaskStack,
         inst: &Instance,
         def: &Arc<ToolDef>,
-        input: &Frm,
+        input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
         if let Some(param) = def.dab_param() {
@@ -1661,7 +1661,7 @@ impl<'a> Exec<'a> {
         inst: &Instance,
         def: &Arc<ToolDef>,
         param: &str,
-        input: &Frm,
+        input: &FramePixels,
     ) -> Result<Img> {
         let region = input.region();
         let uniform_bytes = self.pass.plan.uniforms.of(inst).to_vec();
@@ -1748,7 +1748,7 @@ impl<'a> Exec<'a> {
         self.in_sub_pass(pass, |ex| ex.get_or_build_analysis_base())
     }
 
-    fn range_input_parts(&self, ms: &MaskStack) -> (Key<RangeInputKey>, Frame, ReadScale) {
+    fn range_input_parts(&self, ms: &MaskStack) -> (Key<RangeInputKey>, FrameExtent, ReadScale) {
         let canon = self.canonical();
         let scale = self.analysis_scale_for(&canon);
         let frame = self.pass.plan.layout.frame_of(ms.id);
@@ -1767,7 +1767,7 @@ impl<'a> Exec<'a> {
         &mut self,
         ms: &MaskStack,
         key: Key<RangeInputKey>,
-        frame: Frame,
+        frame: FrameExtent,
         scale: ReadScale,
     ) -> Result<RangeInput> {
         if let Some(i) = self.range_inputs.get(&ms.id) {
@@ -1789,7 +1789,7 @@ impl<'a> Exec<'a> {
             let pass = self.sub_pass(canon.clone(), scale, Stop::Before(ms.id), Some((base, scale)))?;
             self.in_sub_pass(pass, |ex| {
                 let out = ex.whole_out();
-                ex.each_tile(out, |ex, frm, rect| ex.stamp_to_proxy(frm, &dst, rect))?;
+                ex.each_tile(out, |ex, frame_px, rect| ex.stamp_to_proxy(frame_px, &dst, rect))?;
                 Ok(ex.eng.gpu().wait()?)
             })?;
             let input = RangeInput {
@@ -1817,12 +1817,12 @@ impl<'a> Exec<'a> {
         let key: Key<RangeMaskKey> = input.key.derive(self.res.instance_key(inst));
         self.submit();
         let pass = self.sub_pass(self.canonical(), input.scale, Stop::Before(ms.id), None)?;
-        let frm = Frm {
+        let frame_px = FramePixels {
             img: input.img.clone(),
             frame: input.frame,
             origin: [0, 0],
         };
-        let mask = self.in_pass(pass, |ex| ex.run_pixel(&[inst], &frm, false, true, input.scale))?;
+        let mask = self.in_pass(pass, |ex| ex.run_pixel(&[inst], &frame_px, false, true, input.scale))?;
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
         if self.pass.switches.caching {
             let bytes = img_bytes(&mask);
@@ -1831,7 +1831,7 @@ impl<'a> Exec<'a> {
         Ok(mask)
     }
 
-    fn range_mask(&mut self, ms: &MaskStack, inst: &Instance, guide: &Frm) -> Result<Img> {
+    fn range_mask(&mut self, ms: &MaskStack, inst: &Instance, guide: &FramePixels) -> Result<Img> {
         let (input_key, frame, scale) = self.range_input_parts(ms);
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
@@ -1853,7 +1853,7 @@ impl<'a> Exec<'a> {
         }
         let ratio = scale.per_nonzero(render);
         let radius = self.range_radius(ratio);
-        let response = Frm {
+        let response = FramePixels {
             img: self.run_pixel(&[inst], guide, false, true, self.pass.scale)?,
             ..guide.clone()
         };
@@ -1861,12 +1861,12 @@ impl<'a> Exec<'a> {
         self.guided_range_mask(guide, &mask, &response, ratio, radius)
     }
 
-    fn sample_range_mask(&mut self, guide: &Frm, mask: &Img, ratio: f32) -> Result<Img> {
+    fn sample_range_mask(&mut self, guide: &FramePixels, mask: &Img, ratio: f32) -> Result<Img> {
         let out = self.texture(guide.img.size,
             wgpu::TextureFormat::R32Float,
             "range mask",
         );
-        let input = Frm {
+        let input = FramePixels {
             img: mask.clone(),
             frame: guide.frame,
             origin: [0, 0],
@@ -1896,9 +1896,9 @@ impl<'a> Exec<'a> {
 
     fn guided_range_mask(
         &mut self,
-        guide: &Frm,
+        guide: &FramePixels,
         mask: &Img,
-        response: &Frm,
+        response: &FramePixels,
         ratio: f32,
         r: i32,
     ) -> Result<Img> {
@@ -1913,7 +1913,7 @@ impl<'a> Exec<'a> {
             &[Res::Tex(mask), Res::Tex(&moments)],
             moments.size,
         )?;
-        let a = Frm {
+        let a = FramePixels {
             img: moments.clone(),
             frame: guide.frame,
             origin: guide.origin,
@@ -1925,7 +1925,7 @@ impl<'a> Exec<'a> {
             &[Res::Tex(&blurred)],
             blurred.size,
         )?;
-        let b = Frm {
+        let b = FramePixels {
             img: blurred.clone(),
             frame: guide.frame,
             origin: guide.origin,
@@ -1940,7 +1940,7 @@ impl<'a> Exec<'a> {
             &[Res::Tex(&moments)],
             moments.size,
         )?;
-        let c = Frm {
+        let c = FramePixels {
             img: moments.clone(),
             frame: guide.frame,
             origin: guide.origin,
@@ -1956,7 +1956,7 @@ impl<'a> Exec<'a> {
             wgpu::TextureFormat::R32Float,
             "range mask",
         );
-        let d = Frm {
+        let d = FramePixels {
             img: blurred.clone(),
             frame: guide.frame,
             origin: guide.origin,
@@ -1975,7 +1975,7 @@ impl<'a> Exec<'a> {
         &mut self,
         ms: &MaskStack,
         mask: &Mask,
-        input: &Frm,
+        input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
         let mut acc: Option<Img> = None;
@@ -2019,7 +2019,7 @@ impl<'a> Exec<'a> {
     fn run_mask_stack(
         &mut self,
         ms: &MaskStack,
-        input: &Frm,
+        input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Flow> {
         let stop = self.pass.stop;
@@ -2035,7 +2035,7 @@ impl<'a> Exec<'a> {
         }
         let mask = self.eval_mask(ms, &ms.mask, input, input_key)?;
         if asked {
-            return Ok(Flow::Stopped(Frm {
+            return Ok(Flow::Stopped(FramePixels {
                 img: mask,
                 ..input.clone()
             }));
@@ -2063,7 +2063,7 @@ impl<'a> Exec<'a> {
             ],
             out.size,
         )?;
-        let f = Frm {
+        let f = FramePixels {
             img: out,
             ..input.clone()
         };
@@ -2105,7 +2105,7 @@ impl<'a> Exec<'a> {
         img
     }
 
-    fn base(&mut self, reqs_base: Region, sreg: Region, scale: ReadScale) -> Result<Frm> {
+    fn base(&mut self, reqs_base: Region, sreg: Region, scale: ReadScale) -> Result<FramePixels> {
         let src = self.pass.src.clone();
         let frame = source_frame(src.size);
         let full = self.upload_source(sreg);
@@ -2115,7 +2115,7 @@ impl<'a> Exec<'a> {
             region: sreg,
             probe: None,
         };
-        let mut linear = Frm {
+        let mut linear = FramePixels {
             img: full,
             frame,
             origin: sreg.origin(),
@@ -2126,7 +2126,7 @@ impl<'a> Exec<'a> {
                 let raw = self.rec().raw.as_ref().expect("validation pairs a mosaic source with a raw block");
                 for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| !self.res.noop(t)) {
                     let img = self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?;
-                    linear = Frm { img, ..linear };
+                    linear = FramePixels { img, ..linear };
                 }
                 let wb = self.texture(linear.img.size,
                     wgpu::TextureFormat::R32Float,
@@ -2139,9 +2139,9 @@ impl<'a> Exec<'a> {
                     &[Res::Tex(&wb)],
                     wb.size,
                 )?;
-                linear = Frm { img: wb, ..linear };
+                linear = FramePixels { img: wb, ..linear };
                 let rgb = self.run_graph(&raw.demosaic, &linear, None, ReadScale::SOURCE)?;
-                linear = Frm { img: rgb, ..linear };
+                linear = FramePixels { img: rgb, ..linear };
                 let xyz_to_working = self.rec().working.to_xyz().inverse().unwrap();
                 let adapt = bradford(Chromaticity::D65, self.rec().working.primaries.white());
                 xyz_to_working.mul(&adapt).mul(&m.cam_to_xyz)
@@ -2186,7 +2186,7 @@ impl<'a> Exec<'a> {
                 self.internal(params, &linear, site, &outputs, out.size)?;
             }
         }
-        Ok(Frm {
+        Ok(FramePixels {
             img: out,
             frame,
             origin: reqs_base.origin(),
@@ -2293,7 +2293,7 @@ impl<'a> Exec<'a> {
             region: full,
             probe: None,
         };
-        let input = Frm {
+        let input = FramePixels {
             img: src.clone(),
             frame,
             origin: [0, 0],
@@ -2334,7 +2334,7 @@ impl<'a> Exec<'a> {
         Ok(base)
     }
 
-    fn stamp_to_proxy(&mut self, src: &Frm, dst: &Img, rect: Region) -> Result<()> {
+    fn stamp_to_proxy(&mut self, src: &FramePixels, dst: &Img, rect: Region) -> Result<()> {
         assert_eq!(src.region().intersect(rect), rect, "a stamp copies only pixels its source frame holds");
         let site = self.site_of(src, self.pass.proxy_scale);
         let [x, y] = src.origin;
@@ -2350,7 +2350,7 @@ impl<'a> Exec<'a> {
         )
     }
 
-    fn base_from_whole(&mut self, src: &Img, src_scale: ReadScale, base_region: Region) -> Result<Frm> {
+    fn base_from_whole(&mut self, src: &Img, src_scale: ReadScale, base_region: Region) -> Result<FramePixels> {
         let frame = source_frame(self.pass.src.size);
         let out = self.texture(base_region.size(), crate::wgsl::WORKING, "base");
         let site = Site {
@@ -2359,7 +2359,7 @@ impl<'a> Exec<'a> {
             region: base_region,
             probe: None,
         };
-        let input = Frm {
+        let input = FramePixels {
             img: src.clone(),
             frame,
             origin: [0, 0],
@@ -2379,7 +2379,7 @@ impl<'a> Exec<'a> {
             &[Res::Tex(&out)],
             out.size,
         )?;
-        Ok(Frm {
+        Ok(FramePixels {
             img: out,
             frame,
             origin: base_region.origin(),
@@ -2427,9 +2427,9 @@ impl<'a> Exec<'a> {
                     let (t, pt, o) = &*f;
                     (
                         i,
-                        Frm {
+                        FramePixels {
                             img: t.clone(),
-                            frame: Frame { pt: *pt },
+                            frame: FrameExtent { pt: *pt },
                             origin: *o,
                         },
                     )
@@ -2444,9 +2444,9 @@ impl<'a> Exec<'a> {
                     self.pass.stats.cache_queries += 1;
                     img = caches.get(&base_key, hold).map(|f| {
                         let (t, pt, o) = &*f;
-                        Frm {
+                        FramePixels {
                             img: t.clone(),
-                            frame: Frame { pt: *pt },
+                            frame: FrameExtent { pt: *pt },
                             origin: *o,
                         }
                     });
@@ -2486,7 +2486,7 @@ impl<'a> Exec<'a> {
         self.stack_indexed(entries, start, img, keys.as_deref(), input_key.as_ref(), true)
     }
 
-    pub fn run_tile(&mut self, tile: Tile) -> Result<Frm> {
+    pub fn run_tile(&mut self, tile: Tile) -> Result<FramePixels> {
         let Tile { region: tile, reqs } = tile;
         self.eng.tiles_run.fetch_add(1, Ordering::Relaxed);
         match (self.flow_with(reqs)?, self.pass.stop) {
@@ -2499,7 +2499,7 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn finish_mask(&mut self, mut mask: Frm, id: InstanceId, tile: Region, into_final_frame: bool) -> Result<Frm> {
+    fn finish_mask(&mut self, mut mask: FramePixels, id: InstanceId, tile: Region, into_final_frame: bool) -> Result<FramePixels> {
         let (invert, above) = self.geometry_above(id)?;
         if into_final_frame && let Some(last) = above.last() {
             let top = crate::edit::index_of_entry(&self.rec().stack, last.id());
@@ -2526,7 +2526,7 @@ impl<'a> Exec<'a> {
             &[Res::Tex(&out)],
             out.size,
         )?;
-        Ok(Frm {
+        Ok(FramePixels {
             img: out,
             frame: mask.frame,
             origin: tile.origin(),
@@ -2559,7 +2559,7 @@ impl<'a> Exec<'a> {
         k.then((self.res.entry_key(e), self.probe_hash(e)))
     }
 
-    fn cache_put(&self, key: Key<FrameKey>, f: &Frm) {
+    fn cache_put(&self, key: Key<FrameKey>, f: &FramePixels) {
         let bytes = img_bytes(&f.img);
         self.eng
             .caches
@@ -2569,7 +2569,7 @@ impl<'a> Exec<'a> {
     fn stack(
         &mut self,
         entries: &[StackEntry],
-        img: Frm,
+        img: FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Flow> {
         self.stack_indexed(entries, 0, img, None, input_key, false)
@@ -2579,7 +2579,7 @@ impl<'a> Exec<'a> {
         &mut self,
         entries: &[StackEntry],
         start: usize,
-        mut img: Frm,
+        mut img: FramePixels,
         keys: Option<&[Key<FrameKey>]>,
         input_key: Option<&Key<FrameKey>>,
         top: bool,
@@ -2635,7 +2635,7 @@ impl<'a> Exec<'a> {
                             img = self.run_geometry(&group, &img, out_frame, out_region)?;
                         } else {
                             let out = self.run_pixel(&group, &img, false, false, self.pass.scale)?;
-                            img = Frm { img: out, ..img };
+                            img = FramePixels { img: out, ..img };
                         }
                     } else {
                         match &def.kind {
@@ -2687,7 +2687,7 @@ mod tests {
     fn geometry_bound_sampling_rejects_a_single_nan_sample() {
         let ctx = Ctx::new(1.0, Size::new(100, 100), Rect::from_size(1.0, 1.0));
         let r = Region::new(0, 0, 100, 100);
-        let fout = Frame { pt: [1.0, 1.0] };
+        let fout = FrameExtent { pt: [1.0, 1.0] };
         let nan_at_one_sample: MapFn = Arc::new(|_, _, p| {
             if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 {
                 Pt::new(f32::NAN, 0.0)

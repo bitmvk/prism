@@ -1,6 +1,6 @@
 use crate::edit::{BlobContent, EditRecord, Instance, InstanceId, Node, StackEntry, walk_entries};
 use crate::error::Result;
-use crate::exec::{Frame, sees_captured_frame, source_frame};
+use crate::exec::{FrameExtent, sees_captured_frame, source_frame};
 use crate::geom::Size;
 use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
 use crate::scale::ReadScale;
@@ -16,9 +16,9 @@ use std::sync::{Arc, OnceLock};
 
 const SMALLEST_FRAME_SIDE: f32 = 1e-4;
 
-impl Frame {
+impl FrameExtent {
     fn bounded_by(r: crate::geom::Rect) -> Self {
-        Frame {
+        FrameExtent {
             pt: [r.width().max(SMALLEST_FRAME_SIDE), r.height().max(SMALLEST_FRAME_SIDE)],
         }
     }
@@ -42,9 +42,9 @@ pub(crate) struct LayoutAt {
 pub(crate) struct Layout {
     key: Key<LayoutKey>,
     pub scale: ReadScale,
-    pub frames: HashMap<InstanceId, Frame>,
-    pub frames_out: HashMap<InstanceId, Frame>,
-    pub final_frame: Frame,
+    pub frames: HashMap<InstanceId, FrameExtent>,
+    pub frames_out: HashMap<InstanceId, FrameExtent>,
+    pub final_frame: FrameExtent,
     pub warp: Option<Arc<LensWarp>>,
     pub tool_data: ToolData,
     source: SourceView,
@@ -83,7 +83,7 @@ impl Layout {
         Ok(layout)
     }
 
-    fn propagate(&mut self, res: &Resolved, entries: &[StackEntry], mut frame: Frame) -> Result<Frame> {
+    fn propagate(&mut self, res: &Resolved, entries: &[StackEntry], mut frame: FrameExtent) -> Result<FrameExtent> {
         for e in entries {
             match e {
                 StackEntry::Tool(inst) => {
@@ -92,7 +92,7 @@ impl Layout {
                         let def = res.def(inst)?;
                         if let Some(bounds) = def.frame_bounds() {
                             let r = bounds(&inst.params, &self.ctx(def, frame, self.scale), frame.rect());
-                            frame = Frame::bounded_by(r);
+                            frame = FrameExtent::bounded_by(r);
                         }
                     }
                     self.frames_out.insert(inst.id(), frame);
@@ -112,14 +112,14 @@ impl Layout {
         Ok(frame)
     }
 
-    pub(crate) fn frame_of(&self, id: InstanceId) -> Frame {
+    pub(crate) fn frame_of(&self, id: InstanceId) -> FrameExtent {
         *self
             .frames
             .get(&id)
             .expect("a layout places every instance and mask stack of the record it was built for")
     }
 
-    pub(crate) fn ctx(&self, def: &ToolDef, frame: Frame, scale: ReadScale) -> Ctx {
+    pub(crate) fn ctx(&self, def: &ToolDef, frame: FrameExtent, scale: ReadScale) -> Ctx {
         self.ctx_seeing_lens_warp(!sees_captured_frame(def), frame, scale)
     }
 
@@ -131,7 +131,7 @@ impl Layout {
         self.ctx_seeing_lens_warp(true, self.frame_of(id), scale)
     }
 
-    fn ctx_seeing_lens_warp(&self, sees_lens_warp: bool, frame: Frame, scale: ReadScale) -> Ctx {
+    fn ctx_seeing_lens_warp(&self, sees_lens_warp: bool, frame: FrameExtent, scale: ReadScale) -> Ctx {
         let at_source_frame = frame == source_frame(self.source.size);
         Ctx {
             scale: scale.per_full_res_source_px(self.source.bin_factor),

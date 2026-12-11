@@ -212,8 +212,8 @@ impl Target for Display {
             working: &rec.working,
             output: &rec.output,
         };
-        eng.render_tiles_from(ex, out, |work, frm, rect, hold| {
-            eng.encode(work, frm, rect, &into, spaces, hold);
+        eng.render_tiles_from(ex, out, |work, frame_px, rect, hold| {
+            eng.encode(work, frame_px, rect, &into, spaces, hold);
             Ok(())
         })?;
         Ok(tex)
@@ -302,8 +302,8 @@ impl Target for MaskOverlay {
             view: &view,
             region: out,
         };
-        eng.render_tiles_from(ex, out, |work, frm, rect, _| {
-            eng.encode_mask_overlay(work, frm, rect, &into, &self);
+        eng.render_tiles_from(ex, out, |work, frame_px, rect, _| {
+            eng.encode_mask_overlay(work, frame_px, rect, &into, &self);
             Ok(())
         })?;
         Ok(tex)
@@ -362,9 +362,9 @@ impl Run<'_, '_> {
     fn tiles_unencoded<T: Copy + Default>(self, take: impl Fn([f32; 4]) -> T) -> Result<(Size, Vec<T>)> {
         let Run { eng, ex, out, .. } = self;
         let mut stitch = Stitcher::new(out);
-        eng.render_tiles_from(ex, out, |work, frm, rect, _| {
-            let rgba = rgba_f32(frm.img.format())?;
-            Ok(stitch.place(work, frm.img.texture(), frm.origin, rect, |b| take(rgba(b)))?)
+        eng.render_tiles_from(ex, out, |work, frame_px, rect, _| {
+            let rgba = rgba_f32(frame_px.img.format())?;
+            Ok(stitch.place(work, frame_px.img.texture(), frame_px.origin, rect, |b| take(rgba(b)))?)
         })?;
         Ok(stitch.finish())
     }
@@ -382,13 +382,13 @@ impl Run<'_, '_> {
         };
         let mut stitch = Stitcher::new(out);
         let mut tile = TileTarget::new(tile_format);
-        eng.render_tiles_from(ex, out, |work, frm, rect, hold| {
+        eng.render_tiles_from(ex, out, |work, frame_px, rect, hold| {
             let tex = tile.fitting(eng.gpu(), rect.size());
             let spaces = Spaces {
                 working: &rec.working,
                 output: &target,
             };
-            eng.encode_tile(work, spaces, frm, rect, &tex, hold);
+            eng.encode_tile(work, spaces, frame_px, rect, &tex, hold);
             Ok(stitch.place(work, &tex, rect.origin(), rect, &texel)?)
         })?;
         Ok(stitch.finish())
