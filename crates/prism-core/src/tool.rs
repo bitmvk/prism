@@ -600,6 +600,15 @@ impl ToolDef {
         matches!(&self.kind, ToolKind::Geometry(g) if g.changes_frame)
     }
 
+    pub fn frame_bounds(&self) -> Option<&BoundsFn> {
+        self.changes_frame().then(|| {
+            self.callbacks
+                .bounds
+                .as_ref()
+                .expect("registration refuses a frame-changing tool without a bounds callback")
+        })
+    }
+
     pub fn icon_file(&self, params: &Params) -> Option<&str> {
         let path = self.icon_from.as_ref()?;
         let ParamKind::Enum {

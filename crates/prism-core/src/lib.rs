@@ -16,6 +16,7 @@ pub mod package;
 pub mod raw;
 pub mod registry;
 pub mod resolve;
+mod plan;
 pub mod tool;
 pub mod util;
 mod vendor_warp;

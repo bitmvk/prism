@@ -5,6 +5,7 @@ use crate::edit::{
     index_holding_mask, walk_entries,
 };
 use crate::resolve::Resolved;
+use crate::plan::{Layout, Uniforms};
 use crate::engine::{
     Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderStats, Result,
 };
@@ -16,7 +17,7 @@ use crate::raw::Original;
 use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolKind};
 use crate::util::{ContentHash, mix};
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
-use crate::wgsl::{DAB_LEN, Resources, param_offset};
+use crate::wgsl::{DAB_LEN, param_offset};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
@@ -135,14 +136,9 @@ pub(crate) fn padded(px: Size) -> Region {
 }
 
 pub(crate) struct Plan {
-    pub uniforms: HashMap<InstanceId, Vec<u8>>,
-    pub frames: HashMap<InstanceId, Frame>,
-    pub frames_out: HashMap<InstanceId, Frame>,
+    pub layout: Arc<Layout>,
+    pub uniforms: Arc<Uniforms>,
     pub probes: HashMap<InstanceId, PlannedProbe>,
-    pub final_frame: Frame,
-    pub res: Resources,
-    pub tool_data: crate::tool::ToolData,
-    pub warp: Option<Arc<crate::io::LensWarp>>,
 }
 
 pub(crate) struct PlannedProbe {
@@ -547,7 +543,7 @@ impl<'a> Exec<'a> {
         if proxy_scale < 1.0 && previews && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.cache_budget();
-            let content = proxy_content_key(&src, res, plan.tool_data.generation());
+            let content = proxy_content_key(&src, res, plan.layout.tool_data.generation());
             let cached = eng
                 .proxy
                 .lock()
@@ -615,32 +611,12 @@ impl<'a> Exec<'a> {
         padded(f.px(self.long_edge, scale))
     }
 
-    fn ctx(&self, frame: Frame, scale: f32) -> Ctx {
-        Ctx {
-            scale: self.src.scale_for_full_res_source_px(scale),
-            source_size: self.src.size,
-            frame: frame.rect(),
-            lens: self.src.lens.clone(),
-            shading: self.src.shading.clone(),
-            lens_warp: self
-                .plan
-                .warp
-                .clone()
-                .filter(|_| frame == source_frame(self.src.size)),
-            as_shot: self.src.as_shot,
-            data: self.plan.tool_data.clone(),
-        }
-    }
-
     fn halo(&self, inst: &Instance, frame: Frame, scale: f32, r: Region) -> Result<Region> {
         if self.res.noop(inst) {
             return Ok(r);
         }
         let def = self.res.def(inst)?;
-        let mut ctx = self.ctx(frame, scale);
-        if sees_captured_frame(def) {
-            ctx.lens_warp = None;
-        }
+        let ctx = self.plan.layout.ctx(def, frame, scale);
         Ok(match &def.callbacks.halo {
             Some(h) => r.expand(h(&inst.params, &ctx) as i32),
             None => r,
@@ -652,13 +628,13 @@ impl<'a> Exec<'a> {
             return Ok(r);
         }
         let def = self.res.def(inst)?;
-        let fin = self.plan.frames[&inst.id];
-        let fout = self.plan.frames_out[&inst.id];
+        let fin = self.plan.layout.frame_of(inst.id);
+        let fout = self.plan.layout.frames_out[&inst.id];
         let bound = self.padded_px(fin, self.scale);
         let (Some(inv), ToolKind::Geometry(_)) = (&def.callbacks.inverse, &def.kind) else {
             return Ok(bound);
         };
-        let ctx = self.ctx(fin, self.scale);
+        let ctx = self.plan.layout.ctx(def, fin, self.scale);
         let k = self.scale * self.long_edge;
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
         let Some([x0, y0, x1, y1]) = mapped_bounds(
@@ -755,7 +731,7 @@ impl<'a> Exec<'a> {
             StackEntry::Tool(i) => (i.id(), self.res.runs(i)),
             StackEntry::Masked(m) => (m.id, m.enabled),
         };
-        let frame = self.plan.frames[&id];
+        let frame = self.plan.layout.frame_of(id);
         let bound = self.padded_px(frame, self.scale);
         let asked = matches!(e, StackEntry::Masked(m) if asks_mask_in(self.stop, m));
         let enabled = enabled || asked;
@@ -808,7 +784,7 @@ impl<'a> Exec<'a> {
     }
 
     pub fn requirements(&self, out: Region, full: bool) -> Result<Reqs> {
-        let final_bound = self.padded_px(self.plan.final_frame, self.scale);
+        let final_bound = self.padded_px(self.plan.layout.final_frame, self.scale);
         let mut r = if full {
             final_bound
         } else {
@@ -867,7 +843,7 @@ impl<'a> Exec<'a> {
             base.x1() as f32 * inv[0],
             base.y1() as f32 * inv[1],
         ];
-        if let Some(w) = &self.plan.warp {
+        if let Some(w) = &self.plan.layout.warp {
             let size = [self.src.size.w as f32, self.src.size.h as f32];
             let q = warped_bounds(w, size, b);
             let clamp = |v: f32, hi: f32| v.clamp(0.0, (hi - 1.0).max(0.0));
@@ -1019,7 +995,7 @@ impl<'a> Exec<'a> {
         let mut bufs = Vec::new();
         let mut blobs = Vec::new();
         for (def, inst) in defs {
-            bufs.push(uniform(self.gpu(), &self.plan.uniforms[&inst.id]));
+            bufs.push(uniform(self.gpu(), self.plan.uniforms.of(inst)));
             for k in crate::wgsl::blob_keys(&def.params) {
                 let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&k)).flatten();
                 blobs.push(self.eng.blob_view(self.rec(), r.as_ref()));
@@ -1354,7 +1330,7 @@ impl<'a> Exec<'a> {
         input: &Frm,
     ) -> Result<Img> {
         let region = input.region();
-        let uniform_bytes = self.plan.uniforms[&inst.id].clone();
+        let uniform_bytes = self.plan.uniforms.of(inst).to_vec();
         let at = param_offset(&def.params, param).ok_or_else(|| {
             crate::engine::EngineError::Other(format!("`{}` has no param `{param}`", def.id))
         })?;
@@ -1362,7 +1338,7 @@ impl<'a> Exec<'a> {
             u32::from_le_bytes(std::array::from_fn(|b| uniform_bytes[at + 4 * i + b])) as usize
         };
         let (first, count) = (field(0), field(1));
-        let data = &self.plan.res.data[first..first + count * DAB_LEN];
+        let data = &self.plan.uniforms.res.data[first..first + count * DAB_LEN];
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
         let others: Vec<_> = inst.params.iter().filter(|(k, _)| *k != param).collect();
@@ -1374,7 +1350,7 @@ impl<'a> Exec<'a> {
                 (
                     self.src.size,
                     self.src.proxy_bin_factor(),
-                    self.plan.tool_data.generation(),
+                    self.plan.layout.tool_data.generation(),
                 ),
                 (input.frame.pt, self.scale.to_bits(), region),
             )
@@ -1471,7 +1447,7 @@ impl<'a> Exec<'a> {
             crate::engine::RenderRequest::full(scale),
             None,
             false,
-            self.plan.tool_data.clone(),
+            self.plan.layout.tool_data.clone(),
         )?;
         ex.set_direct();
         ex.get_or_build_analysis_base()
@@ -1480,7 +1456,7 @@ impl<'a> Exec<'a> {
     fn range_input_parts(&self, ms: &MaskStack) -> Result<(u64, Frame, f32)> {
         let canon = self.canonical();
         let scale = self.analysis_scale_for(&canon);
-        let frame = self.plan.frames[&ms.id];
+        let frame = self.plan.layout.frame_of(ms.id);
         let entries_key = self
             .res
             .key_of_entries_rendered_before(ms.id())
@@ -1491,7 +1467,7 @@ impl<'a> Exec<'a> {
                 self.res,
                 self.res.raw_key(),
                 entries_key,
-                self.plan.tool_data.generation(),
+                self.plan.layout.tool_data.generation(),
             ),
             (scale.to_bits(), canon.size).content_hash(),
         );
@@ -1528,7 +1504,7 @@ impl<'a> Exec<'a> {
                 &self.rec().with_stack(prefix),
                 canon.clone(),
                 scale,
-                self.plan.tool_data.clone(),
+                self.plan.layout.tool_data.clone(),
                 Some((base, scale)),
                 |ex, tile, _rect, _out| {
                     let frm = ex.run_tile(tile)?;
@@ -1568,7 +1544,7 @@ impl<'a> Exec<'a> {
             crate::engine::RenderRequest::full(input.scale),
             Some(Stop::MaskOf(ms.id)),
             false,
-            self.plan.tool_data.clone(),
+            self.plan.layout.tool_data.clone(),
         )?;
         let frm = Frm {
             img: input.img.clone(),
@@ -1965,7 +1941,7 @@ impl<'a> Exec<'a> {
             region: reqs_base,
             probe: None,
         };
-        let (key, build): (&str, fn() -> crate::wgsl::assemble::Unit) = match &self.plan.warp {
+        let (key, build): (&str, fn() -> crate::wgsl::assemble::Unit) = match &self.plan.layout.warp {
             Some(w) => {
                 let c = [w.centre[0] * size[0], w.centre[1] * size[1]];
                 u.extend(bytemuck::cast_slice(&c));
@@ -2002,7 +1978,7 @@ impl<'a> Exec<'a> {
                 (
                     self.src.size,
                     self.src.proxy_bin_factor(),
-                    self.plan.tool_data.generation(),
+                    self.plan.layout.tool_data.generation(),
                 )
                     .content_hash(),
             ),
@@ -2021,7 +1997,7 @@ impl<'a> Exec<'a> {
 
     pub(crate) fn proxy_key(&self) -> u64 {
         mix(
-            proxy_content_key(&self.src, self.res, self.plan.tool_data.generation()),
+            proxy_content_key(&self.src, self.res, self.plan.layout.tool_data.generation()),
             self.proxy_scale.to_bits() as u64,
         )
     }
@@ -2065,7 +2041,7 @@ impl<'a> Exec<'a> {
         let id = self.src.id.0.clone();
         let slot = (id.clone(), self.is_binned);
         let key = self.proxy_key();
-        let data_gen = self.plan.tool_data.generation();
+        let data_gen = self.plan.layout.tool_data.generation();
         let content_key = proxy_content_key(&self.src, self.res, data_gen);
         let denser = match self.eng.proxy.lock_ok().get(&slot) {
             Some(e) if e.key == key => return Ok(e.img.clone()),
@@ -2153,7 +2129,7 @@ impl<'a> Exec<'a> {
     fn get_or_build_analysis_base(&mut self) -> Result<Img> {
         let id = self.src.id.0.clone();
         let scale = self.scale;
-        let content_key = proxy_content_key(&self.src, self.res, self.plan.tool_data.generation());
+        let content_key = proxy_content_key(&self.src, self.res, self.plan.layout.tool_data.generation());
         let key = mix(content_key, scale.to_bits() as u64);
         if let Some(e) = self.eng.analysis_bases.lock_ok().get(&id)
             && e.key == key
@@ -2340,7 +2316,7 @@ impl<'a> Exec<'a> {
                 (Some(i), Some(r)) => r.need_out[i],
                 _ => mask.region(),
             };
-            mask = self.run_geometry(&above, &mask, self.plan.frames_out[&last.id], region)?;
+            mask = self.run_geometry(&above, &mask, self.plan.layout.frames_out[&last.id], region)?;
         }
         let out = Img::new(
             self.gpu(),
@@ -2486,7 +2462,7 @@ impl<'a> Exec<'a> {
                                             "empty geometry group".into(),
                                         ));
                                     };
-                                    let out_frame = self.plan.frames_out[&last.id];
+                                    let out_frame = self.plan.layout.frames_out[&last.id];
                                     let out_region = match (&self.reqs, top) {
                                         (Some(r), true) => r.need_out[last_idx],
                                         _ => img.region(),
