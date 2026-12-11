@@ -367,10 +367,10 @@ impl RenderCtx<'_> {
 pub(crate) fn probe_scale_for(src: &SourceImage) -> ReadScale {
     ReadScale::fitting(PROBE_LONG_EDGE, src.size)
 }
-type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
+pub(super) type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Encoding {
+pub(super) enum Encoding {
     OutputSpace,
     MaskOverlay,
 }
@@ -716,7 +716,7 @@ impl Engine {
         issues
     }
 
-    fn validate_with(&self, res: &Resolved, src: Option<&SourceImage>) -> Vec<Issue> {
+    pub(super) fn validate_with(&self, res: &Resolved, src: Option<&SourceImage>) -> Vec<Issue> {
         let rec = res.record();
         let mut issues = Vec::new();
         let err = |at: Option<InstanceId>, problem: Problem| Issue::Error { at, problem };
@@ -899,7 +899,7 @@ impl Engine {
         CoreRes { atlas, luts, data }
     }
 
-    fn transfer_table(&self, transfer: &TransferFn, hold: &Hold) -> Arc<Img> {
+    pub(super) fn transfer_table(&self, transfer: &TransferFn, hold: &Hold) -> Arc<Img> {
         let content = ("transfer table", transfer).content_hash();
         self.caches.get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
             let mut table = Resources::default();
@@ -1374,7 +1374,7 @@ impl Engine {
         })
     }
 
-    fn source_layout(&self, res: &Resolved) -> Result<Arc<Layout>> {
+    pub(super) fn source_layout(&self, res: &Resolved) -> Result<Arc<Layout>> {
         let src = self.source(res.record())?;
         RenderCtx::final_render(self).layout(res, &src, ReadScale::SOURCE)
     }
@@ -1808,7 +1808,7 @@ fn lut_volume(gpu: &GpuContext, luts: usize, texels: Option<&[[f32; 4]]>) -> Lut
     LutVolume::new(texture)
 }
 
-fn engine_constants(gpu: &GpuContext) -> EngineConstants {
+pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
     const NOTHING: f32 = 0.0;
     const ONE_TEXEL: Size = Size::new(1, 1);
     const NO_LUTS: usize = 0;
