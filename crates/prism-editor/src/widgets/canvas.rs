@@ -89,6 +89,7 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &ParamPath, out: &mu
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn on_canvas(
     s: &State,
     inst: &Instance,

@@ -704,7 +704,7 @@ fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
         let eng = s.engine.clone().unwrap();
         let rec = s.rec.as_mut().unwrap();
         let size = eng.source_size(rec).unwrap();
-        rec.source.content_hash ^= u64::from(as_shot.kelvin.to_bits());
+        rec.source.content_hash ^= as_shot.kelvin.to_bits();
         let mut img = prism_core::io::SourceImage::new(
             rec.source.id.clone(),
             rec.source.content_hash,
