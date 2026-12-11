@@ -44,7 +44,7 @@ fn hook_calls() {
     let spot = example("spotlight");
     let p = spot.default_params();
     let handles = |p: &prism_core::Params, c: &Ctx| spot.callbacks.handles(p, c).defined().unwrap().unwrap();
-    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| spot.callbacks.drag(p, c, id, at).defined().unwrap().unwrap();
+    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| spot.drag(p, c, id, at).defined().unwrap().unwrap();
     let t_handles = per_call(20_000, || {
         std::hint::black_box(handles(&p, &ctx));
     });

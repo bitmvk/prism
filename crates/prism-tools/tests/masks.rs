@@ -804,7 +804,7 @@ impl<'a> Canvas<'a> {
         let tool = self.rec.find(self.id).unwrap().tool.clone();
         let def: &prism_core::ToolDef = self.eng.registry().tool(&ToolId(tool.0)).unwrap();
         let ctx = self.eng.tool_ctx(&self.rec, self.id).unwrap();
-        value(def.callbacks.drag(
+        value(def.drag(
             &mut self.rec.find_mut(self.id).unwrap().params,
             &ctx,
             id,

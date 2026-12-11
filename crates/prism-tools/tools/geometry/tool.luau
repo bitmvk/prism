@@ -859,27 +859,50 @@ local function solve_guides(base: Geom, frame: vector, guides: { { start: vector
 	return r32(x[1]), r32(x[2]), r32(x[3])
 end
 
+-- `p` with its `crop` and `geometry` open to `set`, and the writes made through it.
+local function draft(p: any): (any, Writes)
+	local function open(t: any): any
+		if type(t) ~= "table" then
+			return t
+		end
+		local copy = {}
+		for k, v in t do
+			copy[k] = v
+		end
+		return copy
+	end
+	local q = open(p)
+	q.crop, q.geometry = open(p.crop), open(p.geometry)
+	return q, {}
+end
+
+local function set(q: any, writes: Writes, group: string, key: string, v: any)
+	q[group][key] = v
+	writes[group .. "." .. key] = v
+end
+
 -- Refreshes the hidden guided offsets for the current guides when `solve`; without a solve
 -- it only clears them when there is no shown guide.
-local function update_guide_solution(p: any, ctx: Ctx, solve: boolean)
+local function update_guide_solution(q: any, writes: Writes, ctx: Ctx, solve: boolean)
 	local shown = {}
-	for _, guide in stored_guides(p) do
+	for _, guide in stored_guides(q) do
 		if guide.enabled then
 			table.insert(shown, guide)
 		end
 	end
-	local geo = p.geometry
-	if not geo then
+	if not q.geometry then
 		return
 	end
-	if #shown == 0 then
-		geo.guide_vertical, geo.guide_horizontal, geo.guide_rotate = 0, 0, 0
-		return
+	local v, h, r = 0, 0, 0
+	if #shown > 0 then
+		if not solve then
+			return
+		end
+		v, h, r = solve_guides(geom(q, ctx), frame_of(ctx.frame), shown)
 	end
-	if solve then
-		geo.guide_vertical, geo.guide_horizontal, geo.guide_rotate =
-			solve_guides(geom(p, ctx), frame_of(ctx.frame), shown)
-	end
+	set(q, writes, "geometry", "guide_vertical", v)
+	set(q, writes, "geometry", "guide_horizontal", h)
+	set(q, writes, "geometry", "guide_rotate", r)
 end
 
 -- ── hooks ───────────────────────────────────────────────────────────
@@ -915,19 +938,18 @@ end
 -- A corner (`tl`, `tr`, `br`, `bl`) resizes the box against the opposite corner, keeping
 -- the aspect preset, anywhere in the frame; `rect` moves the whole box so its centre is at
 -- `at`, keeping its size, inside the frame (Constrain crop doesn't limit it).
-function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector)
+function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
 	local g = geom_with(p, PERSP_FOCAL)
 	local pre = pre_crop_frame(g, frame_of(ctx.frame))
 	local r = effective_crop(g, pre)
 	if not p.crop then
-		return
+		return nil
 	end
 	if id == "rect" then
 		local w, h = math.min(r32(r.max.x - r.min.x), pre.x), math.min(r32(r.max.y - r.min.y), pre.y)
 		local x = math.clamp(r32(at.x - r32(w * 0.5)), 0, r32(pre.x - w))
 		local y = math.clamp(r32(at.y - r32(h * 0.5)), 0, r32(pre.y - h))
-		p.crop.rect = { min = vector.create(x, y), max = vector.create(x + w, y + h) }
-		return
+		return { ["crop.rect"] = { min = vector.create(x, y), max = vector.create(x + w, y + h) } }
 	end
 	local anchor, sx, sy
 	if id == "tl" then
@@ -939,7 +961,7 @@ function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector)
 	elseif id == "bl" then
 		anchor, sx, sy = vector.create(r.max.x, r.min.y), -1, 1
 	else
-		return
+		return nil
 	end
 	local max_w = math.max(if sx > 0 then r32(pre.x - anchor.x) else anchor.x, r32(1e-4))
 	local max_h = math.max(if sy > 0 then r32(pre.y - anchor.y) else anchor.y, r32(1e-4))
@@ -954,7 +976,7 @@ function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector)
 		w, h = r32(t * ar), t
 	end
 	local other = vector.create(anchor.x + sx * w, anchor.y + sy * h)
-	p.crop.rect = { min = vector.min(anchor, other), max = vector.max(anchor, other) }
+	return { ["crop.rect"] = { min = vector.min(anchor, other), max = vector.max(anchor, other) } }
 end
 
 -- The Geometry tab's changes that can uncover the cropped output.
@@ -982,34 +1004,33 @@ local UNCOVERS = {
 --   to 100 %.
 -- - Guided Upright solves the hidden `guide_*` offsets whenever the guides or Distortion
 --   change. Zeroing the manual sliders when the first guide is drawn is the app's job.
-function hooks.on_change(p: Params, ctx: Ctx, path: string)
+function hooks.on_change(p: Params, ctx: Ctx, path: string): Writes?
 	local frame = frame_of(ctx.frame)
-	local crop, geo = p.crop, p.geometry
+	local q, writes = draft(p)
+	local crop, geo = q.crop, q.geometry
 	if path == "crop" then
 		if geo then
-			geo.rotate = float(crop, "straighten", 0)
+			set(q, writes, "geometry", "rotate", float(crop, "straighten", 0))
 		end
 	elseif path == "geometry" then
-		-- The whole changed `geometry` struct is restored after this, so only the linked
-		-- `crop.straighten` outside it can sync: no re-solve or fitting.
 		if crop then
-			crop.straighten = float(geo, "rotate", 0)
+			set(q, writes, "crop", "straighten", float(geo, "rotate", 0))
 		end
-		return
+		return writes
 	elseif path == "crop.straighten" then
 		if geo then
-			geo.rotate = float(crop, "straighten", 0)
+			set(q, writes, "geometry", "rotate", float(crop, "straighten", 0))
 		end
 	elseif path == "geometry.rotate" then
 		if crop then
-			crop.straighten = float(geo, "rotate", 0)
+			set(q, writes, "crop", "straighten", float(geo, "rotate", 0))
 		end
 	elseif path == "crop.rotate90" then
 		if crop then
-			crop.rect = { min = vector.create(0, 0), max = vector.create(100, 100) }
+			set(q, writes, "crop", "rect", { min = vector.create(0, 0), max = vector.create(100, 100) })
 		end
 	elseif (path == "crop.flip_h" or path == "crop.flip_v") and crop then
-		local g = geom_with(p, PERSP_FOCAL)
+		local g = geom_with(q, PERSP_FOCAL)
 		local pre = pre_crop_frame(g, frame)
 		local lo, hi = g.crop_min, g.crop_max
 		if path == "crop.flip_h" then
@@ -1023,42 +1044,43 @@ function hooks.on_change(p: Params, ctx: Ctx, path: string)
 			local a, b = math.clamp(lo.y, 0, pre.y), math.clamp(hi.y, 0, pre.y)
 			lo, hi = vector.create(lo.x, pre.y - b), vector.create(hi.x, pre.y - a)
 		end
-		crop.rect = { min = lo, max = hi }
+		set(q, writes, "crop", "rect", { min = lo, max = hi })
 	end
 	-- Guides and offsets live in the transform's input frame: only the guides and
 	-- Distortion (applied before the keystone) move where a guide lands.
-	update_guide_solution(p, ctx, path == "geometry.guides" or path == "geometry.distortion")
+	update_guide_solution(q, writes, ctx, path == "geometry.guides" or path == "geometry.distortion")
 	if not geo then
-		return
+		return writes
 	end
 	local constrain = geo.constrain ~= false
 	if path == "geometry.constrain" then
 		-- Turning it on when even 400 % can't cover is refused by the app (the toggle is
-		-- disabled then): `on_change` can't rewrite the changed value.
-		geo.scale = if constrain then (fit_scale(p, ctx)) else 100
-		geo.scale_manual = false
+		-- disabled then).
+		set(q, writes, "geometry", "scale", if constrain then (fit_scale(q, ctx)) else 100)
+		set(q, writes, "geometry", "scale_manual", false)
 	elseif path == "geometry.scale" then
 		local sc = float(geo, "scale", 100)
 		local manual = sc ~= 100
-		geo.scale_manual = manual
-		-- A reset to 100 can't write the fit here (the core restores the changed value):
-		-- the app runs the Constrain switch again after a reset.
-		if manual and constrain and sc < (fit_scale(p, ctx)) then
-			geo.constrain = false
+		set(q, writes, "geometry", "scale_manual", manual)
+		if not manual and constrain then
+			set(q, writes, "geometry", "scale", (fit_scale(q, ctx)))
+		elseif manual and constrain and sc < (fit_scale(q, ctx)) then
+			set(q, writes, "geometry", "constrain", false)
 		end
 	elseif path == "crop.rect" then
 		if constrain and float(geo, "scale", 100) > 100 then
-			geo.scale = 100
-			geo.scale_manual = false
+			set(q, writes, "geometry", "scale", 100)
+			set(q, writes, "geometry", "scale_manual", false)
 		end
 	elseif constrain and UNCOVERS[path] then
-		local scale, covered = fit_scale(p, ctx)
-		geo.scale = scale
-		geo.scale_manual = false
+		local scale, covered = fit_scale(q, ctx)
+		set(q, writes, "geometry", "scale", scale)
+		set(q, writes, "geometry", "scale_manual", false)
 		if not covered then
-			geo.constrain = false
+			set(q, writes, "geometry", "constrain", false)
 		end
 	end
+	return writes
 end
 
 -- Whether every Geometry field but `constrain` is untouched: the warps at their defaults,
@@ -1087,17 +1109,18 @@ end
 -- - v5 → v6: `constrain` defaults to true and alone decides. v5 constrained while Geometry
 --   was untouched whatever `constrain` said, so such a record gets true; any other keeps
 --   its stored value (missing meant v5's default, false).
-function hooks.migrate(from: number, p: any): Params
-	if from < 2 then
+local function clamped_float(t: any, key: string, default: number, param: string): number
+	return prism.clamped(param, float(t, key, default))
+end
+
+hooks.migrate = {
+	[1] = function(p: any): Writes
 		local crop, rot, persp = p.crop or {}, p.rotate or {}, p.perspective or {}
-		local function f(t: any, k: string, d: number): number
-			return float(t, k, d)
-		end
 		local aspect = math.min(index_of(crop.aspect, ASPECTS) or 0, 7)
 		local orientation = if bool(crop, "portrait", false) then 2 elseif aspect >= 2 then 1 else 0
-		local rotate = math.clamp(r32(f(rot, "straighten", 0) + f(persp, "rotate", 0)), -45, 45)
+		local rotate = math.clamp(r32(float(rot, "straighten", 0) + float(persp, "rotate", 0)), -45, 45)
 		local turns = math.min(index_of(rot.rotate90, TURNS) or 0, 3)
-		p = {
+		return {
 			crop = {
 				rect = if type(crop.rect) == "table" then crop.rect else { min = vector.create(0, 0), max = vector.create(100, 100) },
 				aspect = ASPECT_KEYS[aspect + 1],
@@ -1110,41 +1133,52 @@ function hooks.migrate(from: number, p: any): Params
 			},
 			geometry = {
 				distortion = 0,
-				vertical = f(persp, "vertical", 0),
-				horizontal = f(persp, "horizontal", 0),
+				vertical = clamped_float(persp, "vertical", 0, "geometry.vertical"),
+				horizontal = clamped_float(persp, "horizontal", 0, "geometry.horizontal"),
 				rotate = rotate,
-				aspect = f(persp, "aspect", 0),
-				scale = math.clamp(f(persp, "scale", 100), SCALE_MIN, SCALE_MAX),
-				offset_x = f(persp, "offset_x", 0),
-				offset_y = f(persp, "offset_y", 0),
+				aspect = clamped_float(persp, "aspect", 0, "geometry.aspect"),
+				scale = math.clamp(float(persp, "scale", 100), SCALE_MIN, SCALE_MAX),
+				offset_x = clamped_float(persp, "offset_x", 0, "geometry.offset_x"),
+				offset_y = clamped_float(persp, "offset_y", 0, "geometry.offset_y"),
 			},
 		}
-	end
-	if from < 3 then
-		local old = p.crop and p.crop.constrain
-		if p.crop then
-			p.crop.constrain = nil
+	end,
+	[2] = function(p: any): Writes?
+		if not p.geometry then
+			return nil
 		end
-		if p.geometry then
-			p.geometry.constrain = old == true
+		return { ["geometry.constrain"] = (p.crop and p.crop.constrain) == true }
+	end,
+	[3] = function(p: any): Writes?
+		if not p.geometry then
+			return nil
 		end
-	end
-	if from < 4 and p.geometry then
-		p.geometry.scale_manual = false
-		p.geometry.guides = {}
-		p.geometry.guide_vertical, p.geometry.guide_horizontal, p.geometry.guide_rotate = 0, 0, 0
-	end
-	if from < 5 and p.geometry and type(p.geometry.guides) == "table" then
-		for _, guide in p.geometry.guides do
+		return {
+			["geometry.scale_manual"] = false,
+			["geometry.guides"] = {},
+			["geometry.guide_vertical"] = 0,
+			["geometry.guide_horizontal"] = 0,
+			["geometry.guide_rotate"] = 0,
+		}
+	end,
+	[4] = function(p: any): Writes?
+		if not p.geometry or type(p.geometry.guides) ~= "table" then
+			return nil
+		end
+		local writes: Writes = {}
+		for i, guide in p.geometry.guides do
 			if type(guide) == "table" and guide.enabled == nil then
-				guide.enabled = true
+				writes[`geometry.guides.{i - 1}.enabled`] = true
 			end
 		end
-	end
-	if from < 6 and p.geometry then
-		p.geometry.constrain = geometry_is_untouched(p) or p.geometry.constrain == true
-	end
-	return p
-end
+		return writes
+	end,
+	[5] = function(p: any): Writes?
+		if not p.geometry then
+			return nil
+		end
+		return { ["geometry.constrain"] = geometry_is_untouched(p) or p.geometry.constrain == true }
+	end,
+}
 
 return hooks

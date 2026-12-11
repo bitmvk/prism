@@ -102,41 +102,13 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>)
     s.shown_params(id)?.at(path).and_then(|v| scalar_at(v, *comp))
 }
 
-fn geometry_follow_ups(
-    def: &ToolDef,
-    had_guides: bool,
-    params: &mut Params,
-    ctx: &Ctx,
-    schema: &ParamPath,
-    quality: Quality,
-) {
-    let Some(geometry) = BuiltinGeometry::of(def) else {
+fn zero_manual_corrections_for_a_first_guide(def: &ToolDef, had_guides: bool, params: &mut Params, ctx: &Ctx, changed: &ParamPath) {
+    if BuiltinGeometry::of(def).is_none() || changed != param_path!("geometry.guides") || had_guides || !has_guides(params) {
         return;
-    };
-    let apply = |params: &mut Params, path: &ParamPath, v: ParamValue| {
-        let _ = def.apply_param(params, ctx, path, v);
-    };
-    if quality != Quality::Interactive && is_scale_reset_under_constrain(geometry, params, schema) {
-        apply(params, param_path!("geometry.constrain"), ParamValue::Bool(true));
-    } else if schema == param_path!("geometry.guides") && !had_guides && has_guides(params) {
-        for key in manual_corrections_first_guide_zeroes() {
-            apply(params, key, ParamValue::Float(0.0));
-        }
     }
-}
-
-fn manual_corrections_first_guide_zeroes() -> [&'static ParamPath; 3] {
-    [
-        param_path!("geometry.vertical"),
-        param_path!("geometry.horizontal"),
-        param_path!("geometry.rotate"),
-    ]
-}
-
-fn is_scale_reset_under_constrain(geometry: BuiltinGeometry<'_>, params: &Params, schema: &ParamPath) -> bool {
-    schema == param_path!("geometry.scale")
-        && params.at_as::<f32>(param_path!("geometry.scale")) == Some(100.0)
-        && geometry.constrain(params)
+    for key in [param_path!("geometry.vertical"), param_path!("geometry.horizontal"), param_path!("geometry.rotate")] {
+        let _ = def.apply_param(params, ctx, key, ParamValue::Float(0.0));
+    }
 }
 
 pub(crate) fn has_guides(p: &Params) -> bool {
@@ -182,7 +154,7 @@ pub(crate) fn write_param(
         let Some(mut pending) = s.pending.take() else {
             return;
         };
-        if let Err(refused) = apply_choice(def, &mut pending.params, &schema, value, quality, ctx.as_ref()) {
+        if let Err(refused) = apply_choice(def, &mut pending.params, &schema, value, ctx.as_ref()) {
             s.pending = Some(pending);
             return report_refused_choice(s, def, &refused);
         }
@@ -194,7 +166,7 @@ pub(crate) fn write_param(
     let mut chosen = Ok(());
     s.edit(quality, |rec| {
         if let Some(inst) = rec.find_mut(id) {
-            chosen = apply_choice(def, &mut inst.params, &schema, value, quality, ctx.as_ref());
+            chosen = apply_choice(def, &mut inst.params, &schema, value, ctx.as_ref());
         }
     });
     if let Err(refused) = chosen {
@@ -232,7 +204,6 @@ pub(crate) fn apply_choice(
     params: &mut Params,
     path: &ParamPath,
     value: ParamValue,
-    quality: Quality,
     ctx_for_on_change: Option<&Ctx>,
 ) -> Result<(), ChoiceRefused> {
     if def.callbacks.defines(Hook::OnChange) && ctx_for_on_change.is_none() {
@@ -243,8 +214,7 @@ pub(crate) fn apply_choice(
         ctx_for_on_change.cloned().expect("checked above: a tool with on_change has its context")
     })?;
     if let Some(ctx) = ctx_for_on_change {
-        geometry_follow_ups(def, had_guides, params, ctx, path, quality);
-        white_balance::settle(def, ctx, path, params);
+        zero_manual_corrections_for_a_first_guide(def, had_guides, params, ctx, path);
     }
     Ok(())
 }
@@ -255,7 +225,6 @@ pub(crate) fn choose_in_record(
     id: InstanceId,
     path: &ParamPath,
     value: ParamValue,
-    quality: Quality,
 ) -> Result<(), ChoiceRefused> {
     let inst = rec.find(id).ok_or(ChoiceRefused::UnknownInstance(id))?;
     let def = eng.registry().tool(&inst.tool).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool.clone()))?;
@@ -264,7 +233,7 @@ pub(crate) fn choose_in_record(
         false => None,
     };
     let inst = rec.find_mut(id).expect("found above");
-    apply_choice(def, &mut inst.params, path, value, quality, ctx.as_ref())
+    apply_choice(def, &mut inst.params, path, value, ctx.as_ref())
 }
 
 pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<(), ChoiceRefused>) {

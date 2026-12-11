@@ -1,6 +1,6 @@
 use super::*;
 use prism_core::geom::{Pt, Rect, Size};
-use prism_core::params::{ParamValue, Stroke, StrokePoint};
+use prism_core::params::{ParamValue, ParamWrites, Stroke, StrokePoint};
 use prism_core::param_path;
 use prism_core::tool::{Ctx, HandleShape, Hook, HookOutcome, Phase, Picked, StrokeEvent};
 
@@ -199,7 +199,7 @@ fn halo_in_both_files_is_refused() {
 }
 
 #[test]
-fn params_round_trip_unchanged() {
+fn a_hook_that_writes_nothing_leaves_every_param() {
     let def = tool("t.round", "return { drag = function(p, ctx, id, at) end }").unwrap();
     let mut p = def.default_params();
     p.set("mode", ParamValue::Enum("custom".into()));
@@ -218,7 +218,7 @@ fn params_round_trip_unchanged() {
     );
     p.set("mask", ParamValue::Blob(Some(prism_core::params::BlobRef("m1".into()))));
     let before = p.clone();
-    value(def.callbacks.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+    value(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
     assert_eq!(p, before);
 }
 
@@ -229,6 +229,7 @@ fn hooks_see_and_write_plain_values() {
         r#"
         return {
           drag = function(p, ctx, id, at)
+            assert(not pcall(function() p.amount = 1 end), "p is read-only")
             assert(p.mode == "as_shot")
             assert(typeof(p.tone) == "vector" and p.tone.y == prism.f32(0.2))
             assert(p.box.max == vector.create(1, 0.5) and #p.curve == 2 and p.curve[2].y == 1)
@@ -236,17 +237,19 @@ fn hooks_see_and_write_plain_values() {
             assert(#p.stops == 2 and p.band.on == true)
             assert(ctx.source_size == vector.create(4000, 3000) and ctx.frame.max.y == 0.75)
             assert(ctx.as_shot == nil)
-            p.center = at
-            p.tone = p.tone * 2
-            -- `z` is 0 / 0 here: a point's `z` is ignored.
-            p.box = { min = vector.create(0.1, 0.2), max = at / ctx.frame.max }
-            p.mode = "custom"
-            p.amount = 5          -- clamped to 1
-            p.count = -3          -- clamped to 0
-            p.band.hue = 90
-            p.stops[3] = 0.25
-            p.ramp = nil          -- back to its default
-            table.insert(p.curve, 2, vector.create(0.5, 0.6))
+            return {
+              center = at,
+              tone = p.tone * 2,
+              -- `z` is 0 / 0 here: a point's `z` is ignored.
+              box = { min = vector.create(0.1, 0.2), max = at / ctx.frame.max },
+              mode = "custom",
+              amount = prism.clamped("amount", 5),
+              count = prism.clamped("count", -3),
+              ["band.hue"] = 90,
+              stops = { p.stops[1], p.stops[2], 0.25 },
+              ramp = prism.default,
+              curve = { p.curve[1], vector.create(0.5, 0.6), p.curve[2] },
+            }
           end,
         }
         "#,
@@ -254,7 +257,7 @@ fn hooks_see_and_write_plain_values() {
     .unwrap();
     let mut p = def.default_params();
     p.set("ramp", ParamValue::Gradient(Default::default()));
-    value(def.callbacks.drag(&mut p, &ctx(), "c", Pt::new(0.3, 0.4)));
+    value(def.drag(&mut p, &ctx(), "c", Pt::new(0.3, 0.4)));
     assert_eq!(p.at_as::<Pt>(param_path!("center")), Some(Pt::new(0.3, 0.4)));
     assert_eq!(p.at_as::<[f32; 3]>(param_path!("tone")), Some([0.2, 0.4, 0.6]));
     let b = Rect::new(Pt::new(0.1, 0.2), Pt::new(0.3, 0.4 / 0.75));
@@ -265,45 +268,73 @@ fn hooks_see_and_write_plain_values() {
     assert_eq!(p.at_as::<f32>(param_path!("band.hue")), Some(90.0));
     assert_eq!(p.at_as::<f32>(param_path!("stops.2")), Some(0.25));
     assert_eq!(p.at_as::<prism_core::params::Curve>(param_path!("curve")).unwrap().points.len(), 3);
+    assert_eq!(p.at(param_path!("ramp")), def.default_params().at(param_path!("ramp")));
 }
 
 fn stroke(bad: &str) -> String {
     format!(
-        "p.strokes = {{ {{ points = {{ {{ at = vector.one, pressure = 1 }}, {bad} }}, \
-         radius = 1, hardness = 1, flow = 1, erase = false }} }}"
+        "{{ strokes = {{ {{ points = {{ {{ at = vector.one, pressure = 1 }}, {bad} }}, \
+         radius = 1, hardness = 1, flow = 1, erase = false }} }} }}"
     )
 }
 
 #[test]
-fn a_bad_write_back_leaves_the_params_and_reports() {
+fn a_bad_write_leaves_the_params_and_reports() {
     let cases = [
-        ("p.nope = 1", "unknown param `nope`"),
-        ("p.amount = 'x'", "amount: expected a number"),
-        ("p.count = 1.5", "count: expected an integer"),
-        ("p.mode = 'other'", "not one of as_shot, custom"),
-        ("p.center = { x = 1, y = 1 }", "center: expected a vector, got table"),
-        ("p.tone = vector.create(1, 0/0, 1)", "tone.y: expected a finite number"),
-        ("p.box.mid = 1", "box: unknown field `mid`"),
-        ("p.box = { min = 1 }", "box.min: expected a vector, got number"),
-        ("p.mask = 'other'", "read-only"),
-        ("p.stops[5] = 1", "no holes"),
-        ("p.amount = 0/0", "finite"),
+        ("5", "expected a table of writes or nil, got number"),
+        ("{ [1] = 2 }", "keyed by a param path, not a number"),
+        ("{ nope = 1 }", "no parameter at `nope`"),
+        ("{ ['box.mid'] = 1 }", "no parameter at `box.mid`"),
+        ("{ ['a..b'] = 1 }", "empty segment"),
+        ("{ amount = 'x' }", "amount: expected a number"),
+        ("{ amount = 5 }", "`amount`: 5 is outside -1..=1"),
+        ("{ count = -3 }", "`count`: -3 is outside 0..=10"),
+        ("{ count = 1.5 }", "count: expected an integer"),
+        ("{ mode = 'other' }", "not one of as_shot, custom"),
+        ("{ center = { x = 1, y = 1 } }", "center: expected a vector, got table"),
+        ("{ tone = vector.create(1, 0/0, 1) }", "tone.y: expected a finite number"),
+        ("{ box = { min = vector.zero, max = vector.one, mid = 1 } }", "box: unknown field `mid`"),
+        ("{ box = { min = 1 } }", "box.min: expected a vector, got number"),
+        ("{ band = { hue = 1 } }", "band.on: missing"),
+        ("{ band = prism.default, ['band.hue'] = 2 }", "one holds the other"),
+        ("{ ['stops.2'] = 1 }", "no parameter at `stops.2`"),
+        ("{ mask = 'other' }", "read-only"),
+        ("{ stops = { [2] = 1 } }", "no holes"),
+        ("{ amount = 0/0 }", "finite"),
         (&stroke("{ at = vector.zero }"), "strokes.0.points.1.pressure: expected a number"),
         (&stroke("{ at = vector.zero, pressure = 1, z = 1 }"), "strokes.0.points.1: unknown field `z`"),
         (&stroke("{ at = vector.zero, pressure = 1e39 }"), "strokes.0.points.1.pressure: 1000000000000000000000000000000000000000 is too large"),
         (&stroke("{ at = vector.create(0, 0/0), pressure = 1 }"), "strokes.0.points.1.at.y: expected a finite"),
         (&stroke("setmetatable({ at = vector.zero }, { __index = { pressure = 1 } })"), "pressure: expected a number"),
-        ("p.strokes = { { points = { [2] = 1 }, radius = 1, hardness = 1, flow = 1, erase = false } }", "no holes"),
+        ("{ strokes = { { points = { [2] = 1 }, radius = 1, hardness = 1, flow = 1, erase = false } } }", "no holes"),
     ];
-    for (i, (body, want)) in cases.iter().enumerate() {
+    for (i, (writes, want)) in cases.iter().enumerate() {
         let id = format!("t.write{i}");
-        let def = tool(&id, &format!("return {{ drag = function(p) {body} end }}")).unwrap();
+        let def = tool(&id, &format!("return {{ drag = function(p) return {writes} end }}")).unwrap();
         let mut p = def.default_params();
         let before = p.clone();
-        let reason = failure(def.callbacks.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
-        assert_eq!(p, before, "{body}");
-        assert!(reason.contains(want), "{body}: {reason}");
+        let reason = failure(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+        assert_eq!(p, before, "{writes}");
+        assert!(reason.contains(want), "{writes}: {reason}");
     }
+}
+
+#[test]
+fn prism_clamped_keeps_a_number_in_its_params_range() {
+    let def = tool(
+        "t.clamped",
+        r#"return { drag = function(p, ctx, id)
+          if id == "bad" then return { amount = prism.clamped("mode", 1) } end
+          return { amount = prism.clamped("amount", -2), ["band.hue"] = prism.clamped("band.hue", 900) }
+        end }"#,
+    )
+    .unwrap();
+    let mut p = def.default_params();
+    value(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+    assert_eq!(p.at_as::<f32>(param_path!("amount")), Some(-1.0));
+    assert_eq!(p.at_as::<f32>(param_path!("band.hue")), Some(360.0));
+    let e = failure(def.drag(&mut p, &ctx(), "bad", Pt::new(0.0, 0.0)));
+    assert!(e.contains("`mode` is not a number param"), "{e}");
 }
 
 #[test]
@@ -329,7 +360,7 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
             seen = p
             return math.round(p.amount * 100) + 1000 * p.count + (if p.model == nil then 5000 else 0)
           end,
-          drag = function(p) p.amount = 0.25; p.band.hue = 3 end,
+          drag = function(p) return { amount = 0.25, ["band.hue"] = 3 } end,
         }
         "#,
     )
@@ -343,9 +374,9 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
         assert_eq!(halo(&b), 7990);
     }
     let mut c = a.clone();
-    value(def.callbacks.drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0)));
+    value(def.drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0)));
     assert_eq!(c.at_as::<f32>(param_path!("amount")), Some(0.25));
-    assert_eq!(halo(&a), 1050, "a mutating hook changes its own table, not the cached one");
+    assert_eq!(halo(&a), 1050, "a drag's writes change its params, not the cached table");
     assert_eq!(halo(&c), 1025);
 }
 
@@ -502,7 +533,7 @@ fn lens_warp_names_the_parts() {
 fn on_change_gets_the_path() {
     let def = tool(
         "t.change",
-        "return { on_change = function(p, ctx, path) if path == 'band.hue' then p.amount = p.band.hue / 360 end end }",
+        "return { on_change = function(p, ctx, path) if path == 'band.hue' then return { amount = p.band.hue / 360 } end return nil end }",
     )
     .unwrap();
     let mut p = def.default_params();
@@ -511,8 +542,32 @@ fn on_change_gets_the_path() {
 }
 
 #[test]
-fn an_on_change_proposal_that_fails_validation_refuses_the_write() {
-    let def = tool("t.change_bad", "return { on_change = function(p) p.amount = 'loud' end }").unwrap();
+fn on_change_may_write_the_path_that_changed_and_its_write_wins() {
+    let def = tool(
+        "t.change_own",
+        "return { on_change = function(p) return { amount = prism.clamped('amount', p.amount * 2), count = 4 } end }",
+    )
+    .unwrap();
+    let mut p = def.default_params();
+    def.apply_param(&mut p, &ctx(), param_path!("amount"), ParamValue::Float(0.375)).unwrap();
+    assert_eq!(p.at_as::<f32>(param_path!("amount")), Some(0.75));
+    assert_eq!(p.at_as::<i32>(param_path!("count")), Some(4));
+}
+
+#[test]
+fn an_on_change_write_that_fails_its_check_refuses_the_choice() {
+    let def = tool("t.change_range", "return { on_change = function(p) return { amount = 3 } end }").unwrap();
+    let mut p = def.default_params();
+    let before = p.clone();
+    let err = def.apply_param(&mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(90.0)).unwrap_err();
+    assert!(matches!(err, prism_core::params::ParamError::OnChangeWrote { .. }), "{err}");
+    assert!(err.to_string().contains("`amount`: 3 is outside -1..=1"), "{err}");
+    assert_eq!(p, before, "neither the user's choice nor the hook's writes land");
+}
+
+#[test]
+fn an_on_change_write_of_the_wrong_kind_fails_the_hook() {
+    let def = tool("t.change_bad", "return { on_change = function(p) return { amount = 'loud' } end }").unwrap();
     let mut p = def.default_params();
     let before = p.clone();
     let err = def.apply_param(&mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(90.0)).unwrap_err();
@@ -522,7 +577,7 @@ fn an_on_change_proposal_that_fails_validation_refuses_the_write() {
 
 #[test]
 fn on_change_has_a_longer_limit() {
-    let spin = "function(p) if p.amount > 0.5 then while true do end end end";
+    let spin = "function(p) if p.amount > 0.5 then while true do end end return nil end";
     let def = tool("t.change_slow", &format!("return {{ on_change = {spin}, drag = {spin} }}")).unwrap();
     let mut p = def.default_params();
     let before = p.clone();
@@ -534,36 +589,58 @@ fn on_change_has_a_longer_limit() {
     assert!(spent >= ON_CHANGE_TIME && spent < ON_CHANGE_TIME * 5, "{spent:?}");
     let mut spinning = before.with("amount", 1.0f32);
     let t = Instant::now();
-    failure(def.callbacks.drag(&mut spinning, &ctx(), "x", Pt::new(0.0, 0.0)));
+    failure(def.drag(&mut spinning, &ctx(), "x", Pt::new(0.0, 0.0)));
     let spent = t.elapsed();
     assert!(spent >= HOOK_TIME && spent < ON_CHANGE_TIME, "{spent:?}");
 }
 
 #[test]
-fn migrate_returns_params_or_fails() {
+fn migrate_runs_each_step_from_the_saved_version_on_the_tree_the_last_left() {
     let def = tool(
         "t.migrate",
         r#"
         return {
-          migrate = function(from, p)
-            if from < 2 then
-              p.mode = if p.erase then "custom" else "as_shot"
-              p.erase = nil
+          migrate = {
+            [1] = function(p)
+              assert(not pcall(function() p.erase = 1 end), "a step reads a frozen copy")
               if p.broken then error("can't read v1") end
-            end
-            return p
-          end,
+              return { old_mode = if p.erase then "custom" else "as_shot", ["band.hue"] = 7 }
+            end,
+            [2] = function(p)
+              return { mode = p.old_mode, ["band.on"] = p.band.hue == 7, amount = p.amount * 2 }
+            end,
+          },
         }
         "#,
     )
     .unwrap();
-    let old = Params::default().with("erase", true).with("amount", 0.5f32);
+    let band = def.default_params().at(param_path!("band")).unwrap().clone();
+    let old = Params::default().with("erase", true).with("amount", 0.25f32).with("band", band);
     let new = value(def.callbacks.migrate(1, old));
     assert_eq!(new.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
+    assert_eq!(new.at_as::<bool>(param_path!("band.on")), Some(true));
     assert_eq!(new.at_as::<f32>(param_path!("amount")), Some(0.5));
+    assert_eq!(new.at(&prism_core::ParamPath::key("old_mode")), None, "keys the schema lacks are dropped");
+    assert_eq!(new.at(&prism_core::ParamPath::key("erase")), None);
     assert_eq!(new.at_as::<i32>(param_path!("count")), Some(1), "missing keys take their defaults");
+    let from_2 = value(def.callbacks.migrate(2, def.default_params().with("amount", 0.125f32)));
+    assert_eq!(from_2.at_as::<f32>(param_path!("amount")), Some(0.25), "only the steps from the saved version run");
     let err = failure(def.callbacks.migrate(1, Params::default().with("broken", true)));
     assert!(err.contains("can't read v1"), "{err}");
+    let err = failure(def.callbacks.migrate(2, def.default_params().with("amount", 0.75f32)));
+    assert!(err.contains("`amount`: 1.5 is outside -1..=1"), "a migrated value is checked, never clamped: {err}");
+}
+
+#[test]
+fn migrate_is_a_table_of_steps() {
+    for src in [
+        "return { migrate = function(from, p) return p end }",
+        "return { migrate = { [0] = function(p) end } }",
+        "return { migrate = { [1] = 5 } }",
+    ] {
+        let e = tool("t.migrate_bad", src).err().unwrap();
+        assert!(e.contains("a table of steps"), "{src}: {e}");
+    }
 }
 
 #[test]
@@ -1238,13 +1315,13 @@ fn status_and_pick_have_the_hook_limit() {
     let spent = t.elapsed();
     assert!(spent >= HOOK_TIME && spent < PROBE_TIME, "{spent:?}");
     let t = Instant::now();
-    failure(def.callbacks.pick(&p, &ctx(), [0.2; 3], false));
+    failure(def.pick(&p, &ctx(), [0.2; 3], false));
     let spent = t.elapsed();
     assert!(spent >= HOOK_TIME && spent < PROBE_TIME, "{spent:?}");
 }
 
 #[test]
-fn pick_returns_checked_params_or_a_message() {
+fn pick_returns_checked_writes_or_a_message() {
     let def = tool(
         "t.pick",
         r#"
@@ -1252,31 +1329,30 @@ fn pick_returns_checked_params_or_a_message() {
           if xyz.y < 0.01 then return nil, "Too dark to pick" end
           if xyz.y > 0.9 then return nil end
           if xyz.y > 0.8 then return { nope = 1 } end
-          p.amount = xyz.x - xyz.z
-          p.on = raw
-          return p
+          if xyz.y > 0.7 then return { amount = 3 } end
+          return { amount = prism.clamped("amount", xyz.x - xyz.z), on = raw }
         end }
         "#,
     )
     .unwrap();
-    let pick = |p: &Params, xyz: [f32; 3], raw: bool| def.callbacks.pick(p, &ctx(), xyz, raw);
+    let pick = |p: &Params, xyz: [f32; 3], raw: bool| def.pick(p, &ctx(), xyz, raw);
     let p = def.default_params().with("count", 3);
     let r = value(pick(&p, [0.5, 0.3, 0.25], true));
     assert_eq!(r.message, None);
-    let got = r.params.expect("params");
-    assert_eq!(got.at_as::<f32>(param_path!("amount")), Some(0.25));
-    assert_eq!(got.at_as::<bool>(param_path!("on")), Some(true));
-    assert_eq!(got.at_as::<i32>(param_path!("count")), Some(3), "the rest as they were");
-    let got = value(pick(&p, [5.0, 0.3, 0.0], false)).params.unwrap();
-    assert_eq!(got.at_as::<f32>(param_path!("amount")), Some(1.0), "a pick is clamped like any write");
-    assert_eq!(got.at_as::<bool>(param_path!("on")), Some(false));
+    let key = prism_core::ParamPath::key;
+    let writes = ParamWrites::new().with(key("amount"), 0.25f32).with(key("on"), true);
+    assert_eq!(r.writes, writes, "only what the pick wrote, in path order");
+    let clamped = value(pick(&p, [5.0, 0.3, 0.0], false)).writes;
+    assert_eq!(clamped, ParamWrites::new().with(key("amount"), 1.0f32).with(key("on"), false));
     assert_eq!(
         value(pick(&p, [0.5, 0.001, 0.5], false)),
-        Picked { params: None, message: Some("Too dark to pick".into()) }
+        Picked { writes: ParamWrites::new(), message: Some("Too dark to pick".into()) }
     );
     assert_eq!(value(pick(&p, [0.5, 0.95, 0.5], false)), Picked::default());
     let e = failure(pick(&p, [0.5, 0.85, 0.5], false));
-    assert!(e.contains("nope"), "params that don't check out are a failure: {e}");
+    assert!(e.contains("nope"), "writes that don't check out are a failure: {e}");
+    let e = failure(pick(&p, [0.5, 0.75, 0.5], false));
+    assert!(e.contains("`amount`: 3 is outside -1..=1"), "{e}");
 }
 
 const LENS_READER: &str = r#"
@@ -1284,27 +1360,27 @@ return { drag = function(p, ctx, id, at)
   local function show(v) return if v == nil then "nil" else tostring(v) end
   if id == "lens" then
     local l = ctx.lens
-    p.model = if l then table.concat({ l.camera_make, l.camera_model, l.lens_make, l.lens_model,
-      show(l.focal_length), show(l.f_number), show(l.crop_factor) }, "/") else "none"
+    return { model = if l then table.concat({ l.camera_make, l.camera_model, l.lens_make, l.lens_model,
+      show(l.focal_length), show(l.f_number), show(l.crop_factor) }, "/") else "none" }
   elseif id == "profile" then
     local pr = ctx.lens_profile
-    p.model = if pr then pr.lens .. "/" .. pr.k.x .. "," .. pr.k.y .. "," .. pr.k.z .. "/" .. tostring(pr.imported) else "none"
+    return { model = if pr then pr.lens .. "/" .. pr.k.x .. "," .. pr.k.y .. "," .. pr.k.z .. "/" .. tostring(pr.imported) else "none" }
   elseif id == "shading" then
     local s = ctx.shading
     if s then
       local g = s.grids[2]
-      p.model = table.concat({ s.period.x, s.period.y, #s.grids, g.points.x, g.points.y, g.origin.x,
-        g.spacing.y, #g.gains, g.gains[2] }, " ")
-    else
-      p.model = "none"
+      return { model = table.concat({ s.period.x, s.period.y, #s.grids, g.points.x, g.points.y, g.origin.x,
+        g.spacing.y, #g.gains, g.gains[2] }, " ") }
     end
+    return { model = "none" }
   elseif id == "same" then
-    p.model = tostring(rawequal(ctx.lens, ctx.lens))
+    return { model = tostring(rawequal(ctx.lens, ctx.lens)) }
   elseif id == "meta" then
-    p.model = tostring(getmetatable(ctx))
+    return { model = tostring(getmetatable(ctx)) }
   elseif id == "write" then
     ctx.lens.focal_length = 1
   end
+  return nil
 end }
 "#;
 
@@ -1330,7 +1406,7 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     attach_with(&mut def, app).unwrap();
     let read = |c: &Ctx, id: &str| {
         let mut p = def.default_params();
-        value(def.callbacks.drag(&mut p, c, id, Pt::new(0.0, 0.0)));
+        value(def.drag(&mut p, c, id, Pt::new(0.0, 0.0)));
         text(&p)
     };
 
@@ -1359,7 +1435,7 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     assert_eq!(read(&c, "shading"), "2 1 2 3 2 0 1 6 1.5");
     assert_eq!(read(&c, "same"), "true", "a field once read is kept");
     assert_eq!(read(&c, "meta"), "false", "the metatable is hidden");
-    let e = failure(def.callbacks.drag(&mut def.default_params(), &c, "write", Pt::new(0.0, 0.0)));
+    let e = failure(def.drag(&mut def.default_params(), &c, "write", Pt::new(0.0, 0.0)));
     assert!(e.contains("readonly"), "{e}");
 }
 
@@ -1377,14 +1453,14 @@ fn a_slow_lens_profile_lookup_is_not_timed() {
       local pr = ctx.lens_profile
       local n = 0
       for i = 1, 10000 do n += i end
-      p.model = if pr then pr.lens .. "/" .. pr.k.x .. "/" .. n else "none"
+      return { model = if pr then pr.lens .. "/" .. pr.k.x .. "/" .. n else "none" }
     end }"#;
     let mut def = unattached("t.lens_slow", src).unwrap();
     attach_with(&mut def, app).unwrap();
     let mut c = ctx();
     c.lens = Some(Arc::new(LensInfo { lens_model: "50mm".into(), ..LensInfo::default() }));
     let mut p = def.default_params();
-    value(def.callbacks.drag(&mut p, &c, "profile", Pt::new(0.0, 0.0)));
+    value(def.drag(&mut p, &c, "profile", Pt::new(0.0, 0.0)));
     assert_eq!(text(&p), "Slow/-0.25/50005000");
 }
 
@@ -1398,24 +1474,24 @@ fn maths_primitives_give_the_apps_answers() {
         local A = { { 2, 1, 0.5 }, { -1, 3, 0.25 }, { 0.5, 0.125, 4 } }
         local B = { { 0.3, -1, 2 }, { 1, 0.5, 0 }, { 0, 2, 1.5 } }
         return { drag = function(p, ctx, id, at)
-          if id == "mul" then p.matrix = prism.mat3_mul(A, B)
-          elseif id == "inverse" then p.matrix = prism.mat3_inverse(A)
-          elseif id == "singular" then p.on = prism.mat3_inverse({ { 1, 2, 3 }, { 2, 4, 6 }, { 0, 0, 1 } }) == nil
-            and prism.solve3({ { 1, 2, 3 }, { 2, 4, 6 }, { 0, 0, 1 } }, { 1, 2, 3 }) == nil
-          elseif id == "solve" then p.matrix = { prism.solve3(A, { 1, -2, 0.5 }), { 0, 0, 0 }, { 0, 0, 0 } }
+          if id == "mul" then return { matrix = prism.mat3_mul(A, B) }
+          elseif id == "inverse" then return { matrix = prism.mat3_inverse(A) }
+          elseif id == "singular" then return { on = prism.mat3_inverse({ { 1, 2, 3 }, { 2, 4, 6 }, { 0, 0, 1 } }) == nil
+            and prism.solve3({ { 1, 2, 3 }, { 2, 4, 6 }, { 0, 0, 1 } }, { 1, 2, 3 }) == nil }
+          elseif id == "solve" then return { matrix = { prism.solve3(A, { 1, -2, 0.5 }), { 0, 0, 0 }, { 0, 0, 0 } } }
           elseif id == "bradford" then
             local x, y = prism.cct_to_xy(3200, 12)
-            p.matrix = prism.bradford(x, y, 0.3127, 0.329)
+            return { matrix = prism.bradford(x, y, 0.3127, 0.329) }
           elseif id == "cct" then
             local x, y = prism.cct_to_xy(4300, -6)
             local k, t = prism.xy_to_cct(x, y)
-            p.matrix = { { x, y, 0 }, { k, t, 0 }, { 0, 0, 0 } }
+            return { matrix = { { x, y, 0 }, { k, t, 0 }, { 0, 0, 0 } } }
           else
             -- "bad <name>": calls prism.<name> with bad arguments.
             local ok, e = pcall(prism[string.sub(id, 5)], table.unpack(at.x == 1 and { { { 1, 2 } } }
               or at.x == 2 and { { { 1, 0 / 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } } }
               or { 0.3, 0, 0.3, 0.3 }))
-            p.model = if ok then "ok" else tostring(e)
+            return { model = if ok then "ok" else tostring(e) }
           end
         end }
         "#,
@@ -1423,7 +1499,7 @@ fn maths_primitives_give_the_apps_answers() {
     .unwrap();
     let run = |id: &str, x: f32| {
         let mut p = def.default_params();
-        value(def.callbacks.drag(&mut p, &ctx(), id, Pt::new(x, 0.0)));
+        value(def.drag(&mut p, &ctx(), id, Pt::new(x, 0.0)));
         p
     };
     let m = |id: &str| run(id, 0.0).at_as::<Mat3>(param_path!("matrix")).unwrap();

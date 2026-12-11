@@ -158,9 +158,9 @@ fn raw_block_instances_have_a_source_frame_context() {
     def.id = prism_core::ToolId::new("test.raw.highlight_clip");
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
-    def.callbacks.set_on_change(Arc::new(move |params, ctx, _path| {
+    def.callbacks.set_on_change(Arc::new(move |_, ctx, _path| {
         *seen_cb.lock().unwrap() = Some(ctx.clone());
-        Ok(params.clone())
+        Ok(prism_core::params::ParamWrites::new())
     }));
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
@@ -472,7 +472,7 @@ fn handles_map_through_geometry_above_and_back() {
         .clone();
     let ctx = eng.tool_ctx(&rec, geom_id).unwrap();
     let geom = rec.find_mut(geom_id).unwrap();
-    value(def.callbacks.drag(&mut geom.params, &ctx, "br", Pt::new(0.5, 0.5)));
+    value(def.drag(&mut geom.params, &ctx, "br", Pt::new(0.5, 0.5)));
     assert_eq!(
         eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(24, 16)
@@ -1304,10 +1304,9 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     v2.version = 2;
     v2.luau = Some(prism_core::tool::LuauScript {
         api: 1,
-        source: "return { migrate = function(from, p)\n\
-                   p.temperature = p.temperature / 2\n\
-                   return p\n\
-                 end }"
+        source: "return { migrate = { [1] = function(p)\n\
+                   return { temperature = p.temperature / 2 }\n\
+                 end } }"
             .into(),
     });
     prism_luau::attach(&mut v2).unwrap();

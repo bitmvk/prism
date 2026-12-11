@@ -29,24 +29,23 @@ function hooks.handles(p: Params, ctx: Ctx): { Handle }
   }
 end
 
-function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector)
+function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
   if id == "center" then
     -- `z` comes out as 0 / 0, which the app ignores for a point.
-    p.center = at / ctx.frame.max
+    return { center = at / ctx.frame.max }
   elseif id == "edge" then
-    -- Out of range is clamped to 0.02..1 on the way back.
-    p.radius = vector.magnitude(at - center_of(p, ctx)) / short_edge(ctx)
+    local radius = vector.magnitude(at - center_of(p, ctx)) / short_edge(ctx)
+    return { radius = prism.clamped("radius", radius) }
   end
+  return nil
 end
 
 -- v1 had `strength`, 0..1; v2 has `amount`, -100..100. `p` holds v1's params, so it isn't
 -- a `Params` yet.
-function hooks.migrate(from: number, p: any): Params
-  if from < 2 then
-    p.amount = (p.strength or 0) * 100
-    p.strength = nil
-  end
-  return p
-end
+hooks.migrate = {
+  [1] = function(p: any): Writes
+    return { amount = prism.clamped("amount", (p.strength or 0) * 100) }
+  end,
+}
 
 return hooks

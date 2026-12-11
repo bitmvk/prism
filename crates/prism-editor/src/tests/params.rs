@@ -103,7 +103,7 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     let (as_shot_temperature, _) = crate::white_balance::as_shot(def, &ctx);
     let mode = |rec: &EditRecord| rec.find(id).unwrap().params.at_as::<prism_core::params::OptionKey>(param_path!("mode")).unwrap();
     let choose = |rec: &mut EditRecord, path: &ParamPath, v: ParamValue| {
-        crate::choose_in_record(&eng, rec, id, path, v, Quality::Final).unwrap();
+        crate::choose_in_record(&eng, rec, id, path, v).unwrap();
     };
     choose(&mut rec, param_path!("temperature"), ParamValue::Float(as_shot_temperature + 500.0));
     assert_eq!(mode(&rec).as_str(), "custom", "moving off as-shot switches to custom");

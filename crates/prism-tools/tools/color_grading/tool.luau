@@ -86,19 +86,20 @@ end
 -- v1 → v2: each wheel's `hue` was an OKLab tint angle and becomes the HSV wheel hue with the
 -- same tint (untouched wheels, at saturation 0, stay as they are). v2 → v3: adds the
 -- `global` wheel at its default.
-function hooks.migrate(from: number, p: any): any
-	if from < 2 then
+hooks.migrate = {
+	[1] = function(p: any): Writes
+		local writes: Writes = {}
 		for _, key in { "shadows", "midtones", "highlights" } do
 			local wheel = p[key]
 			if typeof(wheel) == "vector" and wheel.y ~= 0 then
-				p[key] = vector.create(hue_for_tint_angle(wheel.x), wheel.y, wheel.z)
+				writes[key] = vector.create(hue_for_tint_angle(wheel.x), wheel.y, wheel.z)
 			end
 		end
-	end
-	if from < 3 and p.global == nil then
-		p.global = vector.create(0, 0, 0)
-	end
-	return p
-end
+		return writes
+	end,
+	[2] = function(p: any): Writes?
+		return if p.global == nil then { global = vector.create(0, 0, 0) } else nil
+	end,
+}
 
 return hooks

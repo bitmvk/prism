@@ -387,11 +387,10 @@ end
 
 -- v1 → v2: instances saved before distortion and chromatic aberration correction existed
 -- keep correcting vignetting only, so old edits (crops, masks) don't move.
-function hooks.migrate(from: number, p: any): Params
-	if from < 2 then
-		p.vignetting, p.distortion, p.chromatic_aberration = true, false, false
-	end
-	return p
-end
+hooks.migrate = {
+	[1] = function(p: any): Writes
+		return { vignetting = true, distortion = false, chromatic_aberration = false }
+	end,
+}
 
 return hooks

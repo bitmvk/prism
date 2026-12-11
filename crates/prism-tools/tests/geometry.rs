@@ -1472,7 +1472,7 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
         c.insert("rect".into(), ParamValue::Rect(start));
         c.insert("aspect".into(), ParamValue::Enum("free".into()));
     }
-    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| value(def.callbacks.drag(p, c, id, at));
+    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| value(def.drag(p, c, id, at));
     let rect = |p: &prism_core::Params| p.at_as::<Rect>(param_path!("crop.rect")).unwrap();
 
     let mut moved = p.clone();
@@ -1530,7 +1530,6 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let cb = &def.callbacks;
     let before = params(&base).at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert!(
         geometry(&eng).crop_covered(&params(&base), &ctx),
@@ -1541,7 +1540,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
     for target in [centre, Pt::new(pre[0], pre[1])] {
         let mut rec = base.clone();
         let mut p = params(&rec);
-        value(cb.drag(&mut p, &ctx, "rect", target));
+        value(def.drag(&mut p, &ctx, "rect", target));
         let moved = p.at_as::<Rect>(param_path!("crop.rect")).unwrap();
         assert_eq!(
             p.at_as::<f32>(param_path!("geometry.scale")),
@@ -2160,7 +2159,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     let pre = geometry(&eng).pre_crop_frame(&view, ctx.frame);
     let corner = Pt::new(pre[0], pre[1]);
     let mut p = view.clone();
-    value(def.callbacks.drag(&mut p, &ctx, "br", corner));
+    value(def.drag(&mut p, &ctx, "br", corner));
     let r = p.at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert_eq!(r.min, start.min, "the opposite corner stays");
     assert!(
@@ -2173,7 +2172,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     );
     let mut q = view.clone();
     let mid = Pt::new(start.center().x, start.center().y);
-    value(def.callbacks.drag(&mut q, &ctx, "br", mid));
+    value(def.drag(&mut q, &ctx, "br", mid));
     let small = q.at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert!((small.max.x - mid.x).abs() < 1e-3 && (small.max.y - mid.y).abs() < 1e-3);
     assert!(geometry(&eng).crop_covered(&q, &ctx));

@@ -20,17 +20,17 @@ function hooks.handles(p: Params, ctx: Ctx): { Handle }
 	}
 end
 
-function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector)
+function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
 	if id == "start" then
-		p.start = at
+		return { start = at }
 	elseif id == "end" then
-		p["end"] = at
+		return { ["end"] = at }
 	elseif id == "move" then
 		-- Both ends move by `at - mid`, added in Rust's order: (q + at) - mid.
 		local mid = midpoint(p.start, p["end"])
-		p.start = p.start + at - mid
-		p["end"] = p["end"] + at - mid
+		return { start = p.start + at - mid, ["end"] = p["end"] + at - mid }
 	end
+	return nil
 end
 
 return hooks

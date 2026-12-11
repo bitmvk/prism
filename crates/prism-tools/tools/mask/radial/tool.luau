@@ -62,27 +62,28 @@ function hooks.handles(p: Params, ctx: Ctx): { Handle }
 	}
 end
 
-function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector)
+function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
 	local e = ellipse(p)
 	local rx, ry = rotate(at.x, at.y, -e.angle, e.cx, e.cy)
 	local lx, ly = f32(rx - e.cx), f32(ry - e.cy)
 	if id == "center" then
-		p.center = at
+		return { center = at }
 	elseif id == "width" then
-		p.radius_x = math.clamp(math.abs(lx), RADIUS_MIN, RADIUS_MAX)
+		return { radius_x = math.clamp(math.abs(lx), RADIUS_MIN, RADIUS_MAX) }
 	elseif id == "height" then
-		p.radius_y = math.clamp(math.abs(ly), RADIUS_MIN, RADIUS_MAX)
+		return { radius_y = math.clamp(math.abs(ly), RADIUS_MIN, RADIUS_MAX) }
 	elseif id == "rotation" then
 		-- The handle points up at 0°; on the center itself there is no direction.
 		local dx, dy = f32(at.x - e.cx), f32(at.y - e.cy)
 		if f32(math.sqrt(f32(f32(dx * dx) + f32(dy * dy)))) > f32(1e-6) then
-			p.angle = f32(f32(math.atan2(dx, -dy)) * DEG_PER_RAD)
+			return { angle = f32(f32(math.atan2(dx, -dy)) * DEG_PER_RAD) }
 		end
 	elseif id == "feather" then
 		local a, b = f32(lx / e.rx), f32(ly / e.ry)
 		local r = f32(math.sqrt(a * a + b * b))
-		p.feather = math.clamp(f32(100 * f32(1 - r)), 0, 100)
+		return { feather = math.clamp(f32(100 * f32(1 - r)), 0, 100) }
 	end
+	return nil
 end
 
 return hooks

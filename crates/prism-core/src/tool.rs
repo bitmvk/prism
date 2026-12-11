@@ -1,6 +1,6 @@
 use crate::geom::{Pt, Rect, Size};
 use crate::params::{
-    ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, Params, check_value,
+    ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, ParamWrites, Params,
 };
 use serde::{Deserialize, Serialize};
 use crate::util::ContentHash;
@@ -484,18 +484,18 @@ pub type HaloFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<u32> + Send + Sync>;
 pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> HookResult<Pt> + Send + Sync>;
 pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> HookResult<Rect> + Send + Sync>;
 pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Vec<Handle>> + Send + Sync>;
-pub type DragFn = Arc<dyn Fn(&mut Params, &Ctx, &str, Pt) -> HookResult<()> + Send + Sync>;
+pub type DragFn = Arc<dyn Fn(&Params, &Ctx, &str, Pt) -> HookResult<ParamWrites> + Send + Sync>;
 pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) -> HookResult<()> + Send + Sync>;
 pub type LensWarpFn = Arc<dyn Fn(&Params) -> HookResult<LensWarpParts> + Send + Sync>;
 pub type IdentityFn = Arc<dyn Fn(&Params) -> HookResult<bool> + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> HookResult<Params> + Send + Sync>;
-pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> HookResult<Params> + Send + Sync>;
+pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> HookResult<ParamWrites> + Send + Sync>;
 pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> HookResult<Option<String>> + Send + Sync>;
 pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> HookResult<Picked> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picked {
-    pub params: Option<Params>,
+    pub writes: ParamWrites,
     pub message: Option<String>,
 }
 
@@ -590,6 +590,10 @@ impl HookFailure {
     pub fn timed_out(&self) -> bool {
         self.fault == HookFault::TimedOut
     }
+
+    pub fn wrote(hook: Hook, bad_write: ParamError) -> Self {
+        Self { hook, reason: format!("wrote a bad value: {bad_write}"), fault: HookFault::Errored }
+    }
 }
 
 #[must_use = "a hook that failed must be handled, never read as a neutral value"]
@@ -608,6 +612,17 @@ impl<T> HookOutcome<T> {
                 Ok(v) => HookOutcome::Value(v),
                 Err(error) => HookOutcome::Failed(HookFailure::of(hook, error)),
             },
+        }
+    }
+
+    pub fn and_then<U>(self, f: impl FnOnce(T) -> Result<U, HookFailure>) -> HookOutcome<U> {
+        match self {
+            HookOutcome::NotDefined => HookOutcome::NotDefined,
+            HookOutcome::Value(v) => match f(v) {
+                Ok(u) => HookOutcome::Value(u),
+                Err(failure) => HookOutcome::Failed(failure),
+            },
+            HookOutcome::Failed(failure) => HookOutcome::Failed(failure),
         }
     }
 
@@ -747,7 +762,7 @@ impl Callbacks {
         HookOutcome::of(Hook::Handles, &self.handles, |f| f(p, ctx))
     }
 
-    pub fn drag(&self, p: &mut Params, ctx: &Ctx, handle: &str, at: Pt) -> HookOutcome<()> {
+    pub(crate) fn drag(&self, p: &Params, ctx: &Ctx, handle: &str, at: Pt) -> HookOutcome<ParamWrites> {
         HookOutcome::of(Hook::Drag, &self.drag, |f| f(p, ctx, handle, at))
     }
 
@@ -767,7 +782,7 @@ impl Callbacks {
         HookOutcome::of(Hook::BakeSize, &self.bake_size, |f| f(p, ctx))
     }
 
-    pub fn on_change(&self, p: &Params, ctx: &Ctx, path: &ParamPath) -> HookOutcome<Params> {
+    pub fn on_change(&self, p: &Params, ctx: &Ctx, path: &ParamPath) -> HookOutcome<ParamWrites> {
         HookOutcome::of(Hook::OnChange, &self.on_change, |f| f(p, ctx, path))
     }
 
@@ -787,7 +802,7 @@ impl Callbacks {
         HookOutcome::of(Hook::Status, &self.status, |f| f(p, ctx, probe))
     }
 
-    pub fn pick(&self, p: &Params, ctx: &Ctx, xyz: [f32; 3], raw: bool) -> HookOutcome<Picked> {
+    pub(crate) fn pick(&self, p: &Params, ctx: &Ctx, xyz: [f32; 3], raw: bool) -> HookOutcome<Picked> {
         HookOutcome::of(Hook::Pick, &self.pick, |f| f(p, ctx, xyz, raw))
     }
 }
@@ -1022,59 +1037,42 @@ impl ToolDef {
         value: ParamValue,
         ctx_for_on_change: impl FnOnce() -> Ctx,
     ) -> Result<(), ParamError> {
-        self.check_param(path, &value)?;
         if !self.callbacks.defines(Hook::OnChange) {
-            return self.params.replace_at(params, path, value).map(|_| ());
+            return self.params.write_computed_value(params, path, value);
         }
-        let written = value.clone();
-        let replaced = self.params.replace_at(params, path, value)?;
-        let settled = match self.callbacks.on_change(params, &ctx_for_on_change(), path) {
-            HookOutcome::Value(proposed) => Ok(proposed),
-            HookOutcome::Failed(failure) => Err(ParamError::HookFailed {
-                path: path.to_string(),
-                reason: failure.reason,
-            }),
+        let mut chosen = params.clone();
+        self.params.write_computed_value(&mut chosen, path, value)?;
+        let follow_ups = match self.callbacks.on_change(&chosen, &ctx_for_on_change(), path) {
+            HookOutcome::Value(writes) => writes,
+            HookOutcome::Failed(failure) => {
+                return Err(ParamError::HookFailed { path: path.to_string(), reason: failure.reason });
+            }
             HookOutcome::NotDefined => unreachable!("checked above"),
-        }
-        .and_then(|mut proposed| self.settle_proposal(&mut proposed, path, written).map(|()| proposed));
-        match settled {
-            Ok(proposed) => {
-                *params = proposed;
-                Ok(())
-            }
-            Err(e) => {
-                replaced.roll_back(params);
-                Err(e)
-            }
-        }
-    }
-
-    fn settle_proposal(
-        &self,
-        proposed: &mut Params,
-        path: &ParamPath,
-        written: ParamValue,
-    ) -> Result<(), ParamError> {
-        let callback_error = |at: String| ParamError::Callback {
-            path: path.to_string(),
-            at,
         };
-        let slot = proposed.at_mut(path).ok_or_else(|| callback_error(path.to_string()))?;
-        *slot = written;
-        for spec in &self.params {
-            let v = proposed.at(&ParamPath::key(&spec.key)).ok_or_else(|| callback_error(spec.key.clone()))?;
-            check_value(&spec.kind, v, &spec.key).map_err(|e| {
-                callback_error(match e {
-                    ParamError::WrongKind { path }
-                    | ParamError::MissingField { path }
-                    | ParamError::OutOfRange { path, .. }
-                    | ParamError::NotFinite { path } => path,
-                    other => other.to_string(),
-                })
-            })?;
-        }
+        self.params.apply_writes(&mut chosen, &follow_ups).map_err(|write| ParamError::OnChangeWrote {
+            path: path.to_string(),
+            write: Box::new(write),
+        })?;
+        *params = chosen;
         Ok(())
     }
+
+    pub fn drag(&self, p: &mut Params, ctx: &Ctx, handle: &str, at: Pt) -> HookOutcome<()> {
+        self.callbacks.drag(p, ctx, handle, at).and_then(|writes| {
+            self.params.apply_writes(p, &writes).map_err(|e| HookFailure::wrote(Hook::Drag, e))
+        })
+    }
+
+    pub fn pick(&self, p: &Params, ctx: &Ctx, xyz: [f32; 3], raw: bool) -> HookOutcome<Picked> {
+        self.callbacks.pick(p, ctx, xyz, raw).and_then(|picked| {
+            let mut checked = p.clone();
+            match self.params.apply_writes(&mut checked, &picked.writes) {
+                Ok(()) => Ok(picked),
+                Err(e) => Err(HookFailure::wrote(Hook::Pick, e)),
+            }
+        })
+    }
+
 }
 
 #[cfg(test)]

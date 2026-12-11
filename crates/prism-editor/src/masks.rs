@@ -925,7 +925,7 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
             l.source.name = Some(ty.name.to_string());
         }
         let model = ParamValue::Text(model);
-        chosen = Some((id, choose_in_record(eng, rec, id, param_path!("model"), model, Quality::Final)));
+        chosen = Some((id, choose_in_record(eng, rec, id, param_path!("model"), model)));
     };
     match join {
         Some(combine) => add_layer_with(s, &tool, combine, init),
@@ -2025,7 +2025,7 @@ fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Result<P
     let to = h
         .map
         .to_tool(eng, [h.press_screen_pt[0] + by[0], h.press_screen_pt[1] + by[1]], h.img)?;
-    let drag = |p: &mut Params, id: &str, at: Pt| h.def.callbacks.drag(p, &h.ctx, id, at).defined().map(drop);
+    let drag = |p: &mut Params, id: &str, at: Pt| h.def.drag(p, &h.ctx, id, at).defined().map(drop);
     let mut p = h.start.clone();
     if let Some(id) = &h.id {
         return Some(drag(&mut p, id, to).map(|()| p));
@@ -2080,7 +2080,7 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
         for (key, value) in params.iter() {
             let path = ParamPath::key(key);
             if chosen.is_ok() && rec.find(layer).and_then(|i| i.params.at(&path)) != Some(value) {
-                chosen = choose_in_record(&eng, rec, layer, &path, value.clone(), quality);
+                chosen = choose_in_record(&eng, rec, layer, &path, value.clone());
             }
         }
     };

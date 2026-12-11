@@ -50,7 +50,8 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 - **One validated write path**: every value change goes through `Engine::set_param` (or
   `ToolDef::apply_param` for a tool not in the stack yet), which checks it against the schema
   and runs the tool's `on_change` once so linked values follow (Straighten ↔ Geometry › Rotate).
-  A failed write rolls back only what it changed. Values the app computes itself (bake results,
+  A hook that changes params (`on_change`, `drag`, `pick`) returns the writes it wants; they pass
+  the same check, and the choice and its writes land together or not at all. Values the app computes itself (bake results,
   frozen masks, crop views) go through `ParamSchema::write_result`, which checks the kind and
   runs no hook.
   Rust tools set `on_change` today; data-only `tool.toml` tools get it with Luau later.

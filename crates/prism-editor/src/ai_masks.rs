@@ -745,7 +745,7 @@ fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<
     let mut chosen = Ok(());
     s.edit(Quality::Final, |rec| {
         chosen = (choices.into_iter().flatten())
-            .try_for_each(|(path, v)| choose_in_record(&eng, rec, id, path, v, Quality::Final));
+            .try_for_each(|(path, v)| choose_in_record(&eng, rec, id, path, v));
     });
     report_refusal_of(s, id, chosen);
 }

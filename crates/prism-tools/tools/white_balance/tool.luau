@@ -4,23 +4,24 @@
 -- replaced by crates/prism-tools/src/conformance.rs: bit for bit, and `pick` closely (its
 -- colour arrives as f32).
 --
--- Setting `temperature` and `tint` to nil gives them their defaults: the neutral 6500 K and
--- no tint.
+-- Writing `prism.default` to `temperature` and `tint` gives them their defaults: the
+-- neutral 6500 K and no tint.
 
 type Params = { mode: "as_shot" | "custom", temperature: number, tint: number }
 
 local f32 = prism.f32
 local hooks: Hooks<Params> = {}
 
--- Sets the white Custom adapts from (the shader's `core_as_shot()`): the photo's as-shot
--- white, else the neutral default.
-local function from_as_shot(p: Params, ctx: Ctx)
+local DEFAULT_TEMPERATURE, DEFAULT_TINT = 6500, 0
+
+-- The white Custom adapts from (the shader's `core_as_shot()`): the photo's as-shot white,
+-- else the neutral default.
+local function as_shot_white(ctx: Ctx): (number, number)
 	local white = ctx.as_shot
 	if white then
-		p.temperature, p.tint = f32(white.kelvin), f32(white.tint)
-	else
-		(p :: any).temperature, (p :: any).tint = nil, nil
+		return f32(white.kelvin), f32(white.tint)
 	end
+	return DEFAULT_TEMPERATURE, DEFAULT_TINT
 end
 
 -- - Choosing As Shot resets Temp and Tint to their defaults, so an As Shot instance is at
@@ -28,20 +29,26 @@ end
 -- - Choosing Custom starts from the as-shot values, so the photo does not change. (Every
 --   write of the mode runs this: the app writes Custom only when it is not already chosen.)
 -- - Moving Temp or Tint in As Shot switches to Custom; the other value takes its as-shot
---   value, so both continue from what the panel showed. (The app keeps the value it wrote
---   and drops this hook's write to it.)
-function hooks.on_change(p: Params, ctx: Ctx, path: string)
+--   value, so both continue from what the panel showed.
+function hooks.on_change(p: Params, ctx: Ctx, path: string): Writes?
 	local custom = p.mode == "custom"
+	local temperature, tint = as_shot_white(ctx)
 	if path == "mode" then
 		if custom then
-			from_as_shot(p, ctx)
-		else
-			(p :: any).temperature, (p :: any).tint = nil, nil
+			return { temperature = temperature, tint = tint }
 		end
-	elseif not custom and (path == "temperature" or path == "tint") then
-		p.mode = "custom"
-		from_as_shot(p, ctx)
+		return { temperature = prism.default, tint = prism.default }
+	elseif path ~= "temperature" and path ~= "tint" then
+		return nil
 	end
+	local next_temperature = if custom or path == "temperature" then p.temperature or DEFAULT_TEMPERATURE else temperature
+	local next_tint = if custom or path == "tint" then p.tint or DEFAULT_TINT else tint
+	if next_temperature == temperature and next_tint == tint then
+		return { mode = "as_shot", temperature = prism.default, tint = prism.default }
+	elseif custom then
+		return nil
+	end
+	return { mode = "custom", temperature = next_temperature, tint = next_tint }
 end
 
 -- ── the neutral eyedropper ───────────────────────────────────────
@@ -125,8 +132,8 @@ end
 -- Bradford cone responses by as-shot / light (`shared/white_balance.wgsl`), so the light has
 -- the responses of the colour scaled by what the as-shot white has over the output white
 -- (D65, `xyz`'s white). Writing Temp switches As Shot to Custom (`on_change`); a Tint past
--- its slider is clamped like any write.
-function hooks.pick(p: Params, ctx: Ctx, xyz: vector, raw: boolean): (Params?, string?)
+-- its slider is clamped to it.
+function hooks.pick(p: Params, ctx: Ctx, xyz: vector, raw: boolean): (Writes?, string?)
 	local c = { xyz.x, xyz.y, xyz.z }
 	local max = max3(apply(TO_2020, c))
 	if max < NEUTRAL_MIN then
@@ -136,12 +143,7 @@ function hooks.pick(p: Params, ctx: Ctx, xyz: vector, raw: boolean): (Params?, s
 		return nil, "Too bright to pick"
 	end
 	-- The same (decode-clamped) as-shot white the shader adapts to.
-	local white = ctx.as_shot
-	local kelvin, tint = 6500, 0
-	if white then
-		kelvin, tint = f32(white.kelvin), f32(white.tint)
-	end
-	local ax, ay = prism.cct_to_xy(kelvin, tint)
+	local ax, ay = prism.cct_to_xy(as_shot_white(ctx))
 	local light = apply(prism.bradford(D65_X, D65_Y, ax, ay), c)
 	for _, l in light do
 		if not (l > 0 and l < math.huge) then
@@ -149,8 +151,8 @@ function hooks.pick(p: Params, ctx: Ctx, xyz: vector, raw: boolean): (Params?, s
 		end
 	end
 	local sum = light[1] + light[2] + light[3]
-	p.temperature, p.tint = white_within(light[1] / sum, light[2] / sum, TEMP_MIN, TEMP_MAX)
-	return p
+	local temperature, tint = white_within(light[1] / sum, light[2] / sum, TEMP_MIN, TEMP_MAX)
+	return { temperature = temperature, tint = prism.clamped("tint", tint) }
 end
 
 -- v1 → v2. v1's Temp and Tint were relative to the photo's colors (6500 K / 0 = no change)
@@ -162,19 +164,15 @@ end
 -- adapts from 6500 K / 0 as v1 did. A camera raw file's Custom adapts from its as-shot white
 -- instead, so its old edits shift: keeping them needs the as-shot white, which a params-only
 -- migration doesn't get.
-function hooks.migrate(from: number, p: any): Params
-	if from < 2 then
-		local temperature = if type(p.temperature) == "number" then f32(p.temperature) else 6500
-		local tint = if type(p.tint) == "number" then f32(f32(p.tint) * f32(-0.3)) else 0
-		if temperature == 6500 and tint == 0 then
-			-- Every param at its default.
-			return {} :: any
+hooks.migrate = {
+	[1] = function(p: any): Writes
+		local temperature = if type(p.temperature) == "number" then f32(p.temperature) else DEFAULT_TEMPERATURE
+		local tint = if type(p.tint) == "number" then f32(f32(p.tint) * f32(-0.3)) else DEFAULT_TINT
+		if temperature == DEFAULT_TEMPERATURE and tint == DEFAULT_TINT then
+			return { mode = prism.default, temperature = prism.default, tint = prism.default }
 		end
-		p.mode = "custom"
-		p.temperature = temperature
-		p.tint = tint
-	end
-	return p
-end
+		return { mode = "custom", temperature = prism.clamped("temperature", temperature), tint = prism.clamped("tint", tint) }
+	end,
+}
 
 return hooks

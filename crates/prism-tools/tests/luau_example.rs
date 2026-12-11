@@ -51,7 +51,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
     assert!(matches!(handles[0].shape, HandleShape::Ellipse { rx, .. } if (rx - r).abs() < 1e-6));
     assert_eq!(handles[1].shape, HandleShape::Line(c));
 
-    let drag = |p: &mut prism_core::params::Params, c: &Ctx, id: &str, at: Pt| cb.drag(p, c, id, at).defined().unwrap().unwrap();
+    let drag = |p: &mut prism_core::params::Params, c: &Ctx, id: &str, at: Pt| def.drag(p, c, id, at).defined().unwrap().unwrap();
     drag(&mut p, &ctx, "center", Pt::new(0.25, 0.5));
     let center = p.at_as::<Pt>(param_path!("center")).unwrap();
     assert!(center.dist(Pt::new(0.25, 0.75)) < 1e-6, "{center:?}");

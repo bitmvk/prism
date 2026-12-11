@@ -1,8 +1,8 @@
 use mlua::{Lua, Table, Value, Vector};
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{
-    BlobRef, ColorRamp, Curve, OptionKey, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, RampStop, RangeVal,
-    Stroke, StrokePoint, WheelVal,
+    BlobRef, ColorRamp, Curve, OptionKey, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, ParamWrites, Params,
+    PathSeg, RampStop, RangeVal, Stroke, StrokePoint, WheelVal,
 };
 use crate::{LensProfile, LensProfileFor};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
@@ -356,25 +356,174 @@ pub(crate) fn stroke_to_lua(lua: &Lua, ev: StrokeEvent) -> mlua::Result<Value> {
     )
 }
 
-pub(crate) fn params_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> Conv<Params> {
-    schema.params_from(values_from_lua(schema, t, old)?).map_err(|e| e.to_string())
+const DEFAULT_SENTINEL: &str = "prism.default";
+const MAX_TABLE_DEPTH: usize = 32;
+
+pub(crate) fn register_writes(lua: &Lua, prism: &Table, schema: &ParamSchema) -> mlua::Result<()> {
+    let default = lua.create_table()?;
+    default.set_readonly(true);
+    lua.set_named_registry_value(DEFAULT_SENTINEL, &default)?;
+    prism.raw_set("default", default)?;
+    let schema = schema.clone();
+    let clamped = lua.create_function(move |_, (dotted, x): (String, f64)| {
+        let range = ParamPath::parse(&dotted).ok().and_then(|path| match schema.kind_at(&path) {
+            Some(ParamKind::Float { min, max, .. }) => Some((*min as f64, *max as f64)),
+            Some(ParamKind::Int { min, max, .. }) => Some((*min as f64, *max as f64)),
+            _ => None,
+        });
+        match range {
+            Some((min, max)) if !x.is_nan() => Ok(x.clamp(min, max)),
+            Some(_) => Err(mlua::Error::runtime(format!("prism.clamped: `{dotted}`: NaN has no place in a range"))),
+            None => Err(mlua::Error::runtime(format!("prism.clamped: `{dotted}` is not a number param"))),
+        }
+    })?;
+    prism.raw_set("clamped", clamped)
 }
 
-pub(crate) fn migrated_params_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> Conv<Params> {
-    schema.migrated_params_from(values_from_lua(schema, t, old)?).map_err(|e| e.to_string())
+fn is_default_sentinel(lua: &Lua, v: &Value) -> Conv<bool> {
+    let Value::Table(t) = v else { return Ok(false) };
+    let sentinel: Table = lua.named_registry_value(DEFAULT_SENTINEL).map_err(lua_err)?;
+    Ok(*t == sentinel)
 }
 
-fn values_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> Conv<Vec<(String, ParamValue)>> {
-    only_keys(t, &schema.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(), "", "param")?;
-    let mut out = Vec::with_capacity(schema.len());
-    for s in schema.iter() {
-        let v: Value = t.raw_get(s.key.as_str()).map_err(lua_err)?;
-        out.push((s.key.clone(), value_from_lua(&s.kind, v, &s.key, old.at(&ParamPath::key(&s.key)))?));
+fn dotted_writes(v: &Value, hook: &str) -> Conv<Vec<(ParamPath, Value)>> {
+    let t = match v {
+        Value::Nil => return Ok(Vec::new()),
+        Value::Table(t) => t,
+        v => return Err(format!("{hook}: expected a table of writes or nil, got {}", type_of(v))),
+    };
+    let mut out = Vec::new();
+    for pair in t.pairs::<Value, Value>() {
+        let (k, v) = pair.map_err(lua_err)?;
+        let Value::String(dotted) = &k else {
+            return Err(format!("{hook}: a write is keyed by a param path, not a {}", type_of(&k)));
+        };
+        let dotted = dotted.to_str().map_err(lua_err)?.to_string();
+        let path = ParamPath::parse(&dotted).map_err(|e| format!("{hook}: `{dotted}`: {e}"))?;
+        out.push((path, v));
     }
+    out.sort_by_cached_key(|(path, _)| path.to_string());
     Ok(out)
 }
 
-fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValue>) -> Conv<ParamValue> {
+pub(crate) fn writes_from_lua(lua: &Lua, schema: &ParamSchema, v: &Value, old: &Params, hook: &str) -> Conv<ParamWrites> {
+    dotted_writes(v, hook)?
+        .into_iter()
+        .map(|(path, v)| {
+            let at = path.to_string();
+            let kind = schema.kind_at(&path).ok_or_else(|| format!("{hook}: no parameter at `{at}`"))?;
+            let value = if is_default_sentinel(lua, &v)? {
+                schema.defaults().at(&path).cloned().unwrap_or_else(|| kind.default_value())
+            } else {
+                value_from_lua(kind, v, &at, old.at(&path), Conversion::Write).map_err(|e| format!("{hook}: {e}"))?
+            };
+            Ok((path, value))
+        })
+        .collect()
+}
+
+pub(crate) fn migrated_params_from_lua(schema: &ParamSchema, t: &Table, old: &Params) -> Conv<Params> {
+    let mut out = Vec::with_capacity(schema.len());
+    for s in schema.iter() {
+        let v: Value = t.raw_get(s.key.as_str()).map_err(lua_err)?;
+        let was = old.at(&ParamPath::key(&s.key));
+        out.push((s.key.clone(), value_from_lua(&s.kind, v, &s.key, was, Conversion::Migrated)?));
+    }
+    schema.migrated_params_from(out).map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+pub(crate) struct Migrations(BTreeMap<u32, mlua::Function>);
+
+impl Migrations {
+    pub(crate) fn from_lua(v: &Value) -> Result<Self, String> {
+        let bad = || "tool.luau: `migrate` is a table of steps, each a function keyed by the version it starts from".to_string();
+        let Value::Table(t) = v else { return Err(bad()) };
+        let mut steps = BTreeMap::new();
+        for pair in t.pairs::<Value, Value>() {
+            let (k, v) = pair.map_err(|e| format!("tool.luau: {e}"))?;
+            let from = match k {
+                Value::Integer(i) => u32::try_from(i).ok(),
+                Value::Number(x) if x.fract() == 0.0 => u32::try_from(x as i64).ok(),
+                _ => None,
+            };
+            match (from, v) {
+                (Some(from), Value::Function(f)) if from >= 1 => steps.insert(from, f),
+                _ => return Err(bad()),
+            };
+        }
+        Ok(Self(steps))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn run(&self, lua: &Lua, from: u32, tree: &Table) -> mlua::Result<()> {
+        for (version, step) in self.0.range(from..) {
+            let view = deep_copy(lua, &Value::Table(tree.clone()), 0).map_err(mlua::Error::runtime)?;
+            freeze(&view);
+            let writes = step.call::<Value>(view)?;
+            write_raw(lua, tree, &writes, &format!("migrate[{version}]")).map_err(mlua::Error::runtime)?;
+        }
+        Ok(())
+    }
+}
+
+fn write_raw(lua: &Lua, tree: &Table, writes: &Value, step: &str) -> Conv<()> {
+    let writes = dotted_writes(writes, step)?;
+    for (i, (a, _)) in writes.iter().enumerate() {
+        if let Some((b, _)) = writes[i + 1..].iter().find(|(b, _)| a.is_under(b) || b.is_under(a)) {
+            return Err(format!("{step}: `{a}` and `{b}` are written together, but one holds the other"));
+        }
+    }
+    for (path, v) in writes {
+        let key_of = |seg: &PathSeg| match seg {
+            PathSeg::Key(k) => Value::String(lua.create_string(k).expect("a key string fits in memory")),
+            PathSeg::Index(i) => Value::Integer(*i as i64 + 1),
+        };
+        let (last, parents) = path.segments().split_last().expect("a param path has a segment");
+        let mut at = tree.clone();
+        for (depth, seg) in parents.iter().enumerate() {
+            match at.raw_get::<Value>(key_of(seg)).map_err(lua_err)? {
+                Value::Table(t) => at = t,
+                _ => {
+                    let dotted = path.to_string();
+                    let missing: Vec<&str> = dotted.split('.').take(depth + 1).collect();
+                    let missing = missing.join(".");
+                    return Err(format!("{step}: `{path}`: `{missing}` is not a table to write into"));
+                }
+            }
+        }
+        let value = match is_default_sentinel(lua, &v)? {
+            true => Value::Nil,
+            false => deep_copy(lua, &v, 0)?,
+        };
+        at.raw_set(key_of(last), value).map_err(lua_err)?;
+    }
+    Ok(())
+}
+
+fn deep_copy(lua: &Lua, v: &Value, depth: usize) -> Conv<Value> {
+    let Value::Table(t) = v else { return Ok(v.clone()) };
+    if depth > MAX_TABLE_DEPTH {
+        return Err(format!("tables nested deeper than {MAX_TABLE_DEPTH}"));
+    }
+    let copy = lua.create_table().map_err(lua_err)?;
+    for pair in t.pairs::<Value, Value>() {
+        let (k, x) = pair.map_err(lua_err)?;
+        copy.raw_set(k, deep_copy(lua, &x, depth + 1)?).map_err(lua_err)?;
+    }
+    Ok(Value::Table(copy))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Conversion {
+    Write,
+    Migrated,
+}
+
+fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValue>, conversion: Conversion) -> Conv<ParamValue> {
     use ParamKind as K;
     use ParamValue as V;
     if let K::Blob | K::Lut3d = kind {
@@ -393,16 +542,19 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
         return Ok(V::Blob(new));
     }
     if v.is_nil() {
-        return Ok(kind.default_value());
+        return match conversion {
+            Conversion::Migrated => Ok(kind.default_value()),
+            Conversion::Write => Err(format!("{path}: missing")),
+        };
     }
     Ok(match kind {
-        K::Float { min, max, .. } => V::Float(f32_of(num(&v, path)?.clamp(*min as f64, *max as f64), path)?),
-        K::Int { min, max, .. } => {
+        K::Float { .. } => V::Float(float(&v, path)?),
+        K::Int { .. } => {
             let x = num(&v, path)?;
-            if x.fract() != 0.0 {
+            if x.fract() != 0.0 || x < i32::MIN as f64 || x > i32::MAX as f64 {
                 return Err(format!("{path}: expected an integer, got {x}"));
             }
-            V::Int(x.clamp(*min as f64, *max as f64) as i32)
+            V::Int(x as i32)
         }
         K::Bool { .. } => match v {
             Value::Boolean(b) => V::Bool(b),
@@ -485,8 +637,10 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
             let Value::Table(t) = &v else {
                 return Err(format!("{path}: expected a table"));
             };
-            let keys: Vec<&str> = specs.iter().map(|f| f.key.as_str()).collect();
-            only_keys(t, &keys, path, "field")?;
+            if conversion == Conversion::Write {
+                let keys: Vec<&str> = specs.iter().map(|f| f.key.as_str()).collect();
+                only_keys(t, &keys, path, "field")?;
+            }
             let old = match old {
                 Some(V::Struct(m)) => Some(m),
                 _ => None,
@@ -495,7 +649,7 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
             for f in specs {
                 let fv: Value = t.raw_get(f.key.as_str()).map_err(lua_err)?;
                 let was = old.and_then(|m| m.get(&f.key));
-                out.insert(f.key.clone(), value_from_lua(&f.kind, fv, &format!("{path}.{}", f.key), was)?);
+                out.insert(f.key.clone(), value_from_lua(&f.kind, fv, &format!("{path}.{}", f.key), was, conversion)?);
             }
             V::Struct(out)
         }
@@ -508,7 +662,7 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
                 items(&v, path)?
                     .into_iter()
                     .enumerate()
-                    .map(|(i, iv)| value_from_lua(item, iv, &format!("{path}.{i}"), old.get(i)))
+                    .map(|(i, iv)| value_from_lua(item, iv, &format!("{path}.{i}"), old.get(i), conversion))
                     .collect::<Conv<_>>()?,
             )
         }
@@ -768,19 +922,15 @@ pub(crate) fn vec3_to_lua(v: [f32; 3]) -> Value {
     vec3(v[0], v[1], v[2])
 }
 
-pub(crate) fn picked_from_lua(schema: &ParamSchema, r: &mlua::MultiValue, old: &Params) -> Conv<Picked> {
+pub(crate) fn picked_from_lua(lua: &Lua, schema: &ParamSchema, r: &mlua::MultiValue, old: &Params) -> Conv<Picked> {
     let mut vals = r.iter();
-    let params = match vals.next() {
-        None | Some(Value::Nil) => None,
-        Some(Value::Table(t)) => Some(params_from_lua(schema, t, old)?),
-        Some(v) => return Err(format!("pick: expected the params table or nil, got {}", type_of(v))),
-    };
+    let writes = writes_from_lua(lua, schema, vals.next().unwrap_or(&Value::Nil), old, "pick")?;
     let message = match vals.next() {
         None | Some(Value::Nil) => None,
         Some(Value::String(m)) => Some(m.to_str().map_err(lua_err)?.to_string()),
         Some(v) => return Err(format!("pick: expected a message (a string) or nil, got {}", type_of(v))),
     };
-    Ok(Picked { params, message })
+    Ok(Picked { writes, message })
 }
 
 pub(crate) fn type_of(v: &Value) -> &'static str {

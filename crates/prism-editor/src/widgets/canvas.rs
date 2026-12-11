@@ -417,7 +417,7 @@ fn apply_geometry_crop_drag(
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     let tool = s.find_instance(id)?.tool.clone();
     crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
-    s.hook_value(def, def.callbacks.drag(&mut params, tool_ctx, crop_handle_id(cd.comp), p))?;
+    s.hook_value(def, def.drag(&mut params, tool_ctx, crop_handle_id(cd.comp), p))?;
     params.at(param_path!("crop.rect")).cloned()
 }
 

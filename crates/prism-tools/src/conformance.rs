@@ -1,7 +1,7 @@
 use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{Curve, ParamPath, ParamValue, Params, Stroke, StrokePoint, WheelVal};
-use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, HookResult, Phase, ProbeCtx, ProbeValue, StrokeEvent, ToolDef};
+use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, Phase, ProbeCtx, ProbeValue, StrokeEvent, ToolDef};
 use std::collections::BTreeMap;
 
 fn tool(id: &str) -> ToolDef {
@@ -33,15 +33,10 @@ fn probed_by_luau(probe: &FrameProbe, p: &Params, pc: &ProbeCtx) -> ProbeValue {
     probe.compute(p, pc).unwrap_or_else(|e| panic!("the Luau probe failed instead of computing a value: {e}"))
 }
 
-fn run_on_change(hook: &dyn Fn(&Params, &Ctx, &ParamPath) -> HookResult<Params>, p: &mut Params, c: &Ctx, path: &ParamPath) {
-    *p = hook(p, c, path).expect("the on_change hook succeeds");
-}
-
-fn luau_on_change(def: &ToolDef) -> impl Fn(&Params, &Ctx, &ParamPath) -> HookResult<Params> + '_ {
-    |p, c, path| match def.callbacks.on_change(p, c, path) {
-        HookOutcome::Value(v) => Ok(v),
-        HookOutcome::Failed(f) => Err(f.reason.into()),
-        HookOutcome::NotDefined => panic!("{} has no on_change", def.name),
+fn luau_on_change(def: &ToolDef) -> impl Fn(&mut Params, &Ctx, &ParamPath) + '_ {
+    |p, c, path| {
+        let writes = ok(def.callbacks.on_change(p, c, path));
+        def.params.apply_writes(p, &writes).unwrap_or_else(|e| panic!("{}'s on_change wrote {e}", def.name));
     }
 }
 
@@ -216,7 +211,7 @@ fn handles_and_drags(
 ) -> usize {
     let def = tool(id);
     let lh = |p: &Params, c: &Ctx| ok(def.callbacks.handles(p, c));
-    let ld = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(def.callbacks.drag(p, c, id, at));
+    let ld = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(def.drag(p, c, id, at));
     let c = ctx(0.25);
     let mut inexact = 0;
     for _ in 0..n {
@@ -489,8 +484,8 @@ fn white_balance_on_change() {
             .with("tint", rng.uniform_or_edge(-150.0, 150.0, &[-150.0, 0.0, 150.0]));
         let path = &paths[rng.below(paths.len())];
         let (mut a, mut b) = (p.clone(), p.clone());
-        run_on_change(&lua, &mut a, &c, path);
-        run_on_change(&*rust, &mut b, &c, path);
+        lua(&mut a, &c, path);
+        rust(&mut b, &c, path);
         assert!(bit_identical(&a, &b), "{path} on {p:?} with {:?}: {a:?} vs {b:?}", c.as_shot);
     }
 }
@@ -523,7 +518,7 @@ fn white_balance_migrate() {
 fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32() {
     use prism_core::color::{Cct, Primaries, WorkingSpace, rgb_matrix};
     let def = tool("builtin.white_balance");
-    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| ok(def.callbacks.pick(p, c, xyz, raw));
+    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| ok(def.pick(p, c, xyz, raw));
     assert_eq!(def.pick, Some(param_path!("temperature").clone()));
     let working = WorkingSpace::default();
     let to_xyz = working.to_xyz_d65();
@@ -563,13 +558,14 @@ fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32
         match want {
             Err(msg) => {
                 refused += 1;
-                assert_eq!(got.params, None, "{rgb:?} raw {raw}: {msg}");
+                assert!(got.writes.is_empty(), "{rgb:?} raw {raw}: {msg}");
                 assert_eq!(got.message.as_deref(), Some(msg), "{rgb:?} raw {raw}");
             }
             Ok((t, n)) => {
                 picked += 1;
                 assert_eq!(got.message, None, "{rgb:?}");
-                let q = got.params.unwrap_or_else(|| panic!("{rgb:?} raw {raw}: no params"));
+                let mut q = p.clone();
+                def.params.apply_writes(&mut q, &got.writes).unwrap_or_else(|e| panic!("{rgb:?} raw {raw}: {e}"));
                 let (qt, qn) = (q.at_as::<f32>(param_path!("temperature")).unwrap(), q.at_as::<f32>(param_path!("tint")).unwrap());
                 let mired = (1e6 / f64::from(qt) - 1e6 / f64::from(t)).abs();
                 worst = (worst.0.max(mired), worst.1.max((qn - n).abs()));
@@ -719,7 +715,7 @@ fn geometry_maps() {
 fn geometry_handles_and_drag() {
     let def = tool("builtin.geometry");
     let handles = |p: &Params, c: &Ctx| ok(def.callbacks.handles(p, c));
-    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(def.callbacks.drag(p, c, id, at));
+    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(def.drag(p, c, id, at));
     let mut rng = Rng(21);
     for i in 0..3000 {
         let frame = GEOMETRY_INPUT_FRAMES_PT[i % GEOMETRY_INPUT_FRAMES_PT.len()];
@@ -768,7 +764,7 @@ fn geometry_on_change() {
         let c = geometry_ctx(&mut rng, frame);
         let path = &paths[rng.below(paths.len())];
         let (mut a, mut b) = (p.clone(), p.clone());
-        run_on_change(&lua, &mut a, &c, path);
+        lua(&mut a, &c, path);
         rust::geometry_on_change(&mut b, &c, path);
         let solves = (path == param_path!("geometry.guides") || path == param_path!("geometry.distortion")) && !rust::guides_from(&p).is_empty();
         let exact = geometry_transcendentals_correctly_rounded(&p) && geometry_transcendentals_correctly_rounded(&b) && !solves;
@@ -1170,12 +1166,12 @@ fn timings() {
     let path = param_path!("temperature").clone();
     let p = wb.default_params().with("mode", ParamValue::Enum(crate::reference::WhiteBalanceMode::Custom.key().into())).with("temperature", 4800.0f32);
     let mut q = p.clone();
-    let t_rust = per_call(20_000, || run_on_change(&*rust, &mut q, &shot, &path));
+    let t_rust = per_call(20_000, || rust(&mut q, &shot, &path));
     let mut q = p.clone();
-    let t_lua = per_call(20_000, || run_on_change(&lua, &mut q, &shot, &path));
+    let t_lua = per_call(20_000, || lua(&mut q, &shot, &path));
     show("white balance on_change", t_rust, t_lua);
 
-    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| ok(wb.callbacks.pick(p, c, xyz, raw));
+    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| ok(wb.pick(p, c, xyz, raw));
     let working = prism_core::color::WorkingSpace::default();
     let rgb = [0.4f32, 0.32, 0.25];
     let xyz = working.to_xyz_d65().apply(rgb.map(f64::from)).map(|v| v as f32);
@@ -1188,7 +1184,7 @@ fn timings() {
     let radial = tool("builtin.mask.radial");
     let p = radial.default_params().with("angle", 30.0f32);
     let lh = |p: &Params, c: &Ctx| ok(radial.callbacks.handles(p, c));
-    let ld = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(radial.callbacks.drag(p, c, id, at));
+    let ld = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(radial.drag(p, c, id, at));
     show(
         "radial handles",
         per_call(20_000, || drop(std::hint::black_box(rust::radial_handles(&p, &c)))),
@@ -1243,7 +1239,7 @@ fn timings() {
     let inverse = |p: &Params, c: &Ctx, at: Pt| ok(cb.inverse(p, c, at));
     let forward = |p: &Params, c: &Ctx, at: Pt| ok(cb.forward(p, c, at));
     let handles = |p: &Params, c: &Ctx| ok(cb.handles(p, c));
-    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(cb.drag(p, c, id, at));
+    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(geometry.drag(p, c, id, at));
     let mut p = geometry.default_params();
     for (key, v) in [("vertical", 20.0f32), ("horizontal", -10.0), ("rotate", 5.0), ("distortion", 15.0), ("scale", 130.0)] {
         set_field(&mut p, "geometry", key, v);
@@ -1279,7 +1275,7 @@ fn timings() {
     show(
         "geometry on_change (Constrain fit)",
         per_call(200, || rust::geometry_on_change(&mut q, &c, &path)),
-        per_call(200, || run_on_change(&on_change, &mut r, &c, &path)),
+        per_call(200, || on_change(&mut r, &c, &path)),
     );
 
     let mut p = geometry.default_params();
@@ -1294,7 +1290,7 @@ fn timings() {
     show(
         "geometry on_change (guide solve, worst)",
         per_call(20, || rust::geometry_on_change(&mut p.clone(), &square, &path)),
-        per_call(20, || run_on_change(&on_change, &mut p.clone(), &square, &path)),
+        per_call(20, || on_change(&mut p.clone(), &square, &path)),
     );
 
     let vignette = tool("builtin.raw.vignette");

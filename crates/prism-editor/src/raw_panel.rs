@@ -341,7 +341,7 @@ fn choose_lens_switch(
     key: &str,
     on: bool,
 ) -> Result<(), ChoiceRefused> {
-    choose_in_record(eng, rec, id, &ParamPath::key(key), ParamValue::Bool(on), Quality::Final)
+    choose_in_record(eng, rec, id, &ParamPath::key(key), ParamValue::Bool(on))
 }
 
 fn switch(def: &ToolDef, params: &mut Params, key: &str, on: bool) {

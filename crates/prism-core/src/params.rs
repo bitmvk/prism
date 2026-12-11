@@ -533,7 +533,7 @@ impl ParamSchema {
         value: ParamValue,
     ) -> Result<(), ParamError> {
         self.check(path, &value)?;
-        self.replace_at(params, path, value).map(|_| ())
+        self.replace_at(params, path, value)
     }
 
     pub fn edit_strokes(&self, params: &mut Params, key: &str, edit: StrokeEdit) -> Result<(), ParamError> {
@@ -570,7 +570,7 @@ impl ParamSchema {
         Ok(())
     }
 
-    pub fn params_from(
+    fn params_from(
         &self,
         values: impl IntoIterator<Item = (String, ParamValue)>,
     ) -> Result<Params, ParamError> {
@@ -603,12 +603,7 @@ impl ParamSchema {
         check_value(kind, value, &path.to_string())
     }
 
-    pub(crate) fn replace_at(
-        &self,
-        params: &mut Params,
-        path: &ParamPath,
-        value: ParamValue,
-    ) -> Result<Replaced, ParamError> {
+    fn replace_at(&self, params: &mut Params, path: &ParamPath, value: ParamValue) -> Result<(), ParamError> {
         let unknown = || ParamError::UnknownPath(path.to_string());
         let head = path.top_key();
         let top_level_was_absent = !params.0.contains_key(head);
@@ -622,11 +617,18 @@ impl ParamSchema {
             }
             return Err(unknown());
         };
-        let previous = std::mem::replace(slot, value);
-        Ok(Replaced {
-            path: path.clone(),
-            previous: (!top_level_was_absent).then_some(previous),
-        })
+        *slot = value;
+        Ok(())
+    }
+
+    pub fn apply_writes(&self, params: &mut Params, writes: &ParamWrites) -> Result<(), ParamError> {
+        writes.refuse_overlaps()?;
+        let mut next = params.clone();
+        for (path, value) in writes.iter() {
+            self.write_computed_value(&mut next, path, value.clone())?;
+        }
+        *params = next;
+        Ok(())
     }
 
     pub fn for_each_blob<'a>(&self, params: &'a Params, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
@@ -680,24 +682,57 @@ pub enum BlobBinding {
     UnregisteredTool,
 }
 
-#[must_use = "a replaced value is either kept or rolled back"]
-pub(crate) struct Replaced {
-    path: ParamPath,
-    previous: Option<ParamValue>,
-}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParamWrites(Vec<(ParamPath, ParamValue)>);
 
-impl Replaced {
-    pub(crate) fn roll_back(self, params: &mut Params) {
-        match self.previous {
-            Some(previous) => {
-                *params
-                    .at_mut(&self.path)
-                    .expect("a rollback restores a value written at this path") = previous
-            }
-            None => {
-                params.0.remove(self.path.top_key());
+impl ParamWrites {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with(mut self, path: ParamPath, value: impl Into<ParamValue>) -> Self {
+        self.push(path, value);
+        self
+    }
+
+    pub fn push(&mut self, path: ParamPath, value: impl Into<ParamValue>) {
+        self.0.push((path, value.into()));
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&ParamPath, &ParamValue)> {
+        self.0.iter().map(|(p, v)| (p, v))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn refuse_overlaps(&self) -> Result<(), ParamError> {
+        for (i, (a, _)) in self.0.iter().enumerate() {
+            if let Some((b, _)) = self.0[i + 1..].iter().find(|(b, _)| a.is_under(b) || b.is_under(a)) {
+                return Err(ParamError::OverlappingWrites { first: a.to_string(), second: b.to_string() });
             }
         }
+        Ok(())
+    }
+}
+
+impl FromIterator<(ParamPath, ParamValue)> for ParamWrites {
+    fn from_iter<I: IntoIterator<Item = (ParamPath, ParamValue)>>(iter: I) -> Self {
+        Self(iter.into_iter().collect())
+    }
+}
+
+impl IntoIterator for ParamWrites {
+    type Item = (ParamPath, ParamValue);
+    type IntoIter = std::vec::IntoIter<(ParamPath, ParamValue)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
     }
 }
 
@@ -927,10 +962,12 @@ pub enum ParamError {
     },
     #[error("`{path}`: value is not finite")]
     NotFinite { path: String },
+    #[error("`{first}` and `{second}` are written together, but one holds the other")]
+    OverlappingWrites { first: String, second: String },
     #[error("`{path}`: the tool's on_change failed: {reason}")]
     HookFailed { path: String, reason: String },
-    #[error("`{path}`: the tool's on_change left an invalid value at `{at}`")]
-    Callback { path: String, at: String },
+    #[error("`{path}`: the tool's on_change wrote a bad value: {write}")]
+    OnChangeWrote { path: String, write: Box<ParamError> },
 }
 
 pub(crate) fn kind_at<'a>(specs: &'a [ParamSpec], path: &ParamPath) -> Option<&'a ParamKind> {

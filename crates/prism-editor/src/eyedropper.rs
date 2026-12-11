@@ -410,7 +410,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
                 if stale() {
                     return Err(crate::render::SUPERSEDED.into());
                 }
-                crate::choose_in_record(&eng, &mut rec, id, &schema, value, Quality::Final)
+                crate::choose_in_record(&eng, &mut rec, id, &schema, value)
                     .map_err(|e| e.to_string())?;
                 masks::render_preview(&eng, &rec, mask, binned, &stale)
             },
@@ -466,19 +466,15 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
     let (Some(ctx), Some(inst)) = (s.instance_ctx(id), s.find_instance(id)) else {
         return;
     };
-    let Some(picked) = s.hook_value(&def, def.callbacks.pick(&inst.params, &ctx, xyz.map(|v| v as f32), raw)) else {
+    let Some(picked) = s.hook_value(&def, def.pick(&inst.params, &ctx, xyz.map(|v| v as f32), raw)) else {
         return;
     };
     if let Some(msg) = picked.message {
         s.show_toast(msg, ToastKind::Info);
     }
-    let Some(new) = picked.params else { return };
     let mut last = None;
-    for spec in &def.params {
-        let want = new.at(&prism_core::ParamPath::key(&spec.key)).cloned().unwrap_or_else(|| spec.kind.default_value());
-        let path = ParamPath::key(&spec.key);
-        let now = crate::current_value(s, id, &path).cloned().unwrap_or_else(|| spec.kind.default_value());
-        if want != now {
+    for (path, want) in picked.writes {
+        if crate::current_value(s, id, &path) != Some(&want) {
             set_param_value(s, id, &path, want.clone(), Quality::Interactive);
             last = Some((path, want));
         }

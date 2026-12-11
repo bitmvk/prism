@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
-use values::{Conv, StrokeAdd, ctx_to_lua, params_from_lua, params_to_lua, pt_from_lua, pt_to_lua};
+use values::{Conv, Migrations, StrokeAdd, ctx_to_lua, params_to_lua, pt_from_lua, pt_to_lua};
 
 const NO_DEADLINE: u64 = u64::MAX;
 const INTERRUPTS_PER_CLOCK_CHECK: u32 = 256;
@@ -27,6 +27,7 @@ pub const MEMORY_LIMIT: usize = 16 << 20;
 pub const HOOK_TIME: Duration = Duration::from_millis(20);
 pub const PROBE_TIME: Duration = Duration::from_millis(100);
 pub const ON_CHANGE_TIME: Duration = Duration::from_millis(100);
+pub const MIGRATE_TIME: Duration = Duration::from_millis(100);
 pub const PROBE_BUFFERS: usize = 16 << 20;
 pub const BAKE_TIME: Duration = Duration::from_secs(30);
 pub const BAKE_MEMORY_LIMIT: usize = 64 << 20;
@@ -42,7 +43,7 @@ pub(crate) const HOST_TYPES: &str = "type Rect = {} type Lens = {} type LensProf
     type GainGrid = {} type Shading = {} type LensWarp = {} type Ctx = {} type Matrix = {} \
     type Shape = any type Handle = {} type StrokeEvent = {} type StrokePoint = {} \
     type Stroke = {} type SubjectOptions = {} type GradientStop = {} \
-    type Hooks<P> = {} ";
+    type Hooks<P> = {} type Writes = { [string]: any } ";
 
 pub fn native_code() -> bool {
     unsafe { mlua::ffi::luau_codegen_supported() != 0 }
@@ -138,6 +139,7 @@ fn timed<R>(clock: &Clock, time: Duration, f: impl FnOnce() -> R) -> R {
 struct Vm {
     lua: Lua,
     hooks: HashMap<Hook, Function>,
+    migrations: Migrations,
     clock: Clock,
     limits: Limits,
     cache: Cache,
@@ -161,7 +163,7 @@ fn format_duration(d: Duration) -> String {
     }
 }
 
-fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
+fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm, String> {
     let err = |e: mlua::Error| format!("tool.luau: {}", describe(&e, limits.heap_bytes));
     let libs = StdLib::MATH | StdLib::STRING | StdLib::TABLE | StdLib::BIT | StdLib::BUFFER | StdLib::VECTOR;
     let lua = Lua::new_with(libs, LuaOptions::default()).map_err(err)?;
@@ -174,6 +176,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
     prism.raw_set("api", script.api).map_err(err)?;
     let f32_fn = lua.create_function(|_, x: f64| Ok(round_to_nearest_f32(x))).map_err(err)?;
     prism.raw_set("f32", f32_fn).map_err(err)?;
+    values::register_writes(&lua, &prism, schema).map_err(err)?;
     bake::register(&lua, &prism).map_err(err)?;
     maths::register(&lua, &prism).map_err(err)?;
     values::register_points(&lua).map_err(err)?;
@@ -213,6 +216,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
     let mut vm = Vm {
         lua,
         hooks: HashMap::new(),
+        migrations: Migrations::default(),
         clock,
         limits,
         cache: Cache::default(),
@@ -237,6 +241,10 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
             };
             return Err(format!("tool.luau: unknown hook `{}`{why}", if key.is_empty() { format!("{k:?}") } else { key }));
         };
+        if hook == Hook::Migrate {
+            vm.migrations = Migrations::from_lua(&v)?;
+            continue;
+        }
         let Value::Function(f) = v else {
             return Err(format!("tool.luau: hook `{hook}` is a {}, not a function", values::type_of(&v)));
         };
@@ -250,7 +258,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
 
 fn load_hooks(def: &ToolDef) -> Result<Vm, String> {
     let script = def.luau.as_ref().ok_or("the tool has no tool.luau")?;
-    let vm = load(script, HOOK_LIMITS)?;
+    let vm = load(script, &def.params, HOOK_LIMITS)?;
     if vm.hooks.contains_key(&Hook::Halo) && def.callbacks.defines(Hook::Halo) {
         return Err("tool.luau: `halo` is also set in tool.toml".into());
     }
@@ -285,7 +293,10 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
         return Ok(());
     };
     let vm = load_hooks(def)?;
-    let has: Vec<Hook> = vm.hooks.keys().copied().collect();
+    let mut has: Vec<Hook> = vm.hooks.keys().copied().collect();
+    if !vm.migrations.is_empty() {
+        has.push(Hook::Migrate);
+    }
     let s = Arc::new(Script {
         name: def.name.clone(),
         specs: def.params.clone(),
@@ -344,11 +355,10 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                 })
             })),
             Hook::Drag => cb.set_drag(Arc::new(move |p, ctx, id, at| {
-                let new = s.propose(hook, HOOK_TIME, p, |a, f, t| {
-                    f.call::<()>((t, a.ctx(ctx)?, id, pt_to_lua(at)))
-                })?;
-                *p = new;
-                Ok(())
+                s.call(hook, |a, f| {
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, id, pt_to_lua(at)))?;
+                    conv(values::writes_from_lua(a.lua, a.specs, &r, p, "drag"))
+                })
             })),
             Hook::Stroke => {
                 let key = strokes_param(&s.specs).expect("checked by load_hooks").to_string();
@@ -367,8 +377,9 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                 }))
             }
             Hook::OnChange => cb.set_on_change(Arc::new(move |p, ctx, path: &ParamPath| {
-                s.propose(hook, ON_CHANGE_TIME, p, |a, f, t| {
-                    f.call::<()>((t, a.ctx(ctx)?, path.to_string()))
+                s.call_timed(hook, ON_CHANGE_TIME, |a, f| {
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, path.to_string()))?;
+                    conv(values::writes_from_lua(a.lua, a.specs, &r, p, "on_change"))
                 })
             })),
             Hook::LensWarp => cb.set_lens_warp(Arc::new(move |p| {
@@ -384,9 +395,10 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                 })
             })),
             Hook::Migrate => cb.set_migrate(Arc::new(move |from, p| {
-                s.call(hook, |a, f| match f.call::<Value>((from, a.writable_params(&p)?))? {
-                    Value::Table(t) => conv(values::migrated_params_from_lua(&s.specs, &t, &p)),
-                    v => conv(Err(format!("migrate: expected the params table, got {}", values::type_of(&v)))),
+                s.with_vm(MIGRATE_TIME, |a, _, migrations| {
+                    let tree = params_to_lua(a.lua, a.specs, &p)?;
+                    migrations.run(a.lua, from, &tree)?;
+                    conv(values::migrated_params_from_lua(a.specs, &tree, &p))
                 })
             })),
             Hook::Probe => {
@@ -435,9 +447,9 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
             })),
             Hook::Pick => cb.set_pick(Arc::new(move |p, ctx, xyz, raw| {
                 s.call(hook, |a, f| {
-                    let args = (a.writable_params(p)?, a.ctx(ctx)?, values::vec3_to_lua(xyz), raw);
+                    let args = (a.read_only_params(p)?, a.ctx(ctx)?, values::vec3_to_lua(xyz), raw);
                     let r = f.call::<mlua::MultiValue>(args)?;
-                    conv(values::picked_from_lua(&s.specs, &r, p))
+                    conv(values::picked_from_lua(a.lua, a.specs, &r, p))
                 })
             })),
             Hook::Bake => cb.set_bake(Arc::new(move |cx: BakeCtx| {
@@ -543,19 +555,30 @@ impl Script {
         time: Duration,
         f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
     ) -> HookResult<R> {
+        self.with_vm(time, |a, hooks, _| {
+            f(a, hooks.get(&hook).expect("a callback is attached only for a hook the script defines"))
+        })
+    }
+
+    fn with_vm<R>(
+        &self,
+        time: Duration,
+        f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
+    ) -> HookResult<R> {
         if let Some(off) = self.failures.turned_hooks_off() {
             return Err(off.into());
         }
         let mut lease = self.lease()?;
         let vm = lease.vm.as_mut().expect("held until dropped");
-        let func = vm.hooks.get(&hook).expect("a callback is attached only for a hook the script defines");
         let mut args = Args {
             lua: &vm.lua,
             specs: &self.specs,
             cache: &mut vm.cache,
             lens_profile: &self.app.lens_profile,
         };
-        timed(&vm.clock, time, || f(&mut args, func)).map_err(|e| self.failed(hook_error(&e, vm.limits.heap_bytes)))
+        let (hooks, migrations) = (&vm.hooks, &vm.migrations);
+        timed(&vm.clock, time, || f(&mut args, hooks, migrations))
+            .map_err(|e| self.failed(hook_error(&e, vm.limits.heap_bytes)))
     }
 
     fn lease(&self) -> HookResult<VmLease<'_>> {
@@ -575,7 +598,7 @@ impl Script {
             if st.made < MAX_VMS {
                 st.made += 1;
                 drop(st);
-                return match load(&self.luau, HOOK_LIMITS) {
+                return match load(&self.luau, &self.specs, HOOK_LIMITS) {
                     Ok(vm) => Ok(VmLease { pool, vm: Some(vm) }),
                     Err(e) => {
                         pool.state.lock().unwrap_or_else(|e| e.into_inner()).made -= 1;
@@ -593,7 +616,7 @@ impl Script {
         }
         let mut slot = self.bake_vm.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
-            *slot = Some(load(&self.luau, self.bake_limits)?);
+            *slot = Some(load(&self.luau, &self.specs, self.bake_limits)?);
         }
         let vm = slot.as_ref().expect("loaded above");
         let func = vm.hooks.get(&Hook::Bake).ok_or("tool.luau has no bake")?;
@@ -614,20 +637,6 @@ impl Script {
         lua.remove_app_data::<bake::Pixels>();
         return_images_to_budget(lua);
         r.map_err(|e| vm.describe(&e))
-    }
-
-    fn propose(
-        &self,
-        hook: Hook,
-        time: Duration,
-        p: &Params,
-        f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
-    ) -> HookResult<Params> {
-        self.call_timed(hook, time, |a, func| {
-            let t = a.writable_params(p)?;
-            f(a, func, t.clone())?;
-            conv(params_from_lua(a.specs, &t, p))
-        })
     }
 }
 
@@ -752,10 +761,6 @@ impl Args<'_> {
             self.cache.params = None;
         }
         r
-    }
-
-    fn writable_params(&self, p: &Params) -> mlua::Result<Table> {
-        params_to_lua(self.lua, self.specs, p)
     }
 
     fn ctx(&mut self, ctx: &Ctx) -> mlua::Result<Value> {

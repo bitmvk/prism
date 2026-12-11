@@ -27,19 +27,17 @@ end
 
 -- v1 → v2: `erase` becomes `mode`, and `hardness` becomes `feather` = 100 − hardness. The
 -- painted strokes carry their own hardness and stay as they are.
-function hooks.migrate(from: number, p: any): Params
-	if from >= 2 then
-		return p
-	end
-	local erase, hardness = p.erase, p.hardness
-	p.erase, p.hardness = nil, nil
-	if type(erase) == "boolean" then
-		p.mode = if erase then "erase" else "brush"
-	end
-	if type(hardness) == "number" then
-		p.feather = f32(100 - f32(hardness))
-	end
-	return p
-end
+hooks.migrate = {
+	[1] = function(p: any): Writes
+		local writes: Writes = {}
+		if type(p.erase) == "boolean" then
+			writes.mode = if p.erase then "erase" else "brush"
+		end
+		if type(p.hardness) == "number" then
+			writes.feather = prism.clamped("feather", f32(100 - f32(p.hardness)))
+		end
+		return writes
+	end,
+}
 
 return hooks

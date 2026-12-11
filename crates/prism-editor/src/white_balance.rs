@@ -52,18 +52,6 @@ pub(crate) fn shown(def: &ToolDef, p: &Params, ctx: &Ctx) -> Params {
     shown
 }
 
-pub(crate) fn settle(def: &ToolDef, ctx: &Ctx, changed: &ParamPath, p: &mut Params) {
-    if is_white_balance(&def.id)
-        && (changed == param_path!("temperature") || changed == param_path!("tint"))
-        && !in_as_shot(def, p)
-        && values(p) == as_shot(def, ctx)
-    {
-        let as_shot_mode = (def.params.defaults().at(param_path!("mode")).cloned())
-            .expect("White Balance has a mode param");
-        let _ = def.apply_param(p, ctx, param_path!("mode"), as_shot_mode);
-    }
-}
-
 pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
     let (options, _) = modes(def);
     let mode = s.find_instance(id).and_then(|i| i.params.at_as::<OptionKey>(param_path!("mode")));

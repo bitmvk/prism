@@ -12,11 +12,14 @@ fn white_balance() -> ToolDef {
 fn pick_without_as_shot_white(def: &ToolDef, rgb: [f32; 3], raw: bool) -> Picked {
     let ctx = Ctx::new(1.0, Size::new(600, 400), Rect::from_size(1.0, 2.0 / 3.0));
     let xyz = WorkingSpace::default().to_xyz_d65().apply(rgb.map(f64::from)).map(|v| v as f32);
-    def.callbacks.pick(&def.default_params(), &ctx, xyz, raw).defined().unwrap().unwrap()
+    def.pick(&def.default_params(), &ctx, xyz, raw).defined().unwrap().unwrap()
 }
 
 fn light(def: &ToolDef, rgb: [f32; 3]) -> (f32, f32) {
-    let p = pick_without_as_shot_white(def, rgb, true).params.expect("a neutral pick");
+    let picked = pick_without_as_shot_white(def, rgb, true);
+    assert!(!picked.writes.is_empty(), "a neutral pick");
+    let mut p = def.default_params();
+    def.params.apply_writes(&mut p, &picked.writes).unwrap();
     (p.at_as::<f32>(param_path!("temperature")).unwrap(), p.at_as::<f32>(param_path!("tint")).unwrap())
 }
 
@@ -52,5 +55,5 @@ fn too_dark_too_bright_and_clipped_colours_are_refused() {
     assert_eq!(says(rgb, false).as_deref(), Some("Too bright to pick"), "sRGB (255, 200, 150) has clipped red on a non-raw photo");
     assert_eq!(says(rgb, true), None, "clipping in sRGB counts on a non-raw photo only");
     assert_eq!(says([0.3, -0.2, 0.3], true).as_deref(), Some("That color can't be made neutral"));
-    assert!(pick_without_as_shot_white(&def, [0.3, -0.2, 0.3], true).params.is_none());
+    assert!(pick_without_as_shot_white(&def, [0.3, -0.2, 0.3], true).writes.is_empty());
 }

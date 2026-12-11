@@ -2,7 +2,7 @@ use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rg
 use prism_core::geom::{Pt, rotate};
 use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
 use prism_core::tool::{
-    Ctx, Handle, HandleShape, MigrateFn, OnChangeFn, Phase, ProbeCtx, StrokeEvent, ToolDef,
+    Ctx, Handle, HandleShape, MigrateFn, Phase, ProbeCtx, StrokeEvent, ToolDef,
 };
 use prism_core::Params;
 use std::sync::Arc;
@@ -81,27 +81,39 @@ impl WbSchema {
     }
 }
 
-pub(crate) fn white_balance_on_change(def: &ToolDef) -> OnChangeFn {
+pub(crate) fn white_balance_on_change(def: &ToolDef) -> impl Fn(&mut Params, &Ctx, &ParamPath) + use<> {
     let wb = WbSchema::of(def);
-    Arc::new(move |p, ctx, changed| {
-        let mut p = p.clone();
-        let custom = wb.is_custom(&p);
+    move |p, ctx, changed| {
+        let custom = wb.is_custom(p);
+        let as_shot = wb.as_shot(ctx);
         let (temperature, tint) = if changed == param_path!("mode") {
             if custom {
-                wb.as_shot(ctx)
+                as_shot
             } else {
                 wb.identity_defaults()
             }
-        } else if !custom && (changed == param_path!("temperature") || changed == param_path!("tint")) {
-            p.set("mode", ParamValue::Enum(WhiteBalanceMode::Custom.key().into()));
-            wb.as_shot(ctx)
+        } else if changed == param_path!("temperature") || changed == param_path!("tint") {
+            let chosen = WbSchema::values(p);
+            let next = match (custom, changed == param_path!("temperature")) {
+                (true, _) => chosen,
+                (false, true) => (chosen.0, as_shot.1),
+                (false, false) => (as_shot.0, chosen.1),
+            };
+            if next == as_shot {
+                p.set("mode", ParamValue::Enum(WhiteBalanceMode::AsShot.key().into()));
+                wb.identity_defaults()
+            } else if custom {
+                return;
+            } else {
+                p.set("mode", ParamValue::Enum(WhiteBalanceMode::Custom.key().into()));
+                next
+            }
         } else {
-            return Ok(p);
+            return;
         };
         p.set("temperature", temperature);
         p.set("tint", tint);
-        Ok(p)
-    })
+    }
 }
 
 pub(crate) fn white_balance_migrate(def: &ToolDef) -> MigrateFn {
@@ -947,7 +959,10 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
         let sc = get(p, param_path!("geometry.scale"), 100.0);
         let manual = sc != 100.0;
         set(p, "geometry.scale_manual", ParamValue::Bool(manual));
-        if manual && constrain && sc < fit_scale(p, ctx).0 {
+        if !manual && constrain {
+            let (fit, _) = fit_scale(p, ctx);
+            set(p, "geometry.scale", ParamValue::Float(fit));
+        } else if manual && constrain && sc < fit_scale(p, ctx).0 {
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if changed == param_path!("crop.rect") {
