@@ -44,7 +44,7 @@ internal_params! {
         t: UniformArray<[f32; 4], WARP_TABLE>,
     }
     WbScale => WbScaleParams { wb: [f32; 3] }
-    StampToProxy => StampToProxyParams { read_from: [i32; 2], write_to: [i32; 2] }
+    StampInto => StampIntoParams { read_from: [i32; 2], write_to: [i32; 2] }
     StampFromProxy => StampFromProxyParams {
         proxy_texel_under_tile_top_left: [f32; 2],
         proxy_px_per_output_px: f32,
@@ -82,7 +82,7 @@ pub(crate) enum Internal {
     Resample,
     ResampleWarp,
     WbScale,
-    StampToProxy,
+    StampInto,
     StampFromProxy,
     ProxyDownsample,
     MaskCombine,
@@ -102,7 +102,7 @@ impl Internal {
         Internal::Resample,
         Internal::ResampleWarp,
         Internal::WbScale,
-        Internal::StampToProxy,
+        Internal::StampInto,
         Internal::StampFromProxy,
         Internal::ProxyDownsample,
         Internal::MaskCombine,
@@ -121,7 +121,7 @@ impl Internal {
             Internal::Resample => resample(),
             Internal::ResampleWarp => resample_warp(),
             Internal::WbScale => wb_scale(),
-            Internal::StampToProxy => stamp_to_proxy(),
+            Internal::StampInto => stamp_into(),
             Internal::StampFromProxy => stamp_from_proxy(),
             Internal::ProxyDownsample => proxy_downsample(),
             Internal::MaskCombine => mask_combine(),
@@ -285,8 +285,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-fn stamp_to_proxy() -> ShaderUnit {
-    unit::<StampToProxyParams>(
+fn stamp_into() -> ShaderUnit {
+    unit::<StampIntoParams>(
         r#"
 @compute @workgroup_size(8, 8)
 fn main(@builtin(global_invocation_id) id: vec3u) {

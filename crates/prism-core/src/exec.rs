@@ -27,7 +27,7 @@ use crate::internal::{
     FilterBlendParams, GuidedAbVParams, GuidedBoxHParams, GuidedInitParams, GuidedMomentsVParams,
     InternalParams, MaskCombineParams, MaskFinishParams, MaskMixParams, ProxyDownsampleParams,
     RangeSampleParams, ResampleParams, ResampleWarpParams, StampFromProxyParams,
-    StampToProxyParams, WARP_TABLE, WbScaleParams,
+    StampIntoParams, WARP_TABLE, WbScaleParams,
 };
 use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
@@ -1789,7 +1789,7 @@ impl<'a> Exec<'a> {
             let pass = self.sub_pass(canon.clone(), scale, Stop::Before(ms.id), Some((base, scale)))?;
             self.in_sub_pass(pass, |ex| {
                 let out = ex.whole_out();
-                ex.each_tile(out, |ex, frame_px, rect| ex.stamp_to_proxy(frame_px, &dst, rect))?;
+                ex.each_tile(out, |ex, frame_px, rect| ex.stamp_into(frame_px, &dst, rect))?;
                 Ok(ex.eng.gpu().wait()?)
             })?;
             let input = RangeInput {
@@ -2217,7 +2217,7 @@ impl<'a> Exec<'a> {
         let tiles = plan_tiles(full, limit, TileBound::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))?;
         for (tile, sreg) in tiles {
             let b = self.base(tile, sreg, scale)?;
-            self.stamp_to_proxy(&b, dst, tile)?;
+            self.stamp_into(&b, dst, tile)?;
             drop(b);
             self.submit();
         }
@@ -2334,12 +2334,12 @@ impl<'a> Exec<'a> {
         Ok(base)
     }
 
-    fn stamp_to_proxy(&mut self, src: &FramePixels, dst: &Img, rect: Region) -> Result<()> {
+    fn stamp_into(&mut self, src: &FramePixels, dst: &Img, rect: Region) -> Result<()> {
         assert_eq!(src.region().intersect(rect), rect, "a stamp copies only pixels its source frame holds");
         let site = self.site_of(src, self.pass.proxy_scale);
         let [x, y] = src.origin;
         self.internal(
-            StampToProxyParams {
+            StampIntoParams {
                 read_from: [rect.x - x, rect.y - y],
                 write_to: rect.origin(),
             },
