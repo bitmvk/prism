@@ -156,6 +156,34 @@ fn a_canvas_call_after_a_failed_render_leaves_the_row_failed() {
 }
 
 #[test]
+fn dragging_another_tools_slider_through_abandoned_frames_leaves_the_failed_row_failed() {
+    let def = halo_fails_above_half();
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "abandoned-frames");
+    let failing = rec.instance(&def);
+    let failing_id = failing.id();
+    rec.stack.push(StackEntry::Tool(failing));
+    set_amount(&mut rec, 0.75);
+    let dragged = rec.instance(&def);
+    let dragged_id = dragged.id();
+    rec.stack.push(StackEntry::Tool(dragged));
+    render(&eng, &rec);
+    assert!(eng.remembered_failure(&rec, failing_id).is_some(), "the failing tool's row is marked");
+
+    let always_stale: prism_core::render::Cancel<'static> = &|| true;
+    for drag in 0..6 {
+        set_amount(&mut rec, 0.1 + drag as f32 * 0.03);
+        let abandoned = prism_core::render::Render::live_preview(
+            prism_core::RenderRequest::full(prism_core::RenderScale::SOURCE),
+            dragged_id,
+            always_stale,
+        );
+        assert!(eng.render(&rec, &abandoned, prism_core::render::Encoded).is_err(), "a newer frame abandons this one");
+        assert!(eng.remembered_failure(&rec, failing_id).is_some(), "an abandoned frame settles nothing");
+    }
+}
+
+#[test]
 fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
     let mut def = halo_fails_above_half();
     def.callbacks.set_reach(std::sync::Arc::new(|_, ctx, _| match ctx.scale {

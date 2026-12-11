@@ -496,7 +496,7 @@ impl Engine {
     ) -> Result<(T::Output, RenderStats)> {
         let ctx = RenderCtx::new(self, render.purpose.turn_class(), render.cancel);
         let res = self.resolve_with(rec, render.identity_tools);
-        let rendered = ctx.run(&res, src, view, stop, Switches::of(render.purpose), |ex| {
+        let crate::exec::Planned { plan, result: rendered } = ctx.run_planned(&res, src, view, stop, Switches::of(render.purpose), |ex| {
             let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
             let output = into.collect(Run {
                 eng: self,
@@ -510,7 +510,9 @@ impl Engine {
         if !failed.iter().all(|f| f.failure.explained_by_its_inputs()) {
             self.caches.forget_renders_of_source(&rec.source.id.0);
         }
-        self.settle_failures_of_plan(&res);
+        if let Some(plan) = &plan {
+            self.settle_failures_of_plan(plan, &res);
+        }
         match (render.purpose, rendered) {
             (Purpose::Export, Ok(_)) if !failed.is_empty() => Err(EngineError::ToolsFailedInExport(
                 crate::error::FailedTools(failed.into_iter().map(|f| (f.tool, f.failure)).collect()),

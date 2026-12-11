@@ -58,9 +58,13 @@ impl Engine {
         plan(&self.resolve(rec))
     }
 
-    pub(crate) fn settle_failures_of_plan(&self, res: &Resolved) {
+    pub(crate) fn settle_failures_of_plan(&self, built: &crate::plan::Layout, res: &Resolved) {
         let rec = res.record();
         let failed = res.plan_failures();
+        assert!(
+            built.failed_instances().all(|at| failed.iter().any(|f| f.at == at)),
+            "a render settles failures of the plan it built, so it knows every failure that plan found"
+        );
         rec.walk(|n, _| {
             if let Node::Instance(inst, _) = n {
                 let at = (rec.source.id.clone(), inst.id());

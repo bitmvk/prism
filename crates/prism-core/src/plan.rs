@@ -205,6 +205,10 @@ impl Layout {
         self.failed.iter().all(|f| f.failure.explained_by_its_inputs())
     }
 
+    pub(crate) fn failed_instances(&self) -> impl Iterator<Item = InstanceId> + '_ {
+        self.failed.iter().map(|f| f.at)
+    }
+
     pub(crate) fn mark_failures(&self, res: &Resolved) {
         for f in &self.failed {
             res.fail_in_plan(res.record().find(f.at).expect("a layout's failures are instances of the record it was built for"), f.failure.clone());

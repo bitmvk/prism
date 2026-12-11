@@ -371,17 +371,39 @@ impl RenderCtx<'_> {
         switches: Switches,
         work: impl FnOnce(&mut Exec<'r>) -> Result<T>,
     ) -> Result<T> {
-        self.take_the_render_turn()?;
-        self.hold.keep(self.eng.opened(res.record())?);
-        self.eng.gpu().with_error_scopes(|| {
-            #[cfg(feature = "test-util")]
-            self.eng.raise_injected_gpu_error();
-            let pass = Pass::new(self, res, src, view, stop, switches)?;
-            let mut ex = Exec::new(self, res, pass);
-            ex.plan_probes()?;
-            work(&mut ex)
-        })
+        self.run_planned(res, src, view, stop, switches, work).result
     }
+
+    pub(crate) fn run_planned<'r, T>(
+        &'r self,
+        res: &'r Resolved<'r>,
+        src: Arc<SourceImage>,
+        view: ReadView,
+        stop: Option<Stop>,
+        switches: Switches,
+        work: impl FnOnce(&mut Exec<'r>) -> Result<T>,
+    ) -> Planned<T> {
+        let mut plan = None;
+        let result = (|| {
+            self.take_the_render_turn()?;
+            self.hold.keep(self.eng.opened(res.record())?);
+            self.eng.gpu().with_error_scopes(|| {
+                #[cfg(feature = "test-util")]
+                self.eng.raise_injected_gpu_error();
+                let pass = Pass::new(self, res, src, view, stop, switches)?;
+                plan = Some(pass.plan.layout.clone());
+                let mut ex = Exec::new(self, res, pass);
+                ex.plan_probes()?;
+                work(&mut ex)
+            })
+        })();
+        Planned { plan, result }
+    }
+}
+
+pub(crate) struct Planned<T> {
+    pub plan: Option<Arc<Layout>>,
+    pub result: Result<T>,
 }
 
 impl<'a> Exec<'a> {
