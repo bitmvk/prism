@@ -878,10 +878,17 @@ mod tests {
     }
 
     #[test]
-    fn lens_focal_limits_match_inverse_wgsl() {
-        let wgsl = include_str!("../tools/geometry/inverse.wgsl");
-        let clamp = format!("{:?}, {:?})", FOCAL_RANGE.0, FOCAL_RANGE.1);
-        assert!(wgsl.contains(&clamp), "inverse.wgsl clamps the focal to {clamp}");
+    fn the_crop_view_copy_uses_the_constants_geometry_shares_with_its_shader() {
+        let manifest: toml::Table = toml::from_str(include_str!("../tools/geometry/tool.toml")).unwrap();
+        let constant = |name: &str| manifest["constants"][name].as_float().unwrap() as f32;
+        assert_eq!((constant("FOCAL_MIN"), constant("FOCAL_MAX")), FOCAL_RANGE);
+        assert_eq!(constant("PERSP_MAX_DEG"), PERSP_MAX_DEG);
+        assert_eq!(constant("DISTORT_MAX_K"), DISTORT_MAX_K);
+        assert_eq!(constant("FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN"), UNKNOWN_LENS_FOCAL_LONG_EDGES);
+        assert_eq!(constant("VERTICAL_RANGE"), VERTICAL_RANGE.1);
+        assert_eq!(constant("HORIZONTAL_RANGE"), HORIZONTAL_RANGE.1);
+        assert_eq!(constant("ROTATE_RANGE"), ROTATE_RANGE.1);
+        assert_eq!(constant("OUTSIDE_THE_INPUT_COORDINATE"), OUTSIDE.x);
     }
 
     #[test]

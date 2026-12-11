@@ -20,6 +20,7 @@ pub mod raw;
 pub mod registry;
 pub mod resolve;
 pub mod scale;
+mod shared_constants;
 pub mod source;
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing;

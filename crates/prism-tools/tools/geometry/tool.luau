@@ -35,15 +35,10 @@ local function rounded_to_f32_without_a_host_call(x: number): number
 end
 local r32 = rounded_to_f32_without_a_host_call
 
-local PERSP_MAX_DEG = 22
-local FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN = 1
 local FULL_FRAME_DIAGONAL_MM = r32(43.266615)
 local LENS_FOCAL_MAX = 1000
-local FOCAL_MIN, FOCAL_MAX = r32(0.05), 50
-local DISTORT_MAX_K = 0.25
-local OUTSIDE_THE_INPUT = vector.create(-1e6, -1e6)
+local OUTSIDE_THE_INPUT = vector.create(OUTSIDE_THE_INPUT_COORDINATE, OUTSIDE_THE_INPUT_COORDINATE)
 local SCALE_PERCENT_MIN, SCALE_PERCENT_MAX = 50, 400
-local VERTICAL_RANGE, HORIZONTAL_RANGE, ROTATE_RANGE = 100, 100, 45
 local GUIDES_READ_HIDDEN_ONES_INCLUDED_MAX = 4
 local F32_RAD_PER_DEG = r32(r32(math.pi) / 180)
 local MIN_POSITIVE = 1.1754943508222875e-38
@@ -54,7 +49,6 @@ local ORIENTATIONS = { auto = 0, landscape = 1, portrait = 2 }
 local ORIENTATION_KEYS = { "auto", "landscape", "portrait" }
 local TURNS = { ["0"] = 0, ["90"] = 1, ["180"] = 2, ["270"] = 3 }
 local TURN_KEYS = { "0", "90", "180", "270" }
-local ASPECT_FREE = 1
 
 local function enum_index_from_key_or_unnamed_saved_index(v: any, keys: { [string]: number }): number?
 	if type(v) == "table" and type(v.unresolved_enum_index) == "number" then
@@ -178,7 +172,7 @@ local function warp_is_identity_whatever_the_scale(g: Geom): boolean
 end
 
 local function transform_is_identity(g: Geom): boolean
-	return warp_is_identity_whatever_the_scale(g) and g.scale == 100
+	return warp_is_identity_whatever_the_scale(g) and g.scale == PERCENT
 end
 
 local function pre_crop_frame(g: Geom, frame: vector): vector
@@ -189,23 +183,9 @@ local function preset_width_over_height(aspect: number, orientation: number, pre
 	if aspect == ASPECT_FREE then
 		return nil
 	end
-	local r
-	if aspect == 2 then
-		r = 1
-	elseif aspect == 3 then
-		r = r32(4 / 5)
-	elseif aspect == 4 then
-		r = r32(5 / 7)
-	elseif aspect == 5 then
-		r = r32(3 / 4)
-	elseif aspect == 6 then
-		r = r32(2 / 3)
-	elseif aspect == 7 then
-		r = r32(9 / 16)
-	else
-		r = r32(pre.x / math.max(pre.y, r32(1e-6)))
-	end
-	local landscape = if orientation == 1 then true elseif orientation == 2 then false else pre.x >= pre.y
+	local preset = PRESET_ASPECT_WIDTH_OVER_HEIGHT[aspect - FIRST_PRESET_ASPECT + 1]
+	local r = preset or r32(pre.x / math.max(pre.y, SMALLEST_FRAME_SIDE))
+	local landscape = if orientation == ORIENTATION_LANDSCAPE then true elseif orientation == ORIENTATION_PORTRAIT then false else pre.x >= pre.y
 	local inv = r32(1 / r)
 	return if landscape then math.max(r, inv) else math.min(r, inv)
 end
@@ -223,13 +203,13 @@ local function effective_crop(g: Geom, pre: vector): Rect
 		math.clamp(finite_or(g.crop_max.x, pre.x), lo.x, pre.x),
 		math.clamp(finite_or(g.crop_max.y, pre.y), lo.y, pre.y)
 	)
-	local sw, sh = math.max(r32(hi.x - lo.x), r32(1e-4)), math.max(r32(hi.y - lo.y), r32(1e-4))
+	local sw, sh = math.max(r32(hi.x - lo.x), SMALLEST_CROP_SIDE), math.max(r32(hi.y - lo.y), SMALLEST_CROP_SIDE)
 	local ar = preset_width_over_height(g.crop_aspect, g.orientation, pre)
 	if not ar then
 		return { min = lo, max = vector.create(lo.x + sw, lo.y + sh) }
 	end
 	local cur = r32(sw / sh)
-	if math.abs(r32(cur - ar)) <= r32(r32(1e-5) * math.max(ar, 1)) then
+	if math.abs(r32(cur - ar)) <= r32(ASPECT_MATCH_TOLERANCE * math.max(ar, 1)) then
 		return { min = lo, max = vector.create(lo.x + sw, lo.y + sh) }
 	end
 	local cx, cy = r32(r32(lo.x + hi.x) * 0.5), r32(r32(lo.y + hi.y) * 0.5)
@@ -323,13 +303,13 @@ local function warp_of(g: Geom, frame: vector): Warp
 		cr = 1,
 		inverse_sr = 0,
 		inverse_cr = 1,
-		aspect_stretch = r32(2 ^ r32(g.aspect / 200)),
-		scale = math.max(r32(g.scale / 100), r32(1e-4)),
-		offset_x = r32(g.offset_x / 200),
-		offset_y = r32(g.offset_y / 200),
+		aspect_stretch = r32(2 ^ r32(g.aspect / ASPECT_PERCENT_PER_STOP)),
+		scale = math.max(r32(g.scale / PERCENT), SMALLEST_SCALE_FRACTION),
+		offset_x = r32(g.offset_x / OFFSET_PERCENT_PER_LONG_EDGE),
+		offset_y = r32(g.offset_y / OFFSET_PERCENT_PER_LONG_EDGE),
 	}
 	if w.distortion then
-		local k = r32(r32(-g.distortion / 100) * DISTORT_MAX_K)
+		local k = r32(r32(-g.distortion / PERCENT) * DISTORT_MAX_K)
 		w.k = k
 		w.half_diagonal_squared = r32(r32(r32(r32(frame.x * frame.x) + r32(frame.y * frame.y)) * 0.25) / r32(d * d))
 		w.three_k = r32(3 * k)
@@ -341,8 +321,8 @@ local function warp_of(g: Geom, frame: vector): Warp
 	end
 	local vertical, horizontal = total_vertical(g), total_horizontal(g)
 	if vertical ~= 0 or horizontal ~= 0 then
-		local sa, ca = sin_cos(r32(r32(vertical / 100) * PERSP_MAX_DEG))
-		local sb, cb = sin_cos(r32(r32(horizontal / 100) * PERSP_MAX_DEG))
+		local sa, ca = sin_cos(r32(r32(vertical / PERCENT) * PERSP_MAX_DEG))
+		local sb, cb = sin_cos(r32(r32(horizontal / PERCENT) * PERSP_MAX_DEG))
 		local f = g.focal
 		w.keystone = true
 		w.sa, w.ca, w.sb, w.cb = sa, ca, sb, cb
@@ -397,7 +377,7 @@ local function fwd_transform(p: vector, w: Warp): vector
 	if w.keystone then
 		local sa, ca, sb, cb = w.sa, w.ca, w.sb, w.cb
 		local h = r32(1 + r32(r32(r32(sb * ux) + r32(r32(sa * cb) * uy)) / w.focal))
-		if h <= r32(1e-5) then
+		if h <= KEYSTONE_HORIZON then
 			return OUTSIDE_THE_INPUT
 		end
 		ux, uy = r32(r32(r32(cb * ux) - r32(r32(sa * sb) * uy)) / h), r32(r32(ca * uy) / h)
@@ -425,7 +405,7 @@ local function centred_before_undistorting_nil_past_the_keystone_horizon(q: vect
 	end
 	if w.keystone then
 		local h = r32(r32(1 - r32(w.inverse_keystone_x * ux)) - r32(w.inverse_keystone_y * uy))
-		if h <= r32(1e-5) then
+		if h <= KEYSTONE_HORIZON then
 			return nil
 		end
 		ux, uy = r32(r32(r32(ux / w.cb) + r32(w.inverse_keystone_xy * uy)) / h), r32(r32(uy / w.ca) / h)

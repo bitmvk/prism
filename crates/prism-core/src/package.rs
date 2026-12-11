@@ -75,6 +75,8 @@ struct Manifest {
     bake: Option<BakeMode>,
     #[serde(default)]
     pick: Option<ParamPath>,
+    #[serde(default)]
+    constants: crate::shared_constants::SharedConstants,
     kind: KindManifest,
 }
 
@@ -440,10 +442,12 @@ impl ToolDef {
             String::from_utf8(b)
                 .map_err(|_| PackageError::Invalid(format!("`{name}` is not UTF-8")))
         };
-        let wgsl = |name: &str| expand_wgsl(name, &text);
         let manifest = text("tool.toml")?;
         refuse_keys_of_older_packages(&manifest)?;
-        let m: Manifest = toml::from_str(&manifest)?;
+        let mut m: Manifest = toml::from_str(&manifest)?;
+        let constants = std::mem::take(&mut m.constants).checked()?;
+        let wgsl_constants = constants.wgsl_declarations();
+        let wgsl = |name: &str| expand_wgsl(name, &text).map(|shader| format!("{wgsl_constants}{shader}"));
         for spec in &m.params {
             units_fit_their_kinds(&spec.key, &spec.kind)?;
         }
@@ -543,7 +547,7 @@ impl ToolDef {
             (Some(LuauManifest { api, needs }), Some(_)) => Some(LuauScript {
                 api,
                 needs,
-                source: text(LUAU_FILE)?,
+                source: format!("{}{}", constants.luau_declarations_on_one_line(), text(LUAU_FILE)?),
             }),
         };
         if let Some(path) = &m.pick {
