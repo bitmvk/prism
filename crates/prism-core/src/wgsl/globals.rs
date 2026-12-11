@@ -90,18 +90,19 @@ impl CoreBinding {
             view_dimension,
             multisampled: false,
         };
-        let buffer = |ty| wgpu::BindingType::Buffer {
+        let buffer = |ty, has_dynamic_offset| wgpu::BindingType::Buffer {
             ty,
-            has_dynamic_offset: false,
+            has_dynamic_offset,
             min_binding_size: None,
         };
+        const STAGED_IN_THE_UNIFORM_RING: bool = true;
         let ty = match self {
-            CoreBinding::Globals => buffer(wgpu::BufferBindingType::Uniform),
+            CoreBinding::Globals => buffer(wgpu::BufferBindingType::Uniform, STAGED_IN_THE_UNIFORM_RING),
             CoreBinding::Input | CoreBinding::Atlas | CoreBinding::ProbeData => {
                 texture(wgpu::TextureViewDimension::D2)
             }
             CoreBinding::Luts => texture(wgpu::TextureViewDimension::D3),
-            CoreBinding::Data => buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+            CoreBinding::Data => buffer(wgpu::BufferBindingType::Storage { read_only: true }, !STAGED_IN_THE_UNIFORM_RING),
         };
         wgpu::BindGroupLayoutEntry {
             binding: self.index(),

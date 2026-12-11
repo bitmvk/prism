@@ -11,6 +11,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Bind {
     Uniform,
+    RingUniform,
     Texture,
     StorageTex(wgpu::TextureFormat),
     StorageRead,
@@ -68,7 +69,7 @@ impl Bind {
         match self {
             Bind::Texture => "texture_2d<f32>".into(),
             Bind::StorageTex(f) => format!("texture_storage_2d<{}, write>", wgsl_format(*f)),
-            Bind::Uniform | Bind::StorageRead => {
+            Bind::Uniform | Bind::RingUniform | Bind::StorageRead => {
                 panic!("an output group binds textures only, not {self:?}")
             }
         }
@@ -266,7 +267,8 @@ pub(crate) fn dab_unit(def: &ToolDef) -> Result<Unit, ShaderError> {
     let ToolKind::Pixel { wgsl, .. } = &def.kind else {
         return Err(ShaderError(format!("{} is not a Pixel tool", def.id)));
     };
-    let (block, g1) = tool_block(def, 0, 0, wgsl)?;
+    let (block, mut g1) = tool_block(def, 0, 0, wgsl)?;
+    g1[0] = Bind::RingUniform;
     let outputs = [
         ("core_prior", Bind::Texture),
         ("core_out", Bind::StorageTex(wgpu::TextureFormat::R32Float)),

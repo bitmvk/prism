@@ -11,7 +11,7 @@ use crate::exec::{
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
-    GpuContext, GpuCounts, GpuError, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
+    BufferRange, GpuContext, GpuCounts, GpuError, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
     storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
@@ -1553,7 +1553,7 @@ impl Engine {
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
+                    has_dynamic_offset: true,
                     min_binding_size: None,
                 },
                 count: None,
@@ -1635,16 +1635,22 @@ impl Engine {
         let e = self.encoder(into.format);
         let k = &self.constants;
         let atlas = table.as_ref().unwrap_or(&k.no_rows);
+        let no_globals = BufferRange {
+            offset: 0,
+            size: CoreGlobals::size() as u64,
+        };
         let g0 = [
-            Res::Buffer(&k.no_globals),
+            Res::Ring(&k.no_globals, no_globals),
             Res::Tex(&frm.img),
             Res::Tex(atlas),
             Res::Luts(&k.no_luts),
             Res::Buffer(&k.no_data),
             Res::Tex(&k.no_probe_data),
         ];
-        let ub = uniform(&self.gpu, &params.bytes());
-        work.draw(&e.0, &e.1, [&g0, &[Res::Buffer(&ub)]], into.view, scissor);
+        let params = params.bytes();
+        work.reserve(params.len());
+        let (ring, at) = work.stage(&params);
+        work.draw(&e.0, &e.1, [&g0, &[Res::Ring(&ring, at)]], into.view, scissor);
     }
 }
 

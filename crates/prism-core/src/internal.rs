@@ -74,7 +74,7 @@ fn unit<P: InternalParams>(body: &str, outputs: &[(&str, Bind)]) -> Unit {
     let module =
         crate::wgsl::validate(&src).unwrap_or_else(|e| panic!("internal shader invalid:\n{e}"));
     let g2 = outputs.iter().map(|(_, b)| b.clone()).collect();
-    Unit::core(src, module, vec![Bind::Uniform], g2)
+    Unit::core(src, module, vec![Bind::RingUniform], g2)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -1315,7 +1315,7 @@ impl<'a> Exec<'a> {
             .and_then(|p| p.texture(self.eng.gpu()))
             .unwrap_or(&self.eng.constants.no_probe_data);
         let g0 = [
-            Res::BufferAt(&ring, globals_at),
+            Res::Ring(&ring, globals_at),
             Res::Tex(input.img),
             Res::Tex(&self.pass.core.atlas),
             Res::Luts(&self.pass.core.luts),
@@ -1591,7 +1591,7 @@ impl<'a> Exec<'a> {
             Input::of(input),
             site,
             Binds {
-                g1: &[Res::BufferAt(&ring, at)],
+                g1: &[Res::Ring(&ring, at)],
                 g2: outputs,
             },
             grid,
@@ -1713,7 +1713,7 @@ impl<'a> Exec<'a> {
         }
         let defs = [(def.clone(), inst)];
         let unit = self.eng.unit(UnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
-        let (mut bufs, blobs) = self.tool_binds(&defs);
+        let (bufs, blobs) = self.tool_binds(&defs);
         while done < dabs.len() {
             let n = dab_chunk(&dabs[done..]);
             let chunk = &dabs[done..done + n];
@@ -1723,8 +1723,9 @@ impl<'a> Exec<'a> {
                 let part = [(first + done * DAB_LEN) as u32, n as u32];
                 u[at..at + 8].copy_from_slice(bytemuck::cast_slice(&part));
                 self.work.reserve(u.len());
-                bufs[0] = self.work.stage(&u);
-                let g1 = Self::g1(&defs, &bufs, &blobs);
+                let (ring, at) = self.work.stage(&u);
+                let mut g1 = Self::g1(&defs, &bufs, &blobs);
+                g1[0] = Res::Ring(&ring, at);
                 let out = self.texture(r.size(), acc.format(), "dab chunk");
                 let site = self.site_of(input, self.pass.scale);
                 self.dispatch(

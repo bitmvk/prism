@@ -13,6 +13,7 @@ use wgpu::util::DeviceExt;
 struct GpuCounters {
     textures_created: AtomicU64,
     buffers_created: AtomicU64,
+    bind_groups_created: AtomicU64,
     submits: AtomicU64,
     uploaded_bytes: AtomicU64,
     live_texture_bytes: AtomicU64,
@@ -29,6 +30,7 @@ pub struct TextureMemory {
 pub struct GpuCounts {
     pub textures_created: u64,
     pub buffers_created: u64,
+    pub bind_groups_created: u64,
     pub submits: u64,
     pub uploaded_bytes: u64,
 }
@@ -39,6 +41,7 @@ impl std::ops::Sub for GpuCounts {
         GpuCounts {
             textures_created: self.textures_created - before.textures_created,
             buffers_created: self.buffers_created - before.buffers_created,
+            bind_groups_created: self.bind_groups_created - before.bind_groups_created,
             submits: self.submits - before.submits,
             uploaded_bytes: self.uploaded_bytes - before.uploaded_bytes,
         }
@@ -109,6 +112,7 @@ impl GpuContext {
         GpuCounts {
             textures_created: c.textures_created.load(Ordering::Relaxed),
             buffers_created: c.buffers_created.load(Ordering::Relaxed),
+            bind_groups_created: c.bind_groups_created.load(Ordering::Relaxed),
             submits: c.submits.load(Ordering::Relaxed),
             uploaded_bytes: c.uploaded_bytes.load(Ordering::Relaxed),
         }
@@ -147,6 +151,11 @@ impl GpuContext {
     pub(crate) fn create_buffer(&self, desc: &wgpu::BufferDescriptor) -> wgpu::Buffer {
         self.counters.buffers_created.fetch_add(1, Ordering::Relaxed);
         self.device.create_buffer(desc)
+    }
+
+    pub(crate) fn create_bind_group(&self, desc: &wgpu::BindGroupDescriptor) -> wgpu::BindGroup {
+        self.counters.bind_groups_created.fetch_add(1, Ordering::Relaxed);
+        self.device.create_bind_group(desc)
     }
 
     pub(crate) fn create_buffer_init(&self, desc: &wgpu::util::BufferInitDescriptor) -> wgpu::Buffer {
@@ -680,6 +689,7 @@ pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>
 pub(crate) enum Res<'a> {
     Buffer(&'a wgpu::Buffer),
     BufferAt(&'a wgpu::Buffer, BufferRange),
+    Ring(&'a wgpu::Buffer, BufferRange),
     Tex(&'a Img),
     Luts(&'a LutVolume),
 }
@@ -691,30 +701,71 @@ pub struct BufferRange {
 }
 
 #[derive(PartialEq, Eq, Hash)]
-enum HeldRes {
+enum Bound {
     Buffer(wgpu::Buffer, Option<BufferRange>),
-    Tex(wgpu::TextureView),
+    Ring(wgpu::Buffer, u64),
+    Tex(usize),
+    Luts(wgpu::TextureView),
 }
 
-impl HeldRes {
+impl Bound {
     fn of(r: &Res) -> Self {
         match r {
-            Res::Buffer(b) => HeldRes::Buffer((*b).clone(), None),
-            Res::BufferAt(b, range) => HeldRes::Buffer((*b).clone(), Some(*range)),
-            Res::Tex(img) => HeldRes::Tex(img.view.clone()),
-            Res::Luts(luts) => HeldRes::Tex(luts.view.clone()),
+            Res::Buffer(b) => Bound::Buffer((*b).clone(), None),
+            Res::BufferAt(b, range) => Bound::Buffer((*b).clone(), Some(*range)),
+            Res::Ring(b, range) => Bound::Ring((*b).clone(), range.size),
+            Res::Tex(img) => Bound::Tex(img.identity()),
+            Res::Luts(luts) => Bound::Luts(luts.view.clone()),
         }
     }
 }
 
+struct ReusedGroup {
+    group: wgpu::BindGroup,
+    textures: Vec<std::sync::Weak<GpuTexture>>,
+}
+
+impl ReusedGroup {
+    fn textures_alive(&self) -> bool {
+        self.textures.iter().all(|t| t.strong_count() > 0)
+    }
+}
+
 #[derive(Default)]
-struct BindGroups(HashMap<(wgpu::BindGroupLayout, Vec<HeldRes>), wgpu::BindGroup>);
+struct BindGroups(HashMap<(wgpu::BindGroupLayout, Vec<Bound>), ReusedGroup>);
 
 impl BindGroups {
     fn get(&mut self, gpu: &GpuContext, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
-        let key = (layout.clone(), res.iter().map(HeldRes::of).collect());
-        self.0.entry(key).or_insert_with(|| bind_group(gpu, layout, res)).clone()
+        let key = (layout.clone(), res.iter().map(Bound::of).collect());
+        let fresh = || ReusedGroup {
+            group: bind_group(gpu, layout, res),
+            textures: res
+                .iter()
+                .filter_map(|r| match r {
+                    Res::Tex(img) => Some(Arc::downgrade(&img.tex)),
+                    _ => None,
+                })
+                .collect(),
+        };
+        let entry = self.0.entry(key).or_insert_with(fresh);
+        if !entry.textures_alive() {
+            *entry = fresh();
+        }
+        entry.group.clone()
     }
+
+    fn forget_dead_textures(&mut self) {
+        self.0.retain(|_, g| g.textures_alive());
+    }
+}
+
+fn dynamic_offsets(res: &[Res]) -> Vec<u32> {
+    res.iter()
+        .filter_map(|r| match r {
+            Res::Ring(_, range) => Some(u32::try_from(range.offset).expect("a ring offset fits the dynamic offset type")),
+            _ => None,
+        })
+        .collect()
 }
 
 struct UniformRing {
@@ -782,6 +833,11 @@ fn entry(binding: u32, b: &Bind) -> wgpu::BindGroupLayoutEntry {
         Bind::Uniform => wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        Bind::RingUniform => wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: true,
             min_binding_size: None,
         },
         Bind::Texture => wgpu::BindingType::Texture {
@@ -925,12 +981,17 @@ fn bind_group(
                     offset: range.offset,
                     size: std::num::NonZeroU64::new(range.size),
                 }),
+                Res::Ring(b, range) => wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: b,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(range.size),
+                }),
                 Res::Tex(img) => wgpu::BindingResource::TextureView(&img.view),
                 Res::Luts(luts) => wgpu::BindingResource::TextureView(&luts.view),
             },
         })
         .collect();
-    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+    gpu.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout,
         entries: &entries,
@@ -1069,17 +1130,14 @@ impl<'a> Recording<'a> {
         workgroups: [u32; 2],
         tools: impl IntoIterator<Item = InstanceId>,
     ) {
-        let groups = [
-            self.fresh_group(&compiled.layouts[0], g0),
-            self.reused_group(&compiled.layouts[1], g1),
-            self.fresh_group(&compiled.layouts[2], g2),
-        ];
+        let res = [g0, g1, g2];
+        let groups: Vec<_> = (compiled.layouts.iter().zip(res)).map(|(layout, res)| self.group(layout, res)).collect();
         self.tools.extend(tools);
         {
             let mut pass = self.encoder().begin_compute_pass(&Default::default());
             pass.set_pipeline(&compiled.pipeline);
-            for (i, g) in groups.iter().enumerate() {
-                pass.set_bind_group(i as u32, g, &[]);
+            for (i, (g, res)) in groups.iter().zip(res).enumerate() {
+                pass.set_bind_group(i as u32, g, &dynamic_offsets(res));
             }
             pass.dispatch_workgroups(workgroups[0], workgroups[1], 1);
         }
@@ -1094,7 +1152,8 @@ impl<'a> Recording<'a> {
         target: &wgpu::TextureView,
         scissor: Region,
     ) {
-        let groups = [self.fresh_group(&layouts[0], g0), self.fresh_group(&layouts[1], g1)];
+        let res = [g0, g1];
+        let groups = [self.group(&layouts[0], g0), self.group(&layouts[1], g1)];
         {
             let mut pass = self.encoder().begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("encode"),
@@ -1111,8 +1170,8 @@ impl<'a> Recording<'a> {
             });
             pass.set_pipeline(pipeline);
             pass.set_scissor_rect(scissor.x as u32, scissor.y as u32, scissor.w as u32, scissor.h as u32);
-            for (i, g) in groups.iter().enumerate() {
-                pass.set_bind_group(i as u32, g, &[]);
+            for (i, (g, res)) in groups.iter().zip(res).enumerate() {
+                pass.set_bind_group(i as u32, g, &dynamic_offsets(res));
             }
             pass.draw(0..3, 0..1);
         }
@@ -1147,6 +1206,7 @@ impl<'a> Recording<'a> {
         self.retained.clear();
         self.retained_bytes = 0;
         self.recycle_lent();
+        self.reused_groups.forget_dead_textures();
     }
 
     fn passed(&mut self) {
@@ -1175,12 +1235,7 @@ impl<'a> Recording<'a> {
         }
     }
 
-    fn fresh_group(&mut self, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
-        self.retain_all(res);
-        bind_group(self.gpu, layout, res)
-    }
-
-    fn reused_group(&mut self, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
+    fn group(&mut self, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
         self.retain_all(res);
         self.reused_groups.get(self.gpu, layout, res)
     }
