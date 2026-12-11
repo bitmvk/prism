@@ -408,6 +408,7 @@ pub(crate) fn linear_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
 }
 
 const ROTATION_HANDLE_GAP_ABOVE_ELLIPSE_TOP_PT: f32 = 0.04;
+const FULL_FRAME_NOISE: f32 = 1e-5;
 pub(crate) const RADIUS_RANGE: (f32, f32) = (0.001, 2.0);
 
 pub(crate) struct Ellipse {
@@ -966,6 +967,15 @@ pub(crate) fn geometry_on_change(p: &mut Params, ctx: &Ctx, changed: &ParamPath)
             set(p, "geometry.constrain", ParamValue::Bool(false));
         }
     } else if changed == param_path!("crop.rect") {
+        let g = GeomParams::from_params(p);
+        let pre = g.pre_crop_frame(in_frame);
+        let r = g.crop_rect;
+        let noise = FULL_FRAME_NOISE * pre[0].max(pre[1]);
+        let covers_the_whole_frame =
+            r.min.x <= noise && r.min.y <= noise && r.max.x >= pre[0] - noise && r.max.y >= pre[1] - noise;
+        if covers_the_whole_frame {
+            set(p, "crop.rect", ParamValue::Rect(default_crop_rect()));
+        }
         let zoomed_in =
             constrain && get(p, param_path!("geometry.scale"), 100.0) > 100.0;
         if zoomed_in {
@@ -1070,7 +1080,20 @@ pub(crate) fn migrate_geometry(from: u32, mut p: Params) -> Params {
     if from < 6 {
         geometry_v5_to_v6(&mut p);
     }
+    if from < 7 {
+        geometry_v6_to_v7(&mut p);
+    }
     p
+}
+
+fn covers_every_frame(r: Rect) -> bool {
+    r.min.x <= 0.0 && r.min.y <= 0.0 && r.max.x >= 1.0 && r.max.y >= 1.0
+}
+
+fn geometry_v6_to_v7(p: &mut Params) {
+    if p.at_as::<Rect>(param_path!("crop.rect")).is_some_and(covers_every_frame) {
+        set_struct_field(p, "crop", "rect", ParamValue::Rect(default_crop_rect()));
+    }
 }
 
 fn saved_option<T: Copy>(

@@ -16,20 +16,20 @@ wgsl = "shader.wgsl"
 [[params]]
 key = "amount"
 label = "Amount"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params]]
 key = "center"
 label = "Center"
 hidden = true
-kind = { point = { default = { x = 0.5, y = 0.5 } } }
+kind = { point = { default = { x = 0.5, y = 0.5 }, unit = "frame_fraction" } }
 
 [[params]]
 key = "radius"
 label = "Radius"
-kind = { float = { default = 0.3, min = 0.02, max = 1.0 } }
+kind = { float = { default = 0.3, min = 0.02, max = 1.0, unit = "plain" } }
 
 [[params]]
 key = "feather"
 label = "Feather"
-kind = { float = { default = 50.0, min = 0.0, max = 100.0 } }
+kind = { float = { default = 50.0, min = 0.0, max = 100.0, unit = "strength" } }

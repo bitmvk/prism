@@ -55,7 +55,7 @@ fn every_kind_tool() -> ToolDef {
         default: 2.5,
         min: -10.0,
         max: 10.0,
-        unit: ParamUnit::None,
+        unit: ParamUnit::Plain,
     };
     def.params = vec![
         temperature,
@@ -128,12 +128,14 @@ fn every_kind_tool() -> ToolDef {
             "point",
             ParamKind::Point {
                 default: Pt::new(50.0, 50.0),
+                unit: prism_core::params::ParamUnit::Plain,
             },
         ),
         spec(
             "rect",
             ParamKind::Rect {
                 default: Rect::new(Pt::new(60.0, 60.0), Pt::new(90.0, 90.0)),
+                unit: prism_core::params::ParamUnit::Plain,
             },
         ),
     ]
@@ -184,6 +186,7 @@ fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
             label: (*k).into(),
             kind: ParamKind::Point {
                 default: Pt::new(50.0, 50.0),
+                unit: prism_core::params::ParamUnit::Plain,
             },
             hidden: false,
             gesture: true,
@@ -1278,12 +1281,12 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
 
 #[test]
 fn slider_labels_are_whole_for_whole_unitless_ranges() {
-    assert_eq!(slider_text(22.0, ParamUnit::None, (-100.0, 100.0), 0.0), "22", "lightroom-style: unitless -100..100 and 0..100 sliders show an integer, not \"22.00\"");
-    assert_eq!(slider_text(-5.0, ParamUnit::None, (0.0, 100.0), 0.0), "-5");
-    assert_eq!(slider_text(4.0, ParamUnit::None, (1.0, 64.0), 0.0), "4");
-    assert_eq!(slider_text(2.0, ParamUnit::None, (0.0, 3.0), 1.0), "2", "an integral step is whole even in a narrow range (Int sliders pass step 1)");
-    assert_eq!(slider_text(0.25, ParamUnit::None, (0.0, 1.0), 0.0), "0.25", "narrow continuous ranges keep decimals (0..1 blends, 0.5..10 radii)");
-    assert_eq!(slider_text(1.5, ParamUnit::None, (0.5, 10.0), 0.0), "1.50");
+    assert_eq!(slider_text(22.0, ParamUnit::Plain, (-100.0, 100.0), 0.0), "22", "lightroom-style: unitless -100..100 and 0..100 sliders show an integer, not \"22.00\"");
+    assert_eq!(slider_text(-5.0, ParamUnit::Plain, (0.0, 100.0), 0.0), "-5");
+    assert_eq!(slider_text(4.0, ParamUnit::Plain, (1.0, 64.0), 0.0), "4");
+    assert_eq!(slider_text(2.0, ParamUnit::Plain, (0.0, 3.0), 1.0), "2", "an integral step is whole even in a narrow range (Int sliders pass step 1)");
+    assert_eq!(slider_text(0.25, ParamUnit::Plain, (0.0, 1.0), 0.0), "0.25", "narrow continuous ranges keep decimals (0..1 blends, 0.5..10 radii)");
+    assert_eq!(slider_text(1.5, ParamUnit::Plain, (0.5, 10.0), 0.0), "1.50");
     assert_eq!(slider_text(0.35, ParamUnit::Stops, (-5.0, 5.0), 0.0), "+0.35 EV", "units keep their own precision");
     assert_eq!(
         slider_text(12.0, ParamUnit::Degrees, (-45.0, 45.0), 0.0),
@@ -2151,7 +2154,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
             default: 0.0,
             min: -100.0,
             max: 100.0,
-            unit: ParamUnit::None,
+            unit: ParamUnit::Plain,
         },
         hidden: false,
         gesture: true,
@@ -2276,7 +2279,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             default: 0.0,
             min: -1.0,
             max: 1.0,
-            unit: ParamUnit::None,
+            unit: ParamUnit::Plain,
         },
         hidden: false,
         gesture: true,
@@ -2836,7 +2839,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
             default: 0.0,
             min: -10.0,
             max: 10.0,
-            unit: ParamUnit::None,
+            unit: ParamUnit::Plain,
         },
         hidden,
         gesture: true,

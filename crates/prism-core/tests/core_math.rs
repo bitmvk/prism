@@ -195,7 +195,7 @@ fn curves_and_params() {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: Default::default(),
+            unit: prism_core::params::ParamUnit::Plain,
         }),
         default_len: 3,
     };
@@ -354,7 +354,7 @@ wgsl = "shader.wgsl"
 [[params]]
 key = "amount"
 label = "Amount"
-kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.1, min = 0.0, max = 1.0, unit = "plain" } }
 "#;
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
     let build = |toml: &str| {
@@ -466,13 +466,13 @@ wgsl = "shader.wgsl"
 [[params]]
 key = "a"
 label = "A"
-kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 
 [[params]]
 key = "b"
 label = "B"
 gesture = false
-kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 "#;
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
     let build = |toml: &str| {

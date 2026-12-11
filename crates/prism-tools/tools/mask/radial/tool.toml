@@ -15,17 +15,17 @@ wgsl = "shader.wgsl"
 [[params]]
 key = "center"
 label = "Center"
-kind = { point = { default = { x = 0.5, y = 0.33 } } }
+kind = { point = { default = { x = 0.5, y = 0.33 }, unit = "long_edge_fraction" } }
 
 [[params]]
 key = "radius_x"
 label = "Width"
-kind = { float = { default = 0.2, min = 0.001, max = 2.0 } }
+kind = { float = { default = 0.2, min = 0.001, max = 2.0, unit = "long_edge_fraction" } }
 
 [[params]]
 key = "radius_y"
 label = "Height"
-kind = { float = { default = 0.15, min = 0.001, max = 2.0 } }
+kind = { float = { default = 0.15, min = 0.001, max = 2.0, unit = "long_edge_fraction" } }
 
 [[params]]
 key = "angle"
@@ -35,4 +35,4 @@ kind = { float = { default = 0.0, min = -180.0, max = 180.0, unit = "degrees" } 
 [[params]]
 key = "feather"
 label = "Feather"
-kind = { float = { default = 50.0, min = 0.0, max = 100.0 } }
+kind = { float = { default = 50.0, min = 0.0, max = 100.0, unit = "strength" } }

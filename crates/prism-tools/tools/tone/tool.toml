@@ -23,27 +23,27 @@ kind = { float = { default = 0.0, min = -5.0, max = 5.0, unit = "stops" } }
 [[params.kind.struct.fields]]
 key = "contrast"
 label = "Contrast"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "highlights"
 label = "Highlights"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "shadows"
 label = "Shadows"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "whites"
 label = "Whites"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "blacks"
 label = "Blacks"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params]]
 key = "levels"

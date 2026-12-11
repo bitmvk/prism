@@ -677,7 +677,7 @@ fn migrate_upgrades_old_params() {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: Default::default(),
+            unit: prism_core::params::ParamUnit::Plain,
         },
         hidden: false,
         gesture: true,
@@ -1108,12 +1108,12 @@ placement = "middle"
 [[params]]
 key = "a"
 label = "A"
-kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 
 [[params]]
 key = "b"
 label = "B"
-kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 
 [kind]
 type = "filter"

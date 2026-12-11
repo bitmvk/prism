@@ -27,7 +27,7 @@ fn float(default: f32, min: f32, max: f32) -> ParamKind {
         default,
         min,
         max,
-        unit: Default::default(),
+        unit: prism_core::params::ParamUnit::Plain,
     }
 }
 
@@ -101,12 +101,14 @@ fn tool_with_every_float_compound_kind_and_an_int_at_the_f32_exact_limit() -> To
             "point",
             ParamKind::Point {
                 default: Pt::new(0.0, 0.0),
+                unit: prism_core::params::ParamUnit::Plain,
             },
         ),
         spec(
             "rect",
             ParamKind::Rect {
                 default: Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0)),
+                unit: prism_core::params::ParamUnit::Plain,
             },
         ),
         spec(

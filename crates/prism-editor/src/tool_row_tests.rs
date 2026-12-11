@@ -831,7 +831,7 @@ fn a_tool_without_a_category_shows_under_all_only() {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: prism_core::params::ParamUnit::None,
+            unit: prism_core::params::ParamUnit::Plain,
         },
         hidden: false,
         gesture: true,

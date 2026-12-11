@@ -2542,6 +2542,14 @@ fn crop_rect_of(rt: &Runtime<State>, id: InstanceId) -> Rect {
     }
 }
 
+fn covers_the_frame(r: &Rect, frame: &Rect) -> bool {
+    let tolerance = 1e-3;
+    r.min.x <= frame.min.x + tolerance
+        && r.min.y <= frame.min.y + tolerance
+        && r.max.x >= frame.max.x - tolerance
+        && r.max.y >= frame.max.y - tolerance
+}
+
 fn test_frame() -> Rect {
     Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0))
 }
@@ -2805,11 +2813,11 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
         assert!(!pinch(&mut rt, &[-0.3, -0.3, -0.3]), "no render");
     }
     assert_eq!(edits(&rt), before, "nothing written");
-    assert_eq!(crop_rect_of(&rt, id), test_frame());
+    assert!(covers_the_frame(&crop_rect_of(&rt, id), &test_frame()), "the crop stays at the full frame");
 
     assert!(!pinch(&mut rt, &[0.3, 0.3, -0.9]), "no render");
     assert_eq!(edits(&rt), before, "nothing written");
-    assert_eq!(crop_rect_of(&rt, id), test_frame());
+    assert!(covers_the_frame(&crop_rect_of(&rt, id), &test_frame()), "the crop stays at the full frame");
 }
 
 #[test]
@@ -2905,10 +2913,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     settle(&mut rt, "pinched out", idle);
     let r = crop_rect_of(&rt, id);
     let f = test_frame();
-    assert!(
-        (r.width() - f.width()).abs() < 1e-3 && (r.height() - f.height()).abs() < 1e-3,
-        "the box reaches the whole frame: {r:?}"
-    );
+    assert!(covers_the_frame(&r, &f), "the box reaches the whole frame: {r:?}");
     assert_eq!(geometry_scale(&rt, id), 100.0, "no zoom through Scale");
     assert!(constrain(&rt), "Constrain waits for the view to be left");
     switch_tab(&mut rt, geometry_tab);

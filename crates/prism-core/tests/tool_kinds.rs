@@ -88,7 +88,7 @@ fn a_pass_is_raw_only_when_its_manifest_says_so() {
 
 const LENGTH_PARAMS: &str = "[[params]]\nkey = \"radius\"\nlabel = \"Radius\"\n\
      kind = { float = { default = 0.0, min = 0.0, max = 10.0, unit = \"source_pixels\" } }\n\
-     [[params]]\nkey = \"amount\"\nlabel = \"Amount\"\nkind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n";
+     [[params]]\nkey = \"amount\"\nlabel = \"Amount\"\nkind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" } }\n";
 
 fn two_reaching_passes(first_reach: &str) -> String {
     format!(

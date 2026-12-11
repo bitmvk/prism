@@ -2,16 +2,24 @@ use crate::geom::{Mat3, Pt, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamUnit {
-    #[default]
-    None,
+    Plain,
+    Strength,
     Stops,
     Kelvin,
     Degrees,
     Percent,
     SourcePixels,
+    LongEdgeFraction,
+    FrameFraction,
+}
+
+impl ParamUnit {
+    pub const fn shown_as_a_plain_number(self) -> bool {
+        matches!(self, Self::Plain | Self::Strength | Self::LongEdgeFraction | Self::FrameFraction)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -290,7 +298,6 @@ pub enum ParamKind {
         default: f32,
         min: f32,
         max: f32,
-        #[serde(default)]
         unit: ParamUnit,
     },
     Int {
@@ -337,9 +344,11 @@ pub enum ParamKind {
     },
     Point {
         default: Pt,
+        unit: ParamUnit,
     },
     Rect {
         default: Rect,
+        unit: ParamUnit,
     },
     Strokes,
     Lut3d,
@@ -396,8 +405,8 @@ impl ParamKind {
             K::Curve { default, .. } => V::Curve(default.clone()),
             K::Gradient { default } => V::Gradient(default.clone()),
             K::Matrix3 { default } => V::Matrix3(*default),
-            K::Point { default } => V::Point(*default),
-            K::Rect { default } => V::Rect(*default),
+            K::Point { default, .. } => V::Point(*default),
+            K::Rect { default, .. } => V::Rect(*default),
             K::Strokes => V::Strokes(Vec::new()),
             K::Lut3d => V::Blob(None),
             K::Blob => V::Blob(None),
@@ -1135,7 +1144,7 @@ mod tests {
             fields: vec![ParamSpec {
                 key: "hue".into(),
                 label: "Hue".into(),
-                kind: ParamKind::Float { default: 3.0, min: 0.0, max: 10.0, unit: ParamUnit::None },
+                kind: ParamKind::Float { default: 3.0, min: 0.0, max: 10.0, unit: ParamUnit::Plain },
                 hidden: false,
                 gesture: true,
             }],

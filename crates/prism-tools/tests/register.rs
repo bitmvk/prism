@@ -13,12 +13,12 @@ placement = "middle"
 [[params]]
 key = "a"
 label = "A"
-kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 
 [[params]]
 key = "b"
 label = "B"
-kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 "#;
 
 const SHADER: &str = "@compute @workgroup_size(8, 8)\n\
@@ -190,4 +190,28 @@ fn a_manifest_with_a_key_of_older_packages_is_refused_as_made_for_an_older_app()
         Err(prism_core::package::PackageError::MadeForOlderApp { key }) => assert_eq!(key, "halo"),
         other => panic!("expected a package made for an older app, got {:?}", other.map(|d| d.id)),
     }
+}
+
+fn grain_with(param: &str) -> Result<ToolDef, prism_core::package::PackageError> {
+    let toml = include_str!("../tools/grain/tool.toml").replacen("\n[kind]", &format!("\n{param}\n\n[kind]"), 1);
+    ToolDef::from_files(&move |name| match name {
+        "tool.toml" => Some(toml.clone().into_bytes()),
+        "icon.svg" => Some(include_bytes!("../tools/grain/icon.svg").to_vec()),
+        "shader.wgsl" => Some(include_bytes!("../tools/grain/shader.wgsl").to_vec()),
+        _ => None,
+    })
+}
+
+#[test]
+fn every_float_point_and_rect_declares_a_unit_that_fits_its_kind() {
+    let param = |kind: &str| format!("[[params]]\nkey = \"extra\"\nlabel = \"Extra\"\nhidden = true\nkind = {kind}");
+    assert!(grain_with(&param(r#"{ float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }"#)).is_ok());
+    assert!(grain_with(&param(r#"{ float = { default = 0.0, min = 0.0, max = 1.0 } }"#)).is_err(), "a ranged float names its unit");
+    assert!(grain_with(&param(r#"{ point = { default = { x = 0.5, y = 0.5 } } }"#)).is_err(), "a point names its unit");
+    let refused = |kind: &str| matches!(grain_with(&param(kind)), Err(prism_core::package::PackageError::Invalid(_)));
+    assert!(refused(r#"{ point = { default = { x = 0.5, y = 0.5 }, unit = "degrees" } }"#), "a place is not in degrees");
+    assert!(
+        refused(r#"{ rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 100.0, y = 100.0 } }, unit = "long_edge_fraction" } }"#),
+        "a fraction's default lies within 0 to 1"
+    );
 }

@@ -15,9 +15,9 @@ wgsl = "shader.wgsl"
 [[params]]
 key = "start"
 label = "Start"
-kind = { point = { default = { x = 0.5, y = 0.2 } } }
+kind = { point = { default = { x = 0.5, y = 0.2 }, unit = "long_edge_fraction" } }
 
 [[params]]
 key = "end"
 label = "End"
-kind = { point = { default = { x = 0.5, y = 0.5 } } }
+kind = { point = { default = { x = 0.5, y = 0.5 }, unit = "long_edge_fraction" } }

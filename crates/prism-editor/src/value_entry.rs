@@ -34,8 +34,8 @@ impl Units {
             ParamUnit::Stops => 2,
             ParamUnit::Kelvin | ParamUnit::Percent => 0,
             ParamUnit::Degrees | ParamUnit::SourcePixels => 1,
-            ParamUnit::None if whole_step || whole_range => 0,
-            ParamUnit::None => 2,
+            u if u.shown_as_a_plain_number() && (whole_step || whole_range) => 0,
+            _ => 2,
         };
         Self {
             unit,
@@ -57,7 +57,7 @@ impl Units {
             ParamUnit::Degrees => "°",
             ParamUnit::Percent => "%",
             ParamUnit::SourcePixels => " px",
-            ParamUnit::None => "",
+            _ => "",
         }
     }
 
@@ -484,7 +484,7 @@ mod tests {
         assert_eq!(ev.number(0.35), "0.35");
         assert_eq!(ev.number(-0.001), "0");
         assert_eq!(Units::PERCENT_OF_ONE.number(0.42), "42");
-        let plain = Units::of_slider(ParamUnit::None, (-100.0, 100.0), 0.0);
+        let plain = Units::of_slider(ParamUnit::Plain, (-100.0, 100.0), 0.0);
         assert_eq!(plain.number(-20.0), "-20");
     }
 

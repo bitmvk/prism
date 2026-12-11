@@ -1,5 +1,5 @@
 id = "builtin.geometry"
-version = 6
+version = 7
 name = "Geometry"
 icon = "icon.svg"
 placement = "late"
@@ -22,7 +22,7 @@ label = "Crop & Rotate"
 [[params.kind.struct.fields]]
 key = "rect"
 label = "Crop"
-kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 100.0, y = 100.0 } } } }
+kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 1.0, y = 1.0 } }, unit = "long_edge_fraction" } }
 
 [[params.kind.struct.fields]]
 key = "aspect"
@@ -61,17 +61,17 @@ label = "Geometry"
 [[params.kind.struct.fields]]
 key = "distortion"
 label = "Distortion"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "vertical"
 label = "Vertical"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "horizontal"
 label = "Horizontal"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "rotate"
@@ -81,7 +81,7 @@ kind = { float = { default = 0.0, min = -45.0, max = 45.0, unit = "degrees" } }
 [[params.kind.struct.fields]]
 key = "aspect"
 label = "Aspect"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "scale"
@@ -91,12 +91,12 @@ kind = { float = { default = 100.0, min = 50.0, max = 400.0, unit = "percent" } 
 [[params.kind.struct.fields]]
 key = "offset_x"
 label = "X Offset"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "offset_y"
 label = "Y Offset"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "constrain"
@@ -114,8 +114,8 @@ key = "guides"
 label = "Guides"
 hidden = true
 kind = { list = { default_len = 0, item = { struct = { fields = [
-    { key = "start", label = "Start", kind = { point = { default = { x = 0.0, y = 0.0 } } } },
-    { key = "end", label = "End", kind = { point = { default = { x = 0.0, y = 0.0 } } } },
+    { key = "start", label = "Start", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "long_edge_fraction" } } },
+    { key = "end", label = "End", kind = { point = { default = { x = 0.0, y = 0.0 }, unit = "long_edge_fraction" } } },
     { key = "enabled", label = "Enabled", kind = { bool = { default = true } } },
 ] } } } }
 
@@ -123,13 +123,13 @@ kind = { list = { default_len = 0, item = { struct = { fields = [
 key = "guide_vertical"
 label = "Guided vertical"
 hidden = true
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "guide_horizontal"
 label = "Guided horizontal"
 hidden = true
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "guide_rotate"

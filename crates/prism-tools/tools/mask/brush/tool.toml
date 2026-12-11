@@ -22,17 +22,17 @@ kind = "strokes"
 [[params]]
 key = "size"
 label = "Size"
-kind = { float = { default = 0.03, min = 0.001, max = 0.3 } }
+kind = { float = { default = 0.03, min = 0.001, max = 0.3, unit = "long_edge_fraction" } }
 
 [[params]]
 key = "feather"
 label = "Feather"
-kind = { float = { default = 50.0, min = 0.0, max = 100.0 } }
+kind = { float = { default = 50.0, min = 0.0, max = 100.0, unit = "strength" } }
 
 [[params]]
 key = "flow"
 label = "Flow"
-kind = { float = { default = 100.0, min = 1.0, max = 100.0 } }
+kind = { float = { default = 100.0, min = 1.0, max = 100.0, unit = "strength" } }
 
 [[params]]
 key = "mode"

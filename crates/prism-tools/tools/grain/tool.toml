@@ -14,7 +14,7 @@ wgsl = "shader.wgsl"
 [[params]]
 key = "amount"
 label = "Amount"
-kind = { float = { default = 0.0, min = 0.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 100.0, unit = "strength" } }
 
 [[params]]
 key = "size"

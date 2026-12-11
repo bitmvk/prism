@@ -19,7 +19,7 @@ api = 1
 [[params]]
 key = "a"
 label = "A"
-kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 
 [[params]]
 key = "b"

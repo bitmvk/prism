@@ -128,7 +128,7 @@ impl GeomParams {
         Self {
             crop_rect: p
                 .at_as(param_path!("crop.rect"))
-                .unwrap_or_else(|| Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
+                .unwrap_or_else(default_crop_rect),
             crop_aspect: CropAspect::chosen_at(p, param_path!("crop.aspect")).unwrap_or(CropAspect::MANIFEST_DEFAULT),
             orientation: CropOrientation::chosen_at(p, param_path!("crop.orientation")).unwrap_or(CropOrientation::MANIFEST_DEFAULT),
             rotate90: RightAngleTurn::chosen_at(p, param_path!("crop.rotate90")).unwrap_or(RightAngleTurn::MANIFEST_DEFAULT),
@@ -541,8 +541,8 @@ fn set_struct_field(schema: &ParamSchema, p: &mut Params, group: &str, key: &str
     schema.write_computed_value(p, &path, v).is_ok()
 }
 
-fn default_crop_rect() -> Rect {
-    Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))
+pub(crate) fn default_crop_rect() -> Rect {
+    Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0))
 }
 
 fn geometry_uncropped(schema: &ParamSchema, p: &Params) -> Option<Params> {

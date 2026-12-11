@@ -1,3 +1,4 @@
+use crate::geom::Pt;
 use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamUnit};
 use crate::tool::{
     Advisory, Along, BakeMode, BrushDef, Callbacks, Category, DemosaicDef, FilterGraph, FrameEffect,
@@ -373,6 +374,39 @@ fn reach(schema: &ParamSchema, pass: &str, m: ReachManifest) -> Result<Reach, Pa
     Ok(Reach { length, along: m.along })
 }
 
+const UNITS_OF_A_PLACE: [ParamUnit; 3] = [ParamUnit::Plain, ParamUnit::LongEdgeFraction, ParamUnit::FrameFraction];
+
+fn units_fit_their_kinds(key: &str, kind: &ParamKind) -> Result<(), PackageError> {
+    let fraction_within_one = |unit: ParamUnit, corners: [Pt; 2]| {
+        let is_fraction = matches!(unit, ParamUnit::LongEdgeFraction | ParamUnit::FrameFraction);
+        let within = corners.iter().all(|c| (0.0..=1.0).contains(&c.x) && (0.0..=1.0).contains(&c.y));
+        if is_fraction && !within {
+            return Err(PackageError::Invalid(format!("`{key}`: a default in {unit:?} lies within 0 to 1")));
+        }
+        Ok(())
+    };
+    let a_place = |unit: ParamUnit| {
+        if UNITS_OF_A_PLACE.contains(&unit) {
+            Ok(())
+        } else {
+            Err(PackageError::Invalid(format!("`{key}`: a point or rect is in one of {UNITS_OF_A_PLACE:?}, not {unit:?}")))
+        }
+    };
+    match kind {
+        ParamKind::Point { default, unit } => {
+            a_place(*unit)?;
+            fraction_within_one(*unit, [*default, *default])
+        }
+        ParamKind::Rect { default, unit } => {
+            a_place(*unit)?;
+            fraction_within_one(*unit, [default.min, default.max])
+        }
+        ParamKind::Struct { fields } => fields.iter().try_for_each(|f| units_fit_their_kinds(&format!("{key}.{}", f.key), &f.kind)),
+        ParamKind::List { item, .. } => units_fit_their_kinds(key, item),
+        _ => Ok(()),
+    }
+}
+
 fn named_kind<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -> Result<&'a ParamKind, PackageError> {
     schema
         .kind_at(path)
@@ -410,6 +444,9 @@ impl ToolDef {
         let manifest = text("tool.toml")?;
         refuse_keys_of_older_packages(&manifest)?;
         let m: Manifest = toml::from_str(&manifest)?;
+        for spec in &m.params {
+            units_fit_their_kinds(&spec.key, &spec.kind)?;
+        }
         let schema = ParamSchema::new(m.params.clone());
         let load_icon = |name: &str| -> Result<Icon, PackageError> {
             Ok(if name.ends_with(".svg") {
@@ -694,7 +731,7 @@ writes = { name = "out", format = "rgba32f" }
             MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
                 + "[[params]]\nkey = \"band\"\nlabel = \"Band\"\n\
                    kind = { struct = { fields = [{ key = \"hue\", label = \"Hue\", \
-                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } } }] } }\n"
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" } } }] } }\n"
         };
         let with = |line: &str| {
             let manifest = manifest(line);
@@ -717,10 +754,10 @@ writes = { name = "out", format = "rgba32f" }
         let with = |line: &str| {
             let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
                 + "[[params]]\nkey = \"amount\"\nlabel = \"Amount\"\n\
-                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n\
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" } }\n\
                    [[params]]\nkey = \"band\"\nlabel = \"Band\"\n\
                    kind = { struct = { fields = [{ key = \"hue\", label = \"Hue\", \
-                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } } }] } }\n";
+                   kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" } } }] } }\n";
             build(&[
                 ("tool.toml", manifest.as_str()),
                 ("icon.svg", "<svg/>"),
@@ -879,12 +916,12 @@ writes = { name = "out", format = "rgba32f" }
         assert!(matches!(load(pass), Err(PackageError::Manifest(_))), "a pass");
         let param = format!(
             "{MANIFEST}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\nhiden = true\n\
-             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0 }} }}\n"
+             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" }} }}\n"
         );
         assert!(matches!(load(param), Err(PackageError::Manifest(_))), "a param");
         let kind_field = format!(
             "{MANIFEST}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\n\
-             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unti = \"stops\" }} }}\n"
+             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\", unti = \"stops\" }} }}\n"
         );
         assert!(matches!(load(kind_field), Err(PackageError::Manifest(_))), "a param kind");
         let geometry = MANIFEST.replace(
@@ -973,7 +1010,7 @@ wgsl = "shader.wgsl"
 [[params]]
 key = "visible"
 label = "Visible"
-kind = { float = { default = 0.0, min = -1.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = -1.0, max = 1.0, unit = "plain" } }
 
 [[params]]
 key = "secret"
@@ -988,12 +1025,12 @@ label = "Group"
 [[params.kind.struct.fields]]
 key = "shown"
 label = "Shown"
-kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 [[params.kind.struct.fields]]
 key = "internal"
 label = "Internal"
 hidden = true
-kind = { float = { default = 0.0, min = -10.0, max = 10.0 } }
+kind = { float = { default = 0.0, min = -10.0, max = 10.0, unit = "plain" } }
 "#;
         let files = [
             ("tool.toml", toml),

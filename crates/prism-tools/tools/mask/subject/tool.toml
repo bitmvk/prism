@@ -73,9 +73,9 @@ kind = { float = { default = 0.0, min = 0.0, max = 50.0, unit = "source_pixels" 
 [[params]]
 key = "shift"
 label = "Shift Edge"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params]]
 key = "contrast"
 label = "Edge Contrast"
-kind = { float = { default = 0.0, min = 0.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 100.0, unit = "strength" } }

@@ -31,4 +31,4 @@ kind = { float = { default = 6500.0, min = 2000.0, max = 50000.0, unit = "kelvin
 [[params]]
 key = "tint"
 label = "Tint"
-kind = { float = { default = 0.0, min = -150.0, max = 150.0 } }
+kind = { float = { default = 0.0, min = -150.0, max = 150.0, unit = "plain" } }

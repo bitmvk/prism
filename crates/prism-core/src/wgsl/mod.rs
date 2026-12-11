@@ -1130,7 +1130,7 @@ mod tests {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: ParamUnit::default(),
+            unit: ParamUnit::Plain,
         }
     }
 
@@ -1144,6 +1144,7 @@ mod tests {
     fn point() -> ParamKind {
         K::Point {
             default: crate::geom::Pt::new(0.0, 0.0),
+            unit: ParamUnit::Plain,
         }
     }
 
@@ -1160,7 +1161,7 @@ mod tests {
             spec("ramp", K::Gradient { default: Default::default() }),
             spec("matrix", K::Matrix3 { default: Default::default() }),
             spec("at", point()),
-            spec("area", K::Rect { default: Default::default() }),
+            spec("area", K::Rect { default: Default::default(), unit: ParamUnit::LongEdgeFraction }),
             spec("strokes", K::Strokes),
             spec("lut", K::Lut3d),
             spec("image", K::Blob),

@@ -33,7 +33,7 @@ writes = { name = "out", format = "rgba32f" }
 [[params]]
 key = "amount"
 label = "Amount"
-kind = { float = { default = 0.0, min = 0.0, max = 300.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 300.0, unit = "strength" } }
 
 [[params]]
 key = "radius"
@@ -43,4 +43,4 @@ kind = { float = { default = 1.0, min = 0.5, max = 3.0, unit = "source_pixels" }
 [[params]]
 key = "threshold"
 label = "Threshold"
-kind = { float = { default = 0.0, min = 0.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = 0.0, max = 100.0, unit = "strength" } }

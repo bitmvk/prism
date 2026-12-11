@@ -51,7 +51,7 @@ pub(crate) fn unit_text(v: f32, unit: ParamUnit) -> String {
         ParamUnit::Degrees => format!("{v:.1}°"),
         ParamUnit::Percent => format!("{v:.0}%"),
         ParamUnit::SourcePixels => format!("{v:.1} px"),
-        ParamUnit::None => format!("{v:.2}"),
+        _ => format!("{v:.2}"),
     }
 }
 
@@ -62,7 +62,7 @@ pub(crate) fn slider_text(v: f32, unit: ParamUnit, range: (f32, f32), step: f32)
     let whole_range = (range.1 - range.0) >= WHOLE_NUMBER_RANGE_MIN_SPAN
         && range.0.fract() == 0.0 && range.1.fract() == 0.0;
     match unit {
-        ParamUnit::None if whole_step || whole_range => format!("{v:.0}"),
+        u if u.shown_as_a_plain_number() && (whole_step || whole_range) => format!("{v:.0}"),
         _ => unit_text(v, unit),
     }
 }
@@ -343,7 +343,7 @@ impl Ctl<'_> {
                 *default as f32,
                 (*min as f32, *max as f32),
                 1.0,
-                ParamUnit::None,
+                ParamUnit::Plain,
                 self.width,
                 self.fit,
             ),

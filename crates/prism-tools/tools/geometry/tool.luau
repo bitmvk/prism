@@ -106,7 +106,7 @@ local function geom_with(p: any, focal: number): Geom
 	local rect = if crop and type(crop.rect) == "table" then crop.rect else nil
 	return {
 		crop_min = if rect then rect.min else vector.create(0, 0),
-		crop_max = if rect then rect.max else vector.create(100, 100),
+		crop_max = if rect then rect.max else vector.create(1, 1),
 		crop_aspect = (if crop then enum_index_from_key_or_unnamed_saved_index(crop.aspect, ASPECTS) else nil) or 0,
 		orientation = (if crop then enum_index_from_key_or_unnamed_saved_index(crop.orientation, ORIENTATIONS) else nil) or 0,
 		rotate90 = ((if crop then enum_index_from_key_or_unnamed_saved_index(crop.rotate90, TURNS) else nil) or 0) % 4,
@@ -925,7 +925,20 @@ local GEOMETRY_CHANGES_THAT_CAN_UNCOVER_THE_CROP = {
 }
 
 local function full_frame_crop_rect(): Rect
-	return { min = vector.create(0, 0), max = vector.create(100, 100) }
+	local every_frame_fits_in_one_long_edge = { min = vector.create(0, 0), max = vector.create(1, 1) }
+	return every_frame_fits_in_one_long_edge
+end
+
+local FULL_FRAME_NOISE = r32(1e-5)
+
+local function a_crop_covering_the_whole_frame_is_at_its_default(q: any, writes: Writes, frame: vector)
+	local g = geom_with(q, FOCAL_IN_LONG_EDGES_WHEN_THE_LENS_IS_UNKNOWN)
+	local pre = pre_crop_frame(g, frame)
+	local noise = r32(FULL_FRAME_NOISE * math.max(pre.x, pre.y))
+	local lo, hi = g.crop_min, g.crop_max
+	if lo.x <= noise and lo.y <= noise and hi.x >= r32(pre.x - noise) and hi.y >= r32(pre.y - noise) then
+		set(q, writes, "crop", "rect", full_frame_crop_rect())
+	end
 end
 
 local function the_first_guide_zeroes_the_manual_sliders(q: any, writes: Writes, path: string, was: any?)
@@ -1017,6 +1030,8 @@ function hooks.on_change(p: Params, ctx: Ctx, path: string, was: any?): Writes?
 		set(q, writes, "crop", "rect", the_rect_lived_in_the_old_orientation)
 	elseif (path == "crop.flip_h" or path == "crop.flip_v") and q.crop then
 		a_flip_mirrors_the_crop_rect_so_the_same_content_stays_framed(q, writes, path, frame)
+	elseif path == "crop.rect" and q.crop then
+		a_crop_covering_the_whole_frame_is_at_its_default(q, writes, frame)
 	end
 	local only_the_guides_and_distortion_before_the_keystone_move_where_a_guide_lands =
 		path == "geometry.guides" or path == "geometry.distortion"
@@ -1118,12 +1133,22 @@ local function v5_constrained_an_untouched_geometry_whatever_constrain_said(p: a
 	return { ["geometry.constrain"] = geometry_but_straighten_and_constrain_is_untouched(p) or p.geometry.constrain == true }
 end
 
+local function v6_a_rect_covering_every_frame_is_the_full_frame_default(p: any): Writes?
+	local rect = p.crop and p.crop.rect
+	if type(rect) ~= "table" then
+		return nil
+	end
+	local covers_every_frame = rect.min.x <= 0 and rect.min.y <= 0 and rect.max.x >= 1 and rect.max.y >= 1
+	return if covers_every_frame then { ["crop.rect"] = full_frame_crop_rect() } else nil
+end
+
 hooks.migrate = {
 	[1] = v1_groups_become_crop_and_geometry_constrained_like_v1s_auto_crop,
 	[2] = v2_constrain_moves_from_crop_to_geometry,
 	[3] = v3_gains_the_hidden_fields_no_saved_edit_had,
 	[4] = v4_guides_are_all_shown,
 	[5] = v5_constrained_an_untouched_geometry_whatever_constrain_said,
+	[6] = v6_a_rect_covering_every_frame_is_the_full_frame_default,
 }
 
 return hooks

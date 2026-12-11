@@ -512,7 +512,7 @@ kind = "blob"
 [[params]]
 key = "amount"
 label = "Amount"
-kind = { float = { default = 0.5, min = 0.0, max = 1.0 } }
+kind = { float = { default = 0.5, min = 0.0, max = 1.0, unit = "plain" } }
 
 [kind]
 type = "pixel"

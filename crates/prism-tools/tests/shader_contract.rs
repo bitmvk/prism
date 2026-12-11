@@ -381,7 +381,7 @@ fn filter_with_form(pass: &str, reads: &str, mask: bool, form: &str) -> Result<(
     let (input, fmt) = if mask { ("input = \"mask\"\noutput = \"mask\"\n", "r32f") } else { ("", "rgba32f") };
     let toml = format!(
         "id = \"test.f\"\nversion = 1\nname = \"F\"\nicon = \"icon.svg\"\n{input}\
-         [[params]]\nkey = \"gain\"\nlabel = \"Gain\"\nkind = {{ float = {{ default = 1.0, min = 0.0, max = 2.0 }} }}\n\
+         [[params]]\nkey = \"gain\"\nlabel = \"Gain\"\nkind = {{ float = {{ default = 1.0, min = 0.0, max = 2.0, unit = \"plain\" }} }}\n\
          [kind]\ntype = \"filter\"\noutput = \"out\"\n\
          [[kind.passes]]\nname = \"out\"\nwgsl = \"out.wgsl\"\n{form}reads = [{reads}]\n\
          writes = {{ name = \"out\", format = \"{fmt}\" }}\n"

@@ -14,7 +14,7 @@ wgsl = "shader.wgsl"
 key = "bands"
 label = "Bands"
 kind = { list = { default_len = 8, item = { struct = { fields = [
-    { key = "hue", label = "Hue", kind = { float = { default = 0.0, min = -100.0, max = 100.0 } } },
-    { key = "sat", label = "Saturation", kind = { float = { default = 0.0, min = -100.0, max = 100.0 } } },
-    { key = "lum", label = "Luminance", kind = { float = { default = 0.0, min = -100.0, max = 100.0 } } },
+    { key = "hue", label = "Hue", kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } } },
+    { key = "sat", label = "Saturation", kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } } },
+    { key = "lum", label = "Luminance", kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } } },
 ] } } } }

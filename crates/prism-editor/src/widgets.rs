@@ -953,7 +953,7 @@ pub(crate) fn wheel(
             default.lum,
             (-1.0, 1.0),
             0.0,
-            ParamUnit::None,
+            ParamUnit::Plain,
             width,
             fit,
         ))
@@ -1064,8 +1064,8 @@ pub(crate) fn wheel_group(
                 entry.default.lum,
                 (-1.0, 1.0),
                 0.0,
-                slider_text(entry.value.lum, ParamUnit::None, (-1.0, 1.0), 0.0),
-                Units::of_slider(ParamUnit::None, (-1.0, 1.0), 0.0),
+                slider_text(entry.value.lum, ParamUnit::Plain, (-1.0, 1.0), 0.0),
+                Units::of_slider(ParamUnit::Plain, (-1.0, 1.0), 0.0),
                 width,
                 SliderTrack::Standard,
                 None,
@@ -2929,7 +2929,7 @@ pub(crate) fn range(
             default.feather,
             (0.0, 0.5),
             0.0,
-            ParamUnit::None,
+            ParamUnit::Plain,
             width,
             fit,
         ))
@@ -3264,7 +3264,7 @@ pub(crate) fn matrix3(
                                     path: cell,
                                     label: name.clone(),
                                     range: MATRIX_RANGE,
-                                    units: Units::of_slider(ParamUnit::None, MATRIX_RANGE, 0.0),
+                                    units: Units::of_slider(ParamUnit::Plain, MATRIX_RANGE, 0.0),
                                     whole: false,
                                 };
                                 s.matrix_last_tap = Some(crate::state::MatrixTap {

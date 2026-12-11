@@ -138,7 +138,7 @@ fn level_one_edits_write_level_two_values_through_set_param() {
     );
     set(&mut rec, "crop.rotate90", ParamValue::Enum("90".into()));
     let r: Rect = rec.find(id).unwrap().params.at_as(param_path!("crop.rect")).unwrap();
-    assert_eq!(r, Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)));
+    assert_eq!(r, Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0)), "back at the full-frame default");
 
     let before = rec.clone();
     assert!(
@@ -909,7 +909,7 @@ fn flipping_an_uncropped_photo_leaves_the_crop_rect_untouched() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-flip-sentinel");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let sentinel = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
+    let sentinel = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0));
     for (key, flip) in [
         (param_path!("crop.flip_h"), param_path!("crop.flip_v")),
         (param_path!("crop.flip_v"), param_path!("crop.flip_h")),
@@ -1135,7 +1135,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
     }
     rec.rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
-    assert_eq!(i.tool_version, 6);
+    assert_eq!(i.tool_version, current_geometry_version(&eng));
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -1197,7 +1197,7 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
         }
         rec.rec = reopen(&eng, &rec);
         let i = rec.find(id).unwrap();
-        assert_eq!(i.tool_version, 6);
+        assert_eq!(i.tool_version, current_geometry_version(&eng));
         assert!(
             def.params
                 .iter()
@@ -1446,7 +1446,7 @@ fn v4_guides_migrate_to_shown_v5_guides() {
     }
     rec.rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
-    assert_eq!(i.tool_version, 6);
+    assert_eq!(i.tool_version, current_geometry_version(&eng));
     assert_eq!(i.params, want, "the v4 guide migrates to a shown v5 guide");
     assert!(eng.validate(&rec).is_empty(), "{:?}", eng.validate(&rec));
 }
@@ -1985,7 +1985,7 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
 
         rec.rec = reopen(&eng, &rec);
         let i = rec.find(id).unwrap();
-        assert_eq!(i.tool_version, 6);
+        assert_eq!(i.tool_version, current_geometry_version(&eng));
         assert_eq!(
             i.params.at_as::<bool>(param_path!("geometry.constrain")),
             Some(want),
@@ -2256,4 +2256,45 @@ fn the_first_guide_takes_over_the_manual_corrections_and_later_guides_do_not() {
     set_manual(&mut rec);
     eng.set_param(&mut rec, id, param_path!("geometry.guides"), guides_value(&[first, second])).unwrap();
     assert_eq!(manual_values(&rec), [20.0, -10.0, 5.0], "a second guide leaves them");
+}
+
+#[test]
+fn a_crop_dragged_back_to_the_full_frame_is_at_its_default_and_does_not_dispatch() {
+    let eng = engine();
+    let preview = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
+    let dispatches = |rec: &prism_core::EditRecord| eng.render(rec, &preview, Encoded).unwrap().1.dispatches;
+    let empty = dispatches(&pattern_record(&eng, "geom-full-frame-empty"));
+    let mut rec = pattern_record(&eng, "geom-full-frame");
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let set_rect = |rec: &mut prism_core::EditRecord, r: Rect| {
+        eng.set_param(rec, id, param_path!("crop.rect"), ParamValue::Rect(r)).unwrap();
+    };
+    set_rect(&mut rec, Rect::new(Pt::new(0.2, 0.1), Pt::new(0.6, 0.5)));
+    assert!(dispatches(&rec) > empty, "a crop resamples");
+    let full_frame_in_long_edges = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, H as f32 / W as f32));
+    set_rect(&mut rec, full_frame_in_long_edges);
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    assert_eq!(rec.find(id).unwrap().params, def.default_params(), "the crop is back at its default");
+    assert_eq!(dispatches(&rec), empty, "a full-frame crop runs nothing");
+}
+
+#[test]
+fn a_saved_rect_covering_every_frame_migrates_to_the_full_frame_default() {
+    let def = engine().registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let mut saved = def.default_params();
+    let old_sentinel = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
+    let cropped = Rect::new(Pt::new(0.1, 0.0), Pt::new(1.0, 0.5));
+    for (rect, migrated) in [(old_sentinel, Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0))), (cropped, cropped)] {
+        if let Some(ParamValue::Struct(crop)) = saved.value_mut("crop") {
+            crop.insert("rect".into(), ParamValue::Rect(rect));
+        }
+        let prism_core::tool::HookOutcome::Value(p) = def.callbacks.migrate(6, saved.clone()) else {
+            panic!("the v6 migration must succeed for {rect:?}");
+        };
+        assert_eq!(p.at_as::<Rect>(param_path!("crop.rect")), Some(migrated), "{rect:?}");
+    }
+}
+
+fn current_geometry_version(eng: &prism_core::Engine) -> u32 {
+    eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().version
 }

@@ -66,7 +66,7 @@ fn tool_whose_on_change_fails(id: &str) -> ToolDef {
         vec![ParamSpec {
             key: "amount".into(),
             label: "Amount".into(),
-            kind: ParamKind::Float { default: 0.0, min: 0.0, max: 100.0, unit: ParamUnit::None },
+            kind: ParamKind::Float { default: 0.0, min: 0.0, max: 100.0, unit: ParamUnit::Plain },
             hidden: false,
             gesture: true,
         }],
@@ -116,7 +116,7 @@ fn choices_land_together_or_not_at_all() {
     let float = |key: &str| ParamSpec {
         key: key.into(),
         label: key.into(),
-        kind: ParamKind::Float { default: 0.0, min: 0.0, max: 1.0, unit: Default::default() },
+        kind: ParamKind::Float { default: 0.0, min: 0.0, max: 1.0, unit: prism_core::params::ParamUnit::Plain },
         hidden: false,
         gesture: true,
     };

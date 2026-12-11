@@ -9,7 +9,7 @@ const PARAMS: &str = r#"
 [[params]]
 key = "amount"
 label = "Amount"
-kind = { float = { default = 0.0, min = -1.0, max = 1.0 } }
+kind = { float = { default = 0.0, min = -1.0, max = 1.0, unit = "plain" } }
 
 [[params]]
 key = "count"
@@ -34,12 +34,12 @@ kind = { color = { default = [0.1, 0.2, 0.3] } }
 [[params]]
 key = "center"
 label = "Center"
-kind = { point = { default = { x = 0.5, y = 0.25 } } }
+kind = { point = { default = { x = 0.5, y = 0.25 }, unit = "long_edge_fraction" } }
 
 [[params]]
 key = "box"
 label = "Box"
-kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 1.0, y = 0.5 } } } }
+kind = { rect = { default = { min = { x = 0.0, y = 0.0 }, max = { x = 1.0, y = 0.5 } }, unit = "long_edge_fraction" } }
 
 [[params]]
 key = "curve"
@@ -85,14 +85,14 @@ kind = { text = { default = "a" } }
 key = "band"
 label = "Band"
 kind = { struct = { fields = [
-  { key = "hue", label = "Hue", kind = { float = { default = 0.0, min = 0.0, max = 360.0 } } },
+  { key = "hue", label = "Hue", kind = { float = { default = 0.0, min = 0.0, max = 360.0, unit = "plain" } } },
   { key = "on", label = "On", kind = { bool = { default = true } } },
 ] } }
 
 [[params]]
 key = "stops"
 label = "Stops"
-kind = { list = { item = { float = { default = 0.5, min = 0.0, max = 1.0 } }, default_len = 2 } }
+kind = { list = { item = { float = { default = 0.5, min = 0.0, max = 1.0, unit = "plain" } }, default_len = 2 } }
 "#;
 
 fn tool(id: &str, luau: &str) -> Result<ToolDef, String> {

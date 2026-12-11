@@ -344,7 +344,7 @@ fn float_spec(key: &str) -> ParamSpec {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: ParamUnit::None,
+            unit: ParamUnit::Plain,
         },
         hidden: false,
         gesture: true,

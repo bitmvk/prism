@@ -161,24 +161,24 @@ label = "Presence"
 [[params.kind.struct.fields]]
 key = "texture"
 label = "Texture"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "clarity"
 label = "Clarity"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "dehaze"
 label = "Dehaze"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "vibrance"
 label = "Vibrance"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }
 
 [[params.kind.struct.fields]]
 key = "saturation"
 label = "Saturation"
-kind = { float = { default = 0.0, min = -100.0, max = 100.0 } }
+kind = { float = { default = 0.0, min = -100.0, max = 100.0, unit = "strength" } }

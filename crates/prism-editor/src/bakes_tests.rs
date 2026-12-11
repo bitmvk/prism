@@ -33,7 +33,7 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
             default: 0.0,
             min: 0.0,
             max: 1.0,
-            unit: ParamUnit::None,
+            unit: ParamUnit::Plain,
         },
         hidden: false,
         gesture: true,
