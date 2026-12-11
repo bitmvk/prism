@@ -9,7 +9,11 @@ use crate::exec::{Exec, Region, Stop, Switches};
 use crate::geom::Size;
 use crate::gpu::{Stitcher, TileTarget, rgba_f32};
 use crate::io::SourceImage;
-use std::sync::Arc;
+use crate::cache::{Key, ProxyContentKey, WorkingInputs};
+use crate::exec::proxy_content_key;
+use crate::resolve::Resolved;
+use crate::util::LockExt;
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Purpose {
@@ -25,6 +29,20 @@ pub(crate) struct RenderCtx<'a> {
     pub(crate) hold: Hold<'a>,
     pub(crate) tool_data: ToolData,
     pub(crate) cancel: Option<Cancel<'a>>,
+    sources: Mutex<Vec<Arc<SourceInputs>>>,
+}
+
+pub(crate) struct SourceInputs {
+    src: Arc<SourceImage>,
+    record_key: (u64, u64),
+    pub(crate) working: WorkingInputs,
+    proxy_content: OnceLock<Key<ProxyContentKey>>,
+}
+
+impl SourceInputs {
+    pub(crate) fn proxy_content(&self, res: &Resolved) -> &Key<ProxyContentKey> {
+        self.proxy_content.get_or_init(|| proxy_content_key(&self.working, res))
+    }
 }
 
 impl<'a> RenderCtx<'a> {
@@ -34,7 +52,24 @@ impl<'a> RenderCtx<'a> {
             hold: Hold::new(&eng.caches),
             tool_data: eng.tool_data(),
             cancel,
+            sources: Mutex::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn inputs_of(&self, src: &Arc<SourceImage>, res: &Resolved) -> Arc<SourceInputs> {
+        let record_key = (res.working_key(), res.raw_key());
+        let mut sources = self.sources.lock_ok();
+        if let Some(known) = sources.iter().find(|s| Arc::ptr_eq(&s.src, src) && s.record_key == record_key) {
+            return known.clone();
+        }
+        let inputs = Arc::new(SourceInputs {
+            src: src.clone(),
+            record_key,
+            working: WorkingInputs::of(src, res, self.tool_data.generation()),
+            proxy_content: OnceLock::new(),
+        });
+        sources.push(inputs.clone());
+        inputs
     }
 
     pub(crate) fn final_render(eng: &'a Engine) -> Self {

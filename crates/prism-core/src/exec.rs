@@ -10,7 +10,7 @@ use crate::cache::{
 };
 use crate::resolve::Resolved;
 use crate::plan::{Layout, LayoutAt, Uniforms};
-use crate::render::{Purpose, RenderCtx};
+use crate::render::{Purpose, RenderCtx, SourceInputs};
 use crate::engine::{
     Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderRequest, RenderStats,
     Result, StoppedFrame, probe_scale_for, probe_sites,
@@ -612,9 +612,8 @@ pub(crate) struct Pass {
     pub long_edge: f32,
     switches: Switches,
     reqs: Option<Reqs>,
-    working_inputs: WorkingInputs,
+    inputs: Arc<SourceInputs>,
     develop_inputs: DevelopInputs,
-    proxy_content: OnceLock<Key<ProxyContentKey>>,
 }
 
 pub(crate) struct Exec<'a> {
@@ -679,7 +678,7 @@ fn proxy_too_dense(cached: f32, develop: f32) -> bool {
     cached > proxy_step(develop) * std::f32::consts::SQRT_2 * 1.001
 }
 
-fn proxy_content_key(working_inputs: &WorkingInputs, res: &Resolved) -> Key<ProxyContentKey> {
+pub(crate) fn proxy_content_key(working_inputs: &WorkingInputs, res: &Resolved) -> Key<ProxyContentKey> {
     let hash_without_id = |i: &Instance| {
         (&i.tool, i.tool_version, res.runs(i), &i.params, i.opacity, i.blend).content_hash()
     };
@@ -755,15 +754,15 @@ impl Pass {
         let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
         let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
         let data_gen = plan.layout.tool_data.generation();
-        let working_inputs = WorkingInputs::of(&src, res, data_gen);
-        let develop_inputs = working_inputs.developed_by(res.raw_key_of_first(raw_tools));
-        let proxy_content = OnceLock::new();
+        assert_eq!(data_gen, ctx.tool_data.generation(), "a pass plans with the tool data of its render");
+        let inputs = ctx.inputs_of(&src, res);
+        let develop_inputs = inputs.working.developed_by(res.raw_key_of_first(raw_tools));
         let mut use_proxy = false;
         if switches.develops_through_proxy && proxy_scale < 1.0 && Stop::renders_final_frame(stop) && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
-            let slot = (working_inputs.source().id(), is_binned);
-            let proxy_content = proxy_content.get_or_init(|| proxy_content_key(&working_inputs, res));
+            let slot = (inputs.working.source().id(), is_binned);
+            let proxy_content = inputs.proxy_content(res);
             let cached = eng
                 .caches
                 .proxy(&slot, &ctx.hold)
@@ -798,9 +797,8 @@ impl Pass {
             long_edge,
             switches,
             reqs: None,
-            working_inputs,
+            inputs,
             develop_inputs,
-            proxy_content,
         })
     }
 
@@ -1685,7 +1683,7 @@ impl<'a> Exec<'a> {
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
         let others: Vec<_> = inst.params.iter().filter(|(k, _)| *k != param).collect();
-        let raster_key: Key<MaskLayerKey> = self.pass.working_inputs.key((
+        let raster_key: Key<MaskLayerKey> = self.pass.inputs.working.key((
             (inst.id, &inst.tool, def.version, inst.opacity, inst.blend),
             others,
             (input.frame.pt, self.pass.scale.to_bits(), region),
@@ -2086,7 +2084,7 @@ impl<'a> Exec<'a> {
 
     fn upload_source(&self, region: Region) -> Img {
         let src = &self.pass.src;
-        let key: Key<UploadKey> = self.pass.working_inputs.source().key(region);
+        let key: Key<UploadKey> = self.pass.inputs.working.source().key(region);
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return (*i).clone();
         }
@@ -2218,8 +2216,7 @@ impl<'a> Exec<'a> {
     }
 
     fn proxy_content(&self) -> &Key<ProxyContentKey> {
-        self.pass.proxy_content
-            .get_or_init(|| proxy_content_key(&self.pass.working_inputs, self.res))
+        self.pass.inputs.proxy_content(self.res)
     }
 
     pub(crate) fn proxy_key(&self) -> Key<ProxyKey> {
@@ -2239,7 +2236,7 @@ impl<'a> Exec<'a> {
     }
 
     fn get_or_build_proxy(&mut self) -> Result<Img> {
-        let slot: ProxySlot = (self.pass.working_inputs.source().id(), self.pass.is_binned);
+        let slot: ProxySlot = (self.pass.inputs.working.source().id(), self.pass.is_binned);
         let key = self.proxy_key();
         let data_gen = self.pass.plan.layout.tool_data.generation();
         let content_key = self.proxy_content().clone();
