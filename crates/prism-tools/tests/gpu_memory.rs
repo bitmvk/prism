@@ -1,0 +1,138 @@
+mod common;
+use common::*;
+use prism_core::edit::{EditRecord, SourceId, StackEntry};
+use prism_core::gpu::ENCODER_RETAINS_AT_MOST;
+use prism_core::io::{SourceImage, SourcePixels};
+use prism_core::params::{Stroke, StrokePoint};
+use prism_core::render::{Encoded, Render, Working};
+use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, Primaries, Pt, RenderRequest, Size};
+
+const MIB: u64 = 1 << 20;
+const CACHE_TOTAL: u64 = 16 * MIB;
+const RGBA32F_BYTES: u64 = 16;
+const SHARPENS_IN_A_LONG_STACK: usize = 12;
+const TEXTURES_ONE_SHARPEN_PASS_BINDS: u64 = 4;
+
+fn gradient(eng: &Engine, name: &str, size: Size) -> EditRecord {
+    let px = (0..size.h)
+        .flat_map(|y| (0..size.w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let (u, v) = (x as f32 / size.w as f32, y as f32 / size.h as f32);
+            [u, v, 0.5 * (u + v), 1.0]
+        })
+        .collect();
+    eng.add_source(SourceImage::new(
+        SourceId(name.into()),
+        prism_core::util::hash_bytes(name.as_bytes()),
+        size,
+        Primaries::REC709,
+        SourcePixels::Rgb(px),
+    ))
+    .unwrap()
+}
+
+fn small_cache_engine(max_tile: u32) -> Engine {
+    let eng = engine();
+    eng.set_cache_budget(CACHE_TOTAL);
+    eng.set_max_tile(max_tile);
+    eng
+}
+
+fn long_sharpen_stack(eng: &Engine, rec: &mut EditRecord) {
+    for _ in 0..SHARPENS_IN_A_LONG_STACK {
+        push(eng, rec, "builtin.sharpen", |p| {
+            p.set("amount", 50.0f32);
+            p.set("radius", 2.0f32);
+        });
+    }
+}
+
+fn tile_texture(side: u32) -> u64 {
+    side as u64 * side as u64 * RGBA32F_BYTES
+}
+
+fn peak_while(eng: &Engine, render: impl FnOnce()) -> u64 {
+    eng.restart_texture_peak();
+    let before = eng.debug_stats().textures.live_bytes;
+    render();
+    eng.debug_stats().textures.peak_bytes - before
+}
+
+fn assert_within(peak: u64, largest_single_step: u64, what: &str) {
+    let bound = CACHE_TOTAL + ENCODER_RETAINS_AT_MOST + largest_single_step;
+    assert!(
+        peak <= bound,
+        "{what}: textures peaked at {} MiB, over the cache total + what one encoder may retain + one step ({} MiB)",
+        peak / MIB,
+        bound / MIB
+    );
+}
+
+#[test]
+fn a_proxy_build_over_many_develop_tiles_keeps_one_tiles_upload_alive() {
+    const MAX_TILE: u32 = 512;
+    let eng = small_cache_engine(MAX_TILE);
+    let rec = gradient(&eng, "memory-proxy", Size::new(4096, 3072));
+    let view = RenderRequest::full(0.05).develop_at(0.1);
+    let peak = peak_while(&eng, || {
+        eng.render(&rec, &Render::preview(view), Encoded).unwrap();
+    });
+    assert!(eng.debug_stats().proxy_builds == 1, "the preview went through a proxy");
+    assert_within(peak, 2 * tile_texture(MAX_TILE), "a proxy build");
+}
+
+#[test]
+fn a_many_tile_export_of_a_long_stack_releases_each_steps_textures() {
+    const MAX_TILE: u32 = 1280;
+    let eng = small_cache_engine(MAX_TILE);
+    let mut rec = gradient(&eng, "memory-export", Size::new(2048, 1536));
+    long_sharpen_stack(&eng, &mut rec);
+    let peak = peak_while(&eng, || {
+        let png = ExportEncoder::Format(ExportFormat::Png16);
+        eng.export_image(&rec, png, ExportSize::Original, None).unwrap();
+    });
+    assert!(eng.debug_stats().gpu.submits > 4, "the export ran over several tiles");
+    assert_within(peak, TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE), "a tiled export");
+}
+
+#[test]
+fn a_long_stack_at_the_largest_tile_releases_each_steps_textures() {
+    const MAX_TILE: u32 = 1024;
+    let eng = small_cache_engine(MAX_TILE);
+    let mut rec = gradient(&eng, "memory-stack", Size::new(MAX_TILE, MAX_TILE));
+    long_sharpen_stack(&eng, &mut rec);
+    let peak = peak_while(&eng, || {
+        eng.render(&rec, &Render::final_render(RenderRequest::full(1.0)), Working).unwrap();
+    });
+    assert_within(peak, TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE), "a long stack");
+}
+
+#[test]
+fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
+    const SIDE: u32 = 1024;
+    const DAB_RADIUS: f32 = 0.3;
+    const DABS_FAR_APART: usize = 200;
+    let eng = small_cache_engine(SIDE);
+    let mut rec = gradient(&eng, "memory-dabs", Size::new(SIDE, SIDE));
+    let corners = [Pt::new(0.2, 0.2), Pt::new(0.8, 0.8)];
+    let strokes: Vec<Stroke> = (0..DABS_FAR_APART)
+        .map(|k| Stroke {
+            points: vec![StrokePoint {
+                at: corners[k % 2],
+                pressure: 1.0,
+            }],
+            radius: DAB_RADIUS,
+            hardness: 0.5,
+            flow: 1.0,
+            erase: false,
+        })
+        .collect();
+    let brush = inst(&eng, &mut rec, "builtin.mask.brush", |p| p.set("strokes", strokes));
+    let inside = inst(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+    let ms = masked(&mut rec, "dabs", vec![layer(brush, prism_core::Combine::Add)], vec![StackEntry::Tool(inside)]);
+    rec.stack.push(StackEntry::Masked(ms));
+    let peak = peak_while(&eng, || {
+        eng.render(&rec, &Render::final_render(RenderRequest::full(1.0)), Working).unwrap();
+    });
+    assert_within(peak, 2 * tile_texture(SIDE), "a long stroke");
+}

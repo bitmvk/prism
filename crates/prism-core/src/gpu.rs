@@ -1002,7 +1002,7 @@ impl ScratchPool {
     }
 }
 
-pub(crate) const ENCODER_RETAINS_AT_MOST: u64 = 128 << 20;
+pub const ENCODER_RETAINS_AT_MOST: u64 = 128 << 20;
 
 pub(crate) struct Recording<'a> {
     gpu: &'a GpuContext,
