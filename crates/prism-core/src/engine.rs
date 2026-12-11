@@ -129,6 +129,7 @@ pub struct DebugStats {
     pub range_masks: u64,
     pub range_guided: u64,
     pub blob_uploads: u64,
+    pub source_bins: u64,
     pub units: usize,
     pub pipelines: usize,
     pub uploaded_bytes: u64,
@@ -556,6 +557,7 @@ pub struct Engine {
     pub(crate) range_masks: AtomicU64,
     pub(crate) range_guided: AtomicU64,
     blob_uploads: AtomicU64,
+    source_bins: AtomicU64,
     proxy_enabled: AtomicBool,
     max_tile: AtomicU32,
     max_megapixels: AtomicU32,
@@ -626,6 +628,7 @@ impl Engine {
             range_masks: AtomicU64::new(0),
             range_guided: AtomicU64::new(0),
             blob_uploads: AtomicU64::new(0),
+            source_bins: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
             encoders: Mutex::default(),
             max_tile: AtomicU32::new(max_tile),
@@ -1053,6 +1056,7 @@ impl Engine {
             return Some(binned);
         }
         let bin = crate::raw::quick_bin_factor(full.size, full.cfa_period())?;
+        self.source_bins.fetch_add(1, Ordering::Relaxed);
         let built = Arc::new(crate::raw::bin_source_image(full, bin));
         let still_present = self
             .sources
@@ -1292,6 +1296,7 @@ impl Engine {
             range_masks: self.range_masks.load(Ordering::Relaxed),
             range_guided: self.range_guided.load(Ordering::Relaxed),
             blob_uploads: self.blob_uploads.load(Ordering::Relaxed),
+            source_bins: self.source_bins.load(Ordering::Relaxed),
             units: self.units.lock_ok().len(),
             pipelines: self.pipelines.len(),
             uploaded_bytes: crate::gpu::uploaded_bytes(),

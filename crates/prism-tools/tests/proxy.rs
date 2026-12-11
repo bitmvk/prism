@@ -785,3 +785,25 @@ fn a_proxy_build_and_an_export_over_many_tiles_keep_uploads_within_their_share()
     let d = eng.debug_stats();
     assert!(d.upload_bytes <= d.upload_share, "export: {} > {}", d.upload_bytes, d.upload_share);
 }
+
+#[test]
+fn two_renders_of_a_large_rgb_source_bin_it_once_at_the_phone_budget() {
+    const W: u32 = 3600;
+    const H: u32 = 2700;
+    let eng = engine();
+    eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
+    let pixels = (0..W * H).map(|i| [0.1 + 0.8 * (i % W) as f32 / W as f32, 0.4, 0.3, 1.0]).collect();
+    let rec = eng
+        .add_source(SourceImage::new(
+            SourceId("binned-once".into()),
+            prism_core::util::hash_bytes(b"binned-once"),
+            Size::new(W, H),
+            Primaries::REC709,
+            SourcePixels::Rgb(pixels),
+        ))
+        .unwrap();
+    let preview = Render::preview(RenderRequest::full(0.1).binned());
+    eng.render(&rec, &preview, Encoded).unwrap();
+    eng.render(&rec, &preview, Encoded).unwrap();
+    assert_eq!(eng.debug_stats().source_bins, 1, "the binned source outlives the render that made it");
+}
