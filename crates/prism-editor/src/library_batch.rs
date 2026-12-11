@@ -67,8 +67,9 @@ impl Copied {
         })
     }
 
-    pub(crate) fn paste_into(&self, rec: &mut EditRecord) {
+    pub(crate) fn paste_into(&self, registry: &Registry, rec: &mut EditRecord) {
         rec.paste_stack(&self.stack, &self.blobs);
+        registry.upgrade(rec);
     }
 }
 
@@ -184,7 +185,7 @@ pub(crate) fn paste_job(
 ) -> Job<Done> {
     Box::new(move || {
         with_photo(&ctx, handle, store.as_ref(), |eng, mut o| {
-            copied.paste_into(&mut o.rec);
+            copied.paste_into(eng.registry(), &mut o.rec);
             let errors: Vec<String> = eng
                 .validate(&o.rec)
                 .into_iter()
@@ -286,6 +287,25 @@ mod tests {
         registry
     }
 
+    #[test]
+    fn pasting_edits_made_with_tool_v1_brings_them_in_at_the_installed_v2() {
+        let mut v2 = crate::tests::test_tool("grade", vec![]);
+        v2.version = 2;
+        let mut registry = Registry::new(prism_core::DeviceLimits::DESKTOP);
+        registry.add_tool(v2).unwrap();
+        let mut from = record();
+        let at_v1 = allocated(&mut from, "grade");
+        assert_eq!(at_v1.tool_version, 1);
+        from.stack = vec![StackEntry::Tool(at_v1)];
+        let copied = Copied::of(&registry, &from).unwrap();
+        let mut to = record();
+        copied.paste_into(&registry, &mut to);
+        let [StackEntry::Tool(pasted)] = to.stack.as_slice() else {
+            panic!("one pasted tool, got {:?}", to.stack);
+        };
+        assert_eq!(pasted.tool_version, 2);
+    }
+
     fn record() -> EditRecord {
         EditRecord::new(SourceRef {
             id: SourceId("photo-a".into()),
@@ -331,7 +351,7 @@ mod tests {
             targets_own[1],
             prism_core::ToolId("saturation".into()),
         ))];
-        copied.paste_into(&mut to);
+        copied.paste_into(&registry(), &mut to);
         let mut ids = Vec::new();
         to.walk(|n, _| {
             ids.push(n.id());

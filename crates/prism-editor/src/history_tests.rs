@@ -438,3 +438,22 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     assert_eq!(counts(&rt).0, before + 2, "the next drag is its own step");
     settled(&mut rt);
 }
+
+#[test]
+fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
+    let mut rt = opened();
+    let id = tone(&mut rt, 0.5);
+    let tone_tool = ToolId::new("builtin.tone");
+    let installed = rt.state.engine.as_ref().unwrap().registry().tool(&tone_tool).unwrap().version;
+    let older = installed - 1;
+    rt.update(move |s, _| s.rec.as_mut().unwrap().find_mut(id).unwrap().tool_version = older);
+    tone(&mut rt, 1.0);
+    rt.update(|s, _| {
+        let eng = s.engine.clone().unwrap();
+        eng.registry().upgrade(s.rec.as_mut().unwrap());
+    });
+    undo(&mut rt);
+    let rec = rt.state.rec.as_ref().unwrap();
+    assert_eq!(rec.find(id).unwrap().tool_version, installed);
+    assert!(rt.state.engine.as_ref().unwrap().skipped(rec).is_empty());
+}

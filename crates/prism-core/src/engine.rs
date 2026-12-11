@@ -845,31 +845,8 @@ impl Engine {
 
     pub fn admit(&self, saved: crate::edit::SavedRecord) -> Result<EditRecord> {
         let mut rec = saved.into_current(&self.registry)?;
-        self.upgrade(&mut rec);
+        self.registry.upgrade(&mut rec);
         Ok(rec)
-    }
-
-    pub fn upgrade(&self, rec: &mut EditRecord) {
-        rec.walk_mut(|inst, _| {
-            let Some(def) = self.registry.tool(&inst.tool) else {
-                return ControlFlow::<()>::Continue(());
-            };
-            if inst.tool_version < def.version {
-                let migrated = match &def.callbacks.migrate {
-                    Some(migrate) => migrate(inst.tool_version, inst.params.clone()),
-                    None => Ok(inst.params.clone()),
-                };
-                let Ok(params) = migrated else {
-                    return ControlFlow::Continue(());
-                };
-                inst.params = params;
-                inst.tool_version = def.version;
-            }
-            if inst.tool_version == def.version {
-                def.params.resolve_enum_indices(&mut inst.params);
-            }
-            ControlFlow::<()>::Continue(())
-        });
     }
 
     pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {

@@ -54,6 +54,29 @@ pub struct Registry {
 pub const BITMAP_MASK: &str = "core.bitmap_mask";
 
 impl Registry {
+    pub fn upgrade(&self, rec: &mut crate::edit::EditRecord) {
+        rec.walk_mut(|inst, _| {
+            let Some(def) = self.tool(&inst.tool) else {
+                return std::ops::ControlFlow::<()>::Continue(());
+            };
+            if inst.tool_version < def.version {
+                let migrated = match &def.callbacks.migrate {
+                    Some(migrate) => migrate(inst.tool_version, inst.params.clone()),
+                    None => Ok(inst.params.clone()),
+                };
+                let Ok(params) = migrated else {
+                    return std::ops::ControlFlow::Continue(());
+                };
+                inst.params = params;
+                inst.tool_version = def.version;
+            }
+            if inst.tool_version == def.version {
+                def.params.resolve_enum_indices(&mut inst.params);
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+    }
+
     pub fn new(limits: DeviceLimits) -> Self {
         Self {
             tools: BTreeMap::new(),

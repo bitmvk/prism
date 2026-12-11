@@ -3,6 +3,7 @@ use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, RawBlock, StackE
 use std::ops::ControlFlow;
 use prism_core::edit::Blobs;
 use prism_core::params::{BlobRef, ParamKind, ParamSpec, ParamValue};
+use prism_core::Registry;
 use prism_core::{Engine, Instance};
 use rune::{El, Tx};
 use std::time::Duration;
@@ -36,10 +37,13 @@ impl Step {
         self.raw == rec.raw && self.stack == rec.stack
     }
 
-    fn restore(self, rec: &mut EditRecord) {
+    fn restore(self, rec: &mut EditRecord, registry: Option<&Registry>) {
         rec.raw = self.raw;
         rec.stack = self.stack;
         rec.restore_blobs(self.blobs);
+        if let Some(registry) = registry {
+            registry.upgrade(rec);
+        }
     }
 }
 
@@ -249,8 +253,9 @@ fn restore(s: &mut State, step: Step) {
     let pending = s.pending.as_ref().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
+    let eng = s.engine.clone();
     let Some(rec) = &mut s.rec else { return };
-    step.restore(rec);
+    step.restore(rec, eng.as_ref().map(|e| e.registry()));
     value_entry::close(s);
     s.instance_menu = false;
     s.stack_drag = None;
