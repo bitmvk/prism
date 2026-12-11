@@ -3,7 +3,7 @@ extern crate prism_core;
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::LensWarp;
 use prism_core::params::{ParamPath, ParamSchema, ParamValue};
-use prism_core::registry::{Extension, RegisterError, Registry};
+use prism_core::registry::{Extension, RegisterError, Registry, ValidatedTool};
 use prism_core::tool::{Ctx, ToolDef};
 use prism_core::Params;
 use std::sync::Arc;
@@ -657,11 +657,23 @@ pub fn tools() -> Vec<ToolDef> {
         .collect()
 }
 
+pub fn builtins() -> &'static [ValidatedTool] {
+    static BUILTINS: std::sync::OnceLock<Vec<ValidatedTool>> = std::sync::OnceLock::new();
+    BUILTINS.get_or_init(|| {
+        (tools().into_iter())
+            .map(|def| {
+                let id = def.id.clone();
+                ValidatedTool::new(def).unwrap_or_else(|e| panic!("built-in tool {id}: {e}"))
+            })
+            .collect()
+    })
+}
+
 pub struct Builtins;
 
 impl Extension for Builtins {
     fn register(&self, reg: &mut Registry) -> Result<(), RegisterError> {
-        tools().into_iter().try_for_each(|t| reg.add_tool(t))
+        builtins().iter().try_for_each(|t| reg.add(t.clone()))
     }
 }
 

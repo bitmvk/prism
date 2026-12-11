@@ -35,6 +35,12 @@ pub struct DeviceLimits {
 }
 
 impl DeviceLimits {
+    pub fn of(gpu: &crate::gpu::GpuContext) -> Self {
+        Self {
+            max_workgroup_invocations: gpu.device.limits().max_compute_invocations_per_workgroup,
+        }
+    }
+
     pub const DESKTOP: DeviceLimits = DeviceLimits {
         max_workgroup_invocations: 256,
     };
@@ -47,16 +53,69 @@ pub trait Extension {
     fn register(&self, reg: &mut Registry) -> Result<(), RegisterError>;
 }
 
+#[derive(Clone)]
 pub struct Registry {
-    tools: BTreeMap<ToolId, Arc<ToolDef>>,
+    tools: BTreeMap<ToolId, ValidatedTool>,
     limits: DeviceLimits,
+}
+
+#[derive(Clone)]
+pub struct ValidatedTool {
+    def: Arc<ToolDef>,
+    widest_workgroup_invocations: u32,
+}
+
+impl ValidatedTool {
+    pub fn new(def: ToolDef) -> Result<Self, RegisterError> {
+        let invalid = |msg: String| RegisterError::Invalid {
+            tool: def.id.clone(),
+            msg,
+        };
+        check_schema(&def).map_err(invalid)?;
+        check_kind(&def).map_err(invalid)?;
+        check_migration_steps(&def).map_err(invalid)?;
+        let units = build_units(&def).map_err(|e| match blob_named_directly(&def, &e) {
+            Some(why) => invalid(why),
+            None => e,
+        })?;
+        check_declarations_against_shaders(&def, &units).map_err(invalid)?;
+        let widest_workgroup_invocations =
+            units.iter().map(|u| u.workgroup.iter().product::<u32>()).max().unwrap_or(0);
+        Ok(Self {
+            def: Arc::new(def),
+            widest_workgroup_invocations,
+        })
+    }
+
+    pub fn def(&self) -> &Arc<ToolDef> {
+        &self.def
+    }
+
+    pub fn fits(&self, limits: DeviceLimits) -> Result<(), RegisterError> {
+        let n = self.widest_workgroup_invocations;
+        match n > limits.max_workgroup_invocations {
+            true => Err(RegisterError::Limits {
+                tool: self.def.id.clone(),
+                msg: format!("workgroup of {n} invocations (limit {})", limits.max_workgroup_invocations),
+            }),
+            false => Ok(()),
+        }
+    }
+}
+
+thread_local! {
+    static SHADER_UNITS_ASSEMBLED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+pub fn shader_units_assembled_on_this_thread() -> u64 {
+    SHADER_UNITS_ASSEMBLED.with(|n| n.get())
 }
 
 pub const BITMAP_MASK: &str = "core.bitmap_mask";
 const CORE_TOOL_ID_PREFIX: &str = "core.";
 
-fn bitmap_mask() -> Arc<ToolDef> {
-    static DEF: std::sync::OnceLock<Arc<ToolDef>> = std::sync::OnceLock::new();
+fn bitmap_mask() -> ValidatedTool {
+    static DEF: std::sync::OnceLock<ValidatedTool> = std::sync::OnceLock::new();
     DEF.get_or_init(|| {
         let def = ToolDef::from_files(&|name| {
             Some(match name {
@@ -68,8 +127,9 @@ fn bitmap_mask() -> Arc<ToolDef> {
         })
         .expect("the core bitmap mask loads");
         assert_eq!(def.id.0, BITMAP_MASK, "the core bitmap mask's manifest names it");
-        Registry::empty(DeviceLimits::MOBILE).check(&def).expect("the core bitmap mask registers");
-        Arc::new(def)
+        let mask = ValidatedTool::new(def).expect("the core bitmap mask validates");
+        mask.fits(DeviceLimits::MOBILE).expect("the core bitmap mask fits every device");
+        mask
     })
     .clone()
 }
@@ -134,7 +194,7 @@ impl Registry {
     pub fn new(limits: DeviceLimits) -> Self {
         let mut reg = Self::empty(limits);
         let mask = bitmap_mask();
-        reg.tools.insert(mask.id.clone(), mask);
+        reg.tools.insert(mask.def.id.clone(), mask);
         reg
     }
 
@@ -161,7 +221,7 @@ impl Registry {
     }
 
     pub fn tool(&self, id: &ToolId) -> Option<&ToolDef> {
-        self.tools.get(id).map(|a| a.as_ref())
+        self.tools.get(id).map(|t| t.def.as_ref())
     }
 
     pub fn bitmap_mask(&self) -> &ToolDef {
@@ -169,11 +229,11 @@ impl Registry {
     }
 
     pub fn tool_arc(&self, id: &ToolId) -> Option<Arc<ToolDef>> {
-        self.tools.get(id).cloned()
+        self.tools.get(id).map(|t| t.def.clone())
     }
 
     pub fn tools(&self) -> impl Iterator<Item = &ToolDef> {
-        self.tools.values().map(|a| a.as_ref())
+        self.tools.values().map(|t| t.def.as_ref())
     }
 
     pub fn add_tool(&mut self, def: ToolDef) -> Result<(), RegisterError> {
@@ -181,85 +241,73 @@ impl Registry {
         if self.tools.contains_key(&def.id) {
             return Err(RegisterError::Duplicate(def.id));
         }
-        self.check(&def)?;
-        self.tools.insert(def.id.clone(), Arc::new(def));
-        Ok(())
+        self.add(ValidatedTool::new(def)?)
     }
 
     pub fn replace_tool(&mut self, def: ToolDef) -> Result<(), RegisterError> {
         refuse_core_id(&def)?;
-        self.check(&def)?;
-        self.tools.insert(def.id.clone(), Arc::new(def));
-        Ok(())
+        self.replace(ValidatedTool::new(def)?)
     }
 
-    pub fn check(&self, def: &ToolDef) -> Result<(), RegisterError> {
-        let invalid = |msg: String| RegisterError::Invalid {
-            tool: def.id.clone(),
-            msg,
-        };
-        check_schema(def).map_err(invalid)?;
-        check_kind(def).map_err(invalid)?;
-        check_migration_steps(def).map_err(invalid)?;
-        let units = self.build_units(def).map_err(|e| match blob_named_directly(def, &e) {
-            Some(why) => invalid(why),
-            None => e,
-        })?;
-        check_declarations_against_shaders(def, &units).map_err(invalid)?;
-        for unit in units {
-            let n: u32 = unit.workgroup.iter().product();
-            if n > self.limits.max_workgroup_invocations {
-                return Err(RegisterError::Limits {
-                    tool: def.id.clone(),
-                    msg: format!(
-                        "workgroup of {n} invocations (limit {})",
-                        self.limits.max_workgroup_invocations
-                    ),
-                });
-            }
+    pub fn add(&mut self, tool: ValidatedTool) -> Result<(), RegisterError> {
+        if self.tools.contains_key(&tool.def.id) {
+            return Err(RegisterError::Duplicate(tool.def.id.clone()));
         }
-        Ok(())
+        self.replace(tool)
     }
 
-    fn build_units(&self, def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
-        let shader = |pass: Option<&str>, e: crate::wgsl::ShaderError| RegisterError::Shader {
-            tool: def.id.clone(),
-            pass: pass.map(str::to_string),
-            msg: e.message,
-            unresolved_name: e.unresolved_name,
-        };
-        match &def.kind {
-            ToolKind::Brush(_) => Ok(vec![dab_unit(def).map_err(|e| shader(None, e))?]),
-            ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } => {
-                let (fmt, mask) = match (def.input, def.output) {
-                    (InputKind::Mosaic, _) => (wgpu::TextureFormat::R32Float, false),
-                    (_, ToolOutput::Mask) => (wgpu::TextureFormat::R32Float, true),
-                    _ => (crate::wgsl::WORKING, false),
+    pub fn replace(&mut self, tool: ValidatedTool) -> Result<(), RegisterError> {
+        refuse_core_id(&tool.def)?;
+        tool.fits(self.limits)?;
+        self.tools.insert(tool.def.id.clone(), tool);
+        Ok(())
+    }
+}
+
+fn build_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
+    let units = assemble_units(def)?;
+    SHADER_UNITS_ASSEMBLED.with(|n| n.set(n.get() + units.len() as u64));
+    Ok(units)
+}
+
+fn assemble_units(def: &ToolDef) -> Result<Vec<ShaderUnit>, RegisterError> {
+    let shader = |pass: Option<&str>, e: crate::wgsl::ShaderError| RegisterError::Shader {
+        tool: def.id.clone(),
+        pass: pass.map(str::to_string),
+        msg: e.message,
+        unresolved_name: e.unresolved_name,
+    };
+    match &def.kind {
+        ToolKind::Brush(_) => Ok(vec![dab_unit(def).map_err(|e| shader(None, e))?]),
+        ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } => {
+            let (fmt, mask) = match (def.input, def.output) {
+                (InputKind::Mosaic, _) => (wgpu::TextureFormat::R32Float, false),
+                (_, ToolOutput::Mask) => (wgpu::TextureFormat::R32Float, true),
+                _ => (crate::wgsl::WORKING, false),
+            };
+            Ok(vec![
+                pixel_unit(&[def], fmt, mask).map_err(|e| shader(None, e))?,
+            ])
+        }
+        ToolKind::Geometry(_) => Ok(vec![geometry_unit(&[def]).map_err(|e| shader(None, e))?]),
+        ToolKind::Filter(_) | ToolKind::Demosaic(_) => {
+            let g = def.kind.graph().unwrap();
+            let mut units = Vec::with_capacity(g.passes.len() + 1);
+            if g.pixel.is_some() {
+                let fmt = if def.output == ToolOutput::Mask {
+                    wgpu::TextureFormat::R32Float
+                } else {
+                    crate::wgsl::WORKING
                 };
-                Ok(vec![
-                    pixel_unit(&[def], fmt, mask).map_err(|e| shader(None, e))?,
-                ])
+                units.push(
+                    pixel_unit(&[def], fmt, def.output == ToolOutput::Mask)
+                        .map_err(|e| shader(Some("pixel"), e))?,
+                );
             }
-            ToolKind::Geometry(_) => Ok(vec![geometry_unit(&[def]).map_err(|e| shader(None, e))?]),
-            ToolKind::Filter(_) | ToolKind::Demosaic(_) => {
-                let g = def.kind.graph().unwrap();
-                let mut units = Vec::with_capacity(g.passes.len() + 1);
-                if g.pixel.is_some() {
-                    let fmt = if def.output == ToolOutput::Mask {
-                        wgpu::TextureFormat::R32Float
-                    } else {
-                        crate::wgsl::WORKING
-                    };
-                    units.push(
-                        pixel_unit(&[def], fmt, def.output == ToolOutput::Mask)
-                            .map_err(|e| shader(Some("pixel"), e))?,
-                    );
-                }
-                for p in &g.passes {
-                    units.push(pass_unit(def, g, p).map_err(|e| shader(Some(&p.name), e))?);
-                }
-                Ok(units)
+            for p in &g.passes {
+                units.push(pass_unit(def, g, p).map_err(|e| shader(Some(&p.name), e))?);
             }
+            Ok(units)
         }
     }
 }

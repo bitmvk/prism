@@ -185,7 +185,7 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
     let back = ToolSources::new(Some(&dir));
     assert!(back.source(added).is_some() && back.warned);
     assert_eq!(back.names.get("ann.glow").map(String::as_str), Some("Glow"));
-    assert!(back.tool_set().registry().tool(&ToolId::new("ann.glow")).is_some());
+    assert!(back.tool_set().registry(prism_core::DeviceLimits::MOBILE).tool(&ToolId::new("ann.glow")).is_some());
 
     rt.update(|s, _| {
         open_add(s);

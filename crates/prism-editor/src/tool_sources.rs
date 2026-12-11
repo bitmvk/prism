@@ -195,7 +195,7 @@ pub(crate) struct ToolSet {
 }
 
 impl ToolSet {
-    pub(crate) fn registry(&self) -> Registry {
+    pub(crate) fn registry(&self, limits: DeviceLimits) -> Registry {
         let packages = (self.store.as_ref())
             .map(|st| st.load(&|ns| self.on.iter().any(|n| n == ns)))
             .unwrap_or_default();
@@ -208,7 +208,7 @@ impl ToolSet {
                 }
             })
             .collect();
-        let (reg, errors) = installed::registry(DeviceLimits::MOBILE, defs);
+        let (reg, errors) = installed::registry(limits, defs);
         for (id, e) in errors {
             eprintln!("prism: tool package `{id}` doesn't register: {e}");
         }
@@ -490,6 +490,7 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
     }
     let (ns, entry) = (ns.to_string(), entry.clone());
     let fetch = s.sources.fetch.clone();
+    let limits = (s.engine.as_ref()).map_or(DeviceLimits::MOBILE, |eng| eng.registry().limits());
     s.sources.installing.insert(id.to_string());
     s.sources.errors.remove(id);
     s.sources.installs.push_back(
@@ -497,7 +498,7 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
         Box::new(move || {
             let zip = fetch(&entry.zip, entry.bytes + 1)?;
             store
-                .install(&ns, &entry, &zip)
+                .install(&ns, &entry, &zip, limits)
                 .map_err(|e| e.to_string())?;
             Ok(entry.name)
         }),
@@ -542,7 +543,7 @@ pub(crate) fn reload(s: &mut State) {
     let set = s.sources.tool_set();
     s.sources.reload.request((), move |_| {
         crate::guard(
-            move || Ok(Arc::new(eng.with_registry(set.registry()))),
+            move || Ok(Arc::new(eng.with_registry(set.registry(eng.registry().limits())))),
             |e| e,
         )
     });

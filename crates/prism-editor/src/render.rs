@@ -1107,7 +1107,10 @@ impl State {
     pub(crate) fn start_engine(&mut self, gpu: GpuContext) {
         let tools = self.sources.tool_set();
         self.startup.request(gpu, move |gpu| {
-            guard(move || make_engine_with(gpu, tools.registry()), |e| e)
+            guard(move || {
+                let limits = prism_core::DeviceLimits::of(&gpu);
+                make_engine_with(gpu, tools.registry(limits))
+            }, |e| e)
         });
     }
 

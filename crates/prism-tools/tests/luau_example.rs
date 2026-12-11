@@ -36,10 +36,11 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
     verify(&entry, &zip).unwrap();
     let dir = std::env::temp_dir().join(format!("prism-luau-example-{}", std::process::id()));
     let store = Store::new(&dir);
-    store.install("example", &entry, &zip).unwrap();
+    store.install("example", &entry, &zip, prism_core::DeviceLimits::MOBILE).unwrap();
     let loaded = store.load(&|_| true);
     let _ = std::fs::remove_dir_all(&dir);
-    let def = loaded.into_iter().next().unwrap().1.unwrap();
+    let tool = loaded.into_iter().next().unwrap().1.unwrap();
+    let def = tool.def();
     let cb = &def.callbacks;
 
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
