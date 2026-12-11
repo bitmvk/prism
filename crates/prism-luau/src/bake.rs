@@ -192,7 +192,7 @@ impl UserData for Image {
         m.add_method("channels", |_, img, ()| Ok(img.channels));
         m.add_method("get", |_, img, (x, y): (f64, f64)| {
             let i = img.at(x, y)?;
-            Ok(Variadic::from_iter(img.data[i..i + img.channels].iter().map(|v| *v as f64)))
+            Ok(Variadic::from_iter(img.data[i..i + img.channels].iter().map(|v| crate::values::luau_number(*v))))
         });
         m.add_method_mut("set", |_, img, (x, y, v): (f64, f64, Variadic<f64>)| {
             let i = img.at(x, y)?;

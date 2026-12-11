@@ -264,3 +264,24 @@ fn v1_raw_records_shift_on_upgrade() {
         .fold(0.0, f64::max);
     assert!(d > 0.01, "expected a shift from the v1 render, got {d}");
 }
+
+#[test]
+fn the_as_shot_values_return_to_as_shot_when_the_white_is_not_a_short_decimal() {
+    let eng = engine();
+    let long_decimal = Cct { kelvin: 5003.46, tint: 3.27 };
+    let mut rec = flat(&eng, "wb-long-decimal", [0.3; 3], Some(long_decimal));
+    let id = push(&eng, &mut rec, WB, |_| {});
+    let params = |rec: &EditRecord| rec.find(id).unwrap().params.clone();
+    let (as_shot_temperature, as_shot_tint) = (long_decimal.kelvin as f32, long_decimal.tint as f32);
+
+    set(&eng, &mut rec, id, "temperature", ParamValue::Float(as_shot_temperature));
+    assert_eq!(params(&rec), defaults(&eng), "writing the as-shot Temp in As Shot keeps As Shot");
+
+    set(&eng, &mut rec, id, "mode", mode(CUSTOM));
+    set(&eng, &mut rec, id, "temperature", ParamValue::Float(4000.0));
+    set(&eng, &mut rec, id, "tint", ParamValue::Float(20.0));
+    set(&eng, &mut rec, id, "temperature", ParamValue::Float(as_shot_temperature));
+    assert_eq!(params(&rec).at(param_path!("mode")), Some(&mode(CUSTOM)), "Tint still differs");
+    set(&eng, &mut rec, id, "tint", ParamValue::Float(as_shot_tint));
+    assert_eq!(params(&rec), defaults(&eng), "both back at the as-shot white is As Shot");
+}

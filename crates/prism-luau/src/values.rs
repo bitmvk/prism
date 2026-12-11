@@ -151,9 +151,12 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
     })
 }
 
+pub(crate) fn luau_number(x: f32) -> f64 {
+    f64::from(x)
+}
+
 fn f32_to_lua(x: f32) -> Value {
-    let wide = if x.is_finite() { x.to_string().parse().unwrap_or(x as f64) } else { x as f64 };
-    Value::Number(wide)
+    Value::Number(luau_number(x))
 }
 
 fn record(lua: &Lua, fields: &[(&str, Value)]) -> mlua::Result<Value> {
@@ -916,7 +919,7 @@ pub(crate) fn probe_from_lua(r: &mlua::MultiValue) -> Conv<ProbeValue> {
 }
 
 pub(crate) fn probe_stat_to_lua(lua: &Lua, v: &ProbeValue) -> mlua::Result<Value> {
-    let t = array(lua, v.stat.iter().map(|x| Ok(Value::Number(f64::from(*x)))))?;
+    let t = array(lua, v.stat.iter().map(|x| Ok(f32_to_lua(*x))))?;
     freeze(&t);
     Ok(t)
 }
