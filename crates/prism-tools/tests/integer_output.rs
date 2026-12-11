@@ -65,3 +65,25 @@ fn sixteen_bit_codes_read_from_the_gpu_equal_the_float_encode_rounded() {
     let got: Vec<f32> = codes.iter().map(|&c| c as f32).collect();
     assert_eq!(got, want);
 }
+
+#[test]
+fn a_pixel_that_is_not_a_number_writes_code_zero() {
+    const NAN_SIDE: Size = Size::new(16, 16);
+    let eng = engine();
+    let mut rec = eng
+        .add_source(SourceImage::new(
+            SourceId("int-nan".into()),
+            prism_core::util::hash_bytes(b"int-nan"),
+            NAN_SIDE,
+            Primaries::REC709,
+            SourcePixels::Rgb(vec![[f32::NAN, f32::NAN, f32::NAN, 1.0]; (NAN_SIDE.w * NAN_SIDE.h) as usize]),
+        ))
+        .unwrap();
+    let full = Render::preview(RenderRequest::full(1.0));
+    rec.output.bit_depth = BitDepth::U8;
+    let ((_, eight), _) = eng.render(&rec, &full, Rgb8).unwrap();
+    assert!(eight.iter().all(|&c| c == 0), "8-bit: {:?}", &eight[..6]);
+    rec.output.bit_depth = BitDepth::U16;
+    let ((_, sixteen), _) = eng.render(&rec, &full, Rgb16).unwrap();
+    assert!(sixteen.iter().all(|&c| c == 0), "16-bit: {:?}", &sixteen[..6]);
+}

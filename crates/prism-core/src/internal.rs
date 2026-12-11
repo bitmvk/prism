@@ -675,7 +675,10 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 
 @fragment
 fn fs_codes(@builtin(position) pos: vec4f) -> @location(0) vec4u {
-    return vec4u(encoded(pos) * e.levels_0_for_float_output + 0.5);
+    let code = encoded(pos) * e.levels_0_for_float_output + 0.5;
+    let magnitude_bits = bitcast<vec4u>(code) & vec4u(0x7fffffffu);
+    let not_a_number = magnitude_bits > vec4u(0x7f800000u);
+    return vec4u(select(code, vec4f(0.0), not_a_number));
 }
 "#
     )
