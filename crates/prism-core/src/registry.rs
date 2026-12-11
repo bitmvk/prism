@@ -2,7 +2,7 @@ use crate::io::Cfa;
 use crate::package::PackageError;
 use crate::params::{ParamKind, ParamPath, PathSeg};
 use crate::tool::{
-    FrameEffect, Hook, HookOutcome, InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    FrameEffect, Hook, HookOutcome, InputKind, Pass, PassForm, PassWrites, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{BlobAccessor, ToolFunctions, blob_texture_named_in_a_tool, list_item_ok};
@@ -67,7 +67,16 @@ pub struct ValidatedTool {
 }
 
 impl ValidatedTool {
-    pub fn new(def: ToolDef) -> Result<Self, RegisterError> {
+    pub fn new(mut def: ToolDef) -> Result<Self, RegisterError> {
+        zero_the_outputs_of_raw_passes(&mut def);
+        Self::trusting_raw_pass_declarations(def)
+    }
+
+    pub fn from_the_checked_catalogue(def: ToolDef) -> Result<Self, RegisterError> {
+        Self::trusting_raw_pass_declarations(def)
+    }
+
+    fn trusting_raw_pass_declarations(def: ToolDef) -> Result<Self, RegisterError> {
         let invalid = |msg: String| RegisterError::Invalid {
             tool: def.id.clone(),
             msg,
@@ -134,7 +143,7 @@ fn bitmap_mask() -> ValidatedTool {
         })
         .expect("the core bitmap mask loads");
         assert_eq!(def.id.0, BITMAP_MASK, "the core bitmap mask's manifest names it");
-        let mask = ValidatedTool::new(def).expect("the core bitmap mask validates");
+        let mask = ValidatedTool::from_the_checked_catalogue(def).expect("the core bitmap mask validates");
         mask.fits(DeviceLimits::MOBILE).expect("the core bitmap mask fits every device");
         mask
     })
@@ -415,6 +424,19 @@ fn blob_named_directly(def: &ToolDef, e: &RegisterError) -> Option<String> {
 
 const BRUSH_BASE: &str = "core_dab_base";
 const THE_IMAGE: &str = "core_input";
+
+fn zero_the_outputs_of_raw_passes(def: &mut ToolDef) {
+    let graph = match &mut def.kind {
+        ToolKind::Filter(g) => g,
+        ToolKind::Demosaic(d) => &mut d.graph,
+        _ => return,
+    };
+    for pass in &mut graph.passes {
+        if pass.form == PassForm::Raw(PassWrites::EveryTexel) {
+            pass.form = PassForm::Raw(PassWrites::SomeTexels);
+        }
+    }
+}
 
 fn reads_frame_placement(def: &ToolDef, units: &[ShaderUnit]) -> bool {
     matches!(def.kind, ToolKind::Geometry(_))

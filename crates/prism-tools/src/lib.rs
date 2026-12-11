@@ -660,7 +660,7 @@ pub fn builtins() -> &'static [ValidatedTool] {
             .map(|package| {
                 let def = unregistered(package);
                 let id = def.id.clone();
-                ValidatedTool::new(def).unwrap_or_else(|e| panic!("built-in tool {id}: {e}"))
+                ValidatedTool::from_the_checked_catalogue(def).unwrap_or_else(|e| panic!("built-in tool {id}: {e}"))
             })
             .collect()
     })

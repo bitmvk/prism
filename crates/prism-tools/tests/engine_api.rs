@@ -1357,3 +1357,41 @@ fn a_reload_keeps_the_compiled_pipelines_of_unchanged_tools() {
     render(&reloaded, &rec);
     assert_eq!(reloaded.debug_stats().pipelines, compiled, "no pipeline was compiled again");
 }
+
+#[test]
+fn a_raw_pass_outside_the_catalogue_that_claims_every_texel_gets_a_zeroed_output() {
+    let manifest = r#"
+id = "test.writes_left_half"
+version = 1
+name = "Writes the left half"
+icon = "icon.svg"
+
+[kind]
+type = "filter"
+output = "out"
+
+[[kind.passes]]
+name = "out"
+wgsl = "out.wgsl"
+raw = "every_texel"
+writes = { name = "out", format = "rgba16f" }
+"#;
+    let shader = "@compute @workgroup_size(8, 8)\nfn main(@builtin(global_invocation_id) id: vec3u) {\n\
+                  let dims = textureDimensions(core_out);\n\
+                  if (id.x >= dims.x / 2u || id.y >= dims.y) { return; }\n\
+                  textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0));\n}\n";
+    let files: Vec<(&str, &[u8])> = vec![("tool.toml", manifest.as_bytes()), ("icon.svg", b"<svg/>"), ("out.wgsl", shader.as_bytes())];
+    let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
+    let mut reg = registry();
+    reg.add_tool(def.clone()).unwrap();
+    let eng = Engine::new(gpu(), reg);
+    let mut rec = flat_record(&eng, "zeroed-raw", 0.8);
+    let unwritten = |rec: &prism_core::EditRecord| {
+        let out = render(&eng, rec);
+        px(&out, out.size.w - 2, out.size.h / 2)
+    };
+    push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
+    render(&eng, &rec);
+    push(&eng, &mut rec, "test.writes_left_half", |_| {});
+    assert_eq!(unwritten(&rec), [0.0, 0.0, 0.0, 0.0], "a texel the pass never wrote reads as zero, never another render's pixels");
+}
