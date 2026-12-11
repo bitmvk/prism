@@ -212,7 +212,7 @@ impl<'a> Exec<'a> {
     pub(super) fn get_or_build_proxy(&mut self) -> Result<Img> {
         let slot: ProxySlot = (self.pass.inputs.working.source().id(), self.pass.is_binned);
         let key = self.proxy_key();
-        let data_gen = self.pass.plan.layout.tool_data.generation();
+        let data_gen = self.pass.plan.layout.host_data.generation();
         let content_key = self.proxy_content().clone();
         enum Found {
             Same(Img),
@@ -243,7 +243,7 @@ impl<'a> Exec<'a> {
         } else {
             self.develop_into(&proxy, full, self.pass.proxy_scale)?;
         }
-        let tool_data_unchanged = self.eng.tool_data().generation() == data_gen;
+        let tool_data_unchanged = self.eng.host_data().generation() == data_gen;
         if tool_data_unchanged {
             self.eng.caches.keep_proxy(
                 slot,

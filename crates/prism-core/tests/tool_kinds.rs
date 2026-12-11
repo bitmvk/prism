@@ -121,12 +121,10 @@ fn a_tools_reach_is_the_sum_of_its_running_passes_reaches_in_render_px() {
 #[test]
 fn a_reach_param_is_a_length_in_source_pixels() {
     let e = try_package("mask", &two_reaching_passes("{ param = \"amount\" }"), LENGTH_PARAMS, &[("p.wgsl", ONE_PASS)])
-        .err()
-        .expect("a unitless param is not a reach");
+        .expect_err("a unitless param is not a reach");
     assert!(e.to_string().contains("not a float in `source_pixels`"), "{e}");
     let e = try_package("mask", &two_reaching_passes("{ hook = true, render_px = 1 }"), LENGTH_PARAMS, &[("p.wgsl", ONE_PASS)])
-        .err()
-        .expect("a reach is from the hook or from terms");
+        .expect_err("a reach is from the hook or from terms");
     assert!(e.to_string().contains("takes no"), "{e}");
 }
 

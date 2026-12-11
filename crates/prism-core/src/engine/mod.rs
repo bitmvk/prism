@@ -36,7 +36,7 @@ use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
     Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, Hook, HookOutcome, InputKind,
-    ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
+    ProbeValue, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::exec::{instance_failed, tool_failed};
 use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
@@ -233,7 +233,7 @@ pub struct Engine {
     encoders: Leaf<HashMap<(Encoding, wgpu::TextureFormat), Arc<Encoder>>>,
     zero_tex: Img,
     pub(crate) constants: EngineConstants,
-    pub(crate) tool_data: Leaf<ToolData>,
+    pub(crate) host_data: Leaf<crate::host::HostData>,
     pub(crate) in_flight: Arc<InFlight>,
     gpu_skips: Leaf<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
     #[cfg(feature = "test-util")]
@@ -314,7 +314,7 @@ impl Engine {
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
             constants,
             zero_tex,
-            tool_data: Leaf::default(),
+            host_data: Leaf::default(),
             in_flight: Arc::default(),
             gpu_skips: Leaf::default(),
             #[cfg(feature = "test-util")]
@@ -340,7 +340,7 @@ impl Engine {
         eng.set_cache_budget(self.caches.total());
         eng.proxy_enabled
             .store(self.proxy_enabled(), Ordering::Relaxed);
-        *eng.tool_data.lock() = self.tool_data();
+        *eng.host_data.lock() = self.host_data();
         let gpu_skips = self.gpu_skips.lock().clone();
         *eng.gpu_skips.lock() = gpu_skips;
         eng
@@ -356,12 +356,26 @@ mod tests {
     use crate::io::SourcePixels;
     use crate::tool::{Callbacks, FilterGraph, Icon, Pass, Placement, TexDecl, TexFormat};
 
+    struct EveryLensHasK1(f32);
+
+    impl crate::host::LensProfiles for EveryLensHasK1 {
+        fn profile(&self, _: &crate::io::LensInfo) -> Option<crate::host::LensProfile> {
+            Some(crate::host::LensProfile { lens: "any".into(), k: [self.0, 0.0, 0.0], imported: true })
+        }
+    }
+
+    fn k1_for_every_lens(k1: f32) -> Option<Arc<dyn crate::host::LensProfiles>> {
+        Some(Arc::new(EveryLensHasK1(k1)))
+    }
+
     fn probe_tool() -> ToolDef {
         let mut callbacks = Callbacks::default();
         callbacks.set_frame_probe(FrameProbe {
             needed: Some(Arc::new(|_, _| Ok(false))),
             compute: Arc::new(|_, pctx| {
-                let v = pctx.ctx.tool_data::<f32>().copied().unwrap_or(0.0);
+                let v = (pctx.ctx.host.lens_profiles())
+                    .and_then(|p| p.profile(&crate::io::LensInfo::default()))
+                    .map_or(0.0, |p| p.k[0]);
                 Ok(ProbeValue {
                     stat: [v, 0.0, 0.0, 0.0],
                     data: vec![],
@@ -369,9 +383,9 @@ mod tests {
             }),
         });
         ToolDef {
-            id: ToolId::new("test.tool_data_probe"),
+            id: ToolId::new("test.host_data_probe"),
             version: 1,
-            name: "Tool Data Probe".into(),
+            name: "Host Data Probe".into(),
             icon: Icon::Svg("<svg/>".into()),
             input: InputKind::Rgb,
             output: ToolOutput::Image,
@@ -412,7 +426,7 @@ mod tests {
     }
 
     #[test]
-    fn stale_render_after_set_tool_data_does_not_poison_caches_or_proxy() {
+    fn stale_render_after_the_host_data_changes_does_not_poison_caches_or_proxy() {
         let gpu = crate::testing::gpu();
         let mut reg = Registry::new(crate::registry::DeviceLimits::DESKTOP);
         let def = probe_tool();
@@ -434,7 +448,7 @@ mod tests {
         let src = eng.source(&rec).unwrap();
         let res = eng.resolve(&rec);
 
-        eng.set_tool_data(0.25f32);
+        eng.set_lens_profiles(k1_for_every_lens(0.25));
         let preview = || RenderCtx::new(&eng, crate::lock::TurnClass::Interactive, None);
         let switches = || Switches::of(Purpose::Preview { live: None });
         let at = |scale: f32| ReadView::whole(ReadScale::from_policy(scale));
@@ -442,22 +456,22 @@ mod tests {
         let (g1, reqs_g1, base_key_g1, proxy_key_g1) = stale_proxy_ctx
             .run(&res, src.clone(), at(0.5), None, switches(), |stale_proxy| {
                 stale_direct_ctx.run(&res, src.clone(), at(1.0), None, switches(), |stale_direct| {
-                    let g1 = stale_direct.pass.plan.layout.tool_data.generation();
+                    let g1 = stale_direct.pass.plan.layout.host_data.generation();
                     let reqs_g1 = stale_direct.requirements(Region::new(0, 0, 64, 64)).unwrap();
                     let base_key_g1 = stale_direct.base_key(&reqs_g1);
                     let proxy_key_g1 = stale_proxy.proxy_key();
 
-                    eng.set_tool_data(0.75f32);
+                    eng.set_lens_profiles(k1_for_every_lens(0.75));
                     stale_proxy.run(Region::new(0, 0, 32, 32)).unwrap();
                     stale_direct.run(Region::new(0, 0, 64, 64)).unwrap();
                     Ok((g1, reqs_g1, base_key_g1, proxy_key_g1))
                 })
             })
             .unwrap();
-        let g2 = eng.tool_data().generation();
+        let g2 = eng.host_data().generation();
         assert_ne!(
             g1, g2,
-            "the UI thread advances tool data while a render runs, starting a new generation"
+            "the UI thread advances the host data while a render runs, starting a new generation"
         );
 
         assert!(
@@ -477,12 +491,12 @@ mod tests {
         let fresh_proxy_key = fresh_proxy_ctx
             .run(&res, src.clone(), at(0.5), None, switches(), |ex| Ok(ex.proxy_key()))
             .unwrap();
-        assert_ne!(base_key_g1, fresh_base_key, "base_key must include tool_data generation");
-        assert_ne!(proxy_key_g1, fresh_proxy_key, "proxy_key must include tool_data generation");
+        assert_ne!(base_key_g1, fresh_base_key, "base_key must include host_data generation");
+        assert_ne!(proxy_key_g1, fresh_proxy_key, "proxy_key must include host_data generation");
         assert_ne!(
             Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), NOTHING_RENDERED, g1),
             Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), NOTHING_RENDERED, g2),
-            "probe_input_key must include tool_data generation"
+            "probe_input_key must include host_data generation"
         );
         drop((fresh_direct_ctx, fresh_proxy_ctx));
 

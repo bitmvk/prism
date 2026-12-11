@@ -4,7 +4,8 @@ use prism_core::params::{
     BlobRef, ColorRamp, Curve, OptionKey, ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, ParamWrites, Params,
     PathSeg, RampStop, RangeVal, Stroke, StrokePoint, WheelVal,
 };
-use crate::{LensProfile, LensProfileFor};
+use crate::LensProfileFor;
+use prism_core::host::LensProfile;
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{Ctx, Handle, HandleShape, Length, LensWarpParts, Phase, Picked, ProbeValue, StrokeEvent};
 use std::collections::BTreeMap;
@@ -223,7 +224,7 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Re
     let lens = ctx.lens.as_ref().map(Arc::downgrade);
     let shading = ctx.shading.as_ref().map(Arc::downgrade);
     let warp = ctx.lens_warp.as_ref().map(Arc::downgrade);
-    let data = ctx.data.clone();
+    let host = ctx.host.clone();
     let (scale, source_size, frame) = (ctx.scale, ctx.source_size, ctx.frame);
     let profile: OnceLock<Option<LensProfile>> = OnceLock::new();
     let index = lua.create_function(move |lua, (t, key): (Table, Value)| {
@@ -243,7 +244,7 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Re
                 let p = profile.get_or_init(|| {
                     let mut c = Ctx::new(scale, source_size, frame);
                     c.lens = Some(lens()?);
-                    c.data = data.clone();
+                    c.host = host.clone();
                     lookup(&c)
                 });
                 match p {

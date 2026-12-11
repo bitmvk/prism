@@ -6,7 +6,8 @@ use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
 use crate::scale::ReadScale;
 use crate::params::BlobRef;
 use crate::resolve::Resolved;
-use crate::tool::{Blob, Ctx, HookOutcome, ToolData, ToolDef};
+use crate::host::HostData;
+use crate::tool::{Blob, Ctx, HookOutcome, ToolDef};
 use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
 use crate::wgsl::{BlobLookup, BlobTexels, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
@@ -46,26 +47,26 @@ pub(crate) struct Layout {
     pub frames_out: HashMap<InstanceId, FrameExtent>,
     pub final_frame: FrameExtent,
     pub warp: Option<Arc<LensWarp>>,
-    pub tool_data: ToolData,
+    pub host_data: HostData,
     source: SourceView,
 }
 
 impl Layout {
-    pub(crate) fn key_for(res: &Resolved, src: &SourceImage, at: LayoutAt, tool_data: &ToolData) -> Key<LayoutKey> {
-        DevelopInputs::of(src, res, tool_data.generation()).key((res.stack_key(), at.scale.bits(), at.raw_tools))
+    pub(crate) fn key_for(res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: &HostData) -> Key<LayoutKey> {
+        DevelopInputs::of(src, res, host_data.generation()).key((res.stack_key(), at.scale.bits(), at.raw_tools))
     }
 
-    pub(crate) fn build(res: &Resolved, src: &SourceImage, at: LayoutAt, tool_data: ToolData) -> Result<Self> {
+    pub(crate) fn build(res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: HostData) -> Result<Self> {
         let start = source_frame(src.size);
         let scale = at.scale;
         let mut layout = Layout {
-            key: Self::key_for(res, src, at, &tool_data),
+            key: Self::key_for(res, src, at, &host_data),
             scale,
             frames: HashMap::new(),
             frames_out: HashMap::new(),
             final_frame: start,
             warp: lens_warp_of(res, src, at.raw_tools)?,
-            tool_data,
+            host_data,
             source: SourceView {
                 size: src.size,
                 bin_factor: src.bin_factor(),
@@ -142,7 +143,7 @@ impl Layout {
             shading: self.source.shading.clone(),
             lens_warp: self.warp.clone().filter(|_| sees_lens_warp && at_source_frame),
             as_shot: self.source.as_shot,
-            data: self.tool_data.clone(),
+            host: self.host_data.clone(),
         }
     }
 

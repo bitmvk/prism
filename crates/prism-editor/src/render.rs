@@ -1130,7 +1130,7 @@ impl State {
             }
         }
         if let Some(models) = crate::ai_masks::mask_models(self) {
-            eng.set_tool_data(models);
+            eng.set_ml(Some(std::sync::Arc::new(models)));
         }
         self.engine = Some(eng);
         crate::gpu_loss::reopen(self);

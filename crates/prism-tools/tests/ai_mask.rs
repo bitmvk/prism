@@ -21,7 +21,7 @@ fn inside(x: f32, y: f32) -> bool {
 fn setup(name: &str) -> (Engine, Photo, Arc<Threshold>) {
     let eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
-    eng.set_tool_data(MaskModels::new(runner.clone()));
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))));
     let scene = |x: u32, y: u32| {
         let v = if inside(x as f32 + 0.5, y as f32 + 0.5) {
             0.5
@@ -223,7 +223,7 @@ fn tiled_mask_equals_untiled() {
 fn upsampling_follows_an_edge_in_colour_alone() {
     let eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
-    eng.set_tool_data(MaskModels::new(runner));
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))));
     let k = 0.3 * 0.2126 / 0.7152;
     let scene = |x: u32, y: u32| {
         if inside(x as f32 + 0.5, y as f32 + 0.5) {
@@ -311,12 +311,12 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
     let one_pass = |refine: Refine| {
         let (eng, mut rec, _) = setup(&format!("ai-two-pass-{refine:?}"));
         let runner = Arc::new(Shrinking(Mutex::default()));
-        eng.set_tool_data(MaskModels {
+        eng.set_ml(Some(std::sync::Arc::new(MaskModels {
             runner: runner.clone(),
             refine,
             matting: None,
             settings_subject_model: None,
-        });
+        })));
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
         let blob = rec.blobs().iter().next().unwrap().1;
@@ -426,12 +426,12 @@ fn bake_matting(
 ) -> (Size, Vec<u8>) {
     let (w, h) = (1200u32, 800u32);
     let eng = engine();
-    eng.set_tool_data(MaskModels {
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels {
         runner,
         refine,
         matting: matting.map(String::from),
         settings_subject_model: None,
-    });
+    })));
     let scene = |x: u32, y: u32| {
         let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();
         [if d < 300.0 { 0.5 } else { 0.03 }; 3]

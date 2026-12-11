@@ -77,7 +77,7 @@ impl<'r> ProbeWalk<'_, 'r> {
             return Ok(());
         }
         let ctx = self.layout.ctx_of(def, inst.id(), self.probe_scale);
-        let key = Engine::probe_input_key_for_entries(self.src, self.res, raw_key, entries_key, self.layout.tool_data.generation());
+        let key = Engine::probe_input_key_for_entries(self.src, self.res, raw_key, entries_key, self.layout.host_data.generation());
         let needed = match probe.needed(&inst.params, &ctx) {
             HookOutcome::Value(needed) => needed,
             HookOutcome::NotDefined => true,
@@ -120,10 +120,10 @@ impl RenderCtx<'_> {
     }
 
     pub(crate) fn layout_at(&self, res: &Resolved, src: &SourceImage, at: LayoutAt) -> Result<Arc<Layout>> {
-        let key = Layout::key_for(res, src, at, &self.tool_data);
+        let key = Layout::key_for(res, src, at, &self.host_data);
         self.eng.caches.get_or_build(key, &self.hold, || {
             self.eng.check_valid_src(res, Some(src))?;
-            let layout = Layout::build(res, src, at, self.tool_data.clone())?;
+            let layout = Layout::build(res, src, at, self.host_data.clone())?;
             let bytes = layout.bytes();
             Ok((layout, bytes))
         })

@@ -771,20 +771,12 @@ pub fn attach_hooks(def: &mut ToolDef) -> Result<(), String> {
 pub fn luau_host() -> prism_luau::Host {
     prism_luau::Host {
         ml: Some(Arc::new(luau_ml)),
-        lens_profiles: Some(Arc::new(|ctx| {
-            let p = lensfun::profile(ctx.lens.as_deref()?, lensfun::user_profiles(ctx))?;
-            Some(prism_luau::LensProfile {
-                lens: p.lens,
-                k: p.k_r1_at_photo_corners,
-                imported: p.imported,
-            })
-        })),
+        lens_profiles: Some(Arc::new(lensfun::profile_for)),
     }
 }
 
-pub fn luau_ml(ctx: &Ctx) -> Option<Arc<dyn prism_luau::Ml>> {
-    let models = ctx.tool_data::<ai_mask::MaskModels>()?;
-    Some(Arc::new(models.clone()))
+pub fn luau_ml(ctx: &Ctx) -> Option<Arc<dyn prism_core::host::Ml>> {
+    ctx.host.ml().cloned()
 }
 
 pub fn tools() -> Vec<ToolDef> {

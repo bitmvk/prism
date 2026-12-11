@@ -301,8 +301,8 @@ impl Pass {
         let mut proxy_scale = view.develop.get();
         let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
         let is_binned = matches!(src.original, Some(Original::QuickBinned { .. }));
-        let data_gen = plan.layout.tool_data.generation();
-        assert_eq!(data_gen, ctx.tool_data.generation(), "a pass plans with the tool data of its render");
+        let data_gen = plan.layout.host_data.generation();
+        assert_eq!(data_gen, ctx.host_data.generation(), "a pass plans with the host data of its render");
         let inputs = ctx.inputs_of(&src, res);
         let develop_inputs = inputs.working.developed_by(res.raw_key_of_first(raw_tools));
         let mut use_proxy = false;

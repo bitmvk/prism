@@ -3,6 +3,7 @@ use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, ParamWrites, Stroke, StrokePoint};
 use prism_core::param_path;
 use prism_core::tool::{Ctx, HandleShape, Hook, HookOutcome, HostCapability, Phase, Picked, StrokeEvent};
+use prism_core::host::{Ml, MlKind, MlQuality};
 
 const PARAMS: &str = r#"
 [[params]]
@@ -401,7 +402,7 @@ fn ctx_is_cached_until_it_changes() {
     let mut other_lens = a.clone();
     other_lens.lens = Some(std::sync::Arc::new(prism_core::io::LensInfo::default()));
     let mut with_data = a.clone();
-    with_data.data = a.data.with(7u32);
+    with_data.host = a.host.with_ml(Some(Arc::new(FakeMl { delay: Duration::ZERO })));
     let scaled = Ctx::new(0.25, a.source_size, a.frame);
     let calls = [
         (&a, 50),

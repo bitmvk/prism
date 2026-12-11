@@ -187,21 +187,21 @@ impl MaskModels {
     }
 }
 
-impl From<prism_luau::MlQuality> for Quality {
-    fn from(q: prism_luau::MlQuality) -> Self {
+impl From<prism_core::host::MlQuality> for Quality {
+    fn from(q: prism_core::host::MlQuality) -> Self {
         match q {
-            prism_luau::MlQuality::Fast => Quality::Fast,
-            prism_luau::MlQuality::Balanced => Quality::Balanced,
-            prism_luau::MlQuality::Best => Quality::Best,
+            prism_core::host::MlQuality::Fast => Quality::Fast,
+            prism_core::host::MlQuality::Balanced => Quality::Balanced,
+            prism_core::host::MlQuality::Best => Quality::Best,
         }
     }
 }
 
-impl prism_luau::Ml for MaskModels {
-    fn models(&self, kind: prism_luau::MlKind) -> Vec<String> {
+impl prism_core::host::Ml for MaskModels {
+    fn models(&self, kind: prism_core::host::MlKind) -> Vec<String> {
         match kind {
-            prism_luau::MlKind::Subject => self.runner.subject_models(),
-            prism_luau::MlKind::Matting => {
+            prism_core::host::MlKind::Subject => self.runner.subject_models(),
+            prism_core::host::MlKind::Matting => {
                 (self.runner.matting_models().into_iter()).map(|m| m.id).collect()
             }
         }
@@ -211,7 +211,7 @@ impl prism_luau::Ml for MaskModels {
         &self,
         image: &CpuImage,
         working: &WorkingSpace,
-        quality: prism_luau::MlQuality,
+        quality: prism_core::host::MlQuality,
         model: Option<&str>,
     ) -> Result<Vec<f32>, String> {
         let model = self.luau_subject_model(model)?;
@@ -252,7 +252,7 @@ impl prism_luau::Ml for MaskModels {
         &self,
         image: &CpuImage,
         working: &WorkingSpace,
-        quality: prism_luau::MlQuality,
+        quality: prism_core::host::MlQuality,
         model: Option<&str>,
     ) -> Result<(Size, Vec<f32>), String> {
         let model = match model {
@@ -263,7 +263,7 @@ impl prism_luau::Ml for MaskModels {
         Ok((mask.size, mask.values))
     }
 
-    fn input_size(&self, quality: prism_luau::MlQuality, model: Option<&str>, refine: bool) -> Option<u32> {
+    fn input_size(&self, quality: prism_core::host::MlQuality, model: Option<&str>, refine: bool) -> Option<u32> {
         let model = match model {
             Some(m) => m.to_string(),
             None => self.luau_subject_model(None).ok()?,
@@ -307,8 +307,8 @@ pub(crate) fn unbaked(p: &Params) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) fn bake_size(p: &Params, ctx: &Ctx) -> u32 {
-    let Some(m) = ctx.tool_data::<MaskModels>() else {
+pub(crate) fn bake_size(p: &Params, models: Option<&MaskModels>) -> u32 {
+    let Some(m) = models else {
         return FALLBACK_INPUT;
     };
     let size = (m.runner)
@@ -331,17 +331,14 @@ pub(crate) fn bake_size(p: &Params, ctx: &Ctx) -> u32 {
 #[cfg(test)]
 pub(crate) fn bake(
     cx: BakeCtx,
+    models: Option<MaskModels>,
 ) -> prism_core::tool::BoxFuture<Result<Vec<(String, Blob)>, String>> {
     Box::pin(async move {
         let model = model_of(&cx.params);
         if model.is_empty() {
             return Err("no model is chosen for this mask".into());
         }
-        let models = cx
-            .ctx
-            .tool_data::<MaskModels>()
-            .ok_or("AI masks are not available here")?
-            .clone();
+        let models = models.ok_or("AI masks are not available here")?;
         let run = |image: &CpuImage| -> Result<ModelMask, String> {
             let mask = (models.runner).run(&model, Quality::of(&cx.params), image, &cx.working)?;
             let n = mask.size.w as usize * mask.size.h as usize;

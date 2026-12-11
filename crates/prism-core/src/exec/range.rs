@@ -43,7 +43,7 @@ impl<'a> Exec<'a> {
             self.res,
             self.res.raw_key(),
             self.res.key_rendered_before(ms.id),
-            self.pass.plan.layout.tool_data.generation(),
+            self.pass.plan.layout.host_data.generation(),
         )
         .derive((scale.bits(), canon.size));
         (key, frame, scale)

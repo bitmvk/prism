@@ -1,4 +1,5 @@
 use prism_core::Engine;
+use prism_core::host::{LensProfile, LensProfiles};
 use prism_core::io::LensInfo;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -281,7 +282,19 @@ pub fn profile(info: &LensInfo, user: Option<&Db>) -> Option<Profile> {
         .or_else(|| from(db(), false))
 }
 
-struct UserProfiles(Db);
+struct WithUserProfiles(Db);
+
+impl LensProfiles for WithUserProfiles {
+    fn profile(&self, lens: &LensInfo) -> Option<LensProfile> {
+        profile(lens, Some(&self.0)).map(Profile::for_hooks)
+    }
+}
+
+impl Profile {
+    fn for_hooks(self) -> LensProfile {
+        LensProfile { lens: self.lens, k: self.k_r1_at_photo_corners, imported: self.imported }
+    }
+}
 
 pub fn set_lens_profiles(engine: &Engine, profiles: &[Db]) {
     let mut all = Db::default();
@@ -289,11 +302,15 @@ pub fn set_lens_profiles(engine: &Engine, profiles: &[Db]) {
         all.cameras.extend(p.cameras.iter().cloned());
         all.lenses.extend(p.lenses.iter().cloned());
     }
-    engine.set_tool_data(UserProfiles(all));
+    engine.set_lens_profiles(Some(std::sync::Arc::new(WithUserProfiles(all))));
 }
 
-pub fn user_profiles(ctx: &prism_core::tool::Ctx) -> Option<&Db> {
-    ctx.tool_data::<UserProfiles>().map(|u| &u.0)
+pub fn profile_for(ctx: &prism_core::tool::Ctx) -> Option<LensProfile> {
+    let lens = ctx.lens.as_deref()?;
+    match ctx.host.lens_profiles() {
+        Some(with_user_profiles) => with_user_profiles.profile(lens),
+        None => profile(lens, None).map(Profile::for_hooks),
+    }
 }
 
 impl Db {

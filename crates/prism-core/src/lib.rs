@@ -9,6 +9,7 @@ mod exec;
 pub mod export;
 pub mod geom;
 pub mod gpu;
+pub mod host;
 pub mod icc;
 mod internal;
 pub mod io;

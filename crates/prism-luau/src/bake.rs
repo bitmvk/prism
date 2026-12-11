@@ -2,56 +2,13 @@ use mlua::{AnyUserData, Lua, Table, UserData, UserDataMethods, UserDataRef, Valu
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::params::{ParamKind, ParamSpec};
+use prism_core::host::{Ml, MlKind, MlQuality};
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 pub const MAX_SIDE: u32 = 16384;
 const MAX_BINS: usize = 4096;
-
-pub trait Ml: Send + Sync {
-    fn models(&self, kind: MlKind) -> Vec<String>;
-
-    fn subject(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        quality: MlQuality,
-        model: Option<&str>,
-    ) -> Result<Vec<f32>, String>;
-
-    fn matting(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        coarse_size: Size,
-        coarse: &[f32],
-        model: Option<&str>,
-    ) -> Result<Vec<f32>, String>;
-
-    fn refined(
-        &self,
-        image: &CpuImage,
-        working: &WorkingSpace,
-        quality: MlQuality,
-        model: Option<&str>,
-    ) -> Result<(Size, Vec<f32>), String>;
-
-    fn input_size(&self, quality: MlQuality, model: Option<&str>, refine: bool) -> Option<u32>;
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MlKind {
-    Subject,
-    Matting,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MlQuality {
-    Fast,
-    Balanced,
-    Best,
-}
 
 pub type MlFor = Arc<dyn Fn(&Ctx) -> Option<Arc<dyn Ml>> + Send + Sync>;
 

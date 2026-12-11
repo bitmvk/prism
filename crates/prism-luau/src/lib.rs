@@ -2,7 +2,8 @@ mod bake;
 mod maths;
 mod values;
 
-pub use bake::{MAX_SIDE, Ml, MlFor, MlKind, MlQuality};
+pub use bake::{MAX_SIDE, MlFor};
+use prism_core::host::{HostData, LensProfile};
 
 use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
@@ -11,7 +12,7 @@ use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
-    BakeCtx, Blob, Ctx, FrameProbe, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx, ToolData,
+    BakeCtx, Blob, Ctx, FrameProbe, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx,
     ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -61,13 +62,6 @@ fn note_native_code() {
             eprintln!("prism: Luau native code isn't supported here; tool hooks are interpreted");
         }
     });
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct LensProfile {
-    pub lens: String,
-    pub k: [f32; 3],
-    pub imported: bool,
 }
 
 pub type LensProfileFor = Arc<dyn Fn(&Ctx) -> Option<LensProfile> + Send + Sync>;
@@ -725,7 +719,7 @@ struct CtxKey {
     lens: Option<Weak<LensInfo>>,
     shading: Option<Weak<GainMap>>,
     lens_warp: Option<Weak<LensWarp>>,
-    data: ToolData,
+    host: HostData,
 }
 
 impl CtxKey {
@@ -738,7 +732,7 @@ impl CtxKey {
             lens: ctx.lens.as_ref().map(Arc::downgrade),
             shading: ctx.shading.as_ref().map(Arc::downgrade),
             lens_warp: ctx.lens_warp.as_ref().map(Arc::downgrade),
-            data: ctx.data.clone(),
+            host: ctx.host.clone(),
         }
     }
 
@@ -757,7 +751,7 @@ impl CtxKey {
             && same(&self.lens, &ctx.lens)
             && same(&self.shading, &ctx.shading)
             && same(&self.lens_warp, &ctx.lens_warp)
-            && self.data == ctx.data
+            && self.host == ctx.host
     }
 }
 

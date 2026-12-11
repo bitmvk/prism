@@ -70,7 +70,7 @@ pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
             data,
         };
     }
-    let radial = lens_profile(ctx).map(|p| p.k_r1_at_photo_corners).or_else(|| estimate(input));
+    let radial = lens_profile(ctx).map(|p| p.k).or_else(|| estimate(input));
     match radial {
         Some([k1, k2, k3]) => [k1, k2, k3, PROBE_MODE_RADIAL_K_IN_XYZ].into(),
         None => ProbeValue::default(),
@@ -78,10 +78,8 @@ pub fn correction(ctx: &Ctx, input: &CpuImage) -> ProbeValue {
 }
 
 #[cfg(test)]
-fn lens_profile(ctx: &Ctx) -> Option<crate::lensfun::Profile> {
-    let info = ctx.lens.as_deref()?;
-    crate::lensfun::profile(info, crate::lensfun::user_profiles(ctx))
-        .filter(|p| gains_in_range(p.k_r1_at_photo_corners))
+fn lens_profile(ctx: &Ctx) -> Option<prism_core::host::LensProfile> {
+    crate::lensfun::profile_for(ctx).filter(|p| gains_in_range(p.k))
 }
 
 #[cfg(test)]

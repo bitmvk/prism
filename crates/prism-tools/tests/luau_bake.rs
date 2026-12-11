@@ -39,7 +39,7 @@ fn the_example_bakes_the_subject_and_spares_it() {
     let runner = Arc::new(Threshold(Mutex::default()));
     let mut models = MaskModels::new(runner.clone());
     models.settings_subject_model = Some("gone".into());
-    eng.set_tool_data(models);
+    eng.set_ml(Some(std::sync::Arc::new(models)));
     let before = render(&eng, &rec);
     eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("{e}"));
 
@@ -115,7 +115,7 @@ fn baked_input(max_tile: Option<u32>) -> (prism_core::tool::CpuImage, u64) {
     });
     rec.stack.rotate_right(1);
     let runner = Arc::new(KeepsInput(Mutex::default()));
-    eng.set_tool_data(MaskModels::new(runner.clone()));
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))));
     let tiles_before = eng.debug_stats().tiles_run;
     eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("max tile {max_tile:?}: {e}"));
     let tiles = eng.debug_stats().tiles_run - tiles_before;
@@ -141,7 +141,7 @@ fn a_bake_larger_than_the_tile_limit_sees_the_untiled_input() {
 fn a_bake_whose_render_raises_a_gpu_error_returns_it_and_writes_no_blob() {
     let (eng, mut rec, id) = setup("luau-bake-gpu-error");
     let runner = Arc::new(KeepsInput(Mutex::default()));
-    eng.set_tool_data(MaskModels::new(runner.clone()));
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))));
     eng.fail_next_run_with_a_gpu_error();
     let e = eng.rebake(&mut rec, id).unwrap_err();
     assert!(matches!(e, prism_core::EngineError::Gpu(_)), "{e}");

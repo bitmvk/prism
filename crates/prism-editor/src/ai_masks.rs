@@ -655,7 +655,7 @@ fn set_matting(s: &mut State, id: &str) {
     s.settings.ai_matting = Some(id.to_string());
     crate::settings::save(s);
     if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
-        eng.set_tool_data(models);
+        eng.set_ml(Some(std::sync::Arc::new(models)));
     }
 }
 
@@ -663,7 +663,7 @@ fn set_refine(s: &mut State, r: Refine) {
     s.settings.ai_refine = r;
     crate::settings::save(s);
     if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
-        eng.set_tool_data(models);
+        eng.set_ml(Some(std::sync::Arc::new(models)));
     }
 }
 
@@ -671,7 +671,7 @@ fn set_default(s: &mut State, id: &str) {
     s.settings.default_model = Some(id.to_string());
     crate::settings::save(s);
     if let (Some(eng), Some(models)) = (&s.engine, mask_models(s)) {
-        eng.set_tool_data(models);
+        eng.set_ml(Some(std::sync::Arc::new(models)));
     }
 }
 

@@ -93,13 +93,18 @@ pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
 }
 
 impl Engine {
-    pub fn set_tool_data<T: std::any::Any + Send + Sync>(&self, value: T) {
-        let mut data = self.tool_data.lock();
-        *data = data.with(value);
+    pub fn set_ml(&self, ml: Option<Arc<dyn crate::host::Ml>>) {
+        let mut data = self.host_data.lock();
+        *data = data.with_ml(ml);
     }
 
-    pub(crate) fn tool_data(&self) -> ToolData {
-        self.tool_data.lock().clone()
+    pub fn set_lens_profiles(&self, lens_profiles: Option<Arc<dyn crate::host::LensProfiles>>) {
+        let mut data = self.host_data.lock();
+        *data = data.with_lens_profiles(lens_profiles);
+    }
+
+    pub(crate) fn host_data(&self) -> crate::host::HostData {
+        self.host_data.lock().clone()
     }
 
     pub(crate) fn core_resources(&self, res: &Resources, hold: &Hold) -> CoreRes {

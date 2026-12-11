@@ -5,7 +5,7 @@ use crate::engine::{
     EncodeTarget, Engine, ReadView, RenderRequest, RenderStats, Spaces, display_texture,
 };
 use crate::error::{EngineError, Result};
-use crate::tool::ToolData;
+use crate::host::HostData;
 use crate::exec::{Exec, Region, Stop, Switches};
 use crate::geom::Size;
 use crate::gpu::{Stitcher, TileTarget, rgba_f32};
@@ -43,7 +43,7 @@ pub const NEVER_STALE: Cancel<'static> = &never_stale;
 pub(crate) struct RenderCtx<'a> {
     pub(crate) eng: &'a Engine,
     pub(crate) hold: Hold<'a>,
-    pub(crate) tool_data: ToolData,
+    pub(crate) host_data: HostData,
     pub(crate) cancel: Option<Cancel<'a>>,
     sources: Leaf<Vec<Arc<SourceInputs>>>,
     class: TurnClass,
@@ -68,7 +68,7 @@ impl<'a> RenderCtx<'a> {
         Self {
             eng,
             hold: Hold::new(&eng.caches),
-            tool_data: eng.tool_data(),
+            host_data: eng.host_data(),
             cancel,
             sources: Leaf::new(Vec::new()),
             class,
@@ -99,7 +99,7 @@ impl<'a> RenderCtx<'a> {
         let inputs = Arc::new(SourceInputs {
             src: src.clone(),
             record_key,
-            working: WorkingInputs::of(src, res, self.tool_data.generation()),
+            working: WorkingInputs::of(src, res, self.host_data.generation()),
             proxy_content: OnceLock::new(),
         });
         sources.push(inputs.clone());

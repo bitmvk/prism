@@ -454,7 +454,7 @@ fn vignette(manual: bool) -> ToolDef {
 
 fn set_models(rt: &Rt, runner: Arc<dyn MaskRunner>) {
     let eng = rt.state.engine.as_ref().unwrap();
-    eng.set_tool_data(MaskModels::new(runner));
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))));
 }
 
 #[test]

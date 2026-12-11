@@ -4,7 +4,6 @@ use crate::params::{
 };
 use serde::{Deserialize, Serialize};
 use crate::util::ContentHash;
-use std::any::{Any, TypeId};
 use std::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use std::future::Future;
@@ -295,7 +294,7 @@ pub struct Ctx {
     pub shading: Option<Arc<crate::io::GainMap>>,
     pub lens_warp: Option<Arc<crate::io::LensWarp>>,
     pub as_shot: Option<crate::color::Cct>,
-    pub data: ToolData,
+    pub host: crate::host::HostData,
 }
 
 impl Ctx {
@@ -308,55 +307,8 @@ impl Ctx {
             shading: None,
             lens_warp: None,
             as_shot: None,
-            data: ToolData::default(),
+            host: crate::host::HostData::default(),
         }
-    }
-
-    pub fn tool_data<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.data.get()
-    }
-}
-
-#[derive(Clone, Default)]
-pub struct ToolData {
-    values: Arc<HashMap<TypeId, Arc<dyn Any + Send + Sync>>>,
-    generation: u64,
-}
-
-impl ToolData {
-    pub fn get<T: Any + Send + Sync>(&self) -> Option<&T> {
-        self.values.get(&TypeId::of::<T>())?.downcast_ref()
-    }
-
-    pub fn with<T: Any + Send + Sync>(&self, value: T) -> Self {
-        let mut values = (*self.values).clone();
-        values.insert(TypeId::of::<T>(), Arc::new(value));
-        Self {
-            values: Arc::new(values),
-            generation: self.generation + 1,
-        }
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-}
-
-impl PartialEq for ToolData {
-    fn eq(&self, other: &Self) -> bool {
-        self.generation == other.generation && Arc::ptr_eq(&self.values, &other.values)
-            || self.values.is_empty() && other.values.is_empty()
-    }
-}
-
-impl std::fmt::Debug for ToolData {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "ToolData({} values, generation {})",
-            self.values.len(),
-            self.generation
-        )
     }
 }
 

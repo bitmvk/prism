@@ -1117,8 +1117,8 @@ fn ai_mask_hooks() {
             for (model, quality) in [("subject", "fast"), ("subject", "balanced"), ("subject", "best"), ("", "balanced"), ("other", "balanced")] {
                 let p = def.default_params().with("model", ParamValue::Text(model.into())).with("quality", ParamValue::Enum(quality.into()));
                 let mut c = ctx(1.0);
-                c.data = c.data.with(models.clone());
-                let (a, b) = (bake_size(&p, &c), crate::ai_mask::bake_size(&p, &c));
+                c.host = c.host.with_ml(Some(std::sync::Arc::new(models.clone())));
+                let (a, b) = (bake_size(&p, &c), crate::ai_mask::bake_size(&p, Some(&models)));
                 assert!(a == b || (model != "subject" && a == 1024), "{refine:?} {model:?}: {a} vs {b}; for an unknown model Luau asks the plain 1024 fallback");
                 let (w, h) = [(160, 120), (90, 200), (300, 280)][rng.below(3)];
                 let cx = || prism_core::tool::BakeCtx {
@@ -1128,7 +1128,7 @@ fn ai_mask_hooks() {
                     params: p.clone(),
                     cancel: Default::default(),
                 };
-                let (a, b) = (pollster::block_on(bake(cx())), pollster::block_on(crate::ai_mask::bake(cx())));
+                let (a, b) = (pollster::block_on(bake(cx())), pollster::block_on(crate::ai_mask::bake(cx(), Some(models.clone()))));
                 match (&a, &b) {
                     (Ok(a), Ok(b)) => assert!(bit_identical(a, b), "{refine:?} {model:?} {quality} {}", matting.len()),
                     (Err(_), Err(_)) => assert_ne!(model, "subject", "{a:?} vs {b:?}"),
@@ -1138,7 +1138,7 @@ fn ai_mask_hooks() {
         }
     }
     let p = def.default_params().with("model", ParamValue::Text("subject".into()));
-    assert_eq!(bake_size(&p, &ctx(1.0)), crate::ai_mask::bake_size(&p, &ctx(1.0)));
+    assert_eq!(bake_size(&p, &ctx(1.0)), crate::ai_mask::bake_size(&p, None));
 }
 
 fn per_call(n: u32, mut f: impl FnMut()) -> std::time::Duration {
