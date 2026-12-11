@@ -35,7 +35,8 @@ fn probed_by_luau(probe: &FrameProbe, p: &Params, pc: &ProbeCtx) -> ProbeValue {
 
 fn luau_on_change(def: &ToolDef) -> impl Fn(&mut Params, &Ctx, &ParamPath) + '_ {
     |p, c, path| {
-        let writes = ok(def.callbacks.on_change(p, c, path));
+        let unchanged = p.at(path).cloned();
+        let writes = ok(def.callbacks.on_change(p, c, path, unchanged.as_ref()));
         def.params.apply_writes(p, &writes).unwrap_or_else(|e| panic!("{}'s on_change wrote {e}", def.name));
     }
 }

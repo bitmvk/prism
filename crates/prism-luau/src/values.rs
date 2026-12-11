@@ -153,6 +153,13 @@ fn view_noting_reads(
     Ok(view)
 }
 
+pub(crate) fn read_only_value(lua: &Lua, schema: &ParamSchema, path: &ParamPath, v: Option<&ParamValue>) -> mlua::Result<Value> {
+    let Some(v) = v else { return Ok(Value::Nil) };
+    let value = value_to_lua(lua, schema.kind_at(path), v)?;
+    freeze(&value);
+    Ok(value)
+}
+
 const UNRESOLVED_ENUM_INDEX_FIELD: &str = "unresolved_enum_index";
 
 fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Result<Value> {

@@ -709,7 +709,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
 #[test]
 fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
     let mut vignette = prism_tools::tools().into_iter().find(|d| d.id.0 == VIGNETTE_CORRECTION).unwrap();
-    vignette.callbacks.set_on_change(Arc::new(|_, _, _| Err("the hook broke".into())));
+    vignette.callbacks.set_on_change(Arc::new(|_, _, _, _| Err("the hook broke".into())));
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());

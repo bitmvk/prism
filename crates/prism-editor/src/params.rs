@@ -102,19 +102,6 @@ pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>)
     s.shown_params(id)?.at(path).and_then(|v| scalar_at(v, *comp))
 }
 
-fn zero_manual_corrections_for_a_first_guide(def: &ToolDef, had_guides: bool, params: &mut Params, ctx: &Ctx, changed: &ParamPath) {
-    if BuiltinGeometry::of(def).is_none() || changed != param_path!("geometry.guides") || had_guides || !has_guides(params) {
-        return;
-    }
-    for key in [param_path!("geometry.vertical"), param_path!("geometry.horizontal"), param_path!("geometry.rotate")] {
-        let _ = def.apply_param(params, ctx, key, ParamValue::Float(0.0));
-    }
-}
-
-pub(crate) fn has_guides(p: &Params) -> bool {
-    matches!(p.at(param_path!("geometry.guides")), Some(ParamValue::List(l)) if !l.is_empty())
-}
-
 pub(crate) fn write_param(
     s: &mut State,
     id: InstanceId,
@@ -225,13 +212,9 @@ pub(crate) fn apply_choices(
     }
     let mut chosen = params.clone();
     for (path, value) in choices {
-        let had_guides = has_guides(&chosen);
         def.apply_param_with(&mut chosen, path, value.clone(), || {
             ctx_for_on_change.cloned().expect("checked above: a tool with on_change has its context")
         })?;
-        if let Some(ctx) = ctx_for_on_change {
-            zero_manual_corrections_for_a_first_guide(def, had_guides, &mut chosen, ctx, path);
-        }
     }
     *params = chosen;
     Ok(())

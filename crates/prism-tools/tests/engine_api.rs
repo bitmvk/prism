@@ -158,7 +158,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     def.id = prism_core::ToolId::new("test.raw.highlight_clip");
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
-    def.callbacks.set_on_change(Arc::new(move |_, ctx, _path| {
+    def.callbacks.set_on_change(Arc::new(move |_, ctx, _path, _was| {
         *seen_cb.lock().unwrap() = Some(ctx.clone());
         Ok(prism_core::params::ParamWrites::new())
     }));

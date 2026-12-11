@@ -1003,11 +1003,20 @@ local UNCOVERS = {
 --   refit: its view shows the photo at 100 %, so a crop rect written there takes Scale back
 --   to 100 %.
 -- - Guided Upright solves the hidden `guide_*` offsets whenever the guides or Distortion
---   change. Zeroing the manual sliders when the first guide is drawn is the app's job.
-function hooks.on_change(p: Params, ctx: Ctx, path: string): Writes?
+--   change.
+function hooks.on_change(p: Params, ctx: Ctx, path: string, was: any?): Writes?
 	local frame = frame_of(ctx.frame_pt)
 	local q, writes = draft(p)
 	local crop, geo = q.crop, q.geometry
+	local first_guide = path == "geometry.guides" and (was == nil or #was == 0) and #stored_guides(q) > 0
+	if first_guide and geo then
+		set(q, writes, "geometry", "vertical", 0)
+		set(q, writes, "geometry", "horizontal", 0)
+		set(q, writes, "geometry", "rotate", 0)
+		if crop then
+			set(q, writes, "crop", "straighten", 0)
+		end
+	end
 	if path == "crop" then
 		if geo then
 			set(q, writes, "geometry", "rotate", float(crop, "straighten", 0))

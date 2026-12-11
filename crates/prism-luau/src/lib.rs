@@ -388,9 +388,10 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     s.specs.edit_strokes(p, &key, edit).map_err(|e| format!("stroke: {e}").into())
                 }))
             }
-            Hook::OnChange => cb.set_on_change(Arc::new(move |p, ctx, path: &ParamPath| {
+            Hook::OnChange => cb.set_on_change(Arc::new(move |p, ctx, path: &ParamPath, was| {
                 s.call_metered(hook, ON_CHANGE_STEPS, |a, f| {
-                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, path.to_string()))?;
+                    let was = values::read_only_value(a.lua, a.specs, path, was)?;
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, path.to_string(), was))?;
                     conv(values::writes_from_lua(a.lua, a.specs, &r, p, "on_change"))
                 })
             })),

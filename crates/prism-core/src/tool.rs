@@ -619,7 +619,8 @@ pub struct Migrations {
     pub steps_from: std::collections::BTreeSet<u32>,
     pub run: MigrateFn,
 }
-pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> HookResult<ParamWrites> + Send + Sync>;
+pub type OnChangeFn =
+    Arc<dyn Fn(&Params, &Ctx, &ParamPath, Option<&ParamValue>) -> HookResult<ParamWrites> + Send + Sync>;
 pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> HookResult<Option<String>> + Send + Sync>;
 pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> HookResult<Picked> + Send + Sync>;
 
@@ -912,8 +913,8 @@ impl Callbacks {
         HookOutcome::of(Hook::BakeSize, &self.bake_size, |f| f(p, ctx))
     }
 
-    pub fn on_change(&self, p: &Params, ctx: &Ctx, path: &ParamPath) -> HookOutcome<ParamWrites> {
-        HookOutcome::of(Hook::OnChange, &self.on_change, |f| f(p, ctx, path))
+    pub fn on_change(&self, p: &Params, ctx: &Ctx, path: &ParamPath, was: Option<&ParamValue>) -> HookOutcome<ParamWrites> {
+        HookOutcome::of(Hook::OnChange, &self.on_change, |f| f(p, ctx, path, was))
     }
 
     pub fn frame_probe(&self) -> Option<&FrameProbe> {
@@ -1191,7 +1192,7 @@ impl ToolDef {
         }
         let mut chosen = params.clone();
         self.params.write_computed_value(&mut chosen, path, value)?;
-        let follow_ups = match self.callbacks.on_change(&chosen, &ctx_for_on_change(), path) {
+        let follow_ups = match self.callbacks.on_change(&chosen, &ctx_for_on_change(), path, params.at(path)) {
             HookOutcome::Value(writes) => writes,
             HookOutcome::Failed(failure) => {
                 return Err(ParamError::HookFailed { path: path.to_string(), reason: failure.reason });

@@ -296,7 +296,7 @@ fn partial_struct_values_fail_without_panicking() {
     );
     assert_eq!(p, before, "a failed write changes nothing");
 
-    let bad_on_change_writes_a_partial_group = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
+    let bad_on_change_writes_a_partial_group = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         let Some(ParamValue::Struct(mut group)) = p.at(param_path!("group")).cloned() else {
             unreachable!("the tool has a group")
         };
@@ -432,7 +432,7 @@ fn integer_bounds_compare_without_losing_precision() {
 
 #[test]
 fn an_on_change_write_past_a_lists_end_refuses_the_choice_and_its_other_writes() {
-    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath| {
+    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         Ok(ParamWrites::new().with(path("b"), 2.0f32).with(path("list.7"), 0.25f32))
     })));
     let mut p = def.default_params();
@@ -449,7 +449,7 @@ fn an_on_change_write_past_a_lists_end_refuses_the_choice_and_its_other_writes()
 
 #[test]
 fn writes_that_overlap_are_refused() {
-    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath| {
+    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         let group = p.at(param_path!("group")).cloned().expect("the tool has a group");
         Ok(ParamWrites::new().with(path("group"), group).with(path("group.x"), 0.25f32))
     })));
@@ -464,10 +464,13 @@ fn writes_that_overlap_are_refused() {
 #[test]
 fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
     let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let held_before = Arc::new(Mutex::new(Vec::<Option<ParamValue>>::new()));
     let seen = calls.clone();
+    let seen_before = held_before.clone();
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
-        move |p: &Params, cx: &Ctx, changed: &ParamPath| {
+        move |p: &Params, cx: &Ctx, changed: &ParamPath, was: Option<&ParamValue>| {
             seen.lock().unwrap().push(changed.to_string());
+            seen_before.lock().unwrap().push(was.cloned());
             assert_eq!(cx.frame.height(), 0.75, "on_change gets the caller's ctx");
             let mut writes = ParamWrites::new();
             if changed == param_path!("a") {
@@ -484,6 +487,11 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
     def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(4.0))
         .unwrap();
     assert_eq!(*calls.lock().unwrap(), vec!["a".to_string()]);
+    assert_eq!(
+        held_before.lock().unwrap()[0].as_ref(),
+        def.default_params().at(param_path!("a")),
+        "on_change is told what the path held before the write"
+    );
     assert_eq!(
         p.at_as::<f32>(param_path!("b")),
         Some(40.0),
@@ -508,7 +516,7 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
 #[test]
 fn on_change_may_rewrite_the_changed_value_and_an_out_of_range_write_refuses_the_choice() {
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
-        |_: &Params, _: &Ctx, changed: &ParamPath| {
+        |_: &Params, _: &Ctx, changed: &ParamPath, _: Option<&ParamValue>| {
             let mut writes = ParamWrites::new();
             if changed == param_path!("a") {
                 writes.push(path("a"), 0.0f32);
@@ -523,7 +531,7 @@ fn on_change_may_rewrite_the_changed_value_and_an_out_of_range_write_refuses_the
     assert_eq!(p.at_as::<f32>(param_path!("a")), Some(0.0), "the hook's write to the changed value wins");
     assert_eq!(p.at_as::<OptionKey>(param_path!("mode")), Some("three".into()), "other writes are kept");
 
-    let bad_on_change_writes_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath| {
+    let bad_on_change_writes_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         Ok(ParamWrites::new().with(path("b"), 1000.0f32))
     })));
     let mut p = bad_on_change_writes_b_out_of_range.default_params();
@@ -543,7 +551,7 @@ fn on_change_may_rewrite_the_changed_value_and_an_out_of_range_write_refuses_the
 
 #[test]
 fn a_failing_on_change_refuses_the_write_and_leaves_params_untouched() {
-    let failing = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath| {
+    let failing = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         Err("the hook could not run".into())
     })));
     let mut p = failing.default_params();

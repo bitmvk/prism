@@ -2231,3 +2231,29 @@ fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of
     assert_eq!(stopped.size, whole.size);
     assert_eq!(stopped.data, whole.data, "stopping after the geometry tools reads what the final render of them gives");
 }
+
+#[test]
+fn the_first_guide_takes_over_the_manual_corrections_and_later_guides_do_not() {
+    let eng = engine();
+    let mut rec = flat_record(&eng, "geom-first-guide", 0.5);
+    let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let manual = ["vertical", "horizontal", "rotate"].map(|k| ParamPath::parse(&format!("geometry.{k}")).unwrap());
+    let set_manual = |rec: &mut prism_core::EditRecord| {
+        for (path, v) in manual.iter().zip([20.0f32, -10.0, 5.0]) {
+            eng.set_param(rec, id, path, ParamValue::Float(v)).unwrap();
+        }
+    };
+    let manual_values = |rec: &prism_core::EditRecord| manual.clone().map(|p| rec.find(id).unwrap().params.at_as::<f32>(&p).unwrap());
+    let straighten = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.at_as::<f32>(param_path!("crop.straighten")).unwrap();
+    let first = (Pt::new(0.20, 0.15), Pt::new(0.24, 0.60));
+    let second = (Pt::new(0.70, 0.15), Pt::new(0.66, 0.60));
+
+    set_manual(&mut rec);
+    eng.set_param(&mut rec, id, param_path!("geometry.guides"), guides_value(&[first])).unwrap();
+    assert_eq!(manual_values(&rec), [0.0; 3], "the first guide zeroes the manual sliders in the same write");
+    assert_eq!(straighten(&rec), 0.0, "Straighten is the rotate slider shown in Crop");
+
+    set_manual(&mut rec);
+    eng.set_param(&mut rec, id, param_path!("geometry.guides"), guides_value(&[first, second])).unwrap();
+    assert_eq!(manual_values(&rec), [20.0, -10.0, 5.0], "a second guide leaves them");
+}
