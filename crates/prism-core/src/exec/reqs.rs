@@ -246,11 +246,16 @@ impl<'a> Exec<'a> {
             self.pass.src.size.w as f32 / fpx.w as f32,
             self.pass.src.size.h as f32 / fpx.h as f32,
         ];
-        let mut halo = 1;
+        const SAMPLING_MARGIN_PX: u32 = 1;
+        let mut halo = ReachPx { x: SAMPLING_MARGIN_PX, y: SAMPLING_MARGIN_PX };
+        let mut pad = |r: ReachPx| {
+            halo.x += r.x;
+            halo.y += r.y;
+        };
         if let Some(raw) = &self.rec().raw {
-            halo += self.reach(&raw.demosaic, sf, ReadScale::SOURCE)?.x as i32;
+            pad(self.reach(&raw.demosaic, sf, ReadScale::SOURCE)?);
             for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| self.res.runs(t)) {
-                halo += self.reach(t, sf, ReadScale::SOURCE)?.x as i32;
+                pad(self.reach(t, sf, ReadScale::SOURCE)?);
             }
         }
         let mut b = [
@@ -271,8 +276,9 @@ impl<'a> Exec<'a> {
                 q[3].clamp(y0 + 1.0, size[1]),
             ];
             let max_footprint_half_extent = crate::warp::max_footprint_half_extent(w);
-            const CATMULL_ROM_REACH_PX: i32 = 2;
-            halo += CATMULL_ROM_REACH_PX + (max_footprint_half_extent * inv[0].max(inv[1])).ceil() as i32;
+            const CATMULL_ROM_REACH_PX: u32 = 2;
+            let warp_px = CATMULL_ROM_REACH_PX + (max_footprint_half_extent * inv[0].max(inv[1])).ceil() as u32;
+            pad(ReachPx { x: warp_px, y: warp_px });
         }
         Ok(Region::from_bounds(
             b[0].floor() as i32,
@@ -280,7 +286,7 @@ impl<'a> Exec<'a> {
             b[2].ceil() as i32,
             b[3].ceil() as i32,
         )
-        .expand(halo)
+        .reaching(halo)
         .intersect(Region::new(
             0,
             0,

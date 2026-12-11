@@ -522,3 +522,79 @@ fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_stil
     assert!(background_saw_it.load(Ordering::SeqCst), "the interactive render finished while the background one still had tiles to do");
     assert_eq!(background.data, alone.data, "giving the turn away between tiles leaves the result unchanged");
 }
+
+#[test]
+fn a_raw_pass_reaching_along_y_only_tiles_like_the_whole_frame() {
+    const REACH_Y_PX: i32 = 12;
+    let dir = std::env::temp_dir().join(format!("prism-demosaic-y-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("tool.toml"),
+        format!(
+            r#"
+id = "user.demosaic.column_mean"
+version = 1
+name = "Column mean"
+icon = "icon.svg"
+input = "mosaic"
+output = "image"
+placement = "early"
+
+[kind]
+type = "demosaic"
+patterns = [[2, 2]]
+output = "out"
+
+[[kind.passes]]
+name = "main"
+wgsl = "main.wgsl"
+raw = "every_texel"
+reach = {{ render_px = {REACH_Y_PX}, along = "y" }}
+writes = {{ name = "out", format = "rgba32f" }}
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
+    std::fs::write(
+        dir.join("main.wgsl"),
+        format!(
+            r#"
+@compute @workgroup_size(8, 8)
+fn main(@builtin(global_invocation_id) id: vec3u) {{
+    let dims = textureDimensions(core_out);
+    if (id.x >= dims.x || id.y >= dims.y) {{ return; }}
+    let p = vec2i(id.xy);
+    var sum = 0.0;
+    for (var dy = -{REACH_Y_PX}; dy <= {REACH_Y_PX}; dy++) {{
+        sum += core_load(core_input, p + vec2i(0, dy)).r;
+    }}
+    let v = sum / f32(2 * {REACH_Y_PX} + 1);
+    textureStore(core_out, p, vec4f(v, v, v, 1.0));
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let build = |eng: &Engine| {
+        let mut rec = mosaiced(eng, "raw-reach-y", Cfa::bayer("BGGR"));
+        eng.set_demosaic(&mut rec, &ToolId::new("user.demosaic.column_mean")).unwrap();
+        rec
+    };
+    let render_tiled = |max_tile: Option<u32>| {
+        let mut reg = registry();
+        reg.load_dir(&dir).unwrap();
+        let eng = Engine::new(gpu(), reg);
+        eng.set_proxy_enabled(false);
+        if let Some(t) = max_tile {
+            eng.set_max_tile(t);
+        }
+        let rec = build(&eng);
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
+            .unwrap_or_else(|e| panic!("{e}"))
+    };
+    let (whole, _) = render_tiled(None);
+    let (tiled, stats) = render_tiled(Some(96));
+    assert!(stats.tiles > 1);
+    assert_same(&whole, &tiled, "a demosaic reaching along y");
+}
