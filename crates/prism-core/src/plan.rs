@@ -1,5 +1,5 @@
 use crate::edit::{BlobContent, EditRecord, Instance, InstanceId, Node, StackEntry, walk_entries};
-use crate::engine::Result;
+use crate::error::Result;
 use crate::exec::{Frame, sees_captured_frame, source_frame};
 use crate::geom::Size;
 use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};

@@ -3,7 +3,8 @@ use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render, Rgb8};
 use common::*;
 use prism_core::edit::SourceId;
-use prism_core::engine::{EngineError, RenderRequest};
+use prism_core::EngineError;
+use prism_core::engine::RenderRequest;
 use prism_core::io::{IoError, MemorySource, PathSource, SidecarStore, SourceImage, SourcePixels};
 
 fn tmp(name: &str) -> std::path::PathBuf {

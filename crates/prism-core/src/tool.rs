@@ -74,6 +74,14 @@ pub enum Advisory {
     After(ToolId),
 }
 
+impl Advisory {
+    pub fn other(&self) -> &ToolId {
+        match self {
+            Advisory::Before(t) | Advisory::After(t) => t,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum ToolKind {
     Pixel {

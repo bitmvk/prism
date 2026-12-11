@@ -1,5 +1,5 @@
 use crate::color::{ColorSpace, IccParametric, Primaries, TransferFn};
-use crate::engine::{EngineError, Result};
+use crate::error::{EngineError, Result};
 use crate::geom::Size;
 use std::borrow::Cow;
 
@@ -297,21 +297,89 @@ fn unsharp<T: Sample>(px: &mut [T], w: usize, h: usize, sigma: f32, amount: f32,
     }
 }
 
-fn fail(what: &str, e: impl std::fmt::Display) -> EngineError {
-    EngineError::Other(format!("export ({what}): {e}"))
+#[derive(Debug, thiserror::Error)]
+pub enum ExportError {
+    #[error("export: the image is empty")]
+    Empty,
+    #[error("export: {format:?} holds {:?}-bit samples but the image has {given:?}-bit ones", .format.depth())]
+    DepthMismatch { format: ExportFormat, given: ExportDepth },
+    #[error("export ({codec}): images are at most {max_side} pixels a side")]
+    TooLarge { codec: Codec, max_side: u32 },
+    #[error("export ({codec}): the colour space has no CICP {missing}")]
+    NoCicp { codec: Codec, missing: CicpPart },
+    #[error("export ({codec}): cannot embed {metadata}: {reason}")]
+    Embed { codec: Codec, metadata: Metadata, reason: String },
+    #[error("export ({codec}): {reason}")]
+    Encoder { codec: Codec, reason: String },
 }
 
-fn depth_mismatch(fmt: ExportFormat, given: ExportDepth) -> EngineError {
-    fail(
-        "depth",
-        format!("{fmt:?} holds {:?}-bit samples but the image has {given:?}-bit ones", fmt.depth()),
-    )
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    Image,
+    JpegXl,
+    WebP,
+    Tiff,
+    Avif,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CicpPart {
+    Primaries,
+    Transfer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Metadata {
+    Icc,
+    Exif,
+}
+
+impl std::fmt::Display for Codec {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Codec::Image => "image",
+            Codec::JpegXl => "JPEG XL",
+            Codec::WebP => "WebP",
+            Codec::Tiff => "TIFF",
+            Codec::Avif => "AVIF",
+        })
+    }
+}
+
+impl std::fmt::Display for CicpPart {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            CicpPart::Primaries => "primaries",
+            CicpPart::Transfer => "transfer",
+        })
+    }
+}
+
+impl std::fmt::Display for Metadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Metadata::Icc => "the ICC profile",
+            Metadata::Exif => "EXIF",
+        })
+    }
+}
+
+fn encoder_failed(codec: Codec) -> impl Fn(&dyn std::fmt::Display) -> EngineError {
+    move |e| ExportError::Encoder { codec, reason: e.to_string() }.into()
+}
+
+fn embed_failed(codec: Codec, metadata: Metadata) -> impl Fn(&dyn std::fmt::Display) -> EngineError {
+    move |e| ExportError::Embed { codec, metadata, reason: e.to_string() }.into()
+}
+
+fn depth_mismatch(format: ExportFormat, given: ExportDepth) -> EngineError {
+    ExportError::DepthMismatch { format, given }.into()
 }
 
 pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Result<Vec<u8>> {
     let (w, h) = (img.size.w, img.size.h);
     if w == 0 || h == 0 {
-        return Err(fail("size", "the image is empty"));
+        return Err(ExportError::Empty.into());
     }
     let has_matrix_trc_profile = !matches!(img.space.transfer, TransferFn::Pq | TransferFn::Hlg);
     let icc = has_matrix_trc_profile.then(|| crate::icc::write(&img.space));
@@ -330,14 +398,14 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                 ($enc:expr) => {{
                     let mut enc = $enc;
                     if let Some(icc) = icc {
-                        enc.set_icc_profile(icc).map_err(|e| fail("ICC", e))?;
+                        enc.set_icc_profile(icc).map_err(|e| embed_failed(Codec::Image, Metadata::Icc)(&e))?;
                     }
                     if let Some(exif) = exif {
                         enc.set_exif_metadata(exif.to_vec())
-                            .map_err(|e| fail("EXIF", e))?;
+                            .map_err(|e| embed_failed(Codec::Image, Metadata::Exif)(&e))?;
                     }
                     enc.write_image(bytes, w, h, color)
-                        .map_err(|e| fail("encode", e))?;
+                        .map_err(|e| encoder_failed(Codec::Image)(&e))?;
                 }};
             }
             match fmt {
@@ -386,7 +454,7 @@ pub fn encode(img: &ExportImage, fmt: ExportFormat, exif: Option<&[u8]>) -> Resu
                     exif_tiff: exif,
                 },
             )
-            .map_err(|e| fail("JPEG XL", e))
+            .map_err(|e| encoder_failed(Codec::JpegXl)(&e))
         }
         ExportFormat::Avif { quality, ten_bit } => avif(img, quality, ten_bit, exif),
     }
@@ -435,8 +503,9 @@ fn cicp_primaries(p: &Primaries) -> Option<Cicp> {
 
 fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec<u8>> {
     #![allow(unsafe_code)]
-    if w > 16383 || h > 16383 {
-        return Err(fail("WebP", "WebP images are at most 16383 pixels a side"));
+    const WEBP_MAX_SIDE: u32 = 16383;
+    if w > WEBP_MAX_SIDE || h > WEBP_MAX_SIDE {
+        return Err(ExportError::TooLarge { codec: Codec::WebP, max_side: WEBP_MAX_SIDE }.into());
     }
     let mut out: *mut u8 = std::ptr::null_mut();
     let stride = w as i32 * 3;
@@ -464,7 +533,7 @@ fn webp_bitstream(rgb: &[u8], w: u32, h: u32, quality: Option<u8>) -> Result<Vec
         }
     };
     if len == 0 || out.is_null() {
-        return Err(fail("WebP", "libwebp could not encode the image"));
+        return Err(encoder_failed(Codec::WebP)(&"libwebp could not encode the image"));
     }
     let bytes = unsafe { std::slice::from_raw_parts(out, len) }.to_vec();
     unsafe { libwebp_sys::WebPFree(out.cast()) };
@@ -599,7 +668,7 @@ fn tiff(
 ) -> Result<Vec<u8>> {
     use tiff::encoder::{Compression, DeflateLevel, TiffEncoder, colortype};
     use tiff::tags::{Predictor, Tag, Type};
-    let tf = |e: tiff::TiffError| fail("TIFF", e);
+    let tf = |e: tiff::TiffError| encoder_failed(Codec::Tiff)(&e);
     let mut cursor = std::io::Cursor::new(Vec::new());
     let mut enc = TiffEncoder::new(&mut cursor)
         .map_err(tf)?
@@ -613,7 +682,8 @@ fn tiff(
         let mut d = enc.extra_directory().map_err(tf)?;
         let mut dir = tiff::Directory::empty();
         for e in entries {
-            let ty = Type::from_u16(e.typ).ok_or_else(|| fail("TIFF", "EXIF type"))?;
+            let ty = Type::from_u16(e.typ)
+                .ok_or_else(|| embed_failed(Codec::Tiff, Metadata::Exif)(&format!("unknown EXIF type {}", e.typ)))?;
             let entry = d.write_entry_bytes(ty, &e.data).map_err(tf)?;
             dir.extend([(Tag::from_u16_exhaustive(e.tag), entry)]);
         }
@@ -676,7 +746,7 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
     use rav1e::prelude::*;
     let (w, h) = (img.size.w as usize, img.size.h as usize);
     let prim = cicp_primaries(&img.space.primaries)
-        .ok_or_else(|| fail("AVIF", "the colour space has no CICP primaries"))?;
+        .ok_or(ExportError::NoCicp { codec: Codec::Avif, missing: CicpPart::Primaries })?;
     let transfer = match &img.space.transfer {
         TransferFn::Srgb => (TransferCharacteristics::SRGB, c::TransferCharacteristics::Srgb),
         TransferFn::Parametric(p) if *p == BT709_CURVE => {
@@ -686,7 +756,7 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
             TransferCharacteristics::Linear,
             c::TransferCharacteristics::Linear,
         ),
-        _ => return Err(fail("AVIF", "the colour space has no CICP transfer")),
+        _ => return Err(ExportError::NoCicp { codec: Codec::Avif, missing: CicpPart::Transfer }.into()),
     };
     let (primaries, kr_kb, matrix) = match prim {
         Cicp::Bt709 => (
@@ -732,7 +802,7 @@ fn avif(img: &ExportImage, quality: u8, ten_bit: bool, exif: Option<&[u8]>) -> R
         let cr = (r - y) / (2.0 * (1.0 - kr)) + 0.5;
         [y, cb, cr].map(|v| (v * max).round().clamp(0.0, max))
     };
-    let av1 = |e: rav1e::EncoderStatus| fail("AVIF", e);
+    let av1 = |e: rav1e::EncoderStatus| encoder_failed(Codec::Avif)(&e);
     let fmt = ExportFormat::Avif { quality, ten_bit };
     let data = if ten_bit {
         let px = img.rgb16_for(fmt)?;
@@ -917,7 +987,10 @@ mod tests {
                 ExportDepth::Sixteen => ExportDepth::Eight,
             };
             let err = encode(&gradient(8, 8, other), fmt, None).unwrap_err();
-            assert!(err.to_string().contains("depth"), "{fmt:?}: {err}");
+            assert!(
+                matches!(err, EngineError::Export(ExportError::DepthMismatch { format, given }) if format == fmt && given == other),
+                "{fmt:?}: {err}"
+            );
         }
     }
 

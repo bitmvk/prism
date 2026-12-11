@@ -190,7 +190,7 @@ pub(crate) fn paste_job(
                 .validate(&o.rec)
                 .into_iter()
                 .filter_map(|i| match i {
-                    prism_core::Issue::Error { msg, .. } => Some(msg),
+                    prism_core::Issue::Error { problem, .. } => Some(problem.to_string()),
                     prism_core::Issue::Advisory { .. } => None,
                 })
                 .collect();

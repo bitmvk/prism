@@ -13,7 +13,7 @@ use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::render::{Purpose, RenderCtx, SourceInputs};
 use crate::engine::{
     Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, ReadView, RenderStats,
-    Result, StoppedFrame, probe_scale_for, probe_sites,
+    StoppedFrame, probe_scale_for, probe_sites,
 };
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res, Stitcher, rgba_f32};
@@ -34,12 +34,14 @@ use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
 use crate::wgsl::{CoreDataRef, DAB_LEN, param_offset};
+use crate::error::{EngineError, Result, TileBound, ToolFailure, TooLargeToTile};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 pub(crate) const ALIGN: i32 = 8;
+const MASK_ONLY_INSIDE_A_MASK: &str = "validation keeps tools that read the mask inside mask stacks";
 const GEOMETRY_MARGIN: i32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -412,30 +414,10 @@ impl Tile {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum TilesBoundBy {
-    TextureSize,
-    SourceRead,
-}
-
-impl TilesBoundBy {
-    fn failure(self, limit: i32, tile: i32, need: i32) -> crate::engine::EngineError {
-        let msg = match self {
-            Self::TextureSize => {
-                format!("cannot tile within {limit} px: even {tile} px tiles need {need} px textures (tool halos)")
-            }
-            Self::SourceRead => {
-                format!("cannot develop the preview within {limit} px: even {tile} px tiles need {need} px source")
-            }
-        };
-        crate::engine::EngineError::Other(msg)
-    }
-}
-
 pub(crate) fn plan_tiles<C>(
     area: Region,
     limit: i32,
-    bound_by: TilesBoundBy,
+    bound: TileBound,
     mut plan: impl FnMut(Region) -> Result<C>,
     need: impl Fn(&C) -> i32,
 ) -> Result<Vec<(Region, C)>> {
@@ -458,7 +440,12 @@ pub(crate) fn plan_tiles<C>(
             return Ok(tiles);
         }
         if side <= 2 * a {
-            return Err(bound_by.failure(limit, side, most));
+            return Err(EngineError::TooLargeToTile(TooLargeToTile {
+                bound,
+                limit_px: limit,
+                tile_px: side,
+                need_px: most,
+            }));
         }
         side = ((side / 2 + a - 1) / a * a).max(2 * a);
     }
@@ -895,12 +882,13 @@ impl<'a> Exec<'a> {
         let a_failed_probe_renders_as_no_probe = ProbeValue::default;
         let value = computed.unwrap_or_else(|_reported_by_the_tool| a_failed_probe_renders_as_no_probe());
         if value.data.len() > ProbeValue::MAX_DATA {
-            return Err(crate::engine::EngineError::Other(format!(
-                "`{}` frame probe returned {} values; the limit is {}",
-                site.def.id,
-                value.data.len(),
-                ProbeValue::MAX_DATA
-            )));
+            return Err(EngineError::Tool {
+                tool: site.def.id.clone(),
+                failure: ToolFailure::ProbeTooLarge {
+                    got: value.data.len(),
+                    limit: ProbeValue::MAX_DATA,
+                },
+            });
         }
         let bytes = 64 + 4 * value.data.len() as u64;
         Ok(self.eng.caches.put(site.stat_key, value, bytes, &self.ctx.hold))
@@ -917,7 +905,7 @@ impl<'a> Exec<'a> {
 
     pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
         let limit = self.eng.max_tile() as i32;
-        let planned = plan_tiles(out, limit, TilesBoundBy::TextureSize, |tile| self.requirements(tile), |r| r.max_dim)?;
+        let planned = plan_tiles(out, limit, TileBound::TextureSize, |tile| self.requirements(tile), |r| r.max_dim)?;
         Ok(planned.into_iter().map(|(region, reqs)| Tile::new(region, reqs)).collect())
     }
 
@@ -1491,9 +1479,7 @@ impl<'a> Exec<'a> {
         scale: ReadScale,
     ) -> Result<Img> {
         let def = self.res.def(inst)?.clone();
-        let graph = def.kind.graph().ok_or_else(|| {
-            crate::engine::EngineError::Other(format!("`{}` has no filter graph", def.id))
-        })?;
+        let graph = def.kind.graph().expect("validation admits only filter-graph tools where a graph runs");
         let defs = vec![(def.clone(), inst)];
         let (bufs, blobs) = self.tool_binds(&defs);
         let mut inter: HashMap<String, Img> = HashMap::new();
@@ -1504,22 +1490,14 @@ impl<'a> Exec<'a> {
                 if let Some(fb) = &pass.fallback {
                     let alias = match fb {
                         TexRef::Input => input.img.clone(),
-                        TexRef::Mask => mask
-                            .ok_or_else(|| {
-                                crate::engine::EngineError::Other(format!(
-                                    "`{}` fallback reads a mask outside a mask stack",
-                                    def.id
-                                ))
-                            })?
-                            .clone(),
-                        TexRef::Intermediate(n) => {
-                            inter.get(n).cloned().ok_or_else(|| {
-                                crate::engine::EngineError::Other(format!(
-                                    "`{}` pass `{}` falls back to `{n}`, which no pass left available (its writer was skipped)",
-                                    def.id, pass.name
-                                ))
-                            })?
-                        }
+                        TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).clone(),
+                        TexRef::Intermediate(n) => inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
+                            tool: def.id.clone(),
+                            failure: ToolFailure::FallbackSkipped {
+                                pass: pass.name.clone(),
+                                texture: n.clone(),
+                            },
+                        })?,
                     };
                     inter.insert(pass.writes.name.clone(), alias);
                 }
@@ -1544,21 +1522,14 @@ impl<'a> Exec<'a> {
                 for r in &pass.reads {
                     match r {
                         TexRef::Input => {}
-                        TexRef::Mask => {
-                            let m = mask.ok_or_else(|| {
-                                crate::engine::EngineError::Other(format!(
-                                    "`{}` reads a mask outside a mask stack",
-                                    def.id
-                                ))
-                            })?;
-                            g2.push(Res::Tex(m));
-                        }
+                        TexRef::Mask => g2.push(Res::Tex(mask.expect(MASK_ONLY_INSIDE_A_MASK))),
                         TexRef::Intermediate(n) => {
-                            let t = inter.get(n).ok_or_else(|| {
-                                crate::engine::EngineError::Other(format!(
-                                    "`{}` pass `{}` reads `{n}`, which no pass left available (its writer was skipped)",
-                                    def.id, pass.name
-                                ))
+                            let t = inter.get(n).ok_or_else(|| EngineError::Tool {
+                                tool: def.id.clone(),
+                                failure: ToolFailure::PassInputSkipped {
+                                    pass: pass.name.clone(),
+                                    texture: n.clone(),
+                                },
                             })?;
                             g2.push(Res::Tex(t));
                         }
@@ -1570,13 +1541,10 @@ impl<'a> Exec<'a> {
             }
             inter.insert(pass.writes.name.clone(), out);
         }
-        match inter.remove("out") {
-            Some(t) => Ok(t),
-            None => Err(crate::engine::EngineError::Other(format!(
-                "`{}` did not produce its `out` texture",
-                def.id
-            ))),
-        }
+        inter.remove("out").ok_or_else(|| EngineError::Tool {
+            tool: def.id.clone(),
+            failure: ToolFailure::NoOutput,
+        })
     }
 
     fn internal<P: InternalParams>(
@@ -1680,9 +1648,7 @@ impl<'a> Exec<'a> {
     ) -> Result<Img> {
         let region = input.region();
         let uniform_bytes = self.pass.plan.uniforms.of(inst).to_vec();
-        let at = param_offset(&def.params, param).ok_or_else(|| {
-            crate::engine::EngineError::Other(format!("`{}` has no param `{param}`", def.id))
-        })?;
+        let at = param_offset(&def.params, param).expect("a tool's dab param is one of its params");
         let whole_stroke = CoreDataRef::read_at(&uniform_bytes, at);
         let (first, count) = (whole_stroke.offset as usize, whole_stroke.count as usize);
         let data = &self.pass.plan.uniforms.res.data[first..first + count * DAB_LEN];
@@ -2140,9 +2106,7 @@ impl<'a> Exec<'a> {
         let matrix = match &src.pixels {
             SourcePixels::Rgb(_) => rgb_matrix(&src.primaries, &self.rec().working.primaries),
             SourcePixels::Mosaic(m) => {
-                let raw = self.rec().raw.as_ref().ok_or_else(|| {
-                    crate::engine::EngineError::Other("raw mosaic source has no raw block".into())
-                })?;
+                let raw = self.rec().raw.as_ref().expect("validation pairs a mosaic source with a raw block");
                 for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| !self.res.noop(t)) {
                     let img = self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?;
                     linear = Frm { img, ..linear };
@@ -2233,7 +2197,7 @@ impl<'a> Exec<'a> {
 
     fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
         let limit = self.eng.max_tile() as i32;
-        let tiles = plan_tiles(full, limit, TilesBoundBy::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))?;
+        let tiles = plan_tiles(full, limit, TileBound::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))?;
         for (tile, sreg) in tiles {
             let b = self.base(tile, sreg, scale)?;
             self.stamp_to_proxy(&b, dst, tile.origin())?;
@@ -2508,9 +2472,8 @@ impl<'a> Exec<'a> {
             (Flow::Stopped(mask), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile, true),
             (Flow::Stopped(mask), Some(Stop::MaskInItsFrame(id))) => self.finish_mask(mask, id, tile, false),
             (Flow::Stopped(f), Some(_)) => Ok(f),
-            _ => Err(crate::engine::EngineError::Other(
-                "render did not reach its stop point".into(),
-            )),
+            (Flow::Done(_), Some(stop)) => unreachable!("a render reaches its stop {stop:?}: render checks the stop is in the stack"),
+            (Flow::Stopped(_), None) => unreachable!("a render without a stop runs to the end"),
         }
     }
 
@@ -2608,7 +2571,7 @@ impl<'a> Exec<'a> {
         };
         while i < n {
             if top && self.pass.switches.cancellable && self.ctx.is_stale() {
-                return Err(crate::engine::EngineError::Abandoned);
+                return Err(EngineError::Abandoned);
             }
             let first = i;
             let before = img.img.tex.clone();
@@ -2657,12 +2620,7 @@ impl<'a> Exec<'a> {
                                 img = self.run_filter_tool(inst, &img)?;
                                 i += 1;
                             }
-                            _ => {
-                                return Err(crate::engine::EngineError::Other(format!(
-                                    "`{}` cannot run in the normal stack",
-                                    def.id
-                                )));
-                            }
+                            _ => unreachable!("validation keeps `{}` out of the stack", def.id),
                         }
                     }
                 }

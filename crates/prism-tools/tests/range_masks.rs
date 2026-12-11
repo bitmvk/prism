@@ -700,7 +700,7 @@ fn freeze_mask_needs_the_bitmap_mask_package() {
     let id = push_range(&eng, &mut rec, vec![l]);
     let before = rec.clone();
     match eng.freeze_mask(&mut rec, id) {
-        Err(prism_core::engine::EngineError::UnknownTool(t)) => assert_eq!(t, BITMAP_MASK),
+        Err(prism_core::EngineError::UnknownTool(t)) => assert_eq!(t.0, BITMAP_MASK),
         other => panic!("expected an unknown tool, got {other:?}"),
     }
     assert_eq!(format!("{rec:?}"), format!("{before:?}"));

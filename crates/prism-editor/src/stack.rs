@@ -216,7 +216,7 @@ pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_
     entries.insert(to, entry);
     let issues = eng.validate(&candidate);
     if let Some(msg) = issues.iter().find_map(|i| match i {
-        Issue::Error { msg, .. } => Some(msg.clone()),
+        Issue::Error { problem, .. } => Some(problem.to_string()),
         Issue::Advisory { .. } => None,
     }) {
         s.show_toast(format!("Cannot move: {msg}"), ToastKind::Error);
@@ -401,7 +401,7 @@ pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) ->
     let at = entries.len() - at.min(entries.len());
     entries.insert(at, entry);
     if let Some(msg) = eng.validate(&candidate).iter().find_map(|i| match i {
-        Issue::Error { msg, .. } => Some(msg.clone()),
+        Issue::Error { problem, .. } => Some(problem.to_string()),
         Issue::Advisory { .. } => None,
     }) {
         s.show_toast(format!("Cannot move: {msg}"), ToastKind::Error);

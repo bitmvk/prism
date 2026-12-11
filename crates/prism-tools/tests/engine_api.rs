@@ -4,7 +4,8 @@ use prism_core::render::{Display, Encoded, Render};
 use prism_core::param_path;
 use common::*;
 use prism_core::edit::{SourceId, StackEntry};
-use prism_core::engine::{ExportFormat, Issue};
+use prism_core::Issue;
+use prism_core::engine::ExportFormat;
 use prism_core::io::{
     CatalogStore, EditStore, Mosaic, PathSource, SidecarStore, SourceImage, SourcePixels,
 };
@@ -372,7 +373,7 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
     let err = eng
         .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)).cancel_when(&|| true), Display)
         .unwrap_err();
-    assert!(matches!(err, prism_core::engine::EngineError::Abandoned), "{err}");
+    assert!(matches!(err, prism_core::EngineError::Abandoned), "{err}");
     let asked = AtomicU32::new(0);
     let fresh = || {
         asked.fetch_add(1, Ordering::SeqCst);
@@ -1163,7 +1164,13 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
     let err = eng
         .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .expect_err("the fallback's writer was skipped");
-    assert!(err.to_string().contains("falls back to `a`"), "{err}");
+    assert!(
+        matches!(
+            &err,
+            prism_core::EngineError::Tool { failure: prism_core::ToolFailure::FallbackSkipped { texture, .. }, .. } if texture == "a"
+        ),
+        "{err}"
+    );
 }
 
 #[test]
@@ -1322,4 +1329,18 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
         Some("custom".into()),
         "the index resolved against the migrated schema"
     );
+}
+
+#[test]
+fn a_render_stopping_at_an_instance_outside_the_stack_is_refused() {
+    use prism_core::render::{Stage, WorkingAt};
+    let eng = engine();
+    let rec = pattern_record(&eng, "stop-outside");
+    let mut other = rec.clone();
+    let elsewhere = push(&eng, &mut other, "builtin.grain", |_| {});
+    let full = Render::preview(RenderRequest::full(RenderScale::SOURCE));
+    match eng.render(&rec, &full, WorkingAt(Stage::After(elsewhere))) {
+        Err(prism_core::EngineError::UnknownInstance(id)) => assert_eq!(id, elsewhere),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
 }

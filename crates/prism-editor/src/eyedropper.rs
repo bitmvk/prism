@@ -234,7 +234,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
 }
 
 fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool) -> Result<[f32; 3], String> {
-    let err = |e: prism_core::engine::EngineError| e.to_string();
+    let err = |e: prism_core::EngineError| e.to_string();
     let frame = eng
         .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(err)?;

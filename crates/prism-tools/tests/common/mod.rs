@@ -268,7 +268,7 @@ fn pixel_at(px: &[[f32; 4]], size: prism_core::Size, origin: [u32; 2], long: f32
     px[(y * size.w + x) as usize]
 }
 
-pub fn probe_encoded(eng: &Engine, rec: &EditRecord, pos: prism_core::Pt) -> prism_core::engine::Result<[f32; 4]> {
+pub fn probe_encoded(eng: &Engine, rec: &EditRecord, pos: prism_core::Pt) -> prism_core::Result<[f32; 4]> {
     let long = eng.source_size(rec)?.long_edge() as f32;
     let px1 = 1.0 / long;
     let square = prism_core::Rect::new(pos, prism_core::Pt::new(pos.x + px1, pos.y + px1));
@@ -283,7 +283,7 @@ pub fn probe_working(
     rec: &EditRecord,
     at: Stage,
     pos: prism_core::Pt,
-) -> prism_core::engine::Result<[f32; 4]> {
+) -> prism_core::Result<[f32; 4]> {
     let long = eng.source_size(rec)?.long_edge() as f32;
     let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), prism_core::render::WorkingAt(at))?;
     Ok(pixel_at(&px.data, px.size, [0, 0], long, pos))

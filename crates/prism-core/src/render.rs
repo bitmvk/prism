@@ -1,9 +1,10 @@
-use crate::edit::{EditRecord, InstanceId, index_holding_mask};
+use crate::edit::{EditRecord, InstanceId, index_holding, index_holding_mask};
 use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::cache::Hold;
 use crate::engine::{
-    EncodeTarget, Engine, EngineError, ReadView, RenderRequest, RenderStats, Result, Spaces, display_texture,
+    EncodeTarget, Engine, ReadView, RenderRequest, RenderStats, Spaces, display_texture,
 };
+use crate::error::{EngineError, Result};
 use crate::tool::ToolData;
 use crate::exec::{Exec, Region, Stop, Switches};
 use crate::geom::Size;
@@ -187,7 +188,7 @@ impl Target for Display {
     fn collect(self, run: Run) -> Result<wgpu::Texture> {
         let Run { eng, ex, rec, out } = run;
         if out.size().w == 0 || out.size().h == 0 {
-            return Err(EngineError::Other("render: empty output".into()));
+            return Err(EngineError::EmptyRegion);
         }
         let tex = display_texture(eng.gpu(), out.size());
         let view = tex.create_view(&Default::default());
@@ -365,6 +366,11 @@ impl Engine {
         let StopAt(stop) = into.stop();
         if let Some(id) = stop.and_then(Stop::mask)
             && index_holding_mask(&rec.stack, id).is_none()
+        {
+            return Err(EngineError::UnknownInstance(id));
+        }
+        if let Some(id) = stop.and_then(Stop::at)
+            && index_holding(&rec.stack, id).is_none()
         {
             return Err(EngineError::UnknownInstance(id));
         }

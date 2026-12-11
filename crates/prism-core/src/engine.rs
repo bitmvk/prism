@@ -11,7 +11,7 @@ use crate::exec::{
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
-    BufferRange, GpuContext, GpuCounts, GpuError, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
+    BufferRange, GpuContext, GpuCounts, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
     storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
@@ -35,44 +35,13 @@ use crate::wgsl::{
     ATLAS_WIDTH, LUT_SIZE, LUT_TEXELS, Resources, ShaderError,
 };
 use crate::util::ContentHash;
+use crate::error::{EngineError, Issue, Result};
+use crate::error::{Advice, CfaSize, Problem, ToolFailure};
 use crate::scale::{ReadScale, RenderScale};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-#[derive(Debug, thiserror::Error)]
-pub enum EngineError {
-    #[error(transparent)]
-    Io(#[from] IoError),
-    #[error(transparent)]
-    Record(#[from] crate::edit::RecordError),
-    #[error(transparent)]
-    Gpu(#[from] GpuError),
-    #[error("shader: {0}")]
-    Shader(#[from] ShaderError),
-    #[error("edit record is invalid:\n{}", .0.iter().map(|i| format!("  {i:?}")).collect::<Vec<_>>().join("\n"))]
-    Invalid(Vec<Issue>),
-    #[error("unknown source `{0}`; open it first")]
-    UnknownSource(String),
-    #[error("unknown tool `{0}`")]
-    UnknownTool(String),
-    #[error("unknown instance {0:?}")]
-    UnknownInstance(InstanceId),
-    #[error(transparent)]
-    Param(#[from] crate::params::ParamError),
-    #[error("{0}")]
-    Other(String),
-    #[error("render abandoned: no longer wanted")]
-    Abandoned,
-}
-
-pub type Result<T> = std::result::Result<T, EngineError>;
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Issue {
-    Error { at: Option<InstanceId>, msg: String },
-    Advisory { at: InstanceId, msg: String },
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderRequest {
@@ -644,12 +613,7 @@ impl Engine {
                 .into_iter()
                 .next()
                 .cloned()
-                .ok_or_else(|| {
-                    EngineError::Other(format!(
-                        "no demosaic tool supports the {}×{} CFA",
-                        cfa.width, cfa.height
-                    ))
-                })?;
+                .ok_or_else(|| EngineError::NoDemosaicFor(CfaSize::of(cfa)))?;
             let demosaic = rec.instance(&def);
             rec.raw = Some(RawBlock {
                 demosaic,
@@ -680,35 +644,27 @@ impl Engine {
     }
 
     pub fn set_demosaic(&self, rec: &mut EditRecord, tool: &ToolId) -> Result<()> {
-        let def = self
-            .registry
-            .tool(tool)
-            .cloned()
-            .ok_or_else(|| EngineError::Other(format!("unknown tool `{tool}`")))?;
+        let def = self.registry.tool(tool).ok_or_else(|| EngineError::UnknownTool(tool.clone()))?;
         let src = self.source(rec)?;
-        let SourcePixels::Mosaic(m) = &src.pixels else {
-            return Err(EngineError::Other("source is not a raw mosaic".into()));
-        };
-        match &def.kind {
-            ToolKind::Demosaic(d) if d.supports(&m.cfa) => {}
-            ToolKind::Demosaic(_) => {
-                return Err(EngineError::Other(format!(
-                    "`{tool}` does not support the {}×{} CFA",
-                    m.cfa.width, m.cfa.height
-                )));
-            }
-            _ => {
-                return Err(EngineError::Other(format!(
-                    "`{tool}` is not a demosaic tool"
-                )));
-            }
+        if !matches!(src.pixels, SourcePixels::Mosaic(_)) {
+            return Err(EngineError::NotRawSource);
         }
-        let inst = rec.instance(&def);
-        let raw = rec
-            .raw
-            .as_mut()
-            .ok_or_else(|| EngineError::Other("record has no raw block".into()))?;
+        let mut candidate = rec.clone();
+        let inst = candidate.instance(def);
+        let at = inst.id;
+        let Some(raw) = candidate.raw.as_mut() else {
+            return Err(EngineError::Invalid(vec![Issue::Error { at: None, problem: Problem::RawBlockMismatch }]));
+        };
         raw.demosaic = inst;
+        let unfit: Vec<Issue> = self
+            .validate_with(&self.resolve(&candidate), Some(&src))
+            .into_iter()
+            .filter(|i| matches!(i, Issue::Error { at: Some(id), .. } if *id == at))
+            .collect();
+        if !unfit.is_empty() {
+            return Err(EngineError::Invalid(unfit));
+        }
+        *rec = candidate;
         Ok(())
     }
 
@@ -767,7 +723,7 @@ impl Engine {
     fn validate_with(&self, res: &Resolved, src: Option<&SourceImage>) -> Vec<Issue> {
         let rec = res.record();
         let mut issues = Vec::new();
-        let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
+        let err = |at: Option<InstanceId>, problem: Problem| Issue::Error { at, problem };
         let cfa = src.and_then(|s| match &s.pixels {
             SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
             _ => None,
@@ -779,13 +735,14 @@ impl Engine {
             if role == Role::Demosaic
                 && let Some(why) = res.cannot_run(inst)
             {
-                let msg = match why {
-                    Skip::Missing => format!("unknown tool `{}`", inst.tool),
-                    Skip::Newer { saved, .. } => format!("saved with newer `{}` v{saved}", inst.tool),
-                    Skip::Unmigrated { .. } => format!("`{}` can't read this edit's settings", inst.tool),
+                let tool = inst.tool.clone();
+                let problem = match why {
+                    Skip::Missing => Problem::UnknownTool(tool),
+                    Skip::Newer { saved, .. } => Problem::SavedByNewerTool { tool, saved },
+                    Skip::Unmigrated { .. } => Problem::Unmigrated(tool),
                     Skip::GpuLost => unreachable!("a demosaic reruns after a GPU loss"),
                 };
-                issues.push(err(Some(inst.id()), msg));
+                issues.push(err(Some(inst.id()), problem));
             }
             if res.cannot_run(inst).is_some() {
                 return ControlFlow::Continue(());
@@ -793,52 +750,34 @@ impl Engine {
             let d = res.def(inst).expect("an instance that can run has a definition");
             for (k, v) in inst.params.iter() {
                 match d.params.iter().find(|p| p.key == k) {
-                    None => issues.push(err(Some(inst.id), format!("unknown param `{k}`"))),
-                    Some(p) if !p.kind.accepts(v) => issues.push(err(
-                        Some(inst.id),
-                        format!("param `{k}` has the wrong type"),
-                    )),
+                    None => issues.push(err(Some(inst.id), Problem::UnknownParam(k.to_string()))),
+                    Some(p) if !p.kind.accepts(v) => {
+                        issues.push(err(Some(inst.id), Problem::WrongParamType(k.to_string())))
+                    }
                     _ => {}
                 }
             }
+            let tool = || d.id.clone();
             match role {
                 Role::Demosaic => match (&d.kind, &cfa) {
-                    (ToolKind::Demosaic(dm), Some(cfa)) if !dm.supports(cfa) => issues.push(err(
-                        Some(inst.id),
-                        format!(
-                            "`{}` does not support the {}×{} CFA of this source",
-                            d.id, cfa.width, cfa.height
-                        ),
-                    )),
+                    (ToolKind::Demosaic(dm), Some(cfa)) if !dm.supports(cfa) => {
+                        let cfa = CfaSize::of(cfa);
+                        issues.push(err(Some(inst.id), Problem::CfaUnsupported { tool: tool(), cfa }))
+                    }
                     (ToolKind::Demosaic(_), _) => {}
-                    _ => issues.push(err(
-                        Some(inst.id),
-                        format!("`{}` is not a demosaic tool", d.id),
-                    )),
+                    _ => issues.push(err(Some(inst.id), Problem::NotDemosaic(tool()))),
                 },
                 Role::RawTool
                     if d.input != InputKind::Mosaic || matches!(d.kind, ToolKind::Demosaic(_)) =>
                 {
-                    issues.push(err(
-                        Some(inst.id),
-                        format!(
-                            "`{}` is not a Mosaic tool; it can't be in the raw block",
-                            d.id
-                        ),
-                    ))
+                    issues.push(err(Some(inst.id), Problem::NotRawTool(tool())))
                 }
                 Role::RawTool => {}
                 Role::MaskSource if d.output != ToolOutput::Mask || d.input == InputKind::Mask => {
-                    issues.push(err(
-                        Some(inst.id),
-                        format!("`{}` is not a mask source", d.id),
-                    ));
+                    issues.push(err(Some(inst.id), Problem::NotMaskSource(tool())));
                 }
                 Role::MaskModifier if d.input != InputKind::Mask => {
-                    issues.push(err(
-                        Some(inst.id),
-                        format!("`{}` is not a mask modifier", d.id),
-                    ));
+                    issues.push(err(Some(inst.id), Problem::NotMaskModifier(tool())));
                 }
                 Role::MaskSource | Role::MaskModifier => {}
                 Role::Tool => {
@@ -855,14 +794,13 @@ impl Engine {
             if !(1..=4).contains(&b.channels) || !fits || b.data.len() as u64 != len {
                 issues.push(err(
                     None,
-                    format!(
-                        "blob `{}` is malformed ({}×{}×{}, {} values)",
-                        r.0,
-                        b.width,
-                        b.height,
-                        b.channels,
-                        b.data.len()
-                    ),
+                    Problem::MalformedBlob {
+                        blob: r.0.clone(),
+                        width: b.width,
+                        height: b.height,
+                        channels: b.channels,
+                        values: b.data.len(),
+                    },
                 ));
             }
         }
@@ -870,10 +808,7 @@ impl Engine {
             .map(|s| matches!(s.pixels, SourcePixels::Mosaic(_)))
             .unwrap_or(false);
         if rec.raw.is_some() != mosaic && src.is_some() {
-            issues.push(err(
-                None,
-                "raw block present iff the source is a raw mosaic".into(),
-            ));
+            issues.push(err(None, Problem::RawBlockMismatch));
         }
         issues
     }
@@ -884,7 +819,7 @@ impl Engine {
             .unwrap()
             .get(&rec.source.id.0)
             .cloned()
-            .ok_or_else(|| EngineError::UnknownSource(rec.source.id.0.clone()))
+            .ok_or_else(|| EngineError::UnknownSource(rec.source.id.clone()))
     }
 
     fn binned_source(&self, full: &SourceImage) -> Option<Arc<SourceImage>> {
@@ -1318,10 +1253,7 @@ impl Engine {
         let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = res.def(target)?;
         let Some(bake) = def.callbacks.bake.clone() else {
-            return Err(EngineError::Other(format!(
-                "`{}` has no bake callback",
-                def.id
-            )));
+            return Err(EngineError::NoBake(def.id.clone()));
         };
         let stop = match rec.mask_holding(inst) {
             Some(ms) => Stop::Before(ms.id),
@@ -1369,7 +1301,10 @@ impl Engine {
             params: target.params.clone(),
             cancel,
         }))
-        .map_err(EngineError::Other)
+        .map_err(|why| EngineError::Tool {
+            tool: def.id.clone(),
+            failure: ToolFailure::Bake(why),
+        })
     }
 
     pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
@@ -1379,7 +1314,7 @@ impl Engine {
         let def = self
             .registry
             .tool(&crate::tool::ToolId::new(BITMAP_MASK))
-            .ok_or_else(|| EngineError::UnknownTool(BITMAP_MASK.into()))?
+            .ok_or_else(|| EngineError::UnknownTool(crate::tool::ToolId::new(BITMAP_MASK)))?
             .clone();
         let full = crate::render::Render::final_render(RenderRequest::full(RenderScale::SOURCE));
         let ((size, data), _) = self.render(rec, &full, crate::render::CoverageInItsFrame(stack))?;
@@ -1754,28 +1689,22 @@ pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
 }
 
 fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
-    let err = |msg| Issue::Error {
+    let err = |problem| Issue::Error {
         at: Some(inst.id),
-        msg,
+        problem,
     };
     let mut issues = Vec::new();
     if d.input == InputKind::Mosaic {
-        issues.push(err(format!(
-            "`{}` needs mosaic input; put it in the raw block",
-            d.id
-        )));
+        issues.push(err(Problem::NeedsMosaic(d.id.clone())));
+    }
+    if d.input == InputKind::Mask {
+        issues.push(err(Problem::MaskModifierInStack(d.id.clone())));
     }
     if d.output == ToolOutput::Mask {
-        issues.push(err(format!(
-            "`{}` is a mask tool; use it inside a mask",
-            d.id
-        )));
+        issues.push(err(Problem::MaskToolInStack(d.id.clone())));
     }
     if slot.group().is_some() && d.changes_frame() {
-        issues.push(err(format!(
-            "`{}` changes the frame; not allowed inside a mask",
-            d.id
-        )));
+        issues.push(err(Problem::ChangesFrameInMask(d.id.clone())));
     }
     if !res.runs(inst) {
         return issues;
@@ -1786,22 +1715,13 @@ fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) 
             .position(|e| matches!(e, StackEntry::Tool(i) if res.runs(i) && &i.tool == tool))
     };
     for a in &d.advisories {
-        let (other, before) = match a {
-            Advisory::Before(t) => (t, true),
-            Advisory::After(t) => (t, false),
+        let (tool, other) = (d.id.clone(), a.other().clone());
+        let advice = match (a, position_of(&other)) {
+            (Advisory::Before(_), Some(p)) if p < slot.index() => Advice::UsuallyBefore { tool, other },
+            (Advisory::After(_), Some(p)) if p > slot.index() => Advice::UsuallyAfter { tool, other },
+            _ => continue,
         };
-        let bad = match position_of(other) {
-            Some(p) if before => p < slot.index(),
-            Some(p) => p > slot.index(),
-            None => false,
-        };
-        if bad {
-            let rel = if before { "before" } else { "after" };
-            issues.push(Issue::Advisory {
-                at: inst.id,
-                msg: format!("`{}` usually goes {rel} `{other}`", d.id),
-            });
-        }
+        issues.push(Issue::Advisory { at: inst.id, advice });
     }
     issues
 }

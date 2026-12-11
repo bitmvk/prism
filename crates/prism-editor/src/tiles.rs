@@ -963,7 +963,7 @@ pub(crate) fn render_tile_batch_unless(
     let t0 = std::time::Instant::now();
     let (tex, _) = match eng.render(&job.rec, &crate::render::preview_with(req, job.live).cancel_when(stale), Display) {
         Ok(r) => r,
-        Err(prism_core::engine::EngineError::Abandoned) => return Ok(None),
+        Err(prism_core::EngineError::Abandoned) => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
     let elapsed_ms = t0.elapsed().as_millis() as u64;

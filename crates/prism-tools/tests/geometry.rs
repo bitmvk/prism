@@ -772,7 +772,7 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
         let tiled = eng_tiled.render(&build(&eng_tiled), &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded);
         let (tiled, st) = match tiled {
             Ok(t) => t,
-            Err(e) if vals[5] < 100.0 && e.to_string().contains("cannot tile") => {
+            Err(prism_core::EngineError::TooLargeToTile(_)) if vals[5] < 100.0 => {
                 horizon += 1;
                 continue;
             }
@@ -1015,7 +1015,7 @@ fn a_nan_crop_rect_through_set_param_is_rejected() {
     assert!(
         matches!(
             err,
-            prism_core::engine::EngineError::Param(prism_core::ParamError::NotFinite { .. })
+            prism_core::EngineError::Param(prism_core::ParamError::NotFinite { .. })
         ),
         "{err:?}"
     );

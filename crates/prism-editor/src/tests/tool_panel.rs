@@ -3200,7 +3200,7 @@ fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_ope
     assert_eq!(rt.state.find_instance(id).unwrap().params.at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
     let (eng, rec) = (rt.state.engine.as_ref().unwrap(), rt.state.rec.as_ref().unwrap());
     assert!(
-        eng.validate(rec).iter().any(|issue| matches!(issue, prism_core::engine::Issue::Error { at: Some(at), .. } if *at == id)),
+        eng.validate(rec).iter().any(|issue| matches!(issue, prism_core::Issue::Error { at: Some(at), .. } if *at == id)),
         "validation reports the key the schema lacks"
     );
     assert!(aspect_grid_shown(&rt, id), "the picker still draws the options it knows");

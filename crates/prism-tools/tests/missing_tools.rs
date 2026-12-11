@@ -6,7 +6,7 @@ use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::{Skip, Skipped};
 use prism_core::tool::ToolId;
-use prism_core::{Combine, Issue, RenderRequest};
+use prism_core::{Combine, Issue, Problem, RenderRequest};
 
 fn records(eng: &prism_core::Engine) -> (EditRecord, EditRecord) {
     let mut plain = pattern_record(eng, "missing");
@@ -76,7 +76,7 @@ fn a_missing_demosaic_is_still_an_error() {
     let skipped: Vec<Skipped> = eng.skipped(&rec);
     assert!(skipped.is_empty());
     assert!(eng.validate(&rec).iter().any(
-        |i| matches!(i, Issue::Error { msg, .. } if msg.contains("unknown tool `ann.demosaic`"))
+        |i| matches!(i, Issue::Error { problem: Problem::UnknownTool(t), .. } if t.0 == "ann.demosaic")
     ));
 }
 

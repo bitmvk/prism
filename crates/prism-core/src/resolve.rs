@@ -118,11 +118,11 @@ impl<'r> Resolved<'r> {
         self.rec
     }
 
-    pub(crate) fn def(&self, inst: &Instance) -> crate::engine::Result<&Arc<ToolDef>> {
+    pub(crate) fn def(&self, inst: &Instance) -> crate::error::Result<&Arc<ToolDef>> {
         self.tool(inst.id())
             .def
             .as_ref()
-            .ok_or_else(|| crate::engine::EngineError::UnknownTool(inst.tool.0.clone()))
+            .ok_or_else(|| crate::error::EngineError::UnknownTool(inst.tool.clone()))
     }
 
     pub(crate) fn runs(&self, inst: &Instance) -> bool {
@@ -148,7 +148,7 @@ impl<'r> Resolved<'r> {
         entries.iter().all(|e| self.entry_noop(e))
     }
 
-    pub(crate) fn changes_geometry(&self, inst: &Instance) -> crate::engine::Result<bool> {
+    pub(crate) fn changes_geometry(&self, inst: &Instance) -> crate::error::Result<bool> {
         Ok(!self.noop(inst) && self.def(inst)?.is_geometry())
     }
 

@@ -4,6 +4,7 @@ pub mod color;
 mod dng;
 pub mod edit;
 pub mod engine;
+pub mod error;
 mod exec;
 pub mod export;
 pub mod geom;
@@ -36,12 +37,11 @@ pub use edit::{
 #[cfg(feature = "test-util")]
 pub use engine::DebugStats;
 pub use export::{
-    ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, ExportSpace, SharpenAmount, SharpenMedium,
+    Codec, ExportError, ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, ExportSpace, SharpenAmount, SharpenMedium,
     Sharpening,
 };
-pub use engine::{
-    Engine, ExportFormat, Issue, OutputMap, RenderRequest, RenderStats,
-};
+pub use engine::{Engine, ExportFormat, OutputMap, RenderRequest, RenderStats};
+pub use error::{Advice, CfaSize, EngineError, Issue, Problem, Result, TileBound, ToolFailure, TooLargeToTile};
 pub use exec::Region;
 pub use scale::RenderScale;
 pub use resolve::{Skip, Skipped};

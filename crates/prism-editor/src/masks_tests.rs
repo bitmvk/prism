@@ -412,7 +412,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
     assert!(
         eng.validate(rec)
             .iter()
-            .all(|i| !matches!(i, prism_core::engine::Issue::Error { .. }))
+            .all(|i| !matches!(i, prism_core::Issue::Error { .. }))
     );
 }
 

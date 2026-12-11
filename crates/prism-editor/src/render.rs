@@ -1277,7 +1277,7 @@ pub(crate) fn render_preview_with(
     let t0 = std::time::Instant::now();
     let (tex, stats) = match eng.render(rec, &preview_with(req, live).cancel_when(stale), Display) {
         Ok(r) => r,
-        Err(prism_core::engine::EngineError::Abandoned) => {
+        Err(prism_core::EngineError::Abandoned) => {
             return Ok(PreviewOut::skip(generation, quality));
         }
         Err(e) => return Err(e.to_string()),

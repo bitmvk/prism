@@ -4,7 +4,8 @@ use prism_core::edit::{
     EditRecord, InstanceId, MaskStack, Node, RawBlock, Role, Slot, SourceId, SourceRef,
     StackEntry, index_of_entry, take_entry, walk_entries,
 };
-use prism_core::engine::{Issue, RenderRequest};
+use prism_core::Issue;
+use prism_core::engine::RenderRequest;
 use prism_core::geom::{Pt, Rect};
 use prism_core::io::{EditStore, IoError, MemorySource, SourcePixels};
 use prism_core::params::{
