@@ -147,11 +147,15 @@ fn every_tool_declaring_identity_at_defaults_has_a_changed_value_to_run_with() {
 #[test]
 fn every_tool_declaring_identity_at_defaults_leaves_the_pixels_at_its_defaults() {
     let eng = engine();
-    let base = render(&eng, &pattern_record(&eng, "identity-base"));
+    let running_every_tool = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE)
+        .running_identity_tools();
+    let render_running = |rec: &prism_core::EditRecord| eng.render(rec, &running_every_tool, Encoded).unwrap_or_else(|e| panic!("{e}"));
+    let (base, base_stats) = render_running(&pattern_record(&eng, "identity-base"));
     for tool in &tools_that_declare_identity_at_defaults() {
         let mut rec = pattern_record(&eng, "identity-base");
         push(&eng, &mut rec, tool, |_| {});
-        let out = render(&eng, &rec);
+        let (out, stats) = render_running(&rec);
+        assert!(stats.dispatches > base_stats.dispatches, "{tool} ran its shader ({stats:?} vs {base_stats:?})");
         assert_eq!(out.data, base.data, "{tool} at defaults changed the output");
     }
 }

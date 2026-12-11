@@ -1,4 +1,5 @@
 use super::*;
+use crate::render::IdentityTools;
 
 fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
     let err = |problem| Issue::Error {
@@ -40,26 +41,41 @@ fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) 
 
 impl Engine {
     pub(crate) fn resolve<'r>(&self, rec: &'r EditRecord) -> Resolved<'r> {
-        self.resolve_skipping(rec, &HashSet::new())
+        self.resolve_skipping(rec, &HashSet::new(), IdentityTools::Skipped)
     }
 
-    fn resolve_skipping<'r>(&self, rec: &'r EditRecord, hook_failed_this_render: &HashSet<InstanceId>) -> Resolved<'r> {
+    fn resolve_skipping<'r>(
+        &self,
+        rec: &'r EditRecord,
+        hook_failed_this_render: &HashSet<InstanceId>,
+        identity_tools: IdentityTools,
+    ) -> Resolved<'r> {
         let gpu_lost = self.gpu_skips_of(&rec.source.id);
-        Resolved::new(rec, &self.skip_rule(&gpu_lost, hook_failed_this_render))
+        let rule = SkipRule { identity_tools, ..self.skip_rule(&gpu_lost, hook_failed_this_render) };
+        Resolved::new(rec, &rule)
     }
 
     fn skip_rule<'e>(&'e self, gpu_lost: &'e HashSet<InstanceId>, hook_failed_this_render: &'e HashSet<InstanceId>) -> SkipRule<'e> {
-        SkipRule { registry: &self.registry, gpu_lost, hook_failed_this_render }
+        SkipRule { registry: &self.registry, gpu_lost, hook_failed_this_render, identity_tools: IdentityTools::Skipped }
     }
 
     pub(crate) fn without_tools_whose_hooks_fail<T>(
         &self,
         rec: &EditRecord,
+        attempt: impl FnMut(&Resolved) -> Result<T>,
+    ) -> Result<T> {
+        self.without_tools_whose_hooks_fail_skipping(rec, IdentityTools::Skipped, attempt)
+    }
+
+    pub(crate) fn without_tools_whose_hooks_fail_skipping<T>(
+        &self,
+        rec: &EditRecord,
+        identity_tools: IdentityTools,
         mut attempt: impl FnMut(&Resolved) -> Result<T>,
     ) -> Result<T> {
         let mut failed = HashSet::new();
         loop {
-            let res = self.resolve_skipping(rec, &failed);
+            let res = self.resolve_skipping(rec, &failed, identity_tools);
             match attempt(&res) {
                 Err(EngineError::InstanceFailed { at, tool, failure }) if !failed.contains(&at) => {
                     self.caches.tool_failures.remember((rec.source.id.clone(), at), tool, failure);

@@ -120,6 +120,14 @@ pub struct Render<'a> {
     pub(crate) view: RenderRequest,
     pub(crate) purpose: Purpose,
     pub(crate) cancel: Option<Cancel<'a>>,
+    pub(crate) identity_tools: IdentityTools,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum IdentityTools {
+    Skipped,
+    #[cfg(feature = "test-util")]
+    Run,
 }
 
 impl<'a> Render<'a> {
@@ -144,11 +152,18 @@ impl<'a> Render<'a> {
             view,
             purpose,
             cancel: None,
+            identity_tools: IdentityTools::Skipped,
         }
     }
 
     pub fn cancel_when(mut self, stale: Cancel<'a>) -> Self {
         self.cancel = Some(stale);
+        self
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn running_identity_tools(mut self) -> Self {
+        self.identity_tools = IdentityTools::Run;
         self
     }
 }
@@ -480,7 +495,7 @@ impl Engine {
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
         let ctx = RenderCtx::new(self, render.purpose.turn_class(), render.cancel);
-        self.without_tools_whose_hooks_fail(rec, |res| {
+        self.without_tools_whose_hooks_fail_skipping(rec, render.identity_tools, |res| {
             ctx.run(res, src.clone(), view, stop, Switches::of(render.purpose), |ex| {
                 let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
                 let output = into.collect(Run {

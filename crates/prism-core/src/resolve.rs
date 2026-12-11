@@ -1,5 +1,6 @@
 use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry};
 use crate::registry::Registry;
+use crate::render::IdentityTools;
 use crate::tool::{HookFailure, ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,7 @@ pub(crate) struct SkipRule<'e> {
     pub registry: &'e Registry,
     pub gpu_lost: &'e HashSet<InstanceId>,
     pub hook_failed_this_render: &'e HashSet<InstanceId>,
+    pub identity_tools: IdentityTools,
 }
 
 impl SkipRule<'_> {
@@ -95,8 +97,8 @@ impl<'r> Resolved<'r> {
                 let cannot_run = rule.cannot_run(inst, role);
                 let hook_failed = rule.hook_failed_this_render.contains(&inst.id());
                 let enabled = cannot_run.is_none() && !hook_failed && (inst.enabled || role == Role::Demosaic);
-                let identity = match (&def, enabled) {
-                    (Some(d), true) => inst.is_identity(d),
+                let identity = match (&def, enabled, rule.identity_tools) {
+                    (Some(d), true, IdentityTools::Skipped) => inst.is_identity(d),
                     _ => Ok(false),
                 };
                 let (runs, noop, identity_failed) = match identity {
@@ -350,7 +352,7 @@ mod tests {
 
     fn resolved_keys(rec: &EditRecord, gpu_lost: &HashSet<InstanceId>) -> u64 {
         let registry = registry();
-        let rule = SkipRule { registry: &registry, gpu_lost, hook_failed_this_render: &HashSet::new() };
+        let rule = SkipRule { registry: &registry, gpu_lost, hook_failed_this_render: &HashSet::new(), identity_tools: IdentityTools::Skipped };
         Resolved::new(rec, &rule).stack_key()
     }
 
@@ -388,7 +390,7 @@ mod tests {
         ]);
         let registry = registry();
         let no_skips = HashSet::new();
-        let rule = SkipRule { registry: &registry, gpu_lost: &no_skips, hook_failed_this_render: &no_skips };
+        let rule = SkipRule { registry: &registry, gpu_lost: &no_skips, hook_failed_this_render: &no_skips, identity_tools: IdentityTools::Skipped };
         let resolved = Resolved::new(&rec, &rule);
         let before = |id| resolved.key_rendered_before(InstanceId(id));
         let entry = |at: &StackEntry| resolved.entry_key(at);
