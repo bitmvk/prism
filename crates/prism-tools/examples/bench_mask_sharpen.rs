@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Coverage, Encoded, Render};
 use prism_core::param_path;
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
@@ -103,7 +104,7 @@ fn main() {
 
     let long = w.max(h) as f32;
     let fit = (1600.0 / long).min(1.0);
-    let fit_req = |edge: f32| RenderRequest::full((edge / long).min(1.0)).develop_at(fit);
+    let fit_req = |edge: f32| RenderRequest::full(RenderScale::new((edge / long).min(1.0))).develop_at(RenderScale::new(fit));
     let time = |what: &str, rec: &EditRecord, req: RenderRequest| {
         let t = Instant::now();
         let (prism_core::render::Pixels { size, .. }, st) = eng.render(rec, &Render::preview(req), Encoded).unwrap();
@@ -187,12 +188,9 @@ fn main() {
 
     let px = 1024.0 / long;
     let roi = Rect::new(Pt::new(0.4, 0.3), Pt::new(0.4 + px, 0.3 + px));
-    let zoom = RenderRequest {
-        roi: Some(roi),
-        scale: 1.0,
-        proxy_scale: Some(fit),
-        binned: false,
-    };
+    let zoom = RenderRequest::full(RenderScale::SOURCE)
+        .develop_at(RenderScale::new(fit))
+        .region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap());
     time("zoom 1:1 batch (sharpen 40)", &rec, zoom);
     set_amount(&mut rec, 150.0);
     time("zoom 1:1 batch (sharpen 150)", &rec, zoom);
@@ -201,6 +199,6 @@ fn main() {
     time(
         "full-res render (export-like)",
         &rec,
-        RenderRequest::full(1.0),
+        RenderRequest::full(RenderScale::SOURCE),
     );
 }

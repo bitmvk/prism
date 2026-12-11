@@ -36,7 +36,7 @@ fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
 fn probe(rt: &Rt, at: Stage, pos: Pt) -> [f32; 3] {
     let s = &rt.state;
     let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
-    let whole = Render::preview(RenderRequest::full(1.0));
+    let whole = Render::preview(RenderRequest::full(RenderScale::SOURCE));
     let (px, _) = eng.render(rec, &whole, WorkingAt(at)).unwrap();
     let long = eng.source_size(rec).unwrap().long_edge() as f32;
     let x = ((pos.x * long) as u32).min(px.size.w - 1);

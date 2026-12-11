@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::param_path;
 use super::*;
 
@@ -308,7 +309,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     uncropped.find_mut(id).unwrap().params =
         rt.state.builtin_geometry(id).unwrap().uncropped(&rt.state.find_instance(id).unwrap().params).unwrap();
     let want_frame = eng
-        .render_size(&uncropped, RenderRequest::full(1.0))
+        .render_size(&uncropped, RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert_eq!(
         rt.state.frame_px,
@@ -638,7 +639,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "bottom-right y moved inward without collapsing: {r1:?}"
     );
     let out1 = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         out1.w < 320 && out1.h < 200 && out1.w > 60 && out1.h > 40,
@@ -681,7 +682,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "1:1 aspect lock kept dragged crop square: {r2:?}"
     );
     let out2 = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         (out2.w as i32 - out2.h as i32).abs() <= 1 && out2.w < 200,
@@ -720,7 +721,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "handle mapped in post-rotate pre_crop_frame: {r3:?}"
     );
     let out3 = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         out3.w < 200 && out3.h < 320,
@@ -818,7 +819,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     settle(&mut rt, "crop view render", idle);
     let eng = rt.state.engine.clone().unwrap();
     let cropped = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert_eq!(
         (cropped.w, cropped.h),

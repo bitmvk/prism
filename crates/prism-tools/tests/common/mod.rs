@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{
     EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, SourceId, StackEntry,
@@ -164,7 +165,7 @@ pub fn layer(source: Instance, combine: prism_core::Combine) -> MaskLayer {
 }
 
 pub fn render(eng: &Engine, rec: &EditRecord) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
-    eng.render(rec, &Render::preview(RenderRequest::full(1.0)), Encoded)
+    eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
         .0
 }
@@ -270,10 +271,8 @@ fn pixel_at(px: &[[f32; 4]], size: prism_core::Size, origin: [u32; 2], long: f32
 pub fn probe_encoded(eng: &Engine, rec: &EditRecord, pos: prism_core::Pt) -> prism_core::engine::Result<[f32; 4]> {
     let long = eng.source_size(rec)?.long_edge() as f32;
     let px1 = 1.0 / long;
-    let one_pixel = RenderRequest {
-        roi: Some(prism_core::Rect::new(pos, prism_core::Pt::new(pos.x + px1, pos.y + px1))),
-        ..RenderRequest::full(1.0)
-    };
+    let square = prism_core::Rect::new(pos, prism_core::Pt::new(pos.x + px1, pos.y + px1));
+    let one_pixel = RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(rec, square, RenderScale::SOURCE)?);
     let (px, _) = eng.render(rec, &Render::preview(one_pixel), Encoded)?;
     let origin = [(pos.x * long).round() as u32, (pos.y * long).round() as u32];
     Ok(pixel_at(&px.data, px.size, origin, long, pos))
@@ -286,7 +285,7 @@ pub fn probe_working(
     pos: prism_core::Pt,
 ) -> prism_core::engine::Result<[f32; 4]> {
     let long = eng.source_size(rec)?.long_edge() as f32;
-    let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(1.0)), prism_core::render::WorkingAt(at))?;
+    let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), prism_core::render::WorkingAt(at))?;
     Ok(pixel_at(&px.data, px.size, [0, 0], long, pos))
 }
 

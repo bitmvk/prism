@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::param_path;
 use prism_core::render::{Display, Render};
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
@@ -107,7 +108,7 @@ fn main() {
 
     let render = |rec: &EditRecord, what: &str| {
         let t = Instant::now();
-        let (_, stats) = eng.render(rec, &Render::preview(RenderRequest::full(1.0)), Display).unwrap();
+        let (_, stats) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Display).unwrap();
         println!(
             "{what:<28} {:>9.1} ms  ({} dispatches)",
             t.elapsed().as_secs_f64() * 1e3,

@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use common::*;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::gpu::GpuCounts;
@@ -76,7 +77,7 @@ fn studio_record(eng: &Engine, name: &str) -> (EditRecord, InstanceId) {
 }
 
 fn preview(eng: &Engine, rec: &EditRecord) {
-    eng.render(rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
 }
 
 fn counts(eng: &Engine) -> GpuCounts {

@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render, Rgb8};
 use common::*;
 use prism_core::edit::{EditRecord, SourceId};
@@ -250,13 +251,13 @@ fn tone_presence_stages_match_their_known_math() {
         let id = push(&eng, &mut flat, "builtin.presence", |_| {});
         set_path(&eng, &mut flat, id, "presence.clarity", 70.0);
         let before = eng
-            .render(&flat, &Render::preview(RenderRequest::full(1.0)), Encoded)
+            .render(&flat, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
             .unwrap()
             .0;
         let mut untouched = flat.clone();
         untouched.stack.clear();
         let plain = eng
-            .render(&untouched, &Render::preview(RenderRequest::full(1.0)), Encoded)
+            .render(&untouched, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
             .unwrap()
             .0;
         let d = max_diff(&before, &plain);
@@ -393,7 +394,7 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     ] {
         pair.set(&eng, &mut rec, k, v);
     }
-    let fit = RenderRequest::full(0.5);
+    let fit = RenderRequest::full(RenderScale::new(0.5));
 
     eng.set_proxy_enabled(false);
     let (direct, _) = eng.render(&rec, &Render::preview(fit), Encoded).unwrap();
@@ -416,10 +417,7 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     let (full, _) = eng.render(&rec, &Render::preview(fit), Encoded).unwrap();
     let roi = Rect::new(Pt::new(0.25, 0.25), Pt::new(0.75, 0.75));
     let (part, _) = eng
-        .render(&rec, &Render::preview(RenderRequest {
-                roi: Some(roi),
-                ..fit
-            }), Encoded)
+        .render(&rec, &Render::preview(fit.region(eng.region_of(&rec, roi, fit.scale).unwrap())), Encoded)
         .unwrap();
     let (ox, oy) = (
         (0.25f32 * 512.0 * 0.5).round() as u32,
@@ -439,17 +437,17 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
 
     eng.set_proxy_enabled(true);
     eng.clear_caches();
-    let (cached_full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (cached_full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     eng.set_proxy_enabled(false);
     eng.clear_caches();
-    let (direct_full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (direct_full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(
         cached_full.data, direct_full.data,
         "full-scale render changed its airlight because a proxy was cached"
     );
 
     eng.set_proxy_enabled(true);
-    let ((size, rgb8), _) = eng.render(&rec, &Render::final_render(RenderRequest::full(1.0)), Rgb8).unwrap();
+    let ((size, rgb8), _) = eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Rgb8).unwrap();
     assert_eq!(size, cached_full.size);
     for (i, b) in rgb8.iter().enumerate() {
         let want = cached_full.data[i / 3][i % 3].clamp(0.0, 1.0) * 255.0;
@@ -476,7 +474,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (_, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (_, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(
         stats.pixel_units, 1,
         "White Balance + Tone + pixel-only Presence + Vignette must fuse into 1 pixel unit: {stats:?}"
@@ -486,7 +484,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     let id = push(&eng, &mut tex_only, "builtin.presence", |_| {});
     set_path(&eng, &mut tex_only, id, "presence.texture", 40.0);
     let (_, s_tex) = eng
-        .render(&tex_only, &Render::preview(RenderRequest::full(1.0)), Encoded)
+        .render(&tex_only, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .unwrap();
 
     let mut all_fx = rich_scene(&eng, "tp-all-fx", 96, 64);
@@ -495,7 +493,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     set_path(&eng, &mut all_fx, id, "presence.clarity", 40.0);
     set_path(&eng, &mut all_fx, id, "presence.dehaze", 40.0);
     let (_, s_all) = eng
-        .render(&all_fx, &Render::preview(RenderRequest::full(1.0)), Encoded)
+        .render(&all_fx, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .unwrap();
 
     assert_eq!(
@@ -550,7 +548,7 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
                 for &(k, v) in *edits {
                     pair.set(&eng, &mut rec, k, v);
                 }
-                eng.render(&rec, &Render::preview(RenderRequest::full(scale)), Encoded).unwrap()
+                eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale))), Encoded).unwrap()
             };
             let (whole, s1) = run(None);
             assert_eq!(s1.tiles, 1, "{label} scale {scale}: expected 1 whole tile");
@@ -575,13 +573,10 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
     let mut rec = rich_scene(&eng, "dehaze-roi", TW, TH);
     let id = push(&eng, &mut rec, "builtin.presence", |_| {});
     set_path(&eng, &mut rec, id, "presence.dehaze", 60.0);
-    let (full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (full, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     let roi = Rect::new(Pt::new(0.25, 0.15), Pt::new(0.75, 0.55));
     let (part, _) = eng
-        .render(&rec, &Render::preview(RenderRequest {
-                roi: Some(roi),
-                ..RenderRequest::full(1.0)
-            }), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap())), Encoded)
         .unwrap();
     let (ox, oy) = (
         (0.25 * TW as f32).round() as u32,

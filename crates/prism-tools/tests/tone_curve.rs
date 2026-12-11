@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::*;
@@ -220,12 +221,12 @@ fn all_curves_compose_and_tiled_equals_untiled() {
 
     eng.set_max_tile(64);
     let whole = make("tc-all-whole");
-    let (a, s1) = eng.render(&whole, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (a, s1) = eng.render(&whole, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(s1.tiles, 1);
 
     eng.set_max_tile(32);
     let tiled = make("tc-all-tiled");
-    let (b, s2) = eng.render(&tiled, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (b, s2) = eng.render(&tiled, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert!(s2.tiles > 1, "{s2:?}");
     let d = max_diff(&a, &b);
     assert!(d < 1e-6, "tiled differs by {d}");

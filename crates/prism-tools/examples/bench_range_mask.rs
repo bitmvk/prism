@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Coverage, Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -183,10 +184,10 @@ fn main() {
     let above = add_tool(&eng, &mut rec, "builtin.tone");
     set_exposure(&mut rec, above, 0.3);
 
-    let full = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
+    let full = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let scale = (long / full.long_edge().max(1) as f32).min(1.0);
     let analysis = (2048.0f32 / full.long_edge().max(1) as f32).min(1.0);
-    let preview = RenderRequest::full(scale).develop_at(scale);
+    let preview = RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(scale));
     eprintln!(
         "full {w}×{h}, preview {}×{}, analysis {}×{}",
         (w as f32 * scale) as u32,
@@ -238,7 +239,7 @@ fn main() {
     stats("after below");
 
     let zoom_scale = (zoom_long / full.long_edge().max(1) as f32).min(1.0);
-    let zoom = RenderRequest::full(zoom_scale).develop_at(zoom_scale);
+    let zoom = RenderRequest::full(RenderScale::new(zoom_scale)).develop_at(RenderScale::new(zoom_scale));
     timed("zoomed preview, cold (develop + guided)", || {
         eng.render(&rec, &Render::preview(zoom), Encoded).unwrap()
     });
@@ -265,12 +266,12 @@ fn main() {
 
     if export {
         timed("full-res mask export (cold tiles)", || {
-            eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Coverage(ms_id))
+            eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
                 .unwrap()
         });
         stats("after export");
         timed("full-res mask export (cached)", || {
-            eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Coverage(ms_id))
+            eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
                 .unwrap()
         });
         stats("after second export");
@@ -290,7 +291,7 @@ fn main() {
         }];
         eng.clear_caches();
         timed("full-res mask export, radial baseline (cold)", || {
-            eng.render(&plain, &Render::preview(RenderRequest::full(1.0)), Coverage(ms_id))
+            eng.render(&plain, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
                 .unwrap()
         });
         stats("after baseline");

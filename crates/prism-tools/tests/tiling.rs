@@ -1,4 +1,5 @@
 mod common;
+use prism_core::{Region, RenderScale};
 use prism_core::render::{Display, Encoded, Render};
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
@@ -146,7 +147,7 @@ fn tiled_renders_equal_untiled_renders() {
         rec
     };
     for (scale, tiles) in [(1.0, [336, 320]), (0.5, [384, 352])] {
-        let req = RenderRequest::full(scale);
+        let req = RenderRequest::full(RenderScale::new(scale));
         let (whole, s1) = render_with(None, build, req);
         assert_eq!(s1.tiles, 1);
         for tile in tiles {
@@ -171,21 +172,12 @@ fn tiled_roi_and_screen_path_match() {
         busy_stack(eng, &mut rec);
         rec
     };
-    let (whole, _) = render_with(None, build, RenderRequest::full(1.0));
-    let roi = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.45));
-    let (part, s) = render_with(
-        Some(320),
-        build,
-        RenderRequest {
-            roi: Some(roi),
-            ..RenderRequest::full(1.0)
-        },
-    );
+    let (whole, _) = render_with(None, build, RenderRequest::full(RenderScale::SOURCE));
+    let at = |fraction_of_width: f32| (fraction_of_width * TW as f32).round() as u32;
+    let (ox, oy) = (at(0.2), at(0.1));
+    let region = Region::new(ox as i32, oy as i32, at(0.5) as i32, at(0.35) as i32);
+    let (part, s) = render_with(Some(320), build, RenderRequest::full(RenderScale::SOURCE).region(region));
     assert!(s.tiles > 1);
-    let (ox, oy) = (
-        (0.2f32 * TW as f32).round() as u32,
-        (0.1f32 * TW as f32).round() as u32,
-    );
     for y in 0..part.size.h {
         for x in 0..part.size.w {
             let (a, b) = (px(&part, x, y), px(&whole, ox + x, oy + y));
@@ -196,7 +188,7 @@ fn tiled_roi_and_screen_path_match() {
     let eng = engine();
     eng.set_max_tile(320);
     let rec = build(&eng);
-    let (tex, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Display).unwrap();
+    let (tex, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Display).unwrap();
     assert!(stats.tiles > 1);
     let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
     let codes = (DRIVER_TOL * 255.0).ceil() as u8;
@@ -221,8 +213,8 @@ fn raw_tiles_equal_untiled_for_every_demosaic() {
             busy_stack(eng, &mut rec);
             rec
         };
-        let (whole, _) = render_with(None, build, RenderRequest::full(1.0));
-        let (tiled, s) = render_with(Some(256), build, RenderRequest::full(1.0));
+        let (whole, _) = render_with(None, build, RenderRequest::full(RenderScale::SOURCE));
+        let (tiled, s) = render_with(Some(256), build, RenderRequest::full(RenderScale::SOURCE));
         assert!(s.tiles > 1);
         assert_same(&whole, &tiled, tool);
     }
@@ -359,7 +351,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         );
     }
     eng.set_max_tile(96);
-    let tiled = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let tiled = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert!(tiled.1.tiles > 1);
     assert_same(&out, &tiled.0, "user demosaic tiled");
 }
@@ -470,7 +462,7 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
         let mut rec = textured(&eng, "busy-partial");
         busy_stack(&eng, &mut rec);
         let (px, stats) = eng
-            .render(&rec, &Render::final_render(RenderRequest::full(1.0)), WorkingAt(at(&rec)))
+            .render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), WorkingAt(at(&rec)))
             .unwrap_or_else(|e| panic!("max tile {max_tile:?}: {e}"));
         (px, stats)
     };

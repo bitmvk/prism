@@ -1,5 +1,6 @@
 mod common;
 
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::{engine, push, reopen};
@@ -91,7 +92,7 @@ fn render_at(eng: &Engine, rec: &EditRecord, req: RenderRequest) -> Pixels {
 }
 
 fn render(eng: &Engine, rec: &EditRecord) -> Pixels {
-    render_at(eng, rec, RenderRequest::full(1.0))
+    render_at(eng, rec, RenderRequest::full(RenderScale::SOURCE))
 }
 
 fn max_error(p: &Pixels, border: u32, want: impl Fn(f32, f32, usize) -> f32) -> f32 {
@@ -186,7 +187,7 @@ fn tiles_and_the_preview_proxy_match_the_whole_frame() {
         diff(&whole, &tiled)
     );
 
-    let req = RenderRequest::full(0.5).develop_at(0.5);
+    let req = RenderRequest::full(RenderScale::new(0.5)).develop_at(RenderScale::new(0.5));
     eng.set_proxy_enabled(false);
     let direct = render_at(&eng, &rec, req);
     eng.set_proxy_enabled(true);
@@ -326,7 +327,7 @@ fn strong_warps_and_chromatic_aberration_alone_tile_like_the_whole_frame() {
 #[test]
 fn a_preview_proxy_developed_in_tiles_matches_one_developed_whole() {
     let pin = warp([0.5, 0.5], |_, r| 1.0 + 0.8 * r * r);
-    let req = RenderRequest::full(0.5).develop_at(0.5);
+    let req = RenderRequest::full(RenderScale::new(0.5)).develop_at(RenderScale::new(0.5));
     let whole = {
         let eng = engine();
         let rec = with_tool(
@@ -395,7 +396,7 @@ fn downscaled_warps_average_the_stretched_footprint() {
         |_| {},
     );
     let full = render(&eng, &rec);
-    let quarter = render_at(&eng, &rec, RenderRequest::full(0.25).develop_at(0.25));
+    let quarter = render_at(&eng, &rec, RenderRequest::full(RenderScale::new(0.25)).develop_at(RenderScale::new(0.25)));
     let (qw, qh) = (quarter.size.w, quarter.size.h);
     let (mut se, mut n) = (0.0f64, 0usize);
     for y in 0..qh {
@@ -439,7 +440,7 @@ fn vignetting_off_skips_the_tools_pixel_pass() {
         let rec = with_tool(&eng, record(&eng, "warp-skip", Some(barrel())), |p| {
             p.set("vignetting", vignetting);
         });
-        eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap()
     };
     let (on_px, on) = stats(true);
     let (off_px, off) = stats(false);

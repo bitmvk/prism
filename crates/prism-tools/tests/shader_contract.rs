@@ -1,5 +1,6 @@
 mod common;
 
+use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
 use common::*;
 use prism_core::edit::{Combine, EditRecord, InstanceId, SourceId, StackEntry};
@@ -193,7 +194,7 @@ fn stress(on: bool) -> (prism_core::render::Pixels<prism_core::render::EncodedIn
     let ms_id: InstanceId = ms.id();
     let img = render(&eng, &rec);
     let ((_, mask), _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(1.0)), Coverage(ms_id))
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
         .unwrap();
     (img, mask)
 }

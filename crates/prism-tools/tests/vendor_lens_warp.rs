@@ -1,5 +1,6 @@
 mod common;
 
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{RawBlock, StackEntry};
 use prism_core::io::{LensWarp, PathSource, SourceImage};
@@ -121,7 +122,7 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         );
         let scale = 480.0 / img.size.long_edge() as f32;
         let (px, _) = eng
-            .render(&with(true, true), &Render::preview(RenderRequest::full(scale)), Encoded)
+            .render(&with(true, true), &Render::preview(RenderRequest::full(RenderScale::new(scale))), Encoded)
             .unwrap();
         assert!(
             px.data.iter().all(|p| p.iter().all(|v| v.is_finite())),
@@ -341,7 +342,7 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
             inst.params.set("chromatic_aberration", on);
             r.raw.as_mut().unwrap().tools.push(inst);
             let scale = 2400.0 / img.size.long_edge() as f32;
-            let (px, _) = eng.render(&r, &Render::preview(RenderRequest::full(scale)), Encoded).unwrap();
+            let (px, _) = eng.render(&r, &Render::preview(RenderRequest::full(RenderScale::new(scale))), Encoded).unwrap();
             Rgb {
                 w: px.size.w as usize,
                 h: px.size.h as usize,

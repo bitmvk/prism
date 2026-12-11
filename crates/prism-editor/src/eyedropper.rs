@@ -8,6 +8,7 @@ use prism_core::Engine;
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId};
 use prism_core::engine::RenderRequest;
+use prism_core::RenderScale;
 use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamValue, RangeVal};
 use prism_core::tool::ToolId;
@@ -235,20 +236,20 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
 fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool) -> Result<[f32; 3], String> {
     let err = |e: prism_core::engine::EngineError| e.to_string();
     let frame = eng
-        .render_size(rec, RenderRequest::full(1.0))
+        .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(err)?;
     let long = eng.source_size(rec).map_err(err)?.long_edge().max(1) as f32;
-    let scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
-    let side = PICK_SQUARE_SIDE_PREVIEW_PX / (long * scale);
+    let scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
+    let side = PICK_SQUARE_SIDE_PREVIEW_PX / (long * scale.get());
     let corner = |p: f32, len: u32| {
         let max = (len as f32 / long - side).max(0.0);
         (p - side * 0.5).clamp(0.0, max)
     };
     let min = Pt::new(corner(pos.x, frame.w), corner(pos.y, frame.h));
-    let mut req = RenderRequest {
-        roi: Some(Rect::new(min, Pt::new(min.x + side, min.y + side))),
-        ..RenderRequest::full(scale).develop_at(scale)
-    };
+    let square = Rect::new(min, Pt::new(min.x + side, min.y + side));
+    let mut req = RenderRequest::full(scale)
+        .develop_at(scale)
+        .region(eng.region_of(rec, square, scale).map_err(err)?);
     if binned {
         req = req.binned();
     }

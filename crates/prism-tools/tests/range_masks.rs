@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use prism_core::render::{Coverage, Encoded, Render, Rgb8};
 use prism_core::param_path;
 use common::*;
@@ -11,12 +12,7 @@ const W: u32 = 2560;
 const H: u32 = 1920;
 const EDGE: u32 = 1000;
 const U8_STEP: f32 = 0.5 / 255.0 + 1e-4;
-const FULL: RenderRequest = RenderRequest {
-    roi: None,
-    scale: 1.0,
-    proxy_scale: None,
-    binned: false,
-};
+const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
 
 fn record_with(
     eng: &Engine,
@@ -152,7 +148,7 @@ fn preview_and_export_select_the_same_regions() {
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
 
-    let (pw, ph, preview) = mask(&eng, &rec, id, RenderRequest::full(0.5));
+    let (pw, ph, preview) = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(0.5)));
     let (ew, eh, export) = mask(&eng, &rec, id, FULL);
     assert_eq!((ew, eh), (W, H));
     assert_eq!((pw, ph), (W / 2, H / 2));
@@ -195,7 +191,7 @@ fn export_edges_are_sharper_than_bilinear_upsampling() {
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
 
-    let (aw, ah, analysis) = mask(&eng, &rec, id, RenderRequest::full(analysis_scale()));
+    let (aw, ah, analysis) = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(analysis_scale())));
     let (_, _, export) = mask(&eng, &rec, id, FULL);
     let plain = bilinear(&analysis, aw, ah, W, H);
     let partial = |m: &[f32]| m.iter().filter(|v| **v > 0.02 && **v < 0.98).count();
@@ -258,7 +254,7 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     });
 
     let render = |rec: &EditRecord| {
-        eng.render(rec, &Render::preview(RenderRequest::full(0.5)), Encoded).unwrap();
+        eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded).unwrap();
         let d = eng.debug_stats();
         (d.range_inputs, d.range_masks)
     };
@@ -300,7 +296,7 @@ fn agreement(
     rec: &EditRecord,
     id: InstanceId,
 ) -> (f64, usize, u32, u32, Vec<f32>, Vec<f32>) {
-    let (pw, ph, preview) = mask(eng, rec, id, RenderRequest::full(0.5));
+    let (pw, ph, preview) = mask(eng, rec, id, RenderRequest::full(RenderScale::new(0.5)));
     let (ew, _eh, export) = mask(eng, rec, id, FULL);
     let mut err = 0.0f64;
     let mut flips = 0;
@@ -392,7 +388,7 @@ fn flat_all_none_and_nan_guides_are_finite() {
         let l = range_layer(&eng, &mut rec, lo, hi);
         let id = push_range(&eng, &mut rec, vec![l]);
         for scale in [0.5, 1.0] {
-            let (_, _, m) = mask(&eng, &rec, id, RenderRequest::full(scale));
+            let (_, _, m) = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(scale)));
             assert!(
                 m.iter().all(|v| (v - want).abs() < 2e-3),
                 "lo {lo}: {}",
@@ -412,7 +408,7 @@ fn flat_all_none_and_nan_guides_are_finite() {
     let l = range_layer(&eng, &mut rec, 0.0, 0.6);
     let id = push_range(&eng, &mut rec, vec![l]);
     for scale in [0.5, 1.0] {
-        let (_, _, m) = mask(&eng, &rec, id, RenderRequest::full(scale));
+        let (_, _, m) = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(scale)));
         assert!(m.iter().all(|v| v.is_finite()), "NaN mask at scale {scale}");
     }
 }
@@ -488,7 +484,7 @@ fn editing_below_invalidates_the_analysis_and_changes_the_mask() {
     let below = push(&eng, &mut rec, "builtin.tone", |_| {});
     let l = range_layer(&eng, &mut rec, 0.6, 0.75);
     let id = push_range(&eng, &mut rec, vec![l]);
-    let before = mask(&eng, &rec, id, RenderRequest::full(0.5)).2;
+    let before = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(0.5))).2;
     assert!(before.iter().any(|v| *v > 0.9), "bright side selected");
     assert_eq!(eng.debug_stats().range_inputs, 1);
 
@@ -498,7 +494,7 @@ fn editing_below_invalidates_the_analysis_and_changes_the_mask() {
         "exposure",
         1.0f32,
     );
-    let after = mask(&eng, &rec, id, RenderRequest::full(0.5)).2;
+    let after = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(0.5))).2;
     assert_eq!(eng.debug_stats().range_inputs, 2, "analysis rebuilt");
     assert!(eng.debug_stats().range_masks >= 2, "mask re-evaluated");
     let d = before
@@ -537,7 +533,7 @@ fn binned_preview_and_export_select_the_same_regions() {
         .unwrap();
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
-    let (w, h, preview) = mask(&eng, &rec, id, RenderRequest::full(1.0).binned());
+    let (w, h, preview) = mask(&eng, &rec, id, RenderRequest::full(RenderScale::SOURCE).binned());
     let (ew, eh, export) = mask(&eng, &rec, id, FULL);
     assert_eq!((w, h), (ew, eh), "binned render keeps full output size");
     let mean = preview
@@ -588,7 +584,7 @@ fn within_one_render_nothing_is_built_twice_however_small_the_budget() {
     let bitmaps = vec![bitmap_layer(&eng, &mut rec, 3), bitmap_layer(&eng, &mut rec, 7)];
     push_range(&eng, &mut rec, bitmaps);
     let (_, stats) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(0.5)), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded)
         .unwrap();
     assert!(stats.tiles > 1, "the render spans several tiles: {stats:?}");
     let d = eng.debug_stats();
@@ -619,7 +615,7 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
     let above = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
-    let preview = Render::preview(RenderRequest::full(0.5));
+    let preview = Render::preview(RenderRequest::full(RenderScale::new(0.5)));
     eng.render(&rec, &preview, Encoded).unwrap();
     let before = eng.debug_stats();
     assert_eq!((before.range_inputs, before.range_masks), (1, 3));

@@ -245,8 +245,8 @@ pub fn scene_photo(s: &mut State) {
         s.zoom.zoom_at(z, [185.0, 340.0], aspect, s.frame_px);
         let pyramid = tiles::Pyramid::new(s.frame_px);
         let level = pyramid.target_level(s.zoom.displayed_width_px(aspect));
-        let scale = pyramid.level_scale(level);
-        let proxy_scale = pyramid.proxy_scale_for(level);
+        let scale = prism_core::RenderScale::new(pyramid.level_scale(level));
+        let develop = prism_core::RenderScale::new(pyramid.proxy_scale_for(level));
         let visible_uv = s.zoom.visible_uv(aspect);
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
         let rec = Arc::new(s.preview_record().unwrap());
@@ -264,7 +264,7 @@ pub fn scene_photo(s: &mut State) {
             ty0,
             ty1,
             scale,
-            proxy_scale,
+            develop,
             binned: false,
             rec,
             open_gen,

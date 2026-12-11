@@ -35,6 +35,7 @@ use crate::wgsl::{
     ATLAS_WIDTH, LUT_SIZE, LUT_TEXELS, Resources, ShaderError,
 };
 use crate::util::ContentHash;
+use crate::scale::{ReadScale, RenderScale};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -75,24 +76,29 @@ pub enum Issue {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderRequest {
-    pub roi: Option<Rect>,
-    pub scale: f32,
-    pub proxy_scale: Option<f32>,
+    pub region: Option<Region>,
+    pub scale: RenderScale,
+    pub develop: Option<RenderScale>,
     pub binned: bool,
 }
 
 impl RenderRequest {
-    pub fn full(scale: f32) -> Self {
+    pub const fn full(scale: RenderScale) -> Self {
         Self {
-            roi: None,
+            region: None,
             scale,
-            proxy_scale: None,
+            develop: None,
             binned: false,
         }
     }
 
-    pub fn develop_at(mut self, proxy_scale: f32) -> Self {
-        self.proxy_scale = Some(proxy_scale);
+    pub fn region(mut self, region: Region) -> Self {
+        self.region = Some(region);
+        self
+    }
+
+    pub fn develop_at(mut self, develop: RenderScale) -> Self {
+        self.develop = Some(develop);
         self
     }
 
@@ -101,8 +107,31 @@ impl RenderRequest {
         self
     }
 
-    pub(crate) fn develop_scale(&self) -> f32 {
-        self.proxy_scale.map_or(self.scale, |p| p.max(self.scale))
+    pub(crate) fn reading(self, opened: Size, read: Size) -> ReadView {
+        let read_scale = |s: RenderScale| if opened == read { s.reading_opened() } else { s.reading(opened, read) };
+        let scale = read_scale(self.scale);
+        ReadView {
+            region: self.region,
+            scale,
+            develop: self.develop.map_or(scale, |d| read_scale(d).max(scale)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ReadView {
+    pub(crate) region: Option<Region>,
+    pub(crate) scale: ReadScale,
+    pub(crate) develop: ReadScale,
+}
+
+impl ReadView {
+    pub(crate) fn whole(scale: ReadScale) -> Self {
+        Self {
+            region: None,
+            scale,
+            develop: scale,
+        }
     }
 }
 
@@ -227,7 +256,7 @@ struct ProbeWalk<'w, 'r> {
     src: &'w SourceImage,
     layout: &'w Layout,
     only: Option<InstanceId>,
-    probe_scale: f32,
+    probe_scale: ReadScale,
     found: Vec<ProbeSite<'r>>,
 }
 
@@ -320,7 +349,7 @@ pub(crate) fn probe_sites<'r>(
 }
 
 impl RenderCtx<'_> {
-    pub(crate) fn layout(&self, res: &Resolved, src: &SourceImage, scale: f32) -> Result<Arc<Layout>> {
+    pub(crate) fn layout(&self, res: &Resolved, src: &SourceImage, scale: ReadScale) -> Result<Arc<Layout>> {
         self.layout_at(res, src, LayoutAt { scale, raw_tools: res.raw_tool_count() })
     }
 
@@ -346,19 +375,19 @@ impl RenderCtx<'_> {
         &'r self,
         res: &'r Resolved<'r>,
         src: Arc<SourceImage>,
-        req: RenderRequest,
+        view: ReadView,
         stop: Option<Stop>,
         switches: Switches,
     ) -> Result<Exec<'r>> {
-        let pass = Pass::new(self, res, src, req, stop, switches)?;
+        let pass = Pass::new(self, res, src, view, stop, switches)?;
         let mut ex = Exec::new(self, res, pass);
         ex.plan_probes()?;
         Ok(ex)
     }
 }
 
-pub(crate) fn probe_scale_for(src: &SourceImage) -> f32 {
-    (PROBE_LONG_EDGE / src.size.long_edge().max(1) as f32).min(1.0)
+pub(crate) fn probe_scale_for(src: &SourceImage) -> ReadScale {
+    ReadScale::fitting(PROBE_LONG_EDGE, src.size)
 }
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
 
@@ -871,20 +900,15 @@ impl Engine {
     pub(crate) fn resolve_render_source(
         &self,
         rec: &EditRecord,
-        mut req: RenderRequest,
-    ) -> Result<(Arc<SourceImage>, RenderRequest)> {
-        let full = self.source(rec)?;
-        if !req.binned {
-            return Ok((full, req));
-        }
-        let Some(binned) = self.binned_source(&full) else {
-            req.binned = false;
-            return Ok((full, req));
+        req: RenderRequest,
+    ) -> Result<(Arc<SourceImage>, ReadView)> {
+        let opened = self.source(rec)?;
+        let read = match req.binned {
+            true => self.binned_source(&opened).unwrap_or_else(|| opened.clone()),
+            false => opened.clone(),
         };
-        let ratio = full.size.long_edge() as f32 / binned.size.long_edge().max(1) as f32;
-        req.scale *= ratio;
-        req.proxy_scale = req.proxy_scale.map(|p| p * ratio);
-        Ok((binned, req))
+        let view = req.reading(opened.size, read.size);
+        Ok((read, view))
     }
 
     pub(crate) fn check_valid_src(&self, res: &Resolved, src: Option<&SourceImage>) -> Result<()> {
@@ -1091,29 +1115,27 @@ impl Engine {
         self.pipelines.set_loop_budget(on);
     }
 
-    pub(crate) fn out_region(frame: Frame, long: f32, req: RenderRequest) -> Region {
-        match req.roi {
+    pub(crate) fn out_region(frame: Frame, long: f32, view: ReadView) -> Region {
+        match view.region {
             None => {
-                let px = frame.px(long, req.scale);
+                let px = frame.px(long, view.scale);
                 Region::new(0, 0, px.w as i32, px.h as i32)
             }
-            Some(r) => {
-                let px = Frame {
-                    pt: [r.width(), r.height()],
-                }
-                .px(long, req.scale);
-                let o = [r.min.x, r.min.y].map(|v| (v * long * req.scale).round() as i32);
-                Region::new(o[0], o[1], px.w as i32, px.h as i32)
-            }
+            Some(region) => region,
         }
+    }
+
+    pub fn region_of(&self, rec: &EditRecord, view: Rect, scale: RenderScale) -> Result<Region> {
+        let long = self.source(rec)?.size.long_edge() as f32;
+        Ok(Region::covering(view, long, scale.reading_opened()))
     }
 
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
         let res = self.resolve(rec);
-        let (src, req) = self.resolve_render_source(rec, req)?;
-        let layout = RenderCtx::final_render(self).layout(&res, &src, req.scale)?;
+        let (src, view) = self.resolve_render_source(rec, req)?;
+        let layout = RenderCtx::final_render(self).layout(&res, &src, view.scale)?;
         let long = src.size.long_edge() as f32;
-        Ok(Self::out_region(layout.final_frame, long, req).size())
+        Ok(Self::out_region(layout.final_frame, long, view).size())
     }
 
     pub fn source_size(&self, rec: &EditRecord) -> Result<Size> {
@@ -1204,29 +1226,30 @@ impl Engine {
     ) -> Result<ExportImage> {
         let res = self.resolve(rec);
         let ctx = RenderCtx::final_render(self);
-        let size_at = |scale: f32| -> Result<Size> {
-            let layout = ctx.layout(&res, &src, scale)?;
+        let size_at = |scale: RenderScale| -> Result<Size> {
+            let view = ReadView::whole(scale.reading_opened());
+            let layout = ctx.layout(&res, &src, view.scale)?;
             let long = src.size.long_edge() as f32;
-            Ok(Self::out_region(layout.final_frame, long, RenderRequest::full(scale)).size())
+            Ok(Self::out_region(layout.final_frame, long, view).size())
         };
         let scale = match size {
             ExportSize::LongEdge(target) if target > 0 => {
-                let full = size_at(1.0)?.long_edge();
+                let full = size_at(RenderScale::SOURCE)?.long_edge();
                 let mut s = 1.0;
                 if target < full {
                     s = target as f32 / full as f32;
                     const MAX_SCALE_CORRECTIONS: usize = 4;
                     for _ in 0..MAX_SCALE_CORRECTIONS {
-                        let got = size_at(s)?.long_edge();
+                        let got = size_at(RenderScale::new(s))?.long_edge();
                         if got == target {
                             break;
                         }
                         s *= (target as f32 + 0.25) / got as f32;
                     }
                 }
-                s
+                RenderScale::new(s)
             }
-            _ => 1.0,
+            _ => RenderScale::SOURCE,
         };
         let export = Render::export(RenderRequest::full(scale));
         let (size, pixels) = match depth {
@@ -1277,11 +1300,11 @@ impl Engine {
             None => Stop::Before(inst),
         };
         let src = self.source(rec)?;
-        let whole_source_at_scale_1 = RenderCtx::final_render(self)
-            .layout(&res, &src, 1.0)?
-            .ctx(def, source_frame(src.size), 1.0);
+        let whole_source_at_source_scale = RenderCtx::final_render(self)
+            .layout(&res, &src, ReadScale::SOURCE)?
+            .ctx(def, source_frame(src.size), ReadScale::SOURCE);
         let want = (def.callbacks.bake_size.as_ref())
-            .map(|f| f(&target.params, &whole_source_at_scale_1).max(1));
+            .map(|f| f(&target.params, &whole_source_at_source_scale).max(1));
         let long = src.size.long_edge() as f32;
         drop(src);
         const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
@@ -1289,20 +1312,21 @@ impl Engine {
         let (stopped, ctx) = loop {
             let src = self.source(rec)?;
             let render = RenderCtx::final_render(self);
-            let mut ex = render.executor(&res, src, RenderRequest::full(scale), Some(stop), Switches::of(Purpose::Final))?;
+            let view = ReadView::whole(RenderScale::new(scale).reading_opened());
+            let mut ex = render.executor(&res, src, view, Some(stop), Switches::of(Purpose::Final))?;
             let stopped = ex.read_whole()?;
             let got = stopped.size.long_edge() as f32;
             match want {
                 Some(w) if scale < 1.0 && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 => {
                     let next = (scale * w as f32 / got).min(1.0);
                     if next <= scale {
-                        let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, scale);
+                        let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, view.scale);
                         break (stopped, ctx);
                     }
                     scale = next;
                 }
                 _ => {
-                    let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, scale);
+                    let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, view.scale);
                     break (stopped, ctx);
                 }
             }
@@ -1330,7 +1354,7 @@ impl Engine {
             .tool(&crate::tool::ToolId::new(BITMAP_MASK))
             .ok_or_else(|| EngineError::UnknownTool(BITMAP_MASK.into()))?
             .clone();
-        let full = crate::render::Render::final_render(RenderRequest::full(1.0));
+        let full = crate::render::Render::final_render(RenderRequest::full(RenderScale::SOURCE));
         let ((size, data), _) = self.render(rec, &full, crate::render::CoverageInItsFrame(stack))?;
         rec.edit(|rec| {
             let r = rec.put_blob(Blob {
@@ -1366,7 +1390,7 @@ impl Engine {
             if let StackEntry::Tool(i) = e
                 && res.changes_geometry(i)?
             {
-                out.push((i, layout.ctx_of(res.def(i)?, i.id(), 1.0)));
+                out.push((i, layout.ctx_of(res.def(i)?, i.id(), ReadScale::SOURCE)));
             }
         }
         Ok(out)
@@ -1393,7 +1417,7 @@ impl Engine {
 
     fn source_layout(&self, res: &Resolved) -> Result<Arc<Layout>> {
         let src = self.source(res.record())?;
-        RenderCtx::final_render(self).layout(res, &src, 1.0)
+        RenderCtx::final_render(self).layout(res, &src, ReadScale::SOURCE)
     }
 
     pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
@@ -1406,7 +1430,7 @@ impl Engine {
         let layout = self.source_layout(&res)?;
         let after = Self::geometry_after(&res, &layout, inst)?;
         let mut out = Vec::new();
-        for h in hf(&i.params, &layout.ctx_of(def, inst, 1.0)) {
+        for h in hf(&i.params, &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
             let mut at = h.at;
             for (g, ctx) in &after {
                 at = Self::forward(&res, g, ctx, at)?;
@@ -1497,7 +1521,7 @@ impl Engine {
         let binned = self.caches.binned_source(&full.id.0);
         let ctx = RenderCtx::final_render(self);
         for src in [Some(full), binned].into_iter().flatten() {
-            let layout = ctx.layout(&res, &src, 1.0)?;
+            let layout = ctx.layout(&res, &src, ReadScale::SOURCE)?;
             let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
             if let Some(v) = sites.iter().find_map(|site| self.caches.get(&site.stat_key, &ctx.hold)) {
                 return Ok(Some(v));
@@ -1510,10 +1534,10 @@ impl Engine {
         let res = self.resolve(rec);
         let layout = self.source_layout(&res)?;
         if let Some(i) = rec.find(inst) {
-            return Ok(layout.ctx_of(res.def(i)?, inst, 1.0));
+            return Ok(layout.ctx_of(res.def(i)?, inst, ReadScale::SOURCE));
         }
         if rec.find_mask_stack(inst).is_some() {
-            return Ok(layout.mask_stack_ctx(inst, 1.0));
+            return Ok(layout.mask_stack_ctx(inst, ReadScale::SOURCE));
         }
         Err(EngineError::UnknownInstance(inst))
     }
@@ -1903,10 +1927,10 @@ mod tests {
         let switches = || Switches::of(Purpose::Preview { live: None });
         let (stale_proxy_ctx, stale_direct_ctx) = (preview(), preview());
         let mut stale_proxy = stale_proxy_ctx
-            .executor(&res, src.clone(), RenderRequest::full(0.5), None, switches())
+            .executor(&res, src.clone(), ReadView::whole(ReadScale::from_policy(0.5)), None, switches())
             .unwrap();
         let mut stale_direct = stale_direct_ctx
-            .executor(&res, src.clone(), RenderRequest::full(1.0), None, switches())
+            .executor(&res, src.clone(), ReadView::whole(ReadScale::from_policy(1.0)), None, switches())
             .unwrap();
         let g1 = stale_direct.pass.plan.layout.tool_data.generation();
         let reqs_g1 = stale_direct
@@ -1938,10 +1962,10 @@ mod tests {
         drop((stale_proxy_ctx, stale_direct_ctx));
         let (fresh_direct_ctx, fresh_proxy_ctx) = (preview(), preview());
         let fresh_direct = fresh_direct_ctx
-            .executor(&res, src.clone(), RenderRequest::full(1.0), None, switches())
+            .executor(&res, src.clone(), ReadView::whole(ReadScale::from_policy(1.0)), None, switches())
             .unwrap();
         let fresh_proxy = fresh_proxy_ctx
-            .executor(&res, src.clone(), RenderRequest::full(0.5), None, switches())
+            .executor(&res, src.clone(), ReadView::whole(ReadScale::from_policy(0.5)), None, switches())
             .unwrap();
         assert_ne!(
             base_key_g1,
@@ -1961,8 +1985,8 @@ mod tests {
         drop((fresh_direct, fresh_proxy));
         drop((fresh_direct_ctx, fresh_proxy_ctx));
 
-        let (out_direct, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(1.0)), crate::render::Encoded).unwrap();
-        let (out_proxy, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(0.5)), crate::render::Encoded).unwrap();
+        let (out_direct, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(1.0))), crate::render::Encoded).unwrap();
+        let (out_proxy, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(0.5))), crate::render::Encoded).unwrap();
         let probe = eng.frame_probe_value(&rec, inst_id).unwrap().unwrap();
         assert_eq!(probe.stat[0], 0.75, "a fresh render sees the new generation's probe");
         assert!(

@@ -195,7 +195,7 @@ cached!(DataKey => wgpu::Buffer, data_buffers, ByLaterStepsOfTheRender);
 pub(crate) struct ProxyEntry {
     pub(crate) key: Key<ProxyKey>,
     pub(crate) content_key: Key<ProxyContentKey>,
-    pub(crate) scale: f32,
+    pub(crate) scale: crate::scale::ReadScale,
     pub(crate) img: Img,
 }
 

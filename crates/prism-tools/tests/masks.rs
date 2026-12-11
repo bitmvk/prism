@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use prism_core::render::{Coverage, Encoded, Render, Rgb8};
 use prism_core::param_path;
 use common::*;
@@ -13,12 +14,7 @@ use prism_core::{
     RenderRequest, Size, ToolId,
 };
 
-const FULL: RenderRequest = RenderRequest {
-    roi: None,
-    scale: 1.0,
-    proxy_scale: None,
-    binned: false,
-};
+const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
 
 fn gray(eng: &Engine, name: &str, size: Size, v: f32) -> EditRecord {
     let mut rec = eng
@@ -132,7 +128,10 @@ fn render_mask_lies_where_the_render_shows_the_mask() {
             for t in tools {
                 push(&eng, &mut rec, "builtin.geometry", t);
             }
-            let req = RenderRequest { roi, scale, ..FULL };
+            let mut req = RenderRequest::full(RenderScale::new(scale));
+            if let Some(roi) = roi {
+                req = req.region(eng.region_of(&rec, roi, req.scale).unwrap());
+            }
             let what = format!("{name}, roi {}, scale {scale}", roi.is_some());
             for invert in [false, true] {
                 stack_mut(&mut rec, id).mask.invert = invert;
@@ -177,10 +176,7 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
     let roi = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.5));
     for req in [
         FULL,
-        RenderRequest {
-            roi: Some(roi),
-            ..FULL
-        },
+        FULL.region(eng.region_of(&rec, roi, FULL.scale).unwrap()),
     ] {
         let want = mask(&eng, &rec, id, req);
         assert!(want.iter().any(|v| *v > 0.5));
@@ -302,7 +298,7 @@ fn render_mask_reuses_the_render_and_runs_nothing_above_but_geometry() {
             _ => p.set("radius", 3.0f32),
         });
     }
-    for req in [RenderRequest::full(1.0), RenderRequest::full(0.5)] {
+    for req in [RenderRequest::full(RenderScale::SOURCE), RenderRequest::full(RenderScale::new(0.5))] {
         eng.render(&rec, &Render::preview(req), Encoded).unwrap();
         let (m, s) = mask_stats(&eng, &rec, id, req);
         assert_eq!(s.cache_hits, 1, "{s:?}");
@@ -642,13 +638,10 @@ fn incremental_brush_equals_a_full_rebuild() {
     assert!(s.dispatches <= 5, "{s:?}");
     rec.stack.remove(1);
 
-    let half = RenderRequest::full(0.5);
+    let half = RenderRequest::full(RenderScale::new(0.5));
     assert!(dabs(check(&rec, half, "scale")) >= 4);
     let roi = Rect::new(Pt::new(0.1, 0.1), Pt::new(0.4, 0.3));
-    let roi = RenderRequest {
-        roi: Some(roi),
-        ..FULL
-    };
+    let roi = FULL.region(eng.region_of(&rec, roi, FULL.scale).unwrap());
     check(&rec, roi, "roi");
     edited.push(wave(4, false));
     set_strokes(&mut rec, brush, &edited);
@@ -671,10 +664,7 @@ fn brush_dabs_outside_the_request_are_skipped() {
     let (mut rec, id, brush) = brush_record(&eng);
     set_strokes(&mut rec, brush, &[wave(0, false)]);
     let roi = Rect::new(Pt::new(0.4, 0.45), Pt::new(0.6, 0.5));
-    let req = RenderRequest {
-        roi: Some(roi),
-        ..FULL
-    };
+    let req = FULL.region(eng.region_of(&rec, roi, FULL.scale).unwrap());
     let (m, s) = mask_stats(&eng, &rec, id, req);
     assert!(s.dispatches <= 4, "only combine and finish; the crop's base and resample come on top: {s:?}");
     assert!(m.iter().all(|v| *v == 0.0));
@@ -744,7 +734,7 @@ fn feather_agrees_across_scales_at_any_radius() {
             let eng = engine();
             let (rec, id) = build(&eng, vertical);
             for scale in [1.0f32, 0.25] {
-                let m = mask(&eng, &rec, id, RenderRequest::full(scale));
+                let m = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(scale)));
                 let w = (size.w as f32 * scale) as usize;
                 for d in [-120, -40, 0, 40, 120] {
                     let along = ((640 + d) as f32 * scale) as usize;
@@ -776,7 +766,7 @@ fn feather_agrees_across_scales_at_any_radius() {
     });
     stack_mut(&mut rec, id).mask.modifiers.push(feather);
     let full = mask(&eng, &rec, id, FULL);
-    let small = mask(&eng, &rec, id, RenderRequest::full(0.25));
+    let small = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(0.25)));
     for (i, v) in small.iter().enumerate() {
         let (x, y) = (i % 400 * 4, i / 400 * 4);
         let sum: f32 = (0..16).map(|k| full[(y + k / 4) * 1600 + x + k % 4]).sum();

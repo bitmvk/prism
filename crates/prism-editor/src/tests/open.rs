@@ -191,7 +191,7 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
         "it never cleared or replaced the source"
     );
     let size = eng
-        .render_size(&current.rec, RenderRequest::full(1.0))
+        .render_size(&current.rec, RenderRequest::full(prism_core::RenderScale::SOURCE))
         .expect("the current photo's source is intact");
     assert_eq!((size.w, size.h), (320, 200));
 }

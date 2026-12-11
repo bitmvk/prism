@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use super::*;
@@ -627,7 +628,7 @@ fn wheel_hue_ramp_is_the_applied_tint() {
         ..Default::default()
     };
     let rendered = |rec: &EditRecord| {
-        let pixels = eng.render(rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap().0;
+        let pixels = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap().0;
         let [r, g, b, _] = pixels.data[0];
         oklab_of([r, g, b])
     };

@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::Primaries;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
@@ -190,7 +191,7 @@ fn main() {
         .map(|(_, id)| *id)
         .expect("exposure tool required");
 
-    let full = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
+    let full = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let scale = if long > 0.0 {
         (long / full.long_edge().max(1) as f32).min(1.0)
     } else {
@@ -214,11 +215,11 @@ fn main() {
         let iu = i as usize;
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
         rec.find_mut(exposure).unwrap().params.set("exposure", v);
-        let _full = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
+        let _full = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
         let up0 = eng.debug_stats().gpu.uploaded_bytes;
         let t = Instant::now();
         let (px, st) = eng
-            .render(&rec, &Render::preview(RenderRequest::full(scale)), Encoded)
+            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale))), Encoded)
             .unwrap_or_else(|e| panic!("render {i}: {e}"));
         let _rgba: Vec<u8> = px
             .data
@@ -264,7 +265,7 @@ fn main() {
     let d = eng.debug_stats();
     eprintln!("final state: {d:?}");
     let t = Instant::now();
-    let (_, st) = eng.render(&rec, &Render::preview(RenderRequest::full(scale)), Encoded).unwrap();
+    let (_, st) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale))), Encoded).unwrap();
     eprintln!(
         "unchanged re-render: {:.1}ms, hits {} dispatches {}",
         t.elapsed().as_secs_f64() * 1000.0,

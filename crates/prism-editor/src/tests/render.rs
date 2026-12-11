@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use super::*;
 
@@ -155,7 +156,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     });
     settle(&mut rt, "final straighten", idle);
     let expected = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(1.0))
+        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap()
         .long_edge()
         .min(PREVIEW_LONG_EDGE as u32);
@@ -327,8 +328,8 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
                 ty,
             },
             frame_px: (w, h),
-            scale: pyramid.level_scale(level),
-            proxy_scale: pyramid.proxy_scale_for(level),
+            scale: RenderScale::new(pyramid.level_scale(level)),
+            develop: RenderScale::new(pyramid.proxy_scale_for(level)),
             px_rect,
             uv,
             rec: rec_arc.clone(),
@@ -359,12 +360,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     for scale in [0.75f32, 0.85, 0.95] {
         let t = Instant::now();
         let _ = eng
-            .render(&rec, &Render::preview(RenderRequest {
-                    roi: Some(roi),
-                    scale,
-                    proxy_scale: Some(scale),
-                    binned: false,
-                }), Encoded)
+            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(scale)).region(eng.region_of(&rec, roi, RenderScale::new(scale)).unwrap())), Encoded)
             .unwrap();
         rebuild_times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
@@ -933,7 +929,6 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
                             "adjacent vertical tiles share exact f32 V edge"
                         );
                     }
-                    assert!(p.tile_roi(lvl, tx, ty, long).is_some());
                     cur_x = x0 + w;
                     prev_u1 = Some(uv[2]);
                 }
@@ -1032,7 +1027,6 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
     }
 
     let pyramid = tiles::Pyramid::new((w, h));
-    let long = w.max(h) as f32;
     let rec_arc = Arc::new(rec.clone());
 
     for level in [0u8, pyramid.max_level] {
@@ -1051,8 +1045,8 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                 ty: y,
             },
             frame_px: (w, h),
-            scale,
-            proxy_scale,
+            scale: RenderScale::new(scale),
+            develop: RenderScale::new(proxy_scale),
             px_rect: pyramid.tile_px_rect(level, x, y).unwrap(),
             uv: pyramid.tile_uv(level, x, y).unwrap(),
             rec: rec_arc.clone(),
@@ -1075,18 +1069,10 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let (a_px, b_px, c_px) = (rgba(&tile_a), rgba(&tile_b), rgba(&tile_c));
 
         let render_union = |ux0: u32, uy0: u32, uw: u32, uh: u32| -> Vec<u8> {
-            let inv = 1.0 / (long * scale);
-            let roi = Rect::new(
-                Pt::new(ux0 as f32 * inv, uy0 as f32 * inv),
-                Pt::new((ux0 + uw) as f32 * inv, (uy0 + uh) as f32 * inv),
-            );
+            let region = prism_core::Region::new(ux0 as i32, uy0 as i32, uw as i32, uh as i32);
+            let req = RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(proxy_scale)).region(region);
             let (out, _) = eng
-                .render(&rec, &Render::preview(RenderRequest {
-                        roi: Some(roi),
-                        scale,
-                        proxy_scale: Some(proxy_scale),
-                        binned: false,
-                    }), Encoded)
+                .render(&rec, &Render::preview(req), Encoded)
                 .unwrap();
             assert_eq!((out.size.w, out.size.h), (uw, uh));
             out.data.iter().flatten().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
@@ -1477,8 +1463,8 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
                         ty,
                     },
                     frame_px: (w, h),
-                    scale,
-                    proxy_scale,
+                    scale: RenderScale::new(scale),
+                    develop: RenderScale::new(proxy_scale),
                     px_rect,
                     uv,
                     rec: rec_arc.clone(),
@@ -1507,8 +1493,8 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             tx1,
             ty0,
             ty1,
-            scale,
-            proxy_scale,
+            scale: RenderScale::new(scale),
+            develop: RenderScale::new(proxy_scale),
             binned: false,
             rec: rec_arc.clone(),
             open_gen: 0,

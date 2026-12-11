@@ -2,7 +2,8 @@ use crate::edit::{BlobContent, EditRecord, Instance, InstanceId, Node, StackEntr
 use crate::engine::Result;
 use crate::exec::{Frame, sees_captured_frame, source_frame};
 use crate::geom::Size;
-use crate::io::{GainMap, LensInfo, LensWarp, SourceImage, scale_for_full_res_source_px};
+use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
+use crate::scale::ReadScale;
 use crate::params::BlobRef;
 use crate::resolve::Resolved;
 use crate::tool::{Blob, Ctx, ToolData, ToolDef};
@@ -34,13 +35,13 @@ struct SourceView {
 
 #[derive(Clone, Copy)]
 pub(crate) struct LayoutAt {
-    pub scale: f32,
+    pub scale: ReadScale,
     pub raw_tools: usize,
 }
 
 pub(crate) struct Layout {
     key: Key<LayoutKey>,
-    pub scale: f32,
+    pub scale: ReadScale,
     pub frames: HashMap<InstanceId, Frame>,
     pub frames_out: HashMap<InstanceId, Frame>,
     pub final_frame: Frame,
@@ -51,7 +52,7 @@ pub(crate) struct Layout {
 
 impl Layout {
     pub(crate) fn key_for(res: &Resolved, src: &SourceImage, at: LayoutAt, tool_data: &ToolData) -> Key<LayoutKey> {
-        DevelopInputs::of(src, res, tool_data.generation()).key((res.stack_key(), at.scale.to_bits(), at.raw_tools))
+        DevelopInputs::of(src, res, tool_data.generation()).key((res.stack_key(), at.scale.bits(), at.raw_tools))
     }
 
     pub(crate) fn build(res: &Resolved, src: &SourceImage, at: LayoutAt, tool_data: ToolData) -> Result<Self> {
@@ -118,22 +119,22 @@ impl Layout {
             .expect("a layout places every instance and mask stack of the record it was built for")
     }
 
-    pub(crate) fn ctx(&self, def: &ToolDef, frame: Frame, scale: f32) -> Ctx {
+    pub(crate) fn ctx(&self, def: &ToolDef, frame: Frame, scale: ReadScale) -> Ctx {
         self.ctx_seeing_lens_warp(!sees_captured_frame(def), frame, scale)
     }
 
-    pub(crate) fn ctx_of(&self, def: &ToolDef, id: InstanceId, scale: f32) -> Ctx {
+    pub(crate) fn ctx_of(&self, def: &ToolDef, id: InstanceId, scale: ReadScale) -> Ctx {
         self.ctx(def, self.frame_of(id), scale)
     }
 
-    pub(crate) fn mask_stack_ctx(&self, id: InstanceId, scale: f32) -> Ctx {
+    pub(crate) fn mask_stack_ctx(&self, id: InstanceId, scale: ReadScale) -> Ctx {
         self.ctx_seeing_lens_warp(true, self.frame_of(id), scale)
     }
 
-    fn ctx_seeing_lens_warp(&self, sees_lens_warp: bool, frame: Frame, scale: f32) -> Ctx {
+    fn ctx_seeing_lens_warp(&self, sees_lens_warp: bool, frame: Frame, scale: ReadScale) -> Ctx {
         let at_source_frame = frame == source_frame(self.source.size);
         Ctx {
-            scale: scale_for_full_res_source_px(scale, self.source.bin_factor),
+            scale: scale.per_full_res_source_px(self.source.bin_factor),
             source_size: self.source.size,
             frame: frame.rect(),
             lens: self.source.lens.clone(),
@@ -184,7 +185,7 @@ impl Uniforms {
             res: Resources::default(),
             on_gpu: OnceLock::new(),
         };
-        const RAW_TOOLS_RUN_AT_SOURCE_SCALE: f32 = 1.0;
+        const RAW_TOOLS_RUN_AT_SOURCE_SCALE: ReadScale = ReadScale::SOURCE;
         if let Some(raw) = &rec.raw {
             for t in raw.tools.iter().chain([&raw.demosaic]) {
                 out.add(res, layout, &lookup, t, RAW_TOOLS_RUN_AT_SOURCE_SCALE)?;
@@ -200,13 +201,13 @@ impl Uniforms {
         failed.map_or(Ok(out), Err)
     }
 
-    fn add(&mut self, res: &Resolved, layout: &Layout, lookup: &Lookup, inst: &Instance, scale: f32) -> Result<()> {
+    fn add(&mut self, res: &Resolved, layout: &Layout, lookup: &Lookup, inst: &Instance, scale: ReadScale) -> Result<()> {
         if res.noop(inst) {
             return Ok(());
         }
         let def = res.def(inst)?;
         let mut cx = SerializeCtx {
-            scale: scale_for_full_res_source_px(scale, layout.source.bin_factor),
+            scale: scale.per_full_res_source_px(layout.source.bin_factor),
             res: &mut self.res,
             blobs: lookup,
         };

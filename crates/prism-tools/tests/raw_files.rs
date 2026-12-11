@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::*;
@@ -35,7 +36,7 @@ fn decodes_and_renders_real_raw_files() {
             "{path:?} should be a Bayer mosaic"
         );
         assert!(rec.raw.is_some());
-        let (px, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(0.125)), Encoded).unwrap();
+        let (px, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.125))), Encoded).unwrap();
         let n = px.data.len() as f32;
         let mean: Vec<f32> = (0..3)
             .map(|c| px.data.iter().map(|p| p[c]).sum::<f32>() / n)
@@ -62,7 +63,7 @@ fn decodes_and_renders_real_raw_files() {
         let (_, trec) = tiled_eng.open(&PathSource(path.clone()), &store).unwrap();
         let t2 = std::time::Instant::now();
         let (tiled, tstats) = tiled_eng
-            .render(&trec, &Render::preview(RenderRequest::full(0.125)), Encoded)
+            .render(&trec, &Render::preview(RenderRequest::full(RenderScale::new(0.125))), Encoded)
             .unwrap();
         assert!(
             tstats.tiles > 1,
@@ -133,7 +134,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
         if !(3500.0..8000.0).contains(&c.kelvin) || !(-30.0..60.0).contains(&c.tint) {
             bad.push(format!("{name}: implausible for daylight {c:?}"));
         }
-        let req = RenderRequest::full(0.125);
+        let req = RenderRequest::full(RenderScale::new(0.125));
         let (base, _) = eng.render(&rec, &Render::preview(req), Encoded).unwrap();
         let def = eng
             .registry()

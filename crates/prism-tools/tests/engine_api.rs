@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use prism_core::render::{Display, Encoded, Render};
 use prism_core::param_path;
 use common::*;
@@ -47,7 +48,7 @@ fn validation_rules() {
     );
     rec.stack.push(StackEntry::Masked(ms));
     assert_eq!(errors(&eng.validate(&rec)), 1);
-    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).is_err());
+    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).is_err());
 
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.vignette", |p| {
@@ -61,7 +62,7 @@ fn validation_rules() {
         "{issues:?}"
     );
     assert!(
-        eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).is_ok(),
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).is_ok(),
         "advisories never block"
     );
 }
@@ -82,7 +83,7 @@ fn validation_ignores_tools_that_will_not_run() {
     eng.set_gpu_skips([(source.clone(), geometry), (source, bad)]);
     assert_eq!(errors(&eng.validate(&rec)), 0, "a GPU-skipped tool is not validated");
     assert!(
-        eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).is_ok(),
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).is_ok(),
         "nor does it block the render"
     );
 }
@@ -259,7 +260,7 @@ fn export_matches_screen_and_embeds_icc() {
     );
     let file = image::DynamicImage::from_decoder(dec).unwrap().to_rgba8();
 
-    let (tex, _) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Display).unwrap();
+    let (tex, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Display).unwrap();
     let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
     for (i, (s, f)) in screen.iter().zip(file.pixels()).enumerate() {
         let s8 = s.map(|v| (v * 255.0).round() as u8);
@@ -324,12 +325,12 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
     let last = push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (_, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
-    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (_, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(s2.cache_hits, 1);
     assert_eq!(s2.dispatches, 0, "fully cached (first: {s1:?})");
     rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
-    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(
         (s3.cache_hits, s3.dispatches),
         (1, 1),
@@ -347,16 +348,13 @@ fn probe_roi_and_scale() {
 
     let roi = Rect::new(Pt::new(0.25, 0.125), Pt::new(0.5, 0.375));
     let (part, _) = eng
-        .render(&rec, &Render::preview(RenderRequest {
-                roi: Some(roi),
-                ..RenderRequest::full(1.0)
-            }), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap())), Encoded)
         .unwrap();
     assert_eq!((part.size.w, part.size.h), (16, 16));
     assert_eq!(px(&part, 0, 0), px(&full, 16, 8));
     assert_eq!(px(&part, 15, 15), px(&full, 31, 23));
 
-    let (half, _) = eng.render(&rec, &Render::preview(RenderRequest::full(0.5)), Encoded).unwrap();
+    let (half, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded).unwrap();
     assert_eq!((half.size.w, half.size.h), (32, 24));
 
     let s = probe_encoded(&eng, &rec, Pt::new(10.0 / 64.0, 5.0 / 64.0))
@@ -372,7 +370,7 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
     push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
     push(&eng, &mut rec, "builtin.geometry", |p| set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90")));
     let err = eng
-        .render(&rec, &Render::preview(RenderRequest::full(1.0)).cancel_when(&|| true), Display)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)).cancel_when(&|| true), Display)
         .unwrap_err();
     assert!(matches!(err, prism_core::engine::EngineError::Abandoned), "{err}");
     let asked = AtomicU32::new(0);
@@ -380,7 +378,7 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
         asked.fetch_add(1, Ordering::SeqCst);
         false
     };
-    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(1.0)).cancel_when(&fresh), Display).is_ok());
+    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)).cancel_when(&fresh), Display).is_ok());
     assert!(asked.load(Ordering::SeqCst) >= 2, "asked before each entry");
 }
 
@@ -473,7 +471,7 @@ fn handles_map_through_geometry_above_and_back() {
     let geom = rec.find_mut(geom_id).unwrap();
     (def.callbacks.drag.as_ref().unwrap())(&mut geom.params, &ctx, "br", Pt::new(0.5, 0.5));
     assert_eq!(
-        eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
+        eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(24, 16)
     );
 }
@@ -1163,7 +1161,7 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
     let mut rec = pattern_record(&eng, "missing-intermediate");
     push(&eng, &mut rec, "test.conditional", |_| {});
     let err = eng
-        .render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .expect_err("the fallback's writer was skipped");
     assert!(err.to_string().contains("falls back to `a`"), "{err}");
 }
@@ -1192,12 +1190,12 @@ fn renaming_reuses_every_cached_result() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (before, _) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (before, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     for id in [tone, source_id, adjustment_id] {
         rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.number()));
     }
     rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into());
-    let (after, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (after, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(stats.dispatches, 0, "names are not render input: {stats:?}");
     assert_eq!(stats.cache_hits, 1);
     assert_eq!(before.data, after.data);

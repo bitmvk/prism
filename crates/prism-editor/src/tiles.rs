@@ -2,7 +2,7 @@ use prism_core::render::Display;
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
 use prism_core::engine::RenderRequest;
-use prism_core::geom::{Pt, Rect};
+use prism_core::{Region, RenderScale};
 use rune::Waker;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -155,16 +155,6 @@ impl Pyramid {
             (x0 + w) as f32 / lw as f32,
             (y0 + h) as f32 / lh as f32,
         ])
-    }
-
-    #[cfg(test)]
-    pub(crate) fn tile_roi(&self, level: u8, tx: u32, ty: u32, source_long: f32) -> Option<Rect> {
-        let [x0, y0, w, h] = self.tile_px_rect(level, tx, ty)?;
-        let inv = 1.0 / (source_long.max(1.0) * self.level_scale(level));
-        Some(Rect::new(
-            Pt::new(x0 as f32 * inv, y0 as f32 * inv),
-            Pt::new((x0 + w) as f32 * inv, (y0 + h) as f32 * inv),
-        ))
     }
 
     pub(crate) fn visible_tile_range(
@@ -569,8 +559,8 @@ pub(crate) struct TileJob {
     pub eng: Arc<Engine>,
     pub key: TileKey,
     pub frame_px: (u32, u32),
-    pub scale: f32,
-    pub proxy_scale: f32,
+    pub scale: RenderScale,
+    pub develop: RenderScale,
     pub px_rect: [u32; 4],
     pub uv: [f32; 4],
     pub rec: Arc<EditRecord>,
@@ -591,8 +581,8 @@ pub(crate) struct TileBatchJob {
     pub tx1: u32,
     pub ty0: u32,
     pub ty1: u32,
-    pub scale: f32,
-    pub proxy_scale: f32,
+    pub scale: RenderScale,
+    pub develop: RenderScale,
     pub binned: bool,
     pub rec: Arc<EditRecord>,
     pub open_gen: u64,
@@ -965,20 +955,11 @@ pub(crate) fn render_tile_batch_unless(
     let uy0 = r0[1];
     let ux1 = r1[0] + r1[2];
     let uy1 = r1[1] + r1[3];
-
-    let source = eng.source_size(&job.rec).map_err(|e| e.to_string())?;
-    let long = source.long_edge().max(1) as f32;
-    let inv = 1.0 / (long * job.scale);
-    let roi = Rect::new(
-        Pt::new(ux0 as f32 * inv, uy0 as f32 * inv),
-        Pt::new(ux1 as f32 * inv, uy1 as f32 * inv),
-    );
-    let req = RenderRequest {
-        roi: Some(roi),
-        scale: job.scale,
-        proxy_scale: Some(job.proxy_scale),
-        binned: job.binned,
-    };
+    let region = Region::new(ux0 as i32, uy0 as i32, (ux1 - ux0) as i32, (uy1 - uy0) as i32);
+    let mut req = RenderRequest::full(job.scale).develop_at(job.develop).region(region);
+    if job.binned {
+        req = req.binned();
+    }
     let t0 = std::time::Instant::now();
     let (tex, _) = match eng.render(&job.rec, &crate::render::preview_with(req, job.live).cancel_when(stale), Display) {
         Ok(r) => r,
@@ -986,17 +967,6 @@ pub(crate) fn render_tile_batch_unless(
         Err(e) => return Err(e.to_string()),
     };
     let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let expected_w = ux1 - ux0;
-    let expected_h = uy1 - uy0;
-    if tex.width() != expected_w || tex.height() != expected_h {
-        return Err(format!(
-            "tile batch: size mismatch (got {}x{}, expected {}x{})",
-            tex.width(),
-            tex.height(),
-            expected_w,
-            expected_h
-        ));
-    }
     let placed = (job.ns == TileNamespace::Edited).then(|| job.rec.clone());
     let batch = GpuImage::of(eng.gpu(), tex, placed.clone());
 
@@ -1053,20 +1023,9 @@ pub(crate) fn render_tile_batch_unless(
 
 #[cfg(test)]
 pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, String> {
-    let source = eng.source_size(&job.rec).map_err(|e| e.to_string())?;
-    let long = source.long_edge().max(1) as f32;
     let [x0, y0, w, h] = job.px_rect;
-    let inv = 1.0 / (long * job.scale);
-    let roi = Rect::new(
-        Pt::new(x0 as f32 * inv, y0 as f32 * inv),
-        Pt::new((x0 + w) as f32 * inv, (y0 + h) as f32 * inv),
-    );
-    let req = RenderRequest {
-        roi: Some(roi),
-        scale: job.scale,
-        proxy_scale: Some(job.proxy_scale),
-        binned: false,
-    };
+    let region = Region::new(x0 as i32, y0 as i32, w as i32, h as i32);
+    let req = RenderRequest::full(job.scale).develop_at(job.develop).region(region);
     let (tex, _) = eng
         .render(&job.rec, &prism_core::render::Render::preview(req), Display)
         .map_err(|e| e.to_string())?;

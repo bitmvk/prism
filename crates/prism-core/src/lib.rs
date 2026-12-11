@@ -16,6 +16,7 @@ pub mod package;
 pub mod raw;
 pub mod registry;
 pub mod resolve;
+pub mod scale;
 mod cache;
 mod plan;
 pub mod render;
@@ -41,6 +42,8 @@ pub use export::{
 pub use engine::{
     Engine, ExportFormat, Issue, OutputMap, RenderRequest, RenderStats,
 };
+pub use exec::Region;
+pub use scale::RenderScale;
 pub use resolve::{Skip, Skipped};
 pub use geom::{Pt, Rect, Size};
 pub use gpu::{GpuContext, GpuSuspect};

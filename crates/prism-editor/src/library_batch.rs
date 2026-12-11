@@ -9,6 +9,7 @@ use prism_core::Engine;
 use prism_core::Registry;
 use prism_core::edit::{Blobs, EditRecord, Instance, SourceId, StackEntry, retain_entries};
 use prism_core::engine::RenderRequest;
+use prism_core::RenderScale;
 use prism_core::io::EditStore;
 use prism_core::params::BlobBinding;
 use rune::FileHandle;
@@ -235,11 +236,10 @@ pub(crate) fn develop_thumb(
 
 fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb, String> {
     let frame = eng
-        .render_size(rec, RenderRequest::full(1.0))
+        .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
-    let long = frame.w.max(frame.h).max(1) as f32;
-    let fit_proxy_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
-    let scale = (long_edge as f32 / long).min(1.0);
+    let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
+    let scale = RenderScale::fitting(long_edge as f32, frame);
     let req = RenderRequest::full(scale)
         .develop_at(fit_proxy_scale)
         .binned();

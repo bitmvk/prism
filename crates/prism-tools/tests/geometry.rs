@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::*;
@@ -11,7 +12,7 @@ fn geometry_identity_at_defaults() {
     let base = render(&eng, &pattern_record(&eng, "geom-id"));
     let mut rec = pattern_record(&eng, "geom-id");
     push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let (out, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (out, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(stats.resamples, 0);
     assert_eq!(out.size, base.size);
     assert_eq!(out.data, base.data);
@@ -49,7 +50,7 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
             set_field(p, "crop", "orientation", prism_core::params::OptionKey::new(orientation));
         });
         assert_eq!(
-            eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
+            eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
             want,
             "aspect {aspect} orientation {orientation}"
         );
@@ -61,7 +62,7 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
         set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
     });
     assert_eq!(
-        eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
+        eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(48, 60)
     );
 }
@@ -238,7 +239,7 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "distortion", 0.0f32);
     });
-    let (out, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (out, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(stats.resamples, 0);
     assert_eq!(out.data, base.data);
 
@@ -554,7 +555,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
         rec
     };
     let rec = build(&eng, "geom-comp");
-    let (whole, s) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+    let (whole, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
     assert_eq!(
         s.resamples, 1,
         "two consecutive geometry tools compose into one resample"
@@ -564,7 +565,7 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
     eng_tiled.set_max_tile(48);
     let rec_tiled = build(&eng_tiled, "geom-comp");
     let (tiled, st) = eng_tiled
-        .render(&rec_tiled, &Render::preview(RenderRequest::full(1.0)), Encoded)
+        .render(&rec_tiled, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .unwrap();
     assert!(st.tiles > 1, "must tile at max_tile 48");
     assert_eq!(whole.size, tiled.size);
@@ -670,7 +671,7 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         ParamValue::Float(12.0),
     )
     .unwrap();
-    let out_sz = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
+    let out_sz = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let side_pt = out_sz.w as f32 / W as f32;
     let center = Pt::new(side_pt * 0.5, side_pt * 0.5);
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
@@ -768,7 +769,7 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
             whole.data.iter().flatten().all(|v| v.is_finite()),
             "combo {n}"
         );
-        let tiled = eng_tiled.render(&build(&eng_tiled), &Render::preview(RenderRequest::full(1.0)), Encoded);
+        let tiled = eng_tiled.render(&build(&eng_tiled), &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded);
         let (tiled, st) = match tiled {
             Ok(t) => t,
             Err(e) if vals[5] < 100.0 && e.to_string().contains("cannot tile") => {
@@ -812,7 +813,7 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
         ParamValue::Float(8.0),
     )
     .unwrap();
-    let cropped = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
+    let cropped = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     assert!(cropped.w < H && cropped.h < W, "{cropped:?}");
     let full = geometry(&eng).uncropped(&rec.find(id).unwrap().params).unwrap();
     assert_eq!(
@@ -821,7 +822,7 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
     );
     rec.find_mut(id).unwrap().params = full;
     assert_eq!(
-        eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(),
+        eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(H, W)
     );
 }
@@ -1036,7 +1037,7 @@ fn a_hand_built_nan_crop_rect_does_not_panic() {
             ParamValue::Rect(Rect::new(Pt::new(f32::NAN, 0.0), Pt::new(1.0, 1.0))),
         );
     }
-    let size = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
+    let size = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     assert!(size.w > 0 && size.h > 0);
     let out = render(&eng, &rec);
     assert!(out.data.iter().flatten().all(|v| v.is_finite()));
@@ -1197,7 +1198,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
         Some(true),
         "migrated v1 transforms start with Constrain on (v1 auto-cropped)"
     );
-    assert!(eng.render_size(&rec, RenderRequest::full(1.0)).is_ok());
+    assert!(eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).is_ok());
 }
 
 #[test]
@@ -1935,7 +1936,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
         set_field(p, "geometry", "constrain", false);
         set_field(p, "geometry", "rotate", 5.0f32)
     });
-    let preview = || RenderRequest::full(0.5).develop_at(0.5);
+    let preview = || RenderRequest::full(RenderScale::new(0.5)).develop_at(RenderScale::new(0.5));
     let (_, first) = eng.render(&rec, &Render::preview(preview()), Encoded).unwrap();
     assert!(first.dispatches >= 2, "base + resample: {first:?}");
 
@@ -1969,10 +1970,7 @@ fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
 
     let roi = Rect::new(Pt::new(0.2, 0.2), Pt::new(0.6, 0.6));
     let (_, roi_stats) = eng
-        .render(&rec, &Render::preview(RenderRequest {
-                roi: Some(roi),
-                ..preview()
-            }), Encoded)
+        .render(&rec, &Render::preview(preview().region(eng.region_of(&rec, roi, preview().scale).unwrap())), Encoded)
         .unwrap();
     assert!(roi_stats.dispatches >= 1, "{roi_stats:?}");
 }
@@ -2236,12 +2234,12 @@ fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows
     let quarter_turn = |p: &mut prism_core::Params| {
         set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"))
     };
-    let analysis = Render::preview(RenderRequest::full(1.0));
+    let analysis = Render::preview(RenderRequest::full(RenderScale::SOURCE));
     for (name, geometry) in [("crop", &half_crop as &dyn Fn(&mut prism_core::Params)), ("rotate", &quarter_turn)] {
         let mut rec = pattern_record(&eng, name);
         let tone = push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
         push(&eng, &mut rec, "builtin.geometry", geometry);
-        assert_ne!(eng.render_size(&rec, RenderRequest::full(1.0)).unwrap(), Size::new(W, H), "{name} changes the output size");
+        assert_ne!(eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(), Size::new(W, H), "{name} changes the output size");
         let (before, _) = eng.render(&rec, &analysis, WorkingAt(Stage::Before(tone))).unwrap();
         let (source, _) = eng.render(&rec.with_stack(Vec::new()), &analysis, Working).unwrap();
         assert_eq!(before.size, Size::new(W, H), "{name}: the frame tone reads is the whole source");

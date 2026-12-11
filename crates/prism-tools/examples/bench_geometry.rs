@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -37,11 +38,11 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, path: &str, v: ParamV
 
 fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> (f64, f64, Stats) {
     let t = Instant::now();
-    let frame = eng.render_size(rec, RenderRequest::full(1.0)).unwrap();
+    let frame = eng.render_size(rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
     let scale = (long_edge / frame.long_edge().max(1) as f32).min(1.0);
     let (px, stats) = eng
-        .render(rec, &Render::preview(RenderRequest::full(scale).develop_at(proxy_scale)), Encoded)
+        .render(rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(proxy_scale))), Encoded)
         .unwrap();
     std::hint::black_box(px.data.len());
     (

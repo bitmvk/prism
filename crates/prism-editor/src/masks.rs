@@ -14,6 +14,7 @@ use prism_core::edit::{
 use prism_core::util::ContentHash;
 use std::ops::ControlFlow;
 use prism_core::engine::RenderRequest;
+use prism_core::RenderScale;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit, Unit};
 use prism_core::tool::{
@@ -1187,9 +1188,9 @@ fn render_overlay(
     binned: bool,
 ) -> Result<OverlayImage, String> {
     let frame = eng
-        .render_size(rec, RenderRequest::full(1.0))
+        .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
-    let scale = |long: f32| (long / frame.long_edge().max(1) as f32).min(1.0);
+    let scale = |long: f32| RenderScale::fitting(long, frame);
     let mut req = RenderRequest::full(scale(long_edge)).develop_at(scale(develop));
     if binned {
         req = req.binned();
@@ -1672,7 +1673,7 @@ impl Mapping {
         map.stack.push(stand_in);
         map.stack.extend(geometry(&rec.stack[at..]));
         let long = eng.source_size(&map).ok()?.long_edge().max(1) as f32;
-        let px = eng.render_size(&map, RenderRequest::full(1.0)).ok()?;
+        let px = eng.render_size(&map, RenderRequest::full(RenderScale::SOURCE)).ok()?;
         Some(Self {
             rec: map,
             id: inst.id(),

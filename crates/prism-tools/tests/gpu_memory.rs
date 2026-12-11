@@ -1,4 +1,5 @@
 mod common;
+use prism_core::RenderScale;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
 use prism_core::gpu::ENCODER_RETAINS_AT_MOST;
@@ -73,7 +74,7 @@ fn a_proxy_build_over_many_develop_tiles_keeps_one_tiles_upload_alive() {
     const MAX_TILE: u32 = 512;
     let eng = small_cache_engine(MAX_TILE);
     let rec = gradient(&eng, "memory-proxy", Size::new(4096, 3072));
-    let view = RenderRequest::full(0.05).develop_at(0.1);
+    let view = RenderRequest::full(RenderScale::new(0.05)).develop_at(RenderScale::new(0.1));
     let peak = peak_while(&eng, || {
         eng.render(&rec, &Render::preview(view), Encoded).unwrap();
     });
@@ -102,7 +103,7 @@ fn a_long_stack_at_the_largest_tile_releases_each_steps_textures() {
     let mut rec = gradient(&eng, "memory-stack", Size::new(MAX_TILE, MAX_TILE));
     long_sharpen_stack(&eng, &mut rec);
     let peak = peak_while(&eng, || {
-        eng.render(&rec, &Render::final_render(RenderRequest::full(1.0)), Working).unwrap();
+        eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
     });
     assert_within(peak, TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE), "a long stack");
 }
@@ -132,7 +133,7 @@ fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
     let ms = masked(&mut rec, "dabs", vec![layer(brush, prism_core::Combine::Add)], vec![StackEntry::Tool(inside)]);
     rec.stack.push(StackEntry::Masked(ms));
     let peak = peak_while(&eng, || {
-        eng.render(&rec, &Render::final_render(RenderRequest::full(1.0)), Working).unwrap();
+        eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
     });
     assert_within(peak, 2 * tile_texture(SIDE), "a long stroke");
 }

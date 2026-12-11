@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render, Working};
 use super::*;
 use crate::history::Dir;
@@ -1416,11 +1417,11 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
         let input =
             crate::input_record(rec, s.find_instance(id).unwrap(), s.pending_place(id));
         let long = eng
-            .render_size(&input, RenderRequest::full(1.0))
+            .render_size(&input, RenderRequest::full(RenderScale::SOURCE))
             .unwrap()
             .long_edge() as f32;
-        let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
-            .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
+        let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
+            .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
         let (px, _) = eng.render(&input, &Render::preview(req), Working).unwrap();
         let ((_, m), _) = eng.render(rec, &Render::preview(req), Coverage(mask)).unwrap();
         assert_eq!(m.len(), px.data.len());
@@ -1493,11 +1494,11 @@ fn masked_luma(
     let hist = crate::render_curve_histogram(eng, rec, curve, None, false).unwrap();
     let input = crate::input_record(rec, curve, None);
     let long = eng
-        .render_size(&input, RenderRequest::full(1.0))
+        .render_size(&input, RenderRequest::full(RenderScale::SOURCE))
         .unwrap()
         .long_edge() as f32;
-    let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
-        .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
+    let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
+        .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
     let (px, _) = eng.render(&input, &Render::preview(req), Working).unwrap();
     let mut w = vec![1.0f32; px.data.len()];
     for &id in masks {
@@ -1582,7 +1583,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
         "weighted in the frame the curve sees"
     );
     assert!(distance(&hist, &whole) > 1.0);
-    let req = RenderRequest::full(0.5);
+    let req = RenderRequest::full(RenderScale::new(0.5));
     let cropped = eng.render(&rec, &Render::preview(req), Coverage(mask)).unwrap().0.0;
     let uncropped = eng.render(&mask_rec, &Render::preview(req), Coverage(mask)).unwrap().0.0;
     assert_ne!((cropped.w, cropped.h), (uncropped.w, uncropped.h));

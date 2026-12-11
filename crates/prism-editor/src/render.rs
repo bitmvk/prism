@@ -1,4 +1,5 @@
 use prism_core::render::{Coverage, Display, Render, Working};
+use prism_core::RenderScale;
 use super::*;
 
 pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -337,8 +338,8 @@ impl State {
                           is_visible: bool,
                           is_coarse_pass: bool,
                           q: Quality| {
-            let scale = pyramid.level_scale(lvl);
-            let proxy_scale = pyramid.proxy_scale_for(lvl);
+            let scale = RenderScale::new(pyramid.level_scale(lvl));
+            let develop = RenderScale::new(pyramid.proxy_scale_for(lvl));
             tiles::TileBatchJob {
                 eng: eng.clone(),
                 ns,
@@ -352,7 +353,7 @@ impl State {
                 ty0: by0,
                 ty1: by1,
                 scale,
-                proxy_scale,
+                develop,
                 binned: lvl == 0 && needs_full_proxy,
                 rec: rec.clone(),
                 open_gen,
@@ -672,7 +673,7 @@ impl State {
         };
         let (Ok(ctx), Ok(frame)) = (
             eng.tool_ctx(rec, id),
-            eng.render_size(rec, RenderRequest::full(1.0)),
+            eng.render_size(rec, RenderRequest::full(RenderScale::SOURCE)),
         ) else {
             return false;
         };
@@ -811,7 +812,7 @@ impl State {
             && self.has_preview
             && self.base_crop_view == next_crop_view
             && !self.base_shows_other_geometry(Some(&rec))
-            && let Ok(frame) = eng.render_size(&rec, RenderRequest::full(1.0))
+            && let Ok(frame) = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE))
             && self.base_frame_px == (frame.w, frame.h)
             && frame.w > 0
             && frame.h > 0
@@ -1260,13 +1261,13 @@ pub(crate) fn render_preview_with(
     drag_long_edge: f32,
 ) -> Result<PreviewOut, String> {
     let frame = eng
-        .render_size(rec, RenderRequest::full(1.0))
+        .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
-    let fit_proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
+    let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
     let scale = match quality {
         Quality::Final => fit_proxy_scale,
-        Quality::Interactive => (drag_long_edge / frame.long_edge().max(1) as f32).min(1.0),
-        Quality::Quick => (QUICK_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0),
+        Quality::Interactive => RenderScale::fitting(drag_long_edge, frame),
+        Quality::Quick => RenderScale::fitting(QUICK_LONG_EDGE, frame),
     };
     let mut req = RenderRequest::full(scale).develop_at(fit_proxy_scale);
     if binned {
@@ -1316,11 +1317,10 @@ pub(crate) fn render_curve_histogram(
 ) -> Result<widgets::CurveHistogram, String> {
     let prefix = input_record(rec, inst, pending);
     let frame = eng
-        .render_size(&prefix, RenderRequest::full(1.0))
+        .render_size(&prefix, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
-    let long = frame.long_edge().max(1) as f32;
-    let fit_proxy_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
-    let hist_scale = (HISTOGRAM_LONG_EDGE / long).min(1.0);
+    let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
+    let hist_scale = RenderScale::fitting(HISTOGRAM_LONG_EDGE, frame);
     let mut req = RenderRequest::full(hist_scale).develop_at(fit_proxy_scale);
     if binned {
         req = req.binned();

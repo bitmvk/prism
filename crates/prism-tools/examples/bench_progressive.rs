@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::geom::{Pt, Rect};
@@ -183,15 +184,15 @@ fn main() {
 
     let t_s2 = Instant::now();
     let (prism_core::render::Pixels { size: s2_sz, .. }, _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(fit_scale)
-                .develop_at(fit_scale)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale))
+                .develop_at(RenderScale::new(fit_scale))
                 .binned()), Encoded)
         .unwrap();
     let stage2_cold_ms = t_s2.elapsed().as_secs_f64() * 1000.0;
 
     let t_s3 = Instant::now();
     let (prism_core::render::Pixels { size: s3_sz, .. }, _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(fit_scale).develop_at(fit_scale)), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale)).develop_at(RenderScale::new(fit_scale))), Encoded)
         .unwrap();
     let stage3_dev_ms = t_s3.elapsed().as_secs_f64() * 1000.0;
 
@@ -201,14 +202,14 @@ fn main() {
     let decode_warm_ms = t_dec2.elapsed().as_secs_f64() * 1000.0;
     let t_s2_warm = Instant::now();
     let _ = eng
-        .render(&rec2, &Render::preview(RenderRequest::full(fit_scale)
-                .develop_at(fit_scale)
+        .render(&rec2, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale))
+                .develop_at(RenderScale::new(fit_scale))
                 .binned()), Encoded)
         .unwrap();
     let stage2_warm_ms = t_s2_warm.elapsed().as_secs_f64() * 1000.0;
     let t_s3_warm = Instant::now();
     let _ = eng
-        .render(&rec2, &Render::preview(RenderRequest::full(fit_scale).develop_at(fit_scale)), Encoded)
+        .render(&rec2, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale)).develop_at(RenderScale::new(fit_scale))), Encoded)
         .unwrap();
     let stage3_warm_ms = t_s3_warm.elapsed().as_secs_f64() * 1000.0;
     let mut rec = rec2;
@@ -253,10 +254,10 @@ fn main() {
 
     let quick_scale = (QUICK_LONG / img.size.long_edge() as f32).min(1.0);
     let _ = eng
-        .render(&rec, &Render::preview(RenderRequest::full(quick_scale).develop_at(fit_scale)), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(quick_scale)).develop_at(RenderScale::new(fit_scale))), Encoded)
         .unwrap();
     let _ = eng
-        .render(&rec, &Render::preview(RenderRequest::full(fit_scale).develop_at(fit_scale)), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale)).develop_at(RenderScale::new(fit_scale))), Encoded)
         .unwrap();
 
     let mut fit_quick_ms = Vec::new();
@@ -266,30 +267,25 @@ fn main() {
         set_group(&mut rec, exp_id, "tone", "exposure", v);
         let t = Instant::now();
         let _ = eng
-            .render(&rec, &Render::preview(RenderRequest::full(quick_scale).develop_at(fit_scale)), Encoded)
+            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(quick_scale)).develop_at(RenderScale::new(fit_scale))), Encoded)
             .unwrap();
         fit_quick_ms.push(t.elapsed().as_secs_f64() * 1000.0);
 
         let t = Instant::now();
         let _ = eng
-            .render(&rec, &Render::preview(RenderRequest::full(fit_scale).develop_at(fit_scale)), Encoded)
+            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(fit_scale)).develop_at(RenderScale::new(fit_scale))), Encoded)
             .unwrap();
         fit_final_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
 
     let roi = Rect::new(Pt::new(0.35, 0.25), Pt::new(0.475, 0.375));
-    let coarse_req = RenderRequest {
-        roi: Some(roi),
-        scale: 0.5,
-        proxy_scale: Some(1.0),
-        binned: false,
-    };
-    let target_req = RenderRequest {
-        roi: Some(roi),
-        scale: 1.0,
-        proxy_scale: Some(1.0),
-        binned: false,
-    };
+    let coarse_scale = RenderScale::new(0.5);
+    let coarse_req = RenderRequest::full(coarse_scale)
+        .develop_at(RenderScale::SOURCE)
+        .region(eng.region_of(&rec, roi, coarse_scale).unwrap());
+    let target_req = RenderRequest::full(RenderScale::SOURCE)
+        .develop_at(RenderScale::SOURCE)
+        .region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap());
     let _ = eng.render(&rec, &Render::preview(coarse_req), Encoded).unwrap();
     let _ = eng.render(&rec, &Render::preview(target_req), Encoded).unwrap();
 

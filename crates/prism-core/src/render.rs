@@ -2,7 +2,7 @@ use crate::edit::{EditRecord, InstanceId, index_holding_mask};
 use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::cache::Hold;
 use crate::engine::{
-    EncodeTarget, Engine, EngineError, RenderRequest, RenderStats, Result, Spaces, display_texture,
+    EncodeTarget, Engine, EngineError, ReadView, RenderRequest, RenderStats, Result, Spaces, display_texture,
 };
 use crate::tool::ToolData;
 use crate::exec::{Exec, Region, Stop, Switches};
@@ -385,7 +385,8 @@ impl Engine {
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
         let StopAt(stop) = into.stop();
-        self.render_with(rec, render, src, render.view, stop, into)
+        let view = render.view.reading(src.size, src.size);
+        self.render_with(rec, render, src, view, stop, into)
     }
 
     fn render_with<T: Target>(
@@ -393,7 +394,7 @@ impl Engine {
         rec: &EditRecord,
         render: &Render,
         src: Arc<SourceImage>,
-        view: RenderRequest,
+        view: ReadView,
         stop: Option<Stop>,
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
@@ -416,9 +417,13 @@ impl Engine {
         &self,
         rec: &EditRecord,
         render: &Render,
-    ) -> Result<(Arc<SourceImage>, RenderRequest)> {
+    ) -> Result<(Arc<SourceImage>, ReadView)> {
         match render.purpose {
-            Purpose::Export => Ok((self.export_source(rec)?, render.view)),
+            Purpose::Export => {
+                let src = self.export_source(rec)?;
+                let view = render.view.reading(src.size, src.size);
+                Ok((src, view))
+            }
             _ => self.resolve_render_source(rec, render.view),
         }
     }

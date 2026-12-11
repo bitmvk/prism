@@ -1,3 +1,4 @@
+use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
 use prism_core::color::WorkingSpace;
 use prism_core::edit::{Mask, MaskLayer, SourceId, StackEntry};
@@ -263,7 +264,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     let blobs = eng.bake(&rec, src_id, Default::default()).unwrap();
     assert!(rec.set_baked(&def, src_id, Vec::new(), blobs).unwrap());
     let ((size, m), _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(1.0)), Coverage(ms_id))
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
         .unwrap();
     assert_eq!(size, Size::new(w, h));
     let at = |x: u32| m[(60 * w + x) as usize];
