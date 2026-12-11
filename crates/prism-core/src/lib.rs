@@ -27,7 +27,6 @@ mod plan;
 pub mod render;
 pub mod tool;
 pub mod util;
-mod vendor_warp;
 mod warp;
 pub mod wgsl;
 

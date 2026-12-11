@@ -580,7 +580,7 @@ fn attach_metadata(
             orientation: dev.orientation,
         });
         let warp = dng_lens_warp(raw, dev, lists[1].as_deref())
-            .or_else(|| crate::vendor_warp::lens_warp(bytes, vendor_frame.as_ref()?));
+            .or_else(|| crate::warp::vendor::lens_warp(bytes, vendor_frame.as_ref()?));
         let shading = shading(raw, dev, &lists)
             .or_else(|| crate::makernote::shading(bytes, vendor_frame.as_ref()?))
             .filter(|g| !binned || binnable(g, dev.cfa()));

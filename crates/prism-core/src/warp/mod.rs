@@ -1,4 +1,10 @@
-use crate::io::LensWarp;
+mod bounds;
+mod lens;
+pub(crate) mod vendor;
+
+pub(crate) use bounds::warped_bounds;
+pub use lens::LensWarp;
+
 use crate::tool::LensWarpParts;
 use std::sync::Arc;
 
