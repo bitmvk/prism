@@ -28,9 +28,13 @@ pub(crate) struct SkipRule<'e> {
 
 impl SkipRule<'_> {
     pub(crate) fn skip_of(&self, rec: &EditRecord, inst: &Instance, role: Role) -> Option<Skip> {
-        if role == Role::Demosaic {
-            return None;
+        match role {
+            Role::Demosaic => None,
+            _ => self.cannot_run(rec, inst, role),
         }
+    }
+
+    fn cannot_run(&self, rec: &EditRecord, inst: &Instance, role: Role) -> Option<Skip> {
         let Some(def) = self.registry.tool(&inst.tool) else {
             return Some(Skip::Missing);
         };
@@ -41,9 +45,9 @@ impl SkipRule<'_> {
         if saved < loaded {
             return Some(Skip::Unmigrated { saved, loaded });
         }
-        self.gpu_skips
-            .contains(&(rec.source.id.clone(), inst.id()))
-            .then_some(Skip::GpuLost)
+        let a_demosaic_reruns_after_a_gpu_loss = role == Role::Demosaic;
+        let lost = self.gpu_skips.contains(&(rec.source.id.clone(), inst.id()));
+        (lost && !a_demosaic_reruns_after_a_gpu_loss).then_some(Skip::GpuLost)
     }
 
     pub(crate) fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {
@@ -66,6 +70,7 @@ impl SkipRule<'_> {
 
 struct ResolvedTool {
     def: Option<Arc<ToolDef>>,
+    cannot_run: Option<Skip>,
     runs: bool,
     noop: bool,
 }
@@ -84,10 +89,10 @@ impl<'r> Resolved<'r> {
         rec.walk(|n, _| {
             if let Node::Instance(inst, role) = n {
                 let def = rule.registry.tool_arc(&inst.tool);
-                let skipped = rule.skip_of(rec, inst, role).is_some();
-                let runs = def.is_some() && !skipped && (inst.enabled || role == Role::Demosaic);
+                let cannot_run = rule.cannot_run(rec, inst, role);
+                let runs = cannot_run.is_none() && (inst.enabled || role == Role::Demosaic);
                 let noop = !runs || def.as_ref().is_some_and(|d| inst.is_identity(d));
-                tools.insert(inst.id(), ResolvedTool { def, runs, noop });
+                tools.insert(inst.id(), ResolvedTool { def, cannot_run, runs, noop });
             }
             ControlFlow::<()>::Continue(())
         });
@@ -119,6 +124,10 @@ impl<'r> Resolved<'r> {
 
     pub(crate) fn runs(&self, inst: &Instance) -> bool {
         self.tool(inst.id()).runs
+    }
+
+    pub(crate) fn cannot_run(&self, inst: &Instance) -> Option<Skip> {
+        self.tool(inst.id()).cannot_run
     }
 
     pub(crate) fn noop(&self, inst: &Instance) -> bool {

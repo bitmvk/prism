@@ -67,6 +67,27 @@ fn validation_rules() {
 }
 
 #[test]
+fn validation_ignores_tools_that_will_not_run() {
+    let eng = engine();
+    let mut rec = pattern_record(&eng, "val-skipped");
+    push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -20.0f32));
+    let geometry = push(&eng, &mut rec, "builtin.geometry", |_| {});
+    let source = rec.source.id.clone();
+    eng.set_gpu_skips([(source.clone(), geometry)]);
+    let issues = eng.validate(&rec);
+    assert!(issues.is_empty(), "a skipped geometry is no sibling the vignette must follow: {issues:?}");
+
+    let bad = push(&eng, &mut rec, "builtin.grain", |p| p.set("no_such_param", 1.0f32));
+    assert_eq!(errors(&eng.validate(&rec)), 1, "the unknown param is an error while grain runs");
+    eng.set_gpu_skips([(source.clone(), geometry), (source, bad)]);
+    assert_eq!(errors(&eng.validate(&rec)), 0, "a GPU-skipped tool is not validated");
+    assert!(
+        eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).is_ok(),
+        "nor does it block the render"
+    );
+}
+
+#[test]
 fn insert_index_follows_placement() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "ins");
@@ -690,10 +711,12 @@ fn migrate_upgrades_old_params() {
     let src = layer(i, Combine::Add);
     let ms = masked(&mut rec, "m", vec![src], vec![]);
     rec.stack.push(StackEntry::Masked(ms));
-    assert!(
-        errors(&eng.validate(&rec)) > 0,
-        "old param is unknown before upgrade"
+    assert_eq!(
+        eng.skipped(&rec).iter().map(|s| s.why).collect::<Vec<_>>(),
+        [prism_core::Skip::Unmigrated { saved: 1, loaded: 2 }],
+        "before upgrade the old instance does not run"
     );
+    assert_eq!(errors(&eng.validate(&rec)), 0, "so its old param is not validated");
     rec = reopen(&eng, &rec);
     let StackEntry::Masked(ms) = &rec.stack[0] else {
         panic!()

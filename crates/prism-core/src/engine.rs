@@ -622,29 +622,13 @@ impl Engine {
 
     pub fn validate(&self, rec: &EditRecord) -> Vec<Issue> {
         let src = self.source(rec).ok();
-        self.validate_with(rec, src.as_deref())
+        self.validate_with(&self.resolve(rec), src.as_deref())
     }
 
-    fn validate_with(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Vec<Issue> {
+    fn validate_with(&self, res: &Resolved, src: Option<&SourceImage>) -> Vec<Issue> {
+        let rec = res.record();
         let mut issues = Vec::new();
         let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
-        let check_unless_skipped = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
-            let def = self.registry.tool_arc(&inst.tool)?;
-            if inst.tool_version != def.version {
-                return None;
-            }
-            for (k, v) in inst.params.iter() {
-                match def.params.iter().find(|p| p.key == k) {
-                    None => issues.push(err(Some(inst.id), format!("unknown param `{k}`"))),
-                    Some(p) if !p.kind.accepts(v) => issues.push(err(
-                        Some(inst.id),
-                        format!("param `{k}` has the wrong type"),
-                    )),
-                    _ => {}
-                }
-            }
-            Some(def)
-        };
         let cfa = src.and_then(|s| match &s.pixels {
             SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
             _ => None,
@@ -653,23 +637,31 @@ impl Engine {
             let Node::Instance(inst, role) = node else {
                 return ControlFlow::<()>::Continue(());
             };
-            if role == Role::Demosaic {
-                let msg = match self.registry.tool(&inst.tool) {
-                    None => Some(format!("unknown tool `{}`", inst.tool)),
-                    Some(d) if inst.tool_version > d.version => Some(format!(
-                        "saved with newer `{}` v{}",
-                        inst.tool, inst.tool_version
-                    )),
-                    Some(d) if inst.tool_version < d.version => {
-                        Some(format!("`{}` can't read this edit's settings", inst.tool))
-                    }
-                    Some(_) => None,
+            if role == Role::Demosaic
+                && let Some(why) = res.cannot_run(inst)
+            {
+                let msg = match why {
+                    Skip::Missing => format!("unknown tool `{}`", inst.tool),
+                    Skip::Newer { saved, .. } => format!("saved with newer `{}` v{saved}", inst.tool),
+                    Skip::Unmigrated { .. } => format!("`{}` can't read this edit's settings", inst.tool),
+                    Skip::GpuLost => unreachable!("a demosaic reruns after a GPU loss"),
                 };
-                issues.extend(msg.map(|msg| err(Some(inst.id()), msg)));
+                issues.push(err(Some(inst.id()), msg));
             }
-            let Some(d) = check_unless_skipped(inst, &mut issues) else {
+            if res.cannot_run(inst).is_some() {
                 return ControlFlow::Continue(());
-            };
+            }
+            let d = res.def(inst).expect("an instance that can run has a definition");
+            for (k, v) in inst.params.iter() {
+                match d.params.iter().find(|p| p.key == k) {
+                    None => issues.push(err(Some(inst.id), format!("unknown param `{k}`"))),
+                    Some(p) if !p.kind.accepts(v) => issues.push(err(
+                        Some(inst.id),
+                        format!("param `{k}` has the wrong type"),
+                    )),
+                    _ => {}
+                }
+            }
             match role {
                 Role::Demosaic => match (&d.kind, &cfa) {
                     (ToolKind::Demosaic(dm), Some(cfa)) if !dm.supports(cfa) => issues.push(err(
@@ -712,7 +704,7 @@ impl Engine {
                 Role::MaskSource | Role::MaskModifier => {}
                 Role::Tool => {
                     let slot = slot.expect("a stack tool lies in a stack slot");
-                    issues.extend(stack_tool_issues(inst, &d, slot));
+                    issues.extend(stack_tool_issues(res, inst, d, slot));
                 }
             }
             ControlFlow::Continue(())
@@ -793,9 +785,9 @@ impl Engine {
         Ok((binned, req))
     }
 
-    fn check_valid_src(&self, rec: &EditRecord, src: Option<&SourceImage>) -> Result<()> {
+    fn check_valid_src(&self, res: &Resolved, src: Option<&SourceImage>) -> Result<()> {
         let errors: Vec<Issue> = self
-            .validate_with(rec, src)
+            .validate_with(res, src)
             .into_iter()
             .filter(|i| matches!(i, Issue::Error { .. }))
             .collect();
@@ -825,7 +817,7 @@ impl Engine {
     ) -> Result<Arc<Layout>> {
         let key = Layout::key_for(res, src, scale, tool_data);
         self.caches.get_or_build(key, hold, || {
-            self.check_valid_src(res.record(), Some(src))?;
+            self.check_valid_src(res, Some(src))?;
             let layout = Layout::build(res, src, scale, tool_data.clone())?;
             let bytes = layout.bytes();
             Ok((layout, bytes))
@@ -2084,7 +2076,7 @@ pub fn display_texture(device: &wgpu::Device, size: Size) -> wgpu::Texture {
     })
 }
 
-fn stack_tool_issues(inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
+fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
     let err = |msg| Issue::Error {
         at: Some(inst.id),
         msg,
@@ -2108,13 +2100,13 @@ fn stack_tool_issues(inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
             d.id
         )));
     }
-    if !inst.enabled {
+    if !res.runs(inst) {
         return issues;
     }
     let position_of = |tool: &ToolId| {
         slot.entries()
             .iter()
-            .position(|e| matches!(e, StackEntry::Tool(i) if i.enabled && &i.tool == tool))
+            .position(|e| matches!(e, StackEntry::Tool(i) if res.runs(i) && &i.tool == tool))
     };
     for a in &d.advisories {
         let (other, before) = match a {
