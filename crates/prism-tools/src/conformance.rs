@@ -1,7 +1,7 @@
 use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
-use prism_core::params::{Curve, ParamPath, ParamValue, Params, Stroke, StrokePoint, WheelVal};
-use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, Phase, ProbeCtx, ProbeValue, ReachPx, StrokeEvent, ToolDef};
+use prism_core::params::{Curve, ParamPath, ParamValue, Params, WheelVal};
+use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, ProbeCtx, ProbeValue, ReachPx, ToolDef};
 use std::collections::BTreeMap;
 
 fn tool(id: &str) -> ToolDef {
@@ -88,43 +88,6 @@ fn ctx(scale: f32) -> Ctx {
     Ctx::new(scale, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0))
 }
 
-#[test]
-fn brush_strokes() {
-    let def = tool("builtin.mask.brush");
-    let stroke = |p: &mut Params, c: &Ctx, ev: StrokeEvent| ok(def.callbacks.stroke(p, c, ev));
-    let mut rng = Rng(6);
-    let c = ctx(0.25);
-    for _ in 0..200 {
-        let mut p = def
-            .default_params()
-            .with("size", rng.uniform_or_edge(0.001, 0.3, &[0.001, 0.3, 0.03]))
-            .with("feather", rng.uniform_or_edge(0.0, 100.0, &[0.0, 100.0, 50.0, 33.3]))
-            .with("flow", rng.uniform_or_edge(1.0, 100.0, &[1.0, 100.0, 7.0]))
-            .with("mode", option_key(&mut rng, crate::reference::BrushMode::ALL, crate::reference::BrushMode::key));
-        let mut q = p.clone();
-        for _ in 0..60 {
-            let phase = match rng.below(6) {
-                0 => Phase::Begin,
-                1 => Phase::End,
-                _ => Phase::Move,
-            };
-            let ev = StrokeEvent {
-                phase,
-                at: rng.pt(-0.2, 1.2),
-                pressure: rng.uniform_or_edge(0.0, 1.0, &[0.0, 1.0]),
-            };
-            if rng.chance(8) {
-                let feather = rng.uniform(0.0, 100.0);
-                p.set("feather", feather);
-                q.set("feather", feather);
-            }
-            stroke(&mut p, &c, ev);
-            rust::brush_stroke(&mut q, &c, ev);
-            assert!(bit_identical(&p, &q), "{ev:?}: {p:?} vs {q:?}");
-        }
-    }
-}
-
 fn migrate_both(def: &ToolDef, rust: &dyn Fn(u32, Params) -> Params, from: u32, old: &Params) {
     let lua = match def.callbacks.migrate(from, old.clone()) {
         HookOutcome::Value(v) => v,
@@ -132,44 +95,6 @@ fn migrate_both(def: &ToolDef, rust: &dyn Fn(u32, Params) -> Params, from: u32, 
     };
     let want = with_missing_params_at_default(def, rust(from, old.clone()));
     assert!(bit_identical(&lua, &want), "v{from} {old:?}:\n{lua:?}\nvs\n{want:?}");
-}
-
-fn strokes(rng: &mut Rng) -> Vec<Stroke> {
-    (0..rng.below(4))
-        .map(|_| Stroke {
-            points: (0..1 + rng.below(20))
-                .map(|_| StrokePoint {
-                    at: rng.pt(0.0, 1.0),
-                    pressure: rng.uniform(0.0, 1.0),
-                })
-                .collect(),
-            radius: rng.uniform(0.001, 0.3),
-            hardness: rng.uniform(0.0, 1.0),
-            flow: rng.uniform(0.01, 1.0),
-            erase: rng.chance(2),
-        })
-        .collect()
-}
-
-#[test]
-fn brush_migrate() {
-    let def = tool("builtin.mask.brush");
-    let mut rng = Rng(7);
-    for i in 0..2000 {
-        let mut v1 = Params::default().with("strokes", strokes(&mut rng)).with("size", rng.uniform(0.001, 0.3));
-        v1.set("flow", rng.uniform(1.0, 100.0));
-        if i % 7 != 0 {
-            v1.set("erase", ParamValue::Bool(rng.chance(2)));
-        }
-        if i % 5 != 0 {
-            v1.set("hardness", rng.uniform_or_edge(0.0, 100.0, &[0.0, 100.0, 80.0]));
-        }
-        migrate_both(&def, &rust::migrate_brush, 1, &v1);
-        let mut v2 = def.default_params().with("strokes", strokes(&mut rng));
-        v2.set("mode", option_key(&mut rng, crate::reference::BrushMode::ALL, crate::reference::BrushMode::key));
-        v2.set("feather", rng.uniform(0.0, 100.0));
-        migrate_both(&def, &rust::migrate_brush, 2, &v2);
-    }
 }
 
 fn curve(rng: &mut Rng) -> Curve {
@@ -683,37 +608,6 @@ fn timings() {
         per_call(2000, || { let _ = std::hint::black_box(rust::white_balance_pick(&wb, &shot, &working, rgb, true)); }),
         per_call(2000, || { std::hint::black_box(pick(&p, &shot, xyz, true)); }),
     );
-
-    let brush = tool("builtin.mask.brush");
-    let stroke = |p: &mut Params, c: &Ctx, ev: StrokeEvent| ok(brush.callbacks.stroke(p, c, ev));
-    for n in [100, 1000, 10_000] {
-        let mut rng = Rng(12);
-        let strokes = vec![Stroke {
-            points: (0..n).map(|_| StrokePoint { at: rng.pt(0.0, 1.0), pressure: 1.0 }).collect(),
-            radius: 0.03,
-            hardness: 0.5,
-            flow: 1.0,
-            erase: false,
-        }];
-        let p = brush.default_params().with("strokes", strokes);
-        let ev = StrokeEvent { phase: Phase::Move, at: Pt::new(0.5, 0.5), pressure: 1.0 };
-        let unappend = |q: &mut Params| match q.value_mut("strokes") {
-            Some(ParamValue::Strokes(s)) => drop(s[0].points.pop()),
-            _ => unreachable!(),
-        };
-        let (mut q, mut r) = (p.clone(), p.clone());
-        show(
-            &format!("brush stroke move, {n} points"),
-            per_call(2000, || {
-                rust::brush_stroke(&mut q, &c, ev);
-                unappend(&mut q);
-            }),
-            per_call(2000, || {
-                stroke(&mut r, &c, ev);
-                unappend(&mut r);
-            }),
-        );
-    }
 
     let geometry = tool("builtin.geometry");
     let cb = &geometry.callbacks;

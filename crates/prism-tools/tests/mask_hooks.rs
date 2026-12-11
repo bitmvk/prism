@@ -3,7 +3,8 @@ mod common;
 use common::*;
 use prism_core::Params;
 use prism_core::geom::Pt;
-use prism_core::tool::{Handle, HandleShape, ReachPx, ToolDef};
+use prism_core::params::{ParamValue, Stroke, StrokePoint};
+use prism_core::tool::{Handle, HandleShape, Phase, ReachPx, StrokeEvent, ToolDef};
 
 fn mask_tool(id: &str) -> ToolDef {
     prism_tools::builtin_variant(id)
@@ -183,4 +184,78 @@ fn dragging_a_radial_gradients_handle_sets_the_value_whose_handle_lands_under_th
         assert!((at_the_centre - 100.0).abs() <= FEATHER_PERCENT_TOL, "at the centre it all fades: {at_the_centre}");
         assert_eq!(dragged(&def, &p, "nothing", to), p, "an unknown handle moves nothing");
     }
+}
+
+fn strokes_of(p: &Params) -> Vec<Stroke> {
+    p.at_as(&prism_core::ParamPath::key("strokes")).unwrap_or_default()
+}
+
+fn stroked(def: &ToolDef, p: &Params, phase: Phase, at: Pt, pressure: f32) -> Params {
+    let mut q = p.clone();
+    value(def.callbacks.stroke(&mut q, &hook_ctx(0.25), StrokeEvent { phase, at, pressure }));
+    q
+}
+
+#[test]
+fn a_brush_stroke_begins_with_the_brush_settings_and_grows_by_each_move() {
+    let def = mask_tool("builtin.mask.brush");
+    for (size, feather, flow, mode) in [(0.03, 50.0, 100.0, "brush"), (0.2, 0.0, 7.0, "erase"), (0.001, 100.0, 1.0, "brush")] {
+        let p = def.default_params().with("size", size).with("feather", feather).with("flow", flow).with("mode", ParamValue::Enum(mode.into()));
+        let begun = stroked(&def, &p, Phase::Begin, Pt::new(0.2, 0.3), 0.5);
+        let first = StrokePoint { at: Pt::new(0.2, 0.3), pressure: 0.5 };
+        let want = Stroke { points: vec![first], radius: size, hardness: 1.0 - feather / 100.0, flow: flow / 100.0, erase: mode == "erase" };
+        assert_eq!(strokes_of(&begun), vec![want.clone()], "{mode} at size {size}, feather {feather}, flow {flow}");
+        let moved = stroked(&def, &begun, Phase::Move, Pt::new(0.4, 0.1), 1.0);
+        let mut grown = want.clone();
+        grown.points.push(StrokePoint { at: Pt::new(0.4, 0.1), pressure: 1.0 });
+        assert_eq!(strokes_of(&moved), vec![grown]);
+        assert_eq!(stroked(&def, &moved, Phase::End, Pt::new(0.9, 0.9), 1.0), moved, "the end adds no point");
+        let restyled = moved.clone().with("size", 0.3).with("mode", ParamValue::Enum("erase".into()));
+        let second = stroked(&def, &restyled, Phase::Begin, Pt::new(0.5, 0.5), 1.0);
+        assert_eq!(strokes_of(&second)[0], strokes_of(&moved)[0], "a new stroke leaves the earlier ones as they were drawn");
+    }
+}
+
+#[test]
+fn a_move_before_any_stroke_began_draws_nothing() {
+    let def = mask_tool("builtin.mask.brush");
+    let p = def.default_params();
+    assert_eq!(strokes_of(&stroked(&def, &p, Phase::Move, Pt::new(0.5, 0.5), 1.0)), vec![]);
+}
+
+fn migrated(def: &ToolDef, from: u32, p: Params) -> Params {
+    value(def.callbacks.migrate(from, p))
+}
+
+#[test]
+fn a_v1_brush_turns_erase_into_a_mode_and_hardness_into_feather() {
+    let def = mask_tool("builtin.mask.brush");
+    let v1 = |erase: Option<bool>, hardness: Option<f32>| {
+        let mut p = Params::default().with("size", 0.05);
+        if let Some(e) = erase {
+            p.set("erase", ParamValue::Bool(e));
+        }
+        if let Some(h) = hardness {
+            p.set("hardness", h);
+        }
+        p
+    };
+    let defaults = def.default_params();
+    let default_mode = defaults.at(prism_core::param_path!("mode")).cloned();
+    let enum_value = |key: &str| Some(ParamValue::Enum(key.into()));
+    for (erase, hardness, mode, feather) in [
+        (Some(true), Some(80.0), enum_value("erase"), 20.0),
+        (Some(false), Some(0.0), enum_value("brush"), 100.0),
+        (None, Some(100.0), default_mode.clone(), 0.0),
+        (Some(true), None, enum_value("erase"), defaults.at_as::<f32>(prism_core::param_path!("feather")).unwrap()),
+    ] {
+        let p = migrated(&def, 1, v1(erase, hardness));
+        assert_eq!(p.at(prism_core::param_path!("mode")).cloned(), mode, "{erase:?} {hardness:?}");
+        assert_eq!(p.at_as::<f32>(prism_core::param_path!("feather")), Some(feather), "{erase:?} {hardness:?}");
+        assert!(p.at(prism_core::param_path!("erase")).is_none() && p.at(prism_core::param_path!("hardness")).is_none());
+        assert_eq!(p.at_as::<f32>(prism_core::param_path!("size")), Some(0.05), "other settings are kept");
+        assert_eq!(migrated(&def, 1, p.clone()), p, "migrating twice equals migrating once");
+    }
+    let v2 = defaults.clone().with("mode", ParamValue::Enum("erase".into())).with("feather", 12.0);
+    assert_eq!(migrated(&def, 2, v2.clone()), v2, "a v2 brush is left alone");
 }

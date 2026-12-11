@@ -1,7 +1,7 @@
 use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
-use prism_core::params::{Curve, ParamKind, ParamValue, Stroke, StrokePoint, WheelVal};
+use prism_core::params::{Curve, ParamKind, ParamValue, WheelVal};
 use prism_core::tool::{
-    Ctx, MigrateFn, Phase, StrokeEvent, ToolDef,
+    Ctx, MigrateFn, ToolDef,
 };
 use prism_core::{ParamPath, Params};
 use std::sync::Arc;
@@ -24,28 +24,10 @@ pub(crate) fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
     p
 }
 
-option_enum!(pub(crate) enum BrushMode default Paint {
-    Paint = "brush",
-    Erase = "erase",
-});
-
 option_enum!(pub(crate) enum WhiteBalanceMode default AsShot {
     AsShot = "as_shot",
     Custom = "custom",
 });
-
-pub(crate) fn migrate_brush(from: u32, mut p: Params) -> Params {
-    if from >= 2 {
-        return p;
-    }
-    if let Some(ParamValue::Bool(erase)) = p.remove(&prism_core::ParamPath::key("erase")) {
-        p.set("mode", ParamValue::Enum(if erase { BrushMode::Erase } else { BrushMode::Paint }.key().into()));
-    }
-    if let Some(ParamValue::Float(h)) = p.remove(&prism_core::ParamPath::key("hardness")) {
-        p.set("feather", ParamValue::Float(100.0 - h));
-    }
-    p
-}
 
 pub(crate) struct WbSchema {
     defaults: Params,
@@ -263,30 +245,6 @@ fn color_grading_v1_to_v2(p: &mut Params) {
     }
 }
 
-pub(crate) fn brush_stroke(p: &mut Params, _: &Ctx, ev: StrokeEvent) {
-    let mut strokes: Vec<Stroke> = p.at_as(param_path!("strokes")).unwrap_or_default();
-    let pt = StrokePoint {
-        at: ev.at,
-        pressure: ev.pressure,
-    };
-    match ev.phase {
-        Phase::Begin => strokes.push(Stroke {
-            points: vec![pt],
-            radius: p.at_as(param_path!("size")).unwrap_or(0.03),
-            hardness: 1.0 - p.at_as::<f32>(param_path!("feather")).unwrap_or(50.0) / 100.0,
-            flow: p.at_as::<f32>(param_path!("flow")).unwrap_or(100.0) / 100.0,
-            erase: BrushMode::chosen_at(p, param_path!("mode")) == Some(BrushMode::Erase),
-        }),
-        Phase::Move => {
-            if let Some(s) = strokes.last_mut() {
-                s.points.push(pt);
-            }
-        }
-        Phase::End => {}
-    }
-    p.set("strokes", strokes);
-}
-
 mod tests {
     use super::*;
 
@@ -297,7 +255,6 @@ mod tests {
             def.params.iter().find(|p| p.key == "mode").unwrap().kind.clone()
         };
         use crate::option_enum::assert_matches_manifest;
-        assert_matches_manifest(&mode_of("builtin.mask.brush"), BrushMode::ALL, BrushMode::key, BrushMode::MANIFEST_DEFAULT, "brush mode");
         assert_matches_manifest(
             &mode_of("builtin.white_balance"),
             WhiteBalanceMode::ALL,
@@ -305,19 +262,6 @@ mod tests {
             WhiteBalanceMode::MANIFEST_DEFAULT,
             "white balance mode",
         );
-    }
-
-    #[test]
-    fn brush_v1_migrates_erase_and_hardness() {
-        let mut p = Params::default();
-        p.set("erase", ParamValue::Bool(true));
-        p.set("hardness", ParamValue::Float(80.0));
-        let p = migrate_brush(1, p);
-        assert_eq!(p.at(param_path!("mode")), Some(&ParamValue::Enum(BrushMode::Erase.key().into())));
-        assert_eq!(p.at(param_path!("feather")), Some(&ParamValue::Float(20.0)));
-        assert!(p.at(param_path!("erase")).is_none() && p.at(param_path!("hardness")).is_none());
-        let kept = migrate_brush(2, p.clone());
-        assert_eq!(kept, p, "v2 params are left alone");
     }
 
     #[test]
