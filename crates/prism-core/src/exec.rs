@@ -879,19 +879,27 @@ impl<'a> Exec<'a> {
                 ctx: site.ctx,
             },
         );
-        let a_failed_probe_renders_as_no_probe = ProbeValue::default;
-        let value = computed.unwrap_or_else(|_reported_by_the_tool| a_failed_probe_renders_as_no_probe());
-        if value.data.len() > ProbeValue::MAX_DATA {
-            return Err(EngineError::Tool {
-                tool: site.def.id.clone(),
-                failure: ToolFailure::ProbeTooLarge {
-                    got: value.data.len(),
-                    limit: ProbeValue::MAX_DATA,
-                },
-            });
+        let checked = computed.map_err(ToolFailure::Probe).and_then(|value| match value.data.len() {
+            got if got > ProbeValue::MAX_DATA => Err(ToolFailure::ProbeTooLarge {
+                got,
+                limit: ProbeValue::MAX_DATA,
+            }),
+            _ => Ok(value),
+        });
+        let failures = &self.eng.tool_failures;
+        let at = (self.rec().source.id.clone(), site.inst.id());
+        match checked {
+            Ok(value) => {
+                failures.forget(&at);
+                let bytes = 64 + 4 * value.data.len() as u64;
+                Ok(self.eng.caches.put(site.stat_key, value, bytes, &self.ctx.hold))
+            }
+            Err(failure) => {
+                failures.remember(at, site.def.id.clone(), failure);
+                let a_failed_probe_renders_this_render_as_no_probe = ProbeValue::default();
+                Ok(Arc::new(a_failed_probe_renders_this_render_as_no_probe))
+            }
         }
-        let bytes = 64 + 4 * value.data.len() as u64;
-        Ok(self.eng.caches.put(site.stat_key, value, bytes, &self.ctx.hold))
     }
 
     fn render_probe_input(&mut self, input: Stop) -> Result<(CpuImage, u64)> {

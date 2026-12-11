@@ -36,7 +36,7 @@ use crate::wgsl::{
 };
 use crate::util::ContentHash;
 use crate::error::{EngineError, Issue, Result};
-use crate::error::{Advice, CfaSize, Problem, ToolFailure};
+use crate::error::{Advice, CfaSize, Problem, ToolFailure, ToolFailures};
 use crate::scale::{ReadScale, RenderScale};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -388,6 +388,7 @@ pub struct Engine {
     pub(crate) tool_data: Mutex<ToolData>,
     pub(crate) in_flight: Arc<InFlight>,
     gpu_skips: Mutex<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
+    pub(crate) tool_failures: ToolFailures,
     #[cfg(feature = "test-util")]
     inject_gpu_error: AtomicBool,
 }
@@ -464,6 +465,7 @@ impl Engine {
             tool_data: Mutex::default(),
             in_flight: Arc::default(),
             gpu_skips: Mutex::default(),
+            tool_failures: ToolFailures::default(),
             #[cfg(feature = "test-util")]
             inject_gpu_error: AtomicBool::new(false),
         }
@@ -717,7 +719,9 @@ impl Engine {
 
     pub fn validate(&self, rec: &EditRecord) -> Vec<Issue> {
         let src = self.source(rec).ok();
-        self.validate_with(&self.resolve(rec), src.as_deref())
+        let mut issues = self.validate_with(&self.resolve(rec), src.as_deref());
+        issues.extend(self.tool_failures.of(&rec.source.id, |at| rec.find(at).is_some()));
+        issues
     }
 
     fn validate_with(&self, res: &Resolved, src: Option<&SourceImage>) -> Vec<Issue> {

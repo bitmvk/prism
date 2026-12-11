@@ -269,32 +269,76 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     assert_eq!(eng.frame_probe_value(&rec, demosaic).unwrap(), None);
 }
 
-#[test]
-fn probe_data_over_the_limit_fails_the_render() {
+fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (Engine, prism_core::EditRecord, prism_core::InstanceId) {
     let mut def = prism_tools::tools()
         .into_iter()
         .find(|d| d.id.0 == "builtin.raw.vignette")
         .unwrap();
-    def.id = ToolId::new("test.raw.big_probe");
+    def.id = ToolId::new(&format!("test.raw.{name}"));
     def.callbacks.frame_probe = Some(FrameProbe {
         needed: Arc::new(|_, _| true),
-        compute: Arc::new(|_, _| {
-            Ok(ProbeValue {
-                stat: [0.0; 4],
-                data: vec![1.0; ProbeValue::MAX_DATA + 1],
-            })
-        }),
+        compute,
     });
     let mut reg = common::registry();
     reg.add_tool(def.clone()).unwrap();
     let eng = Engine::new(common::gpu(), reg);
-    let mut rec = record(&eng, "vig-big", [0.0; 3], |_| {});
+    let mut rec = record(&eng, name, [0.0; 3], |_| {});
     let inst = rec.instance(&def);
+    let id = inst.id();
     rec.raw.as_mut().unwrap().tools.push(inst);
-    let Err(err) = eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE)), Encoded) else {
-        panic!("the render must fail");
-    };
-    assert!(err.to_string().contains("limit"), "{err}");
+    (eng, rec, id)
+}
+
+fn failure_reported(eng: &Engine, rec: &prism_core::EditRecord, id: prism_core::InstanceId) -> Option<prism_core::ToolFailure> {
+    eng.validate(rec).into_iter().find_map(|i| match i {
+        prism_core::Issue::Advisory { at, advice: prism_core::Advice::Failed { failure, .. } } if at == id => Some(failure),
+        _ => None,
+    })
+}
+
+#[test]
+fn probe_data_over_the_limit_renders_without_the_probe_and_is_reported() {
+    let (eng, rec, id) = engine_with_probe(
+        "big-probe",
+        Arc::new(|_, _| {
+            Ok(ProbeValue {
+                stat: [1.0; 4],
+                data: vec![1.0; ProbeValue::MAX_DATA + 1],
+            })
+        }),
+    );
+    eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE)), Encoded)
+        .unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
+    assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None, "a failed probe is never cached");
+    assert_eq!(
+        failure_reported(&eng, &rec, id),
+        Some(prism_core::ToolFailure::ProbeTooLarge { got: ProbeValue::MAX_DATA + 1, limit: ProbeValue::MAX_DATA })
+    );
+}
+
+#[test]
+fn a_probe_that_failed_once_runs_again_on_the_next_render() {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = calls.clone();
+    let (eng, rec, id) = engine_with_probe(
+        "flaky-probe",
+        Arc::new(move |_, _| match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => Err("timed out under load".into()),
+            _ => Ok(ProbeValue {
+                stat: [0.5, 0.0, 0.0, 1.0],
+                data: vec![],
+            }),
+        }),
+    );
+    let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE));
+    eng.render(&rec, &full, Encoded).unwrap();
+    assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None);
+    assert_eq!(failure_reported(&eng, &rec, id), Some(prism_core::ToolFailure::Probe("timed out under load".into())));
+
+    eng.render(&rec, &full, Encoded).unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "the failure was not cached as the probe's value");
+    assert_eq!(eng.frame_probe_value(&rec, id).unwrap().unwrap().stat[0], 0.5);
+    assert_eq!(failure_reported(&eng, &rec, id), None, "a probe that succeeds clears its failure");
 }
 
 #[test]
