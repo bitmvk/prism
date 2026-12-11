@@ -3120,6 +3120,15 @@ fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
     options.push(prism_core::params::EnumOption::new("16_9", "16:9"));
     def.params = specs.into();
     def.version += 1;
+    let earlier = def.callbacks.clone();
+    def.callbacks.set_migrate(prism_core::tool::Migrations {
+        steps_from: (1..def.version).collect(),
+        run: Arc::new(move |from, p| match earlier.migrate(from, p) {
+            prism_core::tool::HookOutcome::Value(migrated) => Ok(migrated),
+            prism_core::tool::HookOutcome::Failed(failure) => Err(failure.reason.into()),
+            prism_core::tool::HookOutcome::NotDefined => unreachable!("the built-in geometry migrates"),
+        }),
+    });
     def
 }
 
