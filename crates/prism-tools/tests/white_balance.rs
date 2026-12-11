@@ -285,3 +285,35 @@ fn the_as_shot_values_return_to_as_shot_when_the_white_is_not_a_short_decimal() 
     set(&eng, &mut rec, id, "tint", ParamValue::Float(as_shot_tint));
     assert_eq!(params(&rec), defaults(&eng), "both back at the as-shot white is As Shot");
 }
+
+#[test]
+fn white_balance_ranges_match_the_as_shot_clamp() {
+    let def = prism_tools::builtin_variant(WB);
+    let range = |key: &str| match def.params.iter().find(|p| p.key == key).map(|p| &p.kind) {
+        Some(prism_core::params::ParamKind::Float { min, max, .. }) => (f64::from(*min), f64::from(*max)),
+        other => panic!("{key}: {other:?}"),
+    };
+    assert_eq!(range("temperature"), Cct::KELVIN_RANGE);
+    assert_eq!(range("tint"), Cct::TINT_RANGE);
+    let d = def.default_params();
+    assert_eq!(
+        (d.at_as::<f32>(param_path!("temperature")), d.at_as::<f32>(param_path!("tint"))),
+        (Some(Cct::NEUTRAL.kelvin as f32), Some(Cct::NEUTRAL.tint as f32))
+    );
+}
+
+#[test]
+fn a_v2_white_balance_is_left_alone_and_a_change_to_nothing_it_links_writes_nothing() {
+    let def = prism_tools::builtin_variant(WB);
+    let v2 = def.default_params().with("mode", mode(CUSTOM)).with("temperature", 4100.0f32).with("tint", -7.0f32);
+    assert_eq!(value(def.callbacks.migrate(2, v2.clone())), v2);
+    let mut shot = hook_ctx(1.0);
+    shot.as_shot = Some(DAYLIGHT);
+    let unrelated = prism_core::ParamPath::key("nothing");
+    assert!(value(def.callbacks.on_change(&v2, &shot, &unrelated, None)).is_empty());
+    let custom_elsewhere = v2.clone().with("temperature", 3900.0f32);
+    let writes = value(def.callbacks.on_change(&custom_elsewhere, &shot, param_path!("temperature"), Some(&ParamValue::Float(4100.0))));
+    let mut after = custom_elsewhere.clone();
+    def.params.apply_writes(&mut after, &writes).unwrap();
+    assert_eq!(after, custom_elsewhere, "a custom white away from the as-shot one stays as set");
+}

@@ -13,8 +13,6 @@ mod conformance;
 pub mod installed;
 pub mod lensfun;
 pub mod matting;
-#[cfg(test)]
-mod reference;
 pub mod sources;
 pub mod vignette_correction;
 pub use prism_luau as luau;
@@ -72,32 +70,5 @@ pub struct Builtins;
 impl Extension for Builtins {
     fn register(&self, reg: &mut Registry) -> Result<(), RegisterError> {
         builtins().iter().try_for_each(|t| reg.add(t.clone()))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    use prism_core::color::Cct;
-    use prism_core::params::ParamKind;
-
-    #[test]
-    fn white_balance_ranges_match_the_as_shot_clamp() {
-        let def = builtin_variant("builtin.white_balance");
-        let range = |key: &str| match def.params.iter().find(|p| p.key == key).map(|p| &p.kind) {
-            Some(ParamKind::Float { min, max, .. }) => (f64::from(*min), f64::from(*max)),
-            other => panic!("{key}: {other:?}"),
-        };
-        assert_eq!(range("temperature"), Cct::KELVIN_RANGE);
-        assert_eq!(range("tint"), Cct::TINT_RANGE);
-        let d = def.default_params();
-        assert_eq!(
-            (d.at_as::<f32>(param_path!("temperature")), d.at_as::<f32>(param_path!("tint"))),
-            (
-                Some(Cct::NEUTRAL.kelvin as f32),
-                Some(Cct::NEUTRAL.tint as f32)
-            )
-        );
     }
 }

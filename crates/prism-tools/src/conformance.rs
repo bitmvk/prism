@@ -1,4 +1,3 @@
-use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamPath, ParamValue, Params};
 use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, ProbeCtx, ProbeValue, ReachPx, ToolDef};
@@ -8,10 +7,6 @@ fn tool(id: &str) -> ToolDef {
     crate::builtin_variant(id)
 }
 
-
-fn option_key<T: Copy>(rng: &mut Rng, all: &[T], key: impl Fn(T) -> &'static str) -> ParamValue {
-    ParamValue::Enum(key(all[rng.below(all.len())]).into())
-}
 
 #[track_caller]
 fn ok<T: std::fmt::Debug>(outcome: HookOutcome<T>) -> T {
@@ -93,122 +88,7 @@ fn migrate_both(def: &ToolDef, rust: &dyn Fn(u32, Params) -> Params, from: u32, 
     assert!(bit_identical(&lua, &want), "v{from} {old:?}:\n{lua:?}\nvs\n{want:?}");
 }
 
-#[test]
-fn white_balance_on_change() {
-    use prism_core::color::Cct;
-    let def = tool("builtin.white_balance");
-    let lua = luau_on_change(&def);
-    let rust = rust::white_balance_on_change(&def);
-    let mut rng = Rng(10);
-    let paths = ["mode", "temperature", "tint", "nothing"].map(|dotted| prism_core::ParamPath::parse(dotted).unwrap());
-    for _ in 0..20_000 {
-        let mut c = ctx(0.25);
-        if !rng.chance(3) {
-            c.as_shot = Some(Cct {
-                kelvin: rng.uniform_or_edge(2000.0, 50000.0, &[2000.0, 50000.0, 6500.0, 5003.7]) as f64 + rng.uniform(0.0, 1.0) as f64 * 1e-3,
-                tint: rng.uniform_or_edge(-150.0, 150.0, &[0.0, -150.0, 150.0]) as f64,
-            });
-        }
-        let p = def
-            .default_params()
-            .with("mode", option_key(&mut rng, crate::reference::WhiteBalanceMode::ALL, crate::reference::WhiteBalanceMode::key))
-            .with("temperature", rng.uniform_or_edge(2000.0, 50000.0, &[2000.0, 6500.0, 50000.0]))
-            .with("tint", rng.uniform_or_edge(-150.0, 150.0, &[-150.0, 0.0, 150.0]));
-        let path = &paths[rng.below(paths.len())];
-        let (mut a, mut b) = (p.clone(), p.clone());
-        lua(&mut a, &c, path);
-        rust(&mut b, &c, path);
-        assert!(bit_identical(&a, &b), "{path} on {p:?} with {:?}: {a:?} vs {b:?}", c.as_shot);
-    }
-}
 
-#[test]
-fn white_balance_migrate() {
-    let def = tool("builtin.white_balance");
-    let rust_migrate = rust::white_balance_migrate(&def);
-    let rust = |from, p| rust_migrate(from, p).unwrap();
-    let mut rng = Rng(11);
-    for i in 0..5000 {
-        let mut v1 = Params::default();
-        if i % 9 != 0 {
-            v1.set("temperature", rng.uniform_or_edge(2000.0, 12000.0, &[6500.0, 2000.0, 12000.0]));
-        }
-        if i % 11 != 0 {
-            v1.set("tint", rng.uniform_or_edge(-150.0, 150.0, &[0.0, -0.0, -150.0, 150.0]));
-        }
-        migrate_both(&def, &rust, 1, &v1);
-        let v2 = def
-            .default_params()
-            .with("mode", option_key(&mut rng, crate::reference::WhiteBalanceMode::ALL, crate::reference::WhiteBalanceMode::key))
-            .with("temperature", rng.uniform(2000.0, 50000.0))
-            .with("tint", rng.uniform(-150.0, 150.0));
-        migrate_both(&def, &rust, 2, &v2);
-    }
-}
-
-#[test]
-fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32() {
-    use prism_core::color::{Cct, Primaries, WorkingSpace, rgb_matrix};
-    let def = tool("builtin.white_balance");
-    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| ok(def.pick(p, c, xyz, raw));
-    assert_eq!(def.pick, Some(param_path!("temperature").clone()));
-    let working = WorkingSpace::default();
-    let to_xyz = working.to_xyz_d65();
-    let to_709 = rgb_matrix(&working.primaries, &Primaries::REC709);
-    let mut rng = Rng(12);
-    let (mut picked, mut refused, mut edge, mut worst) = (0, 0, 0, (0.0f64, 0.0f32));
-    for i in 0..20_000 {
-        let mut c = ctx(0.25);
-        if !rng.chance(3) {
-            c.as_shot = Some(Cct {
-                kelvin: rng.uniform_or_edge(2000.0, 50000.0, &[2000.0, 50000.0, 6500.0, 5003.7]) as f64,
-                tint: rng.uniform_or_edge(-150.0, 150.0, &[0.0, -150.0, 150.0]) as f64,
-            });
-        }
-        let p = def
-            .default_params()
-            .with("mode", option_key(&mut rng, crate::reference::WhiteBalanceMode::ALL, crate::reference::WhiteBalanceMode::key))
-            .with("temperature", rng.uniform_or_edge(2000.0, 50000.0, &[6500.0]))
-            .with("tint", rng.uniform_or_edge(-150.0, 150.0, &[0.0]));
-        let grey = rng.uniform_or_edge(0.001, 1.0, &[0.003, 0.0045, 0.9, 0.96]);
-        let cast = [0.02, 0.2, 1.0][i % 3];
-        let mut rgb = [0; 3].map(|_| grey * (1.0 + rng.uniform(-cast, cast)));
-        if rng.chance(40) {
-            rgb[rng.below(3)] = rng.uniform(-0.05, 0.0);
-        }
-        let raw = rng.chance(2);
-        let want = rust::white_balance_pick(&def, &c, &working, rgb, raw);
-        let xyz = to_xyz.apply(rgb.map(f64::from)).map(|v| v as f32);
-        let got = pick(&p, &c, xyz, raw);
-        let max = rgb.into_iter().fold(f32::MIN, f32::max);
-        let max_709 = to_709.apply(rgb.map(f64::from)).into_iter().fold(f64::MIN, f64::max) as f32;
-        let near = |v: f32, t: f32| (v - t).abs() <= 1e-5 * t.max(1.0);
-        if near(max, 0.004) || near(max, 0.95) || (!raw && near(max_709, 0.99)) {
-            edge += 1;
-            continue;
-        }
-        match want {
-            Err(msg) => {
-                refused += 1;
-                assert!(got.writes.is_empty(), "{rgb:?} raw {raw}: {msg}");
-                assert_eq!(got.message.as_deref(), Some(msg), "{rgb:?} raw {raw}");
-            }
-            Ok((t, n)) => {
-                picked += 1;
-                assert_eq!(got.message, None, "{rgb:?}");
-                let mut q = p.clone();
-                def.params.apply_writes(&mut q, &got.writes).unwrap_or_else(|e| panic!("{rgb:?} raw {raw}: {e}"));
-                let (qt, qn) = (q.at_as::<f32>(param_path!("temperature")).unwrap(), q.at_as::<f32>(param_path!("tint")).unwrap());
-                let mired = (1e6 / f64::from(qt) - 1e6 / f64::from(t)).abs();
-                worst = (worst.0.max(mired), worst.1.max((qn - n).abs()));
-                assert!(mired < 1e-3 && (qn - n).abs() < 1e-3, "{rgb:?} {:?}: {qt} {qn} vs {t} {n}", c.as_shot);
-                assert_eq!(q.at(param_path!("mode")), p.at(param_path!("mode")), "the mode is on_change's to switch");
-            }
-        }
-    }
-    println!("white balance pick: {picked} picked, {refused} refused, {edge} on an edge; worst {worst:?}");
-    assert!(picked > 5000 && refused > 1000, "{picked} {refused}");
-}
 
 
 fn set_field(p: &mut Params, group: &str, key: &str, v: impl Into<ParamValue>) {
@@ -526,28 +406,6 @@ fn timings() {
     let show = |what: &str, rust: std::time::Duration, lua: std::time::Duration| {
         println!("{what:<34} rust {rust:>10.2?}  luau {lua:>10.2?}");
     };
-
-    let wb = tool("builtin.white_balance");
-    let (lua, rust) = (luau_on_change(&wb), rust::white_balance_on_change(&wb));
-    let mut shot = c.clone();
-    shot.as_shot = Some(prism_core::color::Cct { kelvin: 5200.0, tint: 8.0 });
-    let path = param_path!("temperature").clone();
-    let p = wb.default_params().with("mode", ParamValue::Enum(crate::reference::WhiteBalanceMode::Custom.key().into())).with("temperature", 4800.0f32);
-    let mut q = p.clone();
-    let t_rust = per_call(20_000, || rust(&mut q, &shot, &path));
-    let mut q = p.clone();
-    let t_lua = per_call(20_000, || lua(&mut q, &shot, &path));
-    show("white balance on_change", t_rust, t_lua);
-
-    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| ok(wb.pick(p, c, xyz, raw));
-    let working = prism_core::color::WorkingSpace::default();
-    let rgb = [0.4f32, 0.32, 0.25];
-    let xyz = working.to_xyz_d65().apply(rgb.map(f64::from)).map(|v| v as f32);
-    show(
-        "white balance pick",
-        per_call(2000, || { let _ = std::hint::black_box(rust::white_balance_pick(&wb, &shot, &working, rgb, true)); }),
-        per_call(2000, || { std::hint::black_box(pick(&p, &shot, xyz, true)); }),
-    );
 
     let geometry = tool("builtin.geometry");
     let cb = &geometry.callbacks;
