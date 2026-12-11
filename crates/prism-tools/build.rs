@@ -8,6 +8,16 @@ const SHARED_MODULES_DIR: &str = "shared";
 const APP_CORE_MODULES_DIR: &str = "core";
 const INCLUDE_DIRECTIVE: &str = "#include";
 const CATALOGUE_FILE: &str = "catalogue.rs";
+const PACKAGE_FILE_EXTENSIONS: [&str; 5] = ["toml", "wgsl", "luau", "svg", "png"];
+
+fn assert_a_package_file(path: &Path) {
+    let extension = path.extension().and_then(|e| e.to_str()).unwrap_or_default();
+    assert!(
+        PACKAGE_FILE_EXTENSIONS.contains(&extension),
+        "{} is not a tool package file: a package holds only {PACKAGE_FILE_EXTENSIONS:?} files",
+        path.display()
+    );
+}
 
 fn main() {
     prism_lint::deny_comments_in_build_script(&["."]);
@@ -55,6 +65,7 @@ fn files_with_shared_modules(tools: &Path, package: &Path) -> BTreeMap<String, P
             if entry.is_dir() {
                 pending.push(entry);
             } else {
+                assert_a_package_file(&entry);
                 files.insert(slash_path(entry.strip_prefix(package).expect("a file lies in its package")), entry);
             }
         }
