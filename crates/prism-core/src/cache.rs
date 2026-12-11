@@ -268,7 +268,7 @@ impl Store {
             Store::Atlases => 4 * MIB,
             Store::Luts => 6 * MIB,
             Store::DataBuffers => 4 * MIB,
-            Store::Scratch => 64 * MIB,
+            Store::Scratch => crate::gpu::ENCODER_RETAINS_AT_MOST,
         }
     }
 
@@ -754,7 +754,7 @@ mod tests {
         assert!(at_phone(Store::RangeInputs) >= 64 * MIB);
         assert!(at_phone(Store::RangeMasks) >= 128 * MIB);
         assert!(at_phone(Store::Proxies) >= 64 * MIB);
-        assert_eq!(PHONE_CACHE_TOTAL, 760 * MIB);
+        assert_eq!(PHONE_CACHE_TOTAL, 824 * MIB);
     }
 
     #[test]
@@ -769,6 +769,13 @@ mod tests {
         assert!(at_desktop(Store::ProbeStats) >= 8 * MIB);
         assert!(at_desktop(Store::Proxies) >= 256 * MIB);
         assert_eq!(DESKTOP_CACHE_TOTAL, 1592 * MIB);
+    }
+
+    #[test]
+    fn the_pool_holds_everything_one_encoder_releases() {
+        for total in [PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL] {
+            assert!(Store::Scratch.share_of(total) >= crate::gpu::ENCODER_RETAINS_AT_MOST, "at {} MiB", total / MIB);
+        }
     }
 
     #[test]

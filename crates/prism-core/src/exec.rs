@@ -2067,9 +2067,16 @@ impl<'a> Exec<'a> {
         self.proxy_content().derive(self.proxy_scale.to_bits())
     }
 
-    fn develop_tiles(&self, full: Region, scale: f32) -> Result<Vec<(Region, Region)>> {
+    fn develop_into(&mut self, dst: &Img, full: Region, scale: f32) -> Result<()> {
         let limit = self.eng.max_tile() as i32;
-        plan_tiles(full, limit, TilesBoundBy::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))
+        let tiles = plan_tiles(full, limit, TilesBoundBy::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))?;
+        for (tile, sreg) in tiles {
+            let b = self.base(tile, sreg, scale)?;
+            self.stamp_to_proxy(&b, dst, tile.origin())?;
+            drop(b);
+            self.submit();
+        }
+        Ok(())
     }
 
     fn get_or_build_proxy(&mut self) -> Result<Img> {
@@ -2104,10 +2111,7 @@ impl<'a> Exec<'a> {
         if let Some((img, scale)) = denser {
             self.downsample_proxy(&img, scale, &proxy, full)?;
         } else {
-            for (tile, sreg) in self.develop_tiles(full, self.proxy_scale)? {
-                let b = self.base(tile, sreg, self.proxy_scale)?;
-                self.stamp_to_proxy(&b, &proxy, tile.origin())?;
-            }
+            self.develop_into(&proxy, full, self.proxy_scale)?;
         }
         let current = self.eng.tool_data.lock_ok();
         if current.generation() == data_gen {
@@ -2175,10 +2179,7 @@ impl<'a> Exec<'a> {
             wgpu::TextureFormat::Rgba16Float,
             "analysis base",
         );
-        for (tile, sreg) in self.develop_tiles(full, scale)? {
-            let b = self.base(tile, sreg, scale)?;
-            self.stamp_to_proxy(&b, &base, tile.origin())?;
-        }
+        self.develop_into(&base, full, scale)?;
         self.eng.caches.keep_analysis_base(
             AnalysisBase {
                 key,
