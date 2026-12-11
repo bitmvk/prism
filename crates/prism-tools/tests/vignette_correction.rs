@@ -93,7 +93,7 @@ fn lens_profile_flattens_the_falloff() {
         f_number: Some(4.5),
         crop_factor: None,
     };
-    let k = prism_tools::lensfun::profile(&info, None).unwrap().k_r1_at_photo_corners;
+    let k = prism_tools::lensfun::profile(&info, &[]).unwrap().k_r1_at_photo_corners;
     let rec = record(&eng, "vig-lens", k, |img| img.lens = Some(Arc::new(info)));
     check(&eng, rec, 0.04);
 }
@@ -354,7 +354,7 @@ fn metadata_corrections_skip_the_probe_develop() {
         f_number: Some(4.5),
         crop_factor: None,
     };
-    let k = prism_tools::lensfun::profile(&info, None).unwrap().k_r1_at_photo_corners;
+    let k = prism_tools::lensfun::profile(&info, &[]).unwrap().k_r1_at_photo_corners;
     let rec = with_tool(
         &eng,
         record(&eng, "vig-no-develop-lens", k, |img| {
@@ -412,7 +412,7 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
         </lensdatabase>"#,
         K[0], K[1], K[2]
     );
-    set_lens_profiles(&eng, &[Db::from_xml(&xml).unwrap()]);
+    set_lens_profiles(&eng, vec![Db::from_xml(&xml).unwrap()]);
     assert_eq!(
         eng.frame_probe_value(&rec, inst).unwrap(),
         None,
@@ -430,7 +430,7 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat, [K[0], K[1], K[2], 1.0]);
 
-    set_lens_profiles(&eng, &[]);
+    set_lens_profiles(&eng, Vec::new());
     render(&eng, &rec);
     assert_eq!(status(&eng), "Estimated");
 }

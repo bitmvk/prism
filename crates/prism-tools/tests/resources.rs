@@ -237,7 +237,7 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
                 let other = big_record(&eng, "churn-dropped");
                 eng.render(&other, &request, Rgb8).unwrap();
                 drop(other);
-                prism_tools::lensfun::set_lens_profiles(&eng, &[]);
+                prism_tools::lensfun::set_lens_profiles(&eng, Vec::new());
                 eng.set_cache_budget(if round % 2 == 0 { TIGHT_BUDGET } else { ROOMY_BUDGET });
                 eng.clear_caches();
             }

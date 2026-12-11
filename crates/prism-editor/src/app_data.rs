@@ -175,7 +175,7 @@ impl AppData {
             .iter()
             .filter_map(|f| f.profiles.as_ref().ok().cloned())
             .collect();
-        lensfun::set_lens_profiles(eng, &all);
+        lensfun::set_lens_profiles(eng, all);
     }
 }
 
