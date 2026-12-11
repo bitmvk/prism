@@ -107,6 +107,7 @@ impl GpuContext {
         }
     }
 
+    #[cfg(feature = "test-util")]
     pub(crate) fn counts(&self) -> GpuCounts {
         let c = &self.counters;
         GpuCounts {

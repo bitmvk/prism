@@ -27,7 +27,7 @@ use crate::exec::{
 };
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{
-    BufferRange, GpuContext, GpuCounts, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
+    BufferRange, GpuContext, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
     storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
@@ -154,7 +154,7 @@ pub struct DebugStats {
     pub source_bins: u64,
     pub units: usize,
     pub pipelines: usize,
-    pub gpu: GpuCounts,
+    pub gpu: crate::gpu::GpuCounts,
     pub textures: crate::gpu::TextureMemory,
 }
 
