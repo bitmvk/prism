@@ -482,7 +482,8 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
         });
         Stage::After(masked.expect("the busy stack has a mask stack").entries[0].id())
     };
-    let stops: [(&str, &dyn Fn(&EditRecord) -> Stage); 2] =
+    type StopIn = dyn Fn(&EditRecord) -> Stage;
+    let stops: [(&str, &StopIn); 2] =
         [("before grain", &before_grain), ("after the masked curve", &after_the_masked_curve)];
     for (name, at) in stops {
         let (whole, s1) = working_at(None, at);
