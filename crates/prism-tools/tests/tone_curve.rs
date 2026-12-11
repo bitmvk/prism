@@ -315,3 +315,23 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
         "the adopted v1 entry gets the identity point curve"
     );
 }
+
+#[test]
+fn a_v1_tone_curve_gains_a_luminance_curve_that_changes_nothing_and_flat_vs_curves() {
+    let def = prism_tools::builtin_variant("builtin.tone_curve");
+    let migrate = |from: u32, p: Params| value(def.callbacks.migrate(from, p));
+    let lifted = Curve { points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 1.0)] };
+    let v1 = Params::default().with("master", lifted.clone()).with("red", Curve::identity());
+    let p = migrate(1, v1);
+    assert_eq!(p.at_as::<Curve>(param_path!("master")), Some(lifted.clone()), "a v1 curve is kept");
+    assert_eq!(p.at_as::<Curve>(param_path!("luminance")), Some(Curve::identity()));
+    for vs in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
+        assert_eq!(p.at_as::<Curve>(&prism_core::ParamPath::key(vs)), Some(Curve::flat(0.5)), "{vs} is flat at no change");
+    }
+    assert_eq!(migrate(1, p.clone()), p, "migrating twice equals migrating once");
+
+    let already = Params::default().with("hue_sat", lifted.clone());
+    assert_eq!(migrate(1, already).at_as::<Curve>(param_path!("hue_sat")), Some(lifted.clone()), "a vs curve a v1 edit had is kept");
+    let v2 = def.default_params().with("hue_sat", lifted);
+    assert_eq!(migrate(2, v2.clone()), v2, "a v2 tone curve is left alone");
+}

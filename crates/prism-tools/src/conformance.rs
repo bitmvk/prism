@@ -1,6 +1,6 @@
 use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
-use prism_core::params::{Curve, ParamPath, ParamValue, Params, WheelVal};
+use prism_core::params::{ParamPath, ParamValue, Params, WheelVal};
 use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, ProbeCtx, ProbeValue, ReachPx, ToolDef};
 use std::collections::BTreeMap;
 
@@ -76,10 +76,6 @@ impl Rng {
             self.uniform(lo, hi)
         }
     }
-
-    fn pt(&mut self, lo: f32, hi: f32) -> Pt {
-        Pt::new(self.uniform(lo, hi), self.uniform(lo, hi))
-    }
 }
 
 const RENDER_SCALES: [f32; 14] = [0.01, 0.05, 0.1, 0.125, 0.2, 0.25, 1.0 / 3.0, 0.5, 0.6, 0.75, 1.0, 1.5, 2.0, 4.0];
@@ -95,36 +91,6 @@ fn migrate_both(def: &ToolDef, rust: &dyn Fn(u32, Params) -> Params, from: u32, 
     };
     let want = with_missing_params_at_default(def, rust(from, old.clone()));
     assert!(bit_identical(&lua, &want), "v{from} {old:?}:\n{lua:?}\nvs\n{want:?}");
-}
-
-fn curve(rng: &mut Rng) -> Curve {
-    let mut points: Vec<Pt> = (0..2 + rng.below(6)).map(|_| rng.pt(0.0, 1.0)).collect();
-    points.sort_by(|a, b| a.x.total_cmp(&b.x));
-    Curve { points }
-}
-
-#[test]
-fn tone_curve_migrate() {
-    let def = tool("builtin.tone_curve");
-    let mut rng = Rng(8);
-    let v2_only = ["luminance", "lum_sat", "hue_hue", "hue_sat", "hue_lum"];
-    for i in 0..500 {
-        let mut p = Params::default();
-        for key in ["master", "red", "green", "blue"] {
-            if !rng.chance(5) {
-                p.set(key, curve(&mut rng));
-            }
-        }
-        migrate_both(&def, &rust::migrate_tone_curve, 1, &p);
-        for key in v2_only {
-            if i % 3 == 0 && rng.chance(2) {
-                p.set(key, curve(&mut rng));
-            }
-        }
-        migrate_both(&def, &rust::migrate_tone_curve, 1, &p);
-        let v2 = def.default_params().with("hue_sat", curve(&mut rng));
-        migrate_both(&def, &rust::migrate_tone_curve, 2, &v2);
-    }
 }
 
 #[test]

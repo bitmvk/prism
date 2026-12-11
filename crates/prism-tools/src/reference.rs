@@ -1,28 +1,10 @@
 use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
-use prism_core::params::{Curve, ParamKind, ParamValue, WheelVal};
+use prism_core::params::{ParamKind, ParamValue, WheelVal};
 use prism_core::tool::{
     Ctx, MigrateFn, ToolDef,
 };
 use prism_core::{ParamPath, Params};
 use std::sync::Arc;
-
-fn set_if_absent(p: &mut Params, key: &str, v: ParamValue) {
-    if p.at(&prism_core::ParamPath::key(key)).is_none() {
-        p.set(key, v);
-    }
-}
-
-pub(crate) fn migrate_tone_curve(from: u32, mut p: Params) -> Params {
-    if from >= 2 {
-        return p;
-    }
-    set_if_absent(&mut p, "luminance", ParamValue::Curve(Curve::identity()));
-    const VS_CURVE_FLAT_AT_NO_CHANGE: f32 = 0.5;
-    for key in ["lum_sat", "hue_hue", "hue_sat", "hue_lum"] {
-        set_if_absent(&mut p, key, ParamValue::Curve(Curve::flat(VS_CURVE_FLAT_AT_NO_CHANGE)));
-    }
-    p
-}
 
 option_enum!(pub(crate) enum WhiteBalanceMode default AsShot {
     AsShot = "as_shot",
