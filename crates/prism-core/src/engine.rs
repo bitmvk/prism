@@ -6,13 +6,13 @@ use crate::edit::{
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
-    CoreRes, Exec, Flow, Frame, Frm, LayerRaster, Plan, PlannedProbe, RangeInput, Region, Stop,
+    CoreRes, Exec, Flow, Switches, Frame, Frm, LayerRaster, Plan, PlannedProbe, RangeInput, Region, Stop,
     asks_mask_in, source_frame, through_mask,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
     GpuContext, GpuError, GpuSuspect, Img, InFlight, PipelineCache, Res, bind_group,
-    read_texture, read_texture_raw, storage, uniform,
+    read_texture, storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
 use crate::params::{BlobRef, ParamValue, Params};
@@ -24,6 +24,7 @@ use crate::tool::{
 };
 use crate::resolve::{Resolved, Skip, SkipRule, Skipped};
 use crate::plan::{Layout, LayoutKey, Uniforms, UniformsKey};
+use crate::render::{to_u8, to_u16};
 use crate::util::{ContentHash, Lru, mix};
 use crate::wgsl::assemble::Unit;
 use crate::wgsl::{
@@ -131,26 +132,6 @@ pub struct DebugStats {
     pub uploaded_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ProbePoint {
-    Before(InstanceId),
-    After(InstanceId),
-    Final,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sample {
-    pub rgba: [f32; 4],
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Histogram {
-    pub r: Vec<u32>,
-    pub g: Vec<u32>,
-    pub b: Vec<u32>,
-    pub luma: Vec<u32>,
-}
-
 pub struct OutputMap {
     from_frame: [f32; 2],
     to_frame: [f32; 2],
@@ -202,23 +183,6 @@ pub use crate::export::ExportFormat;
 pub struct Pixels {
     pub size: Size,
     pub data: Vec<[f32; 4]>,
-}
-
-#[derive(Clone, Debug)]
-pub enum RenderedPixels {
-    Rgba8(Vec<u8>),
-    Rgb10a2(Vec<u8>),
-    Rgba16(Vec<u8>),
-    Rgba16Float(Vec<u8>),
-}
-
-impl RenderedPixels {
-    pub fn bytes_per_pixel(&self) -> usize {
-        match self {
-            RenderedPixels::Rgba8(_) | RenderedPixels::Rgb10a2(_) => 4,
-            RenderedPixels::Rgba16(_) | RenderedPixels::Rgba16Float(_) => 8,
-        }
-    }
 }
 
 pub(crate) const DEFAULT_UPLOAD_BUDGET: u64 = 128 << 20;
@@ -904,7 +868,7 @@ impl Engine {
         built
     }
 
-    fn resolve_render_source(
+    pub(crate) fn resolve_render_source(
         &self,
         rec: &EditRecord,
         mut req: RenderRequest,
@@ -1095,15 +1059,15 @@ impl Engine {
         img
     }
 
-    fn executor_with<'a>(
+    pub(crate) fn executor_with<'a>(
         &'a self,
         res: &'a Resolved<'a>,
         src: Arc<SourceImage>,
         req: RenderRequest,
         stop: Option<Stop>,
-        caching: bool,
+        switches: Switches<'a>,
     ) -> Result<Exec<'a>> {
-        self.executor_with_data(res, src, req, stop, caching, self.tool_data())
+        self.executor_with_data(res, src, req, stop, switches, self.tool_data())
     }
 
     pub(crate) fn executor_with_data<'a>(
@@ -1112,7 +1076,7 @@ impl Engine {
         src: Arc<SourceImage>,
         req: RenderRequest,
         stop: Option<Stop>,
-        caching: bool,
+        switches: Switches<'a>,
         tool_data: ToolData,
     ) -> Result<Exec<'a>> {
         let layout = self.layout(res, &src, req.scale, &tool_data)?;
@@ -1125,9 +1089,7 @@ impl Engine {
         self.compute_probes(res, &src, &mut plan, stop)?;
         let core = self.upload_core(&plan.uniforms.res);
         let proxy_scale = req.develop_scale();
-        let mut ex = Exec::new(self, res, src, req.scale, proxy_scale, plan, core, stop);
-        ex.caching = caching;
-        Ok(ex)
+        Ok(Exec::new(self, res, src, req.scale, proxy_scale, plan, core, stop, switches))
     }
 
     fn compute_probes(
@@ -1333,11 +1295,7 @@ impl Engine {
     ) -> Result<()> {
         let res = self.resolve(prefix_rec);
         let req = RenderRequest::full(scale);
-        let mut ex = self.executor_with_data(&res, src, req, None, false, tool_data)?;
-        ex.set_direct();
-        if let Some((img, scale)) = base {
-            ex.set_base(img, scale);
-        }
+        let mut ex = self.executor_with_data(&res, src, req, None, Switches::direct_from(base), tool_data)?;
         let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
         for tile in self.tiles(&ex, out)? {
             let rect = tile.intersect(out);
@@ -1412,7 +1370,7 @@ impl Engine {
     ) -> Result<(Frm, Exec<'a>, bool)> {
         self.gpu.with_error_scopes(|| {
             let src = self.source(res.record())?;
-            let mut ex = self.executor_with(res, src, RenderRequest::full(scale), stop, false)?;
+            let mut ex = self.executor_with(res, src, RenderRequest::full(scale), stop, Switches::uncached())?;
             let (frm, stopped) = match ex.run(Region::new(0, 0, 0, 0), true)? {
                 Flow::Done(f) => (f, false),
                 Flow::Stopped(f) => (f, true),
@@ -1551,7 +1509,7 @@ impl Engine {
         self.pipelines.set_loop_budget(on);
     }
 
-    fn out_region(&self, layout: &Layout, long: f32, req: RenderRequest) -> Region {
+    pub(crate) fn out_region(&self, layout: &Layout, long: f32, req: RenderRequest) -> Region {
         match req.roi {
             None => {
                 let px = layout.final_frame.px(long, req.scale);
@@ -1622,23 +1580,7 @@ impl Engine {
         })
     }
 
-    fn render_tiles(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-        caching: bool,
-        sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
-    ) -> Result<RenderStats> {
-        let res = self.resolve(rec);
-        let (src, req) = self.resolve_render_source(rec, req)?;
-        self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(&res, src, req, None, caching)?;
-            let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
-            self.render_tiles_from(&mut ex, out, sink)
-        })
-    }
-
-    fn render_tiles_from(
+    pub(crate) fn render_tiles_from(
         &self,
         ex: &mut Exec,
         out: Region,
@@ -1674,211 +1616,28 @@ impl Engine {
         })
     }
 
-    pub fn render(
+    pub(crate) fn encode_to_cpu(
         &self,
         rec: &EditRecord,
-        req: RenderRequest,
-        into: &wgpu::Texture,
-    ) -> Result<RenderStats> {
-        let view = into.create_view(&Default::default());
-        self.render_tiles(rec, req, true, |frm, rect, out, core| {
-            let scissor = Region::new(rect.x - out.x, rect.y - out.y, rect.w, rect.h);
-            let texel = [out.x - frm.origin[0], out.y - frm.origin[1]];
-            self.encode(
-                &frm.img,
-                &rec.working,
-                &rec.output,
-                texel,
-                out.origin(),
-                core,
-                &view,
-                into.format(),
-                Some(scissor),
-            );
-            Ok(())
-        })
-    }
-
-    pub fn render_texture(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-    ) -> Result<(wgpu::Texture, RenderStats)> {
-        self.render_texture_unless(rec, req, &|| false)
-    }
-
-    pub fn render_texture_unless(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-        stale: &(dyn Fn() -> bool + Sync),
-    ) -> Result<(wgpu::Texture, RenderStats)> {
-        self.render_texture_live(rec, req, stale, None)
-    }
-
-    pub fn render_texture_live(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-        stale: &(dyn Fn() -> bool + Sync),
-        live: Option<InstanceId>,
-    ) -> Result<(wgpu::Texture, RenderStats)> {
-        let res = self.resolve(rec);
-        let (src, req) = self.resolve_render_source(rec, req)?;
-        self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(&res, src, req, None, true)?;
-            ex.stale = Some(stale);
-            ex.live = live;
-            let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
-            if out.size().w == 0 || out.size().h == 0 {
-                return Err(EngineError::Other("render: empty output".into()));
-            }
-            let tex = display_texture(&self.gpu.device, out.size());
-            let view = tex.create_view(&Default::default());
-            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
-                let scissor = Region::new(rect.x - out.x, rect.y - out.y, rect.w, rect.h);
-                let texel = [out.x - frm.origin[0], out.y - frm.origin[1]];
-                self.encode(
-                    &frm.img,
-                    &rec.working,
-                    &rec.output,
-                    texel,
-                    out.origin(),
-                    core,
-                    &view,
-                    tex.format(),
-                    Some(scissor),
-                );
-                Ok(())
-            })?;
-            Ok((tex, stats))
-        })
-    }
-
-    pub fn render_pixels(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-    ) -> Result<(Pixels, RenderStats)> {
-        self.render_pixels_with(rec, req, true)
-    }
-
-    fn render_pixels_with(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-        caching: bool,
-    ) -> Result<(Pixels, RenderStats)> {
-        let res = self.resolve(rec);
-        let (src, req) = self.resolve_render_source(rec, req)?;
-        self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(&res, src, req, None, caching)?;
-            let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
-            let size = out.size();
-            let mut data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
-            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
-                let tex = self.tile_texture(rect.size(), wgpu::TextureFormat::Rgba32Float);
-                let view = tex.create_view(&Default::default());
-                let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
-                self.encode(
-                    &frm.img,
-                    &rec.working,
-                    &rec.output,
-                    texel,
-                    rect.origin(),
-                    core,
-                    &view,
-                    tex.format(),
-                    None,
-                );
-                let px = read_texture(&self.gpu, &tex)?;
-                let (w, ox, oy) = (
-                    rect.w as usize,
-                    (rect.x - out.x) as usize,
-                    (rect.y - out.y) as usize,
-                );
-                for y in 0..rect.h as usize {
-                    let dst = (oy + y) * size.w as usize + ox;
-                    data[dst..dst + w].copy_from_slice(&px[y * w..(y + 1) * w]);
-                }
-                Ok(())
-            })?;
-            Ok((Pixels { size, data }, stats))
-        })
-    }
-
-    pub fn render_pixels_native(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-    ) -> Result<(Size, RenderedPixels, RenderStats)> {
-        let res = self.resolve(rec);
-        let depth = rec.output.bit_depth;
-        let format = encode_format(depth);
-        let (src, req) = self.resolve_render_source(rec, req)?;
-        self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(&res, src, req, None, true)?;
-            let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
-            let size = out.size();
-            let bpp = match depth {
-                BitDepth::U8 | BitDepth::U10 => 4,
-                BitDepth::U16 | BitDepth::F16 => 8,
-            };
-            let mut data = vec![0u8; (size.w as usize) * (size.h as usize) * bpp];
-            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
-                let tex = self.tile_texture(rect.size(), format);
-                let view = tex.create_view(&Default::default());
-                let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
-                self.encode(
-                    &frm.img,
-                    &rec.working,
-                    &rec.output,
-                    texel,
-                    rect.origin(),
-                    core,
-                    &view,
-                    format,
-                    None,
-                );
-                let raw = match depth {
-                    BitDepth::U16 => read_texture(&self.gpu, &tex)?
-                        .iter()
-                        .flatten()
-                        .flat_map(|&v| to_u16(v).to_ne_bytes())
-                        .collect(),
-                    _ => read_texture_raw(&self.gpu, &tex)?,
-                };
-                let (w, ox, oy) = (
-                    rect.w as usize,
-                    (rect.x - out.x) as usize,
-                    (rect.y - out.y) as usize,
-                );
-                for y in 0..rect.h as usize {
-                    let src_row = &raw[y * w * bpp..(y + 1) * w * bpp];
-                    let dst = ((oy + y) * size.w as usize + ox) * bpp;
-                    data[dst..dst + w * bpp].copy_from_slice(src_row);
-                }
-                Ok(())
-            })?;
-            let pixels = match depth {
-                BitDepth::U8 => RenderedPixels::Rgba8(data),
-                BitDepth::U10 => RenderedPixels::Rgb10a2(data),
-                BitDepth::U16 => RenderedPixels::Rgba16(data),
-                BitDepth::F16 => RenderedPixels::Rgba16Float(data),
-            };
-            Ok((size, pixels, stats))
-        })
-    }
-
-    fn render_cpu_bytes<const N: usize>(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-        caching: bool,
-        convert: impl Fn([f32; 4]) -> [u8; N],
-    ) -> Result<(Size, Vec<u8>, RenderStats)> {
-        let (src, req) = self.resolve_render_source(rec, req)?;
-        self.render_cpu_bytes_from(rec, src, req, caching, convert)
+        frm: &Frm,
+        rect: Region,
+        core: &CoreRes,
+    ) -> Result<Vec<[f32; 4]>> {
+        let tex = self.tile_texture(rect.size(), wgpu::TextureFormat::Rgba32Float);
+        let view = tex.create_view(&Default::default());
+        let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
+        self.encode(
+            &frm.img,
+            &rec.working,
+            &rec.output,
+            texel,
+            rect.origin(),
+            core,
+            &view,
+            tex.format(),
+            None,
+        );
+        Ok(read_texture(&self.gpu, &tex)?)
     }
 
     fn render_cpu_bytes_from<T: Copy + Default, const N: usize>(
@@ -1886,32 +1645,17 @@ impl Engine {
         rec: &EditRecord,
         src: Arc<SourceImage>,
         req: RenderRequest,
-        caching: bool,
         convert: impl Fn([f32; 4]) -> [T; N],
     ) -> Result<(Size, Vec<T>, RenderStats)> {
         let res = self.resolve(rec);
         self.gpu.with_error_scopes(|| {
-            let mut ex = self.executor_with(&res, src, req, None, caching)?;
+            let mut ex = self.executor_with(&res, src, req, None, Switches::uncached())?;
             let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
             let size = out.size();
             let stride = size.w as usize;
             let mut data = vec![T::default(); stride * size.h as usize * N];
             let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, core| {
-                let tex = self.tile_texture(rect.size(), wgpu::TextureFormat::Rgba32Float);
-                let view = tex.create_view(&Default::default());
-                let texel = [rect.x - frm.origin[0], rect.y - frm.origin[1]];
-                self.encode(
-                    &frm.img,
-                    &rec.working,
-                    &rec.output,
-                    texel,
-                    rect.origin(),
-                    core,
-                    &view,
-                    tex.format(),
-                    None,
-                );
-                let px = read_texture(&self.gpu, &tex)?;
+                let px = self.encode_to_cpu(rec, frm, rect, core)?;
                 let (w, ox, oy) = (
                     rect.w as usize,
                     (rect.x - out.x) as usize,
@@ -1930,54 +1674,7 @@ impl Engine {
         })
     }
 
-    pub fn render_mask(
-        &self,
-        rec: &EditRecord,
-        stack_id: InstanceId,
-        request: RenderRequest,
-    ) -> Result<(Size, Vec<f32>, RenderStats)> {
-        self.render_mask_with(rec, stack_id, request, true)
-    }
-
-    fn render_mask_with(
-        &self,
-        rec: &EditRecord,
-        stack_id: InstanceId,
-        request: RenderRequest,
-        caching: bool,
-    ) -> Result<(Size, Vec<f32>, RenderStats)> {
-        let res = self.resolve(rec);
-        if index_holding_mask(&rec.stack, stack_id).is_none() {
-            return Err(EngineError::UnknownInstance(stack_id));
-        }
-        let (src, req) = self.resolve_render_source(rec, request)?;
-        self.gpu.with_error_scopes(|| {
-            let stop = Some(Stop::MaskOf(stack_id));
-            let mut ex = self.executor_with(&res, src, req, stop, caching)?;
-            let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
-            let size = out.size();
-            let stride = size.w as usize;
-            let mut data = vec![0.0f32; stride * size.h as usize];
-            let stats = self.render_tiles_from(&mut ex, out, |frm, rect, out, _| {
-                let px = frm.img.read(&self.gpu)?;
-                let (w, tw) = (rect.w as usize, frm.img.size.w as usize);
-                let (ox, oy) = ((rect.x - out.x) as usize, (rect.y - out.y) as usize);
-                let (sx, sy) = (
-                    (rect.x - frm.origin[0]) as usize,
-                    (rect.y - frm.origin[1]) as usize,
-                );
-                for y in 0..rect.h as usize {
-                    let row = &px[(sy + y) * tw + sx..][..w];
-                    let dst = &mut data[(oy + y) * stride + ox..][..w];
-                    dst.iter_mut().zip(row).for_each(|(d, p)| *d = p[0]);
-                }
-                Ok(())
-            })?;
-            Ok((size, data, stats))
-        })
-    }
-
-    fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
+    pub(crate) fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
         let src = self.source(rec)?;
         match &src.original {
             Some(Original::Proxy(o)) => {
@@ -1986,16 +1683,6 @@ impl Engine {
             }
             _ => Ok(src),
         }
-    }
-
-    pub fn render_rgb8(
-        &self,
-        rec: &EditRecord,
-        req: RenderRequest,
-    ) -> Result<(Size, Vec<u8>, RenderStats)> {
-        let (size, data, stats) = self
-            .render_cpu_bytes::<3>(rec, req, false, |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])])?;
-        Ok((size, data, stats))
     }
 
     pub fn export(&self, rec: &EditRecord, path: &Path, fmt: ExportFormat) -> Result<()> {
@@ -2035,7 +1722,6 @@ impl Engine {
                     rec,
                     src,
                     RenderRequest::full(1.0),
-                    false,
                     |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2]), to_u8(p[3])],
                 )?;
                 let mut enc = image::codecs::png::PngEncoder::new(out);
@@ -2050,7 +1736,6 @@ impl Engine {
                     rec,
                     src,
                     RenderRequest::full(1.0),
-                    false,
                     |p| {
                         let mut b = [0u8; 8];
                         for (c, v) in p.iter().enumerate() {
@@ -2071,7 +1756,6 @@ impl Engine {
                     rec,
                     src,
                     RenderRequest::full(1.0),
-                    false,
                     |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])],
                 )?;
                 let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(out, quality);
@@ -2145,13 +1829,13 @@ impl Engine {
         let req = RenderRequest::full(scale);
         let (size, pixels) = match depth {
             ExportDepth::Eight => {
-                let (size, data, _) = self.render_cpu_bytes_from(&rec, src, req, false, |p| {
+                let (size, data, _) = self.render_cpu_bytes_from(&rec, src, req, |p| {
                     [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
                 })?;
                 (size, ExportPixels::Rgb8(data))
             }
             ExportDepth::Sixteen => {
-                let (size, data, _) = self.render_cpu_bytes_from(&rec, src, req, false, |p| {
+                let (size, data, _) = self.render_cpu_bytes_from(&rec, src, req, |p| {
                     [to_u16(p[0]), to_u16(p[1]), to_u16(p[2])]
                 })?;
                 (size, ExportPixels::Rgb16(data))
@@ -2173,7 +1857,7 @@ impl Engine {
             use image::ImageEncoder;
             let src = self.export_source(rec)?;
             let (size, data, _) =
-                self.render_cpu_bytes_from::<_, 3>(rec, src, RenderRequest::full(1.0), false, |p| {
+                self.render_cpu_bytes_from::<_, 3>(rec, src, RenderRequest::full(1.0), |p| {
                     [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])]
                 })?;
             let mut out = Vec::new();
@@ -2187,79 +1871,6 @@ impl Engine {
         })();
         self.clear_uploads();
         result
-    }
-
-    fn read_working(
-        &self,
-        rec: &EditRecord,
-        scale: f32,
-        stop: Option<Stop>,
-    ) -> Result<(Size, Vec<[f32; 4]>)> {
-        let res = self.resolve(rec);
-        let (frm, ex, _) = self.run_full(&res, scale, stop)?;
-        self.read_frame(&frm, ex.long_edge, scale)
-    }
-
-    pub fn probe(&self, rec: &EditRecord, at: ProbePoint, pos: Pt) -> Result<Sample> {
-        let long = self.source(rec)?.size.long_edge() as f32;
-        let (size, data, origin) = match at {
-            ProbePoint::Final => {
-                let px1 = 1.0 / long;
-                let roi = Rect::new(pos, Pt::new(pos.x + px1, pos.y + px1));
-                let (px, _) = self.render_pixels(
-                    rec,
-                    RenderRequest {
-                        roi: Some(roi),
-                        ..RenderRequest::full(1.0)
-                    },
-                )?;
-                (
-                    px.size,
-                    px.data,
-                    [(pos.x * long).round() as u32, (pos.y * long).round() as u32],
-                )
-            }
-            ProbePoint::Before(id) => {
-                let (s, d) = self.read_working(rec, 1.0, Some(Stop::Before(id)))?;
-                (s, d, [0, 0])
-            }
-            ProbePoint::After(id) => {
-                let (s, d) = self.read_working(rec, 1.0, Some(Stop::After(id)))?;
-                (s, d, [0, 0])
-            }
-        };
-        let x = ((pos.x * long) as u32)
-            .saturating_sub(origin[0])
-            .min(size.w - 1);
-        let y = ((pos.y * long) as u32)
-            .saturating_sub(origin[1])
-            .min(size.h - 1);
-        Ok(Sample {
-            rgba: data[(y * size.w + x) as usize],
-        })
-    }
-
-    pub fn histogram(&self, rec: &EditRecord, at: ProbePoint, scale: f32) -> Result<Histogram> {
-        let data = match at {
-            ProbePoint::Final => self.render_pixels(rec, RenderRequest::full(scale))?.0.data,
-            ProbePoint::Before(id) => self.read_working(rec, scale, Some(Stop::Before(id)))?.1,
-            ProbePoint::After(id) => self.read_working(rec, scale, Some(Stop::After(id)))?.1,
-        };
-        let y = rec.working.to_xyz().0[1];
-        let mut h = Histogram {
-            r: vec![0; 256],
-            g: vec![0; 256],
-            b: vec![0; 256],
-            luma: vec![0; 256],
-        };
-        let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
-        for p in &data {
-            h.r[bin(p[0])] += 1;
-            h.g[bin(p[1])] += 1;
-            h.b[bin(p[2])] += 1;
-            h.luma[bin((y[0] * p[0] as f64 + y[1] * p[1] as f64 + y[2] * p[2] as f64) as f32)] += 1;
-        }
-        Ok(h)
     }
 
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
@@ -2337,8 +1948,8 @@ impl Engine {
             .clone();
         let mut upto = rec.clone();
         upto.stack = through_mask(&rec.stack, stack);
-        let (size, data, _) =
-            self.render_mask_with(&upto, stack, RenderRequest::full(1.0), false)?;
+        let full = crate::render::Render::final_render(RenderRequest::full(1.0));
+        let ((size, data), _) = self.render(&upto, &full, crate::render::Coverage(stack))?;
         rec.edit(|rec| {
             let r = rec.put_blob(Blob {
                 width: size.w,
@@ -2641,7 +2252,7 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn encode(
+    pub(crate) fn encode(
         &self,
         img: &Img,
         working: &WorkingSpace,
@@ -2732,14 +2343,6 @@ impl Engine {
     }
 }
 
-fn to_u8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-fn to_u16(v: f32) -> u16 {
-    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
-}
-
 pub fn display_texture(device: &wgpu::Device, size: Size) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("display"),
@@ -2758,15 +2361,6 @@ pub fn display_texture(device: &wgpu::Device, size: Size) -> wgpu::Texture {
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
-}
-
-fn encode_format(bit_depth: BitDepth) -> wgpu::TextureFormat {
-    match bit_depth {
-        BitDepth::U8 => wgpu::TextureFormat::Rgba8Unorm,
-        BitDepth::U10 => wgpu::TextureFormat::Rgb10a2Unorm,
-        BitDepth::U16 => wgpu::TextureFormat::Rgba32Float,
-        BitDepth::F16 => wgpu::TextureFormat::Rgba16Float,
-    }
 }
 
 fn stack_tool_issues(inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
@@ -2911,10 +2505,10 @@ mod tests {
 
         eng.set_tool_data(0.25f32);
         let mut stale_proxy = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, true)
+            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Analysis, None))
             .unwrap();
         let mut stale_direct = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, true)
+            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Analysis, None))
             .unwrap();
         let g1 = stale_direct.plan.layout.tool_data.generation();
         let reqs_g1 = stale_direct
@@ -2943,10 +2537,10 @@ mod tests {
         );
 
         let fresh_direct = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, true)
+            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Analysis, None))
             .unwrap();
         let fresh_proxy = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, true)
+            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Analysis, None))
             .unwrap();
         assert_ne!(
             base_key_g1,
@@ -2966,8 +2560,8 @@ mod tests {
         drop(fresh_direct);
         drop(fresh_proxy);
 
-        let (out_direct, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
-        let (out_proxy, _) = eng.render_pixels(&rec, RenderRequest::full(0.5)).unwrap();
+        let (out_direct, _) = eng.render(&rec, &crate::render::Render::analysis(RenderRequest::full(1.0)), crate::render::Encoded).unwrap();
+        let (out_proxy, _) = eng.render(&rec, &crate::render::Render::analysis(RenderRequest::full(0.5)), crate::render::Encoded).unwrap();
         let probe = eng.frame_probe_value(&rec, inst_id).unwrap().unwrap();
         assert_eq!(probe.stat[0], 0.75, "a fresh render sees the new generation's probe");
         assert!(

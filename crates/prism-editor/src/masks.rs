@@ -1,3 +1,4 @@
+use prism_core::render::{Coverage, Render};
 use crate::{
     Ctl, HEADER_H, PANEL_HEADER_H, RUNE_TOUCH_SLOP_PT, PREVIEW_LONG_EDGE,
     PanelParts, PanelView, Place, QUICK_LONG_EDGE, Quality, STACK_ROW_GAP, STACK_ROW_H, Field,
@@ -1193,7 +1194,7 @@ fn render_overlay(
     if binned {
         req = req.binned();
     }
-    let (size, mask, _) = eng.render_mask(rec, mask, req).map_err(|e| e.to_string())?;
+    let ((size, mask), _) = eng.render(rec, &Render::analysis(req), Coverage(mask)).map_err(|e| e.to_string())?;
     let [r, g, b] = OVERLAY_RGB;
     let rgba = mask
         .iter()

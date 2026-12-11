@@ -1,7 +1,8 @@
 mod common;
+use prism_core::render::{Encoded, Render, Rgb8};
 use common::*;
 use prism_core::edit::{EditRecord, SourceId};
-use prism_core::engine::{Pixels, ProbePoint};
+use prism_core::engine::{Pixels};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::{
     BitDepth, Engine, ParamPath, ParamValue, Primaries, Pt, Rect, RenderRequest, Size,
@@ -40,14 +41,10 @@ fn set_path(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path
 }
 
 fn ratio(eng: &Engine, rec: &EditRecord, id: prism_core::InstanceId, c: usize) -> f32 {
-    let before = eng
-        .probe(rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
-        .unwrap()
-        .rgba;
-    let after = eng
-        .probe(rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-        .unwrap()
-        .rgba;
+    let before = probe(&eng, rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+        .unwrap();
+    let after = probe(&eng, rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+        .unwrap();
     after[c] / before[c]
 }
 
@@ -161,14 +158,10 @@ fn tone_presence_stages_match_their_known_math() {
     {
         let mut rec = flat_record(&eng, "tp-wb-neutral", 0.3);
         let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
-        let before = eng
-            .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
-        let after = eng
-            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
+        let before = probe(&eng, &rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        let after = probe(&eng, &rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
         assert_eq!(before, after, "6500 K / 0 tint must be neutral");
     }
     {
@@ -211,14 +204,11 @@ fn tone_presence_stages_match_their_known_math() {
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.saturation", -100.0);
         for (x, y) in [(8, 8), (48, 32), (90, 60)] {
-            let c = eng
-                .probe(
-                    &rec,
+            let c = probe(&eng, &rec,
                     ProbePoint::After(id),
                     Pt::new(x as f32 / 96.0, y as f32 / 64.0),
                 )
-                .unwrap()
-                .rgba;
+                .unwrap();
             let d = (c[0] - c[1])
                 .abs()
                 .max((c[1] - c[2]).abs())
@@ -241,14 +231,10 @@ fn tone_presence_stages_match_their_known_math() {
             .unwrap();
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.vibrance", vibrance);
-        let before = eng
-            .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
-        let after = eng
-            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
+        let before = probe(&eng, &rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        let after = probe(&eng, &rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
         let s = |c: [f32; 4]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
         s(after) / s(before).max(1e-6)
     };
@@ -264,13 +250,13 @@ fn tone_presence_stages_match_their_known_math() {
         let id = push(&eng, &mut flat, "builtin.presence", |_| {});
         set_path(&eng, &mut flat, id, "presence.clarity", 70.0);
         let before = eng
-            .render_pixels(&flat, RenderRequest::full(1.0))
+            .render(&flat, &Render::analysis(RenderRequest::full(1.0)), Encoded)
             .unwrap()
             .0;
         let mut untouched = flat.clone();
         untouched.stack.clear();
         let plain = eng
-            .render_pixels(&untouched, RenderRequest::full(1.0))
+            .render(&untouched, &Render::analysis(RenderRequest::full(1.0)), Encoded)
             .unwrap()
             .0;
         let d = max_diff(&before, &plain);
@@ -340,14 +326,10 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
     {
         let mut rec = flat_record(&eng, "levels-default", 0.3);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
-        let before = eng
-            .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
-        let after = eng
-            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
+        let before = probe(&eng, &rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+            .unwrap();
+        let after = probe(&eng, &rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
         assert_eq!(before, after);
     }
 
@@ -355,10 +337,8 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         let mut rec = flat_record(&eng, "levels-remap", 0.6);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.black_point", 20.0);
-        let after = eng
-            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
+        let after = probe(&eng, &rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
         for (c, got) in after.iter().take(3).enumerate() {
             assert!(
                 (got - remap(20.0, 100.0, 0.6)).abs() < 1e-5,
@@ -370,10 +350,8 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         let mut rec = flat_record(&eng, "levels-white", 0.3);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.white_point", 50.0);
-        let after = eng
-            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
+        let after = probe(&eng, &rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
         for (c, got) in after.iter().take(3).enumerate() {
             assert!(
                 (got - 2.0 * 0.3).abs() < 1e-5,
@@ -388,10 +366,8 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.black_point", black);
         set_path(&eng, &mut rec, id, "levels.white_point", white);
-        let a = eng
-            .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba;
+        let a = probe(&eng, &rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+            .unwrap();
         assert!(
             a.iter().all(|v| v.is_finite() && *v >= 0.0),
             "black {black} white {white}: {a:?}"
@@ -420,14 +396,14 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     let fit = RenderRequest::full(0.5);
 
     eng.set_proxy_enabled(false);
-    let (direct, _) = eng.render_pixels(&rec, fit).unwrap();
+    let (direct, _) = eng.render(&rec, &Render::analysis(fit), Encoded).unwrap();
 
     eng.set_proxy_enabled(true);
-    let (first, _) = eng.render_pixels(&rec, fit).unwrap();
+    let (first, _) = eng.render(&rec, &Render::analysis(fit), Encoded).unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, 1, "the fit proxy was built");
 
     eng.clear_caches();
-    let (second, _) = eng.render_pixels(&rec, fit).unwrap();
+    let (second, _) = eng.render(&rec, &Render::analysis(fit), Encoded).unwrap();
     assert_eq!(
         second.data, first.data,
         "the airlight changed once the preview proxy existed"
@@ -437,16 +413,13 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
     assert!(d < 0.02, "proxy fit differs from direct by {d}");
 
     eng.clear_caches();
-    let (full, _) = eng.render_pixels(&rec, fit).unwrap();
+    let (full, _) = eng.render(&rec, &Render::analysis(fit), Encoded).unwrap();
     let roi = Rect::new(Pt::new(0.25, 0.25), Pt::new(0.75, 0.75));
     let (part, _) = eng
-        .render_pixels(
-            &rec,
-            RenderRequest {
+        .render(&rec, &Render::analysis(RenderRequest {
                 roi: Some(roi),
                 ..fit
-            },
-        )
+            }), Encoded)
         .unwrap();
     let (ox, oy) = (
         (0.25f32 * 512.0 * 0.5).round() as u32,
@@ -466,17 +439,17 @@ fn dehaze_airlight_is_identical_with_and_without_the_preview_proxy() {
 
     eng.set_proxy_enabled(true);
     eng.clear_caches();
-    let (cached_full, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (cached_full, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     eng.set_proxy_enabled(false);
     eng.clear_caches();
-    let (direct_full, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (direct_full, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         cached_full.data, direct_full.data,
         "full-scale render changed its airlight because a proxy was cached"
     );
 
     eng.set_proxy_enabled(true);
-    let (size, rgb8, _) = eng.render_rgb8(&rec, RenderRequest::full(1.0)).unwrap();
+    let ((size, rgb8), _) = eng.render(&rec, &Render::final_render(RenderRequest::full(1.0)), Rgb8).unwrap();
     assert_eq!(size, cached_full.size);
     for (i, b) in rgb8.iter().enumerate() {
         let want = cached_full.data[i / 3][i % 3].clamp(0.0, 1.0) * 255.0;
@@ -503,7 +476,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (_, stats) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, stats) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         stats.pixel_units, 1,
         "White Balance + Tone + pixel-only Presence + Vignette must fuse into 1 pixel unit: {stats:?}"
@@ -513,7 +486,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     let id = push(&eng, &mut tex_only, "builtin.presence", |_| {});
     set_path(&eng, &mut tex_only, id, "presence.texture", 40.0);
     let (_, s_tex) = eng
-        .render_pixels(&tex_only, RenderRequest::full(1.0))
+        .render(&tex_only, &Render::analysis(RenderRequest::full(1.0)), Encoded)
         .unwrap();
 
     let mut all_fx = rich_scene(&eng, "tp-all-fx", 96, 64);
@@ -522,7 +495,7 @@ fn tone_and_presence_fuse_pixel_parts_and_skip_inactive_effects() {
     set_path(&eng, &mut all_fx, id, "presence.clarity", 40.0);
     set_path(&eng, &mut all_fx, id, "presence.dehaze", 40.0);
     let (_, s_all) = eng
-        .render_pixels(&all_fx, RenderRequest::full(1.0))
+        .render(&all_fx, &Render::analysis(RenderRequest::full(1.0)), Encoded)
         .unwrap();
 
     assert_eq!(
@@ -577,7 +550,7 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
                 for &(k, v) in *edits {
                     pair.set(&eng, &mut rec, k, v);
                 }
-                eng.render_pixels(&rec, RenderRequest::full(scale)).unwrap()
+                eng.render(&rec, &Render::analysis(RenderRequest::full(scale)), Encoded).unwrap()
             };
             let (whole, s1) = run(None);
             assert_eq!(s1.tiles, 1, "{label} scale {scale}: expected 1 whole tile");
@@ -602,16 +575,13 @@ fn presence_tiled_equals_untiled_for_texture_clarity_and_dehaze() {
     let mut rec = rich_scene(&eng, "dehaze-roi", TW, TH);
     let id = push(&eng, &mut rec, "builtin.presence", |_| {});
     set_path(&eng, &mut rec, id, "presence.dehaze", 60.0);
-    let (full, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (full, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     let roi = Rect::new(Pt::new(0.25, 0.15), Pt::new(0.75, 0.55));
     let (part, _) = eng
-        .render_pixels(
-            &rec,
-            RenderRequest {
+        .render(&rec, &Render::analysis(RenderRequest {
                 roi: Some(roi),
                 ..RenderRequest::full(1.0)
-            },
-        )
+            }), Encoded)
         .unwrap();
     let (ox, oy) = (
         (0.25 * TW as f32).round() as u32,

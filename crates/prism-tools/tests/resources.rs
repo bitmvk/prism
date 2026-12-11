@@ -1,4 +1,5 @@
 mod common;
+use prism_core::render::{Encoded, Render, Rgb8};
 use common::*;
 use prism_core::edit::SourceId;
 use prism_core::engine::{EngineError, RenderRequest};
@@ -44,17 +45,17 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
         p.set("amount", -30.0f32)
     });
 
-    let (base, s1) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (base, s1) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(s1.tiles >= 12, "{s1:?}");
-    let (_, s2) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s2) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!((s2.dispatches, s2.cache_hits), (0, s1.tiles));
 
     rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
-    let (_, s3) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s3) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(s3.dispatches > 0, "changed tool must recompute: {s3:?}");
 
     rec.find_mut(last).unwrap().params.set("amount", -30.0f32);
-    let (back, s4) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (back, s4) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         s4.dispatches, 0,
         "the original tiles should still be cached: {s4:?}"
@@ -84,7 +85,7 @@ fn removing_and_clearing_sources_frees_sources_and_caches() {
         "release-a's source textures were freed"
     );
     assert!(matches!(
-        eng.render_pixels(&a, RenderRequest::full(1.0)),
+        eng.render(&a, &Render::analysis(RenderRequest::full(1.0)), Encoded),
         Err(EngineError::UnknownSource(_))
     ));
     let _ = render(&eng, &b);
@@ -147,7 +148,7 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    let _ = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let _ = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     let cache_before = eng.cache_bytes();
     let upload_before = eng.upload_bytes();
     assert!(cache_before > 0 && upload_before > 0);
@@ -163,9 +164,9 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     assert_eq!(eng.upload_bytes(), 0, "export clears source uploads");
     assert!(!eng.is_gpu_lost());
 
-    let (size, rgb, _) = eng.render_rgb8(&rec, RenderRequest::full(1.0)).unwrap();
+    let ((size, rgb), _) = eng.render(&rec, &Render::final_render(RenderRequest::full(1.0)), Rgb8).unwrap();
     assert_eq!((size.w, size.h), (W, H));
-    let (px, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (px, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     for (i, p) in px.data.iter().enumerate() {
         for c in 0..3 {
             let want = (p[c].clamp(0.0, 1.0) * 255.0).round() as u8;

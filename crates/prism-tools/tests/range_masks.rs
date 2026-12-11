@@ -1,4 +1,5 @@
 mod common;
+use prism_core::render::{Coverage, Encoded, Render, Rgb8};
 use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, InstanceId, MaskLayer, SourceId, StackEntry};
@@ -113,7 +114,7 @@ fn mask(
     id: InstanceId,
     req: RenderRequest,
 ) -> (u32, u32, Vec<f32>) {
-    let (size, data, _) = eng.render_mask(rec, id, req).unwrap();
+    let ((size, data), _) = eng.render(rec, &Render::analysis(req), Coverage(id)).unwrap();
     (size.w, size.h, data)
 }
 
@@ -257,7 +258,7 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     });
 
     let render = |rec: &EditRecord| {
-        eng.render_pixels(rec, RenderRequest::full(0.5)).unwrap();
+        eng.render(rec, &Render::analysis(RenderRequest::full(0.5)), Encoded).unwrap();
         let d = eng.debug_stats();
         (d.range_inputs, d.range_masks)
     };
@@ -356,14 +357,11 @@ fn color_range_snaps_to_an_equal_luminance_color_edge() {
     let l = color_layer(&eng, &mut rec, [0.0, 0.0, 0.0]);
     let color_id = l.source.id();
     let id = push_range(&eng, &mut rec, vec![l]);
-    let pick = eng
-        .probe(
-            &rec,
-            prism_core::engine::ProbePoint::Before(id),
+    let pick = probe(&eng, &rec,
+            common::ProbePoint::Before(id),
             prism_core::Pt::new(0.1, 0.5),
         )
-        .unwrap()
-        .rgba;
+        .unwrap();
     rec.find_mut(color_id)
         .unwrap()
         .params
@@ -572,7 +570,7 @@ fn small_result_cache_budget_does_not_thrash_the_analysis() {
     let above = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
-    eng.render_pixels(&rec, RenderRequest::full(0.5)).unwrap();
+    eng.render(&rec, &Render::analysis(RenderRequest::full(0.5)), Encoded).unwrap();
     let before = eng.debug_stats();
     assert_eq!((before.range_inputs, before.range_masks), (1, 2));
     set_field(
@@ -581,7 +579,7 @@ fn small_result_cache_budget_does_not_thrash_the_analysis() {
         "exposure",
         0.6f32,
     );
-    eng.render_pixels(&rec, RenderRequest::full(0.5)).unwrap();
+    eng.render(&rec, &Render::analysis(RenderRequest::full(0.5)), Encoded).unwrap();
     let after = eng.debug_stats();
     assert_eq!((after.range_inputs, after.range_masks), (1, 2));
 }
@@ -611,7 +609,7 @@ fn exports_do_not_fill_the_range_caches() {
     let l = range_layer(&eng, &mut rec, 0.0, 1.0);
     push_range(&eng, &mut rec, vec![l]);
     for expected in [1, 2] {
-        eng.render_rgb8(&rec, FULL).unwrap();
+        eng.render(&rec, &Render::final_render(FULL), Rgb8).unwrap();
         let d = eng.debug_stats();
         assert_eq!(
             (d.range_inputs, d.range_masks),

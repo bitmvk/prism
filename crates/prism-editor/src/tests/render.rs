@@ -1,5 +1,5 @@
+use prism_core::render::{Encoded, Render};
 use super::*;
-use prism_core::engine::RenderedPixels;
 
 #[test]
 fn stale_render_answers_never_reach_the_preview() {
@@ -359,15 +359,12 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     for scale in [0.75f32, 0.85, 0.95] {
         let t = Instant::now();
         let _ = eng
-            .render_pixels_native(
-                &rec,
-                RenderRequest {
+            .render(&rec, &Render::analysis(RenderRequest {
                     roi: Some(roi),
                     scale,
                     proxy_scale: Some(scale),
                     binned: false,
-                },
-            )
+                }), Encoded)
             .unwrap();
         rebuild_times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
@@ -1068,22 +1065,16 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
                 Pt::new(ux0 as f32 * inv, uy0 as f32 * inv),
                 Pt::new((ux0 + uw) as f32 * inv, (uy0 + uh) as f32 * inv),
             );
-            let (sz, out, _) = eng
-                .render_pixels_native(
-                    &rec,
-                    RenderRequest {
+            let (out, _) = eng
+                .render(&rec, &Render::analysis(RenderRequest {
                         roi: Some(roi),
                         scale,
                         proxy_scale: Some(proxy_scale),
                         binned: false,
-                    },
-                )
+                    }), Encoded)
                 .unwrap();
-            assert_eq!((sz.w, sz.h), (uw, uh));
-            match out {
-                RenderedPixels::Rgba8(b) => b,
-                _ => panic!("expected Rgba8"),
-            }
+            assert_eq!((out.size.w, out.size.h), (uw, uh));
+            out.data.iter().flatten().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect()
         };
 
         let union_ab = render_union(ra[0], ra[1], ra[2] + rb[2], ra[3]);

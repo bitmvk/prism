@@ -1,3 +1,4 @@
+use prism_core::render::{Coverage, Display, Encoded, Render};
 use super::*;
 
 pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -1275,7 +1276,7 @@ pub(crate) fn render_preview_with(
     }
 
     let t0 = std::time::Instant::now();
-    let (tex, stats) = match eng.render_texture_live(rec, req, stale, live) {
+    let (tex, stats) = match eng.render(rec, &Render::preview(req).live(live).cancel_when(stale), Display) {
         Ok(r) => r,
         Err(prism_core::engine::EngineError::Abandoned) => {
             return Ok(PreviewOut::skip(generation, quality));
@@ -1319,12 +1320,12 @@ pub(crate) fn render_curve_histogram(
     if binned {
         req = req.binned();
     }
-    let (px, _) = eng.render_pixels(&prefix, req).map_err(|e| e.to_string())?;
+    let (px, _) = eng.render(&prefix, &Render::analysis(req), Encoded).map_err(|e| e.to_string())?;
     let (masks, masks_rec) = enclosing_masks(rec, inst, pending);
     let mut weights: Option<Vec<f32>> = None;
     for id in masks {
-        let (size, mask, _) = eng
-            .render_mask(&masks_rec, id, req)
+        let ((size, mask), _) = eng
+            .render(&masks_rec, &Render::analysis(req), Coverage(id))
             .map_err(|e| e.to_string())?;
         if (size.w, size.h) != (px.size.w, px.size.h) {
             return Err(HIST_SIZE_MISMATCH.into());

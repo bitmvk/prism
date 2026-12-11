@@ -1,5 +1,6 @@
 mod common;
 
+use prism_core::render::{Coverage, Render};
 use common::*;
 use prism_core::edit::{Combine, EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -191,8 +192,8 @@ fn stress(on: bool) -> (prism_core::engine::Pixels, Vec<f32>) {
     ms.mask.modifiers.push(feather);
     let ms_id: InstanceId = ms.id();
     let img = render(&eng, &rec);
-    let (_, mask, _) = eng
-        .render_mask(&rec, ms_id, RenderRequest::full(1.0))
+    let ((_, mask), _) = eng
+        .render(&rec, &Render::analysis(RenderRequest::full(1.0)), Coverage(ms_id))
         .unwrap();
     (img, mask)
 }

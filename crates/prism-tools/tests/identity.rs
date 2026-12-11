@@ -1,4 +1,5 @@
 mod common;
+use prism_core::render::{Encoded, Render};
 use common::*;
 use prism_core::edit::StackEntry;
 use prism_core::engine::RenderStats;
@@ -123,7 +124,7 @@ fn stats(
 ) -> RenderStats {
     let mut rec = pattern_record(eng, name);
     build(eng, &mut rec);
-    eng.render_pixels(&rec, RenderRequest::full(1.0))
+    eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
         .1
 }
@@ -207,7 +208,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
     let sharpen = push(&eng, &mut rec, "builtin.sharpen", |p| {
         p.set("amount", 50.0f32)
     });
-    let (first, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (first, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
 
     let def = eng
         .registry()
@@ -215,7 +216,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
         .unwrap()
         .clone();
     rec.find_mut(sharpen).unwrap().params = def.default_params();
-    let (reset, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (reset, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         s.dispatches, 0,
         "reset tool must reuse cached results: {s:?}"
@@ -230,14 +231,14 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
     push(&eng, &mut plain, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
+    let (plain_out, _) = eng.render(&plain, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         reset.data, plain_out.data,
         "reset sharpen must be invisible"
     );
 
     rec.find_mut(sharpen).unwrap().params.set("amount", 10.0f32);
-    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(s.dispatches > 0, "edited tool must rerun: {s:?}");
 }
 
@@ -248,7 +249,7 @@ fn unchanged_entries_are_not_cached_twice() {
     push(&eng, &mut plain, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.5f32)
     });
-    let (plain_out, _) = eng.render_pixels(&plain, RenderRequest::full(1.0)).unwrap();
+    let (plain_out, _) = eng.render(&plain, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     let plain_bytes = eng.cache_bytes();
 
     let eng = engine();
@@ -266,7 +267,7 @@ fn unchanged_entries_are_not_cached_twice() {
     let ms = masked(&mut rec, "noop", vec![], vec![StackEntry::Tool(untouched)]);
     rec.stack.push(StackEntry::Masked(ms));
     push(&eng, &mut rec, "builtin.grain", |_| {});
-    let (out, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (out, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(out.data, plain_out.data);
     assert_eq!(
         eng.cache_bytes(),
@@ -274,7 +275,7 @@ fn unchanged_entries_are_not_cached_twice() {
         "unchanged entries must not be counted again"
     );
 
-    let (again, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (again, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!((s.dispatches, s.cache_hits), (0, 1), "{s:?}");
     assert_eq!(again.data, out.data);
 }
@@ -286,7 +287,7 @@ fn skipped_filter_halo_does_not_grow_tiles() {
     let tiles = |name: &str, build: &dyn Fn(&Engine, &mut prism_core::EditRecord)| {
         let mut rec = pattern_record(&eng, name);
         build(&eng, &mut rec);
-        eng.render_pixels(&rec, RenderRequest::full(1.0))
+        eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded)
             .unwrap()
             .1
             .tiles
@@ -310,7 +311,7 @@ fn skipped_filter_halo_does_not_grow_tiles() {
 fn noop_ministack_skips_the_mask_and_mix() {
     let eng = engine();
     let base = pattern_record(&eng, "mini-base");
-    let (base_out, base_stats) = eng.render_pixels(&base, RenderRequest::full(1.0)).unwrap();
+    let (base_out, base_stats) = eng.render(&base, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
 
     let mut rec = pattern_record(&eng, "mini-noop");
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
@@ -330,7 +331,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
             p.set("radius", 6.0f32)
         }));
     rec.stack.push(StackEntry::Masked(ms));
-    let (out, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (out, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(out.data, base_out.data, "no-op ministack must be invisible");
     assert_eq!(
         (s.dispatches, s.pixel_units),
@@ -344,7 +345,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
         "exposure",
         1.0f32,
     );
-    let (out, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (out, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(s.dispatches > base_stats.dispatches, "{s:?}");
     assert!(max_diff(&out, &base_out) > 0.01);
 }
@@ -354,20 +355,20 @@ fn opacity_and_blend_keep_an_untouched_tool_running() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "opacity");
     let id = push(&eng, &mut rec, "builtin.tone", |_| {});
-    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s.pixel_units, 0, "flat default must be skipped: {s:?}");
 
     rec.find_mut(id).unwrap().opacity = 0.5;
-    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1, "partial opacity must run: {s:?}");
 
     rec.find_mut(id).unwrap().opacity = 1.0;
     rec.find_mut(id).unwrap().blend = prism_core::Blend::Multiply;
-    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1, "a non-normal blend must run: {s:?}");
 
     rec.find_mut(id).unwrap().blend = prism_core::Blend::Normal;
-    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s.pixel_units, 0, "back to defaults is skipped: {s:?}");
 }
 
@@ -408,7 +409,7 @@ fn skipped_tools_do_not_break_fusion() {
             prism_core::Rect::new(prism_core::Pt::new(0.1, 0.1), prism_core::Pt::new(0.6, 0.4)),
         );
     });
-    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         s.resamples, 1,
         "skipped geometry stays in the same group: {s:?}"
@@ -422,7 +423,7 @@ fn skipped_tools_do_not_break_fusion() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(
         s.pixel_units, 1,
         "skipped pixel tool stays in the group: {s:?}"
@@ -458,9 +459,9 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
     };
     let with = build("mini-skip-with", true);
     let without = build("mini-skip-without", false);
-    let (a, sa) = eng.render_pixels(&with, RenderRequest::full(1.0)).unwrap();
+    let (a, sa) = eng.render(&with, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     let (b, sb) = eng
-        .render_pixels(&without, RenderRequest::full(1.0))
+        .render(&without, &Render::analysis(RenderRequest::full(1.0)), Encoded)
         .unwrap();
     assert_eq!(a.data, b.data, "skipped inner tool must be invisible");
     assert_eq!(
@@ -476,28 +477,20 @@ fn probes_see_a_skipped_tool_as_a_noop() {
     let mut rec = pattern_record(&eng, "probe-skip");
     let id = push(&eng, &mut rec, "builtin.tone", |_| {});
     let at = prism_core::Pt::new(0.4, 0.3);
-    let before = eng
-        .probe(&rec, prism_core::ProbePoint::Before(id), at)
-        .unwrap()
-        .rgba;
-    let after = eng
-        .probe(&rec, prism_core::ProbePoint::After(id), at)
-        .unwrap()
-        .rgba;
+    let before = probe(&eng, &rec, common::ProbePoint::Before(id), at)
+        .unwrap();
+    let after = probe(&eng, &rec, common::ProbePoint::After(id), at)
+        .unwrap();
     assert_eq!(
         before, after,
         "Before/After of a skipped tool are the same image"
     );
 
     let plain = pattern_record(&eng, "probe-skip-plain");
-    let want = eng
-        .probe(&plain, prism_core::ProbePoint::Final, at)
-        .unwrap()
-        .rgba;
-    let got = eng
-        .probe(&rec, prism_core::ProbePoint::Final, at)
-        .unwrap()
-        .rgba;
+    let want = probe(&eng, &plain, common::ProbePoint::Final, at)
+        .unwrap();
+    let got = probe(&eng, &rec, common::ProbePoint::Final, at)
+        .unwrap();
     assert_eq!(
         got, want,
         "the skipped tool does not change the final probe"

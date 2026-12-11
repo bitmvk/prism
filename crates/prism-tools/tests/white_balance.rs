@@ -3,7 +3,7 @@ use prism_core::param_path;
 use common::*;
 use prism_core::color::{Cct, Chromaticity, Primaries, bradford, cct_to_xy, rgb_matrix};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
-use prism_core::engine::ProbePoint;
+use common::{ProbePoint, probe};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::{ParamPath, ParamValue};
 use prism_core::{Engine, Pt, Size, ToolId};
@@ -48,10 +48,8 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: ParamVa
 }
 
 fn after(eng: &Engine, rec: &EditRecord, id: InstanceId) -> [f32; 3] {
-    let p = eng
-        .probe(rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-        .unwrap()
-        .rgba;
+    let p = probe(&eng, rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+        .unwrap();
     [p[0], p[1], p[2]]
 }
 

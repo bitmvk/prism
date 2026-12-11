@@ -6,6 +6,7 @@ use crate::edit::{
 };
 use crate::resolve::Resolved;
 use crate::plan::{Layout, Uniforms};
+use crate::render::{Cancel, Purpose};
 use crate::engine::{
     Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderStats, Result,
 };
@@ -68,7 +69,7 @@ fn ceil_to(v: i32, a: i32) -> i32 {
 }
 
 impl Region {
-    pub fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
         Self { x, y, w, h }
     }
     fn from_bounds(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
@@ -429,6 +430,43 @@ fn warped_bounds(w: &crate::io::LensWarp, size: [f32; 2], r: [f32; 4]) -> [f32; 
     [b[0] - m, b[1] - m, b[2] + m, b[3] + m]
 }
 
+pub(crate) struct Switches<'a> {
+    caching: bool,
+    develops_through_proxy: bool,
+    live: Option<InstanceId>,
+    cancel: Option<Cancel<'a>>,
+    base: Option<(Img, f32)>,
+}
+
+impl<'a> Switches<'a> {
+    pub(crate) fn of(purpose: Purpose, cancel: Option<Cancel<'a>>) -> Self {
+        let (caching, live) = match purpose {
+            Purpose::Preview { live } => (true, live),
+            Purpose::Analysis => (true, None),
+            Purpose::Final | Purpose::Export => (false, None),
+        };
+        Self {
+            caching,
+            develops_through_proxy: true,
+            live,
+            cancel,
+            base: None,
+        }
+    }
+
+    pub(crate) fn uncached() -> Self {
+        Self::of(Purpose::Final, None)
+    }
+
+    pub(crate) fn direct_from(base: Option<(Img, f32)>) -> Self {
+        Self {
+            develops_through_proxy: false,
+            base,
+            ..Self::uncached()
+        }
+    }
+}
+
 pub(crate) struct Exec<'a> {
     pub eng: &'a Engine,
     pub res: &'a Resolved<'a>,
@@ -442,9 +480,9 @@ pub(crate) struct Exec<'a> {
     pub stop: Option<Stop>,
     pub stats: RenderStats,
     pub long_edge: f32,
-    pub caching: bool,
-    pub stale: Option<&'a (dyn Fn() -> bool + Sync)>,
-    pub live: Option<InstanceId>,
+    caching: bool,
+    stale: Option<Cancel<'a>>,
+    live: Option<InstanceId>,
     reqs: Option<Reqs>,
     range_inputs: HashMap<InstanceId, RangeInput>,
     range_masks: HashMap<InstanceId, Img>,
@@ -536,11 +574,12 @@ impl<'a> Exec<'a> {
         plan: Plan,
         core: CoreRes,
         stop: Option<Stop>,
+        switches: Switches<'a>,
     ) -> Self {
         let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
         let mut use_proxy = false;
         let previews = matches!(stop, None | Some(Stop::MaskOf(_)));
-        if proxy_scale < 1.0 && previews && eng.proxy_enabled() {
+        if switches.develops_through_proxy && proxy_scale < 1.0 && previews && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.cache_budget();
             let content = proxy_content_key(&src, res, plan.layout.tool_data.generation());
@@ -579,25 +618,18 @@ impl<'a> Exec<'a> {
             stop,
             stats: RenderStats::default(),
             long_edge,
-            caching: true,
-            stale: None,
-            live: None,
+            caching: switches.caching,
+            stale: switches.cancel,
+            live: switches.live,
             reqs: None,
             range_inputs: HashMap::new(),
             range_masks: HashMap::new(),
             range_scratch: HashMap::new(),
-            base_override: None,
+            base_override: switches.base,
             canonical: OnceLock::new(),
         }
     }
 
-    pub(crate) fn set_base(&mut self, img: Img, scale: f32) {
-        self.base_override = Some((img, scale));
-    }
-
-    pub(crate) fn set_direct(&mut self) {
-        self.use_proxy = false;
-    }
 
     fn gpu(&self) -> &GpuContext {
         self.eng.gpu()
@@ -1446,10 +1478,9 @@ impl<'a> Exec<'a> {
             canon.clone(),
             crate::engine::RenderRequest::full(scale),
             None,
-            false,
+            Switches::direct_from(None),
             self.plan.layout.tool_data.clone(),
         )?;
-        ex.set_direct();
         ex.get_or_build_analysis_base()
     }
 
@@ -1543,7 +1574,7 @@ impl<'a> Exec<'a> {
             self.canonical(),
             crate::engine::RenderRequest::full(input.scale),
             Some(Stop::MaskOf(ms.id)),
-            false,
+            Switches::uncached(),
             self.plan.layout.tool_data.clone(),
         )?;
         let frm = Frm {

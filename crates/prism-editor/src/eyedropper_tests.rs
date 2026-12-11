@@ -5,7 +5,8 @@ use crate::tests::{
     close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap, toast_text,
 };
 use crate::{entries_rendered_before, set_param, write_param};
-use prism_core::engine::ProbePoint;
+use prism_core::RenderRequest;
+use prism_core::render::{Render, Stage, Working};
 use prism_core::params::ParamPath;
 use prism_core::color::Cct;
 use rune::{FileHandle, Key, KeyEvent, TouchPhase};
@@ -32,15 +33,15 @@ fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
     tap_at(rt, at);
 }
 
-fn probe(rt: &Rt, at: ProbePoint, pos: Pt) -> [f32; 3] {
+fn probe(rt: &Rt, at: Stage, pos: Pt) -> [f32; 3] {
     let s = &rt.state;
-    let rgba = s
-        .engine
-        .as_ref()
-        .unwrap()
-        .probe(s.rec.as_ref().unwrap(), at, pos)
-        .unwrap()
-        .rgba;
+    let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
+    let whole = Render::analysis(RenderRequest::full(1.0));
+    let (px, _) = eng.render(rec, &whole, Working(at)).unwrap();
+    let long = eng.source_size(rec).unwrap().long_edge() as f32;
+    let x = ((pos.x * long) as u32).min(px.size.w - 1);
+    let y = ((pos.y * long) as u32).min(px.size.h - 1);
+    let rgba = px.data[(y * px.size.w + x) as usize];
     [rgba[0], rgba[1], rgba[2]]
 }
 
@@ -203,7 +204,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     let uv = [0.62, 0.4];
     let at = on_photo(&rt, uv);
     let pos = frame_pos(&rt, id, uv);
-    let want = probe(&rt, ProbePoint::Before(mask), pos);
+    let want = probe(&rt, Stage::Before(mask), pos);
     rt.update(|s, _| crate::toggle_entry(s, mask));
     settled(&mut rt);
     let before = steps(&rt);
@@ -509,7 +510,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         tap_photo(&mut rt, uv);
         settled(&mut rt);
         assert_eq!(steps(&rt), 1, "{name}: Temp and Tint are one step");
-        assert_neutral(probe(&rt, ProbePoint::After(id), pos), name);
+        assert_neutral(probe(&rt, Stage::After(id), pos), name);
         let px = rt
             .state
             .preview
@@ -584,8 +585,8 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
     tap_at(&mut rt, at);
     settled(&mut rt);
-    let out = probe(&rt, ProbePoint::After(id), pos);
-    let input = probe(&rt, ProbePoint::Before(id), pos);
+    let out = probe(&rt, Stage::After(id), pos);
+    let input = probe(&rt, Stage::Before(id), pos);
     let spread = |c: [f32; 3]| {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };

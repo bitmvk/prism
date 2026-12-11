@@ -1,3 +1,4 @@
+use prism_core::render::{Coverage, Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::params::RangeVal;
@@ -67,7 +68,7 @@ fn below_drag(
         let v = 0.2 + i as f32 * 0.03;
         set_exposure(rec, below, v);
         let t = Instant::now();
-        eng.render_pixels(rec, req).unwrap();
+        eng.render(rec, &Render::analysis(req), Encoded).unwrap();
         total += t.elapsed().as_secs_f64() * 1000.0;
     }
     total / n as f64
@@ -205,17 +206,17 @@ fn main() {
     };
 
     timed("cold preview (develop + analysis + mask)", || {
-        eng.render_pixels(&rec, preview).unwrap()
+        eng.render(&rec, &Render::analysis(preview), Encoded).unwrap()
     });
     stats("after cold");
     timed("unchanged preview", || {
-        eng.render_pixels(&rec, preview).unwrap()
+        eng.render(&rec, &Render::analysis(preview), Encoded).unwrap()
     });
     stats("after unchanged");
 
     set_exposure(&mut rec, above, 0.8);
     timed("tool above changed", || {
-        eng.render_pixels(&rec, preview).unwrap()
+        eng.render(&rec, &Render::analysis(preview), Encoded).unwrap()
     });
     stats("after above");
 
@@ -228,24 +229,24 @@ fn main() {
         },
     );
     timed("range params changed", || {
-        eng.render_pixels(&rec, preview).unwrap()
+        eng.render(&rec, &Render::analysis(preview), Encoded).unwrap()
     });
     stats("after range");
 
     set_exposure(&mut rec, below, 0.6);
     timed("tool below changed (analysis rebuilt)", || {
-        eng.render_pixels(&rec, preview).unwrap()
+        eng.render(&rec, &Render::analysis(preview), Encoded).unwrap()
     });
     stats("after below");
 
     let zoom_scale = (zoom_long / full.long_edge().max(1) as f32).min(1.0);
     let zoom = RenderRequest::full(zoom_scale).develop_at(zoom_scale);
     timed("zoomed preview, cold (develop + guided)", || {
-        eng.render_pixels(&rec, zoom).unwrap()
+        eng.render(&rec, &Render::analysis(zoom), Encoded).unwrap()
     });
     stats("after zoom cold");
     timed("zoomed preview, unchanged", || {
-        eng.render_pixels(&rec, zoom).unwrap()
+        eng.render(&rec, &Render::analysis(zoom), Encoded).unwrap()
     });
     rec.find_mut(source_id).unwrap().params.set(
         "range",
@@ -256,7 +257,7 @@ fn main() {
         },
     );
     timed("zoomed preview, range params changed", || {
-        eng.render_pixels(&rec, zoom).unwrap()
+        eng.render(&rec, &Render::analysis(zoom), Encoded).unwrap()
     });
     stats("after zoom range");
 
@@ -266,12 +267,12 @@ fn main() {
 
     if export {
         timed("full-res mask export (cold tiles)", || {
-            eng.render_mask(&rec, ms_id, RenderRequest::full(1.0))
+            eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Coverage(ms_id))
                 .unwrap()
         });
         stats("after export");
         timed("full-res mask export (cached)", || {
-            eng.render_mask(&rec, ms_id, RenderRequest::full(1.0))
+            eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Coverage(ms_id))
                 .unwrap()
         });
         stats("after second export");
@@ -292,7 +293,7 @@ fn main() {
         eng.clear_caches();
         eng.clear_uploads();
         timed("full-res mask export, radial baseline (cold)", || {
-            eng.render_mask(&plain, ms_id, RenderRequest::full(1.0))
+            eng.render(&plain, &Render::analysis(RenderRequest::full(1.0)), Coverage(ms_id))
                 .unwrap()
         });
         stats("after baseline");

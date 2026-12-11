@@ -1,3 +1,4 @@
+use prism_core::render::{Render, Rgb8};
 use crate::jobs::Job;
 use crate::library::PRERENDERED_THUMB_LONG_EDGE_PX;
 use crate::media::Thumb;
@@ -242,7 +243,7 @@ fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb,
     let req = RenderRequest::full(scale)
         .develop_at(fit_proxy_scale)
         .binned();
-    let (size, rgb, _) = eng.render_rgb8(rec, req).map_err(|e| e.to_string())?;
+    let ((size, rgb), _) = eng.render(rec, &Render::final_render(req), Rgb8).map_err(|e| e.to_string())?;
     let rgba = rgb
         .as_chunks::<3>()
         .0

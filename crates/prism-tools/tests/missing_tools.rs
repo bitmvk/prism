@@ -1,6 +1,7 @@
 mod common;
 use prism_core::param_path;
 use common::*;
+use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, StackEntry};
 use prism_core::{Skip, Skipped};
 use prism_core::tool::ToolId;
@@ -46,7 +47,7 @@ fn render_skips_missing_and_too_new_tools() {
         eng.render_size(&rec, RenderRequest::full(0.5)).unwrap(),
         eng.render_size(&plain, RenderRequest::full(0.5)).unwrap()
     );
-    assert!(eng.histogram(&rec, prism_core::ProbePoint::Final, 0.25).is_ok());
+    assert!(eng.render(&rec, &Render::analysis(RenderRequest::full(0.25)), Encoded).is_ok());
 }
 
 #[test]

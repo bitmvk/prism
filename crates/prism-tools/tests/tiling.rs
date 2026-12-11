@@ -1,4 +1,5 @@
 mod common;
+use prism_core::render::{Display, Encoded, Render};
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
 use prism_core::engine::{Pixels, RenderStats};
@@ -125,7 +126,7 @@ fn render_with(
     }
     eng.set_proxy_enabled(false);
     let rec = build(&eng);
-    eng.render_pixels(&rec, req)
+    eng.render(&rec, &Render::analysis(req), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -193,22 +194,7 @@ fn tiled_roi_and_screen_path_match() {
     let eng = engine();
     eng.set_max_tile(320);
     let rec = build(&eng);
-    let size = eng.render_size(&rec, RenderRequest::full(1.0)).unwrap();
-    let tex = eng.gpu().device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: size.w,
-            height: size.h,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let stats = eng.render(&rec, RenderRequest::full(1.0), &tex).unwrap();
+    let (tex, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(1.0)), Display).unwrap();
     assert!(stats.tiles > 1);
     let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
     let codes = (DRIVER_TOL * 255.0).ceil() as u8;
@@ -371,7 +357,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         );
     }
     eng.set_max_tile(96);
-    let tiled = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let tiled = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(tiled.1.tiles > 1);
     assert_same(&out, &tiled.0, "user demosaic tiled");
 }

@@ -1,4 +1,5 @@
 use prism_core::param_path;
+use prism_core::render::{Display, Render};
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::{Stroke, StrokePoint};
@@ -104,23 +105,9 @@ fn main() {
     .unwrap();
     *strokes_of(&mut rec, brush_id) = (0..painted).map(|i| stroke(i, dabs)).collect();
 
-    let target = eng.gpu().device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: W,
-            height: H,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
     let render = |rec: &EditRecord, what: &str| {
         let t = Instant::now();
-        let stats = eng.render(rec, RenderRequest::full(1.0), &target).unwrap();
+        let (_, stats) = eng.render(rec, &Render::preview(RenderRequest::full(1.0)), Display).unwrap();
         println!(
             "{what:<28} {:>9.1} ms  ({} dispatches)",
             t.elapsed().as_secs_f64() * 1e3,

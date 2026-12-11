@@ -1,8 +1,9 @@
 mod common;
+use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::*;
 use prism_core::edit::{EditRecord, SourceId, StackEntry};
-use prism_core::engine::ProbePoint;
+use common::{ProbePoint, probe};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::Curve;
 use prism_core::{Engine, Params, Primaries, Pt, RenderRequest, Size, ToolId};
@@ -33,8 +34,8 @@ fn run(eng: &Engine, name: &str, rgb: [f32; 3], curves: &[(&str, Curve)]) -> ([f
         }
     });
     let at = Pt::new(0.5, 0.5);
-    let before = eng.probe(&rec, ProbePoint::Before(id), at).unwrap().rgba;
-    let after = eng.probe(&rec, ProbePoint::After(id), at).unwrap().rgba;
+    let before = probe(&eng, &rec, ProbePoint::Before(id), at).unwrap();
+    let after = probe(&eng, &rec, ProbePoint::After(id), at).unwrap();
     (
         [before[0], before[1], before[2]],
         [after[0], after[1], after[2]],
@@ -220,12 +221,12 @@ fn all_curves_compose_and_tiled_equals_untiled() {
 
     eng.set_max_tile(64);
     let whole = make("tc-all-whole");
-    let (a, s1) = eng.render_pixels(&whole, RenderRequest::full(1.0)).unwrap();
+    let (a, s1) = eng.render(&whole, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s1.tiles, 1);
 
     eng.set_max_tile(32);
     let tiled = make("tc-all-tiled");
-    let (b, s2) = eng.render_pixels(&tiled, RenderRequest::full(1.0)).unwrap();
+    let (b, s2) = eng.render(&tiled, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(s2.tiles > 1, "{s2:?}");
     let d = max_diff(&a, &b);
     assert!(d < 1e-6, "tiled differs by {d}");

@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use prism_core::render::{Encoded, Render};
 use prism_core::edit::{
     EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, SourceId, StackEntry,
 };
@@ -163,7 +164,7 @@ pub fn layer(source: Instance, combine: prism_core::Combine) -> MaskLayer {
 }
 
 pub fn render(eng: &Engine, rec: &EditRecord) -> prism_core::engine::Pixels {
-    eng.render_pixels(rec, RenderRequest::full(1.0))
+    eng.render(rec, &Render::analysis(RenderRequest::full(1.0)), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
         .0
 }
@@ -256,4 +257,39 @@ impl prism_tools::ai_mask::MaskRunner for Threshold {
                 .collect(),
         })
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProbePoint {
+    Before(InstanceId),
+    After(InstanceId),
+    Final,
+}
+
+pub fn probe(
+    eng: &Engine,
+    rec: &EditRecord,
+    at: ProbePoint,
+    pos: prism_core::Pt,
+) -> prism_core::engine::Result<[f32; 4]> {
+    use prism_core::render::{Stage, Working};
+    let long = eng.source_size(rec)?.long_edge() as f32;
+    let px1 = 1.0 / long;
+    let one_pixel = RenderRequest {
+        roi: Some(prism_core::Rect::new(pos, prism_core::Pt::new(pos.x + px1, pos.y + px1))),
+        ..RenderRequest::full(1.0)
+    };
+    let whole = RenderRequest::full(1.0);
+    let analysis = |view| Render::analysis(view);
+    let (px, origin) = match at {
+        ProbePoint::Final => (
+            eng.render(rec, &analysis(one_pixel), Encoded)?.0,
+            [(pos.x * long).round() as u32, (pos.y * long).round() as u32],
+        ),
+        ProbePoint::Before(id) => (eng.render(rec, &analysis(whole), Working(Stage::Before(id)))?.0, [0, 0]),
+        ProbePoint::After(id) => (eng.render(rec, &analysis(whole), Working(Stage::After(id)))?.0, [0, 0]),
+    };
+    let x = ((pos.x * long) as u32).saturating_sub(origin[0]).min(px.size.w - 1);
+    let y = ((pos.y * long) as u32).saturating_sub(origin[1]).min(px.size.h - 1);
+    Ok(px.data[(y * px.size.w + x) as usize])
 }

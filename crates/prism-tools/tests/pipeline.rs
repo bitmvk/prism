@@ -1,7 +1,8 @@
 mod common;
+use prism_core::render::{Encoded, Render};
 use common::*;
 use prism_core::edit::StackEntry;
-use prism_core::engine::ProbePoint;
+use common::{ProbePoint, probe};
 use prism_core::{Combine, Pt, Rect, RenderRequest};
 
 #[test]
@@ -28,14 +29,10 @@ fn exposure_plus_one_doubles_linear_light() {
     let id = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
-    let before = eng
-        .probe(&rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
-        .unwrap()
-        .rgba;
-    let after = eng
-        .probe(&rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
-        .unwrap()
-        .rgba;
+    let before = probe(&eng, &rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+        .unwrap();
+    let after = probe(&eng, &rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+        .unwrap();
     for c in 0..3 {
         assert!(
             (after[c] / before[c] - 2.0).abs() < 2e-3,
@@ -81,7 +78,7 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let (_, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (_, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1);
 
     let mut split = pattern_record(&eng, "fuse");
@@ -94,9 +91,9 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut split, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let (b, s2) = eng.render_pixels(&split, RenderRequest::full(1.0)).unwrap();
+    let (b, s2) = eng.render(&split, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s2.pixel_units, 2);
-    let (a, _) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (a, _) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert!(max_diff(&a, &b) <= 1.0 / 255.0 + 1e-6);
 }
 
@@ -116,7 +113,7 @@ fn consecutive_geometry_resamples_once() {
             Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
         );
     });
-    let (out, s) = eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap();
+    let (out, s) = eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s.resamples, 1);
     assert_eq!((out.size.w, out.size.h), (32, 19));
 
@@ -136,7 +133,7 @@ fn consecutive_geometry_resamples_once() {
             Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
         );
     });
-    let (_, s2) = eng.render_pixels(&split, RenderRequest::full(1.0)).unwrap();
+    let (_, s2) = eng.render(&split, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
     assert_eq!(s2.resamples, 2);
 }
 
@@ -328,14 +325,10 @@ fn luminance_range_mask_follows_the_image_below_it() {
     let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     let probe = |rec: &prism_core::EditRecord| {
-        let b = eng
-            .probe(rec, ProbePoint::Before(ms_id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba[1];
-        let a = eng
-            .probe(rec, ProbePoint::After(ms_id), Pt::new(0.5, 0.3))
-            .unwrap()
-            .rgba[1];
+        let b = probe(&eng, rec, ProbePoint::Before(ms_id), Pt::new(0.5, 0.3))
+            .unwrap()[1];
+        let a = probe(&eng, rec, ProbePoint::After(ms_id), Pt::new(0.5, 0.3))
+            .unwrap()[1];
         a / b
     };
     assert!(

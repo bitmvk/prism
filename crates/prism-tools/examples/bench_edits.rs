@@ -1,3 +1,4 @@
+use prism_core::render::{Encoded, Render};
 use prism_core::Primaries;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -220,7 +221,7 @@ fn main() {
         let up0 = eng.debug_stats().uploaded_bytes;
         let t = Instant::now();
         let (px, st) = eng
-            .render_pixels(&rec, RenderRequest::full(scale))
+            .render(&rec, &Render::analysis(RenderRequest::full(scale)), Encoded)
             .unwrap_or_else(|e| panic!("render {i}: {e}"));
         let _rgba: Vec<u8> = px
             .data
@@ -266,7 +267,7 @@ fn main() {
     let d = eng.debug_stats();
     eprintln!("final state: {d:?}");
     let t = Instant::now();
-    let (_, st) = eng.render_pixels(&rec, RenderRequest::full(scale)).unwrap();
+    let (_, st) = eng.render(&rec, &Render::analysis(RenderRequest::full(scale)), Encoded).unwrap();
     eprintln!(
         "unchanged re-render: {:.1}ms, hits {} dispatches {}",
         t.elapsed().as_secs_f64() * 1000.0,

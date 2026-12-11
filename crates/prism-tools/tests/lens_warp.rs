@@ -1,5 +1,6 @@
 mod common;
 
+use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::{engine, push, reopen};
 use prism_core::edit::SourceId;
@@ -84,7 +85,7 @@ fn with_tool(
 }
 
 fn render_at(eng: &Engine, rec: &EditRecord, req: RenderRequest) -> Pixels {
-    eng.render_pixels(rec, req)
+    eng.render(rec, &Render::analysis(req), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
         .0
 }
@@ -438,7 +439,7 @@ fn vignetting_off_skips_the_tools_pixel_pass() {
         let rec = with_tool(&eng, record(&eng, "warp-skip", Some(barrel())), |p| {
             p.set("vignetting", vignetting);
         });
-        eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap()
+        eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap()
     };
     let (on_px, on) = stats(true);
     let (off_px, off) = stats(false);

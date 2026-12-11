@@ -1,4 +1,5 @@
 mod common;
+use prism_core::render::{Encoded, Render};
 use common::*;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
@@ -217,7 +218,7 @@ fn tone_then_presence_tile_like_the_whole() {
         let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
         let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
-        eng.render_pixels(&rec, RenderRequest::full(1.0)).unwrap()
+        eng.render(&rec, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap()
     };
     for (case, edits) in CASES {
         let (whole, s1) = render_with(None, case, edits);
@@ -239,7 +240,7 @@ fn dehaze_after_tone_probes_the_same_with_the_proxy() {
         let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
         let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
-        eng.render_pixels(&rec, RenderRequest::full(0.5).develop_at(0.5))
+        eng.render(&rec, &Render::analysis(RenderRequest::full(0.5).develop_at(0.5)), Encoded)
             .unwrap();
         eng.frame_probe_value(&rec, presence).unwrap().expect("airlight").data.clone()
     };

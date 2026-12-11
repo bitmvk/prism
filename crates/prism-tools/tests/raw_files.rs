@@ -1,8 +1,9 @@
 mod common;
+use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::*;
 use prism_core::color::Cct;
-use prism_core::engine::{ExportFormat, ProbePoint};
+use prism_core::engine::{ExportFormat};
 use prism_core::io::{CatalogStore, PathSource, SourcePixels};
 use prism_core::{Pt, RenderRequest};
 
@@ -34,7 +35,7 @@ fn decodes_and_renders_real_raw_files() {
             "{path:?} should be a Bayer mosaic"
         );
         assert!(rec.raw.is_some());
-        let (px, stats) = eng.render_pixels(&rec, RenderRequest::full(0.125)).unwrap();
+        let (px, stats) = eng.render(&rec, &Render::analysis(RenderRequest::full(0.125)), Encoded).unwrap();
         let n = px.data.len() as f32;
         let mean: Vec<f32> = (0..3)
             .map(|c| px.data.iter().map(|p| p[c]).sum::<f32>() / n)
@@ -61,7 +62,7 @@ fn decodes_and_renders_real_raw_files() {
         let (_, trec) = tiled_eng.open(&PathSource(path.clone()), &store).unwrap();
         let t2 = std::time::Instant::now();
         let (tiled, tstats) = tiled_eng
-            .render_pixels(&trec, RenderRequest::full(0.125))
+            .render(&trec, &Render::analysis(RenderRequest::full(0.125)), Encoded)
             .unwrap();
         assert!(
             tstats.tiles > 1,
@@ -86,10 +87,9 @@ fn decodes_and_renders_real_raw_files() {
                 _ => 0,
             }
         );
-        let s = eng
-            .probe(&rec, ProbePoint::Final, Pt::new(0.5, 0.3))
+        let s = probe(&eng, &rec, ProbePoint::Final, Pt::new(0.5, 0.3))
             .unwrap();
-        assert!(s.rgba.iter().all(|v| v.is_finite()));
+        assert!(s.iter().all(|v| v.is_finite()));
         if let Some(out) = &out_dir {
             std::fs::create_dir_all(out).unwrap();
             let name = path.file_stem().unwrap().to_string_lossy().to_string();
@@ -139,7 +139,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             bad.push(format!("{name}: implausible for daylight {c:?}"));
         }
         let req = RenderRequest::full(0.125);
-        let (base, _) = eng.render_pixels(&rec, req).unwrap();
+        let (base, _) = eng.render(&rec, &Render::analysis(req), Encoded).unwrap();
         let def = eng
             .registry()
             .tool(&prism_core::ToolId::new("builtin.white_balance"))
@@ -155,7 +155,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             prism_core::params::ParamValue::Enum("custom".into()),
         )
         .unwrap();
-        let (custom, _) = eng.render_pixels(&rec, req).unwrap();
+        let (custom, _) = eng.render(&rec, &Render::analysis(req), Encoded).unwrap();
         if custom.data != base.data {
             bad.push(format!(
                 "{name}: Custom at the as-shot white changed pixels"

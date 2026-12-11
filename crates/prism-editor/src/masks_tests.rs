@@ -1,3 +1,4 @@
+use prism_core::render::{Coverage, Encoded, Render};
 use super::*;
 use crate::history::Dir;
 use crate::tests::{
@@ -1420,8 +1421,8 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
             .long_edge() as f32;
         let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
             .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
-        let (px, _) = eng.render_pixels(&input, req).unwrap();
-        let (_, m, _) = eng.render_mask(rec, mask, req).unwrap();
+        let (px, _) = eng.render(&input, &Render::analysis(req), Encoded).unwrap();
+        let ((_, m), _) = eng.render(rec, &Render::analysis(req), Coverage(mask)).unwrap();
         assert_eq!(m.len(), px.data.len());
         let whole = vec![1.0; m.len()];
         (
@@ -1497,10 +1498,10 @@ fn masked_luma(
         .long_edge() as f32;
     let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
         .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
-    let (px, _) = eng.render_pixels(&input, req).unwrap();
+    let (px, _) = eng.render(&input, &Render::analysis(req), Encoded).unwrap();
     let mut w = vec![1.0f32; px.data.len()];
     for &id in masks {
-        let (_, m, _) = eng.render_mask(mask_rec, id, req).unwrap();
+        let ((_, m), _) = eng.render(mask_rec, &Render::analysis(req), Coverage(id)).unwrap();
         assert_eq!(m.len(), w.len());
         w.iter_mut().zip(&m).for_each(|(w, m)| *w *= m);
     }
@@ -1582,8 +1583,8 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     );
     assert!(distance(&hist, &whole) > 1.0);
     let req = RenderRequest::full(0.5);
-    let cropped = eng.render_mask(&rec, mask, req).unwrap().0;
-    let uncropped = eng.render_mask(&mask_rec, mask, req).unwrap().0;
+    let cropped = eng.render(&rec, &Render::analysis(req), Coverage(mask)).unwrap().0.0;
+    let uncropped = eng.render(&mask_rec, &Render::analysis(req), Coverage(mask)).unwrap().0.0;
     assert_ne!((cropped.w, cropped.h), (uncropped.w, uncropped.h));
 }
 

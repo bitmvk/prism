@@ -1,3 +1,4 @@
+use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::{DeviceLimits, Engine, GpuContext, Primaries, Registry, RenderRequest};
@@ -31,10 +32,10 @@ fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> f64 {
     let _full = eng.source_original_size(rec).unwrap();
     let proxy_scale = (PREVIEW_LONG_EDGE / editing.long_edge().max(1) as f32).min(1.0);
     let scale = (long_edge / editing.long_edge().max(1) as f32).min(1.0);
-    let (_, px, _) = eng
-        .render_pixels_native(rec, RenderRequest::full(scale).develop_at(proxy_scale))
+    let (px, _) = eng
+        .render(rec, &Render::analysis(RenderRequest::full(scale).develop_at(proxy_scale)), Encoded)
         .unwrap();
-    std::hint::black_box(px.bytes_per_pixel());
+    std::hint::black_box(px.data.len());
     t.elapsed().as_secs_f64() * 1000.0
 }
 

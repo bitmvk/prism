@@ -17,6 +17,7 @@ pub mod raw;
 pub mod registry;
 pub mod resolve;
 mod plan;
+pub mod render;
 pub mod tool;
 pub mod util;
 mod vendor_warp;
@@ -37,7 +38,7 @@ pub use export::{
     Sharpening,
 };
 pub use engine::{
-    Engine, ExportFormat, Issue, OutputMap, ProbePoint, RenderRequest, RenderStats, RenderedPixels,
+    Engine, ExportFormat, Issue, OutputMap, RenderRequest, RenderStats,
 };
 pub use resolve::{Resolved, Skip, Skipped};
 pub use geom::{Pt, Rect, Size};
