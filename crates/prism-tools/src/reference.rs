@@ -1,5 +1,5 @@
 use prism_core::color::{Cct, Chromaticity, Primaries, WorkingSpace, bradford, rgb_matrix};
-use prism_core::params::{ParamKind, ParamValue, WheelVal};
+use prism_core::params::{ParamKind, ParamValue};
 use prism_core::tool::{
     Ctx, MigrateFn, ToolDef,
 };
@@ -156,75 +156,6 @@ pub(crate) fn white_balance_pick(
     let c = Cct::from_xy_within(xy, (temps.0.into(), temps.1.into()))
         .ok_or("That color can't be made neutral")?;
     Ok((c.kelvin as f32, (c.tint as f32).clamp(tints.0, tints.1)))
-}
-
-pub(crate) fn hue_srgb(hue: f32) -> [f32; 3] {
-    const RGB_PEAK_HUES: [f32; 3] = [0.0, 120.0, 240.0];
-    RGB_PEAK_HUES.map(|peak| {
-        let sectors_of_60_from_peak = ((hue - peak + 180.0).rem_euclid(360.0) - 180.0).abs() / 60.0;
-        let hsv_corner_rounded_over_15_deg =
-            |corner: f32| (1.0 - (sectors_of_60_from_peak - corner).abs() * 4.0).max(0.0).powi(3);
-        (2.0 - sectors_of_60_from_peak).clamp(0.0, 1.0) + (hsv_corner_rounded_over_15_deg(2.0) - hsv_corner_rounded_over_15_deg(1.0)) / 24.0
-    })
-}
-
-pub(crate) fn tint_angle(hue: f32) -> f32 {
-    let [r, g, b] = hue_srgb(hue).map(|v| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    });
-    let [a, b] = ottosson_linear_srgb_to_oklab_ab(r, g, b);
-    b.atan2(a).to_degrees().rem_euclid(360.0)
-}
-
-fn ottosson_linear_srgb_to_oklab_ab(r: f32, g: f32, b: f32) -> [f32; 2] {
-    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
-    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
-    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
-    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
-    let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
-    [a, b]
-}
-
-pub(crate) fn hue_for_tint_angle(angle: f32) -> f32 {
-    let red = tint_angle(0.0);
-    let travel = |hue: f32| (tint_angle(hue) - red).rem_euclid(360.0);
-    let wanted = (angle - red).rem_euclid(360.0);
-    let (mut lo, mut hi) = (0.0f32, 360.0f32);
-    for _ in 0..32 {
-        let mid = (lo + hi) * 0.5;
-        if travel(mid) < wanted {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    ((lo + hi) * 0.5).rem_euclid(360.0)
-}
-
-pub(crate) fn migrate_color_grading(from: u32, mut p: Params) -> Params {
-    if from < 2 {
-        color_grading_v1_to_v2(&mut p);
-    }
-    if from < 3 && p.at(param_path!("global")).is_none() {
-        p.set("global", WheelVal::default());
-    }
-    p
-}
-
-fn color_grading_v1_to_v2(p: &mut Params) {
-    for key in ["shadows", "midtones", "highlights"] {
-        let untouched = |w: &WheelVal| w.sat == 0.0;
-        if let Some(mut wheel) = p.at_as::<WheelVal>(&prism_core::ParamPath::key(key))
-            && !untouched(&wheel)
-        {
-            wheel.hue = hue_for_tint_angle(wheel.hue);
-            p.set(key, wheel);
-        }
-    }
 }
 
 mod tests {

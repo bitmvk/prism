@@ -1,6 +1,6 @@
 use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
-use prism_core::params::{ParamPath, ParamValue, Params, WheelVal};
+use prism_core::params::{ParamPath, ParamValue, Params};
 use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, ProbeCtx, ProbeValue, ReachPx, ToolDef};
 use std::collections::BTreeMap;
 
@@ -91,32 +91,6 @@ fn migrate_both(def: &ToolDef, rust: &dyn Fn(u32, Params) -> Params, from: u32, 
     };
     let want = with_missing_params_at_default(def, rust(from, old.clone()));
     assert!(bit_identical(&lua, &want), "v{from} {old:?}:\n{lua:?}\nvs\n{want:?}");
-}
-
-#[test]
-fn color_grading_migrate() {
-    let def = tool("builtin.color_grading");
-    let mut rng = Rng(9);
-    let hue_edges = [0.0, -0.0, 360.0, 359.99, -30.0, 400.0, 720.0, 28.966, 264.06, 180.0, 120.0, 240.0];
-    for i in 0..1500 {
-        let mut p = Params::default();
-        for key in ["shadows", "midtones", "highlights"] {
-            let wheel = WheelVal {
-                hue: rng.uniform_or_edge(-720.0, 720.0, &hue_edges),
-                sat: if rng.chance(4) { 0.0 } else { rng.uniform(0.0, 1.0) },
-                lum: rng.uniform_or_edge(-1.0, 1.0, &[0.0]),
-            };
-            p.set(key, wheel);
-        }
-        p.set("balance", rng.uniform(-100.0, 100.0));
-        migrate_both(&def, &rust::migrate_color_grading, 1, &p);
-        if i % 4 == 0 {
-            p.set("global", WheelVal { hue: rng.uniform(0.0, 360.0), sat: 0.5, lum: 0.0 });
-        }
-        migrate_both(&def, &rust::migrate_color_grading, 2, &p);
-        p.set("global", WheelVal::default());
-        migrate_both(&def, &rust::migrate_color_grading, 3, &p);
-    }
 }
 
 #[test]
@@ -655,18 +629,6 @@ fn timings() {
         "vignette status, 4 × 64 × 48 gains",
         per_call(20, || { std::hint::black_box(crate::vignette_correction::source(&shaded, true, Some(&probe))); }),
         per_call(20, || { std::hint::black_box(status(&p, &shaded, Some(&probe))); }),
-    );
-
-    let grading = tool("builtin.color_grading");
-    let migrate = |from: u32, p: Params| ok(grading.callbacks.migrate(from, p));
-    let v1 = Params::default()
-        .with("shadows", WheelVal { hue: 200.0, sat: 0.5, lum: 0.0 })
-        .with("midtones", WheelVal { hue: 30.0, sat: 0.3, lum: 0.0 })
-        .with("highlights", WheelVal { hue: 90.0, sat: 0.2, lum: 0.0 });
-    show(
-        "color grading migrate v1",
-        per_call(200, || drop(std::hint::black_box(rust::migrate_color_grading(1, v1.clone())))),
-        per_call(200, || drop(std::hint::black_box(migrate(1, v1.clone())))),
     );
 }
 
