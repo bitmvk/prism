@@ -44,7 +44,7 @@ internal_params! {
         t: UniformArray<[f32; 4], WARP_TABLE>,
     }
     WbScale => WbScaleParams { wb: [f32; 3] }
-    StampToProxy => StampToProxyParams { offset: [i32; 2] }
+    StampToProxy => StampToProxyParams { read_from: [i32; 2], write_to: [i32; 2] }
     StampFromProxy => StampFromProxyParams {
         proxy_texel_under_tile_top_left: [f32; 2],
         proxy_px_per_output_px: f32,
@@ -292,7 +292,7 @@ fn stamp_to_proxy() -> Unit {
 fn main(@builtin(global_invocation_id) id: vec3u) {
     if (id.x >= core_globals.render_size.x || id.y >= core_globals.render_size.y) { return; }
     let px = vec2i(id.xy);
-    textureStore(core_out, px + p.offset, core_load(core_input, px));
+    textureStore(core_out, px + p.write_to, core_load(core_input, px + p.read_from));
 }
 "#,
         &[("core_out", Bind::StorageTex(wgpu::TextureFormat::Rgba16Float))],

@@ -1786,7 +1786,7 @@ impl<'a> Exec<'a> {
             let pass = self.sub_pass(canon.clone(), scale, Stop::Before(ms.id), Some((base, scale)))?;
             self.in_sub_pass(pass, |ex| {
                 let out = ex.whole_out();
-                ex.each_tile(out, |ex, frm, _| ex.stamp_to_proxy(frm, &dst, frm.origin))?;
+                ex.each_tile(out, |ex, frm, rect| ex.stamp_to_proxy(frm, &dst, rect))?;
                 Ok(ex.eng.gpu().wait()?)
             })?;
             let input = RangeInput {
@@ -2214,7 +2214,7 @@ impl<'a> Exec<'a> {
         let tiles = plan_tiles(full, limit, TileBound::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))?;
         for (tile, sreg) in tiles {
             let b = self.base(tile, sreg, scale)?;
-            self.stamp_to_proxy(&b, dst, tile.origin())?;
+            self.stamp_to_proxy(&b, dst, tile)?;
             drop(b);
             self.submit();
         }
@@ -2332,14 +2332,19 @@ impl<'a> Exec<'a> {
         Ok(base)
     }
 
-    fn stamp_to_proxy(&mut self, src: &Frm, dst: &Img, offset: [i32; 2]) -> Result<()> {
+    fn stamp_to_proxy(&mut self, src: &Frm, dst: &Img, rect: Region) -> Result<()> {
+        assert_eq!(src.region().intersect(rect), rect, "a stamp copies only pixels its source frame holds");
         let site = self.site_of(src, self.pass.proxy_scale);
+        let [x, y] = src.origin;
         self.internal(
-            StampToProxyParams { offset },
+            StampToProxyParams {
+                read_from: [rect.x - x, rect.y - y],
+                write_to: rect.origin(),
+            },
             src,
             site,
             &[Res::Tex(dst)],
-            src.img.size,
+            rect.size(),
         )
     }
 

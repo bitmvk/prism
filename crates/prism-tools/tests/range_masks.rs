@@ -445,6 +445,29 @@ fn range_mask_with_feather_tiles_equally() {
 }
 
 #[test]
+fn a_range_input_tiled_under_a_halo_tool_equals_the_single_tile_one() {
+    let build = |tile: Option<u32>| {
+        let eng = engine();
+        if let Some(t) = tile {
+            eng.set_max_tile(t);
+        }
+        let mut rec = noisy_record(&eng, "halo-range-input");
+        push(&eng, &mut rec, "builtin.sharpen", |p| {
+            p.set("amount", 300.0f32);
+            p.set("radius", 3.0f32);
+        });
+        let l = range_layer(&eng, &mut rec, 0.2, 0.4);
+        let id = push_range(&eng, &mut rec, vec![l]);
+        mask(&eng, &rec, id, FULL)
+    };
+    let (w, h, whole) = build(None);
+    let (tw, th, tiled) = build(Some(512));
+    assert_eq!((w, h), (tw, th));
+    let differing = whole.iter().zip(&tiled).filter(|(a, b)| a != b).count();
+    assert_eq!(differing, 0, "pixels where the range input stitched from tiles differs from the single-tile one");
+}
+
+#[test]
 fn nested_mask_prefix_includes_outer_entries_before_it() {
     let eng = engine();
     let mut rec = step_record(&eng, "nested-range");
