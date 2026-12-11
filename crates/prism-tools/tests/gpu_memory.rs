@@ -132,3 +132,35 @@ fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
     });
     assert_within(peak, bound_step, "a long stroke");
 }
+
+#[test]
+fn four_threads_of_tiled_final_renders_peak_like_one_render() {
+    const MAX_TILE: u32 = 128;
+    const THREADS: usize = 4;
+    const SHARPENS: usize = 2;
+    let record = |eng: &Engine, name: &str| {
+        let mut rec = gradient(eng, name, Size::new(512, 384));
+        for _ in 0..SHARPENS {
+            push(eng, &mut rec, "builtin.sharpen", |p| p.set("amount", 50.0f32));
+        }
+        rec
+    };
+    let tiled_final_render = |eng: &Engine, rec: &EditRecord| {
+        let (_, stats) = eng.render(rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
+        assert!(stats.tiles > 4, "the render is tiled: {stats:?}");
+    };
+    let alone = small_cache_engine(MAX_TILE);
+    let rec = record(&alone, "memory-alone");
+    let one = peak_while(&alone, || tiled_final_render(&alone, &rec));
+    let together = small_cache_engine(MAX_TILE);
+    let rec = record(&together, "memory-together");
+    let four = peak_while(&together, || {
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| tiled_final_render(&together, &rec));
+            }
+        });
+    });
+    let margin = TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE);
+    assert!(four <= one + margin, "four threads peaked at {} MiB, one render alone at {} MiB", four / MIB, one / MIB);
+}

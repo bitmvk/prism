@@ -178,6 +178,17 @@ mod tests {
         let _b = b.lock();
     }
 
+    trait ResolvesOnlyWhenNotSend<Witness> {
+        fn resolved() {}
+    }
+    impl<T: ?Sized> ResolvesOnlyWhenNotSend<()> for T {}
+    impl<T: ?Sized + Send> ResolvesOnlyWhenNotSend<u8> for T {}
+
+    #[test]
+    fn the_turn_guard_stays_on_the_thread_that_took_the_turn() {
+        <TurnGuard as ResolvesOnlyWhenNotSend<_>>::resolved();
+    }
+
     #[test]
     fn a_thread_takes_the_render_turn_again_without_waiting_for_itself() {
         let turn = Arc::new(RenderTurn::default());
