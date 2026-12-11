@@ -360,14 +360,17 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
         let raw = rec.raw.as_ref()?;
         let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
         let geometry = eng.registry().tool(&ToolId::new("builtin.geometry"))?;
+        let demosaic_def = eng.registry().tool(&raw.demosaic.tool)?;
         Some([1, 2].map(|on| {
             let mut probe = EditRecord::new(rec.source.clone());
+            let mut demosaic = probe.instance(demosaic_def);
+            demosaic.params = raw.demosaic.params.clone();
             let mut inst = probe.instance(def);
             for (i, k) in LENS_SWITCHES.iter().enumerate() {
                 switch(def, &mut inst.params, k, i == on);
             }
             probe.raw = Some(RawBlock {
-                demosaic: raw.demosaic.clone(),
+                demosaic,
                 tools: vec![inst],
             });
             let first = probe.instance(geometry);
