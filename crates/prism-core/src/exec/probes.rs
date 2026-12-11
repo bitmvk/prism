@@ -109,7 +109,13 @@ impl<'a> Exec<'a> {
             }
         });
         let result = outcome.value.clone();
-        self.eng.caches.remember_probe(site.site_key, &site.inst.params, outcome, &self.ctx.hold);
+        let explained = match &result {
+            ProbeOutcome::Computed(_) => true,
+            ProbeOutcome::Failed(failure) => failure.explained_by_its_inputs(),
+        };
+        if explained {
+            self.eng.caches.remember_probe(site.site_key, &site.inst.params, outcome, &self.ctx.hold);
+        }
         Ok(result)
     }
 

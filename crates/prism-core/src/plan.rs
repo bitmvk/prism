@@ -133,6 +133,10 @@ impl Layout {
         });
     }
 
+    pub(crate) fn failures_explained_by_their_inputs(&self) -> bool {
+        self.failed.iter().all(|f| f.failure.explained_by_its_inputs())
+    }
+
     pub(crate) fn mark_failures(&self, res: &Resolved) {
         for f in &self.failed {
             res.fail_in_plan(res.record().find(f.at).expect("a layout's failures are instances of the record it was built for"), f.failure.clone());

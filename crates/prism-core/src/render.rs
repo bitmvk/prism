@@ -506,8 +506,11 @@ impl Engine {
             })?;
             Ok((output, ex.pass.stats))
         });
-        self.settle_failures_of_plan(&res);
         let failed = res.plan_failures();
+        if !failed.iter().all(|f| f.failure.explained_by_its_inputs()) {
+            self.caches.forget_renders_of_source(&rec.source.id.0);
+        }
+        self.settle_failures_of_plan(&res);
         match (render.purpose, rendered) {
             (Purpose::Export, Ok(_)) if !failed.is_empty() => Err(EngineError::ToolsFailedInExport(
                 crate::error::FailedTools(failed.into_iter().map(|f| (f.tool, f.failure)).collect()),

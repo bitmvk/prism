@@ -47,6 +47,15 @@ pub enum EngineError {
     ToolsFailedInExport(FailedTools),
 }
 
+impl ToolFailure {
+    pub fn explained_by_its_inputs(&self) -> bool {
+        match self {
+            ToolFailure::Hook(f) => f.fault.explained_by_its_inputs(),
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FailedTools(pub Vec<(ToolId, ToolFailure)>);
 

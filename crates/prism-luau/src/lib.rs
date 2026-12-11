@@ -503,6 +503,7 @@ fn fault_of(e: &mlua::Error) -> HookFault {
         mlua::Error::ExternalError(e) if e.downcast_ref::<TimedOut>().is_some() => HookFault::TimedOut,
         mlua::Error::ExternalError(e) if e.downcast_ref::<OverBudget>().is_some() => HookFault::OverBudget,
         mlua::Error::CallbackError { cause, .. } => fault_of(cause),
+        mlua::Error::MemoryError(_) => HookFault::OutOfMemory,
         _ => HookFault::Errored,
     }
 }
@@ -595,7 +596,7 @@ impl Script {
                     Ok(vm) => Ok(VmLease { pool, vm: Some(vm) }),
                     Err(e) => {
                         pool.state.lock().unwrap_or_else(|e| e.into_inner()).made -= 1;
-                        Err(format!("{}'s Luau did not load: {e}", self.name).into())
+                        Err(HookError { reason: format!("{}'s Luau did not load: {e}", self.name), fault: HookFault::DidNotLoad })
                     }
                 };
             }

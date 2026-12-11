@@ -634,6 +634,12 @@ impl Caches {
         }
     }
 
+    pub(crate) fn forget_renders_of_source(&self, id: &str) {
+        for s in [Store::Frames, Store::MaskLayers, Store::ProbeInputs] {
+            self.store(s).lock().forget_source(id);
+        }
+    }
+
     pub(crate) fn forget_source(&self, id: &str) {
         for s in Store::ALL {
             self.store(s).lock().forget_source(id);

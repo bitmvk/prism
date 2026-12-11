@@ -679,7 +679,7 @@ fn a_runaway_hook_is_stopped_and_fails() {
     assert!(slow.reason.contains(&format!("ran past its budget of {} steps", HOOK_STEPS.0)), "{slow}");
     assert_eq!(slow.fault, prism_core::tool::HookFault::OverBudget, "a spent budget is told apart from an error: {slow:?}");
     let HookOutcome::Failed(big) = def.callbacks.handles(&p, &ctx()) else { panic!("the greedy handles fail") };
-    assert!(big.reason.contains("used more than 16 MB of memory") && big.fault == prism_core::tool::HookFault::Errored, "{big:?}");
+    assert!(big.reason.contains("used more than 16 MB of memory") && big.fault == prism_core::tool::HookFault::OutOfMemory, "{big:?}");
 }
 
 #[test]

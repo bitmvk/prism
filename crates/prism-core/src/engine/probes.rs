@@ -124,13 +124,19 @@ impl RenderCtx<'_> {
 
     pub(crate) fn layout_at(&self, res: &Resolved, src: &SourceImage, at: LayoutAt) -> Result<Arc<Layout>> {
         let key = Layout::key_for(res, src, at, &self.host_data);
-        self.eng.caches.get_or_build(key, &self.hold, || {
-            self.eng.check_valid_src(res, Some(src))?;
-            let layout = Layout::build(res, src, at, self.host_data.clone())?;
-            let bytes = layout.bytes();
-            Ok((layout, bytes))
-        })
-        .inspect(|layout| layout.mark_failures(res))
+        if let Some(layout) = self.eng.caches.get(&key, &self.hold) {
+            layout.mark_failures(res);
+            return Ok(layout);
+        }
+        self.eng.check_valid_src(res, Some(src))?;
+        let layout = Layout::build(res, src, at, self.host_data.clone())?;
+        match layout.failures_explained_by_their_inputs() {
+            true => {
+                let bytes = layout.bytes();
+                Ok(self.eng.caches.put(key, layout, bytes, &self.hold))
+            }
+            false => Ok(Arc::new(layout)),
+        }
     }
 
     pub(crate) fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {

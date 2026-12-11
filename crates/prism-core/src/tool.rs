@@ -579,6 +579,14 @@ pub enum HookFault {
     Errored,
     OverBudget,
     TimedOut,
+    OutOfMemory,
+    DidNotLoad,
+}
+
+impl HookFault {
+    pub fn explained_by_its_inputs(self) -> bool {
+        matches!(self, HookFault::Errored | HookFault::OverBudget)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
