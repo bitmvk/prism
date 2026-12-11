@@ -827,32 +827,97 @@ impl From<String> for ShaderError {
     }
 }
 
-pub(crate) struct ToolFunctions<'m> {
-    module: &'m naga::Module,
-    prefix: String,
+#[derive(Clone, Copy)]
+enum FunctionAt {
+    Function(naga::Handle<naga::Function>),
+    EntryPoint(usize),
 }
 
+impl FunctionAt {
+    fn info(self, info: &naga::valid::ModuleInfo) -> &naga::valid::FunctionInfo {
+        match self {
+            FunctionAt::Function(h) => &info[h],
+            FunctionAt::EntryPoint(i) => info.get_entry_point(i),
+        }
+    }
+}
+
+pub(crate) struct ToolFunctions<'m> {
+    module: &'m naga::Module,
+    written_by_tool: fn(&str) -> bool,
+}
+
+const CORE_PREFIX: &str = "core_";
+
+const FRAME_PLACEMENT_FUNCTIONS: [&str; 7] = [
+    "core_px_to_pos",
+    "core_pos_to_px",
+    "core_frame_size",
+    "core_origin",
+    "core_probe",
+    "core_probe_len",
+    "core_probe_data",
+];
+
+const PIXEL_CTX: &str = "PixelCtx";
+const FRAME_PLACEMENT_CTX_FIELDS: [&str; 2] = ["pos", "frame"];
+
 impl<'m> ToolFunctions<'m> {
-    pub(crate) fn of_block(module: &'m naga::Module, block: usize) -> Self {
-        Self { module, prefix: format!("t{block}_") }
+    pub(crate) fn of_unit(module: &'m naga::Module) -> Self {
+        Self { module, written_by_tool: |name| !name.starts_with(CORE_PREFIX) }
     }
 
-    fn functions(&self) -> impl Iterator<Item = &'m naga::Function> + '_ {
-        (self.module.functions.iter())
-            .map(|(_, f)| f)
-            .filter(|f| f.name.as_deref().is_some_and(|n| n.starts_with(&self.prefix)))
+    fn functions(&self) -> impl Iterator<Item = (FunctionAt, &'m naga::Function)> + '_ {
+        let functions = (self.module.functions.iter()).map(|(h, f)| (FunctionAt::Function(h), f));
+        let entry_points = (self.module.entry_points.iter().enumerate())
+            .map(|(i, e)| (FunctionAt::EntryPoint(i), &e.function));
+        functions
+            .chain(entry_points)
+            .filter(|(_, f)| f.name.as_deref().is_some_and(self.written_by_tool))
+    }
+
+    pub(crate) fn read_frame_placement(&self, info: &naga::valid::ModuleInfo) -> bool {
+        FRAME_PLACEMENT_FUNCTIONS.iter().any(|f| self.call(f))
+            || self.functions().any(|(h, f)| {
+                f.expressions.iter().any(|(_, e)| match e {
+                    naga::Expression::AccessIndex { base, index } => {
+                        self.pixel_ctx_field(&h.info(info)[*base].ty, *index)
+                            .is_some_and(|field| FRAME_PLACEMENT_CTX_FIELDS.contains(&field))
+                    }
+                    _ => false,
+                })
+            })
+    }
+
+    fn pixel_ctx_field(&self, ty: &naga::proc::TypeResolution, index: u32) -> Option<&'m str> {
+        let types = &self.module.types;
+        let handle = match ty {
+            naga::proc::TypeResolution::Handle(h) => match types[*h].inner {
+                naga::TypeInner::Pointer { base, .. } => base,
+                _ => *h,
+            },
+            naga::proc::TypeResolution::Value(naga::TypeInner::Pointer { base, .. }) => *base,
+            naga::proc::TypeResolution::Value(_) => return None,
+        };
+        let ty = &types[handle];
+        match (&ty.inner, ty.name.as_deref()) {
+            (naga::TypeInner::Struct { members, .. }, Some(PIXEL_CTX)) => {
+                members.get(index as usize)?.name.as_deref()
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn read_global(&self, global: &str) -> bool {
         let named = |h: naga::Handle<naga::GlobalVariable>| self.module.global_variables[h].name.as_deref() == Some(global);
         self.functions()
-            .any(|f| f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::GlobalVariable(h) if named(*h))))
+            .any(|(_, f)| f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::GlobalVariable(h) if named(*h))))
     }
 
     pub(crate) fn call(&self, callee: &str) -> bool {
         let named = |h: naga::Handle<naga::Function>| self.module.functions[h].name.as_deref() == Some(callee);
         self.functions()
-            .any(|f| f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::CallResult(h) if named(*h))))
+            .any(|(_, f)| f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::CallResult(h) if named(*h))))
     }
 }
 

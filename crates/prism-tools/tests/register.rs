@@ -148,3 +148,27 @@ fn every_builtin_names_its_category() {
         assert!(def.category.is_some(), "{} names no category", def.id);
     }
 }
+
+#[test]
+fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_probes_or_moves_pixels() {
+    let mut depends: Vec<String> = prism_tools::builtins()
+        .iter()
+        .filter(|t| t.output_depends_on_frame())
+        .map(|t| t.def().id.to_string())
+        .collect();
+    depends.sort();
+    assert_eq!(
+        depends,
+        [
+            "builtin.geometry",
+            "builtin.grain",
+            "builtin.mask.brush",
+            "builtin.mask.linear",
+            "builtin.mask.radial",
+            "builtin.mask.subject",
+            "builtin.presence",
+            "builtin.raw.vignette",
+            "builtin.vignette",
+        ]
+    );
+}

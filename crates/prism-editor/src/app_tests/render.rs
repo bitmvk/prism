@@ -3270,7 +3270,8 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
         .tool(&ToolId::new("builtin.tone_curve"))
         .unwrap()
         .clone();
-    assert!(frame_sensitive(&vignette) && !frame_sensitive(&curve));
+    let depends_on_frame = |def: &ToolDef| eng.registry().output_depends_on_frame(&def.id).unwrap();
+    assert!(depends_on_frame(&vignette) && !depends_on_frame(&curve));
     let current = |s: &mut State| s.base_rec = s.view_record(Some(CropView::Crop(id)));
     rt.update(|s, _| {
         let rec = s.rec.as_mut().unwrap();

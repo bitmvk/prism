@@ -556,27 +556,6 @@ pub(crate) fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
     specs.iter().any(|p| !p.hidden && kind_has(&p.kind))
 }
 
-pub(crate) fn frame_sensitive(def: &ToolDef) -> bool {
-    const READS: [&str; 6] = [
-        "ctx.pos",
-        "ctx.frame",
-        "core_origin()",
-        "core_globals.frame",
-        "core_globals.origin",
-        "core_globals.probe",
-    ];
-    let reads = |wgsl: &str| READS.iter().any(|r| wgsl.contains(r));
-    def.changes_frame()
-        || def.callbacks.defines(Hook::Probe)
-        || match &def.kind {
-            ToolKind::Filter(g) => {
-                g.passes.iter().any(|p| reads(&p.wgsl))
-                    || g.pixel.as_ref().is_some_and(|p| reads(&p.wgsl))
-            }
-            kind => kind.pixel_wgsl().is_none_or(reads),
-        }
-}
-
 pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return None;

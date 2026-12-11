@@ -654,7 +654,7 @@ impl State {
         let above_changes_crop = rec.stack[at + 1..].iter().any(|e| match e {
             StackEntry::Masked(m) => m.enabled,
             StackEntry::Tool(i) => {
-                i.enabled && eng.registry().tool(&i.tool).is_none_or(frame_sensitive)
+                i.enabled && eng.registry().output_depends_on_frame(&i.tool).unwrap_or(true)
             }
         });
         if above_changes_crop {

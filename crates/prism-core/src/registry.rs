@@ -63,6 +63,7 @@ pub struct Registry {
 pub struct ValidatedTool {
     def: Arc<ToolDef>,
     widest_workgroup_invocations: u32,
+    reads_frame_placement: bool,
 }
 
 impl ValidatedTool {
@@ -81,14 +82,20 @@ impl ValidatedTool {
         check_declarations_against_shaders(&def, &units).map_err(invalid)?;
         let widest_workgroup_invocations =
             units.iter().map(|u| u.workgroup.iter().product::<u32>()).max().unwrap_or(0);
+        let reads_frame_placement = reads_frame_placement(&def, &units);
         Ok(Self {
             def: Arc::new(def),
             widest_workgroup_invocations,
+            reads_frame_placement,
         })
     }
 
     pub fn def(&self) -> &Arc<ToolDef> {
         &self.def
+    }
+
+    pub fn output_depends_on_frame(&self) -> bool {
+        self.def.changes_frame() || self.def.callbacks.defines(crate::tool::Hook::Probe) || self.reads_frame_placement
     }
 
     pub fn fits(&self, limits: DeviceLimits) -> Result<(), RegisterError> {
@@ -226,6 +233,10 @@ impl Registry {
 
     pub fn bitmap_mask(&self) -> &ToolDef {
         self.tool(&ToolId::new(BITMAP_MASK)).expect("every registry holds the core bitmap mask")
+    }
+
+    pub fn output_depends_on_frame(&self, id: &ToolId) -> Option<bool> {
+        self.tools.get(id).map(ValidatedTool::output_depends_on_frame)
     }
 
     pub fn tool_arc(&self, id: &ToolId) -> Option<Arc<ToolDef>> {
@@ -405,9 +416,18 @@ fn blob_named_directly(def: &ToolDef, e: &RegisterError) -> Option<String> {
 const BRUSH_BASE: &str = "core_dab_base";
 const THE_IMAGE: &str = "core_input";
 
+fn reads_frame_placement(def: &ToolDef, units: &[ShaderUnit]) -> bool {
+    matches!(def.kind, ToolKind::Geometry(_))
+        || units.iter().any(|u| {
+            let info = crate::wgsl::validate_module(&u.module)
+                .unwrap_or_else(|e| panic!("{}: an assembled unit validated before it was kept: {e}", def.id));
+            ToolFunctions::of_unit(&u.module).read_frame_placement(&info)
+        })
+}
+
 fn check_declarations_against_shaders(def: &ToolDef, units: &[ShaderUnit]) -> Result<(), String> {
     if let ToolKind::Brush(_) = def.kind {
-        let tool = ToolFunctions::of_block(&units[0].module, 0);
+        let tool = ToolFunctions::of_unit(&units[0].module);
         if !tool.call(BRUSH_BASE) {
             return Err(format!("a brush's shader builds on what earlier dabs left: it calls `{BRUSH_BASE}()`"));
         }
