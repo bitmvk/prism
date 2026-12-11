@@ -92,3 +92,60 @@ fn without_models_the_bake_fails_with_why() {
     assert!(e.contains("no subject model installed"), "{e}");
     assert!(matches!(rec.find(id).unwrap().params.at(param_path!("subject")), Some(ParamValue::Blob(None)) | None));
 }
+
+struct KeepsInput(Mutex<Option<prism_core::tool::CpuImage>>);
+
+impl prism_tools::ai_mask::MaskRunner for KeepsInput {
+    fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
+        Some(MODEL_INPUT)
+    }
+
+    fn subject_models(&self) -> Vec<String> {
+        vec!["test.keeps_input".into()]
+    }
+
+    fn run(
+        &self,
+        _: &str,
+        _: Quality,
+        image: &prism_core::tool::CpuImage,
+        _: &prism_core::color::WorkingSpace,
+    ) -> Result<prism_tools::ai_mask::ModelMask, String> {
+        *self.0.lock().unwrap() = Some(image.clone());
+        Ok(prism_tools::ai_mask::ModelMask {
+            size: image.size,
+            values: vec![1.0; (image.size.w * image.size.h) as usize],
+        })
+    }
+}
+
+fn baked_input(max_tile: Option<u32>) -> prism_core::tool::CpuImage {
+    let (eng, mut rec, id) = setup("luau-bake-tiles");
+    if let Some(t) = max_tile {
+        assert!(t < W.min(H));
+        eng.set_max_tile(t);
+    }
+    push(&eng, &mut rec, "builtin.sharpen", |p| {
+        p.set("amount", 150.0f32);
+        p.set("radius", 2.0f32);
+    });
+    rec.stack.rotate_right(1);
+    let runner = Arc::new(KeepsInput(Mutex::default()));
+    eng.set_tool_data(MaskModels::new(runner.clone()));
+    eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("max tile {max_tile:?}: {e}"));
+    runner.0.lock().unwrap().take().expect("the bake ran the model")
+}
+
+#[test]
+fn a_bake_larger_than_the_tile_limit_sees_the_untiled_input() {
+    const TILE: u32 = 160;
+    let (whole, tiled) = (baked_input(None), baked_input(Some(TILE)));
+    assert_eq!((whole.size, tiled.size), (Size::new(W, H), Size::new(W, H)));
+    let worst = whole
+        .data
+        .iter()
+        .zip(&tiled.data)
+        .flat_map(|(a, b)| (0..4).map(move |c| (a[c] - b[c]).abs()))
+        .fold(0.0f32, f32::max);
+    assert!(worst < DRIVER_TOL, "a bake read in {TILE} px tiles differs from one read whole by {worst}");
+}

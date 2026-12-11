@@ -457,3 +457,44 @@ fn check_against_reference(out: &Pixels, pattern: &Cfa, f: Demosaic, name: &str)
         "{name}: GPU differs from the reference by {worst}"
     );
 }
+
+#[test]
+fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
+    use prism_core::render::{Stage, WorkingAt};
+    const TILE: u32 = 320;
+    let working_at = |max_tile: Option<u32>, at: &dyn Fn(&EditRecord) -> Stage| {
+        let eng = engine();
+        if let Some(t) = max_tile {
+            eng.set_max_tile(t);
+        }
+        let mut rec = textured(&eng, "busy-partial");
+        busy_stack(&eng, &mut rec);
+        let (px, stats) = eng
+            .render(&rec, &Render::final_render(RenderRequest::full(1.0)), WorkingAt(at(&rec)))
+            .unwrap_or_else(|e| panic!("max tile {max_tile:?}: {e}"));
+        (px, stats)
+    };
+    let before_grain = |rec: &EditRecord| Stage::Before(rec.stack[rec.stack.len() - 2].id());
+    let after_the_masked_curve = |rec: &EditRecord| {
+        let masked = rec.stack.iter().find_map(|e| match e {
+            StackEntry::Masked(ms) => Some(ms),
+            StackEntry::Tool(_) => None,
+        });
+        Stage::After(masked.expect("the busy stack has a mask stack").entries[0].id())
+    };
+    let stops: [(&str, &dyn Fn(&EditRecord) -> Stage); 2] =
+        [("before grain", &before_grain), ("after the masked curve", &after_the_masked_curve)];
+    for (name, at) in stops {
+        let (whole, s1) = working_at(None, at);
+        let (tiled, s2) = working_at(Some(TILE), at);
+        assert_eq!((s1.tiles, whole.size), (1, tiled.size), "{name}");
+        assert!(s2.tiles > 1, "{name}: {s2:?}");
+        let worst = whole
+            .data
+            .iter()
+            .zip(&tiled.data)
+            .flat_map(|(a, b)| (0..4).map(move |c| (a[c] - b[c]).abs()))
+            .fold(0.0f32, f32::max);
+        assert!(worst < DRIVER_TOL, "{name}: read in {TILE} px tiles it differs from the whole by {worst}");
+    }
+}
