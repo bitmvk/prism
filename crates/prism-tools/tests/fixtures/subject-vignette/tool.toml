@@ -10,6 +10,7 @@ bake_params = []
 
 [luau]
 api = 1
+needs = ["ml"]
 
 [kind]
 type = "pixel"

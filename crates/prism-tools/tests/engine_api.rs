@@ -1304,12 +1304,13 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     v2.version = 2;
     v2.luau = Some(prism_core::tool::LuauScript {
         api: 1,
+        needs: Vec::new(),
         source: "return { migrate = { [1] = function(p)\n\
                    return { temperature = p.temperature / 2 }\n\
                  end } }"
             .into(),
     });
-    prism_luau::attach(&mut v2).unwrap();
+    prism_luau::attach(&mut v2, &prism_luau::Host::without_capabilities()).unwrap();
     let mut installed = registry();
     installed.add_tool(v2).unwrap();
     let eng = eng.with_registry(installed);

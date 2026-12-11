@@ -764,21 +764,21 @@ fn geometry_crop_covered(p: &Params, ctx: &Ctx) -> bool {
 }
 
 pub fn attach_hooks(def: &mut ToolDef) -> Result<(), String> {
-    prism_luau::attach_with(def, luau_app())?;
+    prism_luau::attach(def, &luau_host())?;
     def.check_hooks()
 }
 
-pub fn luau_app() -> prism_luau::App {
-    prism_luau::App {
-        ml: Arc::new(luau_ml),
-        lens_profile: Arc::new(|ctx| {
+pub fn luau_host() -> prism_luau::Host {
+    prism_luau::Host {
+        ml: Some(Arc::new(luau_ml)),
+        lens_profiles: Some(Arc::new(|ctx| {
             let p = lensfun::profile(ctx.lens.as_deref()?, lensfun::user_profiles(ctx))?;
             Some(prism_luau::LensProfile {
                 lens: p.lens,
                 k: p.k_r1_at_photo_corners,
                 imported: p.imported,
             })
-        }),
+        })),
     }
 }
 

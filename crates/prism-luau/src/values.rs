@@ -184,7 +184,7 @@ pub(crate) fn rect_to_lua(lua: &Lua, r: Rect) -> mlua::Result<Value> {
     record(lua, &[("min", pt_to_lua(r.min)), ("max", pt_to_lua(r.max))])
 }
 
-pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profile: &LensProfileFor) -> mlua::Result<Value> {
+pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profiles: &Option<LensProfileFor>) -> mlua::Result<Value> {
     let frozen = |v: Value| {
         if let Value::Table(t) = &v {
             t.set_readonly(true);
@@ -211,12 +211,12 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profile: &LensProfileFor) ->
     if let Value::Table(t) = &v
         && (ctx.lens.is_some() || ctx.shading.is_some() || ctx.lens_warp.is_some())
     {
-        t.set_metatable(Some(lens_fields(lua, ctx, lens_profile.clone())?))?;
+        t.set_metatable(Some(lens_fields(lua, ctx, lens_profiles.clone())?))?;
     }
     Ok(frozen(v))
 }
 
-fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Table> {
+fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Result<Table> {
     let lens = ctx.lens.as_ref().map(Arc::downgrade);
     let shading = ctx.shading.as_ref().map(Arc::downgrade);
     let warp = ctx.lens_warp.as_ref().map(Arc::downgrade);
@@ -234,6 +234,9 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: LensProfileFor) -> mlua::Result<Tab
                 None => Value::Nil,
             },
             "lens_profile" => {
+                let Some(lookup) = &lookup else {
+                    return Err(mlua::Error::runtime("ctx.lens_profile: the tool's [luau] needs does not list `lens_profiles`"));
+                };
                 let p = profile.get_or_init(|| {
                     let mut c = Ctx::new(scale, source_size, frame);
                     c.lens = Some(lens()?);

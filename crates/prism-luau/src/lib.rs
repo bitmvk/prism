@@ -11,7 +11,8 @@ use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
-    BakeCtx, Blob, Ctx, FrameProbe, Hook, HookError, HookFault, HookResult, LuauScript, ProbeCtx, ToolData, ToolDef,
+    BakeCtx, Blob, Ctx, FrameProbe, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx, ToolData,
+    ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -68,16 +69,37 @@ pub struct LensProfile {
 pub type LensProfileFor = Arc<dyn Fn(&Ctx) -> Option<LensProfile> + Send + Sync>;
 
 #[derive(Clone)]
-pub struct App {
-    pub ml: MlFor,
-    pub lens_profile: LensProfileFor,
+pub struct Host {
+    pub ml: Option<MlFor>,
+    pub lens_profiles: Option<LensProfileFor>,
 }
 
-impl Default for App {
-    fn default() -> Self {
-        Self {
-            ml: Arc::new(|_| None),
-            lens_profile: Arc::new(|_| None),
+impl Host {
+    pub fn without_capabilities() -> Self {
+        Self { ml: None, lens_profiles: None }
+    }
+
+    fn offers(&self, capability: HostCapability) -> bool {
+        match capability {
+            HostCapability::Ml => self.ml.is_some(),
+            HostCapability::LensProfiles => self.lens_profiles.is_some(),
+        }
+    }
+
+    fn narrowed_to(&self, tool: &str, needs: &[HostCapability]) -> Result<Self, String> {
+        if let Some(missing) = needs.iter().find(|&&c| !self.offers(c)) {
+            return Err(format!("{tool} needs the host's `{}`, which this host does not give", missing.name()));
+        }
+        Ok(Self {
+            ml: self.ml.clone().filter(|_| needs.contains(&HostCapability::Ml)),
+            lens_profiles: self.lens_profiles.clone().filter(|_| needs.contains(&HostCapability::LensProfiles)),
+        })
+    }
+
+    fn ml_for(&self, ctx: &Ctx) -> bake::MlAccess {
+        match &self.ml {
+            None => bake::MlAccess::Undeclared,
+            Some(ml) => bake::MlAccess::Declared(ml(ctx)),
         }
     }
 }
@@ -280,18 +302,15 @@ pub fn check(def: &ToolDef) -> Result<(), String> {
     load_hooks(def).map(|_| ())
 }
 
-pub fn attach(def: &mut ToolDef) -> Result<(), String> {
-    attach_with(def, App::default())
+pub fn attach(def: &mut ToolDef, host: &Host) -> Result<(), String> {
+    attach_limited(def, host, BAKE_LIMITS)
 }
 
-pub fn attach_with(def: &mut ToolDef, app: App) -> Result<(), String> {
-    attach_limited(def, app, BAKE_LIMITS)
-}
-
-fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<(), String> {
+fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result<(), String> {
     let Some(luau) = def.luau.clone() else {
         return Ok(());
     };
+    let host = host.narrowed_to(&def.name, &luau.needs)?;
     let vm = load_hooks(def)?;
     let mut has: Vec<Hook> = vm.hooks.keys().copied().collect();
     if !vm.migrations.is_empty() {
@@ -304,7 +323,7 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
         luau,
         bake_vm: Mutex::new(None),
         bake_limits,
-        app,
+        host,
         failures: Failures::default(),
     });
     let cb = &mut def.callbacks;
@@ -321,7 +340,7 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                 s.call(hook, |a, f| {
                     let args = (a.read_only_params(p)?, a.ctx(ctx)?);
                     a.lua.set_app_data(bake::BakeState {
-                        ml: (s.app.ml)(ctx),
+                        ml: s.host.ml_for(ctx),
                         cancel: Default::default(),
                     });
                     let r = f.call::<Value>(args);
@@ -515,7 +534,7 @@ struct Script {
     luau: LuauScript,
     bake_vm: Mutex<Option<Vm>>,
     bake_limits: Limits,
-    app: App,
+    host: Host,
     failures: Failures,
 }
 
@@ -574,7 +593,7 @@ impl Script {
             lua: &vm.lua,
             specs: &self.specs,
             cache: &mut vm.cache,
-            lens_profile: &self.app.lens_profile,
+            lens_profiles: &self.host.lens_profiles,
         };
         let (hooks, migrations) = (&vm.hooks, &vm.migrations);
         timed(&vm.clock, time, || f(&mut args, hooks, migrations))
@@ -623,13 +642,13 @@ impl Script {
         let lua = &vm.lua;
         lua.set_app_data(bake::Pixels { working: cx.working });
         lua.set_app_data(bake::BakeState {
-            ml: (self.app.ml)(&cx.ctx),
+            ml: self.host.ml_for(&cx.ctx),
             cancel: cx.cancel.clone(),
         });
         let r = vm.timed(|| {
             let input = lua.create_userdata(bake::Image::input(cx.input))?;
             let p = params_to_lua(lua, &self.specs, &cx.params)?;
-            let ctx = ctx_to_lua(lua, &cx.ctx, &self.app.lens_profile)?;
+            let ctx = ctx_to_lua(lua, &cx.ctx, &self.host.lens_profiles)?;
             let out = func.call::<Value>((input, p, ctx))?;
             conv(bake::blobs_from_lua(&self.specs, &out))
         });
@@ -733,7 +752,7 @@ struct Args<'a> {
     lua: &'a Lua,
     specs: &'a ParamSchema,
     cache: &'a mut Cache,
-    lens_profile: &'a LensProfileFor,
+    lens_profiles: &'a Option<LensProfileFor>,
 }
 
 impl Args<'_> {
@@ -769,7 +788,7 @@ impl Args<'_> {
         {
             return Ok(v.clone());
         }
-        let v = ctx_to_lua(self.lua, ctx, self.lens_profile)?;
+        let v = ctx_to_lua(self.lua, ctx, self.lens_profiles)?;
         self.cache.ctx = Some((CtxKey::of(ctx), v.clone()));
         Ok(v)
     }

@@ -9,6 +9,7 @@ bake_params = ["model", "quality"]
 
 [luau]
 api = 1
+needs = ["ml"]
 
 [kind]
 type = "filter"

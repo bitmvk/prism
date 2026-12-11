@@ -69,6 +69,8 @@ struct Manifest {
 #[serde(deny_unknown_fields)]
 struct LuauManifest {
     api: u32,
+    #[serde(default)]
+    needs: Vec<crate::tool::HostCapability>,
 }
 
 #[derive(Deserialize)]
@@ -455,11 +457,12 @@ impl ToolDef {
                     LUAU_API.end()
                 )));
             }
-            (Some(LuauManifest { api }), Some(_)) if !LUAU_API.contains(&api) => {
+            (Some(LuauManifest { api, .. }), Some(_)) if !LUAU_API.contains(&api) => {
                 return Err(PackageError::LuauApi(api));
             }
-            (Some(LuauManifest { api }), Some(_)) => Some(LuauScript {
+            (Some(LuauManifest { api, needs }), Some(_)) => Some(LuauScript {
                 api,
+                needs,
                 source: text(LUAU_FILE)?,
             }),
         };
@@ -626,7 +629,7 @@ writes = { name = "out", format = "rgba32f" }
             build(&files)
         };
         let def = with("[luau]\napi = 1\n", true).unwrap();
-        assert_eq!(def.luau, Some(LuauScript { api: 1, source: "return {}".into() }));
+        assert_eq!(def.luau, Some(LuauScript { api: 1, needs: Vec::new(), source: "return {}".into() }));
         assert!(with("", false).unwrap().luau.is_none());
         assert!(matches!(with("[luau]\napi = 1\n", false), Err(PackageError::MissingFile(_))));
         assert!(matches!(with("", true), Err(PackageError::Invalid(m)) if m.contains("[luau]")));

@@ -2,7 +2,7 @@ use super::*;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, ParamWrites, Stroke, StrokePoint};
 use prism_core::param_path;
-use prism_core::tool::{Ctx, HandleShape, Hook, HookOutcome, Phase, Picked, StrokeEvent};
+use prism_core::tool::{Ctx, HandleShape, Hook, HookOutcome, HostCapability, Phase, Picked, StrokeEvent};
 
 const PARAMS: &str = r#"
 [[params]]
@@ -96,8 +96,13 @@ kind = { list = { item = { float = { default = 0.5, min = 0.0, max = 1.0 } }, de
 
 fn tool(id: &str, luau: &str) -> Result<ToolDef, String> {
     let mut def = unattached(id, luau)?;
-    attach(&mut def)?;
+    attach(&mut def, &Host::without_capabilities())?;
     Ok(def)
+}
+
+fn needing(mut def: ToolDef, needs: &[HostCapability]) -> ToolDef {
+    def.luau.as_mut().expect("a Luau tool").needs = needs.to_vec();
+    def
 }
 
 fn unattached(id: &str, luau: &str) -> Result<ToolDef, String> {
@@ -195,7 +200,7 @@ fn halo_in_both_files_is_refused() {
         _ => None,
     })
     .unwrap();
-    assert!(attach(&mut def).unwrap_err().contains("also set in tool.toml"));
+    assert!(attach(&mut def, &Host::without_capabilities()).unwrap_err().contains("also set in tool.toml"));
 }
 
 #[test]
@@ -508,7 +513,7 @@ fn a_bad_stroke_result_adds_nothing() {
     let none = PARAMS.replace("kind = \"strokes\"", "kind = { text = { default = \"\" } }");
     let two = format!("{PARAMS}\n[[params]]\nkey = \"more\"\nlabel = \"More\"\nkind = \"strokes\"\n");
     for params in [none, two] {
-        let e = attach(&mut unattached_with("t.strokes", luau, &params).unwrap()).unwrap_err();
+        let e = attach(&mut unattached_with("t.strokes", luau, &params).unwrap(), &Host::without_capabilities()).unwrap_err();
         assert!(e.contains("`stroke` needs exactly one `strokes` param"), "{e}");
     }
 }
@@ -796,13 +801,14 @@ fn bake(def: &ToolDef) -> Result<Vec<(String, prism_core::tool::Blob)>, String> 
 }
 
 fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, time: Duration, buffers: usize) -> ToolDef {
-    let mut def = unattached(id, luau).unwrap();
+    let mut def = needing(unattached(id, luau).unwrap(), &[HostCapability::Ml]);
     let limits = Limits {
         time_per_call: time,
         live_image_bytes: buffers,
         ..BAKE_LIMITS
     };
-    attach_limited(&mut def, App { ml: Arc::new(move |_| ml.clone()), ..App::default() }, limits).unwrap();
+    let host = Host { ml: Some(Arc::new(move |_| ml.clone())), lens_profiles: None };
+    attach_limited(&mut def, &host, limits).unwrap();
     def
 }
 
@@ -985,7 +991,7 @@ fn bake_functions_work_only_in_bake() {
 
 #[test]
 fn ml_without_models_returns_nil_and_why() {
-    let def = tool(
+    let def = limited(
         "t.no_ml",
         r#"
         return { bake = function(input)
@@ -998,8 +1004,10 @@ fn ml_without_models_returns_nil_and_why() {
           return {}
         end }
         "#,
-    )
-    .unwrap();
+        None,
+        BAKE_TIME,
+        BAKE_BUFFERS,
+    );
     bake(&def).unwrap_or_else(|e| panic!("{e}"));
 }
 
@@ -1390,8 +1398,9 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     use std::sync::atomic::AtomicUsize;
     let lookups = Arc::new(AtomicUsize::new(0));
     let counted = lookups.clone();
-    let app = App {
-        lens_profile: Arc::new(move |ctx| {
+    let host = Host {
+        ml: None,
+        lens_profiles: Some(Arc::new(move |ctx| {
             counted.fetch_add(1, Ordering::Relaxed);
             let lens = ctx.lens.as_ref()?;
             Some(LensProfile {
@@ -1399,11 +1408,10 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
                 k: [-0.25, 0.5, 0.0],
                 imported: true,
             })
-        }),
-        ..App::default()
+        })),
     };
-    let mut def = unattached("t.lens", LENS_READER).unwrap();
-    attach_with(&mut def, app).unwrap();
+    let mut def = needing(unattached("t.lens", LENS_READER).unwrap(), &[HostCapability::LensProfiles]);
+    attach(&mut def, &host).unwrap();
     let read = |c: &Ctx, id: &str| {
         let mut p = def.default_params();
         value(def.drag(&mut p, c, id, Pt::new(0.0, 0.0)));
@@ -1442,12 +1450,12 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
 #[test]
 fn a_slow_lens_profile_lookup_is_not_timed() {
     use prism_core::io::LensInfo;
-    let app = App {
-        lens_profile: Arc::new(|_| {
+    let host = Host {
+        ml: None,
+        lens_profiles: Some(Arc::new(|_| {
             std::thread::sleep(HOOK_TIME * 2);
             Some(LensProfile { lens: "Slow".into(), k: [-0.25, 0.0, 0.0], imported: false })
-        }),
-        ..App::default()
+        })),
     };
     let src = r#"return { drag = function(p, ctx)
       local pr = ctx.lens_profile
@@ -1455,8 +1463,8 @@ fn a_slow_lens_profile_lookup_is_not_timed() {
       for i = 1, 10000 do n += i end
       return { model = if pr then pr.lens .. "/" .. pr.k.x .. "/" .. n else "none" }
     end }"#;
-    let mut def = unattached("t.lens_slow", src).unwrap();
-    attach_with(&mut def, app).unwrap();
+    let mut def = needing(unattached("t.lens_slow", src).unwrap(), &[HostCapability::LensProfiles]);
+    attach(&mut def, &host).unwrap();
     let mut c = ctx();
     c.lens = Some(Arc::new(LensInfo { lens_model: "50mm".into(), ..LensInfo::default() }));
     let mut p = def.default_params();
@@ -1519,4 +1527,30 @@ fn maths_primitives_give_the_apps_answers() {
     assert!(why("bad mat3_inverse", 2.0).contains("m row 1 must be a finite number"));
     let w = why("bad bradford", 3.0);
     assert!(w.contains("from: y must be above 0"), "{w}");
+}
+
+#[test]
+fn attaching_fails_when_the_host_lacks_a_capability_the_tool_needs() {
+    let mut def = needing(unattached("t.needs_ml", "return {}").unwrap(), &[HostCapability::Ml]);
+    let e = attach(&mut def, &Host::without_capabilities()).unwrap_err();
+    assert!(e.contains("needs the host's `ml`"), "{e}");
+}
+
+#[test]
+fn a_capability_the_tool_does_not_declare_is_an_error_when_used() {
+    use prism_core::io::LensInfo;
+    let host = Host {
+        ml: Some(Arc::new(|_| None)),
+        lens_profiles: Some(Arc::new(|_| None)),
+    };
+    let mut def = unattached("t.undeclared", "return { drag = function(p, ctx) local _ = ctx.lens_profile return nil end }").unwrap();
+    attach(&mut def, &host).unwrap();
+    let mut c = ctx();
+    c.lens = Some(Arc::new(LensInfo::default()));
+    let e = failure(def.drag(&mut def.default_params(), &c, "x", Pt::new(0.0, 0.0)));
+    assert!(e.contains("does not list `lens_profiles`"), "{e}");
+    let mut def = unattached("t.undeclared_ml", "return { bake_size = function() return prism.ml.input_size({ model = 'm' }) end }").unwrap();
+    attach(&mut def, &host).unwrap();
+    let e = failure(def.callbacks.bake_size(&def.default_params(), &ctx()));
+    assert!(e.contains("does not list `ml`"), "{e}");
 }

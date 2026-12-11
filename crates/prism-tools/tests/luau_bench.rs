@@ -129,7 +129,7 @@ fn bake_loop_1mp() {
         _ => None,
     })
     .unwrap();
-    prism_luau::attach(&mut def).unwrap();
+    prism_luau::attach(&mut def, &prism_luau::Host::without_capabilities()).unwrap();
     let bake = def.callbacks.bake().unwrap().clone();
     let size = Size::new(1000, 1000);
     let data: Vec<[f32; 4]> = (0..1_000_000).map(|i| [(i % 1000) as f32 / 1000.0, 0.5, 0.25, 1.0]).collect();

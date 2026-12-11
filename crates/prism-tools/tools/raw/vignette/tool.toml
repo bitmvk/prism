@@ -8,6 +8,7 @@ category = "optics"
 
 [luau]
 api = 1
+needs = ["lens_profiles"]
 
 [kind]
 type = "pixel"

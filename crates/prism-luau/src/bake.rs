@@ -251,8 +251,13 @@ pub(crate) struct Pixels {
     pub working: WorkingSpace,
 }
 
+pub(crate) enum MlAccess {
+    Undeclared,
+    Declared(Option<Arc<dyn Ml>>),
+}
+
 pub(crate) struct BakeState {
-    pub ml: Option<Arc<dyn Ml>>,
+    pub ml: MlAccess,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -263,9 +268,12 @@ fn pixels(lua: &Lua, what: &str) -> mlua::Result<WorkingSpace> {
 }
 
 fn ml_state(lua: &Lua, what: &str) -> mlua::Result<Option<Arc<dyn Ml>>> {
-    (lua.app_data_ref::<BakeState>())
-        .map(|s| s.ml.clone())
-        .ok_or_else(|| mlua::Error::runtime(format!("{what} is only available in bake")))
+    let state = (lua.app_data_ref::<BakeState>())
+        .ok_or_else(|| mlua::Error::runtime(format!("{what} is only available in bake")))?;
+    match &state.ml {
+        MlAccess::Declared(ml) => Ok(ml.clone()),
+        MlAccess::Undeclared => Err(mlua::Error::runtime(format!("{what}: the tool's [luau] needs does not list `ml`"))),
+    }
 }
 
 fn budget(lua: &Lua) -> mlua::Result<Arc<Budget>> {

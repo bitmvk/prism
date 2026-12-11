@@ -859,7 +859,24 @@ pub struct ToolDef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LuauScript {
     pub api: u32,
+    pub needs: Vec<HostCapability>,
     pub source: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostCapability {
+    Ml,
+    LensProfiles,
+}
+
+impl HostCapability {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Ml => "ml",
+            Self::LensProfiles => "lens_profiles",
+        }
+    }
 }
 
 impl ToolDef {
