@@ -10,8 +10,8 @@ use std::sync::Arc;
 pub enum Skip {
     Missing,
     Newer { saved: u32, loaded: u32 },
+    Unmigrated { saved: u32, loaded: u32 },
     GpuLost,
-    MigrateFailed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,16 +34,16 @@ impl SkipRule<'_> {
         let Some(def) = self.registry.tool(&inst.tool) else {
             return Some(Skip::Missing);
         };
-        if inst.tool_version > def.version {
-            return Some(Skip::Newer {
-                saved: inst.tool_version,
-                loaded: def.version,
-            });
+        let (saved, loaded) = (inst.tool_version, def.version);
+        if saved > loaded {
+            return Some(Skip::Newer { saved, loaded });
         }
-        if self.gpu_skips.contains(&(rec.source.id.clone(), inst.id())) {
-            return Some(Skip::GpuLost);
+        if saved < loaded {
+            return Some(Skip::Unmigrated { saved, loaded });
         }
-        rec.migration_failed(inst.id()).then_some(Skip::MigrateFailed)
+        self.gpu_skips
+            .contains(&(rec.source.id.clone(), inst.id()))
+            .then_some(Skip::GpuLost)
     }
 
     pub(crate) fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {

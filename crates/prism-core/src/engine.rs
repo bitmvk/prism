@@ -557,20 +557,19 @@ impl Engine {
     }
 
     pub fn upgrade(&self, rec: &mut EditRecord) {
-        let mut migrations = Vec::new();
         rec.walk_mut(|inst, _| {
             let Some(def) = self.registry.tool(&inst.tool) else {
                 return ControlFlow::<()>::Continue(());
             };
             if inst.tool_version < def.version {
-                if let Some(m) = &def.callbacks.migrate {
-                    let migrated = m(inst.tool_version, inst.params.clone());
-                    migrations.push((inst.id(), migrated.is_err()));
-                    match migrated {
-                        Ok(p) => inst.params = p,
-                        Err(_) => return ControlFlow::Continue(()),
-                    }
-                }
+                let migrated = match &def.callbacks.migrate {
+                    Some(migrate) => migrate(inst.tool_version, inst.params.clone()),
+                    None => Ok(inst.params.clone()),
+                };
+                let Ok(params) = migrated else {
+                    return ControlFlow::Continue(());
+                };
+                inst.params = params;
                 inst.tool_version = def.version;
             }
             if inst.tool_version == def.version {
@@ -578,9 +577,6 @@ impl Engine {
             }
             ControlFlow::<()>::Continue(())
         });
-        for (id, failed) in migrations {
-            rec.set_migration_failed(id, failed);
-        }
     }
 
     pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {
@@ -634,7 +630,7 @@ impl Engine {
         let err = |at: Option<InstanceId>, msg: String| Issue::Error { at, msg };
         let check_unless_skipped = |inst: &Instance, issues: &mut Vec<Issue>| -> Option<Arc<ToolDef>> {
             let def = self.registry.tool_arc(&inst.tool)?;
-            if inst.tool_version > def.version || rec.migration_failed(inst.id()) {
+            if inst.tool_version != def.version {
                 return None;
             }
             for (k, v) in inst.params.iter() {
@@ -664,7 +660,7 @@ impl Engine {
                         "saved with newer `{}` v{}",
                         inst.tool, inst.tool_version
                     )),
-                    Some(_) if rec.migration_failed(inst.id()) => {
+                    Some(d) if inst.tool_version < d.version => {
                         Some(format!("`{}` can't read this edit's settings", inst.tool))
                     }
                     Some(_) => None,

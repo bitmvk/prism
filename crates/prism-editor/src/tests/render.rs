@@ -797,6 +797,21 @@ fn originals_keep_the_raw_block() {
 }
 
 #[test]
+fn the_original_fit_still_skips_a_raw_tool_left_unmigrated() {
+    let eng = make_engine(shared_test_gpu_context().unwrap()).unwrap();
+    let mut rec = big_raw(&eng, "raw-original-unmigrated");
+    let def = eng.registry().tool(&ToolId::new("builtin.raw.highlight_clip")).unwrap().clone();
+    let mut older = rec.instance(&def);
+    older.tool_version = def.version - 1;
+    rec.raw.as_mut().unwrap().tools.push(older);
+    let orig = original_fit_record(&rec);
+    let skipped = |r: &EditRecord| eng.skipped(r).iter().map(|s| s.why).collect::<Vec<_>>();
+    let unmigrated = vec![prism_core::Skip::Unmigrated { saved: def.version - 1, loaded: def.version }];
+    assert_eq!(skipped(&rec), unmigrated);
+    assert_eq!(skipped(&orig), unmigrated, "hold-to-compare skips the same tool");
+}
+
+#[test]
 fn the_original_fit_shares_the_edits_preview_proxy() {
     let mut rt = runtime();
     rt.frame(0.0);

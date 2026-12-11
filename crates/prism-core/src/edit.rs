@@ -209,7 +209,6 @@ pub struct EditRecord {
     pub output: OutputTarget,
     blobs: Blobs,
     pub(crate) next_id: u64,
-    failed_migrations: BTreeSet<InstanceId>,
 }
 
 impl Serialize for EditRecord {
@@ -234,7 +233,6 @@ impl Serialize for EditRecord {
             output,
             blobs,
             next_id,
-            failed_migrations: _,
         } = self;
         let referenced = self.referenced_blobs();
         Saved {
@@ -283,7 +281,6 @@ impl EditRecord {
             output,
             blobs: Blobs::from_saved(blobs.into_iter().map(|(r, LoadedBlob(blob))| (r, blob)).collect()),
             next_id,
-            failed_migrations: BTreeSet::new(),
         })
     }
 
@@ -296,19 +293,6 @@ impl EditRecord {
             output: OutputTarget::default(),
             blobs: Blobs::default(),
             next_id: 1,
-            failed_migrations: BTreeSet::new(),
-        }
-    }
-
-    pub fn migration_failed(&self, id: InstanceId) -> bool {
-        self.failed_migrations.contains(&id)
-    }
-
-    pub(crate) fn set_migration_failed(&mut self, id: InstanceId, failed: bool) {
-        if failed {
-            self.failed_migrations.insert(id);
-        } else {
-            self.failed_migrations.remove(&id);
         }
     }
 
@@ -327,7 +311,6 @@ impl EditRecord {
             output: self.output.clone(),
             blobs: self.blobs.clone(),
             next_id: self.next_id,
-            failed_migrations: self.failed_migrations.clone(),
         }
     }
 

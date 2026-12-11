@@ -79,8 +79,7 @@ fn a_missing_demosaic_is_still_an_error() {
     ));
 }
 
-#[test]
-fn an_instance_whose_migrate_fails_is_skipped() {
+fn registry_with_grain_v2_that_refuses_strong_grain() -> prism_core::registry::Registry {
     let mut grain = prism_tools::tools().into_iter().find(|t| t.id.0 == "builtin.grain").unwrap();
     grain.version = 2;
     grain.luau = Some(prism_core::tool::LuauScript {
@@ -95,7 +94,12 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     prism_luau::attach(&mut grain).unwrap();
     let mut reg = registry();
     reg.replace_tool(grain).unwrap();
-    let eng = prism_core::Engine::new(gpu(), reg);
+    reg
+}
+
+#[test]
+fn an_instance_whose_migrate_fails_is_skipped() {
+    let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain());
 
     let mut rec = pattern_record(&eng, "migrate-fails");
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
@@ -110,14 +114,38 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     assert_eq!(*insts[0], *saved.instances()[0], "the failed one stays as saved");
     assert_eq!((insts[1].tool_version, insts[1].params.at_as::<f32>(param_path!("amount"))), (2, Some(20.0)));
     let whys: Vec<Skip> = eng.skipped(&rec).iter().map(|s| s.why).collect();
-    assert_eq!(whys, [Skip::MigrateFailed]);
+    assert_eq!(whys, [Skip::Unmigrated { saved: 1, loaded: 2 }]);
     let issues = eng.validate(&rec);
     assert!(issues.iter().all(|i| !matches!(i, Issue::Error { .. })), "{issues:?}");
     let mut plain = rec.clone();
     plain.stack.remove(0);
     assert!(max_diff(&render(&eng, &rec), &render(&eng, &plain)) < 1e-6);
-    let again = eng.with_registry(registry());
-    assert!(again.skipped(&rec).iter().any(|s| s.why == Skip::MigrateFailed), "a new engine for the same open record keeps skipping it");
+    let again = eng.with_registry(registry_with_grain_v2_that_refuses_strong_grain());
+    assert!(again.skipped(&rec).iter().any(|s| matches!(s.why, Skip::Unmigrated { .. })), "a new engine for the same open record keeps skipping it");
     let errors = prism_luau::take_errors();
     assert!(errors.iter().any(|e| e.message.contains("too strong for v2")), "{errors:?}");
+}
+
+#[test]
+fn a_failed_migration_travels_with_every_copy_of_the_record() {
+    let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain());
+    let mut rec = pattern_record(&eng, "migrate-fails-copies");
+    push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
+    rec.walk_mut(|i, _| {
+        i.tool_version = 1;
+        std::ops::ControlFlow::<()>::Continue(())
+    });
+    let rec = reopen(&eng, &rec);
+    let unmigrated = |copy: &EditRecord| {
+        eng.skipped(copy)
+            .iter()
+            .any(|s| s.tool.0 == "builtin.grain" && matches!(s.why, Skip::Unmigrated { saved: 1, loaded: 2 }))
+    };
+    assert!(unmigrated(&rec), "reopened");
+    assert!(unmigrated(&rec.clone()), "cloned");
+    assert!(unmigrated(&rec.with_stack(rec.stack.clone())), "restacked");
+    assert!(unmigrated(&reopen(&eng, &rec)), "saved and loaded again");
+    let mut pasted = EditRecord::new(rec.source.clone());
+    pasted.paste_stack(&rec.stack, rec.blobs());
+    assert!(unmigrated(&pasted), "adopted into another record");
 }
