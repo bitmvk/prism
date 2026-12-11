@@ -724,7 +724,7 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
 
 fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
     let img = eng
-        .export_image(rec, prism_core::ExportDepth::Eight, prism_core::ExportSize::Original, None)
+        .export_image(rec, prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8), prism_core::ExportSize::Original, None)
         .expect("full-res export");
     prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
 }

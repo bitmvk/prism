@@ -3503,7 +3503,7 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
 
 fn jpeg_export(eng: &prism_core::Engine, rec: &prism_core::edit::EditRecord) -> Vec<u8> {
     let img = eng
-        .export_image(rec, prism_core::ExportDepth::Eight, prism_core::ExportSize::Original, None)
+        .export_image(rec, prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8), prism_core::ExportSize::Original, None)
         .expect("full-res export");
     prism_core::export::encode(&img, prism_core::ExportFormat::Jpeg { quality: 92 }, None).unwrap()
 }

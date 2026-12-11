@@ -54,9 +54,18 @@ pub enum ExportDepth {
     Sixteen,
 }
 
-impl From<ExportFormat> for ExportDepth {
-    fn from(fmt: ExportFormat) -> Self {
-        fmt.depth()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportEncoder {
+    Format(ExportFormat),
+    Platform8Bit,
+}
+
+impl ExportEncoder {
+    pub fn depth(self) -> ExportDepth {
+        match self {
+            Self::Format(f) => f.depth(),
+            Self::Platform8Bit => ExportDepth::Eight,
+        }
     }
 }
 

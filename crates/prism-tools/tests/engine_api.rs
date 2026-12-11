@@ -284,16 +284,16 @@ fn export_matches_screen_and_embeds_icc() {
 
 #[test]
 fn export_image_sizes_to_the_long_edge_without_upscaling() {
-    use prism_core::{ExportDepth, ExportPixels, ExportSize};
+    use prism_core::{ExportEncoder, ExportFormat, ExportPixels, ExportSize};
     let eng = engine();
     let rec = pattern_record(&eng, "export-size");
     let half = eng
-        .export_image(&rec, ExportDepth::Eight, ExportSize::LongEdge(32), None)
+        .export_image(&rec, ExportEncoder::Format(ExportFormat::Png8), ExportSize::LongEdge(32), None)
         .unwrap();
     assert_eq!(half.size, prism_core::Size::new(32, 24));
     assert!(matches!(half.pixels, ExportPixels::Rgb8(ref p) if p.len() == 32 * 24 * 3));
     let big = eng
-        .export_image(&rec, ExportDepth::Sixteen, ExportSize::LongEdge(4096), None)
+        .export_image(&rec, ExportEncoder::Format(ExportFormat::Png16), ExportSize::LongEdge(4096), None)
         .unwrap();
     assert_eq!(big.size, prism_core::Size::new(W, H));
     assert!(matches!(big.pixels, ExportPixels::Rgb16(_)));

@@ -1,6 +1,6 @@
 use crate::util::LockExt;
 use crate::color::{OutputTarget, PQ_SIGNAL_ONE_NITS, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
-use crate::export::{ExportDepth, ExportImage, ExportPixels, ExportSize, Sharpening};
+use crate::export::{ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, Node, RawBlock, Role, Slot,
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
@@ -1417,11 +1417,11 @@ impl Engine {
     pub fn export_image(
         &self,
         rec: &EditRecord,
-        depth: impl Into<ExportDepth>,
+        encoder: ExportEncoder,
         size: ExportSize,
         sharpening: Option<Sharpening>,
     ) -> Result<ExportImage> {
-        let depth = depth.into();
+        let depth = encoder.depth();
         let result = self
             .export_source(rec)
             .and_then(|src| self.export_image_from(rec, src, depth, size, sharpening));

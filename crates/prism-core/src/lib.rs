@@ -35,7 +35,7 @@ pub use edit::{
 #[cfg(feature = "test-util")]
 pub use engine::DebugStats;
 pub use export::{
-    ExportDepth, ExportImage, ExportPixels, ExportSize, ExportSpace, SharpenAmount, SharpenMedium,
+    ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, ExportSpace, SharpenAmount, SharpenMedium,
     Sharpening,
 };
 pub use engine::{

@@ -5,7 +5,7 @@ use prism_core::gpu::GpuCounts;
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::{Curve, Stroke, StrokePoint};
 use prism_core::render::{Encoded, Render};
-use prism_core::{Engine, ExportFormat, ExportSize, ParamValue, Primaries, Pt, RenderRequest, Size};
+use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, ParamValue, Primaries, Pt, RenderRequest, Size};
 
 const SIDE: Size = Size::new(256, 192);
 const TILE: u32 = 128;
@@ -126,7 +126,7 @@ fn what_a_tiled_export_creates_and_uploads() {
     let (rec, _) = studio_record(&eng, "counts-export");
     preview(&eng, &rec);
     let before = counts(&eng);
-    eng.export_image(&rec, ExportFormat::Png8, ExportSize::Original, None).unwrap();
+    eng.export_image(&rec, ExportEncoder::Format(ExportFormat::Png8), ExportSize::Original, None).unwrap();
     let want = GpuCounts {
         textures_created: 18,
         buffers_created: 14,

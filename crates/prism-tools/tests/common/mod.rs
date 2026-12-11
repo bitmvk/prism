@@ -292,7 +292,7 @@ pub fn probe_working(
 
 pub fn export_bytes(eng: &Engine, rec: &EditRecord, fmt: prism_core::ExportFormat) -> Vec<u8> {
     let img = eng
-        .export_image(rec, fmt, prism_core::ExportSize::Original, None)
+        .export_image(rec, prism_core::ExportEncoder::Format(fmt), prism_core::ExportSize::Original, None)
         .unwrap();
     prism_core::export::encode(&img, fmt, None).unwrap()
 }

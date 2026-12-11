@@ -1,7 +1,7 @@
 use crate::media::Media;
 use prism_core::edit::EditRecord;
 use prism_core::{
-    Engine, ExportDepth, ExportFormat, ExportImage, ExportSize, ExportSpace, SharpenAmount,
+    Engine, ExportEncoder, ExportFormat, ExportImage, ExportSize, ExportSpace, SharpenAmount,
     SharpenMedium, Sharpening,
 };
 use serde::{Deserialize, Serialize};
@@ -335,8 +335,6 @@ impl ExportChoice {
     }
 }
 
-const PLATFORM_HEIC_ENCODER_DEPTH: ExportDepth = ExportDepth::Eight;
-
 pub(crate) struct Rendered {
     pub(crate) bytes: Vec<u8>,
     pub(crate) warning: Option<String>,
@@ -351,20 +349,19 @@ pub(crate) fn render_file(
 ) -> Result<Rendered, String> {
     let mut out = rec.clone();
     out.output.space = choice.effective_space().core().color_space();
-    let core = choice.core_format();
-    let depth = core.map_or(PLATFORM_HEIC_ENCODER_DEPTH, ExportDepth::from);
+    let encoder = choice.core_format().map_or(ExportEncoder::Platform8Bit, ExportEncoder::Format);
     let mut img = eng
-        .export_image(&out, depth, choice.size.core(), choice.sharpen.core())
+        .export_image(&out, encoder, choice.size.core(), choice.sharpen.core())
         .map_err(|e| e.to_string())?;
-    if core.is_none() {
+    if encoder == ExportEncoder::Platform8Bit {
         img.crop_even();
     }
     let (exif, warning) = exif_for(&img, source_exif, choice);
-    let bytes = match core {
-        Some(fmt) => {
+    let bytes = match encoder {
+        ExportEncoder::Format(fmt) => {
             prism_core::export::encode(&img, fmt, exif.as_deref()).map_err(|e| e.to_string())?
         }
-        None => media.encode_heic(
+        ExportEncoder::Platform8Bit => media.encode_heic(
             &img,
             choice.quality.for_format(FileFormat::Heic).unwrap_or(92),
             exif.as_deref(),
