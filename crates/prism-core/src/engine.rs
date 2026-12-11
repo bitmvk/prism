@@ -6,12 +6,12 @@ use crate::edit::{
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
-    CoreRes, EngineConstants, Exec, Flow, Tile, TilesBoundBy, plan_tiles, LutVolume, Switches, UnitKey, Frame, Frm, Plan, PlannedProbe, Region, Stop,
+    CoreRes, EngineConstants, Exec, Flow, Tile, TilesBoundBy, plan_tiles, Switches, UnitKey, Frame, Frm, Plan, PlannedProbe, Region, Stop,
     asks_mask_in, source_frame, through_mask,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
-    GpuContext, GpuCounts, GpuError, GpuSuspect, Img, InFlight, PipelineCache, Res, bind_group,
+    GpuContext, GpuCounts, GpuError, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
     Stitcher, rgba_f32, storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
@@ -137,6 +137,7 @@ pub struct DebugStats {
     pub units: usize,
     pub pipelines: usize,
     pub gpu: GpuCounts,
+    pub textures: crate::gpu::TextureMemory,
 }
 
 pub struct OutputMap {
@@ -508,7 +509,6 @@ impl RenderCtx<'_> {
         probe_scale: f32,
     ) -> Result<(CpuImage, u64)> {
         self.eng.probe_inputs.fetch_add(1, Ordering::Relaxed);
-        let gpu = self.eng.gpu();
         let mut stitch: Option<Stitcher<[f32; 4]>> = None;
         self.render_prefix(
             input_rec,
@@ -519,7 +519,7 @@ impl RenderCtx<'_> {
                 let frm = ex.run_tile(tile)?;
                 let rgba = rgba_f32(frm.img.format())?;
                 let stitch = stitch.get_or_insert_with(|| Stitcher::new(frame_out));
-                Ok(stitch.place(gpu, &frm.img.tex, frm.origin, rect, rgba)?)
+                Ok(stitch.place(&mut ex.work, &frm.img.tex, frm.origin, rect, rgba)?)
             },
         )?;
         let (size, data) = stitch.map_or((Size::new(0, 0), Vec::new()), Stitcher::finish);
@@ -1170,7 +1170,7 @@ impl Engine {
             let size = frm.frame.px(ex.long_edge, ex.scale);
             let whole = Region::new(0, 0, size.w as i32, size.h as i32);
             let mut stitch = Stitcher::new(whole);
-            stitch.place(&self.gpu, &frm.img.tex, frm.origin, whole, rgba_f32(frm.img.format())?)?;
+            stitch.place(&mut ex.work, &frm.img.tex, frm.origin, whole, rgba_f32(frm.img.format())?)?;
             let (_, data) = stitch.finish();
             Ok(StoppedFrame {
                 frame: frm.frame,
@@ -1240,7 +1240,13 @@ impl Engine {
             units: self.units.lock_ok().len(),
             pipelines: self.pipelines.len(),
             gpu: self.gpu.counts(),
+            textures: self.gpu.texture_memory(),
         }
+    }
+
+    #[cfg(feature = "test-util")]
+    pub fn restart_texture_peak(&self) {
+        self.gpu.restart_peak_texture_bytes();
     }
 
     #[cfg(feature = "test-util")]
@@ -1321,7 +1327,7 @@ impl Engine {
         &self,
         ex: &mut Exec,
         out: Region,
-        mut sink: impl FnMut(&Frm, Region, Region, &Hold) -> Result<()>,
+        mut sink: impl FnMut(&mut Recording, &Frm, Region, &Hold) -> Result<()>,
     ) -> Result<RenderStats> {
         for tile in self.tiles(ex, out)? {
             let rect = tile.region.intersect(out);
@@ -1330,7 +1336,10 @@ impl Engine {
             }
             let frm = ex.run_tile(tile)?;
             ex.stats.tiles += 1;
-            sink(&frm, rect, out, &ex.ctx.hold)?;
+            let ctx = ex.ctx;
+            sink(&mut ex.work, &frm, rect, &ctx.hold)?;
+            drop(frm);
+            ex.submit();
         }
         self.gpu.wait()?;
         Ok(ex.stats)
@@ -1338,8 +1347,8 @@ impl Engine {
 
     pub(crate) fn encode_tile(
         &self,
-        working: &WorkingSpace,
-        target: &OutputTarget,
+        work: &mut Recording,
+        spaces: Spaces,
         frm: &Frm,
         rect: Region,
         tile: &wgpu::Texture,
@@ -1351,7 +1360,7 @@ impl Engine {
             format: tile.format(),
             region: rect,
         };
-        self.encode(frm, rect, &into, Spaces { working, output: target }, hold);
+        self.encode(work, frm, rect, &into, spaces, hold);
     }
 
     pub(crate) fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
@@ -1790,7 +1799,7 @@ impl Engine {
         e
     }
 
-    pub(crate) fn encode(&self, frm: &Frm, rect: Region, into: &EncodeTarget, spaces: Spaces, hold: &Hold) {
+    pub(crate) fn encode(&self, work: &mut Recording, frm: &Frm, rect: Region, into: &EncodeTarget, spaces: Spaces, hold: &Hold) {
         let Spaces { working, output: out } = spaces;
         let texel = [into.region.x - frm.origin[0], into.region.y - frm.origin[1]];
         let abs_origin = into.region.origin();
@@ -1826,43 +1835,17 @@ impl Engine {
         };
         let e = self.encoder(into.format);
         let k = &self.constants;
-        let atlas_view = &table.as_ref().unwrap_or(&k.no_rows).view;
-        let g0 = bind_group(
-            &self.gpu,
-            &e.1[0],
-            &[
-                Res::Buffer(&k.no_globals),
-                Res::Tex(&frm.img.view),
-                Res::Tex(atlas_view),
-                Res::Tex(&k.no_luts.view),
-                Res::Buffer(&k.no_data),
-                Res::Tex(&k.no_probe_data.view),
-            ],
-        );
+        let atlas = table.as_ref().unwrap_or(&k.no_rows);
+        let g0 = [
+            Res::Buffer(&k.no_globals),
+            Res::Tex(&frm.img),
+            Res::Tex(atlas),
+            Res::Luts(&k.no_luts),
+            Res::Buffer(&k.no_data),
+            Res::Tex(&k.no_probe_data),
+        ];
         let ub = uniform(&self.gpu, &params.bytes());
-        let g1 = bind_group(&self.gpu, &e.1[1], &[Res::Buffer(&ub)]);
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("encode"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: into.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&e.0);
-            pass.set_scissor_rect(scissor.x as u32, scissor.y as u32, scissor.w as u32, scissor.h as u32);
-            pass.set_bind_group(0, &g0, &[]);
-            pass.set_bind_group(1, &g1, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        self.gpu.submit([enc.finish()]);
+        work.draw(&e.0, &e.1, [&g0, &[Res::Buffer(&ub)]], into.view, scissor);
     }
 }
 
@@ -1908,6 +1891,7 @@ pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     })
+    .handed_to_the_caller()
 }
 
 fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
@@ -2003,9 +1987,7 @@ fn lut_volume(gpu: &GpuContext, luts: usize, texels: Option<&[[f32; 4]]>) -> Lut
             extent,
         );
     }
-    LutVolume {
-        view: texture.create_view(&Default::default()),
-    }
+    LutVolume::new(texture)
 }
 
 fn engine_constants(gpu: &GpuContext) -> EngineConstants {

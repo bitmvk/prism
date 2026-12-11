@@ -113,7 +113,7 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
     let want = GpuCounts {
         textures_created: 12,
         buffers_created: 15,
-        submits: 36,
+        submits: 24,
         uploaded_bytes: 6944,
     };
     assert_eq!(counts(&eng) - before, want);
@@ -128,9 +128,9 @@ fn what_a_tiled_export_creates_and_uploads() {
     let before = counts(&eng);
     eng.export_image(&rec, ExportEncoder::Format(ExportFormat::Png8), ExportSize::Original, None).unwrap();
     let want = GpuCounts {
-        textures_created: 18,
+        textures_created: 17,
         buffers_created: 14,
-        submits: 36,
+        submits: 24,
         uploaded_bytes: 39040,
     };
     assert_eq!(counts(&eng) - before, want);

@@ -1,5 +1,5 @@
-use crate::exec::{CachedFrame, LayerRaster, LutVolume, RangeInput};
-use crate::gpu::{Img, ScratchPool};
+use crate::exec::{CachedFrame, LayerRaster, RangeInput};
+use crate::gpu::{Img, LutVolume, ScratchPool};
 use crate::io::SourceImage;
 use crate::params::BlobRef;
 use crate::plan::{Layout, Uniforms};
@@ -603,6 +603,14 @@ impl Caches {
 
     pub(crate) fn return_scratch(&self, img: Img) {
         self.scratch.lock_ok().give(img);
+    }
+
+    pub(crate) fn lend_new_scratch(&self, img: &Img) {
+        self.scratch.lock_ok().lend_new(img);
+    }
+
+    pub(crate) fn scratch_kept_elsewhere(&self, img: &Img) {
+        self.scratch.lock_ok().kept_elsewhere(img);
     }
 
     pub(crate) fn blob_texture(&self, blob: &BlobRef, hold: &Hold, build: impl FnOnce() -> Option<Img>) -> Option<Arc<Img>> {

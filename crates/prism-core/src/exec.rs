@@ -16,7 +16,7 @@ use crate::engine::{
     Result,
 };
 use crate::geom::{Pt, Rect, Size};
-use crate::gpu::{BindGroups, BufferRange, GpuContext, GpuSuspect, Img, Res, UniformRing, bind_group};
+use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res};
 use crate::io::{SourceImage, SourcePixels, scale_for_full_res_source_px};
 use crate::params::{BlobRef, ParamPath, Params};
 use crate::raw::Original;
@@ -36,7 +36,7 @@ use crate::wgsl::{DAB_LEN, param_offset};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 pub(crate) const ALIGN: i32 = 8;
 const GEOMETRY_MARGIN: i32 = 3;
@@ -211,10 +211,6 @@ fn rows_of<T: Copy>(
 
 const ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT: usize = 1024;
 
-pub(crate) struct LutVolume {
-    pub view: wgpu::TextureView,
-}
-
 pub(crate) struct CoreRes {
     pub atlas: Arc<Img>,
     pub luts: Arc<LutVolume>,
@@ -309,8 +305,6 @@ pub(crate) fn asks_mask_in(stop: Option<Stop>, ms: &MaskStack) -> bool {
 }
 
 const DAB_CHUNK: usize = 64;
-
-const DAB_QUEUE_BYTES: u64 = 64 << 20;
 
 fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
     dabs.windows(2)
@@ -605,21 +599,15 @@ pub(crate) struct Exec<'a> {
     working_inputs: WorkingInputs,
     develop_inputs: DevelopInputs,
     proxy_content: OnceLock<Key<ProxyContentKey>>,
-    pending: Option<wgpu::CommandEncoder>,
-    pending_tools: Vec<InstanceId>,
-    ring: UniformRing,
-    tool_groups: BindGroups,
-    lent: Mutex<Vec<Img>>,
+    pub work: Recording<'a>,
 }
 
 impl Drop for Exec<'_> {
     fn drop(&mut self) {
-        self.submit();
         self.range_inputs.clear();
         self.range_masks.clear();
         self.range_scratch.clear();
-        self.tool_groups = BindGroups::default();
-        self.recycle_submitted_textures();
+        self.work.submit();
     }
 }
 
@@ -783,83 +771,21 @@ impl<'a> Exec<'a> {
             working_inputs,
             develop_inputs,
             proxy_content,
-            pending: None,
-            pending_tools: Vec::new(),
-            ring: UniformRing::new(),
-            tool_groups: BindGroups::default(),
-            lent: Mutex::default(),
+            work: Recording::new(eng.gpu(), &eng.caches, &eng.in_flight, res.record()),
         }
     }
 
-    fn texture(&self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
-        let img = (self.eng.caches.scratch_texture(size, format))
-            .unwrap_or_else(|| Img::new(self.gpu(), size, format, label));
-        self.lent.lock_ok().push(img.clone());
-        img
+    fn texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
+        self.work.lend(size, format, label)
     }
 
-    fn recycle_submitted_textures(&mut self) {
-        assert!(self.pending.is_none(), "only textures no unsubmitted work reads go back to the pool");
-        let lent = std::mem::take(&mut *self.lent.lock_ok());
-        let (free, held): (Vec<Img>, Vec<Img>) = lent.into_iter().partition(Img::only_holder_is_the_caller);
-        for img in free {
-            self.eng.caches.return_scratch(img);
-        }
-        *self.lent.lock_ok() = held;
-    }
-
-    fn zeroed_texture(&self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
-        let img = Img::new(self.gpu(), size, format, label);
-        self.lent.lock_ok().push(img.clone());
-        img
-    }
-
-    fn reserve_ring(&mut self, bytes: usize) {
-        const LARGEST_UNIFORM_OFFSET_ALIGNMENT: usize = 256;
-        assert!(
-            CoreGlobals::size() + LARGEST_UNIFORM_OFFSET_ALIGNMENT <= ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT,
-            "the room kept for a dispatch's globals holds them at any alignment"
-        );
-        let room = vec![0u8; bytes + ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT];
-        if !self.ring.fits(self.eng.gpu(), &room) {
-            self.submit();
-        }
-    }
-
-    fn stage(&mut self, bytes: &[u8]) -> (wgpu::Buffer, BufferRange) {
-        self.ring.stage(self.eng.gpu(), bytes)
-    }
-
-    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
-        let device = &self.eng.gpu().device;
-        self.pending
-            .get_or_insert_with(|| device.create_command_encoder(&Default::default()))
+    fn zeroed_texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
+        self.work.lend_zeroed(size, format, label)
     }
 
     pub(crate) fn submit(&mut self) {
-        let Some(enc) = self.pending.take() else {
-            return;
-        };
-        self.ring.write_out(self.eng.gpu());
-        self.gpu().submit([enc.finish()]);
-        let mut ids = std::mem::take(&mut self.pending_tools);
-        ids.sort_unstable();
-        ids.dedup();
-        let suspects = ids.into_iter().filter_map(|id| self.suspect(id)).collect();
-        self.eng.in_flight.submitted(self.gpu(), suspects);
+        self.work.submit();
     }
-
-    fn suspect(&self, id: InstanceId) -> Option<GpuSuspect> {
-        let rec = self.rec();
-        let raw = rec.raw.iter().flat_map(|r| r.tools.iter().chain([&r.demosaic]));
-        let inst = raw.chain(rec.find(id)).find(|i| i.id == id)?;
-        Some(GpuSuspect {
-            source: rec.source.id.clone(),
-            at: inst.id,
-            tool: inst.tool.clone(),
-        })
-    }
-
 
     fn gpu(&self) -> &GpuContext {
         self.eng.gpu()
@@ -1198,40 +1124,27 @@ impl<'a> Exec<'a> {
     ) {
         let c = self.eng.pipelines.get(self.gpu(), unit);
         let globals = self.globals(site, input.origin, grid);
-        self.reserve_ring(0);
-        let (ring, globals_at) = self.stage(&globals);
+        assert!(
+            CoreGlobals::size() <= ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT,
+            "the room kept for a dispatch's globals holds them"
+        );
+        self.work.reserve(ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT);
+        let (ring, globals_at) = self.work.stage(&globals);
         let probe_data = site
             .probe
             .and_then(|id| self.plan.probes.get(&id))
             .and_then(|p| p.texture(self.eng.gpu()))
             .unwrap_or(&self.eng.constants.no_probe_data);
-        let g0 = bind_group(
-            self.gpu(),
-            &c.layouts[0],
-            &[
-                Res::BufferAt(&ring, globals_at),
-                Res::Tex(&input.img.view),
-                Res::Tex(&self.core.atlas.view),
-                Res::Tex(&self.core.luts.view),
-                Res::Buffer(&self.core.data),
-                Res::Tex(&probe_data.view),
-            ],
-        );
-        let b1 = self.tool_groups.get(self.eng.gpu(), &c.layouts[1], binds.g1);
-        let b2 = bind_group(self.gpu(), &c.layouts[2], binds.g2);
-        self.pending_tools.extend(tools.iter().map(|i| i.id));
-        {
-            let mut pass = self.encoder().begin_compute_pass(&Default::default());
-            pass.set_pipeline(&c.pipeline);
-            pass.set_bind_group(0, &g0, &[]);
-            pass.set_bind_group(1, &b1, &[]);
-            pass.set_bind_group(2, &b2, &[]);
-            pass.dispatch_workgroups(
-                grid.w.div_ceil(c.workgroup[0]),
-                grid.h.div_ceil(c.workgroup[1]),
-                1,
-            );
-        }
+        let g0 = [
+            Res::BufferAt(&ring, globals_at),
+            Res::Tex(input.img),
+            Res::Tex(&self.core.atlas),
+            Res::Luts(&self.core.luts),
+            Res::Buffer(&self.core.data),
+            Res::Tex(probe_data),
+        ];
+        let workgroups = [grid.w.div_ceil(c.workgroup[0]), grid.h.div_ceil(c.workgroup[1])];
+        self.work.compute(&c, [&g0, binds.g1, binds.g2], workgroups, tools.iter().map(|i| i.id));
         self.stats.dispatches += 1;
     }
 
@@ -1259,7 +1172,7 @@ impl<'a> Exec<'a> {
             let (buffer, range) = &bufs[i];
             out.push(Res::BufferAt(buffer, *range));
             for _ in crate::wgsl::blob_keys(&def.params) {
-                out.push(Res::Tex(&blobs[bi].view));
+                out.push(Res::Tex(&blobs[bi]));
                 bi += 1;
             }
         }
@@ -1331,7 +1244,7 @@ impl<'a> Exec<'a> {
             site,
             Binds {
                 g1: &g1,
-                g2: &[Res::Tex(&out.view)],
+                g2: &[Res::Tex(&out)],
             },
             out.size,
         );
@@ -1372,7 +1285,7 @@ impl<'a> Exec<'a> {
             site,
             Binds {
                 g1: &g1,
-                g2: &[Res::Tex(&out.view)],
+                g2: &[Res::Tex(&out)],
             },
             size,
         );
@@ -1452,7 +1365,7 @@ impl<'a> Exec<'a> {
                                     def.id
                                 ))
                             })?;
-                            g2.push(Res::Tex(&m.view));
+                            g2.push(Res::Tex(m));
                         }
                         TexRef::Intermediate(n) => {
                             let t = inter.get(n).ok_or_else(|| {
@@ -1461,11 +1374,11 @@ impl<'a> Exec<'a> {
                                     def.id, pass.name
                                 ))
                             })?;
-                            g2.push(Res::Tex(&t.view));
+                            g2.push(Res::Tex(t));
                         }
                     }
                 }
-                g2.push(Res::Tex(&out.view));
+                g2.push(Res::Tex(&out));
                 let g1 = Self::g1(&defs, &bufs, &blobs);
                 self.dispatch(&unit, &[inst], Input::of(input), site, Binds { g1: &g1, g2: &g2 }, size);
             }
@@ -1491,8 +1404,8 @@ impl<'a> Exec<'a> {
         let shader = P::SHADER;
         let unit = self.eng.unit(UnitKey::Internal(shader), || Ok(shader.unit()))?;
         let bytes = params.bytes();
-        self.reserve_ring(bytes.len());
-        let (ring, at) = self.stage(&bytes);
+        self.work.reserve(bytes.len());
+        let (ring, at) = self.work.stage(&bytes);
         self.dispatch(
             &unit,
             &[],
@@ -1527,7 +1440,7 @@ impl<'a> Exec<'a> {
             },
             input,
             site,
-            &[Res::Tex(&result.view), Res::Tex(&out.view)],
+            &[Res::Tex(&result), Res::Tex(&out)],
             out.size,
         )?;
         Ok(Frm {
@@ -1614,9 +1527,8 @@ impl<'a> Exec<'a> {
             "dabs",
         );
         let mut done = 0;
-        let mut queued_bytes = 0u64;
         if let Some(c) = cached {
-            self.copy_into(&c.img, &acc, [0, 0]);
+            self.work.copy(&c.img, &acc, [0, 0]);
             done = c.dabs.len();
         }
         let defs = [(def.clone(), inst)];
@@ -1630,8 +1542,8 @@ impl<'a> Exec<'a> {
                 let mut u = uniform_bytes.clone();
                 let part = [(first + done * DAB_LEN) as u32, n as u32];
                 u[at..at + 8].copy_from_slice(bytemuck::cast_slice(&part));
-                self.reserve_ring(u.len());
-                bufs[0] = self.stage(&u);
+                self.work.reserve(u.len());
+                bufs[0] = self.work.stage(&u);
                 let g1 = Self::g1(&defs, &bufs, &blobs);
                 let out = self.texture(r.size(), acc.format(), "dab chunk");
                 let site = self.site_of(input, self.scale);
@@ -1645,17 +1557,11 @@ impl<'a> Exec<'a> {
                     site,
                     Binds {
                         g1: &g1,
-                        g2: &[Res::Tex(&acc.view), Res::Tex(&out.view)],
+                        g2: &[Res::Tex(&acc), Res::Tex(&out)],
                     },
                     out.size,
                 );
-                self.copy_into(&out, &acc, [r.x - region.x, r.y - region.y]);
-                queued_bytes += img_bytes(&out);
-                if queued_bytes > DAB_QUEUE_BYTES {
-                    self.submit();
-                    self.gpu().wait()?;
-                    queued_bytes = 0;
-                }
+                self.work.copy(&out, &acc, [r.x - region.x, r.y - region.y]);
             }
             done += n;
         }
@@ -1663,21 +1569,6 @@ impl<'a> Exec<'a> {
             self.layer_put(raster_key, &acc, dabs);
         }
         Ok(acc)
-    }
-
-    fn copy_into(&mut self, src: &Img, dst: &Img, at: [i32; 2]) {
-        self.encoder().copy_texture_to_texture(
-            src.tex.as_image_copy(),
-            wgpu::TexelCopyTextureInfo {
-                origin: wgpu::Origin3d {
-                    x: at[0] as u32,
-                    y: at[1] as u32,
-                    z: 0,
-                },
-                ..dst.tex.as_image_copy()
-            },
-            src.tex.size(),
-        );
     }
 
     fn analysis_base(&mut self, canon: &Arc<SourceImage>, scale: f32) -> Result<Img> {
@@ -1839,7 +1730,7 @@ impl<'a> Exec<'a> {
             },
             &input,
             self.site_of(guide, self.scale),
-            &[Res::Tex(&out.view)],
+            &[Res::Tex(&out)],
             out.size,
         )?;
         Ok(out)
@@ -1872,7 +1763,7 @@ impl<'a> Exec<'a> {
             },
             response,
             site,
-            &[Res::Tex(&mask.view), Res::Tex(&moments.view)],
+            &[Res::Tex(mask), Res::Tex(&moments)],
             moments.size,
         )?;
         let a = Frm {
@@ -1884,7 +1775,7 @@ impl<'a> Exec<'a> {
             GuidedBoxHParams { radius: r },
             &a,
             site,
-            &[Res::Tex(&blurred.view)],
+            &[Res::Tex(&blurred)],
             blurred.size,
         )?;
         let b = Frm {
@@ -1899,7 +1790,7 @@ impl<'a> Exec<'a> {
             },
             &b,
             site,
-            &[Res::Tex(&moments.view)],
+            &[Res::Tex(&moments)],
             moments.size,
         )?;
         let c = Frm {
@@ -1911,7 +1802,7 @@ impl<'a> Exec<'a> {
             GuidedBoxHParams { radius: r },
             &c,
             site,
-            &[Res::Tex(&blurred.view)],
+            &[Res::Tex(&blurred)],
             blurred.size,
         )?;
         let out = self.texture(guide.img.size,
@@ -1927,7 +1818,7 @@ impl<'a> Exec<'a> {
             GuidedAbVParams { radius: r },
             &d,
             site,
-            &[Res::Tex(&response.img.view), Res::Tex(&out.view)],
+            &[Res::Tex(&response.img), Res::Tex(&out)],
             out.size,
         )?;
         Ok(out)
@@ -1955,12 +1846,12 @@ impl<'a> Exec<'a> {
                 has_layers_before: acc.is_some() as u32,
                 invert: layer.invert as u32,
             };
-            let a = acc.as_ref().unwrap_or(&m).view.clone();
+            let a = acc.as_ref().unwrap_or(&m);
             self.internal(
                 params,
                 input,
                 site,
-                &[Res::Tex(&a), Res::Tex(&m.view), Res::Tex(&out.view)],
+                &[Res::Tex(a), Res::Tex(&m), Res::Tex(&out)],
                 out.size,
             )?;
             acc = Some(out);
@@ -2018,9 +1909,9 @@ impl<'a> Exec<'a> {
             input,
             site,
             &[
-                Res::Tex(&inner.img.view),
-                Res::Tex(&mask.view),
-                Res::Tex(&out.view),
+                Res::Tex(&inner.img),
+                Res::Tex(&mask),
+                Res::Tex(&out),
             ],
             out.size,
         )?;
@@ -2099,7 +1990,7 @@ impl<'a> Exec<'a> {
                     WbScaleParams { wb: m.wb },
                     &linear,
                     src_site,
-                    &[Res::Tex(&wb.view)],
+                    &[Res::Tex(&wb)],
                     wb.size,
                 )?;
                 linear = Frm { img: wb, ..linear };
@@ -2123,7 +2014,7 @@ impl<'a> Exec<'a> {
             region: reqs_base,
             probe: None,
         };
-        let outputs = [Res::Tex(&out.view)];
+        let outputs = [Res::Tex(&out)];
         match &self.plan.layout.warp {
             Some(w) => {
                 let mut t = [[0.0f32; 4]; WARP_TABLE];
@@ -2267,7 +2158,7 @@ impl<'a> Exec<'a> {
             params,
             &input,
             site,
-            &[Res::Tex(&dst.view)],
+            &[Res::Tex(dst)],
             full.size(),
         )
     }
@@ -2304,7 +2195,7 @@ impl<'a> Exec<'a> {
             StampToProxyParams { offset },
             src,
             site,
-            &[Res::Tex(&dst.view)],
+            &[Res::Tex(dst)],
             src.img.size,
         )
     }
@@ -2335,7 +2226,7 @@ impl<'a> Exec<'a> {
             params,
             &input,
             site,
-            &[Res::Tex(&out.view)],
+            &[Res::Tex(&out)],
             out.size,
         )?;
         Ok(Frm {
@@ -2447,17 +2338,13 @@ impl<'a> Exec<'a> {
 
     pub fn run_tile(&mut self, tile: Tile) -> Result<Frm> {
         let Tile { region: tile, reqs } = tile;
-        let frm = match (self.flow_with(reqs), self.stop) {
-            (Ok(Flow::Done(f)), None) => Ok(f),
-            (Ok(Flow::Stopped(mask)), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile),
-            (Err(e), _) => Err(e),
+        match (self.flow_with(reqs)?, self.stop) {
+            (Flow::Done(f), None) => Ok(f),
+            (Flow::Stopped(mask), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile),
             _ => Err(crate::engine::EngineError::Other(
                 "render did not reach its stop point".into(),
             )),
-        };
-        self.submit();
-        self.recycle_submitted_textures();
-        frm
+        }
     }
 
     fn finish_mask(&mut self, mut mask: Frm, id: InstanceId, tile: Region) -> Result<Frm> {
@@ -2484,7 +2371,7 @@ impl<'a> Exec<'a> {
             },
             &mask,
             site,
-            &[Res::Tex(&out.view)],
+            &[Res::Tex(&out)],
             out.size,
         )?;
         Ok(Frm {

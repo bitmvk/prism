@@ -1,4 +1,6 @@
 use crate::util::LockExt;
+use crate::cache::Caches;
+use crate::edit::{EditRecord, InstanceId};
 use crate::exec::Region;
 use crate::geom::Size;
 use crate::wgsl::assemble::{Bind, Unit, UnitId};
@@ -13,6 +15,14 @@ struct GpuCounters {
     buffers_created: AtomicU64,
     submits: AtomicU64,
     uploaded_bytes: AtomicU64,
+    live_texture_bytes: AtomicU64,
+    peak_texture_bytes: AtomicU64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TextureMemory {
+    pub live_bytes: u64,
+    pub peak_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,9 +114,34 @@ impl GpuContext {
         }
     }
 
-    pub(crate) fn create_texture(&self, desc: &wgpu::TextureDescriptor) -> wgpu::Texture {
-        self.counters.textures_created.fetch_add(1, Ordering::Relaxed);
-        self.device.create_texture(desc)
+    #[cfg(feature = "test-util")]
+    pub(crate) fn texture_memory(&self) -> TextureMemory {
+        let c = &self.counters;
+        TextureMemory {
+            live_bytes: c.live_texture_bytes.load(Ordering::Relaxed),
+            peak_bytes: c.peak_texture_bytes.load(Ordering::Relaxed),
+        }
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn restart_peak_texture_bytes(&self) {
+        let c = &self.counters;
+        c.peak_texture_bytes.store(c.live_texture_bytes.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    pub(crate) fn create_texture(&self, desc: &wgpu::TextureDescriptor) -> GpuTexture {
+        let c = &self.counters;
+        c.textures_created.fetch_add(1, Ordering::Relaxed);
+        let s = desc.size;
+        let texel = desc.format.block_copy_size(None).unwrap_or(0) as u64;
+        let bytes = s.width as u64 * s.height as u64 * s.depth_or_array_layers as u64 * texel;
+        let live = c.live_texture_bytes.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        c.peak_texture_bytes.fetch_max(live, Ordering::Relaxed);
+        GpuTexture {
+            texture: self.device.create_texture(desc),
+            bytes,
+            counters: self.counters.clone(),
+        }
     }
 
     pub(crate) fn create_buffer(&self, desc: &wgpu::BufferDescriptor) -> wgpu::Buffer {
@@ -257,9 +292,55 @@ impl InFlight {
     }
 }
 
+#[derive(Debug)]
+pub struct GpuTexture {
+    texture: wgpu::Texture,
+    bytes: u64,
+    counters: Arc<GpuCounters>,
+}
+
+impl GpuTexture {
+    pub(crate) fn handed_to_the_caller(self) -> wgpu::Texture {
+        self.texture.clone()
+    }
+}
+
+impl std::ops::Deref for GpuTexture {
+    type Target = wgpu::Texture;
+    fn deref(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+}
+
+impl PartialEq for GpuTexture {
+    fn eq(&self, other: &Self) -> bool {
+        self.texture == other.texture
+    }
+}
+
+impl Drop for GpuTexture {
+    fn drop(&mut self) {
+        self.counters.live_texture_bytes.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+pub(crate) struct LutVolume {
+    pub(crate) view: wgpu::TextureView,
+    _texture: GpuTexture,
+}
+
+impl LutVolume {
+    pub(crate) fn new(texture: GpuTexture) -> Self {
+        Self {
+            view: texture.create_view(&Default::default()),
+            _texture: texture,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Img {
-    pub tex: Arc<wgpu::Texture>,
+    pub tex: Arc<GpuTexture>,
     pub view: wgpu::TextureView,
     pub size: Size,
 }
@@ -298,6 +379,14 @@ impl Img {
 
     pub(crate) fn only_holder_is_the_caller(&self) -> bool {
         Arc::strong_count(&self.tex) == 1
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.tex.bytes
+    }
+
+    fn identity(&self) -> usize {
+        Arc::as_ptr(&self.tex) as usize
     }
 
     pub fn format(&self) -> wgpu::TextureFormat {
@@ -490,12 +579,14 @@ impl<P: Copy + Default> Stitcher<P> {
 
     pub(crate) fn place(
         &mut self,
-        gpu: &GpuContext,
+        work: &mut Recording,
         tex: &wgpu::Texture,
         tex_origin: [i32; 2],
         rect: Region,
         texel: impl Fn(&[u8]) -> P,
     ) -> Result<(), GpuError> {
+        work.submit();
+        let gpu = work.gpu;
         let in_tex = Region::new(rect.x - tex_origin[0], rect.y - tex_origin[1], rect.w, rect.h);
         let stride = self.out.size().w as usize;
         let (ox, oy) = ((rect.x - self.out.x) as usize, (rect.y - self.out.y) as usize);
@@ -514,7 +605,7 @@ impl<P: Copy + Default> Stitcher<P> {
 
 pub(crate) struct TileTarget {
     format: wgpu::TextureFormat,
-    tex: Option<wgpu::Texture>,
+    tex: Option<Arc<GpuTexture>>,
 }
 
 impl TileTarget {
@@ -522,7 +613,7 @@ impl TileTarget {
         Self { format, tex: None }
     }
 
-    pub(crate) fn fitting(&mut self, gpu: &GpuContext, size: Size) -> wgpu::Texture {
+    pub(crate) fn fitting(&mut self, gpu: &GpuContext, size: Size) -> Arc<GpuTexture> {
         match &self.tex {
             Some(t) if t.width() >= size.w && t.height() >= size.h => t.clone(),
             _ => {
@@ -540,6 +631,7 @@ impl TileTarget {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
                 });
+                let t = Arc::new(t);
                 self.tex = Some(t.clone());
                 t
             }
@@ -573,9 +665,10 @@ fn whole(tex: &wgpu::Texture) -> Region {
 
 pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4]>, GpuError> {
     let decode = rgba_f32(tex.format())?;
-    let mut stitch = Stitcher::new(whole(tex));
-    stitch.place(gpu, tex, [0, 0], whole(tex), decode)?;
-    Ok(stitch.finish().1)
+    let bytes = texel_bytes(tex.format()) as usize;
+    let mut out = Vec::with_capacity(tex.width() as usize * tex.height() as usize);
+    Readback::new().rows(gpu, tex, whole(tex), |_, row| out.extend(row.chunks_exact(bytes).map(decode)))?;
+    Ok(out)
 }
 
 pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>, GpuError> {
@@ -584,10 +677,11 @@ pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>
     Ok(out)
 }
 
-pub enum Res<'a> {
+pub(crate) enum Res<'a> {
     Buffer(&'a wgpu::Buffer),
     BufferAt(&'a wgpu::Buffer, BufferRange),
-    Tex(&'a wgpu::TextureView),
+    Tex(&'a Img),
+    Luts(&'a LutVolume),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -607,22 +701,23 @@ impl HeldRes {
         match r {
             Res::Buffer(b) => HeldRes::Buffer((*b).clone(), None),
             Res::BufferAt(b, range) => HeldRes::Buffer((*b).clone(), Some(*range)),
-            Res::Tex(v) => HeldRes::Tex((*v).clone()),
+            Res::Tex(img) => HeldRes::Tex(img.view.clone()),
+            Res::Luts(luts) => HeldRes::Tex(luts.view.clone()),
         }
     }
 }
 
 #[derive(Default)]
-pub(crate) struct BindGroups(HashMap<(wgpu::BindGroupLayout, Vec<HeldRes>), wgpu::BindGroup>);
+struct BindGroups(HashMap<(wgpu::BindGroupLayout, Vec<HeldRes>), wgpu::BindGroup>);
 
 impl BindGroups {
-    pub(crate) fn get(&mut self, gpu: &GpuContext, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
+    fn get(&mut self, gpu: &GpuContext, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
         let key = (layout.clone(), res.iter().map(HeldRes::of).collect());
         self.0.entry(key).or_insert_with(|| bind_group(gpu, layout, res)).clone()
     }
 }
 
-pub(crate) struct UniformRing {
+struct UniformRing {
     buffer: Option<wgpu::Buffer>,
     staged: Vec<u8>,
 }
@@ -630,15 +725,15 @@ pub(crate) struct UniformRing {
 impl UniformRing {
     const BYTES: u64 = 256 << 10;
 
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         Self {
             buffer: None,
             staged: Vec::new(),
         }
     }
 
-    pub(crate) fn fits(&self, gpu: &GpuContext, bytes: &[u8]) -> bool {
-        (self.aligned_len(gpu) + bytes.len()) as u64 <= Self::BYTES
+    fn fits(&self, gpu: &GpuContext, bytes: usize) -> bool {
+        (self.aligned_len(gpu) + bytes) as u64 <= Self::BYTES
     }
 
     fn aligned_len(&self, gpu: &GpuContext) -> usize {
@@ -646,8 +741,8 @@ impl UniformRing {
         self.staged.len().div_ceil(align) * align
     }
 
-    pub(crate) fn stage(&mut self, gpu: &GpuContext, bytes: &[u8]) -> (wgpu::Buffer, BufferRange) {
-        assert!(self.fits(gpu, bytes), "the ring is written out before it overflows");
+    fn stage(&mut self, gpu: &GpuContext, bytes: &[u8]) -> (wgpu::Buffer, BufferRange) {
+        assert!(self.fits(gpu, bytes.len()), "the ring is written out before it overflows");
         let offset = self.aligned_len(gpu);
         self.staged.resize(offset, 0);
         self.staged.extend_from_slice(bytes);
@@ -666,7 +761,7 @@ impl UniformRing {
         (buffer.clone(), range)
     }
 
-    pub(crate) fn write_out(&mut self, gpu: &GpuContext) {
+    fn write_out(&mut self, gpu: &GpuContext) {
         if let Some(buffer) = &self.buffer
             && !self.staged.is_empty()
         {
@@ -813,7 +908,7 @@ pub fn storage(gpu: &GpuContext, bytes: &[u8]) -> wgpu::Buffer {
         })
 }
 
-pub fn bind_group(
+fn bind_group(
     gpu: &GpuContext,
     layout: &wgpu::BindGroupLayout,
     res: &[Res],
@@ -830,7 +925,8 @@ pub fn bind_group(
                     offset: range.offset,
                     size: std::num::NonZeroU64::new(range.size),
                 }),
-                Res::Tex(v) => wgpu::BindingResource::TextureView(v),
+                Res::Tex(img) => wgpu::BindingResource::TextureView(&img.view),
+                Res::Luts(luts) => wgpu::BindingResource::TextureView(&luts.view),
             },
         })
         .collect();
@@ -844,7 +940,8 @@ pub fn bind_group(
 #[derive(Default)]
 pub(crate) struct ScratchPool {
     free: std::collections::VecDeque<Img>,
-    bytes: u64,
+    free_bytes: u64,
+    lent_bytes: u64,
     budget: u64,
 }
 
@@ -856,22 +953,28 @@ impl ScratchPool {
         }
     }
 
-    fn bytes_of(img: &Img) -> u64 {
-        let texel = img.format().block_copy_size(None).unwrap_or(0) as u64;
-        img.size.w as u64 * img.size.h as u64 * texel
-    }
-
     pub(crate) fn take(&mut self, size: Size, format: wgpu::TextureFormat) -> Option<Img> {
         let at = (self.free.iter()).position(|i| i.size == size && i.format() == format)?;
         let img = self.free.remove(at)?;
-        self.bytes -= Self::bytes_of(&img);
+        self.free_bytes -= img.bytes();
+        self.lent_bytes += img.bytes();
         Some(img)
     }
 
+    pub(crate) fn lend_new(&mut self, img: &Img) {
+        self.lent_bytes += img.bytes();
+        self.trim();
+    }
+
     pub(crate) fn give(&mut self, img: Img) {
-        self.bytes += Self::bytes_of(&img);
+        self.lent_bytes -= img.bytes();
+        self.free_bytes += img.bytes();
         self.free.push_back(img);
         self.trim();
+    }
+
+    pub(crate) fn kept_elsewhere(&mut self, img: &Img) {
+        self.lent_bytes -= img.bytes();
     }
 
     pub(crate) fn set_budget(&mut self, bytes: u64) {
@@ -880,21 +983,291 @@ impl ScratchPool {
     }
 
     pub(crate) fn trim(&mut self) {
-        while self.bytes > self.budget {
+        while self.free_bytes + self.lent_bytes > self.budget {
             let Some(oldest) = self.free.pop_front() else {
                 break;
             };
-            self.bytes -= Self::bytes_of(&oldest);
+            self.free_bytes -= oldest.bytes();
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.free.clear();
-        self.bytes = 0;
+        self.free_bytes = 0;
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn bytes(&self) -> u64 {
-        self.bytes
+        self.free_bytes
+    }
+}
+
+pub(crate) const ENCODER_RETAINS_AT_MOST: u64 = 128 << 20;
+
+pub(crate) struct Recording<'a> {
+    gpu: &'a GpuContext,
+    pool: &'a Caches,
+    in_flight: &'a Arc<InFlight>,
+    rec: &'a EditRecord,
+    encoder: Option<wgpu::CommandEncoder>,
+    ring: UniformRing,
+    reused_groups: BindGroups,
+    retained: HashMap<usize, Img>,
+    retained_bytes: u64,
+    lent: Vec<Img>,
+    tools: Vec<InstanceId>,
+}
+
+impl<'a> Recording<'a> {
+    pub(crate) fn new(gpu: &'a GpuContext, pool: &'a Caches, in_flight: &'a Arc<InFlight>, rec: &'a EditRecord) -> Self {
+        Self {
+            gpu,
+            pool,
+            in_flight,
+            rec,
+            encoder: None,
+            ring: UniformRing::new(),
+            reused_groups: BindGroups::default(),
+            retained: HashMap::new(),
+            retained_bytes: 0,
+            lent: Vec::new(),
+            tools: Vec::new(),
+        }
+    }
+
+    pub(crate) fn lend(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
+        match self.pool.scratch_texture(size, format) {
+            Some(img) => {
+                self.lent.push(img.clone());
+                img
+            }
+            None => self.lend_zeroed(size, format, label),
+        }
+    }
+
+    pub(crate) fn lend_zeroed(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
+        let img = Img::new(self.gpu, size, format, label);
+        self.pool.lend_new_scratch(&img);
+        self.lent.push(img.clone());
+        img
+    }
+
+    pub(crate) fn reserve(&mut self, bytes: usize) {
+        if !self.ring.fits(self.gpu, bytes) {
+            self.submit();
+        }
+    }
+
+    pub(crate) fn stage(&mut self, bytes: &[u8]) -> (wgpu::Buffer, BufferRange) {
+        self.ring.stage(self.gpu, bytes)
+    }
+
+    pub(crate) fn compute(
+        &mut self,
+        compiled: &Compiled,
+        [g0, g1, g2]: [&[Res]; 3],
+        workgroups: [u32; 2],
+        tools: impl IntoIterator<Item = InstanceId>,
+    ) {
+        let groups = [
+            self.fresh_group(&compiled.layouts[0], g0),
+            self.reused_group(&compiled.layouts[1], g1),
+            self.fresh_group(&compiled.layouts[2], g2),
+        ];
+        self.tools.extend(tools);
+        {
+            let mut pass = self.encoder().begin_compute_pass(&Default::default());
+            pass.set_pipeline(&compiled.pipeline);
+            for (i, g) in groups.iter().enumerate() {
+                pass.set_bind_group(i as u32, g, &[]);
+            }
+            pass.dispatch_workgroups(workgroups[0], workgroups[1], 1);
+        }
+        self.passed();
+    }
+
+    pub(crate) fn draw(
+        &mut self,
+        pipeline: &wgpu::RenderPipeline,
+        layouts: &[wgpu::BindGroupLayout; 2],
+        [g0, g1]: [&[Res]; 2],
+        target: &wgpu::TextureView,
+        scissor: Region,
+    ) {
+        let groups = [self.fresh_group(&layouts[0], g0), self.fresh_group(&layouts[1], g1)];
+        {
+            let mut pass = self.encoder().begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("encode"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_scissor_rect(scissor.x as u32, scissor.y as u32, scissor.w as u32, scissor.h as u32);
+            for (i, g) in groups.iter().enumerate() {
+                pass.set_bind_group(i as u32, g, &[]);
+            }
+            pass.draw(0..3, 0..1);
+        }
+        self.passed();
+    }
+
+    pub(crate) fn copy(&mut self, from: &Img, to: &Img, at: [i32; 2]) {
+        self.retain(from);
+        self.retain(to);
+        self.encoder().copy_texture_to_texture(
+            from.tex.as_image_copy(),
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d {
+                    x: at[0] as u32,
+                    y: at[1] as u32,
+                    z: 0,
+                },
+                ..to.tex.as_image_copy()
+            },
+            from.tex.size(),
+        );
+        self.passed();
+    }
+
+    pub(crate) fn submit(&mut self) {
+        if let Some(enc) = self.encoder.take() {
+            self.ring.write_out(self.gpu);
+            self.gpu.submit([enc.finish()]);
+            let suspects = self.suspects();
+            self.in_flight.submitted(self.gpu, suspects);
+        }
+        self.retained.clear();
+        self.retained_bytes = 0;
+        self.recycle_lent();
+    }
+
+    fn passed(&mut self) {
+        if self.retained_bytes > ENCODER_RETAINS_AT_MOST {
+            self.submit();
+        }
+    }
+
+    fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+        let device = &self.gpu.device;
+        self.encoder.get_or_insert_with(|| device.create_command_encoder(&Default::default()))
+    }
+
+    fn retain(&mut self, img: &Img) {
+        if let std::collections::hash_map::Entry::Vacant(v) = self.retained.entry(img.identity()) {
+            self.retained_bytes += img.bytes();
+            v.insert(img.clone());
+        }
+    }
+
+    fn retain_all(&mut self, res: &[Res]) {
+        for r in res {
+            if let Res::Tex(img) = r {
+                self.retain(img);
+            }
+        }
+    }
+
+    fn fresh_group(&mut self, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
+        self.retain_all(res);
+        bind_group(self.gpu, layout, res)
+    }
+
+    fn reused_group(&mut self, layout: &wgpu::BindGroupLayout, res: &[Res]) -> wgpu::BindGroup {
+        self.retain_all(res);
+        self.reused_groups.get(self.gpu, layout, res)
+    }
+
+    fn recycle_lent(&mut self) {
+        assert!(self.encoder.is_none(), "only textures no unsubmitted work reads go back to the pool");
+        let (free, held): (Vec<Img>, Vec<Img>) = std::mem::take(&mut self.lent).into_iter().partition(Img::only_holder_is_the_caller);
+        for img in free {
+            self.pool.return_scratch(img);
+        }
+        self.lent = held;
+    }
+
+    fn suspects(&mut self) -> Arc<[GpuSuspect]> {
+        let mut ids = std::mem::take(&mut self.tools);
+        ids.sort_unstable();
+        ids.dedup();
+        ids.into_iter().filter_map(|id| self.suspect(id)).collect()
+    }
+
+    fn suspect(&self, id: InstanceId) -> Option<GpuSuspect> {
+        let rec = self.rec;
+        let raw = rec.raw.iter().flat_map(|r| r.tools.iter().chain([&r.demosaic]));
+        let inst = raw.chain(rec.find(id)).find(|i| i.id == id)?;
+        Some(GpuSuspect {
+            source: rec.source.id.clone(),
+            at: inst.id,
+            tool: inst.tool.clone(),
+        })
+    }
+}
+
+impl Drop for Recording<'_> {
+    fn drop(&mut self) {
+        self.submit();
+        for img in self.lent.drain(..) {
+            self.pool.scratch_kept_elsewhere(&img);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edit::{SourceId, SourceRef};
+
+    const SIDE: Size = Size::new(4, 4);
+    const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+
+    fn filled(gpu: &GpuContext, value: f32) -> Img {
+        Img::upload_pod(gpu, SIDE, FORMAT, &[value; 16], "filled")
+    }
+
+    #[test]
+    fn a_texture_another_recording_still_reads_does_not_go_back_to_the_pool() {
+        let Ok(gpu) = GpuContext::headless() else {
+            return;
+        };
+        let pool = Caches::new(crate::cache::PHONE_CACHE_TOTAL);
+        let in_flight = Arc::new(InFlight::default());
+        let rec = EditRecord::new(SourceRef {
+            id: SourceId("pool".into()),
+            content_hash: 0,
+        });
+        let mut a = Recording::new(&gpu, &pool, &in_flight, &rec);
+        let mut b = Recording::new(&gpu, &pool, &in_flight, &rec);
+        let (wanted, overwrite) = (filled(&gpu, 0.25), filled(&gpu, 0.75));
+
+        let shared = a.lend(SIDE, FORMAT, "shared");
+        a.copy(&wanted, &shared, [0, 0]);
+        let held_by_a_cache = shared.clone();
+        drop(shared);
+        a.submit();
+
+        let read_by_b = b.lend_zeroed(SIDE, FORMAT, "read by b");
+        let hit = held_by_a_cache.clone();
+        b.copy(&hit, &read_by_b, [0, 0]);
+        drop(hit);
+        drop(held_by_a_cache);
+
+        a.submit();
+        let reused = a.lend(SIDE, FORMAT, "reused");
+        a.copy(&overwrite, &reused, [0, 0]);
+        a.submit();
+        b.submit();
+
+        let read = read_texture(&gpu, &read_by_b.tex).unwrap();
+        assert!(read.iter().all(|t| t[0] == 0.25), "b reads what was there when it recorded its pass: {read:?}");
     }
 }

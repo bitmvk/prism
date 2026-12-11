@@ -165,8 +165,8 @@ impl Target for Display {
             working: &rec.working,
             output: &rec.output,
         };
-        eng.render_tiles_from(ex, out, |frm, rect, _, hold| {
-            eng.encode(frm, rect, &into, spaces, hold);
+        eng.render_tiles_from(ex, out, |work, frm, rect, hold| {
+            eng.encode(work, frm, rect, &into, spaces, hold);
             Ok(())
         })?;
         Ok(tex)
@@ -278,9 +278,9 @@ impl Run<'_, '_> {
     fn tiles_unencoded<T: Copy + Default>(self, take: impl Fn([f32; 4]) -> T) -> Result<(Size, Vec<T>)> {
         let Run { eng, ex, out, .. } = self;
         let mut stitch = Stitcher::new(out);
-        eng.render_tiles_from(ex, out, |frm, rect, _, _| {
+        eng.render_tiles_from(ex, out, |work, frm, rect, _| {
             let rgba = rgba_f32(frm.img.format())?;
-            Ok(stitch.place(eng.gpu(), &frm.img.tex, frm.origin, rect, |b| take(rgba(b)))?)
+            Ok(stitch.place(work, &frm.img.tex, frm.origin, rect, |b| take(rgba(b)))?)
         })?;
         Ok(stitch.finish())
     }
@@ -298,10 +298,14 @@ impl Run<'_, '_> {
         };
         let mut stitch = Stitcher::new(out);
         let mut tile = TileTarget::new(tile_format);
-        eng.render_tiles_from(ex, out, |frm, rect, _, hold| {
+        eng.render_tiles_from(ex, out, |work, frm, rect, hold| {
             let tex = tile.fitting(eng.gpu(), rect.size());
-            eng.encode_tile(&rec.working, &target, frm, rect, &tex, hold);
-            Ok(stitch.place(eng.gpu(), &tex, rect.origin(), rect, &texel)?)
+            let spaces = Spaces {
+                working: &rec.working,
+                output: &target,
+            };
+            eng.encode_tile(work, spaces, frm, rect, &tex, hold);
+            Ok(stitch.place(work, &tex, rect.origin(), rect, &texel)?)
         })?;
         Ok(stitch.finish())
     }
