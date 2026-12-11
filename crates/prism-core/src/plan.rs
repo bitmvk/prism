@@ -221,9 +221,9 @@ impl Uniforms {
             let mut bytes = Vec::new();
             let mut at = HashMap::new();
             for (id, block) in &self.by_instance {
-                let offset = bytes.len().div_ceil(align) * align;
-                bytes.resize(offset, 0);
+                let offset = bytes.len();
                 bytes.extend_from_slice(block);
+                bytes.resize(bytes.len().div_ceil(align) * align, 0);
                 let range = BufferRange {
                     offset: offset as u64,
                     size: block.len() as u64,

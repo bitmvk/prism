@@ -114,7 +114,7 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
         textures_created: 23,
         buffers_created: 26,
         submits: 36,
-        uploaded_bytes: 6928,
+        uploaded_bytes: 6944,
     };
     assert_eq!(counts(&eng) - before, want);
 }
