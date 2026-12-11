@@ -6,7 +6,7 @@ use crate::edit::{
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
-    CoreRes, EngineConstants, Exec, Flow, LutVolume, Switches, UnitKey, Frame, Frm, Plan, PlannedProbe, Region, Stop,
+    CoreRes, EngineConstants, Exec, Flow, Tile, TilesBoundBy, plan_tiles, LutVolume, Switches, UnitKey, Frame, Frm, Plan, PlannedProbe, Region, Stop,
     asks_mask_in, source_frame, through_mask,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
@@ -471,14 +471,14 @@ impl RenderCtx<'_> {
         src: Arc<SourceImage>,
         scale: f32,
         base: Option<(Img, f32)>,
-        mut sink: impl FnMut(&mut Exec, Region, Region, Region) -> Result<()>,
+        mut sink: impl FnMut(&mut Exec, Tile, Region, Region) -> Result<()>,
     ) -> Result<()> {
         let res = self.eng.resolve(prefix_rec);
         let req = RenderRequest::full(scale);
         let mut ex = self.executor(&res, src, req, None, Switches::direct_from(base))?;
         let out = self.eng.out_region(&ex.plan.layout, ex.long_edge, req);
         for tile in self.eng.tiles(&ex, out)? {
-            let rect = tile.intersect(out);
+            let rect = tile.region.intersect(out);
             if rect.is_empty() {
                 continue;
             }
@@ -1289,38 +1289,10 @@ impl Engine {
         }
     }
 
-    fn tiles(&self, ex: &Exec, out: Region) -> Result<Vec<Region>> {
+    fn tiles(&self, ex: &Exec, out: Region) -> Result<Vec<Tile>> {
         let limit = self.max_tile() as i32;
-        let a = crate::exec::ALIGN;
-        let x0 = out.x.div_euclid(a) * a;
-        let y0 = out.y.div_euclid(a) * a;
-        let (x1, y1) = (out.x + out.w, out.y + out.h);
-        let mut t = ((x1 - x0).max(y1 - y0) + a - 1) / a * a;
-        loop {
-            let mut tiles = Vec::new();
-            let mut y = y0;
-            while y < y1 {
-                let mut x = x0;
-                while x < x1 {
-                    tiles.push(Region::new(x, y, t.min(x1 - x), t.min(y1 - y)));
-                    x += t;
-                }
-                y += t;
-            }
-            let mut need = 0;
-            for r in &tiles {
-                need = need.max(ex.requirements(*r, false)?.max_dim);
-            }
-            if need <= limit {
-                return Ok(tiles);
-            }
-            if t <= 2 * a {
-                return Err(EngineError::Other(format!(
-                    "cannot tile within {limit} px: even {t} px tiles need {need} px textures (tool halos)"
-                )));
-            }
-            t = ((t / 2 + a - 1) / a * a).max(2 * a);
-        }
+        let planned = plan_tiles(out, limit, TilesBoundBy::TextureSize, |tile| ex.requirements(tile, false), |r| r.max_dim)?;
+        Ok(planned.into_iter().map(|(region, reqs)| Tile::new(region, reqs)).collect())
     }
 
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
@@ -1350,7 +1322,7 @@ impl Engine {
         mut sink: impl FnMut(&Frm, Region, Region, &Hold) -> Result<()>,
     ) -> Result<RenderStats> {
         for tile in self.tiles(ex, out)? {
-            let rect = tile.intersect(out);
+            let rect = tile.region.intersect(out);
             if rect.is_empty() {
                 continue;
             }

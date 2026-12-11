@@ -380,6 +380,69 @@ pub(crate) struct Reqs {
     pub max_dim: i32,
 }
 
+pub(crate) struct Tile {
+    pub region: Region,
+    reqs: Reqs,
+}
+
+impl Tile {
+    pub(crate) fn new(region: Region, reqs: Reqs) -> Self {
+        Self { region, reqs }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TilesBoundBy {
+    TextureSize,
+    SourceRead,
+}
+
+impl TilesBoundBy {
+    fn failure(self, limit: i32, tile: i32, need: i32) -> crate::engine::EngineError {
+        let msg = match self {
+            Self::TextureSize => {
+                format!("cannot tile within {limit} px: even {tile} px tiles need {need} px textures (tool halos)")
+            }
+            Self::SourceRead => {
+                format!("cannot develop the preview within {limit} px: even {tile} px tiles need {need} px source")
+            }
+        };
+        crate::engine::EngineError::Other(msg)
+    }
+}
+
+pub(crate) fn plan_tiles<C>(
+    area: Region,
+    limit: i32,
+    bound_by: TilesBoundBy,
+    mut plan: impl FnMut(Region) -> Result<C>,
+    need: impl Fn(&C) -> i32,
+) -> Result<Vec<(Region, C)>> {
+    let a = ALIGN;
+    let (x0, y0) = (area.x.div_euclid(a) * a, area.y.div_euclid(a) * a);
+    let (x1, y1) = (area.x + area.w, area.y + area.h);
+    let mut side = ((x1 - x0).max(y1 - y0) + a - 1) / a * a;
+    loop {
+        let mut tiles = Vec::new();
+        let mut most = 0;
+        for y in (y0..y1).step_by(side.max(1) as usize) {
+            for x in (x0..x1).step_by(side.max(1) as usize) {
+                let tile = Region::new(x, y, side.min(x1 - x), side.min(y1 - y));
+                let planned = plan(tile)?;
+                most = most.max(need(&planned));
+                tiles.push((tile, planned));
+            }
+        }
+        if most <= limit {
+            return Ok(tiles);
+        }
+        if side <= 2 * a {
+            return Err(bound_by.failure(limit, side, most));
+        }
+        side = ((side / 2 + a - 1) / a * a).max(2 * a);
+    }
+}
+
 pub(crate) fn img_bytes(img: &Img) -> u64 {
     let bpp = img
         .format()
@@ -2113,39 +2176,9 @@ impl<'a> Exec<'a> {
         self.proxy_content().derive(self.proxy_scale.to_bits())
     }
 
-    fn develop_tiles(&self, full: Region, scale: f32) -> Result<Vec<Region>> {
+    fn develop_tiles(&self, full: Region, scale: f32) -> Result<Vec<(Region, Region)>> {
         let limit = self.eng.max_tile() as i32;
-        let a = ALIGN;
-        let x0 = full.x.div_euclid(a) * a;
-        let y0 = full.y.div_euclid(a) * a;
-        let (x1, y1) = (full.x + full.w, full.y + full.h);
-        let mut t = ((x1 - x0).max(y1 - y0) + a - 1) / a * a;
-        loop {
-            let mut tiles = Vec::new();
-            let mut y = y0;
-            while y < y1 {
-                let mut x = x0;
-                while x < x1 {
-                    tiles.push(Region::new(x, y, t.min(x1 - x), t.min(y1 - y)));
-                    x += t;
-                }
-                y += t;
-            }
-            let mut need = 0;
-            for r in &tiles {
-                let s = self.source_region_at(*r, scale)?;
-                need = need.max(s.w).max(s.h);
-            }
-            if need <= limit {
-                return Ok(tiles);
-            }
-            if t <= 2 * a {
-                return Err(crate::engine::EngineError::Other(format!(
-                    "cannot develop the preview within {limit} px: even {t} px tiles need {need} px source"
-                )));
-            }
-            t = ((t / 2 + a - 1) / a * a).max(2 * a);
-        }
+        plan_tiles(full, limit, TilesBoundBy::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))
     }
 
     fn get_or_build_proxy(&mut self) -> Result<Img> {
@@ -2180,8 +2213,7 @@ impl<'a> Exec<'a> {
         if let Some((img, scale)) = denser {
             self.downsample_proxy(&img, scale, &proxy, full)?;
         } else {
-            for tile in self.develop_tiles(full, self.proxy_scale)? {
-                let sreg = self.source_region_at(tile, self.proxy_scale)?;
+            for (tile, sreg) in self.develop_tiles(full, self.proxy_scale)? {
                 let b = self.base(tile, sreg, self.proxy_scale)?;
                 self.stamp_to_proxy(&b, &proxy, tile.origin())?;
             }
@@ -2252,8 +2284,7 @@ impl<'a> Exec<'a> {
             wgpu::TextureFormat::Rgba16Float,
             "analysis base",
         );
-        for tile in self.develop_tiles(full, scale)? {
-            let sreg = self.source_region_at(tile, scale)?;
+        for (tile, sreg) in self.develop_tiles(full, scale)? {
             let b = self.base(tile, sreg, scale)?;
             self.stamp_to_proxy(&b, &base, tile.origin())?;
         }
@@ -2322,6 +2353,10 @@ impl<'a> Exec<'a> {
 
     fn flow(&mut self, out: Region, full: bool) -> Result<Flow> {
         let reqs = self.requirements(out, full)?;
+        self.flow_with(reqs)
+    }
+
+    fn flow_with(&mut self, reqs: Reqs) -> Result<Flow> {
         let entries = &self.rec().stack;
         let base_key = self.base_key(&reqs);
         let mut entry_keys = Vec::with_capacity(entries.len());
@@ -2410,8 +2445,9 @@ impl<'a> Exec<'a> {
         self.stack_indexed(entries, start, img, keys.as_deref(), input_key.as_ref(), true)
     }
 
-    pub fn run_tile(&mut self, tile: Region) -> Result<Frm> {
-        let frm = match (self.flow(tile, false), self.stop) {
+    pub fn run_tile(&mut self, tile: Tile) -> Result<Frm> {
+        let Tile { region: tile, reqs } = tile;
+        let frm = match (self.flow_with(reqs), self.stop) {
             (Ok(Flow::Done(f)), None) => Ok(f),
             (Ok(Flow::Stopped(mask)), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile),
             (Err(e), _) => Err(e),
