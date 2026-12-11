@@ -1243,11 +1243,7 @@ fn request_overlay(s: &mut State) {
         return;
     }
     let Some(rec) = s.rec.clone() else { return };
-    let (lock, epochs, open_gens) = (
-        s.render_lock.clone(),
-        s.masks.epoch.clone(),
-        s.open_gen.clone(),
-    );
+    let (epochs, open_gens) = (s.masks.epoch.clone(), s.open_gen.clone());
     let open_gen = open_gens.load(Ordering::SeqCst);
     let binned = s.needs_full_proxy;
     let edit_rev = s.edit_rev;
@@ -1262,7 +1258,6 @@ fn request_overlay(s: &mut State) {
                 if stale() {
                     return Err(SUPERSEDED.into());
                 }
-                let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                 if stale() {
                     return Err(SUPERSEDED.into());
                 }
@@ -1583,7 +1578,7 @@ const SUPERSEDED: &str = "superseded";
 
 fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     let Some(rec) = s.rec.clone() else { return };
-    let (lock, open_gens) = (s.render_lock.clone(), s.open_gen.clone());
+    let open_gens = s.open_gen.clone();
     let binned = s.needs_full_proxy;
     s.masks.pin_asked = Some(key);
     #[cfg(test)]
@@ -1594,7 +1589,6 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
                 if open_gens.load(Ordering::SeqCst) != key.open_gen {
                     return Err(SUPERSEDED.into());
                 }
-                let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                 let img =
                     render_overlay(&eng, &rec, key.mask, PIN_RENDER_LONG_EDGE_PX, PIN_RENDER_LONG_EDGE_PX, binned)?;
                 Ok(Pin {

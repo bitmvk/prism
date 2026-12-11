@@ -726,7 +726,6 @@ impl TileWorker {
     pub(crate) fn set_jobs(
         &self,
         mut jobs: Vec<TileBatchJob>,
-        render_lock: Arc<Mutex<()>>,
         open_gens: Arc<AtomicU64>,
     ) {
         let spawn = {
@@ -756,7 +755,7 @@ impl TileWorker {
         if spawn {
             let inner = self.inner.clone();
             std::thread::spawn(move || {
-                run_tile_worker(inner, render_lock, open_gens);
+                run_tile_worker(inner, open_gens);
             });
         }
     }
@@ -823,7 +822,6 @@ impl TileWorker {
 
 fn run_tile_worker(
     inner: Arc<Mutex<TileQueueInner>>,
-    render_lock: Arc<Mutex<()>>,
     open_gens: Arc<AtomicU64>,
 ) {
     loop {
@@ -862,7 +860,6 @@ fn run_tile_worker(
         let job_is_visible = job.is_visible;
         let res = guard(
             || {
-                let _held = render_lock.lock().unwrap_or_else(|p| p.into_inner());
                 if open_gens.load(Ordering::SeqCst) != job.open_gen {
                     return Ok(None);
                 }

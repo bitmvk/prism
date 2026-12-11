@@ -78,7 +78,7 @@ fn main() {
             cam_to_xyz: Primaries::REC709.to_xyz(),
         }),
     );
-    let mut rec = eng.add_source(img).unwrap();
+    let (_source, mut rec) = eng.add_source(img).unwrap();
     for id in ["builtin.tone", "builtin.sharpen"] {
         add_tool(&eng, &mut rec, id);
     }

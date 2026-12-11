@@ -68,7 +68,7 @@ fn main() {
             ]
         })
         .collect();
-    let mut rec = eng
+    let (_source, mut rec) = eng
         .add_source(SourceImage::new(
             SourceId("bench".into()),
             1,

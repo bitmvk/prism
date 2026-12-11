@@ -37,6 +37,31 @@ pub fn engine() -> Engine {
     Engine::new(gpu(), registry())
 }
 
+#[derive(Clone, Debug)]
+#[must_use = "the photo's source closes when it drops"]
+pub struct Photo {
+    pub handle: prism_core::Source,
+    pub rec: EditRecord,
+}
+
+impl std::ops::Deref for Photo {
+    type Target = EditRecord;
+    fn deref(&self) -> &EditRecord {
+        &self.rec
+    }
+}
+
+impl std::ops::DerefMut for Photo {
+    fn deref_mut(&mut self) -> &mut EditRecord {
+        &mut self.rec
+    }
+}
+
+pub fn add_photo(eng: &Engine, img: SourceImage) -> Photo {
+    let (handle, rec) = eng.add_source(img).unwrap();
+    Photo { handle, rec }
+}
+
 pub fn reopen(eng: &Engine, rec: &EditRecord) -> EditRecord {
     let saved = serde_json::to_value(rec).expect("a record serializes");
     eng.admit(prism_core::edit::SavedRecord::from_value(saved))
@@ -66,7 +91,7 @@ pub fn pattern_u8() -> Vec<[u8; 4]> {
         .collect()
 }
 
-pub fn pattern_record(eng: &Engine, name: &str) -> EditRecord {
+pub fn pattern_record(eng: &Engine, name: &str) -> Photo {
     pattern_record_with_lens(eng, name, None)
 }
 
@@ -74,7 +99,7 @@ pub fn pattern_record_with_lens(
     eng: &Engine,
     name: &str,
     lens: Option<prism_core::io::LensInfo>,
-) -> EditRecord {
+) -> Photo {
     let data = pattern_u8()
         .iter()
         .map(|p| [0, 1, 2].map(|c| srgb_decode(p[c] as f32 / 255.0)))
@@ -88,7 +113,7 @@ pub fn pattern_record_with_lens(
         SourcePixels::Rgb(data),
     );
     img.lens = lens.map(std::sync::Arc::new);
-    let mut rec = eng.add_source(img).unwrap();
+    let mut rec = add_photo(eng, img);
     rec.output = OutputTarget {
         space: ColorSpace::builtin("srgb").unwrap(),
         bit_depth: BitDepth::U8,
@@ -98,7 +123,7 @@ pub fn pattern_record_with_lens(
     rec
 }
 
-pub fn flat_record(eng: &Engine, name: &str, v: f32) -> EditRecord {
+pub fn flat_record(eng: &Engine, name: &str, v: f32) -> Photo {
     let img = SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(format!("{name}{v}").as_bytes()),
@@ -106,7 +131,7 @@ pub fn flat_record(eng: &Engine, name: &str, v: f32) -> EditRecord {
         Primaries::REC709,
         SourcePixels::Rgb(vec![[v, v, v, 1.0]; (W * H) as usize]),
     );
-    eng.add_source(img).unwrap()
+    add_photo(eng, img)
 }
 
 pub fn inst(

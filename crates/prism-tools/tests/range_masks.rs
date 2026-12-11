@@ -19,7 +19,7 @@ fn record_with(
     name: &str,
     size: Size,
     f: impl Fn(u32, u32) -> [f32; 3],
-) -> EditRecord {
+) -> Photo {
     let data = (0..size.h)
         .flat_map(|y| (0..size.w).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -27,38 +27,40 @@ fn record_with(
             [c[0], c[1], c[2], 1.0]
         })
         .collect();
-    eng.add_source(SourceImage::new(
+    add_photo(
+        eng,
+        SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
         size,
         Primaries::REC709,
         SourcePixels::Rgb(data),
-    ))
-    .unwrap()
+    )
+    )
 }
 
-fn step_record(eng: &Engine, name: &str) -> EditRecord {
+fn step_record(eng: &Engine, name: &str) -> Photo {
     record_with(eng, name, Size::new(W, H), |x, _| {
         let v = if x < EDGE { 0.05 } else { 0.4 };
         [v, v * 0.9, v * 0.8]
     })
 }
 
-fn unaligned_record(eng: &Engine, name: &str) -> EditRecord {
+fn unaligned_record(eng: &Engine, name: &str) -> Photo {
     record_with(eng, name, Size::new(W, H), |x, _| {
         let v = if x < 1001 { 0.05 } else { 0.4 };
         [v, v * 0.9, v * 0.8]
     })
 }
 
-fn diagonal_record(eng: &Engine, name: &str) -> EditRecord {
+fn diagonal_record(eng: &Engine, name: &str) -> Photo {
     record_with(eng, name, Size::new(W, H), |x, y| {
         let v = if x + y / 2 < 1300 { 0.05 } else { 0.4 };
         [v, v * 0.9, v * 0.8]
     })
 }
 
-fn noisy_record(eng: &Engine, name: &str) -> EditRecord {
+fn noisy_record(eng: &Engine, name: &str) -> Photo {
     record_with(eng, name, Size::new(W, H), |x, y| {
         let n = 0.16
             * (x as f32 * 0.71).sin()
@@ -70,7 +72,7 @@ fn noisy_record(eng: &Engine, name: &str) -> EditRecord {
     })
 }
 
-fn color_record(eng: &Engine, name: &str) -> EditRecord {
+fn color_record(eng: &Engine, name: &str) -> Photo {
     record_with(eng, name, Size::new(W, H), |x, _| {
         if x < EDGE {
             [0.8, 0.0, 0.0]
@@ -322,7 +324,7 @@ fn unaligned_diagonal_and_noisy_edges_still_agree() {
     for (name, build) in [
         (
             "unaligned",
-            unaligned_record as fn(&Engine, &str) -> EditRecord,
+            unaligned_record as fn(&Engine, &str) -> Photo,
         ),
         ("diagonal", diagonal_record),
         ("noisy", noisy_record),
@@ -540,8 +542,9 @@ fn binned_preview_and_export_select_the_same_regions() {
         .flat_map(|y| (0..BW).map(move |x| (x, y)))
         .map(|(x, _)| if x < 1800 { 0.05 } else { 0.4 })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId("binned-range".into()),
             prism_core::util::hash_bytes(b"binned-range"),
             Size::new(BW, BH),
@@ -552,8 +555,8 @@ fn binned_preview_and_export_select_the_same_regions() {
                 wb: [1.0; 3],
                 cam_to_xyz: Primaries::REC709.to_xyz(),
             }),
-        ))
-        .unwrap();
+        )
+    );
     let l = range_layer(&eng, &mut rec, 0.3, 0.7);
     let id = push_range(&eng, &mut rec, vec![l]);
     let (w, h, preview) = mask(&eng, &rec, id, RenderRequest::full(RenderScale::SOURCE).binned());

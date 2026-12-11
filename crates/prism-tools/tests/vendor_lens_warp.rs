@@ -5,6 +5,7 @@ use prism_core::render::{Encoded, Render};
 use prism_core::edit::{RawBlock, StackEntry};
 use prism_core::io::{LensWarp, PathSource, SourceImage};
 use prism_core::{RenderRequest, ToolId};
+use common::add_photo;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -94,7 +95,7 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         *warped.entry(ext.clone()).or_default() += 1;
         let size = [img.size.w as f32, img.size.h as f32];
         check_warp(&name, &w, size, ext != "DNG");
-        let rec = eng.add_source(img.clone()).unwrap();
+        let rec = add_photo(&eng, img.clone());
         let demosaic = rec.raw.as_ref().unwrap().demosaic.clone();
         let with = |distortion: bool, ca: bool| {
             let mut r = rec.clone();
@@ -332,7 +333,7 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
             continue;
         };
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let mut rec = eng.add_source(img.clone()).unwrap();
+        let mut rec = add_photo(&eng, img.clone());
         rec.output.space = prism_core::ColorSpace::builtin("srgb").unwrap();
         let render = |on: bool| {
             let mut r = rec.clone();

@@ -15,7 +15,7 @@ fn mode(key: &str) -> ParamValue {
     ParamValue::Enum(key.into())
 }
 
-fn scene(eng: &Engine, name: &str, as_shot: Option<Cct>) -> EditRecord {
+fn scene(eng: &Engine, name: &str, as_shot: Option<Cct>) -> Photo {
     let data = pattern_u8()
         .iter()
         .map(|p| [0, 1, 2].map(|c| srgb_decode(p[c] as f32 / 255.0)))
@@ -24,12 +24,12 @@ fn scene(eng: &Engine, name: &str, as_shot: Option<Cct>) -> EditRecord {
     source(eng, name, data, as_shot)
 }
 
-fn flat(eng: &Engine, name: &str, rgb: [f32; 3], as_shot: Option<Cct>) -> EditRecord {
+fn flat(eng: &Engine, name: &str, rgb: [f32; 3], as_shot: Option<Cct>) -> Photo {
     let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
     source(eng, name, data, as_shot)
 }
 
-fn source(eng: &Engine, name: &str, data: Vec<[f32; 4]>, as_shot: Option<Cct>) -> EditRecord {
+fn source(eng: &Engine, name: &str, data: Vec<[f32; 4]>, as_shot: Option<Cct>) -> Photo {
     let mut img = SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
@@ -38,7 +38,7 @@ fn source(eng: &Engine, name: &str, data: Vec<[f32; 4]>, as_shot: Option<Cct>) -
         SourcePixels::Rgb(data),
     );
     img.as_shot = as_shot;
-    eng.add_source(img).unwrap()
+    add_photo(eng, img)
 }
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: ParamValue) {
@@ -217,7 +217,7 @@ fn upgraded(
     rgb: [f32; 3],
     as_shot: Option<Cct>,
     v1: (f32, f32),
-) -> (EditRecord, InstanceId) {
+) -> (Photo, InstanceId) {
     let def = eng.registry().tool(&ToolId::new(WB)).unwrap().clone();
     let mut rec = flat(eng, name, rgb, as_shot);
     let mut inst = rec.instance(&def);
@@ -227,7 +227,7 @@ fn upgraded(
     inst.tool_version = 1;
     let id = inst.id();
     rec.stack.push(StackEntry::Tool(inst));
-    rec = reopen(eng, &rec);
+    rec.rec = reopen(eng, &rec);
     (rec, id)
 }
 

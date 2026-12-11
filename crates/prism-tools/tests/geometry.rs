@@ -580,15 +580,16 @@ fn geometry_composition_resamples_once_and_tiled_equals_untiled() {
 fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
     let eng = engine();
     let (sw, sh) = (256u32, 192u32);
-    let mut rec = eng
-        .add_source(prism_core::io::SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        prism_core::io::SourceImage::new(
             prism_core::edit::SourceId("vig-after-straighten".into()),
             prism_core::util::hash_bytes(b"vig-after-straighten"),
             Size::new(sw, sh),
             prism_core::Primaries::REC709,
             prism_core::io::SourcePixels::Rgb(vec![[0.5, 0.5, 0.5, 1.0]; (sw * sh) as usize]),
-        ))
-        .unwrap();
+        )
+    );
     rec.output.dither = false;
 
     let g_idx = eng.insert_index(&rec, &ToolId::new("builtin.geometry"));
@@ -722,14 +723,16 @@ fn all_extreme_sliders_render_finite_and_tile_exactly() {
                 (0..sw).map(move |x| [x as f32 / sw as f32, y as f32 / sh as f32, 0.3, 1.0])
             })
             .collect();
-        eng.add_source(prism_core::io::SourceImage::new(
+        add_photo(
+        eng,
+        prism_core::io::SourceImage::new(
             prism_core::edit::SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(sw, sh),
             prism_core::Primaries::REC709,
             prism_core::io::SourcePixels::Rgb(data),
-        ))
-        .unwrap()
+        )
+    )
     };
     let keys = [
         "distortion",
@@ -887,7 +890,7 @@ fn constrain_covers_a_bowed_edge_under_distortion_and_offset() {
         prism_core::Primaries::REC709,
         prism_core::io::SourcePixels::Rgb(vec![[0.5, 0.5, 0.5, 1.0]; (sw * sh) as usize]),
     );
-    let mut rec = eng.add_source(img).unwrap();
+    let mut rec = add_photo(&eng, img);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     eng.set_param(
         &mut rec,
@@ -1160,7 +1163,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
         i.tool_version = 1;
         i.params = old;
     }
-    rec = reopen(&eng, &rec);
+    rec.rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
     assert_eq!(i.tool_version, 6);
     let def = eng
@@ -1222,7 +1225,7 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
         {
             m.insert("constrain".into(), V::Bool(v));
         }
-        rec = reopen(&eng, &rec);
+        rec.rec = reopen(&eng, &rec);
         let i = rec.find(id).unwrap();
         assert_eq!(i.tool_version, 6);
         assert!(
@@ -1471,7 +1474,7 @@ fn v4_guides_migrate_to_shown_v5_guides() {
             ]))]),
         );
     }
-    rec = reopen(&eng, &rec);
+    rec.rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
     assert_eq!(i.tool_version, 6);
     assert_eq!(i.params, want, "the v4 guide migrates to a shown v5 guide");
@@ -1914,15 +1917,16 @@ fn guided_offsets_add_to_the_manual_values_for_rendering() {
 #[test]
 fn whole_frame_geometry_drags_reuse_the_cached_stack_below() {
     let eng = engine();
-    let mut rec = eng
-        .add_source(prism_core::io::SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        prism_core::io::SourceImage::new(
             prism_core::edit::SourceId("geom-drag-cache".into()),
             prism_core::util::hash_bytes(b"geom-drag-cache"),
             Size::new(256, 192),
             prism_core::Primaries::REC709,
             prism_core::io::SourcePixels::Rgb(vec![[0.3, 0.2, 0.12, 1.0]; 256 * 192]),
-        ))
-        .unwrap();
+        )
+    );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
@@ -2021,7 +2025,7 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
         }
         let before = inst.params.clone();
 
-        rec = reopen(&eng, &rec);
+        rec.rec = reopen(&eng, &rec);
         let i = rec.find(id).unwrap();
         assert_eq!(i.tool_version, 6);
         assert_eq!(

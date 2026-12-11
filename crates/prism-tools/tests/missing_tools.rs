@@ -8,7 +8,7 @@ use prism_core::{Skip, Skipped};
 use prism_core::tool::ToolId;
 use prism_core::{Combine, Issue, Problem, RenderRequest};
 
-fn records(eng: &prism_core::Engine) -> (EditRecord, EditRecord) {
+fn records(eng: &prism_core::Engine) -> (Photo, Photo) {
     let mut plain = pattern_record(eng, "missing");
     push(eng, &mut plain, "builtin.vignette", |p| p.set("amount", -30.0f32));
     let mut rec = plain.clone();
@@ -57,7 +57,7 @@ fn skipped_instances_survive_a_save_round_trip_untouched() {
     let (rec, _) = records(&eng);
     let before = rec.clone();
     let back = reopen(&eng, &rec);
-    assert_eq!(back, before);
+    assert_eq!(back, before.rec);
     let glow = back.instances().into_iter().find(|i| i.tool.0 == "ann.glow").unwrap();
     assert_eq!(glow.params.at_as::<f32>(param_path!("glow")), Some(3.0));
     assert_eq!(eng.skipped(&back).len(), 3);
@@ -110,7 +110,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
         std::ops::ControlFlow::<()>::Continue(())
     });
     let saved = rec.clone();
-    rec = reopen(&eng, &rec);
+    rec.rec = reopen(&eng, &rec);
     let insts = rec.instances();
     assert_eq!(*insts[0], *saved.instances()[0], "the failed one stays as saved");
     assert_eq!((insts[1].tool_version, insts[1].params.at_as::<f32>(param_path!("amount"))), (2, Some(20.0)));

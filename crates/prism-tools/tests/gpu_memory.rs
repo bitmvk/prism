@@ -14,7 +14,7 @@ const RGBA32F_BYTES: u64 = 16;
 const SHARPENS_IN_A_LONG_STACK: usize = 12;
 const TEXTURES_ONE_SHARPEN_PASS_BINDS: u64 = 4;
 
-fn gradient(eng: &Engine, name: &str, size: Size) -> EditRecord {
+fn gradient(eng: &Engine, name: &str, size: Size) -> Photo {
     let px = (0..size.h)
         .flat_map(|y| (0..size.w).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -22,14 +22,16 @@ fn gradient(eng: &Engine, name: &str, size: Size) -> EditRecord {
             [u, v, 0.5 * (u + v), 1.0]
         })
         .collect();
-    eng.add_source(SourceImage::new(
+    add_photo(
+        eng,
+        SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
         size,
         Primaries::REC709,
         SourcePixels::Rgb(px),
-    ))
-    .unwrap()
+    )
+    )
 }
 
 fn small_cache_engine(max_tile: u32) -> Engine {

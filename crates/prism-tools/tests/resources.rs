@@ -13,7 +13,7 @@ fn tmp(name: &str) -> std::path::PathBuf {
     d
 }
 
-fn big_record(eng: &prism_core::Engine, name: &str) -> prism_core::EditRecord {
+fn big_record(eng: &prism_core::Engine, name: &str) -> Photo {
     const BW: u32 = 256;
     const BH: u32 = 192;
     let data = (0..BH)
@@ -24,14 +24,16 @@ fn big_record(eng: &prism_core::Engine, name: &str) -> prism_core::EditRecord {
             })
         })
         .collect();
-    eng.add_source(SourceImage::new(
+    add_photo(
+        eng,
+        SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
         prism_core::Size::new(BW, BH),
         prism_core::Primaries::REC709,
         SourcePixels::Rgb(data),
-    ))
-    .unwrap()
+    )
+    )
 }
 
 #[test]
@@ -67,9 +69,9 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
 }
 
 #[test]
-fn removing_a_source_frees_only_its_caches_and_clearing_frees_all() {
+fn dropping_a_source_frees_only_its_caches() {
     let eng = engine();
-    let a = pattern_record(&eng, "release-a");
+    let Photo { handle: a_handle, rec: a } = pattern_record(&eng, "release-a");
     let b = flat_record(&eng, "release-b", 0.2);
     assert_eq!(eng.source_count(), 2);
     let _ = render(&eng, &a);
@@ -80,7 +82,7 @@ fn removing_a_source_frees_only_its_caches_and_clearing_frees_all() {
     let cached_both = eng.cache_bytes();
     assert!(cached_both > 0);
 
-    eng.remove_source("release-a");
+    drop(a_handle);
     assert_eq!(eng.source_count(), 1);
     assert!(
         eng.cache_bytes() > 0 && eng.cache_bytes() < cached_both,
@@ -98,10 +100,9 @@ fn removing_a_source_frees_only_its_caches_and_clearing_frees_all() {
     assert_eq!(kept.dispatches, 0, "release-b renders from its kept cache: {kept:?}");
     assert!(eng.upload_bytes() > 0);
 
-    eng.clear_sources();
+    drop(b);
     assert_eq!(eng.source_count(), 0);
-    assert_eq!(eng.cache_bytes(), 0);
-    assert_eq!(eng.upload_bytes(), 0);
+    assert_eq!(eng.upload_bytes(), 0, "release-b's source textures were freed with it");
 }
 
 #[test]
@@ -132,7 +133,7 @@ fn megapixel_limit_rejects_before_full_decode() {
 
     eng.set_max_megapixels(2);
     let (img, _) = eng.open(&PathSource(path), &SidecarStore).unwrap();
-    assert_eq!((img.size.w, img.size.h), (w, h));
+    assert_eq!((img.image().size.w, img.image().size.h), (w, h));
 
     let oversized = SourceImage::new(
         SourceId("too-big".into()),
@@ -194,5 +195,43 @@ fn opening_from_memory_bytes_matches_path_decoding() {
         bytes: std::sync::Arc::new(file),
     };
     let (img, _) = eng.open(&src, &SidecarStore).unwrap();
-    assert_eq!((img.size.w, img.size.h), (W, H));
+    assert_eq!((img.image().size.w, img.image().size.h), (W, H));
+}
+
+#[test]
+fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn() {
+    const RENDER_THREADS: usize = 4;
+    const ROUNDS: usize = 6;
+    const TIGHT_BUDGET: u64 = 1 << 20;
+    const ROOMY_BUDGET: u64 = 1 << 30;
+    let eng = engine();
+    eng.set_max_tile(64);
+    let mut rec = big_record(&eng, "churn-kept");
+    push(&eng, &mut rec, "builtin.tone", |p| {
+        set_field(p, "tone", "exposure", 0.3f32);
+    });
+    push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -30.0f32));
+    let request = Render::final_render(RenderRequest::full(RenderScale::SOURCE));
+    let (want, _) = eng.render(&rec, &request, Rgb8).unwrap();
+    std::thread::scope(|threads| {
+        for _ in 0..RENDER_THREADS {
+            threads.spawn(|| {
+                for round in 0..ROUNDS {
+                    let (got, _) = eng.render(&rec, &request, Rgb8).unwrap();
+                    assert!(got == want, "round {round} rendered other pixels than the quiet render");
+                }
+            });
+        }
+        threads.spawn(|| {
+            for round in 0..ROUNDS {
+                let other = big_record(&eng, "churn-dropped");
+                eng.render(&other, &request, Rgb8).unwrap();
+                drop(other);
+                prism_tools::lensfun::set_lens_profiles(&eng, &[]);
+                eng.set_cache_budget(if round % 2 == 0 { TIGHT_BUDGET } else { ROOMY_BUDGET });
+                eng.clear_caches();
+            }
+        });
+    });
+    assert_eq!(eng.source_count(), 1, "only the kept photo stays open");
 }

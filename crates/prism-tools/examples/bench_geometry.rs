@@ -104,7 +104,7 @@ fn main() {
             cam_to_xyz: Primaries::REC709.to_xyz(),
         }),
     );
-    let mut rec = eng.add_source(img).unwrap();
+    let (_source, mut rec) = eng.add_source(img).unwrap();
 
     let tone = add_tool(&eng, &mut rec, "builtin.tone");
     let presence = add_tool(&eng, &mut rec, "builtin.presence");

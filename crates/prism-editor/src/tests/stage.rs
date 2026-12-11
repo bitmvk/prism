@@ -3525,8 +3525,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     let scale = geometry_scale(&rt, id);
     assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
 
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
+    let held = rt.state.engine.as_ref().unwrap().hold_renders();
     let smaller = Rect::new(Pt::new(0.2, 0.05), Pt::new(0.2 + 0.5 * h, 0.05 + 0.5 * h));
     rt.update(|s, _| {
         s.clear_zoom();

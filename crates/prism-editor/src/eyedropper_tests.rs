@@ -714,7 +714,7 @@ fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
             ]),
         );
         img.as_shot = Some(as_shot);
-        eng.add_source(img).unwrap();
+        s.source = Some(eng.add_source(img).unwrap().0);
     });
     settled(rt);
 }

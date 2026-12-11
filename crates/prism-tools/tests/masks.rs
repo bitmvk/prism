@@ -17,16 +17,17 @@ use prism_core::{
 
 const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
 
-fn gray(eng: &Engine, name: &str, size: Size, v: f32) -> EditRecord {
-    let mut rec = eng
-        .add_source(SourceImage::new(
+fn gray(eng: &Engine, name: &str, size: Size, v: f32) -> Photo {
+    let mut rec = add_photo(
+        eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(format!("{name}{v}").as_bytes()),
             size,
             Primaries::REC709,
             SourcePixels::Rgb(vec![[v, v, v, 1.0]; (size.w * size.h) as usize]),
-        ))
-        .unwrap();
+        )
+    );
     rec.output = OutputTarget {
         space: ColorSpace::builtin("linear-srgb").unwrap(),
         bit_depth: BitDepth::F16,
@@ -138,7 +139,7 @@ fn render_mask_lies_where_the_render_shows_the_mask() {
                 stack_mut(&mut rec, id).mask.invert = invert;
                 let before = rec.clone();
                 let m = mask(&eng, &rec, id, req);
-                assert_eq!(rec, before);
+                assert_eq!(rec.rec, before.rec);
                 let shown = eng.render(&rec, &Render::preview(req), Encoded).unwrap().0;
                 let mut uncovered = 0;
                 for (i, p) in shown.data.iter().enumerate() {
@@ -173,7 +174,7 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
     });
     stack_mut(&mut rec, id).mask.modifiers.push(feather);
     push(&eng, &mut rec, "builtin.geometry", tilt);
-    let fresh = engine_with(&rec);
+    let (fresh, _fresh_photo) = engine_with(&rec);
     let roi = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.5));
     for req in [
         FULL,
@@ -207,11 +208,11 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
     ));
 }
 
-fn engine_with(rec: &EditRecord) -> Engine {
+fn engine_with(rec: &EditRecord) -> (Engine, Photo) {
     let eng = engine();
     let name = rec.source.id.0.clone();
-    gray(&eng, &name, Size::new(256, 192), 0.25);
-    eng
+    let photo = gray(&eng, &name, Size::new(256, 192), 0.25);
+    (eng, photo)
 }
 
 #[test]
@@ -305,7 +306,7 @@ fn render_mask_reuses_the_render_and_runs_nothing_above_but_geometry() {
         assert_eq!(s.cache_hits, 1, "{s:?}");
         assert_eq!(s.base_micros, 0, "{s:?}");
         assert_eq!((s.dispatches, s.resamples), (3, 1), "the layer is cached: combine, warp, finish: {s:?}");
-        let fresh = engine_with(&rec);
+        let (fresh, _fresh_photo) = engine_with(&rec);
         let (a, _) = eng.render(&rec, &Render::preview(req), Encoded).unwrap();
         let (b, _) = fresh.render(&rec, &Render::preview(req), Encoded).unwrap();
         assert!(max_diff(&a, &b) < 1e-6);
@@ -455,14 +456,14 @@ fn a_layer_saved_before_invert_loads_unchanged() {
     let mut rec = gray(&eng, "old", Size::new(W, H), 0.25);
     let l = ellipse(&eng, &mut rec);
     push_masked(&eng, &mut rec, vec![l]);
-    let mut old = serde_json::to_value(&rec).unwrap();
+    let mut old = serde_json::to_value(&rec.rec).unwrap();
     let layer = &mut old["stack"][0]["Masked"]["mask"]["layers"][0];
     assert_eq!(
         layer.as_object_mut().unwrap().remove("invert"),
         Some(serde_json::Value::Bool(false))
     );
     let loaded = eng.admit(prism_core::edit::SavedRecord::from_value(old)).unwrap();
-    assert_eq!(loaded, rec);
+    assert_eq!(loaded, rec.rec);
 }
 
 #[test]
@@ -476,7 +477,7 @@ fn a_mask_saved_before_the_tool_api_cleanup_loads_and_renders_the_same() {
     });
     stack_mut(&mut rec, id).mask.modifiers.push(feather);
     let old = r#"{"float":25.0}"#;
-    let json = serde_json::to_string(&rec).unwrap();
+    let json = serde_json::to_string(&rec.rec).unwrap();
     assert!(json.contains(&format!(r#""angle":{old}"#)), "{json}");
     let loaded = reopen(&eng, &rec);
     assert!(eng.validate(&loaded).is_empty(), "{:?}", eng.validate(&loaded));
@@ -522,7 +523,7 @@ fn fold(strokes: &[Stroke], pos: Pt) -> f32 {
     c
 }
 
-fn brush_record(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
+fn brush_record(eng: &Engine) -> (Photo, InstanceId, InstanceId) {
     let mut rec = gray(eng, "brush", Size::new(256, 192), 0.25);
     push(eng, &mut rec, "builtin.geometry", crop);
     let brush = inst(eng, &mut rec, "builtin.mask.brush", |_| {});
@@ -548,7 +549,7 @@ fn a_brush_saved_by_v1_opens_and_masks_the_same() {
     let p = &mut rec.find_mut(brush).unwrap().params;
     p.set("mode", ParamValue::Enum("erase".into()));
     p.set("feather", 20.0f32);
-    let mut old = serde_json::to_value(&rec).unwrap();
+    let mut old = serde_json::to_value(&rec.rec).unwrap();
     let source = &mut old["stack"][1]["Masked"]["mask"]["layers"][0]["source"];
     assert_eq!(source["tool"], "builtin.mask.brush");
     source["tool_version"] = 1.into();
@@ -568,7 +569,7 @@ fn a_brush_saved_by_v1_opens_and_masks_the_same() {
 fn incremental_brush_equals_a_full_rebuild() {
     let eng = engine();
     let (mut rec, id, brush) = brush_record(&eng);
-    let fresh = engine_with(&rec);
+    let (fresh, _fresh_photo) = engine_with(&rec);
     let check = |rec: &EditRecord, req: RenderRequest, what: &str| -> RenderStats {
         let (m, s) = mask_stats(&eng, rec, id, req);
         fresh.clear_caches();
@@ -686,10 +687,8 @@ fn export_does_not_use_or_fill_the_layer_cache() {
     mask(&eng, &rec, id, FULL);
     let ((_, painted), _) = eng.render(&rec, &Render::final_render(FULL), Rgb8).unwrap();
     assert_ne!(fresh, painted);
-    assert_eq!(
-        painted,
-        engine_with(&rec).render(&rec, &Render::final_render(FULL), Rgb8).unwrap().0.1
-    );
+    let (other, _other_photo) = engine_with(&rec);
+    assert_eq!(painted, other.render(&rec, &Render::final_render(FULL), Rgb8).unwrap().0.1);
 }
 
 fn blurred_step(d: f32, sigma: f32) -> f32 {
@@ -779,7 +778,7 @@ fn feather_agrees_across_scales_at_any_radius() {
     }
     let tiled = engine();
     tiled.set_max_tile(1024);
-    gray(&tiled, "feather", size, 0.25);
+    let _tiled_photo = gray(&tiled, "feather", size, 0.25);
     let (m, s) = mask_stats(&tiled, &rec, id, FULL);
     assert!(s.tiles > 1);
     assert!(diff(&m, &full) < 1e-6);
@@ -787,7 +786,7 @@ fn feather_agrees_across_scales_at_any_radius() {
 
 struct Canvas<'a> {
     eng: &'a Engine,
-    rec: EditRecord,
+    rec: Photo,
     id: InstanceId,
 }
 
@@ -1068,8 +1067,9 @@ fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
     use prism_core::io::{Cfa, Mosaic};
     let eng = engine();
     let size = Size::new(128, 96);
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId("raw-brush".into()),
             prism_core::util::hash_bytes(b"raw-brush"),
             size,
@@ -1080,8 +1080,8 @@ fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
                 wb: [1.0; 3],
                 cam_to_xyz: Primaries::REC709.to_xyz(),
             }),
-        ))
-        .unwrap();
+        )
+    );
     let clip = inst(&eng, &mut rec, "builtin.raw.highlight_clip", |p| p.set("threshold", 0.9f32));
     let clip_id = clip.id();
     rec.raw.as_mut().unwrap().tools.push(clip);

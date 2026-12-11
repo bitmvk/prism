@@ -862,8 +862,7 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
+    let held = rt.state.engine.as_ref().unwrap().hold_renders();
     crate::tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.exported.is_pending());
@@ -877,7 +876,6 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     let files = media.exports.files.lock().unwrap().clone();
     assert_eq!(files.len(), 1);
     assert!(files[0].bytes.starts_with(&[0xFF, 0xD8]));
-    assert!(!rt.state.closed_export);
     let eng = rt.state.engine.clone().unwrap();
     wait_for(&mut rt, "the pixels freed", |_| eng.source_count() == 0);
 }
@@ -894,8 +892,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     settle(&mut rt, "saved", quiet);
     open_from_library(&mut rt, "fake:a");
     assert!(!rt.state.rec.as_ref().unwrap().stack.is_empty());
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
+    let held = rt.state.engine.as_ref().unwrap().hold_renders();
     crate::tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     leave_editor(&mut rt);
@@ -1484,8 +1481,7 @@ fn a_library_export_waits_for_the_editors() {
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", quiet);
     open_from_library(&mut rt, "fake:a");
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
+    let held = rt.state.engine.as_ref().unwrap().hold_renders();
     crate::tests::export_now(&mut rt);
     leave_editor(&mut rt);
     let c = photo_id(&rt.state, "fake:c");

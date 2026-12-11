@@ -1,4 +1,3 @@
-use crate::util::LockExt;
 use crate::cache::Caches;
 use crate::edit::{EditRecord, InstanceId};
 use crate::exec::Region;
@@ -6,7 +5,8 @@ use crate::geom::Size;
 use crate::wgsl::assemble::{Bind, Unit, UnitId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use crate::lock::Leaf;
 use wgpu::util::DeviceExt;
 
 #[derive(Debug, Default)]
@@ -271,31 +271,31 @@ pub struct GpuSuspect {
 #[derive(Default)]
 pub struct InFlight {
     next: std::sync::atomic::AtomicU64,
-    pending: Mutex<std::collections::VecDeque<(u64, Arc<[GpuSuspect]>)>>,
+    pending: Leaf<std::collections::VecDeque<(u64, Arc<[GpuSuspect]>)>>,
 }
 
 impl InFlight {
     pub fn submitted(self: &Arc<Self>, gpu: &GpuContext, suspects: Arc<[GpuSuspect]>) {
         let seq = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.pending.lock_ok().push_back((seq, suspects));
+        self.pending.lock().push_back((seq, suspects));
         let (me, lost) = (Arc::downgrade(self), gpu.device_lost.clone());
         gpu.queue.on_submitted_work_done(move || {
             if lost.load(std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
             if let Some(me) = me.upgrade() {
-                me.pending.lock_ok().retain(|(s, _)| *s > seq);
+                me.pending.lock().retain(|(s, _)| *s > seq);
             }
         });
     }
 
     #[cfg(feature = "test-util")]
     pub(crate) fn hang(&self, suspects: Vec<GpuSuspect>) {
-        self.pending.lock_ok().push_front((0, suspects.into()));
+        self.pending.lock().push_front((0, suspects.into()));
     }
 
     pub fn suspects(&self) -> Vec<GpuSuspect> {
-        (self.pending.lock_ok().front())
+        (self.pending.lock().front())
             .map(|(_, s)| s.to_vec())
             .unwrap_or_default()
     }
@@ -882,7 +882,7 @@ pub(crate) fn core_group0_layout_entries() -> Vec<wgpu::BindGroupLayoutEntry> {
 }
 
 pub struct PipelineCache {
-    map: Mutex<HashMap<(UnitId, bool), Arc<Compiled>>>,
+    map: Leaf<HashMap<(UnitId, bool), Arc<Compiled>>>,
     loop_budget_on: std::sync::atomic::AtomicBool,
 }
 
@@ -898,7 +898,7 @@ impl Default for PipelineCache {
 impl PipelineCache {
     #[cfg(feature = "test-util")]
     pub(crate) fn len(&self) -> usize {
-        self.map.lock_ok().len()
+        self.map.lock().len()
     }
 
     #[cfg(feature = "test-util")]
@@ -909,7 +909,7 @@ impl PipelineCache {
     pub fn get(&self, gpu: &GpuContext, unit: &Unit) -> Arc<Compiled> {
         let budget = self.loop_budget_on.load(std::sync::atomic::Ordering::Relaxed);
         let key = (unit.id, budget && unit.budget.is_some());
-        if let Some(c) = self.map.lock_ok().get(&key) {
+        if let Some(c) = self.map.lock().get(&key) {
             return c.clone();
         }
         let d = &gpu.device;
@@ -954,7 +954,7 @@ impl PipelineCache {
             layouts,
             workgroup: unit.workgroup,
         });
-        self.map.lock_ok().insert(key, c.clone());
+        self.map.lock().insert(key, c.clone());
         c
     }
 }
@@ -1063,6 +1063,7 @@ impl ScratchPool {
         }
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn clear(&mut self) {
         self.free.clear();
         self.free_bytes = 0;

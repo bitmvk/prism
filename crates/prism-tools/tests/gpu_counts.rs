@@ -11,7 +11,7 @@ use prism_core::{Engine, ExportEncoder, ExportFormat, ExportSize, ParamValue, Pr
 const SIDE: Size = Size::new(256, 192);
 const TILE: u32 = 128;
 
-fn gradient_source(eng: &Engine, name: &str) -> EditRecord {
+fn gradient_source(eng: &Engine, name: &str) -> Photo {
     let px = (0..SIDE.h)
         .flat_map(|y| (0..SIDE.w).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -19,14 +19,16 @@ fn gradient_source(eng: &Engine, name: &str) -> EditRecord {
             [u, v, 0.5 * (u + v), 1.0]
         })
         .collect();
-    eng.add_source(SourceImage::new(
+    add_photo(
+        eng,
+        SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
         SIDE,
         Primaries::REC709,
         SourcePixels::Rgb(px),
-    ))
-    .unwrap()
+    )
+    )
 }
 
 fn identity_cube() -> prism_core::tool::Blob {
@@ -56,7 +58,7 @@ fn stroke() -> Stroke {
     }
 }
 
-fn studio_record(eng: &Engine, name: &str) -> (EditRecord, InstanceId) {
+fn studio_record(eng: &Engine, name: &str) -> (Photo, InstanceId) {
     let mut rec = gradient_source(eng, name);
     push(eng, &mut rec, "builtin.tone_curve", |p| {
         p.set(

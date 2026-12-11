@@ -42,7 +42,7 @@ fn main() {
             (0.1 + 0.6 * fx) * (0.7 + 0.3 * fy) * (0.85 + 0.15 * (x as f32 * 0.21).sin())
         })
         .collect();
-    let mut rec = eng
+    let (_source, mut rec) = eng
         .add_source(SourceImage::new(
             SourceId("bench".into()),
             42,

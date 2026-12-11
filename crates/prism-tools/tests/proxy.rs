@@ -10,7 +10,7 @@ use prism_core::{BitDepth, Engine, Primaries, Pt, Rect, RenderRequest, Size};
 const TW: u32 = 320;
 const TH: u32 = 240;
 
-fn mosaiced(eng: &Engine, name: &str) -> EditRecord {
+fn mosaiced(eng: &Engine, name: &str) -> Photo {
     let data = (0..TH)
         .flat_map(|y| (0..TW).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -18,7 +18,9 @@ fn mosaiced(eng: &Engine, name: &str) -> EditRecord {
             (0.25 + 0.6 * fx) * (0.8 + 0.2 * (y as f32 * 0.35).sin())
         })
         .collect();
-    eng.add_source(SourceImage::new(
+    add_photo(
+        eng,
+        SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
         Size::new(TW, TH),
@@ -29,8 +31,8 @@ fn mosaiced(eng: &Engine, name: &str) -> EditRecord {
             wb: [1.0; 3],
             cam_to_xyz: Primaries::REC709.to_xyz(),
         }),
-    ))
-    .unwrap()
+    )
+    )
 }
 
 fn stack(eng: &Engine, rec: &mut EditRecord) {
@@ -118,7 +120,7 @@ fn interactive_frame_from_finer_proxy_matches_direct_and_reuses_it() {
     assert_eq!(again.data, interactive.data);
 }
 
-fn tiling_record(eng: &Engine, name: &str) -> EditRecord {
+fn tiling_record(eng: &Engine, name: &str) -> Photo {
     let mut rec = mosaiced(eng, name);
     push(eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
@@ -204,7 +206,7 @@ fn proxy_over_max_tile_is_developed_in_tiles() {
     );
 }
 
-fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
+fn android_50mp(name: &str, keep: f32) -> (Engine, Photo, f32) {
     const W: u32 = 8192;
     const H: u32 = 6144;
     let eng = engine();
@@ -214,8 +216,9 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| 0.05 + 0.5 * x as f32 / W as f32 + 0.3 * y as f32 / H as f32)
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(W, H),
@@ -226,8 +229,8 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
                 wb: [1.0; 3],
                 cam_to_xyz: Primaries::REC709.to_xyz(),
             }),
-        ))
-        .unwrap();
+        )
+    );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
@@ -381,7 +384,7 @@ fn mean_diff(a: &prism_core::render::Pixels<prism_core::render::EncodedIn>, b: &
     (sum / (a.data.len() * 3) as f64) as f32
 }
 
-fn grating(eng: &Engine, name: &str, f: f32) -> EditRecord {
+fn grating(eng: &Engine, name: &str, f: f32) -> Photo {
     const GW: u32 = 1536;
     const GH: u32 = 48;
     let data = (0..GH)
@@ -391,15 +394,16 @@ fn grating(eng: &Engine, name: &str, f: f32) -> EditRecord {
             [v, v, v, 1.0]
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(GW, GH),
             Primaries::REC709,
             SourcePixels::Rgb(data),
-        ))
-        .unwrap();
+        )
+    );
     rec.output.bit_depth = BitDepth::F16;
     rec
 }
@@ -565,8 +569,9 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
             (0.2 + 0.6 * fx) * (0.85 + 0.15 * (fy * 12.0).sin())
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId("binned-4k".into()),
             prism_core::util::hash_bytes(b"binned-4k"),
             Size::new(W, H),
@@ -577,8 +582,8 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
                 wb: [1.0; 3],
                 cam_to_xyz: Primaries::REC709.to_xyz(),
             }),
-        ))
-        .unwrap();
+        )
+    );
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.35f32)
     });
@@ -794,15 +799,16 @@ fn two_renders_of_a_large_rgb_source_bin_it_once_at_the_phone_budget() {
     let eng = engine();
     eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
     let pixels = (0..W * H).map(|i| [0.1 + 0.8 * (i % W) as f32 / W as f32, 0.4, 0.3, 1.0]).collect();
-    let rec = eng
-        .add_source(SourceImage::new(
+    let rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId("binned-once".into()),
             prism_core::util::hash_bytes(b"binned-once"),
             Size::new(W, H),
             Primaries::REC709,
             SourcePixels::Rgb(pixels),
-        ))
-        .unwrap();
+        )
+    );
     let preview = Render::preview(RenderRequest::full(RenderScale::new(0.1)).binned());
     eng.render(&rec, &preview, Encoded).unwrap();
     eng.render(&rec, &preview, Encoded).unwrap();

@@ -177,7 +177,8 @@ fn main() {
     let stage1_ms = t_open.elapsed().as_secs_f64() * 1000.0;
 
     let t_dec = Instant::now();
-    let (img, rec) = eng.open(&src, &NoopStore).unwrap();
+    let (source, rec) = eng.open(&src, &NoopStore).unwrap();
+    let img = source.image().clone();
     let decode_ms = t_dec.elapsed().as_secs_f64() * 1000.0;
 
     let fit_scale = (PREVIEW_LONG / img.size.long_edge() as f32).min(1.0);
@@ -196,9 +197,9 @@ fn main() {
         .unwrap();
     let stage3_dev_ms = t_s3.elapsed().as_secs_f64() * 1000.0;
 
-    eng.clear_sources();
+    drop(source);
     let t_dec2 = Instant::now();
-    let (_, rec2) = eng.open(&src, &NoopStore).unwrap();
+    let (_source, rec2) = eng.open(&src, &NoopStore).unwrap();
     let decode_warm_ms = t_dec2.elapsed().as_secs_f64() * 1000.0;
     let t_s2_warm = Instant::now();
     let _ = eng

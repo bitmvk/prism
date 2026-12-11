@@ -169,18 +169,18 @@ fn png_size(png: &[u8]) -> (u32, u32) {
     (u32_at(16), u32_at(20))
 }
 
-fn open_dng(tag: &str, max_megapixels: u32, bytes: Arc<Vec<u8>>) -> (Engine, EditRecord) {
+fn open_dng(tag: &str, max_megapixels: u32, bytes: Arc<Vec<u8>>) -> (Engine, Photo) {
     let eng = engine();
     eng.set_max_megapixels(max_megapixels);
     let src = MemorySource {
         id: SourceId(tag.into()),
         bytes,
     };
-    let (_, rec) = eng.open(&src, &store(tag)).unwrap();
-    (eng, rec)
+    let (handle, rec) = eng.open(&src, &store(tag)).unwrap();
+    (eng, Photo { handle, rec })
 }
 
-fn open_capped(tag: &str, max_megapixels: u32, sensor: &[u16]) -> (Engine, EditRecord) {
+fn open_capped(tag: &str, max_megapixels: u32, sensor: &[u16]) -> (Engine, Photo) {
     let bytes = Arc::new(dng(RGGB, W, H, 1, (0, 0, W, H), sensor));
     let (eng, rec) = open_dng(tag, max_megapixels, bytes);
     let bin = if max_megapixels == 1 { 2 } else { 1 };

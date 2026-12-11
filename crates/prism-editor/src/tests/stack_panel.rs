@@ -293,7 +293,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     let eng = rt.state.engine.clone().unwrap();
-    let rec = eng
+    let (source, rec) = eng
         .add_source(SourceImage::new(
             SourceId("raw-reorder".into()),
             9,
@@ -310,6 +310,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     let raw_demosaic_id = rec.raw.as_ref().unwrap().demosaic.id();
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source,
             rec,
             name: "raw.dng".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),

@@ -137,7 +137,7 @@ fn main() {
             }),
         )
     };
-    let mut rec = eng.add_source(img).unwrap();
+    let (_source, mut rec) = eng.add_source(img).unwrap();
     eprintln!(
         "source {w}×{h} ({:.1} MP, {}), preview long edge {long:.0}, tile {tile}",
         (w as u64 * h as u64) as f64 / 1e6,

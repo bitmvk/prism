@@ -29,27 +29,31 @@ fn texture(x: u32, y: u32) -> [f32; 3] {
     ]
 }
 
-fn textured(eng: &Engine, name: &str) -> EditRecord {
+fn textured(eng: &Engine, name: &str) -> Photo {
     let data = (0..TH)
         .flat_map(|y| (0..TW).map(move |x| texture(x, y)))
         .map(|c| [c[0], c[1], c[2], 1.0])
         .collect();
-    eng.add_source(SourceImage::new(
+    add_photo(
+        eng,
+        SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
         Size::new(TW, TH),
         Primaries::REC709,
         SourcePixels::Rgb(data),
-    ))
-    .unwrap()
+    )
+    )
 }
 
-fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> EditRecord {
+fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> Photo {
     let data = (0..TH)
         .flat_map(|y| (0..TW).map(move |x| (x, y)))
         .map(|(x, y)| texture(x, y)[cfa.color_at(x, y) as usize])
         .collect();
-    eng.add_source(SourceImage::new(
+    add_photo(
+        eng,
+        SourceImage::new(
         SourceId(name.into()),
         prism_core::util::hash_bytes(name.as_bytes()),
         Size::new(TW, TH),
@@ -60,8 +64,8 @@ fn mosaiced(eng: &Engine, name: &str, cfa: Cfa) -> EditRecord {
             wb: [1.0; 3],
             cam_to_xyz: Primaries::REC709.to_xyz(),
         }),
-    ))
-    .unwrap()
+    )
+    )
 }
 
 fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
@@ -120,7 +124,7 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
 
 fn render_with(
     max_tile: Option<u32>,
-    build: impl Fn(&Engine) -> EditRecord,
+    build: impl Fn(&Engine) -> Photo,
     req: RenderRequest,
 ) -> (Pixels, RenderStats) {
     let eng = engine();

@@ -13,8 +13,8 @@ use crate::io::SourceImage;
 use crate::cache::{Key, ProxyContentKey, WorkingInputs};
 use crate::exec::proxy_content_key;
 use crate::resolve::Resolved;
-use crate::util::LockExt;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
+use crate::lock::Leaf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Purpose {
@@ -30,7 +30,8 @@ pub(crate) struct RenderCtx<'a> {
     pub(crate) hold: Hold<'a>,
     pub(crate) tool_data: ToolData,
     pub(crate) cancel: Option<Cancel<'a>>,
-    sources: Mutex<Vec<Arc<SourceInputs>>>,
+    sources: Leaf<Vec<Arc<SourceInputs>>>,
+    turn: std::cell::OnceCell<crate::lock::TurnGuard>,
 }
 
 pub(crate) struct SourceInputs {
@@ -53,13 +54,18 @@ impl<'a> RenderCtx<'a> {
             hold: Hold::new(&eng.caches),
             tool_data: eng.tool_data(),
             cancel,
-            sources: Mutex::new(Vec::new()),
+            sources: Leaf::new(Vec::new()),
+            turn: std::cell::OnceCell::new(),
         }
+    }
+
+    pub(crate) fn take_the_render_turn(&self) {
+        self.turn.get_or_init(|| self.eng.turn.take());
     }
 
     pub(crate) fn inputs_of(&self, src: &Arc<SourceImage>, res: &Resolved) -> Arc<SourceInputs> {
         let record_key = (res.working_key(), res.raw_key());
-        let mut sources = self.sources.lock_ok();
+        let mut sources = self.sources.lock();
         if let Some(known) = sources.iter().find(|s| Arc::ptr_eq(&s.src, src) && s.record_key == record_key) {
             return known.clone();
         }

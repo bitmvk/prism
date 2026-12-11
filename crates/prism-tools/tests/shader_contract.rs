@@ -111,8 +111,9 @@ fn run_form_passes_render_like_their_raw_originals() {
             .flat_map(|y| (0..W).map(move |x| (x, y)))
             .map(|(x, y)| [x as f32 / W as f32, y as f32 / H as f32, 0.3][cfa.color_at(x, y) as usize])
             .collect();
-        let mut rec = eng
-            .add_source(SourceImage::new(
+        let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
                 SourceId(name.into()),
                 prism_core::util::hash_bytes(name.as_bytes()),
                 Size::new(W, H),
@@ -123,8 +124,8 @@ fn run_form_passes_render_like_their_raw_originals() {
                     wb: [1.0; 3],
                     cam_to_xyz: Primaries::REC709.to_xyz(),
                 }),
-            ))
-            .unwrap();
+            )
+    );
         eng.set_demosaic(&mut rec, &ToolId::new(tool)).unwrap();
         render(&eng, &rec)
     };

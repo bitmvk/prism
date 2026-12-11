@@ -20,6 +20,7 @@ impl EditStore for SessionStore {
 }
 
 pub(crate) struct Opened {
+    pub(crate) source: prism_core::Source,
     pub(crate) rec: EditRecord,
     pub(crate) name: String,
     pub(crate) open_gen: u64,
@@ -136,9 +137,8 @@ impl State {
         let raw_tools = self.raw_tools();
         let open_gen = self.cancel_renders_and_claim_open_generation();
         self.open_in_flight = true;
-        let (gens, lock, embedded_slot, waker) = (
+        let (gens, embedded_slot, waker) = (
             self.open_gen.clone(),
-            self.render_lock.clone(),
             self.embedded_slot.clone(),
             self.waker.clone(),
         );
@@ -150,7 +150,6 @@ impl State {
                         &eng,
                         &gens,
                         open_gen,
-                        &lock,
                         &embedded_slot,
                         waker.as_ref(),
                         store.as_ref(),
@@ -190,6 +189,7 @@ impl State {
                     && self.embedded_open_gen == o.open_gen
                     && self.has_preview;
                 let emb_frame_px = self.frame_px;
+                self.source = Some(o.source);
                 self.rec = Some(o.rec);
                 self.name = o.name;
                 self.source_exif = o.source_exif;
@@ -239,13 +239,10 @@ impl State {
         self.clear_render_busy();
         self.clear_original_busy();
         *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        let open_gen = self.open_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.lib.editing = None;
-        if let Some(rec) = self.rec.take()
-            && self.export_source.as_ref() == Some(&rec.source.id)
-        {
-            self.closed_export = true;
-        }
+        self.source = None;
+        self.rec = None;
         self.name.clear();
         self.source_exif = None;
         self.open_key = None;
@@ -253,27 +250,6 @@ impl State {
         self.reset_view_state();
         self.has_preview = false;
         self.preview = GpuImage::new();
-        if !self.closed_export {
-            self.free_sources(open_gen);
-        }
-    }
-
-    pub(crate) fn free_sources(&self, open_gen: u64) {
-        let Some(eng) = self.engine.clone() else {
-            return;
-        };
-        let (lock, gens) = (self.render_lock.clone(), self.open_gen.clone());
-        let spawned = std::thread::Builder::new()
-            .name("prism-close".into())
-            .spawn(move || {
-                let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-                if gens.load(Ordering::SeqCst) == open_gen {
-                    eng.clear_sources();
-                }
-            });
-        if let Err(e) = spawned {
-            eprintln!("prism: can't free the closed photo: {e}");
-        }
     }
 }
 
@@ -297,7 +273,6 @@ pub(crate) fn open_photo(
     eng: &Engine,
     gens: &AtomicU64,
     open_gen: u64,
-    lock: &Mutex<()>,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
     let slot = Mutex::new(None);
@@ -305,7 +280,6 @@ pub(crate) fn open_photo(
         eng,
         gens,
         open_gen,
-        lock,
         &slot,
         None,
         &SessionStore,
@@ -364,7 +338,6 @@ pub(crate) fn open_photo_with(
     eng: &Engine,
     gens: &AtomicU64,
     open_gen: u64,
-    lock: &Mutex<()>,
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
     store: &dyn EditStore,
@@ -401,15 +374,14 @@ pub(crate) fn open_photo_with(
         embedded_slot,
         waker,
     );
-    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
     bail_if_superseded(gens, open_gen)?;
-    eng.clear_sources();
-    let (size, rec) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform)
+    let (size, source, rec) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform)
         .map_err(|e| OpenErr::after_previous_released(e, open_gen))?;
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);
     Ok(Opened {
+        source,
         rec,
         name,
         open_gen,
@@ -426,14 +398,15 @@ pub(crate) fn open_bytes(
     key: &SourceId,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
-) -> Result<(prism_core::Size, EditRecord), String> {
+) -> Result<(prism_core::Size, prism_core::Source, EditRecord), String> {
     let src = MemorySource {
         id: key.clone(),
         bytes,
     };
     let saved = store.load(&src.id).map_err(|e| e.to_string())?.is_some();
-    let (size, source, cfa, mut rec) = match eng.open(&src, store) {
-        Ok((img, rec)) => {
+    let (size, handle, source, cfa, mut rec) = match eng.open(&src, store) {
+        Ok((handle, rec)) => {
+            let img = handle.image().clone();
             let cfa = match &img.pixels {
                 SourcePixels::Mosaic(m) => Some(m.cfa.clone()),
                 SourcePixels::Rgb(_) => None,
@@ -442,7 +415,7 @@ pub(crate) fn open_bytes(
                 id: img.id.clone(),
                 content_hash: img.content_hash,
             };
-            (img.size, source, cfa, rec)
+            (img.size, handle, source, cfa, rec)
         }
         Err(e) if !media::is_heif(&src.bytes) => return Err(e.to_string()),
         Err(e) => {
@@ -468,13 +441,13 @@ pub(crate) fn open_bytes(
                     content_hash: img.content_hash,
                 },
             );
-            let fresh = eng.add_source(img).map_err(|e| e.to_string())?;
+            let (handle, fresh) = eng.add_source(img).map_err(|e| e.to_string())?;
             let saved = store.load(&src.id).map_err(|e| e.to_string())?;
             let rec = match saved {
                 Some(saved) => eng.admit(saved).map_err(|e| e.to_string())?,
                 None => fresh,
             };
-            (size, source, None, rec)
+            (size, handle, source, None, rec)
         }
     };
     if rec.source.id != source.id {
@@ -483,7 +456,7 @@ pub(crate) fn open_bytes(
     if !saved {
         add_default_raw_tools(eng, &mut rec, raw_tools);
     }
-    Ok((size, rec))
+    Ok((size, handle, rec))
 }
 
 fn refit_record_to_other_bytes(

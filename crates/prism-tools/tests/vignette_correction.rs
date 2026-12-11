@@ -2,7 +2,7 @@ mod common;
 
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
-use common::{engine, px, render, srgb_decode};
+use common::{add_photo, engine, px, render, srgb_decode, Photo};
 use prism_core::edit::SourceId;
 use prism_core::io::{GainGrid, GainMap, LensInfo, Mosaic, SourceImage, SourcePixels};
 use prism_core::tool::{Ctx, FrameProbe, ProbeValue};
@@ -34,7 +34,7 @@ fn record(
     name: &str,
     k: [f32; 3],
     meta: impl FnOnce(&mut SourceImage),
-) -> EditRecord {
+) -> Photo {
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| 0.3 * falloff_at(k, radius(x as f32 + 0.5, y as f32 + 0.5)))
@@ -52,10 +52,10 @@ fn record(
         }),
     );
     meta(&mut img);
-    eng.add_source(img).unwrap()
+    add_photo(eng, img)
 }
 
-fn with_tool(eng: &Engine, mut rec: EditRecord) -> EditRecord {
+fn with_tool(eng: &Engine, mut rec: Photo) -> Photo {
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.raw.vignette"))
@@ -74,7 +74,7 @@ fn corner_ratio(eng: &Engine, rec: &EditRecord) -> f32 {
 
 const K: [f32; 3] = [-0.45, 0.0, 0.0];
 
-fn check(eng: &Engine, rec: EditRecord, tolerance: f32) {
+fn check(eng: &Engine, rec: Photo, tolerance: f32) {
     let before = corner_ratio(eng, &rec);
     assert!(before < 0.7, "the test mosaic is vignetted: {before}");
     let after = corner_ratio(eng, &with_tool(eng, rec));
@@ -163,7 +163,7 @@ fn shading_map() -> GainMap {
     GainMap::new([2, 2], grids).unwrap()
 }
 
-fn shaded_record(eng: &Engine, name: &str) -> EditRecord {
+fn shaded_record(eng: &Engine, name: &str) -> Photo {
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -184,7 +184,7 @@ fn shaded_record(eng: &Engine, name: &str) -> EditRecord {
         }),
     );
     img.shading = Some(Arc::new(shading_map()));
-    eng.add_source(img).unwrap()
+    add_photo(eng, img)
 }
 
 fn rgb(p: &prism_core::render::Pixels<prism_core::render::EncodedIn>, x: u32, y: u32) -> [f32; 3] {
@@ -269,7 +269,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     assert_eq!(eng.frame_probe_value(&rec, demosaic).unwrap(), None);
 }
 
-fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (Engine, prism_core::EditRecord, prism_core::InstanceId) {
+fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (Engine, Photo, prism_core::InstanceId) {
     let mut def = prism_tools::tools()
         .into_iter()
         .find(|d| d.id.0 == "builtin.raw.vignette")

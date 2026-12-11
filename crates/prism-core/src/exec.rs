@@ -1,4 +1,3 @@
-use crate::util::LockExt;
 use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
 use crate::edit::{
     EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, StackEntry,
@@ -2259,8 +2258,8 @@ impl<'a> Exec<'a> {
         } else {
             self.develop_into(&proxy, full, self.pass.proxy_scale)?;
         }
-        let current = self.eng.tool_data.lock_ok();
-        if current.generation() == data_gen {
+        let tool_data_unchanged = self.eng.tool_data().generation() == data_gen;
+        if tool_data_unchanged {
             self.eng.caches.keep_proxy(
                 slot,
                 ProxyEntry {
@@ -2272,7 +2271,6 @@ impl<'a> Exec<'a> {
                 &self.ctx.hold,
             );
         }
-        drop(current);
         if developed {
             self.eng
                 .proxy_builds

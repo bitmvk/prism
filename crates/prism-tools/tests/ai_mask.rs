@@ -19,7 +19,7 @@ fn inside(x: f32, y: f32) -> bool {
     (x - 300.0).powi(2) + (y - 250.0).powi(2) < 150.0f32.powi(2)
 }
 
-fn setup(name: &str) -> (Engine, EditRecord, Arc<Threshold>) {
+fn setup(name: &str) -> (Engine, Photo, Arc<Threshold>) {
     let eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
     eng.set_tool_data(MaskModels::new(runner.clone()));
@@ -34,15 +34,16 @@ fn setup(name: &str) -> (Engine, EditRecord, Arc<Threshold>) {
             [v, v, v, 1.0]
         })
         .collect();
-    let rec = eng
-        .add_source(SourceImage::new(
+    let rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(W, H),
             Primaries::REC709,
             SourcePixels::Rgb(data),
-        ))
-        .unwrap();
+        )
+    );
     (eng, rec, runner)
 }
 
@@ -237,15 +238,16 @@ fn upsampling_follows_an_edge_in_colour_alone() {
             }
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId("ai-hue".into()),
             1,
             Size::new(W, H),
             Primaries::REC709,
             SourcePixels::Rgb(data),
-        ))
-        .unwrap();
+        )
+    );
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     let (bw, bh) = (MODEL_INPUT, 48);
     let cover = (0..bh)
@@ -453,15 +455,16 @@ fn bake_matting(
             [v, v, v, 1.0]
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(w, h),
             Primaries::REC709,
             SourcePixels::Rgb(data),
-        ))
-        .unwrap();
+        )
+    );
     let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
     eng.rebake(&mut rec, src).unwrap();
     let blob = rec.blobs().iter().next().unwrap().1;

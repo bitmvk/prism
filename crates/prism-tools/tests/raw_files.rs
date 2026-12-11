@@ -32,7 +32,7 @@ fn decodes_and_renders_real_raw_files() {
             .unwrap_or_else(|e| panic!("{path:?}: {e}"));
         let decode = t.elapsed();
         assert!(
-            matches!(img.pixels, SourcePixels::Mosaic(_)),
+            matches!(img.image().pixels, SourcePixels::Mosaic(_)),
             "{path:?} should be a Bayer mosaic"
         );
         assert!(rec.raw.is_some());
@@ -44,8 +44,8 @@ fn decodes_and_renders_real_raw_files() {
         eprintln!(
             "{:?}: {}×{} decoded in {decode:?}, preview {}×{}, mean encoded rgb {mean:?}, {stats:?}",
             path.file_name().unwrap(),
-            img.size.w,
-            img.size.h,
+            img.image().size.w,
+            img.image().size.h,
             px.size.w,
             px.size.h
         );
@@ -60,7 +60,7 @@ fn decodes_and_renders_real_raw_files() {
         assert!(hi / lo < 2.5, "{path:?}: strong color cast {mean:?}");
         let tiled_eng = engine();
         tiled_eng.set_max_tile(1024);
-        let (_, trec) = tiled_eng.open(&PathSource(path.clone()), &store).unwrap();
+        let (_tiled_source, trec) = tiled_eng.open(&PathSource(path.clone()), &store).unwrap();
         let t2 = std::time::Instant::now();
         let (tiled, tstats) = tiled_eng
             .render(&trec, &Render::preview(RenderRequest::full(RenderScale::new(0.125))), Encoded)
@@ -79,11 +79,11 @@ fn decodes_and_renders_real_raw_files() {
         let demosaic = &rec.raw.as_ref().unwrap().demosaic.tool;
         eprintln!(
             "  demosaic: {demosaic}, cfa {}×{}",
-            match &img.pixels {
+            match &img.image().pixels {
                 SourcePixels::Mosaic(m) => m.cfa.width,
                 _ => 0,
             },
-            match &img.pixels {
+            match &img.image().pixels {
                 SourcePixels::Mosaic(m) => m.cfa.height,
                 _ => 0,
             }
@@ -123,7 +123,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             .open(&PathSource(path.clone()), &store)
             .unwrap_or_else(|e| panic!("{path:?}: {e}"));
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let Some(c) = img.as_shot else {
+        let Some(c) = img.image().as_shot else {
             bad.push(format!("{name}: no as-shot white"));
             continue;
         };

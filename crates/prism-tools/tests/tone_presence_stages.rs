@@ -49,7 +49,7 @@ fn ratio(eng: &Engine, rec: &EditRecord, id: prism_core::InstanceId, c: usize) -
     after[c] / before[c]
 }
 
-fn rich_scene(eng: &Engine, name: &str, w: u32, h: u32) -> EditRecord {
+fn rich_scene(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
     let data = (0..h)
         .flat_map(|y| {
             (0..w).map(move |x| {
@@ -71,20 +71,21 @@ fn rich_scene(eng: &Engine, name: &str, w: u32, h: u32) -> EditRecord {
             })
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(w, h),
             Primaries::REC709,
             SourcePixels::Rgb(data),
-        ))
-        .unwrap();
+        )
+    );
     rec.output.bit_depth = BitDepth::F16;
     rec
 }
 
-fn raw_scene(eng: &Engine, name: &str) -> EditRecord {
+fn raw_scene(eng: &Engine, name: &str) -> Photo {
     let cfa = Cfa::bayer("RGGB");
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
@@ -95,8 +96,9 @@ fn raw_scene(eng: &Engine, name: &str) -> EditRecord {
             rgb[cfa.color_at(x, y) as usize]
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(W, H),
@@ -107,8 +109,8 @@ fn raw_scene(eng: &Engine, name: &str) -> EditRecord {
                 wb: [1.6, 1.0, 1.4],
                 cam_to_xyz: Primaries::REC709.to_xyz(),
             }),
-        ))
-        .unwrap();
+        )
+    );
     rec.output.bit_depth = BitDepth::F16;
     rec
 }
@@ -221,15 +223,16 @@ fn tone_presence_stages_match_their_known_math() {
     }
     let spread = |name: &str, rgb: [f32; 3], vibrance: f32| {
         let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
-        let mut rec = eng
-            .add_source(SourceImage::new(
+        let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
                 SourceId(name.into()),
                 prism_core::util::hash_bytes(name.as_bytes()),
                 Size::new(W, H),
                 Primaries::REC709,
                 SourcePixels::Rgb(data),
-            ))
-            .unwrap();
+            )
+    );
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.vibrance", vibrance);
         let before = probe_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
@@ -286,7 +289,7 @@ fn presence_post_path_matches_one_instance_per_stage() {
         ("tone.blacks", -20.0),
     ];
 
-    fn record(eng: &Engine, name: &str, effects: &[&[(&str, f32)]]) -> EditRecord {
+    fn record(eng: &Engine, name: &str, effects: &[&[(&str, f32)]]) -> Photo {
         let mut rec = rich_scene(eng, name, 256, 192);
         let tone = push(eng, &mut rec, "builtin.tone", |_| {});
         for (k, v) in PRE {
@@ -655,15 +658,16 @@ fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
         .collect();
 
     let make = |name: &str| {
-        let mut rec = eng
-            .add_source(SourceImage::new(
+        let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
                 SourceId(name.into()),
                 prism_core::util::hash_bytes(name.as_bytes()),
                 Size::new(w, h),
                 Primaries::REC709,
                 SourcePixels::Rgb(data.clone()),
-            ))
-            .unwrap();
+            )
+    );
         rec.output.bit_depth = BitDepth::F16;
         rec
     };
@@ -722,15 +726,16 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
             })
             .collect();
         let name = format!("tex-p{period_px}-t{texture}");
-        let mut rec = eng
-            .add_source(SourceImage::new(
+        let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
                 SourceId(name.clone()),
                 prism_core::util::hash_bytes(name.as_bytes()),
                 Size::new(w, h),
                 Primaries::REC709,
                 SourcePixels::Rgb(data),
-            ))
-            .unwrap();
+            )
+    );
         rec.output.bit_depth = BitDepth::F16;
         let before = render(&eng, &rec);
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
@@ -866,14 +871,16 @@ fn render_tone_presence_visual_crops() {
     }
 
     let make = |name: &str| {
-        eng.add_source(SourceImage::new(
+        add_photo(
+        &eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(w, h),
             Primaries::REC709,
             SourcePixels::Rgb(data.clone()),
-        ))
-        .unwrap()
+        )
+    )
     };
 
     let to_rgb8 = |p: &Pixels| -> image::RgbImage {

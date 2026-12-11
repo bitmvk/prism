@@ -202,11 +202,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         return;
     };
     let prefix = input_record(rec, inst, s.pending_place(id));
-    let (lock, epochs, open_gens) = (
-        s.render_lock.clone(),
-        s.eyedropper.epoch.clone(),
-        s.open_gen.clone(),
-    );
+    let (epochs, open_gens) = (s.eyedropper.epoch.clone(), s.open_gen.clone());
     let job = Job {
         epoch: epochs.load(Ordering::SeqCst),
         open_gen: open_gens.load(Ordering::SeqCst),
@@ -219,7 +215,6 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         let (epoch, open_gen) = (job.epoch, job.open_gen);
         let rgb = guard(
             move || {
-                let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                 if epochs.load(Ordering::SeqCst) != epoch
                     || open_gens.load(Ordering::SeqCst) != open_gen
                 {
@@ -391,11 +386,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     }
     let (id, schema) = (a.id, path.clone());
     let mut rec = rec.clone();
-    let (lock, epochs, open_gens) = (
-        s.render_lock.clone(),
-        s.eyedropper.epoch.clone(),
-        s.open_gen.clone(),
-    );
+    let (epochs, open_gens) = (s.eyedropper.epoch.clone(), s.open_gen.clone());
     let job = PreviewJob {
         epoch: epochs.load(Ordering::SeqCst),
         open_gen: open_gens.load(Ordering::SeqCst),
@@ -424,7 +415,6 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
                 }
                 crate::choose_in_record(&eng, &mut rec, id, &schema, value, Quality::Final)
                     .map_err(|e| e.to_string())?;
-                let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                 if stale() {
                     return Err("superseded".into());
                 }

@@ -457,7 +457,7 @@ impl State {
         }
 
         self.tile_worker
-            .set_jobs(jobs, self.render_lock.clone(), self.open_gen.clone());
+            .set_jobs(jobs, self.open_gen.clone());
         if (ns == tiles::TileNamespace::Edited || self.holding_original)
             && self.tile_worker.has_visible_pending_for(ns)
         {
@@ -499,7 +499,7 @@ impl State {
         else {
             return;
         };
-        let (lock, gens) = (self.render_lock.clone(), self.generation.clone());
+        let gens = self.generation.clone();
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
         let drag_long_edge = self.drag_long_edge();
         self.render_in_flight = Some(generation);
@@ -512,7 +512,6 @@ impl State {
                     if gens.load(Ordering::SeqCst) != generation {
                         return Ok(PreviewOut::skip(generation, quality));
                     }
-                    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                     if gens.load(Ordering::SeqCst) != generation {
                         return Ok(PreviewOut::skip(generation, quality));
                     }
@@ -548,7 +547,7 @@ impl State {
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         let edit_rev = self.edit_rev;
         let next_crop_view = self.base_crop_view;
-        let (lock, open_gens) = (self.render_lock.clone(), self.open_gen.clone());
+        let open_gens = self.open_gen.clone();
         let drag_long_edge = self.drag_long_edge();
         self.proxy_upgrade.request((), move |_| {
             guard(
@@ -561,7 +560,6 @@ impl State {
                             preview: PreviewOut::skip(0, Quality::Final),
                         });
                     }
-                    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                     if open_gens.load(Ordering::SeqCst) != open_gen {
                         return Ok(ProxyUpgradeOut {
                             open_gen,
@@ -902,11 +900,7 @@ impl State {
         self.original_without = without;
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let (lock, gens, open_gens) = (
-            self.render_lock.clone(),
-            self.original_gen.clone(),
-            self.open_gen.clone(),
-        );
+        let (gens, open_gens) = (self.original_gen.clone(), self.open_gen.clone());
         let edit_rev = self.edit_rev;
         let binned = self.needs_full_proxy;
         let drag_long_edge = self.drag_long_edge();
@@ -922,7 +916,6 @@ impl State {
                     {
                         return Ok(PreviewOut::skip(generation, Quality::Final));
                     }
-                    let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                     if gens.load(Ordering::SeqCst) != generation
                         || open_gens.load(Ordering::SeqCst) != open_gen
                     {
@@ -1084,7 +1077,7 @@ impl State {
         self.preview = GpuImage::new();
         self.original_fit = None;
         self.export_source = None;
-        self.closed_export = false;
+        self.source = None;
         self.rec = None;
         self.name.clear();
         self.reset_view_state();
@@ -2128,7 +2121,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 s.curve_hist_requests += 1;
             }
             let rec_clone = rec.clone();
-            let lock = s.render_lock.clone();
             let open_gens = s.open_gen.clone();
             let binned = s.needs_full_proxy;
             s.curve_hist_in_flight = key;
@@ -2138,7 +2130,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         if open_gens.load(Ordering::SeqCst) != open_gen {
                             return Err("superseded".into());
                         }
-                        let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
                         if open_gens.load(Ordering::SeqCst) != open_gen {
                             return Err("superseded".into());
                         }
@@ -2171,7 +2162,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(r) = s.exported.take() {
         changed = true;
         s.export_source = None;
-        let closed = std::mem::take(&mut s.closed_export);
         match r {
             Ok(out) => {
                 let saved = format!("Exported {} to {}", out.name, out.location);
@@ -2187,9 +2177,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     s.show_toast(format!("Export failed: {e}"), ToastKind::Error);
                 }
             }
-        }
-        if closed && s.rec.is_none() && !s.open_in_flight {
-            s.free_sources(s.open_gen.load(Ordering::SeqCst));
         }
     }
     if zoom_refresh && !s.rendered.is_pending() && !s.tile_worker.is_busy() {

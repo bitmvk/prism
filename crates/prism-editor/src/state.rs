@@ -217,13 +217,12 @@ pub struct State {
     pub(crate) crop_draft: Option<(InstanceId, ParamValue)>,
     pub(crate) crop_draft_orphaned_secs: Option<f64>,
     pub(crate) export_source: Option<SourceId>,
-    pub(crate) closed_export: bool,
     pub(crate) source_exif: Option<Arc<[u8]>>,
     pub(crate) open_key: Option<SourceId>,
     pub(crate) generation: Arc<AtomicU64>,
     pub(crate) open_gen: Arc<AtomicU64>,
     pub(crate) engine_epoch: u64,
-    pub(crate) render_lock: Arc<Mutex<()>>,
+    pub(crate) source: Option<prism_core::Source>,
     pub(crate) icons: HashMap<String, Pixels>,
     pub(crate) last_layout_window_h: Cell<f32>,
     pub(crate) layout: Layout,
@@ -442,13 +441,12 @@ impl State {
             crop_draft: None,
             crop_draft_orphaned_secs: None,
             export_source: None,
-            closed_export: false,
             source_exif: None,
             open_key: None,
             generation: Arc::new(AtomicU64::new(0)),
             open_gen: Arc::new(AtomicU64::new(0)),
             engine_epoch: 0,
-            render_lock: Arc::new(Mutex::new(())),
+            source: None,
             icons,
             last_layout_window_h: Cell::new(0.0),
             layout: Layout::Phone,
@@ -687,7 +685,7 @@ impl State {
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.clone()) else {
             return;
         };
-        let lock = self.render_lock.clone();
+        let photo_source = self.source.clone();
         let source_exif = self.source_exif.clone();
         let media = self.lib.media.clone();
         let location = self.settings.export_location.clone();
@@ -697,10 +695,8 @@ impl State {
         self.exported.request((), move |_| {
             guard(
                 move || {
-                    let file = {
-                        let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-                        export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?
-                    };
+                    let file = export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?;
+                    drop(photo_source);
                     let name = media.write_export(&location, &name, choice.mime(), &file.bytes)?;
                     Ok(ExportOut {
                         name,

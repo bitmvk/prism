@@ -3,7 +3,6 @@ use crate::export::ExportError;
 use crate::gpu::GpuError;
 use crate::io::IoError;
 use crate::tool::ToolId;
-use crate::util::LockExt;
 use crate::wgsl::ShaderError;
 
 #[derive(Debug, thiserror::Error)]
@@ -176,19 +175,19 @@ pub enum Advice {
 }
 
 #[derive(Default)]
-pub(crate) struct ToolFailures(std::sync::Mutex<std::collections::HashMap<(SourceId, InstanceId), Advice>>);
+pub(crate) struct ToolFailures(crate::lock::Leaf<std::collections::HashMap<(SourceId, InstanceId), Advice>>);
 
 impl ToolFailures {
     pub(crate) fn remember(&self, at: (SourceId, InstanceId), tool: ToolId, failure: ToolFailure) {
-        self.0.lock_ok().insert(at, Advice::Failed { tool, failure });
+        self.0.lock().insert(at, Advice::Failed { tool, failure });
     }
 
     pub(crate) fn forget(&self, at: &(SourceId, InstanceId)) {
-        self.0.lock_ok().remove(at);
+        self.0.lock().remove(at);
     }
 
     pub(crate) fn of(&self, source: &SourceId, present: impl Fn(InstanceId) -> bool) -> Vec<Issue> {
-        let failures = self.0.lock_ok();
+        let failures = self.0.lock();
         failures
             .iter()
             .filter(|((s, at), _)| s == source && present(*at))

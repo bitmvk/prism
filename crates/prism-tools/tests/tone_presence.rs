@@ -53,11 +53,11 @@ const CASES: &[(&str, &[(&str, f32)])] = &[
     ("haze", &[("presence.dehaze", -35.0), ("presence.clarity", 20.0)]),
 ];
 
-fn scene(eng: &Engine, name: &str) -> EditRecord {
+fn scene(eng: &Engine, name: &str) -> Photo {
     scene_at(eng, name, RW, RH)
 }
 
-fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> EditRecord {
+fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
     let data = (0..h)
         .flat_map(|y| {
             (0..w).map(move |x| {
@@ -75,15 +75,16 @@ fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> EditRecord {
             })
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(w, h),
             Primaries::REC709,
             SourcePixels::Rgb(data),
-        ))
-        .unwrap();
+        )
+    );
     rec.output.bit_depth = BitDepth::F16;
     rec
 }

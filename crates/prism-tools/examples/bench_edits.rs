@@ -136,7 +136,7 @@ fn main() {
             }),
         )
     };
-    let mut rec = match eng.add_source(img) {
+    let (_source, mut rec) = match eng.add_source(img) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("add_source failed: {e}");

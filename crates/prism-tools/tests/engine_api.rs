@@ -115,7 +115,7 @@ fn mosaic_record(
     eng: &prism_core::Engine,
     name: &str,
     f: impl Fn(u32, u32) -> f32,
-) -> prism_core::EditRecord {
+) -> Photo {
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| f(x, y))
@@ -132,7 +132,7 @@ fn mosaic_record(
             cam_to_xyz: Primaries::REC709.to_xyz(),
         }),
     );
-    eng.add_source(img).unwrap()
+    add_photo(eng, img)
 }
 
 #[test]
@@ -708,7 +708,7 @@ fn migrate_upgrades_old_params() {
         "before upgrade the old instance does not run"
     );
     assert_eq!(errors(&eng.validate(&rec)), 0, "so its old param is not validated");
-    rec = reopen(&eng, &rec);
+    rec.rec = reopen(&eng, &rec);
     let StackEntry::Masked(ms) = &rec.stack[0] else {
         panic!()
     };
@@ -913,14 +913,14 @@ fn open_from_path_and_stores_roundtrip() {
     image::save_buffer(&path, &bytes, W, H, image::ExtendedColorType::Rgba8).unwrap();
     let src = PathSource(path.clone());
     let (img, mut rec) = eng.open(&src, &SidecarStore).unwrap();
-    assert_eq!(img.size, Size::new(W, H));
+    assert_eq!(img.image().size, Size::new(W, H));
     let out = render(&eng, &rec);
     assert_eq!((px(&out, 63, 47)[0] * 255.0).round() as u8, 255);
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
-    SidecarStore.save(&img.id, &rec).unwrap();
-    let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
+    SidecarStore.save(&img.image().id, &rec).unwrap();
+    let (_reopened_source, reopened) = eng.open(&src, &SidecarStore).unwrap();
     assert_eq!(reopened, rec);
 
     let cat = CatalogStore {
@@ -1219,22 +1219,22 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     assert!(json["stack"][0]["Tool"].get("name").is_none());
     assert_eq!(json["stack"][1]["Masked"]["name"], "Sky");
     std::fs::write(
-        SidecarStore::path_for(&img.id),
+        SidecarStore::path_for(&img.image().id),
         serde_json::to_vec(&json).unwrap(),
     )
     .unwrap();
 
-    let (_, mut opened) = eng.open(&src, &SidecarStore).unwrap();
+    let (_opened_source, mut opened) = eng.open(&src, &SidecarStore).unwrap();
     assert_eq!(
         opened.find_mask_stack_mut(mask_id).unwrap().name.as_deref(),
         Some("Sky")
     );
     opened.find_mut(tone).unwrap().name = Some("Warm".into());
-    SidecarStore.save(&img.id, &opened).unwrap();
+    SidecarStore.save(&img.image().id, &opened).unwrap();
     let saved: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(SidecarStore::path_for(&img.id)).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(SidecarStore::path_for(&img.image().id)).unwrap()).unwrap();
     assert_eq!(saved["format_version"], prism_core::edit::FORMAT_VERSION);
-    let (_, reopened) = eng.open(&src, &SidecarStore).unwrap();
+    let (_reopened_source, reopened) = eng.open(&src, &SidecarStore).unwrap();
     assert_eq!(reopened.find(tone).unwrap().name.as_deref(), Some("Warm"));
     assert_eq!(reopened, opened);
 }
@@ -1250,7 +1250,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
         p.set("mode", ParamValue::Enum("custom".into()));
     });
     let missing = push(&eng, &mut rec, "builtin.white_balance", |_| {});
-    let mut json = serde_json::to_value(&rec).unwrap();
+    let mut json = serde_json::to_value(&rec.rec).unwrap();
     json["format_version"] = 3.into();
     let stack = json["stack"].as_array_mut().unwrap();
     stack[0]["Tool"]["params"]["crop"]["struct"]["aspect"] = serde_json::json!({ "enum": 3 });
@@ -1287,7 +1287,7 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     let eng = engine();
     let mut rec = pattern_record(&eng, "format-v3-migrate");
     let saved_id = push(&eng, &mut rec, "builtin.white_balance", |p| p.set("temperature", 6000.0f32));
-    let mut json = serde_json::to_value(&rec).unwrap();
+    let mut json = serde_json::to_value(&rec.rec).unwrap();
     json["format_version"] = 3.into();
     let tool = &mut json["stack"][0]["Tool"];
     tool["tool"] = "ann.white_balance".into();

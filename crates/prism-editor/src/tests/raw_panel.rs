@@ -11,7 +11,7 @@ fn raw_mosaic_offers_demosaic_choice() {
     let data = (0..96 * 64)
         .map(|i| 0.2 + 0.1 * ((i % 7) as f32 / 7.0))
         .collect();
-    let rec = eng
+    let (source, rec) = eng
         .add_source(SourceImage::new(
             SourceId("raw".into()),
             7,
@@ -27,6 +27,7 @@ fn raw_mosaic_offers_demosaic_choice() {
         .unwrap();
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source,
             rec,
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
@@ -117,9 +118,10 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
         f_number: Some(2.8),
         crop_factor: None,
     }));
-    let rec = eng.add_source(img).unwrap();
+    let (source, rec) = eng.add_source(img).unwrap();
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source,
             rec,
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
@@ -176,7 +178,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     let eng = rt.state.engine.clone().unwrap();
-    let rec = eng
+    let (source, rec) = eng
         .add_source(SourceImage::new(
             SourceId("raw-flat".into()),
             12,
@@ -192,6 +194,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
         .unwrap();
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source,
             rec,
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
@@ -280,7 +283,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     assert!(rt.state.rec.as_ref().unwrap().raw.is_none());
 }
 
-fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
+fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, InstanceId) {
     use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
     let mut img = SourceImage::new(
         SourceId("raw-warped".into()),
@@ -304,7 +307,7 @@ fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
             table(&|r| g(r) * (1.0 - 0.002 * r * r)),
         ],
     )));
-    let mut rec = eng.add_source(img).unwrap();
+    let (source, mut rec) = eng.add_source(img).unwrap();
     add_default_raw_tools(eng, &mut rec, &DEFAULT_RAW_TOOLS);
     let geometry = eng
         .registry()
@@ -325,7 +328,7 @@ fn warped_raw(eng: &Engine) -> (EditRecord, InstanceId, InstanceId) {
     let ids = (manual.id(), auto.id());
     rec.stack.push(StackEntry::Tool(manual));
     rec.stack.push(StackEntry::Tool(auto));
-    (rec, ids.0, ids.1)
+    (source, rec, ids.0, ids.1)
 }
 
 #[test]
@@ -334,9 +337,10 @@ fn lens_switches_follow_the_files_data_and_refit_constrained_geometry() {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     let eng = rt.state.engine.clone().unwrap();
-    let (rec, manual, auto) = warped_raw(&eng);
+    let (source, rec, manual, auto) = warped_raw(&eng);
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source,
             rec,
             name: "warped".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
@@ -417,7 +421,7 @@ fn lens_xml(k1: f32) -> String {
     )
 }
 
-fn testmaker_raw(eng: &Engine, id: &str) -> EditRecord {
+fn testmaker_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
     use prism_core::io::{Cfa, LensInfo, Mosaic, SourceImage, SourcePixels};
     let mut img = SourceImage::new(
         SourceId(id.into()),
@@ -440,9 +444,9 @@ fn testmaker_raw(eng: &Engine, id: &str) -> EditRecord {
         f_number: Some(2.0),
         crop_factor: None,
     }));
-    let mut rec = eng.add_source(img).unwrap();
+    let (source, mut rec) = eng.add_source(img).unwrap();
     add_default_raw_tools(eng, &mut rec, &DEFAULT_RAW_TOOLS);
-    rec
+    (source, rec)
 }
 
 #[test]
@@ -516,9 +520,10 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     settle(&mut rt, "engine", |s| s.engine.is_some());
     rt.update(|s, _| s.app_data = AppData::load(Some(&dir)));
     let eng = rt.state.engine.clone().unwrap();
-    let rec = testmaker_raw(&eng, "raw-testmaker");
+    let (source, rec) = testmaker_raw(&eng, "raw-testmaker");
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source,
             rec,
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
@@ -607,7 +612,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     assert_eq!(value.stat, [-0.3, 0.0, 0.0, 1.0]);
 
     let fresh = make_engine(shared_test_gpu_context().unwrap()).unwrap();
-    let rec = testmaker_raw(&fresh, "raw-testmaker-2");
+    let (_source, rec) = testmaker_raw(&fresh, "raw-testmaker-2");
     rt.update(|s, _| {
         s.app_data = AppData::load(Some(&dir));
         s.set_engine(fresh.clone());
@@ -645,7 +650,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     let eng = rt.state.engine.clone().unwrap();
-    let (mut rec, _, auto) = warped_raw(&eng);
+    let (_source, mut rec, _, auto) = warped_raw(&eng);
     let geometry = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))

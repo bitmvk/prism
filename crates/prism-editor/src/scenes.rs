@@ -20,10 +20,10 @@ pub fn scene_photo(s: &mut State) {
         &eng,
         &gens,
         open_gen,
-        &s.render_lock,
         FileHandle::from_bytes(name, bytes),
     )
     .expect("open");
+    s.source = Some(o.source);
     s.rec = Some(o.rec);
     s.name = o.name;
     s.lib.screen = library_ui::Screen::Editor;

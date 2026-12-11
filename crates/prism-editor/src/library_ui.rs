@@ -1085,7 +1085,6 @@ impl Develop {
         Some(Self {
             ctx: library_batch::Ctx {
                 eng: s.engine.clone()?,
-                lock: s.render_lock.clone(),
                 raw_tools: s.raw_tools(),
                 platform: None,
             },
@@ -1798,7 +1797,6 @@ fn start_batch(s: &mut State, kind: BatchKind) {
 fn next_job(s: &mut State) -> bool {
     let ctx = s.engine.clone().map(|eng| library_batch::Ctx {
         eng,
-        lock: s.render_lock.clone(),
         raw_tools: s.raw_tools(),
         platform: Some(s.lib.media.clone()),
     });

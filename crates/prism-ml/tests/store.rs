@@ -232,7 +232,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
             })
         })
         .collect();
-    let mut rec = eng
+    let (_source, mut rec) = eng
         .add_source(SourceImage::new(
             SourceId("ml-engine".into()),
             7,

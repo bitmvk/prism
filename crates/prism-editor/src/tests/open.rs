@@ -60,7 +60,7 @@ fn export_writes_the_file_straight_to_the_export_location() {
 fn a_failed_export_never_creates_the_output_file() {
     let mut rt = opened();
     settle(&mut rt, "render", idle);
-    rt.state.engine.as_ref().unwrap().clear_sources();
+    rt.state.source = None;
     export_now(&mut rt);
     settle(&mut rt, "export failure", |s| {
         toast_text(s).starts_with("Export failed")
@@ -165,12 +165,10 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
 fn a_superseded_open_never_wipes_the_newer_photos_source() {
     let eng = make_engine(shared_test_gpu_context().unwrap()).expect("GPU");
     let gens = Arc::new(AtomicU64::new(0));
-    let lock = Mutex::new(());
     let current = open_photo(
         &eng,
         &gens,
         0,
-        &lock,
         FileHandle::from_bytes("a.png", photo_png()),
     )
     .expect("open");
@@ -181,7 +179,6 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
         &eng,
         &gens,
         0,
-        &lock,
         FileHandle::from_bytes("b.png", photo_png2()),
     );
     assert!(stale.is_err(), "the superseded open bails");
@@ -212,6 +209,7 @@ fn a_superseded_open_result_is_ignored() {
     });
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source: s.source.clone().unwrap(),
             rec: stale_rec.clone(),
             name: "stale.png".into(),
             open_gen: stale_gen,
@@ -244,6 +242,7 @@ fn a_superseded_open_result_is_ignored() {
     rt.update(|s, _| {
         let rec = s.rec.clone().unwrap();
         s.open_result(Ok(Opened {
+            source: s.source.clone().unwrap(),
             rec,
             name: "fresh.png".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
@@ -461,15 +460,27 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
     assert!(rt.state.stage_anim.is_none(), "the animation settled");
 }
 
+struct HeldPhoto {
+    bytes: Vec<u8>,
+    released: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl rune::FileHandleProvider for HeldPhoto {
+    fn reader(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        let _ = self.released.lock().unwrap().recv();
+        Ok(Box::new(std::io::Cursor::new(self.bytes.clone())))
+    }
+}
+
 #[test]
 fn the_first_open_shows_opening_instead_of_the_empty_state() {
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     assert!(texts(&rt).iter().any(|t| t == "No photo yet"));
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
-    open_via(&mut rt, "photo.png", photo_png());
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let photo = HeldPhoto { bytes: photo_png(), released: Mutex::new(held) };
+    rt.update(|s, _| s.open(rune::FileHandle::from_provider("photo.png".to_string(), photo)));
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
@@ -481,7 +492,7 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
     assert!(shown.iter().any(|t| t == "Opening…"), "{shown:?}");
     assert!(!shown.iter().any(|t| t == "No photo yet"), "{shown:?}");
     assert!(rt.find("opening-loader").is_some());
-    drop(held);
+    drop(release);
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     assert!(!texts(&rt).iter().any(|t| t == "Opening…"));
 }
@@ -491,8 +502,7 @@ fn an_export_shows_progress_until_its_bytes_land() {
     let mut rt = opened();
     rt.frame(0.0);
     assert!(rt.find("render-indicator").is_none(), "idle: no indicator");
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
+    let held = rt.state.engine.as_ref().unwrap().hold_renders();
     export_now(&mut rt);
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);

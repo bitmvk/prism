@@ -288,7 +288,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     let data: Vec<f32> = (0..(w * h) as usize)
         .map(|i| 0.15 + 0.5 * ((i % 257) as f32 / 256.0))
         .collect();
-    let rec = eng
+    let (_source, rec) = eng
         .add_source(SourceImage::new(
             SourceId("zoom-bench".into()),
             42,
@@ -528,11 +528,11 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     assert!(!rt.state.show_render_indicator);
     assert!(rt.find("render-indicator").is_none());
 
-    let lock = rt.state.render_lock.clone();
+    let eng = rt.state.engine.clone().unwrap();
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let blocker = std::thread::spawn(move || {
-        let _guard = lock.lock().unwrap();
+        let _guard = eng.hold_renders();
         let _ = locked_tx.send(());
         let _ = release_rx.recv();
     });
@@ -589,7 +589,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     let data = (0..120 * 80)
         .map(|i| 0.15 + 0.1 * ((i % 7) as f32 / 7.0))
         .collect();
-    let initial_rec = eng
+    let (initial_source, initial_rec) = eng
         .add_source(SourceImage::new(
             SourceId("raw-orig".into()),
             42,
@@ -605,6 +605,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         .unwrap();
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source: initial_source,
             rec: initial_rec,
             name: "raw.dng".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
@@ -755,7 +756,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     );
 }
 
-fn big_raw(eng: &Engine, id: &str) -> EditRecord {
+fn big_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     let (w, h) = (2400u32, 1600u32);
     let data = (0..(w * h) as usize)
@@ -779,7 +780,7 @@ fn big_raw(eng: &Engine, id: &str) -> EditRecord {
 #[test]
 fn originals_keep_the_raw_block() {
     let eng = make_engine(shared_test_gpu_context().unwrap()).unwrap();
-    let mut rec = big_raw(&eng, "raw-original-keeps-raw");
+    let (_source, mut rec) = big_raw(&eng, "raw-original-keeps-raw");
     let bilinear = ToolId::new("builtin.demosaic.bilinear");
     assert_ne!(rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
     eng.set_demosaic(&mut rec, &bilinear).unwrap();
@@ -795,7 +796,7 @@ fn originals_keep_the_raw_block() {
 #[test]
 fn the_original_fit_still_skips_a_raw_tool_left_unmigrated() {
     let eng = make_engine(shared_test_gpu_context().unwrap()).unwrap();
-    let mut rec = big_raw(&eng, "raw-original-unmigrated");
+    let (_source, mut rec) = big_raw(&eng, "raw-original-unmigrated");
     let def = eng.registry().tool(&ToolId::new("builtin.raw.highlight_clip")).unwrap().clone();
     let mut older = rec.instance(&def);
     older.tool_version = def.version - 1;
@@ -813,9 +814,10 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
     let eng = rt.state.engine.clone().unwrap();
-    let rec = big_raw(&eng, "raw-original-proxy");
+    let (source, rec) = big_raw(&eng, "raw-original-proxy");
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
+            source,
             rec,
             name: "raw".into(),
             open_gen: s.open_gen.load(Ordering::SeqCst),
@@ -978,7 +980,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
             data[(y * w + x) as usize] = v.clamp(0.02, 0.95);
         }
     }
-    let mut rec = eng
+    let (_source, mut rec) = eng
         .add_source(SourceImage::new(
             SourceId("seam-test-raw".into()),
             7,
@@ -1195,8 +1197,7 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
         0
     );
 
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
+    let held = rt.state.engine.as_ref().unwrap().hold_renders();
     rt.update(|s, _| {
         let z100 = s.zoom.one_to_one_zoom(s.frame_px);
         s.zoom
@@ -1280,8 +1281,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
         bytes.iter().map(|&v| v as f64).sum::<f64>() / bytes.len() as f64
     };
 
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
+    let held = rt.state.engine.as_ref().unwrap().hold_renders();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.8, Quality::Final));
     assert!(rt.state.edit_rev > old_rev);
     let new_rev = rt.state.edit_rev;
@@ -1404,7 +1404,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     for (i, px) in data.iter_mut().enumerate() {
         *px = 0.12 + 0.55 * (((i * 17) & 255) as f32 / 255.0);
     }
-    let rec = eng
+    let (_source, rec) = eng
         .add_source(SourceImage::new(
             SourceId("bench-50mp-raw".into()),
             99,
@@ -2017,8 +2017,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     assert!(!rt.state.holding_original);
     assert!(rt.find("original-badge").is_none());
 
-    let lock = rt.state.render_lock.clone();
-    let held = lock.lock().unwrap();
+    let held = rt.state.engine.as_ref().unwrap().hold_renders();
     rt.frame(1.0);
     rt.pointer_down(px, py);
     for _ in 0..22 {
@@ -2027,7 +2026,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     assert!(rt.state.holding_original);
     assert!(
         !rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
-        "Original tiles are still blocked on render_lock"
+        "Original tiles are still waiting for the held render turn"
     );
     assert!(rt.find("original-badge").is_some());
     assert!(
@@ -2871,8 +2870,9 @@ fn measure_zoom_and_geometry_latency() {
             cam_to_xyz: prism_core::Primaries::REC709.to_xyz(),
         }),
     );
-    let rec = eng.add_source(src).unwrap();
+    let (source, rec) = eng.add_source(src).unwrap();
     rt.update(|s, _| {
+        s.source = Some(source);
         s.rec = Some(rec);
         s.name = "bench_50mp.dng".into();
         s.edit_rev += 1;
@@ -3230,7 +3230,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
 #[test]
 fn a_failing_curve_histogram_render_is_requested_once() {
     let mut rt = opened();
-    rt.state.engine.as_ref().unwrap().clear_sources();
+    rt.state.source = None;
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
     settle(&mut rt, "first histogram request", |s| {
         s.curve_hist_requests == 1

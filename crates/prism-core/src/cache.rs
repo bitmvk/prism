@@ -5,11 +5,12 @@ use crate::edit::BlobContent;
 use crate::plan::{Layout, Uniforms};
 use crate::resolve::Resolved;
 use crate::tool::{CpuImage, ProbeValue};
-use crate::util::{ContentHash, LockExt, Lru, mix};
+use crate::util::{ContentHash, Lru, mix};
 use std::any::Any;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use crate::lock::Leaf;
 
 pub(crate) struct Key<K> {
     source: Arc<str>,
@@ -164,7 +165,7 @@ pub(crate) enum ReadAgain {
 pub(crate) trait Cached: Sized {
     type Value: Send + Sync + 'static;
     const READ_AGAIN: ReadAgain;
-    fn lru(caches: &Caches) -> &Mutex<Lru<Key<Self>, Self::Value>>;
+    fn lru(caches: &Caches) -> &Leaf<Lru<Key<Self>, Self::Value>>;
 }
 
 macro_rules! cached {
@@ -172,7 +173,7 @@ macro_rules! cached {
         impl Cached for $kind {
             type Value = $value;
             const READ_AGAIN: ReadAgain = ReadAgain::$read_again;
-            fn lru(caches: &Caches) -> &Mutex<Lru<Key<Self>, $value>> {
+            fn lru(caches: &Caches) -> &Leaf<Lru<Key<Self>, $value>> {
                 &caches.$field
             }
         }
@@ -375,6 +376,7 @@ impl OfSource for BlobContent {
 trait Budgeted {
     fn set_budget(&mut self, bytes: u64);
     fn trim(&mut self);
+    #[cfg(any(test, feature = "test-util"))]
     fn clear(&mut self);
     fn forget_source(&mut self, id: &str);
     #[cfg(any(test, feature = "test-util"))]
@@ -390,6 +392,7 @@ impl<K: Eq + Hash + Clone + OfSource, V> Budgeted for Lru<K, V> {
         Lru::trim(self);
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn clear(&mut self) {
         Lru::clear(self);
     }
@@ -413,6 +416,7 @@ impl Budgeted for ScratchPool {
         ScratchPool::trim(self);
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     fn clear(&mut self) {
         ScratchPool::clear(self);
     }
@@ -427,19 +431,19 @@ impl Budgeted for ScratchPool {
 
 pub(crate) struct Hold<'c> {
     caches: &'c Caches,
-    held: Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
+    held: Leaf<Vec<Arc<dyn Any + Send + Sync>>>,
 }
 
 impl<'c> Hold<'c> {
     pub(crate) fn new(caches: &'c Caches) -> Self {
         Self {
             caches,
-            held: Mutex::default(),
+            held: Leaf::default(),
         }
     }
 
-    fn keep<V: Send + Sync + 'static>(&self, value: Arc<V>) -> Arc<V> {
-        self.held.lock_ok().push(value.clone());
+    pub(crate) fn keep<V: Send + Sync + 'static>(&self, value: Arc<V>) -> Arc<V> {
+        self.held.lock().push(value.clone());
         value
     }
 
@@ -453,39 +457,40 @@ impl<'c> Hold<'c> {
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        self.held.lock_ok().clear();
+        let released = std::mem::take(&mut *self.held.lock());
+        drop(released);
         self.caches.trim();
     }
 }
 
 pub(crate) struct Caches {
-    total: Mutex<u64>,
-    frames: Mutex<Lru<Key<FrameKey>, CachedFrame>>,
-    mask_layers: Mutex<Lru<Key<MaskLayerKey>, LayerRaster>>,
-    range_inputs: Mutex<Lru<Key<RangeInputKey>, RangeInput>>,
-    range_masks: Mutex<Lru<Key<RangeMaskKey>, Img>>,
-    probe_inputs: Mutex<Lru<Key<ProbeInputKey>, CpuImage>>,
-    probe_stats: Mutex<Lru<Key<ProbeStatKey>, ProbeValue>>,
-    layouts: Mutex<Lru<Key<LayoutKey>, Layout>>,
-    uniforms: Mutex<Lru<Key<UniformsKey>, Uniforms>>,
-    uploads: Mutex<Lru<Key<UploadKey>, Img>>,
-    blob_textures: Mutex<Lru<BlobContent, Img>>,
-    proxies: Mutex<Lru<ProxySlot, ProxyEntry>>,
-    analysis_bases: Mutex<Lru<Arc<str>, AnalysisBase>>,
-    binned_sources: Mutex<Lru<Arc<str>, SourceImage>>,
-    atlases: Mutex<Lru<Key<AtlasKey>, Img>>,
-    luts: Mutex<Lru<Key<LutKey>, LutVolume>>,
-    data_buffers: Mutex<Lru<Key<DataKey>, wgpu::Buffer>>,
-    scratch: Mutex<ScratchPool>,
+    total: Leaf<u64>,
+    frames: Leaf<Lru<Key<FrameKey>, CachedFrame>>,
+    mask_layers: Leaf<Lru<Key<MaskLayerKey>, LayerRaster>>,
+    range_inputs: Leaf<Lru<Key<RangeInputKey>, RangeInput>>,
+    range_masks: Leaf<Lru<Key<RangeMaskKey>, Img>>,
+    probe_inputs: Leaf<Lru<Key<ProbeInputKey>, CpuImage>>,
+    probe_stats: Leaf<Lru<Key<ProbeStatKey>, ProbeValue>>,
+    layouts: Leaf<Lru<Key<LayoutKey>, Layout>>,
+    uniforms: Leaf<Lru<Key<UniformsKey>, Uniforms>>,
+    uploads: Leaf<Lru<Key<UploadKey>, Img>>,
+    blob_textures: Leaf<Lru<BlobContent, Img>>,
+    proxies: Leaf<Lru<ProxySlot, ProxyEntry>>,
+    analysis_bases: Leaf<Lru<Arc<str>, AnalysisBase>>,
+    binned_sources: Leaf<Lru<Arc<str>, SourceImage>>,
+    atlases: Leaf<Lru<Key<AtlasKey>, Img>>,
+    luts: Leaf<Lru<Key<LutKey>, LutVolume>>,
+    data_buffers: Leaf<Lru<Key<DataKey>, wgpu::Buffer>>,
+    scratch: Leaf<ScratchPool>,
 }
 
 impl Caches {
     pub(crate) fn new(total: u64) -> Self {
-        fn lru<K: Eq + Hash + Clone, V>(s: Store, total: u64) -> Mutex<Lru<K, V>> {
-            Mutex::new(Lru::new(s.share_of(total)))
+        fn lru<K: Eq + Hash + Clone, V>(s: Store, total: u64) -> Leaf<Lru<K, V>> {
+            Leaf::new(Lru::new(s.share_of(total)))
         }
         Self {
-            total: Mutex::new(total),
+            total: Leaf::new(total),
             frames: lru(Store::Frames, total),
             mask_layers: lru(Store::MaskLayers, total),
             range_inputs: lru(Store::RangeInputs, total),
@@ -502,11 +507,11 @@ impl Caches {
             atlases: lru(Store::Atlases, total),
             luts: lru(Store::Luts, total),
             data_buffers: lru(Store::DataBuffers, total),
-            scratch: Mutex::new(ScratchPool::new(Store::Scratch.share_of(total))),
+            scratch: Leaf::new(ScratchPool::new(Store::Scratch.share_of(total))),
         }
     }
 
-    fn store(&self, s: Store) -> &Mutex<dyn Budgeted> {
+    fn store(&self, s: Store) -> &Leaf<dyn Budgeted> {
         match s {
             Store::Frames => &self.frames,
             Store::Uploads => &self.uploads,
@@ -529,14 +534,14 @@ impl Caches {
     }
 
     pub(crate) fn set_total(&self, total: u64) {
-        *self.total.lock_ok() = total;
+        *self.total.lock() = total;
         for s in Store::ALL {
-            self.store(s).lock_ok().set_budget(s.share_of(total));
+            self.store(s).lock().set_budget(s.share_of(total));
         }
     }
 
     pub(crate) fn total(&self) -> u64 {
-        *self.total.lock_ok()
+        *self.total.lock()
     }
 
     pub(crate) fn share(&self, s: Store) -> u64 {
@@ -545,35 +550,36 @@ impl Caches {
 
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn bytes(&self, s: Store) -> u64 {
-        self.store(s).lock_ok().bytes()
+        self.store(s).lock().bytes()
     }
 
     fn trim(&self) {
         for s in Store::ALL {
-            self.store(s).lock_ok().trim();
+            self.store(s).lock().trim();
         }
     }
 
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn clear(&self) {
         for s in Store::ALL {
-            self.store(s).lock_ok().clear();
+            self.store(s).lock().clear();
         }
     }
 
     pub(crate) fn forget_source(&self, id: &str) {
         for s in Store::ALL {
-            self.store(s).lock_ok().forget_source(id);
+            self.store(s).lock().forget_source(id);
         }
     }
 
     pub(crate) fn get<K: Cached>(&self, key: &Key<K>, hold: &Hold) -> Option<Arc<K::Value>> {
-        let hit = K::lru(self).lock_ok().get(key)?;
+        let hit = K::lru(self).lock().get(key)?;
         Some(hold.keep_if_read_again::<K>(hit))
     }
 
     pub(crate) fn put<K: Cached>(&self, key: Key<K>, value: K::Value, bytes: u64, hold: &Hold) -> Arc<K::Value> {
         let value = hold.keep_if_read_again::<K>(Arc::new(value));
-        K::lru(self).lock_ok().put(key, value.clone(), bytes);
+        K::lru(self).lock().put(key, value.clone(), bytes);
         value
     }
 
@@ -602,40 +608,41 @@ impl Caches {
     }
 
     pub(crate) fn scratch_texture(&self, size: crate::geom::Size, format: wgpu::TextureFormat) -> Option<Img> {
-        self.scratch.lock_ok().take(size, format)
+        self.scratch.lock().take(size, format)
     }
 
     pub(crate) fn return_scratch(&self, img: Img) {
-        self.scratch.lock_ok().give(img);
+        self.scratch.lock().give(img);
     }
 
     pub(crate) fn lend_new_scratch(&self, img: &Img) {
-        self.scratch.lock_ok().lend_new(img);
+        self.scratch.lock().lend_new(img);
     }
 
     pub(crate) fn scratch_kept_elsewhere(&self, img: &Img) {
-        self.scratch.lock_ok().kept_elsewhere(img);
+        self.scratch.lock().kept_elsewhere(img);
     }
 
     pub(crate) fn blob_texture(&self, blob: &BlobContent, hold: &Hold, build: impl FnOnce() -> Option<Img>) -> Option<Arc<Img>> {
-        if let Some(hit) = self.blob_textures.lock_ok().get(blob) {
+        let hit = self.blob_textures.lock().get(blob);
+        if let Some(hit) = hit {
             return Some(hold.keep(hit));
         }
         let img = hold.keep(Arc::new(build()?));
         let bytes = crate::exec::img_bytes(&img);
-        self.blob_textures.lock_ok().put(blob.clone(), img.clone(), bytes);
+        self.blob_textures.lock().put(blob.clone(), img.clone(), bytes);
         Some(img)
     }
 
     pub(crate) fn proxy(&self, slot: &ProxySlot, hold: &Hold) -> Option<Arc<ProxyEntry>> {
-        let hit = self.proxies.lock_ok().get(slot)?;
+        let hit = self.proxies.lock().get(slot)?;
         Some(hold.keep(hit))
     }
 
     pub(crate) fn keep_proxy(&self, slot: ProxySlot, entry: ProxyEntry, hold: &Hold) {
         let bytes = crate::exec::img_bytes(&entry.img);
         let entry = hold.keep(Arc::new(entry));
-        let mut proxies = self.proxies.lock_ok();
+        let mut proxies = self.proxies.lock();
         let (id, binned) = slot.clone();
         proxies.put(slot, entry, bytes);
         if !binned {
@@ -644,7 +651,7 @@ impl Caches {
     }
 
     pub(crate) fn analysis_base(&self, key: &Key<AnalysisBaseKey>, hold: &Hold) -> Option<Img> {
-        let hit = self.analysis_bases.lock_ok().get(&key.source)?;
+        let hit = self.analysis_bases.lock().get(&key.source)?;
         let hit = hold.keep(hit);
         (hit.key == *key).then(|| hit.img.clone())
     }
@@ -653,32 +660,32 @@ impl Caches {
         let bytes = crate::exec::img_bytes(&base.img);
         let source = base.key.source.clone();
         let base = hold.keep(Arc::new(base));
-        self.analysis_bases.lock_ok().put(source, base, bytes);
+        self.analysis_bases.lock().put(source, base, bytes);
     }
 
     pub(crate) fn binned_source(&self, id: &str) -> Option<Arc<SourceImage>> {
-        self.binned_sources.lock_ok().get(&Arc::from(id))
+        self.binned_sources.lock().get(&Arc::from(id))
     }
 
     pub(crate) fn keep_binned_source(&self, binned: Arc<SourceImage>) {
         let bytes = binned.pixel_bytes();
         let id = Arc::from(binned.id.0.as_str());
-        self.binned_sources.lock_ok().put(id, binned, bytes);
+        self.binned_sources.lock().put(id, binned, bytes);
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn upload_stats(&self) -> (usize, u64) {
-        let uploads = self.uploads.lock_ok();
+        let uploads = self.uploads.lock();
         (uploads.len(), uploads.bytes())
     }
 
     pub(crate) fn frame_stats(&self) -> (usize, u64) {
-        let frames = self.frames.lock_ok();
+        let frames = self.frames.lock();
         (frames.len(), frames.bytes())
     }
 
     pub(crate) fn forget_uploads(&self) {
-        self.uploads.lock_ok().clear();
+        self.uploads.lock().clear();
     }
 }
 
@@ -808,9 +815,9 @@ mod tests {
         let hold = Hold::new(&caches);
         let upload = Img::new(&gpu, crate::geom::Size::new(4, 4), wgpu::TextureFormat::R32Float, "upload");
         drop(caches.put(key(), upload, 1 << 20, &hold));
-        assert!(hold.held.lock_ok().is_empty(), "the render's hold does not keep it");
+        assert!(hold.held.lock().is_empty(), "the render's hold does not keep it");
         caches.trim();
-        assert!(!caches.uploads.lock_ok().contains(&key()), "trimmed while the render still runs, once its tile let go");
+        assert!(!caches.uploads.lock().contains(&key()), "trimmed while the render still runs, once its tile let go");
     }
 
     #[test]
@@ -823,8 +830,8 @@ mod tests {
             data: Vec::new(),
         };
         drop(caches.put(key(), value, 64, &hold));
-        assert!(caches.probe_stats.lock_ok().contains(&key()), "over a zero budget, still held by the render");
+        assert!(caches.probe_stats.lock().contains(&key()), "over a zero budget, still held by the render");
         drop(hold);
-        assert!(!caches.probe_stats.lock_ok().contains(&key()), "trimmed when the render's hold ends");
+        assert!(!caches.probe_stats.lock().contains(&key()), "trimmed when the render's hold ends");
     }
 }

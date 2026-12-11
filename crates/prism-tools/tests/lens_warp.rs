@@ -3,7 +3,7 @@ mod common;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
-use common::{engine, push, reopen};
+use common::{add_photo, engine, push, reopen, Photo};
 use prism_core::edit::SourceId;
 type Pixels = prism_core::render::Pixels<prism_core::render::EncodedIn>;
 use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
@@ -35,7 +35,7 @@ fn barrel() -> LensWarp {
     })
 }
 
-fn record(eng: &Engine, name: &str, w: Option<LensWarp>) -> EditRecord {
+fn record(eng: &Engine, name: &str, w: Option<LensWarp>) -> Photo {
     record_of(eng, name, [W, H], scene, w)
 }
 
@@ -45,7 +45,7 @@ fn record_of(
     [w_px, h_px]: [u32; 2],
     scene: impl Fn(f32, f32) -> f32,
     w: Option<LensWarp>,
-) -> EditRecord {
+) -> Photo {
     let data = (0..h_px)
         .flat_map(|y| (0..w_px).map(move |x| (x, y)))
         .map(|(x, y)| scene(x as f32 + 0.5, y as f32 + 0.5))
@@ -63,7 +63,7 @@ fn record_of(
         }),
     );
     img.lens_warp = w.map(Arc::new);
-    let mut rec = eng.add_source(img).unwrap();
+    let mut rec = add_photo(eng, img);
     rec.output = OutputTarget {
         space: ColorSpace::builtin("linear-srgb").unwrap(),
         bit_depth: BitDepth::F16,
@@ -75,9 +75,9 @@ fn record_of(
 
 fn with_tool(
     eng: &Engine,
-    mut rec: EditRecord,
+    mut rec: Photo,
     f: impl FnOnce(&mut prism_core::Params),
-) -> EditRecord {
+) -> Photo {
     let def = eng.registry().tool(&ToolId::new(TOOL)).unwrap().clone();
     let mut inst = rec.instance(&def);
     f(&mut inst.params);
@@ -266,7 +266,7 @@ fn version_one_instances_keep_vignetting_only() {
     inst.tool_version = 1;
     inst.params = prism_core::Params::default();
     rec.raw.as_mut().unwrap().tools.push(inst);
-    rec = reopen(&eng, &rec);
+    rec.rec = reopen(&eng, &rec);
     let p = &rec.raw.as_ref().unwrap().tools[0].params;
     assert_eq!(p.at_as::<bool>(param_path!("vignetting")), Some(true));
     assert_eq!(p.at_as::<bool>(param_path!("distortion")), Some(false));

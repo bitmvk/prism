@@ -9,7 +9,7 @@ use prism_core::{BitDepth, Engine, Primaries, RenderRequest, Size};
 const SIDE: Size = Size::new(200, 150);
 const TILE: u32 = 128;
 
-fn toned_gradient(eng: &Engine, name: &str, depth: BitDepth, dither: bool) -> EditRecord {
+fn toned_gradient(eng: &Engine, name: &str, depth: BitDepth, dither: bool) -> Photo {
     let px = (0..SIDE.h)
         .flat_map(|y| (0..SIDE.w).map(move |x| (x, y)))
         .map(|(x, y)| {
@@ -17,15 +17,16 @@ fn toned_gradient(eng: &Engine, name: &str, depth: BitDepth, dither: bool) -> Ed
             [u * 1.2, v, 0.5 * (u + v), 1.0]
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             SIDE,
             Primaries::REC709,
             SourcePixels::Rgb(px),
-        ))
-        .unwrap();
+        )
+    );
     push(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.3f32));
     rec.output.bit_depth = depth;
     rec.output.dither = dither;
@@ -71,15 +72,16 @@ fn sixteen_bit_codes_read_from_the_gpu_equal_the_float_encode_rounded() {
 fn a_pixel_that_is_not_a_number_writes_code_zero() {
     const NAN_SIDE: Size = Size::new(16, 16);
     let eng = engine();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId("int-nan".into()),
             prism_core::util::hash_bytes(b"int-nan"),
             NAN_SIDE,
             Primaries::REC709,
             SourcePixels::Rgb(vec![[f32::NAN, f32::NAN, f32::NAN, 1.0]; (NAN_SIDE.w * NAN_SIDE.h) as usize]),
-        ))
-        .unwrap();
+        )
+    );
     let full = Render::preview(RenderRequest::full(RenderScale::SOURCE));
     rec.output.bit_depth = BitDepth::U8;
     let ((_, eight), _) = eng.render(&rec, &full, Rgb8).unwrap();

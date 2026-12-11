@@ -3,22 +3,23 @@ use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::*;
-use prism_core::edit::{EditRecord, SourceId, StackEntry};
+use prism_core::edit::{SourceId, StackEntry};
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::params::Curve;
 use prism_core::{Engine, Params, Primaries, Pt, RenderRequest, Size, ToolId};
 
-fn color_record(eng: &Engine, name: &str, rgb: [f32; 3]) -> EditRecord {
+fn color_record(eng: &Engine, name: &str, rgb: [f32; 3]) -> Photo {
     let data = vec![[rgb[0], rgb[1], rgb[2], 1.0]; (W * H) as usize];
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(W, H),
             Primaries::REC709,
             SourcePixels::Rgb(data),
-        ))
-        .unwrap();
+        )
+    );
     rec.working = prism_core::WorkingSpace {
         primaries: Primaries::REC709,
     };
@@ -278,7 +279,7 @@ fn v1_records_get_the_new_curves_on_upgrade() {
     let id = inst.id();
     rec.stack.push(StackEntry::Tool(inst));
 
-    rec = reopen(&eng, &rec);
+    rec.rec = reopen(&eng, &rec);
     let p = &rec.find(id).unwrap().params;
     assert_eq!(
         p.at_as::<Curve>(param_path!("luminance")).unwrap(),

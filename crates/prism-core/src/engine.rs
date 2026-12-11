@@ -1,4 +1,3 @@
-use crate::util::LockExt;
 use crate::color::{OutputTarget, PQ_SIGNAL_ONE_NITS, SDR_WHITE_NITS, TransferFn, WorkingSpace, rgb_matrix};
 use crate::export::{ExportDepth, ExportEncoder, ExportImage, ExportPixels, ExportSize, Sharpening};
 use crate::edit::{
@@ -38,10 +37,12 @@ use crate::util::ContentHash;
 use crate::error::{EngineError, Issue, Result};
 use crate::error::{Advice, CfaSize, Problem, ToolFailure, ToolFailures};
 use crate::scale::{ReadScale, RenderScale};
+use crate::source::{Source, SourceTable};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use crate::lock::Leaf;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderRequest {
@@ -350,6 +351,8 @@ impl RenderCtx<'_> {
         switches: Switches,
         work: impl FnOnce(&mut Exec<'r>) -> Result<T>,
     ) -> Result<T> {
+        self.take_the_render_turn();
+        self.hold.keep(self.eng.opened(res.record())?);
         self.eng.gpu().with_error_scopes(|| {
             #[cfg(feature = "test-util")]
             self.eng.raise_injected_gpu_error();
@@ -370,9 +373,10 @@ pub struct Engine {
     gpu: GpuContext,
     registry: Registry,
     pub(crate) pipelines: PipelineCache,
-    units: Mutex<HashMap<UnitKey, Arc<Unit>>>,
-    sources: Mutex<HashMap<String, Arc<SourceImage>>>,
-    pub(crate) caches: Caches,
+    pub(crate) turn: Arc<crate::lock::RenderTurn>,
+    units: Leaf<HashMap<UnitKey, Arc<Unit>>>,
+    sources: Arc<SourceTable>,
+    pub(crate) caches: Arc<Caches>,
     pub(crate) proxy_builds: AtomicU64,
     pub(crate) probe_inputs: AtomicU64,
     pub(crate) range_inputs: AtomicU64,
@@ -384,12 +388,12 @@ pub struct Engine {
     proxy_enabled: AtomicBool,
     max_tile: AtomicU32,
     max_megapixels: AtomicU32,
-    encoders: Mutex<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
+    encoders: Leaf<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
     zero_tex: Img,
     pub(crate) constants: EngineConstants,
-    pub(crate) tool_data: Mutex<ToolData>,
+    pub(crate) tool_data: Leaf<ToolData>,
     pub(crate) in_flight: Arc<InFlight>,
-    gpu_skips: Mutex<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
+    gpu_skips: Leaf<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
     pub(crate) tool_failures: ToolFailures,
     #[cfg(feature = "test-util")]
     inject_gpu_error: AtomicBool,
@@ -437,6 +441,9 @@ impl Engine {
         let gpu = gpu.counted_separately();
         let constants = engine_constants(&gpu);
         let max_tile = gpu.device.limits().max_texture_dimension_2d;
+        let caches = Arc::new(Caches::new(PHONE_CACHE_TOTAL));
+        let sources = Arc::new(SourceTable::default());
+        sources.caches_follow(&caches);
         let zero_tex = Img::upload_pod(
             &gpu,
             Size::new(1, 1),
@@ -448,9 +455,10 @@ impl Engine {
             gpu,
             registry,
             pipelines: PipelineCache::default(),
-            units: Mutex::default(),
-            sources: Mutex::default(),
-            caches: Caches::new(PHONE_CACHE_TOTAL),
+            units: Leaf::default(),
+            sources,
+            turn: Arc::default(),
+            caches,
             proxy_builds: AtomicU64::new(0),
             probe_inputs: AtomicU64::new(0),
             range_inputs: AtomicU64::new(0),
@@ -460,14 +468,14 @@ impl Engine {
             blob_uploads: AtomicU64::new(0),
             source_bins: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
-            encoders: Mutex::default(),
+            encoders: Leaf::default(),
             max_tile: AtomicU32::new(max_tile),
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
             constants,
             zero_tex,
-            tool_data: Mutex::default(),
+            tool_data: Leaf::default(),
             in_flight: Arc::default(),
-            gpu_skips: Mutex::default(),
+            gpu_skips: Leaf::default(),
             tool_failures: ToolFailures::default(),
             #[cfg(feature = "test-util")]
             inject_gpu_error: AtomicBool::new(false),
@@ -483,15 +491,18 @@ impl Engine {
     }
 
     pub fn with_registry(&self, registry: Registry) -> Engine {
-        let eng = Engine::new(self.gpu.clone(), registry);
-        *eng.sources.lock_ok() = self.sources.lock_ok().clone();
+        let mut eng = Engine::new(self.gpu.clone(), registry);
+        eng.sources = self.sources.clone();
+        eng.sources.caches_follow(&eng.caches);
+        eng.turn = self.turn.clone();
         eng.set_max_tile(self.max_tile());
         eng.set_max_megapixels(self.max_megapixels());
         eng.set_cache_budget(self.caches.total());
         eng.proxy_enabled
             .store(self.proxy_enabled(), Ordering::Relaxed);
-        *eng.tool_data.lock_ok() = self.tool_data();
-        *eng.gpu_skips.lock_ok() = self.gpu_skips.lock_ok().clone();
+        *eng.tool_data.lock() = self.tool_data();
+        let gpu_skips = self.gpu_skips.lock().clone();
+        *eng.gpu_skips.lock() = gpu_skips;
         eng
     }
 
@@ -500,7 +511,7 @@ impl Engine {
     }
 
     fn gpu_skips_of(&self, source: &SourceId) -> Arc<HashSet<InstanceId>> {
-        self.gpu_skips.lock_ok().get(source).cloned().unwrap_or_default()
+        self.gpu_skips.lock().get(source).cloned().unwrap_or_default()
     }
 
     fn skip_rule<'e>(&'e self, gpu_lost: &'e HashSet<InstanceId>) -> SkipRule<'e> {
@@ -544,11 +555,7 @@ impl Engine {
         })
     }
 
-    pub fn open(
-        &self,
-        src: &dyn SourceIo,
-        store: &dyn EditStore,
-    ) -> Result<(Arc<SourceImage>, EditRecord)> {
+    pub fn open(&self, src: &dyn SourceIo, store: &dyn EditStore) -> Result<(Source, EditRecord)> {
         let img = SourceImage::decode_with_limit(src, self.max_megapixels())?;
         let saved = match store.load(&img.id)? {
             Some(saved) => saved,
@@ -562,12 +569,10 @@ impl Engine {
             }
         };
         let rec = self.admit(saved)?;
-        let img = Arc::new(img);
-        self.insert_source(img.clone());
-        Ok((img, rec))
+        Ok((self.sources.insert(img), rec))
     }
 
-    pub fn add_source(&self, img: SourceImage) -> Result<EditRecord> {
+    pub fn add_source(&self, img: SourceImage) -> Result<(Source, EditRecord)> {
         let limit = self.max_megapixels();
         crate::io::check_megapixels(img.size.w, img.size.h, limit)?;
         let mut rec = EditRecord::new(SourceRef {
@@ -575,39 +580,17 @@ impl Engine {
             content_hash: img.content_hash,
         });
         self.init_raw(&img, &mut rec)?;
-        self.insert_source(Arc::new(img));
-        Ok(rec)
-    }
-
-    fn insert_source(&self, img: Arc<SourceImage>) {
-        let id = img.id.0.clone();
-        let replaced = self
-            .sources
-            .lock()
-            .unwrap()
-            .insert(id.clone(), img)
-            .is_some();
-        if replaced {
-            self.caches.forget_source(&id);
-        }
+        Ok((self.sources.insert(img), rec))
     }
 
     #[cfg(feature = "test-util")]
-    pub fn remove_source(&self, id: &str) {
-        if self.sources.lock_ok().remove(id).is_none() {
-            return;
-        }
-        self.caches.forget_source(id);
-    }
-
-    pub fn clear_sources(&self) {
-        self.sources.lock_ok().clear();
-        self.caches.clear();
+    pub fn hold_renders(&self) -> crate::lock::TurnGuard {
+        self.turn.take()
     }
 
     #[cfg(feature = "test-util")]
     pub fn source_count(&self) -> usize {
-        self.sources.lock_ok().len()
+        self.sources.len()
     }
 
     fn init_raw(&self, img: &SourceImage, rec: &mut EditRecord) -> Result<()> {
@@ -821,11 +804,12 @@ impl Engine {
     }
 
     pub(crate) fn source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
+        Ok(self.opened(rec)?.image().clone())
+    }
+
+    pub(crate) fn opened(&self, rec: &EditRecord) -> Result<Arc<crate::source::Opened>> {
         self.sources
-            .lock()
-            .unwrap()
             .get(&rec.source.id.0)
-            .cloned()
             .ok_or_else(|| EngineError::UnknownSource(rec.source.id.clone()))
     }
 
@@ -837,11 +821,8 @@ impl Engine {
         let bin = crate::raw::quick_bin_factor(full.size, full.cfa_period())?;
         self.source_bins.fetch_add(1, Ordering::Relaxed);
         let built = Arc::new(crate::raw::bin_source_image(full, bin));
-        let still_present = self
-            .sources
-            .lock_ok()
-            .get(id)
-            .is_some_and(|s| s.content_hash == full.content_hash && s.size == full.size);
+        let still_present = (self.sources.get(id))
+            .is_some_and(|s| s.image().content_hash == full.content_hash && s.image().size == full.size);
         if still_present {
             self.caches.keep_binned_source(built.clone());
         }
@@ -876,12 +857,12 @@ impl Engine {
     }
 
     pub fn set_tool_data<T: std::any::Any + Send + Sync>(&self, value: T) {
-        let mut data = self.tool_data.lock_ok();
+        let mut data = self.tool_data.lock();
         *data = data.with(value);
     }
 
     pub(crate) fn tool_data(&self) -> ToolData {
-        self.tool_data.lock_ok().clone()
+        self.tool_data.lock().clone()
     }
 
     pub(crate) fn core_resources(&self, res: &Resources, hold: &Hold) -> CoreRes {
@@ -929,11 +910,11 @@ impl Engine {
         key: UnitKey,
         build: impl FnOnce() -> std::result::Result<Unit, ShaderError>,
     ) -> Result<Arc<Unit>> {
-        if let Some(u) = self.units.lock_ok().get(&key) {
+        if let Some(u) = self.units.lock().get(&key) {
             return Ok(u.clone());
         }
         let u = Arc::new(build()?);
-        self.units.lock_ok().insert(key, u.clone());
+        self.units.lock().insert(key, u.clone());
         Ok(u)
     }
 
@@ -1009,6 +990,8 @@ impl Engine {
     pub fn debug_stats(&self) -> DebugStats {
         let (cache_entries, cache_bytes) = self.caches.frame_stats();
         let (upload_entries, upload_bytes) = self.caches.upload_stats();
+        let units = self.units.lock().len();
+        let pipelines = self.pipelines.len();
         DebugStats {
             cache_entries,
             cache_bytes,
@@ -1024,8 +1007,8 @@ impl Engine {
             range_guided: self.range_guided.load(Ordering::Relaxed),
             blob_uploads: self.blob_uploads.load(Ordering::Relaxed),
             source_bins: self.source_bins.load(Ordering::Relaxed),
-            units: self.units.lock_ok().len(),
-            pipelines: self.pipelines.len(),
+            units,
+            pipelines,
             gpu: self.gpu.counts(),
             textures: self.gpu.texture_memory(),
         }
@@ -1054,7 +1037,7 @@ impl Engine {
         for (source, at) in skips {
             by_source.entry(source).or_default().insert(at);
         }
-        *self.gpu_skips.lock_ok() = by_source.into_iter().map(|(source, ids)| (source, Arc::new(ids))).collect();
+        *self.gpu_skips.lock() = by_source.into_iter().map(|(source, ids)| (source, Arc::new(ids))).collect();
     }
 
     #[cfg(feature = "test-util")]
@@ -1535,7 +1518,7 @@ impl Engine {
     }
 
     fn encoder(&self, format: wgpu::TextureFormat) -> Arc<Encoder> {
-        if let Some(e) = self.encoders.lock_ok().get(&format) {
+        if let Some(e) = self.encoders.lock().get(&format) {
             return e.clone();
         }
         let d = &self.gpu.device;
@@ -1591,7 +1574,7 @@ impl Engine {
             cache: None,
         });
         let e = Arc::new((pipeline, [g0, g1]));
-        self.encoders.lock_ok().insert(format, e.clone());
+        self.encoders.lock().insert(format, e.clone());
         e
     }
 
@@ -1886,7 +1869,7 @@ mod tests {
             Primaries::REC709,
             SourcePixels::Rgb(vec![[0.1, 0.1, 0.1, 1.0]; (size.w * size.h) as usize]),
         );
-        let mut rec = eng.add_source(src_img).unwrap();
+        let (_source, mut rec) = eng.add_source(src_img).unwrap();
         let inst = rec.instance(&def);
         let inst_id = inst.id;
         rec.stack.push(StackEntry::Tool(inst));

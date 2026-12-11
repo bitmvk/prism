@@ -1,7 +1,7 @@
 mod common;
 use prism_core::param_path;
 use common::*;
-use prism_core::edit::{EditRecord, SourceId};
+use prism_core::edit::SourceId;
 use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::tool::{BlobData, ToolDef};
 use prism_core::{Engine, ParamValue, Primaries, Size};
@@ -18,7 +18,7 @@ fn inside(x: u32, y: u32) -> bool {
     (x - 320.0).powi(2) + (y - 240.0).powi(2) < 120.0f32.powi(2)
 }
 
-fn setup(name: &str) -> (Engine, EditRecord, prism_core::edit::InstanceId) {
+fn setup(name: &str) -> (Engine, Photo, prism_core::edit::InstanceId) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/subject-vignette");
     let mut def = ToolDef::from_dir(&dir).unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
@@ -33,15 +33,16 @@ fn setup(name: &str) -> (Engine, EditRecord, prism_core::edit::InstanceId) {
             [v, v, v, 1.0]
         })
         .collect();
-    let mut rec = eng
-        .add_source(SourceImage::new(
+    let mut rec = add_photo(
+        &eng,
+        SourceImage::new(
             SourceId(name.into()),
             prism_core::util::hash_bytes(name.as_bytes()),
             Size::new(W, H),
             Primaries::REC709,
             SourcePixels::Rgb(data),
-        ))
-        .unwrap();
+        )
+    );
     let id = push(&eng, &mut rec, ID, |p| {
         p.set("amount", 100.0f32);
         p.set("size", 100.0f32);

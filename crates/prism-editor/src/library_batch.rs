@@ -13,12 +13,11 @@ use prism_core::RenderScale;
 use prism_core::io::EditStore;
 use prism_core::params::BlobBinding;
 use rune::FileHandle;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) eng: Arc<Engine>,
-    pub(crate) lock: Arc<Mutex<()>>,
     pub(crate) raw_tools: Vec<&'static str>,
     pub(crate) platform: Option<Arc<dyn crate::media::Media>>,
 }
@@ -115,6 +114,7 @@ pub(crate) enum Done {
 }
 
 struct Open {
+    _kept_open: prism_core::Source,
     key: SourceId,
     rec: EditRecord,
     source_exif: Option<Vec<u8>>,
@@ -130,11 +130,11 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
         return Err("the file is empty".into());
     }
     let key = content_key(&bytes);
-    ctx.eng.clear_sources();
     let platform = ctx.platform.as_deref();
     let source_exif = crate::exif::extract(&bytes);
-    let (_, rec) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform)?;
+    let (_, source, rec) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform)?;
     Ok(Open {
+        _kept_open: source,
         key,
         rec,
         source_exif,
@@ -147,13 +147,10 @@ fn with_photo<T>(
     store: &dyn EditStore,
     work: impl FnOnce(&Engine, Open) -> Result<T, String>,
 ) -> Result<T, String> {
-    let _held = ctx.lock.lock().unwrap_or_else(|p| p.into_inner());
-    let r = guard(
+    guard(
         || open(ctx, handle, store).and_then(|o| work(&ctx.eng, o)),
         |p| format!("it crashed ({p})"),
-    );
-    ctx.eng.clear_sources();
-    r
+    )
 }
 
 pub(crate) fn export_job(
@@ -222,7 +219,6 @@ pub(crate) fn develop_thumb(
     long_edge: u32,
     free: impl FnOnce() -> bool,
 ) -> Result<Option<Thumb>, String> {
-    let _held = ctx.lock.lock().unwrap_or_else(|p| p.into_inner());
     if !free() {
         return Ok(None);
     }
@@ -230,7 +226,6 @@ pub(crate) fn develop_thumb(
         || open(ctx, handle, store).and_then(|o| render_thumb(&ctx.eng, &o.rec, long_edge)),
         |p| format!("it crashed ({p})"),
     );
-    ctx.eng.clear_sources();
     r.map(Some)
 }
 
