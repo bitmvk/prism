@@ -11,6 +11,7 @@ use std::sync::Arc;
 #[macro_use]
 mod option_enum;
 pub mod ai_mask;
+pub mod catalogue;
 #[cfg(test)]
 mod conformance;
 pub mod installed;
@@ -21,139 +22,6 @@ mod reference;
 pub mod sources;
 pub mod vignette_correction;
 pub use prism_luau as luau;
-
-const SHARED_WGSL: &[(&str, &[u8])] = &[
-    (
-        "shared/exposure.wgsl",
-        include_bytes!("../tools/shared/exposure.wgsl"),
-    ),
-    (
-        "shared/white_balance.wgsl",
-        include_bytes!("../tools/shared/white_balance.wgsl"),
-    ),
-    (
-        "shared/tone.wgsl",
-        include_bytes!("../tools/shared/tone.wgsl"),
-    ),
-    (
-        "shared/levels.wgsl",
-        include_bytes!("../tools/shared/levels.wgsl"),
-    ),
-    (
-        "shared/presence.wgsl",
-        include_bytes!("../tools/shared/presence.wgsl"),
-    ),
-    (
-        "shared/clarity.wgsl",
-        include_bytes!("../tools/shared/clarity.wgsl"),
-    ),
-];
-
-macro_rules! package {
-    ($dir:literal, [$($file:literal),* $(,)?]) => {{
-        let files: &[(&str, &[u8])] = &[$(($file, include_bytes!(concat!("../tools/", $dir, "/", $file)))),*];
-        ToolDef::from_files(&|n| {
-            files
-                .iter()
-                .chain(SHARED_WGSL.iter())
-                .find(|(f, _)| *f == n)
-                .map(|(_, b)| b.to_vec())
-        })
-        .unwrap_or_else(|e| panic!("built-in package {}: {e}", $dir))
-    }};
-}
-
-fn packages() -> Vec<ToolDef> {
-    vec![
-        package!("tone", ["tool.toml", "icon.svg", "shader.wgsl"]),
-        package!(
-            "presence",
-            [
-                "tool.toml",
-                "tool.luau",
-                "icon.svg",
-                "pixel.wgsl",
-                "post.wgsl",
-                "dehaze_common.wgsl",
-                "dehaze_down.wgsl",
-                "dehaze_min_h.wgsl",
-                "dehaze_min_v.wgsl",
-                "dehaze_gf1_h.wgsl",
-                "dehaze_gf1_v.wgsl",
-                "dehaze_gf2_h.wgsl",
-                "dehaze_gf2_v.wgsl",
-                "dehaze_apply.wgsl",
-                "texture_h.wgsl",
-                "texture_v.wgsl",
-                "texture_combine.wgsl",
-                "clarity_down.wgsl",
-                "clarity_blur_h.wgsl",
-                "clarity_blur_v.wgsl",
-                "clarity_combine.wgsl",
-            ]
-        ),
-        package!("white_balance", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
-        package!("tone_curve", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
-        package!("hsl", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("color_grading", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
-        package!("channel_mixer", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("lut", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("gradient_map", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("vignette", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("grain", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!(
-            "sharpen",
-            [
-                "tool.toml",
-                "blur_h.wgsl",
-                "blur_v.wgsl",
-                "combine.wgsl",
-                "icon.svg"
-            ]
-        ),
-        package!("geometry", ["tool.toml", "tool.luau", "inverse.wgsl", "icon.svg"]),
-        package!("mask/linear", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
-        package!("mask/radial", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
-        package!("mask/brush", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg", "eraser.svg"]),
-        package!("mask/luminance", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("mask/color", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!("mask/bitmap", ["tool.toml", "shader.wgsl", "icon.svg"]),
-        package!(
-            "mask/subject",
-            [
-                "tool.toml",
-                "tool.luau",
-                "common.wgsl",
-                "refine.wgsl",
-                "feather_h.wgsl",
-                "feather_v.wgsl",
-                "out.wgsl",
-                "icon.svg"
-            ]
-        ),
-        package!(
-            "mask/feather",
-            [
-                "tool.toml",
-                "tool.luau",
-                "common.wgsl",
-                "down.wgsl",
-                "lo_h.wgsl",
-                "lo_v.wgsl",
-                "blur_h.wgsl",
-                "blur_v.wgsl",
-                "icon.svg"
-            ]
-        ),
-        package!(
-            "raw/highlight_clip",
-            ["tool.toml", "shader.wgsl", "icon.svg"]
-        ),
-        package!("raw/vignette", ["tool.toml", "tool.luau", "shader.wgsl", "icon.svg"]),
-        package!("demosaic/bilinear", ["tool.toml", "main.wgsl", "icon.svg"]),
-        package!("demosaic/mhc", ["tool.toml", "main.wgsl", "icon.svg"]),
-    ]
-}
 
 const PERSP_MAX_DEG: f32 = 22.0;
 const UNKNOWN_LENS_FOCAL_LONG_EDGES: f32 = 1.0;
@@ -780,11 +648,11 @@ pub fn luau_ml(ctx: &Ctx) -> Option<Arc<dyn prism_core::host::Ml>> {
 }
 
 pub fn tools() -> Vec<ToolDef> {
-    packages()
-        .into_iter()
-        .map(|mut d| {
-            attach_hooks(&mut d).expect("the built-in tools' hooks load");
-            d
+    (catalogue::PACKAGES.iter())
+        .map(|package| {
+            let mut def = package.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
+            attach_hooks(&mut def).unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
+            def
         })
         .collect()
 }

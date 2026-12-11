@@ -684,14 +684,17 @@ fn migrate_upgrades_old_params() {
         gesture: true,
     });
     def.params = specs.into();
-    def.callbacks.set_migrate(Arc::new(|from, mut p| {
-        if from < 2
-            && let Some(v) = p.remove(&prism_core::ParamPath::key("amount"))
-        {
-            p.set("strength", v);
-        }
-        Ok(p)
-    }));
+    def.callbacks.set_migrate(prism_core::tool::Migrations {
+        steps_from: [1].into(),
+        run: Arc::new(|from, mut p| {
+            if from < 2
+                && let Some(v) = p.remove(&prism_core::ParamPath::key("amount"))
+            {
+                p.set("strength", v);
+            }
+            Ok(p)
+        }),
+    });
     reg.add_tool(def.clone()).unwrap();
     let eng = prism_core::Engine::new(gpu(), reg);
     let mut rec = pattern_record(&eng, "migrate");

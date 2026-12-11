@@ -27,12 +27,13 @@ fn web() -> HashMap<String, Vec<u8>> {
     let release = |index: &str| format!(r#"[{{"assets":[{{"name":"tools.json","browser_download_url":"{index}"}}]}}]"#);
     web.insert(PRISM_RELEASES.into(), release(PRISM_INDEX).into_bytes());
     web.insert(ANN_RELEASES.into(), release(ANN_INDEX).into_bytes());
+    const RELEASED_AFTER_THIS_APP: &str = "999.0.0";
     let entry = |web: &mut HashMap<String, Vec<u8>>, id: &str, name: &str, rev: u32| {
         let (zip, sha) = pack(&grain_as(id, name));
         let url = format!("https://x.test/{id}.zip");
         let json = format!(
             r#"{{"id":"{id}","rev":{rev},"name":"{name}","zip":"{url}","sha256":"{sha}","bytes":{},
-               "requires":{{"package":4,"luau":null}},"notes":"Finer grain."}}"#,
+               "requires":{{"package":4,"luau":null}},"notes":"Finer grain.","released":"{RELEASED_AFTER_THIS_APP}"}}"#,
             zip.len()
         );
         web.insert(url, zip);

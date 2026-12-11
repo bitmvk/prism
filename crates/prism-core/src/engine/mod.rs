@@ -33,7 +33,7 @@ use crate::gpu::{
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
 use crate::params::{BlobRef, ParamValue, Params};
 use crate::raw::Original;
-use crate::registry::{BITMAP_MASK, Registry};
+use crate::registry::Registry;
 use crate::tool::{
     Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, Hook, HookOutcome, InputKind,
     ProbeValue, Recorded, ToolDef, ToolId, ToolKind, ToolOutput,

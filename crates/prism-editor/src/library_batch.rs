@@ -285,6 +285,10 @@ mod tests {
     fn pasting_edits_made_with_tool_v1_brings_them_in_at_the_installed_v2() {
         let mut v2 = crate::tests::test_tool("grade", vec![]);
         v2.version = 2;
+        v2.callbacks.set_migrate(prism_core::tool::Migrations {
+            steps_from: [1].into(),
+            run: std::sync::Arc::new(|_, p| Ok(p)),
+        });
         let mut registry = Registry::new(prism_core::DeviceLimits::DESKTOP);
         registry.add_tool(v2).unwrap();
         let mut from = record();

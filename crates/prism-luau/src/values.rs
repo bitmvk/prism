@@ -541,6 +541,10 @@ impl Migrations {
         self.0.is_empty()
     }
 
+    pub(crate) fn steps_from(&self) -> std::collections::BTreeSet<u32> {
+        self.0.keys().copied().collect()
+    }
+
     pub(crate) fn run(&self, lua: &Lua, from: u32, tree: &Table) -> mlua::Result<()> {
         for (version, step) in self.0.range(from..) {
             let view = deep_copy(lua, &Value::Table(tree.clone()), 0).map_err(mlua::Error::runtime)?;

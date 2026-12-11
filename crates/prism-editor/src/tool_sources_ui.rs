@@ -244,12 +244,12 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
     let t = tok::theme(true);
     let st = ts::status(s, src, e);
     let key = |what: &str| format!("settings-tool-{what}-{}", e.id);
-    let mut detail = vec![match (st.have, &st.package) {
-        (Some(h), Some(_)) => format!("Installed rev {h}"),
-        (Some(h), None) => format!("Built in, rev {h}"),
-        (None, _) => "Not installed".to_string(),
+    let mut detail = vec![match st.have {
+        ts::Have::Installed(rev) => format!("Installed rev {rev}"),
+        ts::Have::BuiltIn => "Built in".to_string(),
+        ts::Have::Nothing => "Not installed".to_string(),
     }];
-    if st.have != Some(e.rev) {
+    if st.update || st.have == ts::Have::Nothing {
         detail.push(format!("rev {} available · {}", e.rev, size(e.bytes)));
     }
     let mut info = col()
@@ -286,8 +286,8 @@ fn tool_row(s: &State, src: &Source, e: &Entry) -> El {
     let mut buttons: Vec<El> = Vec::new();
     if s.sources.installing.contains(&e.id) {
         buttons.push(row_button(key("busy"), "Installing…", None).disabled(true));
-    } else if st.unfit.is_none() && (st.update || st.have.is_none()) {
-        let label = if st.have.is_some() { "Update" } else { "Install" };
+    } else if st.unfit.is_none() && (st.update || st.have == ts::Have::Nothing) {
+        let label = if st.have == ts::Have::Nothing { "Install" } else { "Update" };
         let (a, i) = (address.clone(), id.clone());
         buttons.push(
             row_button(key(&label.to_lowercase()), label, Some(Tone::Plain))

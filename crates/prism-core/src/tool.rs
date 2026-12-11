@@ -612,6 +612,12 @@ pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) -> HookResult<()>
 pub type LensWarpFn = Arc<dyn Fn(&Params) -> HookResult<LensWarpParts> + Send + Sync>;
 pub type IdentityFn = Arc<dyn Fn(&Params) -> HookResult<bool> + Send + Sync>;
 pub type MigrateFn = Arc<dyn Fn(u32, Params) -> HookResult<Params> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Migrations {
+    pub steps_from: std::collections::BTreeSet<u32>,
+    pub run: MigrateFn,
+}
 pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> HookResult<ParamWrites> + Send + Sync>;
 pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> HookResult<Option<String>> + Send + Sync>;
 pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> HookResult<Picked> + Send + Sync>;
@@ -763,7 +769,7 @@ pub struct Callbacks {
     handles: Option<HandlesFn>,
     drag: Option<DragFn>,
     stroke: Option<StrokeFn>,
-    migrate: Option<MigrateFn>,
+    migrate: Option<Migrations>,
     bake: Option<BakeFn>,
     bake_size: Option<BakeSizeFn>,
     on_change: Option<OnChangeFn>,
@@ -825,8 +831,12 @@ impl Callbacks {
         self.stroke = Some(f);
     }
 
-    pub fn set_migrate(&mut self, f: MigrateFn) {
-        self.migrate = Some(f);
+    pub fn set_migrate(&mut self, migrations: Migrations) {
+        self.migrate = Some(migrations);
+    }
+
+    pub fn migration_steps_from(&self) -> std::collections::BTreeSet<u32> {
+        self.migrate.as_ref().map(|m| m.steps_from.clone()).unwrap_or_default()
     }
 
     pub fn set_bake(&mut self, f: BakeFn) {
@@ -890,7 +900,7 @@ impl Callbacks {
     }
 
     pub fn migrate(&self, from: u32, p: Params) -> HookOutcome<Params> {
-        HookOutcome::of(Hook::Migrate, &self.migrate, |f| f(from, p))
+        HookOutcome::of(Hook::Migrate, &self.migrate.as_ref().map(|m| m.run.clone()), |f| f(from, p))
     }
 
     pub fn bake(&self) -> Option<&BakeFn> {

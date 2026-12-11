@@ -82,11 +82,7 @@ impl Engine {
         if index_holding_mask(&rec.stack, stack).is_none() {
             return Err(EngineError::UnknownInstance(stack));
         }
-        let def = self
-            .registry
-            .tool(&crate::tool::ToolId::new(BITMAP_MASK))
-            .ok_or_else(|| EngineError::UnknownTool(crate::tool::ToolId::new(BITMAP_MASK)))?
-            .clone();
+        let def = self.registry.bitmap_mask().clone();
         let full = crate::render::Render::final_render(RenderRequest::full(RenderScale::SOURCE));
         let ((size, data), _) = self.render(rec, &full, crate::render::CoverageInItsFrame(stack))?;
         rec.edit(|rec| {

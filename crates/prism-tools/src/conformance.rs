@@ -1352,7 +1352,7 @@ fn timings() {
 }
 
 #[test]
-fn bitmap_mask_package_equals_the_former_core_definition_so_saved_masks_load() {
+fn the_core_bitmap_mask_equals_its_former_definition_so_saved_masks_load() {
     use prism_core::params::{ParamKind, ParamSpec};
     use prism_core::tool::*;
     let old = ToolDef {
@@ -1382,7 +1382,7 @@ fn bitmap_mask_package_equals_the_former_core_definition_so_saved_masks_load() {
         },
         callbacks: Callbacks::default(),
     };
-    let mut new = tool(prism_core::registry::BITMAP_MASK);
+    let mut new = prism_core::Registry::new(prism_core::DeviceLimits::MOBILE).bitmap_mask().clone();
     if let ToolKind::Pixel { wgsl, .. } = &mut new.kind {
         *wgsl = wgsl.strip_prefix("// #line 1 \"shader.wgsl\"\n").expect("the package loader prepends a #line mark for shader errors").into();
     }

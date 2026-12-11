@@ -175,3 +175,44 @@ fn registration_refuses_a_pixel_shader_the_passes_cannot_be_related_to() {
     let reaching = refused("when = [\"radius\"]\nfallback = \"input\"\n", "reach = { render_px = 1 }\n");
     assert!(reaching.contains("can have no `reach`"), "{reaching}");
 }
+
+const PIXEL: &str = "type = \"pixel\"\nwgsl = \"shader.wgsl\"\n";
+const PASS_THROUGH: &str = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return 1.0; }";
+
+fn with_steps(version: u32, steps_from: &[u32]) -> ToolDef {
+    let mut def = package(PIXEL, "", &[("shader.wgsl", PASS_THROUGH)]);
+    def.version = version;
+    if !steps_from.is_empty() {
+        def.callbacks.set_migrate(prism_core::tool::Migrations {
+            steps_from: steps_from.iter().copied().collect(),
+            run: std::sync::Arc::new(|_, p| Ok(p)),
+        });
+    }
+    def
+}
+
+#[test]
+fn a_version_above_one_needs_a_migration_step_from_each_earlier_version() {
+    Registry::new(DeviceLimits::MOBILE).add_tool(with_steps(1, &[])).unwrap();
+    Registry::new(DeviceLimits::MOBILE).add_tool(with_steps(3, &[1, 2])).unwrap();
+    let msg = refusal(with_steps(3, &[2]));
+    assert!(msg.contains("none starts from 1"), "{msg}");
+    let msg = refusal(with_steps(2, &[]));
+    assert!(msg.contains("none starts from 1"), "{msg}");
+    let msg = refusal(with_steps(2, &[1, 2]));
+    assert!(msg.contains("step from version 2"), "{msg}");
+    let msg = refusal(with_steps(0, &[]));
+    assert!(msg.contains("starts at 1"), "{msg}");
+}
+
+#[test]
+fn every_registry_holds_the_core_bitmap_mask_and_no_package_takes_a_core_id() {
+    let reg = Registry::new(DeviceLimits::MOBILE);
+    assert_eq!(reg.bitmap_mask().id.0, prism_core::registry::BITMAP_MASK);
+    let mut impostor = package(PIXEL, "", &[("shader.wgsl", PASS_THROUGH)]);
+    impostor.id = prism_core::ToolId::new(prism_core::registry::BITMAP_MASK);
+    let msg = refusal(impostor.clone());
+    assert!(msg.contains("belong to the tools the app defines itself"), "{msg}");
+    let mut reg = reg;
+    assert!(reg.replace_tool(impostor).is_err());
+}

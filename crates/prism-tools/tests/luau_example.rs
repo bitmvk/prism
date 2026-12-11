@@ -30,6 +30,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
             app: None,
         },
         notes: None,
+        released: None,
     };
     assert!(entry.runs_here());
     verify(&entry, &zip).unwrap();

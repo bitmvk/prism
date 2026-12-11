@@ -308,6 +308,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
     if !vm.migrations.is_empty() {
         has.push(Hook::Migrate);
     }
+    let migration_steps_from = vm.migrations.steps_from();
     let s = Arc::new(Script {
         name: def.name.clone(),
         specs: Arc::new(def.params.clone()),
@@ -405,13 +406,16 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     v => conv(Err(format!("identity: expected a boolean, got {}", values::type_of(&v)))),
                 })
             })),
-            Hook::Migrate => cb.set_migrate(Arc::new(move |from, p| {
-                s.with_vm(hook, MIGRATE_STEPS, |a, _, migrations| {
-                    let tree = params_to_lua(a.lua, a.specs, &p)?;
-                    migrations.run(a.lua, from, &tree)?;
-                    conv(values::migrated_params_from_lua(a.specs, &tree, &p))
-                })
-            })),
+            Hook::Migrate => cb.set_migrate(prism_core::tool::Migrations {
+                steps_from: migration_steps_from.clone(),
+                run: Arc::new(move |from, p| {
+                    s.with_vm(hook, MIGRATE_STEPS, |a, _, migrations| {
+                        let tree = params_to_lua(a.lua, a.specs, &p)?;
+                        migrations.run(a.lua, from, &tree)?;
+                        conv(values::migrated_params_from_lua(a.specs, &tree, &p))
+                    })
+                }),
+            }),
             Hook::Probe => {
                 let needed: Option<prism_core::tool::ProbeNeededFn> = has.contains(&Hook::ProbeNeeded).then(|| {
                     let s = s.clone();

@@ -2,7 +2,7 @@ use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind};
 use prism_core::{DeviceLimits, Engine, Registry};
 use prism_tools::installed::{self, Package, Store};
-use prism_tools::sources::{Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, Unfit};
+use prism_tools::sources::{Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, Unfit, released_after_this_app};
 use rune::{Latest, TextEdit, Waker};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -201,7 +201,7 @@ impl ToolSet {
             .unwrap_or_default();
         let defs = (packages.into_iter())
             .filter_map(|(p, def)| match def {
-                Ok(d) => Some((d, p.rev)),
+                Ok(d) => Some((d, p.released)),
                 Err(e) => {
                     eprintln!("prism: tool package `{}` doesn't load: {e}", p.id);
                     None
@@ -228,10 +228,17 @@ pub(crate) fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Have {
+    Nothing,
+    BuiltIn,
+    Installed(u32),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Status {
     pub(crate) package: Option<Package>,
-    pub(crate) have: Option<u32>,
+    pub(crate) have: Have,
     pub(crate) unfit: Option<Unfit>,
     pub(crate) update: bool,
     pub(crate) can_revert: bool,
@@ -240,12 +247,20 @@ pub(crate) struct Status {
 pub(crate) fn status(s: &State, source: &Source, e: &Entry) -> Status {
     let ns = source.namespace().unwrap_or_default();
     let package = (s.sources.store.as_ref()).and_then(|st| st.get(ns, &e.id));
-    let builtin = ns == BUILTIN_NAMESPACE && installed::builtin_rev(&e.id) > 0;
-    let have = (package.as_ref().map(|p| p.rev))
-        .or_else(|| builtin.then(|| installed::builtin_rev(&e.id)));
+    let builtin = ns == BUILTIN_NAMESPACE && installed::is_builtin(&e.id);
+    let have = match (&package, builtin) {
+        (Some(p), _) => Have::Installed(p.rev),
+        (None, true) => Have::BuiltIn,
+        (None, false) => Have::Nothing,
+    };
     let unfit = e.unfit();
+    let newer = match have {
+        Have::Installed(rev) => e.rev > rev,
+        Have::BuiltIn => e.released.as_deref().is_some_and(released_after_this_app),
+        Have::Nothing => false,
+    };
     Status {
-        update: unfit.is_none() && have.is_some_and(|h| e.rev > h),
+        update: unfit.is_none() && newer,
         can_revert: package
             .as_ref()
             .is_some_and(|p| p.previous.is_some() || builtin),

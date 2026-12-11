@@ -53,6 +53,57 @@ pub struct Registry {
 }
 
 pub const BITMAP_MASK: &str = "core.bitmap_mask";
+const CORE_TOOL_ID_PREFIX: &str = "core.";
+
+fn bitmap_mask() -> Arc<ToolDef> {
+    static DEF: std::sync::OnceLock<Arc<ToolDef>> = std::sync::OnceLock::new();
+    DEF.get_or_init(|| {
+        let def = ToolDef::from_files(&|name| {
+            Some(match name {
+                "tool.toml" => include_bytes!("../tools/bitmap_mask/tool.toml").to_vec(),
+                "shader.wgsl" => include_bytes!("../tools/bitmap_mask/shader.wgsl").to_vec(),
+                "icon.svg" => include_bytes!("../tools/bitmap_mask/icon.svg").to_vec(),
+                _ => return None,
+            })
+        })
+        .expect("the core bitmap mask loads");
+        assert_eq!(def.id.0, BITMAP_MASK, "the core bitmap mask's manifest names it");
+        Registry::empty(DeviceLimits::MOBILE).check(&def).expect("the core bitmap mask registers");
+        Arc::new(def)
+    })
+    .clone()
+}
+
+fn check_migration_steps(def: &ToolDef) -> Result<(), String> {
+    if def.version == 0 {
+        return Err("`version` starts at 1".into());
+    }
+    let declared = def.callbacks.migration_steps_from();
+    let wanted: std::collections::BTreeSet<u32> = (1..def.version).collect();
+    if let Some(missing) = wanted.difference(&declared).next() {
+        return Err(format!(
+            "`version = {}` needs a `migrate` step from every earlier version; none starts from {missing}",
+            def.version
+        ));
+    }
+    if let Some(extra) = declared.difference(&wanted).next() {
+        return Err(format!(
+            "`migrate` has a step from version {extra}, which is not earlier than `version = {}`",
+            def.version
+        ));
+    }
+    Ok(())
+}
+
+fn refuse_core_id(def: &ToolDef) -> Result<(), RegisterError> {
+    match def.id.0.starts_with(CORE_TOOL_ID_PREFIX) {
+        true => Err(RegisterError::Invalid {
+            tool: def.id.clone(),
+            msg: format!("ids starting `{CORE_TOOL_ID_PREFIX}` belong to the tools the app defines itself"),
+        }),
+        false => Ok(()),
+    }
+}
 
 impl Registry {
     pub fn upgrade(&self, rec: &mut crate::edit::EditRecord) {
@@ -81,6 +132,13 @@ impl Registry {
     }
 
     pub fn new(limits: DeviceLimits) -> Self {
+        let mut reg = Self::empty(limits);
+        let mask = bitmap_mask();
+        reg.tools.insert(mask.id.clone(), mask);
+        reg
+    }
+
+    fn empty(limits: DeviceLimits) -> Self {
         Self {
             tools: BTreeMap::new(),
             limits,
@@ -106,6 +164,10 @@ impl Registry {
         self.tools.get(id).map(|a| a.as_ref())
     }
 
+    pub fn bitmap_mask(&self) -> &ToolDef {
+        self.tool(&ToolId::new(BITMAP_MASK)).expect("every registry holds the core bitmap mask")
+    }
+
     pub fn tool_arc(&self, id: &ToolId) -> Option<Arc<ToolDef>> {
         self.tools.get(id).cloned()
     }
@@ -115,6 +177,7 @@ impl Registry {
     }
 
     pub fn add_tool(&mut self, def: ToolDef) -> Result<(), RegisterError> {
+        refuse_core_id(&def)?;
         if self.tools.contains_key(&def.id) {
             return Err(RegisterError::Duplicate(def.id));
         }
@@ -124,6 +187,7 @@ impl Registry {
     }
 
     pub fn replace_tool(&mut self, def: ToolDef) -> Result<(), RegisterError> {
+        refuse_core_id(&def)?;
         self.check(&def)?;
         self.tools.insert(def.id.clone(), Arc::new(def));
         Ok(())
@@ -136,6 +200,7 @@ impl Registry {
         };
         check_schema(def).map_err(invalid)?;
         check_kind(def).map_err(invalid)?;
+        check_migration_steps(def).map_err(invalid)?;
         let units = self.build_units(def).map_err(|e| match blob_named_directly(def, &e) {
             Some(why) => invalid(why),
             None => e,

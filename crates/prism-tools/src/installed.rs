@@ -1,4 +1,4 @@
-use crate::sources::{Entry, Unfit};
+use crate::sources::{Entry, Unfit, released_after_this_app};
 use prism_core::package::PackageError;
 use prism_core::registry::{DeviceLimits, Registry};
 use prism_core::tool::{ToolDef, ToolId};
@@ -10,13 +10,20 @@ use std::path::{Path, PathBuf};
 pub const MAX_UNPACKED_BYTES: u64 = 4 << 20;
 
 const CURRENT_REV_FILE: &str = "current";
+const RELEASED_FILE: &str = ".released";
 
-const BUILTIN_REVS: &str = include_str!("../tools/revs.json");
+pub fn is_builtin(id: &str) -> bool {
+    static IDS: std::sync::OnceLock<std::collections::BTreeSet<String>> = std::sync::OnceLock::new();
+    IDS.get_or_init(|| {
+        (crate::catalogue::PACKAGES.iter())
+            .map(|p| p.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", p.dir)).id.0)
+            .collect()
+    })
+    .contains(id)
+}
 
-pub fn builtin_rev(id: &str) -> u32 {
-    static REVS: std::sync::OnceLock<BTreeMap<String, u32>> = std::sync::OnceLock::new();
-    let revs = REVS.get_or_init(|| serde_json::from_str(BUILTIN_REVS).unwrap_or_default());
-    revs.get(id).copied().unwrap_or(0)
+fn supersedes_builtin(version: u32, builtin_version: u32, released: Option<&str>) -> bool {
+    version > builtin_version || (version == builtin_version && released.is_some_and(released_after_this_app))
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -156,6 +163,7 @@ pub struct Package {
     pub id: String,
     pub rev: u32,
     pub previous: Option<u32>,
+    pub released: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -191,11 +199,13 @@ impl Store {
         let rev = read_rev(&dir.join(CURRENT_REV_FILE))?;
         dir.join(rev.to_string()).is_dir().then_some(())?;
         let previous = revs(&dir).into_iter().filter(|r| *r < rev).max();
+        let released = std::fs::read_to_string(dir.join(rev.to_string()).join(RELEASED_FILE)).ok();
         Some(Package {
             namespace: namespace.to_string(),
             id: id.to_string(),
             rev,
             previous,
+            released: released.map(|r| r.trim().to_string()),
         })
     }
 
@@ -216,6 +226,9 @@ impl Store {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::write(path, bytes)?;
+        }
+        if let Some(released) = &entry.released {
+            std::fs::write(tmp.join(RELEASED_FILE), released)?;
         }
         let target = dir.join(entry.rev.to_string());
         let _ = std::fs::remove_dir_all(&target);
@@ -301,16 +314,16 @@ fn write_rev_atomically(dir: &Path, rev: u32) -> Result<(), InstallError> {
 
 pub fn registry(
     limits: DeviceLimits,
-    installed: Vec<(ToolDef, u32)>,
+    installed: Vec<(ToolDef, Option<String>)>,
 ) -> (Registry, Vec<(ToolId, String)>) {
     let mut reg = Registry::new(limits);
     reg.install(&crate::Builtins)
         .expect("the built-in tools register");
     let mut errors = Vec::new();
-    for (def, rev) in installed {
+    for (def, released) in installed {
         let id = def.id.clone();
         let result = match reg.tool(&id).map(|d| d.version) {
-            Some(v) if (def.version, rev) <= (v, builtin_rev(&id.0)) => continue,
+            Some(v) if !supersedes_builtin(def.version, v, released.as_deref()) => continue,
             Some(_) => reg.replace_tool(def),
             None => reg.add_tool(def),
         };
@@ -342,26 +355,14 @@ mod tests {
     use crate::sources::PACKAGE_VERSION;
 
     #[test]
-    fn revs_cover_every_published_builtin() {
-        let revs: BTreeMap<String, u32> = serde_json::from_str(BUILTIN_REVS).unwrap();
-        let unpublished_internal = |id: &str| id.starts_with("core.");
-        let mut ids: Vec<String> = (crate::tools().into_iter().map(|t| t.id.0))
-            .filter(|id| !unpublished_internal(id))
-            .collect();
-        ids.sort();
-        assert_eq!(revs.keys().cloned().collect::<Vec<_>>(), ids);
-        assert!(revs.values().all(|&r| r >= 1));
-    }
-
-    #[test]
-    #[ignore = "needs PRISM_TOOLS_DIST=dist/tools/<version> from a scripts/package-tools.sh dry run"]
-    fn packaged_zips_verify() {
-        let dir = PathBuf::from(std::env::var("PRISM_TOOLS_DIST").unwrap());
-        let index = crate::sources::Index::parse(&std::fs::read(dir.join("tools.json")).unwrap()).unwrap();
-        assert!(!index.tools.is_empty());
-        for e in &index.tools {
-            let zip = std::fs::read(dir.join(format!("{}.zip", e.id))).unwrap();
-            verify(e, &zip).unwrap_or_else(|err| panic!("{}: {err}", e.id));
+    fn every_catalogue_package_installs_as_published() {
+        for package in crate::catalogue::PACKAGES {
+            let packed = package.packed().unwrap();
+            let mut e = entry(&packed.def.id.0, 1, &packed.zip, &packed.sha256);
+            e.requires.luau = packed.def.luau.as_ref().map(|l| l.api);
+            let files = verify(&e, &packed.zip).unwrap_or_else(|err| panic!("{}: {err}", package.dir));
+            assert_eq!(files, package.files(), "{}: the zip holds exactly the catalogued files", package.dir);
+            assert_eq!(pack(&files).1, packed.sha256, "{}: packing is reproducible", package.dir);
         }
     }
 
@@ -391,6 +392,7 @@ mod tests {
                 app: None,
             },
             notes: None,
+            released: None,
         }
     }
 
@@ -601,6 +603,19 @@ mod tests {
     }
 
     #[test]
+    fn an_installed_package_remembers_the_release_that_shipped_it() {
+        let dir = temp("released");
+        let store = Store::new(&dir);
+        let (zip, mut e) = packed(&grain("Grain", 1), 1);
+        e.released = Some("0.10.200".into());
+        store.install("builtin", &e, &zip).unwrap();
+        assert_eq!(store.get("builtin", "builtin.grain").unwrap().released.as_deref(), Some("0.10.200"));
+        let loaded = store.load(&|_| true);
+        assert!(loaded[0].1.is_ok(), "the remembered release is not part of the package: {:?}", loaded[0].1.as_ref().err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn install_keeps_the_previous_rev_for_revert() {
         let dir = temp("revert");
         let store = Store::new(&dir);
@@ -628,41 +643,37 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_builtin_replaces_the_compiled_in_one_and_keeps_its_callbacks() {
-        let v2 = grain("Grain v2", 2);
-        let def = ToolDef::from_files(&|n| v2.get(n).cloned()).unwrap();
-        let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(def, 1)]);
+    fn an_installed_builtin_replaces_the_compiled_in_one_only_when_released_after_this_app() {
+        let named = |name: &str| {
+            let files = grain(name, 1);
+            ToolDef::from_files(&|n| files.get(n).cloned()).unwrap()
+        };
+        let loaded = |released: Option<&str>| {
+            let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(named("Grain r"), released.map(str::to_string))]);
+            assert!(errors.is_empty(), "{errors:?}");
+            reg.tool(&ToolId::new("builtin.grain")).unwrap().name.clone()
+        };
+        assert_eq!(loaded(Some("999.0.0")), "Grain r");
+        for older_or_same in [Some(crate::sources::APP_VERSION), Some("0.0.1"), Some("not a version"), None] {
+            assert_eq!(loaded(older_or_same), "Grain", "{older_or_same:?}");
+        }
+
+        let mut v2 = grain("Grain v2", 2);
+        let toml = String::from_utf8(v2["tool.toml"].clone()).unwrap() + "\n[luau]\napi = 1\n";
+        v2.insert("tool.toml".into(), toml.into_bytes());
+        v2.insert("tool.luau".into(), b"return { migrate = { [1] = function(p) return {} end } }".to_vec());
+        let mut def = ToolDef::from_files(&|n| v2.get(n).cloned()).unwrap();
+        crate::attach_hooks(&mut def).unwrap();
+        let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(def, None)]);
         assert!(errors.is_empty(), "{errors:?}");
         let g = reg.tool(&ToolId::new("builtin.grain")).unwrap();
-        assert_eq!((g.name.as_str(), g.version), ("Grain v2", 2));
+        assert_eq!((g.name.as_str(), g.version), ("Grain v2", 2), "a newer schema version replaces it whenever released");
 
-        let rev = builtin_rev("builtin.grain");
-        assert!(rev >= 1);
-        let v1 = grain("Grain r", 1);
-        let same = || ToolDef::from_files(&|n| v1.get(n).cloned()).unwrap();
-        let (reg, _) = registry(DeviceLimits::MOBILE, vec![(same(), rev)]);
-        assert_eq!(reg.tool(&ToolId::new("builtin.grain")).unwrap().name, "Grain");
-        let (reg, _) = registry(DeviceLimits::MOBILE, vec![(same(), rev + 1)]);
-        assert_eq!(reg.tool(&ToolId::new("builtin.grain")).unwrap().name, "Grain r");
-
-        let v0 = grain("Grain v0", 0);
-        let old = ToolDef::from_files(&|n| v0.get(n).cloned()).unwrap();
-        let (reg, _) = registry(DeviceLimits::MOBILE, vec![(old, 99)]);
-        assert_eq!(reg.tool(&ToolId::new("builtin.grain")).unwrap().name, "Grain");
-
-        let files = |n: &str| -> Option<Vec<u8>> {
-            Some(match n {
-                "tool.toml" => include_bytes!("../tools/geometry/tool.toml").to_vec(),
-                "tool.luau" => include_bytes!("../tools/geometry/tool.luau").to_vec(),
-                "icon.svg" => include_bytes!("../tools/geometry/icon.svg").to_vec(),
-                "inverse.wgsl" => include_bytes!("../tools/geometry/inverse.wgsl").to_vec(),
-                _ => return None,
-            })
-        };
-        let mut geo = ToolDef::from_files(&files).unwrap();
+        let geometry = crate::catalogue::PACKAGES.iter().find(|p| p.dir == "geometry").unwrap();
+        let mut geo = geometry.def().unwrap();
         assert!(!geo.callbacks.defines(prism_core::tool::Hook::Inverse));
         crate::attach_hooks(&mut geo).unwrap();
-        let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(geo, 99)]);
+        let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(geo, Some("999.0.0".into()))]);
         assert!(errors.is_empty(), "{errors:?}");
         let g = reg.tool(&ToolId::new("builtin.geometry")).unwrap();
         assert!(g.callbacks.defines(prism_core::tool::Hook::Inverse) && g.callbacks.defines(prism_core::tool::Hook::Drag));

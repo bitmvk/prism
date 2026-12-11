@@ -165,6 +165,8 @@ pub struct Entry {
     pub requires: Requires,
     #[serde(default)]
     pub notes: Option<String>,
+    #[serde(default)]
+    pub released: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -254,6 +256,10 @@ pub fn is_namespace(s: &str) -> bool {
 
 fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn released_after_this_app(release: &str) -> bool {
+    version_at_least(release, APP_VERSION) && !version_at_least(APP_VERSION, release)
 }
 
 pub fn version_at_least(have: &str, want: &str) -> bool {
