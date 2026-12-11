@@ -340,9 +340,9 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
 
 #[test]
 fn the_layer_types_come_from_the_manifests() {
-    let luma = prism_tools::tools().into_iter().find(|d| d.id.0 == "builtin.mask.luminance").unwrap();
+    let luma = prism_tools::builtin("builtin.mask.luminance").def();
     let copy = |id: &str, name: &str| {
-        let mut d = luma.clone();
+        let mut d = (**luma).clone();
         d.id = ToolId::new(id);
         d.name = name.into();
         d

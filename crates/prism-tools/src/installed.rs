@@ -623,8 +623,8 @@ mod tests {
         );
         crate::attach_hooks(&mut manual).unwrap();
         assert_eq!(manual.bake_mode(), Some(BakeMode::Manual));
-        let subject = crate::tools().into_iter().find(|d| d.id.0 == crate::ai_mask::SUBJECT);
-        assert_eq!(subject.unwrap().bake_mode(), Some(BakeMode::Manual), "the AI mask declares a manual bake");
+        let subject = crate::builtin(crate::ai_mask::SUBJECT).def();
+        assert_eq!(subject.bake_mode(), Some(BakeMode::Manual), "the AI mask declares a manual bake");
     }
 
     #[test]

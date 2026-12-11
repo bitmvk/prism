@@ -503,10 +503,7 @@ pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Arc<Engi
 }
 
 pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
-    let mut def = prism_tools::tools()
-        .into_iter()
-        .find(|d| d.id.0 == "builtin.tone")
-        .unwrap();
+    let mut def = prism_tools::builtin_variant("builtin.tone");
     def.id = ToolId::new(id);
     def.kind = ToolKind::Pixel {
         wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),

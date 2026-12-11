@@ -294,12 +294,7 @@ pub fn export_file(eng: &Engine, rec: &EditRecord, path: &std::path::Path, fmt: 
 }
 
 pub fn raw_vignette_status(ctx: &prism_core::tool::Ctx, probe: Option<&prism_core::tool::ProbeValue>) -> Option<String> {
-    static DEF: std::sync::OnceLock<prism_core::ToolDef> = std::sync::OnceLock::new();
-    let def = DEF.get_or_init(|| {
-        (prism_tools::tools().into_iter())
-            .find(|d| d.id.0 == "builtin.raw.vignette")
-            .unwrap()
-    });
+    let def = prism_tools::builtin("builtin.raw.vignette").def();
     def.callbacks.status(&def.default_params(), ctx, probe).defined().unwrap().flatten()
 }
 

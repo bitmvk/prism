@@ -144,7 +144,7 @@ writes = { name = "out", format = "rgba32f" }
 
 #[test]
 fn every_builtin_names_its_category() {
-    for def in prism_tools::tools() {
+    for def in prism_tools::builtins().iter().map(|t| t.def()) {
         assert!(def.category.is_some(), "{} names no category", def.id);
     }
 }

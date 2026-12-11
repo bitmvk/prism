@@ -5,8 +5,7 @@ use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, Phase, ProbeCtx, 
 use std::collections::BTreeMap;
 
 fn tool(id: &str) -> ToolDef {
-    let def = crate::tools().into_iter().find(|t| t.id.0 == id);
-    def.unwrap_or_else(|| panic!("{id} is a built-in"))
+    crate::builtin_variant(id)
 }
 
 

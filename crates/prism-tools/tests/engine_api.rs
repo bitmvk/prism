@@ -151,10 +151,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
 
 #[test]
 fn raw_block_instances_have_a_source_frame_context() {
-    let mut def = prism_tools::tools()
-        .into_iter()
-        .find(|d| d.id.0 == "builtin.raw.highlight_clip")
-        .unwrap();
+    let mut def = prism_tools::builtin_variant("builtin.raw.highlight_clip");
     def.id = prism_core::ToolId::new("test.raw.highlight_clip");
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();

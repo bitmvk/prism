@@ -40,11 +40,10 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
 
 fn every_kind_tool() -> ToolDef {
     let mut def = test_tool("test.every_kind", vec![]);
-    let temperature = prism_tools::tools()
-        .into_iter()
-        .find(|d| d.id.0 == "builtin.white_balance")
-        .and_then(|d| d.params.into_specs().into_iter().find(|p| p.key == "temperature"))
-        .unwrap();
+    let temperature = (prism_tools::builtin("builtin.white_balance").def().params.iter())
+        .find(|p| p.key == "temperature")
+        .unwrap()
+        .clone();
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
         label: key.into(),
@@ -3104,10 +3103,7 @@ fn enum_spec(key: &str, options: &[&str]) -> ParamSpec {
 }
 
 fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
-    let mut def = prism_tools::tools()
-        .into_iter()
-        .find(|d| d.id.0 == prism_tools::BuiltinGeometry::TOOL_ID)
-        .unwrap();
+    let mut def = prism_tools::builtin_variant(prism_tools::BuiltinGeometry::TOOL_ID);
     let mut specs: Vec<ParamSpec> = def.params.iter().cloned().collect();
     let crop = specs.iter_mut().find(|s| s.key == "crop").unwrap();
     let ParamKind::Struct { fields } = &mut crop.kind else {

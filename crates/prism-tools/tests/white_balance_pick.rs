@@ -5,8 +5,7 @@ use prism_core::tool::{Ctx, Picked};
 use prism_core::ToolDef;
 
 fn white_balance() -> ToolDef {
-    let def = prism_tools::tools().into_iter().find(|d| d.id.0 == "builtin.white_balance");
-    def.unwrap()
+    prism_tools::builtin_variant("builtin.white_balance")
 }
 
 fn pick_without_as_shot_white(def: &ToolDef, rgb: [f32; 3], raw: bool) -> Picked {

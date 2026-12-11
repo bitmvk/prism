@@ -1208,7 +1208,7 @@ mod tests {
     #[test]
     fn mode_enums_match_the_manifest() {
         let mode_of = |id: &str| {
-            let def = crate::tools().into_iter().find(|d| d.id.0 == id).unwrap();
+            let def = crate::builtin_variant(id);
             def.params.iter().find(|p| p.key == "mode").unwrap().kind.clone()
         };
         use crate::option_enum::assert_matches_manifest;

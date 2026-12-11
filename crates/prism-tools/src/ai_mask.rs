@@ -614,7 +614,7 @@ mod tests {
 
     #[test]
     fn quality_matches_the_manifest() {
-        let def = crate::tools().into_iter().find(|d| d.id.0 == SUBJECT).unwrap();
+        let def = crate::builtin_variant(SUBJECT);
         let kind = &def.params.iter().find(|p| p.key == "quality").unwrap().kind;
         crate::option_enum::assert_matches_manifest(kind, Quality::ALL, Quality::key, Quality::MANIFEST_DEFAULT, "quality");
     }

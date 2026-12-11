@@ -237,10 +237,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
 }
 
 fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (Engine, Photo, prism_core::InstanceId) {
-    let mut def = prism_tools::tools()
-        .into_iter()
-        .find(|d| d.id.0 == "builtin.raw.vignette")
-        .unwrap();
+    let mut def = prism_tools::builtin_variant("builtin.raw.vignette");
     def.id = ToolId::new(&format!("test.raw.{name}"));
     def.callbacks.set_frame_probe(FrameProbe { needed: None, compute });
     let mut reg = common::registry();
@@ -441,7 +438,7 @@ fn counting_the_real_probe(
     calls: &Arc<std::sync::atomic::AtomicU32>,
     last_reads: &Arc<std::sync::Mutex<Option<prism_core::tool::ParamReads>>>,
 ) -> prism_core::tool::ProbeComputeFn {
-    let vignette = prism_tools::tools().into_iter().find(|d| d.id.0 == "builtin.raw.vignette").unwrap();
+    let vignette = prism_tools::builtin("builtin.raw.vignette").def();
     let real = vignette.callbacks.frame_probe().unwrap().compute.clone();
     let (counted, noted) = (calls.clone(), last_reads.clone());
     Arc::new(move |p, pc| {

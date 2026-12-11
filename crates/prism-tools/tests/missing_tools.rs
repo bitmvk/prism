@@ -81,7 +81,7 @@ fn a_missing_demosaic_is_still_an_error() {
 }
 
 fn registry_with_grain_v2_that_refuses_strong_grain() -> prism_core::registry::Registry {
-    let mut grain = prism_tools::tools().into_iter().find(|t| t.id.0 == "builtin.grain").unwrap();
+    let mut grain = prism_tools::builtin_variant("builtin.grain");
     grain.version = 2;
     grain.luau = Some(prism_core::tool::LuauScript {
         api: 1,

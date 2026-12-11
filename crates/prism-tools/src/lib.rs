@@ -647,26 +647,36 @@ pub fn luau_ml(ctx: &Ctx) -> Option<Arc<dyn prism_core::host::Ml>> {
     ctx.host.ml().cloned()
 }
 
-pub fn tools() -> Vec<ToolDef> {
-    (catalogue::PACKAGES.iter())
-        .map(|package| {
-            let mut def = package.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
-            attach_hooks(&mut def).unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
-            def
-        })
-        .collect()
+fn unregistered(package: &catalogue::Package) -> ToolDef {
+    let mut def = package.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
+    attach_hooks(&mut def).unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir));
+    def
 }
 
 pub fn builtins() -> &'static [ValidatedTool] {
     static BUILTINS: std::sync::OnceLock<Vec<ValidatedTool>> = std::sync::OnceLock::new();
     BUILTINS.get_or_init(|| {
-        (tools().into_iter())
-            .map(|def| {
+        (catalogue::PACKAGES.iter())
+            .map(|package| {
+                let def = unregistered(package);
                 let id = def.id.clone();
                 ValidatedTool::new(def).unwrap_or_else(|e| panic!("built-in tool {id}: {e}"))
             })
             .collect()
     })
+}
+
+pub fn builtin(id: &str) -> &'static ValidatedTool {
+    (builtins().iter())
+        .find(|t| t.def().id.0 == id)
+        .unwrap_or_else(|| panic!("{id} is not a built-in tool"))
+}
+
+pub fn builtin_variant(id: &str) -> ToolDef {
+    let at = (builtins().iter())
+        .position(|t| t.def().id.0 == id)
+        .unwrap_or_else(|| panic!("{id} is not a built-in tool"));
+    unregistered(&catalogue::PACKAGES[at])
 }
 
 pub struct Builtins;
@@ -688,7 +698,7 @@ mod tests {
 
     #[test]
     fn geometry_option_enums_match_the_manifest() {
-        let def = tools().into_iter().find(|d| d.id.0 == "builtin.geometry").unwrap();
+        let def = builtin_variant("builtin.geometry");
         let Some(ParamKind::Struct { fields }) =
             def.params.iter().find(|p| p.key == "crop").map(|p| &p.kind)
         else {
@@ -703,10 +713,7 @@ mod tests {
 
     #[test]
     fn white_balance_ranges_match_the_as_shot_clamp() {
-        let def = tools()
-            .into_iter()
-            .find(|d| d.id.0 == "builtin.white_balance")
-            .unwrap();
+        let def = builtin_variant("builtin.white_balance");
         let range = |key: &str| match def.params.iter().find(|p| p.key == key).map(|p| &p.kind) {
             Some(ParamKind::Float { min, max, .. }) => (f64::from(*min), f64::from(*max)),
             other => panic!("{key}: {other:?}"),
@@ -851,7 +858,7 @@ mod tests {
     }
 
     fn builtin(id: &str) -> ToolDef {
-        tools().into_iter().find(|d| d.id.0 == id).unwrap()
+        builtin_variant(id)
     }
 
     #[test]
