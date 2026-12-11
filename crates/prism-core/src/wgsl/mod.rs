@@ -150,15 +150,37 @@ fn core_struct(name: &str, fields: &[(&str, WTy)]) -> WTy {
     )
 }
 
+block::gpu_block! {
+    pub(crate) struct CoreDataRef as "CoreDataRef" {
+        offset: u32,
+        count: u32,
+        stride: u32,
+    }
+}
+
+impl CoreDataRef {
+    pub(crate) fn read_at(uniform: &[u8], at: usize) -> Self {
+        let offsets = <Self as block::GpuBlock>::offsets();
+        let word = |field: usize| {
+            let from = at + offsets[field];
+            u32::from_le_bytes(std::array::from_fn(|b| uniform[from + b]))
+        };
+        Self {
+            offset: word(0),
+            count: word(1),
+            stride: word(2),
+        }
+    }
+
+    pub(crate) fn write_at(&self, buf: &mut Vec<u8>, at: usize) {
+        use block::GpuBlock;
+        put(buf, at, &self.bytes()[..Self::size()]);
+    }
+}
+
 fn data_ref() -> WTy {
-    core_struct(
-        "CoreDataRef",
-        &[
-            ("offset", WTy::U32),
-            ("count", WTy::U32),
-            ("stride", WTy::U32),
-        ],
-    )
+    use block::GpuBlock;
+    core_struct(CoreDataRef::WGSL_NAME, &CoreDataRef::fields())
 }
 
 fn core_range() -> WTy {
@@ -565,7 +587,12 @@ fn write_value(
             let offset = cx.res.data.len() as u32;
             let count = (dabs.len() / DAB_LEN) as u32;
             cx.res.data.extend(dabs);
-            put_u32s(buf, off, &[offset, count, DAB_LEN as u32]);
+            CoreDataRef {
+                offset,
+                count,
+                stride: DAB_LEN as u32,
+            }
+            .write_at(buf, off);
         }
         (K::List { item, .. }, V::List(items)) => {
             let mut stride_probe = Vec::new();
@@ -856,6 +883,19 @@ pub(crate) fn mangle_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_data_ref_reads_back_what_was_written_beside_other_fields() {
+        const AT: usize = 16;
+        let mut uniform = vec![0xAB; AT];
+        let written = CoreDataRef { offset: 7, count: 3, stride: 12 };
+        written.write_at(&mut uniform, AT);
+        uniform.extend([0xCD; 4]);
+        let read = CoreDataRef::read_at(&uniform, AT);
+        assert_eq!((read.offset, read.count, read.stride), (7, 3, 12));
+        assert!(uniform[..AT].iter().all(|&b| b == 0xAB), "the bytes before the block stay");
+        assert_eq!(uniform.len(), AT + 12 + 4, "the block writes only its own twelve bytes");
+    }
     use crate::params::ParamKind as K;
 
     fn spec(key: &str, kind: ParamKind) -> ParamSpec {

@@ -32,7 +32,7 @@ use crate::internal::{
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::block::{GpuBlock, UniformArray, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
-use crate::wgsl::{DAB_LEN, param_offset};
+use crate::wgsl::{CoreDataRef, DAB_LEN, param_offset};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::Ordering;
@@ -1675,10 +1675,8 @@ impl<'a> Exec<'a> {
         let at = param_offset(&def.params, param).ok_or_else(|| {
             crate::engine::EngineError::Other(format!("`{}` has no param `{param}`", def.id))
         })?;
-        let field = |i: usize| -> usize {
-            u32::from_le_bytes(std::array::from_fn(|b| uniform_bytes[at + 4 * i + b])) as usize
-        };
-        let (first, count) = (field(0), field(1));
+        let whole_stroke = CoreDataRef::read_at(&uniform_bytes, at);
+        let (first, count) = (whole_stroke.offset as usize, whole_stroke.count as usize);
         let data = &self.pass.plan.uniforms.res.data[first..first + count * DAB_LEN];
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
@@ -1718,8 +1716,12 @@ impl<'a> Exec<'a> {
             let r = dab_bounds(chunk, self.pass.scale * self.pass.long_edge).intersect(region);
             if !r.is_empty() {
                 let mut u = uniform_bytes.clone();
-                let part = [(first + done * DAB_LEN) as u32, n as u32];
-                u[at..at + 8].copy_from_slice(bytemuck::cast_slice(&part));
+                let chunk_of_the_stroke = CoreDataRef {
+                    offset: (first + done * DAB_LEN) as u32,
+                    count: n as u32,
+                    ..whole_stroke
+                };
+                chunk_of_the_stroke.write_at(&mut u, at);
                 self.work.reserve(u.len());
                 let (ring, at) = self.work.stage(&u);
                 let mut g1 = Self::g1(&defs, &bufs, &blobs);
