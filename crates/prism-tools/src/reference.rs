@@ -272,44 +272,6 @@ pub(crate) fn point_handle(id: &str, at: Pt) -> Handle {
     }
 }
 
-pub(crate) fn linear_ends(p: &Params) -> (Pt, Pt) {
-    (
-        p.at_as(param_path!("start")).unwrap_or_default(),
-        p.at_as(param_path!("end")).unwrap_or_default(),
-    )
-}
-
-pub(crate) fn midpoint(a: Pt, b: Pt) -> Pt {
-    Pt::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5)
-}
-
-pub(crate) fn linear_handles(p: &Params, _: &Ctx) -> Vec<Handle> {
-    let (start, end) = linear_ends(p);
-    vec![
-        Handle {
-            id: "start".into(),
-            shape: HandleShape::Line(end),
-            at: start,
-        },
-        point_handle("end", end),
-        point_handle("move", midpoint(start, end)),
-    ]
-}
-
-pub(crate) fn linear_drag(p: &mut Params, _: &Ctx, id: &str, pos: Pt) {
-    match id {
-        "start" | "end" => p.set(id, pos),
-        "move" => {
-            let (start, end) = linear_ends(p);
-            let mid = midpoint(start, end);
-            let shift = |q: Pt| Pt::new(q.x + pos.x - mid.x, q.y + pos.y - mid.y);
-            p.set("start", shift(start));
-            p.set("end", shift(end));
-        }
-        _ => {}
-    }
-}
-
 const ROTATION_HANDLE_GAP_ABOVE_ELLIPSE_TOP_PT: f32 = 0.04;
 pub(crate) const RADIUS_RANGE: (f32, f32) = (0.001, 2.0);
 

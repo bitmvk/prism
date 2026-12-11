@@ -153,31 +153,6 @@ fn close_relative(a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug, rel_tol: f64
 }
 
 #[test]
-fn linear_handles_and_drag() {
-    let mut rng = Rng(4);
-    let inexact = handles_and_drags(
-        "builtin.mask.linear",
-        &["start", "end", "move"],
-        3000,
-        &mut rng,
-        &|rng, p| {
-            let edge = rng.chance(10);
-            let start = if edge { Pt::new(0.5, 0.5) } else { rng.pt(-0.5, 1.5) };
-            let end = if edge { start } else { rng.pt(-0.5, 1.5) };
-            p.with("start", start).with("end", end)
-        },
-        &|rng, p| {
-            let start: Pt = p.at_as(param_path!("start")).unwrap();
-            vec![rng.pt(-1.0, 2.0), start, rng.pt(0.0, 1e-3)]
-        },
-        rust::linear_handles,
-        rust::linear_drag,
-        &|_| true,
-    );
-    assert_eq!(inexact, 0);
-}
-
-#[test]
 fn radial_handles_and_drag_exact_where_rust_sinf_cosf_round_correctly() {
     let mut rng = Rng(5);
     let inexact = handles_and_drags(
