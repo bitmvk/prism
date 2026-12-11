@@ -92,7 +92,7 @@ const STROKE_POINT_GAP_PT: f32 = 1.0;
 const FULL_PRESSURE: f32 = 1.0;
 const STROKE_CANCEL_SECS: f64 = 0.3;
 const STROKE_SHOW_SLOP_PT: f32 = 4.0;
-const PIN_CENTROID_LONG_EDGE_PX: f32 = 128.0;
+const PIN_CENTROID_LONG_EDGES_PX: [f32; 2] = [128.0, QUICK_LONG_EDGE];
 
 pub(crate) struct Masks {
     view: Option<View>,
@@ -1205,9 +1205,24 @@ fn mask_request(eng: &Engine, rec: &EditRecord, long_edge: f32, develop: f32, bi
 }
 
 fn coverage_centroid(eng: &Engine, rec: &EditRecord, mask: InstanceId, binned: bool, stale: Cancel) -> Result<Option<[f32; 2]>, String> {
-    let req = mask_request(eng, rec, PIN_CENTROID_LONG_EDGE_PX, PIN_CENTROID_LONG_EDGE_PX, binned)?;
-    let ((size, coverage), _) = eng.render(rec, &Render::preview(req, stale), Coverage(mask)).map_err(render_failure)?;
-    Ok(centroid(size.w, &coverage))
+    first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |long_edge| {
+        let req = mask_request(eng, rec, long_edge, long_edge, binned)?;
+        let ((size, coverage), _) = eng.render(rec, &Render::preview(req, stale), Coverage(mask)).map_err(render_failure)?;
+        Ok((size.w, coverage))
+    })
+}
+
+fn first_covered_centroid(
+    long_edges: impl IntoIterator<Item = f32>,
+    mut read: impl FnMut(f32) -> Result<(u32, Vec<f32>), String>,
+) -> Result<Option<[f32; 2]>, String> {
+    for long_edge in long_edges {
+        let (w, coverage) = read(long_edge)?;
+        if let Some(at) = centroid(w, &coverage) {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
 }
 
 fn content_of(s: &State, mask: InstanceId) -> Option<u64> {

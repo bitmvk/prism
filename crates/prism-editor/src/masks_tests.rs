@@ -3517,3 +3517,20 @@ fn the_overlay_is_a_gpu_texture_the_compositor_draws_over_the_photo() {
     let alphas: Vec<u8> = rgba.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
     assert!(alphas.contains(&0) && alphas.iter().any(|a| *a > 100), "it covers part of the photo");
 }
+
+#[test]
+fn a_pin_whose_small_read_finds_no_coverage_reads_again_at_the_quick_size() {
+    let mut asked = Vec::new();
+    let at = first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |long_edge| {
+        asked.push(long_edge);
+        let covered_only_when_larger = long_edge >= QUICK_LONG_EDGE;
+        let mut coverage = vec![0.0; 16];
+        coverage[5] = if covered_only_when_larger { 1.0 } else { 0.0 };
+        Ok((4, coverage))
+    })
+    .unwrap();
+    assert_eq!(asked, [128.0, QUICK_LONG_EDGE]);
+    assert_eq!(at, Some([0.375, 0.375]), "the centroid of the one covered pixel");
+    let found_at_once = first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |_| Ok((1, vec![1.0]))).unwrap();
+    assert_eq!(found_at_once, Some([0.5, 0.5]));
+}
