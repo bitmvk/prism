@@ -1,0 +1,109 @@
+use super::*;
+
+impl Engine {
+    pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
+        let blobs = self.bake(rec, inst, Arc::default())?;
+        let def = self.resolve(rec).def(rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?)?.clone();
+        rec.set_baked(&def, inst, Vec::new(), blobs)?;
+        Ok(())
+    }
+
+    pub fn bake(
+        &self,
+        rec: &EditRecord,
+        inst: InstanceId,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Vec<(String, Blob)>> {
+        let res = self.resolve(rec);
+        let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
+        let def = res.def(target)?;
+        let Some(bake) = def.callbacks.bake.clone() else {
+            return Err(EngineError::NoBake(def.id.clone()));
+        };
+        let stop = match rec.mask_holding(inst) {
+            Some(ms) => Stop::Before(ms.id),
+            None => Stop::Before(inst),
+        };
+        let src = self.source(rec)?;
+        let whole_source_at_source_scale = RenderCtx::final_render(self)
+            .layout(&res, &src, ReadScale::SOURCE)?
+            .ctx(def, source_frame(src.size), ReadScale::SOURCE);
+        let want = (def.callbacks.bake_size.as_ref())
+            .map(|f| f(&target.params, &whole_source_at_source_scale).max(1));
+        let long = src.size.long_edge() as f32;
+        drop(src);
+        const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;
+        let mut scale = want.map_or(1.0, |w| (w as f32 / long).min(1.0));
+        let (stopped, ctx) = loop {
+            let src = self.source(rec)?;
+            let render = RenderCtx::final_render(self);
+            let view = ReadView::whole(RenderScale::new(scale).reading_opened());
+            let (stopped, ctx) = render.run(&res, src, view, Some(stop), Switches::of(Purpose::Final), |ex| {
+                let stopped = ex.read_whole()?;
+                let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, view.scale);
+                Ok((stopped, ctx))
+            })?;
+            let got = stopped.size.long_edge() as f32;
+            match want {
+                Some(w) if scale < 1.0 && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 => {
+                    let next = (scale * w as f32 / got).min(1.0);
+                    if next <= scale {
+                        break (stopped, ctx);
+                    }
+                    scale = next;
+                }
+                _ => break (stopped, ctx),
+            }
+        };
+        let input = CpuImage {
+            size: stopped.size,
+            data: stopped.data,
+        };
+        pollster::block_on(bake(BakeCtx {
+            input,
+            working: rec.working,
+            ctx,
+            params: target.params.clone(),
+            cancel,
+        }))
+        .map_err(|why| EngineError::Tool {
+            tool: def.id.clone(),
+            failure: ToolFailure::Bake(why),
+        })
+    }
+
+    pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
+        if index_holding_mask(&rec.stack, stack).is_none() {
+            return Err(EngineError::UnknownInstance(stack));
+        }
+        let def = self
+            .registry
+            .tool(&crate::tool::ToolId::new(BITMAP_MASK))
+            .ok_or_else(|| EngineError::UnknownTool(crate::tool::ToolId::new(BITMAP_MASK)))?
+            .clone();
+        let full = crate::render::Render::final_render(RenderRequest::full(RenderScale::SOURCE));
+        let ((size, data), _) = self.render(rec, &full, crate::render::CoverageInItsFrame(stack))?;
+        rec.edit(|rec| {
+            let r = rec.put_blob(Blob {
+                width: size.w,
+                height: size.h,
+                channels: 1,
+                data: BlobData::u8_from(&data),
+            });
+            let mut source = rec.instance(&def);
+            def.params.write_computed_value(&mut source.params, param_path!("bitmap"), ParamValue::Blob(Some(r)))?;
+            let ms = rec.find_mask_stack_mut(stack).expect("checked above: the mask stack is in the record");
+            ms.mask = Mask {
+                layers: vec![MaskLayer {
+                    source,
+                    combine: Combine::Add,
+                    density: 1.0,
+                    invert: false,
+                }],
+                modifiers: vec![],
+                invert: false,
+            };
+            Ok(())
+        })
+    }
+}

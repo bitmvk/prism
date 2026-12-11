@@ -1,0 +1,176 @@
+use super::*;
+
+fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, Vec<u8>) {
+    use wgpu::TextureFormat as F;
+    assert!(
+        (1..=4).contains(&b.channels),
+        "validation rejects blobs with {} channels before they are uploaded",
+        b.channels
+    );
+    fn opaque_alpha<T: Copy>(texels: &[T], opaque: T) -> Vec<T> {
+        texels.chunks(3).flat_map(|c| [c[0], c[1], c[2], opaque]).collect()
+    }
+    match &b.data {
+        BlobData::F32(values) => {
+            let (format, texels) = match b.channels {
+                1 => (F::R32Float, values.clone()),
+                2 => (F::Rg32Float, values.clone()),
+                3 => (F::Rgba32Float, opaque_alpha(values, 1.0)),
+                _ => (F::Rgba32Float, values.clone()),
+            };
+            (format, bytemuck::cast_slice(&texels).to_vec())
+        }
+        BlobData::U8(codes) => match b.channels {
+            1 => (F::R8Unorm, codes.clone()),
+            2 => (F::Rg8Unorm, codes.clone()),
+            3 => (F::Rgba8Unorm, opaque_alpha(codes, u8::MAX)),
+            _ => (F::Rgba8Unorm, codes.clone()),
+        },
+    }
+}
+
+const RGBA32F_TEXEL_BYTES: usize = 16;
+
+fn upload_atlas(gpu: &GpuContext, rows: usize, texels: &[[f32; 4]]) -> Img {
+    Img::upload_pod(
+        gpu,
+        Size::new(ATLAS_WIDTH as u32, rows as u32),
+        wgpu::TextureFormat::Rgba32Float,
+        texels,
+        "atlas",
+    )
+}
+
+fn lut_volume(gpu: &GpuContext, luts: usize, texels: Option<&[[f32; 4]]>) -> LutVolume {
+    let extent = wgpu::Extent3d {
+        width: LUT_SIZE as u32,
+        height: LUT_SIZE as u32,
+        depth_or_array_layers: (LUT_SIZE * luts.max(1)) as u32,
+    };
+    let texture = gpu.create_texture(&wgpu::TextureDescriptor {
+        label: Some("luts"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    if let Some(texels) = texels {
+        gpu.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((LUT_SIZE * RGBA32F_TEXEL_BYTES) as u32),
+                rows_per_image: Some(LUT_SIZE as u32),
+            },
+            extent,
+        );
+    }
+    LutVolume::new(texture)
+}
+
+pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
+    const NOTHING: f32 = 0.0;
+    const ONE_TEXEL: Size = Size::new(1, 1);
+    const NO_LUTS: usize = 0;
+    EngineConstants {
+        no_globals: uniform(gpu, &vec![0u8; CoreGlobals::size()]),
+        no_rows: Arc::new(upload_atlas(gpu, 1, &vec![[NOTHING; 4]; ATLAS_WIDTH])),
+        no_luts: Arc::new(lut_volume(gpu, NO_LUTS, None)),
+        no_data: Arc::new(storage(gpu, bytemuck::cast_slice(&[NOTHING]))),
+        no_probe_data: Img::upload_pod(gpu, ONE_TEXEL, wgpu::TextureFormat::R32Float, &[NOTHING], "no probe data"),
+        value_of_each_code: Img::upload_pod(
+            gpu,
+            Size::new(BlobTexels::CODE_COUNT as u32, 1),
+            wgpu::TextureFormat::R32Float,
+            &BlobTexels::value_of_each_code(),
+            "value of each code",
+        ),
+    }
+}
+
+impl Engine {
+    pub fn set_tool_data<T: std::any::Any + Send + Sync>(&self, value: T) {
+        let mut data = self.tool_data.lock();
+        *data = data.with(value);
+    }
+
+    pub(crate) fn tool_data(&self) -> ToolData {
+        self.tool_data.lock().clone()
+    }
+
+    pub(crate) fn core_resources(&self, res: &Resources, hold: &Hold) -> CoreRes {
+        let k = &self.constants;
+        let atlas = match res.atlas_content() {
+            None => k.no_rows.clone(),
+            Some(content) => self.caches.get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
+                let img = upload_atlas(&self.gpu, res.atlas_rows(), &res.atlas_texels());
+                let bytes = crate::exec::img_bytes(&img);
+                (img, bytes)
+            }),
+        };
+        let luts = match res.lut_content() {
+            None => k.no_luts.clone(),
+            Some(content) => self.caches.get_or_make(Key::<LutKey>::of_content(content), hold, || {
+                let volume = lut_volume(&self.gpu, res.luts(), Some(&res.lut_texels()));
+                let bytes = (res.luts() * LUT_TEXELS * RGBA32F_TEXEL_BYTES) as u64;
+                (volume, bytes)
+            }),
+        };
+        let data = match res.data_content() {
+            None => k.no_data.clone(),
+            Some(content) => self.caches.get_or_make(Key::<DataKey>::of_content(content), hold, || {
+                let bytes = bytemuck::cast_slice::<f32, u8>(&res.data);
+                (storage(&self.gpu, bytes), bytes.len() as u64)
+            }),
+        };
+        CoreRes { atlas, luts, data }
+    }
+
+    pub(super) fn transfer_table(&self, transfer: &TransferFn, hold: &Hold) -> Arc<Img> {
+        let content = ("transfer table", transfer).content_hash();
+        self.caches.get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
+            let mut table = Resources::default();
+            let tf = transfer.clone();
+            table.push_row(content, move |x| [tf.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
+            let img = upload_atlas(&self.gpu, table.atlas_rows(), &table.atlas_texels());
+            let bytes = crate::exec::img_bytes(&img);
+            (img, bytes)
+        })
+    }
+
+    pub(crate) fn unit(
+        &self,
+        key: ShaderUnitKey,
+        build: impl FnOnce() -> std::result::Result<ShaderUnit, ShaderError>,
+    ) -> Result<Arc<ShaderUnit>> {
+        if let Some(u) = self.units.lock().get(&key) {
+            return Ok(u.clone());
+        }
+        let u = Arc::new(build()?);
+        self.units.lock().insert(key, u.clone());
+        Ok(u)
+    }
+
+    pub(crate) fn blob_view(&self, rec: &EditRecord, r: Option<&BlobRef>, hold: &Hold) -> Img {
+        let Some(r) = r else {
+            return self.zero_tex.clone();
+        };
+        let Some(content) = rec.blobs().content_of(r) else {
+            return self.zero_tex.clone();
+        };
+        self.caches
+            .blob_texture(content, hold, || self.upload_blob(rec, r))
+            .map_or_else(|| self.zero_tex.clone(), |img| (*img).clone())
+    }
+
+    fn upload_blob(&self, rec: &EditRecord, r: &BlobRef) -> Option<Img> {
+        let b = rec.blobs().get(r)?;
+        let (format, texels) = blob_texels(b);
+        self.blob_uploads.fetch_add(1, Ordering::Relaxed);
+        Some(Img::upload_read_only(&self.gpu, Size::new(b.width, b.height), format, &texels, "blob"))
+    }
+}

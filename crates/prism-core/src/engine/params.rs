@@ -1,0 +1,37 @@
+use super::*;
+
+impl Engine {
+    pub fn tool_ctx(&self, rec: &EditRecord, inst: InstanceId) -> Result<Ctx> {
+        let res = self.resolve(rec);
+        let layout = self.source_layout(&res)?;
+        if let Some(i) = rec.find(inst) {
+            return Ok(layout.ctx_of(res.def(i)?, inst, ReadScale::SOURCE));
+        }
+        if rec.find_mask_stack(inst).is_some() {
+            return Ok(layout.mask_stack_ctx(inst, ReadScale::SOURCE));
+        }
+        Err(EngineError::UnknownInstance(inst))
+    }
+
+    pub fn set_param(
+        &self,
+        rec: &mut EditRecord,
+        id: InstanceId,
+        path: &crate::params::ParamPath,
+        value: ParamValue,
+    ) -> Result<()> {
+        let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
+        let def = self.resolve(rec).def(inst)?.clone();
+        let ctx = match def.callbacks.on_change {
+            Some(_) => Some(self.tool_ctx(rec, id)?),
+            None => None,
+        };
+        rec.edit(|rec| {
+            let inst = rec.find_mut(id).expect("found above");
+            def.apply_param_with(&mut inst.params, path, value, || {
+                ctx.expect("set_param builds the context whenever the tool has on_change")
+            })
+        })?;
+        Ok(())
+    }
+}

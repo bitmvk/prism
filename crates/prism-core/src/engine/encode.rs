@@ -1,0 +1,237 @@
+use super::*;
+
+pub(crate) struct EncodeTarget<'t> {
+    pub(crate) texture: &'t wgpu::Texture,
+    pub(crate) view: &'t wgpu::TextureView,
+    pub(crate) region: Region,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Spaces<'s> {
+    pub(crate) working: &'s WorkingSpace,
+    pub(crate) output: &'s OutputTarget,
+}
+
+pub(super) type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Encoding {
+    OutputSpace,
+    MaskOverlay,
+}
+
+fn writes_codes(format: wgpu::TextureFormat) -> bool {
+    format.sample_type(None, None) == Some(wgpu::TextureSampleType::Uint)
+}
+
+pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
+    gpu.create_texture(&wgpu::TextureDescriptor {
+        label: Some("display"),
+        size: wgpu::Extent3d {
+            width: size.w.max(1),
+            height: size.h.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+    .handed_to_the_caller()
+}
+
+impl Engine {
+    pub(crate) fn render_tiles_from(
+        &self,
+        ex: &mut Exec,
+        out: Region,
+        mut sink: impl FnMut(&mut Recording, &FramePixels, Region, &Hold) -> Result<()>,
+    ) -> Result<RenderStats> {
+        for tile in ex.tiles(out)? {
+            let rect = tile.region.intersect(out);
+            if rect.is_empty() {
+                continue;
+            }
+            let frame_px = ex.run_tile(tile)?;
+            ex.pass.stats.tiles += 1;
+            let ctx = ex.ctx;
+            sink(&mut ex.work, &frame_px, rect, &ctx.hold)?;
+            drop(frame_px);
+            ex.submit();
+        }
+        self.gpu.wait()?;
+        Ok(ex.pass.stats)
+    }
+
+    pub(crate) fn encode_tile(
+        &self,
+        work: &mut Recording,
+        spaces: Spaces,
+        frame_px: &FramePixels,
+        rect: Region,
+        tile: &wgpu::Texture,
+        hold: &Hold,
+    ) {
+        let view = tile.create_view(&Default::default());
+        let into = EncodeTarget {
+            texture: tile,
+            view: &view,
+            region: rect,
+        };
+        self.encode(work, frame_px, rect, &into, spaces, hold);
+    }
+
+    fn encoder(&self, encoding: Encoding, format: wgpu::TextureFormat) -> Arc<Encoder> {
+        if let Some(e) = self.encoders.lock().get(&(encoding, format)) {
+            return e.clone();
+        }
+        let (src, fragment) = match encoding {
+            Encoding::OutputSpace => (
+                crate::internal::encode_src(),
+                if writes_codes(format) { "fs_codes" } else { "fs" },
+            ),
+            Encoding::MaskOverlay => {
+                assert!(!writes_codes(format), "a mask overlay is drawn into a display texture, not {format:?}");
+                (crate::internal::mask_overlay_src(), "fs")
+            }
+        };
+        let d = &self.gpu.device;
+        let g0 = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &crate::gpu::core_group0_layout_entries(),
+        });
+        let g1 = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("encode"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[Some(&g0), Some(&g1)],
+            immediate_size: 0,
+        });
+        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("encode"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let e = Arc::new((pipeline, [g0, g1]));
+        self.encoders.lock().insert((encoding, format), e.clone());
+        e
+    }
+
+    pub(crate) fn encode(&self, work: &mut Recording, frame_px: &FramePixels, rect: Region, into: &EncodeTarget, spaces: Spaces, hold: &Hold) {
+        let Spaces { working, output: out } = spaces;
+        let texel = [into.region.x - frame_px.origin[0], into.region.y - frame_px.origin[1]];
+        let abs_origin = into.region.origin();
+        let scissor = Region::new(rect.x - into.region.x, rect.y - into.region.y, rect.w, rect.h);
+        let m = rgb_matrix(&working.primaries, &out.space.primaries);
+        use crate::internal::EncodeTransfer as T;
+        const ONLY_ROW: u32 = 0;
+        let (tf, gamma, table) = match &out.space.transfer {
+            TransferFn::Linear => (T::Linear, 1.0f32, None),
+            TransferFn::Gamma(g) => (T::Gamma, *g as f32, None),
+            TransferFn::Srgb => (T::Srgb, 1.0, None),
+            TransferFn::Pq => (T::Pq, 1.0, None),
+            TransferFn::Hlg => (T::Hlg, 1.0, None),
+            other => (T::AtlasTable, 1.0, Some(self.transfer_table(other, hold))),
+        };
+        let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
+        assert!(
+            levels > 0.0 || !writes_codes(into.texture.format()),
+            "an integer target holds codes of a quantized depth, not {:?}",
+            out.bit_depth
+        );
+        let params = EncodeParams {
+            m,
+            origin: texel,
+            tf: tf.code(),
+            gamma,
+            levels_0_for_float_output: levels,
+            dither: out.dither as u32,
+            row: ONLY_ROW,
+            pq_linear_per_working_one: (SDR_WHITE_NITS / PQ_SIGNAL_ONE_NITS) as f32,
+            pq_peak_linear: out.peak_nits.unwrap_or(PQ_SIGNAL_ONE_NITS as f32) / PQ_SIGNAL_ONE_NITS as f32,
+            framebuffer_origin_px: abs_origin,
+        };
+        let atlas = table.as_ref().unwrap_or(&self.constants.no_rows);
+        self.draw_encoded(work, Encoding::OutputSpace, frame_px, atlas, &params.bytes(), into, scissor);
+    }
+
+    pub(crate) fn encode_mask_overlay(&self, work: &mut Recording, frame_px: &FramePixels, rect: Region, into: &EncodeTarget, overlay: &MaskOverlay) {
+        let scissor = Region::new(rect.x - into.region.x, rect.y - into.region.y, rect.w, rect.h);
+        let params = crate::internal::MaskOverlayParams {
+            origin: [into.region.x - frame_px.origin[0], into.region.y - frame_px.origin[1]],
+            opacity: overlay.opacity,
+            color: overlay.color.map(|c| c as f32 / u8::MAX as f32),
+        };
+        self.draw_encoded(work, Encoding::MaskOverlay, frame_px, &self.constants.no_rows, &params.bytes(), into, scissor);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_encoded(
+        &self,
+        work: &mut Recording,
+        encoding: Encoding,
+        frame_px: &FramePixels,
+        atlas: &Img,
+        params: &[u8],
+        into: &EncodeTarget,
+        scissor: Region,
+    ) {
+        let e = self.encoder(encoding, into.texture.format());
+        let k = &self.constants;
+        let no_globals = BufferRange {
+            offset: 0,
+            size: CoreGlobals::size() as u64,
+        };
+        let g0 = [
+            Res::Ring(&k.no_globals, no_globals),
+            Res::Tex(&frame_px.img),
+            Res::Tex(atlas),
+            Res::Luts(&k.no_luts),
+            Res::Buffer(&k.no_data),
+            Res::Tex(&k.no_probe_data),
+        ];
+        work.reserve(&[params.len()]);
+        let (ring, at) = work.stage(params);
+        work.draw(&e.0, &e.1, [&g0, &[Res::Ring(&ring, at)]], (into.texture, into.view), scissor);
+    }
+}
