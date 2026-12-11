@@ -214,30 +214,6 @@ pub(crate) enum Store {
 
 const MIB: u64 = 1 << 20;
 
-const PHONE_LARGEST_SOURCE: crate::geom::Size = crate::geom::Size::new(8192, 6144);
-const PHONE_MAX_TILE_SIDE: u64 = 2048;
-const PHONE_LARGEST_MASK_SIDE: u64 = 3072;
-const PHONE_PREVIEW_PROXY_LONG_EDGE: u64 = 2263;
-const ANALYSIS_LONG_EDGE: u64 = crate::engine::RANGE_ANALYSIS_LONG_EDGE as u64;
-const PROBE_LONG_EDGE: u64 = 128;
-const ANALYSIS_BASES_KEPT_TOGETHER: u64 = 2;
-const RGBA32F_BYTES: u64 = 16;
-const RGBA16F_BYTES: u64 = 8;
-const R32F_BYTES: u64 = 4;
-const LUTS_IN_ONE_PLAN: u64 = 8;
-const CURVE_ROWS_IN_ONE_PLAN: u64 = 64;
-const LAYOUT_OF_A_LONG_STACK: u64 = 64 << 10;
-
-fn square(side: u64, texel: u64) -> u64 {
-    side * side * texel
-}
-
-fn binned_bytes_of(source: crate::geom::Size) -> u64 {
-    const RGB_HAS_NO_CFA_PERIOD: u32 = 1;
-    let bin = crate::raw::quick_bin_factor(source, RGB_HAS_NO_CFA_PERIOD).unwrap_or(1) as u64;
-    (source.w as u64).div_ceil(bin) * (source.h as u64).div_ceil(bin) * RGBA32F_BYTES
-}
-
 impl Store {
     pub(crate) const ALL: [Store; 13] = [
         Store::Frames,
@@ -288,29 +264,6 @@ impl Store {
             Store::Proxies => 256 * MIB,
             Store::AnalysisBases => 128 * MIB,
             Store::BinnedSources => 192 * MIB,
-        }
-    }
-
-    fn largest_phone_entry(self) -> u64 {
-        match self {
-            Store::Frames | Store::Uploads => square(PHONE_MAX_TILE_SIDE, RGBA32F_BYTES),
-            Store::MaskLayers | Store::BlobTextures => square(PHONE_LARGEST_MASK_SIDE, R32F_BYTES),
-            Store::RangeInputs => square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES),
-            Store::RangeMasks => square(ANALYSIS_LONG_EDGE, R32F_BYTES),
-            Store::ProbeInputs => square(PROBE_LONG_EDGE, RGBA32F_BYTES),
-            Store::ProbeStats => crate::tool::ProbeValue::MAX_DATA as u64 * 4,
-            Store::Layouts => LAYOUT_OF_A_LONG_STACK,
-            Store::Uniforms => {
-                let lut = (crate::wgsl::LUT_SIZE as u64).pow(3) * 12;
-                let row = crate::wgsl::ATLAS_WIDTH as u64 * RGBA32F_BYTES;
-                LUTS_IN_ONE_PLAN * lut + CURVE_ROWS_IN_ONE_PLAN * row
-            }
-            Store::Proxies => {
-                let long = PHONE_PREVIEW_PROXY_LONG_EDGE;
-                long * (long * 3).div_ceil(4) * RGBA16F_BYTES
-            }
-            Store::AnalysisBases => ANALYSIS_BASES_KEPT_TOGETHER * square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES),
-            Store::BinnedSources => binned_bytes_of(PHONE_LARGEST_SOURCE),
         }
     }
 
@@ -642,6 +595,53 @@ impl Caches {
 mod tests {
     use super::*;
 
+    const PHONE_LARGEST_SOURCE: crate::geom::Size = crate::geom::Size::new(8192, 6144);
+    const PHONE_MAX_TILE_SIDE: u64 = 2048;
+    const PHONE_LARGEST_MASK_SIDE: u64 = 3072;
+    const PHONE_PREVIEW_PROXY_LONG_EDGE: u64 = 2263;
+    const ANALYSIS_LONG_EDGE: u64 = crate::engine::RANGE_ANALYSIS_LONG_EDGE as u64;
+    const PROBE_LONG_EDGE: u64 = 128;
+    const ANALYSIS_BASES_KEPT_TOGETHER: u64 = 2;
+    const RGBA32F_BYTES: u64 = 16;
+    const RGBA16F_BYTES: u64 = 8;
+    const R32F_BYTES: u64 = 4;
+    const LUTS_IN_ONE_PLAN: u64 = 8;
+    const CURVE_ROWS_IN_ONE_PLAN: u64 = 64;
+    const LAYOUT_OF_A_LONG_STACK: u64 = 64 << 10;
+
+    fn square(side: u64, texel: u64) -> u64 {
+        side * side * texel
+    }
+
+    fn binned_bytes_of(source: crate::geom::Size) -> u64 {
+        const RGB_HAS_NO_CFA_PERIOD: u32 = 1;
+        let bin = crate::raw::quick_bin_factor(source, RGB_HAS_NO_CFA_PERIOD).unwrap_or(1) as u64;
+        (source.w as u64).div_ceil(bin) * (source.h as u64).div_ceil(bin) * RGBA32F_BYTES
+    }
+
+    fn largest_phone_entry(store: Store) -> u64 {
+        match store {
+            Store::Frames | Store::Uploads => square(PHONE_MAX_TILE_SIDE, RGBA32F_BYTES),
+            Store::MaskLayers | Store::BlobTextures => square(PHONE_LARGEST_MASK_SIDE, R32F_BYTES),
+            Store::RangeInputs => square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES),
+            Store::RangeMasks => square(ANALYSIS_LONG_EDGE, R32F_BYTES),
+            Store::ProbeInputs => square(PROBE_LONG_EDGE, RGBA32F_BYTES),
+            Store::ProbeStats => crate::tool::ProbeValue::MAX_DATA as u64 * 4,
+            Store::Layouts => LAYOUT_OF_A_LONG_STACK,
+            Store::Uniforms => {
+                let lut = (crate::wgsl::LUT_SIZE as u64).pow(3) * 12;
+                let row = crate::wgsl::ATLAS_WIDTH as u64 * RGBA32F_BYTES;
+                LUTS_IN_ONE_PLAN * lut + CURVE_ROWS_IN_ONE_PLAN * row
+            }
+            Store::Proxies => {
+                let long = PHONE_PREVIEW_PROXY_LONG_EDGE;
+                long * (long * 3).div_ceil(4) * RGBA16F_BYTES
+            }
+            Store::AnalysisBases => ANALYSIS_BASES_KEPT_TOGETHER * square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES),
+            Store::BinnedSources => binned_bytes_of(PHONE_LARGEST_SOURCE),
+        }
+    }
+
     #[test]
     fn every_store_appears_once_in_the_share_table() {
         for (i, s) in Store::ALL.iter().enumerate() {
@@ -688,11 +688,11 @@ mod tests {
         for s in Store::ALL {
             for total in [PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL] {
                 assert!(
-                    s.share_of(total) >= s.largest_phone_entry(),
+                    s.share_of(total) >= largest_phone_entry(s),
                     "{s:?} at {} MiB: {} < {}",
                     total / MIB,
                     s.share_of(total),
-                    s.largest_phone_entry()
+                    largest_phone_entry(s)
                 );
             }
         }
