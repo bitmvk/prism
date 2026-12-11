@@ -209,8 +209,6 @@ fn rows_of<T: Copy>(
     std::borrow::Cow::Owned(y.flat_map(|r| pixels[r * width + x.start..r * width + x.end].iter().copied()).collect())
 }
 
-const ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT: usize = 1024;
-
 pub(crate) struct CoreRes {
     pub atlas: Arc<Img>,
     pub luts: Arc<LutVolume>,
@@ -377,6 +375,7 @@ impl<'i> Input<'i> {
 }
 
 struct Binds<'b> {
+    staged_params: Option<&'b [u8]>,
     g1: &'b [Res<'b>],
     g2: &'b [Res<'b>],
 }
@@ -1301,11 +1300,9 @@ impl<'a> Exec<'a> {
     ) {
         let c = self.eng.pipelines.get(self.gpu(), unit);
         let globals = self.globals(site, input.origin, grid);
-        assert!(
-            CoreGlobals::size() <= ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT,
-            "the room kept for a dispatch's globals holds them"
-        );
-        self.work.reserve(ROOM_FOR_GLOBALS_AND_ITS_ALIGNMENT);
+        let params_len = binds.staged_params.map_or(0, <[u8]>::len);
+        self.work.reserve(&[params_len, globals.len()]);
+        let staged = binds.staged_params.map(|p| self.work.stage(p));
         let (ring, globals_at) = self.work.stage(&globals);
         let probe_data = site
             .probe
@@ -1320,8 +1317,11 @@ impl<'a> Exec<'a> {
             Res::Buffer(&self.pass.core.data),
             Res::Tex(probe_data),
         ];
+        let g1: Vec<Res> = (staged.iter().map(|(buffer, at)| Res::Ring(buffer, *at)))
+            .chain(binds.g1.iter().copied())
+            .collect();
         let workgroups = [grid.w.div_ceil(c.workgroup[0]), grid.h.div_ceil(c.workgroup[1])];
-        self.work.compute(&c, [&g0, binds.g1, binds.g2], workgroups, tools.iter().map(|i| i.id));
+        self.work.compute(&c, [&g0, &g1, binds.g2], workgroups, tools.iter().map(|i| i.id));
         self.pass.stats.dispatches += 1;
     }
 
@@ -1420,6 +1420,7 @@ impl<'a> Exec<'a> {
             Input::of(input),
             site,
             Binds {
+                staged_params: None,
                 g1: &g1,
                 g2: &[Res::Tex(&out)],
             },
@@ -1461,6 +1462,7 @@ impl<'a> Exec<'a> {
             Input::of(input),
             site,
             Binds {
+                staged_params: None,
                 g1: &g1,
                 g2: &[Res::Tex(&out)],
             },
@@ -1557,7 +1559,7 @@ impl<'a> Exec<'a> {
                 }
                 g2.push(Res::Tex(&out));
                 let g1 = Self::g1(&defs, &bufs, &blobs);
-                self.dispatch(&unit, &[inst], Input::of(input), site, Binds { g1: &g1, g2: &g2 }, size);
+                self.dispatch(&unit, &[inst], Input::of(input), site, Binds { staged_params: None, g1: &g1, g2: &g2 }, size);
             }
             inter.insert(pass.writes.name.clone(), out);
         }
@@ -1581,15 +1583,14 @@ impl<'a> Exec<'a> {
         let shader = P::SHADER;
         let unit = self.eng.unit(UnitKey::Internal(shader), || Ok(shader.unit()))?;
         let bytes = params.bytes();
-        self.work.reserve(bytes.len());
-        let (ring, at) = self.work.stage(&bytes);
         self.dispatch(
             &unit,
             &[],
             Input::of(input),
             site,
             Binds {
-                g1: &[Res::Ring(&ring, at)],
+                staged_params: Some(&bytes),
+                g1: &[],
                 g2: outputs,
             },
             grid,
@@ -1722,10 +1723,7 @@ impl<'a> Exec<'a> {
                     ..whole_stroke
                 };
                 chunk_of_the_stroke.write_at(&mut u, at);
-                self.work.reserve(u.len());
-                let (ring, at) = self.work.stage(&u);
-                let mut g1 = Self::g1(&defs, &bufs, &blobs);
-                g1[0] = Res::Ring(&ring, at);
+                let g1 = Self::g1(&defs, &bufs, &blobs);
                 let out = self.texture(r.size(), acc.format(), "dab chunk");
                 let site = self.site_of(input, self.pass.scale);
                 self.dispatch(
@@ -1737,7 +1735,8 @@ impl<'a> Exec<'a> {
                     },
                     site,
                     Binds {
-                        g1: &g1,
+                        staged_params: Some(&u),
+                        g1: &g1[1..],
                         g2: &[Res::Tex(&acc), Res::Tex(&out)],
                     },
                     out.size,

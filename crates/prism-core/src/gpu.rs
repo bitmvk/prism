@@ -686,6 +686,7 @@ pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>
     Ok(out)
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum Res<'a> {
     Buffer(&'a wgpu::Buffer),
     BufferAt(&'a wgpu::Buffer, BufferRange),
@@ -783,8 +784,10 @@ impl UniformRing {
         }
     }
 
-    fn fits(&self, gpu: &GpuContext, bytes: usize) -> bool {
-        (self.aligned_len(gpu) + bytes) as u64 <= Self::BYTES
+    fn fits(&self, gpu: &GpuContext, stagings: &[usize]) -> bool {
+        let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
+        let end = stagings.iter().fold(self.staged.len(), |end, bytes| end.div_ceil(align) * align + bytes);
+        end as u64 <= Self::BYTES
     }
 
     fn aligned_len(&self, gpu: &GpuContext) -> usize {
@@ -793,7 +796,7 @@ impl UniformRing {
     }
 
     fn stage(&mut self, gpu: &GpuContext, bytes: &[u8]) -> (wgpu::Buffer, BufferRange) {
-        assert!(self.fits(gpu, bytes.len()), "the ring is written out before it overflows");
+        assert!(self.fits(gpu, &[bytes.len()]), "the ring is written out before it overflows");
         let offset = self.aligned_len(gpu);
         self.staged.resize(offset, 0);
         self.staged.extend_from_slice(bytes);
@@ -1113,8 +1116,8 @@ impl<'a> Recording<'a> {
         img
     }
 
-    pub(crate) fn reserve(&mut self, bytes: usize) {
-        if !self.ring.fits(self.gpu, bytes) {
+    pub(crate) fn reserve(&mut self, stagings: &[usize]) {
+        if !self.ring.fits(self.gpu, stagings) {
             self.submit();
         }
     }
@@ -1287,6 +1290,24 @@ mod tests {
 
     fn filled(gpu: &GpuContext, value: f32) -> Img {
         Img::upload_pod(gpu, SIDE, FORMAT, &[value; 16], "filled")
+    }
+
+    #[test]
+    fn a_dispatch_reserves_its_parameters_and_globals_together() {
+        let Ok(gpu) = GpuContext::headless() else {
+            return;
+        };
+        let align = gpu.device.limits().min_uniform_buffer_offset_alignment as usize;
+        let mut ring = UniformRing::new();
+        let room = UniformRing::BYTES as usize;
+        let (params, globals) = (align / 2, align);
+        ring.stage(&gpu, &vec![0; room - 2 * align + 1]);
+        assert!(ring.fits(&gpu, &[params]), "the parameters alone still fit");
+        assert!(ring.fits(&gpu, &[globals]), "the globals alone still fit");
+        assert!(
+            !ring.fits(&gpu, &[params, globals]),
+            "both do not, once each starts on an aligned offset"
+        );
     }
 
     #[test]

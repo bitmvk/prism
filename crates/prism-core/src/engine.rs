@@ -1648,7 +1648,7 @@ impl Engine {
             Res::Tex(&k.no_probe_data),
         ];
         let params = params.bytes();
-        work.reserve(params.len());
+        work.reserve(&[params.len()]);
         let (ring, at) = work.stage(&params);
         work.draw(&e.0, &e.1, [&g0, &[Res::Ring(&ring, at)]], into.view, scissor);
     }
