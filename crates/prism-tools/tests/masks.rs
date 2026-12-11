@@ -948,7 +948,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let color_id = color.id();
     let id = push_masked(&eng, &mut rec, vec![layer(color, Combine::Add)]);
     let at = (30 * W + 20) as usize;
-    let s = probe_working(&eng, &rec, Stage::Before(id), pick).unwrap();
+    let s = sample_working(&eng, &rec, Stage::Before(id), pick).unwrap();
     let set =
         |rec: &mut EditRecord, c: [f32; 3]| rec.find_mut(color_id).unwrap().params.set("color", c);
     set(&mut rec, [s[0], s[1], s[2]]);
@@ -956,7 +956,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     assert_eq!(m[at], 1.0);
     assert_eq!(m[(5 * W + 50) as usize], 0.0, "another color");
     for other in [Stage::After(id), Stage::Before(rec.stack[0].id())] {
-        let o = probe_working(&eng, &rec, other, pick).unwrap();
+        let o = sample_working(&eng, &rec, other, pick).unwrap();
         set(&mut rec, [o[0], o[1], o[2]]);
         assert_eq!(mask(&eng, &rec, id, FULL)[at], 0.0, "{other:?}");
     }

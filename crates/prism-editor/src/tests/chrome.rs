@@ -405,9 +405,9 @@ fn a_pulled_panel_follows_the_finger_and_the_release_carries_on() {
     let open_h = shell_h(&rt);
     let open = drawn_photo(&rt);
     let closed = {
-        let mut probe = opened();
-        probe.frame(0.5);
-        drawn_photo(&probe)
+        let mut reference = opened();
+        reference.frame(0.5);
+        drawn_photo(&reference)
     };
     let moves: Vec<f32> = (1..=8).map(|i| 12.0 * i as f32).collect();
     let (x, y, pulled) = pull(&mut rt, &moves);

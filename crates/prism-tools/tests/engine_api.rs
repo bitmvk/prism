@@ -118,7 +118,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     let eng = engine();
     let rec = mosaic_record(&eng, "raw-gray", |_, _| 0.18);
     assert!(rec.raw.is_some());
-    let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
+    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     let want = (srgb_encode(0.18) * 255.0).round() / 255.0;
     for c in 0..3 {
@@ -133,7 +133,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     let mut clip = rec.instance(&def);
     clip.params.set("threshold", 0.5f32);
     rec.raw.as_mut().unwrap().tools.push(clip);
-    let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
+    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     assert!(
         (s[0] - (srgb_encode(0.5) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
@@ -336,7 +336,7 @@ fn probe_roi_and_scale() {
     let (half, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded).unwrap();
     assert_eq!((half.size.w, half.size.h), (32, 24));
 
-    let s = probe_encoded(&eng, &rec, Pt::new(10.0 / 64.0, 5.0 / 64.0))
+    let s = sample_encoded(&eng, &rec, Pt::new(10.0 / 64.0, 5.0 / 64.0))
         .unwrap();
     assert_eq!(s, px(&full, 10, 5));
 }
@@ -755,7 +755,7 @@ writes = { name = "out", format = "rgba32f" }
     let eng = prism_core::Engine::new(gpu(), reg);
     let mut rec = flat_record(&eng, "probe-data", 0.25);
     push(&eng, &mut rec, "user.probe_data_cb", |_| {});
-    let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
+    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     for c in 0..3 {
         assert!((srgb_decode(s[c]) - 0.5).abs() < 0.01, "{s:?}");
@@ -796,7 +796,7 @@ wgsl = "shader.wgsl"
     let eng = prism_core::Engine::new(gpu(), reg);
     let mut rec = flat_record(&eng, "invert", 0.25);
     push(&eng, &mut rec, "user.invert", |_| {});
-    let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
+    let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     assert!(
         (s[0] - (srgb_encode(0.75) * 255.0).round() / 255.0).abs() < 1.5 / 255.0,
@@ -1028,7 +1028,7 @@ fn output_targets_match_the_cpu_reference() {
             dither: false,
             peak_nits: peak,
         };
-        let got = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
+        let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
             .unwrap();
         let working = prism_core::color::rgb_matrix(&Primaries::REC709, &rec.working.primaries)
             .apply([0.3; 3]);
@@ -1048,7 +1048,7 @@ fn output_targets_match_the_cpu_reference() {
         dither: false,
         peak_nits: None,
     };
-    let got = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
+    let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     assert!((got[0] - 0.3f32.sqrt()).abs() < 3e-3, "{got:?}");
 }

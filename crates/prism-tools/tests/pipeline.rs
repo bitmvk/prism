@@ -29,9 +29,9 @@ fn exposure_plus_one_doubles_linear_light() {
     let id = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
-    let before = probe_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
+    let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
         .unwrap();
-    let after = probe_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+    let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
         .unwrap();
     for c in 0..3 {
         assert!(
@@ -325,9 +325,9 @@ fn luminance_range_mask_follows_the_image_below_it() {
     let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
     let probe = |rec: &prism_core::EditRecord| {
-        let b = probe_working(&eng, rec, Stage::Before(ms_id), Pt::new(0.5, 0.3))
+        let b = sample_working(&eng, rec, Stage::Before(ms_id), Pt::new(0.5, 0.3))
             .unwrap()[1];
-        let a = probe_working(&eng, rec, Stage::After(ms_id), Pt::new(0.5, 0.3))
+        let a = sample_working(&eng, rec, Stage::After(ms_id), Pt::new(0.5, 0.3))
             .unwrap()[1];
         a / b
     };

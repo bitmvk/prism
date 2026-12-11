@@ -362,21 +362,21 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
         let geometry = eng.registry().tool(&ToolId::new("builtin.geometry"))?;
         let demosaic_def = eng.registry().tool(&raw.demosaic.tool)?;
         Some([1, 2].map(|on| {
-            let mut probe = EditRecord::new(rec.source.clone());
-            let mut demosaic = probe.instance(demosaic_def);
+            let mut scratch = EditRecord::new(rec.source.clone());
+            let mut demosaic = scratch.instance(demosaic_def);
             demosaic.params = raw.demosaic.params.clone();
-            let mut inst = probe.instance(def);
+            let mut inst = scratch.instance(def);
             for (i, k) in LENS_SWITCHES.iter().enumerate() {
                 switch(def, &mut inst.params, k, i == on);
             }
-            probe.raw = Some(RawBlock {
+            scratch.raw = Some(RawBlock {
                 demosaic,
                 tools: vec![inst],
             });
-            let first = probe.instance(geometry);
+            let first = scratch.instance(geometry);
             let id = first.id();
-            probe.stack.push(StackEntry::Tool(first));
-            eng.tool_ctx(&probe, id)
+            scratch.stack.push(StackEntry::Tool(first));
+            eng.tool_ctx(&scratch, id)
                 .is_ok_and(|c| c.lens_warp.is_some())
         }))
     })()

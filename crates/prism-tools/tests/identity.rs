@@ -478,9 +478,9 @@ fn probes_see_a_skipped_tool_as_a_noop() {
     let mut rec = pattern_record(&eng, "probe-skip");
     let id = push(&eng, &mut rec, "builtin.tone", |_| {});
     let at = prism_core::Pt::new(0.4, 0.3);
-    let before = probe_working(&eng, &rec, common::Stage::Before(id), at)
+    let before = sample_working(&eng, &rec, common::Stage::Before(id), at)
         .unwrap();
-    let after = probe_working(&eng, &rec, common::Stage::After(id), at)
+    let after = sample_working(&eng, &rec, common::Stage::After(id), at)
         .unwrap();
     assert_eq!(
         before, after,
@@ -488,9 +488,9 @@ fn probes_see_a_skipped_tool_as_a_noop() {
     );
 
     let plain = pattern_record(&eng, "probe-skip-plain");
-    let want = probe_encoded(&eng, &plain, at)
+    let want = sample_encoded(&eng, &plain, at)
         .unwrap();
-    let got = probe_encoded(&eng, &rec, at)
+    let got = sample_encoded(&eng, &rec, at)
         .unwrap();
     assert_eq!(
         got, want,

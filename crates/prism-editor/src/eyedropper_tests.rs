@@ -33,7 +33,7 @@ fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
     tap_at(rt, at);
 }
 
-fn probe(rt: &Rt, at: Stage, pos: Pt) -> [f32; 3] {
+fn sample(rt: &Rt, at: Stage, pos: Pt) -> [f32; 3] {
     let s = &rt.state;
     let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
     let whole = Render::preview(RenderRequest::full(RenderScale::SOURCE));
@@ -204,7 +204,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     let uv = [0.62, 0.4];
     let at = on_photo(&rt, uv);
     let pos = frame_pos(&rt, id, uv);
-    let want = probe(&rt, Stage::Before(mask), pos);
+    let want = sample(&rt, Stage::Before(mask), pos);
     rt.update(|s, _| crate::toggle_entry(s, mask));
     settled(&mut rt);
     let before = steps(&rt);
@@ -501,7 +501,7 @@ fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
     let tone = rec.stack[0].id();
     let pos = Pt::new(0.5, 0.3);
     let picked = sample_color(eng, rec, pos, false).unwrap();
-    let truth = probe(&rt, Stage::After(tone), pos);
+    let truth = sample(&rt, Stage::After(tone), pos);
     assert!(picked.iter().all(|&c| c > 1.0), "{picked:?}");
     assert!(close(picked, truth), "{picked:?} vs {truth:?}");
 }
@@ -526,7 +526,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         tap_photo(&mut rt, uv);
         settled(&mut rt);
         assert_eq!(steps(&rt), 1, "{name}: Temp and Tint are one step");
-        assert_neutral(probe(&rt, Stage::After(id), pos), name);
+        assert_neutral(sample(&rt, Stage::After(id), pos), name);
         let px = rt
             .state
             .preview
@@ -601,8 +601,8 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
     tap_at(&mut rt, at);
     settled(&mut rt);
-    let out = probe(&rt, Stage::After(id), pos);
-    let input = probe(&rt, Stage::Before(id), pos);
+    let out = sample(&rt, Stage::After(id), pos);
+    let input = sample(&rt, Stage::Before(id), pos);
     let spread = |c: [f32; 3]| {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };

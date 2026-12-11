@@ -338,7 +338,7 @@ fn color_range_snaps_to_an_equal_luminance_color_edge() {
     let l = color_layer(&eng, &mut rec, [0.0, 0.0, 0.0]);
     let color_id = l.source.id();
     let id = push_range(&eng, &mut rec, vec![l]);
-    let pick = probe_working(&eng, &rec,
+    let pick = sample_working(&eng, &rec,
             common::Stage::Before(id),
             prism_core::Pt::new(0.1, 0.5),
         )

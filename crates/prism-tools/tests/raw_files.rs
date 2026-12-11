@@ -88,7 +88,7 @@ fn decodes_and_renders_real_raw_files() {
                 _ => 0,
             }
         );
-        let s = probe_encoded(&eng, &rec, Pt::new(0.5, 0.3))
+        let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
             .unwrap();
         assert!(s.iter().all(|v| v.is_finite()));
         if let Some(out) = &out_dir {

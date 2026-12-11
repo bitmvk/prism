@@ -42,9 +42,9 @@ fn set_path(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path
 }
 
 fn ratio(eng: &Engine, rec: &EditRecord, id: prism_core::InstanceId, c: usize) -> f32 {
-    let before = probe_working(eng, rec, Stage::Before(id), Pt::new(0.5, 0.3))
+    let before = sample_working(eng, rec, Stage::Before(id), Pt::new(0.5, 0.3))
         .unwrap();
-    let after = probe_working(eng, rec, Stage::After(id), Pt::new(0.5, 0.3))
+    let after = sample_working(eng, rec, Stage::After(id), Pt::new(0.5, 0.3))
         .unwrap();
     after[c] / before[c]
 }
@@ -144,9 +144,9 @@ fn tone_presence_stages_match_their_known_math() {
     {
         let mut rec = flat_record(&eng, "tp-wb-neutral", 0.3);
         let id = push(&eng, &mut rec, "builtin.white_balance", |_| {});
-        let before = probe_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
+        let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
             .unwrap();
-        let after = probe_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
             .unwrap();
         assert_eq!(before, after, "6500 K / 0 tint must be neutral");
     }
@@ -190,7 +190,7 @@ fn tone_presence_stages_match_their_known_math() {
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.saturation", -100.0);
         for (x, y) in [(8, 8), (48, 32), (90, 60)] {
-            let c = probe_working(&eng, &rec,
+            let c = sample_working(&eng, &rec,
                     Stage::After(id),
                     Pt::new(x as f32 / 96.0, y as f32 / 64.0),
                 )
@@ -212,9 +212,9 @@ fn tone_presence_stages_match_their_known_math() {
     );
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.vibrance", vibrance);
-        let before = probe_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
+        let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
             .unwrap();
-        let after = probe_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
             .unwrap();
         let s = |c: [f32; 4]| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]);
         s(after) / s(before).max(1e-6)
@@ -307,9 +307,9 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
     {
         let mut rec = flat_record(&eng, "levels-default", 0.3);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
-        let before = probe_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
+        let before = sample_working(&eng, &rec, Stage::Before(id), Pt::new(0.5, 0.3))
             .unwrap();
-        let after = probe_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
             .unwrap();
         assert_eq!(before, after);
     }
@@ -318,7 +318,7 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         let mut rec = flat_record(&eng, "levels-remap", 0.6);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.black_point", 20.0);
-        let after = probe_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
             .unwrap();
         for (c, got) in after.iter().take(3).enumerate() {
             assert!(
@@ -331,7 +331,7 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         let mut rec = flat_record(&eng, "levels-white", 0.3);
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.white_point", 50.0);
-        let after = probe_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+        let after = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
             .unwrap();
         for (c, got) in after.iter().take(3).enumerate() {
             assert!(
@@ -347,7 +347,7 @@ fn tone_presence_black_and_white_points_remap_before_tone() {
         let id = push(&eng, &mut rec, "builtin.tone", |_| {});
         set_path(&eng, &mut rec, id, "levels.black_point", black);
         set_path(&eng, &mut rec, id, "levels.white_point", white);
-        let a = probe_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
+        let a = sample_working(&eng, &rec, Stage::After(id), Pt::new(0.5, 0.3))
             .unwrap();
         assert!(
             a.iter().all(|v| v.is_finite() && *v >= 0.0),
