@@ -40,27 +40,66 @@ fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) 
 
 impl Engine {
     pub(crate) fn resolve<'r>(&self, rec: &'r EditRecord) -> Resolved<'r> {
-        Resolved::new(rec, &self.skip_rule(&self.gpu_skips_of(&rec.source.id)))
+        self.resolve_skipping(rec, &HashSet::new())
+    }
+
+    fn resolve_skipping<'r>(&self, rec: &'r EditRecord, hook_failed_this_render: &HashSet<InstanceId>) -> Resolved<'r> {
+        let gpu_lost = self.gpu_skips_of(&rec.source.id);
+        Resolved::new(rec, &self.skip_rule(&gpu_lost, hook_failed_this_render))
+    }
+
+    fn skip_rule<'e>(&'e self, gpu_lost: &'e HashSet<InstanceId>, hook_failed_this_render: &'e HashSet<InstanceId>) -> SkipRule<'e> {
+        SkipRule { registry: &self.registry, gpu_lost, hook_failed_this_render }
+    }
+
+    pub(crate) fn without_tools_whose_hooks_fail<T>(
+        &self,
+        rec: &EditRecord,
+        mut attempt: impl FnMut(&Resolved) -> Result<T>,
+    ) -> Result<T> {
+        let mut failed = HashSet::new();
+        loop {
+            let res = self.resolve_skipping(rec, &failed);
+            match attempt(&res) {
+                Err(EngineError::InstanceFailed { at, tool, failure }) if !failed.contains(&at) => {
+                    self.caches.tool_failures.remember((rec.source.id.clone(), at), tool, failure);
+                    failed.insert(at);
+                }
+                done => {
+                    if done.is_ok() {
+                        self.forget_failures_of_tools_that_ran(&res);
+                    }
+                    return done;
+                }
+            }
+        }
+    }
+
+    fn forget_failures_of_tools_that_ran(&self, res: &Resolved) {
+        let rec = res.record();
+        rec.walk(|n, _| {
+            if let Node::Instance(inst, _) = n
+                && res.runs(inst)
+            {
+                self.caches.tool_failures.forget(&(rec.source.id.clone(), inst.id()));
+            }
+            ControlFlow::<()>::Continue(())
+        });
     }
 
     fn gpu_skips_of(&self, source: &SourceId) -> Arc<HashSet<InstanceId>> {
         self.gpu_skips.lock().get(source).cloned().unwrap_or_default()
     }
 
-    fn skip_rule<'e>(&'e self, gpu_lost: &'e HashSet<InstanceId>) -> SkipRule<'e> {
-        SkipRule {
-            registry: &self.registry,
-            gpu_lost,
-        }
-    }
-
     pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
         let role = rec.role_of(inst.id()).unwrap_or(Role::Tool);
-        self.skip_rule(&self.gpu_skips_of(&rec.source.id)).skip_of(inst, role)
+        let gpu_lost = self.gpu_skips_of(&rec.source.id);
+        self.skip_rule(&gpu_lost, &HashSet::new()).skip_of(inst, role)
     }
 
     pub fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {
-        self.skip_rule(&self.gpu_skips_of(&rec.source.id)).skipped(rec)
+        let gpu_lost = self.gpu_skips_of(&rec.source.id);
+        self.skip_rule(&gpu_lost, &HashSet::new()).skipped(rec)
     }
 
     pub fn admit(&self, saved: crate::edit::SavedRecord) -> Result<EditRecord> {

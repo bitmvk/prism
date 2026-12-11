@@ -38,7 +38,7 @@ use crate::tool::{
     Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, Hook, HookOutcome, InputKind,
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use crate::exec::tool_failed;
+use crate::exec::{instance_failed, tool_failed};
 use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
 use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome, ProbeStatKey};
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL, RETRY_A_TIMED_OUT_PROBE_AFTER};

@@ -47,6 +47,10 @@ pub(crate) fn tool_failed(def: &ToolDef, failure: HookFailure) -> EngineError {
     EngineError::Tool { tool: def.id.clone(), failure: ToolFailure::Hook(failure) }
 }
 
+pub(crate) fn instance_failed(inst: &Instance, failure: impl Into<ToolFailure>) -> EngineError {
+    EngineError::InstanceFailed { at: inst.id(), tool: inst.tool.clone(), failure: failure.into() }
+}
+
 impl<'a> Exec<'a> {
     pub(super) fn padded_px(&self, f: FrameExtent, scale: ReadScale) -> Region {
         padded(f.px(self.pass.long_edge, scale))
@@ -61,7 +65,7 @@ impl<'a> Exec<'a> {
         Ok(match def.callbacks.halo(&inst.params, &ctx) {
             HookOutcome::Value(h) => r.expand(h as i32),
             HookOutcome::NotDefined => r,
-            HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
+            HookOutcome::Failed(failure) => return Err(instance_failed(inst, failure)),
         })
     }
 
@@ -84,7 +88,7 @@ impl<'a> Exec<'a> {
             HookOutcome::Failed(failure) => Err(failure),
             HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
         };
-        let mapped = mapped_bounds(inverse, r, fout, k, limit).map_err(|failure| tool_failed(def, failure))?;
+        let mapped = mapped_bounds(inverse, r, fout, k, limit).map_err(|failure| instance_failed(inst, failure))?;
         let Some([x0, y0, x1, y1]) = mapped else {
             return Ok(bound);
         };

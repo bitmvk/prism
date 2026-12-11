@@ -92,7 +92,7 @@ impl Layout {
                         let def = res.def(inst)?;
                         let ctx = self.ctx(def, frame, self.scale);
                         let bounds = def.frame_bounds(&inst.params, &ctx, frame.rect());
-                        if let Some(r) = bounds.map_err(|failure| crate::exec::tool_failed(def, failure))? {
+                        if let Some(r) = bounds.map_err(|failure| crate::exec::instance_failed(inst, failure))? {
                             frame = FrameExtent::bounded_by(r);
                         }
                     }
@@ -165,7 +165,7 @@ fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize) -> Result<O
         match def.callbacks.lens_warp(&t.params) {
             HookOutcome::NotDefined => continue,
             HookOutcome::Value(parts) => return Ok(crate::warp::select(w, parts)),
-            HookOutcome::Failed(failure) => return Err(crate::exec::tool_failed(def, failure)),
+            HookOutcome::Failed(failure) => return Err(crate::exec::instance_failed(t, failure)),
         }
     }
     Ok(None)

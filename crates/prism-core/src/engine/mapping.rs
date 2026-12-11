@@ -17,11 +17,12 @@ impl Engine {
     }
 
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
-        let res = self.resolve(rec);
         let (src, view) = self.resolve_render_source(rec, req)?;
-        let layout = RenderCtx::final_render(self).layout(&res, &src, view.scale)?;
-        let long = src.size.long_edge() as f32;
-        Ok(Self::out_region(layout.final_frame, long, view).size())
+        self.without_tools_whose_hooks_fail(rec, |res| {
+            let layout = RenderCtx::final_render(self).layout(res, &src, view.scale)?;
+            let long = src.size.long_edge() as f32;
+            Ok(Self::out_region(layout.final_frame, long, view).size())
+        })
     }
 
     fn geometry_steps<'r>(
@@ -51,8 +52,7 @@ impl Engine {
     }
 
     fn forward(res: &Resolved, i: &Instance, ctx: &Ctx, p: Pt) -> Result<Pt> {
-        let def = res.def(i)?;
-        def.map_to_output(&i.params, ctx, p).map_err(|failure| tool_failed(def, failure))
+        res.def(i)?.map_to_output(&i.params, ctx, p).map_err(|failure| instance_failed(i, failure))
     }
 
     pub(super) fn source_layout(&self, res: &Resolved) -> Result<Arc<Layout>> {
@@ -61,14 +61,18 @@ impl Engine {
     }
 
     pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
-        let res = self.resolve(rec);
+        self.without_tools_whose_hooks_fail(rec, |res| self.handles_in(res, inst))
+    }
+
+    fn handles_in(&self, res: &Resolved, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
+        let rec = res.record();
         let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = res.def(i)?;
         if !def.callbacks.defines(Hook::Handles) {
             return Ok(vec![]);
         }
-        let layout = self.source_layout(&res)?;
-        let after = Self::geometry_after(&res, &layout, inst)?;
+        let layout = self.source_layout(res)?;
+        let after = Self::geometry_after(res, &layout, inst)?;
         let handles = match def.callbacks.handles(&i.params, &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
             HookOutcome::Value(h) => h,
             HookOutcome::NotDefined => Vec::new(),
@@ -78,7 +82,7 @@ impl Engine {
         for h in handles {
             let mut at = h.at;
             for (g, ctx) in &after {
-                at = Self::forward(&res, g, ctx, at)?;
+                at = Self::forward(res, g, ctx, at)?;
             }
             out.push(ScreenHandle {
                 id: h.id,
@@ -90,15 +94,15 @@ impl Engine {
     }
 
     pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
-        let res = self.resolve(rec);
-        let layout = self.source_layout(&res)?;
-        let after = Self::geometry_after(&res, &layout, inst)?;
-        let mut p = pos;
-        for (g, ctx) in after.iter().rev() {
-            let def = res.def(g)?;
-            p = def.map_to_input(&g.params, ctx, p).map_err(|failure| tool_failed(def, failure))?;
-        }
-        Ok(p)
+        self.without_tools_whose_hooks_fail(rec, |res| {
+            let layout = self.source_layout(res)?;
+            let after = Self::geometry_after(res, &layout, inst)?;
+            let mut p = pos;
+            for (g, ctx) in after.iter().rev() {
+                p = res.def(g)?.map_to_input(&g.params, ctx, p).map_err(|failure| instance_failed(g, failure))?;
+            }
+            Ok(p)
+        })
     }
 
     pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {

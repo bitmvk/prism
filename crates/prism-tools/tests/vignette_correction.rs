@@ -305,6 +305,13 @@ fn a_failed_probe_is_cached_as_a_failure_until_the_record_changes() {
     for _ in 0..3 {
         eng.render(&rec, &full, Encoded).unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
     }
+    let mut without_the_tool = (*rec).clone();
+    without_the_tool.raw.as_mut().unwrap().tools.retain(|t| t.id() != id);
+    assert_eq!(
+        eng.render(&rec, &full, Encoded).unwrap().0.data,
+        eng.render(&without_the_tool, &full, Encoded).unwrap().0.data,
+        "a tool whose probe failed is left out, never run with a zero probe"
+    );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the failure is cached under the probe's key");
     assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None, "a failure is never read as the probe's value");
     assert_eq!(failure_reported(&eng, &rec, id), probe_failure("the estimate broke", prism_core::tool::HookFault::Errored));

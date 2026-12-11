@@ -39,6 +39,8 @@ pub enum EngineError {
     EmptyRegion,
     #[error("`{tool}` {failure}")]
     Tool { tool: ToolId, failure: ToolFailure },
+    #[error("`{tool}` {failure}")]
+    InstanceFailed { at: InstanceId, tool: ToolId, failure: ToolFailure },
     #[error("render abandoned: no longer wanted")]
     Abandoned,
 }

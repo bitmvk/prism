@@ -181,18 +181,26 @@ impl Pixels<LinearIn> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Display;
+#[derive(Clone, Copy)]
 #[cfg(feature = "test-util")]
 pub struct Encoded;
+#[derive(Clone, Copy)]
 pub struct Rgb8;
+#[derive(Clone, Copy)]
 pub struct Rgb16;
+#[derive(Clone, Copy)]
 pub struct Coverage(pub InstanceId);
+#[derive(Clone, Copy)]
 pub struct MaskOverlay {
     pub mask: InstanceId,
     pub color: [u8; 3],
     pub opacity: f32,
 }
+#[derive(Clone, Copy)]
 pub struct Working;
+#[derive(Clone, Copy)]
 #[cfg(any(test, feature = "test-util"))]
 pub struct WorkingAt(pub Stage);
 
@@ -209,7 +217,7 @@ mod sealed {
     pub trait Sealed {}
 }
 
-pub trait Target: sealed::Sealed {
+pub trait Target: sealed::Sealed + Copy {
     type Output;
     fn stop(&self) -> StopAt;
     fn collect(self, run: Run) -> Result<Self::Output>;
@@ -337,6 +345,7 @@ impl Target for MaskOverlay {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct CoverageInItsFrame(pub InstanceId);
 
 impl sealed::Sealed for CoverageInItsFrame {}
@@ -470,17 +479,18 @@ impl Engine {
         stop: Option<Stop>,
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
-        let res = self.resolve(rec);
         let ctx = RenderCtx::new(self, render.purpose.turn_class(), render.cancel);
-        ctx.run(&res, src, view, stop, Switches::of(render.purpose), |ex| {
-            let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
-            let output = into.collect(Run {
-                eng: self,
-                ex,
-                rec,
-                out,
-            })?;
-            Ok((output, ex.pass.stats))
+        self.without_tools_whose_hooks_fail(rec, |res| {
+            ctx.run(res, src.clone(), view, stop, Switches::of(render.purpose), |ex| {
+                let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
+                let output = into.collect(Run {
+                    eng: self,
+                    ex,
+                    rec,
+                    out,
+                })?;
+                Ok((output, ex.pass.stats))
+            })
         })
     }
 

@@ -5,7 +5,6 @@ const PROBE_LONG_EDGE: f32 = 128.0;
 pub(crate) struct ProbeSite<'r> {
     pub(crate) probe: &'r FrameProbe,
     pub(crate) inst: &'r Instance,
-    pub(crate) def: &'r ToolDef,
     pub(crate) input: Stop,
     pub(crate) key: Key<ProbeInputKey>,
     pub(crate) stat_key: Key<ProbeStatKey>,
@@ -82,10 +81,10 @@ impl<'r> ProbeWalk<'_, 'r> {
         let needed = match probe.needed(&inst.params, &ctx) {
             HookOutcome::Value(needed) => needed,
             HookOutcome::NotDefined => true,
-            HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
+            HookOutcome::Failed(failure) => return Err(instance_failed(inst, failure)),
         };
         let stat_key = key.derive((def.probe_key(&inst.params), needed));
-        self.found.push(ProbeSite { probe, inst, def, input, key, stat_key, needed, ctx });
+        self.found.push(ProbeSite { probe, inst, input, key, stat_key, needed, ctx });
         Ok(())
     }
 }

@@ -24,6 +24,7 @@ pub struct Skipped {
 pub(crate) struct SkipRule<'e> {
     pub registry: &'e Registry,
     pub gpu_lost: &'e HashSet<InstanceId>,
+    pub hook_failed_this_render: &'e HashSet<InstanceId>,
 }
 
 impl SkipRule<'_> {
@@ -92,7 +93,8 @@ impl<'r> Resolved<'r> {
             if let Node::Instance(inst, role) = n {
                 let def = rule.registry.tool_arc(&inst.tool);
                 let cannot_run = rule.cannot_run(inst, role);
-                let enabled = cannot_run.is_none() && (inst.enabled || role == Role::Demosaic);
+                let hook_failed = rule.hook_failed_this_render.contains(&inst.id());
+                let enabled = cannot_run.is_none() && !hook_failed && (inst.enabled || role == Role::Demosaic);
                 let identity = match (&def, enabled) {
                     (Some(d), true) => inst.is_identity(d),
                     _ => Ok(false),
@@ -348,7 +350,7 @@ mod tests {
 
     fn resolved_keys(rec: &EditRecord, gpu_lost: &HashSet<InstanceId>) -> u64 {
         let registry = registry();
-        let rule = SkipRule { registry: &registry, gpu_lost };
+        let rule = SkipRule { registry: &registry, gpu_lost, hook_failed_this_render: &HashSet::new() };
         Resolved::new(rec, &rule).stack_key()
     }
 
@@ -386,7 +388,7 @@ mod tests {
         ]);
         let registry = registry();
         let no_skips = HashSet::new();
-        let rule = SkipRule { registry: &registry, gpu_lost: &no_skips };
+        let rule = SkipRule { registry: &registry, gpu_lost: &no_skips, hook_failed_this_render: &no_skips };
         let resolved = Resolved::new(&rec, &rule);
         let before = |id| resolved.key_rendered_before(InstanceId(id));
         let entry = |at: &StackEntry| resolved.entry_key(at);
