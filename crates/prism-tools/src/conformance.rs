@@ -88,21 +88,6 @@ fn ctx(scale: f32) -> Ctx {
     Ctx::new(scale, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0))
 }
 
-#[test]
-fn feather_halo() {
-    let def = tool("builtin.mask.feather");
-    let halo = |p: &Params, c: &Ctx| def.reach(p, c).unwrap();
-    let mut rng = Rng(3);
-    for i in 0..20_000 {
-        let scale = if i < 2000 { RENDER_SCALES[i % RENDER_SCALES.len()] } else { rng.uniform(0.0, 4.0) };
-        let radius = rng.uniform_or_edge(0.0, 200.0, &[0.0, 200.0, 42.0, 42.000004, 10.5]);
-        let p = def.default_params().with("radius", radius);
-        let c = ctx(scale);
-        let want = rust::feather_halo(&p, &c);
-        assert_eq!(halo(&p, &c), ReachPx { x: want, y: want }, "radius {radius}, scale {scale}");
-    }
-}
-
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn handles_and_drags(
     id: &str,

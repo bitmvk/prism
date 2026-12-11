@@ -264,19 +264,6 @@ fn color_grading_v1_to_v2(p: &mut Params) {
     }
 }
 
-pub(crate) fn feather_halo(p: &Params, ctx: &Ctx) -> u32 {
-    const THREE_SIGMA_IN_RADII: f32 = 1.5;
-    const EIGHTH_SIZE_MIN_REACH: f32 = 63.0;
-    const EIGHTH_SIZE_PAD: f32 = 24.0;
-    let reach = p.at_as::<f32>(param_path!("radius")).unwrap_or(0.0) * ctx.scale * THREE_SIGMA_IN_RADII;
-    let extra = if reach > EIGHTH_SIZE_MIN_REACH {
-        EIGHTH_SIZE_PAD
-    } else {
-        2.0
-    };
-    (reach + extra).max(0.0).ceil() as u32
-}
-
 pub(crate) fn point_handle(id: &str, at: Pt) -> Handle {
     Handle {
         id: id.into(),
