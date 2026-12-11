@@ -526,6 +526,17 @@ mod tests {
         matte_with(&tri, &dist, coarse, size, tile, &mut a_tile_reads_its_distances_and_coarse_mask).unwrap()
     }
 
+    fn full_height_stripe(size: Size) -> Vec<f32> {
+        let (left, right, soft) = (400.0f32, 640.0f32, 8.0f32);
+        (0..size.h)
+            .flat_map(|_| 0..size.w)
+            .map(|x| {
+                let inside_by = (x as f32 - left).min(right - x as f32);
+                (inside_by / soft + 0.5).clamp(0.0, 1.0)
+            })
+            .collect()
+    }
+
     fn masks() -> Vec<(&'static str, Size, Vec<f32>)> {
         let soft_disc = |size: Size, cx: f32, cy: f32, r: f32, soft: f32| -> Vec<f32> {
             (0..size.h)
@@ -547,23 +558,26 @@ mod tests {
             ("nothing but subject", Size::new(600, 600), vec![1.0; 600 * 600]),
             ("nothing but background", Size::new(600, 600), vec![0.0; 600 * 600]),
             ("all unsure", Size::new(600, 520), vec![0.3; 600 * 520]),
+            ("a full-height stripe whose columns reach no background", Size::new(1000, 600), full_height_stripe(Size::new(1000, 600))),
         ]
     }
 
     #[test]
     fn the_banded_matte_equals_the_full_frame_matte_on_every_mask() {
-        const TILE: u32 = 512;
+        const TILES: [u32; 3] = [256, 384, 512];
         for (name, size, coarse) in masks() {
-            let banded = matte(&MaskValues { values: &coarse, size }, TILE, a_tile_reads_its_distances_and_coarse_mask).unwrap();
-            let whole = full_frame(&coarse, size, TILE);
-            let first_difference = banded.iter().zip(&whole).position(|(a, b)| a.to_bits() != b.to_bits());
-            assert_eq!(
-                first_difference,
-                None,
-                "{name}: banded {:?} vs full frame {:?}",
-                first_difference.map(|i| banded[i]),
-                first_difference.map(|i| whole[i])
-            );
+            for tile in TILES {
+                let banded = matte(&MaskValues { values: &coarse, size }, tile, a_tile_reads_its_distances_and_coarse_mask).unwrap();
+                let whole = full_frame(&coarse, size, tile);
+                let first_difference = banded.iter().zip(&whole).position(|(a, b)| a.to_bits() != b.to_bits());
+                assert_eq!(
+                    first_difference,
+                    None,
+                    "{name} in {tile} px tiles: banded {:?} vs full frame {:?}",
+                    first_difference.map(|i| banded[i]),
+                    first_difference.map(|i| whole[i])
+                );
+            }
         }
     }
 
