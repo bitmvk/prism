@@ -119,7 +119,7 @@ impl prism_tools::ai_mask::MaskRunner for KeepsInput {
     }
 }
 
-fn baked_input(max_tile: Option<u32>) -> prism_core::tool::CpuImage {
+fn baked_input(max_tile: Option<u32>) -> (prism_core::tool::CpuImage, u64) {
     let (eng, mut rec, id) = setup("luau-bake-tiles");
     if let Some(t) = max_tile {
         assert!(t < W.min(H));
@@ -132,14 +132,17 @@ fn baked_input(max_tile: Option<u32>) -> prism_core::tool::CpuImage {
     rec.stack.rotate_right(1);
     let runner = Arc::new(KeepsInput(Mutex::default()));
     eng.set_tool_data(MaskModels::new(runner.clone()));
+    let tiles_before = eng.debug_stats().tiles_run;
     eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("max tile {max_tile:?}: {e}"));
-    runner.0.lock().unwrap().take().expect("the bake ran the model")
+    let tiles = eng.debug_stats().tiles_run - tiles_before;
+    (runner.0.lock().unwrap().take().expect("the bake ran the model"), tiles)
 }
 
 #[test]
 fn a_bake_larger_than_the_tile_limit_sees_the_untiled_input() {
     const TILE: u32 = 160;
-    let (whole, tiled) = (baked_input(None), baked_input(Some(TILE)));
+    let ((whole, _), (tiled, tiles)) = (baked_input(None), baked_input(Some(TILE)));
+    assert!(tiles > 1, "a bake over the {TILE} px tile limit reads its input in tiles, not {tiles}");
     assert_eq!((whole.size, tiled.size), (Size::new(W, H), Size::new(W, H)));
     let worst = whole
         .data

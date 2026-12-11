@@ -2486,6 +2486,7 @@ impl<'a> Exec<'a> {
 
     pub fn run_tile(&mut self, tile: Tile) -> Result<Frm> {
         let Tile { region: tile, reqs } = tile;
+        self.eng.tiles_run.fetch_add(1, Ordering::Relaxed);
         match (self.flow_with(reqs)?, self.pass.stop) {
             (Flow::Done(f), None) => Ok(f),
             (Flow::Stopped(mask), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile, true),

@@ -112,11 +112,21 @@ fn a_long_stack_at_the_largest_tile_releases_each_steps_textures() {
 fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
     const SIDE: u32 = 1024;
     const DAB_RADIUS: f32 = 0.3;
-    const DABS_FAR_APART: usize = 200;
+    const NEAR_CORNER: f32 = 0.2;
+    const R32F_BYTES: u64 = 4;
+    let bound_step = 2 * tile_texture(SIDE);
+    let bound = CACHE_TOTAL + ENCODER_RETAINS_AT_MOST + bound_step;
+    let chunk_side_at_least = ((NEAR_CORNER + DAB_RADIUS) * SIDE as f32) as u64;
+    let chunk_bytes_at_least = chunk_side_at_least * chunk_side_at_least * R32F_BYTES;
+    let dabs_far_apart = (2 * bound).div_ceil(chunk_bytes_at_least) as usize;
     let eng = small_cache_engine(SIDE);
     let mut rec = gradient(&eng, "memory-dabs", Size::new(SIDE, SIDE));
-    let corners = [Pt::new(0.2, 0.2), Pt::new(0.8, 0.8)];
-    let strokes: Vec<Stroke> = (0..DABS_FAR_APART)
+    let corners = [Pt::new(NEAR_CORNER, NEAR_CORNER), Pt::new(1.0 - NEAR_CORNER, 1.0 - NEAR_CORNER)];
+    assert!(
+        corners[0].dist(corners[1]) > DAB_RADIUS,
+        "each dab is its own chunk, so a stroke that kept its chunks would hold twice the bound"
+    );
+    let strokes: Vec<Stroke> = (0..dabs_far_apart)
         .map(|k| Stroke {
             points: vec![StrokePoint {
                 at: corners[k % 2],
@@ -135,5 +145,5 @@ fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
     let peak = peak_while(&eng, || {
         eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
     });
-    assert_within(peak, 2 * tile_texture(SIDE), "a long stroke");
+    assert_within(peak, bound_step, "a long stroke");
 }
