@@ -951,6 +951,7 @@ impl Engine {
         self.executor_with_data(res, src, req, stop, switches, self.tool_data(), hold)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn executor_with_data<'a>(
         &'a self,
         res: &'a Resolved<'a>,
@@ -1157,6 +1158,7 @@ impl Engine {
         DevelopInputs::with_raw_key(src, res, raw_key, data_gen).key(entries_key)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_prefix(
         &self,
         prefix_rec: &EditRecord,
