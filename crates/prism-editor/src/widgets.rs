@@ -10,7 +10,7 @@ use prism_core::params::{
     WheelVal,
 };
 use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
-use prism_core::{Params, WorkingSpace};
+use prism_core::Params;
 use prism_tools::{CropAspect, CropOrientation, RightAngleTurn};
 use rune::{
     Color, Curve as MotionCurve, Direction, Drag, Easing, El, LineCap, Phase, Pixels, Shadow,
@@ -1888,9 +1888,8 @@ pub(crate) fn encode_srgb_channel(v: f32) -> f32 {
 }
 
 pub(crate) fn compute_curve_histogram(
-    pixels: &[[f32; 4]],
+    linear: &prism_core::render::Pixels<prism_core::render::LinearIn>,
     weights: Option<&[f32]>,
-    working: &WorkingSpace,
 ) -> CurveHistogram {
     let mut r_bins = vec![0.0f32; CURVE_HIST_BINS];
     let mut g_bins = vec![0.0f32; CURVE_HIST_BINS];
@@ -1899,11 +1898,11 @@ pub(crate) fn compute_curve_histogram(
     let mut oklab_l_bins = vec![0.0f32; CURVE_HIST_BINS];
     let mut hue_bins = vec![0.0f32; CURVE_HIST_BINS];
 
-    let m = working.to_xyz().0;
+    let m = linear.space.0.to_xyz().0;
     let last = (CURVE_HIST_BINS - 1) as f32;
     let bin01 = |v: f32| (v.clamp(0.0, 1.0) * last).round() as usize;
 
-    for (i, px) in pixels.iter().enumerate() {
+    for (i, px) in linear.data.iter().enumerate() {
         let w = weights.map_or(1.0, |ws| ws.get(i).copied().unwrap_or(0.0));
         let r = px[0];
         let g = px[1];
@@ -1923,7 +1922,7 @@ pub(crate) fn compute_curve_histogram(
         let y = m[1][0] * rd + m[1][1] * gd + m[1][2] * bd;
         let z = m[2][0] * rd + m[2][1] * gd + m[2][2] * bd;
 
-        luma_bins[bin01(encode_srgb_channel(y as f32))] += w;
+        luma_bins[bin01(encode_srgb_channel(linear.luma(*px)))] += w;
 
         let lms_x = 0.818_933_010_1 * x + 0.361_866_742_4 * y - 0.128_859_713_7 * z;
         let lms_y = 0.032_984_543_6 * x + 0.929_311_871_5 * y + 0.036_145_638_7 * z;

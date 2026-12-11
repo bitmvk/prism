@@ -2,7 +2,7 @@ mod common;
 use prism_core::render::{Encoded, Render, Rgb8};
 use common::*;
 use prism_core::edit::{EditRecord, SourceId};
-use prism_core::engine::{Pixels};
+type Pixels = prism_core::render::Pixels<prism_core::render::EncodedIn>;
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::{
     BitDepth, Engine, ParamPath, ParamValue, Primaries, Pt, Rect, RenderRequest, Size,

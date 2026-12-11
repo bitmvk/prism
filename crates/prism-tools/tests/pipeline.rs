@@ -270,7 +270,7 @@ fn mask_combine_is_photoshop_style() {
         rec.stack = vec![StackEntry::Masked(ms)];
         render(&eng, rec)
     };
-    let gain = |out: &prism_core::engine::Pixels, x| px(out, x, 24)[0] - px(&base, x, 24)[0];
+    let gain = |out: &prism_core::render::Pixels<prism_core::render::EncodedIn>, x| px(out, x, 24)[0] - px(&base, x, 24)[0];
 
     let sub = run(&mut rec, Combine::Subtract, false);
     assert_eq!(

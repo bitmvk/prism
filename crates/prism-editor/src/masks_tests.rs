@@ -1,4 +1,4 @@
-use prism_core::render::{Coverage, Encoded, Render};
+use prism_core::render::{Coverage, Render, Stage, Working};
 use super::*;
 use crate::history::Dir;
 use crate::tests::{
@@ -1421,7 +1421,7 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
             .long_edge() as f32;
         let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
             .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
-        let (px, _) = eng.render(&input, &Render::analysis(req), Encoded).unwrap();
+        let (px, _) = eng.render(&input, &Render::analysis(req), Working(Stage::Final)).unwrap();
         let ((_, m), _) = eng.render(rec, &Render::analysis(req), Coverage(mask)).unwrap();
         assert_eq!(m.len(), px.data.len());
         let whole = vec![1.0; m.len()];
@@ -1498,7 +1498,7 @@ fn masked_luma(
         .long_edge() as f32;
     let req = RenderRequest::full((crate::HISTOGRAM_LONG_EDGE / long).min(1.0))
         .develop_at((PREVIEW_LONG_EDGE / long).min(1.0));
-    let (px, _) = eng.render(&input, &Render::analysis(req), Encoded).unwrap();
+    let (px, _) = eng.render(&input, &Render::analysis(req), Working(Stage::Final)).unwrap();
     let mut w = vec![1.0f32; px.data.len()];
     for &id in masks {
         let ((_, m), _) = eng.render(mask_rec, &Render::analysis(req), Coverage(id)).unwrap();

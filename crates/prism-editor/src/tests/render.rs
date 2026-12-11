@@ -3046,7 +3046,12 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         primaries: prism_core::color::Primaries::REC709,
     };
     let red_px = vec![[0.5f32, 0.0, 0.0, 1.0]; 64];
-    let h_red = widgets::compute_curve_histogram(&red_px, None, &working);
+    let linear = |data: Vec<[f32; 4]>| prism_core::render::Pixels {
+        size: prism_core::Size::new(8, 8),
+        data,
+        space: prism_core::render::LinearIn(working),
+    };
+    let h_red = widgets::compute_curve_histogram(&linear(red_px), None);
     let peak_idx = |bins: &[f32]| {
         bins.iter()
             .enumerate()
@@ -3073,7 +3078,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
     );
 
     let grey_px = vec![[0.25f32, 0.25, 0.25, 1.0]; 64];
-    let h_grey = widgets::compute_curve_histogram(&grey_px, None, &working);
+    let h_grey = widgets::compute_curve_histogram(&linear(grey_px), None);
     assert!(
         h_grey.hue.iter().all(|&v| v == 0.0),
         "neutral image has zero chroma-weighted hue histogram"

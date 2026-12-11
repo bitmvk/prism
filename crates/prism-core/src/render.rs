@@ -1,7 +1,6 @@
 use crate::edit::{EditRecord, InstanceId, index_holding_mask};
-use crate::engine::{
-    Engine, EngineError, Pixels, RenderRequest, RenderStats, Result, display_texture,
-};
+use crate::color::{ColorSpace, WorkingSpace};
+use crate::engine::{Engine, EngineError, RenderRequest, RenderStats, Result, display_texture};
 use crate::exec::{Exec, Flow, Region, Stop, Switches};
 use crate::geom::Size;
 use crate::io::SourceImage;
@@ -64,6 +63,43 @@ impl<'a> Render<'a> {
 pub enum Stage {
     Before(InstanceId),
     After(InstanceId),
+    Final,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EncodedIn(pub ColorSpace);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinearIn(pub WorkingSpace);
+
+pub trait PixelSpace {
+    fn luma_weights(&self) -> [f32; 3];
+}
+
+impl PixelSpace for EncodedIn {
+    fn luma_weights(&self) -> [f32; 3] {
+        self.0.to_xyz().0[1].map(|w| w as f32)
+    }
+}
+
+impl PixelSpace for LinearIn {
+    fn luma_weights(&self) -> [f32; 3] {
+        self.0.to_xyz().0[1].map(|w| w as f32)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Pixels<S> {
+    pub size: Size,
+    pub data: Vec<[f32; 4]>,
+    pub space: S,
+}
+
+impl<S: PixelSpace> Pixels<S> {
+    pub fn luma(&self, px: [f32; 4]) -> f32 {
+        let w = self.space.luma_weights();
+        w[0] * px[0] + w[1] * px[1] + w[2] * px[2]
+    }
 }
 
 pub struct Display;
@@ -129,15 +165,16 @@ impl Target for Display {
 
 impl sealed::Sealed for Encoded {}
 impl Target for Encoded {
-    type Output = Pixels;
+    type Output = Pixels<EncodedIn>;
 
     fn stop(&self) -> StopAt {
         StopAt(None)
     }
 
-    fn collect(self, run: Run) -> Result<Pixels> {
+    fn collect(self, run: Run) -> Result<Pixels<EncodedIn>> {
+        let space = EncodedIn(run.rec.output.space.clone());
         let (size, data) = run.encoded::<[f32; 4], 1>(|p| [p])?;
-        Ok(Pixels { size, data })
+        Ok(Pixels { size, data, space })
     }
 }
 
@@ -176,10 +213,38 @@ impl Target for Coverage {
     }
 
     fn collect(self, run: Run) -> Result<(Size, Vec<f32>)> {
-        let Run { eng, ex, out, .. } = run;
+        run.tiles_unencoded(|p| p[0])
+    }
+}
+
+impl sealed::Sealed for Working {}
+impl Target for Working {
+    type Output = Pixels<LinearIn>;
+
+    fn stop(&self) -> StopAt {
+        StopAt(match self.0 {
+            Stage::Before(id) => Some(Stop::Before(id)),
+            Stage::After(id) => Some(Stop::After(id)),
+            Stage::Final => None,
+        })
+    }
+
+    fn collect(self, run: Run) -> Result<Pixels<LinearIn>> {
+        let space = LinearIn(run.rec.working);
+        let (size, data) = match self.0 {
+            Stage::Final => run.tiles_unencoded(|p| p)?,
+            Stage::Before(_) | Stage::After(_) => run.whole_frame_unencoded()?,
+        };
+        Ok(Pixels { size, data, space })
+    }
+}
+
+impl Run<'_, '_> {
+    fn tiles_unencoded<T: Copy + Default>(self, take: impl Fn([f32; 4]) -> T) -> Result<(Size, Vec<T>)> {
+        let Run { eng, ex, out, .. } = self;
         let size = out.size();
         let stride = size.w as usize;
-        let mut data = vec![0.0f32; stride * size.h as usize];
+        let mut data = vec![T::default(); stride * size.h as usize];
         eng.render_tiles_from(ex, out, |frm, rect, out, _| {
             let px = frm.img.read(eng.gpu())?;
             let (w, tw) = (rect.w as usize, frm.img.size.w as usize);
@@ -191,27 +256,15 @@ impl Target for Coverage {
             for y in 0..rect.h as usize {
                 let row = &px[(sy + y) * tw + sx..][..w];
                 let dst = &mut data[(oy + y) * stride + ox..][..w];
-                dst.iter_mut().zip(row).for_each(|(d, p)| *d = p[0]);
+                dst.iter_mut().zip(row).for_each(|(d, p)| *d = take(*p));
             }
             Ok(())
         })?;
         Ok((size, data))
     }
-}
 
-impl sealed::Sealed for Working {}
-impl Target for Working {
-    type Output = Pixels;
-
-    fn stop(&self) -> StopAt {
-        StopAt(Some(match self.0 {
-            Stage::Before(id) => Stop::Before(id),
-            Stage::After(id) => Stop::After(id),
-        }))
-    }
-
-    fn collect(self, run: Run) -> Result<Pixels> {
-        let Run { eng, ex, out, .. } = run;
+    fn whole_frame_unencoded(self) -> Result<(Size, Vec<[f32; 4]>)> {
+        let Run { eng, ex, out, .. } = self;
         const WHOLE_FRAME: Region = Region::new(0, 0, 0, 0);
         let frm = match ex.run(WHOLE_FRAME, true)? {
             Flow::Done(f) | Flow::Stopped(f) => f,
@@ -224,14 +277,9 @@ impl Target for Working {
         let data = (0..at.h as usize)
             .flat_map(|y| full[(sy + y) * w + sx..][..at.w as usize].iter().copied())
             .collect();
-        Ok(Pixels {
-            size: at.size(),
-            data,
-        })
+        Ok((at.size(), data))
     }
-}
 
-impl Run<'_, '_> {
     fn encoded<T: Copy + Default, const N: usize>(
         self,
         convert: impl Fn([f32; 4]) -> [T; N],

@@ -183,7 +183,7 @@ fn main() {
     let fit_scale = (PREVIEW_LONG / img.size.long_edge() as f32).min(1.0);
 
     let t_s2 = Instant::now();
-    let (prism_core::engine::Pixels { size: s2_sz, .. }, _) = eng
+    let (prism_core::render::Pixels { size: s2_sz, .. }, _) = eng
         .render(&rec, &Render::analysis(RenderRequest::full(fit_scale)
                 .develop_at(fit_scale)
                 .binned()), Encoded)
@@ -191,7 +191,7 @@ fn main() {
     let stage2_cold_ms = t_s2.elapsed().as_secs_f64() * 1000.0;
 
     let t_s3 = Instant::now();
-    let (prism_core::engine::Pixels { size: s3_sz, .. }, _) = eng
+    let (prism_core::render::Pixels { size: s3_sz, .. }, _) = eng
         .render(&rec, &Render::analysis(RenderRequest::full(fit_scale).develop_at(fit_scale)), Encoded)
         .unwrap();
     let stage3_dev_ms = t_s3.elapsed().as_secs_f64() * 1000.0;

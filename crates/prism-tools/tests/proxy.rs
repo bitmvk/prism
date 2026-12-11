@@ -340,7 +340,7 @@ fn proxy_reuse_across_densities() {
     );
 }
 
-fn mean_diff(a: &prism_core::engine::Pixels, b: &prism_core::engine::Pixels) -> f32 {
+fn mean_diff(a: &prism_core::render::Pixels<prism_core::render::EncodedIn>, b: &prism_core::render::Pixels<prism_core::render::EncodedIn>) -> f32 {
     assert_eq!(a.size, b.size);
     let sum: f64 = a
         .data
@@ -374,7 +374,7 @@ fn grating(eng: &Engine, name: &str, f: f32) -> EditRecord {
     rec
 }
 
-fn amplitude(img: &prism_core::engine::Pixels, f: f32) -> f32 {
+fn amplitude(img: &prism_core::render::Pixels<prism_core::render::EncodedIn>, f: f32) -> f32 {
     let (w, h) = (img.size.w as usize, img.size.h as usize);
     let row = &img.data[(h / 2) * w..(h / 2 + 1) * w];
     let xs = 8..w - 8;

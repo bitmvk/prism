@@ -4,7 +4,7 @@ use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
 use common::{engine, push, reopen};
 use prism_core::edit::SourceId;
-use prism_core::engine::Pixels;
+type Pixels = prism_core::render::Pixels<prism_core::render::EncodedIn>;
 use prism_core::io::{Cfa, LensWarp, Mosaic, SourceImage, SourcePixels};
 use prism_core::{
     BitDepth, ColorSpace, EditRecord, Engine, OutputTarget, ParamValue, Primaries,

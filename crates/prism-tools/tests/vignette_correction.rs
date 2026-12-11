@@ -186,7 +186,7 @@ fn shaded_record(eng: &Engine, name: &str) -> EditRecord {
     eng.add_source(img).unwrap()
 }
 
-fn rgb(p: &prism_core::engine::Pixels, x: u32, y: u32) -> [f32; 3] {
+fn rgb(p: &prism_core::render::Pixels<prism_core::render::EncodedIn>, x: u32, y: u32) -> [f32; 3] {
     let c = px(p, x, y);
     [srgb_decode(c[0]), srgb_decode(c[1]), srgb_decode(c[2])]
 }

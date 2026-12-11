@@ -166,7 +166,7 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
     .unwrap();
 }
 
-fn stress(on: bool) -> (prism_core::engine::Pixels, Vec<f32>) {
+fn stress(on: bool) -> (prism_core::render::Pixels<prism_core::render::EncodedIn>, Vec<f32>) {
     let eng = engine();
     eng.set_loop_budget(on);
     let mut rec = pattern_record(&eng, "stress");

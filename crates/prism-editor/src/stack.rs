@@ -72,18 +72,7 @@ pub(crate) fn input_record(
         .into_iter()
         .cloned()
         .collect();
-    with_stack_rendering_to_working_space(rec, stack)
-}
-
-fn with_stack_rendering_to_working_space(rec: &EditRecord, stack: Vec<StackEntry>) -> EditRecord {
-    let mut out = rec.with_stack(stack);
-    out.output = OutputTarget {
-        space: rec.working.as_color_space(),
-        bit_depth: BitDepth::F16,
-        dither: false,
-        peak_nits: None,
-    };
-    out
+    rec.with_stack(stack)
 }
 
 pub(crate) fn mask_path<'a>(
@@ -132,7 +121,7 @@ pub(crate) fn enclosing_masks(
         out.push(StackEntry::Masked(m.with_entries(inner)));
         inner = out;
     }
-    (ids, with_stack_rendering_to_working_space(rec, inner))
+    (ids, rec.with_stack(inner))
 }
 
 pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {

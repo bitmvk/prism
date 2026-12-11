@@ -116,7 +116,7 @@ fn apply(eng: &Engine, rec: &mut EditRecord, tone: InstanceId, presence: Instanc
     }
 }
 
-fn assert_reference(case: &str, edits: &[(&str, f32)], out: &prism_core::engine::Pixels, how: &str) {
+fn assert_reference(case: &str, edits: &[(&str, f32)], out: &prism_core::render::Pixels<prism_core::render::EncodedIn>, how: &str) {
     let reference = reference(case);
     assert_eq!(reference.len(), out.data.len() * 4, "{case}: size");
     let d = out

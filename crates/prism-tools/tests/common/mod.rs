@@ -163,17 +163,17 @@ pub fn layer(source: Instance, combine: prism_core::Combine) -> MaskLayer {
     }
 }
 
-pub fn render(eng: &Engine, rec: &EditRecord) -> prism_core::engine::Pixels {
+pub fn render(eng: &Engine, rec: &EditRecord) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
     eng.render(rec, &Render::analysis(RenderRequest::full(1.0)), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
         .0
 }
 
-pub fn px(p: &prism_core::engine::Pixels, x: u32, y: u32) -> [f32; 4] {
+pub fn px(p: &prism_core::render::Pixels<prism_core::render::EncodedIn>, x: u32, y: u32) -> [f32; 4] {
     p.data[(y * p.size.w + x) as usize]
 }
 
-pub fn max_diff(a: &prism_core::engine::Pixels, b: &prism_core::engine::Pixels) -> f32 {
+pub fn max_diff(a: &prism_core::render::Pixels<prism_core::render::EncodedIn>, b: &prism_core::render::Pixels<prism_core::render::EncodedIn>) -> f32 {
     assert_eq!(a.size, b.size);
     a.data
         .iter()
@@ -281,17 +281,18 @@ pub fn probe(
     };
     let whole = RenderRequest::full(1.0);
     let analysis = |view| Render::analysis(view);
-    let (px, origin) = match at {
-        ProbePoint::Final => (
-            eng.render(rec, &analysis(one_pixel), Encoded)?.0,
-            [(pos.x * long).round() as u32, (pos.y * long).round() as u32],
-        ),
-        ProbePoint::Before(id) => (eng.render(rec, &analysis(whole), Working(Stage::Before(id)))?.0, [0, 0]),
-        ProbePoint::After(id) => (eng.render(rec, &analysis(whole), Working(Stage::After(id)))?.0, [0, 0]),
+    let working = |stage| eng.render(rec, &analysis(whole), Working(stage)).map(|(px, _)| (px.size, px.data));
+    let ((size, data), origin) = match at {
+        ProbePoint::Final => {
+            let (px, _) = eng.render(rec, &analysis(one_pixel), Encoded)?;
+            ((px.size, px.data), [(pos.x * long).round() as u32, (pos.y * long).round() as u32])
+        }
+        ProbePoint::Before(id) => (working(Stage::Before(id))?, [0, 0]),
+        ProbePoint::After(id) => (working(Stage::After(id))?, [0, 0]),
     };
-    let x = ((pos.x * long) as u32).saturating_sub(origin[0]).min(px.size.w - 1);
-    let y = ((pos.y * long) as u32).saturating_sub(origin[1]).min(px.size.h - 1);
-    Ok(px.data[(y * px.size.w + x) as usize])
+    let x = ((pos.x * long) as u32).saturating_sub(origin[0]).min(size.w - 1);
+    let y = ((pos.y * long) as u32).saturating_sub(origin[1]).min(size.h - 1);
+    Ok(data[(y * size.w + x) as usize])
 }
 
 pub fn export_bytes(eng: &Engine, rec: &EditRecord, fmt: prism_core::ExportFormat) -> Vec<u8> {

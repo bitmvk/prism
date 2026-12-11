@@ -178,12 +178,6 @@ pub struct ScreenHandle {
 
 pub use crate::export::ExportFormat;
 
-#[derive(Clone, Debug)]
-pub struct Pixels {
-    pub size: Size,
-    pub data: Vec<[f32; 4]>,
-}
-
 pub(crate) const DEFAULT_UPLOAD_BUDGET: u64 = 128 << 20;
 pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
 const MASK_LAYER_BUDGET: u64 = 64 << 20;

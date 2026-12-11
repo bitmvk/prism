@@ -1,4 +1,4 @@
-use prism_core::render::{Coverage, Display, Encoded, Render};
+use prism_core::render::{Coverage, Display, Render, Stage, Working};
 use super::*;
 
 pub(crate) const PREVIEW_LONG_EDGE: f32 = 1600.0;
@@ -1320,7 +1320,8 @@ pub(crate) fn render_curve_histogram(
     if binned {
         req = req.binned();
     }
-    let (px, _) = eng.render(&prefix, &Render::analysis(req), Encoded).map_err(|e| e.to_string())?;
+    let final_linear = Working(Stage::Final);
+    let (px, _) = eng.render(&prefix, &Render::analysis(req), final_linear).map_err(|e| e.to_string())?;
     let (masks, masks_rec) = enclosing_masks(rec, inst, pending);
     let mut weights: Option<Vec<f32>> = None;
     for id in masks {
@@ -1335,11 +1336,7 @@ pub(crate) fn render_curve_histogram(
             None => weights = Some(mask),
         }
     }
-    Ok(widgets::compute_curve_histogram(
-        &px.data,
-        weights.as_deref(),
-        &prefix.working,
-    ))
+    Ok(widgets::compute_curve_histogram(&px, weights.as_deref()))
 }
 
 pub(crate) fn tool_has_curves(def: &ToolDef) -> bool {
