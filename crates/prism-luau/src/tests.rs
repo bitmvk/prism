@@ -131,6 +131,13 @@ fn ctx() -> Ctx {
 }
 
 #[track_caller]
+fn render_px(outcome: HookOutcome<prism_core::tool::Length>) -> f32 {
+    match value(outcome) {
+        prism_core::tool::Length::RenderPx(px) => px,
+        other => panic!("expected render px, got {other:?}"),
+    }
+}
+
 fn value<T: std::fmt::Debug>(outcome: HookOutcome<T>) -> T {
     match outcome {
         HookOutcome::Value(v) => v,
@@ -156,28 +163,29 @@ fn the_sandbox_has_only_the_safe_libraries() {
         local present = { "math", "string", "table", "bit32", "buffer", "vector", "prism",
           "pairs", "pcall", "setmetatable" }
         local hooks = {}
-        function hooks.halo(p, ctx)
+        function hooks.reach(p, ctx, pass)
           for _, name in absent do assert(_G[name] == nil, name .. " is reachable") end
           for _, name in present do assert(_G[name] ~= nil, name .. " is missing") end
           assert(prism.api == 1 and prism.f32(0.1) ~= 0.1 and prism.f32(0.5) == 0.5)
           assert(not pcall(function() math.floor = nil end), "libraries are read-only")
           assert(not pcall(function() prism.api = 2 end), "prism is read-only")
-          assert(not pcall(function() ctx.scale = 2 end), "ctx is read-only")
-          assert(not pcall(function() ctx.frame.max = vector.one end), "ctx is read-only throughout")
-          return 7
+          assert(not pcall(function() ctx.render_px_per_source_px = 2 end), "ctx is read-only")
+          assert(not pcall(function() ctx.frame_pt.max = vector.one end), "ctx is read-only throughout")
+          assert(pass == "p")
+          return { render_px = 7 }
         end
         return hooks
         "#,
     )
     .unwrap();
-    assert_eq!(value(def.callbacks.halo(&def.default_params(), &ctx())), 7);
+    assert_eq!(render_px(def.callbacks.reach(&def.default_params(), &ctx(), "p")), 7.0);
 }
 
 #[test]
 fn a_bad_script_fails_the_load() {
     let cases = [
         ("return 1", "must return a table"),
-        ("return { halo = 1 }", "`halo` is a number"),
+        ("return { reach = 1 }", "`reach` is a number"),
         ("return { roi = function() end }", "unknown hook `roi`"),
         ("return {", "tool.luau:1"),
         ("error('boom')", "boom"),
@@ -187,20 +195,6 @@ fn a_bad_script_fails_the_load() {
         let e = tool("t.bad", src).err().unwrap_or_else(|| panic!("{src} loaded"));
         assert!(e.contains(want), "{src}: {e}");
     }
-}
-
-#[test]
-fn halo_in_both_files_is_refused() {
-    let toml = "id = \"t.halo\"\nversion = 1\nname = \"T\"\nicon = \"i.svg\"\nhalo = 2\n\
-                [luau]\napi = 1\n[kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n";
-    let mut def = ToolDef::from_files(&|n| match n {
-        "tool.toml" => Some(toml.as_bytes().to_vec()),
-        "i.svg" | "s.wgsl" => Some(Vec::new()),
-        "tool.luau" => Some(b"return { halo = function() return 1 end }".to_vec()),
-        _ => None,
-    })
-    .unwrap();
-    assert!(attach(&mut def, &Host::without_capabilities()).unwrap_err().contains("also set in tool.toml"));
 }
 
 #[test]
@@ -240,13 +234,13 @@ fn hooks_see_and_write_plain_values() {
             assert(p.box.max == vector.create(1, 0.5) and #p.curve == 2 and p.curve[2].y == 1)
             assert(p.range.y > 0.79 and p.matrix[2][2] == 1 and p.model == "a")
             assert(#p.stops == 2 and p.band.on == true)
-            assert(ctx.source_size == vector.create(4000, 3000) and ctx.frame.max.y == 0.75)
+            assert(ctx.source_size_px == vector.create(4000, 3000) and ctx.frame_pt.max.y == 0.75)
             assert(ctx.as_shot == nil)
             return {
               center = at,
               tone = p.tone * 2,
               -- `z` is 0 / 0 here: a point's `z` is ignored.
-              box = { min = vector.create(0.1, 0.2), max = at / ctx.frame.max },
+              box = { min = vector.create(0.1, 0.2), max = at / ctx.frame_pt.max },
               mode = "custom",
               amount = prism.clamped("amount", 5),
               count = prism.clamped("count", -3),
@@ -349,7 +343,7 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
         r#"
         local seen = nil
         return {
-          halo = function(p)
+          reach = function(p)
             for _, write in {
               function() p.amount = 1 end,
               function() p.band.hue = 1 end,
@@ -363,26 +357,26 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
             -- The same table each call: the cache.
             assert(seen == nil or seen == p)
             seen = p
-            return math.round(p.amount * 100) + 1000 * p.count + (if p.model == nil then 5000 else 0)
+            return { render_px = math.round(p.amount * 100) + 1000 * p.count + (if p.model == nil then 5000 else 0) }
           end,
           drag = function(p) return { amount = 0.25, ["band.hue"] = 3 } end,
         }
         "#,
     )
     .unwrap();
-    let halo = |p: &Params| value(def.callbacks.halo(p, &ctx()));
+    let reach = |p: &Params| render_px(def.callbacks.reach(p, &ctx(), "p"));
     let a = def.default_params().with("amount", 0.5f32);
     let mut b = a.clone().with("count", 3).with("amount", -0.1f32);
     b.remove(&prism_core::ParamPath::key("model"));
     for _ in 0..2 {
-        assert_eq!(halo(&a), 1050);
-        assert_eq!(halo(&b), 7990);
+        assert_eq!(reach(&a), 1050.0);
+        assert_eq!(reach(&b), 7990.0);
     }
     let mut c = a.clone();
     value(def.drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0)));
     assert_eq!(c.at_as::<f32>(param_path!("amount")), Some(0.25));
-    assert_eq!(halo(&a), 1050, "a drag's writes change its params, not the cached table");
-    assert_eq!(halo(&c), 1025);
+    assert_eq!(reach(&a), 1050.0, "a drag's writes change its params, not the cached table");
+    assert_eq!(reach(&c), 1025.0);
 }
 
 #[test]
@@ -391,10 +385,10 @@ fn ctx_is_cached_until_it_changes() {
         "t.ctx_cache",
         r#"
         local last = nil
-        return { halo = function(p, ctx)
+        return { reach = function(p, ctx)
           local same = ctx == last
           last = ctx
-          return (if same then 1000 else 0) + math.round(ctx.scale * 100)
+          return { render_px = (if same then 1000 else 0) + math.round(ctx.render_px_per_source_px * 100) }
         end }
         "#,
     )
@@ -421,7 +415,7 @@ fn ctx_is_cached_until_it_changes() {
         (&with_data, 1050),
     ];
     for (i, (c, want)) in calls.into_iter().enumerate() {
-        assert_eq!(value(def.callbacks.halo(&p, c)), want, "call {i}");
+        assert_eq!(render_px(def.callbacks.reach(&p, c, "p")), want as f32, "call {i}");
     }
 }
 
@@ -431,7 +425,7 @@ fn geometry_handles_and_strokes_convert() {
         "t.geo",
         r#"
         return {
-          inverse = function(p, ctx, pt) return vector.create(pt.x * 2, pt.y + ctx.scale) end,
+          inverse = function(p, ctx, pt) return vector.create(pt.x * 2, pt.y + ctx.render_px_per_source_px) end,
           bounds = function(p, ctx, r) return { min = r.min, max = r.max * vector.create(0.5, 1) } end,
           handles = function(p, ctx)
             return {
@@ -673,14 +667,14 @@ fn a_runaway_hook_is_stopped_and_fails() {
         "t.slow",
         r#"
         return {
-          halo = function() while true do end end,
+          reach = function() while true do end end,
           handles = function() return { string.rep("x", 32 * 1024 * 1024) } end,
         }
         "#,
     )
     .unwrap();
     let p = def.default_params();
-    let HookOutcome::Failed(slow) = def.callbacks.halo(&p, &ctx()) else { panic!("the runaway halo fails") };
+    let HookOutcome::Failed(slow) = def.callbacks.reach(&p, &ctx(), "p") else { panic!("the runaway reach fails") };
     assert!(slow.reason.contains(&format!("ran past its budget of {} steps", HOOK_STEPS.0)), "{slow}");
     assert_eq!(slow.fault, prism_core::tool::HookFault::OverBudget, "a spent budget is told apart from an error: {slow:?}");
     let HookOutcome::Failed(big) = def.callbacks.handles(&p, &ctx()) else { panic!("the greedy handles fail") };
@@ -699,11 +693,11 @@ fn errors_name_the_authors_line_at_o2() {
                  return v * nil\n\
                end\n\
                return {\n\
-                 halo = function(p) return check(p.count + 1) end,\n\
+                 reach = function(p) return { render_px = check(p.count + 1) } end,\n\
                  handles = function(p) return grow(p.center) end,\n\
                }";
     let def = tool("t.lines", src).unwrap();
-    let reason = failure(def.callbacks.halo(&def.default_params(), &ctx()));
+    let reason = failure(def.callbacks.reach(&def.default_params(), &ctx(), "p"));
     assert!(reason.starts_with("tool.luau:3: too big"), "{reason}");
     let reason = failure(def.callbacks.handles(&def.default_params(), &ctx()));
     assert!(reason.starts_with("tool.luau:8: attempt to perform arithmetic"), "{reason}");
@@ -713,8 +707,8 @@ fn errors_name_the_authors_line_at_o2() {
 fn native_loops_still_stop() {
     assert!(native_code(), "the test machine runs native code (x86-64 with AVX, or arm64)");
     let spin = "local x = 0\nfor i = 1, math.huge do x = (x + i * 0.5) % 7 end\nreturn x";
-    let def = tool("t.native", &format!("return {{ halo = function() {spin} end }}")).unwrap();
-    let reason = failure(def.callbacks.halo(&def.default_params(), &ctx()));
+    let def = tool("t.native", &format!("return {{ reach = function() {spin} end }}")).unwrap();
+    let reason = failure(def.callbacks.reach(&def.default_params(), &ctx(), "p"));
     assert!(reason.contains(&format!("ran past its budget of {} steps", HOOK_STEPS.0)), "{reason}");
 
     let src = format!("return {{ bake = function() {spin} end }}");
@@ -743,9 +737,9 @@ fn native_loops_still_stop() {
 
 #[test]
 fn each_thread_gets_its_own_vm_up_to_the_cap() {
-    let def = tool("t.threads", "local calls = 0\nreturn { halo = function() calls += 1; return calls end }").unwrap();
+    let def = tool("t.threads", "local calls = 0\nreturn { reach = function() calls += 1; return { render_px = calls } end }").unwrap();
     let p = def.default_params();
-    let call = || value(def.callbacks.halo(&p, &ctx()));
+    let call = || render_px(def.callbacks.reach(&p, &ctx(), "p")) as u32;
     assert_eq!((call(), call(), call()), (1, 2, 3), "this thread keeps its VM");
     let firsts: Vec<u32> = (0..2 * MAX_VMS).map(|_| std::thread::scope(|s| s.spawn(call).join().unwrap())).collect();
     assert_eq!(firsts.iter().filter(|n| **n == 1).count(), MAX_VMS - 1, "{firsts:?}");
@@ -759,48 +753,48 @@ fn each_thread_gets_its_own_vm_up_to_the_cap() {
 
 #[test]
 fn failures_count_per_definition_across_vms() {
-    let src = "return { halo = function() error('nope') end }";
+    let src = "return { reach = function() error('nope') end }";
     let def = tool("t.vms_off", src).unwrap();
     let p = def.default_params();
     for _ in 0..MAX_FAILURES {
-        let reason = std::thread::scope(|s| s.spawn(|| failure(def.callbacks.halo(&p, &ctx()))).join().unwrap());
+        let reason = std::thread::scope(|s| s.spawn(|| failure(def.callbacks.reach(&p, &ctx(), "p"))).join().unwrap());
         assert!(reason.ends_with("nope"), "{reason}");
     }
-    let off = failure(def.callbacks.halo(&p, &ctx()));
-    assert!(off.contains("`halo` is off after 5 failures"), "{off}");
+    let off = failure(def.callbacks.reach(&p, &ctx(), "p"));
+    assert!(off.contains("`reach` is off after 5 failures"), "{off}");
     let other = tool("t.vms_off", src).unwrap();
-    let reason = failure(other.callbacks.halo(&p, &ctx()));
+    let reason = failure(other.callbacks.reach(&p, &ctx(), "p"));
     assert!(reason.ends_with("nope"), "another definition of the same tool keeps its own count: {reason}");
 }
 
 #[test]
 fn five_failures_turn_a_definitions_hook_off_until_it_is_replaced() {
-    let src = "local n = 0\nreturn { halo = function() n += 1; if n <= 5 then error('nope') end; return 3 end }";
+    let src = "local n = 0\nreturn { reach = function() n += 1; if n <= 5 then error('nope') end; return { render_px = 3 } end }";
     let def = tool("t.flaky", src).unwrap();
     let p = def.default_params();
     for _ in 0..5 {
-        let reason = failure(def.callbacks.halo(&p, &ctx()));
+        let reason = failure(def.callbacks.reach(&p, &ctx(), "p"));
         assert!(reason.starts_with("tool.luau:2: nope"), "{reason}");
     }
-    let off = failure(def.callbacks.halo(&p, &ctx()));
-    assert!(off.contains("`halo` is off after 5 failures; the first: tool.luau:2: nope"), "the hook stays off though the script would succeed now: {off}");
-    let recovers_after_four = "local n = 0\nreturn { halo = function() n += 1; if n <= 4 then error('nope') end; return 3 end }";
+    let off = failure(def.callbacks.reach(&p, &ctx(), "p"));
+    assert!(off.contains("`reach` is off after 5 failures; the first: tool.luau:2: nope"), "the hook stays off though the script would succeed now: {off}");
+    let recovers_after_four = "local n = 0\nreturn { reach = function() n += 1; if n <= 4 then error('nope') end; return { render_px = 3 } end }";
     let replaced = tool("t.flaky", recovers_after_four).unwrap();
     for _ in 0..4 {
-        failure(replaced.callbacks.halo(&p, &ctx()));
+        failure(replaced.callbacks.reach(&p, &ctx(), "p"));
     }
-    assert_eq!(value(replaced.callbacks.halo(&p, &ctx())), 3, "a replaced definition counts its failures from zero");
+    assert_eq!(render_px(replaced.callbacks.reach(&p, &ctx(), "p")), 3.0, "a replaced definition counts its failures from zero");
 }
 
 #[test]
 fn a_hook_that_keeps_failing_is_switched_off_alone() {
-    let def = tool("t.bad_handles", "return { handles = function() error('no handles here') end, halo = function() return 2 end }").unwrap();
+    let def = tool("t.bad_handles", "return { handles = function() error('no handles here') end, reach = function() return { render_px = 2 } end }").unwrap();
     let p = def.default_params();
     for _ in 0..10 {
         failure(def.callbacks.handles(&p, &ctx()));
     }
     assert!(failure(def.callbacks.handles(&p, &ctx())).contains("`handles` is off"));
-    assert_eq!(value(def.callbacks.halo(&p, &ctx())), 2, "the tool's other hooks still run");
+    assert_eq!(render_px(def.callbacks.reach(&p, &ctx(), "p")), 2.0, "the tool's other hooks still run");
 }
 
 #[test]
@@ -927,7 +921,7 @@ fn bake_returns_its_images_as_the_tools_blobs() {
         return { bake = function(input, p, ctx)
           local w, h = input:size()
           assert(w == 4 and h == 2 and input:channels() == 4)
-          assert(ctx.scale == 0.5 and p.model == "a")
+          assert(ctx.render_px_per_source_px == 0.5 and p.model == "a")
           local r, g, b, a = input:get(3, 1)
           assert(r == 0.75 and g == 0.5 and b == 0.5 and a == 1)
           local out = prism.blob(w, h, 1)
@@ -1010,19 +1004,19 @@ fn bake_functions_work_only_in_bake() {
         local ok, e = pcall(prism.blob, 1, 1, 1)
         assert(not ok and tostring(e):find("prism.blob is only available in probe and bake"), e)
         return {
-          halo = function()
+          reach = function()
             local ok, e = pcall(prism.ml.subject, nil)
             assert(not ok and tostring(e):find("prism.ml.subject is only available in bake"), e)
             ok, e = pcall(prism.ml.models, "subject")
             assert(not ok and tostring(e):find("only available in bake"), e)
-            return 1
+            return { render_px = 1 }
           end,
           bake = function(input) return {} end,
         }
         "#,
     )
     .unwrap();
-    assert_eq!(value(def.callbacks.halo(&def.default_params(), &ctx())), 1);
+    assert_eq!(render_px(def.callbacks.reach(&def.default_params(), &ctx(), "p")), 1.0);
     assert_eq!(bake(&def).unwrap(), vec![]);
 }
 
@@ -1180,7 +1174,7 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
     let def = limited(
         "t.parallel",
         r#"return {
-          halo = function() return 2 end,
+          reach = function() return { render_px = 2 } end,
           bake = function(input) prism.ml.subject(input); return {} end,
         }"#,
         Some(ml),
@@ -1191,7 +1185,7 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
         let running = s.spawn(|| bake(&def));
         std::thread::sleep(Duration::from_millis(50));
         let t = Instant::now();
-        assert_eq!(value(def.callbacks.halo(&def.default_params(), &ctx())), 2);
+        assert_eq!(render_px(def.callbacks.reach(&def.default_params(), &ctx(), "p")), 2.0);
         assert!(t.elapsed() < Duration::from_millis(100));
         running.join().unwrap().unwrap();
     });

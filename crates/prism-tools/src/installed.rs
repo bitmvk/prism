@@ -502,11 +502,11 @@ mod tests {
         files
     }
 
-    const HALO: &str = "return { halo = function(p, ctx) return math.ceil(p.size * ctx.scale * 3) end }";
+    const STATUS: &str = "return { status = function(p, ctx) return `grain {math.ceil(p.size * ctx.render_px_per_source_px * 3)}` end }";
 
     #[test]
     fn a_package_with_luau_hooks_installs_and_runs_them() {
-        let (zip, mut e) = packed(&grain_luau(1, HALO), 1);
+        let (zip, mut e) = packed(&grain_luau(1, STATUS), 1);
         e.requires.luau = Some(1);
         e.requires.package = PACKAGE_VERSION;
         assert!(e.runs_here());
@@ -516,26 +516,26 @@ mod tests {
         let def = loaded[0].1.as_ref().unwrap();
         let p = def.default_params().with("size", 2.0f32);
         let ctx = prism_core::tool::Ctx::new(1.5, prism_core::geom::Size::new(10, 10), Default::default());
-        assert_eq!(def.callbacks.halo(&p, &ctx).defined().unwrap(), Some(9));
+        assert_eq!(def.callbacks.status(&p, &ctx, None).defined().unwrap(), Some(Some("grain 9".into())));
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
     #[test]
     fn a_luau_package_is_checked_against_its_index_entry_and_this_app() {
-        let (zip, e) = packed(&grain_luau(1, HALO), 1);
+        let (zip, e) = packed(&grain_luau(1, STATUS), 1);
         assert!(matches!(verify(&e, &zip), Err(InstallError::Malformed(m)) if m.contains("Luau API")));
         let next = prism_core::package::LUAU_API.end() + 1;
-        let (zip, mut e) = packed(&grain_luau(next, HALO), 1);
+        let (zip, mut e) = packed(&grain_luau(next, STATUS), 1);
         e.requires.luau = Some(next);
         assert_eq!(verify(&e, &zip), Err(InstallError::NeedsNewer));
         assert!(!e.runs_here());
         let store = Store::new(temp("luau-next"));
         assert_eq!(store.install("builtin", &e, &zip), Err(InstallError::NeedsNewer));
-        let (zip, mut e) = packed(&grain_luau(1, "return { halo = 3 }"), 1);
+        let (zip, mut e) = packed(&grain_luau(1, "return { status = 3 }"), 1);
         e.requires.luau = Some(1);
         assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("not a function")));
         let mut files = grain("Grain", 1);
-        files.insert("tool.luau".into(), HALO.as_bytes().to_vec());
+        files.insert("tool.luau".into(), STATUS.as_bytes().to_vec());
         let (zip, e) = packed(&files, 1);
         assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("[luau]")));
     }

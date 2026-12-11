@@ -6,7 +6,7 @@ use prism_core::params::{
 };
 use crate::{LensProfile, LensProfileFor};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
-use prism_core::tool::{Ctx, Handle, HandleShape, LensWarpParts, Phase, Picked, ProbeValue, StrokeEvent};
+use prism_core::tool::{Ctx, Handle, HandleShape, Length, LensWarpParts, Phase, Picked, ProbeValue, StrokeEvent};
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -205,9 +205,9 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profiles: &Option<LensProfil
     let v = record(
         lua,
         &[
-            ("scale", f32_to_lua(ctx.scale)),
-            ("source_size", size),
-            ("frame", frozen(rect_to_lua(lua, ctx.frame)?)),
+            ("render_px_per_source_px", f32_to_lua(ctx.scale)),
+            ("source_size_px", size),
+            ("frame_pt", frozen(rect_to_lua(lua, ctx.frame)?)),
             ("as_shot", as_shot),
         ],
     )?;
@@ -878,6 +878,32 @@ fn shape_from_lua(v: &Value, path: &str) -> Conv<HandleShape> {
             Ok(HandleShape::Rect(rect_from_lua(&r, &format!("{path}.rect"))?))
         }
         _ => Err(format!("{path}: expected exactly one of line, ellipse or rect")),
+    }
+}
+
+pub(crate) fn length_from_lua(v: &Value, path: &str) -> Conv<Length> {
+    let Value::Table(t) = v else {
+        return Err(format!("{path}: expected a length, `{{ render_px = n }}` or `{{ source_px = n }}`, got {}", type_of(v)));
+    };
+    let field = |unit: &str| -> Conv<Option<f32>> {
+        match t.raw_get::<Value>(unit).map_err(|e| e.to_string())? {
+            Value::Nil => Ok(None),
+            n => {
+                let x = num(&n, &format!("{path}.{unit}"))? as f32;
+                if !x.is_finite() || x < 0.0 {
+                    return Err(format!("{path}.{unit}: expected a finite length of at least 0, got {x}"));
+                }
+                Ok(Some(x))
+            }
+        }
+    };
+    if t.pairs::<Value, Value>().count() != 1 {
+        return Err(format!("{path}: a length has exactly one unit, `render_px` or `source_px`"));
+    }
+    match (field("render_px")?, field("source_px")?) {
+        (Some(px), None) => Ok(Length::RenderPx(px)),
+        (None, Some(px)) => Ok(Length::SourcePx(px)),
+        _ => Err(format!("{path}: a length has exactly one unit, `render_px` or `source_px`")),
     }
 }
 

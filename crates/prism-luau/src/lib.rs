@@ -48,7 +48,7 @@ pub(crate) const HOST_TYPES: &str = "type Rect = {} type Lens = {} type LensProf
     type GainGrid = {} type Shading = {} type LensWarp = {} type Ctx = {} type Matrix = {} \
     type Shape = any type Handle = {} type StrokeEvent = {} type StrokePoint = {} \
     type Stroke = {} type SubjectOptions = {} type GradientStop = {} \
-    type Hooks<P> = {} type Writes = { [string]: any } ";
+    type Hooks<P> = {} type Length = {} type Writes = { [string]: any } ";
 
 pub fn native_code() -> bool {
     unsafe { mlua::ffi::luau_codegen_supported() != 0 }
@@ -282,9 +282,6 @@ fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm,
 fn load_hooks(def: &ToolDef) -> Result<Vm, String> {
     let script = def.luau.as_ref().ok_or("the tool has no tool.luau")?;
     let vm = load(script, &def.params, HOOK_LIMITS)?;
-    if vm.hooks.contains_key(&Hook::Halo) && def.callbacks.defines(Hook::Halo) {
-        return Err("tool.luau: `halo` is also set in tool.toml".into());
-    }
     if vm.hooks.contains_key(&Hook::Stroke) && strokes_param(&def.params).is_none() {
         return Err("tool.luau: `stroke` needs exactly one `strokes` param in tool.toml".into());
     }
@@ -331,10 +328,10 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
     for &hook in &has {
         let s = s.clone();
         match hook {
-            Hook::Halo => cb.set_halo(Arc::new(move |p, ctx| {
+            Hook::Reach => cb.set_reach(Arc::new(move |p, ctx, pass| {
                 s.call(hook, |a, f| {
-                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
-                    conv(values::count_from_lua(&r, "halo"))
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, pass))?;
+                    conv(values::length_from_lua(&r, "reach"))
                 })
             })),
             Hook::BakeSize => cb.set_bake_size(Arc::new(move |p, ctx| {

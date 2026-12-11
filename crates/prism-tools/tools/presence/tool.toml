@@ -16,8 +16,7 @@ api = 1
 [kind]
 type = "filter"
 output = "out"
-pixel_wgsl = "pixel.wgsl"
-pixel_when_default = ["presence.texture", "presence.clarity", "presence.dehaze"]
+pixel = { wgsl = "pixel.wgsl", covers = ["post"] }
 
 [[kind.passes]]
 name = "dehaze_down"
@@ -29,6 +28,7 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_min_h"
 wgsl = "dehaze_min_h.wgsl"
+reach = { hook = true, along = "x" }
 raw = "every_texel"
 reads = ["dz_down"]
 writes = { name = "dz_min_h", scale = 0.25, format = "rgba32f" }
@@ -37,6 +37,7 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_min_v"
 wgsl = "dehaze_min_v.wgsl"
+reach = { hook = true, along = "y" }
 raw = "every_texel"
 reads = ["dz_min_h"]
 writes = { name = "dz_gf_in", scale = 0.25, format = "rgba32f" }
@@ -45,6 +46,7 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_gf1_h"
 wgsl = "dehaze_gf1_h.wgsl"
+reach = { hook = true, along = "x" }
 raw = "every_texel"
 reads = ["dz_gf_in"]
 writes = { name = "dz_gf1_h", scale = 0.25, format = "rgba32f" }
@@ -53,6 +55,7 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_gf1_v"
 wgsl = "dehaze_gf1_v.wgsl"
+reach = { hook = true, along = "y" }
 raw = "every_texel"
 reads = ["dz_gf1_h"]
 writes = { name = "dz_ab", scale = 0.25, format = "rgba32f" }
@@ -61,6 +64,7 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_gf2_h"
 wgsl = "dehaze_gf2_h.wgsl"
+reach = { hook = true, along = "x" }
 raw = "every_texel"
 reads = ["dz_ab"]
 writes = { name = "dz_ab_h", scale = 0.25, format = "rgba32f" }
@@ -69,6 +73,7 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_gf2_v"
 wgsl = "dehaze_gf2_v.wgsl"
+reach = { hook = true, along = "y" }
 raw = "every_texel"
 reads = ["dz_ab_h"]
 writes = { name = "dz_ab_blur", scale = 0.25, format = "rgba32f" }
@@ -77,6 +82,7 @@ when = ["presence.dehaze"]
 [[kind.passes]]
 name = "dehaze_apply"
 wgsl = "dehaze_apply.wgsl"
+reach = { render_px = 16 }
 raw = "every_texel"
 reads = ["dz_ab_blur"]
 writes = { name = "s1", format = "rgba32f" }
@@ -86,6 +92,7 @@ fallback = "input"
 [[kind.passes]]
 name = "texture_h"
 wgsl = "texture_h.wgsl"
+reach = { hook = true, along = "x" }
 raw = "every_texel"
 reads = ["s1"]
 writes = { name = "tex_h", format = "rgba32f" }
@@ -94,6 +101,7 @@ when = ["presence.texture"]
 [[kind.passes]]
 name = "texture_v"
 wgsl = "texture_v.wgsl"
+reach = { hook = true, along = "y" }
 raw = "every_texel"
 reads = ["tex_h"]
 writes = { name = "tex_blur", format = "rgba32f" }
@@ -118,6 +126,7 @@ when = ["presence.clarity"]
 [[kind.passes]]
 name = "clarity_blur_h"
 wgsl = "clarity_blur_h.wgsl"
+reach = { source_px = 60, render_px = 16, along = "x" }
 reads = ["cl_small"]
 writes = { name = "cl_h", scale = 0.25, format = "rgba16f" }
 when = ["presence.clarity"]
@@ -125,6 +134,7 @@ when = ["presence.clarity"]
 [[kind.passes]]
 name = "clarity_blur_v"
 wgsl = "clarity_blur_v.wgsl"
+reach = { source_px = 60, render_px = 16, along = "y" }
 reads = ["cl_h"]
 writes = { name = "cl_blur", scale = 0.25, format = "rgba16f" }
 when = ["presence.clarity"]

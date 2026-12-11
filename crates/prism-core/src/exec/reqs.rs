@@ -56,17 +56,13 @@ impl<'a> Exec<'a> {
         padded(f.px(self.pass.long_edge, scale))
     }
 
-    fn halo(&self, inst: &Instance, frame: FrameExtent, scale: ReadScale, r: Region) -> Result<Region> {
+    fn reach(&self, inst: &Instance, frame: FrameExtent, scale: ReadScale) -> Result<ReachPx> {
         if self.res.noop(inst) {
-            return Ok(r);
+            return Ok(ReachPx::NONE);
         }
         let def = self.res.def(inst)?;
         let ctx = self.pass.plan.layout.ctx(def, frame, scale);
-        Ok(match def.callbacks.halo(&inst.params, &ctx) {
-            HookOutcome::Value(h) => r.expand(h as i32),
-            HookOutcome::NotDefined => r,
-            HookOutcome::Failed(failure) => return Err(instance_failed(inst, failure)),
-        })
+        def.reach(&inst.params, &ctx).map_err(|failure| instance_failed(inst, failure))
     }
 
     fn geometry_back(&self, inst: &Instance, r: Region) -> Result<Region> {
@@ -130,12 +126,12 @@ impl<'a> Exec<'a> {
             if guided && matches!(def.kind, ToolKind::RangeMask { .. }) {
                 need = need.union(r.expand(2 * radius));
             } else {
-                need = need.union(self.halo(&l.source, frame, self.pass.scale, r)?);
+                need = need.union(r.reaching(self.reach(&l.source, frame, self.pass.scale)?));
             }
         }
         let mut m = need;
         for md in mask.modifiers.iter().filter(|m| self.res.runs(m)) {
-            m = self.halo(md, frame, self.pass.scale, m)?;
+            m = m.reaching(self.reach(md, frame, self.pass.scale)?);
         }
         Ok(need.union(m))
     }
@@ -164,9 +160,7 @@ impl<'a> Exec<'a> {
                     match &def.kind {
                         ToolKind::Geometry(_) if whole_fits_one_tile => bound,
                         ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
-                        ToolKind::Filter(_) if !def.uses_pixel_fast_path(&inst.params) => {
-                            self.halo(inst, frame, self.pass.scale, r)?
-                        }
+                        ToolKind::Filter(_) => r.reaching(self.reach(inst, frame, self.pass.scale)?),
                         _ => r,
                     }
                 }
@@ -254,10 +248,9 @@ impl<'a> Exec<'a> {
         ];
         let mut halo = 1;
         if let Some(raw) = &self.rec().raw {
-            let probe = Region::new(0, 0, 0, 0);
-            halo += self.halo(&raw.demosaic, sf, ReadScale::SOURCE, probe)?.x1();
+            halo += self.reach(&raw.demosaic, sf, ReadScale::SOURCE)?.x as i32;
             for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| self.res.runs(t)) {
-                halo += self.halo(t, sf, ReadScale::SOURCE, probe)?.x1();
+                halo += self.reach(t, sf, ReadScale::SOURCE)?.x as i32;
             }
         }
         let mut b = [

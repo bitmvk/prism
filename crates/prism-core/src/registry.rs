@@ -179,7 +179,7 @@ impl Registry {
             ToolKind::Filter(_) | ToolKind::Demosaic(_) => {
                 let g = def.kind.graph().unwrap();
                 let mut units = Vec::with_capacity(g.passes.len() + 1);
-                if g.pixel_wgsl.is_some() {
+                if g.pixel.is_some() {
                     let fmt = if def.output == ToolOutput::Mask {
                         wgpu::TextureFormat::R32Float
                     } else {
@@ -365,14 +365,11 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
         }
         _ => {}
     }
+    if def.kind.graph().is_none() && cb.defines(crate::tool::Hook::Reach) {
+        return Err("`reach` in tool.luau is for filter and demosaic passes; this kind has none".into());
+    }
     if let Some(g) = def.kind.graph() {
-        for path in &g.pixel_when_default {
-            if crate::params::kind_at(&def.params, path).is_none() {
-                return Err(format!(
-                    "`pixel_when_default` refers to unknown param `{path}`"
-                ));
-            }
-        }
+        check_reach_hook(g, cb.defines(crate::tool::Hook::Reach))?;
         let mut last_writer_pass_of: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
         for (i, p) in g.passes.iter().enumerate() {
@@ -471,8 +468,64 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
                 g.output
             ));
         }
+        if let Some(pixel) = &g.pixel {
+            check_pixel_shortcut(g, pixel)?;
+        }
     }
     Ok(())
+}
+
+fn check_reach_hook(g: &crate::tool::FilterGraph, hook_defined: bool) -> Result<(), String> {
+    let from_hook = |p: &&crate::tool::Pass| p.reach.as_ref().is_some_and(|r| r.length == crate::tool::ReachLength::Hook);
+    match (g.passes.iter().find(from_hook), hook_defined) {
+        (Some(p), false) => Err(format!("pass `{}` takes its `reach` from the hook, so tool.luau needs `reach`", p.name)),
+        (None, true) => Err("`reach` in tool.luau needs a pass with `reach = { hook = true }` in tool.toml".into()),
+        _ => Ok(()),
+    }
+}
+
+fn check_pixel_shortcut(g: &crate::tool::FilterGraph, pixel: &crate::tool::PixelShortcut) -> Result<(), String> {
+    if let Some(name) = pixel.covers.iter().find(|n| !g.passes.iter().any(|p| &&p.name == n)) {
+        return Err(format!("the pixel shader covers `{name}`, which is not a pass"));
+    }
+    let mut available: std::collections::HashSet<&str> = ["input", "mask"].into();
+    for p in &g.passes {
+        if g.pixel_covers(p) {
+            if p.reach.is_some() {
+                return Err(format!("pass `{}` is covered by the pixel shader, which reads no neighbours: it can have no `reach`", p.name));
+            }
+            if let Some(TexRef::Intermediate(n)) = p.reads.iter().find(|r| !available.contains(tex_name(r))) {
+                return Err(format!(
+                    "pass `{}` is covered by the pixel shader but reads `{n}`, which an uncovered pass makes",
+                    p.name
+                ));
+            }
+            available.insert(&p.writes.name);
+            continue;
+        }
+        if p.when.is_empty() {
+            return Err(format!(
+                "pass `{}` always runs and the pixel shader does not cover it, so the pixel shader would never be used",
+                p.name
+            ));
+        }
+        match &p.fallback {
+            Some(fb) if available.contains(tex_name(fb)) => available.insert(&p.writes.name),
+            _ => available.remove(p.writes.name.as_str()),
+        };
+    }
+    if !available.contains(g.output.as_str()) {
+        return Err(format!("with every uncovered pass skipped, nothing the pixel shader covers makes `{}`", g.output));
+    }
+    Ok(())
+}
+
+fn tex_name(r: &TexRef) -> &str {
+    match r {
+        TexRef::Input => "input",
+        TexRef::Mask => "mask",
+        TexRef::Intermediate(n) => n,
+    }
 }
 
 #[cfg(test)]
@@ -536,9 +589,9 @@ mod tests {
                 },
                 when: vec![],
                 fallback: None,
+                reach: None,
             }],
-            pixel_wgsl: None,
-            pixel_when_default: vec![],
+            pixel: None,
         });
         def
     }

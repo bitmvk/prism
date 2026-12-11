@@ -590,6 +590,9 @@ pub(crate) fn halo(p: &Params, ctx: &Ctx) -> u32 {
     const FEATHER_THREE_SIGMA_IN_RADII: f32 = 1.5;
     let feather =
         p.at_as::<f32>(param_path!("feather")).unwrap_or(0.0).max(0.0) * ctx.scale * FEATHER_THREE_SIGMA_IN_RADII;
+    if p.at_as::<f32>(param_path!("feather")).unwrap_or(0.0) == 0.0 {
+        return UPSAMPLE_REACH;
+    }
     UPSAMPLE_REACH + feather.ceil() as u32 + 2
 }
 

@@ -40,7 +40,7 @@ use crate::io::{SourceImage, SourcePixels};
 use crate::scale::ReadScale;
 use crate::params::{BlobRef, ParamPath};
 use crate::raw::Original;
-use crate::tool::{CpuImage, HookFailure, HookOutcome, ProbeCtx, ProbeValue, TexRef, ToolDef, ToolId, ToolKind};
+use crate::tool::{CpuImage, HookFailure, HookOutcome, ProbeCtx, ProbeValue, ReachPx, TexRef, ToolDef, ToolId, ToolKind};
 use crate::util::{ContentHash, mix};
 use crate::internal::{
     Internal,

@@ -864,6 +864,7 @@ fn mobile_limits_reject_large_workgroups() {
         },
         when: vec![],
         fallback: None,
+        reach: None,
     };
     let tool = |wg: &str| ToolDef {
         id: prism_core::ToolId::new("test.big"),
@@ -889,8 +890,7 @@ fn mobile_limits_reject_large_workgroups() {
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],
             output: "out".into(),
-            pixel_wgsl: None,
-            pixel_when_default: vec![],
+            pixel: None,
         }),
         callbacks: Default::default(),
     };

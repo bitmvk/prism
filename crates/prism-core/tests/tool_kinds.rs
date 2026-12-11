@@ -1,14 +1,20 @@
-use prism_core::tool::ToolDef;
+use prism_core::geom::{Rect, Size};
+use prism_core::package::PackageError;
+use prism_core::tool::{Ctx, ReachPx, ToolDef};
 use prism_core::{DeviceLimits, RegisterError, Registry};
 
 fn package(kind: &str, extra_params: &str, files: &[(&str, &str)]) -> ToolDef {
+    try_package("mask", kind, extra_params, files).unwrap()
+}
+
+fn try_package(output: &str, kind: &str, extra_params: &str, files: &[(&str, &str)]) -> Result<ToolDef, PackageError> {
     let toml = format!(
-        "id = \"user.kind\"\nversion = 1\nname = \"Kind\"\nicon = \"icon.svg\"\noutput = \"mask\"\n\n\
+        "id = \"user.kind\"\nversion = 1\nname = \"Kind\"\nicon = \"icon.svg\"\noutput = \"{output}\"\n\n\
          [[params]]\nkey = \"strokes\"\nlabel = \"Strokes\"\nkind = \"strokes\"\n{extra_params}\n[kind]\n{kind}"
     );
     let mut all: Vec<(&str, &str)> = vec![("tool.toml", &toml), ("icon.svg", "<svg/>")];
     all.extend_from_slice(files);
-    ToolDef::from_files(&|n| all.iter().find(|(f, _)| *f == n).map(|(_, b)| b.as_bytes().to_vec())).unwrap()
+    ToolDef::from_files(&|n| all.iter().find(|(f, _)| *f == n).map(|(_, b)| b.as_bytes().to_vec()))
 }
 
 fn refusal(def: ToolDef) -> String {
@@ -78,4 +84,96 @@ fn a_pass_is_raw_only_when_its_manifest_says_so() {
     let run_declared_raw = Registry::new(DeviceLimits::MOBILE)
         .add_tool(package(&kind("raw = \"every_texel\"\n"), "", &[("p.wgsl", ONE_PASS)]));
     assert!(matches!(run_declared_raw, Err(RegisterError::Shader { .. })), "a raw pass declares `main`");
+}
+
+const LENGTH_PARAMS: &str = "[[params]]\nkey = \"radius\"\nlabel = \"Radius\"\n\
+     kind = { float = { default = 0.0, min = 0.0, max = 10.0, unit = \"source_pixels\" } }\n\
+     [[params]]\nkey = \"amount\"\nlabel = \"Amount\"\nkind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n";
+
+fn two_reaching_passes(first_reach: &str) -> String {
+    format!(
+        "type = \"filter\"\noutput = \"out\"\n\n\
+         [[kind.passes]]\nname = \"wide\"\nwgsl = \"p.wgsl\"\nwhen = [\"radius\"]\nreach = {first_reach}\n\
+         writes = {{ name = \"unused\", format = \"r32f\" }}\n\n\
+         [[kind.passes]]\nname = \"out\"\nwgsl = \"p.wgsl\"\nreach = {{ source_px = 4 }}\n\
+         writes = {{ name = \"out\", format = \"r32f\" }}\n"
+    )
+}
+
+#[test]
+fn a_tools_reach_is_the_sum_of_its_running_passes_reaches_in_render_px() {
+    let def = package(
+        &two_reaching_passes("{ param = \"radius\", times = 2.0, render_px = 1, along = \"x\" }"),
+        LENGTH_PARAMS,
+        &[("p.wgsl", ONE_PASS)],
+    );
+    let half = Ctx::new(0.5, Size::new(100, 100), Rect::default());
+    let p = def.default_params();
+    assert_eq!(def.reach(&p, &half).unwrap(), ReachPx { x: 2, y: 2 }, "4 source px at half size, from the pass that runs");
+    let wide = p.with("radius", 3.0f32);
+    assert_eq!(
+        def.reach(&wide, &half).unwrap(),
+        ReachPx { x: 2 + 4, y: 2 },
+        "1 render px plus twice 3 source px at half size, along x only"
+    );
+}
+
+#[test]
+fn a_reach_param_is_a_length_in_source_pixels() {
+    let e = try_package("mask", &two_reaching_passes("{ param = \"amount\" }"), LENGTH_PARAMS, &[("p.wgsl", ONE_PASS)])
+        .err()
+        .expect("a unitless param is not a reach");
+    assert!(e.to_string().contains("not a float in `source_pixels`"), "{e}");
+    let e = try_package("mask", &two_reaching_passes("{ hook = true, render_px = 1 }"), LENGTH_PARAMS, &[("p.wgsl", ONE_PASS)])
+        .err()
+        .expect("a reach is from the hook or from terms");
+    assert!(e.to_string().contains("takes no"), "{e}");
+}
+
+#[test]
+fn a_reach_from_the_hook_needs_the_hook() {
+    let def = package(&two_reaching_passes("{ hook = true }"), LENGTH_PARAMS, &[("p.wgsl", ONE_PASS)]);
+    let msg = refusal(def);
+    assert!(msg.contains("pass `wide` takes its `reach` from the hook"), "{msg}");
+}
+
+const IMAGE_PASS: &str = "fn run(ctx: PassCtx, p: Params) -> vec4f { return textureLoad(core_input, ctx.px, 0); }";
+const IMAGE_POST: &str = "fn run(ctx: PassCtx, p: Params, t0: texture_2d<f32>) -> vec4f { return textureLoad(t0, ctx.px, 0); }";
+const IMAGE_PIXEL: &str = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
+
+fn shortcut(stage: &str, post: &str) -> Result<ToolDef, PackageError> {
+    let kind = format!(
+        "type = \"filter\"\noutput = \"out\"\npixel = {{ wgsl = \"pixel.wgsl\", covers = [\"post\"] }}\n\n\
+         [[kind.passes]]\nname = \"stage\"\nwgsl = \"stage.wgsl\"\n{stage}\
+         writes = {{ name = \"s1\", format = \"rgba32f\" }}\n\n\
+         [[kind.passes]]\nname = \"post\"\nwgsl = \"post.wgsl\"\nreads = [\"s1\"]\n{post}\
+         writes = {{ name = \"out\", format = \"rgba32f\" }}\n"
+    );
+    try_package(
+        "image",
+        &kind,
+        LENGTH_PARAMS,
+        &[("stage.wgsl", IMAGE_PASS), ("post.wgsl", IMAGE_POST), ("pixel.wgsl", IMAGE_PIXEL)],
+    )
+}
+
+#[test]
+fn the_pixel_shader_runs_exactly_when_no_pass_it_does_not_cover_would() {
+    let def = shortcut("when = [\"radius\"]\nfallback = \"input\"\n", "when = [\"amount\"]\nfallback = \"s1\"\n").unwrap();
+    Registry::new(DeviceLimits::MOBILE).add_tool(def.clone()).unwrap();
+    let p = def.default_params();
+    assert!(def.uses_pixel_fast_path(&p));
+    assert!(def.uses_pixel_fast_path(&p.clone().with("amount", 0.5f32)), "the pixel shader covers `post`");
+    assert!(!def.uses_pixel_fast_path(&p.with("radius", 1.0f32)), "`stage` runs, and the pixel shader does not cover it");
+}
+
+#[test]
+fn registration_refuses_a_pixel_shader_the_passes_cannot_be_related_to() {
+    let refused = |stage: &str, post: &str| refusal(shortcut(stage, post).unwrap());
+    let always = refused("fallback = \"input\"\n", "");
+    assert!(always.contains("pass `stage` always runs"), "{always}");
+    let unmade = refused("when = [\"radius\"]\n", "when = [\"radius\"]\n");
+    assert!(unmade.contains("reads `s1`, which an uncovered pass makes"), "{unmade}");
+    let reaching = refused("when = [\"radius\"]\nfallback = \"input\"\n", "reach = { render_px = 1 }\n");
+    assert!(reaching.contains("can have no `reach`"), "{reaching}");
 }

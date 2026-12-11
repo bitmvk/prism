@@ -192,7 +192,7 @@ end
 
 -- The values for `p` on the photo `ctx` describes.
 local function geom(p: any, ctx: Ctx): Geom
-	return geom_with(p, lens_focal(ctx, frame_of(ctx.frame)))
+	return geom_with(p, lens_focal(ctx, frame_of(ctx.frame_pt)))
 end
 
 -- The render values: the sliders plus the Guided Upright solution, kept in range.
@@ -662,7 +662,7 @@ end
 -- transformed image covers the effective crop, and whether it does: at 400 % the crop can
 -- still be uncovered for extreme transforms.
 local function fit_scale(p: any, ctx: Ctx): (number, boolean)
-	local frame = frame_of(ctx.frame)
+	local frame = frame_of(ctx.frame_pt)
 	local g = geom(p, ctx)
 	local warp = ctx.lens_warp
 	if warp_is_identity(g) and not warp then
@@ -898,7 +898,7 @@ local function update_guide_solution(q: any, writes: Writes, ctx: Ctx, solve: bo
 		if not solve then
 			return
 		end
-		v, h, r = solve_guides(geom(q, ctx), frame_of(ctx.frame), shown)
+		v, h, r = solve_guides(geom(q, ctx), frame_of(ctx.frame_pt), shown)
 	end
 	set(q, writes, "geometry", "guide_vertical", v)
 	set(q, writes, "geometry", "guide_horizontal", h)
@@ -908,11 +908,11 @@ end
 -- ── hooks ───────────────────────────────────────────────────────────
 
 function hooks.inverse(p: Params, ctx: Ctx, pt: vector): vector
-	return inverse_map(map_of(geom(p, ctx), frame_of(ctx.frame)), pt)
+	return inverse_map(map_of(geom(p, ctx), frame_of(ctx.frame_pt)), pt)
 end
 
 function hooks.forward(p: Params, ctx: Ctx, pt: vector): vector
-	return forward_map(map_of(geom(p, ctx), frame_of(ctx.frame)), pt)
+	return forward_map(map_of(geom(p, ctx), frame_of(ctx.frame_pt)), pt)
 end
 
 -- The output frame of input frame `frame`: the effective crop.
@@ -924,7 +924,7 @@ end
 -- The crop box, to move, and its corners, to resize (pre-crop frame).
 function hooks.handles(p: Params, ctx: Ctx): { Handle }
 	local g = geom_with(p, PERSP_FOCAL)
-	local r = effective_crop(g, pre_crop_frame(g, frame_of(ctx.frame)))
+	local r = effective_crop(g, pre_crop_frame(g, frame_of(ctx.frame_pt)))
 	local centre = vector.create(r32(r.min.x + r.max.x) * 0.5, r32(r.min.y + r.max.y) * 0.5)
 	return {
 		{ id = "rect", at = centre, shape = { rect = r } },
@@ -940,7 +940,7 @@ end
 -- `at`, keeping its size, inside the frame (Constrain crop doesn't limit it).
 function hooks.drag(p: Params, ctx: Ctx, id: string, at: vector): Writes?
 	local g = geom_with(p, PERSP_FOCAL)
-	local pre = pre_crop_frame(g, frame_of(ctx.frame))
+	local pre = pre_crop_frame(g, frame_of(ctx.frame_pt))
 	local r = effective_crop(g, pre)
 	if not p.crop then
 		return nil
@@ -1005,7 +1005,7 @@ local UNCOVERS = {
 -- - Guided Upright solves the hidden `guide_*` offsets whenever the guides or Distortion
 --   change. Zeroing the manual sliders when the first guide is drawn is the app's job.
 function hooks.on_change(p: Params, ctx: Ctx, path: string): Writes?
-	local frame = frame_of(ctx.frame)
+	local frame = frame_of(ctx.frame_pt)
 	local q, writes = draft(p)
 	local crop, geo = q.crop, q.geometry
 	if path == "crop" then

@@ -283,7 +283,6 @@ icon = "icon.svg"
 input = "mosaic"
 output = "image"
 placement = "early"
-halo = 1
 
 [kind]
 type = "demosaic"
@@ -294,6 +293,7 @@ output = "out"
 name = "main"
 wgsl = "main.wgsl"
 raw = "every_texel"
+reach = { render_px = 1 }
 writes = { name = "out", format = "rgba32f" }
 "#,
     )

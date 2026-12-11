@@ -1,12 +1,11 @@
-use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, Params, ParamUnit};
+use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamUnit};
 use crate::tool::{
-    Advisory, BakeMode, BrushDef, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, FrameEffect,
-    GeometryDef, HaloFn, Icon, Identity, InputKind, LuauScript, Pass, PassForm, PassWrites, Placement, TexDecl, TexFormat,
-    TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    Advisory, Along, BakeMode, BrushDef, Callbacks, Category, DemosaicDef, FilterGraph, FrameEffect,
+    GeometryDef, Icon, Identity, InputKind, LuauScript, ParamReach, Pass, PassForm, PassWrites, PixelShortcut,
+    Placement, Reach, ReachLength, ReachTerms, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use serde::Deserialize;
 use std::path::Path;
-use std::sync::Arc;
 
 pub const LUAU_API: std::ops::RangeInclusive<u32> = 1..=1;
 
@@ -50,8 +49,6 @@ struct Manifest {
     #[serde(default)]
     icon_from: Option<ParamPath>,
     #[serde(default)]
-    halo: Option<HaloManifest>,
-    #[serde(default)]
     loop_budget: Option<u32>,
     #[serde(default)]
     luau: Option<LuauManifest>,
@@ -75,19 +72,6 @@ struct LuauManifest {
 }
 
 #[derive(Deserialize)]
-#[serde(untagged, deny_unknown_fields)]
-enum HaloManifest {
-    Const(u32),
-    Param {
-        param: ParamPath,
-        #[serde(default = "one")]
-        factor: f32,
-        #[serde(default)]
-        add: f32,
-    },
-}
-
-#[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum KindManifest {
     Pixel {
@@ -104,9 +88,7 @@ enum KindManifest {
         passes: Vec<PassManifest>,
         output: String,
         #[serde(default)]
-        pixel_wgsl: Option<String>,
-        #[serde(default)]
-        pixel_when_default: Vec<ParamPath>,
+        pixel: Option<PixelManifest>,
     },
     Demosaic {
         passes: Vec<PassManifest>,
@@ -135,6 +117,32 @@ struct PassManifest {
     when: Vec<ParamPath>,
     #[serde(default)]
     fallback: Option<String>,
+    #[serde(default)]
+    reach: Option<ReachManifest>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PixelManifest {
+    wgsl: String,
+    covers: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReachManifest {
+    #[serde(default)]
+    render_px: f32,
+    #[serde(default)]
+    source_px: f32,
+    #[serde(default)]
+    param: Option<ParamPath>,
+    #[serde(default)]
+    times: Option<f32>,
+    #[serde(default)]
+    hook: bool,
+    #[serde(default)]
+    along: Along,
 }
 
 #[derive(Deserialize)]
@@ -318,6 +326,39 @@ fn option_icons(
     Ok(out)
 }
 
+fn reach(schema: &ParamSchema, pass: &str, m: ReachManifest) -> Result<Reach, PackageError> {
+    let has_terms = m.render_px != 0.0 || m.source_px != 0.0 || m.param.is_some() || m.times.is_some();
+    let length = if m.hook {
+        if has_terms {
+            return Err(PackageError::Invalid(format!(
+                "pass `{pass}`: a `reach` from the hook takes no `render_px`, `source_px`, `param` or `times`"
+            )));
+        }
+        ReachLength::Hook
+    } else {
+        let param = match (m.param, m.times) {
+            (None, Some(_)) => {
+                return Err(PackageError::Invalid(format!("pass `{pass}`: `reach.times` needs `reach.param`")));
+            }
+            (None, None) => None,
+            (Some(path), times) => {
+                let in_source_px = matches!(
+                    named_kind(schema, "reach.param", &path)?,
+                    ParamKind::Float { unit: ParamUnit::SourcePixels, .. }
+                );
+                if !in_source_px {
+                    return Err(PackageError::Invalid(format!(
+                        "pass `{pass}`: `reach.param` names `{path}`, which is not a float in `source_pixels`"
+                    )));
+                }
+                Some(ParamReach { path, times: times.unwrap_or(1.0) })
+            }
+        };
+        ReachLength::Terms(ReachTerms { render_px: m.render_px, source_px: m.source_px, param })
+    };
+    Ok(Reach { length, along: m.along })
+}
+
 fn named_kind<'a>(schema: &'a ParamSchema, field: &str, path: &ParamPath) -> Result<&'a ParamKind, PackageError> {
     schema
         .kind_at(path)
@@ -372,19 +413,16 @@ impl ToolDef {
         }
         let graph = |passes: Vec<PassManifest>,
                      output: String,
-                     pixel_wgsl: Option<String>,
-                     pixel_when_default: Vec<ParamPath>|
+                     pixel: Option<PixelManifest>|
          -> Result<FilterGraph, PackageError> {
             for path in passes.iter().flat_map(|p| &p.when) {
                 named_kind(&schema, "when", path)?;
-            }
-            for path in &pixel_when_default {
-                named_kind(&schema, "pixel_when_default", path)?;
             }
             let passes = passes
                 .into_iter()
                 .map(|p| {
                     Ok(Pass {
+                        reach: p.reach.map(|r| reach(&schema, &p.name, r)).transpose()?,
                         wgsl: wgsl(&p.wgsl)?,
                         form: p.raw.map_or(PassForm::Run, PassForm::Raw),
                         name: p.name,
@@ -399,13 +437,10 @@ impl ToolDef {
                     })
                 })
                 .collect::<Result<_, PackageError>>()?;
-            let pixel_wgsl = pixel_wgsl.as_deref().map(wgsl).transpose()?;
-            Ok(FilterGraph {
-                passes,
-                output,
-                pixel_wgsl,
-                pixel_when_default,
-            })
+            let pixel = pixel
+                .map(|p| Ok::<_, PackageError>(PixelShortcut { wgsl: wgsl(&p.wgsl)?, covers: p.covers }))
+                .transpose()?;
+            Ok(FilterGraph { passes, output, pixel })
         };
         let kind = match m.kind {
             KindManifest::Pixel { wgsl: w } => ToolKind::Pixel { wgsl: wgsl(&w)? },
@@ -419,36 +454,16 @@ impl ToolDef {
             KindManifest::Filter {
                 passes,
                 output,
-                pixel_wgsl,
-                pixel_when_default,
-            } => ToolKind::Filter(graph(passes, output, pixel_wgsl, pixel_when_default)?),
+                pixel,
+            } => ToolKind::Filter(graph(passes, output, pixel)?),
             KindManifest::Demosaic { passes, output, patterns } => ToolKind::Demosaic(DemosaicDef {
-                graph: graph(passes, output, None, Vec::new())?,
+                graph: graph(passes, output, None)?,
                 patterns,
             }),
             KindManifest::Geometry { wgsl: w, frame } => ToolKind::Geometry(GeometryDef {
                 inverse_wgsl: wgsl(&w)?,
                 frame,
             }),
-        };
-        let halo: Option<HaloFn> = match m.halo {
-            None => None,
-            Some(HaloManifest::Const(n)) => Some(Arc::new(move |_: &Params, _: &Ctx| Ok(n))),
-            Some(HaloManifest::Param { param, factor, add }) => {
-                let kind = named_top_level(&schema, "halo.param", &param)?;
-                let source_px = matches!(
-                    kind,
-                    ParamKind::Float {
-                        unit: ParamUnit::SourcePixels,
-                        ..
-                    }
-                );
-                Some(Arc::new(move |p: &Params, ctx: &Ctx| {
-                    let v = p.at_as::<f32>(&param).unwrap_or(0.0)
-                        * if source_px { ctx.scale } else { 1.0 };
-                    Ok((v * factor + add).max(0.0).ceil() as u32)
-                }))
-            }
         };
         let loop_budget = match m.loop_budget {
             None => crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
@@ -490,10 +505,7 @@ impl ToolDef {
         if let Some(path) = &m.pick {
             named_param_or_field(&schema, "pick", path)?;
         }
-        let mut callbacks = Callbacks::default();
-        if let Some(halo) = halo {
-            callbacks.set_halo(halo);
-        }
+        let callbacks = Callbacks::default();
         Ok(ToolDef {
             id: ToolId(m.id),
             version: m.version,
@@ -710,7 +722,7 @@ writes = { name = "out", format = "rgba32f" }
                 ("main.wgsl", "fn main() {}\n"),
             ])
         };
-        let p = |amount: f32, other: f32| Params::default().with("amount", amount).with("other", other);
+        let p = |amount: f32, other: f32| crate::params::Params::default().with("amount", amount).with("other", other);
         let all = with("").unwrap();
         assert_ne!(all.probe_key(&p(0.5, 0.0)), all.probe_key(&p(0.5, 1.0)), "every param by default");
         let one = with("probe_params = [\"amount\"]").unwrap();
@@ -776,7 +788,7 @@ writes = { name = "out", format = "rgba32f" }
         }
         assert!(top.check_hooks().unwrap_err().contains("`pick` in tool.toml"));
         let mut hook = with("").unwrap();
-        hook.callbacks.set_pick(Arc::new(|_, _, _, _| Ok(Default::default())));
+        hook.callbacks.set_pick(std::sync::Arc::new(|_, _, _, _| Ok(Default::default())));
         assert!(hook.check_hooks().unwrap_err().contains("`pick` in tool.luau"));
         hook.pick = Some(param_path!("amount").clone());
         assert!(hook.check_hooks().is_ok());

@@ -26,6 +26,7 @@ output = "out"
 [[kind.passes]]
 name = "out"
 wgsl = "out.wgsl"
+reach = { hook = true }
 writes = { name = "out", format = "rgba16f" }
 "#;
 
@@ -34,7 +35,7 @@ const HALVES_THE_IMAGE: &str =
 
 const HOOKS: &str = r#"
 return {
-  halo = function(p) if p.amount > 0.5 then error("no halo above half") end return 2 end,
+  reach = function(p) if p.amount > 0.5 then error("no reach above half") end return { render_px = 2 } end,
   handles = function() error("no handles for this crop") end,
 }
 "#;
@@ -79,7 +80,7 @@ fn a_filter_whose_halo_fails_is_left_out_of_the_render_and_reported() {
     let failed = render(&eng, &rec);
     assert_eq!(max_diff(&failed, &without), 0.0, "the photo renders as if the tool were not there");
     let reason = eng.remembered_failure(&rec, id).expect("the failure is reported on the tool's row").to_string();
-    assert!(reason.contains("no halo above half"), "{reason}");
+    assert!(reason.contains("no reach above half"), "{reason}");
 
     set_amount(&mut rec, 0.25);
     render(&eng, &rec);

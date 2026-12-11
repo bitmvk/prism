@@ -402,10 +402,10 @@ mod tests {
                     },
                     when: vec![],
                     fallback: None,
+                    reach: None,
                 }],
                 output: "out".into(),
-                pixel_wgsl: None,
-                pixel_when_default: vec![],
+                pixel: None,
             }),
             callbacks,
         }

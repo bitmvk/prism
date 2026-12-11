@@ -56,7 +56,7 @@ fn hook_calls() {
         drag(&mut q, &ctx, if i.is_multiple_of(2) { "center" } else { "edge" }, Pt::new(x, 0.4));
     });
     let (pres, pp) = presence();
-    let halo = |p: &prism_core::Params, c: &Ctx| pres.callbacks.halo(p, c).defined().unwrap().unwrap();
+    let halo = |p: &prism_core::Params, c: &Ctx| pres.reach(p, c).unwrap();
     let t_halo = per_call(20_000, || {
         std::hint::black_box(halo(&pp, &ctx));
     });

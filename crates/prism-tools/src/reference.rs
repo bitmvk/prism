@@ -278,7 +278,7 @@ pub(crate) fn presence_halo(p: &Params, ctx: &Ctx) -> u32 {
         halo += (r_hi + 4.0).ceil() as u32;
     }
     if f(param_path!("presence.clarity")) != 0.0 {
-        halo += (40.0 * ctx.scale * 1.5 + 16.0).ceil() as u32;
+        halo += (16.0 + 60.0 * ctx.scale).ceil() as u32;
     }
     halo
 }

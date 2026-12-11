@@ -37,6 +37,7 @@ writes = { name = "lo_v", format = "r32f", scale = 0.125 }
 [[kind.passes]]
 name = "blur_h"
 wgsl = "blur_h.wgsl"
+reach = { hook = true, along = "x" }
 raw = "every_texel"
 reads = ["mask"]
 writes = { name = "h", format = "r32f" }
@@ -44,6 +45,7 @@ writes = { name = "h", format = "r32f" }
 [[kind.passes]]
 name = "blur_v"
 wgsl = "blur_v.wgsl"
+reach = { hook = true, along = "y" }
 raw = "every_texel"
 reads = ["h", "lo_v"]
 writes = { name = "out", format = "r32f" }

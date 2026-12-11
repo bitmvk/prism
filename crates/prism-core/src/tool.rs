@@ -108,7 +108,7 @@ impl ToolKind {
     pub fn pixel_wgsl(&self) -> Option<&str> {
         match self {
             ToolKind::Pixel { wgsl } | ToolKind::RangeMask { wgsl } | ToolKind::Brush(BrushDef { wgsl, .. }) => Some(wgsl),
-            ToolKind::Filter(g) => g.pixel_wgsl.as_deref(),
+            ToolKind::Filter(g) => g.pixel.as_ref().map(|p| p.wgsl.as_str()),
             ToolKind::Geometry(_) | ToolKind::Demosaic(_) => None,
         }
     }
@@ -136,8 +136,19 @@ impl DemosaicDef {
 pub struct FilterGraph {
     pub passes: Vec<Pass>,
     pub output: String,
-    pub pixel_wgsl: Option<String>,
-    pub pixel_when_default: Vec<ParamPath>,
+    pub pixel: Option<PixelShortcut>,
+}
+
+#[derive(Clone, Debug)]
+pub struct PixelShortcut {
+    pub wgsl: String,
+    pub covers: Vec<String>,
+}
+
+impl FilterGraph {
+    pub fn pixel_covers(&self, pass: &Pass) -> bool {
+        self.pixel.as_ref().is_some_and(|p| p.covers.contains(&pass.name))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -149,6 +160,75 @@ pub struct Pass {
     pub writes: TexDecl,
     pub when: Vec<ParamPath>,
     pub fallback: Option<TexRef>,
+    pub reach: Option<Reach>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reach {
+    pub length: ReachLength,
+    pub along: Along,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReachLength {
+    Terms(ReachTerms),
+    Hook,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReachTerms {
+    pub render_px: f32,
+    pub source_px: f32,
+    pub param: Option<ParamReach>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParamReach {
+    pub path: ParamPath,
+    pub times: f32,
+}
+
+impl ReachTerms {
+    fn in_render_px(&self, params: &Params, render_px_per_source_px: f32) -> f32 {
+        let from_param = self.param.as_ref().map_or(0.0, |p| {
+            params.at_as::<f32>(&p.path).unwrap_or(0.0) * render_px_per_source_px * p.times
+        });
+        self.render_px + self.source_px * render_px_per_source_px + from_param
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Along {
+    #[default]
+    Both,
+    X,
+    Y,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Length {
+    RenderPx(f32),
+    SourcePx(f32),
+}
+
+impl Length {
+    pub fn in_render_px(self, render_px_per_source_px: f32) -> f32 {
+        match self {
+            Length::RenderPx(v) => v,
+            Length::SourcePx(v) => v * render_px_per_source_px,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReachPx {
+    pub x: u32,
+    pub y: u32,
+}
+
+impl ReachPx {
+    pub const NONE: ReachPx = ReachPx { x: 0, y: 0 };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,7 +601,7 @@ pub type HookResult<T> = Result<T, HookError>;
 pub type BakeFn =
     Arc<dyn Fn(BakeCtx) -> BoxFuture<Result<Vec<(String, Blob)>, String>> + Send + Sync>;
 pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<u32> + Send + Sync>;
-pub type HaloFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<u32> + Send + Sync>;
+pub type ReachFn = Arc<dyn Fn(&Params, &Ctx, &str) -> HookResult<Length> + Send + Sync>;
 pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> HookResult<Pt> + Send + Sync>;
 pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> HookResult<Rect> + Send + Sync>;
 pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Vec<Handle>> + Send + Sync>;
@@ -542,7 +622,7 @@ pub struct Picked {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Hook {
-    Halo,
+    Reach,
     Inverse,
     Forward,
     Bounds,
@@ -563,7 +643,7 @@ pub enum Hook {
 
 impl Hook {
     pub const ALL: [Hook; 17] = [
-        Hook::Halo,
+        Hook::Reach,
         Hook::Inverse,
         Hook::Forward,
         Hook::Bounds,
@@ -584,7 +664,7 @@ impl Hook {
 
     pub fn name(self) -> &'static str {
         match self {
-            Hook::Halo => "halo",
+            Hook::Reach => "reach",
             Hook::Inverse => "inverse",
             Hook::Forward => "forward",
             Hook::Bounds => "bounds",
@@ -674,7 +754,7 @@ impl<T> HookOutcome<T> {
 
 #[derive(Clone, Default)]
 pub struct Callbacks {
-    halo: Option<HaloFn>,
+    reach: Option<ReachFn>,
     inverse: Option<MapFn>,
     forward: Option<MapFn>,
     bounds: Option<BoundsFn>,
@@ -695,7 +775,7 @@ pub struct Callbacks {
 impl Callbacks {
     pub fn defines(&self, hook: Hook) -> bool {
         match hook {
-            Hook::Halo => self.halo.is_some(),
+            Hook::Reach => self.reach.is_some(),
             Hook::Inverse => self.inverse.is_some(),
             Hook::Forward => self.forward.is_some(),
             Hook::Bounds => self.bounds.is_some(),
@@ -715,8 +795,8 @@ impl Callbacks {
         }
     }
 
-    pub fn set_halo(&mut self, f: HaloFn) {
-        self.halo = Some(f);
+    pub fn set_reach(&mut self, f: ReachFn) {
+        self.reach = Some(f);
     }
 
     pub fn set_inverse(&mut self, f: MapFn) {
@@ -779,8 +859,8 @@ impl Callbacks {
         self.pick = Some(f);
     }
 
-    pub fn halo(&self, p: &Params, ctx: &Ctx) -> HookOutcome<u32> {
-        HookOutcome::of(Hook::Halo, &self.halo, |f| f(p, ctx))
+    pub fn reach(&self, p: &Params, ctx: &Ctx, pass: &str) -> HookOutcome<Length> {
+        HookOutcome::of(Hook::Reach, &self.reach, |f| f(p, ctx, pass))
     }
 
     pub fn inverse(&self, p: &Params, ctx: &Ctx, at: Pt) -> HookOutcome<Pt> {
@@ -1040,16 +1120,46 @@ impl ToolDef {
         icons.get(crate::params::option_index(options, chosen)?).map(String::as_str)
     }
 
-    pub(crate) fn uses_pixel_fast_path(&self, params: &Params) -> bool {
+    pub fn uses_pixel_fast_path(&self, params: &Params) -> bool {
         let ToolKind::Filter(g) = &self.kind else {
             return false;
         };
-        if g.pixel_wgsl.is_none() {
-            return false;
+        g.pixel.is_some()
+            && (g.passes.iter())
+                .filter(|p| !g.pixel_covers(p))
+                .all(|p| !self.pass_enabled(p, params))
+    }
+
+    pub fn reach(&self, params: &Params, ctx: &Ctx) -> Result<ReachPx, HookFailure> {
+        let Some(g) = self.kind.graph() else {
+            return Ok(ReachPx::NONE);
+        };
+        let mut total = ReachPx::NONE;
+        for pass in g.passes.iter().filter(|p| self.pass_enabled(p, params)) {
+            let Some(reach) = &pass.reach else {
+                continue;
+            };
+            let px = match &reach.length {
+                ReachLength::Terms(terms) => terms.in_render_px(params, ctx.scale),
+                ReachLength::Hook => match self.callbacks.reach(params, ctx, &pass.name) {
+                    HookOutcome::Value(length) => length.in_render_px(ctx.scale),
+                    HookOutcome::Failed(failure) => return Err(failure),
+                    HookOutcome::NotDefined => {
+                        unreachable!("registration refuses a pass reaching through an undefined `reach` hook")
+                    }
+                },
+            };
+            let whole_px = px.max(0.0).ceil() as u32;
+            match reach.along {
+                Along::Both => {
+                    total.x += whole_px;
+                    total.y += whole_px;
+                }
+                Along::X => total.x += whole_px,
+                Along::Y => total.y += whole_px,
+            }
         }
-        g.pixel_when_default
-            .iter()
-            .all(|path| self.params.is_default_at(params, path))
+        Ok(total)
     }
 
     pub(crate) fn brush(&self) -> Option<&BrushDef> {

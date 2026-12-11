@@ -571,7 +571,7 @@ pub(crate) fn frame_sensitive(def: &ToolDef) -> bool {
         || match &def.kind {
             ToolKind::Filter(g) => {
                 g.passes.iter().any(|p| reads(&p.wgsl))
-                    || g.pixel_wgsl.as_deref().is_some_and(reads)
+                    || g.pixel.as_ref().is_some_and(|p| reads(&p.wgsl))
             }
             kind => kind.pixel_wgsl().is_none_or(reads),
         }

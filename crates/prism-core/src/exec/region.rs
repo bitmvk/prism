@@ -69,6 +69,10 @@ impl Region {
     pub(super) fn expand(self, m: i32) -> Self {
         Self::from_bounds(self.x - m, self.y - m, self.x1() + m, self.y1() + m)
     }
+    pub(super) fn reaching(self, reach: crate::tool::ReachPx) -> Self {
+        let (x, y) = (reach.x as i32, reach.y as i32);
+        Self::from_bounds(self.x - x, self.y - y, self.x1() + x, self.y1() + y)
+    }
     pub(super) fn union(self, o: Self) -> Self {
         Self::from_bounds(
             self.x.min(o.x),

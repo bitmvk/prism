@@ -1,7 +1,7 @@
 use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{Curve, ParamPath, ParamValue, Params, Stroke, StrokePoint, WheelVal};
-use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, Phase, ProbeCtx, ProbeValue, StrokeEvent, ToolDef};
+use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, Phase, ProbeCtx, ProbeValue, ReachPx, StrokeEvent, ToolDef};
 use std::collections::BTreeMap;
 
 fn tool(id: &str) -> ToolDef {
@@ -109,7 +109,7 @@ fn presence_params(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32) -> Pa
 #[test]
 fn presence_halo() {
     let def = tool("builtin.presence");
-    let halo = |p: &Params, c: &Ctx| ok(def.callbacks.halo(p, c));
+    let halo = |p: &Params, c: &Ctx| def.reach(p, c).unwrap();
     let mut rng = Rng(1);
     let mut scales = RENDER_SCALES.to_vec();
     scales.extend((1..=3000).map(|i| i as f32 * 0.00123));
@@ -121,7 +121,8 @@ fn presence_halo() {
                 if stages & (1 << bit) != 0 { rng.uniform_or_edge(-100.0, 100.0, &[-100.0, 100.0, 1e-6]) } else { 0.0 }
             };
             let p = presence_params(&def, v(0, &mut rng), v(1, &mut rng), v(2, &mut rng));
-            assert_eq!(halo(&p, &c), rust::presence_halo(&p, &c), "scale {scale}, stages {stages:03b}");
+            let want = rust::presence_halo(&p, &c);
+            assert_eq!(halo(&p, &c), ReachPx { x: want, y: want }, "scale {scale}, stages {stages:03b}");
         }
     }
 }
@@ -186,14 +187,15 @@ fn presence_probe() {
 #[test]
 fn feather_halo() {
     let def = tool("builtin.mask.feather");
-    let halo = |p: &Params, c: &Ctx| ok(def.callbacks.halo(p, c));
+    let halo = |p: &Params, c: &Ctx| def.reach(p, c).unwrap();
     let mut rng = Rng(3);
     for i in 0..20_000 {
         let scale = if i < 2000 { RENDER_SCALES[i % RENDER_SCALES.len()] } else { rng.uniform(0.0, 4.0) };
         let radius = rng.uniform_or_edge(0.0, 200.0, &[0.0, 200.0, 42.0, 42.000004, 10.5]);
         let p = def.default_params().with("radius", radius);
         let c = ctx(scale);
-        assert_eq!(halo(&p, &c), rust::feather_halo(&p, &c), "radius {radius}, scale {scale}");
+        let want = rust::feather_halo(&p, &c);
+        assert_eq!(halo(&p, &c), ReachPx { x: want, y: want }, "radius {radius}, scale {scale}");
     }
 }
 
@@ -1081,7 +1083,7 @@ fn ai_mask_hooks() {
     use crate::ai_mask::{MaskModels, Refine};
     let def = tool("builtin.mask.subject");
     let cb = &def.callbacks;
-    let halo = |p: &Params, c: &Ctx| ok(cb.halo(p, c));
+    let halo = |p: &Params, c: &Ctx| def.reach(p, c).unwrap();
     let identity = |p: &Params| ok(cb.identity(p));
     let bake_size = |p: &Params, c: &Ctx| ok(cb.bake_size(p, c));
     let bake = cb.bake().unwrap().clone();
@@ -1090,7 +1092,8 @@ fn ai_mask_hooks() {
         let scale = if i < 2000 { RENDER_SCALES[i % RENDER_SCALES.len()] } else { rng.uniform(0.0, 4.0) };
         let p = def.default_params().with("feather", rng.uniform_or_edge(0.0, 50.0, &[0.0, 50.0, 0.1, 33.3]));
         let c = ctx(scale);
-        assert_eq!(halo(&p, &c), crate::ai_mask::halo(&p, &c), "{p:?} at {scale}");
+        let want = crate::ai_mask::halo(&p, &c);
+        assert_eq!(halo(&p, &c), ReachPx { x: want, y: want }, "{p:?} at {scale}");
     }
     let blob = prism_core::params::BlobRef("mask".into());
     for bitmap in [None, Some(blob)] {

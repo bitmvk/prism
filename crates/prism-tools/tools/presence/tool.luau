@@ -1,5 +1,5 @@
 --!strict
--- builtin.presence's hooks: the halo of its spatial stages, and Dehaze's airlight, a
+-- builtin.presence's hooks: the reach of its spatial passes, and Dehaze's airlight, a
 -- whole-frame statistic its shaders read as `core_probe().rgb`.
 --
 -- The app computed these in Rust (f32) before; the conformance tests
@@ -13,26 +13,19 @@ type Params = {
 local f32 = prism.f32
 local hooks: Hooks<Params> = {}
 
--- Pixels of context each active stage reads around a tile, in render px. The stages run
--- one after another, so their halos add up.
-function hooks.halo(p: Params, ctx: Ctx): number
-	local s = p.presence
-	local scale = f32(ctx.scale)
-	local halo = 0
-	if s.dehaze ~= 0 then
-		local r_min = math.clamp(math.round(f32(f32(8 * scale) * 0.25)), 1, 12)
-		local r_g = math.clamp(math.round(f32(f32(20 * scale) * 0.25)), 2, 20)
-		halo += math.ceil(4 * (r_min + 2 * r_g) + 16)
-	end
-	if s.texture ~= 0 then
+-- Pixels of context a pass reads around a tile, for the passes whose radius is clamped in
+-- render px. The dehaze passes run at quarter size, so each of their texels is 4 render px.
+function hooks.reach(p: Params, ctx: Ctx, pass: string): Length
+	local scale = f32(ctx.render_px_per_source_px)
+	if pass == "dehaze_min_h" or pass == "dehaze_min_v" then
+		return { render_px = 4 * math.clamp(math.round(f32(f32(8 * scale) * 0.25)), 1, 12) }
+	elseif string.find(pass, "^dehaze_gf") then
+		return { render_px = 4 * math.clamp(math.round(f32(f32(20 * scale) * 0.25)), 2, 20) }
+	elseif pass == "texture_h" or pass == "texture_v" then
 		local sigma_hi = math.max(f32(6 * scale), f32(0.4))
-		local r_hi = math.min(math.ceil(f32(sigma_hi * 3)), 32)
-		halo += math.ceil(r_hi + 4)
+		return { render_px = math.min(math.ceil(f32(sigma_hi * 3)), 32) + 4 }
 	end
-	if s.clarity ~= 0 then
-		halo += math.ceil(f32(f32(f32(40 * scale) * 1.5) + 16))
-	end
-	return halo
+	error(`no reach for pass {pass}`)
 end
 
 -- Only Dehaze reads the airlight.
