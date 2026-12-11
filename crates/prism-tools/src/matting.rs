@@ -552,13 +552,18 @@ mod tests {
 
     #[test]
     fn the_banded_matte_equals_the_full_frame_matte_on_every_mask() {
+        const TILE: u32 = 512;
         for (name, size, coarse) in masks() {
-            for tile in [512u32] {
-                let banded = matte(&MaskValues { values: &coarse, size }, tile, a_tile_reads_its_distances_and_coarse_mask).unwrap();
-                let whole = full_frame(&coarse, size, tile);
-                let first_difference = banded.iter().zip(&whole).position(|(a, b)| a.to_bits() != b.to_bits());
-                assert_eq!(first_difference, None, "{name}: banded {:?} vs full frame {:?}", first_difference.map(|i| banded[i]), first_difference.map(|i| whole[i]));
-            }
+            let banded = matte(&MaskValues { values: &coarse, size }, TILE, a_tile_reads_its_distances_and_coarse_mask).unwrap();
+            let whole = full_frame(&coarse, size, TILE);
+            let first_difference = banded.iter().zip(&whole).position(|(a, b)| a.to_bits() != b.to_bits());
+            assert_eq!(
+                first_difference,
+                None,
+                "{name}: banded {:?} vs full frame {:?}",
+                first_difference.map(|i| banded[i]),
+                first_difference.map(|i| whole[i])
+            );
         }
     }
 

@@ -261,8 +261,8 @@ pub fn matte(
         let mut band_rows: Option<(usize, Vec<f32>)> = None;
         let mut crop = vec![0.0f32; 2 * t * t];
         let mut coarse = vec![0.0f32; t * t];
-        let ramps: Vec<(Vec<f32>, Vec<f32>)> = tiles.iter().map(|a| blend_ramps(a, tile, m, size)).collect();
-        for (a, (wy, wx)) in tiles.iter().zip(&ramps) {
+        let blended: Vec<BlendedTile> = tiles.iter().map(|a| BlendedTile::at(*a, tile, m, size)).collect();
+        for BlendedTile { area: a, down: wy, across: wx } in &blended {
             if band_rows.as_ref().is_none_or(|(y, _)| *y != a.y) {
                 let mut rows = band_rows.take().map(|(_, r)| r).unwrap_or_else(|| vec![0.0; 2 * t * covered.w]);
                 for j in 0..t {
@@ -295,8 +295,7 @@ pub fn matte(
         }
         drop((to_bg, to_fg, band_rows));
         for y in 0..h {
-            let tiles_on_this_row: Vec<(&Area, &(Vec<f32>, Vec<f32>))> =
-                tiles.iter().zip(&ramps).filter(|(a, _)| y >= a.y && y < a.y + t).collect();
+            let tiles_on_this_row: Vec<&BlendedTile> = blended.iter().filter(|b| y >= b.area.y && y < b.area.y + t).collect();
             for x in 0..w {
                 let o = y * w + x;
                 out[o] = match band.at(&c, x, y) {
@@ -315,18 +314,27 @@ pub fn matte(
     Ok(out)
 }
 
-fn blend_ramps(a: &Area, tile: u32, m: u32, size: Size) -> (Vec<f32>, Vec<f32>) {
-    let t = tile as usize;
-    (
-        ramp(tile, m, a.y > 0, a.y + t < size.h as usize),
-        ramp(tile, m, a.x > 0, a.x + t < size.w as usize),
-    )
+struct BlendedTile {
+    area: Area,
+    down: Vec<f32>,
+    across: Vec<f32>,
 }
 
-fn blend_weight_at(tiles_on_the_row: &[(&Area, &(Vec<f32>, Vec<f32>))], x: usize, y: usize) -> f32 {
+impl BlendedTile {
+    fn at(area: Area, tile: u32, m: u32, size: Size) -> Self {
+        let t = tile as usize;
+        Self {
+            area,
+            down: ramp(tile, m, area.y > 0, area.y + t < size.h as usize),
+            across: ramp(tile, m, area.x > 0, area.x + t < size.w as usize),
+        }
+    }
+}
+
+fn blend_weight_at(tiles_on_the_row: &[&BlendedTile], x: usize, y: usize) -> f32 {
     let mut sum = 0.0f32;
-    for (a, (wy, wx)) in tiles_on_the_row.iter().filter(|(a, _)| x >= a.x && x < a.x + a.w) {
-        sum += wy[y - a.y] * wx[x - a.x];
+    for b in tiles_on_the_row.iter().filter(|b| x >= b.area.x && x < b.area.x + b.area.w) {
+        sum += b.down[y - b.area.y] * b.across[x - b.area.x];
     }
     sum
 }

@@ -450,7 +450,7 @@ impl<T> Recorded<T> {
     pub fn also_reading(self, more: ParamReads) -> Self {
         let reads = match (self.reads, more) {
             (ParamReads::Paths(mut a), ParamReads::Paths(b)) => {
-                a.extend(b.into_iter());
+                a.extend(b);
                 a.sort_by_key(|p| p.to_string());
                 a.dedup();
                 ParamReads::Paths(a)
