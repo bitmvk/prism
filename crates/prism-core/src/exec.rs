@@ -1,26 +1,26 @@
 use crate::util::LockExt;
 use crate::color::{Cct, Chromaticity, bradford, rgb_matrix};
 use crate::edit::{
-    EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, Slot, StackEntry,
-    index_holding_mask, walk_entries,
+    EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, StackEntry,
+    index_holding, index_holding_mask, walk_entries,
 };
 use crate::cache::{
     AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Key, MaskLayerKey, ProxyContentKey, ProxyEntry,
     ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
 use crate::resolve::Resolved;
-use crate::plan::{Layout, Uniforms};
+use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::render::{Purpose, RenderCtx};
 use crate::engine::{
-    Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderRequest, RenderStats,
-    Result,
+    Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderRequest, RenderStats,
+    Result, StoppedFrame, probe_scale_for, probe_sites,
 };
 use crate::geom::{Pt, Rect, Size};
-use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res};
+use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res, Stitcher, rgba_f32};
 use crate::io::{SourceImage, SourcePixels, scale_for_full_res_source_px};
 use crate::params::{BlobRef, ParamPath, Params};
 use crate::raw::Original;
-use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolId, ToolKind};
+use crate::tool::{CpuImage, Ctx, MapFn, ProbeCtx, ProbeValue, TexRef, ToolDef, ToolId, ToolKind};
 use crate::util::{ContentHash, mix};
 use crate::internal::{
     Internal,
@@ -153,7 +153,7 @@ pub(crate) fn padded(px: Size) -> Region {
 pub(crate) struct Plan {
     pub layout: Arc<Layout>,
     pub uniforms: Arc<Uniforms>,
-    pub probes: HashMap<InstanceId, PlannedProbe>,
+    pub probes: HashMap<InstanceId, Arc<PlannedProbe>>,
 }
 
 pub(crate) struct PlannedProbe {
@@ -227,9 +227,63 @@ pub(crate) struct EngineConstants {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Stop {
+    BeforeStack { raw_tools: usize },
     Before(InstanceId),
     After(InstanceId),
     MaskOf(InstanceId),
+    MaskInItsFrame(InstanceId),
+}
+
+impl Stop {
+    pub(crate) fn at(self) -> Option<InstanceId> {
+        match self {
+            Stop::BeforeStack { .. } => None,
+            Stop::Before(id) | Stop::After(id) | Stop::MaskOf(id) | Stop::MaskInItsFrame(id) => Some(id),
+        }
+    }
+
+    pub(crate) fn mask(self) -> Option<InstanceId> {
+        match self {
+            Stop::MaskOf(id) | Stop::MaskInItsFrame(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_before(self, id: InstanceId) -> bool {
+        matches!(self, Stop::Before(_) | Stop::MaskOf(_) | Stop::MaskInItsFrame(_)) && self.at() == Some(id)
+    }
+
+    pub(crate) fn is_after(self, id: InstanceId) -> bool {
+        self == Stop::After(id)
+    }
+
+    fn renders_final_frame(stop: Option<Self>) -> bool {
+        matches!(stop, None | Some(Stop::MaskOf(_)))
+    }
+}
+
+pub(crate) fn reaches_into(stop: Option<Stop>, e: &StackEntry) -> bool {
+    stop.and_then(Stop::at).is_some_and(|id| e.holds(id))
+}
+
+fn stops_inside(stop: Option<Stop>, ms: &MaskStack) -> bool {
+    stop.and_then(Stop::at).is_some_and(|id| id != ms.id && index_holding(&ms.entries, id).is_some())
+}
+
+enum Reach<'e> {
+    Excluded,
+    Through,
+    Inside(&'e MaskStack),
+}
+
+fn reach_of(stop: Stop, e: &StackEntry) -> Option<Reach<'_>> {
+    let id = stop.at()?;
+    match e {
+        _ if e.id() == id && matches!(stop, Stop::Before(_)) => Some(Reach::Excluded),
+        _ if e.id() == id => Some(Reach::Through),
+        StackEntry::Masked(ms) if e.holds(id) => Some(Reach::Inside(ms)),
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -266,45 +320,13 @@ pub(crate) struct RangeInput {
     pub key: Key<RangeInputKey>,
 }
 
-fn prefix_before(entries: &[StackEntry], id: InstanceId) -> Option<Vec<StackEntry>> {
-    walk_entries(entries, |n, slot| match n {
-        Node::Mask(m) if m.id == id => {
-            ControlFlow::Break(slot.entries_rendered_before().into_iter().cloned().collect())
-        }
-        _ => ControlFlow::Continue(()),
-    })
-}
-
-pub(crate) fn through_mask(entries: &[StackEntry], id: InstanceId) -> Vec<StackEntry> {
-    walk_entries(entries, |n, slot| match n {
-        Node::Mask(m) if m.id == id => ControlFlow::Break(entries_through(slot)),
-        _ => ControlFlow::Continue(()),
-    })
-    .unwrap_or_else(|| entries.to_vec())
-}
-
-fn entries_through(slot: &Slot) -> Vec<StackEntry> {
-    let mut inner = slot.entries()[..=slot.index()].to_vec();
-    for level in slot.levels().skip(1) {
-        let mut out = level.entries()[..=level.index()].to_vec();
-        if let Some(StackEntry::Masked(ms)) = out.last_mut() {
-            ms.entries = inner;
-        }
-        inner = out;
-    }
-    inner
-}
-
 pub(crate) enum Flow {
     Done(Frm),
     Stopped(Frm),
 }
 
-pub(crate) fn asks_mask_in(stop: Option<Stop>, ms: &MaskStack) -> bool {
-    matches!(stop, Some(Stop::MaskOf(id)) if ms.holds_mask(id))
-}
-
 const DAB_CHUNK: usize = 64;
+const MAX_FUSED: usize = 8;
 
 fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
     dabs.windows(2)
@@ -576,15 +598,13 @@ impl Switches {
     }
 }
 
-pub(crate) struct Exec<'a> {
-    pub ctx: &'a RenderCtx<'a>,
-    pub eng: &'a Engine,
-    pub res: &'a Resolved<'a>,
+pub(crate) struct Pass {
     pub src: Arc<SourceImage>,
     pub scale: f32,
     pub proxy_scale: f32,
     use_proxy: bool,
     is_binned: bool,
+    raw_tools: usize,
     pub plan: Plan,
     pub core: CoreRes,
     pub stop: Option<Stop>,
@@ -592,13 +612,20 @@ pub(crate) struct Exec<'a> {
     pub long_edge: f32,
     switches: Switches,
     reqs: Option<Reqs>,
+    working_inputs: WorkingInputs,
+    develop_inputs: DevelopInputs,
+    proxy_content: OnceLock<Key<ProxyContentKey>>,
+}
+
+pub(crate) struct Exec<'a> {
+    pub ctx: &'a RenderCtx<'a>,
+    pub eng: &'a Engine,
+    pub res: &'a Resolved<'a>,
+    pub pass: Pass,
     range_inputs: HashMap<InstanceId, RangeInput>,
     range_masks: HashMap<InstanceId, Img>,
     range_scratch: HashMap<(u32, u32), (Img, Img)>,
     canonical: OnceLock<Arc<SourceImage>>,
-    working_inputs: WorkingInputs,
-    develop_inputs: DevelopInputs,
-    proxy_content: OnceLock<Key<ProxyContentKey>>,
     pub work: Recording<'a>,
 }
 
@@ -703,27 +730,36 @@ pub(crate) enum UnitKey {
     },
 }
 
-impl<'a> Exec<'a> {
-    pub fn new(
-        ctx: &'a RenderCtx<'a>,
-        res: &'a Resolved<'a>,
+impl Pass {
+    pub(crate) fn new(
+        ctx: &RenderCtx,
+        res: &Resolved,
         src: Arc<SourceImage>,
         req: RenderRequest,
-        plan: Plan,
         stop: Option<Stop>,
         switches: Switches,
-    ) -> Self {
+    ) -> Result<Self> {
         let eng = ctx.eng;
+        let raw_tools = match stop {
+            Some(Stop::BeforeStack { raw_tools }) => raw_tools,
+            _ => res.raw_tool_count(),
+        };
+        let layout = ctx.layout_at(res, &src, LayoutAt { scale: req.scale, raw_tools })?;
+        let uniforms = ctx.uniforms(res, &layout)?;
+        let plan = Plan {
+            layout,
+            uniforms,
+            probes: HashMap::new(),
+        };
         let (scale, mut proxy_scale) = (req.scale, req.develop_scale());
         let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
         let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
         let data_gen = plan.layout.tool_data.generation();
         let working_inputs = WorkingInputs::of(&src, res, data_gen);
-        let develop_inputs = working_inputs.developed_by(res.raw_key());
+        let develop_inputs = working_inputs.developed_by(res.raw_key_of_first(raw_tools));
         let proxy_content = OnceLock::new();
         let mut use_proxy = false;
-        let previews = matches!(stop, None | Some(Stop::MaskOf(_)));
-        if switches.develops_through_proxy && proxy_scale < 1.0 && previews && eng.proxy_enabled() {
+        if switches.develops_through_proxy && proxy_scale < 1.0 && Stop::renders_final_frame(stop) && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
             let slot = (working_inputs.source().id(), is_binned);
@@ -748,15 +784,13 @@ impl<'a> Exec<'a> {
             }
         }
         let long_edge = src.size.long_edge() as f32;
-        Self {
-            ctx,
-            eng,
-            res,
+        Ok(Self {
             src,
             scale,
             proxy_scale,
             use_proxy,
             is_binned,
+            raw_tools,
             plan,
             core,
             stop,
@@ -764,15 +798,157 @@ impl<'a> Exec<'a> {
             long_edge,
             switches,
             reqs: None,
+            working_inputs,
+            develop_inputs,
+            proxy_content,
+        })
+    }
+
+    pub(crate) fn out_frame(&self) -> Frame {
+        let layout = &self.plan.layout;
+        match self.stop {
+            None | Some(Stop::MaskOf(_)) => layout.final_frame,
+            Some(Stop::BeforeStack { .. }) => source_frame(self.src.size),
+            Some(Stop::After(id)) => layout.frames_out.get(&id).copied().unwrap_or_else(|| layout.frame_of(id)),
+            Some(Stop::Before(id) | Stop::MaskInItsFrame(id)) => layout.frame_of(id),
+        }
+    }
+}
+
+impl<'a> Exec<'a> {
+    pub fn new(ctx: &'a RenderCtx<'a>, res: &'a Resolved<'a>, pass: Pass) -> Self {
+        let eng = ctx.eng;
+        Self {
+            ctx,
+            eng,
+            res,
+            pass,
             range_inputs: HashMap::new(),
             range_masks: HashMap::new(),
             range_scratch: HashMap::new(),
             canonical: OnceLock::new(),
-            working_inputs,
-            develop_inputs,
-            proxy_content,
             work: Recording::new(eng.gpu(), &eng.caches, &eng.in_flight, res.record()),
         }
+    }
+
+    fn in_pass<T>(&mut self, pass: Pass, step: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let outer = std::mem::replace(&mut self.pass, pass);
+        let done = step(self);
+        self.pass = outer;
+        done
+    }
+
+    fn in_sub_pass<T>(&mut self, pass: Pass, step: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let same_source = Arc::ptr_eq(&pass.src, &self.pass.src);
+        let probes_so_far = same_source.then(|| self.pass.plan.probes.clone());
+        self.in_pass(pass, |ex| {
+            match probes_so_far {
+                Some(probes) => ex.pass.plan.probes = probes,
+                None => ex.plan_probes()?,
+            }
+            step(ex)
+        })
+    }
+
+    fn sub_pass(&self, src: Arc<SourceImage>, scale: f32, stop: Stop, base: Option<(Img, f32)>) -> Result<Pass> {
+        Pass::new(self.ctx, self.res, src, RenderRequest::full(scale), Some(stop), Switches::direct_from(base))
+    }
+
+    pub(crate) fn plan_probes(&mut self) -> Result<()> {
+        let pass = &self.pass;
+        let layout = pass.plan.layout.clone();
+        let src = pass.src.clone();
+        for site in probe_sites(self.res, &src, &layout, pass.stop, None)? {
+            let id = site.inst.id();
+            let value = match self.eng.caches.get(&site.stat_key, &self.ctx.hold) {
+                Some(v) => v,
+                None => self.compute_probe(site)?,
+            };
+            self.pass.plan.probes.insert(id, Arc::new(PlannedProbe::new(value)));
+        }
+        Ok(())
+    }
+
+    fn compute_probe(&mut self, site: ProbeSite) -> Result<Arc<ProbeValue>> {
+        let input = if site.needed {
+            let ctx = self.ctx;
+            let render = || self.render_probe_input(site.input);
+            (*ctx.eng.caches.get_or_build(site.key.clone(), &ctx.hold, render)?).clone()
+        } else {
+            CpuImage {
+                size: Size::new(0, 0),
+                data: Vec::new(),
+            }
+        };
+        let computed = (site.probe.compute)(
+            &site.inst.params,
+            &ProbeCtx {
+                input,
+                working: self.rec().working,
+                ctx: site.ctx,
+            },
+        );
+        let a_failed_probe_renders_as_no_probe = ProbeValue::default;
+        let value = computed.unwrap_or_else(|_reported_by_the_tool| a_failed_probe_renders_as_no_probe());
+        if value.data.len() > ProbeValue::MAX_DATA {
+            return Err(crate::engine::EngineError::Other(format!(
+                "`{}` frame probe returned {} values; the limit is {}",
+                site.def.id,
+                value.data.len(),
+                ProbeValue::MAX_DATA
+            )));
+        }
+        let bytes = 64 + 4 * value.data.len() as u64;
+        Ok(self.eng.caches.put(site.stat_key, value, bytes, &self.ctx.hold))
+    }
+
+    fn render_probe_input(&mut self, input: Stop) -> Result<(CpuImage, u64)> {
+        self.eng.probe_inputs.fetch_add(1, Ordering::Relaxed);
+        let src = self.pass.src.clone();
+        let pass = self.sub_pass(src.clone(), probe_scale_for(&src), input, None)?;
+        let stopped = self.in_sub_pass(pass, Self::read_whole)?;
+        let bytes = stopped.size.w as u64 * stopped.size.h as u64 * std::mem::size_of::<[f32; 4]>() as u64;
+        Ok((CpuImage { size: stopped.size, data: stopped.data }, bytes))
+    }
+
+    pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
+        let limit = self.eng.max_tile() as i32;
+        let planned = plan_tiles(out, limit, TilesBoundBy::TextureSize, |tile| self.requirements(tile), |r| r.max_dim)?;
+        Ok(planned.into_iter().map(|(region, reqs)| Tile::new(region, reqs)).collect())
+    }
+
+    fn whole_out(&self) -> Region {
+        Engine::out_region(self.pass.out_frame(), self.pass.long_edge, RenderRequest::full(self.pass.scale))
+    }
+
+    fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &Frm, Region) -> Result<()>) -> Result<()> {
+        for tile in self.tiles(out)? {
+            let rect = tile.region.intersect(out);
+            if rect.is_empty() {
+                continue;
+            }
+            let frm = self.run_tile(tile)?;
+            sink(self, &frm, rect)?;
+            drop(frm);
+            self.submit();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_whole(&mut self) -> Result<StoppedFrame> {
+        let out = self.whole_out();
+        let mut stitch = Stitcher::new(out);
+        self.each_tile(out, |ex, frm, rect| {
+            let rgba = rgba_f32(frm.img.format())?;
+            Ok(stitch.place(&mut ex.work, &frm.img.tex, frm.origin, rect, rgba)?)
+        })?;
+        self.eng.gpu().wait()?;
+        let (size, data) = stitch.finish();
+        Ok(StoppedFrame {
+            frame: self.pass.out_frame(),
+            size,
+            data,
+        })
     }
 
     fn texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
@@ -796,7 +972,7 @@ impl<'a> Exec<'a> {
     }
 
     fn padded_px(&self, f: Frame, scale: f32) -> Region {
-        padded(f.px(self.long_edge, scale))
+        padded(f.px(self.pass.long_edge, scale))
     }
 
     fn halo(&self, inst: &Instance, frame: Frame, scale: f32, r: Region) -> Result<Region> {
@@ -804,7 +980,7 @@ impl<'a> Exec<'a> {
             return Ok(r);
         }
         let def = self.res.def(inst)?;
-        let ctx = self.plan.layout.ctx(def, frame, scale);
+        let ctx = self.pass.plan.layout.ctx(def, frame, scale);
         Ok(match &def.callbacks.halo {
             Some(h) => r.expand(h(&inst.params, &ctx) as i32),
             None => r,
@@ -816,14 +992,14 @@ impl<'a> Exec<'a> {
             return Ok(r);
         }
         let def = self.res.def(inst)?;
-        let fin = self.plan.layout.frame_of(inst.id);
-        let fout = self.plan.layout.frames_out[&inst.id];
-        let bound = self.padded_px(fin, self.scale);
+        let fin = self.pass.plan.layout.frame_of(inst.id);
+        let fout = self.pass.plan.layout.frames_out[&inst.id];
+        let bound = self.padded_px(fin, self.pass.scale);
         let (Some(inv), ToolKind::Geometry(_)) = (&def.callbacks.inverse, &def.kind) else {
             return Ok(bound);
         };
-        let ctx = self.plan.layout.ctx(def, fin, self.scale);
-        let k = self.scale * self.long_edge;
+        let ctx = self.pass.plan.layout.ctx(def, fin, self.pass.scale);
+        let k = self.pass.scale * self.pass.long_edge;
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
         let Some([x0, y0, x1, y1]) = mapped_bounds(
             inv,
@@ -853,7 +1029,7 @@ impl<'a> Exec<'a> {
             .get_or_init(|| {
                 self.eng
                     .source(self.rec())
-                    .unwrap_or_else(|_| self.src.clone())
+                    .unwrap_or_else(|_| self.pass.src.clone())
             })
             .clone()
     }
@@ -863,7 +1039,7 @@ impl<'a> Exec<'a> {
     }
 
     fn render_per_canonical(&self, canon: &SourceImage) -> f32 {
-        self.scale * self.src.size.long_edge() as f32 / canon.size.long_edge().max(1) as f32
+        self.pass.scale * self.pass.src.size.long_edge() as f32 / canon.size.long_edge().max(1) as f32
     }
 
     fn range_guided(&self) -> bool {
@@ -893,46 +1069,32 @@ impl<'a> Exec<'a> {
             if guided && def.is_range_mask() {
                 need = need.union(r.expand(2 * radius));
             } else {
-                need = need.union(self.halo(&l.source, frame, self.scale, r)?);
+                need = need.union(self.halo(&l.source, frame, self.pass.scale, r)?);
             }
         }
         let mut m = need;
         for md in mask.modifiers.iter().filter(|m| self.res.runs(m)) {
-            m = self.halo(md, frame, self.scale, m)?;
+            m = self.halo(md, frame, self.pass.scale, m)?;
         }
         Ok(need.union(m))
     }
 
-    fn plain_steps(&self) -> bool {
-        matches!(self.stop, None | Some(Stop::MaskOf(_)))
-    }
-
-    fn back_entry(
-        &self,
-        e: &StackEntry,
-        r: Region,
-        full: bool,
-        whole: bool,
-        max: &mut i32,
-    ) -> Result<Region> {
+    fn back_entry(&self, e: &StackEntry, r: Region, whole: bool, max: &mut i32) -> Result<Region> {
         let (id, enabled) = match e {
             StackEntry::Tool(i) => (i.id(), self.res.runs(i)),
             StackEntry::Masked(m) => (m.id, m.enabled),
         };
-        let frame = self.plan.layout.frame_of(id);
-        let bound = self.padded_px(frame, self.scale);
-        let asked = matches!(e, StackEntry::Masked(m) if asks_mask_in(self.stop, m));
-        let enabled = enabled || asked;
-        let passes_through = !full
-            && enabled
+        let frame = self.pass.plan.layout.frame_of(id);
+        let bound = self.padded_px(frame, self.pass.scale);
+        let reached = reaches_into(self.pass.stop, e);
+        let enabled = enabled || reached;
+        let passes_through = enabled
             && match e {
                 StackEntry::Tool(i) => self.res.noop(i),
-                StackEntry::Masked(m) => {
-                    self.plain_steps() && !asked && self.res.entries_noop(&m.entries)
-                }
+                StackEntry::Masked(m) => !reached && self.res.entries_noop(&m.entries),
             };
-        let need = if full || !enabled || passes_through {
-            if full { bound } else { r }
+        let need = if !enabled || passes_through {
+            r
         } else {
             match e {
                 StackEntry::Tool(inst) => {
@@ -942,13 +1104,13 @@ impl<'a> Exec<'a> {
                         ToolKind::Geometry(_) if whole_fits_one_tile => bound,
                         ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
                         ToolKind::Filter(_) if !def.uses_pixel_fast_path(&inst.params) => {
-                            self.halo(inst, frame, self.scale, r)?
+                            self.halo(inst, frame, self.pass.scale, r)?
                         }
                         _ => r,
                     }
                 }
                 StackEntry::Masked(ms) => {
-                    let inner = self.back_entries(&ms.entries, r, full, max)?;
+                    let inner = self.back_entries(&ms.entries, r, max)?;
                     r.union(inner).union(self.mask_back(&ms.mask, frame, r)?)
                 }
             }
@@ -958,43 +1120,59 @@ impl<'a> Exec<'a> {
         Ok(out)
     }
 
-    fn back_entries(
-        &self,
-        entries: &[StackEntry],
-        mut r: Region,
-        full: bool,
-        max: &mut i32,
-    ) -> Result<Region> {
+    fn back_entries(&self, entries: &[StackEntry], mut r: Region, max: &mut i32) -> Result<Region> {
         for e in entries.iter().rev() {
-            r = self.back_entry(e, r, full, false, max)?;
+            r = self.back_entry(e, r, false, max)?;
         }
         Ok(r)
     }
 
-    pub fn requirements(&self, out: Region, full: bool) -> Result<Reqs> {
-        let final_bound = self.padded_px(self.plan.layout.final_frame, self.scale);
-        let mut r = if full {
-            final_bound
-        } else {
-            out.fit(final_bound)
-        };
-        let whole =
-            self.switches.caching && self.proxy_mode() && r == final_bound;
+    fn back_into(&self, e: &StackEntry, reach: Reach, r: Region, max: &mut i32) -> Result<Region> {
+        match reach {
+            Reach::Excluded => Ok(r),
+            Reach::Through => self.back_entry(e, r, false, max),
+            Reach::Inside(ms) => {
+                let (at, reach) = self.stop_within(&ms.entries);
+                let mut r = self.back_into(&ms.entries[at], reach, r, max)?;
+                r = self.back_entries(&ms.entries[..at], r, max)?;
+                let bound = self.padded_px(self.pass.plan.layout.frame_of(ms.id), self.pass.scale);
+                Ok(r.fit(bound))
+            }
+        }
+    }
+
+    fn stop_within<'e>(&self, entries: &'e [StackEntry]) -> (usize, Reach<'e>) {
+        let stop = self.pass.stop.expect("only a stopped render walks back from its stop");
+        entries
+            .iter()
+            .enumerate()
+            .find_map(|(i, e)| reach_of(stop, e).map(|reach| (i, reach)))
+            .expect("a stopped render's stop is in the entries it walks back through")
+    }
+
+    pub fn requirements(&self, out: Region) -> Result<Reqs> {
+        let stop = self.pass.stop;
+        let final_bound = self.padded_px(self.pass.out_frame(), self.pass.scale);
+        let mut r = out.fit(final_bound);
+        let whole = self.pass.switches.caching && self.proxy_mode() && r == final_bound;
         let mut max = r.w.max(r.h);
         let entries = &self.rec().stack;
         let mut need_out = vec![r; entries.len()];
-        for i in (0..entries.len()).rev() {
+        let walked = match stop {
+            _ if Stop::renders_final_frame(stop) => entries.len(),
+            Some(Stop::BeforeStack { .. }) => 0,
+            _ => {
+                let (at, reach) = self.stop_within(entries);
+                r = self.back_into(&entries[at], reach, r, &mut max)?;
+                at
+            }
+        };
+        for i in (0..walked).rev() {
             need_out[i] = r;
-            r = self.back_entry(
-                &entries[i],
-                r,
-                full,
-                whole,
-                &mut max,
-            )?;
+            r = self.back_entry(&entries[i], r, whole, &mut max)?;
         }
         let base = r;
-        let source = self.source_region_at(base, self.scale)?;
+        let source = self.source_region_at(base, self.pass.scale)?;
         if !self.proxy_mode() {
             max = max.max(source.w).max(source.h);
         }
@@ -1007,21 +1185,21 @@ impl<'a> Exec<'a> {
     }
 
     fn proxy_mode(&self) -> bool {
-        self.use_proxy && self.switches.caching
+        self.pass.use_proxy && self.pass.switches.caching
     }
 
     fn source_region_at(&self, base: Region, scale: f32) -> Result<Region> {
-        let sf = source_frame(self.src.size);
-        let fpx = sf.px(self.long_edge, scale);
+        let sf = source_frame(self.pass.src.size);
+        let fpx = sf.px(self.pass.long_edge, scale);
         let inv = [
-            self.src.size.w as f32 / fpx.w as f32,
-            self.src.size.h as f32 / fpx.h as f32,
+            self.pass.src.size.w as f32 / fpx.w as f32,
+            self.pass.src.size.h as f32 / fpx.h as f32,
         ];
         let mut halo = 1;
         if let Some(raw) = &self.rec().raw {
             let probe = Region::new(0, 0, 0, 0);
             halo += self.halo(&raw.demosaic, sf, 1.0, probe)?.x1();
-            for t in raw.tools.iter().filter(|t| self.res.runs(t)) {
+            for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| self.res.runs(t)) {
                 halo += self.halo(t, sf, 1.0, probe)?.x1();
             }
         }
@@ -1031,8 +1209,8 @@ impl<'a> Exec<'a> {
             base.x1() as f32 * inv[0],
             base.y1() as f32 * inv[1],
         ];
-        if let Some(w) = &self.plan.layout.warp {
-            let size = [self.src.size.w as f32, self.src.size.h as f32];
+        if let Some(w) = &self.pass.plan.layout.warp {
+            let size = [self.pass.src.size.w as f32, self.pass.src.size.h as f32];
             let q = warped_bounds(w, size, b);
             let clamp = |v: f32, hi: f32| v.clamp(0.0, (hi - 1.0).max(0.0));
             let (x0, y0) = (clamp(q[0], size[0]), clamp(q[1], size[1]));
@@ -1064,8 +1242,8 @@ impl<'a> Exec<'a> {
         .intersect(Region::new(
             0,
             0,
-            self.src.size.w as i32,
-            self.src.size.h as i32,
+            self.pass.src.size.w as i32,
+            self.pass.src.size.h as i32,
         )))
     }
 
@@ -1074,6 +1252,7 @@ impl<'a> Exec<'a> {
         let from = to.inverse().unwrap();
         const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
         let focal_per_sensor_diagonal = self
+            .pass
             .src
             .lens
             .as_ref()
@@ -1085,25 +1264,25 @@ impl<'a> Exec<'a> {
             .unwrap_or(0.0)
             .clamp(0.0, 1000.0);
         let rs = site.region.size();
-        let (cfa_size, cfa) = match &self.src.pixels {
+        let (cfa_size, cfa) = match &self.pass.src.pixels {
             SourcePixels::Mosaic(m) => ([m.cfa.width, m.cfa.height], CoreGlobals::cfa_colors(&m.cfa.colors)),
             _ => ([0, 0], CoreGlobals::cfa_colors(&[])),
         };
-        let probe = site.probe.and_then(|id| self.plan.probes.get(&id));
+        let probe = site.probe.and_then(|id| self.pass.plan.probes.get(&id));
         let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
-        let as_shot = self.src.as_shot.unwrap_or(Cct::NEUTRAL);
+        let as_shot = self.pass.src.as_shot.unwrap_or(Cct::NEUTRAL);
         let globals = CoreGlobals {
             to_xyz: to,
             from_xyz: from,
             frame: site.frame.pt,
             scale: site.scale,
-            long_edge: self.long_edge,
+            long_edge: self.pass.long_edge,
             origin: site.region.origin(),
             input_origin,
             render_size: [grid.w, grid.h],
             region_size: [rs.w, rs.h],
             cfa_size,
-            source_scale: scale_for_full_res_source_px(site.scale, self.src.proxy_bin_factor()),
+            source_scale: scale_for_full_res_source_px(site.scale, self.pass.src.proxy_bin_factor()),
             probe_len: len as u32,
             cfa,
             probe: stat,
@@ -1132,27 +1311,27 @@ impl<'a> Exec<'a> {
         let (ring, globals_at) = self.work.stage(&globals);
         let probe_data = site
             .probe
-            .and_then(|id| self.plan.probes.get(&id))
+            .and_then(|id| self.pass.plan.probes.get(&id))
             .and_then(|p| p.texture(self.eng.gpu()))
             .unwrap_or(&self.eng.constants.no_probe_data);
         let g0 = [
             Res::BufferAt(&ring, globals_at),
             Res::Tex(input.img),
-            Res::Tex(&self.core.atlas),
-            Res::Luts(&self.core.luts),
-            Res::Buffer(&self.core.data),
+            Res::Tex(&self.pass.core.atlas),
+            Res::Luts(&self.pass.core.luts),
+            Res::Buffer(&self.pass.core.data),
             Res::Tex(probe_data),
         ];
         let workgroups = [grid.w.div_ceil(c.workgroup[0]), grid.h.div_ceil(c.workgroup[1])];
         self.work.compute(&c, [&g0, binds.g1, binds.g2], workgroups, tools.iter().map(|i| i.id));
-        self.stats.dispatches += 1;
+        self.pass.stats.dispatches += 1;
     }
 
     fn tool_binds(&self, defs: &[(Arc<ToolDef>, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
         let mut bufs = Vec::new();
         let mut blobs = Vec::new();
         for (def, inst) in defs {
-            bufs.push(self.plan.uniforms.bound(self.gpu(), inst));
+            bufs.push(self.pass.plan.uniforms.bound(self.gpu(), inst));
             for k in crate::wgsl::blob_keys(&def.params) {
                 let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&k)).flatten();
                 blobs.push(self.eng.blob_view(self.rec(), r.as_ref(), &self.ctx.hold));
@@ -1192,7 +1371,7 @@ impl<'a> Exec<'a> {
         let mut h = 0;
         walk_entries(std::slice::from_ref(e), |n, _| {
             if let Node::Instance(i, Role::Tool) = n
-                && let Some(p) = self.plan.probes.get(&i.id)
+                && let Some(p) = self.pass.plan.probes.get(&i.id)
             {
                 h = mix(h, p.hash);
             }
@@ -1249,7 +1428,7 @@ impl<'a> Exec<'a> {
             out.size,
         );
         if !mask_out && !mosaic {
-            self.stats.pixel_units += 1;
+            self.pass.stats.pixel_units += 1;
         }
         Ok(out)
     }
@@ -1274,7 +1453,7 @@ impl<'a> Exec<'a> {
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let site = Site {
             frame: out_frame,
-            scale: self.scale,
+            scale: self.pass.scale,
             region: out_region,
             probe: None,
         };
@@ -1289,7 +1468,7 @@ impl<'a> Exec<'a> {
             },
             size,
         );
-        self.stats.resamples += 1;
+        self.pass.stats.resamples += 1;
         Ok(Frm {
             img: out,
             frame: out_frame,
@@ -1421,7 +1600,7 @@ impl<'a> Exec<'a> {
     }
 
     fn run_filter_tool(&mut self, inst: &Instance, input: &Frm) -> Result<Frm> {
-        let result = self.run_graph(inst, input, None, self.scale)?;
+        let result = self.run_graph(inst, input, None, self.pass.scale)?;
         if inst.opacity == 1.0
             && inst.blend == crate::edit::Blend::Normal
             && result.format() == crate::wgsl::WORKING
@@ -1432,7 +1611,7 @@ impl<'a> Exec<'a> {
             });
         }
         let out = self.texture(input.img.size, crate::wgsl::WORKING, "blend");
-        let site = self.site_of(input, self.scale);
+        let site = self.site_of(input, self.pass.scale);
         self.internal(
             FilterBlendParams {
                 opacity: inst.opacity,
@@ -1468,8 +1647,8 @@ impl<'a> Exec<'a> {
         }
         let img = match def.kind {
             _ if def.is_range_mask() => self.range_mask(ms, inst, input)?,
-            ToolKind::Pixel { .. } => self.run_pixel(&[inst], input, false, true, self.scale)?,
-            _ => self.run_graph(inst, input, None, self.scale)?,
+            ToolKind::Pixel { .. } => self.run_pixel(&[inst], input, false, true, self.pass.scale)?,
+            _ => self.run_graph(inst, input, None, self.pass.scale)?,
         };
         if let Some(k) = key {
             self.layer_put(k, &img, Arc::new([]));
@@ -1494,7 +1673,7 @@ impl<'a> Exec<'a> {
         input: &Frm,
     ) -> Result<Img> {
         let region = input.region();
-        let uniform_bytes = self.plan.uniforms.of(inst).to_vec();
+        let uniform_bytes = self.pass.plan.uniforms.of(inst).to_vec();
         let at = param_offset(&def.params, param).ok_or_else(|| {
             crate::engine::EngineError::Other(format!("`{}` has no param `{param}`", def.id))
         })?;
@@ -1502,16 +1681,17 @@ impl<'a> Exec<'a> {
             u32::from_le_bytes(std::array::from_fn(|b| uniform_bytes[at + 4 * i + b])) as usize
         };
         let (first, count) = (field(0), field(1));
-        let data = &self.plan.uniforms.res.data[first..first + count * DAB_LEN];
+        let data = &self.pass.plan.uniforms.res.data[first..first + count * DAB_LEN];
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
         let others: Vec<_> = inst.params.iter().filter(|(k, _)| *k != param).collect();
-        let raster_key: Key<MaskLayerKey> = self.working_inputs.key((
+        let raster_key: Key<MaskLayerKey> = self.pass.working_inputs.key((
             (inst.id, &inst.tool, def.version, inst.opacity, inst.blend),
             others,
-            (input.frame.pt, self.scale.to_bits(), region),
+            (input.frame.pt, self.pass.scale.to_bits(), region),
         ));
         let cached = self
+            .pass
             .switches
             .caching
             .then(|| self.eng.caches.get(&raster_key, &self.ctx.hold))
@@ -1537,7 +1717,7 @@ impl<'a> Exec<'a> {
         while done < dabs.len() {
             let n = dab_chunk(&dabs[done..]);
             let chunk = &dabs[done..done + n];
-            let r = dab_bounds(chunk, self.scale * self.long_edge).intersect(region);
+            let r = dab_bounds(chunk, self.pass.scale * self.pass.long_edge).intersect(region);
             if !r.is_empty() {
                 let mut u = uniform_bytes.clone();
                 let part = [(first + done * DAB_LEN) as u32, n as u32];
@@ -1546,7 +1726,7 @@ impl<'a> Exec<'a> {
                 bufs[0] = self.work.stage(&u);
                 let g1 = Self::g1(&defs, &bufs, &blobs);
                 let out = self.texture(r.size(), acc.format(), "dab chunk");
-                let site = self.site_of(input, self.scale);
+                let site = self.site_of(input, self.pass.scale);
                 self.dispatch(
                     &unit,
                     &[inst],
@@ -1565,7 +1745,7 @@ impl<'a> Exec<'a> {
             }
             done += n;
         }
-        if self.switches.caching {
+        if self.pass.switches.caching {
             self.layer_put(raster_key, &acc, dabs);
         }
         Ok(acc)
@@ -1573,35 +1753,24 @@ impl<'a> Exec<'a> {
 
     fn analysis_base(&mut self, canon: &Arc<SourceImage>, scale: f32) -> Result<Img> {
         self.submit();
-        let rec = self.rec().with_stack(Vec::new());
-        let res = self.eng.resolve(&rec);
-        let mut ex = self.ctx.executor(
-            &res,
-            canon.clone(),
-            RenderRequest::full(scale),
-            None,
-            Switches::direct_from(None),
-        )?;
-        ex.get_or_build_analysis_base()
+        let developed = Stop::BeforeStack { raw_tools: self.res.raw_tool_count() };
+        let pass = self.sub_pass(canon.clone(), scale, developed, None)?;
+        self.in_sub_pass(pass, |ex| ex.get_or_build_analysis_base())
     }
 
-    fn range_input_parts(&self, ms: &MaskStack) -> Result<(Key<RangeInputKey>, Frame, f32)> {
+    fn range_input_parts(&self, ms: &MaskStack) -> (Key<RangeInputKey>, Frame, f32) {
         let canon = self.canonical();
         let scale = self.analysis_scale_for(&canon);
-        let frame = self.plan.layout.frame_of(ms.id);
-        let entries_key = self
-            .res
-            .key_of_entries_rendered_before(ms.id())
-            .ok_or(crate::engine::EngineError::UnknownInstance(ms.id()))?;
+        let frame = self.pass.plan.layout.frame_of(ms.id);
         let key = Engine::probe_input_key_for_entries(
             &canon,
             self.res,
             self.res.raw_key(),
-            entries_key,
-            self.plan.layout.tool_data.generation(),
+            self.res.key_rendered_before(ms.id),
+            self.pass.plan.layout.tool_data.generation(),
         )
         .derive((scale.to_bits(), canon.size));
-        Ok((key, frame, scale))
+        (key, frame, scale)
     }
 
     fn range_input(
@@ -1620,8 +1789,6 @@ impl<'a> Exec<'a> {
             (*i).clone()
         } else {
             self.eng.range_inputs.fetch_add(1, Ordering::Relaxed);
-            let prefix = prefix_before(&self.rec().stack, ms.id())
-                .ok_or(crate::engine::EngineError::UnknownInstance(ms.id()))?;
             let base = self.analysis_base(&canon, scale)?;
             let size = padded(frame.px(canon.size.long_edge() as f32, scale)).size();
             let dst = self.zeroed_texture(size,
@@ -1629,23 +1796,19 @@ impl<'a> Exec<'a> {
                 "range input",
             );
             self.submit();
-            self.ctx.render_prefix(
-                &self.rec().with_stack(prefix),
-                canon.clone(),
-                scale,
-                Some((base, scale)),
-                |ex, tile, _rect, _out| {
-                    let frm = ex.run_tile(tile)?;
-                    ex.stamp_to_proxy(&frm, &dst, frm.origin)
-                },
-            )?;
+            let pass = self.sub_pass(canon.clone(), scale, Stop::Before(ms.id), Some((base, scale)))?;
+            self.in_sub_pass(pass, |ex| {
+                let out = ex.whole_out();
+                ex.each_tile(out, |ex, frm, _| ex.stamp_to_proxy(frm, &dst, frm.origin))?;
+                Ok(ex.eng.gpu().wait()?)
+            })?;
             let input = RangeInput {
                 img: dst,
                 frame,
                 scale,
                 key: key.clone(),
             };
-            if self.switches.caching {
+            if self.pass.switches.caching {
                 let bytes = img_bytes(&input.img);
                 self.eng.caches.put(key, input.clone(), bytes, &self.ctx.hold);
             }
@@ -1663,21 +1826,15 @@ impl<'a> Exec<'a> {
     ) -> Result<Img> {
         let key: Key<RangeMaskKey> = input.key.derive(self.res.instance_key(inst));
         self.submit();
-        let mut analysis_exec = self.ctx.executor(
-            self.res,
-            self.canonical(),
-            RenderRequest::full(input.scale),
-            Some(Stop::MaskOf(ms.id)),
-            Switches::direct_from(None),
-        )?;
+        let pass = self.sub_pass(self.canonical(), input.scale, Stop::Before(ms.id), None)?;
         let frm = Frm {
             img: input.img.clone(),
             frame: input.frame,
             origin: [0, 0],
         };
-        let mask = analysis_exec.run_pixel(&[inst], &frm, false, true, input.scale)?;
+        let mask = self.in_pass(pass, |ex| ex.run_pixel(&[inst], &frm, false, true, input.scale))?;
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
-        if self.switches.caching {
+        if self.pass.switches.caching {
             let bytes = img_bytes(&mask);
             self.eng.caches.put(key, mask.clone(), bytes, &self.ctx.hold);
         }
@@ -1685,7 +1842,7 @@ impl<'a> Exec<'a> {
     }
 
     fn range_mask(&mut self, ms: &MaskStack, inst: &Instance, guide: &Frm) -> Result<Img> {
-        let (input_key, frame, scale) = self.range_input_parts(ms)?;
+        let (input_key, frame, scale) = self.range_input_parts(ms);
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
         let analysis_key: Key<RangeMaskKey> = input_key.derive(self.res.instance_key(inst));
@@ -1707,7 +1864,7 @@ impl<'a> Exec<'a> {
         let ratio = scale / render.max(1e-6);
         let radius = self.range_radius(ratio);
         let response = Frm {
-            img: self.run_pixel(&[inst], guide, false, true, self.scale)?,
+            img: self.run_pixel(&[inst], guide, false, true, self.pass.scale)?,
             ..guide.clone()
         };
         self.eng.range_guided.fetch_add(1, Ordering::Relaxed);
@@ -1729,7 +1886,7 @@ impl<'a> Exec<'a> {
                 analysis_px_per_render_px: ratio,
             },
             &input,
-            self.site_of(guide, self.scale),
+            self.site_of(guide, self.pass.scale),
             &[Res::Tex(&out)],
             out.size,
         )?;
@@ -1755,7 +1912,7 @@ impl<'a> Exec<'a> {
         ratio: f32,
         r: i32,
     ) -> Result<Img> {
-        let site = self.site_of(guide, self.scale);
+        let site = self.site_of(guide, self.pass.scale);
         let (moments, blurred) = self.guided_scratch(guide.img.size);
         self.internal(
             GuidedInitParams {
@@ -1832,7 +1989,7 @@ impl<'a> Exec<'a> {
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
         let mut acc: Option<Img> = None;
-        let site = self.site_of(input, self.scale);
+        let site = self.site_of(input, self.pass.scale);
         for layer in mask.layers.iter().filter(|l| !self.res.noop(&l.source)) {
             let def = self.res.def(&layer.source)?.clone();
             let m = self.mask_source(ms, &layer.source, &def, input, input_key)?;
@@ -1864,7 +2021,7 @@ impl<'a> Exec<'a> {
             ),
         };
         for m in mask.modifiers.iter().filter(|m| !self.res.noop(m)) {
-            acc = self.run_graph(m, input, Some(&acc), self.scale)?;
+            acc = self.run_graph(m, input, Some(&acc), self.pass.scale)?;
         }
         Ok(acc)
     }
@@ -1875,15 +2032,16 @@ impl<'a> Exec<'a> {
         input: &Frm,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Flow> {
-        if self.stop == Some(Stop::Before(ms.id)) {
+        let stop = self.pass.stop;
+        if stop == Some(Stop::Before(ms.id)) {
             return Ok(Flow::Stopped(input.clone()));
         }
-        let asked = asks_mask_in(self.stop, ms);
-        if self.plain_steps() && self.res.entries_noop(&ms.entries) && !asked {
-            return Ok(Flow::Done(input.clone()));
-        }
-        if asked && self.stop != Some(Stop::MaskOf(ms.id)) {
+        if stops_inside(stop, ms) {
             return self.stack(&ms.entries, input.clone(), input_key);
+        }
+        let asked = stop.and_then(Stop::mask) == Some(ms.id);
+        if self.res.entries_noop(&ms.entries) && !asked {
+            return Ok(Flow::Done(input.clone()));
         }
         let mask = self.eval_mask(ms, &ms.mask, input, input_key)?;
         if asked {
@@ -1900,7 +2058,7 @@ impl<'a> Exec<'a> {
             crate::wgsl::WORKING,
             "ministack",
         );
-        let site = self.site_of(input, self.scale);
+        let site = self.site_of(input, self.pass.scale);
         self.internal(
             MaskMixParams {
                 opacity: ms.opacity,
@@ -1919,15 +2077,15 @@ impl<'a> Exec<'a> {
             img: out,
             ..input.clone()
         };
-        if self.stop == Some(Stop::After(ms.id)) {
+        if self.pass.stop == Some(Stop::After(ms.id)) {
             return Ok(Flow::Stopped(f));
         }
         Ok(Flow::Done(f))
     }
 
     fn upload_source(&self, region: Region) -> Img {
-        let src = &self.src;
-        let key: Key<UploadKey> = self.working_inputs.source().key(region);
+        let src = &self.pass.src;
+        let key: Key<UploadKey> = self.pass.working_inputs.source().key(region);
         if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return (*i).clone();
         }
@@ -1950,7 +2108,7 @@ impl<'a> Exec<'a> {
                 Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::R32Float, &texels, "mosaic")
             }
         };
-        if self.switches.caching {
+        if self.pass.switches.caching {
             let bytes = img_bytes(&img);
             self.eng.caches.put(key, img.clone(), bytes, &self.ctx.hold);
         }
@@ -1958,7 +2116,7 @@ impl<'a> Exec<'a> {
     }
 
     fn base(&mut self, reqs_base: Region, sreg: Region, scale: f32) -> Result<Frm> {
-        let src = self.src.clone();
+        let src = self.pass.src.clone();
         let frame = source_frame(src.size);
         let full = self.upload_source(sreg);
         let src_site = Site {
@@ -1978,7 +2136,7 @@ impl<'a> Exec<'a> {
                 let raw = self.rec().raw.as_ref().ok_or_else(|| {
                     crate::engine::EngineError::Other("raw mosaic source has no raw block".into())
                 })?;
-                for t in raw.tools.iter().filter(|t| !self.res.noop(t)) {
+                for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| !self.res.noop(t)) {
                     let img = self.run_pixel(&[t], &linear, true, false, 1.0)?;
                     linear = Frm { img, ..linear };
                 }
@@ -2001,7 +2159,7 @@ impl<'a> Exec<'a> {
                 xyz_to_working.mul(&adapt).mul(&m.cam_to_xyz)
             }
         };
-        let fpx = frame.px(self.long_edge, scale);
+        let fpx = frame.px(self.pass.long_edge, scale);
         let out = self.texture(reqs_base.size(), crate::wgsl::WORKING, "base");
         let inv = [
             src.size.w as f32 / fpx.w as f32,
@@ -2015,7 +2173,7 @@ impl<'a> Exec<'a> {
             probe: None,
         };
         let outputs = [Res::Tex(&out)];
-        match &self.plan.layout.warp {
+        match &self.pass.plan.layout.warp {
             Some(w) => {
                 let mut t = [[0.0f32; 4]; WARP_TABLE];
                 for (row, k) in t.iter_mut().zip(crate::warp::table(w, WARP_TABLE)) {
@@ -2050,21 +2208,21 @@ impl<'a> Exec<'a> {
     pub(crate) fn base_key(&self, reqs: &Reqs) -> Key<FrameKey> {
         const DEVELOPED_DIRECTLY: u32 = 0;
         let proxy_scale_bits = if self.proxy_mode() {
-            self.proxy_scale.to_bits()
+            self.pass.proxy_scale.to_bits()
         } else {
             DEVELOPED_DIRECTLY
         };
-        self.develop_inputs
-            .key((self.scale.to_bits(), proxy_scale_bits, reqs.base, reqs.source))
+        self.pass.develop_inputs
+            .key((self.pass.scale.to_bits(), proxy_scale_bits, reqs.base, reqs.source))
     }
 
     fn proxy_content(&self) -> &Key<ProxyContentKey> {
-        self.proxy_content
-            .get_or_init(|| proxy_content_key(&self.working_inputs, self.res))
+        self.pass.proxy_content
+            .get_or_init(|| proxy_content_key(&self.pass.working_inputs, self.res))
     }
 
     pub(crate) fn proxy_key(&self) -> Key<ProxyKey> {
-        self.proxy_content().derive(self.proxy_scale.to_bits())
+        self.proxy_content().derive(self.pass.proxy_scale.to_bits())
     }
 
     fn develop_into(&mut self, dst: &Img, full: Region, scale: f32) -> Result<()> {
@@ -2080,9 +2238,9 @@ impl<'a> Exec<'a> {
     }
 
     fn get_or_build_proxy(&mut self) -> Result<Img> {
-        let slot: ProxySlot = (self.working_inputs.source().id(), self.is_binned);
+        let slot: ProxySlot = (self.pass.working_inputs.source().id(), self.pass.is_binned);
         let key = self.proxy_key();
-        let data_gen = self.plan.layout.tool_data.generation();
+        let data_gen = self.pass.plan.layout.tool_data.generation();
         let content_key = self.proxy_content().clone();
         enum Found {
             Same(Img),
@@ -2091,7 +2249,7 @@ impl<'a> Exec<'a> {
         }
         let found = match self.eng.caches.proxy(&slot, &self.ctx.hold) {
             Some(e) if e.key == key => Found::Same(e.img.clone()),
-            Some(e) if e.content_key == content_key && e.scale > self.proxy_scale => {
+            Some(e) if e.content_key == content_key && e.scale > self.pass.proxy_scale => {
                 Found::Denser(e.img.clone(), e.scale)
             }
             _ => Found::Nothing,
@@ -2101,8 +2259,8 @@ impl<'a> Exec<'a> {
             Found::Denser(img, scale) => Some((img, scale)),
             Found::Nothing => None,
         };
-        let frame = source_frame(self.src.size);
-        let full = self.padded_px(frame, self.proxy_scale);
+        let frame = source_frame(self.pass.src.size);
+        let full = self.padded_px(frame, self.pass.proxy_scale);
         let proxy = self.zeroed_texture(full.size(),
             wgpu::TextureFormat::Rgba16Float,
             "proxy",
@@ -2111,7 +2269,7 @@ impl<'a> Exec<'a> {
         if let Some((img, scale)) = denser {
             self.downsample_proxy(&img, scale, &proxy, full)?;
         } else {
-            self.develop_into(&proxy, full, self.proxy_scale)?;
+            self.develop_into(&proxy, full, self.pass.proxy_scale)?;
         }
         let current = self.eng.tool_data.lock_ok();
         if current.generation() == data_gen {
@@ -2120,7 +2278,7 @@ impl<'a> Exec<'a> {
                 ProxyEntry {
                     key,
                     content_key,
-                    scale: self.proxy_scale,
+                    scale: self.pass.proxy_scale,
                     img: proxy.clone(),
                 },
                 &self.ctx.hold,
@@ -2142,10 +2300,10 @@ impl<'a> Exec<'a> {
         dst: &Img,
         full: Region,
     ) -> Result<()> {
-        let frame = source_frame(self.src.size);
+        let frame = source_frame(self.pass.src.size);
         let site = Site {
             frame,
-            scale: self.proxy_scale,
+            scale: self.pass.proxy_scale,
             region: full,
             probe: None,
         };
@@ -2156,7 +2314,7 @@ impl<'a> Exec<'a> {
         };
         let params = ProxyDownsampleParams {
             proxy_texel_under_tile_top_left: [0.0, 0.0],
-            proxy_px_per_output_px: src_scale / self.proxy_scale,
+            proxy_px_per_output_px: src_scale / self.pass.proxy_scale,
         };
         self.internal(
             params,
@@ -2168,12 +2326,12 @@ impl<'a> Exec<'a> {
     }
 
     fn get_or_build_analysis_base(&mut self) -> Result<Img> {
-        let scale = self.scale;
+        let scale = self.pass.scale;
         let key: Key<AnalysisBaseKey> = self.proxy_content().derive(scale.to_bits());
         if let Some(img) = self.eng.caches.analysis_base(&key, &self.ctx.hold) {
             return Ok(img);
         }
-        let frame = source_frame(self.src.size);
+        let frame = source_frame(self.pass.src.size);
         let full = self.padded_px(frame, scale);
         let base = self.zeroed_texture(full.size(),
             wgpu::TextureFormat::Rgba16Float,
@@ -2191,7 +2349,7 @@ impl<'a> Exec<'a> {
     }
 
     fn stamp_to_proxy(&mut self, src: &Frm, dst: &Img, offset: [i32; 2]) -> Result<()> {
-        let site = self.site_of(src, self.proxy_scale);
+        let site = self.site_of(src, self.pass.proxy_scale);
         self.internal(
             StampToProxyParams { offset },
             src,
@@ -2202,11 +2360,11 @@ impl<'a> Exec<'a> {
     }
 
     fn base_from_whole(&mut self, src: &Img, src_scale: f32, base_region: Region) -> Result<Frm> {
-        let frame = source_frame(self.src.size);
+        let frame = source_frame(self.pass.src.size);
         let out = self.texture(base_region.size(), crate::wgsl::WORKING, "base");
         let site = Site {
             frame,
-            scale: self.scale,
+            scale: self.pass.scale,
             region: base_region,
             probe: None,
         };
@@ -2215,7 +2373,7 @@ impl<'a> Exec<'a> {
             frame,
             origin: [0, 0],
         };
-        let ratio = src_scale / self.scale;
+        let ratio = src_scale / self.pass.scale;
         let params = StampFromProxyParams {
             proxy_texel_under_tile_top_left: [
                 base_region.x as f32 * ratio,
@@ -2237,15 +2395,12 @@ impl<'a> Exec<'a> {
         })
     }
 
-    pub fn run(&mut self, out: Region, full: bool) -> Result<Flow> {
-        let flow = self.flow(out, full);
+    #[cfg(test)]
+    pub fn run(&mut self, out: Region) -> Result<Flow> {
+        let reqs = self.requirements(out)?;
+        let flow = self.flow_with(reqs);
         self.submit();
         flow
-    }
-
-    fn flow(&mut self, out: Region, full: bool) -> Result<Flow> {
-        let reqs = self.requirements(out, full)?;
-        self.flow_with(reqs)
     }
 
     fn flow_with(&mut self, reqs: Reqs) -> Result<Flow> {
@@ -2263,8 +2418,8 @@ impl<'a> Exec<'a> {
             k = self.entry_key(&k, e).then(produced);
             entry_keys.push(k.clone());
         }
-        let caching = self.plain_steps() && self.switches.caching;
-        let cache_search_end = match self.stop {
+        let caching = Stop::renders_final_frame(self.pass.stop) && self.pass.switches.caching;
+        let cache_search_end = match self.pass.stop {
             Some(Stop::MaskOf(id)) => index_holding_mask(entries, id).unwrap_or(entries.len()),
             _ => entries.len(),
         };
@@ -2275,9 +2430,9 @@ impl<'a> Exec<'a> {
             let caches = &self.eng.caches;
             let hold = &self.ctx.hold;
             let hit = (0..cache_search_end).rev().find_map(|i| {
-                self.stats.cache_queries += 1;
+                self.pass.stats.cache_queries += 1;
                 caches.get(&entry_keys[i], hold).map(|f| {
-                    self.stats.cache_entry_hits += 1;
+                    self.pass.stats.cache_entry_hits += 1;
                     let (t, pt, o) = &*f;
                     (
                         i,
@@ -2295,7 +2450,7 @@ impl<'a> Exec<'a> {
                     start = i + 1;
                 }
                 None => {
-                    self.stats.cache_queries += 1;
+                    self.pass.stats.cache_queries += 1;
                     img = caches.get(&base_key, hold).map(|f| {
                         let (t, pt, o) = &*f;
                         Frm {
@@ -2307,31 +2462,34 @@ impl<'a> Exec<'a> {
                 }
             }
             if img.is_some() {
-                self.stats.cache_hits += 1;
+                self.pass.stats.cache_hits += 1;
             }
         }
         let base_region = reqs.base;
         let source_region = reqs.source;
-        self.reqs = Some(reqs);
+        self.pass.reqs = Some(reqs);
         let img = match img {
             Some(i) => i,
             None => {
                 let t = std::time::Instant::now();
-                let b = if let Some((img, scale)) = self.switches.base.clone() {
+                let b = if let Some((img, scale)) = self.pass.switches.base.clone() {
                     self.base_from_whole(&img, scale, base_region)?
                 } else if use_proxy {
                     let proxy = self.get_or_build_proxy()?;
-                    self.base_from_whole(&proxy, self.proxy_scale, base_region)?
+                    self.base_from_whole(&proxy, self.pass.proxy_scale, base_region)?
                 } else {
-                    self.base(base_region, source_region, self.scale)?
+                    self.base(base_region, source_region, self.pass.scale)?
                 };
-                self.stats.base_micros += t.elapsed().as_micros() as u64;
+                self.pass.stats.base_micros += t.elapsed().as_micros() as u64;
                 if caching && !use_proxy {
                     self.cache_put(base_key.clone(), &b);
                 }
                 b
             }
         };
+        if matches!(self.pass.stop, Some(Stop::BeforeStack { .. })) {
+            return Ok(Flow::Stopped(img));
+        }
         let keys = caching.then_some(entry_keys);
         let input_key = caching.then_some(base_key);
         self.stack_indexed(entries, start, img, keys.as_deref(), input_key.as_ref(), true)
@@ -2339,24 +2497,26 @@ impl<'a> Exec<'a> {
 
     pub fn run_tile(&mut self, tile: Tile) -> Result<Frm> {
         let Tile { region: tile, reqs } = tile;
-        match (self.flow_with(reqs)?, self.stop) {
+        match (self.flow_with(reqs)?, self.pass.stop) {
             (Flow::Done(f), None) => Ok(f),
-            (Flow::Stopped(mask), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile),
+            (Flow::Stopped(mask), Some(Stop::MaskOf(id))) => self.finish_mask(mask, id, tile, true),
+            (Flow::Stopped(mask), Some(Stop::MaskInItsFrame(id))) => self.finish_mask(mask, id, tile, false),
+            (Flow::Stopped(f), Some(_)) => Ok(f),
             _ => Err(crate::engine::EngineError::Other(
                 "render did not reach its stop point".into(),
             )),
         }
     }
 
-    fn finish_mask(&mut self, mut mask: Frm, id: InstanceId, tile: Region) -> Result<Frm> {
+    fn finish_mask(&mut self, mut mask: Frm, id: InstanceId, tile: Region, into_final_frame: bool) -> Result<Frm> {
         let (invert, above) = self.geometry_above(id)?;
-        if let Some(last) = above.last() {
+        if into_final_frame && let Some(last) = above.last() {
             let top = crate::edit::index_of_entry(&self.rec().stack, last.id());
-            let region = match (top, &self.reqs) {
+            let region = match (top, &self.pass.reqs) {
                 (Some(i), Some(r)) => r.need_out[i],
                 _ => mask.region(),
             };
-            mask = self.run_geometry(&above, &mask, self.plan.layout.frames_out[&last.id], region)?;
+            mask = self.run_geometry(&above, &mask, self.pass.plan.layout.frames_out[&last.id], region)?;
         }
         let out = self.texture(tile.size(),
             wgpu::TextureFormat::R32Float,
@@ -2364,7 +2524,7 @@ impl<'a> Exec<'a> {
         );
         let site = Site {
             region: tile,
-            ..self.site_of(&mask, self.scale)
+            ..self.site_of(&mask, self.pass.scale)
         };
         self.internal(
             MaskFinishParams {
@@ -2435,98 +2595,72 @@ impl<'a> Exec<'a> {
     ) -> Result<Flow> {
         let n = entries.len();
         let mut i = start;
-        let fuse = self.plain_steps();
-        let live_at = match (top, self.switches.live) {
+        let stop = self.pass.stop;
+        let live_at = match (top, self.pass.switches.live) {
             (true, Some(id)) => crate::edit::index_holding(entries, id),
             _ => None,
         };
         while i < n {
-            if top && self.switches.cancellable && self.ctx.is_stale() {
+            if top && self.pass.switches.cancellable && self.ctx.is_stale() {
                 return Err(crate::engine::EngineError::Abandoned);
             }
             let first = i;
             let before = img.img.tex.clone();
+            let ends_a_group = |e: &StackEntry| stop.is_some_and(|s| s.at() == Some(e.id()));
             match &entries[i] {
-                StackEntry::Tool(inst) if !self.res.runs(inst) => i += 1,
+                StackEntry::Tool(inst) if stop == Some(Stop::Before(inst.id())) => return Ok(Flow::Stopped(img)),
+                StackEntry::Tool(inst) if self.res.noop(inst) => i += 1,
                 StackEntry::Tool(inst) => {
-                    if self.stop == Some(Stop::Before(inst.id())) {
-                        return Ok(Flow::Stopped(img));
-                    }
                     let def = self.res.def(inst)?;
-                    if self.res.noop(inst) {
+                    let pixel = is_pixel_run(def, inst);
+                    let joins = |t: &Instance| -> Result<bool> {
+                        let d = self.res.def(t)?;
+                        Ok(if pixel { is_pixel_run(d, t) } else { d.is_geometry() })
+                    };
+                    let has_room = |group: &[&Instance]| !pixel || group.len() < MAX_FUSED;
+                    if pixel || def.is_geometry() {
+                        let mut group = vec![inst];
+                        let mut last_idx = i;
                         i += 1;
-                    } else {
-                        if is_pixel_run(def, inst) {
-                            let mut group = vec![inst];
-                            i += 1;
-                            while fuse && i < n && group.len() < 8 {
-                                match &entries[i] {
-                                    StackEntry::Tool(t) if self.res.noop(t) => i += 1,
-                                    StackEntry::Tool(t) => {
-                                        if is_pixel_run(self.res.def(t)?, t) {
-                                            group.push(t);
-                                            i += 1;
-                                        } else {
-                                            break;
-                                        }
-                                    }
-                                    _ => break,
+                        while i < n && has_room(&group) && !ends_a_group(&entries[i - 1]) && !ends_a_group(&entries[i]) {
+                            match &entries[i] {
+                                StackEntry::Tool(t) if self.res.noop(t) => i += 1,
+                                StackEntry::Tool(t) if joins(t)? => {
+                                    group.push(t);
+                                    last_idx = i;
+                                    i += 1;
                                 }
+                                _ => break,
                             }
-                            let out = self.run_pixel(&group, &img, false, false, self.scale)?;
-                            img = Frm { img: out, ..img };
+                        }
+                        if !pixel {
+                            let last = group.last().expect("a geometry group starts with its first tool");
+                            let out_frame = self.pass.plan.layout.frames_out[&last.id];
+                            let out_region = match (&self.pass.reqs, top) {
+                                (Some(r), true) => r.need_out[last_idx],
+                                _ => img.region(),
+                            };
+                            img = self.run_geometry(&group, &img, out_frame, out_region)?;
                         } else {
-                            match &def.kind {
-                                ToolKind::Geometry(_) => {
-                                    let mut group = vec![inst];
-                                    let mut last_idx = i;
-                                    i += 1;
-                                    while fuse && i < n {
-                                        match &entries[i] {
-                                            StackEntry::Tool(t) if self.res.noop(t) => i += 1,
-                                            StackEntry::Tool(t) => {
-                                                if self.res.def(t)?.is_geometry() {
-                                                    group.push(t);
-                                                    last_idx = i;
-                                                    i += 1;
-                                                } else {
-                                                    break;
-                                                }
-                                            }
-                                            _ => break,
-                                        }
-                                    }
-                                    let Some(last) = group.last() else {
-                                        return Err(crate::engine::EngineError::Other(
-                                            "empty geometry group".into(),
-                                        ));
-                                    };
-                                    let out_frame = self.plan.layout.frames_out[&last.id];
-                                    let out_region = match (&self.reqs, top) {
-                                        (Some(r), true) => r.need_out[last_idx],
-                                        _ => img.region(),
-                                    };
-                                    img = self.run_geometry(&group, &img, out_frame, out_region)?;
-                                }
-                                ToolKind::Filter(_) => {
-                                    img = self.run_filter_tool(inst, &img)?;
-                                    i += 1;
-                                }
-                                ToolKind::Pixel { .. } => unreachable!(),
-                                ToolKind::Demosaic(_) => {
-                                    return Err(crate::engine::EngineError::Other(format!(
-                                        "`{}` cannot run in the normal stack",
-                                        def.id
-                                    )));
-                                }
+                            let out = self.run_pixel(&group, &img, false, false, self.pass.scale)?;
+                            img = Frm { img: out, ..img };
+                        }
+                    } else {
+                        match &def.kind {
+                            ToolKind::Filter(_) => {
+                                img = self.run_filter_tool(inst, &img)?;
+                                i += 1;
+                            }
+                            _ => {
+                                return Err(crate::engine::EngineError::Other(format!(
+                                    "`{}` cannot run in the normal stack",
+                                    def.id
+                                )));
                             }
                         }
                     }
-                    if self.stop == Some(Stop::After(inst.id)) {
-                        return Ok(Flow::Stopped(img));
-                    }
                 }
-                StackEntry::Masked(ms) if !ms.enabled && !asks_mask_in(self.stop, ms) => i += 1,
+                StackEntry::Masked(ms) if !ms.enabled && !reaches_into(stop, &entries[i]) => i += 1,
                 StackEntry::Masked(ms) => {
                     let key = match keys {
                         Some(k) if i > 0 => Some(k[i - 1].clone()),
@@ -2541,6 +2675,9 @@ impl<'a> Exec<'a> {
                     }
                     i += 1;
                 }
+            }
+            if stop.is_some_and(|s| entries[first..i].iter().any(|e| s.is_after(e.id()))) {
+                return Ok(Flow::Stopped(img));
             }
             let changed = img.img.tex != before;
             if let Some(keys) = keys

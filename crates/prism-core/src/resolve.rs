@@ -1,4 +1,4 @@
-use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry, walk_entries};
+use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry};
 use crate::registry::Registry;
 use crate::tool::{ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
@@ -79,6 +79,7 @@ pub struct Resolved<'r> {
     rec: &'r EditRecord,
     tools: HashMap<InstanceId, ResolvedTool>,
     keys: HashMap<InstanceId, u64>,
+    rendered_before: HashMap<InstanceId, u64>,
     raw_key: u64,
     stack_key: u64,
 }
@@ -100,6 +101,7 @@ impl<'r> Resolved<'r> {
             rec,
             tools,
             keys: HashMap::new(),
+            rendered_before: HashMap::new(),
             raw_key: 0,
             stack_key: 0,
         };
@@ -108,6 +110,7 @@ impl<'r> Resolved<'r> {
             (raw.tools.iter()).fold(demosaic, |h, t| mix(h, resolved.add_instance(t)))
         });
         resolved.stack_key = resolved.add_entries(&rec.stack);
+        resolved.chain_prefixes(&rec.stack, NOTHING_RENDERED);
         resolved
     }
 
@@ -189,18 +192,25 @@ impl<'r> Resolved<'r> {
         self.rec.working.content_hash()
     }
 
-    pub(crate) fn key_of_entries<'e>(&self, entries: impl ExactSizeIterator<Item = &'e StackEntry>) -> u64 {
-        let len = entries.len() as u64;
-        entries.fold(len, |h, e| mix(h, self.entry_key(e)))
+    pub(crate) fn raw_tool_count(&self) -> usize {
+        self.rec.raw.as_ref().map_or(0, |raw| raw.tools.len())
     }
 
-    pub(crate) fn key_of_entries_rendered_before(&self, id: InstanceId) -> Option<u64> {
-        walk_entries(&self.rec.stack, |n, slot| match n {
-            Node::Mask(m) if m.id() == id => {
-                ControlFlow::Break(self.key_of_entries(slot.entries_rendered_before().into_iter()))
+    pub(crate) fn key_rendered_before(&self, id: InstanceId) -> u64 {
+        *self
+            .rendered_before
+            .get(&id)
+            .expect("a resolved record keys what is rendered before every entry it holds")
+    }
+
+    fn chain_prefixes(&mut self, entries: &[StackEntry], mut prefix: u64) {
+        for e in entries {
+            self.rendered_before.insert(e.id(), prefix);
+            if let StackEntry::Masked(ms) = e {
+                self.chain_prefixes(&ms.entries, prefix);
             }
-            _ => ControlFlow::Continue(()),
-        })
+            prefix = then_rendered(prefix, self.entry_key(e));
+        }
     }
 
     fn add_entries(&mut self, entries: &[StackEntry]) -> u64 {
@@ -270,6 +280,12 @@ impl<'r> Resolved<'r> {
     }
 }
 
+pub(crate) const NOTHING_RENDERED: u64 = 0;
+
+fn then_rendered(prefix: u64, entry_key: u64) -> u64 {
+    mix(prefix, entry_key)
+}
+
 fn entry_kind_key(e: &StackEntry, own: u64) -> u64 {
     match e {
         StackEntry::Tool(_) => mix(0, own),
@@ -326,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_key_matches_keying_the_entries_rendered_before_a_mask() {
+    fn a_prefix_key_runs_through_the_mask_stacks_an_entry_is_inside() {
         let rec = record(vec![
             tool(1),
             masked(2, vec![tool(3), masked(4, vec![tool(5)]), tool(6)]),
@@ -336,18 +352,18 @@ mod tests {
         let no_skips = HashSet::new();
         let rule = SkipRule { registry: &registry, gpu_lost: &no_skips };
         let resolved = Resolved::new(&rec, &rule);
+        let before = |id| resolved.key_rendered_before(InstanceId(id));
+        let entry = |at: &StackEntry| resolved.entry_key(at);
         let StackEntry::Masked(outer) = &rec.stack[1] else {
             unreachable!("entry 1 is the outer mask stack")
         };
-        let prefix_of_4 = [&rec.stack[0], &outer.entries[0]];
-        assert_eq!(
-            resolved.key_of_entries_rendered_before(InstanceId(4)),
-            Some(resolved.key_of_entries(prefix_of_4.into_iter()))
-        );
-        assert_eq!(
-            resolved.key_of_entries_rendered_before(InstanceId(2)),
-            Some(resolved.key_of_entries([&rec.stack[0]].into_iter()))
-        );
+        assert_eq!(before(1), NOTHING_RENDERED);
+        assert_eq!(before(2), then_rendered(NOTHING_RENDERED, entry(&rec.stack[0])));
+        assert_eq!(before(3), before(2), "the first entry inside a mask stack sees what the stack sees");
+        assert_eq!(before(4), then_rendered(before(3), entry(&outer.entries[0])));
+        assert_eq!(before(5), before(4));
+        assert_eq!(before(6), then_rendered(before(4), entry(&outer.entries[1])));
+        assert_eq!(before(7), then_rendered(before(2), entry(&rec.stack[1])), "after a mask stack the chain continues from its own prefix");
     }
 
     #[test]

@@ -6,26 +6,26 @@ use crate::edit::{
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
-    CoreRes, EngineConstants, Exec, Flow, Tile, TilesBoundBy, plan_tiles, Switches, UnitKey, Frame, Frm, Plan, PlannedProbe, Region, Stop,
-    asks_mask_in, source_frame, through_mask,
+    CoreRes, EngineConstants, Exec, Switches, UnitKey, Frame, Frm, Region, Stop,
+    Pass, reaches_into, source_frame,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
     GpuContext, GpuCounts, GpuError, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
-    Stitcher, rgba_f32, storage, uniform,
+    storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
 use crate::params::{BlobRef, ParamValue, Params};
 use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
-    Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, InputKind, ProbeCtx,
+    Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, InputKind,
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use crate::resolve::{Resolved, Skip, SkipRule, Skipped};
+use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
 use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeStatKey};
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
-use crate::plan::{Layout, Uniforms};
+use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::render::{Purpose, Render, RenderCtx, Rgb8, Rgb16};
 use crate::internal::EncodeParams;
 use crate::wgsl::assemble::Unit;
@@ -211,73 +211,27 @@ pub(crate) const RANGE_GUIDE_RADIUS: f32 = 6.0;
 pub(crate) const RANGE_GUIDE_EPS: f32 = 1e-3;
 
 
-#[derive(Clone)]
-struct Probe {
-    key: Key<ProbeInputKey>,
-    stat_key: Key<ProbeStatKey>,
-    needed: bool,
+pub(crate) struct ProbeSite<'r> {
+    pub(crate) probe: &'r FrameProbe,
+    pub(crate) inst: &'r Instance,
+    pub(crate) def: &'r ToolDef,
+    pub(crate) input: Stop,
+    pub(crate) key: Key<ProbeInputKey>,
+    pub(crate) stat_key: Key<ProbeStatKey>,
+    pub(crate) needed: bool,
+    pub(crate) ctx: Ctx,
 }
 
-#[derive(Clone, Copy)]
-enum ProbeMode {
-    Compute,
-    Lookup(InstanceId),
-}
-
-#[derive(Clone, Copy)]
-enum ProbeSite<'p> {
-    RawTools { before: usize },
-    Stack { prefix: &'p [&'p StackEntry] },
-}
-
-impl ProbeSite<'_> {
-    fn raw_key(self, res: &Resolved) -> u64 {
-        match self {
-            ProbeSite::RawTools { before } => res.raw_key_of_first(before),
-            ProbeSite::Stack { .. } => res.raw_key(),
-        }
-    }
-
-    fn entries_key(self, res: &Resolved) -> u64 {
-        match self {
-            ProbeSite::RawTools { .. } => res.key_of_entries(std::iter::empty()),
-            ProbeSite::Stack { prefix } => res.key_of_entries(prefix.iter().copied()),
-        }
-    }
-
-    fn record(self, rec: &EditRecord) -> EditRecord {
-        match self {
-            ProbeSite::RawTools { before } => {
-                let mut input = rec.with_stack(Vec::new());
-                if let Some(raw) = &mut input.raw {
-                    raw.tools.truncate(before);
-                }
-                input
-            }
-            ProbeSite::Stack { prefix } => rec.with_stack(prefix.iter().map(|&e| e.clone()).collect()),
-        }
-    }
-}
-
-
-struct ProbeWalk<'w, 'a, 'r> {
-    ctx: &'w RenderCtx<'a>,
-    res: &'w Resolved<'r>,
-    src: &'w Arc<SourceImage>,
-    mode: ProbeMode,
+struct ProbeWalk<'w, 'r> {
+    res: &'r Resolved<'r>,
+    src: &'w SourceImage,
     layout: &'w Layout,
-    probes: &'w mut HashMap<InstanceId, PlannedProbe>,
+    only: Option<InstanceId>,
     probe_scale: f32,
+    found: Vec<ProbeSite<'r>>,
 }
 
-struct ProbeAt<'p> {
-    probe: &'p FrameProbe,
-    inst: &'p Instance,
-    def: &'p ToolDef,
-    site: ProbeSite<'p>,
-}
-
-impl<'r> ProbeWalk<'_, '_, 'r> {
+impl<'r> ProbeWalk<'_, 'r> {
     fn collect_raw(&mut self) -> Result<()> {
         let res = self.res;
         let Some(raw) = &res.record().raw else {
@@ -291,134 +245,96 @@ impl<'r> ProbeWalk<'_, '_, 'r> {
             let Some(probe) = &def.callbacks.frame_probe else {
                 continue;
             };
-            let site = ProbeSite::RawTools { before: i };
-            self.visit(ProbeAt { probe, inst, def, site })?;
+            let input = Stop::BeforeStack { raw_tools: i };
+            self.visit(probe, inst, def, input, res.raw_key_of_first(i), NOTHING_RENDERED);
         }
         Ok(())
     }
 
-    fn collect(
-        &mut self,
-        entries: &'r [StackEntry],
-        prefix: &mut Vec<&'r StackEntry>,
-        stop: Option<Stop>,
-    ) -> Result<bool> {
+    fn collect(&mut self, entries: &'r [StackEntry], stop: Option<Stop>) -> Result<bool> {
         let res = self.res;
         for e in entries {
+            if stop.is_some_and(|s| s.is_before(e.id())) {
+                return Ok(true);
+            }
             match e {
                 StackEntry::Tool(inst) => {
                     if res.runs(inst) {
-                        if stop == Some(Stop::Before(inst.id())) {
-                            return Ok(true);
-                        }
                         let def = res.def(inst)?;
                         if !res.noop(inst)
                             && let Some(probe) = &def.callbacks.frame_probe
                         {
-                            let site = ProbeSite::Stack { prefix };
-                            self.visit(ProbeAt { probe, inst, def, site })?;
-                        }
-                        if stop == Some(Stop::After(inst.id())) {
-                            return Ok(true);
+                            let before = res.key_rendered_before(inst.id());
+                            self.visit(probe, inst, def, Stop::Before(inst.id()), res.raw_key(), before);
                         }
                     }
-                    prefix.push(e);
                 }
                 StackEntry::Masked(ms) => {
-                    if ms.enabled || asks_mask_in(stop, ms) {
-                        if stop == Some(Stop::Before(ms.id())) || stop == Some(Stop::MaskOf(ms.id())) {
-                            return Ok(true);
-                        }
-                        let mut inner_prefix = prefix.clone();
-                        if self.collect(&ms.entries, &mut inner_prefix, stop)? {
-                            return Ok(true);
-                        }
-                        if stop == Some(Stop::After(ms.id())) {
-                            return Ok(true);
-                        }
+                    if (ms.enabled || reaches_into(stop, e)) && self.collect(&ms.entries, stop)? {
+                        return Ok(true);
                     }
-                    prefix.push(e);
                 }
+            }
+            if stop.is_some_and(|s| s.is_after(e.id())) {
+                return Ok(true);
             }
         }
         Ok(false)
     }
 
-    fn visit(&mut self, at: ProbeAt) -> Result<()> {
-        if matches!(self.mode, ProbeMode::Lookup(id) if id != at.inst.id()) {
-            return Ok(());
+    fn visit(&mut self, probe: &'r FrameProbe, inst: &'r Instance, def: &'r ToolDef, input: Stop, raw_key: u64, entries_key: u64) {
+        if self.only.is_some_and(|id| id != inst.id()) {
+            return;
         }
-        let ctx = self.layout.ctx_of(at.def, at.inst.id(), self.probe_scale);
-        let key = Engine::probe_input_key_for_entries(
-            self.src,
-            self.res,
-            at.site.raw_key(self.res),
-            at.site.entries_key(self.res),
-            self.layout.tool_data.generation(),
-        );
-        let needed = (at.probe.needed)(&at.inst.params, &ctx);
-        let stat_key = key.derive((at.def.probe_key(&at.inst.params), needed));
-        let value = match self.mode {
-            ProbeMode::Lookup(_) => match self.ctx.eng.caches.get(&stat_key, &self.ctx.hold) {
-                Some(v) => v,
-                None => return Ok(()),
-            },
-            ProbeMode::Compute => self.run(&at, ctx, Probe { key, stat_key, needed })?,
-        };
-        self.probes.insert(at.inst.id(), PlannedProbe::new(value));
-        Ok(())
+        let ctx = self.layout.ctx_of(def, inst.id(), self.probe_scale);
+        let key = Engine::probe_input_key_for_entries(self.src, self.res, raw_key, entries_key, self.layout.tool_data.generation());
+        let needed = (probe.needed)(&inst.params, &ctx);
+        let stat_key = key.derive((def.probe_key(&inst.params), needed));
+        self.found.push(ProbeSite { probe, inst, def, input, key, stat_key, needed, ctx });
     }
+}
 
-    fn run(&self, at: &ProbeAt, ctx: Ctx, probe: Probe) -> Result<Arc<ProbeValue>> {
-        let Probe { key, stat_key, needed } = probe;
-        let caches = &self.ctx.eng.caches;
-        if let Some(v) = caches.get(&stat_key, &self.ctx.hold) {
-            return Ok(v);
-        }
-        let input = if needed {
-            let input_rec = at.site.record(self.res.record());
-            (*self.ctx.probe_input(&input_rec, self.src, self.probe_scale, key)?).clone()
-        } else {
-            CpuImage {
-                size: Size::new(0, 0),
-                data: Vec::new(),
-            }
-        };
-        let computed = (at.probe.compute)(
-            &at.inst.params,
-            &ProbeCtx {
-                input,
-                working: self.res.record().working,
-                ctx,
-            },
-        );
-        let a_failed_probe_renders_as_no_probe = ProbeValue::default;
-        let value = computed.unwrap_or_else(|_reported_by_the_tool| a_failed_probe_renders_as_no_probe());
-        if value.data.len() > ProbeValue::MAX_DATA {
-            return Err(EngineError::Other(format!(
-                "`{}` frame probe returned {} values; the limit is {}",
-                at.def.id,
-                value.data.len(),
-                ProbeValue::MAX_DATA
-            )));
-        }
-        let bytes = 64 + 4 * value.data.len() as u64;
-        Ok(caches.put(stat_key, value, bytes, &self.ctx.hold))
+pub(crate) fn probe_sites<'r>(
+    res: &'r Resolved<'r>,
+    src: &SourceImage,
+    layout: &Layout,
+    stop: Option<Stop>,
+    only: Option<InstanceId>,
+) -> Result<Vec<ProbeSite<'r>>> {
+    let mut walk = ProbeWalk {
+        res,
+        src,
+        layout,
+        only,
+        probe_scale: probe_scale_for(src),
+        found: Vec::new(),
+    };
+    walk.collect_raw()?;
+    if !matches!(stop, Some(Stop::BeforeStack { .. })) {
+        walk.collect(&res.record().stack, stop)?;
     }
+    if let Some(Stop::BeforeStack { raw_tools }) = stop {
+        walk.found.retain(|site| matches!(site.input, Stop::BeforeStack { raw_tools: before } if before < raw_tools));
+    }
+    Ok(walk.found)
 }
 
 impl RenderCtx<'_> {
     pub(crate) fn layout(&self, res: &Resolved, src: &SourceImage, scale: f32) -> Result<Arc<Layout>> {
-        let key = Layout::key_for(res, src, scale, &self.tool_data);
+        self.layout_at(res, src, LayoutAt { scale, raw_tools: res.raw_tool_count() })
+    }
+
+    pub(crate) fn layout_at(&self, res: &Resolved, src: &SourceImage, at: LayoutAt) -> Result<Arc<Layout>> {
+        let key = Layout::key_for(res, src, at, &self.tool_data);
         self.eng.caches.get_or_build(key, &self.hold, || {
             self.eng.check_valid_src(res, Some(src))?;
-            let layout = Layout::build(res, src, scale, self.tool_data.clone())?;
+            let layout = Layout::build(res, src, at, self.tool_data.clone())?;
             let bytes = layout.bytes();
             Ok((layout, bytes))
         })
     }
 
-    fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {
+    pub(crate) fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {
         self.eng.caches.get_or_build(layout.uniforms_key(), &self.hold, || {
             let uniforms = Uniforms::build(res, layout)?;
             let bytes = uniforms.bytes();
@@ -434,101 +350,14 @@ impl RenderCtx<'_> {
         stop: Option<Stop>,
         switches: Switches,
     ) -> Result<Exec<'r>> {
-        let layout = self.layout(res, &src, req.scale)?;
-        let uniforms = self.uniforms(res, &layout)?;
-        let mut probes = HashMap::new();
-        self.collect_probes(ProbeMode::Compute, res, &src, &layout, &mut probes, stop)?;
-        let plan = Plan {
-            layout,
-            uniforms,
-            probes,
-        };
-        Ok(Exec::new(self, res, src, req, plan, stop, switches))
-    }
-
-    fn collect_probes(
-        &self,
-        mode: ProbeMode,
-        res: &Resolved,
-        src: &Arc<SourceImage>,
-        layout: &Layout,
-        probes: &mut HashMap<InstanceId, PlannedProbe>,
-        stop: Option<Stop>,
-    ) -> Result<()> {
-        let mut walk = ProbeWalk {
-            ctx: self,
-            res,
-            src,
-            mode,
-            layout,
-            probes,
-            probe_scale: probe_scale_for(src),
-        };
-        walk.collect_raw()?;
-        walk.collect(&res.record().stack, &mut Vec::new(), stop).map(|_| ())
-    }
-
-    pub(crate) fn render_prefix(
-        &self,
-        prefix_rec: &EditRecord,
-        src: Arc<SourceImage>,
-        scale: f32,
-        base: Option<(Img, f32)>,
-        mut sink: impl FnMut(&mut Exec, Tile, Region, Region) -> Result<()>,
-    ) -> Result<()> {
-        let res = self.eng.resolve(prefix_rec);
-        let req = RenderRequest::full(scale);
-        let mut ex = self.executor(&res, src, req, None, Switches::direct_from(base))?;
-        let out = self.eng.out_region(&ex.plan.layout, ex.long_edge, req);
-        for tile in self.eng.tiles(&ex, out)? {
-            let rect = tile.region.intersect(out);
-            if rect.is_empty() {
-                continue;
-            }
-            sink(&mut ex, tile, rect, out)?;
-            ex.submit();
-        }
-        self.eng.gpu.wait()?;
-        Ok(())
-    }
-
-    fn probe_input(
-        &self,
-        input_rec: &EditRecord,
-        src: &Arc<SourceImage>,
-        probe_scale: f32,
-        key: Key<ProbeInputKey>,
-    ) -> Result<Arc<CpuImage>> {
-        self.eng.caches.get_or_build(key, &self.hold, || self.render_probe_input(input_rec, src, probe_scale))
-    }
-
-    fn render_probe_input(
-        &self,
-        input_rec: &EditRecord,
-        src: &Arc<SourceImage>,
-        probe_scale: f32,
-    ) -> Result<(CpuImage, u64)> {
-        self.eng.probe_inputs.fetch_add(1, Ordering::Relaxed);
-        let mut stitch: Option<Stitcher<[f32; 4]>> = None;
-        self.render_prefix(
-            input_rec,
-            src.clone(),
-            probe_scale,
-            None,
-            |ex, tile, rect, frame_out| {
-                let frm = ex.run_tile(tile)?;
-                let rgba = rgba_f32(frm.img.format())?;
-                let stitch = stitch.get_or_insert_with(|| Stitcher::new(frame_out));
-                Ok(stitch.place(&mut ex.work, &frm.img.tex, frm.origin, rect, rgba)?)
-            },
-        )?;
-        let (size, data) = stitch.map_or((Size::new(0, 0), Vec::new()), Stitcher::finish);
-        let bytes = size.w as u64 * size.h as u64 * std::mem::size_of::<[f32; 4]>() as u64;
-        Ok((CpuImage { size, data }, bytes))
+        let pass = Pass::new(self, res, src, req, stop, switches)?;
+        let mut ex = Exec::new(self, res, pass);
+        ex.plan_probes()?;
+        Ok(ex)
     }
 }
 
-fn probe_scale_for(src: &SourceImage) -> f32 {
+pub(crate) fn probe_scale_for(src: &SourceImage) -> f32 {
     (PROBE_LONG_EDGE / src.size.long_edge().max(1) as f32).min(1.0)
 }
 type Encoder = (wgpu::RenderPipeline, [wgpu::BindGroupLayout; 2]);
@@ -541,7 +370,7 @@ pub struct Engine {
     sources: Mutex<HashMap<String, Arc<SourceImage>>>,
     pub(crate) caches: Caches,
     pub(crate) proxy_builds: AtomicU64,
-    probe_inputs: AtomicU64,
+    pub(crate) probe_inputs: AtomicU64,
     pub(crate) range_inputs: AtomicU64,
     pub(crate) range_masks: AtomicU64,
     pub(crate) range_guided: AtomicU64,
@@ -1159,27 +988,6 @@ impl Engine {
         DevelopInputs::with_raw_key(src, res, raw_key, data_gen).key(entries_key)
     }
 
-    pub(crate) fn read_stopped_frame(&self, ex: &mut Exec) -> Result<StoppedFrame> {
-        self.gpu.with_error_scopes(|| {
-            const WHOLE_FRAME: Region = Region::new(0, 0, 0, 0);
-            let frm = match ex.run(WHOLE_FRAME, true)? {
-                Flow::Done(f) | Flow::Stopped(f) => f,
-            };
-            self.gpu.wait()?;
-            assert_eq!(frm.origin, [0, 0], "a whole-frame run starts at the frame's corner");
-            let size = frm.frame.px(ex.long_edge, ex.scale);
-            let whole = Region::new(0, 0, size.w as i32, size.h as i32);
-            let mut stitch = Stitcher::new(whole);
-            stitch.place(&mut ex.work, &frm.img.tex, frm.origin, whole, rgba_f32(frm.img.format())?)?;
-            let (_, data) = stitch.finish();
-            Ok(StoppedFrame {
-                frame: frm.frame,
-                size,
-                data,
-            })
-        })
-    }
-
     pub fn set_max_tile(&self, px: u32) {
         self.max_tile
             .store(px.max(2 * crate::exec::ALIGN as u32), Ordering::Relaxed);
@@ -1280,10 +1088,10 @@ impl Engine {
         self.pipelines.set_loop_budget(on);
     }
 
-    pub(crate) fn out_region(&self, layout: &Layout, long: f32, req: RenderRequest) -> Region {
+    pub(crate) fn out_region(frame: Frame, long: f32, req: RenderRequest) -> Region {
         match req.roi {
             None => {
-                let px = layout.final_frame.px(long, req.scale);
+                let px = frame.px(long, req.scale);
                 Region::new(0, 0, px.w as i32, px.h as i32)
             }
             Some(r) => {
@@ -1297,18 +1105,12 @@ impl Engine {
         }
     }
 
-    fn tiles(&self, ex: &Exec, out: Region) -> Result<Vec<Tile>> {
-        let limit = self.max_tile() as i32;
-        let planned = plan_tiles(out, limit, TilesBoundBy::TextureSize, |tile| ex.requirements(tile, false), |r| r.max_dim)?;
-        Ok(planned.into_iter().map(|(region, reqs)| Tile::new(region, reqs)).collect())
-    }
-
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
         let res = self.resolve(rec);
         let (src, req) = self.resolve_render_source(rec, req)?;
         let layout = RenderCtx::final_render(self).layout(&res, &src, req.scale)?;
         let long = src.size.long_edge() as f32;
-        Ok(self.out_region(&layout, long, req).size())
+        Ok(Self::out_region(layout.final_frame, long, req).size())
     }
 
     pub fn source_size(&self, rec: &EditRecord) -> Result<Size> {
@@ -1329,20 +1131,20 @@ impl Engine {
         out: Region,
         mut sink: impl FnMut(&mut Recording, &Frm, Region, &Hold) -> Result<()>,
     ) -> Result<RenderStats> {
-        for tile in self.tiles(ex, out)? {
+        for tile in ex.tiles(out)? {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {
                 continue;
             }
             let frm = ex.run_tile(tile)?;
-            ex.stats.tiles += 1;
+            ex.pass.stats.tiles += 1;
             let ctx = ex.ctx;
             sink(&mut ex.work, &frm, rect, &ctx.hold)?;
             drop(frm);
             ex.submit();
         }
         self.gpu.wait()?;
-        Ok(ex.stats)
+        Ok(ex.pass.stats)
     }
 
     pub(crate) fn encode_tile(
@@ -1402,7 +1204,7 @@ impl Engine {
         let size_at = |scale: f32| -> Result<Size> {
             let layout = ctx.layout(&res, &src, scale)?;
             let long = src.size.long_edge() as f32;
-            Ok(self.out_region(&layout, long, RenderRequest::full(scale)).size())
+            Ok(Self::out_region(layout.final_frame, long, RenderRequest::full(scale)).size())
         };
         let scale = match size {
             ExportSize::LongEdge(target) if target > 0 => {
@@ -1485,19 +1287,19 @@ impl Engine {
             let src = self.source(rec)?;
             let render = RenderCtx::final_render(self);
             let mut ex = render.executor(&res, src, RenderRequest::full(scale), Some(stop), Switches::of(Purpose::Final))?;
-            let stopped = self.read_stopped_frame(&mut ex)?;
+            let stopped = ex.read_whole()?;
             let got = stopped.size.long_edge() as f32;
             match want {
                 Some(w) if scale < 1.0 && got < MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE * w as f32 => {
                     let next = (scale * w as f32 / got).min(1.0);
                     if next <= scale {
-                        let ctx = ex.plan.layout.ctx(def, stopped.frame, scale);
+                        let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, scale);
                         break (stopped, ctx);
                     }
                     scale = next;
                 }
                 _ => {
-                    let ctx = ex.plan.layout.ctx(def, stopped.frame, scale);
+                    let ctx = ex.pass.plan.layout.ctx(def, stopped.frame, scale);
                     break (stopped, ctx);
                 }
             }
@@ -1525,10 +1327,8 @@ impl Engine {
             .tool(&crate::tool::ToolId::new(BITMAP_MASK))
             .ok_or_else(|| EngineError::UnknownTool(BITMAP_MASK.into()))?
             .clone();
-        let mut upto = rec.clone();
-        upto.stack = through_mask(&rec.stack, stack);
         let full = crate::render::Render::final_render(RenderRequest::full(1.0));
-        let ((size, data), _) = self.render(&upto, &full, crate::render::Coverage(stack))?;
+        let ((size, data), _) = self.render(rec, &full, crate::render::CoverageInItsFrame(stack))?;
         rec.edit(|rec| {
             let r = rec.put_blob(Blob {
                 width: size.w,
@@ -1695,10 +1495,9 @@ impl Engine {
         let ctx = RenderCtx::final_render(self);
         for src in [Some(full), binned].into_iter().flatten() {
             let layout = ctx.layout(&res, &src, 1.0)?;
-            let mut probes = HashMap::new();
-            ctx.collect_probes(ProbeMode::Lookup(inst), &res, &src, &layout, &mut probes, Some(Stop::After(inst)))?;
-            if let Some(p) = probes.remove(&inst) {
-                return Ok(Some(p.value));
+            let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
+            if let Some(v) = sites.iter().find_map(|site| self.caches.get(&site.stat_key, &ctx.hold)) {
+                return Ok(Some(v));
             }
         }
         Ok(None)
@@ -2100,9 +1899,9 @@ mod tests {
         let mut stale_direct = stale_direct_ctx
             .executor(&res, src.clone(), RenderRequest::full(1.0), None, switches())
             .unwrap();
-        let g1 = stale_direct.plan.layout.tool_data.generation();
+        let g1 = stale_direct.pass.plan.layout.tool_data.generation();
         let reqs_g1 = stale_direct
-            .requirements(Region::new(0, 0, 64, 64), false)
+            .requirements(Region::new(0, 0, 64, 64))
             .unwrap();
         let base_key_g1 = stale_direct.base_key(&reqs_g1);
         let proxy_key_g1 = stale_proxy.proxy_key();
@@ -2114,8 +1913,8 @@ mod tests {
             "the UI thread advances tool data without render_lock, starting a new generation"
         );
 
-        stale_proxy.run(Region::new(0, 0, 32, 32), false).unwrap();
-        stale_direct.run(Region::new(0, 0, 64, 64), false).unwrap();
+        stale_proxy.run(Region::new(0, 0, 32, 32)).unwrap();
+        stale_direct.run(Region::new(0, 0, 64, 64)).unwrap();
 
         assert!(
             eng.caches.bytes(crate::cache::Store::Proxies) == 0,
@@ -2146,8 +1945,8 @@ mod tests {
             "proxy_key must include tool_data generation"
         );
         assert_ne!(
-            Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), 0, g1),
-            Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), 0, g2),
+            Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), NOTHING_RENDERED, g1),
+            Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), NOTHING_RENDERED, g2),
             "probe_input_key must include tool_data generation"
         );
         drop((fresh_direct, fresh_proxy));

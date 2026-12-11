@@ -235,6 +235,21 @@ impl Target for Coverage {
     }
 }
 
+pub(crate) struct CoverageInItsFrame(pub InstanceId);
+
+impl sealed::Sealed for CoverageInItsFrame {}
+impl Target for CoverageInItsFrame {
+    type Output = (Size, Vec<f32>);
+
+    fn stop(&self) -> StopAt {
+        StopAt(Some(Stop::MaskInItsFrame(self.0)))
+    }
+
+    fn collect(self, run: Run) -> Result<(Size, Vec<f32>)> {
+        run.tiles_unencoded(|p| p[0])
+    }
+}
+
 impl sealed::Sealed for Working {}
 impl Target for Working {
     type Output = Pixels<LinearIn>;
@@ -264,13 +279,7 @@ impl Target for WorkingAt {
     }
 
     fn collect(self, run: Run) -> Result<Pixels<LinearIn>> {
-        let space = LinearIn(run.rec.working);
-        let stopped = run.eng.read_stopped_frame(run.ex)?;
-        Ok(Pixels {
-            size: stopped.size,
-            data: stopped.data,
-            space,
-        })
+        Working.collect(run)
     }
 }
 
@@ -319,7 +328,7 @@ impl Engine {
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
         let StopAt(stop) = into.stop();
-        if let Some(Stop::MaskOf(id)) = stop
+        if let Some(id) = stop.and_then(Stop::mask)
             && index_holding_mask(&rec.stack, id).is_none()
         {
             return Err(EngineError::UnknownInstance(id));
@@ -357,14 +366,14 @@ impl Engine {
         self.gpu().with_error_scopes(|| {
             let ctx = RenderCtx::new(self, render.cancel);
             let mut ex = ctx.executor(&res, src, view, stop, Switches::of(render.purpose))?;
-            let out = self.out_region(&ex.plan.layout, ex.long_edge, view);
+            let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
             let output = into.collect(Run {
                 eng: self,
                 ex: &mut ex,
                 rec,
                 out,
             })?;
-            Ok((output, ex.stats))
+            Ok((output, ex.pass.stats))
         })
     }
 

@@ -32,6 +32,12 @@ struct SourceView {
     as_shot: Option<crate::color::Cct>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct LayoutAt {
+    pub scale: f32,
+    pub raw_tools: usize,
+}
+
 pub(crate) struct Layout {
     key: Key<LayoutKey>,
     pub scale: f32,
@@ -44,19 +50,20 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn key_for(res: &Resolved, src: &SourceImage, scale: f32, tool_data: &ToolData) -> Key<LayoutKey> {
-        DevelopInputs::of(src, res, tool_data.generation()).key((res.stack_key(), scale.to_bits()))
+    pub(crate) fn key_for(res: &Resolved, src: &SourceImage, at: LayoutAt, tool_data: &ToolData) -> Key<LayoutKey> {
+        DevelopInputs::of(src, res, tool_data.generation()).key((res.stack_key(), at.scale.to_bits(), at.raw_tools))
     }
 
-    pub(crate) fn build(res: &Resolved, src: &SourceImage, scale: f32, tool_data: ToolData) -> Result<Self> {
+    pub(crate) fn build(res: &Resolved, src: &SourceImage, at: LayoutAt, tool_data: ToolData) -> Result<Self> {
         let start = source_frame(src.size);
+        let scale = at.scale;
         let mut layout = Layout {
-            key: Self::key_for(res, src, scale, &tool_data),
+            key: Self::key_for(res, src, at, &tool_data),
             scale,
             frames: HashMap::new(),
             frames_out: HashMap::new(),
             final_frame: start,
-            warp: lens_warp_of(res, src),
+            warp: lens_warp_of(res, src, at.raw_tools),
             tool_data,
             source: SourceView {
                 size: src.size,
@@ -147,10 +154,10 @@ impl Layout {
     }
 }
 
-fn lens_warp_of(res: &Resolved, src: &SourceImage) -> Option<Arc<LensWarp>> {
+fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize) -> Option<Arc<LensWarp>> {
     let w = src.lens_warp.as_ref()?;
     let raw = res.record().raw.as_ref()?;
-    let parts = raw.tools.iter().filter(|t| res.runs(t)).find_map(|t| {
+    let parts = raw.tools.iter().take(raw_tools).filter(|t| res.runs(t)).find_map(|t| {
         let def = res.def(t).ok()?;
         def.callbacks.lens_warp.as_ref().map(|f| f(&t.params))
     })?;
