@@ -93,13 +93,13 @@ impl Region {
         let origin = |v: f32| (v * long_edge * scale.get()).round() as i32;
         Self::new(origin(view.min.x), origin(view.min.y), size.w as i32, size.h as i32)
     }
-    fn from_bounds(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
+    pub(super) fn from_bounds(x0: i32, y0: i32, x1: i32, y1: i32) -> Self {
         Self::new(x0, y0, (x1 - x0).max(0), (y1 - y0).max(0))
     }
-    fn x1(&self) -> i32 {
+    pub(super) fn x1(&self) -> i32 {
         self.x + self.w
     }
-    fn y1(&self) -> i32 {
+    pub(super) fn y1(&self) -> i32 {
         self.y + self.h
     }
     pub fn size(&self) -> Size {
@@ -108,10 +108,10 @@ impl Region {
     pub fn origin(&self) -> [i32; 2] {
         [self.x, self.y]
     }
-    fn expand(self, m: i32) -> Self {
+    pub(super) fn expand(self, m: i32) -> Self {
         Self::from_bounds(self.x - m, self.y - m, self.x1() + m, self.y1() + m)
     }
-    fn union(self, o: Self) -> Self {
+    pub(super) fn union(self, o: Self) -> Self {
         Self::from_bounds(
             self.x.min(o.x),
             self.y.min(o.y),
@@ -135,7 +135,7 @@ impl Region {
             ceil_to(self.y1(), ALIGN),
         )
     }
-    fn fit(self, bound: Self) -> Self {
+    pub(super) fn fit(self, bound: Self) -> Self {
         let r = self.align().intersect(bound);
         if r.w > 0 && r.h > 0 {
             r
@@ -183,7 +183,7 @@ impl PlannedProbe {
         }
     }
 
-    fn texture(&self, gpu: &GpuContext) -> Option<&Img> {
+    pub(super) fn texture(&self, gpu: &GpuContext) -> Option<&Img> {
         let data = &self.value.data;
         if data.is_empty() {
             return None;
@@ -204,7 +204,7 @@ impl PlannedProbe {
     }
 }
 
-fn rows_of<T: Copy>(
+pub(super) fn rows_of<T: Copy>(
     pixels: &[T],
     width: usize,
     x: std::ops::Range<usize>,
@@ -332,7 +332,7 @@ pub(crate) enum Flow {
 }
 
 const DAB_CHUNK: usize = 64;
-const MAX_FUSED: usize = 8;
+pub(super) const MAX_FUSED: usize = 8;
 
 fn dab_chunk(dabs: &[[f32; DAB_LEN]]) -> usize {
     dabs.windows(2)
@@ -368,9 +368,9 @@ fn dab_bounds(dabs: &[[f32; DAB_LEN]], k: f32) -> Region {
 }
 
 #[derive(Clone, Copy)]
-struct Input<'i> {
-    img: &'i Img,
-    origin: [i32; 2],
+pub(super) struct Input<'i> {
+    pub(super) img: &'i Img,
+    pub(super) origin: [i32; 2],
 }
 
 impl<'i> Input<'i> {
@@ -382,30 +382,30 @@ impl<'i> Input<'i> {
     }
 }
 
-struct Binds<'b> {
-    staged_params: Option<&'b [u8]>,
-    g1: &'b [Res<'b>],
-    g2: &'b [Res<'b>],
+pub(super) struct Binds<'b> {
+    pub(super) staged_params: Option<&'b [u8]>,
+    pub(super) g1: &'b [Res<'b>],
+    pub(super) g2: &'b [Res<'b>],
 }
 
 #[derive(Clone, Copy)]
-struct Site {
-    frame: FrameExtent,
-    scale: ReadScale,
-    region: Region,
-    probe: Option<InstanceId>,
+pub(super) struct Site {
+    pub(super) frame: FrameExtent,
+    pub(super) scale: ReadScale,
+    pub(super) region: Region,
+    pub(super) probe: Option<InstanceId>,
 }
 
 pub(crate) struct Reqs {
-    need_out: Vec<Region>,
-    base: Region,
-    source: Region,
+    pub(super) need_out: Vec<Region>,
+    pub(super) base: Region,
+    pub(super) source: Region,
     pub max_dim: i32,
 }
 
 pub(crate) struct Tile {
     pub region: Region,
-    reqs: Reqs,
+    pub(super) reqs: Reqs,
 }
 
 impl Tile {
@@ -459,7 +459,7 @@ pub(crate) fn img_bytes(img: &Img) -> u64 {
     img.size.w as u64 * img.size.h as u64 * bpp as u64
 }
 
-fn mapped_bounds(
+pub(super) fn mapped_bounds(
     inv: &MapFn,
     params: &Params,
     ctx: &Ctx,
@@ -569,12 +569,12 @@ impl Drop for Exec<'_> {
     }
 }
 
-fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
+pub(super) fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
     let full = padded(source_frame(size).px(size.long_edge() as f32, ReadScale::from_policy(scale)));
     full.w.max(full.h) as u32 <= max_side && full.w as u64 * full.h as u64 * 8 <= cap
 }
 
-fn largest_proxy_scale(size: Size, want: f32, max_side: u32, cap: u64) -> f32 {
+pub(super) fn largest_proxy_scale(size: Size, want: f32, max_side: u32, cap: u64) -> f32 {
     if proxy_fits(size, want, max_side, cap) {
         return want;
     }
@@ -602,11 +602,11 @@ pub(crate) fn proxy_step(scale: f32) -> f32 {
     2f32.powf(k * 0.5).min(1.0)
 }
 
-fn proxy_reusable(cached: f32, scale: f32, develop: f32) -> bool {
+pub(super) fn proxy_reusable(cached: f32, scale: f32, develop: f32) -> bool {
     cached >= develop || (scale < develop && cached >= scale * PROXY_UPSAMPLE_MIN)
 }
 
-fn proxy_too_dense(cached: f32, develop: f32) -> bool {
+pub(super) fn proxy_too_dense(cached: f32, develop: f32) -> bool {
     cached > proxy_step(develop) * std::f32::consts::SQRT_2 * 1.001
 }
 
@@ -857,11 +857,11 @@ impl<'a> Exec<'a> {
         Ok(planned.into_iter().map(|(region, reqs)| Tile::new(region, reqs)).collect())
     }
 
-    fn whole_out(&self) -> Region {
+    pub(super) fn whole_out(&self) -> Region {
         Engine::out_region(self.pass.out_frame(), self.pass.long_edge, ReadView::whole(self.pass.scale))
     }
 
-    fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>) -> Result<()> {
+    pub(super) fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>) -> Result<()> {
         for tile in self.tiles(out)? {
             let rect = tile.region.intersect(out);
             if rect.is_empty() {
@@ -915,7 +915,7 @@ impl<'a> Exec<'a> {
         self.res.record()
     }
 
-    fn padded_px(&self, f: FrameExtent, scale: ReadScale) -> Region {
+    pub(super) fn padded_px(&self, f: FrameExtent, scale: ReadScale) -> Region {
         padded(f.px(self.pass.long_edge, scale))
     }
 
@@ -968,7 +968,7 @@ impl<'a> Exec<'a> {
         .expand(GEOMETRY_MARGIN))
     }
 
-    fn canonical(&self) -> Arc<SourceImage> {
+    pub(super) fn canonical(&self) -> Arc<SourceImage> {
         self.canonical
             .get_or_init(|| {
                 self.eng
@@ -978,25 +978,25 @@ impl<'a> Exec<'a> {
             .clone()
     }
 
-    fn analysis_scale_for(&self, canon: &SourceImage) -> ReadScale {
+    pub(super) fn analysis_scale_for(&self, canon: &SourceImage) -> ReadScale {
         ReadScale::fitting(RANGE_ANALYSIS_LONG_EDGE, canon.size)
     }
 
-    fn render_per_canonical(&self, canon: &SourceImage) -> ReadScale {
+    pub(super) fn render_per_canonical(&self, canon: &SourceImage) -> ReadScale {
         self.pass.scale.on_other_read(self.pass.src.size, canon.size)
     }
 
-    fn range_guided(&self) -> bool {
+    pub(super) fn range_guided(&self) -> bool {
         let canon = self.canonical();
         self.render_per_canonical(&canon) > self.analysis_scale_for(&canon)
     }
 
-    fn range_ratio(&self) -> f32 {
+    pub(super) fn range_ratio(&self) -> f32 {
         let canon = self.canonical();
         self.analysis_scale_for(&canon).per_nonzero(self.render_per_canonical(&canon))
     }
 
-    fn range_radius(&self, ratio: f32) -> i32 {
+    pub(super) fn range_radius(&self, ratio: f32) -> i32 {
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
         let source = (RANGE_GUIDE_RADIUS * render.get()).round().max(1.0) as i32;
@@ -1128,11 +1128,11 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn proxy_mode(&self) -> bool {
+    pub(super) fn proxy_mode(&self) -> bool {
         self.pass.use_proxy && self.pass.switches.caching
     }
 
-    fn source_region_at(&self, base: Region, scale: ReadScale) -> Result<Region> {
+    pub(super) fn source_region_at(&self, base: Region, scale: ReadScale) -> Result<Region> {
         let sf = source_frame(self.pass.src.size);
         let fpx = sf.px(self.pass.long_edge, scale);
         let inv = [
@@ -1228,7 +1228,7 @@ impl<'a> Exec<'a> {
         globals.bytes()
     }
 
-    fn dispatch(
+    pub(super) fn dispatch(
         &mut self,
         unit: &ShaderUnit,
         tools: &[&Instance],
@@ -1264,7 +1264,7 @@ impl<'a> Exec<'a> {
         self.pass.stats.dispatches += 1;
     }
 
-    fn tool_binds(&self, defs: &[(Arc<ToolDef>, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
+    pub(super) fn tool_binds(&self, defs: &[(Arc<ToolDef>, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
         use crate::wgsl::ToolTexture;
         let mut bufs = Vec::new();
         let mut textures = Vec::new();
@@ -1283,7 +1283,7 @@ impl<'a> Exec<'a> {
         (bufs, textures)
     }
 
-    fn g1<'b>(
+    pub(super) fn g1<'b>(
         defs: &[(Arc<ToolDef>, &Instance)],
         bufs: &'b [(wgpu::Buffer, BufferRange)],
         textures: &'b [Img],
@@ -1300,7 +1300,7 @@ impl<'a> Exec<'a> {
         out
     }
 
-    fn site_of(&self, f: &FramePixels, scale: ReadScale) -> Site {
+    pub(super) fn site_of(&self, f: &FramePixels, scale: ReadScale) -> Site {
         Site {
             frame: f.frame,
             scale,
@@ -1309,7 +1309,7 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn probe_hash(&self, e: &StackEntry) -> u64 {
+    pub(super) fn probe_hash(&self, e: &StackEntry) -> u64 {
         let mut h = 0;
         walk_entries(std::slice::from_ref(e), |n, _| {
             if let Node::Instance(i, Role::Tool) = n
@@ -1322,7 +1322,7 @@ impl<'a> Exec<'a> {
         h
     }
 
-    fn run_pixel(
+    pub(super) fn run_pixel(
         &mut self,
         tools: &[&Instance],
         input: &FramePixels,
@@ -1376,7 +1376,7 @@ impl<'a> Exec<'a> {
         Ok(out)
     }
 
-    fn run_geometry(
+    pub(super) fn run_geometry(
         &mut self,
         tools: &[&Instance],
         input: &FramePixels,
@@ -1420,7 +1420,7 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn run_graph(
+    pub(super) fn run_graph(
         &mut self,
         inst: &Instance,
         input: &FramePixels,
@@ -1496,7 +1496,7 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn internal<P: InternalParams>(
+    pub(super) fn internal<P: InternalParams>(
         &mut self,
         params: P,
         input: &FramePixels,
@@ -1522,7 +1522,7 @@ impl<'a> Exec<'a> {
         Ok(())
     }
 
-    fn run_filter_tool(&mut self, inst: &Instance, input: &FramePixels) -> Result<FramePixels> {
+    pub(super) fn run_filter_tool(&mut self, inst: &Instance, input: &FramePixels) -> Result<FramePixels> {
         let result = self.run_graph(inst, input, None, self.pass.scale)?;
         if inst.opacity == 1.0
             && inst.blend == crate::edit::Blend::Normal
@@ -1763,7 +1763,7 @@ impl<'a> Exec<'a> {
         Ok(mask)
     }
 
-    fn range_mask(&mut self, ms: &MaskStack, inst: &Instance, guide: &FramePixels) -> Result<Img> {
+    pub(super) fn range_mask(&mut self, ms: &MaskStack, inst: &Instance, guide: &FramePixels) -> Result<Img> {
         let (input_key, frame, scale) = self.range_input_parts(ms);
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
@@ -1948,7 +1948,7 @@ impl<'a> Exec<'a> {
         Ok(acc)
     }
 
-    fn run_mask_stack(
+    pub(super) fn run_mask_stack(
         &mut self,
         ms: &MaskStack,
         input: &FramePixels,
@@ -2037,7 +2037,7 @@ impl<'a> Exec<'a> {
         img
     }
 
-    fn base(&mut self, reqs_base: Region, sreg: Region, scale: ReadScale) -> Result<FramePixels> {
+    pub(super) fn base(&mut self, reqs_base: Region, sreg: Region, scale: ReadScale) -> Result<FramePixels> {
         let src = self.pass.src.clone();
         let frame = source_frame(src.size);
         let full = self.upload_source(sreg);
@@ -2136,7 +2136,7 @@ impl<'a> Exec<'a> {
             .key((self.pass.scale.bits(), proxy_scale_bits, reqs.base, reqs.source))
     }
 
-    fn proxy_content(&self) -> &Key<ProxyContentKey> {
+    pub(super) fn proxy_content(&self) -> &Key<ProxyContentKey> {
         self.pass.inputs.proxy_content(self.res)
     }
 
@@ -2144,7 +2144,7 @@ impl<'a> Exec<'a> {
         self.proxy_content().derive(self.pass.proxy_scale.bits())
     }
 
-    fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
+    pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
         let limit = self.eng.max_tile() as i32;
         let tiles = plan_tiles(full, limit, TileBound::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))?;
         for (tile, sreg) in tiles {
@@ -2156,7 +2156,7 @@ impl<'a> Exec<'a> {
         Ok(())
     }
 
-    fn get_or_build_proxy(&mut self) -> Result<Img> {
+    pub(super) fn get_or_build_proxy(&mut self) -> Result<Img> {
         let slot: ProxySlot = (self.pass.inputs.working.source().id(), self.pass.is_binned);
         let key = self.proxy_key();
         let data_gen = self.pass.plan.layout.tool_data.generation();
@@ -2266,7 +2266,7 @@ impl<'a> Exec<'a> {
         Ok(base)
     }
 
-    fn stamp_into(&mut self, src: &FramePixels, dst: &Img, rect: Region) -> Result<()> {
+    pub(super) fn stamp_into(&mut self, src: &FramePixels, dst: &Img, rect: Region) -> Result<()> {
         assert_eq!(src.region().intersect(rect), rect, "a stamp copies only pixels its source frame holds");
         let site = self.site_of(src, self.pass.proxy_scale);
         let [x, y] = src.origin;
@@ -2282,7 +2282,7 @@ impl<'a> Exec<'a> {
         )
     }
 
-    fn base_from_whole(&mut self, src: &Img, src_scale: ReadScale, base_region: Region) -> Result<FramePixels> {
+    pub(super) fn base_from_whole(&mut self, src: &Img, src_scale: ReadScale, base_region: Region) -> Result<FramePixels> {
         let frame = source_frame(self.pass.src.size);
         let out = self.texture(base_region.size(), crate::wgsl::WORKING, "base");
         let site = Site {
@@ -2431,7 +2431,7 @@ impl<'a> Exec<'a> {
         }
     }
 
-    fn finish_mask(&mut self, mut mask: FramePixels, id: InstanceId, tile: Region, into_final_frame: bool) -> Result<FramePixels> {
+    pub(super) fn finish_mask(&mut self, mut mask: FramePixels, id: InstanceId, tile: Region, into_final_frame: bool) -> Result<FramePixels> {
         let (invert, above) = self.geometry_above(id)?;
         if into_final_frame && let Some(last) = above.last() {
             let top = crate::edit::index_of_entry(&self.rec().stack, last.id());
@@ -2465,7 +2465,7 @@ impl<'a> Exec<'a> {
         })
     }
 
-    fn geometry_above(&self, id: InstanceId) -> Result<(bool, Vec<&'a Instance>)> {
+    pub(super) fn geometry_above(&self, id: InstanceId) -> Result<(bool, Vec<&'a Instance>)> {
         let found = walk_entries(&self.rec().stack, |n, slot| match n {
             Node::Mask(m) if m.id == id => {
                 let after = slot.levels().flat_map(|level| level.siblings_after());
@@ -2498,7 +2498,7 @@ impl<'a> Exec<'a> {
             .put(key, (f.img.clone(), f.frame.pt, f.origin), bytes, &self.ctx.hold);
     }
 
-    fn stack(
+    pub(super) fn stack(
         &mut self,
         entries: &[StackEntry],
         img: FramePixels,
