@@ -6,7 +6,6 @@ placement = "late"
 category = "effects"
 identity = "at_defaults"
 
-bake_params = []
 
 [luau]
 api = 1

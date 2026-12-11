@@ -8,8 +8,6 @@ advisories = [{ after = "builtin.tone" }]
 
 identity = "at_defaults"
 
-probe_params = []
-
 [luau]
 api = 1
 

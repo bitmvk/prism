@@ -55,10 +55,6 @@ struct Manifest {
     #[serde(default)]
     bake: Option<BakeMode>,
     #[serde(default)]
-    bake_params: Option<Vec<ParamPath>>,
-    #[serde(default)]
-    probe_params: Option<Vec<ParamPath>>,
-    #[serde(default)]
     pick: Option<ParamPath>,
     kind: KindManifest,
 }
@@ -493,15 +489,6 @@ impl ToolDef {
                 source: text(LUAU_FILE)?,
             }),
         };
-        for (name, keys) in [("bake_params", &m.bake_params), ("probe_params", &m.probe_params)] {
-            let Some(keys) = keys else { continue };
-            for (i, key) in keys.iter().enumerate() {
-                named_top_level(&schema, name, key)?;
-                if keys[..i].contains(key) {
-                    return Err(PackageError::Invalid(format!("{name} lists `{key}` twice")));
-                }
-            }
-        }
         if let Some(path) = &m.pick {
             named_param_or_field(&schema, "pick", path)?;
         }
@@ -524,8 +511,6 @@ impl ToolDef {
             loop_budget,
             luau,
             bake: m.bake,
-            bake_params: m.bake_params,
-            probe_params: m.probe_params,
             pick: m.pick,
             kind,
             callbacks,
@@ -684,58 +669,6 @@ writes = { name = "out", format = "rgba32f" }
     }
 
     #[test]
-    fn bake_params_name_params_once() {
-        let with = |line: &str| {
-            let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
-                + "[[params]]\nkey = \"amount\"\nlabel = \"Amount\"\n\
-                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n";
-            build(&[
-                ("tool.toml", manifest.as_str()),
-                ("icon.svg", "<svg/>"),
-                ("main.wgsl", "fn main() {}\n"),
-            ])
-        };
-        let all = with("").unwrap();
-        assert_eq!(all.bake_params, None);
-        assert!(all.bake_reads("amount") && all.bake_reads("anything"), "every param by default");
-        let one = with("bake_params = [\"amount\"]").unwrap();
-        assert!(one.bake_reads("amount") && !one.bake_reads("other"));
-        assert!(with("bake_params = []").unwrap().bake_params.is_some_and(|k| k.is_empty()));
-        let unknown = with("bake_params = [\"nope\"]").unwrap_err().to_string();
-        assert!(unknown.contains("`bake_params` names `nope`, which is not a param"), "{unknown}");
-        let twice = with("bake_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
-        assert!(twice.contains("`amount` twice"), "{twice}");
-        assert!(one.check_hooks().unwrap_err().contains("bake_params"), "bake_params needs a bake hook");
-    }
-
-    #[test]
-    fn probe_params_name_params_once_and_key_the_probe() {
-        let with = |line: &str| {
-            let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
-                + "[[params]]\nkey = \"amount\"\nlabel = \"Amount\"\n\
-                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n\
-                   [[params]]\nkey = \"other\"\nlabel = \"Other\"\n\
-                   kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }\n";
-            build(&[
-                ("tool.toml", manifest.as_str()),
-                ("icon.svg", "<svg/>"),
-                ("main.wgsl", "fn main() {}\n"),
-            ])
-        };
-        let p = |amount: f32, other: f32| crate::params::Params::default().with("amount", amount).with("other", other);
-        let all = with("").unwrap();
-        assert_ne!(all.probe_key(&p(0.5, 0.0)), all.probe_key(&p(0.5, 1.0)), "every param by default");
-        let one = with("probe_params = [\"amount\"]").unwrap();
-        assert_eq!(one.probe_key(&p(0.5, 0.0)), one.probe_key(&p(0.5, 1.0)));
-        assert_ne!(one.probe_key(&p(0.5, 0.0)), one.probe_key(&p(0.25, 0.0)));
-        let unknown = with("probe_params = [\"nope\"]").unwrap_err().to_string();
-        assert!(unknown.contains("`probe_params` names `nope`, which is not a param"), "{unknown}");
-        let twice = with("probe_params = [\"amount\", \"amount\"]").unwrap_err().to_string();
-        assert!(twice.contains("`amount` twice"), "{twice}");
-        assert!(one.check_hooks().unwrap_err().contains("probe_params"), "probe_params needs a probe hook");
-    }
-
-    #[test]
     fn a_field_that_may_only_name_a_top_level_param_refuses_a_struct_field() {
         let manifest = |line: &str| {
             MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
@@ -751,10 +684,11 @@ writes = { name = "out", format = "rgba32f" }
                 ("main.wgsl", "fn main() {}\n"),
             ])
         };
-        assert!(with("probe_params = [\"band\"]").is_ok());
-        let nested = with("probe_params = [\"band.hue\"]").unwrap_err().to_string();
+        let top_level = with("icon_from = \"band\"").unwrap_err().to_string();
+        assert!(top_level.contains("not an enum param with `icons`"), "{top_level}");
+        let nested = with("icon_from = \"band.hue\"").unwrap_err().to_string();
         assert!(nested.contains("may only name a top-level param"), "{nested}");
-        let malformed = with("probe_params = [\"band..hue\"]").unwrap_err().to_string();
+        let malformed = with("icon_from = \"band..hue\"").unwrap_err().to_string();
         assert!(malformed.contains("empty segment"), "{malformed}");
     }
 

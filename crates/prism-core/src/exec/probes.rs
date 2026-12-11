@@ -60,12 +60,9 @@ impl<'a> Exec<'a> {
         let src = pass.src.clone();
         for site in probe_sites(self.res, &src, &layout, pass.stop, None)? {
             let id = site.inst.id();
-            let cached = self.eng.caches.get(&site.stat_key, &self.ctx.hold);
-            let value = match cached.as_deref() {
-                Some(ProbeOutcome::Computed(value)) => value.clone(),
-                Some(ProbeOutcome::Failed(failure)) => {
-                    return Err(instance_failed(site.inst, failure.clone()));
-                }
+            let value = match self.eng.caches.probe_outcome(&site.site_key, &site.inst.params, &self.ctx.hold) {
+                Some(ProbeOutcome::Computed(value)) => value,
+                Some(ProbeOutcome::Failed(failure)) => return Err(instance_failed(site.inst, failure)),
                 None => self.compute_probe(site)?,
             };
             self.pass.plan.probes.insert(id, Arc::new(PlannedProbe::new(value)));
@@ -92,25 +89,23 @@ impl<'a> Exec<'a> {
                 ctx: site.ctx,
             },
         );
-        let checked = computed.map_err(ToolFailure::Hook).and_then(|value| match value.data.len() {
-            got if got > ProbeValue::MAX_DATA => Err(ToolFailure::ProbeTooLarge {
-                got,
-                limit: ProbeValue::MAX_DATA,
-            }),
-            _ => Ok(value),
+        let outcome = computed.map(|computed| {
+            match computed.map_err(ToolFailure::Hook).and_then(|value| match value.data.len() {
+                got if got > ProbeValue::MAX_DATA => Err(ToolFailure::ProbeTooLarge {
+                    got,
+                    limit: ProbeValue::MAX_DATA,
+                }),
+                _ => Ok(value),
+            }) {
+                Ok(value) => ProbeOutcome::Computed(Arc::new(value)),
+                Err(failure) => ProbeOutcome::Failed(failure),
+            }
         });
-        let caches = &self.eng.caches;
-        match checked {
-            Ok(value) => {
-                let bytes = 64 + 4 * value.data.len() as u64;
-                let value = Arc::new(value);
-                drop(caches.put(site.stat_key, ProbeOutcome::Computed(value.clone()), bytes, &self.ctx.hold));
-                Ok(value)
-            }
-            Err(failure) => {
-                drop(caches.put(site.stat_key, ProbeOutcome::Failed(failure.clone()), ProbeOutcome::FAILURE_BYTES, &self.ctx.hold));
-                Err(instance_failed(site.inst, failure))
-            }
+        let result = outcome.value.clone();
+        self.eng.caches.remember_probe(site.site_key, &site.inst.params, outcome, &self.ctx.hold);
+        match result {
+            ProbeOutcome::Computed(value) => Ok(value),
+            ProbeOutcome::Failed(failure) => Err(instance_failed(site.inst, failure)),
         }
     }
 

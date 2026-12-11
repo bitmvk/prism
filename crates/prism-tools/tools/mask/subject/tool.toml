@@ -6,7 +6,6 @@ icon = "icon.svg"
 output = "mask"
 category = "masking"
 bake = "manual"
-bake_params = ["model", "quality"]
 
 [luau]
 api = 1

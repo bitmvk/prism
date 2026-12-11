@@ -261,7 +261,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     );
     let ms_id = ms.id();
     rec.stack.push(StackEntry::Masked(ms));
-    let blobs = eng.bake(&rec, src_id, Default::default()).unwrap();
+    let blobs = eng.bake(&rec, src_id, Default::default()).unwrap().value;
     assert!(rec.set_baked(&def, src_id, Vec::new(), blobs).unwrap());
     let ((size, m), _) = eng
         .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))

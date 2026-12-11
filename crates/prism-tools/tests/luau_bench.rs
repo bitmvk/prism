@@ -143,7 +143,7 @@ fn bake_loop_1mp() {
                 cancel: Default::default(),
             };
             let t = Instant::now();
-            pollster::block_on(bake(cx)).unwrap();
+            pollster::block_on(bake(cx)).value.unwrap();
             t.elapsed()
         })
         .min()

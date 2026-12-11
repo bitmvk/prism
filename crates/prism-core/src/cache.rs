@@ -5,7 +5,8 @@ use crate::edit::BlobContent;
 use crate::plan::{Layout, Uniforms};
 use crate::resolve::Resolved;
 use crate::error::{ToolFailure, ToolFailures};
-use crate::tool::{CpuImage, ProbeValue};
+use crate::params::Params;
+use crate::tool::{CpuImage, ParamReads, ProbeValue, Recorded};
 use crate::util::{ContentHash, Lru, mix};
 use std::any::Any;
 use std::hash::{Hash, Hasher};
@@ -146,7 +147,7 @@ pub(crate) enum MaskLayerKey {}
 pub(crate) enum RangeInputKey {}
 pub(crate) enum RangeMaskKey {}
 pub(crate) enum ProbeInputKey {}
-pub(crate) enum ProbeStatKey {}
+pub(crate) enum ProbeSiteKey {}
 pub(crate) enum LayoutKey {}
 pub(crate) enum UniformsKey {}
 pub(crate) enum UploadKey {}
@@ -187,15 +188,69 @@ cached!(UploadKey => Img, uploads, OnlyByLaterRenders);
 cached!(RangeInputKey => RangeInput, range_inputs, ByLaterStepsOfTheRender);
 cached!(RangeMaskKey => Img, range_masks, ByLaterStepsOfTheRender);
 cached!(ProbeInputKey => CpuImage, probe_inputs, ByLaterStepsOfTheRender);
-cached!(ProbeStatKey => ProbeOutcome, probe_stats, ByLaterStepsOfTheRender);
+cached!(ProbeSiteKey => ProbeOutcomes, probe_stats, ByLaterStepsOfTheRender);
 
+#[derive(Clone)]
 pub(crate) enum ProbeOutcome {
     Computed(Arc<ProbeValue>),
     Failed(ToolFailure),
 }
 
 impl ProbeOutcome {
-    pub(crate) const FAILURE_BYTES: u64 = 256;
+    const FAILURE_BYTES: u64 = 256;
+
+    fn bytes(&self) -> u64 {
+        match self {
+            ProbeOutcome::Computed(value) => 64 + 4 * value.data.len() as u64,
+            ProbeOutcome::Failed(_) => Self::FAILURE_BYTES,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ProbeOutcomes(Vec<ProbeOutcomeFor>);
+
+#[derive(Clone)]
+struct ProbeOutcomeFor {
+    reads: ParamReads,
+    values_read: u64,
+    outcome: ProbeOutcome,
+}
+
+impl ProbeOutcomes {
+    const KEPT_PER_SITE: usize = 8;
+
+    pub(crate) fn for_params(&self, params: &Params) -> Option<&ProbeOutcome> {
+        (self.0.iter())
+            .find(|o| o.reads.values_in(params) == o.values_read)
+            .map(|o| &o.outcome)
+    }
+
+    fn with(&self, params: &Params, recorded: Recorded<ProbeOutcome>) -> Self {
+        let newest = ProbeOutcomeFor {
+            values_read: recorded.reads.values_in(params),
+            reads: recorded.reads,
+            outcome: recorded.value,
+        };
+        Self(std::iter::once(newest).chain(self.0.iter().cloned()).take(Self::KEPT_PER_SITE).collect())
+    }
+
+    fn bytes(&self) -> u64 {
+        self.0.iter().map(|o| o.outcome.bytes()).sum()
+    }
+}
+
+impl Caches {
+    pub(crate) fn probe_outcome(&self, site: &Key<ProbeSiteKey>, params: &Params, hold: &Hold) -> Option<ProbeOutcome> {
+        self.get(site, hold)?.for_params(params).cloned()
+    }
+
+    pub(crate) fn remember_probe(&self, site: Key<ProbeSiteKey>, params: &Params, recorded: Recorded<ProbeOutcome>, hold: &Hold) {
+        let earlier = self.get(&site, hold).map(|o| (*o).clone()).unwrap_or_default();
+        let outcomes = earlier.with(params, recorded);
+        let bytes = outcomes.bytes();
+        drop(self.put(site, outcomes, bytes, hold));
+    }
 }
 cached!(LayoutKey => Layout, layouts, ByLaterStepsOfTheRender);
 cached!(UniformsKey => Uniforms, uniforms, ByLaterStepsOfTheRender);
@@ -484,7 +539,7 @@ pub(crate) struct Caches {
     range_inputs: Leaf<Lru<Key<RangeInputKey>, RangeInput>>,
     range_masks: Leaf<Lru<Key<RangeMaskKey>, Img>>,
     probe_inputs: Leaf<Lru<Key<ProbeInputKey>, CpuImage>>,
-    probe_stats: Leaf<Lru<Key<ProbeStatKey>, ProbeOutcome>>,
+    probe_stats: Leaf<Lru<Key<ProbeSiteKey>, ProbeOutcomes>>,
     layouts: Leaf<Lru<Key<LayoutKey>, Layout>>,
     uniforms: Leaf<Lru<Key<UniformsKey>, Uniforms>>,
     uploads: Leaf<Lru<Key<UploadKey>, Img>>,
@@ -840,13 +895,14 @@ mod tests {
     #[test]
     fn a_held_entry_survives_trimming_until_its_hold_ends() {
         let caches = Caches::new(0);
-        let key = || Key::<ProbeStatKey>::new("s".into(), 1);
+        let key = || Key::<ProbeSiteKey>::new("s".into(), 1);
         let hold = Hold::new(&caches);
         let value = ProbeValue {
             stat: [0.0; 4],
             data: Vec::new(),
         };
-        drop(caches.put(key(), ProbeOutcome::Computed(Arc::new(value)), 64, &hold));
+        let computed = Recorded::reading_everything(ProbeOutcome::Computed(Arc::new(value)));
+        caches.remember_probe(key(), &Params::default(), computed, &hold);
         assert!(caches.probe_stats.lock().contains(&key()), "over a zero budget, still held by the render");
         drop(hold);
         assert!(!caches.probe_stats.lock().contains(&key()), "trimmed when the render's hold ends");

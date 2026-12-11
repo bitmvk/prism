@@ -731,7 +731,7 @@ fn native_loops_still_stop() {
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     let t = Instant::now();
-    let e = pollster::block_on((def.callbacks.bake().unwrap())(cx)).unwrap_err();
+    let e = pollster::block_on((def.callbacks.bake().unwrap())(cx)).value.unwrap_err();
     stop.join().unwrap();
     assert!(e.contains("cancelled") && t.elapsed() < Duration::from_secs(2), "{e}");
 }
@@ -829,7 +829,7 @@ fn bake(def: &ToolDef) -> Result<Vec<(String, prism_core::tool::Blob)>, String> 
         params: def.default_params(),
         cancel: Default::default(),
     };
-    pollster::block_on((def.callbacks.bake().expect("a bake"))(cx))
+    pollster::block_on((def.callbacks.bake().expect("a bake"))(cx)).value
 }
 
 fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, steps: Steps, buffers: usize) -> ToolDef {
@@ -1129,7 +1129,7 @@ fn a_cancelled_bake_stops() {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     let t = Instant::now();
-    let e = pollster::block_on((def.callbacks.bake().unwrap())(cx)).unwrap_err();
+    let e = pollster::block_on((def.callbacks.bake().unwrap())(cx)).value.unwrap_err();
     stop.join().unwrap();
     assert!(e.contains("cancelled"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(2), "well before the budget runs out");
@@ -1237,11 +1237,35 @@ fn probe_runs_on_the_frame_and_gives_stat_and_data() {
     let p = def.default_params();
     let on = p.clone().with("on", true);
     assert!(!value(fp.needed(&p, &ctx())) && value(fp.needed(&on, &ctx())));
-    let v = fp.compute(&p, &probe_ctx(no_image())).unwrap();
+    let v = fp.compute(&p, &probe_ctx(no_image())).value.unwrap();
     assert_eq!(v, ProbeValue { stat: [7.0, 0.0, 0.0, 0.0], data: vec![] });
-    let v = fp.compute(&on, &probe_ctx(input())).unwrap();
+    let v = fp.compute(&on, &probe_ctx(input())).value.unwrap();
     assert_eq!(v.stat, [4.0, 2.0, 0.75, 0.1]);
     assert_eq!(v.data, [1.0, 2.0, f32::INFINITY], "numbers pass as they are");
+}
+
+#[test]
+fn a_probe_records_the_param_paths_it_read() {
+    let paths = |src: &str| {
+        let def = tool("t.reads", src).unwrap();
+        let fp = def.callbacks.frame_probe().unwrap().clone();
+        match fp.compute(&def.default_params(), &probe_ctx(no_image())).reads {
+            prism_core::tool::ParamReads::Paths(paths) => Some(paths.iter().map(ToString::to_string).collect::<Vec<_>>()),
+            prism_core::tool::ParamReads::Everything => None,
+        }
+    };
+    let fields = "return { probe = function(p) local _ = p.band.hue + p.amount + p.amount; return { 0 } end }";
+    assert_eq!(paths(fields), Some(vec!["amount".into(), "band.hue".into()]), "a struct's fields are read one by one");
+    let whole_struct = "return { probe = function(p) for k, v in p.band do end return { 0 } end }";
+    assert_eq!(paths(whole_struct), Some(vec!["band".into()]));
+    assert_eq!(paths("return { probe = function(p) return { 0 } end }"), Some(vec![]));
+    let iterates = "return { probe = function(p) for k, v in p do end return { 0 } end }";
+    assert_eq!(paths(iterates), None, "a probe that walks every param reads all of them");
+    let writes = "return { probe = function(p) p.amount = 1; return { 0 } end }";
+    let def = tool("t.reads_write", writes).unwrap();
+    let fp = def.callbacks.frame_probe().unwrap().clone();
+    let e = fp.compute(&def.default_params(), &probe_ctx(no_image())).value.unwrap_err();
+    assert!(e.reason.contains("params are read-only"), "{e}");
 }
 
 #[test]
@@ -1273,9 +1297,9 @@ fn probe_has_the_image_helpers_and_a_longer_limit() {
     )
     .unwrap();
     let fp = def.callbacks.frame_probe().unwrap();
-    let v = fp.compute(&def.default_params(), &probe_ctx(input())).unwrap();
+    let v = fp.compute(&def.default_params(), &probe_ctx(input())).value.unwrap();
     assert_eq!(v.stat, [0.0, 0.5, 1.0, 1.0], "red is x / 4, so a 3×3 minimum is its leftmost column's");
-    let over = fp.compute(&def.default_params().with("forever", true), &probe_ctx(input()));
+    let over = fp.compute(&def.default_params().with("forever", true), &probe_ctx(input())).value;
     let budget = format!("ran past its budget of {} steps", PROBE_STEPS.0);
     assert!(over.is_err_and(|e| e.reason.contains(&budget)), "a probe past its budget fails instead of returning zeros");
 }
@@ -1285,7 +1309,7 @@ fn probe_without_probe_needed_always_gets_the_frame() {
     let def = tool("t.probe_always", "return { probe = function(p, ctx, img) return { if img then 1 else 0 } end }").unwrap();
     let fp = def.callbacks.frame_probe().unwrap();
     assert!(value(fp.needed(&def.default_params(), &ctx())));
-    assert_eq!(fp.compute(&def.default_params(), &probe_ctx(input())).unwrap().stat[0], 1.0);
+    assert_eq!(fp.compute(&def.default_params(), &probe_ctx(input())).value.unwrap().stat[0], 1.0);
 }
 
 #[test]
@@ -1303,7 +1327,7 @@ fn a_bad_probe_fails_with_its_error() {
         let id = format!("t.bad_probe{i}");
         let def = tool(&id, &format!("return {{ probe = function(p, ctx, img) {body} end }}")).unwrap();
         let fp = def.callbacks.frame_probe().unwrap();
-        let failed = fp.compute(&def.default_params(), &probe_ctx(input()));
+        let failed = fp.compute(&def.default_params(), &probe_ctx(input())).value;
         assert!(failed.as_ref().is_err_and(|e| e.reason.contains(why)), "{body}: {failed:?}");
     }
     let e = tool("t.needed_alone", "return { probe_needed = function() return true end }").unwrap_err();

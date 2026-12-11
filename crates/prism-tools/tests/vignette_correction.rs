@@ -265,10 +265,10 @@ fn probe_data_over_the_limit_renders_without_the_probe_and_is_reported() {
     let (eng, rec, id) = engine_with_probe(
         "big-probe",
         Arc::new(|_, _| {
-            Ok(ProbeValue {
+            prism_core::tool::Recorded::reading_everything(Ok(ProbeValue {
                 stat: [1.0; 4],
                 data: vec![1.0; ProbeValue::MAX_DATA + 1],
-            })
+            }))
         }),
     );
     eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
@@ -282,7 +282,7 @@ fn probe_data_over_the_limit_renders_without_the_probe_and_is_reported() {
 
 fn counted_probe(calls: &Arc<std::sync::atomic::AtomicU32>, answer: impl Fn(u32) -> prism_core::tool::HookResult<ProbeValue> + Send + Sync + 'static) -> prism_core::tool::ProbeComputeFn {
     let counted = calls.clone();
-    Arc::new(move |_, _| answer(counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
+    Arc::new(move |_, _| prism_core::tool::Recorded::reading_everything(answer(counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst))))
 }
 
 fn probe_failure(reason: &str, fault: prism_core::tool::HookFault) -> Option<prism_core::ToolFailure> {
@@ -435,4 +435,40 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
     set_lens_profiles(&eng, &[]);
     render(&eng, &rec);
     assert_eq!(status(&eng), "Estimated");
+}
+
+fn counting_the_real_probe(
+    calls: &Arc<std::sync::atomic::AtomicU32>,
+    last_reads: &Arc<std::sync::Mutex<Option<prism_core::tool::ParamReads>>>,
+) -> prism_core::tool::ProbeComputeFn {
+    let vignette = prism_tools::tools().into_iter().find(|d| d.id.0 == "builtin.raw.vignette").unwrap();
+    let real = vignette.callbacks.frame_probe().unwrap().compute.clone();
+    let (counted, noted) = (calls.clone(), last_reads.clone());
+    Arc::new(move |p, pc| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let recorded = real(p, pc);
+        *noted.lock().unwrap() = Some(recorded.reads.clone());
+        recorded
+    })
+}
+
+#[test]
+fn the_probe_does_not_rerun_when_distortion_toggles() {
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let last_reads = Arc::new(std::sync::Mutex::new(None));
+    let (eng, mut rec, id) = engine_with_probe("toggles", counting_the_real_probe(&calls, &last_reads));
+    let probes = |eng: &Engine, rec: &Photo| {
+        render(eng, rec);
+        calls.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    assert_eq!(probes(&eng, &rec), 1);
+    let read = last_reads.lock().unwrap().clone();
+    let read_paths = |reads: &Option<prism_core::tool::ParamReads>| match reads {
+        Some(prism_core::tool::ParamReads::Paths(paths)) => paths.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        other => panic!("the Luau probe records the paths it reads, got {other:?}"),
+    };
+    assert_eq!(read_paths(&read), ["vignetting"]);
+    let tool = rec.raw.as_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap();
+    tool.params.set("distortion", prism_core::ParamValue::Bool(false));
+    assert_eq!(probes(&eng, &rec), 1, "the probe never read `distortion`");
 }

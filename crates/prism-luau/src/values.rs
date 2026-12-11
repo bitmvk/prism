@@ -78,6 +78,81 @@ pub(crate) fn freeze(v: &Value) {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct ReadLog(Arc<std::sync::Mutex<Vec<Option<ParamPath>>>>);
+
+impl ReadLog {
+    fn note(&self, read: Option<ParamPath>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(read);
+    }
+
+    pub(crate) fn reads(&self) -> prism_core::tool::ParamReads {
+        let log = std::mem::take(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        match log.into_iter().collect::<Option<Vec<ParamPath>>>() {
+            Some(paths) => prism_core::tool::ParamReads::of_paths(paths),
+            None => prism_core::tool::ParamReads::Everything,
+        }
+    }
+}
+
+pub(crate) fn recording_reads(lua: &Lua, specs: &Arc<ParamSchema>, params: Table, log: &ReadLog) -> mlua::Result<Table> {
+    view_noting_reads(lua, specs.clone(), params, None, log.clone())
+}
+
+fn view_noting_reads(
+    lua: &Lua,
+    specs: Arc<ParamSchema>,
+    table: Table,
+    at: Option<ParamPath>,
+    log: ReadLog,
+) -> mlua::Result<Table> {
+    let view = lua.create_table()?;
+    let mt = lua.create_table()?;
+    let (read, read_at, read_log) = (table.clone(), at.clone(), log.clone());
+    mt.raw_set(
+        "__index",
+        lua.create_function(move |lua, (_, key): (Table, Value)| {
+            let value: Value = read.raw_get(key.clone())?;
+            let Value::String(name) = &key else {
+                read_log.note(read_at.clone());
+                return Ok(value);
+            };
+            let name = name.to_str()?.to_string();
+            let path = match &read_at {
+                Some(at) => at.clone().field(&name),
+                None => ParamPath::key(&name),
+            };
+            match (&value, specs.kind_at(&path)) {
+                (Value::Table(fields), Some(ParamKind::Struct { .. })) => {
+                    Ok(Value::Table(view_noting_reads(lua, specs.clone(), fields.clone(), Some(path), read_log.clone())?))
+                }
+                _ => {
+                    read_log.note(Some(path));
+                    Ok(value)
+                }
+            }
+        })?,
+    )?;
+    let (all, all_at) = (table.clone(), at);
+    mt.raw_set(
+        "__iter",
+        lua.create_function(move |lua, _: Table| {
+            log.note(all_at.clone());
+            let next: mlua::Function = lua.globals().raw_get("next")?;
+            Ok((next, all.clone()))
+        })?,
+    )?;
+    mt.raw_set("__len", lua.create_function(move |_, _: Table| Ok(table.raw_len()))?)?;
+    mt.raw_set(
+        "__newindex",
+        lua.create_function(|_, _: mlua::MultiValue| -> mlua::Result<()> { Err(mlua::Error::runtime("params are read-only")) })?,
+    )?;
+    mt.raw_set("__metatable", false)?;
+    view.set_metatable(Some(mt))?;
+    view.set_readonly(true);
+    Ok(view)
+}
+
 const UNRESOLVED_ENUM_INDEX_FIELD: &str = "unresolved_enum_index";
 
 fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Result<Value> {

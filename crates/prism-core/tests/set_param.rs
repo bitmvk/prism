@@ -53,8 +53,6 @@ fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
         luau: None,
         bake: None,
-        bake_params: None,
-        probe_params: None,
         pick: None,
         params: vec![
             spec("a", float(0.0, -10.0, 10.0)),

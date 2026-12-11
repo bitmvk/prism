@@ -497,8 +497,6 @@ fn bake_tool() -> ToolDef {
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
         luau: None,
         bake: None,
-        bake_params: None,
-        probe_params: None,
         pick: None,
         params: vec![ParamSpec {
             key: "bits".into(),
@@ -524,7 +522,7 @@ fn bake_tool() -> ToolDef {
                         .map(|p| if p[0] > 0.5 { 1.0 } else { 0.0 })
                         .collect::<Vec<f32>>()
                         .into();
-                    Ok(vec![(
+                    prism_core::tool::Recorded::reading_everything(Ok(vec![(
                         "bits".to_string(),
                         Blob {
                             width: cx.input.size.w,
@@ -532,7 +530,7 @@ fn bake_tool() -> ToolDef {
                             channels: 1,
                             data,
                         },
-                    )])
+                    )]))
                 })
             }));
             callbacks
@@ -771,10 +769,10 @@ writes = { name = "out", format = "rgba32f" }
         compute: Arc::new(|_, _| {
             let mut data = vec![0.0; 5000];
             data[4999] = 1.5;
-            Ok(ProbeValue {
+            prism_core::tool::Recorded::reading_everything(Ok(ProbeValue {
                 stat: [0.5, 0.0, 0.0, 0.0],
                 data,
-            })
+            }))
         }),
     });
     reg.add_tool(def).unwrap();
@@ -883,8 +881,6 @@ fn mobile_limits_reject_large_workgroups() {
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
         luau: None,
         bake: None,
-        bake_params: None,
-        probe_params: None,
         pick: None,
         params: vec![].into(),
         kind: ToolKind::Filter(FilterGraph {

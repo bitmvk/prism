@@ -373,7 +373,57 @@ pub struct ProbeCtx {
 }
 
 pub type ProbeNeededFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<bool> + Send + Sync>;
-pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> HookResult<ProbeValue> + Send + Sync>;
+pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> Recorded<HookResult<ProbeValue>> + Send + Sync>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ParamReads {
+    Everything,
+    Paths(Vec<ParamPath>),
+}
+
+impl ParamReads {
+    pub fn of_paths(paths: impl IntoIterator<Item = ParamPath>) -> Self {
+        let mut paths: Vec<ParamPath> = paths.into_iter().collect();
+        paths.sort_by_cached_key(ParamPath::to_string);
+        paths.dedup();
+        Self::Paths(paths)
+    }
+
+    pub fn values_in(&self, params: &Params) -> u64 {
+        self.values_in_where(params, |_| true)
+    }
+
+    pub fn values_in_where(&self, params: &Params, counts: impl Fn(&crate::params::ParamValue) -> bool) -> u64 {
+        match self {
+            ParamReads::Everything => {
+                let all: Vec<(&str, &crate::params::ParamValue)> = params.iter().filter(|(_, v)| counts(v)).collect();
+                (0u8, all).content_hash()
+            }
+            ParamReads::Paths(paths) => {
+                let read: Vec<(String, Option<&crate::params::ParamValue>)> = (paths.iter())
+                    .map(|p| (p.to_string(), params.at(p).filter(|v| counts(v))))
+                    .collect();
+                (1u8, read).content_hash()
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recorded<T> {
+    pub value: T,
+    pub reads: ParamReads,
+}
+
+impl<T> Recorded<T> {
+    pub fn reading_everything(value: T) -> Self {
+        Self { value, reads: ParamReads::Everything }
+    }
+
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Recorded<U> {
+        Recorded { value: f(self.value), reads: self.reads }
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProbeValue {
@@ -550,8 +600,8 @@ impl From<&str> for HookError {
 }
 
 pub type HookResult<T> = Result<T, HookError>;
-pub type BakeFn =
-    Arc<dyn Fn(BakeCtx) -> BoxFuture<Result<Vec<(String, Blob)>, String>> + Send + Sync>;
+pub type Baked = Recorded<Result<Vec<(String, Blob)>, String>>;
+pub type BakeFn = Arc<dyn Fn(BakeCtx) -> BoxFuture<Baked> + Send + Sync>;
 pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<u32> + Send + Sync>;
 pub type ReachFn = Arc<dyn Fn(&Params, &Ctx, &str) -> HookResult<Length> + Send + Sync>;
 pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> HookResult<Pt> + Send + Sync>;
@@ -887,8 +937,8 @@ impl FrameProbe {
         }
     }
 
-    pub fn compute(&self, p: &Params, pc: &ProbeCtx) -> Result<ProbeValue, HookFailure> {
-        (self.compute)(p, pc).map_err(|error| HookFailure::of(Hook::Probe, error))
+    pub fn compute(&self, p: &Params, pc: &ProbeCtx) -> Recorded<Result<ProbeValue, HookFailure>> {
+        (self.compute)(p, pc).map(|r| r.map_err(|error| HookFailure::of(Hook::Probe, error)))
     }
 }
 
@@ -918,8 +968,6 @@ pub struct ToolDef {
     pub loop_budget: u32,
     pub luau: Option<LuauScript>,
     pub bake: Option<BakeMode>,
-    pub bake_params: Option<Vec<ParamPath>>,
-    pub probe_params: Option<Vec<ParamPath>>,
     pub pick: Option<ParamPath>,
     pub kind: ToolKind,
     pub callbacks: Callbacks,
@@ -982,16 +1030,8 @@ impl ToolDef {
 
     pub fn check_hooks(&self) -> Result<(), String> {
         let needs = |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
-        if !self.callbacks.defines(Hook::Bake) {
-            if self.bake.is_some() {
-                return Err(needs("bake", "bake"));
-            }
-            if self.bake_params.is_some() {
-                return Err(needs("bake_params", "bake"));
-            }
-        }
-        if self.probe_params.is_some() && !self.callbacks.defines(Hook::Probe) {
-            return Err(needs("probe_params", "probe"));
+        if !self.callbacks.defines(Hook::Bake) && self.bake.is_some() {
+            return Err(needs("bake", "bake"));
         }
         match (&self.pick, self.callbacks.defines(Hook::Pick)) {
             (Some(_), false) => return Err(needs("pick", "pick")),
@@ -1001,21 +1041,6 @@ impl ToolDef {
             _ => {}
         }
         Ok(())
-    }
-
-    pub fn probe_key(&self, params: &Params) -> u64 {
-        match &self.probe_params {
-            Some(keys) => {
-                let read: Vec<(&str, Option<&crate::params::ParamValue>)> =
-                    keys.iter().map(|k| (k.top_key(), params.at(k))).collect();
-                read.content_hash()
-            }
-            None => params.content_hash(),
-        }
-    }
-
-    pub fn bake_reads(&self, key: &str) -> bool {
-        self.bake_params.as_ref().is_none_or(|keys| keys.iter().any(|k| k.top_key() == key))
     }
 
     pub fn map_to_output(&self, params: &Params, ctx: &Ctx, at: Pt) -> Result<Pt, HookFailure> {

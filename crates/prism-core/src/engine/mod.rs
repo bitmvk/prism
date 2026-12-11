@@ -36,11 +36,11 @@ use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
     Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, Hook, HookOutcome, InputKind,
-    ProbeValue, ToolDef, ToolId, ToolKind, ToolOutput,
+    ProbeValue, Recorded, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::exec::{instance_failed, tool_failed};
 use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
-use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome, ProbeStatKey};
+use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome, ProbeSiteKey};
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, LayoutAt, Uniforms};
 use crate::render::{MaskOverlay, Purpose, Render, RenderCtx, Rgb8, Rgb16};
@@ -376,10 +376,10 @@ mod tests {
                 let v = (pctx.ctx.host.lens_profiles())
                     .and_then(|p| p.profile(&crate::io::LensInfo::default()))
                     .map_or(0.0, |p| p.k[0]);
-                Ok(ProbeValue {
+                Recorded::reading_everything(Ok(ProbeValue {
                     stat: [v, 0.0, 0.0, 0.0],
                     data: vec![],
-                })
+                }))
             }),
         });
         ToolDef {
@@ -399,8 +399,6 @@ mod tests {
             loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
             luau: None,
             bake: None,
-            bake_params: None,
-            probe_params: None,
             pick: None,
             params: vec![].into(),
             kind: ToolKind::Filter(FilterGraph {

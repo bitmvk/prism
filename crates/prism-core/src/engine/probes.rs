@@ -7,7 +7,7 @@ pub(crate) struct ProbeSite<'r> {
     pub(crate) inst: &'r Instance,
     pub(crate) input: Stop,
     pub(crate) key: Key<ProbeInputKey>,
-    pub(crate) stat_key: Key<ProbeStatKey>,
+    pub(crate) site_key: Key<ProbeSiteKey>,
     pub(crate) needed: bool,
     pub(crate) ctx: Ctx,
 }
@@ -83,8 +83,8 @@ impl<'r> ProbeWalk<'_, 'r> {
             HookOutcome::NotDefined => true,
             HookOutcome::Failed(failure) => return Err(instance_failed(inst, failure)),
         };
-        let stat_key = key.derive((def.probe_key(&inst.params), needed));
-        self.found.push(ProbeSite { probe, inst, input, key, stat_key, needed, ctx });
+        let site_key = key.derive(needed);
+        self.found.push(ProbeSite { probe, inst, input, key, site_key, needed, ctx });
         Ok(())
     }
 }
@@ -166,8 +166,8 @@ impl Engine {
         for src in [Some(full), binned].into_iter().flatten() {
             let layout = ctx.layout(&res, &src, ReadScale::SOURCE)?;
             let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
-            let computed = |site: &ProbeSite| match self.caches.get(&site.stat_key, &ctx.hold).as_deref() {
-                Some(ProbeOutcome::Computed(value)) => Some(value.clone()),
+            let computed = |site: &ProbeSite| match self.caches.probe_outcome(&site.site_key, &site.inst.params, &ctx.hold) {
+                Some(ProbeOutcome::Computed(value)) => Some(value),
                 _ => None,
             };
             if let Some(v) = sites.iter().find_map(computed) {

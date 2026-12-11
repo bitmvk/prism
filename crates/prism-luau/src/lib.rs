@@ -12,7 +12,7 @@ use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
-    BakeCtx, Blob, Ctx, FrameProbe, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx,
+    BakeCtx, Baked, Blob, Ctx, FrameProbe, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx, Recorded,
     ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -310,7 +310,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
     }
     let s = Arc::new(Script {
         name: def.name.clone(),
-        specs: def.params.clone(),
+        specs: Arc::new(def.params.clone()),
         pool: Pool::new(vm),
         luau,
         bake_vm: Mutex::new(None),
@@ -426,19 +426,22 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 cb.set_frame_probe(FrameProbe {
                     needed,
                     compute: Arc::new(move |p, pc: &ProbeCtx| {
-                        s.call_metered(hook, PROBE_STEPS, |a, f| {
+                        let log = values::ReadLog::default();
+                        let value = s.call_metered(hook, PROBE_STEPS, |a, f| {
                             let img = match pc.input.size.w * pc.input.size.h {
                                 0 => Value::Nil,
                                 _ => Value::UserData(a.lua.create_userdata(bake::Image::input(pc.input.clone()))?),
                             };
-                            let args = (a.read_only_params(p)?, a.ctx(&pc.ctx)?, img);
+                            let params = values::recording_reads(a.lua, &s.specs, a.read_only_params(p)?, &log)?;
+                            let args = (params, a.ctx(&pc.ctx)?, img);
                             a.lua.set_app_data(bake::Pixels { working: pc.working });
                             let r = f.call::<mlua::MultiValue>(args);
                             a.lua.remove_app_data::<bake::Pixels>();
                             let r = conv(values::probe_from_lua(&r?));
                             return_images_to_budget(a.lua);
                             r
-                        })
+                        });
+                        Recorded { value, reads: log.reads() }
                     }),
                 });
             }
@@ -526,7 +529,7 @@ fn describe(e: &mlua::Error, heap_limit_bytes: usize) -> String {
 
 struct Script {
     name: String,
-    specs: ParamSchema,
+    specs: Arc<ParamSchema>,
     pool: Pool,
     luau: LuauScript,
     bake_vm: Mutex<Option<Vm>>,
@@ -639,7 +642,13 @@ impl Script {
         }
     }
 
-    fn bake(&self, cx: BakeCtx) -> Result<Vec<(String, Blob)>, String> {
+    fn bake(&self, cx: BakeCtx) -> Baked {
+        let log = values::ReadLog::default();
+        let value = self.bake_reading(cx, &log);
+        Recorded { value, reads: log.reads() }
+    }
+
+    fn bake_reading(&self, cx: BakeCtx, log: &values::ReadLog) -> Result<Vec<(String, Blob)>, String> {
         let mut slot = self.bake_vm.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             *slot = Some(load(&self.luau, &self.specs, self.bake_limits)?);
@@ -654,7 +663,7 @@ impl Script {
         });
         let r = vm.metered(|| {
             let input = lua.create_userdata(bake::Image::input(cx.input))?;
-            let p = params_to_lua(lua, &self.specs, &cx.params)?;
+            let p = values::recording_reads(lua, &self.specs, params_to_lua(lua, &self.specs, &cx.params)?, log)?;
             let ctx = ctx_to_lua(lua, &cx.ctx, &self.host.lens_profiles)?;
             let out = func.call::<Value>((input, p, ctx))?;
             conv(bake::blobs_from_lua(&self.specs, &out))

@@ -41,8 +41,8 @@ end
 --
 -- It matches the Rust hook it replaced on every input: min(r, g, b) ignores NaN channels
 -- (Rust's `f32::min`), and negative, -0 and NaN minimums count as +0, so the patch minimums
--- are exact in any order and ties rank by position alone. It reads no params (tool.toml's
--- `probe_params = []`): only `probe_needed` reads Dehaze.
+-- are exact in any order and ties rank by position alone. It reads no params: only
+-- `probe_needed` reads Dehaze.
 function hooks.probe(p: Params, ctx: Ctx, img: Image?): { number }
 	if not img then
 		return { 1, 1, 1, 1 }

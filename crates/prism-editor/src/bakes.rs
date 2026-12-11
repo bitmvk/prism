@@ -2,10 +2,9 @@ use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
-use prism_core::tool::{BakeMode, Blob, ToolDef};
-use prism_core::util::ContentHash;
+use prism_core::tool::{BakeMode, Blob, ParamReads, Recorded, ToolDef};
 use rune::{El, Tx, Waker, col, el, row, text};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -22,6 +21,7 @@ pub(crate) struct Ask {
 pub(crate) struct Request {
     pub(crate) seq: u64,
     sig: u64,
+    params: Params,
     pub(crate) started_clock: f64,
     pub(crate) expected_secs: Option<f32>,
     token: Arc<AtomicBool>,
@@ -37,7 +37,19 @@ struct Landed {
     id: InstanceId,
     seq: u64,
     open_gen: u64,
-    blobs: Result<Vec<(String, Blob)>, String>,
+    blobs: Result<Recorded<Vec<(String, Blob)>>, String>,
+}
+
+#[derive(Clone)]
+struct BakedFor {
+    reads: ParamReads,
+    values_read: u64,
+}
+
+impl BakedFor {
+    fn holds_for(&self, params: &Params) -> bool {
+        values_read(&self.reads, params) == self.values_read
+    }
 }
 
 pub(crate) struct Bakes {
@@ -46,7 +58,7 @@ pub(crate) struct Bakes {
     next_seq: u64,
     pub(crate) errors: HashMap<InstanceId, Failure>,
     due: HashMap<InstanceId, (f64, u64)>,
-    baked_for: HashMap<(InstanceId, BlobRef), HashSet<u64>>,
+    baked_for: HashMap<(InstanceId, BlobRef), Vec<BakedFor>>,
     open_gen: u64,
     scanned_edit_rev: Option<u64>,
     pub(crate) rev: u64,
@@ -86,9 +98,8 @@ impl Bakes {
         if refs.is_empty() {
             return Freshness::NotBaked;
         }
-        let sig = signature(def, inst);
         let stale = refs.into_iter().any(|r| {
-            (self.baked_for.get(&(inst.id(), r.clone()))).is_some_and(|sigs| !sigs.contains(&sig))
+            (self.baked_for.get(&(inst.id(), r.clone()))).is_some_and(|baked| !baked.iter().any(|b| b.holds_for(&inst.params)))
         });
         if stale {
             Freshness::Stale
@@ -105,11 +116,12 @@ pub(crate) enum Freshness {
     Current,
 }
 
-fn signature(def: &ToolDef, inst: &Instance) -> u64 {
-    let p: BTreeMap<&str, &ParamValue> = (inst.params.iter())
-        .filter(|(k, v)| !matches!(v, ParamValue::Blob(_)) && def.bake_reads(k))
-        .collect();
-    p.content_hash()
+fn values_read(reads: &ParamReads, params: &Params) -> u64 {
+    reads.values_in_where(params, |v| !matches!(v, ParamValue::Blob(_)))
+}
+
+fn signature(inst: &Instance) -> u64 {
+    values_read(&ParamReads::Everything, &inst.params)
 }
 
 fn timing_key(def: &ToolDef) -> String {
@@ -123,7 +135,8 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
     let inst = rec.find_mut(id)?;
     let def = eng.registry().tool(&inst.tool)?;
     write_asked(def, &mut inst.params, ask.params_to_set.iter().cloned());
-    let sig = signature(def, inst);
+    let sig = signature(inst);
+    let params = inst.params.clone();
     cancel(s, id);
     s.bakes.errors.remove(&id);
     s.bakes.due.remove(&id);
@@ -139,6 +152,7 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
         Request {
             seq,
             sig,
+            params,
             started_clock: s.clock,
             expected_secs: s.app_data.model_secs(&ask.timing_key),
             token: token.clone(),
@@ -154,7 +168,7 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
             let blobs = if token.load(Ordering::SeqCst) {
                 Err(prism_ml::MlError::Cancelled.to_string())
             } else if open_gens.load(Ordering::SeqCst) != open_gen {
-                Ok(Vec::new())
+                Ok(Recorded::reading_everything(Vec::new()))
             } else {
                 eng.bake(&rec, id, token).map_err(|e| e.to_string())
             };
@@ -272,8 +286,8 @@ fn land(s: &mut State, b: Landed) {
         return;
     }
     let id = b.id;
-    let blobs = match b.blobs {
-        Ok(blobs) => blobs,
+    let (blobs, baked_for) = match b.blobs {
+        Ok(Recorded { value, reads }) => (value, BakedFor { values_read: values_read(&reads, &req.params), reads }),
         Err(e) => return fail(s, id, &req, e),
     };
     let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
@@ -285,7 +299,7 @@ fn land(s: &mut State, b: Landed) {
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return;
     };
-    let baked_for_current_params = signature(def, inst) == req.sig;
+    let baked_for_current_params = baked_for.holds_for(&inst.params);
     let keys: Vec<String> = blobs.iter().map(|(k, _)| k.clone()).collect();
     let stored = if req.ask.own_undo_step {
         let asked = req.ask.params_to_set.clone();
@@ -308,7 +322,7 @@ fn land(s: &mut State, b: Landed) {
     if let Err(e) = stored {
         return fail(s, id, &req, e.to_string());
     }
-    remember(s, id, &keys, req.sig);
+    remember(s, id, &keys, baked_for);
 }
 
 fn fail(s: &mut State, id: InstanceId, req: &Request, message: String) {
@@ -326,14 +340,14 @@ fn write_asked(def: &ToolDef, params: &mut Params, asked: impl IntoIterator<Item
     }
 }
 
-fn remember(s: &mut State, id: InstanceId, keys: &[String], sig: u64) {
+fn remember(s: &mut State, id: InstanceId, keys: &[String], baked: BakedFor) {
     let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
         return;
     };
     for k in keys {
         if let Some(ParamValue::Blob(Some(r))) = inst.params.at(&prism_core::ParamPath::key(k)) {
             let at = (id, r.clone());
-            s.bakes.baked_for.entry(at).or_default().insert(sig);
+            s.bakes.baked_for.entry(at).or_default().push(baked.clone());
         }
     }
 }
@@ -353,7 +367,7 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
             let def = eng.registry().tool(&inst.tool)?;
             let stale = def.bake_mode() == Some(BakeMode::Auto)
                 && s.bakes.freshness(def, inst) != Freshness::Current;
-            stale.then(|| (inst.id(), signature(def, inst), timing_key(def)))
+            stale.then(|| (inst.id(), signature(inst), timing_key(def)))
         })
         .collect();
     s.bakes.due.retain(|id, _| wanted.iter().any(|w| w.0 == *id));

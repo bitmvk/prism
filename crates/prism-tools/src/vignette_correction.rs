@@ -96,11 +96,11 @@ pub(crate) fn frame_probe() -> FrameProbe {
                 && lens_profile(ctx).is_none())
         })),
         compute: Arc::new(|params: &Params, p: &ProbeCtx| {
-            Ok(if switch(params, "vignetting") {
+            prism_core::tool::Recorded::reading_everything(Ok(if switch(params, "vignetting") {
                 correction(&p.ctx, &p.input)
             } else {
                 ProbeValue::default()
-            })
+            }))
         }),
     }
 }

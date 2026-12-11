@@ -553,8 +553,6 @@ mod tests {
             loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
             luau: None,
             bake: None,
-            bake_params: None,
-            probe_params: None,
             pick: None,
             kind: match range_mask {
                 true => ToolKind::RangeMask { wgsl },

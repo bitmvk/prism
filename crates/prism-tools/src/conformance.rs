@@ -30,7 +30,7 @@ fn ok<T: std::fmt::Debug>(outcome: HookOutcome<T>) -> T {
 }
 
 fn probed_by_luau(probe: &FrameProbe, p: &Params, pc: &ProbeCtx) -> ProbeValue {
-    probe.compute(p, pc).unwrap_or_else(|e| panic!("the Luau probe failed instead of computing a value: {e}"))
+    probe.compute(p, pc).value.unwrap_or_else(|e| panic!("the Luau probe failed instead of computing a value: {e}"))
 }
 
 fn luau_on_change(def: &ToolDef) -> impl Fn(&mut Params, &Ctx, &ParamPath) + '_ {
@@ -940,7 +940,7 @@ fn vignette_probe() {
         let (w, h) = [(128, 85), (85, 128), (16, 16), (15, 40), (128, 128), (60, 17)][rng.below(6)];
         let k = [[0.0; 3], [-0.3, 0.05, 0.0], [-0.6, 0.2, -0.05], [0.1, 0.0, 0.0]][rng.below(4)];
         let pc = ProbeCtx { input: vignetted(&mut rng, w, h, k), working: Default::default(), ctx: c.clone() };
-        let (lua, want) = (probed_by_luau(&probe, &p, &pc), rust_probe.compute(&p, &pc).unwrap());
+        let (lua, want) = (probed_by_luau(&probe, &p, &pc), rust_probe.compute(&p, &pc).value.unwrap());
         let estimated = needed && want.data.is_empty();
         estimates += usize::from(estimated);
         if estimated && !bit_identical(&lua, &want) {
@@ -1128,7 +1128,7 @@ fn ai_mask_hooks() {
                     params: p.clone(),
                     cancel: Default::default(),
                 };
-                let (a, b) = (pollster::block_on(bake(cx())), pollster::block_on(crate::ai_mask::bake(cx(), Some(models.clone()))));
+                let (a, b) = (pollster::block_on(bake(cx())).value, pollster::block_on(crate::ai_mask::bake(cx(), Some(models.clone()))));
                 match (&a, &b) {
                     (Ok(a), Ok(b)) => assert!(bit_identical(a, b), "{refine:?} {model:?} {quality} {}", matting.len()),
                     (Err(_), Err(_)) => assert_ne!(model, "subject", "{a:?} vs {b:?}"),
@@ -1307,8 +1307,8 @@ fn timings() {
     };
     show(
         "vignette probe (estimate), 128×85",
-        per_call(20, || drop(std::hint::black_box(rust_fp.compute(&p, &pc).unwrap()))),
-        per_call(20, || drop(std::hint::black_box(fp.compute(&p, &pc).unwrap()))),
+        per_call(20, || drop(std::hint::black_box(rust_fp.compute(&p, &pc).value.unwrap()))),
+        per_call(20, || drop(std::hint::black_box(fp.compute(&p, &pc).value.unwrap()))),
     );
 
     let status = |p: &Params, c: &Ctx, probe: Option<&ProbeValue>| ok(vignette.callbacks.status(p, c, probe));
@@ -1334,7 +1334,7 @@ fn timings() {
         show(
             &format!("presence probe, {w}×{h}"),
             per_call(20, || { std::hint::black_box(rust::presence_airlight_probe(&pc)); }),
-            per_call(20, || drop(std::hint::black_box(fp.compute(&p, &pc).unwrap()))),
+            per_call(20, || drop(std::hint::black_box(fp.compute(&p, &pc).value.unwrap()))),
         );
     }
 
@@ -1373,8 +1373,6 @@ fn bitmap_mask_package_equals_the_former_core_definition_so_saved_masks_load() {
         loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
         luau: None,
         bake: None,
-        bake_params: None,
-        probe_params: None,
         pick: None,
         kind: ToolKind::Pixel {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\

@@ -57,29 +57,35 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
     def.callbacks.set_bake(Arc::new(move |cx: BakeCtx| {
         let f = f.clone();
         Box::pin(async move {
-            let a = cx.params.at_as::<f32>(param_path!("amount")).unwrap_or(0.0);
-            while f.hold.load(Ordering::SeqCst) && !cx.cancel.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            if cx.cancel.load(Ordering::SeqCst) {
-                return Err("cancelled".to_string());
-            }
-            f.finished_amounts.lock().unwrap().push(a);
-            if a >= AMOUNT_THAT_FAILS_THE_BAKE {
-                return Err(format!("amount {a} is too much"));
-            }
-            let blob = Blob {
-                width: 1,
-                height: 1,
-                channels: 1,
-                data: BlobData::F32(vec![a]),
-            };
-            let key = if a == AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS { KEY_THE_TOOL_LACKS } else { "mask" };
-            Ok(vec![(key.to_string(), blob)])
+            let reads = prism_core::tool::ParamReads::of_paths([param_path!("amount").clone()]);
+            let blobs = bake_amount(&f, &cx);
+            prism_core::tool::Recorded { value: blobs, reads }
         })
     }));
     def.check_hooks().unwrap();
     (def, fx)
+}
+
+fn bake_amount(f: &Fixture, cx: &BakeCtx) -> Result<Vec<(String, Blob)>, String> {
+    let a = cx.params.at_as::<f32>(param_path!("amount")).unwrap_or(0.0);
+    while f.hold.load(Ordering::SeqCst) && !cx.cancel.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if cx.cancel.load(Ordering::SeqCst) {
+        return Err("cancelled".to_string());
+    }
+    f.finished_amounts.lock().unwrap().push(a);
+    if a >= AMOUNT_THAT_FAILS_THE_BAKE {
+        return Err(format!("amount {a} is too much"));
+    }
+    let blob = Blob {
+        width: 1,
+        height: 1,
+        channels: 1,
+        data: BlobData::F32(vec![a]),
+    };
+    let key = if a == AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS { KEY_THE_TOOL_LACKS } else { "mask" };
+    Ok(vec![(key.to_string(), blob)])
 }
 
 const AUTO: &str = "test.bake_auto";
@@ -340,14 +346,12 @@ fn a_manual_tool_bakes_on_its_button() {
 }
 
 #[test]
-fn only_listed_bake_params_make_a_bake_stale() {
+fn only_params_the_bake_read_make_it_stale() {
     let set = |rt: &mut Rt, id: InstanceId, key: &str, v: f32| {
         rt.state.edit(Quality::Final, |rec| rec.find_mut(id).unwrap().params.set(key, v));
     };
-    let (mut auto, fx) = rust_tool(AUTO, None);
-    auto.bake_params = Some(vec![param_path!("amount").clone()]);
-    let (mut manual, _) = rust_tool(MANUAL, Some(BakeMode::Manual));
-    manual.bake_params = Some(vec![param_path!("amount").clone()]);
+    let (auto, fx) = rust_tool(AUTO, None);
+    let (manual, _) = rust_tool(MANUAL, Some(BakeMode::Manual));
     let mut rt = with_tools(vec![auto, manual]);
     let id = add(&mut rt, AUTO);
     bakes_land(&mut rt);
@@ -461,7 +465,6 @@ fn set_models(rt: &Rt, runner: Arc<dyn MaskRunner>) {
 fn the_luau_example_bakes_as_an_auto_tool_and_not_again_for_params_it_does_not_read() {
     let def = vignette(false);
     assert_eq!(def.bake_mode(), Some(BakeMode::Auto));
-    assert_eq!(def.bake_params, Some(Vec::new()));
     let mut rt = with_tools(vec![def]);
     set_models(&rt, Arc::new(Threshold));
     let id = add(&mut rt, VIGNETTE);

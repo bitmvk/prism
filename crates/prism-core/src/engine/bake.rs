@@ -2,7 +2,7 @@ use super::*;
 
 impl Engine {
     pub fn rebake(&self, rec: &mut EditRecord, inst: InstanceId) -> Result<()> {
-        let blobs = self.bake(rec, inst, Arc::default())?;
+        let blobs = self.bake(rec, inst, Arc::default())?.value;
         let def = self.resolve(rec).def(rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?)?.clone();
         rec.set_baked(&def, inst, Vec::new(), blobs)?;
         Ok(())
@@ -13,7 +13,7 @@ impl Engine {
         rec: &EditRecord,
         inst: InstanceId,
         cancel: Arc<AtomicBool>,
-    ) -> Result<Vec<(String, Blob)>> {
+    ) -> Result<Recorded<Vec<(String, Blob)>>> {
         let res = self.resolve(rec);
         let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = res.def(target)?;
@@ -65,17 +65,17 @@ impl Engine {
             size: stopped.size,
             data: stopped.data,
         };
-        pollster::block_on(bake(BakeCtx {
+        let baked = pollster::block_on(bake(BakeCtx {
             input,
             working: rec.working,
             ctx,
             params: target.params.clone(),
             cancel,
-        }))
-        .map_err(|why| EngineError::Tool {
-            tool: def.id.clone(),
-            failure: ToolFailure::Bake(why),
-        })
+        }));
+        match baked.value {
+            Ok(blobs) => Ok(Recorded { value: blobs, reads: baked.reads }),
+            Err(why) => Err(EngineError::Tool { tool: def.id.clone(), failure: ToolFailure::Bake(why) }),
+        }
     }
 
     pub fn freeze_mask(&self, rec: &mut EditRecord, stack: InstanceId) -> Result<()> {
