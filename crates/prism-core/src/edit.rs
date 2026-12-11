@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 mod blobs;
 mod format;
 mod walk;
-pub use blobs::Blobs;
+pub use blobs::{BlobContent, Blobs};
 pub use format::{FIRST_FORMAT_VERSION, FORMAT_VERSION, RecordError, SavedRecord};
 pub use walk::{
     Node, Role, Slot, index_holding, index_holding_mask, index_of_entry, level_holding_mut, retain_entries,

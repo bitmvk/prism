@@ -356,6 +356,7 @@ pub struct Resources {
     atlas_rows: Vec<Lazy<AtlasRowFn>>,
     luts: Vec<Lazy<LutFn>>,
     pub(crate) data: Vec<f32>,
+    data_content: std::sync::OnceLock<Option<u64>>,
 }
 
 pub const ATLAS_WIDTH: usize = 4096;
@@ -415,12 +416,14 @@ impl Resources {
     }
 
     pub(crate) fn data_content(&self) -> Option<u64> {
-        (!self.data.is_empty()).then(|| bytemuck::cast_slice::<f32, u8>(&self.data).content_hash())
+        *self
+            .data_content
+            .get_or_init(|| (!self.data.is_empty()).then(|| bytemuck::cast_slice::<f32, u8>(&self.data).content_hash()))
     }
 }
 
 pub trait BlobLookup {
-    fn lut(&self, r: &crate::params::BlobRef) -> Option<LutFn>;
+    fn lut(&self, r: &crate::params::BlobRef) -> Option<(crate::edit::BlobContent, LutFn)>;
 }
 
 pub struct SerializeCtx<'a> {
@@ -609,10 +612,10 @@ fn write_value(
         }
         (K::Lut3d, V::Blob(r)) => {
             const NO_SLOT: u32 = 0;
-            let lut = r.as_ref().and_then(|r| Some((r, cx.blobs.lut(r)?)));
+            let lut = r.as_ref().and_then(|r| cx.blobs.lut(r));
             match lut {
-                Some((r, l)) => {
-                    let slot = cx.res.push_lut(("lut", r, LUT_SIZE), l);
+                Some((content, l)) => {
+                    let slot = cx.res.push_lut(("lut", content, LUT_SIZE), l);
                     put_u32s(buf, off, &[slot, LUT_SIZE as u32, true as u32]);
                 }
                 None => put_u32s(buf, off, &[NO_SLOT, LUT_SIZE as u32, false as u32]),

@@ -1,7 +1,7 @@
 use crate::exec::{CachedFrame, LayerRaster, RangeInput};
 use crate::gpu::{Img, LutVolume, ScratchPool};
 use crate::io::SourceImage;
-use crate::params::BlobRef;
+use crate::edit::BlobContent;
 use crate::plan::{Layout, Uniforms};
 use crate::resolve::Resolved;
 use crate::tool::{CpuImage, ProbeValue};
@@ -368,7 +368,7 @@ impl OfSource for Arc<str> {
     }
 }
 
-impl OfSource for BlobRef {
+impl OfSource for BlobContent {
     fn of_source(&self, _: &str) -> bool {
         false
     }
@@ -471,7 +471,7 @@ pub(crate) struct Caches {
     layouts: Mutex<Lru<Key<LayoutKey>, Layout>>,
     uniforms: Mutex<Lru<Key<UniformsKey>, Uniforms>>,
     uploads: Mutex<Lru<Key<UploadKey>, Img>>,
-    blob_textures: Mutex<Lru<BlobRef, Img>>,
+    blob_textures: Mutex<Lru<BlobContent, Img>>,
     proxies: Mutex<Lru<ProxySlot, ProxyEntry>>,
     analysis_bases: Mutex<Lru<Arc<str>, AnalysisBase>>,
     binned_sources: Mutex<Lru<Arc<str>, SourceImage>>,
@@ -619,7 +619,7 @@ impl Caches {
         self.scratch.lock_ok().kept_elsewhere(img);
     }
 
-    pub(crate) fn blob_texture(&self, blob: &BlobRef, hold: &Hold, build: impl FnOnce() -> Option<Img>) -> Option<Arc<Img>> {
+    pub(crate) fn blob_texture(&self, blob: &BlobContent, hold: &Hold, build: impl FnOnce() -> Option<Img>) -> Option<Arc<Img>> {
         if let Some(hit) = self.blob_textures.lock_ok().get(blob) {
             return Some(hold.keep(hit));
         }

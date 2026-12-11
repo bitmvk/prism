@@ -3,18 +3,42 @@ use crate::tool::Blob;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
+pub struct BlobContent(BlobRef);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Stored {
+    blob: Arc<Blob>,
+    content: BlobContent,
+}
+
+impl Stored {
+    fn of(blob: Blob) -> Self {
+        let content = BlobContent(blob.content_ref());
+        Self {
+            blob: Arc::new(blob),
+            content,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Blobs(BTreeMap<BlobRef, Arc<Blob>>);
+pub struct Blobs(BTreeMap<BlobRef, Stored>);
 
 impl Blobs {
     pub(crate) fn from_saved(blobs: BTreeMap<BlobRef, Blob>) -> Self {
-        Self(blobs.into_iter().map(|(r, b)| (r, Arc::new(b))).collect())
+        Self(blobs.into_iter().map(|(r, b)| (r, Stored::of(b))).collect())
     }
 
     pub(crate) fn put(&mut self, blob: Blob) -> BlobRef {
-        let r = blob.content_ref();
-        self.0.insert(r.clone(), Arc::new(blob));
+        let stored = Stored::of(blob);
+        let r = stored.content.0.clone();
+        self.0.insert(r.clone(), stored);
         r
+    }
+
+    pub(crate) fn content_of(&self, r: &BlobRef) -> Option<&BlobContent> {
+        self.0.get(r).map(|s| &s.content)
     }
 
     pub(crate) fn merge(&mut self, other: &Blobs) {
@@ -26,11 +50,11 @@ impl Blobs {
     }
 
     pub fn get(&self, r: &BlobRef) -> Option<&Blob> {
-        self.0.get(r).map(|b| &**b)
+        self.0.get(r).map(|s| &*s.blob)
     }
 
-    pub(crate) fn shared(&self, r: &BlobRef) -> Option<Arc<Blob>> {
-        self.0.get(r).cloned()
+    pub(crate) fn shared(&self, r: &BlobRef) -> Option<(BlobContent, Arc<Blob>)> {
+        self.0.get(r).map(|s| (s.content.clone(), s.blob.clone()))
     }
 
     pub fn contains(&self, r: &BlobRef) -> bool {
@@ -46,11 +70,38 @@ impl Blobs {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&BlobRef, &Blob)> {
-        self.0.iter().map(|(r, b)| (r, &**b))
+        self.0.iter().map(|(r, s)| (r, &*s.blob))
     }
 
     #[cfg(test)]
     pub(crate) fn shares_pixels_with(&self, other: &Blobs, r: &BlobRef) -> bool {
-        matches!((self.0.get(r), other.0.get(r)), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+        matches!((self.0.get(r), other.0.get(r)), (Some(a), Some(b)) if Arc::ptr_eq(&a.blob, &b.blob))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tool::BlobData;
+
+    fn one_value(v: f32) -> Blob {
+        Blob {
+            width: 1,
+            height: 1,
+            channels: 1,
+            data: BlobData::F32(vec![v]),
+        }
+    }
+
+    #[test]
+    fn blobs_saved_under_one_name_are_keyed_by_what_they_hold() {
+        let name = BlobRef("named-by-hand".into());
+        let saved = |v| Blobs::from_saved(BTreeMap::from([(name.clone(), one_value(v))]));
+        let (a, b, again) = (saved(0.25), saved(0.75), saved(0.25));
+        assert_ne!(a.content_of(&name), b.content_of(&name));
+        assert_eq!(a.content_of(&name), again.content_of(&name));
+        let mut put = Blobs::default();
+        let r = put.put(one_value(0.25));
+        assert_eq!(put.content_of(&r), a.content_of(&name), "a blob put by content has the same key as one loaded by name");
     }
 }

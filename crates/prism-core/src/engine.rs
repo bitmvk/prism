@@ -966,8 +966,11 @@ impl Engine {
         let Some(r) = r else {
             return self.zero_tex.clone();
         };
+        let Some(content) = rec.blobs().content_of(r) else {
+            return self.zero_tex.clone();
+        };
         self.caches
-            .blob_texture(r, hold, || self.upload_blob(rec, r))
+            .blob_texture(content, hold, || self.upload_blob(rec, r))
             .map_or_else(|| self.zero_tex.clone(), |img| (*img).clone())
     }
 

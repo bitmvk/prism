@@ -1,4 +1,4 @@
-use crate::edit::{EditRecord, Instance, InstanceId, Node, StackEntry, walk_entries};
+use crate::edit::{BlobContent, EditRecord, Instance, InstanceId, Node, StackEntry, walk_entries};
 use crate::engine::Result;
 use crate::exec::{Frame, sees_captured_frame, source_frame};
 use crate::geom::Size;
@@ -261,13 +261,13 @@ impl Uniforms {
 struct Lookup<'a>(&'a EditRecord);
 
 impl BlobLookup for Lookup<'_> {
-    fn lut(&self, r: &BlobRef) -> Option<LutFn> {
-        let b = self.0.blobs().shared(r)?;
+    fn lut(&self, r: &BlobRef) -> Option<(BlobContent, LutFn)> {
+        let (content, b) = self.0.blobs().shared(r)?;
         let n = b.width as usize;
         if b.channels < 3 || b.height as usize != n * n {
             return None;
         }
-        Some(Arc::new(move || resample_lut(&b, n)))
+        Some((content, Arc::new(move || resample_lut(&b, n))))
     }
 }
 
