@@ -1348,7 +1348,7 @@ fn leave_editor(s: &mut State) {
     if let (Some(id), Some(rec), Some(key), false) =
         (s.lib.editing, &s.rec, &s.open_key, s.open_in_flight)
     {
-        let edited = !rec.stack.is_empty();
+        let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
         if s.has_preview
             && s.base_crop_view.is_none()
@@ -1462,7 +1462,7 @@ pub(crate) fn opened(s: &mut State) {
     s.lib.queued_rev = s.edit_rev;
     s.lib.seen_rev = (s.edit_rev, s.clock);
     if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, &s.rec, &s.open_key) {
-        let edited = !rec.stack.is_empty();
+        let edited = !rec.stack().is_empty();
         if s.lib.library.note_opened(id, key, edited) && edited {
             s.show_toast("This photo was changed by another app", ToastKind::Info);
         }
@@ -1638,7 +1638,7 @@ fn copy_edits(s: &mut State) {
                     ToastKind::Info,
                 );
             }
-            None if rec.is_some_and(|r| !r.stack.is_empty()) => s.show_toast(
+            None if rec.is_some_and(|r| !r.stack().is_empty()) => s.show_toast(
                 format!("The edits of {name} need their own photo and can't be pasted"),
                 ToastKind::Info,
             ),

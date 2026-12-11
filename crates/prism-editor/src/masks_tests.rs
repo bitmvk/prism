@@ -225,7 +225,8 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
         crate::add_tool(s, &ToolId::new("builtin.geometry"));
         let id = s.selected.unwrap();
         s.edit(Quality::Final, |rec| {
-            eng.set_param(
+            crate::choose_in_record(
+                &eng,
                 rec,
                 id,
                 param_path!("crop.straighten"),
@@ -241,12 +242,12 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
 pub(crate) fn raise_geometry(rt: &mut Rt) {
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
-            let at = rec.stack.iter().position(|e| {
+            let at = rec.stack().iter().position(|e| {
                 matches!(e, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry")
             });
             if let Some(at) = at {
-                let e = rec.stack.remove(at);
-                rec.stack.push(e);
+                let e = rec.remove(Place::Stack, at).unwrap();
+                rec.push(Place::Stack, e);
             }
         });
     });
@@ -284,7 +285,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     }
     element_rect(&rt, "mask-new");
     assert_eq!(steps(&rt.state), 0);
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
 
     tap(&mut rt, "mask-new");
     assert_eq!(picker(&rt.state), Some(Picker::Create));
@@ -402,7 +403,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
         element_rect(&rt, "mask-overlay");
     }
     let rec = rt.state.rec.as_ref().unwrap();
-    let first = rec.stack.first().unwrap();
+    let first = rec.stack().first().unwrap();
     assert!(
         matches!(first, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"),
         "each mask went on top of the geometry"
@@ -669,7 +670,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     let st = strokes(&rt.state);
     assert!(st.len() == 2 && st[1].erase, "a tap paints one erasing dab");
 
-    let before = rt.state.rec.as_ref().unwrap().stack.clone();
+    let before = rt.state.rec.as_ref().unwrap().stack().to_vec();
     let before_steps = steps(&rt.state);
     rt.touch(1, TouchPhase::Started, a.0, a.1, 0.0);
     rt.frame(1.0 / 60.0);
@@ -686,7 +687,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     rt.touch(1, TouchPhase::Ended, a.0 - 30.0, a.1, 0.12);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert_eq!(rt.state.rec.as_ref().unwrap().stack, before);
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack(), before);
     assert_eq!(steps(&rt.state), before_steps);
     assert!(rt.state.zoom.is_zoomed(), "the two fingers zoomed");
 
@@ -857,7 +858,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     assert_eq!(
         rt.state.rec.as_ref().unwrap().find_mask_stack(mask)
             .unwrap()
-            .entries
+            .entries()
             .len(),
         1
     );
@@ -947,8 +948,8 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     let entries = |rt: &Rt| {
         rt.state.rec.as_ref().unwrap().find_mask_stack(mask)
             .unwrap()
-            .entries
-            .clone()
+            .entries()
+            .to_vec()
     };
     assert_eq!(crate::place(&rt.state), Place::Mask(mask));
 
@@ -960,7 +961,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 1.0, Quality::Final));
     settled(&mut rt);
     assert_eq!(entries(&rt).len(), 1);
-    assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack().len(), 1);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
     assert!(!has(&rt, "mask-chip-text"), "no \"Mask 1 ▸ Tone\" label over the panel: the rail's selected mask and the header say where edits land");
@@ -1281,7 +1282,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
         let rec = rt.state.rec.as_ref().unwrap();
         rec.find_mask_stack(mask)
             .unwrap()
-            .entries
+            .entries()
             .iter()
             .map(|e| e.id())
             .collect()
@@ -1319,7 +1320,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
         .rec
         .as_ref()
         .unwrap()
-        .stack
+        .stack()
         .iter()
         .map(|e| e.id())
         .collect::<Vec<_>>();
@@ -1333,7 +1334,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
         .rec
         .as_ref()
         .unwrap()
-        .stack
+        .stack()
         .iter()
         .map(|e| e.id())
         .collect();
@@ -1357,7 +1358,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     tap(&mut rt, &format!("remove-{}", a.number()));
     assert_eq!(inner(&rt), [b]);
     tap(&mut rt, &format!("remove-{}", mask.number()));
-    assert_eq!(rt.state.rec.as_ref().unwrap().stack.len(), 1);
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack().len(), 1);
 }
 
 #[test]
@@ -1469,15 +1470,14 @@ fn radial(eng: &Engine, rec: &mut EditRecord, center: [f32; 2], r: f32) -> MaskL
 }
 
 fn mask_of_layer(rec: &mut EditRecord, l: MaskLayer, entries: Vec<StackEntry>) -> MaskStack {
-    let mut m = rec.mask_stack(
+    rec.mask_stack(
         "Mask",
         Mask {
             layers: vec![l],
             ..Mask::default()
         },
-    );
-    m.entries = entries;
-    m
+    )
+    .with_entries(entries)
 }
 
 fn masked_luma(
@@ -1532,7 +1532,7 @@ fn nested_masks_weight_a_histogram_by_their_product() {
     let inner = mask_of_layer(&mut rec, b, vec![StackEntry::Tool(curve.clone())]);
     let outer = mask_of_layer(&mut rec, a, vec![StackEntry::Masked(inner.clone())]);
     let (outer_id, inner_id) = (outer.id(), inner.id());
-    rec.stack = vec![StackEntry::Masked(outer)];
+    rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(outer)]));
     let (hist, both, whole) = masked_luma(&eng, &rec, &curve, &rec, &[outer_id, inner_id]);
     assert!(distance(&hist, &both) < 1e-3, "the product of both masks");
     let (_, only_inner, _) = masked_luma(&eng, &rec, &curve, &rec, &[inner_id]);
@@ -1564,7 +1564,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
         .clone();
     let geometry = rec.instance(&def);
     let gid = geometry.id();
-    rec.stack = vec![StackEntry::Masked(m), StackEntry::Tool(geometry)];
+    rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(m), StackEntry::Tool(geometry)]));
     eng.set_param(
         &mut rec,
         gid,
@@ -1595,7 +1595,7 @@ fn a_disabled_mask_still_weights_its_histogram() {
     let mut m = mask_of_layer(&mut rec, l, vec![StackEntry::Tool(curve.clone())]);
     m.enabled = false;
     let mask = m.id();
-    rec.stack = vec![StackEntry::Masked(m)];
+    rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(m)]));
     let (hist, masked, whole) = masked_luma(&eng, &rec, &curve, &rec, &[mask]);
     assert!(distance(&hist, &masked) < 1e-3);
     assert!(distance(&hist, &whole) > 1.0);
@@ -1613,7 +1613,7 @@ fn another_photo_leaves_mask_mode() {
     assert!(rt.state.masks.view.is_none());
     assert!(rt.state.masks.pins.is_empty());
     assert_eq!(steps(&rt.state), 0, "a history of its own");
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
     add(&mut rt, "builtin.mask.radial");
     let out = OverlayOut {
         key: old,
@@ -1635,7 +1635,8 @@ fn exports_include_the_mask() {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         s.edit(Quality::Final, |rec| {
-            eng.set_param(
+            crate::choose_in_record(
+                &eng,
                 rec,
                 id,
                 param_path!("tone.exposure"),
@@ -1885,11 +1886,13 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
         add_layer_of(rt, "builtin.mask.linear");
         rt.update(|s, _| {
             let id = s.masks.open_mask().unwrap();
-            let m = s.rec.as_mut().unwrap().find_mask_stack_mut(id).unwrap();
-            m.mask.layers[0].source.enabled = false;
-            for (l, c) in m.mask.layers.iter_mut().zip(combines) {
-                l.combine = c;
-            }
+            crate::app_tests::edit_behind_the_apps_back(s.rec.as_mut().unwrap(), |rec| {
+                let m = rec.find_mask_stack_mut(id).unwrap();
+                m.mask.layers[0].source.enabled = false;
+                for (l, c) in m.mask.layers.iter_mut().zip(combines) {
+                    l.combine = c;
+                }
+            });
         });
         settled(rt);
         layer_ids(&rt.state)
@@ -1933,9 +1936,11 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     let ids = layer_ids(&rt.state);
     rt.update(|s, _| {
         let id = s.masks.open_mask().unwrap();
-        let m = s.rec.as_mut().unwrap().find_mask_stack_mut(id).unwrap();
-        m.mask.layers[0].combine = Combine::Subtract;
-        m.mask.layers[1].combine = Combine::Add;
+        crate::app_tests::edit_behind_the_apps_back(s.rec.as_mut().unwrap(), |rec| {
+            let m = rec.find_mask_stack_mut(id).unwrap();
+            m.mask.layers[0].combine = Combine::Subtract;
+            m.mask.layers[1].combine = Combine::Add;
+        });
     });
     rt.update(|s, _| delete_layer(s, ids[1]));
     rt.frame(1.0 / 60.0);
@@ -2841,10 +2846,9 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
-            let m = prism_core::edit::index_of_entry(&rec.stack, mask).unwrap();
-            let e = rec.stack.remove(m);
-            let t = prism_core::edit::index_of_entry(&rec.stack, above).unwrap();
-            rec.stack.insert(t, e);
+            let e = rec.take(mask).unwrap();
+            let t = prism_core::edit::index_of_entry(rec.stack(), above).unwrap();
+            rec.insert(Place::Stack, t, e);
         });
     });
     settled(&mut rt);

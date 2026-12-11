@@ -8,8 +8,8 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     let t = tok::theme(true);
     let place = place(s);
     let mut c = col().key("desk-stack-list").w_full().gap(1.0);
-    let top_first: Vec<&StackEntry> = place.entries(rec).iter().rev().collect();
-    let raw = rec.raw.as_ref().filter(|_| place == Place::Stack);
+    let top_first: Vec<&StackEntry> = rec.entries_at(place).iter().rev().collect();
+    let raw = rec.raw().filter(|_| place == Place::Stack);
     if top_first.is_empty() && raw.is_none() {
         return c.child(
             text("No tools yet. Add one from the panel on the right.")
@@ -25,7 +25,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
         if let StackEntry::Masked(m) = e
             && place == Place::Stack
         {
-            for sub in m.entries.iter().rev() {
+            for sub in m.entries().iter().rev() {
                 c = c.child(entry_row(s, eng, rec, sub, Place::Mask(m.id()), 1));
             }
         }
@@ -176,7 +176,7 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
     if !s.sides.shown(Side::Left) {
         return None;
     }
-    let depth = if rec.stack.iter().any(|e| e.id() == id) {
+    let depth = if rec.stack().iter().any(|e| e.id() == id) {
         0.0
     } else {
         DEPTH_INDENT
@@ -219,7 +219,7 @@ pub(crate) enum Move {
 }
 
 pub(crate) fn move_target(s: &State, place: Place, id: InstanceId, to: Move) -> Option<usize> {
-    let entries = place.entries(s.rec.as_ref()?);
+    let entries = s.rec.as_ref()?.entries_at(place);
     let at = index_of_entry(entries, id)?;
     match to {
         Move::Up => (at + 1 < entries.len()).then_some(at + 1),

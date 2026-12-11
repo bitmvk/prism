@@ -89,24 +89,24 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         let size = [img.size.w as f32, img.size.h as f32];
         check_warp(&name, &w, size, ext != "DNG");
         let rec = add_photo(&eng, img.clone());
-        let demosaic = rec.raw.as_ref().unwrap().demosaic.clone();
+        let demosaic = rec.raw().unwrap().demosaic.clone();
         let with = |distortion: bool, ca: bool| {
             let mut r = rec.clone();
             let mut inst = r.instance(&def);
             inst.params.set("vignetting", false);
             inst.params.set("distortion", distortion);
             inst.params.set("chromatic_aberration", ca);
-            r.raw = Some(RawBlock {
+            r.edit(eng.registry(), |r| r.set_raw(Some(RawBlock {
                 demosaic: demosaic.clone(),
                 tools: vec![inst],
-            });
+            })));
             r
         };
         let applied = |r: &prism_core::EditRecord| {
             let mut r = r.clone();
             let first = r.instance(&geometry);
             let id = first.id();
-            r.stack.push(StackEntry::Tool(first));
+            r.edit(eng.registry(), |r| r.push(prism_core::Place::Stack, StackEntry::Tool(first)));
             eng.tool_ctx(&r, id).unwrap().lens_warp.is_some()
         };
         assert!(applied(&with(true, true)), "{name}: switches on, no warp");
@@ -334,7 +334,7 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
             inst.params.set("vignetting", false);
             inst.params.set("distortion", on);
             inst.params.set("chromatic_aberration", on);
-            r.raw.as_mut().unwrap().tools.push(inst);
+            r.edit(eng.registry(), |r| r.raw_mut().unwrap().tools.push(inst));
             let scale = 2400.0 / img.size.long_edge() as f32;
             let (px, _) = eng.render(&r, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded).unwrap();
             Rgb {

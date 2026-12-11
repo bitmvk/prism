@@ -162,7 +162,7 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
         let (tone, presence) = (t.id(), p.id());
         let all = everything(&eng, &mut rec);
         let ms = masked(&mut rec, "all", vec![all], vec![StackEntry::Tool(t), StackEntry::Tool(p)]);
-        rec.stack.push(StackEntry::Masked(ms));
+        rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
         apply(&eng, &mut rec, tone, presence, edits);
         assert_reference(case, edits, &render(&eng, &rec), "in a mask");
     }
@@ -178,7 +178,7 @@ fn tone_then_presence_in_a_mask_matches_the_old_basic() {
     let (tone, presence) = (t.id(), p.id());
     let all = everything(&eng, &mut rec);
     let ms = masked(&mut rec, "all", vec![all], vec![StackEntry::Tool(t), StackEntry::Tool(p)]);
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     apply(&eng, &mut rec, tone, presence, strong);
     let d = max_diff(&render(&eng, &main), &render(&eng, &rec));
     assert!(d < 1e-5, "masked Tone + Dehaze differs from the stack's by {d}");
@@ -196,7 +196,7 @@ fn presence_under_a_hidden_tone_matches_the_old_basic() {
         let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
         set(&eng, &mut rec, tone, "tone.exposure", 1.5);
-        rec.find_mut(tone).unwrap().enabled = false;
+        rec.edit(eng.registry(), |rec| rec.find_mut(tone).unwrap().enabled = false);
         assert_reference(case, edits, &render(&eng, &rec), "under a hidden Tone");
     }
 }
@@ -249,15 +249,15 @@ fn presence_is_added_right_after_tone() {
     for tool in ["builtin.tone", "builtin.tone_curve"] {
         let i = inst(&eng, &mut rec, tool, |_| {});
         let at = eng.insert_index(&rec, &i.tool);
-        rec.stack.insert(at, prism_core::edit::StackEntry::Tool(i));
+        rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, at, prism_core::edit::StackEntry::Tool(i)));
     }
     for tool in ["builtin.presence", "builtin.white_balance"] {
         let i = inst(&eng, &mut rec, tool, |_| {});
         let at = eng.insert_index(&rec, &i.tool);
-        rec.stack.insert(at, prism_core::edit::StackEntry::Tool(i));
+        rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, at, prism_core::edit::StackEntry::Tool(i)));
     }
     let order: Vec<String> = rec
-        .stack
+        .stack()
         .iter()
         .map(|e| match e {
             prism_core::edit::StackEntry::Tool(i) => i.tool.0.clone(),

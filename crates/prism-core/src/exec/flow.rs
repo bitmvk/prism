@@ -15,7 +15,7 @@ impl<'a> Exec<'a> {
     }
 
     fn flow_with(&mut self, reqs: Reqs) -> Result<Flow> {
-        let entries = &self.rec().stack;
+        let entries = self.rec().stack();
         let base_key = self.base_key(&reqs);
         let mut entry_keys = Vec::with_capacity(entries.len());
         let mut k = base_key.clone();

@@ -235,7 +235,7 @@ fn tone_presence_stages_match_their_known_math() {
             .unwrap()
             .0;
         let mut untouched = flat.clone();
-        untouched.stack.clear();
+        untouched.edit(eng.registry(), |untouched| untouched.set_stack(Vec::new()));
         let plain = eng
             .render(&untouched, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
             .unwrap()

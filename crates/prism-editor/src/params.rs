@@ -155,7 +155,7 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
             return report_refused_choice(s, def, &refused);
         }
         s.promote_pending(id);
-        s.edit(quality, |rec| place.insert(rec, pending));
+        s.edit(quality, |rec| assert!(rec.push(place, StackEntry::Tool(pending)), "a pending tool's place is in the record"));
         return;
     }
     s.live_edit = (quality == Quality::Interactive).then_some(id);
@@ -222,7 +222,7 @@ pub(crate) fn apply_choices(
 
 pub(crate) fn choose_in_record(
     eng: &Engine,
-    rec: &mut EditRecord,
+    rec: &mut RecordEdit<'_>,
     id: InstanceId,
     path: &ParamPath,
     value: ParamValue,
@@ -278,9 +278,9 @@ pub(crate) fn current_bool(s: &State, id: InstanceId, path: &ParamPath) -> bool 
         .unwrap_or(false)
 }
 
-pub(crate) fn follow_a_changed_context(eng: &Engine, rec: &mut EditRecord) {
+pub(crate) fn follow_a_changed_context(eng: &Engine, rec: &mut RecordEdit<'_>) {
     let mut ids = Vec::new();
-    walk_entries(&rec.stack, |n, _| {
+    walk_entries(rec.stack(), |n, _| {
         if let Node::Instance(i, Role::Tool) = n
             && i.enabled
             && eng.registry().tool(&i.tool).is_some_and(|def| def.callbacks.defines(Hook::OnCtxChange))

@@ -35,11 +35,11 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
     let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!((s2.dispatches, s2.cache_hits), (0, s1.tiles));
 
-    rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
+    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params.set("amount", -40.0f32));
     let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert!(s3.dispatches > 0, "changed tool must recompute: {s3:?}");
 
-    rec.find_mut(last).unwrap().params.set("amount", -30.0f32);
+    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params.set("amount", -30.0f32));
     let (back, s4) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(
         s4.dispatches, 0,

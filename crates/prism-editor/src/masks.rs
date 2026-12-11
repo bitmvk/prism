@@ -10,7 +10,7 @@ use crate::{
     value_entry, widgets, choose_in_record, report_refusal_of,
 };
 use prism_core::edit::{
-    Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, StackEntry, index_holding,
+    Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, RecordEdit, StackEntry, index_holding,
     index_holding_mask, index_of_entry, walk_entries,
 };
 use prism_core::util::ContentHash;
@@ -450,7 +450,7 @@ pub(crate) fn set_density(s: &mut State, id: InstanceId, x: f32, quality: Qualit
 
 fn all_masks(rec: &EditRecord) -> Vec<&MaskStack> {
     let mut out = Vec::new();
-    walk_entries(&rec.stack, |n, _| {
+    walk_entries(rec.stack(), |n, _| {
         if let Node::Mask(m) = n {
             out.push(m);
         }
@@ -509,7 +509,7 @@ fn mask_name(rec: &EditRecord, base: &str) -> String {
         .unwrap_or_default()
 }
 
-fn new_layer(rec: &mut EditRecord, def: &ToolDef, combine: Combine) -> MaskLayer {
+fn new_layer(rec: &mut RecordEdit<'_>, def: &ToolDef, combine: Combine) -> MaskLayer {
     MaskLayer {
         source: rec.instance(def),
         combine,
@@ -524,10 +524,9 @@ pub(crate) fn create_empty_mask(s: &mut State) -> Option<InstanceId> {
     }
     let mut added = None;
     s.edit(Quality::Final, |rec| {
-        let idx = Place::Stack.insert_index(rec);
         let m = rec.mask_stack("", Mask::default());
         added = Some(m.id());
-        rec.stack.insert(idx, StackEntry::Masked(m));
+        rec.push(Place::Stack, StackEntry::Masked(m));
     });
     close_panels_of_mode(s);
     select_mask(s, added);
@@ -541,7 +540,7 @@ fn create_mask(s: &mut State, tool: &ToolId) -> Option<(InstanceId, InstanceId)>
 pub(crate) fn create_mask_with(
     s: &mut State,
     tool: &ToolId,
-    init: impl FnOnce(&Engine, &mut EditRecord, InstanceId),
+    init: impl FnOnce(&Engine, &mut RecordEdit<'_>, InstanceId),
 ) -> Option<(InstanceId, InstanceId)> {
     let eng = s.engine.clone()?;
     let def = eng.registry().tool(tool).cloned()?;
@@ -550,19 +549,18 @@ pub(crate) fn create_mask_with(
     }
     let mut added = None;
     s.edit(Quality::Final, |rec| {
-        let idx = Place::Stack.insert_index(rec);
         let mut m = rec.mask_stack("", Mask::default());
         let l = new_layer(rec, &def, Combine::Add);
         let id = l.source.id();
         added = Some((m.id(), id));
         m.mask.layers.push(l);
-        rec.stack.insert(idx, StackEntry::Masked(m));
+        rec.push(Place::Stack, StackEntry::Masked(m));
         init(&eng, rec, id);
     });
     added
 }
 
-fn layer_mut(rec: &mut EditRecord, id: InstanceId) -> Option<&mut MaskLayer> {
+fn layer_mut<'r>(rec: &'r mut RecordEdit<'_>, id: InstanceId) -> Option<&'r mut MaskLayer> {
     let mask = rec.mask_holding(id)?.id();
     let m = rec.find_mask_stack_mut(mask)?;
     m.mask.layers.iter_mut().find(|l| l.source.id() == id)
@@ -580,7 +578,7 @@ fn add_layer_with(
     s: &mut State,
     tool: &ToolId,
     combine: Combine,
-    init: impl FnOnce(&Engine, &mut EditRecord, InstanceId),
+    init: impl FnOnce(&Engine, &mut RecordEdit<'_>, InstanceId),
 ) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
@@ -700,13 +698,12 @@ fn delete_mask(s: &mut State, id: InstanceId) {
 }
 
 fn duplicate_mask(s: &mut State, id: InstanceId) {
-    let Some(eng) = s.engine.clone() else { return };
     let mut copied = None;
     s.edit(Quality::Final, |rec| {
-        let Some(at) = index_of_entry(&rec.stack, id) else {
+        let Some(at) = index_of_entry(rec.stack(), id) else {
             return;
         };
-        let StackEntry::Masked(mut m) = rec.adopt(eng.registry(), rec.stack[at].clone()) else {
+        let StackEntry::Masked(mut m) = rec.adopt(rec.stack()[at].clone()) else {
             return;
         };
         if let Some(name) = m.name.as_deref().filter(|n| !n.trim().is_empty()) {
@@ -714,7 +711,7 @@ fn duplicate_mask(s: &mut State, id: InstanceId) {
             m.name = Some(mask_name(rec, &format!("{base} copy")));
         }
         copied = Some(m.id());
-        rec.stack.insert(at + 1, StackEntry::Masked(m));
+        rec.insert(Place::Stack, at + 1, StackEntry::Masked(m));
     });
     if copied.is_some() {
         select_mask(s, copied);
@@ -919,7 +916,7 @@ fn pick(s: &mut State, tool: &ToolId) {
 pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, model: String) {
     let tool = ToolId::new(ty.tool);
     let mut chosen = None;
-    let init = |eng: &Engine, rec: &mut EditRecord, id: InstanceId| {
+    let init = |eng: &Engine, rec: &mut RecordEdit<'_>, id: InstanceId| {
         if let Some(l) = layer_mut(rec, id) {
             l.invert = ty.invert;
             l.source.name = Some(ty.name.to_string());
@@ -1447,15 +1444,15 @@ fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, open_gen: u64) -> PinK
 
 fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
     let is_geometry = |i: &Instance| eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry());
-    let geometry: Vec<&Instance> = (rec.stack.iter())
+    let geometry: Vec<&Instance> = (rec.stack().iter())
         .filter_map(|e| match e {
             StackEntry::Tool(i) if is_geometry(i) => Some(i),
             _ => None,
         })
         .collect();
     let pixels_before = reads_pixels(eng, m)
-        .then(|| rec.stack.iter().take_while(|e| e.id() != m.id()).collect::<Vec<_>>());
-    (&m.mask, mask_path(&rec.stack, m.id()), geometry, &rec.raw, pixels_before).content_hash()
+        .then(|| rec.stack().iter().take_while(|e| e.id() != m.id()).collect::<Vec<_>>());
+    (&m.mask, mask_path(rec.stack(), m.id()), geometry, &rec.raw(), pixels_before).content_hash()
 }
 
 fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
@@ -1471,7 +1468,7 @@ fn mask_path(entries: &[StackEntry], id: InstanceId) -> Vec<usize> {
 }
 
 pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &MaskStack> {
-    rec.stack.iter().filter_map(|e| match e {
+    rec.stack().iter().filter_map(|e| match e {
         StackEntry::Masked(m) => Some(m),
         StackEntry::Tool(_) => None,
     })
@@ -1604,9 +1601,9 @@ impl Mapping {
         pending: Option<Place>,
     ) -> Option<Self> {
         let at = match pending {
-            Some(Place::Stack) => Place::Stack.insert_index(rec),
-            Some(Place::Mask(id)) => index_holding_mask(&rec.stack, id)?,
-            None => index_holding(&rec.stack, inst.id())?,
+            Some(Place::Stack) => rec.entries_at(Place::Stack).len(),
+            Some(Place::Mask(id)) => index_holding_mask(rec.stack(), id)?,
+            None => index_holding(rec.stack(), inst.id())?,
         };
         let mut stand_in = inst.clone();
         let def = eng.registry().tool(&inst.tool)?;
@@ -1620,7 +1617,7 @@ impl Mapping {
         }
         let stand_in = match layer(rec, inst.id()) {
             Some((m, _)) => {
-                let mut alone = m.with_entries(Vec::new());
+                let mut alone = m.clone().with_entries(Vec::new());
                 alone.name = None;
                 alone.enabled = true;
                 alone.opacity = 1.0;
@@ -1647,11 +1644,10 @@ impl Mapping {
             };
             entries.iter().filter(is_geometry).cloned().collect()
         };
-        let mut map = EditRecord::new(rec.source.clone());
-        map.raw = rec.raw.clone();
-        map.stack = geometry(&rec.stack[..at]);
-        map.stack.push(stand_in);
-        map.stack.extend(geometry(&rec.stack[at..]));
+        let mut stack = geometry(&rec.stack()[..at]);
+        stack.push(stand_in);
+        stack.extend(geometry(&rec.stack()[at..]));
+        let map = rec.with_stack(stack);
         let long = eng.source_size(&map).ok()?.long_edge().max(1) as f32;
         let px = eng.render_size(&map, RenderRequest::full(RenderScale::SOURCE)).ok()?;
         Some(Self {
@@ -1691,14 +1687,14 @@ fn layer_mapping(s: &State) -> Option<Mapping> {
     Mapping::new(s.engine.as_ref()?, s.rec.as_ref()?, &l.source, None)
 }
 
-fn edit_live(s: &mut State, f: impl FnOnce(&mut EditRecord)) {
+fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
     if !overlay_on(s) {
         s.edit(Quality::Interactive, f);
         return;
     }
-    if let Some(rec) = &mut s.rec {
+    if let (Some(rec), Some(eng)) = (&mut s.rec, &s.engine) {
         s.history.before_edit(rec);
-        f(rec);
+        rec.edit(eng.registry(), f);
         if let Some(v) = &mut s.masks.view {
             v.live_rev += 1;
         }
@@ -1864,7 +1860,7 @@ fn strokes_key(params: &Params) -> Option<&str> {
     params.iter().find(|(_, v)| matches!(v, ParamValue::Strokes(_))).map(|(k, _)| k)
 }
 
-fn write_strokes(eng: &Engine, rec: &mut EditRecord, layer: InstanceId, base: usize, live: &[Stroke]) {
+fn write_strokes(eng: &Engine, rec: &mut RecordEdit<'_>, layer: InstanceId, base: usize, live: &[Stroke]) {
     let Some(inst) = rec.find_mut(layer) else { return };
     let Some(def) = eng.registry().tool(&inst.tool) else { return };
     let Some(key) = strokes_key(&inst.params).map(str::to_string) else { return };
@@ -2076,7 +2072,7 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
     };
     let layer = h.layer;
     let mut chosen = Ok(());
-    let write = |rec: &mut EditRecord| {
+    let write = |rec: &mut RecordEdit<'_>| {
         for (key, value) in params.iter() {
             let path = ParamPath::key(key);
             if chosen.is_ok() && rec.find(layer).and_then(|i| i.params.at(&path)) != Some(value) {

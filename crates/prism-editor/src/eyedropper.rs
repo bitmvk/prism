@@ -410,7 +410,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
                 if stale() {
                     return Err(crate::render::SUPERSEDED.into());
                 }
-                crate::choose_in_record(&eng, &mut rec, id, &schema, value)
+                rec.edit(eng.registry(), |rec| crate::choose_in_record(&eng, rec, id, &schema, value))
                     .map_err(|e| e.to_string())?;
                 masks::render_preview(&eng, &rec, mask, binned, &stale)
             },
@@ -433,7 +433,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     let (Some(rec), Some(eng)) = (&s.rec, s.engine.clone()) else {
         return;
     };
-    let (working, is_raw) = (rec.working, rec.raw.is_some());
+    let (working, is_raw) = (rec.working, rec.raw().is_some());
     match s.find_instance(id) {
         Some(i) if i.tool == *tool => {
             if !i.enabled {

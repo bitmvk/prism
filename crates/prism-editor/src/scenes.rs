@@ -29,7 +29,7 @@ pub fn scene_photo(s: &mut State) {
     s.lib.screen = library_ui::Screen::Editor;
     let set = |s: &mut State, path: &ParamPath, v: ParamValue| {
         if let (Some(rec), Some(id)) = (&mut s.rec, s.selected) {
-            crate::choose_in_record(&eng, rec, id, path, v).expect("scene value");
+            rec.edit(eng.registry(), |rec| crate::choose_in_record(&eng, rec, id, path, v)).expect("scene value");
             s.edit_rev += 1;
         }
     };
@@ -222,7 +222,7 @@ pub fn scene_photo(s: &mut State) {
         s.show_stack = true;
         if std::env::var("PRISM_SNAP_STACK_DRAG").is_ok()
             && let Some(rec) = &s.rec
-            && let Some(top_id) = rec.stack.last().map(StackEntry::id)
+            && let Some(top_id) = rec.stack().last().map(StackEntry::id)
         {
             s.stack_drag = Some(StackDrag {
                 row: DragRow::Entry(top_id),

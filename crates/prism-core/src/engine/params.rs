@@ -26,7 +26,7 @@ impl Engine {
             true => Some(self.tool_ctx(rec, id)?),
             false => None,
         };
-        rec.edit(|rec| {
+        rec.edit(&self.registry, |rec| {
             let inst = rec.find_mut(id).expect("found above");
             def.apply_param_with(&mut inst.params, path, value, || {
                 ctx.expect("set_param builds the context whenever the tool has on_change")

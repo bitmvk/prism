@@ -56,8 +56,7 @@ fn expose(rt: &mut Rt, ev: f32) {
         let id = s.selected.unwrap();
         s.edit(Quality::Final, |rec| {
             let path = param_path!("tone.exposure").clone();
-            eng.set_param(rec, id, &path, ParamValue::Float(ev))
-                .unwrap();
+            crate::choose_in_record(&eng, rec, id, &path, ParamValue::Float(ev)).unwrap();
         });
         s.set_selected(None);
     });
@@ -96,7 +95,7 @@ fn it_arms_and_disarms() {
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt), "its panel closed");
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(!rt.elements().iter().any(|e| {
@@ -498,7 +497,7 @@ fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
     expose(&mut rt, TWO_STOPS_OVER);
     let s = &rt.state;
     let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
-    let tone = rec.stack[0].id();
+    let tone = rec.stack()[0].id();
     let pos = Pt::new(0.5, 0.3);
     let picked = sample_color(eng, rec, pos, false, prism_core::render::NEVER_STALE).unwrap();
     let truth = sample(&rt, Stage::After(tone), pos);
@@ -535,7 +534,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         assert!(px.iter().all(|c| c.abs_diff(px[1]) <= 2), "{name}: {px:?}");
         tap(&mut rt, "undo");
         settled(&mut rt);
-        assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+        assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
     }
     open_flat(&mut rt, "very green", [30, 200, 30]);
     tap(&mut rt, "tool-builtin.white_balance");
@@ -561,9 +560,9 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         );
         let rec = rt.state.rec.as_ref().unwrap();
         assert!(
-            rec.stack.is_empty() && steps(&rt) == 0,
+            rec.stack().is_empty() && steps(&rt) == 0,
             "{name}: {:?}",
-            rec.stack
+            rec.stack()
         );
     }
 }
@@ -648,7 +647,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     settled(&mut rt);
     let entries = &rt.state.rec.as_ref().unwrap().find_mask_stack(mask)
         .unwrap()
-        .entries;
+        .entries();
     assert_eq!(
         entries.last().map(|e| e.id()),
         Some(id),
@@ -682,7 +681,7 @@ fn answers_for_what_is_gone_are_dropped() {
         )
     });
     assert!(gone(&rt));
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
 
     tap(&mut rt, "mask-done");
     settled(&mut rt);
@@ -696,7 +695,7 @@ fn answers_for_what_is_gone_are_dropped() {
     });
     settled(&mut rt);
     assert!(armed(&rt.state).is_none());
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty() && steps(&rt) == 0);
+    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty() && steps(&rt) == 0);
 }
 
 fn with_as_shot(rt: &mut Rt, as_shot: Cct) {

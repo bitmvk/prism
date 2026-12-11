@@ -4,18 +4,22 @@ use super::*;
 fn nested_bool_params_toggle_on_and_off() {
     let mut s = State::new::<PhoneTest>();
     let id = InstanceId::for_test(1);
-    let mut rec = EditRecord::new(SourceRef {
-        id: SourceId("t".into()),
-        content_hash: 0,
-    });
     let band = ParamValue::Struct(
         [("enabled".to_string(), ParamValue::Bool(false))]
             .into_iter()
             .collect(),
     );
-    rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new("test.bands")).with_params(Params::default()
-            .with("bands", ParamValue::List(vec![band]))
-            .with("horizontal", ParamValue::Bool(false)))));
+    let bands = Instance::for_test(id, ToolId::new("test.bands")).with_params(
+        Params::default().with("bands", ParamValue::List(vec![band])).with("horizontal", ParamValue::Bool(false)),
+    );
+    let rec = EditRecord::assembled_for_test(
+        SourceRef {
+            id: SourceId("t".into()),
+            content_hash: 0,
+        },
+        None,
+        vec![StackEntry::Tool(bands)],
+    );
     let spec = |key: &str, kind: ParamKind| ParamSpec {
         key: key.into(),
         label: key.into(),
@@ -104,7 +108,7 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     let (as_shot_temperature, _) = crate::white_balance::as_shot(def, &ctx);
     let mode = |rec: &EditRecord| rec.find(id).unwrap().params.at_as::<prism_core::params::OptionKey>(param_path!("mode")).unwrap();
     let choose = |rec: &mut EditRecord, path: &ParamPath, v: ParamValue| {
-        crate::choose_in_record(&eng, rec, id, path, v).unwrap();
+        rec.edit(eng.registry(), |rec| crate::choose_in_record(&eng, rec, id, path, v)).unwrap();
     };
     choose(&mut rec, param_path!("temperature"), ParamValue::Float(as_shot_temperature + 500.0));
     assert_eq!(mode(&rec).as_str(), "custom", "moving off as-shot switches to custom");

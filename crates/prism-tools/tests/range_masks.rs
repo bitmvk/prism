@@ -85,7 +85,7 @@ fn push_range(eng: &Engine, rec: &mut EditRecord, layers: Vec<MaskLayer>) -> Ins
     });
     let ms = masked(rec, "range", layers, vec![StackEntry::Tool(exp)]);
     let id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     id
 }
 
@@ -245,26 +245,26 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     };
     assert_eq!(render(&rec), (1, 2), "first render analyzes once");
 
-    set_field(
+    rec.edit(eng.registry(), |rec| set_field(
         &mut rec.find_mut(above).unwrap().params,
         "tone",
         "exposure",
         0.7f32,
-    );
+    ));
     assert_eq!(render(&rec), (1, 2), "edit above");
 
-    rec.find_mut(first_id).unwrap().params.set(
+    rec.edit(eng.registry(), |rec| rec.find_mut(first_id).unwrap().params.set(
         "range",
         RangeVal {
             lo: 0.25,
             hi: 0.75,
             feather: 0.0,
         },
-    );
+    ));
     assert_eq!(render(&rec), (1, 3), "one layer changed");
 
-    rec.find_mask_stack_mut(id).unwrap().mask.layers[0].density = 0.5;
-    rec.find_mask_stack_mut(id).unwrap().mask.layers[0].invert = true;
+    rec.edit(eng.registry(), |rec| rec.find_mask_stack_mut(id).unwrap().mask.layers[0].density = 0.5);
+    rec.edit(eng.registry(), |rec| rec.find_mask_stack_mut(id).unwrap().mask.layers[0].invert = true);
     assert_eq!(render(&rec), (1, 3), "density/invert");
 }
 
@@ -343,10 +343,10 @@ fn color_range_snaps_to_an_equal_luminance_color_edge() {
             prism_core::Pt::new(0.1, 0.5),
         )
         .unwrap();
-    rec.find_mut(color_id)
+    rec.edit(eng.registry(), |rec| rec.find_mut(color_id)
         .unwrap()
         .params
-        .set("color", [pick[0], pick[1], pick[2]]);
+        .set("color", [pick[0], pick[1], pick[2]]));
     let (_, _, export) = mask(&eng, &rec, id, FULL);
     let partial = export.iter().filter(|v| **v > 0.02 && **v < 0.98).count();
     assert!(partial * 20 < (W * H) as usize, "{partial} partial px");
@@ -411,11 +411,11 @@ fn range_mask_with_feather_tiles_equally() {
         let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
             p.set("radius", 9.0f32)
         });
-        rec.find_mask_stack_mut(id)
+        rec.edit(eng.registry(), |rec| rec.find_mask_stack_mut(id)
             .unwrap()
             .mask
             .modifiers
-            .push(feather);
+            .push(feather));
         let (_, _, m) = mask(&eng, &rec, id, FULL);
         m
     };
@@ -468,7 +468,7 @@ fn nested_mask_prefix_includes_outer_entries_before_it() {
         vec![],
         vec![StackEntry::Tool(bright), StackEntry::Masked(inner)],
     );
-    rec.stack.push(StackEntry::Masked(outer));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(outer)));
     let m = mask(&eng, &rec, inner_id, FULL).2;
     assert!(
         m[(100 * W + 100) as usize] > 0.9,
@@ -476,11 +476,11 @@ fn nested_mask_prefix_includes_outer_entries_before_it() {
          so the range selects it"
     );
     let mut plain = rec.clone();
-    plain.stack.clear();
+    plain.edit(eng.registry(), |plain| plain.set_stack(Vec::new()));
     let l = range_layer(&eng, &mut plain, 0.3, 0.7);
     let inner = masked(&mut plain, "inner", vec![l], vec![]);
     let plain_id = inner.id();
-    plain.stack.push(StackEntry::Masked(inner));
+    plain.edit(eng.registry(), |plain| plain.push(prism_core::Place::Stack, StackEntry::Masked(inner)));
     let m2 = mask(&eng, &plain, plain_id, FULL).2;
     assert!(m2[(100 * W + 100) as usize] < 0.1);
 }
@@ -496,12 +496,12 @@ fn editing_below_invalidates_the_analysis_and_changes_the_mask() {
     assert!(before.iter().any(|v| *v > 0.9), "bright side selected");
     assert_eq!(eng.debug_stats().range_inputs, 1);
 
-    set_field(
+    rec.edit(eng.registry(), |rec| set_field(
         &mut rec.find_mut(below).unwrap().params,
         "tone",
         "exposure",
         1.0f32,
-    );
+    ));
     let after = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(0.5))).2;
     assert_eq!(eng.debug_stats().range_inputs, 2, "analysis rebuilt");
     assert!(eng.debug_stats().range_masks >= 2, "mask re-evaluated");
@@ -545,18 +545,18 @@ fn binned_preview_and_export_select_the_same_regions() {
     );
 }
 
-fn bitmap_layer(eng: &Engine, rec: &mut EditRecord, stride: u8) -> MaskLayer {
+fn bitmap_layer(eng: &Engine, rec: &mut EditRecord, stride: u8) -> (MaskLayer, prism_core::tool::Blob) {
     const SIDE: u32 = 64;
-    let bitmap = rec.put_blob(prism_core::tool::Blob {
+    let bitmap = prism_core::tool::Blob {
         width: SIDE,
         height: SIDE,
         channels: 1,
         data: prism_core::tool::BlobData::U8((0..SIDE * SIDE).map(|i| (i as u8).wrapping_mul(stride)).collect()),
-    });
+    };
     let src = inst(eng, rec, prism_core::registry::BITMAP_MASK, |p| {
-        p.set("bitmap", prism_core::ParamValue::Blob(Some(bitmap)))
+        p.set("bitmap", prism_core::ParamValue::Blob(Some(bitmap.content_ref())))
     });
-    layer(src, Combine::Add)
+    (layer(src, Combine::Add), bitmap)
 }
 
 #[test]
@@ -571,8 +571,9 @@ fn within_one_render_nothing_is_built_twice_however_small_the_budget() {
         range_layer(&eng, &mut rec, 0.7, 1.0),
     ];
     push_range(&eng, &mut rec, ranges);
-    let bitmaps = vec![bitmap_layer(&eng, &mut rec, 3), bitmap_layer(&eng, &mut rec, 7)];
+    let (bitmaps, pixels): (Vec<_>, Vec<_>) = [bitmap_layer(&eng, &mut rec, 3), bitmap_layer(&eng, &mut rec, 7)].into_iter().unzip();
     push_range(&eng, &mut rec, bitmaps);
+    rec.edit(eng.registry(), |rec| pixels.into_iter().for_each(|b| drop(rec.put_blob(b))));
     let (_, stats) = eng
         .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded)
         .unwrap();
@@ -610,7 +611,7 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
     let before = eng.debug_stats();
     assert_eq!((before.range_inputs, before.range_masks), (1, 3));
     for exposure in [0.3f32, 0.4, 0.5] {
-        set_field(&mut rec.find_mut(above).unwrap().params, "tone", "exposure", exposure);
+        rec.edit(eng.registry(), |rec| set_field(&mut rec.find_mut(above).unwrap().params, "tone", "exposure", exposure));
         eng.render(&rec, &preview, Encoded).unwrap();
     }
     let after = eng.debug_stats();
@@ -666,7 +667,7 @@ fn freeze_mask_uses_the_tiled_full_resolution_path() {
     let before = mask(&eng, &rec, id, FULL).2;
     eng.freeze_mask(&mut rec, id).unwrap();
     use prism_core::registry::BITMAP_MASK;
-    let ms = rec.find_mask_stack_mut(id).unwrap();
+    let ms = rec.find_mask_stack(id).unwrap();
     assert_eq!(ms.mask.layers[0].source.tool.0, BITMAP_MASK);
     let after = mask(&eng, &rec, id, FULL).2;
     let d = before
@@ -693,7 +694,7 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
     let (w, h, before) = mask(&eng, &rec, id, FULL);
     assert!(w < W && h < H, "cropped");
     eng.freeze_mask(&mut rec, id).unwrap();
-    let ms = rec.find_mask_stack_mut(id).unwrap();
+    let ms = rec.find_mask_stack(id).unwrap();
     let bitmap = ms.mask.layers[0].source.params.clone();
     let Some(prism_core::ParamValue::Blob(Some(r))) = bitmap.at(param_path!("bitmap")) else {
         panic!("no bitmap");

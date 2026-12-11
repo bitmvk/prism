@@ -126,7 +126,7 @@ fn a_long_dab_stroke_returns_its_chunks_as_it_goes() {
     let brush = inst(&eng, &mut rec, "builtin.mask.brush", |p| p.set("strokes", strokes));
     let inside = inst(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
     let ms = masked(&mut rec, "dabs", vec![layer(brush, prism_core::Combine::Add)], vec![StackEntry::Tool(inside)]);
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     let peak = peak_while(&eng, || {
         eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
     });

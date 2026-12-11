@@ -66,7 +66,7 @@ fn with_tool(
     let def = eng.registry().tool(&ToolId::new(TOOL)).unwrap().clone();
     let mut inst = rec.instance(&def);
     f(&mut inst.params);
-    rec.raw.as_mut().unwrap().tools.push(inst);
+    rec.edit_as_an_older_app_saved_it(|rec| rec.raw_mut().unwrap().tools.push(inst));
     rec
 }
 
@@ -246,9 +246,9 @@ fn version_one_instances_keep_vignetting_only() {
     let mut inst = rec.instance(&def);
     inst.tool_version = 1;
     inst.params = prism_core::Params::default();
-    rec.raw.as_mut().unwrap().tools.push(inst);
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(inst));
     rec.rec = reopen(&eng, &rec);
-    let p = &rec.raw.as_ref().unwrap().tools[0].params;
+    let p = &rec.raw().unwrap().tools[0].params;
     assert_eq!(p.at_as::<bool>(param_path!("vignetting")), Some(true));
     assert_eq!(p.at_as::<bool>(param_path!("distortion")), Some(false));
     assert_eq!(p.at_as::<bool>(param_path!("chromatic_aberration")), Some(false));
@@ -345,9 +345,11 @@ fn padding_repeats_the_edge_under_a_warp_so_halo_filters_see_no_white() {
     });
     let on = render(&eng, &rec);
     let mut off = rec.clone();
-    let t = &mut off.raw.as_mut().unwrap().tools[0].params;
-    t.set("distortion", false);
-    t.set("chromatic_aberration", false);
+    off.edit(eng.registry(), |off| {
+        let t = &mut off.raw_mut().unwrap().tools[0].params;
+        t.set("distortion", false);
+        t.set("chromatic_aberration", false);
+    });
     let off = render(&eng, &off);
     let edge = |p: &Pixels| {
         let (w, h) = (p.size.w, p.size.h);

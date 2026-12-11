@@ -46,7 +46,7 @@ impl Engine {
         layout: &Layout,
         inst: InstanceId,
     ) -> Result<Vec<(&'r Instance, Ctx)>> {
-        let stack = &res.record().stack;
+        let stack = res.record().stack();
         let top = index_holding(stack, inst).ok_or(EngineError::UnknownInstance(inst))?;
         Self::geometry_steps(res, layout, &stack[top + 1..])
     }
@@ -114,8 +114,8 @@ impl Engine {
         if from_layout.warp != to_layout.warp {
             return Ok(None);
         }
-        let from_chain = Self::geometry_steps(&from, &from_layout, &from.record().stack)?;
-        let to_chain = Self::geometry_steps(&to, &to_layout, &to.record().stack)?;
+        let from_chain = Self::geometry_steps(&from, &from_layout, from.record().stack())?;
+        let to_chain = Self::geometry_steps(&to, &to_layout, to.record().stack())?;
         let shared_prefix_len = from_chain
             .iter()
             .zip(&to_chain)

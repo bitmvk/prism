@@ -2,7 +2,7 @@
 extern crate prism_core;
 use prism_core::edit::{
     EditRecord, InstanceId, MaskStack, Node, RawBlock, Role, Slot, SourceId, SourceRef,
-    StackEntry, index_of_entry, take_entry, walk_entries,
+    StackEntry, index_of_entry, walk_entries, Place, RecordEdit,
 };
 use prism_core::Issue;
 use prism_core::engine::RenderRequest;

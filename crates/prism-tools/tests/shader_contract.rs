@@ -129,7 +129,7 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
     let src_id = src.id();
     let boost = inst(eng, rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
     let ms = masked(rec, "subject", vec![layer(src, Combine::Add)], vec![StackEntry::Tool(boost)]);
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     let (bw, bh) = (32, 24);
     let disk: Vec<f32> = (0..bh)
         .flat_map(|y| (0..bw).map(move |x| (x, y)))
@@ -139,7 +139,7 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
         })
         .collect();
     let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
-    rec.set_baked(
+    rec.edit(eng.registry(), |rec| rec.set_baked(
         &def,
         src_id,
         Vec::new(),
@@ -153,7 +153,7 @@ fn subject_mask(eng: &Engine, rec: &mut EditRecord, tool: &str, f: impl FnOnce(&
             },
         )]),
     )
-    .unwrap();
+    .unwrap());
 }
 
 fn stress(on: bool) -> (prism_core::render::Pixels<prism_core::render::EncodedIn>, Vec<f32>) {
@@ -180,11 +180,8 @@ fn stressed(eng: &Engine) -> (prism_core::render::Pixels<prism_core::render::Enc
     });
     subject_mask(eng, &mut rec, "builtin.mask.subject", |p| p.set("feather", 50.0f32));
     let feather = inst(eng, &mut rec, "builtin.mask.feather", |p| p.set("radius", 200.0f32));
-    let Some(StackEntry::Masked(ms)) = rec.stack.last_mut() else {
-        unreachable!()
-    };
-    ms.mask.modifiers.push(feather);
-    let ms_id: InstanceId = ms.id();
+    let ms_id: InstanceId = rec.stack().last().unwrap().id();
+    rec.edit(eng.registry(), |rec| rec.find_mask_stack_mut(ms_id).unwrap().mask.modifiers.push(feather));
     let img = render(eng, &rec);
     let ((_, mask), _) = eng
         .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))

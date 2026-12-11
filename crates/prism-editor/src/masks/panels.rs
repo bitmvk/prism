@@ -70,9 +70,9 @@ pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
         .center_y();
     match v.mask.and_then(|id| rec.find_mask_stack(id)) {
         Some(sel) => {
-            let holder = mask_path(&rec.stack, sel.id())
+            let holder = mask_path(rec.stack(), sel.id())
                 .first()
-                .map(|&i| rec.stack[i].id());
+                .map(|&i| rec.stack()[i].id());
             let mut items = Vec::new();
             for m in top_masks(rec) {
                 if m.id() == sel.id() {
@@ -1154,7 +1154,7 @@ pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let t = tok::theme(true);
     let title = mask_title(rec, id);
     let close = move |s: &mut State| set_menu(s, None);
-    let top = rec.stack.iter().any(|e| e.id() == id);
+    let top = rec.stack().iter().any(|e| e.id() == id);
     let mut items = vec![
         menu_item(s, "mask-rename", "ui:edit", "Rename").on_press(move |s: &mut State, tx: &mut Tx| {
             close(s);

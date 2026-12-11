@@ -108,12 +108,12 @@ impl Layout {
             failed,
             planned: PlannedHooks::default(),
         };
-        if let Some(raw) = &res.record().raw {
+        if let Some(raw) = &res.record().raw() {
             for t in raw.tools.iter().chain([&raw.demosaic]) {
                 layout.frames.insert(t.id(), start);
             }
         }
-        layout.final_frame = layout.propagate(res, &res.record().stack, start)?;
+        layout.final_frame = layout.propagate(res, res.record().stack(), start)?;
         layout.plan_hooks(res);
         layout.refuse_a_failed_demosaic(res)?;
         Ok(layout)
@@ -143,7 +143,7 @@ impl Layout {
                     for m in &ms.mask.modifiers {
                         self.frames.insert(m.id(), frame);
                     }
-                    self.propagate(res, &ms.entries, frame)?;
+                    self.propagate(res, ms.entries(), frame)?;
                 }
             }
         }
@@ -151,7 +151,7 @@ impl Layout {
     }
 
     fn plan_hooks(&mut self, res: &Resolved) {
-        let raw_ids: Vec<InstanceId> = (res.record().raw.iter())
+        let raw_ids: Vec<InstanceId> = (res.record().raw().iter())
             .flat_map(|raw| raw.tools.iter().chain([&raw.demosaic]))
             .map(|t| t.id())
             .collect();
@@ -188,7 +188,7 @@ impl Layout {
     }
 
     fn refuse_a_failed_demosaic(&self, res: &Resolved) -> Result<()> {
-        let Some(raw) = &res.record().raw else {
+        let Some(raw) = &res.record().raw() else {
             return Ok(());
         };
         match self.failed.iter().find(|f| f.at == raw.demosaic.id()) {
@@ -259,7 +259,7 @@ impl Layout {
 }
 
 fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize, failed: &mut Vec<PlanFailure>) -> Result<Option<Arc<LensWarp>>> {
-    let (Some(w), Some(raw)) = (src.lens_warp.as_ref(), res.record().raw.as_ref()) else {
+    let (Some(w), Some(raw)) = (src.lens_warp.as_ref(), res.record().raw()) else {
         return Ok(None);
     };
     for t in raw.tools.iter().take(raw_tools).filter(|t| res.runs(t)) {
@@ -294,12 +294,12 @@ impl Uniforms {
             on_gpu: OnceLock::new(),
         };
         const RAW_TOOLS_RUN_AT_SOURCE_SCALE: ReadScale = ReadScale::SOURCE;
-        if let Some(raw) = &rec.raw {
+        if let Some(raw) = &rec.raw() {
             for t in raw.tools.iter().chain([&raw.demosaic]) {
                 out.add(res, layout, &lookup, t, RAW_TOOLS_RUN_AT_SOURCE_SCALE)?;
             }
         }
-        let failed = walk_entries(&rec.stack, |n, _| match n {
+        let failed = walk_entries(rec.stack(), |n, _| match n {
             Node::Instance(inst, _) => match out.add(res, layout, &lookup, inst, layout.scale) {
                 Ok(()) => ControlFlow::Continue(()),
                 Err(e) => ControlFlow::Break(e),

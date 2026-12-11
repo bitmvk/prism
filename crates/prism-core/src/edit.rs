@@ -11,10 +11,7 @@ mod format;
 mod walk;
 pub use blobs::{BlobContent, Blobs};
 pub use format::{FIRST_FORMAT_VERSION, FORMAT_VERSION, RecordError, SavedRecord};
-pub use walk::{
-    Node, Role, Slot, index_holding, index_holding_mask, index_of_entry, level_holding_mut, retain_entries,
-    take_entry, walk_entries,
-};
+pub use walk::{Node, Role, Slot, index_holding, index_holding_mask, index_of_entry, walk_entries};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct InstanceId(pub(crate) u64);
@@ -156,7 +153,7 @@ pub struct MaskStack {
     pub enabled: bool,
     pub mask: Mask,
     pub opacity: f32,
-    pub entries: Vec<StackEntry>,
+    pub(crate) entries: Vec<StackEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,15 +167,12 @@ impl MaskStack {
         self.id
     }
 
-    pub fn with_entries(&self, entries: Vec<StackEntry>) -> Self {
-        Self {
-            id: self.id,
-            name: self.name.clone(),
-            enabled: self.enabled,
-            mask: self.mask.clone(),
-            opacity: self.opacity,
-            entries,
-        }
+    pub fn entries(&self) -> &[StackEntry] {
+        &self.entries
+    }
+
+    pub fn with_entries(self, entries: Vec<StackEntry>) -> Self {
+        Self { entries, ..self }
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -207,8 +201,8 @@ impl StackEntry {
 pub struct EditRecord {
     pub source: SourceRef,
     pub working: WorkingSpace,
-    pub raw: Option<RawBlock>,
-    pub stack: Vec<StackEntry>,
+    raw: Option<RawBlock>,
+    stack: Vec<StackEntry>,
     pub output: OutputTarget,
     blobs: Blobs,
     pub(crate) next_id: u64,
@@ -299,10 +293,31 @@ impl EditRecord {
         }
     }
 
-    pub fn alloc_id(&mut self) -> InstanceId {
-        let id = InstanceId(self.next_id);
-        self.next_id += 1;
-        id
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn assembled_for_test(source: SourceRef, raw: Option<RawBlock>, stack: Vec<StackEntry>) -> Self {
+        let mut rec = Self { raw, stack, ..Self::new(source) };
+        let mut highest = 0;
+        rec.walk(|n, _| {
+            highest = highest.max(n.id().0);
+            ControlFlow::<()>::Continue(())
+        });
+        rec.next_id = highest + 1;
+        rec
+    }
+
+    pub fn raw(&self) -> Option<&RawBlock> {
+        self.raw.as_ref()
+    }
+
+    pub fn stack(&self) -> &[StackEntry] {
+        &self.stack
+    }
+
+    pub fn entries_at(&self, place: Place) -> &[StackEntry] {
+        match place {
+            Place::Stack => &self.stack,
+            Place::Mask(id) => self.find_mask_stack(id).map_or(&[], MaskStack::entries),
+        }
     }
 
     pub fn with_stack(&self, stack: Vec<StackEntry>) -> Self {
@@ -317,31 +332,65 @@ impl EditRecord {
         }
     }
 
-    pub fn adopt(&mut self, registry: &Registry, mut entry: StackEntry) -> StackEntry {
-        walk::for_each_id_mut(&mut entry, &mut |id| *id = self.alloc_id());
-        walk::for_each_instance_mut(&mut entry, &mut |inst| registry.upgrade_instance(inst));
-        entry
-    }
-
     pub fn blobs(&self) -> &Blobs {
         &self.blobs
     }
 
-    pub fn restore_blobs(&mut self, blobs: Blobs) {
-        self.blobs = blobs;
-    }
-
-    pub fn edit<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
-        let changed = change(self);
-        self.drop_unreferenced_blobs();
+    pub fn edit<T>(&mut self, registry: &Registry, change: impl FnOnce(&mut RecordEdit<'_>) -> T) -> T {
+        let changed = change(&mut RecordEdit { rec: self });
+        self.establish_invariants(registry);
         changed
     }
 
-    pub fn paste_stack(&mut self, registry: &Registry, stack: &[StackEntry], blobs: &Blobs) {
-        self.edit(|rec| {
-            rec.stack = stack.iter().map(|e| rec.adopt(registry, e.clone())).collect();
-            rec.blobs.merge(blobs);
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn edit_as_an_older_app_saved_it<T>(&mut self, change: impl FnOnce(&mut RecordEdit<'_>) -> T) -> T {
+        change(&mut RecordEdit { rec: self })
+    }
+
+    pub fn upgrade(&mut self, registry: &Registry) {
+        self.edit(registry, |_| ());
+    }
+
+    fn establish_invariants(&mut self, registry: &Registry) {
+        self.walk_mut(|inst, _| {
+            registry.upgrade_instance(inst);
+            ControlFlow::<()>::Continue(())
         });
+        if let Err(broken) = self.check_ids() {
+            panic!("an edit must leave every instance id minted by the record and used once: {broken}");
+        }
+        self.drop_unreferenced_blobs();
+    }
+
+    pub fn alloc_id(&mut self) -> InstanceId {
+        let id = InstanceId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    pub fn instance(&mut self, def: &ToolDef) -> Instance {
+        Instance {
+            id: self.alloc_id(),
+            tool: def.id.clone(),
+            tool_version: def.version,
+            enabled: true,
+            params: def.default_params(),
+            opacity: 1.0,
+            blend: Blend::Normal,
+            name: None,
+            bake_read: None,
+        }
+    }
+
+    pub fn mask_stack(&mut self, name: &str, mask: Mask) -> MaskStack {
+        MaskStack {
+            id: self.alloc_id(),
+            name: (!name.is_empty()).then(|| name.to_string()),
+            enabled: true,
+            mask,
+            opacity: 1.0,
+            entries: Vec::new(),
+        }
     }
 
     pub fn blobs_used_by(&self, entries: &[StackEntry]) -> Blobs {
@@ -394,45 +443,6 @@ impl EditRecord {
         bad.map_or(Ok(()), Err)
     }
 
-    pub fn instance(&mut self, def: &ToolDef) -> Instance {
-        Instance {
-            id: self.alloc_id(),
-            tool: def.id.clone(),
-            tool_version: def.version,
-            enabled: true,
-            params: def.default_params(),
-            opacity: 1.0,
-            blend: Blend::Normal,
-            name: None,
-            bake_read: None,
-        }
-    }
-
-    pub fn mask_stack(&mut self, name: &str, mask: Mask) -> MaskStack {
-        MaskStack {
-            id: self.alloc_id(),
-            name: (!name.is_empty()).then(|| name.to_string()),
-            enabled: true,
-            mask,
-            opacity: 1.0,
-            entries: Vec::new(),
-        }
-    }
-
-    pub fn put_blob(&mut self, blob: Blob) -> BlobRef {
-        self.blobs.put(blob)
-    }
-
-    pub fn set_baked(
-        &mut self,
-        def: &ToolDef,
-        inst: InstanceId,
-        asked: Vec<(ParamPath, ParamValue)>,
-        baked: Recorded<Vec<(String, Blob)>>,
-    ) -> Result<bool, crate::params::ParamError> {
-        self.edit(|rec| rec.write_baked(def, inst, asked, baked))
-    }
-
     fn write_baked(
         &mut self,
         def: &ToolDef,
@@ -464,13 +474,144 @@ impl EditRecord {
         }
         target.bake_read = Some(crate::tool::ValuesABakeRead::of(&reads, &target.params));
         for (path, value, blob) in written {
-            self.put_blob(blob);
+            self.blobs.put(blob);
             let target = self.find_mut(inst).expect("checked above");
             def.params
                 .write_computed_value(&mut target.params, &path, value)
                 .expect("each baked value was checked above");
         }
         Ok(true)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Stack,
+    Mask(InstanceId),
+}
+
+pub struct RecordEdit<'r> {
+    rec: &'r mut EditRecord,
+}
+
+impl std::ops::Deref for RecordEdit<'_> {
+    type Target = EditRecord;
+
+    fn deref(&self) -> &EditRecord {
+        self.rec
+    }
+}
+
+impl RecordEdit<'_> {
+    pub fn alloc_id(&mut self) -> InstanceId {
+        self.rec.alloc_id()
+    }
+
+    pub fn instance(&mut self, def: &ToolDef) -> Instance {
+        self.rec.instance(def)
+    }
+
+    pub fn mask_stack(&mut self, name: &str, mask: Mask) -> MaskStack {
+        self.rec.mask_stack(name, mask)
+    }
+
+    pub fn adopt(&mut self, mut entry: StackEntry) -> StackEntry {
+        walk::for_each_id_mut(&mut entry, &mut |id| *id = self.rec.alloc_id());
+        entry
+    }
+
+    pub fn put_blob(&mut self, blob: Blob) -> BlobRef {
+        self.rec.blobs.put(blob)
+    }
+
+    pub fn paste_stack(&mut self, stack: &[StackEntry], blobs: &Blobs) {
+        let adopted = stack.iter().map(|e| self.adopt(e.clone())).collect();
+        self.rec.stack = adopted;
+        self.rec.blobs.merge(blobs);
+    }
+
+    pub fn merge_blobs(&mut self, blobs: &Blobs) {
+        self.rec.blobs.merge(blobs);
+    }
+
+    pub fn find_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
+        self.rec.find_mut(id)
+    }
+
+    pub fn find_mask_stack_mut(&mut self, id: InstanceId) -> Option<&mut MaskStack> {
+        self.rec.find_mask_stack_mut(id)
+    }
+
+    pub fn walk_mut<'a, B>(&'a mut self, visit: impl FnMut(&'a mut Instance, Role) -> ControlFlow<B>) -> Option<B> {
+        self.rec.walk_mut(visit)
+    }
+
+    pub fn raw_mut(&mut self) -> Option<&mut RawBlock> {
+        self.rec.raw.as_mut()
+    }
+
+    pub fn set_raw(&mut self, raw: Option<RawBlock>) {
+        self.rec.raw = raw;
+    }
+
+    pub fn commit(&mut self, candidate: EditRecord) {
+        assert_eq!(candidate.source, self.rec.source, "a candidate is a copy of the record it is committed to");
+        assert!(candidate.next_id >= self.rec.next_id, "a candidate copied from this record minted no fewer ids than it");
+        *self.rec = candidate;
+    }
+
+    pub fn set_stack(&mut self, stack: Vec<StackEntry>) {
+        self.rec.stack = stack;
+    }
+
+    pub fn set_entries(&mut self, place: Place, entries: Vec<StackEntry>) -> bool {
+        self.entries_mut(place).map(|level| *level = entries).is_some()
+    }
+
+    pub fn insert(&mut self, place: Place, at: usize, entry: StackEntry) -> bool {
+        self.entries_mut(place).map(|level| level.insert(at, entry)).is_some()
+    }
+
+    pub fn push(&mut self, place: Place, entry: StackEntry) -> bool {
+        self.entries_mut(place).map(|level| level.push(entry)).is_some()
+    }
+
+    pub fn remove(&mut self, place: Place, at: usize) -> Option<StackEntry> {
+        let level = self.entries_mut(place)?;
+        (at < level.len()).then(|| level.remove(at))
+    }
+
+    pub fn take(&mut self, id: InstanceId) -> Option<StackEntry> {
+        walk::take_entry(&mut self.rec.stack, id)
+    }
+
+    pub fn retain(&mut self, mut keep: impl FnMut(&StackEntry) -> bool) {
+        walk::retain_entries(&mut self.rec.stack, &mut |e| keep(e));
+    }
+
+    pub fn move_entry(&mut self, id: InstanceId, place: Place, at: usize) -> bool {
+        let Some(entry) = self.take(id) else {
+            return false;
+        };
+        let at = at.min(self.entries_at(place).len());
+        self.insert(place, at, entry)
+    }
+
+    pub fn set_baked(
+        &mut self,
+        def: &ToolDef,
+        inst: InstanceId,
+        asked: Vec<(ParamPath, ParamValue)>,
+        baked: Recorded<Vec<(String, Blob)>>,
+    ) -> Result<bool, crate::params::ParamError> {
+        self.rec.write_baked(def, inst, asked, baked)
+    }
+
+    fn entries_mut(&mut self, place: Place) -> Option<&mut Vec<StackEntry>> {
+        match place {
+            Place::Stack => Some(&mut self.rec.stack),
+            Place::Mask(id) => self.rec.find_mask_stack_mut(id).map(|m| &mut m.entries),
+        }
     }
 }
 
@@ -530,6 +671,10 @@ wgsl = "main.wgsl"
         .expect("a minimal baking tool")
     }
 
+    fn no_tools() -> Registry {
+        Registry::new(crate::registry::DeviceLimits::DESKTOP)
+    }
+
     fn record_with_a_tool() -> (EditRecord, InstanceId) {
         let mut rec = EditRecord::new(SourceRef {
             id: SourceId("blobs".into()),
@@ -543,8 +688,8 @@ wgsl = "main.wgsl"
     #[test]
     fn a_rebake_drops_the_blob_the_previous_bake_left() {
         let (mut rec, id) = record_with_a_tool();
-        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))])).unwrap();
-        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap();
+        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))])).unwrap());
+        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap());
         let now = mask(0.75).content_ref();
         assert_eq!(rec.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&now]);
         assert_eq!(
@@ -558,13 +703,15 @@ wgsl = "main.wgsl"
         let (mut rec, id) = record_with_a_tool();
         let before = rec.clone();
         let asked = vec![(param_path!("bitmap").clone(), ParamValue::Blob(None))];
-        let refused = rec.set_baked(&baking_tool(), id, asked, Recorded::reading_everything(vec![("no_such_param".into(), mask(0.5))]));
+        let refused = rec.edit(&no_tools(), |rec| {
+            rec.set_baked(&baking_tool(), id, asked, Recorded::reading_everything(vec![("no_such_param".into(), mask(0.5))]))
+        });
         assert!(refused.is_err());
         assert_eq!(rec, before, "neither the asked value nor any blob was written");
     }
 
     fn amount_of(rec: &mut EditRecord, id: InstanceId, amount: f32) {
-        rec.find_mut(id).unwrap().params.set("amount", amount);
+        rec.edit(&no_tools(), |rec| rec.find_mut(id).unwrap().params.set("amount", amount));
     }
 
     fn reopened(rec: &EditRecord) -> EditRecord {
@@ -580,7 +727,7 @@ wgsl = "main.wgsl"
         amount_of(&mut rec, id, 0.25);
         let reads = ParamReads::Paths(vec![param_path!("amount").clone()]);
         let baked = Recorded::new(vec![("bitmap".into(), mask(0.5))], reads, HostValuesRead::default());
-        rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap();
+        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap());
         let mut rec = reopened(&rec);
         let inst = rec.find(id).unwrap();
         let read = inst.bake_read.clone().expect("the bake's reads were saved");
@@ -620,7 +767,7 @@ wgsl = "main.wgsl"
         let mut host = HostValuesRead::default();
         host.note(MlSetting::SecondPass, MlSettingValue::Flag(true));
         let baked = Recorded::new(vec![("bitmap".into(), mask(0.5))], ParamReads::Paths(Vec::new()), host);
-        rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap();
+        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap());
         let rec = reopened(&rec);
         let inst = rec.find(id).unwrap();
         let read = inst.bake_read.clone().expect("the bake's reads were saved");
@@ -638,9 +785,9 @@ wgsl = "main.wgsl"
     fn a_rebake_replaces_the_values_the_previous_bake_read() {
         let (mut rec, id) = record_with_a_tool();
         amount_of(&mut rec, id, 0.25);
-        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))])).unwrap();
+        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.25))])).unwrap());
         amount_of(&mut rec, id, 0.75);
-        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap();
+        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap());
         let inst = rec.find(id).unwrap();
         let expected = crate::tool::ValuesABakeRead::of(&Recorded::reading_everything(()), &inst.params);
         assert_eq!(inst.bake_read.as_ref(), Some(&expected), "one entry per bake, from the latest one");
@@ -649,7 +796,7 @@ wgsl = "main.wgsl"
     #[test]
     fn cloning_a_record_shares_its_blob_pixels() {
         let (mut rec, id) = record_with_a_tool();
-        rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.5))])).unwrap();
+        rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.5))])).unwrap());
         let copy = rec.clone();
         let (r, _) = rec.blobs().iter().next().unwrap();
         assert!(rec.blobs().shares_pixels_with(copy.blobs(), r));

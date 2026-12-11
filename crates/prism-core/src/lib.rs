@@ -37,7 +37,7 @@ pub use color::{
     WorkingSpace,
 };
 pub use edit::{
-    Blend, Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, StackEntry,
+    Blend, Combine, EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Place, RecordEdit, StackEntry,
 };
 #[cfg(feature = "test-util")]
 pub use engine::DebugStats;

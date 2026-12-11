@@ -67,7 +67,7 @@ fn main() {
     let color = tool(&mut rec, "builtin.mask.color");
     let tone = tool(&mut rec, "builtin.tone");
     let tone_id = tone.id();
-    let mut ms = rec.mask_stack(
+    let ms = rec.mask_stack(
         "mask 1",
         Mask {
             layers: vec![MaskLayer {
@@ -78,10 +78,10 @@ fn main() {
             }],
             ..Mask::default()
         },
-    );
+    ).with_entries(vec![StackEntry::Tool(tone)]);
     let mask_id = ms.id();
-    ms.entries.push(StackEntry::Tool(tone));
-    rec.stack.push(StackEntry::Masked(ms));
+    
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     eng.set_param(
         &mut rec,
         tone_id,
@@ -91,7 +91,7 @@ fn main() {
     .unwrap();
     let sharpen = tool(&mut rec, "builtin.sharpen");
     let sharpen_id: InstanceId = sharpen.id();
-    rec.stack.push(StackEntry::Tool(sharpen));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(sharpen)));
     let set_amount = |rec: &mut EditRecord, v: f32| {
         eng.set_param(
             rec,
@@ -164,7 +164,7 @@ fn main() {
     let mut orig = EditRecord::new(rec.source.clone());
     orig.working = rec.working;
     orig.output = rec.output.clone();
-    orig.raw = rec.raw.clone();
+    orig.edit(eng.registry(), |orig| orig.set_raw(rec.raw().cloned()));
     let builds = |what: &str| {
         println!(
             "  proxy builds after {what}: {}",

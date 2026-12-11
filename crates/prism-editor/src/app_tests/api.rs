@@ -35,17 +35,15 @@ fn history_steps_are_named_by_what_they_changed() {
     settle(&mut rt, "moved", idle);
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
-            let i = prism_core::edit::index_of_entry(&rec.stack, second).unwrap();
-            let entry = rec.stack.remove(i);
-            let mut ms = rec.mask_stack("", Default::default());
-            ms.entries = vec![entry];
-            rec.stack.push(StackEntry::Masked(ms));
+            let entry = rec.take(second).unwrap();
+            let ms = rec.mask_stack("", Default::default()).with_entries(vec![entry]);
+            rec.push(Place::Stack, StackEntry::Masked(ms));
         })
     });
     settle(&mut rt, "moved into a new mask", idle);
     let rec = rt.state.rec.as_ref().unwrap();
     let title = masks::mask_title(rec, mask);
-    let new_title = match rec.stack.last() {
+    let new_title = match rec.stack().last() {
         Some(StackEntry::Masked(m)) => masks::mask_title(rec, m.id()),
         e => panic!("{e:?}"),
     };

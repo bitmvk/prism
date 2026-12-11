@@ -615,7 +615,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             Ok(eng) => {
                 s.rows_cache.set(None);
                 if let Some(rec) = &mut s.rec {
-                    eng.registry().upgrade(rec);
+                    rec.upgrade(eng.registry());
                 }
                 s.set_engine(eng);
                 if s.rec.is_some() {

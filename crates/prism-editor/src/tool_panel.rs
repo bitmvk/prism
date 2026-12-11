@@ -1083,7 +1083,7 @@ pub(crate) fn tool_ctx_for(
         return eng.tool_ctx(rec, inst.id()).ok();
     };
     let mut tmp = rec.clone();
-    place.insert(&mut tmp, inst.clone());
+    tmp.edit(eng.registry(), |tmp| tmp.push(place, StackEntry::Tool(inst.clone())));
     eng.tool_ctx(&tmp, inst.id()).ok()
 }
 
@@ -1096,7 +1096,7 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance, pending: Option
         .collect();
     (
         &rec.source.id,
-        &rec.raw,
+        &rec.raw(),
         entries_rendered_before(rec, inst, pending),
         enclosing_masks,
     )

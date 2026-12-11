@@ -126,7 +126,7 @@ pub fn push(
 ) -> InstanceId {
     let i = inst(eng, rec, tool, f);
     let id = i.id();
-    rec.stack.push(StackEntry::Tool(i));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(i)));
     id
 }
 
@@ -136,16 +136,15 @@ pub fn masked(
     layers: Vec<MaskLayer>,
     entries: Vec<StackEntry>,
 ) -> MaskStack {
-    let mut ms = rec.mask_stack(
+    rec.mask_stack(
         name,
         Mask {
             layers,
             modifiers: vec![],
             invert: false,
         },
-    );
-    ms.entries = entries;
-    ms
+    )
+    .with_entries(entries)
 }
 
 pub fn layer(source: Instance, combine: prism_core::Combine) -> MaskLayer {

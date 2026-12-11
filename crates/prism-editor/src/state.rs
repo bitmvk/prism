@@ -641,15 +641,15 @@ impl State {
         })
     }
 
-    pub(crate) fn edit(&mut self, quality: Quality, f: impl FnOnce(&mut EditRecord)) {
+    pub(crate) fn edit(&mut self, quality: Quality, f: impl FnOnce(&mut RecordEdit<'_>)) {
         self.matrix_last_tap = None;
-        if let Some(rec) = &mut self.rec {
+        if let (Some(rec), Some(eng)) = (&mut self.rec, &self.engine) {
             self.history.before_edit(rec);
             let before = (quality == Quality::Final).then(|| rec.clone());
             if quality != Quality::Interactive {
                 self.live_edit = None;
             }
-            rec.edit(f);
+            rec.edit(eng.registry(), f);
             self.history.after_edit(rec, quality, self.engine.as_deref());
             if before.as_ref() != Some(rec) {
                 self.edit_rev += 1;

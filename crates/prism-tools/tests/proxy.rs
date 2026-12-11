@@ -242,16 +242,16 @@ fn cropped_50mp_preview_reuses_one_proxy() {
         d.proxy_bytes
     );
 
-    let exposure = match &rec.stack[0] {
+    let exposure = match &rec.stack()[0] {
         StackEntry::Tool(i) => i.id(),
         StackEntry::Masked(_) => unreachable!(),
     };
-    set_field(
+    rec.edit(eng.registry(), |rec| set_field(
         &mut rec.find_mut(exposure).unwrap().params,
         "tone",
         "exposure",
         0.6f32,
-    );
+    ));
     let before = eng.debug_stats();
     let (out, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(out.size.long_edge(), 1600);
@@ -565,16 +565,16 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
     let after_binned = eng.debug_stats().proxy_builds;
     assert_eq!(after_binned, 1);
 
-    let exp_id = match &rec.stack[0] {
+    let exp_id = match &rec.stack()[0] {
         StackEntry::Tool(i) => i.id(),
         StackEntry::Masked(_) => unreachable!(),
     };
-    set_field(
+    rec.edit(eng.registry(), |rec| set_field(
         &mut rec.find_mut(exp_id).unwrap().params,
         "tone",
         "exposure",
         0.6f32,
-    );
+    ));
     let (binned_edited, _) = eng.render(&rec, &Render::preview(req_binned, prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(eng.debug_stats().proxy_builds, after_binned);
 
@@ -592,15 +592,15 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
 fn rebuilt_raw_block_reuses_the_proxy_as_its_key_ignores_instance_ids() {
     let eng = engine();
     let mut rec = mosaiced(&eng, "proxy-raw-ids");
-    let demosaic = rec.raw.as_ref().unwrap().demosaic.tool.clone();
+    let demosaic = rec.raw().unwrap().demosaic.tool.clone();
     let req = RenderRequest::full(RenderScale::new(0.5));
     eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
     let builds = eng.debug_stats().proxy_builds;
 
-    let before = rec.raw.as_ref().unwrap().demosaic.id();
+    let before = rec.raw().unwrap().demosaic.id();
     eng.set_demosaic(&mut rec, &demosaic).unwrap();
     assert_ne!(
-        rec.raw.as_ref().unwrap().demosaic.id(),
+        rec.raw().unwrap().demosaic.id(),
         before,
         "a fresh instance"
     );
@@ -627,7 +627,7 @@ fn crop_commit_timing_50mp() {
         let open_ms = t.elapsed().as_secs_f64() * 1e3;
         eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         let before = eng.debug_stats().proxy_builds;
-        let geom = match &rec.stack[1] {
+        let geom = match &rec.stack()[1] {
             StackEntry::Tool(i) => i.id(),
             StackEntry::Masked(_) => unreachable!(),
         };
@@ -635,12 +635,12 @@ fn crop_commit_timing_50mp() {
         let side = [1.0, h / w];
         let [x0, y0] = side.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = side.map(|v| v * (1.0 + keep) / 2.0);
-        set_field(
+        rec.edit(eng.registry(), |rec| set_field(
             &mut rec.find_mut(geom).unwrap().params,
             "crop",
             "rect",
             Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
-        );
+        ));
         let (progressive, _) = fit(&eng, &rec, 800.0);
         let t = std::time::Instant::now();
         eng.render(&rec, &Render::preview(progressive, prism_core::render::NEVER_STALE), Encoded).unwrap();
@@ -689,7 +689,7 @@ fn proxy_peak_bytes_50mp() {
     );
 
     peak = 0;
-    let geom = match &rec.stack[1] {
+    let geom = match &rec.stack()[1] {
         StackEntry::Tool(i) => i.id(),
         StackEntry::Masked(_) => unreachable!(),
     };
@@ -704,12 +704,12 @@ fn proxy_peak_bytes_50mp() {
         .params
         .at_as::<Rect>(param_path!("crop.rect"))
         .unwrap();
-    set_field(
+    rec.edit(eng.registry(), |rec| set_field(
         &mut rec.find_mut(geom).unwrap().params,
         "crop",
         "rect",
         Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
-    );
+    ));
     let cropped = 1600.0
         / eng
             .render_size(&rec, RenderRequest::full(RenderScale::SOURCE))
@@ -722,12 +722,12 @@ fn proxy_peak_bytes_50mp() {
         &mut peak,
     );
     run(&eng, &rec, RenderRequest::full(RenderScale::new(cropped)), &mut peak);
-    set_field(
+    rec.edit(eng.registry(), |rec| set_field(
         &mut rec.find_mut(geom).unwrap().params,
         "crop",
         "rect",
         full_rect,
-    );
+    ));
     run(&eng, &rec, RenderRequest::full(RenderScale::new(fit)), &mut peak);
     println!(
         "40% crop ({cropped:.3}) then leave: peak {:.1} MB, now {:.1} MB, {} builds",

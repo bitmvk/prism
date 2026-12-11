@@ -585,7 +585,7 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
     let g_idx = eng.insert_index(&rec, &ToolId::new("builtin.geometry"));
     let g = inst(&eng, &mut rec, "builtin.geometry", |_| {});
     let g_id = g.id();
-    rec.stack.insert(g_idx, StackEntry::Tool(g));
+    rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, g_idx, StackEntry::Tool(g)));
     eng.set_param(
         &mut rec,
         g_id,
@@ -601,7 +601,7 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
         p.set("midpoint", 50.0f32);
         p.set("feather", 50.0f32);
     });
-    rec.stack.insert(v_idx, StackEntry::Tool(v));
+    rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, v_idx, StackEntry::Tool(v)));
 
     let out = render(&eng, &rec);
     let (w, h) = (out.size.w, out.size.h);
@@ -680,7 +680,7 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
 
     let out = render(&eng, &rec);
     let (w, h) = (out.size.w, out.size.h);
@@ -800,7 +800,7 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
         full.at(param_path!("geometry")),
         rec.find(id).unwrap().params.at(param_path!("geometry"))
     );
-    rec.find_mut(id).unwrap().params = full;
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().params = full);
     assert_eq!(
         eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(H, W)
@@ -1004,12 +1004,14 @@ fn a_hand_built_nan_crop_rect_does_not_panic() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-nan");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    if let Some(ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.value_mut("crop") {
-        m.insert(
-            "rect".to_string(),
-            ParamValue::Rect(Rect::new(Pt::new(f32::NAN, 0.0), Pt::new(1.0, 1.0))),
-        );
-    }
+    rec.edit(eng.registry(), |rec| {
+        if let Some(ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.value_mut("crop") {
+            m.insert(
+                "rect".to_string(),
+                ParamValue::Rect(Rect::new(Pt::new(f32::NAN, 0.0), Pt::new(1.0, 1.0))),
+            );
+        }
+    });
     let size = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     assert!(size.w > 0 && size.h > 0);
     let out = render(&eng, &rec);
@@ -1128,11 +1130,11 @@ fn v1_params_migrate_to_the_two_level_schema() {
     ]);
     let mut rec = pattern_record(&eng, "geom-migrate");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    {
+    rec.edit_as_an_older_app_saved_it(|rec| {
         let i = rec.find_mut(id).unwrap();
         i.tool_version = 1;
         i.params = old;
-    }
+    });
     rec.rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
     assert_eq!(i.tool_version, current_geometry_version(&eng));
@@ -1185,16 +1187,18 @@ fn v2_params_migrate_constrain_to_geometry_v3() {
     for old_constrain in [None, Some(false), Some(true)] {
         let mut rec = pattern_record(&eng, "geom-v2-mig");
         let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-        let inst = rec.find_mut(id).unwrap();
-        inst.tool_version = 2;
-        if let Some(V::Struct(m)) = inst.params.value_mut("geometry") {
-            m.remove("constrain");
-        }
-        if let Some(v) = old_constrain
-            && let Some(V::Struct(m)) = inst.params.value_mut("crop")
-        {
-            m.insert("constrain".into(), V::Bool(v));
-        }
+        rec.edit_as_an_older_app_saved_it(|rec| {
+            let inst = rec.find_mut(id).unwrap();
+            inst.tool_version = 2;
+            if let Some(V::Struct(m)) = inst.params.value_mut("geometry") {
+                m.remove("constrain");
+            }
+            if let Some(v) = old_constrain
+                && let Some(V::Struct(m)) = inst.params.value_mut("crop")
+            {
+                m.insert("constrain".into(), V::Bool(v));
+            }
+        });
         rec.rec = reopen(&eng, &rec);
         let i = rec.find(id).unwrap();
         assert_eq!(i.tool_version, current_geometry_version(&eng));
@@ -1433,17 +1437,19 @@ fn v4_guides_migrate_to_shown_v5_guides() {
     )
     .unwrap();
     let want = rec.find(id).unwrap().params.clone();
-    let inst = rec.find_mut(id).unwrap();
-    inst.tool_version = 4;
-    if let Some(ParamValue::Struct(g)) = inst.params.value_mut("geometry") {
-        g.insert(
-            "guides".into(),
-            ParamValue::List(vec![ParamValue::Struct(BTreeMap::from([
-                ("start".to_string(), ParamValue::Point(guide.0)),
-                ("end".to_string(), ParamValue::Point(guide.1)),
-            ]))]),
-        );
-    }
+    rec.edit_as_an_older_app_saved_it(|rec| {
+        let inst = rec.find_mut(id).unwrap();
+        inst.tool_version = 4;
+        if let Some(ParamValue::Struct(g)) = inst.params.value_mut("geometry") {
+            g.insert(
+                "guides".into(),
+                ParamValue::List(vec![ParamValue::Struct(BTreeMap::from([
+                    ("start".to_string(), ParamValue::Point(guide.0)),
+                    ("end".to_string(), ParamValue::Point(guide.1)),
+                ]))]),
+            );
+        }
+    });
     rec.rec = reopen(&eng, &rec);
     let i = rec.find(id).unwrap();
     assert_eq!(i.tool_version, current_geometry_version(&eng));
@@ -1966,22 +1972,24 @@ fn v5_constrain_migrates_to_v6_and_behaves_as_before() {
     for (case, fields, stored, want) in cases {
         let mut rec = flat_record(&eng, "geom-v5-constrain", 0.5);
         let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-        let inst = rec.find_mut(id).unwrap();
-        inst.tool_version = 5;
-        if let Some(V::Struct(c)) = inst.params.value_mut("crop") {
-            c.insert("straighten".into(), V::Float(10.0));
-        }
-        if let Some(V::Struct(g)) = inst.params.value_mut("geometry") {
-            g.insert("rotate".into(), V::Float(10.0));
-            for (k, v) in fields {
-                g.insert(k.into(), v);
+        rec.edit_as_an_older_app_saved_it(|rec| {
+            let inst = rec.find_mut(id).unwrap();
+            inst.tool_version = 5;
+            if let Some(V::Struct(c)) = inst.params.value_mut("crop") {
+                c.insert("straighten".into(), V::Float(10.0));
             }
-            match stored {
-                Some(b) => g.insert("constrain".into(), V::Bool(b)),
-                None => g.remove("constrain"),
-            };
-        }
-        let before = inst.params.clone();
+            if let Some(V::Struct(g)) = inst.params.value_mut("geometry") {
+                g.insert("rotate".into(), V::Float(10.0));
+                for (k, v) in fields {
+                    g.insert(k.into(), v);
+                }
+                match stored {
+                    Some(b) => g.insert("constrain".into(), V::Bool(b)),
+                    None => g.remove("constrain"),
+                };
+            }
+        });
+        let before = rec.find(id).unwrap().params.clone();
 
         rec.rec = reopen(&eng, &rec);
         let i = rec.find(id).unwrap();
@@ -2258,7 +2266,7 @@ fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of
         set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(p, "crop", "rect", Rect::new(Pt::new(0.05, 0.05), Pt::new(0.55, 0.7)));
     });
-    let prefix = rec.with_stack(rec.stack.clone());
+    let prefix = rec.with_stack(rec.stack().to_vec());
     push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
     let render = Render::final_render(RenderRequest::full(RenderScale::SOURCE));
     let (stopped, stats) = eng.render(&rec, &render, WorkingAt(Stage::After(second))).unwrap();

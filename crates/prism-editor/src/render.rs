@@ -645,13 +645,13 @@ impl State {
             return false;
         };
         let Some(at) = rec
-            .stack
+            .stack()
             .iter()
             .position(|e| matches!(e, StackEntry::Tool(i) if i.id() == id))
         else {
             return false;
         };
-        let above_changes_crop = rec.stack[at + 1..].iter().any(|e| match e {
+        let above_changes_crop = rec.stack()[at + 1..].iter().any(|e| match e {
             StackEntry::Masked(m) => m.enabled,
             StackEntry::Tool(i) => {
                 i.enabled && eng.registry().output_depends_on_frame(&i.tool).unwrap_or(true)
@@ -853,9 +853,9 @@ impl State {
             .into_iter()
             .flatten()
             .find_map(|from| only_geometry_differs(eng, from, rec))?;
+        let defaults = eng.registry().tool(&rec.find(id)?.tool)?.default_params();
         let mut base = rec.clone();
-        let inst = base.find_mut(id)?;
-        inst.params = eng.registry().tool(&inst.tool)?.default_params();
+        base.edit(eng.registry(), |base| base.find_mut(id).expect("found above").params = defaults);
         eng.output_map(&base, rec).ok().flatten()?;
         Some(base)
     }
@@ -872,7 +872,7 @@ impl State {
         self.original_fit.as_ref().is_some_and(|o| {
             o.open_gen == open_gen
                 && o.without == without
-                && self.rec.as_ref().is_some_and(|r| r.raw == o.raw)
+                && self.rec.as_ref().is_some_and(|r| r.raw() == o.raw.as_ref())
         })
     }
 
@@ -881,7 +881,7 @@ impl State {
         let in_flight = self.original_in_flight.is_some() || self.original_rendered.is_pending();
         let without = self.hold_without();
         if self.original_fit_fresh()
-            || (in_flight && self.original_raw == rec.raw && self.original_without == without)
+            || (in_flight && self.original_raw.as_ref() == rec.raw() && self.original_without == without)
         {
             return;
         }
@@ -897,7 +897,7 @@ impl State {
                 without_mask(&eng, r, mask)
             }
         };
-        self.original_raw = orig_rec.raw.clone();
+        self.original_raw = orig_rec.raw().cloned();
         self.original_without = without;
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let open_gen = self.open_gen.load(Ordering::SeqCst);
@@ -1044,11 +1044,11 @@ impl State {
         let mut rec = self.rec.clone()?;
         if let Some(view) = view
             && let Some(eng) = self.engine.as_ref()
-            && let Some(inst) = rec.find_mut(view.id())
+            && let Some(inst) = rec.find(view.id())
             && let Some(def) = eng.registry().tool(&inst.tool)
             && let Some(p) = self.hook_value(def, view.params(def, &inst.params))
         {
-            inst.params = p;
+            rec.edit(eng.registry(), |rec| rec.find_mut(view.id()).expect("found above").params = p);
         }
         Some(rec)
     }
@@ -1399,65 +1399,42 @@ pub(crate) fn should_use_binned_stage(eng: &Engine, rec: &EditRecord, size: pris
 }
 
 pub(crate) fn original_fit_record(rec: &EditRecord) -> EditRecord {
-    let mut orig = EditRecord::new(rec.source.clone());
-    orig.working = rec.working;
-    orig.output = rec.output.clone();
-    orig.raw = rec.raw.clone();
-    orig
+    rec.with_stack(Vec::new())
 }
 
 pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {
-    let Some(innermost_first) = walk_entries(&rec.stack, |n, slot| match n {
-        Node::Mask(m) if m.id() == mask => ControlFlow::Break(slot.levels().map(|l| l.index()).collect::<Vec<_>>()),
+    let Some(rendered_from_the_mask_on) = walk_entries(rec.stack(), |n, slot| match n {
+        Node::Mask(m) if m.id() == mask => ControlFlow::Break(
+            slot.levels()
+                .enumerate()
+                .flat_map(|(depth, l)| &l.entries()[l.index() + usize::from(depth > 0)..])
+                .map(StackEntry::id)
+                .collect::<Vec<_>>(),
+        ),
         _ => ControlFlow::Continue(()),
     }) else {
         return rec;
     };
-    let (&mask_at, enclosing_innermost_first) = innermost_first.split_first().expect("a slot has its own level");
-    let mut level = &mut rec.stack[..];
-    for &at in enclosing_innermost_first.iter().rev() {
-        let (up_to_enclosing, after_enclosing) = level.split_at_mut(at + 1);
-        disable_all_but_geometry(eng, after_enclosing);
-        let StackEntry::Masked(enclosing) = &mut up_to_enclosing[at] else {
-            unreachable!("an enclosing level is a mask stack");
-        };
-        level = &mut enclosing.entries;
-    }
-    disable_all_but_geometry(eng, &mut level[mask_at..]);
+    rec.edit(eng.registry(), |rec| disable_all_but_geometry(eng, rec, &rendered_from_the_mask_on));
     rec
 }
 
-fn disable_all_but_geometry(eng: &Engine, entries: &mut [StackEntry]) {
-    for e in entries {
-        match e {
-            StackEntry::Tool(i) => {
-                if !eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry()) {
-                    i.enabled = false;
-                }
+fn disable_all_but_geometry(eng: &Engine, rec: &mut RecordEdit<'_>, entries: &[InstanceId]) {
+    for &id in entries {
+        if let Some(i) = rec.find_mut(id) {
+            if !eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry()) {
+                i.enabled = false;
             }
-            StackEntry::Masked(m) => m.enabled = false,
+        } else if let Some(m) = rec.find_mask_stack_mut(id) {
+            m.enabled = false;
         }
     }
 }
 
 pub(crate) fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditRecord {
     let mut orig = rec.clone();
-    for entry in &mut orig.stack {
-        match entry {
-            StackEntry::Tool(inst) => {
-                let is_geometry = eng
-                    .registry()
-                    .tool(&inst.tool)
-                    .is_some_and(|d| matches!(d.kind, ToolKind::Geometry(_)));
-                if !is_geometry {
-                    inst.enabled = false;
-                }
-            }
-            StackEntry::Masked(m) => {
-                m.enabled = false;
-            }
-        }
-    }
+    let top: Vec<InstanceId> = rec.stack().iter().map(StackEntry::id).collect();
+    orig.edit(eng.registry(), |orig| disable_all_but_geometry(eng, orig, &top));
     orig
 }
 
@@ -2216,14 +2193,14 @@ pub(crate) fn heal_fit_base(s: &mut State) -> bool {
 
 fn only_geometry_differs(eng: &Engine, a: &EditRecord, b: &EditRecord) -> Option<InstanceId> {
     if a.source != b.source
-        || a.raw != b.raw
+        || a.raw() != b.raw()
         || a.working != b.working
         || a.output != b.output
-        || a.stack.len() != b.stack.len()
+        || a.stack().len() != b.stack().len()
     {
         return None;
     }
-    let mut diff = a.stack.iter().zip(&b.stack).filter(|(x, y)| x != y);
+    let mut diff = a.stack().iter().zip(b.stack()).filter(|(x, y)| x != y);
     let (StackEntry::Tool(x), StackEntry::Tool(y)) = diff.next()? else {
         return None;
     };

@@ -51,12 +51,13 @@ fn studio_record(eng: &Engine, name: &str) -> (Photo, InstanceId) {
             }),
         )
     });
-    let lut = rec.put_blob(identity_cube());
-    push(eng, &mut rec, "builtin.lut", |p| p.set("lut", ParamValue::Blob(Some(lut))));
+    let lut = identity_cube();
+    push(eng, &mut rec, "builtin.lut", |p| p.set("lut", ParamValue::Blob(Some(lut.content_ref()))));
+    rec.edit(eng.registry(), |rec| rec.put_blob(lut));
     let brush = inst(eng, &mut rec, "builtin.mask.brush", |p| p.set("strokes", vec![stroke()]));
     let inside = inst(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
     let ms = masked(&mut rec, "brushed", vec![layer(brush, prism_core::Combine::Add)], vec![StackEntry::Tool(inside)]);
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     let slider = push(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.1f32));
     (rec, slider)
 }
@@ -94,8 +95,7 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
     let (mut rec, slider) = studio_record(&eng, "counts-slider");
     preview(&eng, &rec);
     let before = counts(&eng);
-    let p = &mut rec.find_mut(slider).unwrap().params;
-    set_field(p, "tone", "exposure", 0.2f32);
+    rec.edit(eng.registry(), |rec| set_field(&mut rec.find_mut(slider).unwrap().params, "tone", "exposure", 0.2f32));
     preview(&eng, &rec);
     let want = GpuCounts {
         textures_created: 12,

@@ -425,7 +425,7 @@ fn instances(s: &State) -> Vec<(String, bool)> {
     s.rec
         .as_ref()
         .unwrap()
-        .stack
+        .stack()
         .iter()
         .filter_map(|e| match e {
             StackEntry::Tool(i) => Some((i.tool.0.clone(), i.enabled)),
@@ -485,12 +485,15 @@ pub(super) fn export_now(rt: &mut Runtime<State>) {
 }
 
 fn record_with(id: InstanceId, tool: &str) -> EditRecord {
-    let mut rec = EditRecord::new(SourceRef {
+    let source = SourceRef {
         id: SourceId("panel-test".into()),
         content_hash: 0,
-    });
-    rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(tool))));
-    rec
+    };
+    EditRecord::assembled_for_test(source, None, vec![StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)))])
+}
+
+pub(crate) fn edit_behind_the_apps_back<T>(rec: &mut EditRecord, change: impl FnOnce(&mut RecordEdit<'_>) -> T) -> T {
+    rec.edit(&Registry::new(DeviceLimits::DESKTOP), change)
 }
 
 pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Arc<Engine> {

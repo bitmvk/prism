@@ -119,9 +119,12 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
     let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.rec.clone()) else {
         return None;
     };
-    let inst = rec.find_mut(id)?;
-    let def = eng.registry().tool(&inst.tool)?;
-    write_asked(def, &mut inst.params, ask.params_to_set.iter().cloned());
+    let def = eng.registry().tool(&rec.find(id)?.tool)?;
+    rec.edit(eng.registry(), |rec| {
+        let inst = rec.find_mut(id).expect("found above");
+        write_asked(def, &mut inst.params, ask.params_to_set.iter().cloned());
+    });
+    let inst = rec.find(id).expect("found above");
     let sig = signature(inst);
     let params = inst.params.clone();
     cancel(s, id);
@@ -178,7 +181,7 @@ fn bake_now(s: &mut State, id: InstanceId) {
     if let Some(inst) = s.pending.clone().filter(|p| p.id() == id) {
         let place = crate::stack::place(s);
         s.promote_pending(id);
-        s.edit(Quality::Final, |rec| place.insert(rec, inst));
+        s.edit(Quality::Final, |rec| assert!(rec.push(place, prism_core::StackEntry::Tool(inst)), "a pending tool's place is in the record"));
     }
     let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
         return;
@@ -297,7 +300,7 @@ fn land(s: &mut State, b: Landed) {
         }
         let Some(rec) = &mut s.rec else { return };
         let before = rec.find(id).map(|i| i.params.clone());
-        let stored = rec.set_baked(def, id, Vec::new(), baked);
+        let stored = rec.edit(eng.registry(), |rec| rec.set_baked(def, id, Vec::new(), baked));
         if rec.find(id).map(|i| i.params.clone()) != before {
             s.edit_rev += 1;
             s.render(Quality::Final);

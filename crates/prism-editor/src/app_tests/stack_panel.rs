@@ -16,8 +16,8 @@ fn stack_panel_reorders_hides_and_removes() {
     toggle_stack(&mut rt);
     assert!(rt.state.show_stack);
     rt.frame(0.0);
-    let exposure = rt.state.rec.as_ref().unwrap().stack[0].id();
-    let vignette = rt.state.rec.as_ref().unwrap().stack[1].id();
+    let exposure = rt.state.rec.as_ref().unwrap().stack()[0].id();
+    let vignette = rt.state.rec.as_ref().unwrap().stack()[1].id();
     let (_, ey) = rt
         .find(&format!("entry-{}", exposure.number()))
         .expect("exposure row");
@@ -69,7 +69,7 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "tools added", idle);
-    let vignette = rt.state.rec.as_ref().unwrap().stack[1].id();
+    let vignette = rt.state.rec.as_ref().unwrap().stack()[1].id();
     assert_eq!(instances(&rt.state)[0].0, "builtin.geometry");
 
     rt.update(|s, _| {
@@ -204,9 +204,9 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "three tools", idle);
-    let exp_id = rt.state.rec.as_ref().unwrap().stack[0].id();
-    let cg_id = rt.state.rec.as_ref().unwrap().stack[1].id();
-    let vig_id = rt.state.rec.as_ref().unwrap().stack[2].id();
+    let exp_id = rt.state.rec.as_ref().unwrap().stack()[0].id();
+    let cg_id = rt.state.rec.as_ref().unwrap().stack()[1].id();
+    let vig_id = rt.state.rec.as_ref().unwrap().stack()[2].id();
     rt.update(|s, _| {
         set_param(
             s,
@@ -269,16 +269,18 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
             .unwrap()
             .clone();
         let rec = rt.state.rec.as_mut().unwrap();
-        let inst = rec.instance(&def);
-        let id = inst.id();
-        rec.stack.push(StackEntry::Tool(inst));
-        id
+        rec.edit(eng.registry(), |rec| {
+            let inst = rec.instance(&def);
+            let id = inst.id();
+            rec.push(Place::Stack, StackEntry::Tool(inst));
+            id
+        })
     };
-    let before_stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    let before_stack = rt.state.rec.as_ref().unwrap().stack().to_vec();
     let mut moved = true;
     rt.update(|s, _| moved = reorder_entry(s, Place::Stack, mosaic_id, 0));
     assert!(!moved, "invalid input-kind move must be refused");
-    assert_eq!(rt.state.rec.as_ref().unwrap().stack, before_stack);
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack(), before_stack);
     assert!(
         toast_text(&rt.state).starts_with("Cannot move:"),
         "toast explains refusal: {:?}",
@@ -307,7 +309,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             }),
         ))
         .unwrap();
-    let raw_demosaic_id = rec.raw.as_ref().unwrap().demosaic.id();
+    let raw_demosaic_id = rec.raw().unwrap().demosaic.id();
     rt.update(|s, _| {
         s.open_result(Ok(Opened {
             source,
@@ -361,8 +363,8 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
     toggle_stack(&mut rt);
     settle(&mut rt, "stack settled", idle);
 
-    let cg_id = rt.state.rec.as_ref().unwrap().stack[1].id();
-    let vig_id = rt.state.rec.as_ref().unwrap().stack[2].id();
+    let cg_id = rt.state.rec.as_ref().unwrap().stack()[1].id();
+    let vig_id = rt.state.rec.as_ref().unwrap().stack()[2].id();
     let row_y = |rt: &Runtime<State>, id: InstanceId| -> f32 {
         rt.elements()
             .into_iter()

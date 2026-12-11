@@ -51,16 +51,18 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .clone();
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     id
 }
 
 fn reset(eng: &Engine, rec: &mut EditRecord, id: InstanceId) {
-    if let Some(i) = rec.find_mut(id)
-        && let Some(d) = eng.registry().tool(&i.tool)
-    {
-        i.params = d.default_params();
-    }
+    rec.edit(eng.registry(), |rec| {
+        if let Some(i) = rec.find_mut(id)
+            && let Some(d) = eng.registry().tool(&i.tool)
+        {
+            i.params = d.default_params();
+        }
+    });
 }
 
 fn main() {
@@ -150,13 +152,15 @@ fn main() {
         ids.push((t.clone(), add_tool(&eng, &mut rec, &format!("builtin.{t}"))));
     }
     for (name, id) in &ids {
-        let inst = rec.find_mut(*id).unwrap();
-        match name.as_str() {
-            "tone" => inst.params.set("contrast", 25.0f32),
-            "presence" => inst.params.set("saturation", 40.0f32),
-            "sharpen" => inst.params.set("amount", 120.0f32),
-            _ => {}
-        }
+        rec.edit(eng.registry(), |rec| {
+            let inst = rec.find_mut(*id).unwrap();
+            match name.as_str() {
+                "tone" => inst.params.set("contrast", 25.0f32),
+                "presence" => inst.params.set("saturation", 40.0f32),
+                "sharpen" => inst.params.set("amount", 120.0f32),
+                _ => {}
+            }
+        });
     }
     if do_reset {
         for (_, id) in &ids {
@@ -173,17 +177,19 @@ fn main() {
         let frame = [w as f32 / long, h as f32 / long];
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
-        if let Some(prism_core::ParamValue::Struct(crop)) =
-            rec.find_mut(geom).unwrap().params.value_mut("crop")
-        {
-            crop.insert(
-                "rect".into(),
-                prism_core::ParamValue::Rect(prism_core::Rect::new(
-                    prism_core::Pt::new(x0, y0),
-                    prism_core::Pt::new(x1, y1),
-                )),
-            );
-        }
+        rec.edit(eng.registry(), |rec| {
+            if let Some(prism_core::ParamValue::Struct(crop)) =
+                rec.find_mut(geom).unwrap().params.value_mut("crop")
+            {
+                crop.insert(
+                    "rect".into(),
+                    prism_core::ParamValue::Rect(prism_core::Rect::new(
+                        prism_core::Pt::new(x0, y0),
+                        prism_core::Pt::new(x1, y1),
+                    )),
+                );
+            }
+        });
     }
     let exposure = ids
         .iter()
@@ -203,7 +209,7 @@ fn main() {
         full.h,
         (full.w as f32 * scale) as u32,
         (full.h as f32 * scale) as u32,
-        rec.stack.len()
+        rec.stack().len()
     );
 
     println!(
@@ -214,7 +220,7 @@ fn main() {
     for i in 0..n {
         let iu = i as usize;
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
-        rec.find_mut(exposure).unwrap().params.set("exposure", v);
+        rec.edit(eng.registry(), |rec| rec.find_mut(exposure).unwrap().params.set("exposure", v));
         let _full = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
         let up0 = eng.debug_stats().gpu.uploaded_bytes;
         let t = Instant::now();

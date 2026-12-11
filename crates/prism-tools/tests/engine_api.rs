@@ -41,7 +41,7 @@ fn validation_rules() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(geom)],
     );
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     assert_eq!(errors(&eng.validate(&rec)), 1);
     assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).is_err());
 
@@ -117,7 +117,7 @@ fn mosaic_record(
 fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
     let eng = engine();
     let rec = mosaic_record(&eng, "raw-gray", |_, _| 0.18);
-    assert!(rec.raw.is_some());
+    assert!(rec.raw().is_some());
     let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     let want = (srgb_encode(0.18) * 255.0).round() / 255.0;
@@ -132,7 +132,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
         .clone();
     let mut clip = rec.instance(&def);
     clip.params.set("threshold", 0.5f32);
-    rec.raw.as_mut().unwrap().tools.push(clip);
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(clip));
     let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     assert!(
@@ -145,7 +145,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
             .tool(&prism_core::ToolId::new("builtin.tone"))
             .unwrap(),
     );
-    rec.raw.as_mut().unwrap().tools.push(ex);
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(ex));
     assert_eq!(errors(&eng.validate(&rec)), 1);
 }
 
@@ -165,7 +165,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     let eng = Engine::new(gpu(), reg);
 
     let mut rec = mosaic_record(&eng, "raw-ctx", |_, _| 0.18);
-    let demosaic = rec.raw.as_ref().unwrap().demosaic.id();
+    let demosaic = rec.raw().unwrap().demosaic.id();
     let ctx = eng.tool_ctx(&rec, demosaic).unwrap();
     assert_eq!(ctx.source_size, Size::new(W, H));
     assert!((ctx.frame.width() / ctx.frame.height() - W as f32 / H as f32).abs() < 1e-5);
@@ -173,7 +173,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     let mut clip = rec.instance(&def);
     clip.params.set("threshold", 0.8f32);
     let clip_id = clip.id();
-    rec.raw.as_mut().unwrap().tools.push(clip);
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(clip));
     let ctx = eng.tool_ctx(&rec, clip_id).unwrap();
     assert_eq!(ctx.frame, eng.tool_ctx(&rec, demosaic).unwrap().frame);
 
@@ -305,7 +305,7 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
     let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s2.cache_hits, 1);
     assert_eq!(s2.dispatches, 0, "fully cached (first: {s1:?})");
-    rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
+    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params.set("amount", -40.0f32));
     let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(
         (s3.cache_hits, s3.dispatches),
@@ -396,7 +396,7 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     assert!((map.to_aspect() - W as f32 / H as f32).abs() < 1e-5);
 
     let mut rotated = plain.clone();
-    set_field(&mut rotated.find_mut(geom).unwrap().params, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
+    rotated.edit(eng.registry(), |rotated| set_field(&mut rotated.find_mut(geom).unwrap().params, "crop", "rotate90", prism_core::params::OptionKey::new("90")));
     let map = eng.output_map(&plain, &rotated).unwrap().unwrap();
     assert!(!map.is_identity());
     assert!((map.to_aspect() - H as f32 / W as f32).abs() < 1e-5);
@@ -404,9 +404,11 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     assert!(close(from, [0.1, 0.75]), "{from:?}");
 
     let mut cropped = plain.clone();
-    let p = &mut cropped.find_mut(geom).unwrap().params;
-    set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
-    set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
+    cropped.edit(eng.registry(), |cropped| {
+        let p = &mut cropped.find_mut(geom).unwrap().params;
+        set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+        set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
+    });
     let map = eng.output_map(&plain, &cropped).unwrap().unwrap();
     assert!(close(map.to_from([0.0, 0.0]).unwrap(), [0.25, 0.125 / 0.75]));
     assert!(close(map.to_from([1.0, 1.0]).unwrap(), [0.75, 0.625 / 0.75]));
@@ -434,7 +436,7 @@ fn handles_map_through_geometry_above_and_back() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(
@@ -461,15 +463,16 @@ fn handles_map_through_geometry_above_and_back() {
         "{back:?}"
     );
 
-    let geom_id = rec.stack[1].id();
+    let geom_id = rec.stack()[1].id();
     let def = eng
         .registry()
         .tool(&prism_core::ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
     let ctx = eng.tool_ctx(&rec, geom_id).unwrap();
-    let geom = rec.find_mut(geom_id).unwrap();
-    value(def.drag(&mut geom.params, &ctx, "br", Pt::new(0.5, 0.5)));
+    rec.edit(eng.registry(), |rec| {
+        value(def.drag(&mut rec.find_mut(geom_id).unwrap().params, &ctx, "br", Pt::new(0.5, 0.5)))
+    });
     assert_eq!(
         eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(24, 16)
@@ -554,7 +557,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
         vec![StackEntry::Tool(exp)],
     );
     let ms_id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     assert_eq!(
         max_diff(&render(&eng, &rec), &base),
         0.0,
@@ -574,7 +577,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     );
 
     eng.freeze_mask(&mut rec, ms_id).unwrap();
-    let StackEntry::Masked(ms) = &rec.stack[0] else {
+    let StackEntry::Masked(ms) = &rec.stack()[0] else {
         panic!()
     };
     assert_eq!(
@@ -613,7 +616,7 @@ fn bake_size_renders_the_input_at_the_asked_size() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     eng.rebake(&mut rec, src_id).unwrap();
     assert_eq!(*seen.lock().unwrap(), Some(Size::new(W / 2, H / 2)));
     let baked = render(&eng, &rec);
@@ -644,7 +647,7 @@ fn mask_modifier_feathers_edges() {
         vec![StackEntry::Tool(exp)],
     );
     let ms_id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     let soft_count = |rec: &mut prism_core::EditRecord| {
         let mut r = rec.clone();
         eng.freeze_mask(&mut r, ms_id).unwrap();
@@ -655,10 +658,10 @@ fn mask_modifier_feathers_edges() {
     let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
         p.set("radius", 6.0f32)
     });
-    let StackEntry::Masked(ms) = &mut rec.stack[0] else {
-        panic!()
-    };
-    ms.mask.modifiers.push(feather);
+    rec.edit(eng.registry(), |rec| {
+        let first = rec.stack()[0].id();
+        rec.find_mask_stack_mut(first).unwrap().mask.modifiers.push(feather)
+    });
     let soft = soft_count(&mut rec);
     assert!(soft > hard * 3, "hard edge {hard} px, feathered {soft} px");
 }
@@ -703,7 +706,7 @@ fn migrate_upgrades_old_params() {
     i.params.set("amount", 0.7f32);
     let src = layer(i, Combine::Add);
     let ms = masked(&mut rec, "m", vec![src], vec![]);
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     assert_eq!(
         eng.skipped(&rec).iter().map(|s| s.why).collect::<Vec<_>>(),
         [prism_core::Skip::Unmigrated { saved: 1, loaded: 2 }],
@@ -711,7 +714,7 @@ fn migrate_upgrades_old_params() {
     );
     assert_eq!(errors(&eng.validate(&rec)), 0, "so its old param is not validated");
     rec.rec = reopen(&eng, &rec);
-    let StackEntry::Masked(ms) = &rec.stack[0] else {
+    let StackEntry::Masked(ms) = &rec.stack()[0] else {
         panic!()
     };
     let s = &ms.mask.layers[0].source;
@@ -787,7 +790,7 @@ writes = { name = "out", format = "rgba32f" }
     for c in 0..3 {
         assert!((srgb_decode(s[c]) - 0.5).abs() < 0.01, "{s:?}");
     }
-    let inst = match rec.stack.last() {
+    let inst = match rec.stack().last() {
         Some(StackEntry::Tool(i)) => i.id(),
         _ => unreachable!(),
     };
@@ -958,10 +961,11 @@ fn lut_hsl_grading_and_gradient_map_change_the_image() {
     let cases: [Case; 2] = [(|v| v, false), (|v| 1.0 - v, true)];
     for (f, invert) in cases {
         let mut rec = pattern_record(&eng, "looks");
-        let r = rec.put_blob(cube(f));
+        let lut = cube(f);
         push(&eng, &mut rec, "builtin.lut", |p| {
-            p.set("lut", ParamValue::Blob(Some(r)))
+            p.set("lut", ParamValue::Blob(Some(lut.content_ref())))
         });
+        rec.edit(eng.registry(), |rec| rec.put_blob(lut));
         let out = render(&eng, &rec);
         if invert {
             let p = px(&out, 0, 0);
@@ -1196,15 +1200,15 @@ fn renaming_reuses_every_cached_result() {
         vec![StackEntry::Tool(adjustment)],
     );
     let mask_id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
     let (before, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     for id in [tone, source_id, adjustment_id] {
-        rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.number()));
+        rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.number())));
     }
-    rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into());
+    rec.edit(eng.registry(), |rec| rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into()));
     let (after, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(stats.dispatches, 0, "names are not render input: {stats:?}");
     assert_eq!(stats.cache_hits, 1);
@@ -1223,7 +1227,7 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     let tone = push(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(&mut rec, "Sky", vec![], vec![]);
     let mask_id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
 
     let mut json = serde_json::to_value(&rec).unwrap();
     json["format_version"] = 1.into();
@@ -1236,11 +1240,11 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
     .unwrap();
 
     let (_opened_source, mut opened) = eng.open(&src, &SidecarStore).unwrap();
-    assert_eq!(
+    opened.edit(eng.registry(), |opened| assert_eq!(
         opened.find_mask_stack_mut(mask_id).unwrap().name.as_deref(),
         Some("Sky")
-    );
-    opened.find_mut(tone).unwrap().name = Some("Warm".into());
+    ));
+    opened.edit(eng.registry(), |opened| opened.find_mut(tone).unwrap().name = Some("Warm".into()));
     SidecarStore.save(&img.image().id, &opened).unwrap();
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(SidecarStore::path_for(&img.image().id)).unwrap()).unwrap();
@@ -1397,7 +1401,7 @@ writes = { name = "out", format = "rgba16f" }
     drop(eng);
     let kept = swapped.debug_stats().pipelines;
     assert_eq!(kept, with_halves - 1, "no live registry holds the halves tool, so its one pipeline goes");
-    rec.stack.pop();
+    rec.edit(swapped.registry(), |rec| rec.remove(prism_core::Place::Stack, rec.stack().len() - 1));
     render(&swapped, &rec);
     assert_eq!(swapped.debug_stats().pipelines, kept, "the tools both registries hold kept their pipelines");
 }

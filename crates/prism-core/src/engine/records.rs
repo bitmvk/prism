@@ -95,26 +95,26 @@ impl Engine {
 
     pub fn admit(&self, saved: crate::edit::SavedRecord) -> Result<EditRecord> {
         let mut rec = saved.into_current(&self.registry)?;
-        self.registry.upgrade(&mut rec);
+        rec.upgrade(&self.registry);
         Ok(rec)
     }
 
     pub fn insert_index(&self, rec: &EditRecord, tool: &crate::tool::ToolId) -> usize {
         let Some(def) = self.registry.tool(tool) else {
-            return rec.stack.len();
+            return rec.stack().len();
         };
         let rank = |e: &StackEntry| match e {
             StackEntry::Tool(i) => self.registry.tool(&i.tool).map(|d| d.placement),
             StackEntry::Masked(_) => Some(crate::tool::Placement::Middle),
         };
         let idx = rec
-            .stack
+            .stack()
             .iter()
             .rposition(|e| rank(e).is_some_and(|p| p <= def.placement))
             .map(|i| i + 1)
             .unwrap_or(0);
-        let (mut lo, mut hi) = (0usize, rec.stack.len());
-        for (i, e) in rec.stack.iter().enumerate() {
+        let (mut lo, mut hi) = (0usize, rec.stack().len());
+        for (i, e) in rec.stack().iter().enumerate() {
             let StackEntry::Tool(inst) = e else {
                 continue;
             };
@@ -238,7 +238,7 @@ impl Engine {
         let mosaic = src
             .map(|s| matches!(s.pixels, SourcePixels::Mosaic(_)))
             .unwrap_or(false);
-        if rec.raw.is_some() != mosaic && src.is_some() {
+        if rec.raw().is_some() != mosaic && src.is_some() {
             issues.push(err(None, Problem::RawBlockMismatch));
         }
         issues

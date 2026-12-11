@@ -1230,7 +1230,7 @@ mod tests {
         lib.import(&[pair("a")], 0);
         let mut rec = record("photo-a");
         for rev in 1..=20 {
-            rec.stack.clear();
+            rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));
             rec.source.content_hash = rev;
             lib.save_record(1, &rec, rev);
             let saved = lib.store().load(&rec.source.id).unwrap().unwrap();

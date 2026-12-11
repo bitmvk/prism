@@ -43,11 +43,11 @@ fn stroke(i: usize, dabs: usize) -> Stroke {
     }
 }
 
-fn strokes_of(rec: &mut EditRecord, id: InstanceId) -> &mut Vec<Stroke> {
-    match rec.find_mut(id).unwrap().params.value_mut("strokes") {
-        Some(ParamValue::Strokes(s)) => s,
+fn edit_strokes<T>(eng: &Engine, rec: &mut EditRecord, id: InstanceId, change: impl FnOnce(&mut Vec<Stroke>) -> T) -> T {
+    rec.edit(eng.registry(), |rec| match rec.find_mut(id).unwrap().params.value_mut("strokes") {
+        Some(ParamValue::Strokes(s)) => change(s),
         _ => unreachable!("the brush has a strokes param"),
-    }
+    })
 }
 
 fn main() {
@@ -94,9 +94,9 @@ fn main() {
         layers: vec![layer],
         ..Mask::default()
     };
-    let mut ms = rec.mask_stack("brush", mask);
-    ms.entries.push(StackEntry::Tool(exposure));
-    rec.stack.push(StackEntry::Masked(ms));
+    let ms = rec.mask_stack("brush", mask).with_entries(vec![StackEntry::Tool(exposure)]);
+    
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     eng.set_param(
         &mut rec,
         exposure_id,
@@ -104,7 +104,7 @@ fn main() {
         ParamValue::Float(1.0),
     )
     .unwrap();
-    *strokes_of(&mut rec, brush_id) = (0..painted).map(|i| stroke(i, dabs)).collect();
+    edit_strokes(&eng, &mut rec, brush_id, |s| *s = (0..painted).map(|i| stroke(i, dabs)).collect());
 
     let render = |rec: &EditRecord, what: &str| {
         let t = Instant::now();
@@ -116,18 +116,20 @@ fn main() {
         );
     };
     let mut empty = rec.clone();
-    strokes_of(&mut empty, brush_id).clear();
+    edit_strokes(&eng, &mut empty, brush_id, Vec::clear);
     render(&empty, "no strokes (pipelines warm)");
     render(&rec, &format!("cold, {painted} strokes"));
     for i in painted..painted + env("BENCH_APPENDS", 5) {
-        strokes_of(&mut rec, brush_id).push(stroke(i, dabs));
+        edit_strokes(&eng, &mut rec, brush_id, |s| s.push(stroke(i, dabs)));
         render(&rec, &format!("append stroke {}", i + 1));
     }
     for t in 0..env("BENCH_TICKS", 20) {
-        let last = strokes_of(&mut rec, brush_id).last_mut().unwrap();
-        let mut p = *last.points.last().unwrap();
-        p.at.y += RADIUS * 0.3;
-        last.points.push(p);
+        edit_strokes(&eng, &mut rec, brush_id, |s| {
+            let last = s.last_mut().unwrap();
+            let mut p = *last.points.last().unwrap();
+            p.at.y += RADIUS * 0.3;
+            last.points.push(p);
+        });
         render(&rec, &format!("drag tick {}", t + 1));
     }
 }

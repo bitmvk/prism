@@ -398,7 +398,7 @@ fn range_mask_export_matches_the_binned_preview() {
     });
     let base = rec.clone();
     let mut everywhere = rec.clone();
-    everywhere.stack.push(StackEntry::Tool(darken.clone()));
+    everywhere.edit(eng.registry(), |everywhere| everywhere.push(prism_core::Place::Stack, StackEntry::Tool(darken.clone())));
     let ms = masked(
         &mut rec,
         "range",
@@ -406,7 +406,7 @@ fn range_mask_export_matches_the_binned_preview() {
         vec![StackEntry::Tool(darken)],
     );
     let ms_id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
 
     let ((size, preview), _) = eng
         .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))

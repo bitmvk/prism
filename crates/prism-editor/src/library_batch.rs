@@ -7,7 +7,7 @@ use crate::export::{ExportChoice, ExportLocation};
 use crate::media::Media;
 use prism_core::Engine;
 use prism_core::Registry;
-use prism_core::edit::{Blobs, EditRecord, Instance, SourceId, StackEntry, retain_entries};
+use prism_core::edit::{Blobs, EditRecord, Instance, RecordEdit, SourceId, StackEntry};
 use prism_core::engine::RenderRequest;
 use prism_core::RenderScale;
 use prism_core::io::EditStore;
@@ -56,26 +56,26 @@ impl LeftOut {
 impl Copied {
     pub(crate) fn of(registry: &Registry, rec: &EditRecord) -> Option<Self> {
         let mut left_out = LeftOut::default();
-        let stack = without_pixel_derived_entries(registry, &rec.stack, &mut left_out);
-        if stack.is_empty() {
+        let mut kept = rec.clone();
+        kept.edit(registry, |kept| keep_only_photo_independent_entries(registry, kept, &mut left_out));
+        if kept.stack().is_empty() {
             return None;
         }
         Some(Self {
-            blobs: rec.blobs_used_by(&stack),
-            stack,
+            blobs: kept.blobs_used_by(kept.stack()),
+            stack: kept.stack().to_vec(),
             left_out,
         })
     }
 
     pub(crate) fn paste_into(&self, registry: &Registry, rec: &mut EditRecord) {
-        rec.paste_stack(registry, &self.stack, &self.blobs);
+        rec.edit(registry, |rec| rec.paste_stack(&self.stack, &self.blobs));
     }
 }
 
-fn without_pixel_derived_entries(registry: &Registry, stack: &[StackEntry], left_out: &mut LeftOut) -> Vec<StackEntry> {
+fn keep_only_photo_independent_entries(registry: &Registry, rec: &mut RecordEdit<'_>, left_out: &mut LeftOut) {
     let holds_pixel_derived_blob = |i: &Instance| holds_pixel_derived_blob(registry, i);
-    let mut out = stack.to_vec();
-    retain_entries(&mut out, &mut |e| match e {
+    rec.retain(|e| match e {
         StackEntry::Tool(i) => {
             let left = holds_pixel_derived_blob(i);
             left_out.tools += usize::from(left);
@@ -88,7 +88,6 @@ fn without_pixel_derived_entries(registry: &Registry, stack: &[StackEntry], left
             !left
         }
     });
-    out
 }
 
 fn holds_pixel_derived_blob(registry: &Registry, i: &Instance) -> bool {
@@ -294,12 +293,12 @@ mod tests {
         let mut from = record();
         let at_v1 = allocated(&mut from, "grade");
         assert_eq!(at_v1.tool_version, 1);
-        from.stack = vec![StackEntry::Tool(at_v1)];
+        from.edit_as_an_older_app_saved_it(|from| from.set_stack(vec![StackEntry::Tool(at_v1)]));
         let copied = Copied::of(&registry, &from).unwrap();
         let mut to = record();
         copied.paste_into(&registry, &mut to);
-        let [StackEntry::Tool(pasted)] = to.stack.as_slice() else {
-            panic!("one pasted tool, got {:?}", to.stack);
+        let [StackEntry::Tool(pasted)] = to.stack() else {
+            panic!("one pasted tool, got {:?}", to.stack());
         };
         assert_eq!(pasted.tool_version, 2);
     }
@@ -323,7 +322,7 @@ mod tests {
         let gradient = allocated(&mut from, "gradient");
         let feather = allocated(&mut from, "feather");
         let contrast = allocated(&mut from, "contrast");
-        from.stack = vec![
+        let stack = vec![
             StackEntry::Tool(exposure),
             StackEntry::Masked(MaskStack::for_test(
                 mask_id,
@@ -340,15 +339,14 @@ mod tests {
                 vec![StackEntry::Tool(contrast)],
             )),
         ];
+        from.edit(&registry(), |from| from.set_stack(stack));
         assert!(Copied::of(&registry(), &record()).is_none(), "no edits, nothing to copy");
         let copied = Copied::of(&registry(), &from).unwrap();
 
         let mut to = record();
         let targets_own = [to.alloc_id(), to.alloc_id()];
-        to.stack = vec![StackEntry::Tool(Instance::for_test(
-            targets_own[1],
-            prism_core::ToolId("saturation".into()),
-        ))];
+        let saturation = Instance::for_test(targets_own[1], prism_core::ToolId("saturation".into()));
+        to.edit(&registry(), |to| to.set_stack(vec![StackEntry::Tool(saturation)]));
         copied.paste_into(&registry(), &mut to);
         let mut ids = Vec::new();
         to.walk(|n, _| {
@@ -359,21 +357,19 @@ mod tests {
         assert!(ids.iter().all(|id| !targets_own.contains(id)), "no pasted id reuses one of the target's");
         assert_eq!(to.check_ids(), Ok(()), "unique and below the target's next id");
         assert_eq!(to.source.id.0, "photo-a", "the target keeps its source");
-        assert_eq!(to.stack.len(), 2, "the old stack is replaced");
+        assert_eq!(to.stack().len(), 2, "the old stack is replaced");
     }
 
     #[test]
     fn masks_and_tools_holding_the_photos_pixels_are_left_out() {
-        let mut from = record();
-        let mut put = |v: f32| {
-            ParamValue::Blob(Some(from.put_blob(prism_core::tool::Blob {
-                width: 1,
-                height: 1,
-                channels: 1,
-                data: vec![v].into(),
-            })))
+        let blob = |v: f32| prism_core::tool::Blob {
+            width: 1,
+            height: 1,
+            channels: 1,
+            data: vec![v].into(),
         };
-        let (frozen_bitmap, stamp, lut_data) = (put(1.0), put(2.0), put(3.0));
+        let referring_to = |v: f32| ParamValue::Blob(Some(blob(v).content_ref()));
+        let (frozen_bitmap, stamp, lut_data) = (referring_to(1.0), referring_to(2.0), referring_to(3.0));
         let mut frozen = instance(3, "bitmap");
         frozen.params.set("bitmap", frozen_bitmap);
         let mut lut = instance(6, "lut");
@@ -396,13 +392,19 @@ mod tests {
                 vec![StackEntry::Tool(instance(id + 10, "exposure"))],
             ))
         };
-        from.stack = vec![
+        let stack = vec![
             StackEntry::Tool(instance(1, "exposure")),
             masked(2, frozen),
             masked(4, instance(5, "gradient")),
             StackEntry::Tool(lut),
             StackEntry::Tool(baked),
         ];
+        let mut from = EditRecord::assembled_for_test(record().source, None, stack);
+        from.edit(&registry(), |from| {
+            for v in [1.0, 2.0, 3.0] {
+                from.put_blob(blob(v));
+            }
+        });
         let c = Copied::of(&registry(), &from).unwrap();
         assert_eq!(c.left_out, LeftOut { masks: 1, tools: 1 });
         assert_eq!(c.stack.len(), 3, "exposure, the gradient mask and the LUT");
@@ -425,12 +427,15 @@ mod tests {
         );
         assert_eq!(LeftOut::default().message(), None);
 
-        let mut only = record();
-        only.stack = vec![masked(2, {
-            let mut f = instance(3, "bitmap");
-            f.params.set("bitmap", ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into()))));
-            f
-        })];
+        let only = EditRecord::assembled_for_test(
+            record().source,
+            None,
+            vec![masked(2, {
+                let mut f = instance(3, "bitmap");
+                f.params.set("bitmap", ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into()))));
+                f
+            })],
+        );
         assert!(Copied::of(&registry(), &only).is_none(), "nothing left once pixel data is out: nothing to copy");
     }
 }

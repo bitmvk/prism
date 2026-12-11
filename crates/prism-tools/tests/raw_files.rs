@@ -35,7 +35,7 @@ fn decodes_and_renders_real_raw_files() {
             matches!(img.image().pixels, SourcePixels::Mosaic(_)),
             "{path:?} should be a Bayer mosaic"
         );
-        assert!(rec.raw.is_some());
+        assert!(rec.raw().is_some());
         let (px, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.125)), prism_core::render::NEVER_STALE), Encoded).unwrap();
         let n = px.data.len() as f32;
         let mean: Vec<f32> = (0..3)
@@ -76,7 +76,7 @@ fn decodes_and_renders_real_raw_files() {
             t2.elapsed()
         );
         assert!(d < 1e-6, "{path:?}: tiled differs by {d}");
-        let demosaic = &rec.raw.as_ref().unwrap().demosaic.tool;
+        let demosaic = &rec.raw().unwrap().demosaic.tool;
         eprintln!(
             "  demosaic: {demosaic}, cfa {}×{}",
             match &img.image().pixels {
@@ -143,7 +143,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             .clone();
         let inst = rec.instance(&def);
         let id = inst.id();
-        rec.stack.push(prism_core::edit::StackEntry::Tool(inst));
+        rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, prism_core::edit::StackEntry::Tool(inst)));
         eng.set_param(
             &mut rec,
             id,

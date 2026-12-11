@@ -24,7 +24,7 @@ struct ProbeWalk<'w, 'r> {
 impl<'r> ProbeWalk<'_, 'r> {
     fn collect_raw(&mut self) -> Result<()> {
         let res = self.res;
-        let Some(raw) = &res.record().raw else {
+        let Some(raw) = &res.record().raw() else {
             return Ok(());
         };
         for (i, inst) in raw.tools.iter().enumerate() {
@@ -60,7 +60,7 @@ impl<'r> ProbeWalk<'_, 'r> {
                     }
                 }
                 StackEntry::Masked(ms) => {
-                    if (ms.enabled || reaches_into(stop, e)) && self.collect(&ms.entries, stop)? {
+                    if (ms.enabled || reaches_into(stop, e)) && self.collect(ms.entries(), stop)? {
                         return Ok(true);
                     }
                 }
@@ -109,7 +109,7 @@ pub(crate) fn probe_sites<'r>(
     };
     walk.collect_raw()?;
     if !matches!(stop, Some(Stop::BeforeStack { .. })) {
-        walk.collect(&res.record().stack, stop)?;
+        walk.collect(res.record().stack(), stop)?;
     }
     if let Some(Stop::BeforeStack { raw_tools }) = stop {
         walk.found.retain(|site| matches!(site.input, Stop::BeforeStack { raw_tools: before } if before < raw_tools));

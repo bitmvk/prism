@@ -34,7 +34,7 @@ fn open_tone(rt: &mut Rt) {
 }
 
 fn stack_len(rt: &Rt) -> usize {
-    rt.state.rec.as_ref().unwrap().stack.len()
+    rt.state.rec.as_ref().unwrap().stack().len()
 }
 
 fn shown(rt: &Rt, key: &str) -> bool {
@@ -119,7 +119,7 @@ fn ctrl_z_takes_back_an_added_tool_and_delete_removes_the_selected_one() {
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(stack_len(&rt), before + 1, "redone");
 
-    let id = rt.state.rec.as_ref().unwrap().stack.last().unwrap().id();
+    let id = rt.state.rec.as_ref().unwrap().stack().last().unwrap().id();
     rt.update(|s, _| s.selected = Some(id));
     press(&mut rt, Key::Delete, Mods::default());
     settle(&mut rt, "idle", crate::app_tests::idle);

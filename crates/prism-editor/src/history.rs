@@ -26,22 +26,23 @@ struct Step {
 impl Step {
     fn of(rec: &EditRecord) -> Self {
         Self {
-            raw: rec.raw.clone(),
-            stack: rec.stack.clone(),
+            raw: rec.raw().cloned(),
+            stack: rec.stack().to_vec(),
             blobs: rec.blobs().clone(),
             label: None,
         }
     }
 
     fn is(&self, rec: &EditRecord) -> bool {
-        self.raw == rec.raw && self.stack == rec.stack
+        self.raw.as_ref() == rec.raw() && self.stack == rec.stack()
     }
 
     fn restore(self, rec: &mut EditRecord, registry: &Registry) {
-        rec.raw = self.raw;
-        rec.stack = self.stack;
-        rec.restore_blobs(self.blobs);
-        registry.upgrade(rec);
+        rec.edit(registry, |rec| {
+            rec.set_raw(self.raw);
+            rec.set_stack(self.stack);
+            rec.merge_blobs(&self.blobs);
+        });
     }
 }
 
@@ -327,12 +328,9 @@ pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
 }
 
 fn name_step(eng: &Engine, step: &mut Step, after: &EditRecord) -> String {
-    let mut before = after.with_stack(std::mem::take(&mut step.stack));
-    before.raw = step.raw.take();
-    let name = label(eng, &before, after);
-    step.raw = before.raw;
-    step.stack = before.stack;
-    name
+    let mut before = after.clone();
+    step.clone().restore(&mut before, eng.registry());
+    label(eng, &before, after)
 }
 
 #[derive(Clone, Copy, PartialEq)]

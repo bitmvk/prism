@@ -100,7 +100,7 @@ fn busy_stack(eng: &Engine, rec: &mut EditRecord) {
         vec![StackEntry::Tool(curve), StackEntry::Tool(sharpen)],
     );
     ms.mask.modifiers.push(feather);
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     push(eng, rec, "builtin.grain", |p| p.set("amount", 40.0f32));
     push(eng, rec, "builtin.vignette", |p| p.set("amount", -50.0f32));
 }
@@ -236,7 +236,7 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
 
     let mut rec = mosaiced(&eng, "pick", Cfa::bayer("RGGB"));
     assert_eq!(
-        rec.raw.as_ref().unwrap().demosaic.tool.0,
+        rec.raw().unwrap().demosaic.tool.0,
         "builtin.demosaic.mhc"
     );
     let mhc = render(&eng, &rec);
@@ -257,7 +257,7 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
 
     let mut x = mosaiced(&eng, "xtrans", xtrans);
     assert_eq!(
-        x.raw.as_ref().unwrap().demosaic.tool.0,
+        x.raw().unwrap().demosaic.tool.0,
         "builtin.demosaic.bilinear"
     );
     assert!(
@@ -456,13 +456,13 @@ fn partial_renders_larger_than_the_tile_limit_equal_untiled_ones() {
             .unwrap_or_else(|e| panic!("max tile {max_tile:?}: {e}"));
         (px, stats)
     };
-    let before_grain = |rec: &EditRecord| Stage::Before(rec.stack[rec.stack.len() - 2].id());
+    let before_grain = |rec: &EditRecord| Stage::Before(rec.stack()[rec.stack().len() - 2].id());
     let after_the_masked_curve = |rec: &EditRecord| {
-        let masked = rec.stack.iter().find_map(|e| match e {
+        let masked = rec.stack().iter().find_map(|e| match e {
             StackEntry::Masked(ms) => Some(ms),
             StackEntry::Tool(_) => None,
         });
-        Stage::After(masked.expect("the busy stack has a mask stack").entries[0].id())
+        Stage::After(masked.expect("the busy stack has a mask stack").entries()[0].id())
     };
     type StopIn = dyn Fn(&EditRecord) -> Stage;
     let stops: [(&str, &StopIn); 2] =

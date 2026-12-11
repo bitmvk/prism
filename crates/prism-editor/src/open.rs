@@ -310,7 +310,7 @@ fn publish_embedded_preview_unless_edited(
     waker: Option<&Waker>,
 ) {
     let saved = store.load(&source.id).ok().flatten().and_then(|s| eng.admit(s).ok());
-    if saved.as_ref().is_some_and(|r| !r.stack.is_empty()) {
+    if saved.as_ref().is_some_and(|r| !r.stack().is_empty()) {
         return;
     }
     let Ok(Some((size, rgba))) = Engine::embedded_preview(source) else {
@@ -454,7 +454,7 @@ pub(crate) fn open_bytes(
         refit_record_to_other_bytes(eng, &mut rec, source, cfa.as_ref(), raw_tools);
     }
     if !saved {
-        add_default_raw_tools(eng, &mut rec, raw_tools);
+        rec.edit(eng.registry(), |rec| add_default_raw_tools(eng, rec, raw_tools));
     }
     Ok((size, handle, rec))
 }
@@ -467,19 +467,17 @@ fn refit_record_to_other_bytes(
     raw_tools: &[&str],
 ) {
     rec.source = source;
-    match cfa {
-        Some(cfa) if rec.raw.is_none() => {
+    rec.edit(eng.registry(), |rec| match cfa {
+        Some(cfa) if rec.raw().is_none() => {
             if let Some(def) = eng.demosaic_tools(cfa).first().copied() {
-                rec.raw = Some(RawBlock {
-                    demosaic: rec.instance(def),
-                    tools: vec![],
-                });
+                let demosaic = rec.instance(def);
+                rec.set_raw(Some(RawBlock { demosaic, tools: vec![] }));
                 add_default_raw_tools(eng, rec, raw_tools);
             }
         }
         Some(_) => {}
-        None => rec.raw = None,
-    }
+        None => rec.set_raw(None),
+    });
 }
 
 pub(crate) fn platform_source(
@@ -516,20 +514,15 @@ pub(crate) fn platform_source(
 
 pub(crate) const DEFAULT_RAW_TOOLS: [&str; 1] = [VIGNETTE_CORRECTION];
 
-pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut EditRecord, tools: &[&str]) {
+pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tools: &[&str]) {
     for &tool in tools {
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
             continue;
         };
-        let missing = rec
-            .raw
-            .as_ref()
-            .is_some_and(|r| r.tools.iter().all(|t| t.tool != def.id));
+        let missing = rec.raw().is_some_and(|r| r.tools.iter().all(|t| t.tool != def.id));
         if missing {
             let inst = rec.instance(def);
-            if let Some(raw) = rec.raw.as_mut() {
-                raw.tools.push(inst);
-            }
+            rec.raw_mut().expect("checked above: the record has a raw block").tools.push(inst);
         }
     }
 }

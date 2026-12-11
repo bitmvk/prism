@@ -187,7 +187,7 @@ fn radial_ministack_only_changes_inside_the_mask() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     let out = render(&eng, &rec);
     assert!(
         px(&out, 32, 24)[0] > px(&base, 32, 24)[0] + 0.2,
@@ -226,7 +226,7 @@ fn nested_ministacks_intersect() {
         vec![layer(outer_src, Combine::Add)],
         vec![StackEntry::Masked(inner)],
     );
-    rec.stack.push(StackEntry::Masked(outer));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(outer)));
     let out = render(&eng, &rec);
     assert!(
         px(&out, 26, 24)[0] > px(&base, 26, 24)[0] + 0.2,
@@ -267,7 +267,7 @@ fn mask_combine_is_photoshop_style() {
             vec![StackEntry::Tool(exp)],
         );
         ms.mask.invert = invert;
-        rec.stack = vec![StackEntry::Masked(ms)];
+        rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(ms)]));
         render(&eng, rec)
     };
     let gain = |out: &prism_core::render::Pixels<prism_core::render::EncodedIn>, x| px(out, x, 24)[0] - px(&base, x, 24)[0];
@@ -323,7 +323,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
         vec![StackEntry::Tool(sat)],
     );
     let ms_id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     let probe = |rec: &prism_core::EditRecord| {
         let b = sample_working(&eng, rec, Stage::Before(ms_id), Pt::new(0.5, 0.3))
             .unwrap()[1];
@@ -335,12 +335,12 @@ fn luminance_range_mask_follows_the_image_below_it() {
         (probe(&rec) - 1.0).abs() < 1e-3,
         "dark image: outside the range"
     );
-    set_field(
+    rec.edit(eng.registry(), |rec| set_field(
         &mut rec.find_mut(exp_below).unwrap().params,
         "tone",
         "exposure",
         2.0f32,
-    );
+    ));
     assert!(
         (probe(&rec) - 2.0).abs() < 1e-2,
         "brightened image: inside the range"
@@ -377,7 +377,7 @@ fn brush_strokes_from_the_stroke_callback() {
         vec![layer(src, Combine::Add)],
         vec![StackEntry::Tool(exp)],
     );
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     let out = render(&eng, &rec);
     assert!(
         px(&out, 22, 24)[0] > px(&base, 22, 24)[0] + 0.2,

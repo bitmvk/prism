@@ -48,7 +48,7 @@ pub(crate) fn tap_raw(s: &mut State) {
     if pending_guides::defer_until_settled(s, tap_raw) {
         return;
     }
-    if s.rec.as_ref().is_some_and(|r| r.raw.is_some()) {
+    if s.rec.as_ref().is_some_and(|r| r.raw().is_some()) {
         let open = panel_view(s) != PanelView::Raw;
         close_panels(s);
         s.raw_open = open;
@@ -58,7 +58,7 @@ pub(crate) fn tap_raw(s: &mut State) {
 
 pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<PanelParts> {
     let t = tok::theme(true);
-    let raw = rec.raw.as_ref()?;
+    let raw = rec.raw()?;
     if s.lens_profiles_open {
         return Some(lens_profiles_view(s));
     }
@@ -70,10 +70,7 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
         r = r.child(
             pill_button(format!("demosaic-{}", def.id), &def.name, current).on_press(
                 move |s: &mut State| {
-                    let Some(eng) = s.engine.clone() else { return };
-                    s.edit(Quality::Final, |rec| {
-                        let _ = eng.set_demosaic(rec, &id);
-                    });
+                    set_demosaic(s, &id);
                 },
             ),
         );
@@ -271,7 +268,7 @@ pub(crate) const VIGNETTE_CORRECTION: &str = "builtin.raw.vignette";
 pub(crate) const LENS_SWITCHES: [&str; 3] = ["vignetting", "distortion", "chromatic_aberration"];
 
 pub(crate) fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
-    rec.raw.as_ref().is_some_and(|r| {
+    rec.raw().is_some_and(|r| {
         r.tools
             .iter()
             .find(|t| t.tool.0 == VIGNETTE_CORRECTION)
@@ -290,16 +287,27 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
         return;
     };
     let Some(mut next) = s.rec.clone() else { return };
-    match switch_lens_correction(&eng, &def, &mut next, key, available) {
-        Ok(()) => s.edit(Quality::Final, |rec| *rec = next),
+    match next.edit(eng.registry(), |next| switch_lens_correction(&eng, &def, next, key, available)) {
+        Ok(()) => s.edit(Quality::Final, |rec| rec.commit(next)),
         Err(refused) => report_refused_choice(s, &def, &refused),
     }
+}
+
+pub(crate) fn set_demosaic(s: &mut State, tool: &ToolId) -> bool {
+    let (Some(eng), Some(mut candidate)) = (s.engine.clone(), s.rec.clone()) else {
+        return false;
+    };
+    let fits = eng.set_demosaic(&mut candidate, tool).is_ok();
+    if fits {
+        s.edit(Quality::Final, |rec| rec.commit(candidate));
+    }
+    fits
 }
 
 fn switch_lens_correction(
     eng: &Engine,
     def: &ToolDef,
-    rec: &mut EditRecord,
+    rec: &mut RecordEdit<'_>,
     key: &str,
     available: [bool; 2],
 ) -> Result<(), ChoiceRefused> {
@@ -307,11 +315,11 @@ fn switch_lens_correction(
         p.at_as::<bool>(&ParamPath::key(k)).unwrap_or(true) && (i == 0 || available[i - 1])
     };
     let on = lens_switch_on(rec, key);
-    let Some(raw) = rec.raw.as_ref() else { return Ok(()) };
+    let Some(raw) = rec.raw() else { return Ok(()) };
     match raw.tools.iter().find(|t| t.tool == def.id).map(|t| t.id()) {
         Some(id) => {
             choose_lens_switch(eng, rec, id, key, !on)?;
-            let raw = rec.raw.as_mut().expect("checked above");
+            let raw = rec.raw_mut().expect("checked above");
             let i = (raw.tools.iter().position(|t| t.id() == id)).expect("set_param keeps the instance");
             let p = &raw.tools[i].params;
             if LENS_SWITCHES.iter().enumerate().all(|(i, k)| !shown_on(p, i, k)) {
@@ -321,7 +329,7 @@ fn switch_lens_correction(
         None => {
             let fresh = rec.instance(def);
             let id = fresh.id();
-            rec.raw.as_mut().expect("checked above").tools.push(fresh);
+            rec.raw_mut().expect("checked above").tools.push(fresh);
             for k in LENS_SWITCHES {
                 choose_lens_switch(eng, rec, id, k, k == key)?;
             }
@@ -336,7 +344,7 @@ fn switch_lens_correction(
 
 fn choose_lens_switch(
     eng: &Engine,
-    rec: &mut EditRecord,
+    rec: &mut RecordEdit<'_>,
     id: InstanceId,
     key: &str,
     on: bool,
@@ -357,7 +365,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
         return *found;
     }
     let found = (|| {
-        let raw = rec.raw.as_ref()?;
+        let raw = rec.raw()?;
         let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
         let a_cropping_tool = eng.registry().tools().find(|t| t.crop_controls().is_some())?;
         let demosaic_def = eng.registry().tool(&raw.demosaic.tool)?;
@@ -369,13 +377,13 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
             for (i, k) in LENS_SWITCHES.iter().enumerate() {
                 switch(def, &mut inst.params, k, i == on);
             }
-            scratch.raw = Some(RawBlock {
-                demosaic,
-                tools: vec![inst],
+            let id = scratch.edit(eng.registry(), |scratch| {
+                scratch.set_raw(Some(RawBlock { demosaic, tools: vec![inst] }));
+                let first = scratch.instance(a_cropping_tool);
+                let id = first.id();
+                scratch.push(Place::Stack, StackEntry::Tool(first));
+                id
             });
-            let first = scratch.instance(a_cropping_tool);
-            let id = first.id();
-            scratch.stack.push(StackEntry::Tool(first));
             eng.tool_ctx(&scratch, id)
                 .is_ok_and(|c| c.lens_warp.is_some())
         }))
@@ -387,7 +395,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
 }
 
 pub(crate) fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> Vec<El> {
-    if rec.raw.is_none() {
+    if rec.raw().is_none() {
         return vec![];
     }
     let available = lens_warp_available(s, eng, rec);
@@ -424,7 +432,7 @@ pub(crate) fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> V
 }
 
 pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
-    let raw = rec.raw.as_ref()?;
+    let raw = rec.raw()?;
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
     let inst = raw.tools.iter().find(|t| t.tool == def.id);
     let on = lens_switch_on(rec, "vignetting");

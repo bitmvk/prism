@@ -70,8 +70,8 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
         .w_full()
         .gap(STACK_ROW_GAP)
         .pt(STACK_ROW_GAP);
-    let visible: Vec<&StackEntry> = place.entries(rec).iter().rev().collect();
-    let raw = rec.raw.as_ref().filter(|_| place == Place::Stack);
+    let visible: Vec<&StackEntry> = rec.entries_at(place).iter().rev().collect();
+    let raw = rec.raw().filter(|_| place == Place::Stack);
     let has_raw = raw.is_some();
     if visible.is_empty() && !has_raw {
         return PanelParts::new(
@@ -87,7 +87,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
     let subs: Vec<Vec<&StackEntry>> = visible
         .iter()
         .map(|e| match e {
-            StackEntry::Masked(m) => m.entries.iter().rev().collect(),
+            StackEntry::Masked(m) => m.entries().iter().rev().collect(),
             StackEntry::Tool(_) => Vec::new(),
         })
         .collect();

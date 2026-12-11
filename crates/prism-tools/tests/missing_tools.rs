@@ -15,13 +15,13 @@ fn records(eng: &prism_core::Engine) -> (Photo, Photo) {
     let mut missing = inst(eng, &mut rec, "builtin.vignette", |p| p.set("amount", -50.0f32));
     missing.tool = ToolId::new("ann.glow");
     missing.params.set("glow", 3.0f32);
-    rec.stack.push(StackEntry::Tool(missing));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(missing)));
     let mut newer = inst(eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
     newer.tool_version = 99;
     let mut source = inst(eng, &mut rec, "builtin.mask.radial", |_| {});
     source.tool = ToolId::new("ann.shape");
     let ms = masked(&mut rec, "m", vec![layer(source, Combine::Add)], vec![StackEntry::Tool(newer)]);
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     (rec, plain)
 }
 
@@ -69,10 +69,10 @@ fn a_missing_demosaic_is_still_an_error() {
     let mut rec = pattern_record(&eng, "demosaic");
     let mut demosaic = inst(&eng, &mut rec, "builtin.demosaic.bilinear", |_| {});
     demosaic.tool = ToolId::new("ann.demosaic");
-    rec.raw = Some(prism_core::edit::RawBlock {
+    rec.edit(eng.registry(), |rec| rec.set_raw(Some(prism_core::edit::RawBlock {
         demosaic,
         tools: vec![],
-    });
+    })));
     let skipped: Vec<Skipped> = eng.skipped(&rec);
     assert!(skipped.is_empty());
     assert!(eng.validate(&rec).iter().any(
@@ -104,9 +104,11 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     let mut rec = pattern_record(&eng, "migrate-fails");
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 40.0f32));
-    rec.walk_mut(|i, _| {
-        i.tool_version = 1;
-        std::ops::ControlFlow::<()>::Continue(())
+    rec.edit_as_an_older_app_saved_it(|rec| {
+        rec.walk_mut(|i, _| {
+            i.tool_version = 1;
+            std::ops::ControlFlow::<()>::Continue(())
+        });
     });
     let saved = rec.clone();
     rec.rec = reopen(&eng, &rec);
@@ -118,7 +120,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     let issues = eng.validate(&rec);
     assert!(issues.iter().all(|i| !matches!(i, Issue::Error { .. })), "{issues:?}");
     let mut plain = rec.clone();
-    plain.stack.remove(0);
+    plain.edit(eng.registry(), |plain| plain.remove(prism_core::Place::Stack, 0));
     assert!(max_diff(&render(&eng, &rec), &render(&eng, &plain)) < 1e-6);
     let again = eng.with_registry(registry_with_grain_v2_that_refuses_strong_grain());
     assert!(again.skipped(&rec).iter().any(|s| matches!(s.why, Skip::Unmigrated { .. })), "a new engine for the same open record keeps skipping it");
@@ -134,9 +136,11 @@ fn a_failed_migration_travels_with_every_copy_of_the_record() {
     let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain());
     let mut rec = pattern_record(&eng, "migrate-fails-copies");
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
-    rec.walk_mut(|i, _| {
-        i.tool_version = 1;
-        std::ops::ControlFlow::<()>::Continue(())
+    rec.edit_as_an_older_app_saved_it(|rec| {
+        rec.walk_mut(|i, _| {
+            i.tool_version = 1;
+            std::ops::ControlFlow::<()>::Continue(())
+        });
     });
     let rec = reopen(&eng, &rec);
     let unmigrated = |copy: &EditRecord| {
@@ -146,9 +150,9 @@ fn a_failed_migration_travels_with_every_copy_of_the_record() {
     };
     assert!(unmigrated(&rec), "reopened");
     assert!(unmigrated(&rec.clone()), "cloned");
-    assert!(unmigrated(&rec.with_stack(rec.stack.clone())), "restacked");
+    assert!(unmigrated(&rec.with_stack(rec.stack().to_vec())), "restacked");
     assert!(unmigrated(&reopen(&eng, &rec)), "saved and loaded again");
     let mut pasted = EditRecord::new(rec.source.clone());
-    pasted.paste_stack(eng.registry(), &rec.stack, rec.blobs());
+    pasted.edit(eng.registry(), |pasted| pasted.paste_stack(rec.stack(), rec.blobs()));
     assert!(unmigrated(&pasted), "adopted into another record");
 }

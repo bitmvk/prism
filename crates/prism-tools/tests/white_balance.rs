@@ -139,7 +139,7 @@ fn custom_is_the_same_scene_light_on_every_photo() {
             spread(before) > 0.05,
             "{name}: the surface starts tinted {before:?}"
         );
-        rec.find_mut(id).unwrap().params = custom.clone();
+        rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().params = custom.clone());
         let out = after(&eng, &rec, id);
         assert!(spread(out) < 2e-3, "{name}: {out:?} is not neutral");
     }
@@ -219,7 +219,7 @@ fn upgraded(
         .with("tint", v1.1);
     inst.tool_version = 1;
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     rec.rec = reopen(eng, &rec);
     (rec, id)
 }

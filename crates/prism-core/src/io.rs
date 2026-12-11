@@ -556,12 +556,15 @@ mod saved_record_tests {
             id: SourceId("rekey".into()),
             content_hash: 0,
         });
-        let r = rec.put_blob(blob.clone());
-        let StackEntry::Tool(mut baked) = tool(rec.alloc_id().number()) else {
-            unreachable!()
-        };
-        baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(r.clone())));
-        rec.stack = vec![StackEntry::Tool(baked)];
+        let r = rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
+            let r = rec.put_blob(blob.clone());
+            let StackEntry::Tool(mut baked) = tool(rec.alloc_id().number()) else {
+                unreachable!()
+            };
+            baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(r.clone())));
+            rec.set_stack(vec![StackEntry::Tool(baked)]);
+            r
+        });
         let saved = String::from_utf8(serde_json::to_vec(&rec).unwrap()).unwrap();
         let mut json: serde_json::Value = serde_json::from_str(&saved.replace(&r.0, key)).unwrap();
         json["format_version"] = format_version.into();
@@ -604,7 +607,7 @@ mod saved_record_tests {
     }
 
     #[test]
-    fn saving_never_writes_an_unreferenced_blob() {
+    fn an_edit_leaves_no_unreferenced_blob_to_save() {
         let blob = |v: u8| crate::tool::Blob {
             width: 1,
             height: 1,
@@ -615,14 +618,17 @@ mod saved_record_tests {
             id: SourceId("orphans".into()),
             content_hash: 0,
         });
-        let used = rec.put_blob(blob(1));
-        let orphan = rec.put_blob(blob(2));
-        let StackEntry::Tool(mut baked) = tool(rec.alloc_id().number()) else {
-            unreachable!()
-        };
-        baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(used.clone())));
-        rec.stack = vec![StackEntry::Tool(baked)];
-        assert!(rec.blobs().contains(&orphan));
+        let (used, orphan) = rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
+            let used = rec.put_blob(blob(1));
+            let orphan = rec.put_blob(blob(2));
+            let StackEntry::Tool(mut baked) = tool(rec.alloc_id().number()) else {
+                unreachable!()
+            };
+            baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(used.clone())));
+            rec.set_stack(vec![StackEntry::Tool(baked)]);
+            (used, orphan)
+        });
+        assert!(!rec.blobs().contains(&orphan));
         let saved = serde_json::to_value(&rec).unwrap();
         let saved_refs: Vec<&String> = saved["blobs"].as_object().unwrap().keys().collect();
         assert_eq!(saved_refs, [&used.0]);
@@ -641,11 +647,11 @@ mod saved_record_tests {
 
     #[test]
     fn saving_a_record_that_uses_an_id_twice_is_refused() {
-        let mut rec = EditRecord::new(SourceRef {
+        let rec = EditRecord::new(SourceRef {
             id: SourceId("save-twice".into()),
             content_hash: 0,
         });
-        rec.stack = vec![tool(1), tool(1)];
+        let mut rec = EditRecord::assembled_for_test(rec.source.clone(), None, vec![tool(1), tool(1)]);
         rec.next_id = 3;
         let err = serde_json::to_vec(&rec).unwrap_err();
         assert!(err.to_string().contains("instance id 1 is used twice"), "{err}");

@@ -128,12 +128,12 @@ impl<'r> Resolved<'r> {
             raw_key: 0,
             stack_key: 0,
         };
-        resolved.raw_key = rec.raw.as_ref().map_or(0, |raw| {
+        resolved.raw_key = rec.raw().map_or(0, |raw| {
             let demosaic = resolved.add_instance(&raw.demosaic);
             (raw.tools.iter()).fold(demosaic, |h, t| mix(h, resolved.add_instance(t)))
         });
-        resolved.stack_key = resolved.add_entries(&rec.stack);
-        resolved.chain_prefixes(&rec.stack, NOTHING_RENDERED);
+        resolved.stack_key = resolved.add_entries(rec.stack());
+        resolved.chain_prefixes(rec.stack(), NOTHING_RENDERED);
         resolved
     }
 
@@ -179,7 +179,7 @@ impl<'r> Resolved<'r> {
     pub(crate) fn entry_noop(&self, e: &StackEntry) -> bool {
         match e {
             StackEntry::Tool(i) => self.noop(i),
-            StackEntry::Masked(m) => !m.enabled || self.entries_noop(&m.entries),
+            StackEntry::Masked(m) => !m.enabled || self.entries_noop(m.entries()),
         }
     }
 
@@ -217,7 +217,7 @@ impl<'r> Resolved<'r> {
     }
 
     pub(crate) fn raw_key_of_first(&self, tools: usize) -> u64 {
-        self.rec.raw.as_ref().map_or(0, |raw| {
+        self.rec.raw().map_or(0, |raw| {
             let demosaic = self.instance_key(&raw.demosaic);
             (raw.tools[..tools].iter()).fold(demosaic, |h, t| mix(h, self.instance_key(t)))
         })
@@ -232,7 +232,7 @@ impl<'r> Resolved<'r> {
     }
 
     pub(crate) fn raw_tool_count(&self) -> usize {
-        self.rec.raw.as_ref().map_or(0, |raw| raw.tools.len())
+        self.rec.raw().map_or(0, |raw| raw.tools.len())
     }
 
     pub(crate) fn key_rendered_before(&self, id: InstanceId) -> u64 {
@@ -246,7 +246,7 @@ impl<'r> Resolved<'r> {
         for e in entries {
             self.rendered_before.insert(e.id(), prefix);
             if let StackEntry::Masked(ms) = e {
-                self.chain_prefixes(&ms.entries, prefix);
+                self.chain_prefixes(ms.entries(), prefix);
             }
             prefix = then_rendered(prefix, self.entry_key(e));
         }
@@ -352,12 +352,14 @@ mod tests {
     }
 
     fn record(stack: Vec<StackEntry>) -> EditRecord {
-        let mut rec = EditRecord::new(SourceRef {
-            id: SourceId("resolve".into()),
-            content_hash: 0,
-        });
-        rec.stack = stack;
-        rec
+        EditRecord::assembled_for_test(
+            SourceRef {
+                id: SourceId("resolve".into()),
+                content_hash: 0,
+            },
+            None,
+            stack,
+        )
     }
 
     fn registry() -> Registry {
@@ -388,7 +390,7 @@ mod tests {
             inst.params.set("image", crate::params::ParamValue::Blob(Some(hand_named.clone())));
             let mut rec = record(vec![StackEntry::Tool(inst)]);
             let blob = crate::tool::Blob { width: 1, height: 1, channels: 1, data: crate::tool::BlobData::F32(vec![value]) };
-            rec.restore_blobs(crate::edit::Blobs::from_saved([(hand_named.clone(), blob)].into()));
+            rec.edit(&registry(), |rec| rec.merge_blobs(&crate::edit::Blobs::from_saved([(hand_named.clone(), blob)].into())));
             rec
         };
         let no_skips = HashSet::new();
@@ -418,16 +420,16 @@ mod tests {
         let resolved = Resolved::new(&rec, &rule);
         let before = |id| resolved.key_rendered_before(InstanceId(id));
         let entry = |at: &StackEntry| resolved.entry_key(at);
-        let StackEntry::Masked(outer) = &rec.stack[1] else {
+        let StackEntry::Masked(outer) = &rec.stack()[1] else {
             unreachable!("entry 1 is the outer mask stack")
         };
         assert_eq!(before(1), NOTHING_RENDERED);
-        assert_eq!(before(2), then_rendered(NOTHING_RENDERED, entry(&rec.stack[0])));
+        assert_eq!(before(2), then_rendered(NOTHING_RENDERED, entry(&rec.stack()[0])));
         assert_eq!(before(3), before(2), "the first entry inside a mask stack sees what the stack sees");
         assert_eq!(before(4), then_rendered(before(3), entry(&outer.entries[0])));
         assert_eq!(before(5), before(4));
         assert_eq!(before(6), then_rendered(before(4), entry(&outer.entries[1])));
-        assert_eq!(before(7), then_rendered(before(2), entry(&rec.stack[1])), "after a mask stack the chain continues from its own prefix");
+        assert_eq!(before(7), then_rendered(before(2), entry(&rec.stack()[1])), "after a mask stack the chain continues from its own prefix");
     }
 
     #[test]

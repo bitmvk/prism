@@ -222,10 +222,10 @@ impl<'a> Exec<'a> {
             return Ok(Flow::Stopped(input.clone()));
         }
         if stops_inside(stop, ms) {
-            return self.stack(&ms.entries, input.clone(), input_key);
+            return self.stack(ms.entries(), input.clone(), input_key);
         }
         let asked = stop.and_then(Stop::mask) == Some(ms.id);
-        if self.res.entries_noop(&ms.entries) && !asked {
+        if self.res.entries_noop(ms.entries()) && !asked {
             return Ok(Flow::Done(input.clone()));
         }
         let mask = self.eval_mask(ms, &ms.mask, input, input_key)?;
@@ -235,7 +235,7 @@ impl<'a> Exec<'a> {
                 ..input.clone()
             }));
         }
-        let inner = match self.stack(&ms.entries, input.clone(), input_key)? {
+        let inner = match self.stack(ms.entries(), input.clone(), input_key)? {
             Flow::Done(f) => f,
             stopped => return Ok(stopped),
         };
@@ -271,7 +271,7 @@ impl<'a> Exec<'a> {
     pub(super) fn finish_mask(&mut self, mut mask: FramePixels, id: InstanceId, tile: Region, into_final_frame: bool) -> Result<FramePixels> {
         let (invert, above) = self.geometry_above(id)?;
         if into_final_frame && let Some(last) = above.last() {
-            let top = crate::edit::index_of_entry(&self.rec().stack, last.id());
+            let top = crate::edit::index_of_entry(self.rec().stack(), last.id());
             let region = match (top, &self.pass.reqs) {
                 (Some(i), Some(r)) => r.need_out[i],
                 _ => mask.region(),

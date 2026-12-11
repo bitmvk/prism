@@ -41,7 +41,7 @@ fn with_tool(eng: &Engine, mut rec: Photo) -> Photo {
         .unwrap()
         .clone();
     let inst = rec.instance(&def);
-    rec.raw.as_mut().unwrap().tools.push(inst);
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(inst));
     rec
 }
 
@@ -197,7 +197,7 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
         }
     }
 
-    let inst = rec.raw.as_ref().unwrap().tools[0].id();
+    let inst = rec.raw().unwrap().tools[0].id();
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 2.0);
     let gains: Vec<f32> = shading_map().grids().iter().flat_map(|g| g.gains().to_vec()).collect();
@@ -214,7 +214,7 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
 fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     let eng = engine();
     let rec = with_tool(&eng, record(&eng, "vig-none", [0.0; 3], |_| {}));
-    let inst = rec.raw.as_ref().unwrap().tools[0].id();
+    let inst = rec.raw().unwrap().tools[0].id();
     assert_eq!(
         eng.frame_probe_value(&rec, inst).unwrap(),
         None,
@@ -228,14 +228,14 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     assert_eq!(raw_vignette_status(&ctx, Some(&value)).as_deref(), Some("Unavailable"));
 
     let rec = with_tool(&eng, record(&eng, "vig-some", K, |_| {}));
-    let inst = rec.raw.as_ref().unwrap().tools[0].id();
+    let inst = rec.raw().unwrap().tools[0].id();
     render(&eng, &rec);
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 1.0);
     let ctx = eng.tool_ctx(&rec, inst).unwrap();
     assert_eq!(raw_vignette_status(&ctx, Some(&value)).as_deref(), Some("Estimated"));
 
-    let demosaic = rec.raw.as_ref().unwrap().demosaic.id();
+    let demosaic = rec.raw().unwrap().demosaic.id();
     assert_eq!(eng.frame_probe_value(&rec, demosaic).unwrap(), None);
 }
 
@@ -249,7 +249,7 @@ fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (
     let mut rec = record(&eng, name, [0.0; 3], |_| {});
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.raw.as_mut().unwrap().tools.push(inst);
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(inst));
     (eng, rec, id)
 }
 
@@ -299,7 +299,7 @@ fn a_failed_probe_is_cached_as_a_failure_until_the_record_changes() {
         eng.render(&rec, &full, Encoded).unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
     }
     let mut without_the_tool = (*rec).clone();
-    without_the_tool.raw.as_mut().unwrap().tools.retain(|t| t.id() != id);
+    without_the_tool.edit(eng.registry(), |without_the_tool| without_the_tool.raw_mut().unwrap().tools.retain(|t| t.id() != id));
     assert_eq!(
         eng.render(&rec, &full, Encoded).unwrap().0.data,
         eng.render(&without_the_tool, &full, Encoded).unwrap().0.data,
@@ -308,7 +308,7 @@ fn a_failed_probe_is_cached_as_a_failure_until_the_record_changes() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the failure is cached under the probe's key");
     assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None, "a failure is never read as the probe's value");
     assert_eq!(failure_reported(&eng, &rec, id), probe_failure("the estimate broke", prism_core::tool::HookFault::Errored));
-    rec.raw.as_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap().params.set("chromatic_aberration", false);
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap().params.set("chromatic_aberration", false));
     eng.render(&rec, &full, Encoded).unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "a changed record changes the key and so runs the probe again");
 }
@@ -395,7 +395,7 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
         &eng,
         record(&eng, "vig-user", K, |img| img.lens = Some(Arc::new(info))),
     );
-    let inst = rec.raw.as_ref().unwrap().tools[0].id();
+    let inst = rec.raw().unwrap().tools[0].id();
     let status = |eng: &Engine| {
         let value = eng.frame_probe_value(&rec, inst).unwrap();
         raw_vignette_status(&eng.tool_ctx(&rec, inst).unwrap(), value.as_deref()).unwrap()
@@ -469,8 +469,10 @@ fn the_probe_does_not_rerun_when_distortion_toggles() {
         other => panic!("the Luau probe records the paths it reads, got {other:?}"),
     };
     assert_eq!(read_paths(&read), ["vignetting"]);
-    let tool = rec.raw.as_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap();
-    tool.params.set("distortion", prism_core::ParamValue::Bool(false));
+    rec.edit(eng.registry(), |rec| {
+        let tool = rec.raw_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap();
+        tool.params.set("distortion", prism_core::ParamValue::Bool(false));
+    });
     assert_eq!(probes(&eng, &rec), 1, "the probe never read `distortion`");
 }
 

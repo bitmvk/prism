@@ -45,7 +45,7 @@ pub(crate) fn proxy_content_key(working_inputs: &WorkingInputs, res: &Resolved) 
     let hash_without_id = |i: &Instance| {
         (&i.tool, i.tool_version, res.runs(i), &i.params, i.opacity, i.blend).content_hash()
     };
-    let raw_ignoring_ids = res.record().raw.as_ref().map_or(0, |r| {
+    let raw_ignoring_ids = res.record().raw().map_or(0, |r| {
         r.tools
             .iter()
             .fold(hash_without_id(&r.demosaic), |h, t| mix(h, hash_without_id(t)))
@@ -108,7 +108,7 @@ impl<'a> Exec<'a> {
         let matrix = match &src.pixels {
             SourcePixels::Rgb(_) => rgb_matrix(&src.primaries, &self.rec().working.primaries),
             SourcePixels::Mosaic(m) => {
-                let raw = self.rec().raw.as_ref().expect("validation pairs a mosaic source with a raw block");
+                let raw = self.rec().raw().expect("validation pairs a mosaic source with a raw block");
                 for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| !self.res.noop(t)) {
                     let img = self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?;
                     linear = FramePixels { img, ..linear };

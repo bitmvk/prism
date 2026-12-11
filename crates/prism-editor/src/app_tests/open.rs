@@ -294,9 +294,9 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     s.raw_open = true;
     assert_eq!(panel_view(&s), PanelView::Hidden);
     let rec = s.rec.as_mut().unwrap();
-    rec.raw = Some(prism_core::edit::RawBlock {
-        demosaic: Instance::for_test(InstanceId::for_test(8), ToolId::new("builtin.demosaic.bilinear")),
-        tools: Vec::new(),
+    rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
+        let demosaic = Instance::for_test(rec.alloc_id(), ToolId::new("builtin.demosaic.bilinear"));
+        rec.set_raw(Some(prism_core::edit::RawBlock { demosaic, tools: Vec::new() }));
     });
     assert_eq!(panel_view(&s), PanelView::Raw);
     s.selected = Some(id);

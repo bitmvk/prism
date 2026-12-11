@@ -100,7 +100,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
 }
 
 fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
-    tool_instances(&s.rec.as_ref().unwrap().stack, &ToolId::new(tool))
+    tool_instances(s.rec.as_ref().unwrap().stack(), &ToolId::new(tool))
         .into_iter()
         .map(|(_, i)| i.id())
         .collect()

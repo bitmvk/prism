@@ -39,10 +39,7 @@ fn raw_mosaic_offers_demosaic_choice() {
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
     let bilinear = ToolId::new("builtin.demosaic.bilinear");
     rt.update(|s, _| {
-        let eng = s.engine.clone().unwrap();
-        s.edit(Quality::Final, |rec| {
-            eng.set_demosaic(rec, &bilinear).unwrap()
-        });
+        assert!(crate::raw_panel::set_demosaic(s, &bilinear));
     });
     settle(&mut rt, "render", idle);
     assert_eq!(
@@ -50,7 +47,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             .rec
             .as_ref()
             .unwrap()
-            .raw
+            .raw()
             .as_ref()
             .unwrap()
             .demosaic
@@ -62,7 +59,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             .rec
             .as_ref()
             .unwrap()
-            .raw
+            .raw()
             .as_ref()
             .unwrap()
             .demosaic
@@ -147,7 +144,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     );
     let vignette = ToolId::new("builtin.raw.vignette");
     let on = |rt: &Runtime<State>| {
-        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        let raw = rt.state.rec.as_ref().unwrap().raw().unwrap();
         raw.tools.iter().filter(|t| t.tool == vignette).count()
     };
     assert_eq!(
@@ -231,7 +228,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     let vignette = |rt: &Runtime<State>| {
-        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        let raw = rt.state.rec.as_ref().unwrap().raw().unwrap();
         raw.tools
             .iter()
             .filter(|t| t.tool.0 == VIGNETTE_CORRECTION)
@@ -248,7 +245,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
         rt.frame(1.0 / 60.0);
     }
     let switch = |rt: &Runtime<State>, key: &str| {
-        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        let raw = rt.state.rec.as_ref().unwrap().raw().unwrap();
         let t = raw.tools.iter().find(|t| t.tool.0 == VIGNETTE_CORRECTION);
         t.and_then(|t| t.params.at_as::<bool>(&prism_core::ParamPath::key(key)))
     };
@@ -280,7 +277,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     );
     open_via(&mut rt, "test.png", photo_png());
     settle(&mut rt, "png open", |s| s.has_preview && idle(s));
-    assert!(rt.state.rec.as_ref().unwrap().raw.is_none());
+    assert!(rt.state.rec.as_ref().unwrap().raw().is_none());
 }
 
 fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, InstanceId) {
@@ -308,7 +305,7 @@ fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, Inst
         ],
     )));
     let (source, mut rec) = eng.add_source(img).unwrap();
-    add_default_raw_tools(eng, &mut rec, &DEFAULT_RAW_TOOLS);
+    rec.edit(eng.registry(), |rec| add_default_raw_tools(eng, rec, &DEFAULT_RAW_TOOLS));
     let geometry = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -326,8 +323,10 @@ fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, Inst
     set(&mut manual, "constrain", ParamValue::Bool(true));
     let auto = rec.instance(&geometry);
     let ids = (manual.id(), auto.id());
-    rec.stack.push(StackEntry::Tool(manual));
-    rec.stack.push(StackEntry::Tool(auto));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(Place::Stack, StackEntry::Tool(manual));
+        rec.push(Place::Stack, StackEntry::Tool(auto));
+    });
     (source, rec, ids.0, ids.1)
 }
 
@@ -394,7 +393,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
     );
     assert_eq!(scale(&rt, manual), 150.0);
     let count = |rt: &Runtime<State>| {
-        let raw = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap();
+        let raw = rt.state.rec.as_ref().unwrap().raw().unwrap();
         raw.tools
             .iter()
             .filter(|t| t.tool.0 == VIGNETTE_CORRECTION)
@@ -445,7 +444,7 @@ fn testmaker_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
         crop_factor: None,
     }));
     let (source, mut rec) = eng.add_source(img).unwrap();
-    add_default_raw_tools(eng, &mut rec, &DEFAULT_RAW_TOOLS);
+    rec.edit(eng.registry(), |rec| add_default_raw_tools(eng, rec, &DEFAULT_RAW_TOOLS));
     (source, rec)
 }
 
@@ -604,7 +603,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         "{:?}",
         texts(&rt)
     );
-    let inst = rt.state.rec.as_ref().unwrap().raw.as_ref().unwrap().tools[0].id();
+    let inst = rt.state.rec.as_ref().unwrap().raw().unwrap().tools[0].id();
     let value = eng
         .frame_probe_value(rt.state.rec.as_ref().unwrap(), inst)
         .unwrap()
@@ -617,7 +616,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         s.app_data = AppData::load(Some(&dir));
         s.set_engine(fresh.clone());
     });
-    let raw = rec.raw.as_ref().unwrap();
+    let raw = rec.raw().unwrap();
     let ctx = fresh.tool_ctx(&rec, raw.tools[0].id()).unwrap();
     let def = fresh.registry().tool(&raw.tools[0].tool).unwrap();
     assert_eq!(
@@ -657,8 +656,9 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         .clone();
     let touched = rec.instance(&geometry);
     let touched_id = touched.id();
-    rec.stack.push(StackEntry::Tool(touched));
+    rec.edit(eng.registry(), |rec| rec.push(Place::Stack, StackEntry::Tool(touched)));
     let v5 = |rec: &mut EditRecord, id: InstanceId, fields: &[(&str, ParamValue)]| {
+        rec.edit_as_an_older_app_saved_it(|rec| {
         let i = rec.find_mut(id).unwrap();
         i.tool_version = 5;
         let Some(ParamValue::Struct(g)) = i.params.value_mut("geometry") else {
@@ -667,6 +667,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         for (k, v) in fields {
             g.insert(k.to_string(), v.clone());
         }
+        });
     };
     v5(&mut rec, auto, &[("constrain", ParamValue::Bool(false))]);
     v5(
@@ -678,23 +679,29 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         ],
     );
     rec = eng.admit(prism_core::edit::SavedRecord::current(rec.clone())).unwrap();
-    let raw = rec.raw.as_mut().unwrap();
     let lens = eng
         .registry()
         .tool(&ToolId::new(VIGNETTE_CORRECTION))
         .unwrap()
         .clone();
-    match raw.tools.iter_mut().find(|t| t.tool == lens.id) {
-        Some(t) => t.params.set("distortion", true),
-        None => {
-            let mut inst = rec.instance(&lens);
-            for k in LENS_SWITCHES {
-                inst.params.set(k, k == "distortion");
+    rec.edit(eng.registry(), |rec| {
+        let has_lens = rec.raw().unwrap().tools.iter().any(|t| t.tool == lens.id);
+        match has_lens {
+            true => {
+                let raw = rec.raw_mut().unwrap();
+                let t = raw.tools.iter_mut().find(|t| t.tool == lens.id).unwrap();
+                t.params.set("distortion", true);
             }
-            rec.raw.as_mut().unwrap().tools.push(inst);
+            false => {
+                let mut inst = rec.instance(&lens);
+                for k in LENS_SWITCHES {
+                    inst.params.set(k, k == "distortion");
+                }
+                rec.raw_mut().unwrap().tools.push(inst);
+            }
         }
-    }
-    follow_a_changed_context(&eng, &mut rec);
+        follow_a_changed_context(&eng, rec);
+    });
     let scale = |id| {
         rec.find(id)
             .unwrap()

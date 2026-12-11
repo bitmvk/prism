@@ -234,10 +234,11 @@ fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
         let id = rec.alloc_id();
         let mut params = prism_core::Params::default();
         params.set("amount", 60.0f32);
-        rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(&tool)).with_params(params)));
+        let inst = Instance::for_test(id, ToolId::new(&tool)).with_params(params);
+        crate::app_tests::edit_behind_the_apps_back(rec, |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
         s.render(Quality::Final);
     });
-    rt.state.rec.as_ref().unwrap().stack.last().unwrap().id()
+    rt.state.rec.as_ref().unwrap().stack().last().unwrap().id()
 }
 
 #[test]
@@ -287,9 +288,11 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     let mut rt = opened();
     let id = add_instance(&mut rt, "builtin.grain");
     rt.update(move |s, _| {
-        let inst = s.rec.as_mut().unwrap().find_mut(id).unwrap();
-        inst.tool_version = 9;
-        inst.params.set("future", 1.0f32);
+        crate::app_tests::edit_behind_the_apps_back(s.rec.as_mut().unwrap(), |rec| {
+            let inst = rec.find_mut(id).unwrap();
+            inst.tool_version = 9;
+            inst.params.set("future", 1.0f32);
+        });
         s.render(Quality::Final);
     });
     settle(&mut rt, "rendered", crate::app_tests::idle);

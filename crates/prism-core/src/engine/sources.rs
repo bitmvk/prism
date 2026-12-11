@@ -78,10 +78,9 @@ impl Engine {
                 .next()
                 .cloned()
                 .ok_or_else(|| EngineError::NoDemosaicFor(CfaSize::of(cfa)))?;
-            let demosaic = rec.instance(&def);
-            rec.raw = Some(RawBlock {
-                demosaic,
-                tools: vec![],
+            rec.edit(&self.registry, |rec| {
+                let demosaic = rec.instance(&def);
+                rec.set_raw(Some(RawBlock { demosaic, tools: vec![] }));
             });
         }
         Ok(())
@@ -113,13 +112,16 @@ impl Engine {
         if !matches!(src.pixels, SourcePixels::Mosaic(_)) {
             return Err(EngineError::NotRawSource);
         }
-        let mut candidate = rec.clone();
-        let inst = candidate.instance(def);
-        let at = inst.id;
-        let Some(raw) = candidate.raw.as_mut() else {
+        if rec.raw().is_none() {
             return Err(EngineError::Invalid(vec![Issue::Error { at: None, problem: Problem::RawBlockMismatch }]));
-        };
-        raw.demosaic = inst;
+        }
+        let mut candidate = rec.clone();
+        let at = candidate.edit(&self.registry, |candidate| {
+            let inst = candidate.instance(def);
+            let at = inst.id;
+            candidate.raw_mut().expect("checked above: the record has a raw block").demosaic = inst;
+            at
+        });
         let unfit: Vec<Issue> = self
             .validate_with(&self.resolve(&candidate), Some(&src))
             .into_iter()

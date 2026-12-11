@@ -455,12 +455,12 @@ impl Engine {
     ) -> Result<(T::Output, RenderStats)> {
         let StopAt(stop) = into.stop();
         if let Some(id) = stop.and_then(Stop::mask)
-            && index_holding_mask(&rec.stack, id).is_none()
+            && index_holding_mask(rec.stack(), id).is_none()
         {
             return Err(EngineError::UnknownInstance(id));
         }
         if let Some(id) = stop.and_then(Stop::at)
-            && index_holding(&rec.stack, id).is_none()
+            && index_holding(rec.stack(), id).is_none()
         {
             return Err(EngineError::UnknownInstance(id));
         }

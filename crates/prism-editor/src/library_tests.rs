@@ -458,7 +458,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
                 .ok()
                 .flatten()
                 .and_then(|saved| s.engine.as_ref()?.admit(saved).ok())
-                .is_some_and(|r| !r.stack.is_empty())
+                .is_some_and(|r| !r.stack().is_empty())
     });
 
     tap(&mut rt, "library");
@@ -474,7 +474,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     assert_eq!(rt.state.lib.screen, Screen::Editor);
     settle(&mut rt, "reopen", |s| s.has_preview && quiet(s));
     let rec = rt.state.rec.as_ref().unwrap();
-    assert_eq!(rec.stack.len(), 1, "the saved edit came back");
+    assert_eq!(rec.stack().len(), 1, "the saved edit came back");
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen, Screen::Library);
     let _ = std::fs::remove_dir_all(&dir);
@@ -797,7 +797,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
     edit_exposure(&mut rt, 1.0);
-    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    let stack = rt.state.rec.as_ref().unwrap().stack().to_vec();
     let id = rt.state.lib.editing.unwrap();
     let key = crate::library_ui::source_of(&rt.state, id).unwrap();
     leave_editor(&mut rt);
@@ -808,7 +808,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     open_from_library(&mut rt, "fake:a");
     let rec = rt.state.rec.as_ref().unwrap();
     assert_ne!(rec.source.id, key, "the record now edits the new bytes");
-    assert_eq!(rec.stack, stack, "the entry's edits came back");
+    assert_eq!(rec.stack(), stack, "the entry's edits came back");
     assert_eq!(
         toast_text(&rt.state),
         "This photo was changed by another app"
@@ -819,14 +819,14 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     );
 
     edit_exposure(&mut rt, 0.5);
-    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    let stack = rt.state.rec.as_ref().unwrap().stack().to_vec();
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
     rt.state.toast = None;
     drop(rt);
     let mut rt = app_on(media.clone(), Some(&dir));
     open_from_library(&mut rt, "fake:a");
-    assert_eq!(rt.state.rec.as_ref().unwrap().stack, stack);
+    assert_eq!(rt.state.rec.as_ref().unwrap().stack(), stack);
     assert!(!toast_text(&rt.state).contains("changed"));
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
@@ -837,7 +837,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
         s.open_with_store(FileHandle::from_bytes("a.png".to_string(), bytes), store)
     });
     settle(&mut rt, "open outside", |s| s.has_preview && quiet(s));
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
     leave_editor(&mut rt);
 
     let record = prism_core::io::CatalogStore {
@@ -891,7 +891,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
     open_from_library(&mut rt, "fake:a");
-    assert!(!rt.state.rec.as_ref().unwrap().stack.is_empty());
+    assert!(!rt.state.rec.as_ref().unwrap().stack().is_empty());
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
     crate::app_tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -909,7 +909,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     assert!(files[0].bytes.starts_with(&[0xFF, 0xD8]));
     assert_eq!(rt.state.lib.screen, Screen::Editor);
     assert!(
-        rt.state.rec.as_ref().unwrap().stack.is_empty(),
+        rt.state.rec.as_ref().unwrap().stack().is_empty(),
         "c opens with its own (no) edits"
     );
 }
@@ -1102,7 +1102,7 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
     open_from_library(&mut rt, "fake:a");
     edit_exposure(&mut rt, 0.8);
     settle(&mut rt, "edited", quiet);
-    let stack = rt.state.rec.as_ref().unwrap().stack.clone();
+    let stack = rt.state.rec.as_ref().unwrap().stack().to_vec();
     leave_editor(&mut rt);
     settle(&mut rt, "left", quiet);
     let (a, c, d) = (
@@ -1142,13 +1142,13 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
             .unwrap()
             .unwrap();
         let rec = rt.state.engine.as_ref().unwrap().admit(rec).unwrap();
-        assert_eq!(tools(&rec.stack), tools(&stack), "{}", p.name);
+        assert_eq!(tools(rec.stack()), tools(&stack), "{}", p.name);
     }
     assert!(thumb_size(&rt, &format!("l:{c}")).is_some() && before.is_some());
     rt.state.lib.library.flush();
     assert!(rt.state.lib.library.has_thumb(c));
     open_from_library(&mut rt, "fake:c");
-    assert_eq!(tools(&rt.state.rec.as_ref().unwrap().stack), tools(&stack));
+    assert_eq!(tools(rt.state.rec.as_ref().unwrap().stack()), tools(&stack));
     leave_editor(&mut rt);
     settle(&mut rt, "left", quiet);
 
@@ -1236,8 +1236,9 @@ fn a_batch_export_with_missing_tools_asks_first() {
     edit_exposure(&mut rt, 1.0);
     rt.update(|s, _| {
         s.edit(Quality::Final, |rec| {
-            if let Some(prism_core::edit::StackEntry::Tool(i)) = rec.stack.first_mut() {
-                i.tool = prism_core::tool::ToolId::new("acme.gone");
+            if let Some(prism_core::edit::StackEntry::Tool(first)) = rec.stack().first() {
+                let first = first.id();
+                rec.find_mut(first).unwrap().tool = prism_core::tool::ToolId::new("acme.gone");
             }
         });
     });
@@ -1610,7 +1611,7 @@ fn copy_and_select(rt: &mut Rt, from: u64, to: &[u64]) {
 fn pasting_over_edits_asks_first_and_onto_its_own_photo_keeps_them() {
     let dir = temp_dir("paste-confirm");
     let (mut rt, [a, c, _]) = edited_library(&dir);
-    let stack = saved(&rt, a).unwrap().stack;
+    let stack = saved(&rt, a).unwrap().stack().to_vec();
     copy_and_select(&mut rt, a, &[a, c]);
     tap(&mut rt, "library-paste");
     assert!(
@@ -1624,7 +1625,7 @@ fn pasting_over_edits_asks_first_and_onto_its_own_photo_keeps_them() {
     settle(&mut rt, "pasted", |s| s.lib.batch.is_none() && quiet(s));
     assert!(toast_text(&rt.state).starts_with("Pasted edits onto 2 photos"));
     for id in [a, c] {
-        assert_eq!(tools(&saved(&rt, id).unwrap().stack), tools(&stack));
+        assert_eq!(tools(saved(&rt, id).unwrap().stack()), tools(&stack));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1640,7 +1641,10 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
         id: SourceId("x".into()),
         content_hash: 0,
     });
-    rec.stack = vec![StackEntry::Tool(Instance::for_test(rec.alloc_id(), prism_core::ToolId("builtin.mask.linear".into())))];
+    crate::app_tests::edit_behind_the_apps_back(&mut rec, |rec| {
+        let linear = Instance::for_test(rec.alloc_id(), prism_core::ToolId("builtin.mask.linear".into()));
+        rec.set_stack(vec![StackEntry::Tool(linear)]);
+    });
     rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(rt.state.engine.as_ref().unwrap().registry(), &rec).unwrap()));
     long_press(&mut rt, &format!("lib-photo-{a}"));
     tap(&mut rt, &format!("lib-photo-{c}"));
@@ -1790,25 +1794,25 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
     settle(&mut rt, "mask done", quiet);
     let rec = rt.state.rec.clone().unwrap();
     let masked = |rec: &prism_core::edit::EditRecord| {
-        rec.stack.iter().any(|e| match e {
+        rec.stack().iter().any(|e| match e {
             prism_core::edit::StackEntry::Masked(m) => {
-                !m.mask.layers.is_empty() && !m.entries.is_empty()
+                !m.mask.layers.is_empty() && !m.entries().is_empty()
             }
             prism_core::edit::StackEntry::Tool(_) => false,
         })
     };
     let tone = |rec: &prism_core::edit::EditRecord| {
-        rec.stack
+        rec.stack()
             .iter()
             .any(|e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool.0 == "builtin.tone"))
     };
     let shape: Vec<String> = rec
-        .stack
+        .stack()
         .iter()
         .map(|e| match e {
             prism_core::edit::StackEntry::Tool(i) => i.tool.0.clone(),
             prism_core::edit::StackEntry::Masked(m) => {
-                format!("mask({} layers, {} entries)", m.mask.layers.len(), m.entries.len())
+                format!("mask({} layers, {} entries)", m.mask.layers.len(), m.entries().len())
             }
         })
         .collect();
@@ -2372,7 +2376,7 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         let lines = prism_tools::builtin("builtin.geometry").def().line_guides().expect("geometry has guides").lines.clone();
         let guides = saved(&rt, photo)
             .and_then(|rec| {
-                rec.stack.iter().find_map(|e| match e {
+                rec.stack().iter().find_map(|e| match e {
                     prism_core::edit::StackEntry::Tool(i) if i.id() == id => match i.params.at(&lines) {
                         Some(prism_core::ParamValue::List(items)) => Some(items.len()),
                         _ => Some(0),
@@ -2491,7 +2495,8 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
         let id = rec.alloc_id();
         let mut params = prism_core::Params::default();
         params.set("amount", 60.0f32);
-        rec.stack.push(StackEntry::Tool(Instance::for_test(id, prism_core::ToolId::new("builtin.grain")).with_params(params)));
+        let grain = Instance::for_test(id, prism_core::ToolId::new("builtin.grain")).with_params(params);
+        crate::app_tests::edit_behind_the_apps_back(rec, |rec| rec.push(Place::Stack, StackEntry::Tool(grain)));
         s.edit_rev += 1;
         s.render(crate::Quality::Final);
         at = Some(id);

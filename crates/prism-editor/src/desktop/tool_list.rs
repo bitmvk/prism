@@ -56,7 +56,7 @@ pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
             continue;
         };
         let open = open_tool.as_ref() == Some(&def.id);
-        let used = !tool_instances(place.entries(rec), &def.id).is_empty();
+        let used = !tool_instances(rec.entries_at(place), &def.id).is_empty();
         c = c.child(tool(s, k, cell, open, used, width, scale));
     }
     c

@@ -60,7 +60,7 @@ fn the_example_bakes_the_subject_and_spares_it() {
     let after = render(&eng, &rec);
     let plain = {
         let mut r = rec.clone();
-        r.stack.clear();
+        r.edit(eng.registry(), |r| r.set_stack(Vec::new()));
         render(&eng, &r)
     };
     let centre = (px(&before, 320, 300)[0], px(&after, 320, 300)[0], px(&plain, 320, 300)[0]);
@@ -113,7 +113,10 @@ fn baked_input(max_tile: Option<u32>) -> (prism_core::tool::CpuImage, u64) {
         p.set("amount", 150.0f32);
         p.set("radius", 2.0f32);
     });
-    rec.stack.rotate_right(1);
+    rec.edit(eng.registry(), |rec| {
+        let last = rec.remove(prism_core::Place::Stack, rec.stack().len() - 1).unwrap();
+        rec.insert(prism_core::Place::Stack, 0, last);
+    });
     let runner = Arc::new(KeepsInput(Mutex::default()));
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))));
     let tiles_before = eng.debug_stats().tiles_run;

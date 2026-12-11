@@ -64,7 +64,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
-    let id = rec(&rt).stack[0].id();
+    let id = rec(&rt).stack()[0].id();
     toggle_stack(&mut rt);
     assert_eq!(
         shown_text(&rt, &format!("rename-{}", id.number())).as_deref(),
@@ -143,7 +143,7 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
         s.set_selected(None);
     });
     settle(&mut rt, "render", idle);
-    let tone = rec(&rt).stack[0].id();
+    let tone = rec(&rt).stack()[0].id();
     toggle_stack(&mut rt);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -162,7 +162,7 @@ fn a_double_tap_on_a_name_leaves_the_dialog_open() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
-    let id = rec(&rt).stack[0].id();
+    let id = rec(&rt).stack()[0].id();
     toggle_stack(&mut rt);
     rt.frame(1.0);
     let (x, y) = rt.find(&format!("rename-{}", id.number())).unwrap();
@@ -257,7 +257,7 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
         s.set_selected(None);
     });
     settled(&mut rt);
-    let inner = rec(&rt).find_mask_stack(mask).unwrap().entries[0].id();
+    let inner = rec(&rt).find_mask_stack(mask).unwrap().entries()[0].id();
     done(&mut rt);
     toggle_stack(&mut rt);
     settled(&mut rt);
@@ -325,15 +325,15 @@ fn default_mask_names_are_unique_across_nested_masks() {
         id: prism_core::edit::SourceId("t".into()),
         content_hash: 0,
     });
-    let mut outer = rec.mask_stack("", Mask::default());
+    let outer = rec.mask_stack("", Mask::default());
     let inner = rec.mask_stack("", Mask::default());
     let named = rec.mask_stack("Mask 2", Mask::default());
     let after = rec.mask_stack("", Mask::default());
     let ids = (outer.id(), inner.id(), named.id(), after.id());
-    outer.entries.push(StackEntry::Masked(inner));
-    rec.stack.push(StackEntry::Masked(outer));
-    rec.stack.push(StackEntry::Masked(named));
-    rec.stack.push(StackEntry::Masked(after));
+    let outer = outer.with_entries(vec![StackEntry::Masked(inner)]);
+    crate::app_tests::edit_behind_the_apps_back(&mut rec, |rec| {
+        rec.set_stack([outer, named, after].map(StackEntry::Masked).to_vec())
+    });
     let titles = [ids.0, ids.1, ids.2, ids.3].map(|id| mask_title(&rec, id));
     assert_eq!(titles, ["Mask 1", "Mask 3", "Mask 2", "Mask 4"]);
 }
@@ -354,7 +354,7 @@ fn dialogs_with_a_text_field_stay_above_the_keyboard() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
-    let id = rec(&rt).stack[0].id();
+    let id = rec(&rt).stack()[0].id();
     let last_layout_window_h = 844.0;
     let keyboard = 330.0;
     rt.set_keyboard_inset(keyboard);
@@ -401,7 +401,7 @@ fn a_short_landscape_window_keeps_the_buttons_and_title_in_view() {
     let mut rt = opened_at((w, h));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
-    let id = rec(&rt).stack[0].id();
+    let id = rec(&rt).stack()[0].id();
     let keyboard = 200.0;
     rt.set_keyboard_inset(keyboard);
     rt.update(|s, _| open(s, id, s.clock));

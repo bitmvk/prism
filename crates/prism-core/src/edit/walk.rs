@@ -166,15 +166,7 @@ pub(super) fn for_each_id_mut(entry: &mut StackEntry, f: &mut impl FnMut(&mut In
     }
 }
 
-pub(super) fn for_each_instance_mut(entry: &mut StackEntry, f: &mut impl FnMut(&mut Instance)) {
-    let all_visited = walk_level_mut(std::slice::from_mut(entry), &mut |inst, _| {
-        f(inst);
-        ControlFlow::<std::convert::Infallible>::Continue(())
-    });
-    assert!(all_visited.is_continue(), "a visit that never breaks walks every instance");
-}
-
-pub fn retain_entries(entries: &mut Vec<StackEntry>, keep: &mut impl FnMut(&mut StackEntry) -> bool) {
+pub(super) fn retain_entries(entries: &mut Vec<StackEntry>, keep: &mut impl FnMut(&mut StackEntry) -> bool) {
     entries.retain_mut(|e| keep(e));
     for e in entries {
         if let StackEntry::Masked(m) = e {
@@ -187,7 +179,7 @@ pub fn index_of_entry(entries: &[StackEntry], id: InstanceId) -> Option<usize> {
     entries.iter().position(|e| e.id() == id)
 }
 
-pub fn level_holding_mut(
+pub(super) fn level_holding_mut(
     entries: &mut Vec<StackEntry>,
     id: InstanceId,
 ) -> Option<(&mut Vec<StackEntry>, usize)> {
@@ -200,7 +192,7 @@ pub fn level_holding_mut(
     })
 }
 
-pub fn take_entry(entries: &mut Vec<StackEntry>, id: InstanceId) -> Option<StackEntry> {
+pub(super) fn take_entry(entries: &mut Vec<StackEntry>, id: InstanceId) -> Option<StackEntry> {
     let (level, at) = level_holding_mut(entries, id)?;
     Some(level.remove(at))
 }
@@ -267,7 +259,7 @@ impl EditRecord {
         walk_entries(&self.stack, |n, slot| visit(n, Some(slot)))
     }
 
-    pub fn walk_mut<'a, B>(
+    pub(super) fn walk_mut<'a, B>(
         &'a mut self,
         mut visit: impl FnMut(&'a mut Instance, Role) -> ControlFlow<B>,
     ) -> Option<B> {
@@ -300,7 +292,7 @@ impl EditRecord {
         })
     }
 
-    pub fn find_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
+    pub(super) fn find_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
         self.walk_mut(|i, _| {
             if i.id == id {
                 ControlFlow::Break(i)
@@ -336,12 +328,12 @@ impl EditRecord {
         })
     }
 
-    pub fn entry_mut(&mut self, id: InstanceId) -> Option<&mut StackEntry> {
+    pub(super) fn entry_mut(&mut self, id: InstanceId) -> Option<&mut StackEntry> {
         let (level, at) = level_holding_mut(&mut self.stack, id)?;
         Some(&mut level[at])
     }
 
-    pub fn find_mask_stack_mut(&mut self, id: InstanceId) -> Option<&mut MaskStack> {
+    pub(super) fn find_mask_stack_mut(&mut self, id: InstanceId) -> Option<&mut MaskStack> {
         match self.entry_mut(id)? {
             StackEntry::Masked(m) => Some(m),
             StackEntry::Tool(_) => None,

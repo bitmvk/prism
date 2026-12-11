@@ -14,7 +14,7 @@ fn exposure() -> ParamPath {
 }
 
 fn stack(rt: &Rt) -> Vec<StackEntry> {
-    rt.state.rec.as_ref().unwrap().stack.clone()
+    rt.state.rec.as_ref().unwrap().stack().to_vec()
 }
 
 fn undo(rt: &mut Rt) {
@@ -186,9 +186,11 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
             if let Some(rec) = &mut s.rec {
                 s.history.before_edit(rec);
                 let strokes = ParamValue::Strokes(vec![stroke.clone()]);
-                let params = &mut rec.find_mut(brush).unwrap().params;
-                params.set("strokes", strokes);
-                params.set("feather", i as f32 * 0.1);
+                crate::app_tests::edit_behind_the_apps_back(rec, |rec| {
+                    let params = &mut rec.find_mut(brush).unwrap().params;
+                    params.set("strokes", strokes);
+                    params.set("feather", i as f32 * 0.1);
+                });
                 s.history.after_edit(rec, Quality::Final, None);
             }
         }
@@ -446,11 +448,13 @@ fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
     let tone_tool = ToolId::new("builtin.tone");
     let installed = rt.state.engine.as_ref().unwrap().registry().tool(&tone_tool).unwrap().version;
     let older = installed - 1;
-    rt.update(move |s, _| s.rec.as_mut().unwrap().find_mut(id).unwrap().tool_version = older);
+    rt.update(move |s, _| {
+        s.rec.as_mut().unwrap().edit_as_an_older_app_saved_it(|rec| rec.find_mut(id).unwrap().tool_version = older)
+    });
     tone(&mut rt, 1.0);
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
-        eng.registry().upgrade(s.rec.as_mut().unwrap());
+        s.rec.as_mut().unwrap().upgrade(eng.registry());
     });
     undo(&mut rt);
     let rec = rt.state.rec.as_ref().unwrap();

@@ -306,8 +306,8 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
 
     let eng = rt.state.engine.clone().unwrap();
     let mut uncropped = rt.state.rec.clone().unwrap();
-    uncropped.find_mut(id).unwrap().params =
-        rt.state.cropping_tool(id).unwrap().uncropped(&rt.state.find_instance(id).unwrap().params).defined().unwrap().unwrap();
+    edit_behind_the_apps_back(&mut uncropped, |rec| rec.find_mut(id).unwrap().params =
+        rt.state.cropping_tool(id).unwrap().uncropped(&rt.state.find_instance(id).unwrap().params).defined().unwrap().unwrap());
     let want_frame = eng
         .render_size(&uncropped, RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
@@ -983,7 +983,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
 
     let eng = rt.state.engine.clone().unwrap();
     let zrec = original_zoomed_record(&eng, rt.state.rec.as_ref().unwrap());
-    for entry in &zrec.stack {
+    for entry in zrec.stack() {
         if let StackEntry::Tool(i) = entry {
             let is_geom = eng
                 .registry()

@@ -25,7 +25,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .clone();
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     id
 }
 
@@ -256,7 +256,7 @@ fn main() {
             if crop_view
                 && let prism_core::tool::HookOutcome::Value(p) = def.uncropped(&rec.find(geom).unwrap().params)
             {
-                r.find_mut(geom).unwrap().params = p;
+                r.edit(eng.registry(), |r| r.find_mut(geom).unwrap().params = p);
             }
             r
         };

@@ -23,7 +23,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .clone();
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     id
 }
 
@@ -93,17 +93,19 @@ fn main() {
         let frame = [w as f32 / long, h as f32 / long];
         let [x0, y0] = frame.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
-        if let Some(prism_core::ParamValue::Struct(crop)) =
-            rec.find_mut(geom).unwrap().params.value_mut("crop")
-        {
-            crop.insert(
-                "rect".into(),
-                prism_core::ParamValue::Rect(prism_core::Rect::new(
-                    prism_core::Pt::new(x0, y0),
-                    prism_core::Pt::new(x1, y1),
-                )),
-            );
-        }
+        rec.edit(eng.registry(), |rec| {
+            if let Some(prism_core::ParamValue::Struct(crop)) =
+                rec.find_mut(geom).unwrap().params.value_mut("crop")
+            {
+                crop.insert(
+                    "rect".into(),
+                    prism_core::ParamValue::Rect(prism_core::Rect::new(
+                        prism_core::Pt::new(x0, y0),
+                        prism_core::Pt::new(x1, y1),
+                    )),
+                );
+            }
+        });
     }
     let editing = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     eprintln!("crop {keep}: editing frame {}×{}", editing.w, editing.h);
@@ -123,7 +125,7 @@ fn main() {
     );
 
     let exposure = rec
-        .stack
+        .stack()
         .iter()
         .find_map(|e| match e {
             StackEntry::Tool(i) if i.tool == prism_core::ToolId::new("builtin.tone") => Some(i.id()),
@@ -134,11 +136,11 @@ fn main() {
     let mut fin = Vec::new();
     for i in 0..n {
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
-        if let Some(prism_core::ParamValue::Struct(tone)) =
-            rec.find_mut(exposure).unwrap().params.value_mut("tone")
-        {
-            tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
-        }
+        rec.edit(eng.registry(), |rec| {
+            if let Some(prism_core::ParamValue::Struct(tone)) = rec.find_mut(exposure).unwrap().params.value_mut("tone") {
+                tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
+            }
+        });
         inter.push(preview(&eng, &rec, INTERACTIVE_LONG_EDGE));
         fin.push(preview(&eng, &rec, PREVIEW_LONG_EDGE));
     }

@@ -42,12 +42,12 @@ fn new_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> prism_core::edit::I
 fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
     let inst = new_tool(eng, rec, id);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     id
 }
 
-fn set_exposure(rec: &mut EditRecord, id: InstanceId, v: f32) {
-    set_exposure_params(&mut rec.find_mut(id).unwrap().params, v);
+fn set_exposure(eng: &Engine, rec: &mut EditRecord, id: InstanceId, v: f32) {
+    rec.edit(eng.registry(), |rec| set_exposure_params(&mut rec.find_mut(id).unwrap().params, v));
 }
 
 fn set_exposure_params(p: &mut prism_core::Params, v: f32) {
@@ -67,7 +67,7 @@ fn below_drag(
     let mut total = 0.0;
     for i in 0..n {
         let v = 0.2 + i as f32 * 0.03;
-        set_exposure(rec, below, v);
+        set_exposure(eng, rec, below, v);
         let t = Instant::now();
         eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         total += t.elapsed().as_secs_f64() * 1000.0;
@@ -145,7 +145,7 @@ fn main() {
     );
 
     let below = add_tool(&eng, &mut rec, "builtin.tone");
-    set_exposure(&mut rec, below, 0.2);
+    set_exposure(&eng, &mut rec, below, 0.2);
 
     let def = eng
         .registry()
@@ -164,7 +164,7 @@ fn main() {
     let source_id = source.id();
     let mut inside = new_tool(&eng, &mut rec, "builtin.tone");
     set_exposure_params(&mut inside.params, 1.0);
-    let mut ms = rec.mask_stack(
+    let ms = rec.mask_stack(
         "range",
         Mask {
             layers: vec![MaskLayer {
@@ -176,13 +176,13 @@ fn main() {
             modifiers: vec![],
             invert: false,
         },
-    );
-    ms.entries.push(StackEntry::Tool(inside));
+    ).with_entries(vec![StackEntry::Tool(inside)]);
+    
     let ms_id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
 
     let above = add_tool(&eng, &mut rec, "builtin.tone");
-    set_exposure(&mut rec, above, 0.3);
+    set_exposure(&eng, &mut rec, above, 0.3);
 
     let full = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let scale = (long / full.long_edge().max(1) as f32).min(1.0);
@@ -213,26 +213,26 @@ fn main() {
     });
     stats("after unchanged");
 
-    set_exposure(&mut rec, above, 0.8);
+    set_exposure(&eng, &mut rec, above, 0.8);
     timed("tool above changed", || {
         eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after above");
 
-    rec.find_mut(source_id).unwrap().params.set(
+    rec.edit(eng.registry(), |rec| rec.find_mut(source_id).unwrap().params.set(
         "range",
         RangeVal {
             lo: 0.2,
             hi: 0.7,
             feather: 0.05,
         },
-    );
+    ));
     timed("range params changed", || {
         eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after range");
 
-    set_exposure(&mut rec, below, 0.6);
+    set_exposure(&eng, &mut rec, below, 0.6);
     timed("tool below changed (analysis rebuilt)", || {
         eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
@@ -247,14 +247,14 @@ fn main() {
     timed("zoomed preview, unchanged", || {
         eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
-    rec.find_mut(source_id).unwrap().params.set(
+    rec.edit(eng.registry(), |rec| rec.find_mut(source_id).unwrap().params.set(
         "range",
         RangeVal {
             lo: 0.25,
             hi: 0.72,
             feather: 0.05,
         },
-    );
+    ));
     timed("zoomed preview, range params changed", || {
         eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
@@ -283,12 +283,12 @@ fn main() {
             .unwrap()
             .clone();
         let radial = plain.instance(&def);
-        plain.find_mask_stack_mut(ms_id).unwrap().mask.layers = vec![MaskLayer {
+        plain.edit(eng.registry(), |plain| plain.find_mask_stack_mut(ms_id).unwrap().mask.layers = vec![MaskLayer {
             source: radial,
             combine: Combine::Add,
             density: 1.0,
             invert: false,
-        }];
+        }]);
         eng.clear_caches();
         timed("full-res mask export, radial baseline (cold)", || {
             eng.render(&plain, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))

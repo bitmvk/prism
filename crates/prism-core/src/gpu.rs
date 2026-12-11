@@ -1354,7 +1354,7 @@ impl<'a> Recording<'a> {
 
     fn suspect(&self, id: InstanceId) -> Option<GpuSuspect> {
         let rec = self.rec;
-        let raw = rec.raw.iter().flat_map(|r| r.tools.iter().chain([&r.demosaic]));
+        let raw = rec.raw().into_iter().flat_map(|r| r.tools.iter().chain([&r.demosaic]));
         let inst = raw.chain(rec.find(id)).find(|i| i.id == id)?;
         Some(GpuSuspect {
             source: rec.source.id.clone(),

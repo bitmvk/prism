@@ -143,7 +143,7 @@ impl<'a> Exec<'a> {
         let passes_through = enabled
             && match e {
                 StackEntry::Tool(i) => self.res.noop(i),
-                StackEntry::Masked(m) => !reached && self.res.entries_noop(&m.entries),
+                StackEntry::Masked(m) => !reached && self.res.entries_noop(m.entries()),
             };
         let need = if !enabled || passes_through {
             r
@@ -160,7 +160,7 @@ impl<'a> Exec<'a> {
                     }
                 }
                 StackEntry::Masked(ms) => {
-                    let inner = self.back_entries(&ms.entries, r, max)?;
+                    let inner = self.back_entries(ms.entries(), r, max)?;
                     r.union(inner).union(self.mask_back(&ms.mask, r)?)
                 }
             }
@@ -182,9 +182,9 @@ impl<'a> Exec<'a> {
             Reach::Excluded => Ok(r),
             Reach::Through => self.back_entry(e, r, false, max),
             Reach::Inside(ms) => {
-                let (at, reach) = self.stop_within(&ms.entries);
-                let mut r = self.back_into(&ms.entries[at], reach, r, max)?;
-                r = self.back_entries(&ms.entries[..at], r, max)?;
+                let (at, reach) = self.stop_within(ms.entries());
+                let mut r = self.back_into(&ms.entries()[at], reach, r, max)?;
+                r = self.back_entries(&ms.entries()[..at], r, max)?;
                 let bound = self.padded_px(self.pass.plan.layout.frame_of(ms.id), self.pass.scale);
                 Ok(r.fit(bound))
             }
@@ -206,7 +206,7 @@ impl<'a> Exec<'a> {
         let mut r = out.fit(final_bound);
         let whole = self.pass.switches.caching && self.proxy_mode() && r == final_bound;
         let mut max = r.w.max(r.h);
-        let entries = &self.rec().stack;
+        let entries = self.rec().stack();
         let mut need_out = vec![r; entries.len()];
         let walked = match stop {
             _ if Stop::renders_final_frame(stop) => entries.len(),
@@ -247,7 +247,7 @@ impl<'a> Exec<'a> {
             halo.x += r.x;
             halo.y += r.y;
         };
-        if let Some(raw) = &self.rec().raw {
+        if let Some(raw) = &self.rec().raw() {
             pad(self.reach(&raw.demosaic, ReachAt::SourceScale));
             for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| self.res.runs(t)) {
                 pad(self.reach(t, ReachAt::SourceScale));
@@ -291,7 +291,7 @@ impl<'a> Exec<'a> {
     }
 
     pub(super) fn geometry_above(&self, id: InstanceId) -> Result<(bool, Vec<&'a Instance>)> {
-        let found = walk_entries(&self.rec().stack, |n, slot| match n {
+        let found = walk_entries(self.rec().stack(), |n, slot| match n {
             Node::Mask(m) if m.id == id => {
                 let after = slot.levels().flat_map(|level| level.siblings_after());
                 ControlFlow::Break((m.mask.invert, after.collect::<Vec<_>>()))

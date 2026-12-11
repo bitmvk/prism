@@ -30,16 +30,17 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
         .clone();
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     id
 }
 
-fn set_group(rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
-    let Some(prism_core::ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.value_mut(group)
-    else {
-        panic!("missing struct `{group}`");
-    };
-    m.insert(key.into(), prism_core::ParamValue::Float(v));
+fn set_group(eng: &Engine, rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
+    rec.edit(eng.registry(), |rec| {
+        let Some(prism_core::ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.value_mut(group) else {
+            panic!("missing struct `{group}`");
+        };
+        m.insert(key.into(), prism_core::ParamValue::Float(v));
+    });
 }
 
 fn synthetic_50mp_dng_with_jpeg(w: u32, h: u32) -> Vec<u8> {
@@ -239,19 +240,19 @@ fn main() {
     );
 
     let exp_id = add_tool(&eng, &mut rec, "builtin.tone");
-    set_group(&mut rec, exp_id, "tone", "contrast", 25.0);
+    set_group(&eng, &mut rec, exp_id, "tone", "contrast", 25.0);
     let presence_id = add_tool(&eng, &mut rec, "builtin.presence");
-    set_group(&mut rec, presence_id, "presence", "clarity", 45.0);
-    set_group(&mut rec, presence_id, "presence", "dehaze", 20.0);
+    set_group(&eng, &mut rec, presence_id, "presence", "clarity", 45.0);
+    set_group(&eng, &mut rec, presence_id, "presence", "dehaze", 20.0);
     let sharpen_id = add_tool(&eng, &mut rec, "builtin.sharpen");
-    rec.find_mut(sharpen_id)
+    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen_id)
         .unwrap()
         .params
-        .set("amount", 90.0f32);
-    rec.find_mut(sharpen_id)
+        .set("amount", 90.0f32));
+    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen_id)
         .unwrap()
         .params
-        .set("radius", 2.0f32);
+        .set("radius", 2.0f32));
 
     let quick_scale = (QUICK_LONG / img.size.long_edge() as f32).min(1.0);
     let _ = eng
@@ -265,7 +266,7 @@ fn main() {
     let mut fit_final_ms = Vec::new();
     for i in 0..10 {
         let v = -1.0 + 0.25 * i as f32;
-        set_group(&mut rec, exp_id, "tone", "exposure", v);
+        set_group(&eng, &mut rec, exp_id, "tone", "exposure", v);
         let t = Instant::now();
         let _ = eng
             .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(quick_scale)).develop_at(RenderScale::new(fit_scale)), prism_core::render::NEVER_STALE), Encoded)
@@ -294,7 +295,7 @@ fn main() {
     let mut zoom_target_ms = Vec::new();
     for i in 0..10 {
         let v = -0.8 + 0.2 * i as f32;
-        set_group(&mut rec, exp_id, "tone", "exposure", v);
+        set_group(&eng, &mut rec, exp_id, "tone", "exposure", v);
         let t = Instant::now();
         let _ = eng.render(&rec, &Render::preview(coarse_req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         zoom_coarse_ms.push(t.elapsed().as_secs_f64() * 1000.0);

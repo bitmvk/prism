@@ -61,9 +61,9 @@ fn engine_with(def: &ToolDef) -> Engine {
     Engine::new(gpu(), reg)
 }
 
-fn set_amount(rec: &mut prism_core::EditRecord, amount: f32) {
-    let StackEntry::Tool(i) = rec.stack.last_mut().unwrap() else { panic!("the tool is the last entry") };
-    i.params.set("amount", ParamValue::Float(amount));
+fn set_amount(eng: &Engine, rec: &mut prism_core::EditRecord, amount: f32) {
+    let last = rec.stack().last().expect("the tool is the last entry").id();
+    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params.set("amount", ParamValue::Float(amount)));
 }
 
 #[test]
@@ -74,18 +74,18 @@ fn a_filter_whose_halo_fails_is_left_out_of_the_render_and_reported() {
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
-    set_amount(&mut rec, 0.25);
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    set_amount(&eng, &mut rec, 0.25);
     assert!(max_diff(&render(&eng, &rec), &without) > 0.1, "below half the tool runs");
     assert_eq!(eng.remembered_failure(&rec, id), None);
 
-    set_amount(&mut rec, 0.75);
+    set_amount(&eng, &mut rec, 0.75);
     let failed = render(&eng, &rec);
     assert_eq!(max_diff(&failed, &without), 0.0, "the photo renders as if the tool were not there");
     let reason = eng.remembered_failure(&rec, id).expect("the failure is reported on the tool's row").to_string();
     assert!(reason.contains("no reach above half"), "{reason}");
 
-    set_amount(&mut rec, 0.25);
+    set_amount(&eng, &mut rec, 0.25);
     render(&eng, &rec);
     assert_eq!(eng.remembered_failure(&rec, id), None, "a render where the tool runs clears its failure");
 }
@@ -98,8 +98,8 @@ fn a_canvas_hook_that_keeps_failing_does_not_stop_the_tool_rendering() {
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
-    set_amount(&mut rec, 0.25);
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    set_amount(&eng, &mut rec, 0.25);
     for _ in 0..10 {
         eng.handles(&rec, id).unwrap_err();
     }
@@ -113,12 +113,12 @@ fn a_tool_whose_reach_failed_many_times_runs_again_as_soon_as_its_value_allows()
     let mut rec = pattern_record(&eng, "halo-recovers");
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     for drag in 0..12 {
-        set_amount(&mut rec, 0.6 + drag as f32 * 0.01);
+        set_amount(&eng, &mut rec, 0.6 + drag as f32 * 0.01);
         assert_eq!(max_diff(&render(&eng, &rec), &without), 0.0, "above half the tool is left out");
     }
-    set_amount(&mut rec, 0.25);
+    set_amount(&eng, &mut rec, 0.25);
     assert!(max_diff(&render(&eng, &rec), &without) > 0.1, "back below half the tool runs at once");
 }
 
@@ -137,8 +137,8 @@ fn a_render_with_a_failing_tool_asks_its_reach_once() {
     let eng = engine_with(&def);
     let mut rec = pattern_record(&eng, "halo-once");
     let inst = rec.instance(&def);
-    rec.stack.push(StackEntry::Tool(inst));
-    set_amount(&mut rec, 0.75);
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    set_amount(&eng, &mut rec, 0.75);
     render(&eng, &rec);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "planned once, no render restarted without the tool");
 }
@@ -150,8 +150,8 @@ fn a_canvas_call_after_a_failed_render_leaves_the_row_failed() {
     let mut rec = pattern_record(&eng, "row-stays-failed");
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
-    set_amount(&mut rec, 0.75);
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    set_amount(&eng, &mut rec, 0.75);
     render(&eng, &rec);
     eng.handles(&rec, id).unwrap_err();
     eng.screen_to_tool(&rec, id, prism_core::Pt::new(0.5, 0.5)).unwrap();
@@ -165,17 +165,17 @@ fn dragging_another_tools_slider_through_abandoned_frames_leaves_the_failed_row_
     let mut rec = pattern_record(&eng, "abandoned-frames");
     let failing = rec.instance(&def);
     let failing_id = failing.id();
-    rec.stack.push(StackEntry::Tool(failing));
-    set_amount(&mut rec, 0.75);
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(failing)));
+    set_amount(&eng, &mut rec, 0.75);
     let dragged = rec.instance(&def);
     let dragged_id = dragged.id();
-    rec.stack.push(StackEntry::Tool(dragged));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(dragged)));
     render(&eng, &rec);
     assert!(eng.remembered_failure(&rec, failing_id).is_some(), "the failing tool's row is marked");
 
     let always_stale: prism_core::render::Cancel<'static> = &|| true;
     for drag in 0..6 {
-        set_amount(&mut rec, 0.1 + drag as f32 * 0.03);
+        set_amount(&eng, &mut rec, 0.1 + drag as f32 * 0.03);
         let abandoned = prism_core::render::Render::live_preview(
             prism_core::RenderRequest::full(prism_core::RenderScale::SOURCE),
             dragged_id,
@@ -196,7 +196,7 @@ fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
     let eng = engine_with(&def);
     let mut rec = pattern_record(&eng, "export-fails");
     let inst = rec.instance(&def);
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     let half = prism_core::render::Render::preview(
         prism_core::RenderRequest::full(prism_core::RenderScale::new(0.5)),
         prism_core::render::NEVER_STALE,
@@ -226,8 +226,8 @@ fn a_tool_whose_identity_hook_fails_is_left_out_marked_on_its_row_and_refuses_ex
     let without = render(&eng, &rec);
     let inst = rec.instance(&def);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
-    set_amount(&mut rec, 0.25);
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    set_amount(&eng, &mut rec, 0.25);
     assert_eq!(max_diff(&render(&eng, &rec), &without), 0.0, "the tool is left out");
     let row = eng.remembered_failure(&rec, id).expect("the row is marked").to_string();
     assert!(row.contains("no identity for this tool"), "{row}");
@@ -275,7 +275,7 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
     let mut rec = add_photo(&eng, mosaic_source("raw-reach", prism_core::Size::new(64, 48), prism_core::io::Cfa::bayer("RGGB"), sensor));
     let demosaic = rec.instance(&def);
     let id = demosaic.id();
-    rec.raw.as_mut().expect("a mosaic photo is developed").demosaic = demosaic;
+    rec.edit(eng.registry(), |rec| rec.raw_mut().expect("a mosaic photo is developed").demosaic = demosaic);
     let failed = |r: prism_core::Result<()>| match r {
         Err(prism_core::EngineError::InstanceFailed { at, failure, .. }) => at == id && failure.to_string().contains("no reach at source scale"),
         _ => false,
@@ -297,7 +297,7 @@ fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_ex
     let mut inst = rec.instance(&def);
     set_field(&mut inst.params, "geometry", "rotate", 5.0f32);
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     assert_eq!(max_diff(&render(&eng, &rec), &without), 0.0, "the photo renders as if the tool were not there");
     let reason = eng.remembered_failure(&rec, id).expect("the row is marked").to_string();
     assert!(reason.contains("no inverse map"), "{reason}");

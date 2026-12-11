@@ -126,7 +126,7 @@ pub(crate) fn reaches_into(stop: Option<Stop>, e: &StackEntry) -> bool {
 }
 
 fn stops_inside(stop: Option<Stop>, ms: &MaskStack) -> bool {
-    stop.and_then(Stop::at).is_some_and(|id| id != ms.id && index_holding(&ms.entries, id).is_some())
+    stop.and_then(Stop::at).is_some_and(|id| id != ms.id && index_holding(ms.entries(), id).is_some())
 }
 
 enum Reach<'e> {

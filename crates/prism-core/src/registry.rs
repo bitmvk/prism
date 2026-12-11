@@ -184,13 +184,6 @@ fn refuse_core_id(def: &ToolDef) -> Result<(), RegisterError> {
 }
 
 impl Registry {
-    pub fn upgrade(&self, rec: &mut crate::edit::EditRecord) {
-        rec.walk_mut(|inst, _| {
-            self.upgrade_instance(inst);
-            std::ops::ControlFlow::<()>::Continue(())
-        });
-    }
-
     pub(crate) fn upgrade_instance(&self, inst: &mut crate::edit::Instance) {
         let Some(def) = self.tool(&inst.tool) else {
             return;

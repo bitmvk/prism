@@ -452,9 +452,12 @@ mod tests {
             SourcePixels::Rgb(vec![[0.1, 0.1, 0.1, 1.0]; (size.w * size.h) as usize]),
         );
         let (_source, mut rec) = eng.add_source(src_img).unwrap();
-        let inst = rec.instance(&def);
-        let inst_id = inst.id;
-        rec.stack.push(StackEntry::Tool(inst));
+        let inst_id = rec.edit(eng.registry(), |rec| {
+            let inst = rec.instance(&def);
+            let id = inst.id;
+            rec.push(crate::edit::Place::Stack, StackEntry::Tool(inst));
+            id
+        });
         let src = eng.source(&rec).unwrap();
         let res = eng.resolve(&rec);
 

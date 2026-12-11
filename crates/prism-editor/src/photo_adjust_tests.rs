@@ -109,7 +109,7 @@ fn a_vertical_drag_picks_the_slider_the_next_drag_changes() {
     assert!(!has(&rt, "adjust-pick"));
     assert_eq!(undo_steps(&rt), 0, "picking edits nothing");
     assert!(
-        rt.state.rec.as_ref().unwrap().stack.is_empty(),
+        rt.state.rec.as_ref().unwrap().stack().is_empty(),
         "picking leaves a pending tool pending"
     );
 
@@ -165,7 +165,7 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
 
     drag_on(&mut rt, (cx, cy), (cx + w * 0.2, cy));
     settled(&mut rt);
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
 
     tap(&mut rt, "tool-builtin.geometry");
     settled(&mut rt);
@@ -333,7 +333,7 @@ fn a_tool_that_opts_out_is_not_adjusted_from_the_photo() {
     settled(&mut rt);
     assert!(!has(&rt, "adjust-value"));
     assert_eq!(undo_steps(&rt), 0);
-    assert!(rt.state.rec.as_ref().unwrap().stack.is_empty());
+    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
 }
 
 fn float_spec(key: &str) -> ParamSpec {

@@ -50,7 +50,7 @@ fn add_subject(
     l.invert = invert;
     let ms = masked(rec, "subject", vec![l], vec![]);
     let id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     (id, src_id)
 }
 
@@ -71,8 +71,8 @@ fn error(m: &[f32]) -> f32 {
     e / (W * H) as f32
 }
 
-fn set(rec: &mut EditRecord, id: InstanceId, key: &str, v: f32) {
-    rec.find_mut(id).unwrap().params.set(key, v);
+fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: f32) {
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().params.set(key, v));
 }
 
 #[test]
@@ -173,19 +173,19 @@ fn fine_tune_controls_move_and_soften_the_edge() {
     let (eng, mut rec, _) = setup("ai-tune");
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     eng.rebake(&mut rec, src).unwrap();
-    set(&mut rec, src, "feather", 8.0);
+    set(&eng, &mut rec, src, "feather", 8.0);
     let base = mask(&eng, &rec, ms);
     let sum = |m: &[f32]| m.iter().sum::<f32>();
     let soft = |m: &[f32]| m.iter().filter(|v| **v > 0.02 && **v < 0.98).count();
 
-    set(&mut rec, src, "shift", 60.0);
+    set(&eng, &mut rec, src, "shift", 60.0);
     let grown = mask(&eng, &rec, ms);
-    set(&mut rec, src, "shift", -60.0);
+    set(&eng, &mut rec, src, "shift", -60.0);
     let shrunk = mask(&eng, &rec, ms);
     assert!(sum(&grown) > sum(&base) && sum(&base) > sum(&shrunk));
 
-    set(&mut rec, src, "shift", 0.0);
-    set(&mut rec, src, "contrast", 90.0);
+    set(&eng, &mut rec, src, "shift", 0.0);
+    set(&eng, &mut rec, src, "contrast", 90.0);
     let hard = mask(&eng, &rec, ms);
     assert!(
         soft(&hard) * 3 < soft(&base),
@@ -198,8 +198,8 @@ fn fine_tune_controls_move_and_soften_the_edge() {
         "contrast keeps the edge"
     );
 
-    set(&mut rec, src, "contrast", 0.0);
-    set(&mut rec, src, "feather", 0.0);
+    set(&eng, &mut rec, src, "contrast", 0.0);
+    set(&eng, &mut rec, src, "feather", 0.0);
     assert!(soft(&mask(&eng, &rec, ms)) < soft(&base), "feather softens");
 }
 
@@ -247,7 +247,7 @@ fn upsampling_follows_an_edge_in_colour_alone() {
         })
         .collect::<Vec<f32>>();
     let subject = eng.registry().tool(&rec.find(src).unwrap().tool).unwrap().clone();
-    rec.set_baked(
+    rec.edit(eng.registry(), |rec| rec.set_baked(
         &subject,
         src,
         Vec::new(),
@@ -261,7 +261,7 @@ fn upsampling_follows_an_edge_in_colour_alone() {
             },
         )]),
     )
-    .unwrap();
+    .unwrap());
     let e = error(&mask(&eng, &rec, ms));
     assert!(e < 0.003, "about 0.7 px off along the edge on average (bilinear: 3 px): error {e}");
 }

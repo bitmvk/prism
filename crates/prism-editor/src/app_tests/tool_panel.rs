@@ -223,15 +223,12 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
 #[test]
 fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     let (a, b) = (InstanceId::for_test(1), InstanceId::for_test(2));
-    let mut rec = EditRecord::new(SourceRef {
-        id: SourceId("canvas-switch".into()),
-        content_hash: 0,
-    });
+    let mut stack = Vec::new();
     let mut put = |id, tool: &str, points: &[(&str, Pt)]| {
         let params = points
             .iter()
             .fold(Params::default(), |p, (k, at)| p.with(k, *at));
-        rec.stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)).with_params(params)));
+        stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)).with_params(params)));
     };
     put(
         a,
@@ -239,6 +236,11 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         &[("p1", Pt::new(30.0, 30.0)), ("p2", Pt::new(70.0, 70.0))],
     );
     put(b, "test.canvas_b", &[("p1", Pt::new(50.0, 50.0))]);
+    let source = SourceRef {
+        id: SourceId("canvas-switch".into()),
+        content_hash: 0,
+    };
+    let rec = EditRecord::assembled_for_test(source, None, stack);
 
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
@@ -301,7 +303,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let mut rec = record_with(id, "test.every_kind");
     let point = Pt::new(25.0, 75.0);
     let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
-    rec.find_mut(id).unwrap().params = Params::default()
+    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = Params::default()
         .with("temperature", V::Float(4000.0))
         .with("float", V::Float(-4.0))
         .with("int", V::Int(8))
@@ -316,7 +318,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         .with("matrix", V::Matrix3(Mat3([[0.5; 3]; 3])))
         .with("color", V::Color([0.9, 0.1, 0.1]))
         .with("point", V::Point(point))
-        .with("rect", V::Rect(rect));
+        .with("rect", V::Rect(rect)));
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -651,7 +653,7 @@ fn wheel_hue_ramp_is_the_applied_tint() {
             lum: 0.0,
         };
         inst.params.set("midtones", wheel);
-        rec.stack = vec![StackEntry::Tool(inst)];
+        rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Tool(inst)]));
         let [_, a, b] = rendered(&rec);
         let applied = (b - base_b).atan2(a - base_a).to_degrees();
         let drawn = oklab_hue(widgets::hue_srgb(hue));
@@ -1192,14 +1194,14 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     let id = InstanceId::for_test(1);
     let path = param_path!("range").clone();
     let mut rec = record_with(id, "test.every_kind");
-    rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
+    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
         "range",
         ParamValue::Range(RangeVal {
             lo: 0.2,
             hi: 0.8,
             feather: 0.1,
         }),
-    );
+    ));
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -1241,14 +1243,14 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let id = InstanceId::for_test(1);
     let path = param_path!("range").clone();
     let mut rec = record_with(id, "test.every_kind");
-    rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
+    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
         "range",
         ParamValue::Range(RangeVal {
             lo: 0.2,
             hi: 0.8,
             feather: 0.1,
         }),
-    );
+    ));
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -1429,13 +1431,13 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let id = InstanceId::for_test(1);
     let fp = param_path!("float").clone();
     let mut rec = record_with(id, "test.every_kind");
-    rec.find_mut(id).unwrap().params = Params::default()
+    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = Params::default()
         .with("float", ParamValue::Float(4.0))
         .with("point", ParamValue::Point(Pt::new(50.0, 50.0)))
         .with(
             "rect",
             ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
-        );
+        ));
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -1461,7 +1463,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let thumb_x = fr[0] + 0.7 * (fr[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
     let reset_to_4 = |rt: &mut Runtime<State>| {
         rt.update(|s, _| {
-            s.rec.as_mut().unwrap().find_mut(id).unwrap().params.set("float", 4.0f32)
+            edit_behind_the_apps_back(s.rec.as_mut().unwrap(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
         });
         rt.frame(1.0);
     };
@@ -1551,7 +1553,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
 
     let mut rec = record_with(id, "test.every_kind");
-    rec.find_mut(id).unwrap().params = Params::default()
+    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = Params::default()
         .with("float", V::Float(4.0))
         .with("range", range(0.35, 0.65, 0.1))
         .with("wheel", wheel(45.0, 0.75, 0.0))
@@ -1559,7 +1561,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         .with(
             "rect",
             V::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
-        );
+        ));
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -1602,13 +1604,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "a near-thumb double-tap stepped once and must not reset after the thumb moves: {after_near}"
     );
     rt.update(|s, _| {
-        s.rec
-            .as_mut()
-            .unwrap()
-            .find_mut(id)
-            .unwrap()
-            .params
-            .set("float", 4.0f32)
+        edit_behind_the_apps_back(s.rec.as_mut().unwrap(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
     });
     rt.frame(0.0);
     let off_x = fr[0] + fr[2] * 0.15;
@@ -2225,14 +2221,14 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
     let eng = engine_with(vec![custom]);
     let cid = InstanceId::for_test(9);
     let mut rec = record_with(cid, "test.wide_curve_tabs");
-    rec.find_mut(cid).unwrap().params = Params::default()
+    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(cid).unwrap().params = Params::default()
         .with(
             "long",
             ParamValue::Curve(Curve {
                 points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 0.9)],
             }),
         )
-        .with("short", ParamValue::Curve(Curve::identity()));
+        .with("short", ParamValue::Curve(Curve::identity())));
     let app_spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
@@ -2315,10 +2311,10 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             ("enabled".to_string(), ParamValue::Bool(enabled)),
         ]))
     };
-    rec.find_mut(cid).unwrap().params = Params::default().with(
+    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(cid).unwrap().params = Params::default().with(
         "items",
         ParamValue::List(vec![item(0.1, true), item(0.2, false)]),
-    );
+    ));
 
     let app_spec = AppSpec {
         init: State::new::<PhoneTest>,

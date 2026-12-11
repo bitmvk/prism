@@ -131,7 +131,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
         .tool(&ToolId::new("builtin.sharpen"))
         .unwrap()
         .clone();
-    rec.find_mut(sharpen).unwrap().params = def.default_params();
+    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen).unwrap().params = def.default_params());
     let (reset, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(
         s.dispatches, 0,
@@ -153,7 +153,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
         "reset sharpen must be invisible"
     );
 
-    rec.find_mut(sharpen).unwrap().params.set("amount", 10.0f32);
+    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen).unwrap().params.set("amount", 10.0f32));
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert!(s.dispatches > 0, "edited tool must rerun: {s:?}");
 }
@@ -178,10 +178,10 @@ fn unchanged_entries_are_not_cached_twice() {
     let disabled = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
-    rec.find_mut(disabled).unwrap().enabled = false;
+    rec.edit(eng.registry(), |rec| rec.find_mut(disabled).unwrap().enabled = false);
     let untouched = inst(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(&mut rec, "noop", vec![], vec![StackEntry::Tool(untouched)]);
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     push(&eng, &mut rec, "builtin.grain", |_| {});
     let (out, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(out.data, plain_out.data);
@@ -246,7 +246,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
         .push(inst(&eng, &mut rec, "builtin.mask.feather", |p| {
             p.set("radius", 6.0f32)
         }));
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     let (out, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(out.data, base_out.data, "no-op ministack must be invisible");
     assert_eq!(
@@ -255,12 +255,12 @@ fn noop_ministack_skips_the_mask_and_mix() {
         "no-op ministack must cost no mask/mix pass: {s:?} vs {base_stats:?}"
     );
 
-    set_field(
+    rec.edit(eng.registry(), |rec| set_field(
         &mut rec.find_mut(exposure_id).unwrap().params,
         "tone",
         "exposure",
         1.0f32,
-    );
+    ));
     let (out, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert!(s.dispatches > base_stats.dispatches, "{s:?}");
     assert!(max_diff(&out, &base_out) > 0.01);
@@ -274,16 +274,16 @@ fn opacity_and_blend_keep_an_untouched_tool_running() {
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 0, "flat default must be skipped: {s:?}");
 
-    rec.find_mut(id).unwrap().opacity = 0.5;
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().opacity = 0.5);
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1, "partial opacity must run: {s:?}");
 
-    rec.find_mut(id).unwrap().opacity = 1.0;
-    rec.find_mut(id).unwrap().blend = prism_core::Blend::Multiply;
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().opacity = 1.0);
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().blend = prism_core::Blend::Multiply);
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1, "a non-normal blend must run: {s:?}");
 
-    rec.find_mut(id).unwrap().blend = prism_core::Blend::Normal;
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().blend = prism_core::Blend::Normal);
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 0, "back to defaults is skipped: {s:?}");
 }
@@ -370,7 +370,7 @@ fn skipped_tool_inside_a_ministack_runs_nothing() {
             |p| set_field(p, "tone", "contrast", 20.0f32),
         )));
         let ms = masked(&mut rec, "m", vec![layer(src, Combine::Add)], entries);
-        rec.stack.push(StackEntry::Masked(ms));
+        rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
         rec
     };
     let with = build("mini-skip-with", true);

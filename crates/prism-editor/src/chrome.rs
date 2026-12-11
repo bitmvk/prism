@@ -709,7 +709,7 @@ pub(crate) fn panel_view(s: &State) -> PanelView {
     {
         return PanelView::Tool(id);
     }
-    if s.raw_open && rec.is_some_and(|r| r.raw.is_some()) {
+    if s.raw_open && rec.is_some_and(|r| r.raw().is_some()) {
         return PanelView::Raw;
     }
     PanelView::Hidden

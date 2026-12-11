@@ -598,7 +598,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         lead.push("stack".to_string());
         bar = bar.child(pulls_up(stack));
     }
-    if place == Place::Stack && rec.raw.is_some() {
+    if place == Place::Stack && rec.raw().is_some() {
         let active = open == PanelView::Raw;
         lead.push("tool-raw".to_string());
         bar = bar.child(pulls_up(
@@ -629,7 +629,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         let b = match *cell {
             Cell::Masks => {
                 let b = tool_cell(s, key, icon_id, label, name, false);
-                let masked = (place.entries(rec).iter())
+                let masked = (rec.entries_at(place).iter())
                     .any(|e| matches!(e, prism_core::edit::StackEntry::Masked(_)));
                 if masked {
                     b.child(in_use_dot("masks"))
@@ -639,7 +639,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
             }
             Cell::Tool(def) => {
                 let active = selected_tool == Some(&def.id);
-                let in_place = !tool_instances(place.entries(rec), &def.id).is_empty();
+                let in_place = !tool_instances(rec.entries_at(place), &def.id).is_empty();
                 let b = tool_cell(s, key, icon_id, label, name, active);
                 if in_place && !active {
                     b.child(in_use_dot(&def.id.0))

@@ -270,7 +270,7 @@ fn v1_records_get_the_new_curves_on_upgrade() {
     inst.params = params;
     inst.tool_version = 1;
     let id = inst.id();
-    rec.stack.push(StackEntry::Tool(inst));
+    rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
 
     rec.rec = reopen(&eng, &rec);
     let p = &rec.find(id).unwrap().params;
@@ -305,9 +305,13 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
     inst.params = params;
     inst.tool_version = 1;
 
-    let StackEntry::Tool(adopted) = rec.adopt(eng.registry(), StackEntry::Tool(inst)) else {
-        panic!("adopting a tool entry gives a tool entry");
-    };
+    let id = rec.edit(eng.registry(), |rec| {
+        let adopted = rec.adopt(StackEntry::Tool(inst));
+        let id = adopted.id();
+        rec.push(prism_core::Place::Stack, adopted);
+        id
+    });
+    let adopted = rec.find(id).unwrap();
     assert_eq!(adopted.tool_version, def.version, "adopting upgrades the instance");
     assert_eq!(
         adopted.params.at_as::<Curve>(param_path!("luminance")).unwrap(),

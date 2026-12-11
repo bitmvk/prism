@@ -1,7 +1,6 @@
 mod common;
 
 use common::*;
-use prism_core::edit::StackEntry;
 use prism_core::tool::{FrameProbe, ToolDef};
 use prism_core::{Engine, ParamValue};
 use std::sync::Arc;
@@ -80,10 +79,13 @@ fn a_probe_reruns_for_exactly_the_params_it_read_last_time() {
     let mut rec = pattern_record(&eng, "recorded-reads");
     push(&eng, &mut rec, "test.reads_a_when_b", |_| {});
     let mut probes_after = |set: &[(&str, ParamValue)]| {
-        let StackEntry::Tool(i) = rec.stack.last_mut().unwrap() else { panic!("the tool is the last entry") };
-        for (key, value) in set {
-            i.params.set(key, value.clone());
-        }
+        let last = rec.stack().last().expect("the tool is the last entry").id();
+        rec.edit(eng.registry(), |rec| {
+            let i = rec.find_mut(last).unwrap();
+            for (key, value) in set {
+                i.params.set(key, value.clone());
+            }
+        });
         render(&eng, &rec);
         calls.load(Ordering::SeqCst)
     };
@@ -107,7 +109,7 @@ fn a_probing_tool_put_where_another_was_runs_its_own_probe() {
     let mut rec = pattern_record(&eng, "probe-site-owner");
     push(&eng, &mut rec, "test.first", |_| {});
     render(&eng, &rec);
-    rec.stack.pop();
+    rec.edit(eng.registry(), |rec| rec.remove(prism_core::Place::Stack, rec.stack().len() - 1));
     push(&eng, &mut rec, "test.second", |_| {});
     render(&eng, &rec);
     assert_eq!(first_calls.load(Ordering::SeqCst), 1);

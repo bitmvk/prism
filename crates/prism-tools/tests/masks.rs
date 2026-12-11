@@ -37,7 +37,7 @@ fn push_masked(eng: &Engine, rec: &mut EditRecord, layers: Vec<MaskLayer>) -> In
     let exp = exposure(eng, rec);
     let ms = masked(rec, "m", layers, vec![exp]);
     let id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     id
 }
 
@@ -78,8 +78,8 @@ fn ellipse(eng: &Engine, rec: &mut EditRecord) -> MaskLayer {
     layer(src, Combine::Add)
 }
 
-fn stack_mut(rec: &mut EditRecord, id: InstanceId) -> &mut prism_core::MaskStack {
-    rec.find_mask_stack_mut(id).unwrap()
+fn edit_stack(eng: &Engine, rec: &mut EditRecord, id: InstanceId, change: impl FnOnce(&mut prism_core::MaskStack)) {
+    rec.edit(eng.registry(), |rec| change(rec.find_mask_stack_mut(id).unwrap()));
 }
 
 fn tilt(p: &mut Params) {
@@ -126,7 +126,7 @@ fn render_mask_lies_where_the_render_shows_the_mask() {
             }
             let what = format!("{name}, roi {}, scale {scale}", roi.is_some());
             for invert in [false, true] {
-                stack_mut(&mut rec, id).mask.invert = invert;
+                edit_stack(&eng, &mut rec, id, |m| m.mask.invert = invert);
                 let before = rec.clone();
                 let m = mask(&eng, &rec, id, req);
                 assert_eq!(rec.rec, before.rec);
@@ -162,7 +162,7 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
     let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
         p.set("radius", 12.0f32)
     });
-    stack_mut(&mut rec, id).mask.modifiers.push(feather);
+    edit_stack(&eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
     push(&eng, &mut rec, "builtin.geometry", tilt);
     let (fresh, _fresh_photo) = engine_with(&rec);
     let roi = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.5));
@@ -172,23 +172,21 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
     ] {
         let want = mask(&eng, &rec, id, req);
         assert!(want.iter().any(|v| *v > 0.5));
-        let same = |what: &str, f: &dyn Fn(&mut prism_core::MaskStack)| {
+        let same = |what: &str, f: &dyn Fn(&mut prism_core::RecordEdit<'_>)| {
             let mut r = rec.clone();
-            f(stack_mut(&mut r, id));
+            r.edit(eng.registry(), f);
             fresh.clear_caches();
             for eng in [&eng, &fresh] {
                 let d = diff(&mask(eng, &r, id, req), &want);
                 assert!(d < 1e-6, "{what}: differs by {d}");
             }
         };
-        same("disabled", &|m| m.enabled = false);
-        same("no entries", &|m| m.entries.clear());
-        same("opacity", &|m| m.opacity = 0.2);
-        same("no-op entries", &|m| {
-            let StackEntry::Tool(t) = &mut m.entries[0] else {
-                panic!()
-            };
-            t.enabled = false;
+        same("disabled", &|r| r.find_mask_stack_mut(id).unwrap().enabled = false);
+        same("no entries", &|r| assert!(r.set_entries(prism_core::Place::Mask(id), Vec::new())));
+        same("opacity", &|r| r.find_mask_stack_mut(id).unwrap().opacity = 0.2);
+        same("no-op entries", &|r| {
+            let first = r.find_mask_stack(id).unwrap().entries()[0].id();
+            r.find_mut(first).expect("the first entry is a tool").enabled = false;
         });
     }
     let unknown = rec.clone().alloc_id();
@@ -240,25 +238,28 @@ fn nested_masks_render_their_own_mask_on_the_stack_input() {
         vec![first, StackEntry::Masked(inner)],
     );
     let outer_id = outer.id();
-    rec.stack.push(StackEntry::Masked(outer));
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(outer)));
     push(&eng, &mut rec, "builtin.geometry", crop);
 
     let m = mask(&eng, &rec, inner_id, FULL);
     let mut alone = rec.clone();
-    let StackEntry::Masked(o) = &alone.stack[0] else {
+    let StackEntry::Masked(o) = &alone.stack()[0] else {
         panic!()
     };
-    let StackEntry::Masked(i) = &o.entries[1] else {
+    let StackEntry::Masked(i) = &o.entries()[1] else {
         panic!()
     };
     let mut i = i.clone();
     i.mask.layers.truncate(1);
-    alone.stack[0] = StackEntry::Masked(i);
+    alone.edit(eng.registry(), |alone| {
+        alone.remove(prism_core::Place::Stack, 0);
+        alone.insert(prism_core::Place::Stack, 0, StackEntry::Masked(i));
+    });
     let d = diff(&m, &mask(&eng, &alone, inner_id, FULL));
     assert!(d < 1e-6, "inner mask differs by {d}");
     assert!(m.iter().any(|v| *v > 0.5));
 
-    stack_mut(&mut rec, outer_id).enabled = false;
+    edit_stack(&eng, &mut rec, outer_id, |m| m.enabled = false);
     assert!(diff(&m, &mask(&eng, &rec, inner_id, FULL)) < 1e-6);
     let o = mask(&eng, &rec, outer_id, FULL);
     assert!(
@@ -319,7 +320,7 @@ fn render_mask_tiles_equal_untiled() {
         let feather = inst(eng, &mut rec, "builtin.mask.feather", |p| {
             p.set("radius", 5.0f32)
         });
-        stack_mut(&mut rec, id).mask.modifiers.push(feather);
+        edit_stack(eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
         push(eng, &mut rec, "builtin.geometry", crop);
         (rec, id)
     };
@@ -372,7 +373,7 @@ fn the_first_layer_combines_with_an_empty_mask() {
     ] {
         let mut l = all(&eng, &mut rec, combine, density);
         l.invert = invert;
-        rec.stack.clear();
+        rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));
         let id = push_masked(&eng, &mut rec, vec![l]);
         let what = format!("{combine:?}, density {density}, invert {invert}");
         let m = mask(&eng, &rec, id, FULL);
@@ -381,17 +382,17 @@ fn the_first_layer_combines_with_an_empty_mask() {
             "{what}: {}",
             m[0]
         );
-        stack_mut(&mut rec, id).mask.invert = true;
+        edit_stack(&eng, &mut rec, id, |m| m.mask.invert = true);
         let m = mask(&eng, &rec, id, FULL);
         assert!(
             m.iter().all(|v| (v - 1.0 + want).abs() < 1e-6),
             "{what}: {}",
             m[0]
         );
-        stack_mut(&mut rec, id).mask.invert = false;
+        edit_stack(&eng, &mut rec, id, |m| m.mask.invert = false);
         let mut off = all(&eng, &mut rec, Combine::Add, 1.0);
         off.source.enabled = false;
-        stack_mut(&mut rec, id).mask.layers.insert(0, off);
+        edit_stack(&eng, &mut rec, id, |m| m.mask.layers.insert(0, off));
         let m = mask(&eng, &rec, id, FULL);
         assert!(
             m.iter().all(|v| (v - want).abs() < 1e-6),
@@ -399,10 +400,10 @@ fn the_first_layer_combines_with_an_empty_mask() {
             m[0]
         );
     }
-    rec.stack.clear();
+    rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));
     let id = push_masked(&eng, &mut rec, vec![]);
     assert!(mask(&eng, &rec, id, FULL).iter().all(|v| *v == 0.0));
-    stack_mut(&mut rec, id).mask.invert = true;
+    edit_stack(&eng, &mut rec, id, |m| m.mask.invert = true);
     assert!(mask(&eng, &rec, id, FULL).iter().all(|v| *v == 1.0));
 }
 
@@ -422,7 +423,7 @@ fn layer_invert_comes_before_density_and_combine() {
                 invert,
                 ..l.clone()
             };
-            stack_mut(&mut rec, id).mask.layers = vec![base.clone(), second];
+            edit_stack(&eng, &mut rec, id, |m| m.mask.layers = vec![base.clone(), second]);
             let want: Vec<f32> = m
                 .iter()
                 .map(|s| {
@@ -465,7 +466,7 @@ fn a_mask_saved_before_the_tool_api_cleanup_loads_and_renders_the_same() {
     let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
         p.set("radius", 12.0f32)
     });
-    stack_mut(&mut rec, id).mask.modifiers.push(feather);
+    edit_stack(&eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
     let old = r#"{"float":25.0}"#;
     let json = serde_json::to_string(&rec.rec).unwrap();
     assert!(json.contains(&format!(r#""angle":{old}"#)), "{json}");
@@ -524,21 +525,23 @@ fn brush_record(eng: &Engine) -> (Photo, InstanceId, InstanceId) {
     (rec, id, brush_id)
 }
 
-fn set_strokes(rec: &mut EditRecord, brush: InstanceId, s: &[Stroke]) {
-    rec.find_mut(brush)
+fn set_strokes(eng: &Engine, rec: &mut EditRecord, brush: InstanceId, s: &[Stroke]) {
+    rec.edit(eng.registry(), |rec| rec.find_mut(brush)
         .unwrap()
         .params
-        .set("strokes", s.to_vec());
+        .set("strokes", s.to_vec()));
 }
 
 #[test]
 fn a_brush_saved_by_v1_opens_and_masks_the_same() {
     let eng = engine();
     let (mut rec, id, brush) = brush_record(&eng);
-    set_strokes(&mut rec, brush, &[wave(0, false), wave(1, true), wave(2, false)]);
-    let p = &mut rec.find_mut(brush).unwrap().params;
-    p.set("mode", ParamValue::Enum("erase".into()));
-    p.set("feather", 20.0f32);
+    set_strokes(&eng, &mut rec, brush, &[wave(0, false), wave(1, true), wave(2, false)]);
+    rec.edit(eng.registry(), |rec| {
+        let p = &mut rec.find_mut(brush).unwrap().params;
+        p.set("mode", ParamValue::Enum("erase".into()));
+        p.set("feather", 20.0f32);
+    });
     let mut old = serde_json::to_value(&rec.rec).unwrap();
     let source = &mut old["stack"][1]["Masked"]["mask"]["layers"][0]["source"];
     assert_eq!(source["tool"], "builtin.mask.brush");
@@ -587,7 +590,7 @@ fn incremental_brush_equals_a_full_rebuild() {
 
     check(&rec, FULL, "no strokes yet");
     let mut strokes = vec![wave(0, false), wave(1, false), wave(2, false)];
-    set_strokes(&mut rec, brush, &strokes);
+    set_strokes(&eng, &mut rec, brush, &strokes);
     let cold = dabs(check(&rec, FULL, "first strokes"));
     assert!(cold >= 3, "{cold}");
     assert_eq!(dabs(check(&rec, FULL, "unchanged")), 0);
@@ -597,38 +600,38 @@ fn incremental_brush_equals_a_full_rebuild() {
         points: last.points[..4].to_vec(),
         ..last.clone()
     });
-    set_strokes(&mut rec, brush, &strokes);
+    set_strokes(&eng, &mut rec, brush, &strokes);
     assert!((1..=2).contains(&dabs(check(&rec, FULL, "append"))));
     for n in 5..=last.points.len() {
         strokes[3].points = last.points[..n].to_vec();
-        set_strokes(&mut rec, brush, &strokes);
+        set_strokes(&eng, &mut rec, brush, &strokes);
         assert!(
             dabs(check(&rec, FULL, "extend")) <= 2,
             "none once the stroke has left the frame"
         );
     }
     strokes.push(wave(1, true));
-    set_strokes(&mut rec, brush, &strokes);
+    set_strokes(&eng, &mut rec, brush, &strokes);
     assert!(dabs(check(&rec, FULL, "erase stroke")) <= 5);
 
     let undone = strokes[..4].to_vec();
-    set_strokes(&mut rec, brush, &undone);
+    set_strokes(&eng, &mut rec, brush, &undone);
     assert!(dabs(check(&rec, FULL, "undo")) > cold);
     let mut edited = undone.clone();
     edited[0].flow = 0.9;
-    set_strokes(&mut rec, brush, &edited);
+    set_strokes(&eng, &mut rec, brush, &edited);
     assert!(dabs(check(&rec, FULL, "earlier stroke edited")) > cold);
     edited.remove(1);
-    set_strokes(&mut rec, brush, &edited);
+    set_strokes(&eng, &mut rec, brush, &edited);
     check(&rec, FULL, "earlier stroke removed");
-    rec.find_mut(brush).unwrap().params.set("size", 0.1f32);
+    rec.edit(eng.registry(), |rec| rec.find_mut(brush).unwrap().params.set("size", 0.1f32));
     assert!(dabs(check(&rec, FULL, "parameter change")) >= 3);
-    let first = rec.stack[0].clone();
+    let first = rec.stack()[0].clone();
     let tone = exposure(&eng, &mut rec);
-    rec.stack.insert(1, tone);
+    rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, 1, tone));
     let s = check(&rec, FULL, "image below edited");
     assert!(s.dispatches <= 5, "{s:?}");
-    rec.stack.remove(1);
+    rec.edit(eng.registry(), |rec| rec.remove(prism_core::Place::Stack, 1));
 
     let half = RenderRequest::full(RenderScale::new(0.5));
     assert!(dabs(check(&rec, half, "scale")) >= 4);
@@ -636,17 +639,17 @@ fn incremental_brush_equals_a_full_rebuild() {
     let roi = FULL.region(eng.region_of(&rec, roi, FULL.scale).unwrap());
     check(&rec, roi, "roi");
     edited.push(wave(4, false));
-    set_strokes(&mut rec, brush, &edited);
+    set_strokes(&eng, &mut rec, brush, &edited);
     check(&rec, roi, "append in a roi");
-    rec.stack.remove(0);
+    rec.edit(eng.registry(), |rec| rec.remove(prism_core::Place::Stack, 0));
     check(&rec, FULL, "uncropped input frame");
-    rec.stack.insert(0, first);
+    rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, 0, first));
     check(&rec, FULL, "cropped input frame");
 
     eng.clear_caches();
     let n = dabs(mask_stats(&eng, &rec, id, FULL).1);
     assert!(n > 5, "{n}: base, resample and every chunk again");
-    set_strokes(&mut rec, brush, &[]);
+    set_strokes(&eng, &mut rec, brush, &[]);
     assert_eq!(dabs(check(&rec, FULL, "no strokes")), 0);
 }
 
@@ -654,7 +657,7 @@ fn incremental_brush_equals_a_full_rebuild() {
 fn brush_dabs_outside_the_request_are_skipped() {
     let eng = engine();
     let (mut rec, id, brush) = brush_record(&eng);
-    set_strokes(&mut rec, brush, &[wave(0, false)]);
+    set_strokes(&eng, &mut rec, brush, &[wave(0, false)]);
     let roi = Rect::new(Pt::new(0.4, 0.45), Pt::new(0.6, 0.5));
     let req = FULL.region(eng.region_of(&rec, roi, FULL.scale).unwrap());
     let (m, s) = mask_stats(&eng, &rec, id, req);
@@ -667,13 +670,13 @@ fn export_does_not_use_or_fill_the_layer_cache() {
     let eng = engine();
     let (mut rec, id, brush) = brush_record(&eng);
     let mut strokes = vec![wave(0, false), wave(1, false)];
-    set_strokes(&mut rec, brush, &strokes);
+    set_strokes(&eng, &mut rec, brush, &strokes);
     let ((_, fresh), cold) = eng.render(&rec, &Render::final_render(FULL), Rgb8).unwrap();
     let ((_, _), again) = eng.render(&rec, &Render::final_render(FULL), Rgb8).unwrap();
     assert_eq!(cold.dispatches, again.dispatches);
     mask(&eng, &rec, id, FULL);
     strokes.push(wave(2, true));
-    set_strokes(&mut rec, brush, &strokes);
+    set_strokes(&eng, &mut rec, brush, &strokes);
     mask(&eng, &rec, id, FULL);
     let ((_, painted), _) = eng.render(&rec, &Render::final_render(FULL), Rgb8).unwrap();
     assert_ne!(fresh, painted);
@@ -717,7 +720,7 @@ fn feather_agrees_across_scales_at_any_radius() {
             let feather = inst(eng, &mut rec, "builtin.mask.feather", |p| {
                 p.set("radius", radius)
             });
-            stack_mut(&mut rec, id).mask.modifiers.push(feather);
+            edit_stack(eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
             (rec, id)
         };
         for vertical in [false, true] {
@@ -754,7 +757,7 @@ fn feather_agrees_across_scales_at_any_radius() {
     let feather = inst(&eng, &mut rec, "builtin.mask.feather", |p| {
         p.set("radius", 200.0f32)
     });
-    stack_mut(&mut rec, id).mask.modifiers.push(feather);
+    edit_stack(&eng, &mut rec, id, |m| m.mask.modifiers.push(feather));
     let full = mask(&eng, &rec, id, FULL);
     let small = mask(&eng, &rec, id, RenderRequest::full(RenderScale::new(0.25)));
     for (i, v) in small.iter().enumerate() {
@@ -804,12 +807,12 @@ impl<'a> Canvas<'a> {
         let tool = self.rec.find(self.id).unwrap().tool.clone();
         let def: &prism_core::ToolDef = self.eng.registry().tool(&ToolId(tool.0)).unwrap();
         let ctx = self.eng.tool_ctx(&self.rec, self.id).unwrap();
-        value(def.drag(
-            &mut self.rec.find_mut(self.id).unwrap().params,
+        self.rec.edit(self.eng.registry(), |rec| value(def.drag(
+            &mut rec.find_mut(self.id).unwrap().params,
             &ctx,
             id,
             pos,
-        ));
+        )));
     }
 
     fn get(&self, key: &str) -> f32 {
@@ -853,7 +856,7 @@ fn radial_handles_sit_on_the_rotated_ellipse_and_drag_it() {
     assert!(near(c.at("feather"), place(30.0, -0.12, 0.0)));
     assert!(near(c.at("rotation"), place(30.0, 0.0, -0.14)));
 
-    let m = mask(&eng, &c.rec, c.rec.stack[0].id(), FULL);
+    let m = mask(&eng, &c.rec, c.rec.stack()[0].id(), FULL);
     let value = |p: Pt| {
         let (x, y) = ((p.x * W as f32) as u32, (p.y * W as f32) as u32);
         m[(y * W + x) as usize]
@@ -948,13 +951,14 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let id = push_masked(&eng, &mut rec, vec![layer(color, Combine::Add)]);
     let at = (30 * W + 20) as usize;
     let s = sample_working(&eng, &rec, Stage::Before(id), pick).unwrap();
-    let set =
-        |rec: &mut EditRecord, c: [f32; 3]| rec.find_mut(color_id).unwrap().params.set("color", c);
+    let set = |rec: &mut EditRecord, c: [f32; 3]| {
+        rec.edit(eng.registry(), |rec| rec.find_mut(color_id).unwrap().params.set("color", c));
+    };
     set(&mut rec, [s[0], s[1], s[2]]);
     let m = mask(&eng, &rec, id, FULL);
     assert_eq!(m[at], 1.0);
     assert_eq!(m[(5 * W + 50) as usize], 0.0, "another color");
-    for other in [Stage::After(id), Stage::Before(rec.stack[0].id())] {
+    for other in [Stage::After(id), Stage::Before(rec.stack()[0].id())] {
         let o = sample_working(&eng, &rec, other, pick).unwrap();
         set(&mut rec, [o[0], o[1], o[2]]);
         assert_eq!(mask(&eng, &rec, id, FULL)[at], 0.0, "{other:?}");
@@ -980,7 +984,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
             },
         )
     });
-    stack_mut(&mut rec, id).mask.layers = vec![layer(range, Combine::Add)];
+    edit_stack(&eng, &mut rec, id, |m| m.mask.layers = vec![layer(range, Combine::Add)]);
     let m = mask(&eng, &rec, id, FULL);
     assert_eq!(m[at], 1.0);
     assert_eq!(m[(45 * W + 60) as usize], 0.0, "another luminance");
@@ -1033,18 +1037,21 @@ fn an_8_bit_bitmap_reads_back_from_the_gpu_as_exactly_code_over_255() {
     const SIDE: u32 = 16;
     let codes: Vec<u8> = (0..SIDE * SIDE).map(|i| i as u8).collect();
     let mut rec = gray(&eng, "bitmap-codes", Size::new(SIDE, SIDE), 0.5);
-    let bitmap = rec.put_blob(prism_core::tool::Blob {
+    let bitmap = prism_core::tool::Blob {
         width: SIDE,
         height: SIDE,
         channels: 1,
         data: prism_core::tool::BlobData::U8(codes.clone()),
-    });
+    };
     let src = inst(&eng, &mut rec, prism_core::registry::BITMAP_MASK, |p| {
-        p.set("bitmap", ParamValue::Blob(Some(bitmap)))
+        p.set("bitmap", ParamValue::Blob(Some(bitmap.content_ref())))
     });
     let ms = masked(&mut rec, "bitmap", vec![layer(src, Combine::Add)], vec![]);
     let id = ms.id();
-    rec.stack.push(StackEntry::Masked(ms));
+    rec.edit(eng.registry(), |rec| {
+        rec.push(prism_core::Place::Stack, StackEntry::Masked(ms));
+        rec.put_blob(bitmap);
+    });
     let ((size, coverage), _) = eng.render(&rec, &Render::final_render(FULL), Coverage(id)).unwrap();
     assert_eq!(size, Size::new(SIDE, SIDE));
     let on_cpu: Vec<f32> = codes.iter().map(|&c| c as f32 / u8::MAX as f32).collect();
@@ -1059,14 +1066,14 @@ fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
     let mut rec = add_photo(&eng, mosaic_source("raw-brush", size, prism_core::io::Cfa::bayer("RGGB"), ramp));
     let clip = inst(&eng, &mut rec, "builtin.raw.highlight_clip", |p| p.set("threshold", 0.9f32));
     let clip_id = clip.id();
-    rec.raw.as_mut().unwrap().tools.push(clip);
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(clip));
     let brush = inst(&eng, &mut rec, "builtin.mask.brush", |p| {
         p.set("strokes", vec![wave(0, false), wave(1, false)])
     });
     push_masked(&eng, &mut rec, vec![layer(brush, Combine::Add)]);
     let preview = Render::preview(FULL, prism_core::render::NEVER_STALE);
     let (_, cold) = eng.render(&rec, &preview, Encoded).unwrap();
-    rec.find_mut(clip_id).unwrap().params.set("threshold", 0.8f32);
+    rec.edit(eng.registry(), |rec| rec.find_mut(clip_id).unwrap().params.set("threshold", 0.8f32));
     let (_, drag) = eng.render(&rec, &preview, Encoded).unwrap();
     assert!(
         drag.dispatches < cold.dispatches,

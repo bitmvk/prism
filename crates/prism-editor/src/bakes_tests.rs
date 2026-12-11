@@ -110,7 +110,7 @@ fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     rt.state.edit(Quality::Final, |rec| {
         let inst = rec.instance(&def);
         id = Some(inst.id());
-        rec.stack.push(StackEntry::Tool(inst));
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst));
     });
     id.unwrap()
 }
@@ -542,7 +542,7 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
         rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask.clone())])).unwrap();
     });
     settled(&mut rt);
-    rt.state.edit(Quality::Final, |rec| rec.stack.retain(|e| e.id() != id));
+    rt.state.edit(Quality::Final, |rec| rec.retain(|e| e.id() != id));
     settled(&mut rt);
     assert!(rt.state.rec.as_ref().unwrap().blobs().is_empty(), "no param references the bake any more");
     tap(&mut rt, "undo");

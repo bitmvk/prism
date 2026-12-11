@@ -618,10 +618,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
 
     let bilinear = ToolId::new("builtin.demosaic.bilinear");
     rt.update(|s, _| {
-        let eng = s.engine.clone().unwrap();
-        s.edit(Quality::Final, |rec| {
-            eng.set_demosaic(rec, &bilinear).unwrap();
-        });
+        assert!(crate::raw_panel::set_demosaic(s, &bilinear));
         add_tool(s, &ToolId::new("builtin.geometry"));
         let geom_id = s.selected.unwrap();
         set_param_value(
@@ -645,13 +642,13 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     rt.frame(1.0 / 60.0);
 
     let orig_rec = original_fit_record(rt.state.rec.as_ref().unwrap());
-    assert!(orig_rec.stack.is_empty(), "original fit has empty stack");
+    assert!(orig_rec.stack().is_empty(), "original fit has empty stack");
     assert_eq!(
-        orig_rec.raw,
-        rt.state.rec.as_ref().unwrap().raw,
+        orig_rec.raw(),
+        rt.state.rec.as_ref().unwrap().raw(),
         "original fit keeps the edited raw block"
     );
-    assert_eq!(orig_rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
+    assert_eq!(orig_rec.raw().unwrap().demosaic.tool, bilinear);
 
     let rec_before = rt.state.rec.clone();
     let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -782,15 +779,17 @@ fn originals_keep_the_raw_block() {
     let eng = make_engine(prism_core::testing::gpu()).unwrap();
     let (_source, mut rec) = big_raw(&eng, "raw-original-keeps-raw");
     let bilinear = ToolId::new("builtin.demosaic.bilinear");
-    assert_ne!(rec.raw.as_ref().unwrap().demosaic.tool, bilinear);
+    assert_ne!(rec.raw().unwrap().demosaic.tool, bilinear);
     eng.set_demosaic(&mut rec, &bilinear).unwrap();
     for tool in ["builtin.raw.highlight_clip", VIGNETTE_CORRECTION] {
         let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
-        let inst = rec.instance(&def);
-        rec.raw.as_mut().unwrap().tools.push(inst);
+        rec.edit(eng.registry(), |rec| {
+            let inst = rec.instance(&def);
+            rec.raw_mut().unwrap().tools.push(inst);
+        });
     }
-    assert_eq!(original_fit_record(&rec).raw, rec.raw);
-    assert_eq!(original_zoomed_record(&eng, &rec).raw, rec.raw);
+    assert_eq!(original_fit_record(&rec).raw(), rec.raw());
+    assert_eq!(original_zoomed_record(&eng, &rec).raw(), rec.raw());
 }
 
 #[test]
@@ -800,7 +799,7 @@ fn the_original_fit_still_skips_a_raw_tool_left_unmigrated() {
     let def = eng.registry().tool(&ToolId::new("builtin.raw.highlight_clip")).unwrap().clone();
     let mut older = rec.instance(&def);
     older.tool_version = def.version - 1;
-    rec.raw.as_mut().unwrap().tools.push(older);
+    rec.edit_as_an_older_app_saved_it(|rec| rec.raw_mut().unwrap().tools.push(older));
     let orig = original_fit_record(&rec);
     let skipped = |r: &EditRecord| eng.skipped(r).iter().map(|s| s.why).collect::<Vec<_>>();
     let unmigrated = vec![prism_core::Skip::Unmigrated { saved: def.version - 1, loaded: def.version }];
@@ -828,11 +827,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     rt.update(|s, _| {
-        let eng = s.engine.clone().unwrap();
-        s.edit(Quality::Final, |rec| {
-            eng.set_demosaic(rec, &ToolId::new("builtin.demosaic.bilinear"))
-                .unwrap()
-        });
+        assert!(crate::raw_panel::set_demosaic(s, &ToolId::new("builtin.demosaic.bilinear")));
     });
     settle(&mut rt, "edited raw and its original", |s| {
         idle(s) && s.original_fit_fresh()
@@ -842,7 +837,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
         builds, 2,
         "the open's proxy and the edit's; none for the original"
     );
-    let raw = rt.state.rec.as_ref().unwrap().raw.clone();
+    let raw = rt.state.rec.as_ref().unwrap().raw().cloned();
     assert_eq!(rt.state.original_fit.as_ref().unwrap().raw, raw);
 
     tap(&mut rt, "tool-raw");
@@ -1021,7 +1016,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let idx = eng.insert_index(&rec, &tid);
         let inst = rec.instance(&def);
         let id = inst.id();
-        rec.stack.insert(idx, StackEntry::Tool(inst));
+        rec.edit(eng.registry(), |rec| rec.insert(Place::Stack, idx, StackEntry::Tool(inst)));
         for (path, val) in params {
             eng.set_param(&mut rec, id, &ParamPath::parse(path).unwrap(), val)
                 .unwrap();
@@ -1537,7 +1532,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let idx = eng.insert_index(&edited_rec, &exp_tid);
     let exp_inst = edited_rec.instance(&exp_def);
     let exp_id = exp_inst.id();
-    edited_rec.stack.insert(idx, StackEntry::Tool(exp_inst));
+    edited_rec.edit(eng.registry(), |rec| rec.insert(Place::Stack, idx, StackEntry::Tool(exp_inst)));
     eng.set_param(
         &mut edited_rec,
         exp_id,
@@ -2790,10 +2785,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     let cfa = prism_core::io::Cfa::bayer("RGGB");
     let dm_def = eng.demosaic_tools(&cfa)[0].clone();
     let dm = saved_rec.instance(&dm_def);
-    saved_rec.raw = Some(RawBlock {
-        demosaic: dm,
-        tools: Vec::new(),
-    });
+    saved_rec.edit(eng.registry(), |rec| rec.set_raw(Some(RawBlock { demosaic: dm, tools: Vec::new() })));
     let exp_def = eng
         .registry()
         .tool(&ToolId::new("builtin.tone"))
@@ -2801,7 +2793,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
         .clone();
     let exp_inst = saved_rec.instance(&exp_def);
     let exp_id = exp_inst.id();
-    saved_rec.stack.push(StackEntry::Tool(exp_inst));
+    saved_rec.edit(eng.registry(), |rec| rec.push(Place::Stack, StackEntry::Tool(exp_inst)));
     eng.set_param(
         &mut saved_rec,
         exp_id,
@@ -2825,7 +2817,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
             .rec
             .as_ref()
             .unwrap()
-            .raw
+            .raw()
             .as_ref()
             .unwrap()
             .tools
@@ -3131,7 +3123,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .rec
         .as_ref()
         .unwrap()
-        .stack
+        .stack()
         .iter()
         .find_map(|e| match e {
             StackEntry::Tool(i) if i.tool.0 == "builtin.tone" => Some(i.id()),
@@ -3143,7 +3135,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .rec
         .as_ref()
         .unwrap()
-        .stack
+        .stack()
         .iter()
         .find_map(|e| match e {
             StackEntry::Tool(i) if i.tool.0 == "builtin.vignette" => Some(i.id()),
@@ -3273,24 +3265,31 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
     let depends_on_frame = |def: &ToolDef| eng.registry().output_depends_on_frame(&def.id).unwrap();
     assert!(depends_on_frame(&vignette) && !depends_on_frame(&curve));
     let current = |s: &mut State| s.base_rec = s.view_record(Some(CropView::Crop(id)));
+    let pop = |rec: &mut RecordEdit<'_>| drop(rec.remove(Place::Stack, rec.stack().len() - 1));
     rt.update(|s, _| {
+        let registry = eng.registry();
         let rec = s.rec.as_mut().unwrap();
-        let inst = rec.instance(&vignette);
-        rec.stack.push(StackEntry::Tool(inst));
+        rec.edit(registry, |rec| {
+            let inst = rec.instance(&vignette);
+            rec.push(Place::Stack, StackEntry::Tool(inst))
+        });
         current(s);
         assert!(!s.show_rough_crop(id), "a vignette above reads the frame");
         let rec = s.rec.as_mut().unwrap();
-        rec.stack.pop();
-        let mut m = rec.mask_stack("Mask", prism_core::Mask::default());
-        let inside = rec.instance(&exposure);
-        m.entries = vec![StackEntry::Tool(inside)];
-        rec.stack.push(StackEntry::Masked(m));
+        rec.edit(registry, |rec| {
+            pop(rec);
+            let inside = rec.instance(&exposure);
+            let m = rec.mask_stack("Mask", prism_core::Mask::default()).with_entries(vec![StackEntry::Tool(inside)]);
+            rec.push(Place::Stack, StackEntry::Masked(m))
+        });
         current(s);
         assert!(!s.show_rough_crop(id), "a masked entry above");
         let rec = s.rec.as_mut().unwrap();
-        rec.stack.pop();
-        let inst = rec.instance(&curve);
-        rec.stack.push(StackEntry::Tool(inst));
+        rec.edit(registry, |rec| {
+            pop(rec);
+            let inst = rec.instance(&curve);
+            rec.push(Place::Stack, StackEntry::Tool(inst))
+        });
         current(s);
         assert!(
             s.show_rough_crop(id),
@@ -3610,7 +3609,7 @@ fn perf_slider_drag_ui_time() {
             });
             let settle_ms = t0.elapsed().as_secs_f64() * 1e3;
             println!("PERF   sharp on screen after {:7.1} ms", shown_ms.get().unwrap_or(f64::NAN));
-            let n = rt.state.rec.as_ref().unwrap().stack.len();
+            let n = rt.state.rec.as_ref().unwrap().stack().len();
             steps.sort_by(|a, b| a.partial_cmp(b).unwrap());
             queue.sort_by(|a, b| a.partial_cmp(b).unwrap());
             println!(
@@ -3653,19 +3652,17 @@ fn hiding_a_nested_mask_disables_what_follows_it_at_every_enclosing_level() {
     let masked = |n: u64, entries: Vec<StackEntry>| {
         StackEntry::Masked(MaskStack::for_test(id(n), prism_core::edit::Mask::default(), entries))
     };
-    let mut rec = EditRecord::new(SourceRef {
-        id: SourceId("nested-masks".into()),
-        content_hash: 0,
-    });
-    rec.stack = vec![
-        tool(1),
-        masked(2, vec![tool(3), masked(4, vec![tool(5)]), tool(6)]),
-        tool(7),
-        geometry,
-    ];
+    let rec = EditRecord::assembled_for_test(
+        SourceRef {
+            id: SourceId("nested-masks".into()),
+            content_hash: 0,
+        },
+        None,
+        vec![tool(1), masked(2, vec![tool(3), masked(4, vec![tool(5)]), tool(6)]), tool(7), geometry],
+    );
     let hidden = without_mask(&eng, rec, id(4));
     let mut enabled = Vec::new();
-    prism_core::edit::walk_entries(&hidden.stack, |e, _| {
+    prism_core::edit::walk_entries(hidden.stack(), |e, _| {
         let (id, on) = match e {
             prism_core::edit::Node::Instance(i, _) => (i.id(), i.enabled),
             prism_core::edit::Node::Mask(m) => (m.id(), m.enabled),
