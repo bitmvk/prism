@@ -57,6 +57,7 @@ python3 -I - "$WORK/packed.jsonl" "$OUT" "$VERSION" "$TAG" "$PACKAGE_VERSION" "$
 import json, os, sys, urllib.parse
 
 packed_path, out, version, tag, package_version, prev_path = sys.argv[1:7]
+EARLIEST_RELEASE = "0.0.0"
 prev = {}
 if prev_path:
     with open(prev_path) as f:
@@ -72,7 +73,7 @@ with open(packed_path) as f:
         old = prev.get(tid)
         unchanged = old is not None and old["sha256"] == tool["sha256"]
         rev = old["rev"] if unchanged else (old["rev"] + 1 if old else 1)
-        released = old.get("released", version) if unchanged else version
+        released = old.get("released", EARLIEST_RELEASE) if unchanged else version
         requires = {"package": int(package_version), "luau": tool["luau"]}
         app = (old or {}).get("requires", {}).get("app")
         if app:

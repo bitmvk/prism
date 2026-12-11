@@ -318,3 +318,23 @@ fn an_install_asked_for_before_the_engine_exists_waits_for_the_devices_limits() 
     });
     assert_eq!(installed(&rt.state).map(|p| p.rev), Some(2));
 }
+
+#[test]
+fn a_builtin_installed_before_release_stamps_shows_as_the_builtin_that_runs() {
+    let mut rt = app();
+    let mut web = web();
+    let unstamped = String::from_utf8(web[PRISM_INDEX].clone()).unwrap().replace(r#","released":"999.0.0""#, "");
+    web.insert(PRISM_INDEX.into(), unstamped.into_bytes());
+    with_sources(&mut rt, "unstamped", web);
+    rt.update(|s, _| check_due(s));
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
+    rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
+    settle(&mut rt, "installed", no_check_install_or_reload_running);
+    let s = &rt.state;
+    let src = s.sources.source(DEFAULT_SOURCE).unwrap();
+    let entry = src.tools().iter().find(|e| e.id == "builtin.grain").unwrap();
+    let status = status(s, src, entry);
+    assert!(status.package.is_some(), "the package is kept");
+    assert_eq!(status.have, Have::BuiltIn, "the built-in is what runs");
+    assert_eq!(tool_name_loaded(s, "builtin.grain").as_deref(), Some("Grain"));
+}

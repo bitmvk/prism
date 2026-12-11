@@ -251,6 +251,7 @@ pub(crate) fn status(s: &State, source: &Source, e: &Entry) -> Status {
     let package = (s.sources.store.as_ref()).and_then(|st| st.get(ns, &e.id));
     let builtin = ns == BUILTIN_NAMESPACE && installed::is_builtin(&e.id);
     let have = match (&package, builtin) {
+        (Some(p), true) if p.released.is_none() => Have::BuiltIn,
         (Some(p), _) => Have::Installed(p.rev),
         (None, true) => Have::BuiltIn,
         (None, false) => Have::Nothing,
