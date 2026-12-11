@@ -8,14 +8,12 @@ pub(crate) struct Reqs {
 }
 
 pub(super) fn mapped_bounds(
-    inv: &MapFn,
-    params: &Params,
-    ctx: &Ctx,
+    inverse: impl Fn(Pt) -> std::result::Result<Pt, HookFailure>,
     r: Region,
     fout: FrameExtent,
     k: f32,
     limit: f32,
-) -> Option<[f32; 4]> {
+) -> std::result::Result<Option<[f32; 4]>, HookFailure> {
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     const N: i32 = 8;
     for i in 0..=N {
@@ -31,10 +29,10 @@ pub(super) fn mapped_bounds(
                 (px / k).min(fout.pt[0] - 1e-6),
                 (py / k).min(fout.pt[1] - 1e-6),
             );
-            let q = inv(params, ctx, pos);
+            let q = inverse(pos)?;
             let (qx, qy) = (q.x * k, q.y * k);
             if !qx.is_finite() || !qy.is_finite() || qx.abs() > limit || qy.abs() > limit {
-                return None;
+                return Ok(None);
             }
             x0 = x0.min(qx);
             y0 = y0.min(qy);
@@ -42,7 +40,11 @@ pub(super) fn mapped_bounds(
             y1 = y1.max(qy);
         }
     }
-    Some([x0, y0, x1, y1])
+    Ok(Some([x0, y0, x1, y1]))
+}
+
+pub(crate) fn tool_failed(def: &ToolDef, failure: HookFailure) -> EngineError {
+    EngineError::Tool { tool: def.id.clone(), failure: ToolFailure::Hook(failure) }
 }
 
 impl<'a> Exec<'a> {
@@ -56,9 +58,10 @@ impl<'a> Exec<'a> {
         }
         let def = self.res.def(inst)?;
         let ctx = self.pass.plan.layout.ctx(def, frame, scale);
-        Ok(match &def.callbacks.halo {
-            Some(h) => r.expand(h(&inst.params, &ctx) as i32),
-            None => r,
+        Ok(match def.callbacks.halo(&inst.params, &ctx) {
+            HookOutcome::Value(h) => r.expand(h as i32),
+            HookOutcome::NotDefined => r,
+            HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
         })
     }
 
@@ -70,22 +73,19 @@ impl<'a> Exec<'a> {
         let fin = self.pass.plan.layout.frame_of(inst.id);
         let fout = self.pass.plan.layout.frames_out[&inst.id];
         let bound = self.padded_px(fin, self.pass.scale);
-        let (Some(inv), ToolKind::Geometry(_)) = (&def.callbacks.inverse, &def.kind) else {
+        if !def.is_geometry() {
             return Ok(bound);
-        };
+        }
         let ctx = self.pass.plan.layout.ctx(def, fin, self.pass.scale);
         let k = self.pass.scale.render_px_per_pt(self.pass.long_edge);
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
-        let Some([x0, y0, x1, y1]) = mapped_bounds(
-            inv,
-            &inst.params,
-            &ctx,
-            r,
-            fout,
-            k,
-            limit,
-        )
-        else {
+        let inverse = |at| match def.callbacks.inverse(&inst.params, &ctx, at) {
+            HookOutcome::Value(q) => Ok(q),
+            HookOutcome::Failed(failure) => Err(failure),
+            HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
+        };
+        let mapped = mapped_bounds(inverse, r, fout, k, limit).map_err(|failure| tool_failed(def, failure))?;
+        let Some([x0, y0, x1, y1]) = mapped else {
             return Ok(bound);
         };
         let cx = |v: f32| v.clamp(bound.x as f32, bound.x1() as f32);

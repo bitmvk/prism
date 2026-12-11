@@ -17,7 +17,7 @@ impl Engine {
         let res = self.resolve(rec);
         let target = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = res.def(target)?;
-        let Some(bake) = def.callbacks.bake.clone() else {
+        let Some(bake) = def.callbacks.bake().cloned() else {
             return Err(EngineError::NoBake(def.id.clone()));
         };
         let stop = match rec.mask_holding(inst) {
@@ -28,8 +28,11 @@ impl Engine {
         let whole_source_at_source_scale = RenderCtx::final_render(self)
             .layout(&res, &src, ReadScale::SOURCE)?
             .ctx(def, source_frame(src.size), ReadScale::SOURCE);
-        let want = (def.callbacks.bake_size.as_ref())
-            .map(|f| f(&target.params, &whole_source_at_source_scale).max(1));
+        let want = match def.callbacks.bake_size(&target.params, &whole_source_at_source_scale) {
+            HookOutcome::NotDefined => None,
+            HookOutcome::Value(w) => Some(w.max(1)),
+            HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
+        };
         let long = src.size.long_edge() as f32;
         drop(src);
         const MIN_RENDERED_FRACTION_OF_WANTED_LONG_EDGE: f32 = 0.9;

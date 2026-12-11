@@ -90,8 +90,9 @@ fn collect_kind(kind: &ParamKind, value: &ParamValue, path: &ParamPath, out: &mu
 }
 
 pub(crate) fn on_canvas(
+    s: &State,
     inst: &Instance,
-    def: &ToolDef,
+    def: &Arc<ToolDef>,
     specs: &[ParamSpec],
     frame: Rect,
     aspect: f32,
@@ -113,13 +114,13 @@ pub(crate) fn on_canvas(
     let uncropped = BuiltinGeometry::of(def).and_then(|geometry| geometry.uncropped(&inst.params));
     let is_geom_crop =
         uncropped.is_some() && targets.iter().any(|t| matches!(t.kind, TargetKind::Rect));
-    let display_frame = match (&uncropped, &def.callbacks.bounds) {
-        (Some(p), Some(bounds_cb)) if is_geom_crop => bounds_cb(p, &tool_ctx, frame),
+    let display_frame = match &uncropped {
+        Some(p) if is_geom_crop => s.hook_defined(def, def.callbacks.bounds(p, &tool_ctx, frame))?.unwrap_or(frame),
         _ => frame,
     };
     if is_geom_crop
-        && let Some(handles_cb) = &def.callbacks.handles
-        && let Some(eff_r) = handles_cb(&inst.params, &tool_ctx)
+        && let Some(handles) = s.hook_defined(def, def.callbacks.handles(&inst.params, &tool_ctx))?
+        && let Some(eff_r) = handles
             .into_iter()
             .find_map(|h| match h.shape {
                 HandleShape::Rect(r) => Some(r),
@@ -131,11 +132,7 @@ pub(crate) fn on_canvas(
     {
         t.value = ParamValue::Rect(eff_r);
     }
-    let drag_cb = if is_geom_crop {
-        def.callbacks.drag.clone()
-    } else {
-        None
-    };
+    let drag_cb = (is_geom_crop && def.callbacks.defines(Hook::Drag)).then(|| def.clone());
     let draw = targets.clone();
     let drag_targets = targets;
     let mut visuals = el()
@@ -408,7 +405,7 @@ fn apply_geometry_crop_drag(
     id: InstanceId,
     cd: &CanvasDrag,
     p: Pt,
-    drag_cb: &DragFn,
+    def: &ToolDef,
     tool_ctx: &Ctx,
 ) -> Option<ParamValue> {
     let mut params = s.crop_view_params(id)?;
@@ -420,7 +417,7 @@ fn apply_geometry_crop_drag(
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     let tool = s.find_instance(id)?.tool.clone();
     crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
-    drag_cb(&mut params, tool_ctx, crop_handle_id(cd.comp), p);
+    s.hook_value(def, def.callbacks.drag(&mut params, tool_ctx, crop_handle_id(cd.comp), p))?;
     params.at(param_path!("crop.rect")).cloned()
 }
 

@@ -71,7 +71,7 @@ fn tool_whose_on_change_fails(id: &str) -> ToolDef {
             gesture: true,
         }],
     );
-    def.callbacks.on_change = Some(Arc::new(|_, _, _| Err("the hook broke".into())));
+    def.callbacks.set_on_change(Arc::new(|_, _, _| Err("the hook broke".into())));
     def
 }
 

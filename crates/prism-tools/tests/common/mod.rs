@@ -25,6 +25,14 @@ pub const DEHAZE_TOL: f32 = 0.03;
 pub const W: u32 = 64;
 pub const H: u32 = 48;
 
+#[track_caller]
+pub fn value<T: std::fmt::Debug>(outcome: prism_core::tool::HookOutcome<T>) -> T {
+    match outcome {
+        prism_core::tool::HookOutcome::Value(v) => v,
+        other => panic!("expected the hook's value, got {other:?}"),
+    }
+}
+
 pub fn registry() -> Registry {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
@@ -292,7 +300,7 @@ pub fn raw_vignette_status(ctx: &prism_core::tool::Ctx, probe: Option<&prism_cor
             .find(|d| d.id.0 == "builtin.raw.vignette")
             .unwrap()
     });
-    (def.callbacks.status.as_ref().unwrap())(&def.default_params(), ctx, probe)
+    def.callbacks.status(&def.default_params(), ctx, probe).defined().unwrap().flatten()
 }
 
 pub fn upper_extension(path: &std::path::Path) -> Option<String> {

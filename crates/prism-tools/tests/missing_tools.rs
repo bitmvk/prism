@@ -123,8 +123,11 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     assert!(max_diff(&render(&eng, &rec), &render(&eng, &plain)) < 1e-6);
     let again = eng.with_registry(registry_with_grain_v2_that_refuses_strong_grain());
     assert!(again.skipped(&rec).iter().any(|s| matches!(s.why, Skip::Unmigrated { .. })), "a new engine for the same open record keeps skipping it");
-    let errors = prism_luau::take_errors();
-    assert!(errors.iter().any(|e| e.message.contains("too strong for v2")), "{errors:?}");
+    let grain = again.registry().tool(&prism_core::ToolId("builtin.grain".into())).unwrap();
+    match grain.callbacks.migrate(1, saved.instances()[0].params.clone()) {
+        prism_core::tool::HookOutcome::Failed(failure) => assert!(failure.reason.contains("too strong for v2"), "{failure}"),
+        other => panic!("the strong grain's migrate must fail, got {other:?}"),
+    }
 }
 
 #[test]

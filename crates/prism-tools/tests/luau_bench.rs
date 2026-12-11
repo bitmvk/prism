@@ -43,8 +43,8 @@ fn hook_calls() {
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let spot = example("spotlight");
     let p = spot.default_params();
-    let handles = spot.callbacks.handles.clone().unwrap();
-    let drag = spot.callbacks.drag.clone().unwrap();
+    let handles = |p: &prism_core::Params, c: &Ctx| spot.callbacks.handles(p, c).defined().unwrap().unwrap();
+    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| spot.callbacks.drag(p, c, id, at).defined().unwrap().unwrap();
     let t_handles = per_call(20_000, || {
         std::hint::black_box(handles(&p, &ctx));
     });
@@ -56,7 +56,7 @@ fn hook_calls() {
         drag(&mut q, &ctx, if i.is_multiple_of(2) { "center" } else { "edge" }, Pt::new(x, 0.4));
     });
     let (pres, pp) = presence();
-    let halo = pres.callbacks.halo.clone().unwrap();
+    let halo = |p: &prism_core::Params, c: &Ctx| pres.callbacks.halo(p, c).defined().unwrap().unwrap();
     let t_halo = per_call(20_000, || {
         std::hint::black_box(halo(&pp, &ctx));
     });
@@ -78,7 +78,6 @@ fn hook_calls() {
         }
     });
     let t_halo4 = t.elapsed() / (4 * n);
-    assert!(prism_luau::take_errors().is_empty());
     println!("spotlight handles: {t_handles:?}/call");
     println!("spotlight drag:    {t_drag:?}/call");
     println!("presence halo:     {t_halo:?}/call");
@@ -131,7 +130,7 @@ fn bake_loop_1mp() {
     })
     .unwrap();
     prism_luau::attach(&mut def).unwrap();
-    let bake = def.callbacks.bake.clone().unwrap();
+    let bake = def.callbacks.bake().unwrap().clone();
     let size = Size::new(1000, 1000);
     let data: Vec<[f32; 4]> = (0..1_000_000).map(|i| [(i % 1000) as f32 / 1000.0, 0.5, 0.25, 1.0]).collect();
     let best = (0..3)

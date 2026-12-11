@@ -2833,10 +2833,10 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
             s.find_instance(id).unwrap().params.clone()
         };
         let def = eng.registry().tool(&s.find_instance(id).unwrap().tool).unwrap();
-        let out = def.callbacks.bounds.as_ref().unwrap()(&p, &ctx, ctx.frame);
+        let out = def.callbacks.bounds(&p, &ctx, ctx.frame).defined().unwrap().unwrap();
         let (w, h) = (out.width(), out.height());
         [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
-            .map(|(x, y)| def.callbacks.inverse.as_ref().unwrap()(&p, &ctx, Pt::new(x, y)))
+            .map(|(x, y)| def.callbacks.inverse(&p, &ctx, Pt::new(x, y)).defined().unwrap().unwrap())
     };
     let close = |a: [Pt; 4], b: [Pt; 4]| {
         a.iter()

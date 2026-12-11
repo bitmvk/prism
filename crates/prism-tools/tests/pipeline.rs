@@ -358,7 +358,6 @@ fn brush_strokes_from_the_stroke_callback() {
         p.set("feather", 20.0f32);
     });
     let def = eng.registry().tool(&src.tool).unwrap().clone();
-    let stroke = def.callbacks.stroke.clone().unwrap();
     let ctx =
         prism_core::tool::Ctx::new(1.0, prism_core::Size::new(W, H), Rect::from_size(1.0, 0.75));
     for (phase, x) in [(Phase::Begin, 0.2), (Phase::Move, 0.5), (Phase::End, 0.5)] {
@@ -367,7 +366,7 @@ fn brush_strokes_from_the_stroke_callback() {
             at: Pt::new(x, 0.375),
             pressure: 1.0,
         };
-        stroke(&mut src.params, &ctx, ev);
+        value(def.callbacks.stroke(&mut src.params, &ctx, ev));
     }
     let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)

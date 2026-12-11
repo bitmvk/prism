@@ -294,7 +294,7 @@ pub struct ProbeCtx {
     pub ctx: Ctx,
 }
 
-pub type ProbeNeededFn = Arc<dyn Fn(&Params, &Ctx) -> bool + Send + Sync>;
+pub type ProbeNeededFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<bool> + Send + Sync>;
 pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> Result<ProbeValue, String> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -318,7 +318,7 @@ impl From<[f32; 4]> for ProbeValue {
 
 #[derive(Clone)]
 pub struct FrameProbe {
-    pub needed: ProbeNeededFn,
+    pub needed: Option<ProbeNeededFn>,
     pub compute: ProbeComputeFn,
 }
 
@@ -445,21 +445,22 @@ mod base64_bytes {
 }
 
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+pub type HookResult<T> = Result<T, String>;
 pub type BakeFn =
     Arc<dyn Fn(BakeCtx) -> BoxFuture<Result<Vec<(String, Blob)>, String>> + Send + Sync>;
-pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> u32 + Send + Sync>;
-pub type HaloFn = Arc<dyn Fn(&Params, &Ctx) -> u32 + Send + Sync>;
-pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> Pt + Send + Sync>;
-pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> Rect + Send + Sync>;
-pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> Vec<Handle> + Send + Sync>;
-pub type DragFn = Arc<dyn Fn(&mut Params, &Ctx, &str, Pt) + Send + Sync>;
-pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) + Send + Sync>;
-pub type LensWarpFn = Arc<dyn Fn(&Params) -> LensWarpParts + Send + Sync>;
-pub type IdentityFn = Arc<dyn Fn(&Params) -> bool + Send + Sync>;
-pub type MigrateFn = Arc<dyn Fn(u32, Params) -> Result<Params, String> + Send + Sync>;
-pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> Result<Params, String> + Send + Sync>;
-pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> Option<String> + Send + Sync>;
-pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> Picked + Send + Sync>;
+pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<u32> + Send + Sync>;
+pub type HaloFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<u32> + Send + Sync>;
+pub type MapFn = Arc<dyn Fn(&Params, &Ctx, Pt) -> HookResult<Pt> + Send + Sync>;
+pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> HookResult<Rect> + Send + Sync>;
+pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Vec<Handle>> + Send + Sync>;
+pub type DragFn = Arc<dyn Fn(&mut Params, &Ctx, &str, Pt) -> HookResult<()> + Send + Sync>;
+pub type StrokeFn = Arc<dyn Fn(&mut Params, &Ctx, StrokeEvent) -> HookResult<()> + Send + Sync>;
+pub type LensWarpFn = Arc<dyn Fn(&Params) -> HookResult<LensWarpParts> + Send + Sync>;
+pub type IdentityFn = Arc<dyn Fn(&Params) -> HookResult<bool> + Send + Sync>;
+pub type MigrateFn = Arc<dyn Fn(u32, Params) -> HookResult<Params> + Send + Sync>;
+pub type OnChangeFn = Arc<dyn Fn(&Params, &Ctx, &ParamPath) -> HookResult<Params> + Send + Sync>;
+pub type StatusFn = Arc<dyn Fn(&Params, &Ctx, Option<&ProbeValue>) -> HookResult<Option<String>> + Send + Sync>;
+pub type PickFn = Arc<dyn Fn(&Params, &Ctx, [f32; 3], bool) -> HookResult<Picked> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Picked {
@@ -467,47 +468,308 @@ pub struct Picked {
     pub message: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hook {
+    Halo,
+    Inverse,
+    Forward,
+    Bounds,
+    Handles,
+    Drag,
+    Stroke,
+    Migrate,
+    OnChange,
+    Identity,
+    BakeSize,
+    Bake,
+    Probe,
+    ProbeNeeded,
+    LensWarp,
+    Status,
+    Pick,
+}
+
+impl Hook {
+    pub const ALL: [Hook; 17] = [
+        Hook::Halo,
+        Hook::Inverse,
+        Hook::Forward,
+        Hook::Bounds,
+        Hook::Handles,
+        Hook::Drag,
+        Hook::Stroke,
+        Hook::Migrate,
+        Hook::OnChange,
+        Hook::Identity,
+        Hook::BakeSize,
+        Hook::Bake,
+        Hook::Probe,
+        Hook::ProbeNeeded,
+        Hook::LensWarp,
+        Hook::Status,
+        Hook::Pick,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Hook::Halo => "halo",
+            Hook::Inverse => "inverse",
+            Hook::Forward => "forward",
+            Hook::Bounds => "bounds",
+            Hook::Handles => "handles",
+            Hook::Drag => "drag",
+            Hook::Stroke => "stroke",
+            Hook::Migrate => "migrate",
+            Hook::OnChange => "on_change",
+            Hook::Identity => "identity",
+            Hook::BakeSize => "bake_size",
+            Hook::Bake => "bake",
+            Hook::Probe => "probe",
+            Hook::ProbeNeeded => "probe_needed",
+            Hook::LensWarp => "lens_warp",
+            Hook::Status => "status",
+            Hook::Pick => "pick",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Hook> {
+        Hook::ALL.into_iter().find(|h| h.name() == name)
+    }
+}
+
+impl std::fmt::Display for Hook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[error("hook `{hook}` failed: {reason}")]
+pub struct HookFailure {
+    pub hook: Hook,
+    pub reason: String,
+}
+
+#[must_use = "a hook that failed must be handled, never read as a neutral value"]
+#[derive(Clone, Debug, PartialEq)]
+pub enum HookOutcome<T> {
+    NotDefined,
+    Value(T),
+    Failed(HookFailure),
+}
+
+impl<T> HookOutcome<T> {
+    fn of<F: ?Sized>(hook: Hook, slot: &Option<Arc<F>>, call: impl FnOnce(&F) -> HookResult<T>) -> Self {
+        match slot {
+            None => HookOutcome::NotDefined,
+            Some(f) => match call(f) {
+                Ok(v) => HookOutcome::Value(v),
+                Err(reason) => HookOutcome::Failed(HookFailure { hook, reason }),
+            },
+        }
+    }
+
+    pub fn defined(self) -> Result<Option<T>, HookFailure> {
+        match self {
+            HookOutcome::NotDefined => Ok(None),
+            HookOutcome::Value(v) => Ok(Some(v)),
+            HookOutcome::Failed(f) => Err(f),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Callbacks {
-    pub halo: Option<HaloFn>,
-    pub inverse: Option<MapFn>,
-    pub forward: Option<MapFn>,
-    pub bounds: Option<BoundsFn>,
-    pub handles: Option<HandlesFn>,
-    pub drag: Option<DragFn>,
-    pub stroke: Option<StrokeFn>,
-    pub migrate: Option<MigrateFn>,
-    pub bake: Option<BakeFn>,
-    pub bake_size: Option<BakeSizeFn>,
-    pub on_change: Option<OnChangeFn>,
-    pub frame_probe: Option<FrameProbe>,
-    pub lens_warp: Option<LensWarpFn>,
-    pub identity: Option<IdentityFn>,
-    pub status: Option<StatusFn>,
-    pub pick: Option<PickFn>,
+    halo: Option<HaloFn>,
+    inverse: Option<MapFn>,
+    forward: Option<MapFn>,
+    bounds: Option<BoundsFn>,
+    handles: Option<HandlesFn>,
+    drag: Option<DragFn>,
+    stroke: Option<StrokeFn>,
+    migrate: Option<MigrateFn>,
+    bake: Option<BakeFn>,
+    bake_size: Option<BakeSizeFn>,
+    on_change: Option<OnChangeFn>,
+    frame_probe: Option<FrameProbe>,
+    lens_warp: Option<LensWarpFn>,
+    identity: Option<IdentityFn>,
+    status: Option<StatusFn>,
+    pick: Option<PickFn>,
+}
+
+impl Callbacks {
+    pub fn defines(&self, hook: Hook) -> bool {
+        match hook {
+            Hook::Halo => self.halo.is_some(),
+            Hook::Inverse => self.inverse.is_some(),
+            Hook::Forward => self.forward.is_some(),
+            Hook::Bounds => self.bounds.is_some(),
+            Hook::Handles => self.handles.is_some(),
+            Hook::Drag => self.drag.is_some(),
+            Hook::Stroke => self.stroke.is_some(),
+            Hook::Migrate => self.migrate.is_some(),
+            Hook::OnChange => self.on_change.is_some(),
+            Hook::Identity => self.identity.is_some(),
+            Hook::BakeSize => self.bake_size.is_some(),
+            Hook::Bake => self.bake.is_some(),
+            Hook::Probe => self.frame_probe.is_some(),
+            Hook::ProbeNeeded => self.frame_probe.as_ref().is_some_and(|p| p.needed.is_some()),
+            Hook::LensWarp => self.lens_warp.is_some(),
+            Hook::Status => self.status.is_some(),
+            Hook::Pick => self.pick.is_some(),
+        }
+    }
+
+    pub fn set_halo(&mut self, f: HaloFn) {
+        self.halo = Some(f);
+    }
+
+    pub fn set_inverse(&mut self, f: MapFn) {
+        self.inverse = Some(f);
+    }
+
+    pub fn set_forward(&mut self, f: MapFn) {
+        self.forward = Some(f);
+    }
+
+    pub fn set_bounds(&mut self, f: BoundsFn) {
+        self.bounds = Some(f);
+    }
+
+    pub fn set_handles(&mut self, f: HandlesFn) {
+        self.handles = Some(f);
+    }
+
+    pub fn set_drag(&mut self, f: DragFn) {
+        self.drag = Some(f);
+    }
+
+    pub fn set_stroke(&mut self, f: StrokeFn) {
+        self.stroke = Some(f);
+    }
+
+    pub fn set_migrate(&mut self, f: MigrateFn) {
+        self.migrate = Some(f);
+    }
+
+    pub fn set_bake(&mut self, f: BakeFn) {
+        self.bake = Some(f);
+    }
+
+    pub fn set_bake_size(&mut self, f: BakeSizeFn) {
+        self.bake_size = Some(f);
+    }
+
+    pub fn set_on_change(&mut self, f: OnChangeFn) {
+        self.on_change = Some(f);
+    }
+
+    pub fn set_frame_probe(&mut self, probe: FrameProbe) {
+        self.frame_probe = Some(probe);
+    }
+
+    pub fn set_lens_warp(&mut self, f: LensWarpFn) {
+        self.lens_warp = Some(f);
+    }
+
+    pub fn set_identity(&mut self, f: IdentityFn) {
+        self.identity = Some(f);
+    }
+
+    pub fn set_status(&mut self, f: StatusFn) {
+        self.status = Some(f);
+    }
+
+    pub fn set_pick(&mut self, f: PickFn) {
+        self.pick = Some(f);
+    }
+
+    pub fn halo(&self, p: &Params, ctx: &Ctx) -> HookOutcome<u32> {
+        HookOutcome::of(Hook::Halo, &self.halo, |f| f(p, ctx))
+    }
+
+    pub fn inverse(&self, p: &Params, ctx: &Ctx, at: Pt) -> HookOutcome<Pt> {
+        HookOutcome::of(Hook::Inverse, &self.inverse, |f| f(p, ctx, at))
+    }
+
+    pub fn forward(&self, p: &Params, ctx: &Ctx, at: Pt) -> HookOutcome<Pt> {
+        HookOutcome::of(Hook::Forward, &self.forward, |f| f(p, ctx, at))
+    }
+
+    pub fn bounds(&self, p: &Params, ctx: &Ctx, frame: Rect) -> HookOutcome<Rect> {
+        HookOutcome::of(Hook::Bounds, &self.bounds, |f| f(p, ctx, frame))
+    }
+
+    pub fn handles(&self, p: &Params, ctx: &Ctx) -> HookOutcome<Vec<Handle>> {
+        HookOutcome::of(Hook::Handles, &self.handles, |f| f(p, ctx))
+    }
+
+    pub fn drag(&self, p: &mut Params, ctx: &Ctx, handle: &str, at: Pt) -> HookOutcome<()> {
+        HookOutcome::of(Hook::Drag, &self.drag, |f| f(p, ctx, handle, at))
+    }
+
+    pub fn stroke(&self, p: &mut Params, ctx: &Ctx, ev: StrokeEvent) -> HookOutcome<()> {
+        HookOutcome::of(Hook::Stroke, &self.stroke, |f| f(p, ctx, ev))
+    }
+
+    pub fn migrate(&self, from: u32, p: Params) -> HookOutcome<Params> {
+        HookOutcome::of(Hook::Migrate, &self.migrate, |f| f(from, p))
+    }
+
+    pub fn bake(&self) -> Option<&BakeFn> {
+        self.bake.as_ref()
+    }
+
+    pub fn bake_size(&self, p: &Params, ctx: &Ctx) -> HookOutcome<u32> {
+        HookOutcome::of(Hook::BakeSize, &self.bake_size, |f| f(p, ctx))
+    }
+
+    pub fn on_change(&self, p: &Params, ctx: &Ctx, path: &ParamPath) -> HookOutcome<Params> {
+        HookOutcome::of(Hook::OnChange, &self.on_change, |f| f(p, ctx, path))
+    }
+
+    pub fn frame_probe(&self) -> Option<&FrameProbe> {
+        self.frame_probe.as_ref()
+    }
+
+    pub fn lens_warp(&self, p: &Params) -> HookOutcome<LensWarpParts> {
+        HookOutcome::of(Hook::LensWarp, &self.lens_warp, |f| f(p))
+    }
+
+    pub fn identity(&self, p: &Params) -> HookOutcome<bool> {
+        HookOutcome::of(Hook::Identity, &self.identity, |f| f(p))
+    }
+
+    pub fn status(&self, p: &Params, ctx: &Ctx, probe: Option<&ProbeValue>) -> HookOutcome<Option<String>> {
+        HookOutcome::of(Hook::Status, &self.status, |f| f(p, ctx, probe))
+    }
+
+    pub fn pick(&self, p: &Params, ctx: &Ctx, xyz: [f32; 3], raw: bool) -> HookOutcome<Picked> {
+        HookOutcome::of(Hook::Pick, &self.pick, |f| f(p, ctx, xyz, raw))
+    }
+}
+
+impl FrameProbe {
+    pub fn needed(&self, p: &Params, ctx: &Ctx) -> HookOutcome<bool> {
+        match &self.needed {
+            None => HookOutcome::Value(true),
+            Some(needed) => match needed(p, ctx) {
+                Ok(v) => HookOutcome::Value(v),
+                Err(reason) => HookOutcome::Failed(HookFailure { hook: Hook::ProbeNeeded, reason }),
+            },
+        }
+    }
+
+    pub fn compute(&self, p: &Params, pc: &ProbeCtx) -> Result<ProbeValue, HookFailure> {
+        (self.compute)(p, pc).map_err(|reason| HookFailure { hook: Hook::Probe, reason })
+    }
 }
 
 impl std::fmt::Debug for Callbacks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let set = |b: bool| if b { "set" } else { "-" };
-        f.debug_struct("Callbacks")
-            .field("halo", &set(self.halo.is_some()))
-            .field("inverse", &set(self.inverse.is_some()))
-            .field("forward", &set(self.forward.is_some()))
-            .field("bounds", &set(self.bounds.is_some()))
-            .field("handles", &set(self.handles.is_some()))
-            .field("drag", &set(self.drag.is_some()))
-            .field("stroke", &set(self.stroke.is_some()))
-            .field("migrate", &set(self.migrate.is_some()))
-            .field("bake", &set(self.bake.is_some()))
-            .field("bake_size", &set(self.bake_size.is_some()))
-            .field("on_change", &set(self.on_change.is_some()))
-            .field("frame_probe", &set(self.frame_probe.is_some()))
-            .field("lens_warp", &set(self.lens_warp.is_some()))
-            .field("identity", &set(self.identity.is_some()))
-            .field("status", &set(self.status.is_some()))
-            .field("pick", &set(self.pick.is_some()))
-            .finish()
+        let defined: Vec<&str> = Hook::ALL.into_iter().filter(|h| self.defines(*h)).map(Hook::name).collect();
+        f.debug_struct("Callbacks").field("defined", &defined).finish()
     }
 }
 
@@ -548,19 +810,21 @@ impl ToolDef {
         self.params.defaults().clone()
     }
 
-    pub fn reports_identity(&self, params: &Params) -> bool {
-        let untouched = self.identity_at_default && self.params.all_default(params);
-        untouched || self.callbacks.identity.as_ref().is_some_and(|f| f(params))
+    pub fn reports_identity(&self, params: &Params) -> Result<bool, HookFailure> {
+        if self.identity_at_default && self.params.all_default(params) {
+            return Ok(true);
+        }
+        Ok(self.callbacks.identity(params).defined()?.unwrap_or(false))
     }
 
     pub fn bake_mode(&self) -> Option<BakeMode> {
-        self.callbacks.bake.as_ref()?;
+        self.callbacks.bake()?;
         Some(self.bake.unwrap_or_default())
     }
 
     pub fn check_hooks(&self) -> Result<(), String> {
         let needs = |key: &str, hook: &str| format!("`{key}` in tool.toml needs `{hook}` in tool.luau");
-        if self.callbacks.bake.is_none() {
+        if !self.callbacks.defines(Hook::Bake) {
             if self.bake.is_some() {
                 return Err(needs("bake", "bake"));
             }
@@ -568,12 +832,12 @@ impl ToolDef {
                 return Err(needs("bake_params", "bake"));
             }
         }
-        if self.probe_params.is_some() && self.callbacks.frame_probe.is_none() {
+        if self.probe_params.is_some() && !self.callbacks.defines(Hook::Probe) {
             return Err(needs("probe_params", "probe"));
         }
-        match (&self.pick, &self.callbacks.pick) {
-            (Some(_), None) => return Err(needs("pick", "pick")),
-            (None, Some(_)) => {
+        match (&self.pick, self.callbacks.defines(Hook::Pick)) {
+            (Some(_), false) => return Err(needs("pick", "pick")),
+            (None, true) => {
                 return Err("`pick` in tool.luau needs `pick = \"<param path>\"` in tool.toml".into());
             }
             _ => {}
@@ -596,6 +860,24 @@ impl ToolDef {
         self.bake_params.as_ref().is_none_or(|keys| keys.iter().any(|k| k.top_key() == key))
     }
 
+    pub fn map_to_output(&self, params: &Params, ctx: &Ctx, at: Pt) -> Result<Pt, HookFailure> {
+        match self.callbacks.forward(params, ctx, at) {
+            HookOutcome::Value(p) => Ok(p),
+            HookOutcome::Failed(failure) => Err(failure),
+            HookOutcome::NotDefined => {
+                crate::geom::solve_inverse(&|q| self.map_to_input(params, ctx, q), at)
+            }
+        }
+    }
+
+    pub fn map_to_input(&self, params: &Params, ctx: &Ctx, at: Pt) -> Result<Pt, HookFailure> {
+        match self.callbacks.inverse(params, ctx, at) {
+            HookOutcome::Value(p) => Ok(p),
+            HookOutcome::Failed(failure) => Err(failure),
+            HookOutcome::NotDefined => Ok(at),
+        }
+    }
+
     pub fn is_geometry(&self) -> bool {
         matches!(self.kind, ToolKind::Geometry(_))
     }
@@ -604,13 +886,15 @@ impl ToolDef {
         matches!(&self.kind, ToolKind::Geometry(g) if g.changes_frame)
     }
 
-    pub fn frame_bounds(&self) -> Option<&BoundsFn> {
-        self.changes_frame().then(|| {
-            self.callbacks
-                .bounds
-                .as_ref()
-                .expect("registration refuses a frame-changing tool without a bounds callback")
-        })
+    pub fn frame_bounds(&self, params: &Params, ctx: &Ctx, frame: Rect) -> Result<Option<Rect>, HookFailure> {
+        if !self.changes_frame() {
+            return Ok(None);
+        }
+        match self.callbacks.bounds(params, ctx, frame) {
+            HookOutcome::Value(r) => Ok(Some(r)),
+            HookOutcome::Failed(f) => Err(f),
+            HookOutcome::NotDefined => unreachable!("registration refuses a frame-changing tool without a bounds callback"),
+        }
     }
 
     pub fn icon_file(&self, params: &Params) -> Option<&str> {
@@ -697,17 +981,20 @@ impl ToolDef {
         ctx_for_on_change: impl FnOnce() -> Ctx,
     ) -> Result<(), ParamError> {
         self.check_param(path, &value)?;
-        let Some(on_change) = &self.callbacks.on_change else {
+        if !self.callbacks.defines(Hook::OnChange) {
             return self.params.replace_at(params, path, value).map(|_| ());
-        };
+        }
         let written = value.clone();
         let replaced = self.params.replace_at(params, path, value)?;
-        let settled = on_change(params, &ctx_for_on_change(), path)
-            .map_err(|reason| ParamError::HookFailed {
+        let settled = match self.callbacks.on_change(params, &ctx_for_on_change(), path) {
+            HookOutcome::Value(proposed) => Ok(proposed),
+            HookOutcome::Failed(failure) => Err(ParamError::HookFailed {
                 path: path.to_string(),
-                reason,
-            })
-            .and_then(|mut proposed| self.settle_proposal(&mut proposed, path, written).map(|()| proposed));
+                reason: failure.reason,
+            }),
+            HookOutcome::NotDefined => unreachable!("checked above"),
+        }
+        .and_then(|mut proposed| self.settle_proposal(&mut proposed, path, written).map(|()| proposed));
         match settled {
             Ok(proposed) => {
                 *params = proposed;

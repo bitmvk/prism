@@ -1383,8 +1383,9 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
         return None;
     }
     widgets::on_canvas(
+        s,
         &*s.drawn_instance(id)?,
-        def,
+        &eng.registry().tool_arc(&def.id)?,
         specs,
         ctx.frame,
         lay.aspect,

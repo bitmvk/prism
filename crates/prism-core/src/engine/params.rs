@@ -22,9 +22,9 @@ impl Engine {
     ) -> Result<()> {
         let inst = rec.find(id).ok_or(EngineError::UnknownInstance(id))?;
         let def = self.resolve(rec).def(inst)?.clone();
-        let ctx = match def.callbacks.on_change {
-            Some(_) => Some(self.tool_ctx(rec, id)?),
-            None => None,
+        let ctx = match def.callbacks.defines(crate::tool::Hook::OnChange) {
+            true => Some(self.tool_ctx(rec, id)?),
+            false => None,
         };
         rec.edit(|rec| {
             let inst = rec.find_mut(id).expect("found above");

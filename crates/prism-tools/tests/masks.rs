@@ -793,7 +793,7 @@ impl<'a> Canvas<'a> {
         let i = self.rec.find(self.id).unwrap();
         let def = self.eng.registry().tool(&i.tool).unwrap();
         let ctx = self.eng.tool_ctx(&self.rec, self.id).unwrap();
-        def.callbacks.handles.as_ref().unwrap()(&i.params, &ctx)
+        value(def.callbacks.handles(&i.params, &ctx))
     }
 
     fn at(&self, id: &str) -> Pt {
@@ -804,13 +804,12 @@ impl<'a> Canvas<'a> {
         let tool = self.rec.find(self.id).unwrap().tool.clone();
         let def: &prism_core::ToolDef = self.eng.registry().tool(&ToolId(tool.0)).unwrap();
         let ctx = self.eng.tool_ctx(&self.rec, self.id).unwrap();
-        let drag = def.callbacks.drag.clone().unwrap();
-        drag(
+        value(def.callbacks.drag(
             &mut self.rec.find_mut(self.id).unwrap().params,
             &ctx,
             id,
             pos,
-        );
+        ));
     }
 
     fn get(&self, key: &str) -> f32 {

@@ -9,7 +9,8 @@ use prism_core::params::{
     Curve, EnumOption, OptionKey, ParamKind, ParamPath, ParamSpec, ParamValue, PathSeg, RangeVal, ParamUnit,
     WheelVal,
 };
-use prism_core::tool::{Ctx, DragFn, HandleShape, ToolDef};
+use prism_core::tool::{Ctx, HandleShape, Hook, ToolDef};
+use std::sync::Arc;
 use prism_core::Params;
 use prism_tools::{CropAspect, CropOrientation, RightAngleTurn};
 use rune::{

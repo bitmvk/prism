@@ -19,7 +19,7 @@ use prism_core::RenderScale;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit, ParamUnit};
 use prism_core::tool::{
-    Category, Ctx, DragFn, InputKind, StrokeEvent, StrokeFn, ToolDef, ToolId, ToolKind, ToolOutput,
+    Category, Ctx, Hook, HookFailure, InputKind, StrokeEvent, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
@@ -260,7 +260,7 @@ struct PreviewShown {
 struct LiveStroke {
     layer: InstanceId,
     map: Mapping,
-    callback: StrokeFn,
+    def: Arc<ToolDef>,
     ctx: Ctx,
     scratch: Params,
     strokes_before: usize,
@@ -274,7 +274,7 @@ struct HandleDrag {
     layer: InstanceId,
     id: Option<String>,
     map: Mapping,
-    callback: DragFn,
+    def: Arc<ToolDef>,
     ctx: Ctx,
     start: Params,
     press_screen_pt: [f32; 2],
@@ -606,7 +606,7 @@ fn add_layer_with(
 fn layer_added(s: &mut State, id: InstanceId, def: &ToolDef) {
     select_layer(s, id);
     if let Some(v) = &mut s.masks.view {
-        v.place = def.callbacks.drag.is_some().then_some(id);
+        v.place = def.callbacks.defines(Hook::Drag).then_some(id);
     }
 }
 
@@ -1382,7 +1382,7 @@ enum PinSource<'a> {
 fn pin_source<'a>(eng: &Engine, m: &'a MaskStack) -> Option<PinSource<'a>> {
     let first = m.mask.layers.iter().find(|l| l.source.enabled)?;
     let def = eng.registry().tool(&first.source.tool)?;
-    Some(if def.callbacks.drag.is_some() {
+    Some(if def.callbacks.defines(Hook::Drag) {
         PinSource::Handles(&first.source)
     } else {
         PinSource::Centroid
@@ -1419,7 +1419,7 @@ fn reads_pixels(eng: &Engine, m: &MaskStack) -> bool {
     m.mask.layers.iter().filter(|l| l.source.enabled).any(|l| {
         eng.registry()
             .tool(&l.source.tool)
-            .is_some_and(|d| d.callbacks.stroke.is_none() && d.callbacks.drag.is_none())
+            .is_some_and(|d| !d.callbacks.defines(Hook::Stroke) && !d.callbacks.defines(Hook::Drag))
     })
 }
 
@@ -1760,7 +1760,10 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
     let Some((_, l, def)) = current_layer(s) else {
         return;
     };
-    let Some(callback) = def.callbacks.stroke.clone() else {
+    if !def.callbacks.defines(Hook::Stroke) {
+        return;
+    }
+    let Some(def) = eng.registry().tool_arc(&def.id) else {
         return;
     };
     if !l.source.enabled {
@@ -1789,7 +1792,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
         v.stroke = Some(LiveStroke {
             layer,
             map,
-            callback,
+            def,
             ctx,
             scratch,
             strokes_before: base,
@@ -1827,8 +1830,14 @@ fn stroke_point(
         at,
         pressure: FULL_PRESSURE,
     };
-    (st.callback)(&mut st.scratch, &st.ctx, ev);
+    let def = st.def.clone();
+    let stroked = def.callbacks.stroke(&mut st.scratch, &st.ctx, ev);
     st.dirty = true;
+    if s.hook_value(&def, stroked).is_none()
+        && let Some(v) = &mut s.masks.view
+    {
+        v.stroke = None;
+    }
 }
 
 fn strokes_of(params: &Params) -> &[Stroke] {
@@ -1975,7 +1984,8 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
     let Some((_, l, def)) = current_layer(s) else {
         return false;
     };
-    let (Some(callback), Ok(ctx)) = (def.callbacks.drag.clone(), eng.tool_ctx(&map.rec, map.id))
+    let (true, Some(def), Ok(ctx)) =
+        (def.callbacks.defines(Hook::Drag), eng.registry().tool_arc(&def.id), eng.tool_ctx(&map.rec, map.id))
     else {
         return false;
     };
@@ -1990,7 +2000,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
             layer,
             id,
             map,
-            callback,
+            def,
             ctx,
             start,
             press_screen_pt: at,
@@ -2001,14 +2011,14 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
     true
 }
 
-fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Params> {
+fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Result<Params, HookFailure>> {
     let to = h
         .map
         .to_tool(eng, [h.press_screen_pt[0] + by[0], h.press_screen_pt[1] + by[1]], h.img)?;
+    let drag = |p: &mut Params, id: &str, at: Pt| h.def.callbacks.drag(p, &h.ctx, id, at).defined().map(drop);
     let mut p = h.start.clone();
     if let Some(id) = &h.id {
-        (h.callback)(&mut p, &h.ctx, id, to);
-        return Some(p);
+        return Some(drag(&mut p, id, to).map(|()| p));
     }
     let from = h.map.to_tool(eng, h.press_screen_pt, h.img)?;
     let r = from.dist(to);
@@ -2019,9 +2029,11 @@ fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Params> 
         ("width", Pt::new(from.x + r, from.y)),
         ("height", Pt::new(from.x, from.y + r)),
     ] {
-        (h.callback)(&mut p, &h.ctx, id, at);
+        if let Err(failure) = drag(&mut p, id, at) {
+            return Some(Err(failure));
+        }
     }
-    Some(p)
+    Some(Ok(p))
 }
 
 fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
@@ -2038,11 +2050,19 @@ fn move_handle(s: &mut State, by: [f32; 2], quality: Quality) {
         return;
     }
     h.moved = true;
-    let Some(params) = dragged_params(h, &eng, by) else {
+    let Some(dragged) = dragged_params(h, &eng, by) else {
         if quality == Quality::Final {
             s.edit(quality, |_| {});
         }
         return;
+    };
+    let def = h.def.clone();
+    let params = match dragged {
+        Ok(params) => params,
+        Err(failure) => {
+            s.hook_failures.borrow_mut().note(&def, &failure);
+            return cancel_handle(s);
+        }
     };
     let layer = h.layer;
     let mut chosen = Ok(());

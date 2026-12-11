@@ -54,7 +54,7 @@ fn rust_tool(id: &str, mode: Option<BakeMode>) -> (ToolDef, Arc<Fixture>) {
     def.bake = mode;
     let fx = Arc::new(Fixture::default());
     let f = fx.clone();
-    def.callbacks.bake = Some(Arc::new(move |cx: BakeCtx| {
+    def.callbacks.set_bake(Arc::new(move |cx: BakeCtx| {
         let f = f.clone();
         Box::pin(async move {
             let a = cx.params.at_as::<f32>(param_path!("amount")).unwrap_or(0.0);

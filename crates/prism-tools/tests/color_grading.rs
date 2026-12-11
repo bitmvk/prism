@@ -252,7 +252,7 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
         panic!("the graded instance");
     };
     assert_eq!(inst.tool_version, 3);
-    assert!(inst.is_identity(&def));
+    assert!(inst.is_identity(&def).unwrap());
 }
 
 #[test]
@@ -295,5 +295,5 @@ fn upgrading_leaves_wheels_without_a_tint_alone() {
     let StackEntry::Tool(inst) = &rec.stack[0] else {
         panic!("the graded instance");
     };
-    assert!(inst.is_identity(&def));
+    assert!(inst.is_identity(&def).unwrap());
 }

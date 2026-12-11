@@ -437,7 +437,9 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
     let source = match cached {
         Some((rev, text)) if rev == s.edit_rev => text,
         _ => {
-            let status = def.callbacks.status.as_ref()?;
+            if !def.callbacks.defines(Hook::Status) {
+                return None;
+            }
             let ctx = eng.tool_ctx(rec, raw.demosaic.id()).ok()?;
             let params = match inst {
                 Some(i) => i.params.clone(),
@@ -447,14 +449,14 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
                 }),
             };
             let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id()).ok().flatten());
-            match status(&params, &ctx, probe.as_deref()) {
-                Some(text) => {
+            match s.hook_defined(def, def.callbacks.status(&params, &ctx, probe.as_deref())) {
+                Some(Some(Some(text))) => {
                     s.vignette_source
                         .replace(Some((rec.source.clone(), s.edit_rev, text.clone())));
                     text
                 }
-                None if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),
-                None => String::new(),
+                Some(_) if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),
+                _ => String::new(),
             }
         }
     };

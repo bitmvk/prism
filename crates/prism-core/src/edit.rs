@@ -107,9 +107,9 @@ impl Instance {
         }
     }
 
-    pub fn is_identity(&self, def: &ToolDef) -> bool {
+    pub fn is_identity(&self, def: &ToolDef) -> Result<bool, crate::tool::HookFailure> {
         let full_opacity_normal_blend = self.opacity == 1.0 && self.blend == Blend::Normal;
-        full_opacity_normal_blend && def.reports_identity(&self.params)
+        Ok(full_opacity_normal_blend && def.reports_identity(&self.params)?)
     }
 
     pub fn for_each_blob<'a>(&'a self, registry: &Registry, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {

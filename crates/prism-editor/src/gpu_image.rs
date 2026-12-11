@@ -236,7 +236,8 @@ impl Warp {
         let from = (0..=n)
             .flat_map(|j| (0..=n).map(move |i| [i as f32 / n as f32, j as f32 / n as f32]))
             .map(|uv| map.to_from(uv))
-            .collect();
+            .collect::<Result<_, _>>()
+            .ok()?;
         Some(Self {
             aspect: map.to_aspect(),
             from,

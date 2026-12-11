@@ -242,10 +242,7 @@ fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (
         .find(|d| d.id.0 == "builtin.raw.vignette")
         .unwrap();
     def.id = ToolId::new(&format!("test.raw.{name}"));
-    def.callbacks.frame_probe = Some(FrameProbe {
-        needed: Arc::new(|_, _| true),
-        compute,
-    });
+    def.callbacks.set_frame_probe(FrameProbe { needed: None, compute });
     let mut reg = common::registry();
     reg.add_tool(def.clone()).unwrap();
     let eng = Engine::new(common::gpu(), reg);
@@ -300,7 +297,7 @@ fn a_probe_that_failed_once_runs_again_on_the_next_render() {
     let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE));
     eng.render(&rec, &full, Encoded).unwrap();
     assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None);
-    assert_eq!(failure_reported(&eng, &rec, id), Some(prism_core::ToolFailure::Probe("timed out under load".into())));
+    assert_eq!(failure_reported(&eng, &rec, id), Some(prism_core::ToolFailure::Hook(prism_core::tool::HookFailure { hook: prism_core::tool::Hook::Probe, reason: "timed out under load".into() })));
 
     eng.render(&rec, &full, Encoded).unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "the failure was not cached as the probe's value");

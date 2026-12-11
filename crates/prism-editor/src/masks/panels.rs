@@ -513,12 +513,12 @@ fn layer_canvas(
     let Some((_, l, def)) = current_layer(s) else {
         return (visuals, full(el()));
     };
-    let input = if def.callbacks.stroke.is_some() {
+    let input = if def.callbacks.defines(Hook::Stroke) {
         input
             .touch_drags_at_once()
             .on_drag(move |s: &mut State, d: &mut Drag, tx| paint(s, d, aspect, tx))
             .child(brush_circle(s, v, l, lay))
-    } else if def.callbacks.drag.is_some() {
+    } else if def.callbacks.defines(Hook::Drag) {
         if l.source.enabled
             && !showing_original
             && let Some(map) = layer_mapping(s)
@@ -908,7 +908,7 @@ pub(crate) fn layer_panel(
                     default, min, max, ..
                 },
                 ParamValue::Float(x),
-            ) if def.callbacks.stroke.is_some() && spec.key == "size" => {
+            ) if def.callbacks.defines(Hook::Stroke) && spec.key == "size" => {
                 widgets::slider_with_track(
                     id,
                     &Field::param(path),

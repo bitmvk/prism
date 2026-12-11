@@ -32,6 +32,10 @@ fn float(default: f32, min: f32, max: f32) -> ParamKind {
 }
 
 fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
+    let mut callbacks = Callbacks::default();
+    if let Some(on_change) = on_change {
+        callbacks.set_on_change(on_change);
+    }
     ToolDef {
         id: ToolId::new("test.linked"),
         version: 1,
@@ -88,10 +92,7 @@ fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
             wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),
             reads_image: false,
         },
-        callbacks: Callbacks {
-            on_change,
-            ..Default::default()
-        },
+        callbacks,
     }
 }
 

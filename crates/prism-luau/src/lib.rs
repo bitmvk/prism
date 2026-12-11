@@ -11,18 +11,17 @@ use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
-    BakeCtx, Blob, Ctx, FrameProbe, LuauScript, ProbeCtx, ToolData, ToolDef, ToolId,
+    BakeCtx, Blob, Ctx, FrameProbe, Hook, HookResult, LuauScript, ProbeCtx, ToolData, ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use values::{Conv, StrokeAdd, ctx_to_lua, params_from_lua, params_to_lua, pt_from_lua, pt_to_lua};
 
 const NO_DEADLINE: u64 = u64::MAX;
 const INTERRUPTS_PER_CLOCK_CHECK: u32 = 256;
-const FULL_RESOLUTION_BAKE_SIZE: u32 = u32::MAX;
 
 pub const MEMORY_LIMIT: usize = 16 << 20;
 pub const HOOK_TIME: Duration = Duration::from_millis(20);
@@ -33,7 +32,7 @@ pub const BAKE_TIME: Duration = Duration::from_secs(30);
 pub const BAKE_MEMORY_LIMIT: usize = 64 << 20;
 pub const BAKE_BUFFERS: usize = 512 << 20;
 pub const MAX_VMS: usize = 4;
-pub const MAX_ERRORS: u32 = 5;
+pub const MAX_FAILURES: u32 = 5;
 
 fn compiler() -> Compiler {
     Compiler::new().set_optimization_level(2).set_debug_level(1).set_type_info_level(1)
@@ -57,11 +56,6 @@ fn note_native_code() {
         }
     });
 }
-
-const HOOKS: [&str; 17] = [
-    "halo", "inverse", "forward", "bounds", "handles", "drag", "stroke", "migrate", "on_change",
-    "identity", "bake_size", "bake", "probe", "probe_needed", "lens_warp", "status", "pick",
-];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LensProfile {
@@ -93,56 +87,6 @@ const GLOBALS: [&str; 28] = [
     "rawset", "select", "setmetatable", "tonumber", "tostring", "type", "typeof", "unpack",
     "xpcall",
 ];
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HookError {
-    pub tool: ToolId,
-    pub name: String,
-    pub message: String,
-}
-
-impl std::fmt::Display for HookError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.name, self.message)
-    }
-}
-
-#[derive(Default)]
-struct Errors {
-    counts: HashMap<ToolId, u32>,
-    queued: Vec<HookError>,
-}
-
-fn errors() -> MutexGuard<'static, Errors> {
-    static ERRORS: LazyLock<Mutex<Errors>> = LazyLock::new(Mutex::default);
-    ERRORS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-pub fn take_errors() -> Vec<HookError> {
-    std::mem::take(&mut errors().queued)
-}
-
-pub fn hooks_off(tool: &ToolId) -> bool {
-    errors().counts.get(tool).is_some_and(|n| *n >= MAX_ERRORS)
-}
-
-fn report(tool: &ToolId, name: &str, message: String) {
-    let mut e = errors();
-    let n = e.counts.entry(tool.clone()).or_default();
-    *n += 1;
-    let note = match *n {
-        1 => Some(message),
-        MAX_ERRORS => Some(format!("hooks turned off after {MAX_ERRORS} errors ({message})")),
-        _ => None,
-    };
-    if let Some(message) = note {
-        e.queued.push(HookError {
-            tool: tool.clone(),
-            name: name.to_string(),
-            message,
-        });
-    }
-}
 
 #[derive(Clone, Copy, Debug)]
 struct Limits {
@@ -193,7 +137,7 @@ fn timed<R>(clock: &Clock, time: Duration, f: impl FnOnce() -> R) -> R {
 
 struct Vm {
     lua: Lua,
-    hooks: HashMap<&'static str, Function>,
+    hooks: HashMap<Hook, Function>,
     clock: Clock,
     limits: Limits,
     cache: Cache,
@@ -286,7 +230,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
             Value::String(s) => s.to_str().map(|s| s.to_string()).unwrap_or_default(),
             _ => String::new(),
         };
-        let Some(hook) = HOOKS.iter().find(|h| **h == key) else {
+        let Some(hook) = Hook::named(&key) else {
             let why = match key.as_str() {
                 "frame_probe" => " (it is `probe` in Luau)",
                 _ => "",
@@ -298,7 +242,7 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
         };
         vm.hooks.insert(hook, f);
     }
-    if vm.hooks.contains_key("probe_needed") && !vm.hooks.contains_key("probe") {
+    if vm.hooks.contains_key(&Hook::ProbeNeeded) && !vm.hooks.contains_key(&Hook::Probe) {
         return Err("tool.luau: `probe_needed` without `probe`".into());
     }
     Ok(vm)
@@ -307,10 +251,10 @@ fn load(script: &LuauScript, limits: Limits) -> Result<Vm, String> {
 fn load_hooks(def: &ToolDef) -> Result<Vm, String> {
     let script = def.luau.as_ref().ok_or("the tool has no tool.luau")?;
     let vm = load(script, HOOK_LIMITS)?;
-    if vm.hooks.contains_key("halo") && def.callbacks.halo.is_some() {
+    if vm.hooks.contains_key(&Hook::Halo) && def.callbacks.defines(Hook::Halo) {
         return Err("tool.luau: `halo` is also set in tool.toml".into());
     }
-    if vm.hooks.contains_key("stroke") && strokes_param(&def.params).is_none() {
+    if vm.hooks.contains_key(&Hook::Stroke) && strokes_param(&def.params).is_none() {
         return Err("tool.luau: `stroke` needs exactly one `strokes` param in tool.toml".into());
     }
     Ok(vm)
@@ -341,9 +285,8 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
         return Ok(());
     };
     let vm = load_hooks(def)?;
-    let has: Vec<&'static str> = vm.hooks.keys().copied().collect();
+    let has: Vec<Hook> = vm.hooks.keys().copied().collect();
     let s = Arc::new(Script {
-        tool: def.id.clone(),
         name: def.name.clone(),
         specs: def.params.clone(),
         pool: Pool::new(vm),
@@ -351,144 +294,116 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
         bake_vm: Mutex::new(None),
         bake_limits,
         app,
+        failures: Failures::default(),
     });
     let cb = &mut def.callbacks;
     for &hook in &has {
         let s = s.clone();
         match hook {
-            "halo" => {
-                cb.halo = Some(Arc::new(move |p, ctx| {
-                    s.call(hook, |a, f| {
-                        let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
-                        conv(values::count_from_lua(&r, "halo"))
-                    })
-                    .unwrap_or(0)
-                }))
-            }
-            "bake_size" => {
-                cb.bake_size = Some(Arc::new(move |p, ctx| {
-                    s.call(hook, |a, f| {
-                        let args = (a.read_only_params(p)?, a.ctx(ctx)?);
-                        a.lua.set_app_data(bake::BakeState {
-                            ml: (s.app.ml)(ctx),
-                            cancel: Default::default(),
-                        });
-                        let r = f.call::<Value>(args);
-                        a.lua.remove_app_data::<bake::BakeState>();
-                        conv(values::count_from_lua(&r?, "bake_size"))
-                    })
-                    .unwrap_or(FULL_RESOLUTION_BAKE_SIZE)
-                }))
-            }
-            "inverse" | "forward" => {
+            Hook::Halo => cb.set_halo(Arc::new(move |p, ctx| {
+                s.call(hook, |a, f| {
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
+                    conv(values::count_from_lua(&r, "halo"))
+                })
+            })),
+            Hook::BakeSize => cb.set_bake_size(Arc::new(move |p, ctx| {
+                s.call(hook, |a, f| {
+                    let args = (a.read_only_params(p)?, a.ctx(ctx)?);
+                    a.lua.set_app_data(bake::BakeState {
+                        ml: (s.app.ml)(ctx),
+                        cancel: Default::default(),
+                    });
+                    let r = f.call::<Value>(args);
+                    a.lua.remove_app_data::<bake::BakeState>();
+                    conv(values::count_from_lua(&r?, "bake_size"))
+                })
+            })),
+            Hook::Inverse | Hook::Forward => {
                 let map: prism_core::tool::MapFn = Arc::new(move |p, ctx, pt| {
                     s.call(hook, |a, f| {
                         let args = (a.read_only_params(p)?, a.ctx(ctx)?, pt_to_lua(pt));
-                        conv(pt_from_lua(&f.call::<Value>(args)?, hook))
+                        conv(pt_from_lua(&f.call::<Value>(args)?, hook.name()))
                     })
-                    .unwrap_or(pt)
                 });
-                if hook == "inverse" {
-                    cb.inverse = Some(map);
+                if hook == Hook::Inverse {
+                    cb.set_inverse(map);
                 } else {
-                    cb.forward = Some(map);
+                    cb.set_forward(map);
                 }
             }
-            "bounds" => {
-                cb.bounds = Some(Arc::new(move |p, ctx, rect| {
-                    s.call(hook, |a, f| {
-                        let args = (a.read_only_params(p)?, a.ctx(ctx)?, values::rect_to_lua(a.lua, rect)?);
-                        conv(values::rect_from_lua(&f.call::<Value>(args)?, "bounds"))
-                    })
-                    .unwrap_or(rect)
-                }))
-            }
-            "handles" => {
-                cb.handles = Some(Arc::new(move |p, ctx| {
-                    s.call(hook, |a, f| {
-                        let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
-                        conv(values::handles_from_lua(&r))
-                    })
-                    .unwrap_or_default()
-                }))
-            }
-            "drag" => {
-                cb.drag = Some(Arc::new(move |p, ctx, id, at| {
-                    s.mutate(hook, HOOK_TIME, p, |a, f, t| {
-                        f.call::<()>((t, a.ctx(ctx)?, id, pt_to_lua(at)))
-                    })
-                }))
-            }
-            "stroke" => {
+            Hook::Bounds => cb.set_bounds(Arc::new(move |p, ctx, rect| {
+                s.call(hook, |a, f| {
+                    let args = (a.read_only_params(p)?, a.ctx(ctx)?, values::rect_to_lua(a.lua, rect)?);
+                    conv(values::rect_from_lua(&f.call::<Value>(args)?, "bounds"))
+                })
+            })),
+            Hook::Handles => cb.set_handles(Arc::new(move |p, ctx| {
+                s.call(hook, |a, f| {
+                    let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
+                    conv(values::handles_from_lua(&r))
+                })
+            })),
+            Hook::Drag => cb.set_drag(Arc::new(move |p, ctx, id, at| {
+                let new = s.propose(hook, HOOK_TIME, p, |a, f, t| {
+                    f.call::<()>((t, a.ctx(ctx)?, id, pt_to_lua(at)))
+                })?;
+                *p = new;
+                Ok(())
+            })),
+            Hook::Stroke => {
                 let key = strokes_param(&s.specs).expect("checked by load_hooks").to_string();
-                cb.stroke = Some(Arc::new(move |p, ctx, ev| {
+                cb.set_stroke(Arc::new(move |p, ctx, ev| {
                     let add = s.call(hook, |a, f| {
                         let others = a.read_only_params_without(p, &key)?;
                         let r = f.call::<Value>((others, a.ctx(ctx)?, values::stroke_to_lua(a.lua, ev)?))?;
                         conv(values::stroke_add_from_lua(&r))
-                    });
-                    let Some(Some(add)) = add else { return };
+                    })?;
+                    let Some(add) = add else { return Ok(()) };
                     let edit = match add {
                         StrokeAdd::Stroke(new) => StrokeEdit::Begin(new),
                         StrokeAdd::Point(pt) => StrokeEdit::AddPoint(pt),
                     };
-                    if let Err(e) = s.specs.edit_strokes(p, &key, edit) {
-                        report(&s.tool, &s.name, format!("stroke: {e}"));
-                    }
+                    s.specs.edit_strokes(p, &key, edit).map_err(|e| s.failed(format!("stroke: {e}")))
                 }))
             }
-            "on_change" => {
-                cb.on_change = Some(Arc::new(move |p, ctx, path: &ParamPath| {
-                    let proposed = s.try_propose(hook, ON_CHANGE_TIME, p, |a, f, t| {
-                        f.call::<()>((t, a.ctx(ctx)?, path.to_string()))
-                    })?;
-                    Ok(proposed.unwrap_or_else(|| p.clone()))
-                }))
-            }
-            "lens_warp" => {
-                cb.lens_warp = Some(Arc::new(move |p| {
-                    s.call(hook, |a, f| {
-                        let r = f.call::<Value>(a.read_only_params(p)?)?;
-                        conv(values::lens_warp_from_lua(&r))
-                    })
-                    .unwrap_or_default()
-                }))
-            }
-            "identity" => {
-                cb.identity = Some(Arc::new(move |p| {
-                    s.call(hook, |a, f| match f.call::<Value>(a.read_only_params(p)?)? {
-                        Value::Boolean(b) => Ok(b),
-                        v => conv(Err(format!("identity: expected a boolean, got {}", values::type_of(&v)))),
-                    })
-                    .unwrap_or(false)
-                }))
-            }
-            "migrate" => {
-                cb.migrate = Some(Arc::new(move |from, p| {
-                    s.call(hook, |a, f| match f.call::<Value>((from, a.writable_params(&p)?))? {
-                        Value::Table(t) => conv(values::migrated_params_from_lua(&s.specs, &t, &p)),
-                        v => conv(Err(format!("migrate: expected the params table, got {}", values::type_of(&v)))),
-                    })
-                    .ok_or_else(|| format!("{}: migrate failed", s.name))
-                }))
-            }
-            "probe" => {
-                let needed: prism_core::tool::ProbeNeededFn = if has.contains(&"probe_needed") {
+            Hook::OnChange => cb.set_on_change(Arc::new(move |p, ctx, path: &ParamPath| {
+                s.propose(hook, ON_CHANGE_TIME, p, |a, f, t| {
+                    f.call::<()>((t, a.ctx(ctx)?, path.to_string()))
+                })
+            })),
+            Hook::LensWarp => cb.set_lens_warp(Arc::new(move |p| {
+                s.call(hook, |a, f| {
+                    let r = f.call::<Value>(a.read_only_params(p)?)?;
+                    conv(values::lens_warp_from_lua(&r))
+                })
+            })),
+            Hook::Identity => cb.set_identity(Arc::new(move |p| {
+                s.call(hook, |a, f| match f.call::<Value>(a.read_only_params(p)?)? {
+                    Value::Boolean(b) => Ok(b),
+                    v => conv(Err(format!("identity: expected a boolean, got {}", values::type_of(&v)))),
+                })
+            })),
+            Hook::Migrate => cb.set_migrate(Arc::new(move |from, p| {
+                s.call(hook, |a, f| match f.call::<Value>((from, a.writable_params(&p)?))? {
+                    Value::Table(t) => conv(values::migrated_params_from_lua(&s.specs, &t, &p)),
+                    v => conv(Err(format!("migrate: expected the params table, got {}", values::type_of(&v)))),
+                })
+            })),
+            Hook::Probe => {
+                let needed: Option<prism_core::tool::ProbeNeededFn> = has.contains(&Hook::ProbeNeeded).then(|| {
                     let s = s.clone();
-                    Arc::new(move |p, ctx| {
-                        s.call("probe_needed", |a, f| match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
+                    let needed: prism_core::tool::ProbeNeededFn = Arc::new(move |p, ctx| {
+                        s.call(Hook::ProbeNeeded, |a, f| match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
                             Value::Boolean(b) => Ok(b),
                             v => conv(Err(format!("probe_needed: expected a boolean, got {}", values::type_of(&v)))),
                         })
-                        .unwrap_or(true)
-                    })
-                } else {
-                    Arc::new(|_, _| true)
-                };
-                cb.frame_probe = Some(FrameProbe {
+                    });
+                    needed
+                });
+                cb.set_frame_probe(FrameProbe {
                     needed,
                     compute: Arc::new(move |p, pc: &ProbeCtx| {
-                        let computed = s.try_call_timed(hook, PROBE_TIME, |a, f| {
+                        s.call_timed(hook, PROBE_TIME, |a, f| {
                             let img = match pc.input.size.w * pc.input.size.h {
                                 0 => Value::Nil,
                                 _ => Value::UserData(a.lua.create_userdata(bake::Image::input(pc.input.clone()))?),
@@ -500,45 +415,35 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                             let r = conv(values::probe_from_lua(&r?));
                             return_images_to_budget(a.lua);
                             r
-                        });
-                        computed?.ok_or_else(|| format!("{}'s hooks are off after {MAX_ERRORS} errors", s.name))
+                        })
                     }),
                 });
             }
-            "probe_needed" => {}
-            "status" => {
-                cb.status = Some(Arc::new(move |p, ctx, probe| {
-                    s.call(hook, |a, f| {
-                        let probe = match probe {
-                            Some(v) => values::probe_stat_to_lua(a.lua, v)?,
-                            None => Value::Nil,
-                        };
-                        match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, probe))? {
-                            Value::Nil => Ok(None),
-                            Value::String(t) => Ok(Some(t.to_str()?.to_string())),
-                            v => conv(Err(format!("status: expected a string or nil, got {}", values::type_of(&v)))),
-                        }
-                    })
-                    .flatten()
-                }))
-            }
-            "pick" => {
-                cb.pick = Some(Arc::new(move |p, ctx, xyz, raw| {
-                    s.call(hook, |a, f| {
-                        let args = (a.writable_params(p)?, a.ctx(ctx)?, values::vec3_to_lua(xyz), raw);
-                        let r = f.call::<mlua::MultiValue>(args)?;
-                        conv(values::picked_from_lua(&s.specs, &r, p))
-                    })
-                    .unwrap_or_default()
-                }))
-            }
-            "bake" => {
-                cb.bake = Some(Arc::new(move |cx: BakeCtx| {
-                    let s = s.clone();
-                    Box::pin(async move { s.bake(cx) })
-                }))
-            }
-            _ => unreachable!("HOOKS lists `{hook}`"),
+            Hook::ProbeNeeded => {}
+            Hook::Status => cb.set_status(Arc::new(move |p, ctx, probe| {
+                s.call(hook, |a, f| {
+                    let probe = match probe {
+                        Some(v) => values::probe_stat_to_lua(a.lua, v)?,
+                        None => Value::Nil,
+                    };
+                    match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, probe))? {
+                        Value::Nil => Ok(None),
+                        Value::String(t) => Ok(Some(t.to_str()?.to_string())),
+                        v => conv(Err(format!("status: expected a string or nil, got {}", values::type_of(&v)))),
+                    }
+                })
+            })),
+            Hook::Pick => cb.set_pick(Arc::new(move |p, ctx, xyz, raw| {
+                s.call(hook, |a, f| {
+                    let args = (a.writable_params(p)?, a.ctx(ctx)?, values::vec3_to_lua(xyz), raw);
+                    let r = f.call::<mlua::MultiValue>(args)?;
+                    conv(values::picked_from_lua(&s.specs, &r, p))
+                })
+            })),
+            Hook::Bake => cb.set_bake(Arc::new(move |cx: BakeCtx| {
+                let s = s.clone();
+                Box::pin(async move { s.bake(cx) })
+            })),
         }
     }
     Ok(())
@@ -576,7 +481,6 @@ fn describe(e: &mlua::Error, heap_limit_bytes: usize) -> String {
 }
 
 struct Script {
-    tool: ToolId,
     name: String,
     specs: ParamSchema,
     pool: Pool,
@@ -584,53 +488,61 @@ struct Script {
     bake_vm: Mutex<Option<Vm>>,
     bake_limits: Limits,
     app: App,
+    failures: Failures,
+}
+
+#[derive(Default)]
+struct Failures {
+    count: AtomicU32,
+    first: OnceLock<String>,
+}
+
+impl Failures {
+    fn note(&self, reason: &str) {
+        self.first.get_or_init(|| reason.to_string());
+        self.count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn turned_hooks_off(&self) -> Option<String> {
+        (self.count.load(Ordering::Relaxed) >= MAX_FAILURES).then(|| {
+            let first = self.first.get().map(String::as_str).unwrap_or_default();
+            format!("hooks are off after {MAX_FAILURES} failures; the first: {first}")
+        })
+    }
 }
 
 impl Script {
-    fn call<R>(&self, hook: &str, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> Option<R> {
+    fn failed(&self, reason: String) -> String {
+        self.failures.note(&reason);
+        reason
+    }
+
+    fn call<R>(&self, hook: Hook, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> HookResult<R> {
         self.call_timed(hook, HOOK_TIME, f)
     }
 
     fn call_timed<R>(
         &self,
-        hook: &str,
+        hook: Hook,
         time: Duration,
         f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
-    ) -> Option<R> {
-        self.try_call_timed(hook, time, f).ok().flatten()
-    }
-
-    fn try_call_timed<R>(
-        &self,
-        hook: &str,
-        time: Duration,
-        f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
-    ) -> Result<Option<R>, String> {
-        if hooks_off(&self.tool) {
-            return Ok(None);
+    ) -> HookResult<R> {
+        if let Some(off) = self.failures.turned_hooks_off() {
+            return Err(off);
         }
-        let mut lease = self.lease().ok_or_else(|| format!("{}'s Luau did not load", self.name))?;
+        let mut lease = self.lease()?;
         let vm = lease.vm.as_mut().expect("held until dropped");
-        let Some(func) = vm.hooks.get(hook) else {
-            return Ok(None);
-        };
+        let func = vm.hooks.get(&hook).expect("a callback is attached only for a hook the script defines");
         let mut args = Args {
             lua: &vm.lua,
             specs: &self.specs,
             cache: &mut vm.cache,
             lens_profile: &self.app.lens_profile,
         };
-        match timed(&vm.clock, time, || f(&mut args, func)) {
-            Ok(r) => Ok(Some(r)),
-            Err(e) => {
-                let message = describe(&e, vm.limits.heap_bytes);
-                report(&self.tool, &self.name, message.clone());
-                Err(message)
-            }
-        }
+        timed(&vm.clock, time, || f(&mut args, func)).map_err(|e| self.failed(describe(&e, vm.limits.heap_bytes)))
     }
 
-    fn lease(&self) -> Option<VmLease<'_>> {
+    fn lease(&self) -> HookResult<VmLease<'_>> {
         let me = std::thread::current().id();
         let pool = &self.pool;
         let mut st = pool.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -642,17 +554,16 @@ impl Script {
             };
             if let Some(i) = idle {
                 let vm = st.idle.swap_remove(i).1;
-                return Some(VmLease { pool, vm: Some(vm) });
+                return Ok(VmLease { pool, vm: Some(vm) });
             }
             if st.made < MAX_VMS {
                 st.made += 1;
                 drop(st);
                 return match load(&self.luau, HOOK_LIMITS) {
-                    Ok(vm) => Some(VmLease { pool, vm: Some(vm) }),
+                    Ok(vm) => Ok(VmLease { pool, vm: Some(vm) }),
                     Err(e) => {
                         pool.state.lock().unwrap_or_else(|e| e.into_inner()).made -= 1;
-                        report(&self.tool, &self.name, e);
-                        None
+                        Err(self.failed(format!("{}'s Luau did not load: {e}", self.name)))
                     }
                 };
             }
@@ -661,15 +572,15 @@ impl Script {
     }
 
     fn bake(&self, cx: BakeCtx) -> Result<Vec<(String, Blob)>, String> {
-        if hooks_off(&self.tool) {
-            return Err(format!("{}'s hooks are off after {MAX_ERRORS} errors", self.name));
+        if let Some(off) = self.failures.turned_hooks_off() {
+            return Err(off);
         }
         let mut slot = self.bake_vm.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             *slot = Some(load(&self.luau, self.bake_limits)?);
         }
         let vm = slot.as_ref().expect("loaded above");
-        let func = vm.hooks.get("bake").ok_or("tool.luau has no bake")?;
+        let func = vm.hooks.get(&Hook::Bake).ok_or("tool.luau has no bake")?;
         let lua = &vm.lua;
         lua.set_app_data(bake::Pixels { working: cx.working });
         lua.set_app_data(bake::BakeState {
@@ -689,36 +600,14 @@ impl Script {
         r.map_err(|e| vm.describe(&e))
     }
 
-    fn mutate(
-        &self,
-        hook: &str,
-        time: Duration,
-        p: &mut Params,
-        f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
-    ) {
-        if let Some(new) = self.propose(hook, time, p, f) {
-            *p = new;
-        }
-    }
-
     fn propose(
         &self,
-        hook: &str,
+        hook: Hook,
         time: Duration,
         p: &Params,
         f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
-    ) -> Option<Params> {
-        self.try_propose(hook, time, p, f).ok().flatten()
-    }
-
-    fn try_propose(
-        &self,
-        hook: &str,
-        time: Duration,
-        p: &Params,
-        f: impl FnOnce(&mut Args, &Function, Table) -> mlua::Result<()>,
-    ) -> Result<Option<Params>, String> {
-        self.try_call_timed(hook, time, |a, func| {
+    ) -> HookResult<Params> {
+        self.call_timed(hook, time, |a, func| {
             let t = a.writable_params(p)?;
             f(a, func, t.clone())?;
             conv(params_from_lua(a.specs, &t, p))

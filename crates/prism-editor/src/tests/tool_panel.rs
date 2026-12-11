@@ -157,8 +157,9 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     };
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0));
     let (handles_vis, handles_in) = widgets::on_canvas(
+        s,
         inst,
-        &def,
+        &std::sync::Arc::new(def.clone()),
         &def.params,
         frame,
         1.0,
@@ -202,8 +203,9 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
     let mut c = col().w_full().h_full();
     if let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id))
         && let Some((vis, input)) = widgets::on_canvas(
+            s,
             inst,
-            &def,
+            &std::sync::Arc::new(def.clone()),
             &def.params,
             Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
             1.0,

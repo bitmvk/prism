@@ -419,7 +419,7 @@ impl ToolDef {
         };
         let halo: Option<HaloFn> = match m.halo {
             None => None,
-            Some(HaloManifest::Const(n)) => Some(Arc::new(move |_: &Params, _: &Ctx| n)),
+            Some(HaloManifest::Const(n)) => Some(Arc::new(move |_: &Params, _: &Ctx| Ok(n))),
             Some(HaloManifest::Param { param, factor, add }) => {
                 let kind = named_top_level(&schema, "halo.param", &param)?;
                 let source_px = matches!(
@@ -432,7 +432,7 @@ impl ToolDef {
                 Some(Arc::new(move |p: &Params, ctx: &Ctx| {
                     let v = p.at_as::<f32>(&param).unwrap_or(0.0)
                         * if source_px { ctx.scale } else { 1.0 };
-                    (v * factor + add).max(0.0).ceil() as u32
+                    Ok((v * factor + add).max(0.0).ceil() as u32)
                 }))
             }
         };
@@ -475,10 +475,10 @@ impl ToolDef {
         if let Some(path) = &m.pick {
             named_param_or_field(&schema, "pick", path)?;
         }
-        let callbacks = Callbacks {
-            halo,
-            ..Default::default()
-        };
+        let mut callbacks = Callbacks::default();
+        if let Some(halo) = halo {
+            callbacks.set_halo(halo);
+        }
         Ok(ToolDef {
             id: ToolId(m.id),
             version: m.version,
@@ -760,7 +760,7 @@ writes = { name = "out", format = "rgba32f" }
         }
         assert!(top.check_hooks().unwrap_err().contains("`pick` in tool.toml"));
         let mut hook = with("").unwrap();
-        hook.callbacks.pick = Some(Arc::new(|_, _, _, _| Default::default()));
+        hook.callbacks.set_pick(Arc::new(|_, _, _, _| Ok(Default::default())));
         assert!(hook.check_hooks().unwrap_err().contains("`pick` in tool.luau"));
         hook.pick = Some(param_path!("amount").clone());
         assert!(hook.check_hooks().is_ok());

@@ -5,6 +5,7 @@ use prism_core::param_path;
 use common::*;
 use prism_core::edit::StackEntry;
 use prism_core::{Combine, ParamPath, ParamValue, Pt, Rect, RenderRequest, Size, ToolId};
+use prism_core::tool::Ctx;
 
 #[test]
 fn geometry_identity_at_defaults() {
@@ -248,10 +249,8 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let (fwd, inv) = (
-        def.callbacks.forward.clone().unwrap(),
-        def.callbacks.inverse.clone().unwrap(),
-    );
+    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.forward(p, c, at));
+    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.inverse(p, c, at));
     for d in [-100.0f32, -40.0, 40.0, 100.0] {
         let mut rec = pattern_record(&eng, "geom-dist");
         let id = push(&eng, &mut rec, "builtin.geometry", |p| {
@@ -464,8 +463,8 @@ fn perspective_keystone_maps_known_points_correctly() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let fwd = def.callbacks.forward.as_ref().unwrap();
-    let inv = def.callbacks.inverse.as_ref().unwrap();
+    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.forward(p, c, at));
+    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.inverse(p, c, at));
 
     let mut rec = pattern_record(&eng, "geom-persp");
     let id = push(&eng, &mut rec, "builtin.geometry", |p| {
@@ -1473,7 +1472,7 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
         c.insert("rect".into(), ParamValue::Rect(start));
         c.insert("aspect".into(), ParamValue::Enum("free".into()));
     }
-    let drag = def.callbacks.drag.as_ref().unwrap();
+    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| value(def.callbacks.drag(p, c, id, at));
     let rect = |p: &prism_core::Params| p.at_as::<Rect>(param_path!("crop.rect")).unwrap();
 
     let mut moved = p.clone();
@@ -1542,7 +1541,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
     for target in [centre, Pt::new(pre[0], pre[1])] {
         let mut rec = base.clone();
         let mut p = params(&rec);
-        cb.drag.as_ref().unwrap()(&mut p, &ctx, "rect", target);
+        value(cb.drag(&mut p, &ctx, "rect", target));
         let moved = p.at_as::<Rect>(param_path!("crop.rect")).unwrap();
         assert_eq!(
             p.at_as::<f32>(param_path!("geometry.scale")),
@@ -1774,10 +1773,8 @@ fn keystone_uses_the_lens_focal_without_saving_it() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap();
     let p = &with_lens.find(a).unwrap().params;
-    let (fwd, inv) = (
-        def.callbacks.forward.clone().unwrap(),
-        def.callbacks.inverse.clone().unwrap(),
-    );
+    let fwd = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.forward(p, c, at));
+    let inv = |p: &prism_core::Params, c: &Ctx, at: Pt| value(def.callbacks.inverse(p, c, at));
     let q = Pt::new(0.3, 0.2);
     let back = inv(p, &ctx, fwd(p, &ctx, q));
     assert!((back.x - q.x).abs() < 1e-4 && (back.y - q.y).abs() < 1e-4);
@@ -1828,11 +1825,11 @@ fn clearing_guides_and_zeroing_sliders_returns_to_identity() {
             (Pt::new(0.72, 0.15), Pt::new(0.75, 0.62)),
         ]),
     );
-    assert!(!rec.find(id).unwrap().is_identity(&def));
+    assert!(!rec.find(id).unwrap().is_identity(&def).unwrap());
     set(&mut rec, "geometry.guides", guides_value(&[]));
     set(&mut rec, "geometry.vertical", ParamValue::Float(0.0));
     let inst = rec.find(id).unwrap();
-    assert!(inst.is_identity(&def), "{:?}", inst.params);
+    assert!(inst.is_identity(&def).unwrap(), "{:?}", inst.params);
 }
 
 #[test]
@@ -2079,10 +2076,10 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         let scale = geom_f(&rec, id, "geometry.scale");
         assert!(scale > 100.5, "{name}: Constrain zoomed in: {scale}");
         let corners = |p: &prism_core::Params| {
-            let out = cb.bounds.as_ref().unwrap()(p, &ctx, ctx.frame);
+            let out = value(cb.bounds(p, &ctx, ctx.frame));
             let (w, h) = (out.width(), out.height());
             [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
-                .map(|(x, y)| cb.inverse.as_ref().unwrap()(p, &ctx, Pt::new(x, y)))
+                .map(|(x, y)| value(cb.inverse(p, &ctx, Pt::new(x, y))))
         };
         let before = corners(&params(&rec));
 
@@ -2163,7 +2160,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     let pre = geometry(&eng).pre_crop_frame(&view, ctx.frame);
     let corner = Pt::new(pre[0], pre[1]);
     let mut p = view.clone();
-    def.callbacks.drag.as_ref().unwrap()(&mut p, &ctx, "br", corner);
+    value(def.callbacks.drag(&mut p, &ctx, "br", corner));
     let r = p.at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert_eq!(r.min, start.min, "the opposite corner stays");
     assert!(
@@ -2176,7 +2173,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     );
     let mut q = view.clone();
     let mid = Pt::new(start.center().x, start.center().y);
-    def.callbacks.drag.as_ref().unwrap()(&mut q, &ctx, "br", mid);
+    value(def.callbacks.drag(&mut q, &ctx, "br", mid));
     let small = q.at_as::<Rect>(param_path!("crop.rect")).unwrap();
     assert!((small.max.x - mid.x).abs() < 1e-3 && (small.max.y - mid.y).abs() < 1e-3);
     assert!(geometry(&eng).crop_covered(&q, &ctx));

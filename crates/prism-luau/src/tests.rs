@@ -2,7 +2,7 @@ use super::*;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Stroke, StrokePoint};
 use prism_core::param_path;
-use prism_core::tool::{Ctx, HandleShape, Phase, Picked, StrokeEvent};
+use prism_core::tool::{Ctx, HandleShape, Hook, HookOutcome, Phase, Picked, StrokeEvent};
 
 const PARAMS: &str = r#"
 [[params]]
@@ -125,17 +125,20 @@ fn ctx() -> Ctx {
     Ctx::new(0.5, Size::new(4000, 3000), Rect::from_size(1.0, 0.75))
 }
 
-fn errors_of(id: &str) -> Vec<String> {
-    let mut mine = Vec::new();
-    let mut e = errors();
-    e.queued.retain(|h| {
-        let ours = h.tool.0 == id;
-        if ours {
-            mine.push(h.message.clone());
-        }
-        !ours
-    });
-    mine
+#[track_caller]
+fn value<T: std::fmt::Debug>(outcome: HookOutcome<T>) -> T {
+    match outcome {
+        HookOutcome::Value(v) => v,
+        other => panic!("expected a value, got {other:?}"),
+    }
+}
+
+#[track_caller]
+fn failure<T: std::fmt::Debug>(outcome: HookOutcome<T>) -> String {
+    match outcome {
+        HookOutcome::Failed(f) => f.reason,
+        other => panic!("expected a failure, got {other:?}"),
+    }
 }
 
 #[test]
@@ -162,8 +165,7 @@ fn the_sandbox_has_only_the_safe_libraries() {
         "#,
     )
     .unwrap();
-    let halo = def.callbacks.halo.as_ref().unwrap();
-    assert_eq!(halo(&def.default_params(), &ctx()), 7, "{:?}", errors_of("t.sandbox"));
+    assert_eq!(value(def.callbacks.halo(&def.default_params(), &ctx())), 7);
 }
 
 #[test]
@@ -216,8 +218,8 @@ fn params_round_trip_unchanged() {
     );
     p.set("mask", ParamValue::Blob(Some(prism_core::params::BlobRef("m1".into()))));
     let before = p.clone();
-    (def.callbacks.drag.as_ref().unwrap())(&mut p, &ctx(), "x", Pt::new(0.0, 0.0));
-    assert_eq!(p, before, "{:?}", errors_of("t.round"));
+    value(def.callbacks.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+    assert_eq!(p, before);
 }
 
 #[test]
@@ -252,8 +254,7 @@ fn hooks_see_and_write_plain_values() {
     .unwrap();
     let mut p = def.default_params();
     p.set("ramp", ParamValue::Gradient(Default::default()));
-    (def.callbacks.drag.as_ref().unwrap())(&mut p, &ctx(), "c", Pt::new(0.3, 0.4));
-    assert!(errors_of("t.values").is_empty(), "{:?}", errors_of("t.values"));
+    value(def.callbacks.drag(&mut p, &ctx(), "c", Pt::new(0.3, 0.4)));
     assert_eq!(p.at_as::<Pt>(param_path!("center")), Some(Pt::new(0.3, 0.4)));
     assert_eq!(p.at_as::<[f32; 3]>(param_path!("tone")), Some([0.2, 0.4, 0.6]));
     let b = Rect::new(Pt::new(0.1, 0.2), Pt::new(0.3, 0.4 / 0.75));
@@ -299,10 +300,9 @@ fn a_bad_write_back_leaves_the_params_and_reports() {
         let def = tool(&id, &format!("return {{ drag = function(p) {body} end }}")).unwrap();
         let mut p = def.default_params();
         let before = p.clone();
-        (def.callbacks.drag.as_ref().unwrap())(&mut p, &ctx(), "x", Pt::new(0.0, 0.0));
+        let reason = failure(def.callbacks.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
         assert_eq!(p, before, "{body}");
-        let errs = errors_of(&id);
-        assert!(errs.len() == 1 && errs[0].contains(want), "{body}: {errs:?}");
+        assert!(reason.contains(want), "{body}: {reason}");
     }
 }
 
@@ -334,20 +334,19 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
         "#,
     )
     .unwrap();
-    let (halo, drag) = (def.callbacks.halo.as_ref().unwrap(), def.callbacks.drag.as_ref().unwrap());
+    let halo = |p: &Params| value(def.callbacks.halo(p, &ctx()));
     let a = def.default_params().with("amount", 0.5f32);
     let mut b = a.clone().with("count", 3).with("amount", -0.1f32);
     b.remove(&prism_core::ParamPath::key("model"));
     for _ in 0..2 {
-        assert_eq!(halo(&a, &ctx()), 1050, "{:?}", errors_of("t.cache"));
-        assert_eq!(halo(&b, &ctx()), 7990, "{:?}", errors_of("t.cache"));
+        assert_eq!(halo(&a), 1050);
+        assert_eq!(halo(&b), 7990);
     }
     let mut c = a.clone();
-    drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0));
+    value(def.callbacks.drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0)));
     assert_eq!(c.at_as::<f32>(param_path!("amount")), Some(0.25));
-    assert_eq!(halo(&a, &ctx()), 1050, "a mutating hook changes its own table, not the cached one");
-    assert_eq!(halo(&c, &ctx()), 1025);
-    assert!(errors_of("t.cache").is_empty());
+    assert_eq!(halo(&a), 1050, "a mutating hook changes its own table, not the cached one");
+    assert_eq!(halo(&c), 1025);
 }
 
 #[test]
@@ -364,7 +363,6 @@ fn ctx_is_cached_until_it_changes() {
         "#,
     )
     .unwrap();
-    let halo = def.callbacks.halo.as_ref().unwrap();
     let p = def.default_params();
     let a = ctx();
     let lens = std::sync::Arc::new(prism_core::io::LensInfo::default());
@@ -387,7 +385,7 @@ fn ctx_is_cached_until_it_changes() {
         (&with_data, 1050),
     ];
     for (i, (c, want)) in calls.into_iter().enumerate() {
-        assert_eq!(halo(&p, c), want, "call {i}: {:?}", errors_of("t.ctx_cache"));
+        assert_eq!(value(def.callbacks.halo(&p, c)), want, "call {i}");
     }
 }
 
@@ -423,10 +421,10 @@ fn geometry_handles_and_strokes_convert() {
     )
     .unwrap();
     let (cb, p) = (&def.callbacks, def.default_params());
-    assert_eq!((cb.inverse.as_ref().unwrap())(&p, &ctx(), Pt::new(0.25, 0.1)), Pt::new(0.5, 0.6));
+    assert_eq!(value(cb.inverse(&p, &ctx(), Pt::new(0.25, 0.1))), Pt::new(0.5, 0.6));
     let r = Rect::from_size(1.0, 0.5);
-    assert_eq!((cb.bounds.as_ref().unwrap())(&p, &ctx(), r), Rect::from_size(0.5, 0.5));
-    let h = (cb.handles.as_ref().unwrap())(&p, &ctx());
+    assert_eq!(value(cb.bounds(&p, &ctx(), r)), Rect::from_size(0.5, 0.5));
+    let h = value(cb.handles(&p, &ctx()));
     let shapes: Vec<_> = h.iter().map(|h| h.shape.clone()).collect();
     assert_eq!(
         shapes,
@@ -439,12 +437,11 @@ fn geometry_handles_and_strokes_convert() {
     );
     assert_eq!(h[0].at, Pt::new(0.5, 0.25));
     let mut q = p.clone();
-    let stroke = cb.stroke.as_ref().unwrap();
     let ev = |phase, x: f32| StrokeEvent { phase, at: Pt::new(x, 0.1), pressure: 0.5 };
-    stroke(&mut q, &ctx(), ev(Phase::Move, 0.1));
+    value(cb.stroke(&mut q, &ctx(), ev(Phase::Move, 0.1)));
     assert_eq!(q, p, "a move before any stroke adds nothing");
     for (phase, x) in [(Phase::Begin, 0.7), (Phase::Move, 0.2), (Phase::End, 0.3), (Phase::Begin, 0.4)] {
-        stroke(&mut q, &ctx(), ev(phase, x));
+        value(cb.stroke(&mut q, &ctx(), ev(phase, x)));
     }
     let strokes = q.at_as::<Vec<prism_core::params::Stroke>>(param_path!("strokes")).unwrap();
     let amount = p.at_as::<f32>(param_path!("amount")).unwrap();
@@ -453,10 +450,9 @@ fn geometry_handles_and_strokes_convert() {
     assert_eq!(strokes[0].points, [point(0.7, 0.1, 0.5), point(0.4, 0.2, 1.0)]);
     assert_eq!((strokes[0].radius, strokes[1].points.len()), (amount, 1));
     assert_eq!(q.len(), p.len(), "nothing else changes");
-    assert!((cb.identity.as_ref().unwrap())(&p));
-    assert_eq!((cb.bake_size.as_ref().unwrap())(&p, &ctx()), 512);
-    assert!(cb.forward.is_none() && cb.drag.is_none());
-    assert!(errors_of("t.geo").is_empty());
+    assert!(value(cb.identity(&p)));
+    assert_eq!(value(cb.bake_size(&p, &ctx())), 512);
+    assert!(!cb.defines(Hook::Forward) && !cb.defines(Hook::Drag));
 }
 
 #[test]
@@ -473,10 +469,9 @@ fn a_bad_stroke_result_adds_nothing() {
         let mut p = def.default_params();
         let before = p.clone();
         let ev = StrokeEvent { phase: Phase::Begin, at: Pt::new(0.0, 0.0), pressure: 1.0 };
-        (def.callbacks.stroke.as_ref().unwrap())(&mut p, &ctx(), ev);
+        let reason = failure(def.callbacks.stroke(&mut p, &ctx(), ev));
         assert_eq!(p, before, "{ret}");
-        let errs = errors_of(&id);
-        assert!(errs.len() == 1 && errs[0].contains(want), "{ret}: {errs:?}");
+        assert!(reason.contains(want), "{ret}: {reason}");
     }
     let luau = "return { stroke = function() return nil end }";
     let none = PARAMS.replace("kind = \"strokes\"", "kind = { text = { default = \"\" } }");
@@ -495,14 +490,12 @@ fn lens_warp_names_the_parts() {
         "return { lens_warp = function(p) if p.amount > 0.9 then return 1 end return { distortion = p.on } end }",
     )
     .unwrap();
-    let f = def.callbacks.lens_warp.as_ref().unwrap();
+    let f = |p: &Params| def.callbacks.lens_warp(p);
     let p = def.default_params();
     let parts = |distortion| LensWarpParts { distortion, chromatic_aberration: false };
-    assert_eq!(f(&p.clone().with("on", true)), parts(true));
-    assert_eq!(f(&p.clone().with("on", false)), parts(false));
-    assert!(errors_of("t.warp").is_empty());
-    assert_eq!(f(&p.with("amount", 1.0f32)), LensWarpParts::default());
-    assert!(errors_of("t.warp")[0].contains("lens_warp: expected a table"));
+    assert_eq!(value(f(&p.clone().with("on", true))), parts(true));
+    assert_eq!(value(f(&p.clone().with("on", false))), parts(false));
+    assert!(failure(f(&p.with("amount", 1.0f32))).contains("lens_warp: expected a table"));
 }
 
 #[test]
@@ -525,7 +518,6 @@ fn an_on_change_proposal_that_fails_validation_refuses_the_write() {
     let err = def.apply_param(&mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(90.0)).unwrap_err();
     assert!(matches!(err, prism_core::params::ParamError::HookFailed { .. }), "{err}");
     assert_eq!(p, before, "neither the user's write nor the proposal lands");
-    assert_eq!(errors_of("t.change_bad").len(), 1, "the failure is reported");
 }
 
 #[test]
@@ -535,15 +527,14 @@ fn on_change_has_a_longer_limit() {
     let mut p = def.default_params();
     let before = p.clone();
     let t = Instant::now();
-    def.apply_param(&mut p, &ctx(), param_path!("amount"), ParamValue::Float(1.0)).unwrap_err();
+    let err = def.apply_param(&mut p, &ctx(), param_path!("amount"), ParamValue::Float(1.0)).unwrap_err();
     let spent = t.elapsed();
     assert_eq!(p, before, "a timed-out on_change refuses the write");
-    let errs = errors_of("t.change_slow");
-    assert!(errs.len() == 1 && errs[0].contains("ran longer than 100 ms"), "{errs:?}");
+    assert!(err.to_string().contains("ran longer than 100 ms"), "{err}");
     assert!(spent >= ON_CHANGE_TIME && spent < ON_CHANGE_TIME * 5, "{spent:?}");
     let mut spinning = before.with("amount", 1.0f32);
     let t = Instant::now();
-    (def.callbacks.drag.as_ref().unwrap())(&mut spinning, &ctx(), "x", Pt::new(0.0, 0.0));
+    failure(def.callbacks.drag(&mut spinning, &ctx(), "x", Pt::new(0.0, 0.0)));
     let spent = t.elapsed();
     assert!(spent >= HOOK_TIME && spent < ON_CHANGE_TIME, "{spent:?}");
 }
@@ -566,19 +557,17 @@ fn migrate_returns_params_or_fails() {
         "#,
     )
     .unwrap();
-    let m = def.callbacks.migrate.as_ref().unwrap();
     let old = Params::default().with("erase", true).with("amount", 0.5f32);
-    let new = m(1, old).unwrap();
+    let new = value(def.callbacks.migrate(1, old));
     assert_eq!(new.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some("custom".into()));
     assert_eq!(new.at_as::<f32>(param_path!("amount")), Some(0.5));
     assert_eq!(new.at_as::<i32>(param_path!("count")), Some(1), "missing keys take their defaults");
-    let err = m(1, Params::default().with("broken", true)).unwrap_err();
-    assert!(err.contains("migrate failed"), "{err}");
-    assert!(errors_of("t.migrate")[0].contains("can't read v1"));
+    let err = failure(def.callbacks.migrate(1, Params::default().with("broken", true)));
+    assert!(err.contains("can't read v1"), "{err}");
 }
 
 #[test]
-fn a_runaway_hook_is_stopped_and_counts_as_absent() {
+fn a_runaway_hook_is_stopped_and_fails() {
     let def = tool(
         "t.slow",
         r#"
@@ -591,12 +580,9 @@ fn a_runaway_hook_is_stopped_and_counts_as_absent() {
     .unwrap();
     let p = def.default_params();
     let t = Instant::now();
-    assert_eq!((def.callbacks.halo.as_ref().unwrap())(&p, &ctx()), 0);
+    assert!(failure(def.callbacks.halo(&p, &ctx())).contains("ran longer than 20 ms"));
     assert!(t.elapsed() < Duration::from_millis(500));
-    assert!((def.callbacks.handles.as_ref().unwrap())(&p, &ctx()).is_empty());
-    let errs = errors_of("t.slow");
-    assert!(errs.len() == 1 && errs[0].contains("ran longer than 20 ms"), "{errs:?}");
-    assert!(!hooks_off(&ToolId::new("t.slow")));
+    assert!(failure(def.callbacks.handles(&p, &ctx())).contains("used more than 16 MB of memory"));
 }
 
 #[test]
@@ -615,13 +601,10 @@ fn errors_name_the_authors_line_at_o2() {
                  handles = function(p) return grow(p.center) end,\n\
                }";
     let def = tool("t.lines", src).unwrap();
-    assert_eq!((def.callbacks.halo.as_ref().unwrap())(&def.default_params(), &ctx()), 0);
-    let errs = errors_of("t.lines");
-    assert!(errs.len() == 1 && errs[0].starts_with("tool.luau:3: too big"), "{errs:?}");
-    let def = tool("t.lines2", src).unwrap();
-    assert!((def.callbacks.handles.as_ref().unwrap())(&def.default_params(), &ctx()).is_empty());
-    let errs = errors_of("t.lines2");
-    assert!(errs.len() == 1 && errs[0].starts_with("tool.luau:8: attempt to perform arithmetic"), "{errs:?}");
+    let reason = failure(def.callbacks.halo(&def.default_params(), &ctx()));
+    assert!(reason.starts_with("tool.luau:3: too big"), "{reason}");
+    let reason = failure(def.callbacks.handles(&def.default_params(), &ctx()));
+    assert!(reason.starts_with("tool.luau:8: attempt to perform arithmetic"), "{reason}");
 }
 
 #[test]
@@ -630,10 +613,9 @@ fn native_loops_still_stop() {
     let spin = "local x = 0\nfor i = 1, math.huge do x = (x + i * 0.5) % 7 end\nreturn x";
     let def = tool("t.native", &format!("return {{ halo = function() {spin} end }}")).unwrap();
     let t = Instant::now();
-    assert_eq!((def.callbacks.halo.as_ref().unwrap())(&def.default_params(), &ctx()), 0);
+    let reason = failure(def.callbacks.halo(&def.default_params(), &ctx()));
     assert!(t.elapsed() < Duration::from_millis(500));
-    let errs = errors_of("t.native");
-    assert!(errs.len() == 1 && errs[0].contains("ran longer than 20 ms"), "{errs:?}");
+    assert!(reason.contains("ran longer than 20 ms"), "{reason}");
 
     let src = format!("return {{ bake = function() {spin} end }}");
     let def = limited("t.native_bake", &src, None, Duration::from_millis(100), BAKE_BUFFERS);
@@ -655,7 +637,7 @@ fn native_loops_still_stop() {
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     let t = Instant::now();
-    let e = pollster::block_on((def.callbacks.bake.as_ref().unwrap())(cx)).unwrap_err();
+    let e = pollster::block_on((def.callbacks.bake().unwrap())(cx)).unwrap_err();
     stop.join().unwrap();
     assert!(e.contains("cancelled") && t.elapsed() < Duration::from_secs(2), "{e}");
 }
@@ -663,9 +645,8 @@ fn native_loops_still_stop() {
 #[test]
 fn each_thread_gets_its_own_vm_up_to_the_cap() {
     let def = tool("t.threads", "local calls = 0\nreturn { halo = function() calls += 1; return calls end }").unwrap();
-    let halo = def.callbacks.halo.clone().unwrap();
     let p = def.default_params();
-    let call = || halo(&p, &ctx());
+    let call = || value(def.callbacks.halo(&p, &ctx()));
     assert_eq!((call(), call(), call()), (1, 2, 3), "this thread keeps its VM");
     let firsts: Vec<u32> = (0..2 * MAX_VMS).map(|_| std::thread::scope(|s| s.spawn(call).join().unwrap())).collect();
     assert_eq!(firsts.iter().filter(|n| **n == 1).count(), MAX_VMS - 1, "{firsts:?}");
@@ -675,38 +656,41 @@ fn each_thread_gets_its_own_vm_up_to_the_cap() {
             s.spawn(|| (0..50).for_each(|_| assert!(call() > 0, "threads wait for a free VM rather than fail")));
         }
     });
-    assert!(errors_of("t.threads").is_empty());
 }
 
 #[test]
-fn errors_count_per_tool_across_vms() {
-    let def = tool("t.vms_off", "return { halo = function() error('nope') end }").unwrap();
-    let halo = def.callbacks.halo.clone().unwrap();
+fn failures_count_per_definition_across_vms() {
+    let src = "return { halo = function() error('nope') end }";
+    let def = tool("t.vms_off", src).unwrap();
     let p = def.default_params();
-    for _ in 0..MAX_ERRORS {
-        std::thread::scope(|s| s.spawn(|| assert_eq!(halo(&p, &ctx()), 0)).join().unwrap());
+    for _ in 0..MAX_FAILURES {
+        let reason = std::thread::scope(|s| s.spawn(|| failure(def.callbacks.halo(&p, &ctx()))).join().unwrap());
+        assert!(reason.ends_with("nope"), "{reason}");
     }
-    assert!(hooks_off(&ToolId::new("t.vms_off")));
-    assert_eq!(errors_of("t.vms_off").len(), 2, "the first error and the note");
+    let off = failure(def.callbacks.halo(&p, &ctx()));
+    assert!(off.contains("hooks are off after 5 failures"), "{off}");
+    let other = tool("t.vms_off", src).unwrap();
+    let reason = failure(other.callbacks.halo(&p, &ctx()));
+    assert!(reason.ends_with("nope"), "another definition of the same tool keeps its own count: {reason}");
 }
 
 #[test]
-fn five_errors_turn_a_tools_hooks_off() {
-    let def = tool(
-        "t.flaky",
-        "local n = 0\nreturn { halo = function() n += 1; if n <= 5 then error('nope') end; return 3 end }",
-    )
-    .unwrap();
-    let (halo, p) = (def.callbacks.halo.as_ref().unwrap(), def.default_params());
+fn five_failures_turn_a_definitions_hooks_off_until_it_is_replaced() {
+    let src = "local n = 0\nreturn { halo = function() n += 1; if n <= 5 then error('nope') end; return 3 end }";
+    let def = tool("t.flaky", src).unwrap();
+    let p = def.default_params();
     for _ in 0..5 {
-        assert_eq!(halo(&p, &ctx()), 0);
+        let reason = failure(def.callbacks.halo(&p, &ctx()));
+        assert!(reason.starts_with("tool.luau:2: nope"), "{reason}");
     }
-    assert!(hooks_off(&ToolId::new("t.flaky")));
-    assert_eq!(halo(&p, &ctx()), 0, "hooks stay off though the script would succeed now");
-    let errs = errors_of("t.flaky");
-    assert_eq!(errs.len(), 2, "the first error and the note: {errs:?}");
-    assert!(errs[0].starts_with("tool.luau:2: nope"), "{errs:?}");
-    assert!(errs[1].contains("turned off after 5 errors"), "{errs:?}");
+    let off = failure(def.callbacks.halo(&p, &ctx()));
+    assert!(off.contains("hooks are off after 5 failures; the first: tool.luau:2: nope"), "hooks stay off though the script would succeed now: {off}");
+    let recovers_after_four = "local n = 0\nreturn { halo = function() n += 1; if n <= 4 then error('nope') end; return 3 end }";
+    let replaced = tool("t.flaky", recovers_after_four).unwrap();
+    for _ in 0..4 {
+        failure(replaced.callbacks.halo(&p, &ctx()));
+    }
+    assert_eq!(value(replaced.callbacks.halo(&p, &ctx())), 3, "a replaced definition counts its failures from zero");
 }
 
 use prism_core::color::WorkingSpace;
@@ -728,7 +712,7 @@ fn bake(def: &ToolDef) -> Result<Vec<(String, prism_core::tool::Blob)>, String> 
         params: def.default_params(),
         cancel: Default::default(),
     };
-    pollster::block_on((def.callbacks.bake.as_ref().expect("a bake"))(cx))
+    pollster::block_on((def.callbacks.bake().expect("a bake"))(cx))
 }
 
 fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, time: Duration, buffers: usize) -> ToolDef {
@@ -807,10 +791,9 @@ fn ml_refines_and_says_its_input_size() {
         BAKE_TIME,
         BAKE_BUFFERS,
     );
-    assert_eq!((def.callbacks.bake_size.as_ref().unwrap())(&def.default_params(), &ctx()), 1025);
+    assert_eq!(value(def.callbacks.bake_size(&def.default_params(), &ctx())), 1025);
     let blobs = bake(&def).unwrap();
     assert_eq!((blobs[0].1.width, blobs[0].1.height), (2, 1));
-    assert!(errors_of("t.refine").is_empty());
 }
 
 #[test]
@@ -894,7 +877,6 @@ fn bake_results_must_be_images_of_blob_params() {
         let e = bake(&def).unwrap_err();
         assert!(e.contains(want), "{body}: {e}");
     }
-    assert!(errors_of("t.bad_bake").is_empty(), "bake errors go to the caller");
 }
 
 #[test]
@@ -917,7 +899,7 @@ fn bake_functions_work_only_in_bake() {
         "#,
     )
     .unwrap();
-    assert_eq!((def.callbacks.halo.as_ref().unwrap())(&def.default_params(), &ctx()), 1, "{:?}", errors_of("t.outside"));
+    assert_eq!(value(def.callbacks.halo(&def.default_params(), &ctx())), 1);
     assert_eq!(bake(&def).unwrap(), vec![]);
 }
 
@@ -1029,7 +1011,7 @@ fn a_cancelled_bake_stops() {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     let t = Instant::now();
-    let e = pollster::block_on((def.callbacks.bake.as_ref().unwrap())(cx)).unwrap_err();
+    let e = pollster::block_on((def.callbacks.bake().unwrap())(cx)).unwrap_err();
     stop.join().unwrap();
     assert!(e.contains("cancelled"), "{e}");
     assert!(t.elapsed() < Duration::from_secs(2), "well before the 30 s limit");
@@ -1086,7 +1068,7 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
         let running = s.spawn(|| bake(&def));
         std::thread::sleep(Duration::from_millis(50));
         let t = Instant::now();
-        assert_eq!((def.callbacks.halo.as_ref().unwrap())(&def.default_params(), &ctx()), 2);
+        assert_eq!(value(def.callbacks.halo(&def.default_params(), &ctx())), 2);
         assert!(t.elapsed() < Duration::from_millis(100));
         running.join().unwrap().unwrap();
     });
@@ -1133,16 +1115,15 @@ fn probe_runs_on_the_frame_and_gives_stat_and_data() {
         "#,
     )
     .unwrap();
-    let fp = def.callbacks.frame_probe.as_ref().expect("probe becomes the frame probe");
+    let fp = def.callbacks.frame_probe().expect("probe becomes the frame probe");
     let p = def.default_params();
     let on = p.clone().with("on", true);
-    assert!(!(fp.needed)(&p, &ctx()) && (fp.needed)(&on, &ctx()));
-    let v = (fp.compute)(&p, &probe_ctx(no_image())).unwrap();
+    assert!(!value(fp.needed(&p, &ctx())) && value(fp.needed(&on, &ctx())));
+    let v = fp.compute(&p, &probe_ctx(no_image())).unwrap();
     assert_eq!(v, ProbeValue { stat: [7.0, 0.0, 0.0, 0.0], data: vec![] });
-    let v = (fp.compute)(&on, &probe_ctx(input())).unwrap();
+    let v = fp.compute(&on, &probe_ctx(input())).unwrap();
     assert_eq!(v.stat, [4.0, 2.0, 0.75, 0.1]);
     assert_eq!(v.data, [1.0, 2.0, f32::INFINITY], "numbers pass as they are");
-    assert!(errors_of("t.probe").is_empty());
 }
 
 #[test]
@@ -1173,24 +1154,22 @@ fn probe_has_the_image_helpers_and_a_longer_limit() {
         "#,
     )
     .unwrap();
-    let fp = def.callbacks.frame_probe.as_ref().unwrap();
-    let v = (fp.compute)(&def.default_params(), &probe_ctx(input())).unwrap();
-    assert_eq!(v.stat, [0.0, 0.5, 1.0, 1.0], "red is x / 4, so a 3×3 minimum is its leftmost column's: {:?}", errors_of("t.probe_images"));
+    let fp = def.callbacks.frame_probe().unwrap();
+    let v = fp.compute(&def.default_params(), &probe_ctx(input())).unwrap();
+    assert_eq!(v.stat, [0.0, 0.5, 1.0, 1.0], "red is x / 4, so a 3×3 minimum is its leftmost column's");
     let t = Instant::now();
-    let timed_out = (fp.compute)(&def.default_params().with("forever", true), &probe_ctx(input()));
+    let timed_out = fp.compute(&def.default_params().with("forever", true), &probe_ctx(input()));
     let spent = t.elapsed();
-    assert!(timed_out.is_err_and(|e| e.contains("ran longer than 100 ms")), "a probe past its limit fails instead of returning zeros");
-    let errs = errors_of("t.probe_images");
-    assert!(errs.len() == 1 && errs[0].contains("ran longer than 100 ms"), "{errs:?}");
+    assert!(timed_out.is_err_and(|e| e.reason.contains("ran longer than 100 ms")), "a probe past its limit fails instead of returning zeros");
     assert!(spent >= PROBE_TIME && spent < PROBE_TIME * 5, "{spent:?}");
 }
 
 #[test]
 fn probe_without_probe_needed_always_gets_the_frame() {
     let def = tool("t.probe_always", "return { probe = function(p, ctx, img) return { if img then 1 else 0 } end }").unwrap();
-    let fp = def.callbacks.frame_probe.as_ref().unwrap();
-    assert!((fp.needed)(&def.default_params(), &ctx()));
-    assert_eq!((fp.compute)(&def.default_params(), &probe_ctx(input())).unwrap().stat[0], 1.0);
+    let fp = def.callbacks.frame_probe().unwrap();
+    assert!(value(fp.needed(&def.default_params(), &ctx())));
+    assert_eq!(fp.compute(&def.default_params(), &probe_ctx(input())).unwrap().stat[0], 1.0);
 }
 
 #[test]
@@ -1207,11 +1186,9 @@ fn a_bad_probe_fails_with_its_error() {
     {
         let id = format!("t.bad_probe{i}");
         let def = tool(&id, &format!("return {{ probe = function(p, ctx, img) {body} end }}")).unwrap();
-        let fp = def.callbacks.frame_probe.as_ref().unwrap();
-        let failed = (fp.compute)(&def.default_params(), &probe_ctx(input()));
-        assert!(failed.as_ref().is_err_and(|e| e.contains(why)), "{body}: {failed:?}");
-        let errs = errors_of(&id);
-        assert!(errs.len() == 1 && errs[0].contains(why), "{body}: {errs:?}");
+        let fp = def.callbacks.frame_probe().unwrap();
+        let failed = fp.compute(&def.default_params(), &probe_ctx(input()));
+        assert!(failed.as_ref().is_err_and(|e| e.reason.contains(why)), "{body}: {failed:?}");
     }
     let e = tool("t.needed_alone", "return { probe_needed = function() return true end }").unwrap_err();
     assert!(e.contains("`probe_needed` without `probe`"), "{e}");
@@ -1233,17 +1210,16 @@ fn status_gets_the_probe_stat() {
         "#,
     )
     .unwrap();
-    let status = def.callbacks.status.as_ref().expect("status is attached");
+    let status = |p: &Params, probe: Option<&ProbeValue>| def.callbacks.status(p, &ctx(), probe);
     let p = def.default_params();
-    assert_eq!(status(&p, &ctx(), None).as_deref(), Some("no probe"));
-    assert_eq!(status(&p.clone().with("on", true), &ctx(), None), None, "nil is no status");
+    assert_eq!(value(status(&p, None)).as_deref(), Some("no probe"));
+    assert_eq!(value(status(&p.clone().with("on", true), None)), None, "nil is no status");
     let v = ProbeValue { stat: [0.5, 2.0, 0.0, 0.0], data: vec![3.0, 4.0] };
-    assert_eq!(status(&p, &ctx(), Some(&v)).as_deref(), Some("0.5 2 0 0 / 4"), "the stat, not the data");
-    assert!(errors_of("t.status").is_empty());
-    assert_eq!(status(&p, &ctx(), Some(&[0.0, 0.0, 0.0, 1.0].into())), None, "an error is no status");
-    assert_eq!(status(&p, &ctx(), Some(&[0.0, 0.0, 0.0, 2.0].into())), None, "a non-string is no status");
-    let e = errors_of("t.status");
-    assert!(e.len() == 1 && e[0].contains("attempt to perform arithmetic"), "{e:?}");
+    assert_eq!(value(status(&p, Some(&v))).as_deref(), Some("0.5 2 0 0 / 4"), "the stat, not the data");
+    let e = failure(status(&p, Some(&[0.0, 0.0, 0.0, 1.0].into())));
+    assert!(e.contains("attempt to perform arithmetic"), "{e}");
+    let e = failure(status(&p, Some(&[0.0, 0.0, 0.0, 2.0].into())));
+    assert!(e.contains("expected a string or nil"), "{e}");
 }
 
 #[test]
@@ -1255,14 +1231,13 @@ fn status_and_pick_have_the_hook_limit() {
     .unwrap();
     let p = def.default_params();
     let t = Instant::now();
-    assert_eq!((def.callbacks.status.as_ref().unwrap())(&p, &ctx(), None), None);
+    failure(def.callbacks.status(&p, &ctx(), None));
     let spent = t.elapsed();
     assert!(spent >= HOOK_TIME && spent < PROBE_TIME, "{spent:?}");
     let t = Instant::now();
-    assert_eq!((def.callbacks.pick.as_ref().unwrap())(&p, &ctx(), [0.2; 3], false), Picked::default());
+    failure(def.callbacks.pick(&p, &ctx(), [0.2; 3], false));
     let spent = t.elapsed();
     assert!(spent >= HOOK_TIME && spent < PROBE_TIME, "{spent:?}");
-    errors_of("t.slow_status");
 }
 
 #[test]
@@ -1281,26 +1256,24 @@ fn pick_returns_checked_params_or_a_message() {
         "#,
     )
     .unwrap();
-    let pick = def.callbacks.pick.as_ref().expect("pick is attached");
+    let pick = |p: &Params, xyz: [f32; 3], raw: bool| def.callbacks.pick(p, &ctx(), xyz, raw);
     let p = def.default_params().with("count", 3);
-    let r = pick(&p, &ctx(), [0.5, 0.3, 0.25], true);
+    let r = value(pick(&p, [0.5, 0.3, 0.25], true));
     assert_eq!(r.message, None);
     let got = r.params.expect("params");
     assert_eq!(got.at_as::<f32>(param_path!("amount")), Some(0.25));
     assert_eq!(got.at_as::<bool>(param_path!("on")), Some(true));
     assert_eq!(got.at_as::<i32>(param_path!("count")), Some(3), "the rest as they were");
-    let got = pick(&p, &ctx(), [5.0, 0.3, 0.0], false).params.unwrap();
+    let got = value(pick(&p, [5.0, 0.3, 0.0], false)).params.unwrap();
     assert_eq!(got.at_as::<f32>(param_path!("amount")), Some(1.0), "a pick is clamped like any write");
     assert_eq!(got.at_as::<bool>(param_path!("on")), Some(false));
     assert_eq!(
-        pick(&p, &ctx(), [0.5, 0.001, 0.5], false),
+        value(pick(&p, [0.5, 0.001, 0.5], false)),
         Picked { params: None, message: Some("Too dark to pick".into()) }
     );
-    assert_eq!(pick(&p, &ctx(), [0.5, 0.95, 0.5], false), Picked::default());
-    assert!(errors_of("t.pick").is_empty());
-    assert_eq!(pick(&p, &ctx(), [0.5, 0.85, 0.5], false), Picked::default(), "params that don't check out are a failure: nothing");
-    let e = errors_of("t.pick");
-    assert!(e.len() == 1 && e[0].contains("nope"), "{e:?}");
+    assert_eq!(value(pick(&p, [0.5, 0.95, 0.5], false)), Picked::default());
+    let e = failure(pick(&p, [0.5, 0.85, 0.5], false));
+    assert!(e.contains("nope"), "params that don't check out are a failure: {e}");
 }
 
 const LENS_READER: &str = r#"
@@ -1352,10 +1325,9 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     };
     let mut def = unattached("t.lens", LENS_READER).unwrap();
     attach_with(&mut def, app).unwrap();
-    let drag = def.callbacks.drag.clone().unwrap();
     let read = |c: &Ctx, id: &str| {
         let mut p = def.default_params();
-        drag(&mut p, c, id, Pt::new(0.0, 0.0));
+        value(def.callbacks.drag(&mut p, c, id, Pt::new(0.0, 0.0)));
         text(&p)
     };
 
@@ -1384,9 +1356,8 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     assert_eq!(read(&c, "shading"), "2 1 2 3 2 0 1 6 1.5");
     assert_eq!(read(&c, "same"), "true", "a field once read is kept");
     assert_eq!(read(&c, "meta"), "false", "the metatable is hidden");
-    read(&c, "write");
-    let errs = errors_of("t.lens");
-    assert!(errs.len() == 1 && errs[0].contains("readonly"), "{errs:?}");
+    let e = failure(def.callbacks.drag(&mut def.default_params(), &c, "write", Pt::new(0.0, 0.0)));
+    assert!(e.contains("readonly"), "{e}");
 }
 
 #[test]
@@ -1410,9 +1381,8 @@ fn a_slow_lens_profile_lookup_is_not_timed() {
     let mut c = ctx();
     c.lens = Some(Arc::new(LensInfo { lens_model: "50mm".into(), ..LensInfo::default() }));
     let mut p = def.default_params();
-    (def.callbacks.drag.as_ref().unwrap())(&mut p, &c, "profile", Pt::new(0.0, 0.0));
-    assert_eq!(text(&p), "Slow/-0.25/50005000", "{:?}", errors_of("t.lens_slow"));
-    assert!(errors_of("t.lens_slow").is_empty());
+    value(def.callbacks.drag(&mut p, &c, "profile", Pt::new(0.0, 0.0)));
+    assert_eq!(text(&p), "Slow/-0.25/50005000");
 }
 
 #[test]
@@ -1448,10 +1418,9 @@ fn maths_primitives_give_the_apps_answers() {
         "#,
     )
     .unwrap();
-    let drag = def.callbacks.drag.clone().unwrap();
     let run = |id: &str, x: f32| {
         let mut p = def.default_params();
-        drag(&mut p, &ctx(), id, Pt::new(x, 0.0));
+        value(def.callbacks.drag(&mut p, &ctx(), id, Pt::new(x, 0.0)));
         p
     };
     let m = |id: &str| run(id, 0.0).at_as::<Mat3>(param_path!("matrix")).unwrap();
@@ -1471,5 +1440,4 @@ fn maths_primitives_give_the_apps_answers() {
     assert!(why("bad mat3_inverse", 2.0).contains("m row 1 must be a finite number"));
     let w = why("bad bradford", 3.0);
     assert!(w.contains("from: y must be above 0"), "{w}");
-    assert!(errors_of("t.maths").is_empty());
 }

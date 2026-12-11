@@ -282,7 +282,7 @@ fn geometry_helpers() {
         assert!((p.x - to[i].x).abs() < 1e-5 && (p.y - to[i].y).abs() < 1e-5);
     }
     let inv = h.inverse().unwrap();
-    let p = solve_inverse(&|q| inv.apply_pt(q), Pt::new(0.4, 0.6));
+    let p = solve_inverse::<std::convert::Infallible>(&|q| Ok(inv.apply_pt(q)), Pt::new(0.4, 0.6)).unwrap();
     let fwd = h.apply_pt(Pt::new(0.4, 0.6));
     assert!((p.x - fwd.x).abs() < 1e-4 && (p.y - fwd.y).abs() < 1e-4);
     assert_eq!(Mat3::IDENTITY.inverse(), Some(Mat3::IDENTITY));

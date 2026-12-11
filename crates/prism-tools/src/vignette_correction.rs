@@ -92,11 +92,11 @@ fn switch(p: &Params, key: &str) -> bool {
 #[cfg(test)]
 pub(crate) fn frame_probe() -> FrameProbe {
     FrameProbe {
-        needed: Arc::new(|p: &Params, ctx: &Ctx| {
-            switch(p, "vignetting")
+        needed: Some(Arc::new(|p: &Params, ctx: &Ctx| {
+            Ok(switch(p, "vignetting")
                 && ctx.shading.as_deref().and_then(encode_gain_map).is_none()
-                && lens_profile(ctx).is_none()
-        }),
+                && lens_profile(ctx).is_none())
+        })),
         compute: Arc::new(|params: &Params, p: &ProbeCtx| {
             Ok(if switch(params, "vignetting") {
                 correction(&p.ctx, &p.input)

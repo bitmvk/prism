@@ -51,12 +51,8 @@ impl Engine {
     }
 
     fn forward(res: &Resolved, i: &Instance, ctx: &Ctx, p: Pt) -> Result<Pt> {
-        let cb = &res.def(i)?.callbacks;
-        Ok(match (&cb.forward, &cb.inverse) {
-            (Some(f), _) => f(&i.params, ctx, p),
-            (None, Some(inv)) => solve_inverse(&|q| inv(&i.params, ctx, q), p),
-            _ => p,
-        })
+        let def = res.def(i)?;
+        def.map_to_output(&i.params, ctx, p).map_err(|failure| tool_failed(def, failure))
     }
 
     pub(super) fn source_layout(&self, res: &Resolved) -> Result<Arc<Layout>> {
@@ -68,13 +64,18 @@ impl Engine {
         let res = self.resolve(rec);
         let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = res.def(i)?;
-        let Some(hf) = &def.callbacks.handles else {
+        if !def.callbacks.defines(Hook::Handles) {
             return Ok(vec![]);
-        };
+        }
         let layout = self.source_layout(&res)?;
         let after = Self::geometry_after(&res, &layout, inst)?;
+        let handles = match def.callbacks.handles(&i.params, &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
+            HookOutcome::Value(h) => h,
+            HookOutcome::NotDefined => Vec::new(),
+            HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
+        };
         let mut out = Vec::new();
-        for h in hf(&i.params, &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
+        for h in handles {
             let mut at = h.at;
             for (g, ctx) in &after {
                 at = Self::forward(&res, g, ctx, at)?;
@@ -94,9 +95,8 @@ impl Engine {
         let after = Self::geometry_after(&res, &layout, inst)?;
         let mut p = pos;
         for (g, ctx) in after.iter().rev() {
-            if let Some(inv) = &res.def(g)?.callbacks.inverse {
-                p = inv(&g.params, ctx, p);
-            }
+            let def = res.def(g)?;
+            p = def.map_to_input(&g.params, ctx, p).map_err(|failure| tool_failed(def, failure))?;
         }
         Ok(p)
     }
@@ -124,13 +124,12 @@ impl Engine {
                 .into_iter()
                 .skip(shared_prefix_len)
                 .map(|(i, ctx)| {
-                    let cb = &res.def(i)?.callbacks;
-                    let Some(inverse) = cb.inverse.clone() else {
+                    let def = res.def(i)?;
+                    if !def.callbacks.defines(Hook::Inverse) {
                         return Ok(None);
-                    };
+                    }
                     Ok(Some(MapStep {
-                        inverse,
-                        forward: cb.forward.clone(),
+                        def: def.clone(),
                         params: i.params.clone(),
                         ctx,
                     }))

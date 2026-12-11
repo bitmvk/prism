@@ -516,7 +516,7 @@ mod tests {
         let def = loaded[0].1.as_ref().unwrap();
         let p = def.default_params().with("size", 2.0f32);
         let ctx = prism_core::tool::Ctx::new(1.5, prism_core::geom::Size::new(10, 10), Default::default());
-        assert_eq!((def.callbacks.halo.as_ref().unwrap())(&p, &ctx), 9);
+        assert_eq!(def.callbacks.halo(&p, &ctx).defined().unwrap(), Some(9));
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -558,7 +558,7 @@ mod tests {
         crate::attach_hooks(&mut geo).unwrap();
         let ctx = prism_core::tool::Ctx::new(1.0, prism_core::geom::Size::new(10, 10), Default::default());
         let pt = prism_core::geom::Pt::new(0.25, 0.25);
-        let mapped = (geo.callbacks.inverse.as_ref().unwrap())(&geo.default_params(), &ctx, pt);
+        let mapped = geo.callbacks.inverse(&geo.default_params(), &ctx, pt).defined().unwrap().unwrap();
         assert_eq!(mapped, prism_core::geom::Pt::new(9.0, 9.0), "the package's own inverse");
         let mut broken = ToolDef::from_files(&files("return {")).unwrap();
         assert!(crate::attach_hooks(&mut broken).is_err());
@@ -660,11 +660,11 @@ mod tests {
             })
         };
         let mut geo = ToolDef::from_files(&files).unwrap();
-        assert!(geo.callbacks.inverse.is_none());
+        assert!(!geo.callbacks.defines(prism_core::tool::Hook::Inverse));
         crate::attach_hooks(&mut geo).unwrap();
         let (reg, errors) = registry(DeviceLimits::MOBILE, vec![(geo, 99)]);
         assert!(errors.is_empty(), "{errors:?}");
         let g = reg.tool(&ToolId::new("builtin.geometry")).unwrap();
-        assert!(g.callbacks.inverse.is_some() && g.callbacks.drag.is_some());
+        assert!(g.callbacks.defines(prism_core::tool::Hook::Inverse) && g.callbacks.defines(prism_core::tool::Hook::Drag));
     }
 }

@@ -6,7 +6,7 @@ use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
 use crate::scale::ReadScale;
 use crate::params::BlobRef;
 use crate::resolve::Resolved;
-use crate::tool::{Blob, Ctx, ToolData, ToolDef};
+use crate::tool::{Blob, Ctx, HookOutcome, ToolData, ToolDef};
 use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
 use crate::wgsl::{BlobLookup, BlobTexels, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
@@ -64,7 +64,7 @@ impl Layout {
             frames: HashMap::new(),
             frames_out: HashMap::new(),
             final_frame: start,
-            warp: lens_warp_of(res, src, at.raw_tools),
+            warp: lens_warp_of(res, src, at.raw_tools)?,
             tool_data,
             source: SourceView {
                 size: src.size,
@@ -90,8 +90,9 @@ impl Layout {
                     self.frames.insert(inst.id(), frame);
                     if !res.noop(inst) {
                         let def = res.def(inst)?;
-                        if let Some(bounds) = def.frame_bounds() {
-                            let r = bounds(&inst.params, &self.ctx(def, frame, self.scale), frame.rect());
+                        let ctx = self.ctx(def, frame, self.scale);
+                        let bounds = def.frame_bounds(&inst.params, &ctx, frame.rect());
+                        if let Some(r) = bounds.map_err(|failure| crate::exec::tool_failed(def, failure))? {
                             frame = FrameExtent::bounded_by(r);
                         }
                     }
@@ -155,14 +156,19 @@ impl Layout {
     }
 }
 
-fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize) -> Option<Arc<LensWarp>> {
-    let w = src.lens_warp.as_ref()?;
-    let raw = res.record().raw.as_ref()?;
-    let parts = raw.tools.iter().take(raw_tools).filter(|t| res.runs(t)).find_map(|t| {
-        let def = res.def(t).ok()?;
-        def.callbacks.lens_warp.as_ref().map(|f| f(&t.params))
-    })?;
-    crate::warp::select(w, parts)
+fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize) -> Result<Option<Arc<LensWarp>>> {
+    let (Some(w), Some(raw)) = (src.lens_warp.as_ref(), res.record().raw.as_ref()) else {
+        return Ok(None);
+    };
+    for t in raw.tools.iter().take(raw_tools).filter(|t| res.runs(t)) {
+        let def = res.def(t)?;
+        match def.callbacks.lens_warp(&t.params) {
+            HookOutcome::NotDefined => continue,
+            HookOutcome::Value(parts) => return Ok(crate::warp::select(w, parts)),
+            HookOutcome::Failed(failure) => return Err(crate::exec::tool_failed(def, failure)),
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) struct Uniforms {

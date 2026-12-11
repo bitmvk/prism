@@ -144,6 +144,10 @@ impl Engine {
             if res.cannot_run(inst).is_some() {
                 return ControlFlow::Continue(());
             }
+            if let Some(failure) = res.identity_failed(inst) {
+                let advice = Advice::Failed { tool: inst.tool.clone(), failure: ToolFailure::Hook(failure.clone()) };
+                issues.push(Issue::Advisory { at: inst.id(), advice });
+            }
             let d = res.def(inst).expect("an instance that can run has a definition");
             for (k, v) in inst.params.iter() {
                 match d.params.iter().find(|p| p.key == k) {

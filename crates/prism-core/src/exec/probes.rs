@@ -80,7 +80,7 @@ impl<'a> Exec<'a> {
                 data: Vec::new(),
             }
         };
-        let computed = (site.probe.compute)(
+        let computed = site.probe.compute(
             &site.inst.params,
             &ProbeCtx {
                 input,
@@ -88,7 +88,7 @@ impl<'a> Exec<'a> {
                 ctx: site.ctx,
             },
         );
-        let checked = computed.map_err(ToolFailure::Probe).and_then(|value| match value.data.len() {
+        let checked = computed.map_err(ToolFailure::Hook).and_then(|value| match value.data.len() {
             got if got > ProbeValue::MAX_DATA => Err(ToolFailure::ProbeTooLarge {
                 got,
                 limit: ProbeValue::MAX_DATA,

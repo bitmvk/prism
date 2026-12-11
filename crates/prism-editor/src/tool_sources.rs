@@ -540,10 +540,9 @@ pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
 
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
-    let hook_errors = prism_tools::luau::take_errors();
-    if !hook_errors.is_empty() {
-        let msg: Vec<String> = hook_errors.iter().map(ToString::to_string).collect();
-        s.show_toast(msg.join("\n"), ToastKind::Error);
+    let hook_failures = s.hook_failures.borrow_mut().take_unshown();
+    if !hook_failures.is_empty() {
+        s.show_toast(hook_failures.join("\n"), ToastKind::Error);
         changed = true;
     }
     for (key, r) in s.sources.checks.take_done() {

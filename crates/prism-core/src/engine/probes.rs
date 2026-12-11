@@ -33,11 +33,11 @@ impl<'r> ProbeWalk<'_, 'r> {
                 continue;
             }
             let def = res.def(inst)?;
-            let Some(probe) = &def.callbacks.frame_probe else {
+            let Some(probe) = def.callbacks.frame_probe() else {
                 continue;
             };
             let input = Stop::BeforeStack { raw_tools: i };
-            self.visit(probe, inst, def, input, res.raw_key_of_first(i), NOTHING_RENDERED);
+            self.visit(probe, inst, def, input, res.raw_key_of_first(i), NOTHING_RENDERED)?;
         }
         Ok(())
     }
@@ -53,10 +53,10 @@ impl<'r> ProbeWalk<'_, 'r> {
                     if res.runs(inst) {
                         let def = res.def(inst)?;
                         if !res.noop(inst)
-                            && let Some(probe) = &def.callbacks.frame_probe
+                            && let Some(probe) = def.callbacks.frame_probe()
                         {
                             let before = res.key_rendered_before(inst.id());
-                            self.visit(probe, inst, def, Stop::Before(inst.id()), res.raw_key(), before);
+                            self.visit(probe, inst, def, Stop::Before(inst.id()), res.raw_key(), before)?;
                         }
                     }
                 }
@@ -73,15 +73,20 @@ impl<'r> ProbeWalk<'_, 'r> {
         Ok(false)
     }
 
-    fn visit(&mut self, probe: &'r FrameProbe, inst: &'r Instance, def: &'r ToolDef, input: Stop, raw_key: u64, entries_key: u64) {
+    fn visit(&mut self, probe: &'r FrameProbe, inst: &'r Instance, def: &'r ToolDef, input: Stop, raw_key: u64, entries_key: u64) -> Result<()> {
         if self.only.is_some_and(|id| id != inst.id()) {
-            return;
+            return Ok(());
         }
         let ctx = self.layout.ctx_of(def, inst.id(), self.probe_scale);
         let key = Engine::probe_input_key_for_entries(self.src, self.res, raw_key, entries_key, self.layout.tool_data.generation());
-        let needed = (probe.needed)(&inst.params, &ctx);
+        let needed = match probe.needed(&inst.params, &ctx) {
+            HookOutcome::Value(needed) => needed,
+            HookOutcome::NotDefined => true,
+            HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
+        };
         let stat_key = key.derive((def.probe_key(&inst.params), needed));
         self.found.push(ProbeSite { probe, inst, def, input, key, stat_key, needed, ctx });
+        Ok(())
     }
 }
 

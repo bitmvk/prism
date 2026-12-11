@@ -2,7 +2,7 @@ use crate::io::Cfa;
 use crate::package::PackageError;
 use crate::params::{ParamKind, ParamPath, PathSeg};
 use crate::tool::{
-    InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    Hook, HookOutcome, InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::wgsl::assemble::{ShaderUnit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::list_item_ok;
@@ -66,12 +66,10 @@ impl Registry {
             return;
         };
         if inst.tool_version < def.version {
-            let migrated = match &def.callbacks.migrate {
-                Some(migrate) => migrate(inst.tool_version, inst.params.clone()),
-                None => Ok(inst.params.clone()),
-            };
-            let Ok(params) = migrated else {
-                return;
+            let params = match def.callbacks.migrate(inst.tool_version, inst.params.clone()) {
+                HookOutcome::NotDefined => inst.params.clone(),
+                HookOutcome::Value(params) => params,
+                HookOutcome::Failed(_) => return,
             };
             inst.params = params;
             inst.tool_version = def.version;
@@ -107,7 +105,7 @@ impl Registry {
         self.tools.get(id).map(|a| a.as_ref())
     }
 
-    pub(crate) fn tool_arc(&self, id: &ToolId) -> Option<Arc<ToolDef>> {
+    pub fn tool_arc(&self, id: &ToolId) -> Option<Arc<ToolDef>> {
         self.tools.get(id).cloned()
     }
 
@@ -313,10 +311,10 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
             );
         }
         (ToolKind::Geometry(g), InputKind::Rgb, ToolOutput::Image) => {
-            if cb.inverse.is_none() {
+            if !cb.defines(Hook::Inverse) {
                 return Err("Geometry needs `callbacks.inverse`".into());
             }
-            if g.changes_frame && cb.bounds.is_none() {
+            if g.changes_frame && !cb.defines(Hook::Bounds) {
                 return Err("frame-changing geometry needs `callbacks.bounds`".into());
             }
         }

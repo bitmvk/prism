@@ -12,11 +12,11 @@ fn white_balance() -> ToolDef {
 fn pick_without_as_shot_white(def: &ToolDef, rgb: [f32; 3], raw: bool) -> Picked {
     let ctx = Ctx::new(1.0, Size::new(600, 400), Rect::from_size(1.0, 2.0 / 3.0));
     let xyz = WorkingSpace::default().to_xyz_d65().apply(rgb.map(f64::from)).map(|v| v as f32);
-    (def.callbacks.pick.as_ref().unwrap())(&def.default_params(), &ctx, xyz, raw)
+    def.callbacks.pick(&def.default_params(), &ctx, xyz, raw).defined().unwrap().unwrap()
 }
 
 fn light(def: &ToolDef, rgb: [f32; 3]) -> (f32, f32) {
-    let p = pick_without_as_shot_white(def, rgb, true).params.unwrap_or_else(|| panic!("{:?}", prism_tools::luau::take_errors()));
+    let p = pick_without_as_shot_white(def, rgb, true).params.expect("a neutral pick");
     (p.at_as::<f32>(param_path!("temperature")).unwrap(), p.at_as::<f32>(param_path!("tint")).unwrap())
 }
 

@@ -1,6 +1,6 @@
 use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry};
 use crate::registry::Registry;
-use crate::tool::{ToolDef, ToolId};
+use crate::tool::{HookFailure, ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -71,6 +71,7 @@ impl SkipRule<'_> {
 struct ResolvedTool {
     def: Option<Arc<ToolDef>>,
     cannot_run: Option<Skip>,
+    identity_failed: Option<HookFailure>,
     runs: bool,
     noop: bool,
 }
@@ -91,9 +92,16 @@ impl<'r> Resolved<'r> {
             if let Node::Instance(inst, role) = n {
                 let def = rule.registry.tool_arc(&inst.tool);
                 let cannot_run = rule.cannot_run(inst, role);
-                let runs = cannot_run.is_none() && (inst.enabled || role == Role::Demosaic);
-                let noop = !runs || def.as_ref().is_some_and(|d| inst.is_identity(d));
-                tools.insert(inst.id(), ResolvedTool { def, cannot_run, runs, noop });
+                let enabled = cannot_run.is_none() && (inst.enabled || role == Role::Demosaic);
+                let identity = match (&def, enabled) {
+                    (Some(d), true) => inst.is_identity(d),
+                    _ => Ok(false),
+                };
+                let (runs, noop, identity_failed) = match identity {
+                    Ok(identity) => (enabled, !enabled || identity, None),
+                    Err(failure) => (false, true, Some(failure)),
+                };
+                tools.insert(inst.id(), ResolvedTool { def, cannot_run, identity_failed, runs, noop });
             }
             ControlFlow::<()>::Continue(())
         });
@@ -131,6 +139,10 @@ impl<'r> Resolved<'r> {
 
     pub(crate) fn cannot_run(&self, inst: &Instance) -> Option<Skip> {
         self.tool(inst.id()).cannot_run
+    }
+
+    pub(crate) fn identity_failed(&self, inst: &Instance) -> Option<&HookFailure> {
+        self.tool(inst.id()).identity_failed.as_ref()
     }
 
     pub(crate) fn noop(&self, inst: &Instance) -> bool {

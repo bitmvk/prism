@@ -20,7 +20,7 @@ fn setup(name: &str) -> (Engine, Photo, prism_core::edit::InstanceId) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/subject-vignette");
     let mut def = ToolDef::from_dir(&dir).unwrap();
     prism_tools::attach_hooks(&mut def).unwrap();
-    assert!(def.callbacks.bake.is_some() && def.callbacks.bake_size.is_some());
+    assert!(def.callbacks.defines(prism_core::tool::Hook::Bake) && def.callbacks.defines(prism_core::tool::Hook::BakeSize));
     let mut reg = registry();
     reg.add_tool(def).unwrap();
     let eng = Engine::new(gpu(), reg);

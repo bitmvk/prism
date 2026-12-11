@@ -143,8 +143,9 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
     let drawn = s.drawn_instance(id)?;
     let uncropped = BuiltinGeometry::of(def)?.uncropped(&drawn.params)?;
-    let frame = def.callbacks.bounds.as_ref()?(&uncropped, &ctx, ctx.frame);
-    let rect = def.callbacks.handles.as_ref()?(&drawn.params, &ctx)
+    let frame = s.hook_value(def, def.callbacks.bounds(&uncropped, &ctx, ctx.frame))?;
+    let rect = s
+        .hook_value(def, def.callbacks.handles(&drawn.params, &ctx))?
         .into_iter()
         .find_map(|h| match h.shape {
             HandleShape::Rect(r) => Some(r),

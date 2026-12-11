@@ -158,7 +158,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     def.id = prism_core::ToolId::new("test.raw.highlight_clip");
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
-    def.callbacks.on_change = Some(Arc::new(move |params, ctx, _path| {
+    def.callbacks.set_on_change(Arc::new(move |params, ctx, _path| {
         *seen_cb.lock().unwrap() = Some(ctx.clone());
         Ok(params.clone())
     }));
@@ -379,7 +379,7 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     let map = eng.output_map(&plain, &rotated).unwrap().unwrap();
     assert!(!map.is_identity());
     assert!((map.to_aspect() - H as f32 / W as f32).abs() < 1e-5);
-    let from = map.to_from([0.25, 0.1]);
+    let from = map.to_from([0.25, 0.1]).unwrap();
     assert!(close(from, [0.1, 0.75]), "{from:?}");
 
     let mut cropped = plain.clone();
@@ -387,11 +387,11 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
     set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
     let map = eng.output_map(&plain, &cropped).unwrap().unwrap();
-    assert!(close(map.to_from([0.0, 0.0]), [0.25, 0.125 / 0.75]));
-    assert!(close(map.to_from([1.0, 1.0]), [0.75, 0.625 / 0.75]));
+    assert!(close(map.to_from([0.0, 0.0]).unwrap(), [0.25, 0.125 / 0.75]));
+    assert!(close(map.to_from([1.0, 1.0]).unwrap(), [0.75, 0.625 / 0.75]));
     let map = eng.output_map(&cropped, &plain).unwrap().unwrap();
-    assert!(close(map.to_from([0.25, 0.125 / 0.75]), [0.0, 0.0]));
-    assert!(close(map.to_from([0.0, 0.0]), [-0.5, -0.25]));
+    assert!(close(map.to_from([0.25, 0.125 / 0.75]).unwrap(), [0.0, 0.0]));
+    assert!(close(map.to_from([0.0, 0.0]).unwrap(), [-0.5, -0.25]));
 
     let other = pattern_record(&eng, "output-map-other");
     assert!(eng.output_map(&plain, &other).unwrap().is_none());
@@ -448,7 +448,7 @@ fn handles_map_through_geometry_above_and_back() {
         .clone();
     let ctx = eng.tool_ctx(&rec, geom_id).unwrap();
     let geom = rec.find_mut(geom_id).unwrap();
-    (def.callbacks.drag.as_ref().unwrap())(&mut geom.params, &ctx, "br", Pt::new(0.5, 0.5));
+    value(def.callbacks.drag(&mut geom.params, &ctx, "br", Pt::new(0.5, 0.5)));
     assert_eq!(
         eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(24, 16)
@@ -490,8 +490,9 @@ fn bake_tool() -> ToolDef {
                 .into(),
             reads_image: false,
         },
-        callbacks: Callbacks {
-            bake: Some(Arc::new(|cx: BakeCtx| {
+        callbacks: {
+            let mut callbacks = Callbacks::default();
+            callbacks.set_bake(Arc::new(|cx: BakeCtx| {
                 Box::pin(async move {
                     let data = cx
                         .input
@@ -510,8 +511,8 @@ fn bake_tool() -> ToolDef {
                         },
                     )])
                 })
-            })),
-            ..Default::default()
+            }));
+            callbacks
         },
     }
 }
@@ -569,10 +570,10 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
 fn bake_size_renders_the_input_at_the_asked_size() {
     let seen = Arc::new(std::sync::Mutex::new(None));
     let mut def = bake_tool();
-    def.callbacks.bake_size = Some(Arc::new(|_: &prism_core::Params, _: &Ctx| W / 2));
-    let inner = def.callbacks.bake.clone().unwrap();
+    def.callbacks.set_bake_size(Arc::new(|_: &prism_core::Params, _: &Ctx| Ok(W / 2)));
+    let inner = def.callbacks.bake().unwrap().clone();
     let log = seen.clone();
-    def.callbacks.bake = Some(Arc::new(move |cx: BakeCtx| {
+    def.callbacks.set_bake(Arc::new(move |cx: BakeCtx| {
         *log.lock().unwrap() = Some(cx.input.size);
         inner(cx)
     }));
@@ -662,7 +663,7 @@ fn migrate_upgrades_old_params() {
         gesture: true,
     });
     def.params = specs.into();
-    def.callbacks.migrate = Some(Arc::new(|from, mut p| {
+    def.callbacks.set_migrate(Arc::new(|from, mut p| {
         if from < 2
             && let Some(v) = p.remove(&prism_core::ParamPath::key("amount"))
         {
@@ -740,8 +741,8 @@ writes = { name = "out", format = "rgba32f" }
     let id = reg.load_dir(&dir).unwrap();
     let mut def = reg.tool(&id).unwrap().clone();
     def.id = ToolId::new("user.probe_data_cb");
-    def.callbacks.frame_probe = Some(FrameProbe {
-        needed: Arc::new(|_, _| true),
+    def.callbacks.set_frame_probe(FrameProbe {
+        needed: None,
         compute: Arc::new(|_, _| {
             let mut data = vec![0.0; 5000];
             data[4999] = 1.5;
@@ -1290,7 +1291,7 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     installed.add_tool(v2).unwrap();
     let eng = eng.with_registry(installed);
     let opened = eng.admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
-    assert!(eng.skipped(&opened).is_empty(), "{:?}", prism_luau::take_errors());
+    assert!(eng.skipped(&opened).is_empty());
     let migrated = opened.find(saved_id).unwrap();
     assert_eq!(migrated.tool_version, 2);
     assert_eq!(migrated.params.at_as::<f32>(param_path!("temperature")), Some(3000.0), "the migrate ran");

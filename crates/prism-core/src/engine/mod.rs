@@ -25,7 +25,7 @@ use crate::exec::{
     CoreRes, EngineConstants, Exec, Switches, ShaderUnitKey, FrameExtent, FramePixels, Region, Stop,
     Pass, reaches_into, source_frame,
 };
-use crate::geom::{Pt, Rect, Size, solve_inverse};
+use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{
     BufferRange, GpuContext, GpuCounts, GpuSuspect, Img, InFlight, LutVolume, PipelineCache, Recording, Res,
     storage, uniform,
@@ -35,9 +35,10 @@ use crate::params::{BlobRef, ParamValue, Params};
 use crate::raw::Original;
 use crate::registry::{BITMAP_MASK, Registry};
 use crate::tool::{
-    Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, InputKind,
+    Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, Hook, HookOutcome, InputKind,
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
+use crate::exec::tool_failed;
 use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
 use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeStatKey};
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
@@ -165,8 +166,7 @@ pub struct OutputMap {
 }
 
 struct MapStep {
-    inverse: crate::tool::MapFn,
-    forward: Option<crate::tool::MapFn>,
+    def: Arc<ToolDef>,
     params: Params,
     ctx: Ctx,
 }
@@ -180,18 +180,15 @@ impl OutputMap {
         self.to_frame[0] / self.to_frame[1]
     }
 
-    pub fn to_from(&self, uv: [f32; 2]) -> [f32; 2] {
+    pub fn to_from(&self, uv: [f32; 2]) -> std::result::Result<[f32; 2], crate::tool::HookFailure> {
         let mut p = Pt::new(uv[0] * self.to_frame[0], uv[1] * self.to_frame[1]);
         for s in self.undo.iter().rev() {
-            p = (s.inverse)(&s.params, &s.ctx, p);
+            p = s.def.map_to_input(&s.params, &s.ctx, p)?;
         }
         for s in &self.redo {
-            p = match &s.forward {
-                Some(f) => f(&s.params, &s.ctx, p),
-                None => solve_inverse(&|q| (s.inverse)(&s.params, &s.ctx, q), p),
-            };
+            p = s.def.map_to_output(&s.params, &s.ctx, p)?;
         }
-        [p.x / self.from_frame[0], p.y / self.from_frame[1]]
+        Ok([p.x / self.from_frame[0], p.y / self.from_frame[1]])
     }
 }
 
@@ -362,6 +359,17 @@ mod tests {
     use crate::tool::{Callbacks, FilterGraph, Icon, Pass, Placement, TexDecl, TexFormat};
 
     fn probe_tool() -> ToolDef {
+        let mut callbacks = Callbacks::default();
+        callbacks.set_frame_probe(FrameProbe {
+            needed: Some(Arc::new(|_, _| Ok(false))),
+            compute: Arc::new(|_, pctx| {
+                let v = pctx.ctx.tool_data::<f32>().copied().unwrap_or(0.0);
+                Ok(ProbeValue {
+                    stat: [v, 0.0, 0.0, 0.0],
+                    data: vec![],
+                })
+            }),
+        });
         ToolDef {
             id: ToolId::new("test.tool_data_probe"),
             version: 1,
@@ -399,19 +407,7 @@ mod tests {
                 pixel_wgsl: None,
                 pixel_when_default: vec![],
             }),
-            callbacks: Callbacks {
-                frame_probe: Some(FrameProbe {
-                    needed: Arc::new(|_, _| false),
-                    compute: Arc::new(|_, pctx| {
-                        let v = pctx.ctx.tool_data::<f32>().copied().unwrap_or(0.0);
-                        Ok(ProbeValue {
-                            stat: [v, 0.0, 0.0, 0.0],
-                            data: vec![],
-                        })
-                    }),
-                }),
-                ..Default::default()
-            },
+            callbacks,
         }
     }
 

@@ -12,7 +12,7 @@ use prism_core::params::{
     Curve, ParamKind, ParamPath, ParamSpec, ParamValue, Params, PathSeg, ParamUnit, WheelVal,
 };
 use prism_core::tool::{
-    Category, Ctx, Icon, InputKind, MapFn, ToolDef, ToolId, ToolKind, ToolOutput,
+    Category, Ctx, Icon, InputKind, Hook, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use prism_core::{Engine, GpuContext, Instance, Registry};
 #[cfg(test)]
@@ -275,6 +275,7 @@ mod exif;
 mod jpeg;
 mod eyedropper;
 mod history;
+mod hook_failures;
 mod jobs;
 mod library;
 mod library_batch;

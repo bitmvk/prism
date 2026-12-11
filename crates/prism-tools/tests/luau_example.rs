@@ -43,7 +43,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
 
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let mut p = def.default_params();
-    let handles = (cb.handles.as_ref().unwrap())(&p, &ctx);
+    let handles = cb.handles(&p, &ctx).defined().unwrap().unwrap();
     let c = Pt::new(0.5, 1.0 / 3.0);
     assert_eq!(handles.len(), 2);
     assert_eq!((handles[0].id.as_str(), handles[0].at), ("center", c));
@@ -51,7 +51,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
     assert!(matches!(handles[0].shape, HandleShape::Ellipse { rx, .. } if (rx - r).abs() < 1e-6));
     assert_eq!(handles[1].shape, HandleShape::Line(c));
 
-    let drag = cb.drag.as_ref().unwrap();
+    let drag = |p: &mut prism_core::params::Params, c: &Ctx, id: &str, at: Pt| cb.drag(p, c, id, at).defined().unwrap().unwrap();
     drag(&mut p, &ctx, "center", Pt::new(0.25, 0.5));
     let center = p.at_as::<Pt>(param_path!("center")).unwrap();
     assert!(center.dist(Pt::new(0.25, 0.75)) < 1e-6, "{center:?}");
@@ -61,8 +61,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
     assert_eq!(p.at_as::<f32>(param_path!("radius")), Some(1.0), "clamped to its max");
 
     let v1 = prism_core::params::Params::default().with("strength", 0.4f32);
-    let v2 = (cb.migrate.as_ref().unwrap())(1, v1).unwrap();
+    let v2 = cb.migrate(1, v1).defined().unwrap().unwrap();
     assert_eq!(v2.at_as::<f32>(param_path!("amount")), Some(40.0));
     assert!(v2.at(param_path!("strength")).is_none());
-    assert!(prism_luau::take_errors().is_empty());
 }

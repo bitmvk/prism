@@ -470,10 +470,12 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
     };
-    let (Some(pick), Some(ctx), Some(inst)) = (&def.callbacks.pick, s.instance_ctx(id), s.find_instance(id)) else {
+    let (Some(ctx), Some(inst)) = (s.instance_ctx(id), s.find_instance(id)) else {
         return;
     };
-    let picked = pick(&inst.params, &ctx, xyz.map(|v| v as f32), raw);
+    let Some(picked) = s.hook_value(&def, def.callbacks.pick(&inst.params, &ctx, xyz.map(|v| v as f32), raw)) else {
+        return;
+    };
     if let Some(msg) = picked.message {
         s.show_toast(msg, ToastKind::Info);
     }
@@ -578,7 +580,7 @@ impl Ctl<'_> {
         let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
         let key = path.to_string();
         let label = format!("Pick {label} from the photo");
-        if def.callbacks.pick.is_some() && def.pick.as_ref() == Some(path) {
+        if def.callbacks.defines(prism_core::tool::Hook::Pick) && def.pick.as_ref() == Some(path) {
             return Some(button(s, self.id, "#pick", &label, Pick::Hook, size));
         }
         samples(kind).then(|| button(s, self.id, &key, &label, Pick::Param(path.clone()), size))

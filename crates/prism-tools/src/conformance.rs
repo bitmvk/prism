@@ -1,11 +1,10 @@
 use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{Curve, ParamPath, ParamValue, Params, Stroke, StrokePoint, WheelVal};
-use prism_core::tool::{CpuImage, Ctx, FrameProbe, OnChangeFn, Phase, ProbeCtx, ProbeValue, StrokeEvent, ToolDef};
+use prism_core::tool::{CpuImage, Ctx, FrameProbe, HookOutcome, HookResult, Phase, ProbeCtx, ProbeValue, StrokeEvent, ToolDef};
 use std::collections::BTreeMap;
 
 fn tool(id: &str) -> ToolDef {
-    prism_luau::take_errors();
     let def = crate::tools().into_iter().find(|t| t.id.0 == id);
     def.unwrap_or_else(|| panic!("{id} is a built-in"))
 }
@@ -22,22 +21,28 @@ fn saved_option<T: Copy>(all: &[T], key: impl Fn(T) -> &'static str, index: usiz
     }
 }
 
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn assert_no_luau_hook_failed() {
-    let errors = prism_luau::take_errors();
-    assert!(errors.is_empty(), "a failing Luau hook falls back to nothing silently: {errors:?}");
+#[track_caller]
+fn ok<T: std::fmt::Debug>(outcome: HookOutcome<T>) -> T {
+    match outcome {
+        HookOutcome::Value(v) => v,
+        other => panic!("the Luau hook gave no value: {other:?}"),
+    }
 }
 
 fn probed_by_luau(probe: &FrameProbe, p: &Params, pc: &ProbeCtx) -> ProbeValue {
-    (probe.compute)(p, pc).unwrap_or_else(|e| panic!("the Luau probe failed instead of computing a value: {e}"))
+    probe.compute(p, pc).unwrap_or_else(|e| panic!("the Luau probe failed instead of computing a value: {e}"))
 }
 
-fn run_on_change(hook: &OnChangeFn, p: &mut Params, c: &Ctx, path: &ParamPath) {
+fn run_on_change(hook: &dyn Fn(&Params, &Ctx, &ParamPath) -> HookResult<Params>, p: &mut Params, c: &Ctx, path: &ParamPath) {
     *p = hook(p, c, path).expect("the on_change hook succeeds");
+}
+
+fn luau_on_change(def: &ToolDef) -> impl Fn(&Params, &Ctx, &ParamPath) -> HookResult<Params> + '_ {
+    |p, c, path| match def.callbacks.on_change(p, c, path) {
+        HookOutcome::Value(v) => Ok(v),
+        HookOutcome::Failed(f) => Err(f.reason),
+        HookOutcome::NotDefined => panic!("{} has no on_change", def.name),
+    }
 }
 
 fn bit_identical<T: std::fmt::Debug>(a: &T, b: &T) -> bool {
@@ -108,9 +113,8 @@ fn presence_params(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32) -> Pa
 
 #[test]
 fn presence_halo() {
-    let _turn = serial();
     let def = tool("builtin.presence");
-    let halo = def.callbacks.halo.clone().expect("Luau halo");
+    let halo = |p: &Params, c: &Ctx| ok(def.callbacks.halo(p, c));
     let mut rng = Rng(1);
     let mut scales = RENDER_SCALES.to_vec();
     scales.extend((1..=3000).map(|i| i as f32 * 0.00123));
@@ -125,7 +129,6 @@ fn presence_halo() {
             assert_eq!(halo(&p, &c), rust::presence_halo(&p, &c), "scale {scale}, stages {stages:03b}");
         }
     }
-    assert_no_luau_hook_failed();
 }
 
 fn probe_image(rng: &mut Rng, w: u32, h: u32, specials_per_8: usize, levels: usize) -> CpuImage {
@@ -154,14 +157,13 @@ fn probe_image(rng: &mut Rng, w: u32, h: u32, specials_per_8: usize, levels: usi
 
 #[test]
 fn presence_probe() {
-    let _turn = serial();
     let def = tool("builtin.presence");
-    let probe = def.callbacks.frame_probe.clone().expect("Luau probe");
+    let probe = def.callbacks.frame_probe().expect("Luau probe").clone();
     let mut rng = Rng(2);
     let c = ctx(0.03);
     for dehaze in [0.0, 30.0, -30.0] {
         let p = presence_params(&def, dehaze, 0.0, 0.0);
-        assert_eq!((probe.needed)(&p, &c), dehaze != 0.0);
+        assert_eq!(ok(probe.needed(&p, &c)), dehaze != 0.0);
     }
     let p = presence_params(&def, 30.0, 0.0, 0.0);
     let mut sizes = vec![(0, 0), (1, 1), (1, 7), (7, 1), (2, 2), (16, 16), (128, 85), (85, 128), (128, 128)];
@@ -184,14 +186,12 @@ fn presence_probe() {
             lua.stat
         );
     }
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn feather_halo() {
-    let _turn = serial();
     let def = tool("builtin.mask.feather");
-    let halo = def.callbacks.halo.clone().expect("Luau halo");
+    let halo = |p: &Params, c: &Ctx| ok(def.callbacks.halo(p, c));
     let mut rng = Rng(3);
     for i in 0..20_000 {
         let scale = if i < 2000 { RENDER_SCALES[i % RENDER_SCALES.len()] } else { rng.uniform(0.0, 4.0) };
@@ -200,7 +200,6 @@ fn feather_halo() {
         let c = ctx(scale);
         assert_eq!(halo(&p, &c), rust::feather_halo(&p, &c), "radius {radius}, scale {scale}");
     }
-    assert_no_luau_hook_failed();
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -216,7 +215,8 @@ fn handles_and_drags(
     exact: &dyn Fn(&Params) -> bool,
 ) -> usize {
     let def = tool(id);
-    let (lh, ld) = (def.callbacks.handles.clone().unwrap(), def.callbacks.drag.clone().unwrap());
+    let lh = |p: &Params, c: &Ctx| ok(def.callbacks.handles(p, c));
+    let ld = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(def.callbacks.drag(p, c, id, at));
     let c = ctx(0.25);
     let mut inexact = 0;
     for _ in 0..n {
@@ -235,7 +235,6 @@ fn handles_and_drags(
             }
         }
     }
-    assert_no_luau_hook_failed();
     inexact
 }
 
@@ -269,7 +268,6 @@ fn close_relative(a: &dyn std::fmt::Debug, b: &dyn std::fmt::Debug, rel_tol: f64
 
 #[test]
 fn linear_handles_and_drag() {
-    let _turn = serial();
     let mut rng = Rng(4);
     let inexact = handles_and_drags(
         "builtin.mask.linear",
@@ -295,7 +293,6 @@ fn linear_handles_and_drag() {
 
 #[test]
 fn radial_handles_and_drag_exact_where_rust_sinf_cosf_round_correctly() {
-    let _turn = serial();
     let mut rng = Rng(5);
     let inexact = handles_and_drags(
         "builtin.mask.radial",
@@ -331,9 +328,8 @@ fn radial_handles_and_drag_exact_where_rust_sinf_cosf_round_correctly() {
 
 #[test]
 fn brush_strokes() {
-    let _turn = serial();
     let def = tool("builtin.mask.brush");
-    let stroke = def.callbacks.stroke.clone().expect("Luau stroke");
+    let stroke = |p: &mut Params, c: &Ctx, ev: StrokeEvent| ok(def.callbacks.stroke(p, c, ev));
     let mut rng = Rng(6);
     let c = ctx(0.25);
     for _ in 0..200 {
@@ -365,12 +361,13 @@ fn brush_strokes() {
             assert!(bit_identical(&p, &q), "{ev:?}: {p:?} vs {q:?}");
         }
     }
-    assert_no_luau_hook_failed();
 }
 
 fn migrate_both(def: &ToolDef, rust: &dyn Fn(u32, Params) -> Params, from: u32, old: &Params) {
-    let lua = (def.callbacks.migrate.as_ref().expect("Luau migrate"))(from, old.clone())
-        .unwrap_or_else(|e| panic!("v{from} {old:?}: {e}"));
+    let lua = match def.callbacks.migrate(from, old.clone()) {
+        HookOutcome::Value(v) => v,
+        other => panic!("v{from} {old:?}: {other:?}"),
+    };
     let want = with_missing_params_at_default(def, rust(from, old.clone()));
     assert!(bit_identical(&lua, &want), "v{from} {old:?}:\n{lua:?}\nvs\n{want:?}");
 }
@@ -394,7 +391,6 @@ fn strokes(rng: &mut Rng) -> Vec<Stroke> {
 
 #[test]
 fn brush_migrate() {
-    let _turn = serial();
     let def = tool("builtin.mask.brush");
     let mut rng = Rng(7);
     for i in 0..2000 {
@@ -412,7 +408,6 @@ fn brush_migrate() {
         v2.set("feather", rng.uniform(0.0, 100.0));
         migrate_both(&def, &rust::migrate_brush, 2, &v2);
     }
-    assert_no_luau_hook_failed();
 }
 
 fn curve(rng: &mut Rng) -> Curve {
@@ -423,7 +418,6 @@ fn curve(rng: &mut Rng) -> Curve {
 
 #[test]
 fn tone_curve_migrate() {
-    let _turn = serial();
     let def = tool("builtin.tone_curve");
     let mut rng = Rng(8);
     let v2_only = ["luminance", "lum_sat", "hue_hue", "hue_sat", "hue_lum"];
@@ -444,12 +438,10 @@ fn tone_curve_migrate() {
         let v2 = def.default_params().with("hue_sat", curve(&mut rng));
         migrate_both(&def, &rust::migrate_tone_curve, 2, &v2);
     }
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn color_grading_migrate() {
-    let _turn = serial();
     let def = tool("builtin.color_grading");
     let mut rng = Rng(9);
     let hue_edges = [0.0, -0.0, 360.0, 359.99, -30.0, 400.0, 720.0, 28.966, 264.06, 180.0, 120.0, 240.0];
@@ -472,15 +464,13 @@ fn color_grading_migrate() {
         p.set("global", WheelVal::default());
         migrate_both(&def, &rust::migrate_color_grading, 3, &p);
     }
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn white_balance_on_change() {
-    let _turn = serial();
     use prism_core::color::Cct;
     let def = tool("builtin.white_balance");
-    let lua = def.callbacks.on_change.clone().expect("Luau on_change");
+    let lua = luau_on_change(&def);
     let rust = rust::white_balance_on_change(&def);
     let mut rng = Rng(10);
     let paths = ["mode", "temperature", "tint", "nothing"].map(|dotted| prism_core::ParamPath::parse(dotted).unwrap());
@@ -500,15 +490,13 @@ fn white_balance_on_change() {
         let path = &paths[rng.below(paths.len())];
         let (mut a, mut b) = (p.clone(), p.clone());
         run_on_change(&lua, &mut a, &c, path);
-        run_on_change(&rust, &mut b, &c, path);
+        run_on_change(&*rust, &mut b, &c, path);
         assert!(bit_identical(&a, &b), "{path} on {p:?} with {:?}: {a:?} vs {b:?}", c.as_shot);
     }
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn white_balance_migrate() {
-    let _turn = serial();
     let def = tool("builtin.white_balance");
     let rust_migrate = rust::white_balance_migrate(&def);
     let rust = |from, p| rust_migrate(from, p).unwrap();
@@ -529,15 +517,13 @@ fn white_balance_migrate() {
             .with("tint", rng.uniform(-150.0, 150.0));
         migrate_both(&def, &rust, 2, &v2);
     }
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32() {
-    let _turn = serial();
     use prism_core::color::{Cct, Primaries, WorkingSpace, rgb_matrix};
     let def = tool("builtin.white_balance");
-    let pick = def.callbacks.pick.clone().expect("Luau pick");
+    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| ok(def.callbacks.pick(p, c, xyz, raw));
     assert_eq!(def.pick, Some(param_path!("temperature").clone()));
     let working = WorkingSpace::default();
     let to_xyz = working.to_xyz_d65();
@@ -594,7 +580,6 @@ fn white_balance_pick_within_a_thousandth_mired_and_tint_since_lua_takes_xyz_f32
     }
     println!("white balance pick: {picked} picked, {refused} refused, {edge} on an edge; worst {worst:?}");
     assert!(picked > 5000 && refused > 1000, "{picked} {refused}");
-    assert_no_luau_hook_failed();
 }
 
 const GEOMETRY_INPUT_FRAMES_PT: [[f32; 2]; 4] = [[1.0, 2.0 / 3.0], [2.0 / 3.0, 1.0], [1.0, 1.0], [1.0, 0.5625]];
@@ -697,10 +682,11 @@ fn geometry_transcendentals_correctly_rounded(p: &Params) -> bool {
 
 #[test]
 fn geometry_maps() {
-    let _turn = serial();
     let def = tool("builtin.geometry");
     let cb = &def.callbacks;
-    let (inverse, forward, bounds) = (cb.inverse.clone().unwrap(), cb.forward.clone().unwrap(), cb.bounds.clone().unwrap());
+    let inverse = |p: &Params, c: &Ctx, at: Pt| ok(cb.inverse(p, c, at));
+    let forward = |p: &Params, c: &Ctx, at: Pt| ok(cb.forward(p, c, at));
+    let bounds = |p: &Params, c: &Ctx, frame: Rect| ok(cb.bounds(p, c, frame));
     let rust_bounds = |p: &Params, frame: Rect| {
         let g = crate::GeomParams::from_params(p);
         crate::effective_crop(&g, g.pre_crop_frame([frame.width(), frame.height()]))
@@ -727,14 +713,13 @@ fn geometry_maps() {
     }
     println!("geometry maps: {inexact} of 4000 params compared loosely");
     assert!(inexact < 4000 / 4, "{inexact}");
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn geometry_handles_and_drag() {
-    let _turn = serial();
     let def = tool("builtin.geometry");
-    let (handles, drag) = (def.callbacks.handles.clone().unwrap(), def.callbacks.drag.clone().unwrap());
+    let handles = |p: &Params, c: &Ctx| ok(def.callbacks.handles(p, c));
+    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(def.callbacks.drag(p, c, id, at));
     let mut rng = Rng(21);
     for i in 0..3000 {
         let frame = GEOMETRY_INPUT_FRAMES_PT[i % GEOMETRY_INPUT_FRAMES_PT.len()];
@@ -753,7 +738,6 @@ fn geometry_handles_and_drag() {
             }
         }
     }
-    assert_no_luau_hook_failed();
 }
 
 fn guided_upright_squared_residuals(p: &Params, c: &Ctx) -> f64 {
@@ -767,9 +751,8 @@ fn guided_upright_squared_residuals(p: &Params, c: &Ctx) -> f64 {
 
 #[test]
 fn geometry_on_change() {
-    let _turn = serial();
     let def = tool("builtin.geometry");
-    let lua = def.callbacks.on_change.clone().unwrap();
+    let lua = luau_on_change(&def);
     let paths = [
         "crop", "geometry", "crop.straighten", "geometry.rotate", "crop.rotate90", "crop.flip_h", "crop.flip_v",
         "crop.rect", "crop.aspect", "geometry.guides", "geometry.distortion", "geometry.constrain", "geometry.scale",
@@ -803,21 +786,18 @@ fn geometry_on_change() {
         };
         assert!(
             ok,
-            "{path} on {p:?} with {:?} {:?}, guide costs {} vs {}, errors {:?}:\n{a:?}\nvs\n{b:?}",
+            "{path} on {p:?} with {:?} {:?}, guide costs {} vs {}:\n{a:?}\nvs\n{b:?}",
             c.lens,
             c.lens_warp.is_some(),
             guided_upright_squared_residuals(&a, &c),
             guided_upright_squared_residuals(&b, &c),
-            prism_luau::take_errors()
         );
     }
     println!("geometry on_change: {inexact} of {n} compared closely, {loose} solves of them by 1e-2 or their cost");
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn geometry_migrate() {
-    let _turn = serial();
     let def = tool("builtin.geometry");
     let mut rng = Rng(23);
     let group = |fields: Vec<(&str, ParamValue)>| {
@@ -881,7 +861,6 @@ fn geometry_migrate() {
             migrate_both(&def, &rust::migrate_geometry, from, &p);
         }
     }
-    assert_no_luau_hook_failed();
 }
 
 fn vignetted(rng: &mut Rng, w: u32, h: u32, k: [f32; 3]) -> CpuImage {
@@ -925,10 +904,9 @@ fn gain_map(rng: &mut Rng) -> prism_core::io::GainMap {
 
 #[test]
 fn vignette_probe() {
-    let _turn = serial();
     use crate::vignette_correction as vc;
     let def = tool("builtin.raw.vignette");
-    let probe = def.callbacks.frame_probe.clone().expect("Luau probe");
+    let probe = def.callbacks.frame_probe().expect("Luau probe").clone();
     let rust_probe = vc::frame_probe();
     let mut rng = Rng(24);
     let profiled = prism_core::io::LensInfo {
@@ -959,12 +937,12 @@ fn vignette_probe() {
             .with("vignetting", !rng.chance(5))
             .with("distortion", rng.chance(2))
             .with("chromatic_aberration", rng.chance(2));
-        let needed = (probe.needed)(&p, &c);
-        assert_eq!(needed, (rust_probe.needed)(&p, &c), "{p:?} {i}");
+        let needed = ok(probe.needed(&p, &c));
+        assert_eq!(needed, ok(rust_probe.needed(&p, &c)), "{p:?} {i}");
         let (w, h) = [(128, 85), (85, 128), (16, 16), (15, 40), (128, 128), (60, 17)][rng.below(6)];
         let k = [[0.0; 3], [-0.3, 0.05, 0.0], [-0.6, 0.2, -0.05], [0.1, 0.0, 0.0]][rng.below(4)];
         let pc = ProbeCtx { input: vignetted(&mut rng, w, h, k), working: Default::default(), ctx: c.clone() };
-        let (lua, want) = (probed_by_luau(&probe, &p, &pc), (rust_probe.compute)(&p, &pc).unwrap());
+        let (lua, want) = (probed_by_luau(&probe, &p, &pc), rust_probe.compute(&p, &pc).unwrap());
         let estimated = needed && want.data.is_empty();
         estimates += usize::from(estimated);
         if estimated && !bit_identical(&lua, &want) {
@@ -976,15 +954,14 @@ fn vignette_probe() {
         }
     }
     println!("vignette probe: {inexact} of {estimates} estimates compared loosely");
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn vignette_switches_and_migrate() {
-    let _turn = serial();
     use crate::vignette_correction as vc;
     let def = tool("builtin.raw.vignette");
-    let (lens_warp, identity) = (def.callbacks.lens_warp.clone().unwrap(), def.callbacks.identity.clone().unwrap());
+    let lens_warp = |p: &Params| ok(def.callbacks.lens_warp(p));
+    let identity = |p: &Params| ok(def.callbacks.identity(p));
     for bits in 0..27u32 {
         let mut p = Params::default();
         for (i, key) in ["vignetting", "distortion", "chromatic_aberration"].into_iter().enumerate() {
@@ -999,15 +976,13 @@ fn vignette_switches_and_migrate() {
         migrate_both(&def, &vc::migrate, 1, &p);
         migrate_both(&def, &vc::migrate, 2, &with_missing_params_at_default(&def, p));
     }
-    assert_no_luau_hook_failed();
 }
 
 #[test]
 fn vignette_status() {
-    let _turn = serial();
     use crate::vignette_correction::{Source, source};
     let def = tool("builtin.raw.vignette");
-    let status = def.callbacks.status.clone().expect("Luau status");
+    let status = |p: &Params, c: &Ctx, probe: Option<&ProbeValue>| ok(def.callbacks.status(p, c, probe));
     let mut rng = Rng(25);
     let profiled = prism_core::io::LensInfo {
         camera_make: "Sony".into(),
@@ -1052,7 +1027,6 @@ fn vignette_status() {
         seen.insert(want.map(|w| w.split(':').next().unwrap().to_string()));
     }
     assert_eq!(seen.len(), 5, "every source shows up: {seen:?}");
-    assert_no_luau_hook_failed();
 }
 
 struct FakeModel {
@@ -1108,12 +1082,13 @@ impl crate::ai_mask::MaskRunner for FakeModel {
 
 #[test]
 fn ai_mask_hooks() {
-    let _turn = serial();
     use crate::ai_mask::{MaskModels, Refine};
     let def = tool("builtin.mask.subject");
     let cb = &def.callbacks;
-    let (halo, identity, bake_size, bake) =
-        (cb.halo.clone().unwrap(), cb.identity.clone().unwrap(), cb.bake_size.clone().unwrap(), cb.bake.clone().unwrap());
+    let halo = |p: &Params, c: &Ctx| ok(cb.halo(p, c));
+    let identity = |p: &Params| ok(cb.identity(p));
+    let bake_size = |p: &Params, c: &Ctx| ok(cb.bake_size(p, c));
+    let bake = cb.bake().unwrap().clone();
     let mut rng = Rng(25);
     for i in 0..20_000 {
         let scale = if i < 2000 { RENDER_SCALES[i % RENDER_SCALES.len()] } else { rng.uniform(0.0, 4.0) };
@@ -1165,7 +1140,6 @@ fn ai_mask_hooks() {
     }
     let p = def.default_params().with("model", ParamValue::Text("subject".into()));
     assert_eq!(bake_size(&p, &ctx(1.0)), crate::ai_mask::bake_size(&p, &ctx(1.0)));
-    prism_luau::take_errors();
 }
 
 fn per_call(n: u32, mut f: impl FnMut()) -> std::time::Duration {
@@ -1184,25 +1158,24 @@ fn per_call(n: u32, mut f: impl FnMut()) -> std::time::Duration {
 #[test]
 #[ignore = "prints timings: cargo test --release -p prism-tools --lib timings -- --ignored --nocapture"]
 fn timings() {
-    let _turn = serial();
     let c = ctx(0.25);
     let show = |what: &str, rust: std::time::Duration, lua: std::time::Duration| {
         println!("{what:<34} rust {rust:>10.2?}  luau {lua:>10.2?}");
     };
 
     let wb = tool("builtin.white_balance");
-    let (lua, rust) = (wb.callbacks.on_change.clone().unwrap(), rust::white_balance_on_change(&wb));
+    let (lua, rust) = (luau_on_change(&wb), rust::white_balance_on_change(&wb));
     let mut shot = c.clone();
     shot.as_shot = Some(prism_core::color::Cct { kelvin: 5200.0, tint: 8.0 });
     let path = param_path!("temperature").clone();
     let p = wb.default_params().with("mode", ParamValue::Enum(crate::reference::WhiteBalanceMode::Custom.key().into())).with("temperature", 4800.0f32);
     let mut q = p.clone();
-    let t_rust = per_call(20_000, || run_on_change(&rust, &mut q, &shot, &path));
+    let t_rust = per_call(20_000, || run_on_change(&*rust, &mut q, &shot, &path));
     let mut q = p.clone();
     let t_lua = per_call(20_000, || run_on_change(&lua, &mut q, &shot, &path));
     show("white balance on_change", t_rust, t_lua);
 
-    let pick = wb.callbacks.pick.clone().unwrap();
+    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| ok(wb.callbacks.pick(p, c, xyz, raw));
     let working = prism_core::color::WorkingSpace::default();
     let rgb = [0.4f32, 0.32, 0.25];
     let xyz = working.to_xyz_d65().apply(rgb.map(f64::from)).map(|v| v as f32);
@@ -1214,7 +1187,8 @@ fn timings() {
 
     let radial = tool("builtin.mask.radial");
     let p = radial.default_params().with("angle", 30.0f32);
-    let (lh, ld) = (radial.callbacks.handles.clone().unwrap(), radial.callbacks.drag.clone().unwrap());
+    let lh = |p: &Params, c: &Ctx| ok(radial.callbacks.handles(p, c));
+    let ld = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(radial.callbacks.drag(p, c, id, at));
     show(
         "radial handles",
         per_call(20_000, || drop(std::hint::black_box(rust::radial_handles(&p, &c)))),
@@ -1234,7 +1208,7 @@ fn timings() {
     show("radial drag", t_rust, t_lua);
 
     let brush = tool("builtin.mask.brush");
-    let stroke = brush.callbacks.stroke.clone().unwrap();
+    let stroke = |p: &mut Params, c: &Ctx, ev: StrokeEvent| ok(brush.callbacks.stroke(p, c, ev));
     for n in [100, 1000, 10_000] {
         let mut rng = Rng(12);
         let strokes = vec![Stroke {
@@ -1266,8 +1240,10 @@ fn timings() {
 
     let geometry = tool("builtin.geometry");
     let cb = &geometry.callbacks;
-    let (inverse, forward) = (cb.inverse.clone().unwrap(), cb.forward.clone().unwrap());
-    let (handles, drag) = (cb.handles.clone().unwrap(), cb.drag.clone().unwrap());
+    let inverse = |p: &Params, c: &Ctx, at: Pt| ok(cb.inverse(p, c, at));
+    let forward = |p: &Params, c: &Ctx, at: Pt| ok(cb.forward(p, c, at));
+    let handles = |p: &Params, c: &Ctx| ok(cb.handles(p, c));
+    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| ok(cb.drag(p, c, id, at));
     let mut p = geometry.default_params();
     for (key, v) in [("vertical", 20.0f32), ("horizontal", -10.0), ("rotate", 5.0), ("distortion", 15.0), ("scale", 130.0)] {
         set_field(&mut p, "geometry", key, v);
@@ -1297,7 +1273,7 @@ fn timings() {
         drag(&mut r, &c, "br", Pt::new(0.7 + (i % 100) as f32 * 0.001, 0.55));
     });
     show("geometry crop drag (handles + drag)", t_rust, t_lua);
-    let on_change = cb.on_change.clone().unwrap();
+    let on_change = luau_on_change(&geometry);
     let path = param_path!("geometry.vertical").clone();
     let (mut q, mut r) = (p.clone(), p.clone());
     show(
@@ -1322,7 +1298,7 @@ fn timings() {
     );
 
     let vignette = tool("builtin.raw.vignette");
-    let fp = vignette.callbacks.frame_probe.clone().unwrap();
+    let fp = vignette.callbacks.frame_probe().unwrap().clone();
     let rust_fp = crate::vignette_correction::frame_probe();
     let p = vignette.default_params();
     let pc = ProbeCtx {
@@ -1332,11 +1308,11 @@ fn timings() {
     };
     show(
         "vignette probe (estimate), 128×85",
-        per_call(20, || drop(std::hint::black_box((rust_fp.compute)(&p, &pc).unwrap()))),
-        per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc).unwrap()))),
+        per_call(20, || drop(std::hint::black_box(rust_fp.compute(&p, &pc).unwrap()))),
+        per_call(20, || drop(std::hint::black_box(fp.compute(&p, &pc).unwrap()))),
     );
 
-    let status = vignette.callbacks.status.clone().unwrap();
+    let status = |p: &Params, c: &Ctx, probe: Option<&ProbeValue>| ok(vignette.callbacks.status(p, c, probe));
     let mut shaded = ctx(0.03);
     let grid = prism_core::io::GainGrid::new([64, 48], [0.0, 0.0], [0.016, 0.021], vec![1.5; 64 * 48]).unwrap();
     shaded.shading = Some(std::sync::Arc::new(prism_core::io::GainMap::new([2, 2], vec![grid; 4]).unwrap()));
@@ -1348,7 +1324,7 @@ fn timings() {
     );
 
     let presence = tool("builtin.presence");
-    let fp = presence.callbacks.frame_probe.clone().unwrap();
+    let fp = presence.callbacks.frame_probe().unwrap().clone();
     let p = presence_params(&presence, 30.0, 0.0, 0.0);
     for (w, h) in [(128, 85), (128, 128)] {
         let pc = ProbeCtx {
@@ -1359,12 +1335,12 @@ fn timings() {
         show(
             &format!("presence probe, {w}×{h}"),
             per_call(20, || { std::hint::black_box(rust::presence_airlight_probe(&pc)); }),
-            per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc).unwrap()))),
+            per_call(20, || drop(std::hint::black_box(fp.compute(&p, &pc).unwrap()))),
         );
     }
 
     let grading = tool("builtin.color_grading");
-    let migrate = grading.callbacks.migrate.clone().unwrap();
+    let migrate = |from: u32, p: Params| ok(grading.callbacks.migrate(from, p));
     let v1 = Params::default()
         .with("shadows", WheelVal { hue: 200.0, sat: 0.5, lum: 0.0 })
         .with("midtones", WheelVal { hue: 30.0, sat: 0.3, lum: 0.0 })
@@ -1374,7 +1350,6 @@ fn timings() {
         per_call(200, || drop(std::hint::black_box(rust::migrate_color_grading(1, v1.clone())))),
         per_call(200, || drop(std::hint::black_box(migrate(1, v1.clone())))),
     );
-    assert_no_luau_hook_failed();
 }
 
 #[test]

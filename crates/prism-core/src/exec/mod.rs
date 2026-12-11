@@ -38,9 +38,9 @@ use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res, Stitcher, rgba_f32};
 use crate::io::{SourceImage, SourcePixels};
 use crate::scale::ReadScale;
-use crate::params::{BlobRef, ParamPath, Params};
+use crate::params::{BlobRef, ParamPath};
 use crate::raw::Original;
-use crate::tool::{CpuImage, Ctx, MapFn, ProbeCtx, ProbeValue, TexRef, ToolDef, ToolId, ToolKind};
+use crate::tool::{CpuImage, HookFailure, HookOutcome, ProbeCtx, ProbeValue, TexRef, ToolDef, ToolId, ToolKind};
 use crate::util::{ContentHash, mix};
 use crate::internal::{
     Internal,
@@ -432,31 +432,22 @@ mod tests {
 
     #[test]
     fn geometry_bound_sampling_rejects_a_single_nan_sample() {
-        let ctx = Ctx::new(1.0, Size::new(100, 100), Rect::from_size(1.0, 1.0));
         let r = Region::new(0, 0, 100, 100);
         let fout = FrameExtent { pt: [1.0, 1.0] };
-        let nan_at_one_sample: MapFn = Arc::new(|_, _, p| {
-            if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 {
+        let nan_at_one_sample = |p: Pt| {
+            Ok(if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 {
                 Pt::new(f32::NAN, 0.0)
             } else {
                 p
-            }
-        });
+            })
+        };
         assert_eq!(
-            mapped_bounds(
-                &nan_at_one_sample,
-                &Params::default(),
-                &ctx,
-                r,
-                fout,
-                100.0,
-                1e6
-            ),
-            None,
+            mapped_bounds(nan_at_one_sample, r, fout, 100.0, 1e6),
+            Ok(None),
             "one NaN sample makes the whole input be read"
         );
-        let identity: MapFn = Arc::new(|_, _, p| p);
-        let b = mapped_bounds(&identity, &Params::default(), &ctx, r, fout, 100.0, 1e6)
+        let b = mapped_bounds(Ok, r, fout, 100.0, 1e6)
+            .expect("the identity map does not fail")
             .expect("finite bounds");
         let want = [0.0, 0.0, 100.0, 100.0];
         assert!(

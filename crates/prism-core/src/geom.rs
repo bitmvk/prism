@@ -205,21 +205,21 @@ pub fn homography(from: [Pt; 4], to: [Pt; 4]) -> Option<Mat3> {
     ]))
 }
 
-pub fn solve_inverse(f: &dyn Fn(Pt) -> Pt, target: Pt) -> Pt {
+pub fn solve_inverse<E>(f: &dyn Fn(Pt) -> Result<Pt, E>, target: Pt) -> Result<Pt, E> {
     const MAX_ITERATIONS: usize = 32;
     const CONVERGED_ERROR: f32 = 1e-7;
     const FINITE_DIFFERENCE_STEP: f32 = 1e-4;
     const SINGULAR_JACOBIAN: f32 = 1e-12;
     let mut p = target;
     for _ in 0..MAX_ITERATIONS {
-        let fp = f(p);
+        let fp = f(p)?;
         let (ex, ey) = (fp.x - target.x, fp.y - target.y);
         if ex.abs() < CONVERGED_ERROR && ey.abs() < CONVERGED_ERROR {
             break;
         }
         let h = FINITE_DIFFERENCE_STEP;
-        let fx = f(Pt::new(p.x + h, p.y));
-        let fy = f(Pt::new(p.x, p.y + h));
+        let fx = f(Pt::new(p.x + h, p.y))?;
+        let fy = f(Pt::new(p.x, p.y + h))?;
         let (a, b) = ((fx.x - fp.x) / h, (fy.x - fp.x) / h);
         let (c, d) = ((fx.y - fp.y) / h, (fy.y - fp.y) / h);
         let det = a * d - b * c;
@@ -229,5 +229,5 @@ pub fn solve_inverse(f: &dyn Fn(Pt) -> Pt, target: Pt) -> Pt {
         p.x -= (d * ex - b * ey) / det;
         p.y -= (-c * ex + a * ey) / det;
     }
-    p
+    Ok(p)
 }

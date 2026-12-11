@@ -99,8 +99,6 @@ impl TooLargeToTile {
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum ToolFailure {
-    #[error("frame probe failed: {0}")]
-    Probe(String),
     #[error("frame probe returned {got} values; the limit is {limit}")]
     ProbeTooLarge { got: usize, limit: usize },
     #[error("bake failed: {0}")]
@@ -111,6 +109,8 @@ pub enum ToolFailure {
     FallbackSkipped { pass: String, texture: String },
     #[error("did not produce its `out` texture")]
     NoOutput,
+    #[error(transparent)]
+    Hook(#[from] crate::tool::HookFailure),
 }
 
 #[derive(Clone, Debug, PartialEq)]

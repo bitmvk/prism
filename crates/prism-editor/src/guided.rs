@@ -157,18 +157,16 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .as_ref()
         .zip(s.rec.as_ref())
         .and_then(|(eng, rec)| {
-            let forward = eng.registry().tool(&inst.tool)?.callbacks.forward.clone()?;
+            let def = eng.registry().tool(&inst.tool)?;
             let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
-            Some((forward, ctx, inst.params.clone()))
+            Some((def, ctx))
         });
+    let shown = |at: Pt| match &map {
+        Some((def, ctx)) => s.hook_value(def, def.callbacks.forward(&inst.params, ctx, at)).unwrap_or(at),
+        None => at,
+    };
     for (i, guide) in guides.iter().enumerate() {
-        let (a, b) = match &map {
-            Some((forward, ctx, params)) => (
-                forward(params, ctx, guide.start),
-                forward(params, ctx, guide.end),
-            ),
-            None => (guide.start, guide.end),
-        };
+        let (a, b) = (shown(guide.start), shown(guide.end));
         let dx = (b.x - a.x).abs();
         let dy = (b.y - a.y).abs();
         let name = format!(
@@ -300,21 +298,15 @@ pub(crate) type GuideSegment = ([f32; 2], [f32; 2]);
 
 pub(crate) fn guide_screen_segments(
     guides: &[Guide],
-    params: &Params,
-    ctx: &Ctx,
     out_frame: Rect,
     img: [f32; 4],
-    forward: &MapFn,
+    forward: impl Fn(Pt) -> Option<Pt>,
 ) -> Vec<Option<GuideSegment>> {
     guides
         .iter()
         .map(|guide| {
-            guide.enabled.then(|| {
-                (
-                    widgets::image_to_local(forward(params, ctx, guide.start), out_frame, img),
-                    widgets::image_to_local(forward(params, ctx, guide.end), out_frame, img),
-                )
-            })
+            let (a, b) = guide.enabled.then(|| Some((forward(guide.start)?, forward(guide.end)?)))??;
+            Some((widgets::image_to_local(a, out_frame, img), widgets::image_to_local(b, out_frame, img)))
         })
         .collect()
 }
@@ -469,29 +461,29 @@ pub(crate) fn guide_canvas(
     }
     let selected = s.guide_selected.filter(|_| armed);
     let flash = ((s.guide_flash_until_secs - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
-    let forward = def.callbacks.forward.clone()?;
-    let inverse = def.callbacks.inverse.clone()?;
+    if !(def.callbacks.defines(Hook::Forward) && def.callbacks.defines(Hook::Inverse)) {
+        return None;
+    }
+    let def = s.engine.as_ref()?.registry().tool_arc(&def.id)?;
     let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
         Some(cd) => (cd.guides.clone(), cd.params_at_down.clone()),
         None => (guides.clone(), inst.params.clone()),
     };
-    let out_frame = def
-        .callbacks
-        .bounds
-        .as_ref()
-        .map(|b| {
-            let r = b(&draw_params, &ctx, ctx.frame);
-            Rect::from_size(r.width().max(1e-4), r.height().max(1e-4))
-        })
+    let out_frame = s
+        .hook_defined(&def, def.callbacks.bounds(&draw_params, &ctx, ctx.frame))?
+        .map(|r| Rect::from_size(r.width().max(1e-4), r.height().max(1e-4)))
         .unwrap_or(ctx.frame);
+    let forward_of = |params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(params, &ctx, at));
+    let drawn: Vec<Option<(Pt, Pt)>> = (draw_guides.iter())
+        .map(|guide| Some((forward_of(&draw_params, guide.start)?, forward_of(&draw_params, guide.end)?)))
+        .collect();
     let lines = s.line_layer(lay);
     let handles: Vec<[f32; 2]> = if hide_visuals {
         Vec::new()
     } else {
         let img = lines.img;
-        let segments =
-            guide_screen_segments(&draw_guides, &draw_params, &ctx, out_frame, img, &forward);
+        let segments = guide_screen_segments(&draw_guides, out_frame, img, |at| forward_of(&draw_params, at));
         segments
             .into_iter()
             .flatten()
@@ -499,8 +491,6 @@ pub(crate) fn guide_canvas(
             .filter(|p| handle_on_stage(*p, lay.size))
             .collect()
     };
-    let draw_forward = forward.clone();
-    let draw_ctx = ctx.clone();
     let guide_lines = widgets::photo_lines(
         format!("guide-lines-{}", id.number()),
         &lines,
@@ -511,8 +501,9 @@ pub(crate) fn guide_canvas(
             let mut shape = Shape::new();
             let accent = tok::accent(0, true);
             for (i, guide) in draw_guides.iter().enumerate() {
-                let a = draw_forward(&draw_params, &draw_ctx, guide.start);
-                let b = draw_forward(&draw_params, &draw_ctx, guide.end);
+                let Some((a, b)) = drawn[i] else {
+                    continue;
+                };
                 if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
                     continue;
                 }
@@ -564,8 +555,13 @@ pub(crate) fn guide_canvas(
             &lines.counter,
         ));
     }
-    let drag_inverse = inverse.clone();
     let drag_ctx = ctx.clone();
+    let inverse_def = def.clone();
+    let inverse_at = move |s: &State, params: &Params, out: Pt| {
+        let at = s.hook_value(&inverse_def, inverse_def.callbacks.inverse(params, &drag_ctx, out))?;
+        Some(clamp_to_frame(at, drag_ctx.frame))
+    };
+    let forward_at = move |s: &State, params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(params, &ctx, at));
     let input = el()
         .key(format!("guide-canvas-{}", id.number()))
         .absolute(0.0, 0.0)
@@ -582,9 +578,8 @@ pub(crate) fn guide_canvas(
                     };
                     let params = inst.params.clone();
                     let committed = pending_guides::shown(s, inst);
-                    let segments = guide_screen_segments(
-                        &committed, &params, &drag_ctx, out_frame, img, &forward,
-                    );
+                    let segments =
+                        guide_screen_segments(&committed, out_frame, img, |at| forward_at(s, &params, at));
                     if d.clicks >= 2
                         && let Some(i) = nearest_guide(&segments, d.x, d.y)
                     {
@@ -620,7 +615,9 @@ pub(crate) fn guide_canvas(
                         crate::handle_photo_drag(s, d, aspect, tx);
                         return;
                     };
-                    let at = clamp_to_frame(drag_inverse(&params, &drag_ctx, out), drag_ctx.frame);
+                    let Some(at) = inverse_at(s, &params, out) else {
+                        return;
+                    };
                     if s.guided_open == Some(id) && s.guide_armed && committed.len() < GUIDE_MAX {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
@@ -654,8 +651,9 @@ pub(crate) fn guide_canvas(
                     let Some(out) = screen_to_output(d.x, d.y, cd.img_rect, cd.out_frame) else {
                         return;
                     };
-                    let at =
-                        clamp_to_frame(drag_inverse(&cd.params_at_down, &drag_ctx, out), drag_ctx.frame);
+                    let Some(at) = inverse_at(s, &cd.params_at_down, out) else {
+                        return;
+                    };
                     match cd.target {
                         GuideTarget::Endpoint(index, endpoint) => {
                             if !cd.past_touch_slop {
@@ -706,11 +704,9 @@ pub(crate) fn guide_canvas(
                     if cd.instance != id || d.cancelled() {
                         return;
                     }
-                    if let Some(out) = screen_to_output(d.x, d.y, cd.img_rect, cd.out_frame) {
-                        let at = clamp_to_frame(
-                            drag_inverse(&cd.params_at_down, &drag_ctx, out),
-                            drag_ctx.frame,
-                        );
+                    if let Some(out) = screen_to_output(d.x, d.y, cd.img_rect, cd.out_frame)
+                        && let Some(at) = inverse_at(s, &cd.params_at_down, out)
+                    {
                         match cd.target {
                             GuideTarget::Endpoint(index, endpoint) if cd.past_touch_slop => {
                                 if let Some(guide) = cd.guides.get_mut(index) {

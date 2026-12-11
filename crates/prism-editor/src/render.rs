@@ -666,9 +666,10 @@ impl State {
         let Some(def) = eng.registry().tool(&inst.tool) else {
             return false;
         };
-        let (Some(geometry), Some(bounds)) = (BuiltinGeometry::of(def), def.callbacks.bounds.clone()) else {
+        let Some(geometry) = BuiltinGeometry::of(def) else {
             return false;
         };
+        let bounds = |p: &Params, ctx: &Ctx, frame: Rect| def.callbacks.bounds(p, ctx, frame).defined().ok().flatten();
         let (Ok(ctx), Ok(frame)) = (
             eng.tool_ctx(rec, id),
             eng.render_size(rec, RenderRequest::full(RenderScale::SOURCE)),
@@ -676,11 +677,10 @@ impl State {
             return false;
         };
         let pre = geometry.pre_crop_frame(&inst.params, ctx.frame);
-        let crop = bounds(&inst.params, &ctx, ctx.frame);
-        let Some(shown) = geometry
-            .crop_view(&inst.params, ctx.frame)
-            .map(|view| bounds(&view, &ctx, ctx.frame))
-        else {
+        let (Some(crop), Some(shown)) = (
+            bounds(&inst.params, &ctx, ctx.frame),
+            geometry.crop_view(&inst.params, ctx.frame).and_then(|view| bounds(&view, &ctx, ctx.frame)),
+        ) else {
             return false;
         };
         let base = self.base_frame_px;

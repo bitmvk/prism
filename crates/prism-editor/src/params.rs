@@ -174,9 +174,9 @@ pub(crate) fn write_param(
         return;
     }
     let place = is_pending.then(|| place(s));
-    let ctx = match &def.callbacks.on_change {
-        Some(_) => s.tool_ctx_cached(&eng, rec, inst, place),
-        None => None,
+    let ctx = match def.callbacks.defines(Hook::OnChange) {
+        true => s.tool_ctx_cached(&eng, rec, inst, place),
+        false => None,
     };
     if let Some(place) = place {
         let Some(mut pending) = s.pending.take() else {
@@ -235,7 +235,7 @@ pub(crate) fn apply_choice(
     quality: Quality,
     ctx_for_on_change: Option<&Ctx>,
 ) -> Result<(), ChoiceRefused> {
-    if def.callbacks.on_change.is_some() && ctx_for_on_change.is_none() {
+    if def.callbacks.defines(Hook::OnChange) && ctx_for_on_change.is_none() {
         return Err(ChoiceRefused::NoContext);
     }
     let had_guides = has_guides(params);
@@ -259,9 +259,9 @@ pub(crate) fn choose_in_record(
 ) -> Result<(), ChoiceRefused> {
     let inst = rec.find(id).ok_or(ChoiceRefused::UnknownInstance(id))?;
     let def = eng.registry().tool(&inst.tool).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool.clone()))?;
-    let ctx = match &def.callbacks.on_change {
-        Some(_) => Some(eng.tool_ctx(rec, id).map_err(|_| ChoiceRefused::NoContext)?),
-        None => None,
+    let ctx = match def.callbacks.defines(Hook::OnChange) {
+        true => Some(eng.tool_ctx(rec, id).map_err(|_| ChoiceRefused::NoContext)?),
+        false => None,
     };
     let inst = rec.find_mut(id).expect("found above");
     apply_choice(def, &mut inst.params, path, value, quality, ctx.as_ref())

@@ -567,7 +567,7 @@ pub(crate) fn frame_sensitive(def: &ToolDef) -> bool {
     ];
     let reads = |wgsl: &str| READS.iter().any(|r| wgsl.contains(r));
     def.changes_frame()
-        || def.callbacks.frame_probe.is_some()
+        || def.callbacks.defines(Hook::Probe)
         || match &def.kind {
             ToolKind::Pixel { wgsl, .. } => reads(wgsl),
             ToolKind::Filter(g) => {
