@@ -36,7 +36,7 @@ impl Engine {
         sharpening: Option<Sharpening>,
     ) -> Result<ExportImage> {
         let ctx = RenderCtx::final_render(self);
-        let scale = self.without_tools_whose_hooks_fail(rec, |res| {
+        let scale = self.planned(rec, |res| {
             let size_at = |scale: RenderScale| -> Result<Size> {
                 let view = ReadView::whole(scale.reading_opened());
                 let layout = ctx.layout(res, &src, view.scale)?;

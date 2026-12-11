@@ -102,3 +102,55 @@ fn a_canvas_hook_that_keeps_failing_does_not_stop_the_tool_rendering() {
     }
     assert!(max_diff(&render(&eng, &rec), &without) > 0.1, "the tool still renders");
 }
+
+#[test]
+fn a_tool_whose_reach_failed_many_times_runs_again_as_soon_as_its_value_allows() {
+    let def = halo_fails_above_half();
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "halo-recovers");
+    let without = render(&eng, &rec);
+    let inst = rec.instance(&def);
+    rec.stack.push(StackEntry::Tool(inst));
+    for drag in 0..12 {
+        set_amount(&mut rec, 0.6 + drag as f32 * 0.01);
+        assert_eq!(max_diff(&render(&eng, &rec), &without), 0.0, "above half the tool is left out");
+    }
+    set_amount(&mut rec, 0.25);
+    assert!(max_diff(&render(&eng, &rec), &without) > 0.1, "back below half the tool runs at once");
+}
+
+#[test]
+fn a_render_with_a_failing_tool_asks_its_reach_once() {
+    let mut def = halo_fails_above_half();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let counted = calls.clone();
+    def.callbacks.set_reach(std::sync::Arc::new(move |p, _, _| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        match p.at_as::<f32>(prism_core::param_path!("amount")) {
+            Some(amount) if amount > 0.5 => Err("no reach above half".to_string().into()),
+            _ => Ok(prism_core::tool::Length::RenderPx(2.0)),
+        }
+    }));
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "halo-once");
+    let inst = rec.instance(&def);
+    rec.stack.push(StackEntry::Tool(inst));
+    set_amount(&mut rec, 0.75);
+    render(&eng, &rec);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "planned once, no render restarted without the tool");
+}
+
+#[test]
+fn a_canvas_call_after_a_failed_render_leaves_the_row_failed() {
+    let def = halo_fails_above_half();
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "row-stays-failed");
+    let inst = rec.instance(&def);
+    let id = inst.id();
+    rec.stack.push(StackEntry::Tool(inst));
+    set_amount(&mut rec, 0.75);
+    render(&eng, &rec);
+    eng.handles(&rec, id).unwrap_err();
+    eng.screen_to_tool(&rec, id, prism_core::Pt::new(0.5, 0.5)).unwrap();
+    assert!(eng.remembered_failure(&rec, id).is_some(), "calls that never asked the failing hook do not clear it");
+}

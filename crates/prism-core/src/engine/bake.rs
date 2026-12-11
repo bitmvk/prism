@@ -24,7 +24,7 @@ impl Engine {
             Some(ms) => Stop::Before(ms.id),
             None => Stop::Before(inst),
         };
-        let (stopped, ctx) = self.without_tools_whose_hooks_fail(rec, |res| {
+        let (stopped, ctx) = self.planned(rec, |res| {
             let src = self.source(rec)?;
             let whole_source_at_source_scale = RenderCtx::final_render(self)
                 .layout(res, &src, ReadScale::SOURCE)?

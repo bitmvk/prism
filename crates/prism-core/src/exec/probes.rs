@@ -60,17 +60,24 @@ impl<'a> Exec<'a> {
         let src = pass.src.clone();
         for site in probe_sites(self.res, &src, &layout, pass.stop, None)? {
             let id = site.inst.id();
-            let value = match self.eng.caches.probe_outcome(&site.site_key, &site.inst.params, &self.ctx.hold) {
-                Some(ProbeOutcome::Computed(value)) => value,
-                Some(ProbeOutcome::Failed(failure)) => return Err(instance_failed(site.inst, failure)),
+            let inst = site.inst;
+            let outcome = match self.eng.caches.probe_outcome(&site.site_key, &inst.params, &self.ctx.hold) {
+                Some(outcome) => outcome,
                 None => self.compute_probe(site)?,
             };
-            self.pass.plan.probes.insert(id, Arc::new(PlannedProbe::new(value)));
+            match outcome {
+                ProbeOutcome::Computed(value) => {
+                    self.pass.plan.probes.insert(id, Arc::new(PlannedProbe::new(value)));
+                }
+                ProbeOutcome::Failed(failure) => {
+                    self.res.fail_in_plan(inst, failure);
+                }
+            }
         }
         Ok(())
     }
 
-    fn compute_probe(&mut self, site: ProbeSite) -> Result<Arc<ProbeValue>> {
+    fn compute_probe(&mut self, site: ProbeSite) -> Result<ProbeOutcome> {
         let input = if site.needed {
             let ctx = self.ctx;
             let render = || self.render_probe_input(site.input);
@@ -103,10 +110,7 @@ impl<'a> Exec<'a> {
         });
         let result = outcome.value.clone();
         self.eng.caches.remember_probe(site.site_key, &site.inst.params, outcome, &self.ctx.hold);
-        match result {
-            ProbeOutcome::Computed(value) => Ok(value),
-            ProbeOutcome::Failed(failure) => Err(instance_failed(site.inst, failure)),
-        }
+        Ok(result)
     }
 
     fn render_probe_input(&mut self, input: Stop) -> Result<(CpuImage, u64)> {

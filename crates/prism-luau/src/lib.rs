@@ -16,8 +16,8 @@ use prism_core::tool::{
     ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 use values::{Conv, Migrations, StrokeAdd, ctx_to_lua, params_to_lua, pt_from_lua, pt_to_lua};
@@ -39,7 +39,6 @@ pub const PROBE_BUFFERS: usize = 16 << 20;
 pub const BAKE_MEMORY_LIMIT: usize = 64 << 20;
 pub const BAKE_BUFFERS: usize = 512 << 20;
 pub const MAX_VMS: usize = 4;
-pub const MAX_FAILURES: u32 = 5;
 
 fn compiler() -> Compiler {
     Compiler::new().set_optimization_level(2).set_debug_level(1).set_type_info_level(1)
@@ -317,7 +316,6 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
         bake_vm: Mutex::new(None),
         bake_limits,
         host,
-        failures: FailuresByHook::new(),
     });
     let cb = &mut def.callbacks;
     for &hook in &has {
@@ -410,7 +408,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             Hook::Migrate => cb.set_migrate(prism_core::tool::Migrations {
                 steps_from: migration_steps_from.clone(),
                 run: Arc::new(move |from, p| {
-                    s.with_vm(hook, MIGRATE_STEPS, |a, _, migrations| {
+                    s.with_vm(MIGRATE_STEPS, |a, _, migrations| {
                         let tree = params_to_lua(a.lua, a.specs, &p)?;
                         migrations.run(a.lua, from, &tree)?;
                         conv(values::migrated_params_from_lua(a.specs, &tree, &p))
@@ -540,47 +538,9 @@ struct Script {
     bake_vm: Mutex<Option<Vm>>,
     bake_limits: Limits,
     host: Host,
-    failures: FailuresByHook,
-}
-
-struct FailuresByHook(HashMap<Hook, Failures>);
-
-impl FailuresByHook {
-    fn new() -> Self {
-        Self(Hook::ALL.into_iter().map(|h| (h, Failures::default())).collect())
-    }
-
-    fn of(&self, hook: Hook) -> &Failures {
-        self.0.get(&hook).expect("every hook kind has a failure count")
-    }
-}
-
-#[derive(Default)]
-struct Failures {
-    count: AtomicU32,
-    first: OnceLock<String>,
-}
-
-impl Failures {
-    fn note(&self, reason: &str) {
-        self.first.get_or_init(|| reason.to_string());
-        self.count.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn switched_off(&self, hook: Hook) -> Option<String> {
-        (self.count.load(Ordering::Relaxed) >= MAX_FAILURES).then(|| {
-            let first = self.first.get().map(String::as_str).unwrap_or_default();
-            format!("`{hook}` is off after {MAX_FAILURES} failures; the first: {first}")
-        })
-    }
 }
 
 impl Script {
-    fn failed(&self, hook: Hook, error: HookError) -> HookError {
-        self.failures.of(hook).note(&error.reason);
-        error
-    }
-
     fn call<R>(&self, hook: Hook, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> HookResult<R> {
         self.call_metered(hook, HOOK_STEPS, f)
     }
@@ -591,21 +551,17 @@ impl Script {
         budget: Steps,
         f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
     ) -> HookResult<R> {
-        self.with_vm(hook, budget, |a, hooks, _| {
+        self.with_vm(budget, |a, hooks, _| {
             f(a, hooks.get(&hook).expect("a callback is attached only for a hook the script defines"))
         })
     }
 
     fn with_vm<R>(
         &self,
-        hook: Hook,
         budget: Steps,
         f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
     ) -> HookResult<R> {
-        if let Some(off) = self.failures.of(hook).switched_off(hook) {
-            return Err(off.into());
-        }
-        let mut lease = self.lease().map_err(|e| self.failed(hook, e))?;
+        let mut lease = self.lease()?;
         let vm = lease.vm.as_mut().expect("held until dropped");
         let mut args = Args {
             lua: &vm.lua,
@@ -615,7 +571,7 @@ impl Script {
         };
         let (hooks, migrations) = (&vm.hooks, &vm.migrations);
         vm.meter.metered(budget, || f(&mut args, hooks, migrations))
-            .map_err(|e| self.failed(hook, hook_error(&e, vm.limits.heap_bytes)))
+            .map_err(|e| hook_error(&e, vm.limits.heap_bytes))
     }
 
     fn lease(&self) -> HookResult<VmLease<'_>> {

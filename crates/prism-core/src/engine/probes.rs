@@ -81,7 +81,10 @@ impl<'r> ProbeWalk<'_, 'r> {
         let needed = match probe.needed(&inst.params, &ctx) {
             HookOutcome::Value(needed) => needed,
             HookOutcome::NotDefined => true,
-            HookOutcome::Failed(failure) => return Err(instance_failed(inst, failure)),
+            HookOutcome::Failed(failure) => {
+                self.res.fail_in_plan(inst, failure);
+                return Ok(());
+            }
         };
         let site_key = key.derive((inst.id(), &def.id, def.content_key(), needed));
         self.found.push(ProbeSite { probe, inst, input, key, site_key, needed, ctx });
@@ -127,6 +130,7 @@ impl RenderCtx<'_> {
             let bytes = layout.bytes();
             Ok((layout, bytes))
         })
+        .inspect(|layout| layout.mark_failures(res))
     }
 
     pub(crate) fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {

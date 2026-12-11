@@ -495,18 +495,19 @@ impl Engine {
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
         let ctx = RenderCtx::new(self, render.purpose.turn_class(), render.cancel);
-        self.without_tools_whose_hooks_fail_skipping(rec, render.identity_tools, |res| {
-            ctx.run(res, src.clone(), view, stop, Switches::of(render.purpose), |ex| {
-                let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
-                let output = into.collect(Run {
-                    eng: self,
-                    ex,
-                    rec,
-                    out,
-                })?;
-                Ok((output, ex.pass.stats))
-            })
-        })
+        let res = self.resolve_with(rec, render.identity_tools);
+        let rendered = ctx.run(&res, src, view, stop, Switches::of(render.purpose), |ex| {
+            let out = Engine::out_region(ex.pass.out_frame(), ex.pass.long_edge, view);
+            let output = into.collect(Run {
+                eng: self,
+                ex,
+                rec,
+                out,
+            })?;
+            Ok((output, ex.pass.stats))
+        });
+        self.settle_failures_of_plan(&res);
+        rendered
     }
 
     fn render_source(

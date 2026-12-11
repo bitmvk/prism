@@ -753,61 +753,15 @@ fn each_thread_gets_its_own_vm_up_to_the_cap() {
 }
 
 #[test]
-fn failures_count_per_definition_across_vms() {
-    let src = "return { reach = function() error('nope') end }";
-    let def = tool("t.vms_off", src).unwrap();
-    let p = def.default_params();
-    for _ in 0..MAX_FAILURES {
-        let reason = std::thread::scope(|s| s.spawn(|| failure(def.callbacks.reach(&p, &ctx(), "p"))).join().unwrap());
-        assert!(reason.ends_with("nope"), "{reason}");
+fn a_hook_that_fails_for_some_values_runs_for_the_others_however_often_it_failed() {
+    let def = tool("t.sometimes", "return { reach = function(p) if p.amount > 0.5 then error('too far') end; return { render_px = 2 } end }").unwrap();
+    let below = def.default_params();
+    let mut above = def.default_params();
+    above.set("amount", 0.75f32);
+    for _ in 0..20 {
+        assert!(failure(def.callbacks.reach(&above, &ctx(), "p")).ends_with("too far"));
     }
-    let off = failure(def.callbacks.reach(&p, &ctx(), "p"));
-    assert!(off.contains("`reach` is off after 5 failures"), "{off}");
-    let other = tool("t.vms_off", src).unwrap();
-    let reason = failure(other.callbacks.reach(&p, &ctx(), "p"));
-    assert!(reason.ends_with("nope"), "another definition of the same tool keeps its own count: {reason}");
-}
-
-#[test]
-fn five_failures_turn_a_definitions_hook_off_until_it_is_replaced() {
-    let src = "local n = 0\nreturn { reach = function() n += 1; if n <= 5 then error('nope') end; return { render_px = 3 } end }";
-    let def = tool("t.flaky", src).unwrap();
-    let p = def.default_params();
-    for _ in 0..5 {
-        let reason = failure(def.callbacks.reach(&p, &ctx(), "p"));
-        assert!(reason.starts_with("tool.luau:2: nope"), "{reason}");
-    }
-    let off = failure(def.callbacks.reach(&p, &ctx(), "p"));
-    assert!(off.contains("`reach` is off after 5 failures; the first: tool.luau:2: nope"), "the hook stays off though the script would succeed now: {off}");
-    let recovers_after_four = "local n = 0\nreturn { reach = function() n += 1; if n <= 4 then error('nope') end; return { render_px = 3 } end }";
-    let replaced = tool("t.flaky", recovers_after_four).unwrap();
-    for _ in 0..4 {
-        failure(replaced.callbacks.reach(&p, &ctx(), "p"));
-    }
-    assert_eq!(render_px(replaced.callbacks.reach(&p, &ctx(), "p")), 3.0, "a replaced definition counts its failures from zero");
-}
-
-#[test]
-fn a_hook_that_keeps_failing_is_switched_off_alone() {
-    let def = tool("t.bad_handles", "return { handles = function() error('no handles here') end, reach = function() return { render_px = 2 } end }").unwrap();
-    let p = def.default_params();
-    for _ in 0..10 {
-        failure(def.callbacks.handles(&p, &ctx()));
-    }
-    assert!(failure(def.callbacks.handles(&p, &ctx())).contains("`handles` is off"));
-    assert_eq!(render_px(def.callbacks.reach(&p, &ctx(), "p")), 2.0, "the tool's other hooks still run");
-}
-
-#[test]
-fn a_write_the_schema_refuses_does_not_count_against_the_hook() {
-    let def = tool("t.refused", "return { drag = function() return { amount = 5 } end, on_change = function() return { amount = 5 } end }").unwrap();
-    let mut p = def.default_params();
-    for _ in 0..2 * MAX_FAILURES {
-        failure(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
-        def.apply_param(&mut p, &ctx(), param_path!("count"), ParamValue::Int(2)).unwrap_err();
-    }
-    let reason = failure(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
-    assert!(reason.contains("outside"), "still the write's refusal, not a switched-off hook: {reason}");
+    assert_eq!(render_px(def.callbacks.reach(&below, &ctx(), "p")), 2.0);
 }
 
 use prism_core::color::WorkingSpace;

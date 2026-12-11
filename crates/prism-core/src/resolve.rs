@@ -25,7 +25,6 @@ pub struct Skipped {
 pub(crate) struct SkipRule<'e> {
     pub registry: &'e Registry,
     pub gpu_lost: &'e HashSet<InstanceId>,
-    pub hook_failed_this_render: &'e HashSet<InstanceId>,
     pub identity_tools: IdentityTools,
 }
 
@@ -79,9 +78,17 @@ struct ResolvedTool {
     noop: bool,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PlanFailure {
+    pub at: InstanceId,
+    pub tool: ToolId,
+    pub failure: crate::error::ToolFailure,
+}
+
 pub struct Resolved<'r> {
     rec: &'r EditRecord,
     tools: HashMap<InstanceId, ResolvedTool>,
+    failed_in_plan: crate::lock::Leaf<HashMap<InstanceId, PlanFailure>>,
     keys: HashMap<InstanceId, u64>,
     rendered_before: HashMap<InstanceId, u64>,
     raw_key: u64,
@@ -95,8 +102,7 @@ impl<'r> Resolved<'r> {
             if let Node::Instance(inst, role) = n {
                 let def = rule.registry.tool_arc(&inst.tool);
                 let cannot_run = rule.cannot_run(inst, role);
-                let hook_failed = rule.hook_failed_this_render.contains(&inst.id());
-                let enabled = cannot_run.is_none() && !hook_failed && (inst.enabled || role == Role::Demosaic);
+                let enabled = cannot_run.is_none() && (inst.enabled || role == Role::Demosaic);
                 let identity = match (&def, enabled, rule.identity_tools) {
                     (Some(d), true, IdentityTools::Skipped) => inst.is_identity(d),
                     _ => Ok(false),
@@ -112,6 +118,7 @@ impl<'r> Resolved<'r> {
         let mut resolved = Self {
             rec,
             tools,
+            failed_in_plan: Default::default(),
             keys: HashMap::new(),
             rendered_before: HashMap::new(),
             raw_key: 0,
@@ -138,7 +145,23 @@ impl<'r> Resolved<'r> {
     }
 
     pub(crate) fn runs(&self, inst: &Instance) -> bool {
-        self.tool(inst.id()).runs
+        self.tool(inst.id()).runs && !self.failed_in_plan(inst.id())
+    }
+
+    fn failed_in_plan(&self, id: InstanceId) -> bool {
+        self.failed_in_plan.lock().contains_key(&id)
+    }
+
+    pub(crate) fn fail_in_plan(&self, inst: &Instance, failure: impl Into<crate::error::ToolFailure>) -> PlanFailure {
+        let failed = PlanFailure { at: inst.id(), tool: inst.tool.clone(), failure: failure.into() };
+        self.failed_in_plan.lock().entry(inst.id()).or_insert_with(|| failed.clone());
+        failed
+    }
+
+    pub(crate) fn plan_failures(&self) -> Vec<PlanFailure> {
+        let mut failures: Vec<PlanFailure> = self.failed_in_plan.lock().values().cloned().collect();
+        failures.sort_by_key(|f| f.at);
+        failures
     }
 
     pub(crate) fn cannot_run(&self, inst: &Instance) -> Option<Skip> {
@@ -150,7 +173,7 @@ impl<'r> Resolved<'r> {
     }
 
     pub(crate) fn noop(&self, inst: &Instance) -> bool {
-        self.tool(inst.id()).noop
+        self.tool(inst.id()).noop || self.failed_in_plan(inst.id())
     }
 
     pub(crate) fn entry_noop(&self, e: &StackEntry) -> bool {
@@ -352,7 +375,7 @@ mod tests {
 
     fn resolved_keys(rec: &EditRecord, gpu_lost: &HashSet<InstanceId>) -> u64 {
         let registry = registry();
-        let rule = SkipRule { registry: &registry, gpu_lost, hook_failed_this_render: &HashSet::new(), identity_tools: IdentityTools::Skipped };
+        let rule = SkipRule { registry: &registry, gpu_lost, identity_tools: IdentityTools::Skipped };
         Resolved::new(rec, &rule).stack_key()
     }
 
@@ -390,7 +413,7 @@ mod tests {
         ]);
         let registry = registry();
         let no_skips = HashSet::new();
-        let rule = SkipRule { registry: &registry, gpu_lost: &no_skips, hook_failed_this_render: &no_skips, identity_tools: IdentityTools::Skipped };
+        let rule = SkipRule { registry: &registry, gpu_lost: &no_skips, identity_tools: IdentityTools::Skipped };
         let resolved = Resolved::new(&rec, &rule);
         let before = |id| resolved.key_rendered_before(InstanceId(id));
         let entry = |at: &StackEntry| resolved.entry_key(at);

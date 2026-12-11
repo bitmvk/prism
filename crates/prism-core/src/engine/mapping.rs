@@ -18,7 +18,7 @@ impl Engine {
 
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
         let (src, view) = self.resolve_render_source(rec, req)?;
-        self.without_tools_whose_hooks_fail(rec, |res| {
+        self.planned(rec, |res| {
             let layout = RenderCtx::final_render(self).layout(res, &src, view.scale)?;
             let long = src.size.long_edge() as f32;
             Ok(Self::out_region(layout.final_frame, long, view).size())
@@ -61,7 +61,7 @@ impl Engine {
     }
 
     pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
-        self.without_tools_whose_hooks_fail(rec, |res| self.handles_in(res, inst))
+        self.planned(rec, |res| self.handles_in(res, inst))
     }
 
     fn handles_in(&self, res: &Resolved, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
@@ -94,7 +94,7 @@ impl Engine {
     }
 
     pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
-        self.without_tools_whose_hooks_fail(rec, |res| {
+        self.planned(rec, |res| {
             let layout = self.source_layout(res)?;
             let after = Self::geometry_after(res, &layout, inst)?;
             let mut p = pos;

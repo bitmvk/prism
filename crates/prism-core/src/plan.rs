@@ -5,7 +5,7 @@ use crate::geom::Size;
 use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
 use crate::scale::ReadScale;
 use crate::params::BlobRef;
-use crate::resolve::Resolved;
+use crate::resolve::{PlanFailure, Resolved};
 use crate::host::HostData;
 use crate::tool::{Blob, Ctx, HookOutcome, ToolDef};
 use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
@@ -49,6 +49,7 @@ pub(crate) struct Layout {
     pub warp: Option<Arc<LensWarp>>,
     pub host_data: HostData,
     source: SourceView,
+    failed: Vec<PlanFailure>,
 }
 
 impl Layout {
@@ -59,13 +60,15 @@ impl Layout {
     pub(crate) fn build(res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: HostData) -> Result<Self> {
         let start = source_frame(src.size);
         let scale = at.scale;
+        let mut failed = Vec::new();
+        let warp = lens_warp_of(res, src, at.raw_tools, &mut failed)?;
         let mut layout = Layout {
             key: Self::key_for(res, src, at, &host_data),
             scale,
             frames: HashMap::new(),
             frames_out: HashMap::new(),
             final_frame: start,
-            warp: lens_warp_of(res, src, at.raw_tools)?,
+            warp,
             host_data,
             source: SourceView {
                 size: src.size,
@@ -74,6 +77,7 @@ impl Layout {
                 shading: src.shading.clone(),
                 as_shot: src.as_shot,
             },
+            failed,
         };
         if let Some(raw) = &res.record().raw {
             for t in raw.tools.iter().chain([&raw.demosaic]) {
@@ -81,6 +85,7 @@ impl Layout {
             }
         }
         layout.final_frame = layout.propagate(res, &res.record().stack, start)?;
+        layout.plan_reaches(res);
         Ok(layout)
     }
 
@@ -92,9 +97,10 @@ impl Layout {
                     if !res.noop(inst) {
                         let def = res.def(inst)?;
                         let ctx = self.ctx(def, frame, self.scale);
-                        let bounds = def.frame_bounds(&inst.params, &ctx, frame.rect());
-                        if let Some(r) = bounds.map_err(|failure| crate::exec::instance_failed(inst, failure))? {
-                            frame = FrameExtent::bounded_by(r);
+                        match def.frame_bounds(&inst.params, &ctx, frame.rect()) {
+                            Ok(Some(r)) => frame = FrameExtent::bounded_by(r),
+                            Ok(None) => {}
+                            Err(failure) => self.failed.push(res.fail_in_plan(inst, failure)),
                         }
                     }
                     self.frames_out.insert(inst.id(), frame);
@@ -112,6 +118,25 @@ impl Layout {
             }
         }
         Ok(frame)
+    }
+
+    fn plan_reaches(&mut self, res: &Resolved) {
+        res.record().walk(|n, _| {
+            if let Node::Instance(inst, _) = n
+                && !res.noop(inst)
+                && let Ok(def) = res.def(inst)
+                && let Err(failure) = def.reach(&inst.params, &self.ctx_of(def, inst.id(), self.scale))
+            {
+                self.failed.push(res.fail_in_plan(inst, failure));
+            }
+            ControlFlow::<()>::Continue(())
+        });
+    }
+
+    pub(crate) fn mark_failures(&self, res: &Resolved) {
+        for f in &self.failed {
+            res.fail_in_plan(res.record().find(f.at).expect("a layout's failures are instances of the record it was built for"), f.failure.clone());
+        }
     }
 
     pub(crate) fn frame_of(&self, id: InstanceId) -> FrameExtent {
@@ -157,7 +182,7 @@ impl Layout {
     }
 }
 
-fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize) -> Result<Option<Arc<LensWarp>>> {
+fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize, failed: &mut Vec<PlanFailure>) -> Result<Option<Arc<LensWarp>>> {
     let (Some(w), Some(raw)) = (src.lens_warp.as_ref(), res.record().raw.as_ref()) else {
         return Ok(None);
     };
@@ -166,7 +191,7 @@ fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize) -> Result<O
         match def.callbacks.lens_warp(&t.params) {
             HookOutcome::NotDefined => continue,
             HookOutcome::Value(parts) => return Ok(crate::warp::select(w, parts)),
-            HookOutcome::Failed(failure) => return Err(crate::exec::instance_failed(t, failure)),
+            HookOutcome::Failed(failure) => failed.push(res.fail_in_plan(t, failure)),
         }
     }
     Ok(None)
