@@ -1,7 +1,7 @@
 use crate::reference as rust;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{Curve, ParamPath, ParamValue, Params, Stroke, StrokePoint, WheelVal};
-use prism_core::tool::{CpuImage, Ctx, OnChangeFn, Phase, ProbeCtx, StrokeEvent, ToolDef};
+use prism_core::tool::{CpuImage, Ctx, FrameProbe, OnChangeFn, Phase, ProbeCtx, ProbeValue, StrokeEvent, ToolDef};
 use std::collections::BTreeMap;
 
 fn tool(id: &str) -> ToolDef {
@@ -30,6 +30,16 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 fn assert_no_luau_hook_failed() {
     let errors = prism_luau::take_errors();
     assert!(errors.is_empty(), "a failing Luau hook falls back to nothing silently: {errors:?}");
+}
+
+fn probed_by_luau(probe: &FrameProbe, p: &Params, pc: &ProbeCtx) -> ProbeValue {
+    let value = (probe.compute)(p, pc);
+    let errors = prism_luau::take_errors();
+    assert!(
+        errors.is_empty(),
+        "the Luau probe failed, so it returned the all-zero fallback instead of a result: {errors:?}"
+    );
+    value
 }
 
 fn run_on_change(hook: &OnChangeFn, p: &mut Params, c: &Ctx, path: &ParamPath) {
@@ -171,14 +181,13 @@ fn presence_probe() {
             working: Default::default(),
             ctx: c.clone(),
         };
-        let lua = (probe.compute)(&p, &pc);
+        let lua = probed_by_luau(&probe, &p, &pc);
         let want = rust::presence_airlight_probe(&pc);
         assert!(lua.data.is_empty());
         assert!(
             bit_identical(&lua.stat, &want),
-            "{w}×{h} (odd {odd}, levels {levels}): {:?} vs {want:?} {:?}",
-            lua.stat,
-            prism_luau::take_errors()
+            "{w}×{h} (odd {odd}, levels {levels}): {:?} vs {want:?}",
+            lua.stat
         );
     }
     assert_no_luau_hook_failed();
@@ -961,7 +970,7 @@ fn vignette_probe() {
         let (w, h) = [(128, 85), (85, 128), (16, 16), (15, 40), (128, 128), (60, 17)][rng.below(6)];
         let k = [[0.0; 3], [-0.3, 0.05, 0.0], [-0.6, 0.2, -0.05], [0.1, 0.0, 0.0]][rng.below(4)];
         let pc = ProbeCtx { input: vignetted(&mut rng, w, h, k), working: Default::default(), ctx: c.clone() };
-        let (lua, want) = ((probe.compute)(&p, &pc), (rust_probe.compute)(&p, &pc));
+        let (lua, want) = (probed_by_luau(&probe, &p, &pc), (rust_probe.compute)(&p, &pc));
         let estimated = needed && want.data.is_empty();
         estimates += usize::from(estimated);
         if estimated && !bit_identical(&lua, &want) {
@@ -1003,7 +1012,6 @@ fn vignette_switches_and_migrate() {
 fn vignette_status() {
     let _turn = serial();
     use crate::vignette_correction::{Source, source};
-    use prism_core::tool::ProbeValue;
     let def = tool("builtin.raw.vignette");
     let status = def.callbacks.status.clone().expect("Luau status");
     let mut rng = Rng(25);
