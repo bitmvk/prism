@@ -164,3 +164,57 @@ fn four_threads_of_tiled_final_renders_peak_like_one_render() {
     let margin = TEXTURES_ONE_SHARPEN_PASS_BINDS * tile_texture(MAX_TILE);
     assert!(four <= one + margin, "four threads peaked at {} MiB, one render alone at {} MiB", four / MIB, one / MIB);
 }
+
+#[test]
+fn an_interactive_render_between_a_background_renders_tiles_peaks_within_both_renders_peaks() {
+    const MAX_TILE: u32 = 128;
+    const SHARPENS: usize = 2;
+    let record = |eng: &Engine, name: &str| {
+        let mut rec = gradient(eng, name, Size::new(1024, 768));
+        for _ in 0..SHARPENS {
+            push(eng, &mut rec, "builtin.sharpen", |p| p.set("amount", 50.0f32));
+        }
+        rec
+    };
+    let background = |eng: &Engine, rec: &EditRecord| {
+        let (_, stats) = eng.render(rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Working).unwrap();
+        assert!(stats.tiles > 4, "the background render is tiled: {stats:?}");
+    };
+    let interactive = |eng: &Engine, rec: &EditRecord| {
+        let preview = Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE);
+        eng.render(rec, &preview, Working).unwrap();
+    };
+    let alone = small_cache_engine(MAX_TILE);
+    let rec = record(&alone, "memory-background-alone");
+    let background_alone = peak_while(&alone, || background(&alone, &rec));
+    let alone = small_cache_engine(MAX_TILE);
+    let rec = record(&alone, "memory-interactive-alone");
+    let interactive_alone = peak_while(&alone, || interactive(&alone, &rec));
+
+    let both = small_cache_engine(MAX_TILE);
+    let rec = record(&both, "memory-interleaved");
+    let background_done = std::sync::atomic::AtomicBool::new(false);
+    let tiles_before = both.debug_stats().tiles_run;
+    let mut finished_before_the_background = false;
+    let peak = peak_while(&both, || {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                background(&both, &rec);
+                background_done.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            while both.debug_stats().tiles_run == tiles_before {
+                std::thread::yield_now();
+            }
+            interactive(&both, &rec);
+            finished_before_the_background = !background_done.load(std::sync::atomic::Ordering::SeqCst);
+        });
+    });
+    assert!(finished_before_the_background, "the interactive render ran between the background render's tiles");
+    assert!(
+        peak <= background_alone + interactive_alone,
+        "interleaved renders peaked at {} MiB; the background alone at {} MiB and the interactive alone at {} MiB",
+        peak / MIB,
+        background_alone / MIB,
+        interactive_alone / MIB
+    );
+}

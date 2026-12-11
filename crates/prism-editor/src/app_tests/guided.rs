@@ -1115,3 +1115,17 @@ fn a_drag_off_the_guides_adjusts_the_sliders() {
         "the drag adjusted a slider"
     );
 }
+
+#[test]
+fn scale_written_as_exactly_100_with_constrain_on_refits_even_mid_drag() {
+    let mut rt = opened();
+    let id = open_geometry_tab(&mut rt);
+    let scale = |rt: &Runtime<State>| rt.state.find_instance(id).unwrap().params.at_as::<f32>(param_path!("geometry.scale")).unwrap();
+    rt.update(|s, _| set_param(s, id, param_path!("geometry.vertical"), 30.0, Quality::Final));
+    let fit = scale(&rt);
+    assert!(fit > 100.0, "Constrain crop is on by default and Vertical uncovers the crop: {fit}");
+    rt.update(|s, _| set_param(s, id, param_path!("geometry.scale"), 100.0, Quality::Interactive));
+    assert_eq!(scale(&rt), fit, "a drag through exactly 100 refits to the fit");
+    let manual = rt.state.find_instance(id).unwrap().params.at_as::<bool>(param_path!("geometry.scale_manual"));
+    assert_eq!(manual, Some(false));
+}
