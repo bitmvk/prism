@@ -197,6 +197,14 @@ pub struct Img {
 
 impl Img {
     pub fn new(gpu: &GpuContext, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST;
+        Self::with_usage(gpu, size, format, usage, label)
+    }
+
+    fn with_usage(gpu: &GpuContext, size: Size, format: wgpu::TextureFormat, usage: wgpu::TextureUsages, label: &str) -> Img {
         let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: wgpu::Extent3d {
@@ -208,10 +216,7 @@ impl Img {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
+            usage,
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
@@ -246,9 +251,30 @@ impl Img {
             }
             f => panic!("upload: unsupported format {f:?}"),
         };
+        img.write(gpu, &bytes);
+        img
+    }
+
+    pub(crate) fn upload_read_only(gpu: &GpuContext, size: Size, format: wgpu::TextureFormat, texels: &[u8], label: &str) -> Img {
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let img = Self::with_usage(gpu, size, format, usage, label);
+        img.write(gpu, texels);
+        img
+    }
+
+    fn write(&self, gpu: &GpuContext, bytes: &[u8]) {
+        let size = self.size;
+        let bpp = self
+            .format()
+            .block_copy_size(None)
+            .expect("uploaded textures have one aspect and a fixed texel size");
+        assert_eq!(
+            bytes.len(),
+            (size.w * size.h * bpp) as usize,
+            "an upload fills the whole texture"
+        );
         #[cfg(feature = "test-util")]
         UPLOADED_BYTES_ONLY_GROWS.fetch_add(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
-        let bpp = (bytes.len() / (size.w as usize * size.h as usize).max(1)) as u32;
         let row_bytes = (size.w * bpp) as usize;
         let band = chunk_rows(row_bytes as u64);
         let mut y0 = 0;
@@ -256,7 +282,7 @@ impl Img {
             let rows = band.min(size.h - y0);
             gpu.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
-                    texture: &img.tex,
+                    texture: &self.tex,
                     mip_level: 0,
                     origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
                     aspect: wgpu::TextureAspect::All,
@@ -276,7 +302,6 @@ impl Img {
             gpu.queue.submit([]);
             y0 += rows;
         }
-        img
     }
 
     pub fn read(&self, gpu: &GpuContext) -> Result<Vec<[f32; 4]>, GpuError> {

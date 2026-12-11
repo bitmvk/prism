@@ -27,7 +27,7 @@ pub struct Lru<K, V> {
 
 struct Entry<K, V> {
     key: K,
-    value: V,
+    value: std::sync::Arc<V>,
     bytes: u64,
     prev: usize,
     next: usize,
@@ -35,7 +35,7 @@ struct Entry<K, V> {
 
 const NO_ENTRY: usize = usize::MAX;
 
-impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
+impl<K: Eq + Hash + Clone, V> Lru<K, V> {
     pub fn new(budget_bytes: u64) -> Self {
         Self {
             map: Default::default(),
@@ -50,14 +50,14 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
 
     pub fn set_budget(&mut self, budget_bytes: u64) {
         self.budget_bytes = budget_bytes;
-        self.evict_least_recent_over_budget();
+        self.trim();
     }
 
     pub fn budget(&self) -> u64 {
         self.budget_bytes
     }
 
-    pub fn get(&mut self, k: &K) -> Option<V> {
+    pub fn get(&mut self, k: &K) -> Option<std::sync::Arc<V>> {
         let idx = *self.map.get(k)?;
         let v = self.entries[idx].as_ref()?.value.clone();
         self.unlink(idx);
@@ -69,7 +69,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
         self.map.contains_key(k)
     }
 
-    pub fn put(&mut self, k: K, v: V, bytes: u64) {
+    pub fn put(&mut self, k: K, v: std::sync::Arc<V>, bytes: u64) {
         if let Some(&idx) = self.map.get(&k) {
             let slot = self.entries[idx].as_mut().unwrap();
             self.used_bytes -= slot.bytes;
@@ -94,7 +94,7 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
             self.used_bytes += bytes;
             self.push_front(idx);
         }
-        self.evict_least_recent_over_budget();
+        self.trim();
     }
 
     pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) {
@@ -170,12 +170,22 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
         self.most_recent = idx;
     }
 
-    fn evict_least_recent_over_budget(&mut self) {
-        while self.used_bytes > self.budget_bytes && self.map.len() > 1 {
-            let old = self.least_recent;
-            self.remove(old);
+    pub fn trim(&mut self) {
+        let mut idx = self.least_recent;
+        while self.used_bytes > self.budget_bytes && idx != NO_ENTRY {
+            let entry = self.entries[idx].as_ref().expect("the recency list links only live entries");
+            let newer = entry.prev;
+            if !is_held_outside(&entry.value) {
+                self.remove(idx);
+            }
+            idx = newer;
         }
     }
+}
+
+fn is_held_outside<V>(value: &std::sync::Arc<V>) -> bool {
+    const ONLY_THE_CACHE: usize = 1;
+    std::sync::Arc::strong_count(value) > ONLY_THE_CACHE
 }
 
 pub trait LockExt<T: ?Sized> {

@@ -6,7 +6,7 @@ use crate::plan::{Layout, Uniforms};
 use crate::resolve::Resolved;
 use crate::tool::{CpuImage, ProbeValue};
 use crate::util::{ContentHash, LockExt, Lru, mix};
-use std::collections::HashMap;
+use std::any::Any;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
@@ -116,7 +116,7 @@ pub(crate) enum UniformsKey {}
 pub(crate) enum UploadKey {}
 
 pub(crate) trait Cached: Sized {
-    type Value: Clone;
+    type Value: Send + Sync + 'static;
     fn lru(caches: &Caches) -> &Mutex<Lru<Key<Self>, Self::Value>>;
 }
 
@@ -135,10 +135,10 @@ cached!(FrameKey => CachedFrame, frames);
 cached!(MaskLayerKey => LayerRaster, mask_layers);
 cached!(RangeInputKey => RangeInput, range_inputs);
 cached!(RangeMaskKey => Img, range_masks);
-cached!(ProbeInputKey => Arc<CpuImage>, probe_inputs);
-cached!(ProbeStatKey => Arc<ProbeValue>, probe_stats);
-cached!(LayoutKey => Arc<Layout>, layouts);
-cached!(UniformsKey => Arc<Uniforms>, uniforms);
+cached!(ProbeInputKey => CpuImage, probe_inputs);
+cached!(ProbeStatKey => ProbeValue, probe_stats);
+cached!(LayoutKey => Layout, layouts);
+cached!(UniformsKey => Uniforms, uniforms);
 cached!(UploadKey => Img, uploads);
 
 pub(crate) struct ProxyEntry {
@@ -150,186 +150,337 @@ pub(crate) struct ProxyEntry {
 
 pub(crate) type ProxySlot = (Arc<str>, bool);
 
-struct Budgets {
-    frames: u64,
-    uploads: u64,
-    mask_layers: u64,
-    range_inputs: u64,
-    range_masks: u64,
-    probe_inputs: u64,
-    probe_stats: u64,
-    layouts: u64,
-    uniforms: u64,
-    blob_textures: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Store {
+    Frames,
+    Uploads,
+    MaskLayers,
+    RangeInputs,
+    RangeMasks,
+    ProbeInputs,
+    ProbeStats,
+    Layouts,
+    Uniforms,
+    BlobTextures,
+    Proxies,
+    AnalysisBases,
+    BinnedSources,
 }
 
-impl Budgets {
-    fn split(total: u64) -> Self {
-        const MASK_LAYERS: u64 = 64 << 20;
-        const RANGE_INPUTS: u64 = 64 << 20;
-        const RANGE_MASKS: u64 = 128 << 20;
-        const PROBE_INPUTS: u64 = 8 << 20;
-        const PROBE_STATS: u64 = 8 << 20;
-        const LAYOUTS: u64 = 1 << 20;
-        const UNIFORMS: u64 = 32 << 20;
-        const BLOB_TEXTURES: u64 = 64 << 20;
-        let half = total / 2;
-        Self {
-            frames: total,
-            uploads: half,
-            mask_layers: MASK_LAYERS.min(half),
-            range_inputs: RANGE_INPUTS.min(half),
-            range_masks: RANGE_MASKS.min(half),
-            probe_inputs: PROBE_INPUTS.min(half),
-            probe_stats: PROBE_STATS.min(half),
-            layouts: LAYOUTS.min(half),
-            uniforms: UNIFORMS.min(half),
-            blob_textures: BLOB_TEXTURES.min(half),
+const MIB: u64 = 1 << 20;
+
+impl Store {
+    pub(crate) const ALL: [Store; 13] = [
+        Store::Frames,
+        Store::Uploads,
+        Store::MaskLayers,
+        Store::RangeInputs,
+        Store::RangeMasks,
+        Store::ProbeInputs,
+        Store::ProbeStats,
+        Store::Layouts,
+        Store::Uniforms,
+        Store::BlobTextures,
+        Store::Proxies,
+        Store::AnalysisBases,
+        Store::BinnedSources,
+    ];
+
+    const fn phone_share(self) -> u64 {
+        match self {
+            Store::Frames => 76 * MIB,
+            Store::Uploads => 48 * MIB,
+            Store::MaskLayers => 32 * MIB,
+            Store::RangeInputs => 64 * MIB,
+            Store::RangeMasks => 128 * MIB,
+            Store::ProbeInputs => 8 * MIB,
+            Store::ProbeStats => 8 * MIB,
+            Store::Layouts => 4 * MIB,
+            Store::Uniforms => 16 * MIB,
+            Store::BlobTextures => 64 * MIB,
+            Store::Proxies => 64 * MIB,
+            Store::AnalysisBases => 32 * MIB,
+            Store::BinnedSources => 32 * MIB,
         }
+    }
+
+    pub(crate) fn share_of(self, total: u64) -> u64 {
+        let scaled = |s: Store| (s.phone_share() as u128 * total as u128 / PHONE_CACHE_TOTAL as u128) as u64;
+        match self {
+            Store::Frames => {
+                let rest: u64 = Store::ALL.iter().filter(|&&s| s != Store::Frames).map(|&s| scaled(s)).sum();
+                total.saturating_sub(rest)
+            }
+            other => scaled(other),
+        }
+    }
+}
+
+pub const PHONE_CACHE_TOTAL: u64 = {
+    let mut total = 0;
+    let mut i = 0;
+    while i < Store::ALL.len() {
+        total += Store::ALL[i].phone_share();
+        i += 1;
+    }
+    total
+};
+
+pub const DESKTOP_CACHE_TOTAL: u64 = 2 * PHONE_CACHE_TOTAL;
+
+trait OfSource {
+    fn of_source(&self, id: &str) -> bool;
+}
+
+impl<K> OfSource for Key<K> {
+    fn of_source(&self, id: &str) -> bool {
+        &*self.source == id
+    }
+}
+
+impl OfSource for ProxySlot {
+    fn of_source(&self, id: &str) -> bool {
+        &*self.0 == id
+    }
+}
+
+impl OfSource for Arc<str> {
+    fn of_source(&self, id: &str) -> bool {
+        &**self == id
+    }
+}
+
+impl OfSource for BlobRef {
+    fn of_source(&self, _: &str) -> bool {
+        false
+    }
+}
+
+trait Budgeted {
+    fn set_budget(&mut self, bytes: u64);
+    fn trim(&mut self);
+    fn clear(&mut self);
+    fn forget_source(&mut self, id: &str);
+    fn bytes(&self) -> u64;
+}
+
+impl<K: Eq + Hash + Clone + OfSource, V> Budgeted for Lru<K, V> {
+    fn set_budget(&mut self, bytes: u64) {
+        Lru::set_budget(self, bytes);
+    }
+
+    fn trim(&mut self) {
+        Lru::trim(self);
+    }
+
+    fn clear(&mut self) {
+        Lru::clear(self);
+    }
+
+    fn forget_source(&mut self, id: &str) {
+        self.retain(|k| !k.of_source(id));
+    }
+
+    fn bytes(&self) -> u64 {
+        Lru::bytes(self)
+    }
+}
+
+pub(crate) struct Hold<'c> {
+    caches: &'c Caches,
+    held: Mutex<Vec<Arc<dyn Any + Send + Sync>>>,
+}
+
+impl<'c> Hold<'c> {
+    pub(crate) fn new(caches: &'c Caches) -> Self {
+        Self {
+            caches,
+            held: Mutex::default(),
+        }
+    }
+
+    fn keep<V: Send + Sync + 'static>(&self, value: Arc<V>) -> Arc<V> {
+        self.held.lock_ok().push(value.clone());
+        value
+    }
+}
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.held.lock_ok().clear();
+        self.caches.trim();
     }
 }
 
 pub(crate) struct Caches {
-    budget: Mutex<u64>,
+    total: Mutex<u64>,
     frames: Mutex<Lru<Key<FrameKey>, CachedFrame>>,
     mask_layers: Mutex<Lru<Key<MaskLayerKey>, LayerRaster>>,
     range_inputs: Mutex<Lru<Key<RangeInputKey>, RangeInput>>,
     range_masks: Mutex<Lru<Key<RangeMaskKey>, Img>>,
-    probe_inputs: Mutex<Lru<Key<ProbeInputKey>, Arc<CpuImage>>>,
-    probe_stats: Mutex<Lru<Key<ProbeStatKey>, Arc<ProbeValue>>>,
-    layouts: Mutex<Lru<Key<LayoutKey>, Arc<Layout>>>,
-    uniforms: Mutex<Lru<Key<UniformsKey>, Arc<Uniforms>>>,
+    probe_inputs: Mutex<Lru<Key<ProbeInputKey>, CpuImage>>,
+    probe_stats: Mutex<Lru<Key<ProbeStatKey>, ProbeValue>>,
+    layouts: Mutex<Lru<Key<LayoutKey>, Layout>>,
+    uniforms: Mutex<Lru<Key<UniformsKey>, Uniforms>>,
     uploads: Mutex<Lru<Key<UploadKey>, Img>>,
     blob_textures: Mutex<Lru<BlobRef, Img>>,
-    proxies: Mutex<HashMap<ProxySlot, ProxyEntry>>,
-    analysis_bases: Mutex<HashMap<Arc<str>, ProxyEntry>>,
+    proxies: Mutex<Lru<ProxySlot, ProxyEntry>>,
+    analysis_bases: Mutex<Lru<Arc<str>, ProxyEntry>>,
+    binned_sources: Mutex<Lru<Arc<str>, SourceImage>>,
 }
 
 impl Caches {
-    pub(crate) fn new(budget: u64) -> Self {
-        let b = Budgets::split(budget);
+    pub(crate) fn new(total: u64) -> Self {
+        fn lru<K: Eq + Hash + Clone, V>(s: Store, total: u64) -> Mutex<Lru<K, V>> {
+            Mutex::new(Lru::new(s.share_of(total)))
+        }
         Self {
-            budget: Mutex::new(budget),
-            frames: Mutex::new(Lru::new(b.frames)),
-            mask_layers: Mutex::new(Lru::new(b.mask_layers)),
-            range_inputs: Mutex::new(Lru::new(b.range_inputs)),
-            range_masks: Mutex::new(Lru::new(b.range_masks)),
-            probe_inputs: Mutex::new(Lru::new(b.probe_inputs)),
-            probe_stats: Mutex::new(Lru::new(b.probe_stats)),
-            layouts: Mutex::new(Lru::new(b.layouts)),
-            uniforms: Mutex::new(Lru::new(b.uniforms)),
-            uploads: Mutex::new(Lru::new(b.uploads)),
-            blob_textures: Mutex::new(Lru::new(b.blob_textures)),
-            proxies: Mutex::default(),
-            analysis_bases: Mutex::default(),
+            total: Mutex::new(total),
+            frames: lru(Store::Frames, total),
+            mask_layers: lru(Store::MaskLayers, total),
+            range_inputs: lru(Store::RangeInputs, total),
+            range_masks: lru(Store::RangeMasks, total),
+            probe_inputs: lru(Store::ProbeInputs, total),
+            probe_stats: lru(Store::ProbeStats, total),
+            layouts: lru(Store::Layouts, total),
+            uniforms: lru(Store::Uniforms, total),
+            uploads: lru(Store::Uploads, total),
+            blob_textures: lru(Store::BlobTextures, total),
+            proxies: lru(Store::Proxies, total),
+            analysis_bases: lru(Store::AnalysisBases, total),
+            binned_sources: lru(Store::BinnedSources, total),
         }
     }
 
-    pub(crate) fn set_budget(&self, budget: u64) {
-        let b = Budgets::split(budget);
-        *self.budget.lock_ok() = budget;
-        self.frames.lock_ok().set_budget(b.frames);
-        self.mask_layers.lock_ok().set_budget(b.mask_layers);
-        self.range_inputs.lock_ok().set_budget(b.range_inputs);
-        self.range_masks.lock_ok().set_budget(b.range_masks);
-        self.probe_inputs.lock_ok().set_budget(b.probe_inputs);
-        self.probe_stats.lock_ok().set_budget(b.probe_stats);
-        self.layouts.lock_ok().set_budget(b.layouts);
-        self.uniforms.lock_ok().set_budget(b.uniforms);
-        self.uploads.lock_ok().set_budget(b.uploads);
-        self.blob_textures.lock_ok().set_budget(b.blob_textures);
+    fn store(&self, s: Store) -> &Mutex<dyn Budgeted> {
+        match s {
+            Store::Frames => &self.frames,
+            Store::Uploads => &self.uploads,
+            Store::MaskLayers => &self.mask_layers,
+            Store::RangeInputs => &self.range_inputs,
+            Store::RangeMasks => &self.range_masks,
+            Store::ProbeInputs => &self.probe_inputs,
+            Store::ProbeStats => &self.probe_stats,
+            Store::Layouts => &self.layouts,
+            Store::Uniforms => &self.uniforms,
+            Store::BlobTextures => &self.blob_textures,
+            Store::Proxies => &self.proxies,
+            Store::AnalysisBases => &self.analysis_bases,
+            Store::BinnedSources => &self.binned_sources,
+        }
     }
 
-    pub(crate) fn budget(&self) -> u64 {
-        *self.budget.lock_ok()
+    pub(crate) fn set_total(&self, total: u64) {
+        *self.total.lock_ok() = total;
+        for s in Store::ALL {
+            self.store(s).lock_ok().set_budget(s.share_of(total));
+        }
     }
 
-    pub(crate) fn get<K: Cached>(&self, key: &Key<K>) -> Option<K::Value> {
-        K::lru(self).lock_ok().get(key)
+    pub(crate) fn total(&self) -> u64 {
+        *self.total.lock_ok()
     }
 
-    pub(crate) fn put<K: Cached>(&self, key: Key<K>, value: K::Value, bytes: u64) {
-        K::lru(self).lock_ok().put(key, value, bytes);
+    pub(crate) fn share(&self, s: Store) -> u64 {
+        s.share_of(self.total())
+    }
+
+    pub(crate) fn bytes(&self, s: Store) -> u64 {
+        self.store(s).lock_ok().bytes()
+    }
+
+    fn trim(&self) {
+        for s in Store::ALL {
+            self.store(s).lock_ok().trim();
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        for s in Store::ALL {
+            self.store(s).lock_ok().clear();
+        }
+    }
+
+    pub(crate) fn forget_source(&self, id: &str) {
+        for s in Store::ALL {
+            self.store(s).lock_ok().forget_source(id);
+        }
+    }
+
+    pub(crate) fn get<K: Cached>(&self, key: &Key<K>, hold: &Hold) -> Option<Arc<K::Value>> {
+        let hit = K::lru(self).lock_ok().get(key)?;
+        Some(hold.keep(hit))
+    }
+
+    pub(crate) fn put<K: Cached>(&self, key: Key<K>, value: K::Value, bytes: u64, hold: &Hold) -> Arc<K::Value> {
+        let value = hold.keep(Arc::new(value));
+        K::lru(self).lock_ok().put(key, value.clone(), bytes);
+        value
+    }
+
+    pub(crate) fn keep_for_later_renders<K: Cached>(&self, key: Key<K>, value: K::Value, bytes: u64) {
+        K::lru(self).lock_ok().put(key, Arc::new(value), bytes);
     }
 
     pub(crate) fn get_or_build<K: Cached, E>(
         &self,
         key: Key<K>,
+        hold: &Hold,
         build: impl FnOnce() -> Result<(K::Value, u64), E>,
-    ) -> Result<K::Value, E> {
-        if let Some(hit) = self.get(&key) {
+    ) -> Result<Arc<K::Value>, E> {
+        if let Some(hit) = self.get(&key, hold) {
             return Ok(hit);
         }
         let (value, bytes) = build()?;
-        self.put(key, value.clone(), bytes);
-        Ok(value)
+        Ok(self.put(key, value, bytes, hold))
     }
 
-    pub(crate) fn blob_texture(&self, blob: &BlobRef, build: impl FnOnce() -> Option<Img>) -> Option<Img> {
+    pub(crate) fn blob_texture(&self, blob: &BlobRef, hold: &Hold, build: impl FnOnce() -> Option<Img>) -> Option<Arc<Img>> {
         if let Some(hit) = self.blob_textures.lock_ok().get(blob) {
-            return Some(hit);
+            return Some(hold.keep(hit));
         }
-        let img = build()?;
+        let img = hold.keep(Arc::new(build()?));
         let bytes = crate::exec::img_bytes(&img);
         self.blob_textures.lock_ok().put(blob.clone(), img.clone(), bytes);
         Some(img)
     }
 
-    pub(crate) fn proxy<T>(&self, slot: &ProxySlot, read: impl FnOnce(Option<&ProxyEntry>) -> T) -> T {
-        read(self.proxies.lock_ok().get(slot))
+    pub(crate) fn proxy(&self, slot: &ProxySlot, hold: &Hold) -> Option<Arc<ProxyEntry>> {
+        let hit = self.proxies.lock_ok().get(slot)?;
+        Some(hold.keep(hit))
     }
 
-    pub(crate) fn keep_proxy(&self, slot: ProxySlot, entry: ProxyEntry) {
+    pub(crate) fn keep_proxy(&self, slot: ProxySlot, entry: ProxyEntry, hold: &Hold) {
+        let bytes = crate::exec::img_bytes(&entry.img);
+        let entry = hold.keep(Arc::new(entry));
         let mut proxies = self.proxies.lock_ok();
         let (id, binned) = slot.clone();
-        proxies.insert(slot, entry);
+        proxies.put(slot, entry, bytes);
         if !binned {
-            proxies.remove(&(id, true));
+            proxies.retain(|(source, binned)| !(*binned && *source == id));
         }
     }
 
-    pub(crate) fn analysis_base(&self, source: &str, key: u64) -> Option<Img> {
-        self.analysis_bases
-            .lock_ok()
-            .get(source)
-            .filter(|e| e.key == key)
-            .map(|e| e.img.clone())
+    pub(crate) fn analysis_base(&self, source: &Arc<str>, key: u64, hold: &Hold) -> Option<Img> {
+        let hit = self.analysis_bases.lock_ok().get(source)?;
+        let hit = hold.keep(hit);
+        (hit.key == key).then(|| hit.img.clone())
     }
 
-    pub(crate) fn keep_analysis_base(&self, source: Arc<str>, entry: ProxyEntry) {
-        self.analysis_bases.lock_ok().insert(source, entry);
+    pub(crate) fn keep_analysis_base(&self, source: Arc<str>, entry: ProxyEntry, hold: &Hold) {
+        let bytes = crate::exec::img_bytes(&entry.img);
+        let entry = hold.keep(Arc::new(entry));
+        self.analysis_bases.lock_ok().put(source, entry, bytes);
     }
 
-    pub(crate) fn clear(&self) {
-        self.frames.lock_ok().clear();
-        self.mask_layers.lock_ok().clear();
-        self.range_inputs.lock_ok().clear();
-        self.range_masks.lock_ok().clear();
-        self.probe_inputs.lock_ok().clear();
-        self.probe_stats.lock_ok().clear();
-        self.layouts.lock_ok().clear();
-        self.uniforms.lock_ok().clear();
-        self.uploads.lock_ok().clear();
-        self.blob_textures.lock_ok().clear();
-        self.proxies.lock_ok().clear();
-        self.analysis_bases.lock_ok().clear();
+    pub(crate) fn binned_source(&self, id: &str) -> Option<Arc<SourceImage>> {
+        self.binned_sources.lock_ok().get(&Arc::from(id))
     }
 
-    pub(crate) fn forget_source(&self, id: &str) {
-        fn drop_source<K: Cached>(caches: &Caches, id: &str) {
-            K::lru(caches).lock_ok().retain(|k| &*k.source != id);
-        }
-        drop_source::<FrameKey>(self, id);
-        drop_source::<MaskLayerKey>(self, id);
-        drop_source::<RangeInputKey>(self, id);
-        drop_source::<RangeMaskKey>(self, id);
-        drop_source::<ProbeInputKey>(self, id);
-        drop_source::<ProbeStatKey>(self, id);
-        drop_source::<LayoutKey>(self, id);
-        drop_source::<UniformsKey>(self, id);
-        drop_source::<UploadKey>(self, id);
-        self.proxies.lock_ok().retain(|(source, _), _| &**source != id);
-        self.analysis_bases.lock_ok().remove(id);
+    pub(crate) fn keep_binned_source(&self, binned: Arc<SourceImage>) {
+        let bytes = binned.pixel_bytes();
+        let id = Arc::from(binned.id.0.as_str());
+        self.binned_sources.lock_ok().put(id, binned, bytes);
     }
 
     pub(crate) fn upload_stats(&self) -> (usize, u64) {
@@ -342,15 +493,54 @@ impl Caches {
         (frames.len(), frames.bytes())
     }
 
-    pub(crate) fn proxy_bytes(&self) -> u64 {
-        self.proxies
-            .lock_ok()
-            .values()
-            .map(|e| crate::exec::img_bytes(&e.img))
-            .sum()
-    }
-
     pub(crate) fn forget_uploads(&self) {
         self.uploads.lock_ok().clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_store_appears_once_in_the_share_table() {
+        for (i, s) in Store::ALL.iter().enumerate() {
+            assert!(!Store::ALL[..i].contains(s), "{s:?} is listed twice");
+        }
+    }
+
+    #[test]
+    fn the_shares_sum_to_the_total() {
+        for total in [0, 1 << 10, 64 * MIB, PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL, 3 * PHONE_CACHE_TOTAL + 7] {
+            let sum: u64 = Store::ALL.iter().map(|s| s.share_of(total)).sum();
+            assert_eq!(sum, total, "shares of {total}");
+        }
+    }
+
+    #[test]
+    fn no_phone_share_is_below_what_the_cache_had_before_one_total() {
+        let at_phone = |s: Store| s.share_of(PHONE_CACHE_TOTAL);
+        assert!(at_phone(Store::Frames) >= 64 * MIB);
+        assert!(at_phone(Store::Uploads) >= 48 * MIB);
+        assert!(at_phone(Store::MaskLayers) >= 32 * MIB);
+        assert!(at_phone(Store::RangeInputs) >= 64 * MIB);
+        assert!(at_phone(Store::RangeMasks) >= 128 * MIB);
+        assert!(at_phone(Store::Proxies) >= 64 * MIB);
+        assert_eq!(PHONE_CACHE_TOTAL, 576 * MIB);
+    }
+
+    #[test]
+    fn a_held_entry_survives_trimming_until_its_hold_ends() {
+        let caches = Caches::new(0);
+        let key = || Key::<ProbeStatKey>::new("s".into(), 1);
+        let hold = Hold::new(&caches);
+        let value = ProbeValue {
+            stat: [0.0; 4],
+            data: Vec::new(),
+        };
+        drop(caches.put(key(), value, 64, &hold));
+        assert!(caches.probe_stats.lock_ok().contains(&key()), "over a zero budget, still held by the render");
+        drop(hold);
+        assert!(!caches.probe_stats.lock_ok().contains(&key()), "trimmed when the render's hold ends");
     }
 }

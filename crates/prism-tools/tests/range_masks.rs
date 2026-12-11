@@ -559,30 +559,76 @@ fn binned_preview_and_export_select_the_same_regions() {
     );
 }
 
+fn bitmap_layer(eng: &Engine, rec: &mut EditRecord, stride: u8) -> MaskLayer {
+    const SIDE: u32 = 64;
+    let bitmap = rec.put_blob(prism_core::tool::Blob {
+        width: SIDE,
+        height: SIDE,
+        channels: 1,
+        data: prism_core::tool::BlobData::U8((0..SIDE * SIDE).map(|i| (i as u8).wrapping_mul(stride)).collect()),
+    });
+    let src = inst(eng, rec, prism_core::registry::BITMAP_MASK, |p| {
+        p.set("bitmap", prism_core::ParamValue::Blob(Some(bitmap)))
+    });
+    layer(src, Combine::Add)
+}
+
 #[test]
-fn the_mobile_cache_budget_does_not_thrash_the_analysis() {
-    const MOBILE_CACHE_BUDGET: u64 = 64 << 20;
+fn within_one_render_nothing_is_built_twice_however_small_the_budget() {
     let eng = engine();
-    eng.set_cache_budget(MOBILE_CACHE_BUDGET);
-    let mut rec = step_record(&eng, "small-budget");
-    let first = range_layer(&eng, &mut rec, 0.3, 0.7);
-    let second = range_layer(&eng, &mut rec, 0.0, 1.0);
-    push_range(&eng, &mut rec, vec![first, second]);
+    eng.set_cache_budget(1 << 10);
+    eng.set_max_tile(256);
+    let mut rec = step_record(&eng, "held-for-the-render");
+    let ranges = vec![
+        range_layer(&eng, &mut rec, 0.0, 0.3),
+        range_layer(&eng, &mut rec, 0.3, 0.7),
+        range_layer(&eng, &mut rec, 0.7, 1.0),
+    ];
+    push_range(&eng, &mut rec, ranges);
+    let bitmaps = vec![bitmap_layer(&eng, &mut rec, 3), bitmap_layer(&eng, &mut rec, 7)];
+    push_range(&eng, &mut rec, bitmaps);
+    let (_, stats) = eng
+        .render(&rec, &Render::preview(RenderRequest::full(0.5)), Encoded)
+        .unwrap();
+    assert!(stats.tiles > 1, "the render spans several tiles: {stats:?}");
+    let d = eng.debug_stats();
+    assert_eq!(
+        (d.range_inputs, d.range_masks, d.blob_uploads),
+        (1, 3, 2),
+        "one range input, three range masks and two blobs, each built once: {d:?}"
+    );
+}
+
+#[test]
+fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or_input() {
+    const RANGE_ANALYSIS_LONG_EDGE: u32 = 2048;
+    assert!(W.max(H) > RANGE_ANALYSIS_LONG_EDGE, "the source is analysed at the full analysis long edge");
+    let eng = engine();
+    eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
+    let mut rec = step_record(&eng, "phone-drag");
+    let ranges = vec![
+        range_layer(&eng, &mut rec, 0.0, 0.3),
+        range_layer(&eng, &mut rec, 0.3, 0.7),
+        range_layer(&eng, &mut rec, 0.7, 1.0),
+    ];
+    push_range(&eng, &mut rec, ranges);
     let above = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
-    eng.render(&rec, &Render::analysis(RenderRequest::full(0.5)), Encoded).unwrap();
+    let preview = Render::preview(RenderRequest::full(0.5));
+    eng.render(&rec, &preview, Encoded).unwrap();
     let before = eng.debug_stats();
-    assert_eq!((before.range_inputs, before.range_masks), (1, 2));
-    set_field(
-        &mut rec.find_mut(above).unwrap().params,
-        "tone",
-        "exposure",
-        0.6f32,
-    );
-    eng.render(&rec, &Render::analysis(RenderRequest::full(0.5)), Encoded).unwrap();
+    assert_eq!((before.range_inputs, before.range_masks), (1, 3));
+    for exposure in [0.3f32, 0.4, 0.5] {
+        set_field(&mut rec.find_mut(above).unwrap().params, "tone", "exposure", exposure);
+        eng.render(&rec, &preview, Encoded).unwrap();
+    }
     let after = eng.debug_stats();
-    assert_eq!((after.range_inputs, after.range_masks), (1, 2));
+    assert_eq!(
+        (after.range_inputs, after.range_masks),
+        (1, 3),
+        "drag steps above the mask reuse every range input and mask"
+    );
 }
 
 #[test]

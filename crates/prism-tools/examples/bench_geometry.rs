@@ -80,7 +80,7 @@ fn main() {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     let eng = Engine::new(gpu, reg);
-    eng.set_cache_budget(64 << 20);
+    eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
     eng.set_max_tile(2048);
 
     let data: Vec<f32> = (0..h as usize)

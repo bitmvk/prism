@@ -28,9 +28,9 @@ fn main() {
     let eng = Engine::new(gpu, reg);
     eng.set_max_tile(2048.min(eng.max_tile()));
     if env("BENCH_DESKTOP", 0) == 1 {
-        eng.set_cache_budget(256 << 20);
+        eng.set_cache_budget(prism_core::engine::DESKTOP_CACHE_TOTAL);
     } else {
-        eng.set_cache_budget(64 << 20);
+        eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
     }
 
     let data = (0..h)

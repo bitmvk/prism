@@ -1047,3 +1047,30 @@ fn slow_strokes_keep_the_dab_spacing() {
         assert_eq!(dabs(2), dabs(4));
     }
 }
+
+#[test]
+fn an_8_bit_bitmap_samples_bit_identical_to_its_float_widening() {
+    let eng = engine();
+    const SIDE: u32 = 16;
+    let codes: Vec<u8> = (0..SIDE * SIDE).map(|i| i as u8).collect();
+    let widened: Vec<f32> = codes.iter().map(|&c| c as f32 / u8::MAX as f32).collect();
+    let coverage = |data: prism_core::tool::BlobData| {
+        let mut rec = gray(&eng, "bitmap-formats", Size::new(SIDE, SIDE), 0.5);
+        let bitmap = rec.put_blob(prism_core::tool::Blob {
+            width: SIDE,
+            height: SIDE,
+            channels: 1,
+            data,
+        });
+        let src = inst(&eng, &mut rec, prism_core::registry::BITMAP_MASK, |p| {
+            p.set("bitmap", ParamValue::Blob(Some(bitmap)))
+        });
+        let ms = masked(&mut rec, "bitmap", vec![layer(src, Combine::Add)], vec![]);
+        let id = ms.id();
+        rec.stack.push(StackEntry::Masked(ms));
+        eng.render(&rec, &Render::final_render(FULL), Coverage(id)).unwrap().0
+    };
+    let from_codes = coverage(prism_core::tool::BlobData::U8(codes));
+    let from_floats = coverage(prism_core::tool::BlobData::F32(widened));
+    assert_eq!(from_codes.1, from_floats.1, "an 8-bit blob samples as exactly code / 255");
+}

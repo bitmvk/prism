@@ -1,5 +1,6 @@
 use crate::edit::{EditRecord, InstanceId, index_holding_mask};
 use crate::color::{ColorSpace, WorkingSpace};
+use crate::cache::Hold;
 use crate::engine::{Engine, EngineError, RenderRequest, RenderStats, Result, display_texture};
 use crate::exec::{Exec, Flow, Region, Stop, Switches};
 use crate::geom::Size;
@@ -361,7 +362,8 @@ impl Engine {
         let res = self.resolve(rec);
         self.gpu().with_error_scopes(|| {
             let switches = Switches::of(render.purpose, render.cancel);
-            let mut ex = self.executor_with(&res, src, view, stop, switches)?;
+            let hold = Arc::new(Hold::new(&self.caches));
+            let mut ex = self.executor_with(&res, src, view, stop, switches, hold)?;
             let out = self.out_region(&ex.plan.layout, ex.long_edge, view);
             let output = into.collect(Run {
                 eng: self,

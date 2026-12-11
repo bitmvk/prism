@@ -67,7 +67,7 @@ fn main() {
     let h = env_u32("BENCH_H", 6144);
     let n = env_u32("BENCH_N", 300);
     let long = env_u32("BENCH_LONG", 1600) as f32;
-    let cache_mb = env_u64("BENCH_CACHE_MB", 64);
+    let cache_mb = env_u64("BENCH_CACHE_MB", prism_core::engine::PHONE_CACHE_TOTAL >> 20);
     let tile = env_u32("BENCH_TILE", 2048);
     let tools: Vec<String> = std::env::var("BENCH_TOOLS")
         .unwrap_or_else(|_| "exposure,tone,presence,sharpen".into())

@@ -7,6 +7,7 @@ use prism_core::color::{
 use prism_core::geom::{Mat3, Pt, homography, solve_inverse};
 use prism_core::params::{Curve, ParamKind, ParamValue, Params};
 use prism_core::util::Lru;
+use std::sync::Arc;
 use std::collections::BTreeMap;
 
 fn close(a: f64, b: f64, eps: f64) -> bool {
@@ -209,30 +210,36 @@ fn curves_and_params() {
 fn lru_hits_refresh_and_budget_evicts_least_recent() {
     let mut lru = Lru::new(3);
     for (i, k) in ["a", "b", "c"].into_iter().enumerate() {
-        lru.put(k, i as u32, 1);
+        lru.put(k, Arc::new(i as u32), 1);
     }
     assert_eq!(lru.bytes(), 3);
-    assert_eq!(lru.get(&"a"), Some(0), "a is refreshed to most recent");
-    lru.put("d", 3, 1);
+    assert_eq!(lru.get(&"a").as_deref(), Some(&0), "a is refreshed to most recent");
+    lru.put("d", Arc::new(3), 1);
     assert!(lru.contains(&"a") && lru.contains(&"c") && lru.contains(&"d"));
     assert!(!lru.contains(&"b"), "b was the least recently used");
 
-    lru.put("big", 4, 10);
-    assert_eq!(
-        (lru.len(), lru.bytes()),
-        (1, 10),
-        "an entry over the budget evicts everything older"
-    );
-    lru.set_budget(1);
-    assert_eq!(
-        (lru.len(), lru.bytes()),
-        (1, 10),
-        "the newest entry is always kept, so a full-frame preview over budget stays visible"
-    );
+    lru.put("big", Arc::new(4), 10);
+    assert!(lru.is_empty(), "an entry nobody holds is evicted with everything older once over budget");
 
-    lru.retain(|k| *k != "big");
-    assert!(lru.is_empty());
+    lru.retain(|_| false);
     assert_eq!(lru.bytes(), 0);
+}
+
+#[test]
+fn lru_never_evicts_a_value_held_outside_it() {
+    let mut lru = Lru::new(3);
+    let in_use = Arc::new(0u32);
+    lru.put("in use", in_use.clone(), 2);
+    lru.put("idle", Arc::new(1), 2);
+    lru.put("big", Arc::new(2), 10);
+    assert!(lru.contains(&"in use"), "the held entry outlives the budget");
+    assert!(!lru.contains(&"idle") && !lru.contains(&"big"));
+    assert_eq!(lru.bytes(), 2);
+    lru.set_budget(1);
+    assert!(lru.contains(&"in use"), "still held: over budget until released");
+    drop(in_use);
+    lru.trim();
+    assert!(lru.is_empty(), "released, it is evicted by the next trim");
 }
 
 #[test]

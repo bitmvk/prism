@@ -158,7 +158,6 @@ fn proxy_over_max_tile_is_developed_in_tiles() {
 
     let eng = engine();
     eng.set_max_tile(64);
-    eng.set_cache_budget(160 * 120 * 8);
     let rec = tiling_record(&eng, "proxy-tiled");
     let (tiled, s2) = eng.render(&rec, &Render::analysis(req), Encoded).unwrap();
     let d = eng.debug_stats();
@@ -182,7 +181,7 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
     const H: u32 = 6144;
     let eng = engine();
     eng.set_max_tile(2048);
-    eng.set_cache_budget(64 << 20);
+    eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| 0.05 + 0.5 * x as f32 / W as f32 + 0.3 * y as f32 / H as f32)

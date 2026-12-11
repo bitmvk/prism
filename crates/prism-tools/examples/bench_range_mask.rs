@@ -86,7 +86,7 @@ fn main() {
     let h = env_u32("BENCH_H", 6144);
     let long = env_u32("BENCH_LONG", 1600) as f32;
     let tile = env_u32("BENCH_TILE", 2048);
-    let cache_mb = env_u64("BENCH_CACHE_MB", 64);
+    let cache_mb = env_u64("BENCH_CACHE_MB", prism_core::engine::PHONE_CACHE_TOTAL >> 20);
     let export = env_bool("BENCH_EXPORT", true);
     let rgb = env_bool("BENCH_RGB", false);
     let zoom_long = env_u32("BENCH_ZOOM_LONG", 2200) as f32;

@@ -5,8 +5,8 @@ use crate::edit::{
     index_holding_mask, walk_entries,
 };
 use crate::cache::{
-    DevelopInputs, FrameKey, Key, MaskLayerKey, ProxyEntry, ProxySlot, RangeInputKey, RangeMaskKey,
-    SourceInputs, UploadKey,
+    DevelopInputs, FrameKey, Hold, Key, MaskLayerKey, ProxyEntry, ProxySlot, RangeInputKey, RangeMaskKey,
+    SourceInputs, Store, UploadKey,
 };
 use crate::resolve::Resolved;
 use crate::plan::{Layout, Uniforms};
@@ -330,12 +330,11 @@ pub(crate) struct Reqs {
 }
 
 pub(crate) fn img_bytes(img: &Img) -> u64 {
-    let bpp = match img.format() {
-        wgpu::TextureFormat::Rgba32Float => 16,
-        wgpu::TextureFormat::Rgba16Float => 8,
-        _ => 4,
-    };
-    img.size.w as u64 * img.size.h as u64 * bpp
+    let bpp = img
+        .format()
+        .block_copy_size(None)
+        .expect("cached textures have one aspect and a fixed texel size");
+    img.size.w as u64 * img.size.h as u64 * bpp as u64
 }
 
 fn mapped_bounds(
@@ -495,6 +494,7 @@ pub(crate) struct Exec<'a> {
     range_scratch: HashMap<(u32, u32), (Img, Img)>,
     base_override: Option<(Img, f32)>,
     canonical: OnceLock<Arc<SourceImage>>,
+    hold: Arc<Hold<'a>>,
 }
 
 fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
@@ -577,18 +577,21 @@ impl<'a> Exec<'a> {
         core: CoreRes,
         stop: Option<Stop>,
         switches: Switches<'a>,
+        hold: Arc<Hold<'a>>,
     ) -> Self {
         let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
         let mut use_proxy = false;
         let previews = matches!(stop, None | Some(Stop::MaskOf(_)));
         if switches.develops_through_proxy && proxy_scale < 1.0 && previews && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
-            let cap = eng.cache_budget();
+            let cap = eng.caches.share(Store::Proxies);
             let content = proxy_content_key(&src, res, plan.layout.tool_data.generation());
             let slot = (src.id.0.as_str().into(), is_binned);
             let cached = eng
                 .caches
-                .proxy(&slot, |e| e.filter(|e| e.content_key == content).map(|e| e.scale))
+                .proxy(&slot, &hold)
+                .filter(|e| e.content_key == content)
+                .map(|e| e.scale)
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
             let stepped_scale = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
             match cached {
@@ -626,6 +629,7 @@ impl<'a> Exec<'a> {
             range_scratch: HashMap::new(),
             base_override: switches.base,
             canonical: OnceLock::new(),
+            hold,
         }
     }
 
@@ -1029,7 +1033,7 @@ impl<'a> Exec<'a> {
             bufs.push(uniform(self.gpu(), self.plan.uniforms.of(inst)));
             for k in crate::wgsl::blob_keys(&def.params) {
                 let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&k)).flatten();
-                blobs.push(self.eng.blob_view(self.rec(), r.as_ref()));
+                blobs.push(self.eng.blob_view(self.rec(), r.as_ref(), &self.hold));
             }
         }
         (bufs, blobs)
@@ -1329,9 +1333,9 @@ impl<'a> Exec<'a> {
         }
         let key = input_key.map(|k| k.derive::<MaskLayerKey>(self.res.instance_key(inst)));
         if let Some(k) = &key
-            && let Some(hit) = self.eng.caches.get(k)
+            && let Some(hit) = self.eng.caches.get(k, &self.hold)
         {
-            return Ok(hit.img);
+            return Ok(hit.img.clone());
         }
         let img = match def.kind {
             _ if def.is_range_mask() => self.range_mask(ms, inst, input)?,
@@ -1350,7 +1354,7 @@ impl<'a> Exec<'a> {
             img: img.clone(),
             dabs,
         };
-        self.eng.caches.put(key, raster, bytes);
+        self.eng.caches.put(key, raster, bytes, &self.hold);
     }
 
     fn run_dabs(
@@ -1380,7 +1384,7 @@ impl<'a> Exec<'a> {
         ));
         let cached = self
             .caching
-            .then(|| self.eng.caches.get(&raster_key))
+            .then(|| self.eng.caches.get(&raster_key, &self.hold))
             .flatten()
             .filter(|c| dabs.starts_with(&c.dabs));
         if let Some(c) = &cached
@@ -1470,6 +1474,7 @@ impl<'a> Exec<'a> {
             None,
             Switches::direct_from(None),
             self.plan.layout.tool_data.clone(),
+            self.hold.clone(),
         )?;
         ex.get_or_build_analysis_base()
     }
@@ -1504,9 +1509,9 @@ impl<'a> Exec<'a> {
             return Ok(i.clone());
         }
         let canon = self.canonical();
-        let cached = self.eng.caches.get(&key);
+        let cached = self.eng.caches.get(&key, &self.hold);
         let input = if let Some(i) = cached {
-            i
+            (*i).clone()
         } else {
             self.eng.range_inputs.fetch_add(1, Ordering::Relaxed);
             let prefix = prefix_before(&self.rec().stack, ms.id())
@@ -1525,6 +1530,7 @@ impl<'a> Exec<'a> {
                 scale,
                 self.plan.layout.tool_data.clone(),
                 Some((base, scale)),
+                &self.hold,
                 |ex, tile, _rect, _out| {
                     let frm = ex.run_tile(tile)?;
                     ex.stamp_to_proxy(&frm, &dst, frm.origin)
@@ -1538,7 +1544,7 @@ impl<'a> Exec<'a> {
             };
             if self.caching {
                 let bytes = img_bytes(&input.img);
-                self.eng.caches.put(key, input.clone(), bytes);
+                self.eng.caches.put(key, input.clone(), bytes, &self.hold);
             }
             input
         };
@@ -1560,6 +1566,7 @@ impl<'a> Exec<'a> {
             Some(Stop::MaskOf(ms.id)),
             Switches::uncached(),
             self.plan.layout.tool_data.clone(),
+            self.hold.clone(),
         )?;
         let frm = Frm {
             img: input.img.clone(),
@@ -1570,7 +1577,7 @@ impl<'a> Exec<'a> {
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
         if self.caching {
             let bytes = img_bytes(&mask);
-            self.eng.caches.put(key, mask.clone(), bytes);
+            self.eng.caches.put(key, mask.clone(), bytes, &self.hold);
         }
         Ok(mask)
     }
@@ -1583,9 +1590,9 @@ impl<'a> Exec<'a> {
         let mask = if let Some(m) =
             self.range_masks.get(&inst.id).cloned() {
             m
-        } else if let Some(m) = self.eng.caches.get(&analysis_key) {
-            self.range_masks.insert(inst.id, m.clone());
-            m
+        } else if let Some(m) = self.eng.caches.get(&analysis_key, &self.hold) {
+            self.range_masks.insert(inst.id, (*m).clone());
+            (*m).clone()
         } else {
             let input = self.range_input(ms, input_key, frame, scale)?;
             let m = self.range_layer_mask(ms, inst, &input)?;
@@ -1851,8 +1858,8 @@ impl<'a> Exec<'a> {
     fn upload_source(&self, region: Region) -> Img {
         let src = &self.src;
         let key: Key<UploadKey> = SourceInputs::of(src).key(region);
-        if let Some(i) = self.eng.caches.get(&key) {
-            return i;
+        if let Some(i) = self.eng.caches.get(&key, &self.hold) {
+            return (*i).clone();
         }
         let (w, sw) = (region.w as usize, src.size.w as usize);
         let rows = (region.y as usize..region.y1() as usize).map(|y| y * sw + region.x as usize);
@@ -1874,8 +1881,7 @@ impl<'a> Exec<'a> {
         };
         let img = Img::upload(self.gpu(), region.size(), format, &rgba_texels_with_mosaic_in_r, label);
         let bytes = img_bytes(&img);
-        self.eng.caches.put(key, img.clone(), bytes);
-        img
+        (*self.eng.caches.put(key, img, bytes, &self.hold)).clone()
     }
 
     fn base(&mut self, reqs_base: Region, sreg: Region, scale: f32) -> Result<Frm> {
@@ -2041,13 +2047,13 @@ impl<'a> Exec<'a> {
             Denser(Img, f32),
             Nothing,
         }
-        let found = self.eng.caches.proxy(&slot, |e| match e {
+        let found = match self.eng.caches.proxy(&slot, &self.hold) {
             Some(e) if e.key == key => Found::Same(e.img.clone()),
             Some(e) if e.content_key == content_key && e.scale > self.proxy_scale => {
                 Found::Denser(e.img.clone(), e.scale)
             }
             _ => Found::Nothing,
-        });
+        };
         let denser = match found {
             Found::Same(img) => return Ok(img),
             Found::Denser(img, scale) => Some((img, scale)),
@@ -2081,6 +2087,7 @@ impl<'a> Exec<'a> {
                     scale: self.proxy_scale,
                     img: proxy.clone(),
                 },
+                &self.hold,
             );
         }
         drop(current);
@@ -2129,7 +2136,7 @@ impl<'a> Exec<'a> {
         let scale = self.scale;
         let content_key = proxy_content_key(&self.src, self.res, self.plan.layout.tool_data.generation());
         let key = mix(content_key, scale.to_bits() as u64);
-        if let Some(img) = self.eng.caches.analysis_base(&id, key) {
+        if let Some(img) = self.eng.caches.analysis_base(&id, key, &self.hold) {
             return Ok(img);
         }
         let frame = source_frame(self.src.size);
@@ -2153,6 +2160,7 @@ impl<'a> Exec<'a> {
                 scale,
                 img: base.clone(),
             },
+            &self.hold,
         );
         Ok(base)
     }
@@ -2235,16 +2243,18 @@ impl<'a> Exec<'a> {
         let mut img = None;
         if caching {
             let caches = &self.eng.caches;
+            let hold = &self.hold;
             let hit = (0..cache_search_end).rev().find_map(|i| {
                 self.stats.cache_queries += 1;
-                caches.get(&entry_keys[i]).map(|(t, pt, o)| {
+                caches.get(&entry_keys[i], hold).map(|f| {
                     self.stats.cache_entry_hits += 1;
+                    let (t, pt, o) = &*f;
                     (
                         i,
                         Frm {
-                            img: t,
-                            frame: Frame { pt },
-                            origin: o,
+                            img: t.clone(),
+                            frame: Frame { pt: *pt },
+                            origin: *o,
                         },
                     )
                 })
@@ -2256,10 +2266,13 @@ impl<'a> Exec<'a> {
                 }
                 None => {
                     self.stats.cache_queries += 1;
-                    img = caches.get(&base_key).map(|(t, pt, o)| Frm {
-                        img: t,
-                        frame: Frame { pt },
-                        origin: o,
+                    img = caches.get(&base_key, hold).map(|f| {
+                        let (t, pt, o) = &*f;
+                        Frm {
+                            img: t.clone(),
+                            frame: Frame { pt: *pt },
+                            origin: *o,
+                        }
                     });
                 }
             }
@@ -2372,7 +2385,7 @@ impl<'a> Exec<'a> {
         let bytes = img_bytes(&f.img);
         self.eng
             .caches
-            .put(key, (f.img.clone(), f.frame.pt, f.origin), bytes);
+            .keep_for_later_renders(key, (f.img.clone(), f.frame.pt, f.origin), bytes);
     }
 
     fn stack(

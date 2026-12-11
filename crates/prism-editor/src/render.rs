@@ -1189,12 +1189,12 @@ pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<Arc<Eng
     eng.set_max_tile(MAX_TILE_SIDE_PX.min(eng.max_tile()));
     #[cfg(target_os = "android")]
     {
-        eng.set_cache_budget(64 * 1024 * 1024);
+        eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
         eng.set_max_megapixels(64);
     }
     #[cfg(not(target_os = "android"))]
     {
-        eng.set_cache_budget(256 * 1024 * 1024);
+        eng.set_cache_budget(prism_core::engine::DESKTOP_CACHE_TOTAL);
         eng.set_max_megapixels(128);
     }
     Ok(Arc::new(eng))

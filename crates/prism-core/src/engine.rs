@@ -23,7 +23,8 @@ use crate::tool::{
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::resolve::{Resolved, Skip, SkipRule, Skipped};
-use crate::cache::{Caches, DevelopInputs, Key, ProbeInputKey, ProbeStatKey};
+use crate::cache::{Caches, DevelopInputs, Hold, Key, ProbeInputKey, ProbeStatKey, Store};
+pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, Uniforms};
 use crate::render::{Render, Rgb8, Rgb16};
 use crate::wgsl::assemble::Unit;
@@ -126,6 +127,7 @@ pub struct DebugStats {
     pub range_inputs: u64,
     pub range_masks: u64,
     pub range_guided: u64,
+    pub blob_uploads: u64,
     pub units: usize,
     pub pipelines: usize,
     pub uploaded_bytes: u64,
@@ -178,8 +180,6 @@ pub struct ScreenHandle {
 
 pub use crate::export::ExportFormat;
 
-pub(crate) const DEFAULT_CACHE_BUDGET: u64 = 256 << 20;
-
 const PROBE_LONG_EDGE: f32 = 128.0;
 pub(crate) const RANGE_ANALYSIS_LONG_EDGE: f32 = 2048.0;
 pub(crate) const RANGE_GUIDE_RADIUS: f32 = 6.0;
@@ -199,8 +199,9 @@ enum ProbeMode {
     Lookup(InstanceId),
 }
 
-struct ProbeWalk<'a> {
+struct ProbeWalk<'a, 'h> {
     mode: ProbeMode,
+    hold: &'a Arc<Hold<'h>>,
     layout: &'a Layout,
     probes: &'a mut HashMap<InstanceId, PlannedProbe>,
     probe_scale: f32,
@@ -252,13 +253,13 @@ pub struct Engine {
     pub(crate) pipelines: PipelineCache,
     units: Mutex<HashMap<String, Arc<Unit>>>,
     sources: Mutex<HashMap<String, Arc<SourceImage>>>,
-    binned_sources: Mutex<HashMap<String, Option<Arc<SourceImage>>>>,
     pub(crate) caches: Caches,
     pub(crate) proxy_builds: AtomicU64,
     probe_inputs: AtomicU64,
     pub(crate) range_inputs: AtomicU64,
     pub(crate) range_masks: AtomicU64,
     pub(crate) range_guided: AtomicU64,
+    blob_uploads: AtomicU64,
     proxy_enabled: AtomicBool,
     max_tile: AtomicU32,
     max_megapixels: AtomicU32,
@@ -322,13 +323,13 @@ impl Engine {
             pipelines: PipelineCache::default(),
             units: Mutex::default(),
             sources: Mutex::default(),
-            binned_sources: Mutex::default(),
-            caches: Caches::new(DEFAULT_CACHE_BUDGET),
+            caches: Caches::new(PHONE_CACHE_TOTAL),
             proxy_builds: AtomicU64::new(0),
             probe_inputs: AtomicU64::new(0),
             range_inputs: AtomicU64::new(0),
             range_masks: AtomicU64::new(0),
             range_guided: AtomicU64::new(0),
+            blob_uploads: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
             encoders: Mutex::default(),
             max_tile: AtomicU32::new(max_tile),
@@ -351,7 +352,6 @@ impl Engine {
     pub fn with_registry(&self, registry: Registry) -> Engine {
         let eng = Engine::new(self.gpu.clone(), registry);
         *eng.sources.lock_ok() = self.sources.lock_ok().clone();
-        *eng.binned_sources.lock_ok() = self.binned_sources.lock_ok().clone();
         eng.set_max_tile(self.max_tile());
         eng.set_max_megapixels(self.max_megapixels());
         eng.set_cache_budget(self.cache_budget());
@@ -454,7 +454,6 @@ impl Engine {
             .insert(id.clone(), img)
             .is_some();
         if replaced {
-            self.binned_sources.lock_ok().remove(&id);
             self.caches.forget_source(&id);
         }
     }
@@ -463,13 +462,11 @@ impl Engine {
         if self.sources.lock_ok().remove(id).is_none() {
             return;
         }
-        self.binned_sources.lock_ok().remove(id);
         self.caches.forget_source(id);
     }
 
     pub fn clear_sources(&self) {
         self.sources.lock_ok().clear();
-        self.binned_sources.lock_ok().clear();
         self.caches.clear();
     }
 
@@ -765,24 +762,20 @@ impl Engine {
 
     fn binned_source(&self, full: &SourceImage) -> Option<Arc<SourceImage>> {
         let id = &full.id.0;
-        if let Some(entry) = self.binned_sources.lock_ok().get(id) {
-            return entry.clone();
+        if let Some(binned) = self.caches.binned_source(id) {
+            return Some(binned);
         }
-        let built = crate::raw::quick_bin_factor(full.size, full.cfa_period())
-            .map(|bin| Arc::new(crate::raw::bin_source_image(full, bin)));
+        let bin = crate::raw::quick_bin_factor(full.size, full.cfa_period())?;
+        let built = Arc::new(crate::raw::bin_source_image(full, bin));
         let still_present = self
             .sources
-            .lock()
-            .unwrap()
+            .lock_ok()
             .get(id)
             .is_some_and(|s| s.content_hash == full.content_hash && s.size == full.size);
         if still_present {
-            self.binned_sources
-                .lock()
-                .unwrap()
-                .insert(id.clone(), built.clone());
+            self.caches.keep_binned_source(built.clone());
         }
-        built
+        Some(built)
     }
 
     pub(crate) fn resolve_render_source(
@@ -832,19 +825,20 @@ impl Engine {
         src: &SourceImage,
         scale: f32,
         tool_data: &ToolData,
+        hold: &Hold,
     ) -> Result<Arc<Layout>> {
         let key = Layout::key_for(res, src, scale, tool_data);
-        self.caches.get_or_build(key, || {
+        self.caches.get_or_build(key, hold, || {
             self.check_valid_src(res.record(), Some(src))?;
-            let layout = Arc::new(Layout::build(res, src, scale, tool_data.clone())?);
+            let layout = Layout::build(res, src, scale, tool_data.clone())?;
             let bytes = layout.bytes();
             Ok((layout, bytes))
         })
     }
 
-    fn uniforms(&self, res: &Resolved, layout: &Layout) -> Result<Arc<Uniforms>> {
-        self.caches.get_or_build(layout.uniforms_key(), || {
-            let uniforms = Arc::new(Uniforms::build(res, layout)?);
+    fn uniforms(&self, res: &Resolved, layout: &Layout, hold: &Hold) -> Result<Arc<Uniforms>> {
+        self.caches.get_or_build(layout.uniforms_key(), hold, || {
+            let uniforms = Uniforms::build(res, layout)?;
             let bytes = uniforms.bytes();
             Ok((uniforms, bytes))
         })
@@ -932,42 +926,20 @@ impl Engine {
         Ok(u)
     }
 
-    pub(crate) fn blob_view(&self, rec: &EditRecord, r: Option<&BlobRef>) -> Img {
+    pub(crate) fn blob_view(&self, rec: &EditRecord, r: Option<&BlobRef>, hold: &Hold) -> Img {
         let Some(r) = r else {
             return self.zero_tex.clone();
         };
         self.caches
-            .blob_texture(r, || self.upload_blob(rec, r))
-            .unwrap_or_else(|| self.zero_tex.clone())
+            .blob_texture(r, hold, || self.upload_blob(rec, r))
+            .map_or_else(|| self.zero_tex.clone(), |img| (*img).clone())
     }
 
     fn upload_blob(&self, rec: &EditRecord, r: &BlobRef) -> Option<Img> {
         let b = rec.blobs().get(r)?;
-        let ch = b.channels.max(1) as usize;
-        let px: Vec<[f32; 4]> = b
-            .data
-            .to_f32()
-            .chunks(ch)
-            .map(|c| {
-                std::array::from_fn(|i| {
-                    if i < ch {
-                        c[i]
-                    } else if i == 3 {
-                        1.0
-                    } else {
-                        0.0
-                    }
-                })
-            })
-            .collect();
-        let img = Img::upload(
-            &self.gpu,
-            Size::new(b.width, b.height),
-            wgpu::TextureFormat::Rgba32Float,
-            &px,
-            "blob",
-        );
-        Some(img)
+        let (format, texels) = blob_texels(b);
+        self.blob_uploads.fetch_add(1, Ordering::Relaxed);
+        Some(Img::upload_read_only(&self.gpu, Size::new(b.width, b.height), format, &texels, "blob"))
     }
 
     pub(crate) fn executor_with<'a>(
@@ -977,8 +949,9 @@ impl Engine {
         req: RenderRequest,
         stop: Option<Stop>,
         switches: Switches<'a>,
+        hold: Arc<Hold<'a>>,
     ) -> Result<Exec<'a>> {
-        self.executor_with_data(res, src, req, stop, switches, self.tool_data())
+        self.executor_with_data(res, src, req, stop, switches, self.tool_data(), hold)
     }
 
     pub(crate) fn executor_with_data<'a>(
@@ -989,18 +962,19 @@ impl Engine {
         stop: Option<Stop>,
         switches: Switches<'a>,
         tool_data: ToolData,
+        hold: Arc<Hold<'a>>,
     ) -> Result<Exec<'a>> {
-        let layout = self.layout(res, &src, req.scale, &tool_data)?;
-        let uniforms = self.uniforms(res, &layout)?;
+        let layout = self.layout(res, &src, req.scale, &tool_data, &hold)?;
+        let uniforms = self.uniforms(res, &layout, &hold)?;
         let mut plan = Plan {
             layout,
             uniforms,
             probes: HashMap::new(),
         };
-        self.compute_probes(res, &src, &mut plan, stop)?;
+        self.compute_probes(res, &src, &mut plan, stop, &hold)?;
         let core = self.upload_core(&plan.uniforms.res);
         let proxy_scale = req.develop_scale();
-        Ok(Exec::new(self, res, src, req.scale, proxy_scale, plan, core, stop, switches))
+        Ok(Exec::new(self, res, src, req.scale, proxy_scale, plan, core, stop, switches, hold))
     }
 
     fn compute_probes(
@@ -1009,9 +983,11 @@ impl Engine {
         src: &Arc<SourceImage>,
         plan: &mut Plan,
         stop: Option<Stop>,
+        hold: &Arc<Hold>,
     ) -> Result<()> {
         let mut walk = ProbeWalk {
             mode: ProbeMode::Compute,
+            hold,
             layout: &plan.layout,
             probes: &mut plan.probes,
             probe_scale: probe_scale_for(src),
@@ -1114,13 +1090,13 @@ impl Engine {
         let needed = (fp.needed)(&inst.params, &ctx);
         let stat_key = key.derive((def.probe_key(&inst.params), needed));
         let value = match walk.mode {
-            ProbeMode::Lookup(_) => match self.caches.get(&stat_key) {
+            ProbeMode::Lookup(_) => match self.caches.get(&stat_key, walk.hold) {
                 Some(v) => v,
                 None => return Ok(()),
             },
             ProbeMode::Compute => {
                 let probe = Probe { key, stat_key, needed };
-                self.run_probe(fp, inst, def, res, src, site, walk.probe_scale, ctx, probe)?
+                self.run_probe(fp, inst, def, res, src, site, walk.probe_scale, ctx, probe, walk.hold)?
             }
         };
         walk.probes.insert(inst.id(), PlannedProbe::new(value));
@@ -1139,14 +1115,15 @@ impl Engine {
         probe_scale: f32,
         ctx: Ctx,
         probe: Probe,
+        hold: &Arc<Hold>,
     ) -> Result<Arc<ProbeValue>> {
         let Probe { key, stat_key, needed } = probe;
-        if let Some(v) = self.caches.get(&stat_key) {
+        if let Some(v) = self.caches.get(&stat_key, hold) {
             return Ok(v);
         }
         let input = if needed {
             let input_rec = site.record(res.record());
-            (*self.probe_input(&input_rec, src, probe_scale, key, &ctx.data)?).clone()
+            (*self.probe_input(&input_rec, src, probe_scale, key, &ctx.data, hold)?).clone()
         } else {
             CpuImage {
                 size: Size::new(0, 0),
@@ -1169,10 +1146,8 @@ impl Engine {
                 ProbeValue::MAX_DATA
             )));
         }
-        let value = Arc::new(value);
         let bytes = 64 + 4 * value.data.len() as u64;
-        self.caches.put(stat_key, value.clone(), bytes);
-        Ok(value)
+        Ok(self.caches.put(stat_key, value, bytes, hold))
     }
 
     pub(crate) fn probe_input_key_for_entries(
@@ -1192,11 +1167,12 @@ impl Engine {
         scale: f32,
         tool_data: ToolData,
         base: Option<(Img, f32)>,
+        hold: &Arc<Hold>,
         mut sink: impl FnMut(&mut Exec, Region, Region, Region) -> Result<()>,
     ) -> Result<()> {
         let res = self.resolve(prefix_rec);
         let req = RenderRequest::full(scale);
-        let mut ex = self.executor_with_data(&res, src, req, None, Switches::direct_from(base), tool_data)?;
+        let mut ex = self.executor_with_data(&res, src, req, None, Switches::direct_from(base), tool_data, hold.clone())?;
         let out = self.out_region(&ex.plan.layout, ex.long_edge, req);
         for tile in self.tiles(&ex, out)? {
             let rect = tile.intersect(out);
@@ -1216,8 +1192,9 @@ impl Engine {
         probe_scale: f32,
         key: Key<ProbeInputKey>,
         tool_data: &ToolData,
+        hold: &Arc<Hold>,
     ) -> Result<Arc<CpuImage>> {
-        self.caches.get_or_build(key, || self.render_probe_input(input_rec, src, probe_scale, tool_data))
+        self.caches.get_or_build(key, hold, || self.render_probe_input(input_rec, src, probe_scale, tool_data, hold))
     }
 
     fn render_probe_input(
@@ -1226,7 +1203,8 @@ impl Engine {
         src: &Arc<SourceImage>,
         probe_scale: f32,
         tool_data: &ToolData,
-    ) -> Result<(Arc<CpuImage>, u64)> {
+        hold: &Arc<Hold>,
+    ) -> Result<(CpuImage, u64)> {
         self.probe_inputs.fetch_add(1, Ordering::Relaxed);
         let mut size = Size::new(0, 0);
         let mut data: Vec<[f32; 4]> = Vec::new();
@@ -1236,6 +1214,7 @@ impl Engine {
             probe_scale,
             tool_data.clone(),
             None,
+            hold,
             |ex, tile, rect, frame_out| {
                 let frm = ex.run_tile(tile)?;
                 let px = frm.img.read(&self.gpu)?;
@@ -1261,9 +1240,8 @@ impl Engine {
                 Ok(())
             },
         )?;
-        let img = Arc::new(CpuImage { size, data });
         let bytes = (size.w as u64) * (size.h as u64) * 16;
-        Ok((img, bytes))
+        Ok((CpuImage { size, data }, bytes))
     }
 
     fn run_full<'a>(
@@ -1274,7 +1252,8 @@ impl Engine {
     ) -> Result<(Frm, Exec<'a>, bool)> {
         self.gpu.with_error_scopes(|| {
             let src = self.source(res.record())?;
-            let mut ex = self.executor_with(res, src, RenderRequest::full(scale), stop, Switches::uncached())?;
+            let hold = Arc::new(Hold::new(&self.caches));
+            let mut ex = self.executor_with(res, src, RenderRequest::full(scale), stop, Switches::uncached(), hold)?;
             let (frm, stopped) = match ex.run(Region::new(0, 0, 0, 0), true)? {
                 Flow::Done(f) => (f, false),
                 Flow::Stopped(f) => (f, true),
@@ -1313,12 +1292,12 @@ impl Engine {
         self.max_megapixels.load(Ordering::Relaxed)
     }
 
-    pub fn set_cache_budget(&self, bytes: u64) {
-        self.caches.set_budget(bytes);
+    pub fn set_cache_budget(&self, total: u64) {
+        self.caches.set_total(total);
     }
 
     pub fn cache_budget(&self) -> u64 {
-        self.caches.budget()
+        self.caches.total()
     }
 
     pub fn cache_bytes(&self) -> u64 {
@@ -1347,12 +1326,13 @@ impl Engine {
             cache_bytes,
             upload_entries,
             upload_bytes,
-            proxy_bytes: self.caches.proxy_bytes(),
+            proxy_bytes: self.caches.bytes(Store::Proxies),
             proxy_builds: self.proxy_builds.load(Ordering::Relaxed),
             probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
             range_inputs: self.range_inputs.load(Ordering::Relaxed),
             range_masks: self.range_masks.load(Ordering::Relaxed),
             range_guided: self.range_guided.load(Ordering::Relaxed),
+            blob_uploads: self.blob_uploads.load(Ordering::Relaxed),
             units: self.units.lock_ok().len(),
             pipelines: self.pipelines.len(),
             uploaded_bytes: crate::gpu::uploaded_bytes(),
@@ -1439,7 +1419,7 @@ impl Engine {
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
         let res = self.resolve(rec);
         let (src, req) = self.resolve_render_source(rec, req)?;
-        let layout = self.layout(&res, &src, req.scale, &self.tool_data())?;
+        let layout = self.layout(&res, &src, req.scale, &self.tool_data(), &Hold::new(&self.caches))?;
         let long = src.size.long_edge() as f32;
         Ok(self.out_region(&layout, long, req).size())
     }
@@ -1555,8 +1535,9 @@ impl Engine {
             ExportDepth::Sixteen => BitDepth::U16,
         };
         let res = self.resolve(&rec);
+        let hold = Hold::new(&self.caches);
         let size_at = |scale: f32| -> Result<Size> {
-            let layout = self.layout(&res, &src, scale, &self.tool_data())?;
+            let layout = self.layout(&res, &src, scale, &self.tool_data(), &hold)?;
             let long = src.size.long_edge() as f32;
             Ok(self.out_region(&layout, long, RenderRequest::full(scale)).size())
         };
@@ -1629,7 +1610,7 @@ impl Engine {
         };
         let src = self.source(rec)?;
         let whole_source_at_scale_1 = self
-            .layout(&res, &src, 1.0, &self.tool_data())?
+            .layout(&res, &src, 1.0, &self.tool_data(), &Hold::new(&self.caches))?
             .ctx(def, source_frame(src.size), 1.0);
         let want = (def.callbacks.bake_size.as_ref())
             .map(|f| f(&target.params, &whole_source_at_scale_1).max(1));
@@ -1739,7 +1720,7 @@ impl Engine {
 
     fn source_layout(&self, res: &Resolved) -> Result<Arc<Layout>> {
         let src = self.source(res.record())?;
-        self.layout(res, &src, 1.0, &self.tool_data())
+        self.layout(res, &src, 1.0, &self.tool_data(), &Hold::new(&self.caches))
     }
 
     pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
@@ -1840,19 +1821,15 @@ impl Engine {
     ) -> Result<Option<Arc<ProbeValue>>> {
         let res = self.resolve(rec);
         let full = self.source(rec)?;
-        let binned = self
-            .binned_sources
-            .lock()
-            .unwrap()
-            .get(&full.id.0)
-            .cloned()
-            .flatten();
+        let binned = self.caches.binned_source(&full.id.0);
         let tool_data = self.tool_data();
+        let hold = Arc::new(Hold::new(&self.caches));
         for src in [Some(full), binned].into_iter().flatten() {
-            let layout = self.layout(&res, &src, 1.0, &tool_data)?;
+            let layout = self.layout(&res, &src, 1.0, &tool_data, &hold)?;
             let mut probes = HashMap::new();
             let mut walk = ProbeWalk {
                 mode: ProbeMode::Lookup(inst),
+                hold: &hold,
                 layout: &layout,
                 probes: &mut probes,
                 probe_scale: probe_scale_for(&src),
@@ -2071,6 +2048,26 @@ impl Engine {
     }
 }
 
+fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, Vec<u8>) {
+    const OPAQUE: f32 = 1.0;
+    assert!(
+        (1..=4).contains(&b.channels),
+        "validation rejects blobs with {} channels before they are uploaded",
+        b.channels
+    );
+    let values = b.data.to_f32();
+    let (format, texels) = match b.channels {
+        1 => (wgpu::TextureFormat::R32Float, values),
+        2 => (wgpu::TextureFormat::Rg32Float, values),
+        3 => (
+            wgpu::TextureFormat::Rgba32Float,
+            values.chunks(3).flat_map(|c| [c[0], c[1], c[2], OPAQUE]).collect(),
+        ),
+        _ => (wgpu::TextureFormat::Rgba32Float, values),
+    };
+    (format, bytemuck::cast_slice(&texels).to_vec())
+}
+
 pub fn display_texture(device: &wgpu::Device, size: Size) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("display"),
@@ -2233,10 +2230,10 @@ mod tests {
 
         eng.set_tool_data(0.25f32);
         let mut stale_proxy = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Analysis, None))
+            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Analysis, None), Arc::new(Hold::new(&eng.caches)))
             .unwrap();
         let mut stale_direct = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Analysis, None))
+            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Analysis, None), Arc::new(Hold::new(&eng.caches)))
             .unwrap();
         let g1 = stale_direct.plan.layout.tool_data.generation();
         let reqs_g1 = stale_direct
@@ -2256,7 +2253,7 @@ mod tests {
         stale_direct.run(Region::new(0, 0, 64, 64), false).unwrap();
 
         assert!(
-            eng.caches.proxy_bytes() == 0,
+            eng.caches.bytes(Store::Proxies) == 0,
             "stale render must not insert into engine proxy cache"
         );
         assert!(
@@ -2265,10 +2262,10 @@ mod tests {
         );
 
         let fresh_direct = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Analysis, None))
+            .executor_with(&res, src.clone(), RenderRequest::full(1.0), None, Switches::of(crate::render::Purpose::Analysis, None), Arc::new(Hold::new(&eng.caches)))
             .unwrap();
         let fresh_proxy = eng
-            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Analysis, None))
+            .executor_with(&res, src.clone(), RenderRequest::full(0.5), None, Switches::of(crate::render::Purpose::Analysis, None), Arc::new(Hold::new(&eng.caches)))
             .unwrap();
         assert_ne!(
             base_key_g1,
