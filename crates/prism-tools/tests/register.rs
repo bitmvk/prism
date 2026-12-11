@@ -154,9 +154,8 @@ fn every_module_level_constant_table_of_a_builtin_script_is_frozen() {
     };
     for def in prism_tools::builtins().iter().map(|t| t.def()) {
         let Some(luau) = &def.luau else { continue };
-        for line in luau.source.lines().filter(|l| opens_an_unfrozen_constant_table(l)) {
-            panic!("{}: a constant table a hook may return is frozen: {line}", def.id);
-        }
+        let unfrozen = luau.source.lines().find(|l| opens_an_unfrozen_constant_table(l));
+        assert!(unfrozen.is_none(), "{}: a constant table a hook may return is frozen: {unfrozen:?}", def.id);
     }
 }
 

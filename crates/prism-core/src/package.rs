@@ -154,7 +154,9 @@ struct GuidesManifest {
     lines: ParamPath,
 }
 
-const GUIDE_LINE_FIELDS: [(&str, fn(&ParamKind) -> bool); 3] = [
+type KindFits = fn(&ParamKind) -> bool;
+
+const GUIDE_LINE_FIELDS: [(&str, KindFits); 3] = [
     ("start", |k| matches!(k, ParamKind::Point { .. })),
     ("end", |k| matches!(k, ParamKind::Point { .. })),
     ("enabled", |k| matches!(k, ParamKind::Bool { .. })),
