@@ -23,7 +23,7 @@ use crate::edit::{
 };
 use crate::exec::{
     CoreRes, EngineConstants, Exec, Switches, ShaderUnitKey, FrameExtent, FramePixels, Region, Stop,
-    Pass, reaches_into, source_frame,
+    reaches_into, source_frame,
 };
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{
