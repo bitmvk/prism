@@ -652,7 +652,7 @@ impl State {
             self.render_in_flight = None;
             self.schedule_tiles(tiles::TileNamespace::Edited, quality);
             if refit {
-                let binned = self.needs_full_proxy;
+                let binned = self.uses_binned_stage;
                 let edit_rev = self.edit_rev;
                 self.request_fit_render(
                     None,

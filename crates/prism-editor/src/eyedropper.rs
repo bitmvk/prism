@@ -211,7 +211,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         tool: inst.tool.clone(),
         pick,
     };
-    let binned = s.needs_full_proxy;
+    let binned = s.uses_binned_stage;
     s.eyedropper.req.request((), move |_| {
         let (epoch, open_gen) = (job.epoch, job.open_gen);
         let rgb = guard(
@@ -402,7 +402,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     {
         s.eyedropper.previews += 1;
     }
-    let binned = s.needs_full_proxy;
+    let binned = s.uses_binned_stage;
     s.eyedropper.preview_req.request((), move |_| {
         let (epoch, open_gen) = (job.epoch, job.open_gen);
         let img = guard(

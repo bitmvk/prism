@@ -327,7 +327,7 @@ impl State {
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         let generation = self.generation.load(Ordering::SeqCst);
         let edit_rev = self.edit_rev;
-        let needs_full_proxy = self.needs_full_proxy;
+        let uses_binned_stage = self.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
 
         let make_batch = |lvl: u8,
@@ -354,7 +354,7 @@ impl State {
                 ty1: by1,
                 scale,
                 develop,
-                binned: lvl == 0 && needs_full_proxy,
+                binned: lvl == 0 && uses_binned_stage,
                 rec: rec.clone(),
                 open_gen,
                 is_visible,
@@ -472,7 +472,7 @@ impl State {
         let next_crop_view = self.base_crop_view;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let edit_rev = self.edit_rev;
-        let binned = self.needs_full_proxy;
+        let binned = self.uses_binned_stage;
         self.request_fit_render(
             None,
             generation,
@@ -538,7 +538,7 @@ impl State {
         if self.hold_stage3 {
             return;
         }
-        if !self.needs_full_proxy || self.proxy_upgrade.is_pending() {
+        if !self.uses_binned_stage || self.proxy_upgrade.is_pending() {
             return;
         }
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
@@ -722,7 +722,7 @@ impl State {
         };
         let next_crop_view = crop_view(self);
         self.shown_crop_view = next_crop_view;
-        let binned = self.needs_full_proxy;
+        let binned = self.uses_binned_stage;
         if quality == Quality::Final {
             self.geometry_drag = None;
         } else if self.geometry_drag.as_ref() == Some(&rec) {
@@ -902,7 +902,7 @@ impl State {
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         let (gens, open_gens) = (self.original_gen.clone(), self.open_gen.clone());
         let edit_rev = self.edit_rev;
-        let binned = self.needs_full_proxy;
+        let binned = self.uses_binned_stage;
         let drag_long_edge = self.drag_long_edge();
         self.original_in_flight = Some(generation);
         if self.holding_original {
@@ -961,7 +961,7 @@ impl State {
 
     pub(crate) fn left_mask_mode(&mut self) {
         self.drop_mask_off_original();
-        if self.has_preview && !self.needs_full_proxy && !self.original_fit_fresh() {
+        if self.has_preview && !self.uses_binned_stage && !self.original_fit_fresh() {
             self.schedule_original_fit();
         }
     }
@@ -1906,18 +1906,18 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             Quality::Final,
                             p.crop_view,
                             p.edit_rev,
-                            s.needs_full_proxy,
+                            s.uses_binned_stage,
                             false,
                         );
                     }
                     if !s.rendered.is_pending() {
                         s.render_in_flight = None;
                     }
-                    if p.quality == Quality::Final && p.binned && s.needs_full_proxy {
+                    if p.quality == Quality::Final && p.binned && s.uses_binned_stage {
                         s.schedule_full_proxy_upgrade();
                     }
                     if p.quality == Quality::Final
-                        && !s.needs_full_proxy
+                        && !s.uses_binned_stage
                         && s.has_preview
                         && !s.rendered.is_pending()
                         && s.hold_without().is_none()
@@ -1971,7 +1971,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             Ok(up) => {
                 let current_open = s.open_gen.load(Ordering::SeqCst);
                 if up.open_gen == current_open && s.rec.is_some() {
-                    s.needs_full_proxy = false;
+                    s.uses_binned_stage = false;
                     let p = up.preview;
                     if up.edit_rev == s.edit_rev
                         && up.crop_view == crop_view(s)
@@ -2013,7 +2013,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 if s.gpu_lost() {
                     s.engine_lost();
                 } else {
-                    s.needs_full_proxy = false;
+                    s.uses_binned_stage = false;
                     if s.engine.is_some() {
                         s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
                     }
@@ -2122,7 +2122,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
             let rec_clone = rec.clone();
             let open_gens = s.open_gen.clone();
-            let binned = s.needs_full_proxy;
+            let binned = s.uses_binned_stage;
             s.curve_hist_in_flight = key;
             s.curve_hist_req.request((), move |_| {
                 guard(

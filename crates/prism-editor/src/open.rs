@@ -205,7 +205,7 @@ impl State {
                 } else {
                     self.has_preview = false;
                 }
-                self.needs_full_proxy = o.use_binned_stage;
+                self.uses_binned_stage = o.use_binned_stage;
                 self.render(Quality::Final);
                 library_ui::opened(self);
             }

@@ -71,7 +71,7 @@ pub struct State {
     pub(crate) waker: Option<Waker>,
     pub(crate) embedded_open_gen: u64,
     pub(crate) open_stage: OpenStage,
-    pub(crate) needs_full_proxy: bool,
+    pub(crate) uses_binned_stage: bool,
     pub(crate) last_fit_final_ms: u64,
     pub(crate) last_zoom_final_ms: u64,
     pub(crate) applied_preview_tag: (u64, Quality),
@@ -302,7 +302,7 @@ impl State {
             waker: None,
             embedded_open_gen: 0,
             open_stage: OpenStage::None,
-            needs_full_proxy: false,
+            uses_binned_stage: false,
             last_fit_final_ms: 0,
             last_zoom_final_ms: 0,
             applied_preview_tag: (0, Quality::Quick),
@@ -571,7 +571,7 @@ impl State {
         self.proxy_upgrade.cancel();
         self.embedded_open_gen = 0;
         self.open_stage = OpenStage::None;
-        self.needs_full_proxy = false;
+        self.uses_binned_stage = false;
         self.last_fit_final_ms = 0;
         self.last_zoom_final_ms = 0;
         self.applied_preview_tag = (0, Quality::Quick);

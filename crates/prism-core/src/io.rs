@@ -456,10 +456,10 @@ impl SourceImage {
         }
     }
 
-    pub(crate) fn proxy_bin_factor(&self) -> u32 {
+    pub(crate) fn bin_factor(&self) -> u32 {
         match &self.original {
-            Some(Original::Proxy(o)) => o.bin.max(1),
-            Some(Original::QuickProxy { bin }) => (*bin).max(1),
+            Some(Original::BinnedRaw(o)) => o.bin.max(1),
+            Some(Original::QuickBinned { bin }) => (*bin).max(1),
             _ => 1,
         }
     }

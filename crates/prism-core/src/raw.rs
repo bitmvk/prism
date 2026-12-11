@@ -15,8 +15,8 @@ use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Original {
-    Proxy(OriginalRaw),
-    QuickProxy { bin: u32 },
+    BinnedRaw(OriginalRaw),
+    QuickBinned { bin: u32 },
     FullRes(Box<FullRes>),
 }
 
@@ -425,8 +425,8 @@ pub(crate) fn bin_source_image(src: &SourceImage, bin: u32) -> SourceImage {
         _ => None,
     };
     img.lens_warp = src.lens_warp.clone();
-    img.original = Some(Original::QuickProxy {
-        bin: src.proxy_bin_factor().saturating_mul(bin.max(1)),
+    img.original = Some(Original::QuickBinned {
+        bin: src.bin_factor().saturating_mul(bin.max(1)),
     });
     img
 }
@@ -499,7 +499,7 @@ fn decode_source(
     let (pixels, primaries, size) = dev.binned((&raw.data).into(), bin)?;
     let mut img = SourceImage::new(id, content_hash, size, primaries, pixels);
     attach_metadata(&mut img, &src, bytes.as_slice(), &raw, &dev, true);
-    img.original = Some(Original::Proxy(OriginalRaw {
+    img.original = Some(Original::BinnedRaw(OriginalRaw {
         size: full_size,
         bin,
         bytes,
@@ -1315,7 +1315,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bin_factor_keeps_the_proxy_under_the_cap_at_a_valid_cfa_period() {
+    fn bin_factor_keeps_the_binned_source_under_the_cap_at_a_valid_cfa_period() {
         assert_eq!(bin_factor(16000, 12500, 2, 64), 2, "200 MP Bayer (2×2), 64 MP cap → n = 2 (200 / 4 = 50 ≤ 64)");
         assert_eq!(bin_factor(25000, 20000, 2, 64), 4, "500 MP, 64 MP cap → n = 4 (500 / 16 = 31.25)");
         assert_eq!(bin_factor(16000, 12500, 6, 64), 6, "x-Trans (6×6) at 200 MP: the smallest valid bin is a multiple of 6, so n = 6 (a 2×2 bin would misalign the pattern; see the module docs)");
@@ -1506,7 +1506,7 @@ mod tests {
                 .unwrap();
             let got = bin_source_image(&full, bin);
             assert_eq!(got.size, want_sz);
-            assert_eq!(got.proxy_bin_factor(), bin);
+            assert_eq!(got.bin_factor(), bin);
             let (SourcePixels::Mosaic(gm), SourcePixels::Mosaic(wm)) = (&got.pixels, &want_px)
             else {
                 panic!("expected mosaic");
@@ -1528,7 +1528,7 @@ mod tests {
         );
         let binned = bin_source_image(&src, 2);
         assert_eq!(binned.size, Size::new(6, 4));
-        assert_eq!(binned.proxy_bin_factor(), 2);
+        assert_eq!(binned.bin_factor(), 2);
     }
 
     fn synthetic_dng(

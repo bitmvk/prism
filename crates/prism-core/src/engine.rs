@@ -1105,7 +1105,7 @@ impl Engine {
     pub fn source_original_size(&self, rec: &EditRecord) -> Result<Size> {
         let src = self.source(rec)?;
         Ok(match &src.original {
-            Some(Original::Proxy(o)) => o.size,
+            Some(Original::BinnedRaw(o)) => o.size,
             _ => src.size,
         })
     }
@@ -1153,7 +1153,7 @@ impl Engine {
     pub(crate) fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
         let src = self.source(rec)?;
         match &src.original {
-            Some(Original::Proxy(o)) => {
+            Some(Original::BinnedRaw(o)) => {
                 let full = crate::raw::decode_full(src.id.clone(), src.content_hash, &o.bytes)?;
                 Ok(Arc::new(full))
             }

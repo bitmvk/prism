@@ -190,16 +190,16 @@ fn open_capped(tag: &str, max_megapixels: u32, sensor: &[u16]) -> (Engine, Photo
 }
 
 #[test]
-fn binned_proxy_keeps_the_sensor_color() {
+fn a_binned_source_keeps_the_sensor_color() {
     const COLOR: [f32; 3] = [0.8, 0.4, 0.1];
     let encode = |v: f32| 1.055 * v.powf(1.0 / 2.4) - 0.055;
-    for (name, layout, proxy_size) in [
+    for (name, layout, binned_size) in [
         ("bayer", RGGB, Size::new(600, 500)),
         ("xtrans", XTRANS, Size::new(200, 167)),
     ] {
         let sensor = samples(layout, W, H, COLOR, |_, _| 1.0);
         let bytes = Arc::new(dng(layout, W, H, 1, (0, 0, W, H), &sensor));
-        for (cap, size) in [(1, proxy_size), (64, Size::new(W, H))] {
+        for (cap, size) in [(1, binned_size), (64, Size::new(W, H))] {
             let tag = format!("oc-color-{name}-{cap}");
             let (eng, mut rec) = open_dng(&tag, cap, bytes.clone());
             assert_eq!(eng.source_size(&rec).unwrap(), size, "{tag}");
@@ -239,17 +239,17 @@ fn the_cropped_frame_decides_whether_a_raw_is_over_the_cap() {
 }
 
 #[test]
-fn proxy_mosaic_matches_full_res_downscaled() {
+fn a_binned_mosaic_matches_the_full_resolution_one_downscaled() {
     let sensor = samples(RGGB, W, H, TINT, smooth(W));
     let (full_eng, full) = open_capped("oc-full", 64, &sensor);
-    let (proxy_eng, proxy) = open_capped("oc-proxy", 1, &sensor);
+    let (binned_eng, binned) = open_capped("oc-binned", 1, &sensor);
 
     let a = full_eng
         .render(&full, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded)
         .unwrap()
         .0;
-    let b = proxy_eng
-        .render(&proxy, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
+    let b = binned_eng
+        .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .unwrap()
         .0;
     assert_eq!(a.size, b.size);
@@ -262,7 +262,7 @@ fn proxy_mosaic_matches_full_res_downscaled() {
     }
     assert!(
         worst < 0.06,
-        "proxy differs from downscaled full by {worst}"
+        "binned differs from downscaled full by {worst}"
     );
 }
 
@@ -270,7 +270,7 @@ fn proxy_mosaic_matches_full_res_downscaled() {
 fn over_cap_dng_exports_at_full_resolution_like_the_uncapped_render() {
     let (w, h) = (1204u32, 1004u32);
     let crop = (3u32, 1u32, 1200u32, 1000u32);
-    for (name, layout, proxy_size) in [
+    for (name, layout, binned_size) in [
         ("bayer", RGGB, Size::new(500, 600)),
         ("xtrans", XTRANS, Size::new(167, 200)),
         ("linear", Layout::Linear, Size::new(500, 600)),
@@ -285,22 +285,22 @@ fn over_cap_dng_exports_at_full_resolution_like_the_uncapped_render() {
             });
         };
 
-        let (proxy, mut rec) = open_dng(&format!("oc-dng-{name}"), 1, bytes.clone());
-        let full_size = proxy.source_original_size(&rec).unwrap();
+        let (binned_eng, mut rec) = open_dng(&format!("oc-dng-{name}"), 1, bytes.clone());
+        let full_size = binned_eng.source_original_size(&rec).unwrap();
         assert_eq!(
             full_size,
             Size::new(1000, 1200),
             "{name}: crop, then rotate"
         );
         assert_eq!(
-            proxy.source_size(&rec).unwrap(),
-            proxy_size,
-            "{name}: binned"
+            binned_eng.source_size(&rec).unwrap(),
+            binned_size,
+            "{name}: binned_eng"
         );
-        sharpen(&proxy, &mut rec);
-        proxy.set_max_tile(256);
-        let _ = proxy.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
-        let png = export_bytes(&proxy, &rec, ExportFormat::Png16);
+        sharpen(&binned_eng, &mut rec);
+        binned_eng.set_max_tile(256);
+        let _ = binned_eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+        let png = export_bytes(&binned_eng, &rec, ExportFormat::Png16);
         assert_eq!(
             png_size(&png),
             (1000, 1200),
@@ -315,25 +315,25 @@ fn over_cap_dng_exports_at_full_resolution_like_the_uncapped_render() {
         let reference = export_bytes(&full, &frec, ExportFormat::Png16);
         assert!(
             png == reference,
-            "{name}: the tiled full-resolution export of the proxy differs from the uncapped render"
+            "{name}: the tiled full-resolution export of the binned source differs from the uncapped render"
         );
     }
 }
 
 #[test]
-fn halos_scale_with_the_proxy_bin() {
+fn halos_scale_with_the_source_bin() {
     let sensor = samples(RGGB, W, H, NEUTRAL, detailed(W, H));
     let (full_eng, mut full) = open_capped("oc-halo-full", 64, &sensor);
-    let (proxy_eng, mut proxy) = open_capped("oc-halo-proxy", 1, &sensor);
-    for (eng, rec) in [(&full_eng, &mut full), (&proxy_eng, &mut proxy)] {
+    let (binned_eng, mut binned) = open_capped("oc-halo-binned", 1, &sensor);
+    for (eng, rec) in [(&full_eng, &mut full), (&binned_eng, &mut binned)] {
         push(eng, rec, "builtin.presence", |p| {
             set_field(p, "presence", "clarity", 60.0f32)
         });
     }
-    proxy.output.bit_depth = BitDepth::F16;
+    binned.output.bit_depth = BitDepth::F16;
 
-    let whole = proxy_eng
-        .render(&proxy, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
+    let whole = binned_eng
+        .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .unwrap()
         .0;
     let reference = full_eng
@@ -341,23 +341,23 @@ fn halos_scale_with_the_proxy_bin() {
         .unwrap()
         .0;
     let worst = max_diff(&reference, &whole);
-    assert!(worst < 0.12, "proxy clarity differs from full by {worst}");
+    assert!(worst < 0.12, "binned clarity differs from full by {worst}");
 
-    proxy_eng.set_max_tile(120);
-    let (tiled, stats) = proxy_eng
-        .render(&proxy, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
+    binned_eng.set_max_tile(120);
+    let (tiled, stats) = binned_eng
+        .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .unwrap();
     assert!(stats.tiles > 1, "should tile: {stats:?}");
     let d = max_diff(&whole, &tiled);
-    assert!(d < DRIVER_TOL, "tiled proxy differs from untiled by {d}");
+    assert!(d < DRIVER_TOL, "tiled binned differs from untiled by {d}");
 }
 
 #[test]
-fn detail_sizes_scale_with_the_proxy_bin() {
+fn detail_sizes_scale_with_the_source_bin() {
     let sensor = samples(RGGB, W, H, NEUTRAL, smooth(W));
     let (full_eng, mut full) = open_capped("oc-detail-full", 64, &sensor);
-    let (proxy_eng, mut proxy) = open_capped("oc-detail-proxy", 1, &sensor);
-    for (eng, rec) in [(&full_eng, &mut full), (&proxy_eng, &mut proxy)] {
+    let (binned_eng, mut binned) = open_capped("oc-detail-binned", 1, &sensor);
+    for (eng, rec) in [(&full_eng, &mut full), (&binned_eng, &mut binned)] {
         push(eng, rec, "builtin.sharpen", |p| {
             p.set("amount", 90.0f32);
             p.set("radius", 1.0f32);
@@ -368,17 +368,17 @@ fn detail_sizes_scale_with_the_proxy_bin() {
         .render(&full, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded)
         .unwrap()
         .0;
-    let b = proxy_eng
-        .render(&proxy, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
+    let b = binned_eng
+        .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
         .unwrap()
         .0;
     assert_eq!(a.size, b.size);
     let worst = max_diff(&a, &b);
-    assert!(worst < 0.08, "proxy sharpen differs from full by {worst}");
+    assert!(worst < 0.08, "binned sharpen differs from full by {worst}");
 }
 
 #[test]
-fn range_mask_export_matches_the_proxy_preview() {
+fn range_mask_export_matches_the_binned_preview() {
     use prism_core::Combine;
     use prism_core::edit::StackEntry;
     use prism_core::params::RangeVal;

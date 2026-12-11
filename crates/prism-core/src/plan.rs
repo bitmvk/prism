@@ -68,7 +68,7 @@ impl Layout {
             tool_data,
             source: SourceView {
                 size: src.size,
-                bin_factor: src.proxy_bin_factor(),
+                bin_factor: src.bin_factor(),
                 lens: src.lens.clone(),
                 shading: src.shading.clone(),
                 as_shot: src.as_shot,

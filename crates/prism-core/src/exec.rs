@@ -745,7 +745,7 @@ impl Pass {
         let scale = view.scale.get();
         let mut proxy_scale = view.develop.get();
         let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
-        let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
+        let is_binned = matches!(src.original, Some(Original::QuickBinned { .. }));
         let data_gen = plan.layout.tool_data.generation();
         assert_eq!(data_gen, ctx.tool_data.generation(), "a pass plans with the tool data of its render");
         let inputs = ctx.inputs_of(&src, res);
@@ -1286,7 +1286,7 @@ impl<'a> Exec<'a> {
             render_size: [grid.w, grid.h],
             region_size: [rs.w, rs.h],
             cfa_size,
-            source_scale: site.scale.per_full_res_source_px(self.pass.src.proxy_bin_factor()),
+            source_scale: site.scale.per_full_res_source_px(self.pass.src.bin_factor()),
             probe_len: len as u32,
             cfa,
             probe: stat,

@@ -119,7 +119,7 @@ pub(super) fn idle_but_held(s: &State) -> bool {
     !s.rendered.is_pending()
         && s.render_in_flight.is_none()
         && !s.proxy_upgrade.is_pending()
-        && !s.needs_full_proxy
+        && !s.uses_binned_stage
         && !s.tile_worker.is_busy()
         && !s.original_rendered.is_pending()
         && s.original_in_flight.is_none()

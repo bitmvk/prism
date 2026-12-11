@@ -78,7 +78,7 @@ impl SourceInputs {
     pub(crate) fn of(src: &SourceImage) -> Self {
         Self {
             id: src.id.0.as_str().into(),
-            hash: (src.content_hash, src.size, src.proxy_bin_factor()).content_hash(),
+            hash: (src.content_hash, src.size, src.bin_factor()).content_hash(),
         }
     }
 

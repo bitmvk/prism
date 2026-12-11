@@ -1241,7 +1241,7 @@ fn request_overlay(s: &mut State) {
     let Some(rec) = s.rec.clone() else { return };
     let (epochs, open_gens) = (s.masks.epoch.clone(), s.open_gen.clone());
     let open_gen = open_gens.load(Ordering::SeqCst);
-    let binned = s.needs_full_proxy;
+    let binned = s.uses_binned_stage;
     let edit_rev = s.edit_rev;
     s.masks.requested = Some((key, edit_rev));
     s.masks.overlay_req.request((), move |_| {
@@ -1556,7 +1556,7 @@ const SUPERSEDED: &str = "superseded";
 fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     let Some(rec) = s.rec.clone() else { return };
     let open_gens = s.open_gen.clone();
-    let binned = s.needs_full_proxy;
+    let binned = s.uses_binned_stage;
     s.masks.pin_asked = Some(key);
     #[cfg(test)]
     s.masks.pin_log.push(key.mask);
