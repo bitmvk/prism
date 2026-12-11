@@ -34,8 +34,8 @@ fn run(eng: &Engine, name: &str, rgb: [f32; 3], curves: &[(&str, Curve)]) -> ([f
         }
     });
     let at = Pt::new(0.5, 0.5);
-    let before = probe(&eng, &rec, ProbePoint::Before(id), at).unwrap();
-    let after = probe(&eng, &rec, ProbePoint::After(id), at).unwrap();
+    let before = probe(eng, &rec, ProbePoint::Before(id), at).unwrap();
+    let after = probe(eng, &rec, ProbePoint::After(id), at).unwrap();
     (
         [before[0], before[1], before[2]],
         [after[0], after[1], after[2]],

@@ -48,7 +48,7 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: ParamVa
 }
 
 fn after(eng: &Engine, rec: &EditRecord, id: InstanceId) -> [f32; 3] {
-    let p = probe(&eng, rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+    let p = probe(eng, rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
         .unwrap();
     [p[0], p[1], p[2]]
 }

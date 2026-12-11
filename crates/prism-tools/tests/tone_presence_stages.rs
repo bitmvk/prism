@@ -41,9 +41,9 @@ fn set_path(eng: &Engine, rec: &mut EditRecord, id: prism_core::InstanceId, path
 }
 
 fn ratio(eng: &Engine, rec: &EditRecord, id: prism_core::InstanceId, c: usize) -> f32 {
-    let before = probe(&eng, rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
+    let before = probe(eng, rec, ProbePoint::Before(id), Pt::new(0.5, 0.3))
         .unwrap();
-    let after = probe(&eng, rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
+    let after = probe(eng, rec, ProbePoint::After(id), Pt::new(0.5, 0.3))
         .unwrap();
     after[c] / before[c]
 }
