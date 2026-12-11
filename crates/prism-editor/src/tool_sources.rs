@@ -88,6 +88,7 @@ pub(crate) struct ToolSources {
     pub(crate) checking: HashSet<String>,
     pub(crate) failed: HashMap<String, String>,
     pub(crate) installing: HashSet<String>,
+    awaiting_device: Vec<(String, String)>,
     pub(crate) errors: HashMap<String, String>,
     pub(crate) field: TextEdit,
     pub(crate) adding: Option<Adding>,
@@ -127,6 +128,7 @@ impl ToolSources {
             checking: HashSet::new(),
             failed: HashMap::new(),
             installing: HashSet::new(),
+            awaiting_device: Vec::new(),
             errors: HashMap::new(),
             field: TextEdit::default(),
             adding: None,
@@ -489,9 +491,12 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
         return;
     }
     let (ns, entry) = (ns.to_string(), entry.clone());
-    let fetch = s.sources.fetch.clone();
-    let limits = (s.engine.as_ref()).map_or(DeviceLimits::MOBILE, |eng| eng.registry().limits());
     s.sources.installing.insert(id.to_string());
+    let Some(limits) = s.engine.as_ref().map(|eng| eng.registry().limits()) else {
+        s.sources.awaiting_device.push((address.to_string(), id.to_string()));
+        return;
+    };
+    let fetch = s.sources.fetch.clone();
     s.sources.errors.remove(id);
     s.sources.installs.push_back(
         id.to_string(),
@@ -503,6 +508,13 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
             Ok(entry.name)
         }),
     );
+}
+
+pub(crate) fn install_those_awaiting_the_device(s: &mut State) {
+    for (address, id) in std::mem::take(&mut s.sources.awaiting_device) {
+        s.sources.installing.remove(&id);
+        install(s, &address, &id);
+    }
 }
 
 pub(crate) fn update_all(s: &mut State, address: &str) {

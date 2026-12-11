@@ -1139,6 +1139,7 @@ impl State {
             self.hook_failures.borrow_mut().forget_tools_redefined(before.registry(), eng.registry());
         }
         self.engine = Some(eng);
+        crate::tool_sources::install_those_awaiting_the_device(self);
         crate::gpu_loss::reopen(self);
         if let Some(scene) = self.scene_pending.take() {
             scene(self);

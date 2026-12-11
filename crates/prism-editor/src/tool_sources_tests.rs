@@ -300,3 +300,21 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     let inst = back.find(id).unwrap();
     assert_eq!((inst.tool_version, inst.params.at_as::<f32>(param_path!("future"))), (9, Some(1.0)));
 }
+
+#[test]
+fn an_install_asked_for_before_the_engine_exists_waits_for_the_devices_limits() {
+    let mut rt = app();
+    with_sources(&mut rt, "await-device", web());
+    rt.update(|s, _| check_due(s));
+    settle(&mut rt, "checked", no_check_install_or_reload_running);
+    let eng = rt.state.engine.take().unwrap();
+    rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
+    let installed = |s: &State| s.sources.store.as_ref().unwrap().get("builtin", "builtin.grain");
+    assert!(installed(&rt.state).is_none(), "nothing is installed before the device's limits are known");
+    assert!(rt.state.sources.installing.contains("builtin.grain"), "the install shows as under way");
+    rt.update(|s, _| s.set_engine(eng.clone()));
+    settle(&mut rt, "installed on the device's limits", |s| {
+        no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
+    });
+    assert_eq!(installed(&rt.state).map(|p| p.rev), Some(2));
+}
