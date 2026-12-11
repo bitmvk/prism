@@ -708,7 +708,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
 
 #[test]
 fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
-    let mut vignette = prism_tools::builtin_variant(VIGNETTE_CORRECTION);
+    let mut vignette = crate::app_tests::builtin_variant(VIGNETTE_CORRECTION);
     vignette.callbacks.set_on_change(Arc::new(|_, _, _, _| Err("the hook broke".into())));
     let mut rt = runtime();
     rt.frame(0.0);
@@ -727,7 +727,7 @@ fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
 
 #[test]
 fn a_failed_vignette_probe_shows_its_reason_on_the_vignetting_row() {
-    let mut vignette = prism_tools::builtin_variant(VIGNETTE_CORRECTION);
+    let mut vignette = crate::app_tests::builtin_variant(VIGNETTE_CORRECTION);
     let compute: prism_core::tool::ProbeComputeFn = Arc::new(|_, _| prism_core::tool::Recorded::reading_everything(Err("the estimate broke".into())));
     vignette.callbacks.set_frame_probe(prism_core::tool::FrameProbe { needed: None, compute });
     let mut rt = runtime();

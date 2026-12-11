@@ -240,7 +240,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
 }
 
 fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (Engine, Photo, prism_core::InstanceId) {
-    let mut def = prism_tools::builtin_variant("builtin.raw.vignette");
+    let mut def = common::builtin_variant("builtin.raw.vignette");
     def.id = ToolId::new(&format!("test.raw.{name}"));
     def.callbacks.set_frame_probe(FrameProbe { needed: None, compute });
     let mut reg = common::registry();
@@ -632,7 +632,7 @@ fn the_status_names_the_correction_by_priority_camera_then_lens_then_estimate() 
 
 #[test]
 fn each_switch_turns_its_own_correction_off_and_v1_corrected_vignetting_only() {
-    let def = prism_tools::builtin_variant(VIGNETTE);
+    let def = common::builtin_variant(VIGNETTE);
     let switched = |vignetting: bool, distortion: bool, chromatic_aberration: bool| {
         def.default_params()
             .with("vignetting", vignetting)

@@ -369,13 +369,6 @@ mod tests {
     }
 
     #[test]
-    fn quality_matches_the_manifest() {
-        let def = crate::builtin_variant(SUBJECT);
-        let kind = &def.params.iter().find(|p| p.key == "quality").unwrap().kind;
-        crate::option_enum::assert_matches_manifest(kind, Quality::ALL, Quality::key, Quality::MANIFEST_DEFAULT, "quality");
-    }
-
-    #[test]
     fn subject_box_is_the_extremes_plus_padding_clamped_to_the_frame() {
         let m = mask(Size::new(16, 8), |x, y| {
             ((4..8).contains(&x) && (2..4).contains(&y)) as u32 as f32

@@ -542,3 +542,10 @@ fn a_subject_bake_reads_the_stage_settings_and_the_matting_model_only_when_it_ma
     assert_eq!(read(unmatted), [MlSetting::SecondPass, MlSetting::Matting]);
     assert_eq!(read(stages(false, true)), [MlSetting::SecondPass, MlSetting::Matting, MlSetting::MattingModel]);
 }
+
+#[test]
+fn quality_matches_the_manifest() {
+    let def = builtin_variant(SUBJECT);
+    let kind = &def.params.iter().find(|p| p.key == "quality").unwrap().kind;
+    assert_option_enum_matches_manifest(kind, Quality::ALL, Quality::key, Quality::MANIFEST_DEFAULT, "quality");
+}

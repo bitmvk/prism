@@ -8,7 +8,7 @@ use prism_core::params::ParamValue;
 use prism_core::tool::{CpuImage, ProbeCtx, ReachPx, ToolDef};
 
 fn presence() -> ToolDef {
-    prism_tools::builtin_variant("builtin.presence")
+    common::builtin_variant("builtin.presence")
 }
 
 fn presence_params(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32) -> Params {

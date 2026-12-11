@@ -55,13 +55,6 @@ pub fn builtin(id: &str) -> &'static ValidatedTool {
         .unwrap_or_else(|| panic!("{id} is not a built-in tool"))
 }
 
-pub fn builtin_variant(id: &str) -> ToolDef {
-    let at = (builtins().iter())
-        .position(|t| t.def().id.0 == id)
-        .unwrap_or_else(|| panic!("{id} is not a built-in tool"));
-    unregistered(&catalogue::PACKAGES[at])
-}
-
 pub struct Builtins;
 
 impl Extension for Builtins {

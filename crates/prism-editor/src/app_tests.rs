@@ -503,7 +503,7 @@ pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Arc<Engi
 }
 
 pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {
-    let mut def = prism_tools::builtin_variant("builtin.tone");
+    let mut def = builtin_variant("builtin.tone");
     def.id = ToolId::new(id);
     def.kind = ToolKind::Pixel {
         wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),
@@ -888,3 +888,12 @@ mod stack;
 mod stack_panel;
 mod stage;
 mod tool_panel;
+
+pub(crate) fn builtin_variant(id: &str) -> prism_core::tool::ToolDef {
+    let mut def = (prism_tools::catalogue::PACKAGES.iter())
+        .map(|package| package.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir)))
+        .find(|def| def.id.0 == id)
+        .unwrap_or_else(|| panic!("{id} is not a built-in tool"));
+    prism_tools::attach_hooks(&mut def).unwrap_or_else(|e| panic!("{id}: {e}"));
+    def
+}

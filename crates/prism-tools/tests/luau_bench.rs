@@ -1,3 +1,4 @@
+mod common;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Params};
@@ -26,7 +27,7 @@ fn example(name: &str) -> ToolDef {
 }
 
 fn presence() -> (ToolDef, Params) {
-    let def = prism_tools::builtin_variant("builtin.presence");
+    let def = common::builtin_variant("builtin.presence");
     let mut p = def.default_params();
     let ParamValue::Struct(s) = p.value_mut("presence").unwrap() else {
         panic!("presence is a struct")
@@ -184,7 +185,7 @@ fn luau_on_change(def: &ToolDef) -> impl Fn(&mut Params, &Ctx, &prism_core::Para
 #[ignore = "prints timings: cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture"]
 fn geometry_hook_calls() {
     let c = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
-    let geometry = prism_tools::builtin_variant("builtin.geometry");
+    let geometry = common::builtin_variant("builtin.geometry");
     let cb = &geometry.callbacks;
     let inverse = |p: &Params, c: &Ctx, at: Pt| value(cb.inverse(p, c, at));
     let forward = |p: &Params, c: &Ctx, at: Pt| value(cb.forward(p, c, at));

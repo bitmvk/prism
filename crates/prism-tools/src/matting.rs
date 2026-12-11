@@ -11,8 +11,6 @@ const HARD_AT: f32 = 0.5;
 const UNSURE_STRICTLY_BETWEEN: (f32, f32) = (0.02, 0.98);
 const NO_SITE: f32 = 1e4;
 
-pub const TILES: [u32; 2] = [512, 1024];
-
 pub fn band_radius(size: Size) -> u32 {
     const BAND_RADIUS_PX_AT_REFERENCE_EDGE: f64 = 16.0;
     const REFERENCE_LONG_EDGE_PX: f64 = 2000.0;

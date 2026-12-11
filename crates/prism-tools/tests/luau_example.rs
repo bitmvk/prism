@@ -1,7 +1,7 @@
 use prism_core::param_path;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::tool::{Ctx, HandleShape};
-use prism_tools::installed::{Files, Store, pack, verify};
+use prism_tools::installed::{Files, Store, pack};
 use prism_tools::sources::{Entry, Requires};
 use std::path::Path;
 
@@ -32,7 +32,6 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
         released: None,
     };
     assert!(entry.runs_here());
-    verify(&entry, &zip).unwrap();
     let dir = std::env::temp_dir().join(format!("prism-luau-example-{}", std::process::id()));
     let store = Store::new(&dir);
     store.install("example", &entry, &zip, prism_core::DeviceLimits::MOBILE).unwrap();

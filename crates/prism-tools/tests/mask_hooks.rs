@@ -7,7 +7,7 @@ use prism_core::params::{ParamValue, Stroke, StrokePoint};
 use prism_core::tool::{Handle, HandleShape, Phase, ReachPx, StrokeEvent, ToolDef};
 
 fn mask_tool(id: &str) -> ToolDef {
-    prism_tools::builtin_variant(id)
+    common::builtin_variant(id)
 }
 
 fn feather_reach(def: &ToolDef, radius: f32, scale: f32) -> u32 {

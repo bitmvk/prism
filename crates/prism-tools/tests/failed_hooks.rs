@@ -259,7 +259,7 @@ fn quarter_preview() -> prism_core::render::Render<'static> {
 
 #[test]
 fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile() {
-    let mut def = prism_tools::builtin_variant("builtin.demosaic.bilinear");
+    let mut def = common::builtin_variant("builtin.demosaic.bilinear");
     def.id = prism_core::ToolId::new("test.demosaic_reach_fails_at_source_scale");
     let prism_core::tool::ToolKind::Demosaic(demosaic) = &mut def.kind else { panic!("bilinear is a demosaic") };
     for pass in &mut demosaic.graph.passes {
@@ -288,7 +288,7 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
 
 #[test]
 fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_export() {
-    let mut def = prism_tools::builtin_variant("builtin.geometry");
+    let mut def = common::builtin_variant("builtin.geometry");
     def.id = prism_core::ToolId::new("test.geometry_without_a_map");
     def.callbacks.set_inverse(std::sync::Arc::new(|_, _| Err("no inverse map".to_string().into())));
     let eng = engine_with(&def);

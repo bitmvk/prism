@@ -27,20 +27,3 @@ macro_rules! option_enum {
         }
     };
 }
-
-#[cfg(test)]
-pub(crate) fn assert_matches_manifest<T: Copy>(
-    kind: &prism_core::params::ParamKind,
-    all: &[T],
-    key: impl Fn(T) -> &'static str,
-    manifest_default: T,
-    what: &str,
-) {
-    let keys: Vec<&str> = all.iter().map(|&option| key(option)).collect();
-    let prism_core::params::ParamKind::Enum { options, default, .. } = kind else {
-        panic!("{what} is an enum in the manifest");
-    };
-    let manifest_keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
-    assert_eq!(manifest_keys, keys, "{what} option keys");
-    assert_eq!(default.as_str(), key(manifest_default), "{what} default");
-}

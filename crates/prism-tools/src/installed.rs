@@ -52,10 +52,6 @@ impl From<std::io::Error> for InstallError {
 
 pub type Files = BTreeMap<String, Vec<u8>>;
 
-pub fn verify(entry: &Entry, zip: &[u8]) -> Result<Files, InstallError> {
-    verified(entry, zip).map(|(files, _)| files)
-}
-
 fn verified(entry: &Entry, zip: &[u8]) -> Result<(Files, ValidatedTool), InstallError> {
     if zip.len() as u64 != entry.bytes {
         return Err(InstallError::Checksum);
@@ -365,6 +361,10 @@ mod tests {
     use super::*;
     use crate::sources::Requires;
     use prism_core::package::PACKAGE_FORMAT;
+
+    fn verify(entry: &Entry, zip: &[u8]) -> Result<Files, InstallError> {
+        verified(entry, zip).map(|(files, _)| files)
+    }
 
     #[test]
     fn every_catalogue_package_installs_as_published() {

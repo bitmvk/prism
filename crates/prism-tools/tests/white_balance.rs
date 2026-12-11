@@ -288,7 +288,7 @@ fn the_as_shot_values_return_to_as_shot_when_the_white_is_not_a_short_decimal() 
 
 #[test]
 fn white_balance_ranges_match_the_as_shot_clamp() {
-    let def = prism_tools::builtin_variant(WB);
+    let def = common::builtin_variant(WB);
     let range = |key: &str| match def.params.iter().find(|p| p.key == key).map(|p| &p.kind) {
         Some(prism_core::params::ParamKind::Float { min, max, .. }) => (f64::from(*min), f64::from(*max)),
         other => panic!("{key}: {other:?}"),
@@ -304,7 +304,7 @@ fn white_balance_ranges_match_the_as_shot_clamp() {
 
 #[test]
 fn a_v2_white_balance_is_left_alone_and_a_change_to_nothing_it_links_writes_nothing() {
-    let def = prism_tools::builtin_variant(WB);
+    let def = common::builtin_variant(WB);
     let v2 = def.default_params().with("mode", mode(CUSTOM)).with("temperature", 4100.0f32).with("tint", -7.0f32);
     assert_eq!(value(def.callbacks.migrate(2, v2.clone())), v2);
     let mut shot = hook_ctx(1.0);

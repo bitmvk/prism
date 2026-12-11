@@ -3114,7 +3114,7 @@ fn enum_spec(key: &str, options: &[&str]) -> ParamSpec {
 }
 
 fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
-    let mut def = prism_tools::builtin_variant("builtin.geometry");
+    let mut def = crate::app_tests::builtin_variant("builtin.geometry");
     let mut specs: Vec<ParamSpec> = def.params.iter().cloned().collect();
     let crop = specs.iter_mut().find(|s| s.key == "crop").unwrap();
     let ParamKind::Struct { fields } = &mut crop.kind else {

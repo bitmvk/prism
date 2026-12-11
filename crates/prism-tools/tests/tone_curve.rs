@@ -318,7 +318,7 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
 
 #[test]
 fn a_v1_tone_curve_gains_a_luminance_curve_that_changes_nothing_and_flat_vs_curves() {
-    let def = prism_tools::builtin_variant("builtin.tone_curve");
+    let def = common::builtin_variant("builtin.tone_curve");
     let migrate = |from: u32, p: Params| value(def.callbacks.migrate(from, p));
     let lifted = Curve { points: vec![Pt::new(0.0, 0.1), Pt::new(1.0, 1.0)] };
     let v1 = Params::default().with("master", lifted.clone()).with("red", Curve::identity());

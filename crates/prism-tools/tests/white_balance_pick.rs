@@ -10,7 +10,7 @@ use prism_core::tool::{Ctx, Picked};
 use prism_core::ToolDef;
 
 fn white_balance() -> ToolDef {
-    prism_tools::builtin_variant("builtin.white_balance")
+    common::builtin_variant("builtin.white_balance")
 }
 
 fn pick_without_as_shot_white(def: &ToolDef, rgb: [f32; 3], raw: bool) -> Picked {

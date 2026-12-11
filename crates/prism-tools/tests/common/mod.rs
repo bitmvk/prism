@@ -343,3 +343,28 @@ impl Rng {
 pub fn hook_ctx(scale: f32) -> prism_core::tool::Ctx {
     prism_core::tool::Ctx::new(scale, Size::new(6000, 4000), prism_core::Rect::from_size(1.0, 2.0 / 3.0))
 }
+
+pub fn builtin_variant(id: &str) -> prism_core::tool::ToolDef {
+    let mut def = (prism_tools::catalogue::PACKAGES.iter())
+        .map(|package| package.def().unwrap_or_else(|e| panic!("built-in package {}: {e}", package.dir)))
+        .find(|def| def.id.0 == id)
+        .unwrap_or_else(|| panic!("{id} is not a built-in tool"));
+    prism_tools::attach_hooks(&mut def).unwrap_or_else(|e| panic!("{id}: {e}"));
+    def
+}
+
+pub fn assert_option_enum_matches_manifest<T: Copy>(
+    kind: &prism_core::params::ParamKind,
+    all: &[T],
+    key: impl Fn(T) -> &'static str,
+    manifest_default: T,
+    what: &str,
+) {
+    let keys: Vec<&str> = all.iter().map(|&option| key(option)).collect();
+    let prism_core::params::ParamKind::Enum { options, default, .. } = kind else {
+        panic!("{what} is an enum in the manifest");
+    };
+    let manifest_keys: Vec<&str> = options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(manifest_keys, keys, "{what} option keys");
+    assert_eq!(default.as_str(), key(manifest_default), "{what} default");
+}
