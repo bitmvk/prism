@@ -31,6 +31,15 @@ impl SharedConstants {
         Ok(self)
     }
 
+    pub(crate) fn not_declared_again_in_luau(&self, luau: &str) -> Result<(), PackageError> {
+        match locals_declared_in(luau).into_iter().find(|local| self.0.contains_key(*local)) {
+            Some(name) => Err(PackageError::Invalid(format!(
+                "constant `{name}` in tool.toml's `[constants]` clashes with `local {name}` in tool.luau"
+            ))),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn wgsl_declarations(&self) -> String {
         let declare = |(name, value): (&String, &SharedConstant)| match value {
             SharedConstant::Count(n) => format!("const {name}: u32 = {n}u;\n"),
@@ -58,6 +67,37 @@ impl SharedConstants {
         };
         self.0.iter().map(declare).collect()
     }
+}
+
+fn is_a_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn declaration_after_local(line: &str) -> Option<&str> {
+    let mut from = 0;
+    while let Some(at) = line[from..].find("local ").map(|at| from + at) {
+        if !line[..at].ends_with(is_a_name_char) {
+            return Some(&line[at + "local ".len()..]);
+        }
+        from = at + 1;
+    }
+    None
+}
+
+pub(crate) fn locals_declared_in(luau: &str) -> Vec<&str> {
+    let mut declared = Vec::new();
+    for rest in luau.lines().filter_map(declaration_after_local) {
+        let rest = rest.trim_start();
+        let rest = rest.strip_prefix("function ").unwrap_or(rest);
+        let names = rest.split(['=', '(']).next().unwrap_or_default();
+        for name in names.split(',') {
+            let name = name.split(':').next().unwrap_or_default().trim();
+            if !name.is_empty() && name.chars().all(is_a_name_char) {
+                declared.push(name);
+            }
+        }
+    }
+    declared
 }
 
 fn is_a_constant_name(name: &str) -> bool {
@@ -96,6 +136,17 @@ mod tests {
             c.luau_declarations_on_one_line(),
             "local RATIOS = table.freeze({ 1.0, 0.800000011920929 }) local STEPS = 3 local TENTH = 0.10000000149011612 "
         );
+    }
+
+    #[test]
+    fn a_script_local_with_a_constants_name_is_refused_naming_both() {
+        let c = parsed("LIMIT = 2\nSTEP = 0.5\n");
+        assert!(c.not_declared_again_in_luau("local OTHER = 1\nlocal function f() return LIMIT end\n").is_ok());
+        for clash in ["local LIMIT = 3\n", "local A, LIMIT = 1, 2\n", "local function LIMIT() end\n", "\tlocal STEP: number = 1\n"] {
+            let refused = c.not_declared_again_in_luau(clash).unwrap_err().to_string();
+            let name = if clash.contains("STEP") { "STEP" } else { "LIMIT" };
+            assert!(refused.contains(&format!("constant `{name}`")) && refused.contains(&format!("`local {name}`")), "{clash}: {refused}");
+        }
     }
 
     #[test]

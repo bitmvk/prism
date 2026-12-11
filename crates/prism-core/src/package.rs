@@ -613,11 +613,11 @@ impl ToolDef {
             (Some(LuauManifest { api, .. }), Some(_)) if !LUAU_API.contains(&api) => {
                 return Err(PackageError::LuauApi(api));
             }
-            (Some(LuauManifest { api, needs }), Some(_)) => Some(LuauScript {
-                api,
-                needs,
-                source: format!("{}{}", constants.luau_declarations_on_one_line(), text(LUAU_FILE)?),
-            }),
+            (Some(LuauManifest { api, needs }), Some(_)) => {
+                let script = text(LUAU_FILE)?;
+                constants.not_declared_again_in_luau(&script)?;
+                Some(LuauScript { api, needs, source: format!("{}{}", constants.luau_declarations_on_one_line(), script) })
+            }
         };
         if let Some(path) = &m.pick {
             named_param_or_field(&schema, "pick", path)?;
