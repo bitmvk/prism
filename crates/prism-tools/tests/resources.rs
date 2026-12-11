@@ -65,7 +65,7 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
 }
 
 #[test]
-fn removing_and_clearing_sources_frees_sources_and_caches() {
+fn removing_a_source_frees_only_its_caches_and_clearing_frees_all() {
     let eng = engine();
     let a = pattern_record(&eng, "release-a");
     let b = flat_record(&eng, "release-b", 0.2);
@@ -75,11 +75,15 @@ fn removing_and_clearing_sources_frees_sources_and_caches() {
     let _ = render(&eng, &b);
     let uploads_both = eng.upload_bytes();
     assert!(uploads_a > 0 && uploads_both > uploads_a);
-    assert!(eng.cache_bytes() > 0);
+    let cached_both = eng.cache_bytes();
+    assert!(cached_both > 0);
 
     eng.remove_source("release-a");
     assert_eq!(eng.source_count(), 1);
-    assert_eq!(eng.cache_bytes(), 0);
+    assert!(
+        eng.cache_bytes() > 0 && eng.cache_bytes() < cached_both,
+        "release-a's results were freed and release-b's kept"
+    );
     assert!(
         eng.upload_bytes() < uploads_both,
         "release-a's source textures were freed"
@@ -88,8 +92,8 @@ fn removing_and_clearing_sources_frees_sources_and_caches() {
         eng.render(&a, &Render::analysis(RenderRequest::full(1.0)), Encoded),
         Err(EngineError::UnknownSource(_))
     ));
-    let _ = render(&eng, &b);
-    assert!(eng.cache_bytes() > 0);
+    let (_, kept) = eng.render(&b, &Render::analysis(RenderRequest::full(1.0)), Encoded).unwrap();
+    assert_eq!(kept.dispatches, 0, "release-b renders from its kept cache: {kept:?}");
     assert!(eng.upload_bytes() > 0);
 
     eng.clear_sources();

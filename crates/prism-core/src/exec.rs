@@ -4,6 +4,10 @@ use crate::edit::{
     Combine, EditRecord, Instance, InstanceId, Mask, MaskStack, Node, Role, Slot, StackEntry,
     index_holding_mask, walk_entries,
 };
+use crate::cache::{
+    DevelopInputs, FrameKey, Key, MaskLayerKey, ProxyEntry, ProxySlot, RangeInputKey, RangeMaskKey,
+    SourceInputs, UploadKey,
+};
 use crate::resolve::Resolved;
 use crate::plan::{Layout, Uniforms};
 use crate::render::{Cancel, Purpose};
@@ -219,6 +223,8 @@ impl Frm {
     }
 }
 
+pub(crate) type CachedFrame = (Img, [f32; 2], [i32; 2]);
+
 #[derive(Clone)]
 pub(crate) struct LayerRaster {
     img: Img,
@@ -230,7 +236,7 @@ pub(crate) struct RangeInput {
     pub img: Img,
     pub frame: Frame,
     pub scale: f32,
-    pub key: u64,
+    pub key: Key<RangeInputKey>,
 }
 
 fn prefix_before(entries: &[StackEntry], id: InstanceId) -> Option<Vec<StackEntry>> {
@@ -532,20 +538,16 @@ fn proxy_too_dense(cached: f32, develop: f32) -> bool {
     cached > proxy_step(develop) * std::f32::consts::SQRT_2 * 1.001
 }
 
-pub(crate) fn proxy_content_key(src: &SourceImage, res: &Resolved, data_gen: u64) -> u64 {
+fn proxy_content_key(src: &SourceImage, res: &Resolved, data_gen: u64) -> u64 {
     let hash_without_id = |i: &Instance| {
         (&i.tool, i.tool_version, res.runs(i), &i.params, i.opacity, i.blend).content_hash()
     };
-    let rec = res.record();
-    let raw = rec.raw.as_ref().map_or(0, |r| {
+    let raw_ignoring_ids = res.record().raw.as_ref().map_or(0, |r| {
         r.tools
             .iter()
             .fold(hash_without_id(&r.demosaic), |h, t| mix(h, hash_without_id(t)))
     });
-    mix(
-        mix(src.content_hash, (src.size, src.proxy_bin_factor(), data_gen).content_hash()),
-        mix(rec.working.content_hash(), raw),
-    )
+    DevelopInputs::with_raw_key(src, res, raw_ignoring_ids, data_gen).content()
 }
 
 fn is_pixel_run(def: &ToolDef, inst: &Instance) -> bool {
@@ -583,13 +585,10 @@ impl<'a> Exec<'a> {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.cache_budget();
             let content = proxy_content_key(&src, res, plan.layout.tool_data.generation());
+            let slot = (src.id.0.as_str().into(), is_binned);
             let cached = eng
-                .proxy
-                .lock()
-                .unwrap()
-                .get(&(src.id.0.clone(), is_binned))
-                .filter(|e| e.content_key == content)
-                .map(|e| e.scale)
+                .caches
+                .proxy(&slot, |e| e.filter(|e| e.content_key == content).map(|e| e.scale))
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
             let stepped_scale = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
             match cached {
@@ -1323,14 +1322,14 @@ impl<'a> Exec<'a> {
         inst: &Instance,
         def: &Arc<ToolDef>,
         input: &Frm,
-        input_key: Option<u64>,
+        input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
         if let Some(param) = def.dab_param() {
             return self.run_dabs(inst, def, param, input);
         }
-        let key = input_key.map(|k| mix(k, self.res.instance_key(inst)));
-        if let Some(k) = key
-            && let Some(hit) = self.eng.mask_layers.lock_ok().get(&k)
+        let key = input_key.map(|k| k.derive::<MaskLayerKey>(self.res.instance_key(inst)));
+        if let Some(k) = &key
+            && let Some(hit) = self.eng.caches.get(k)
         {
             return Ok(hit.img);
         }
@@ -1345,13 +1344,13 @@ impl<'a> Exec<'a> {
         Ok(img)
     }
 
-    fn layer_put(&self, key: u64, img: &Img, dabs: Arc<[[f32; DAB_LEN]]>) {
+    fn layer_put(&self, key: Key<MaskLayerKey>, img: &Img, dabs: Arc<[[f32; DAB_LEN]]>) {
         let bytes = img_bytes(img) + size_of_val(&*dabs) as u64;
         let raster = LayerRaster {
             img: img.clone(),
             dabs,
         };
-        self.eng.mask_layers.lock_ok().put(key, raster, bytes);
+        self.eng.caches.put(key, raster, bytes);
     }
 
     fn run_dabs(
@@ -1374,23 +1373,14 @@ impl<'a> Exec<'a> {
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
         let others: Vec<_> = inst.params.iter().filter(|(k, _)| *k != param).collect();
-        let raster_key = mix(
-            (inst.id, &inst.tool, def.version, inst.opacity, inst.blend).content_hash(),
-            (
-                others,
-                &self.rec().working,
-                (
-                    self.src.size,
-                    self.src.proxy_bin_factor(),
-                    self.plan.layout.tool_data.generation(),
-                ),
-                (input.frame.pt, self.scale.to_bits(), region),
-            )
-                .content_hash(),
-        );
+        let raster_key: Key<MaskLayerKey> = self.develop_inputs().key((
+            (inst.id, &inst.tool, def.version, inst.opacity, inst.blend),
+            others,
+            (input.frame.pt, self.scale.to_bits(), region),
+        ));
         let cached = self
             .caching
-            .then(|| self.eng.mask_layers.lock_ok().get(&raster_key))
+            .then(|| self.eng.caches.get(&raster_key))
             .flatten()
             .filter(|c| dabs.starts_with(&c.dabs));
         if let Some(c) = &cached
@@ -1484,7 +1474,7 @@ impl<'a> Exec<'a> {
         ex.get_or_build_analysis_base()
     }
 
-    fn range_input_parts(&self, ms: &MaskStack) -> Result<(u64, Frame, f32)> {
+    fn range_input_parts(&self, ms: &MaskStack) -> Result<(Key<RangeInputKey>, Frame, f32)> {
         let canon = self.canonical();
         let scale = self.analysis_scale_for(&canon);
         let frame = self.plan.layout.frame_of(ms.id);
@@ -1492,23 +1482,21 @@ impl<'a> Exec<'a> {
             .res
             .key_of_entries_rendered_before(ms.id())
             .ok_or(crate::engine::EngineError::UnknownInstance(ms.id()))?;
-        let key = mix(
-            Engine::probe_input_key_for_entries(
-                &canon,
-                self.res,
-                self.res.raw_key(),
-                entries_key,
-                self.plan.layout.tool_data.generation(),
-            ),
-            (scale.to_bits(), canon.size).content_hash(),
-        );
+        let key = Engine::probe_input_key_for_entries(
+            &canon,
+            self.res,
+            self.res.raw_key(),
+            entries_key,
+            self.plan.layout.tool_data.generation(),
+        )
+        .derive((scale.to_bits(), canon.size));
         Ok((key, frame, scale))
     }
 
     fn range_input(
         &mut self,
         ms: &MaskStack,
-        key: u64,
+        key: Key<RangeInputKey>,
         frame: Frame,
         scale: f32,
     ) -> Result<RangeInput> {
@@ -1516,7 +1504,7 @@ impl<'a> Exec<'a> {
             return Ok(i.clone());
         }
         let canon = self.canonical();
-        let cached = { self.eng.range_input_cache.lock_ok().get(&key) };
+        let cached = self.eng.caches.get(&key);
         let input = if let Some(i) = cached {
             i
         } else {
@@ -1546,15 +1534,11 @@ impl<'a> Exec<'a> {
                 img: dst,
                 frame,
                 scale,
-                key,
+                key: key.clone(),
             };
             if self.caching {
                 let bytes = img_bytes(&input.img);
-                self.eng
-                    .range_input_cache
-                    .lock()
-                    .unwrap()
-                    .put(key, input.clone(), bytes);
+                self.eng.caches.put(key, input.clone(), bytes);
             }
             input
         };
@@ -1568,7 +1552,7 @@ impl<'a> Exec<'a> {
         inst: &Instance,
         input: &RangeInput,
     ) -> Result<Img> {
-        let key = mix(input.key, self.res.instance_key(inst));
+        let key: Key<RangeMaskKey> = input.key.derive(self.res.instance_key(inst));
         let mut analysis_exec = self.eng.executor_with_data(
             self.res,
             self.canonical(),
@@ -1586,11 +1570,7 @@ impl<'a> Exec<'a> {
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
         if self.caching {
             let bytes = img_bytes(&mask);
-            self.eng
-                .range_mask_cache
-                .lock()
-                .unwrap()
-                .put(key, mask.clone(), bytes);
+            self.eng.caches.put(key, mask.clone(), bytes);
         }
         Ok(mask)
     }
@@ -1599,11 +1579,11 @@ impl<'a> Exec<'a> {
         let (input_key, frame, scale) = self.range_input_parts(ms)?;
         let canon = self.canonical();
         let render = self.render_per_canonical(&canon);
-        let analysis_key = mix(input_key, self.res.instance_key(inst));
+        let analysis_key: Key<RangeMaskKey> = input_key.derive(self.res.instance_key(inst));
         let mask = if let Some(m) =
             self.range_masks.get(&inst.id).cloned() {
             m
-        } else if let Some(m) = { self.eng.range_mask_cache.lock_ok().get(&analysis_key) } {
+        } else if let Some(m) = self.eng.caches.get(&analysis_key) {
             self.range_masks.insert(inst.id, m.clone());
             m
         } else {
@@ -1758,7 +1738,7 @@ impl<'a> Exec<'a> {
         ms: &MaskStack,
         mask: &Mask,
         input: &Frm,
-        input_key: Option<u64>,
+        input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
         let mut acc: Option<Img> = None;
         let site = self.site_of(input, self.scale);
@@ -1812,7 +1792,7 @@ impl<'a> Exec<'a> {
         &mut self,
         ms: &MaskStack,
         input: &Frm,
-        input_key: Option<u64>,
+        input_key: Option<&Key<FrameKey>>,
     ) -> Result<Flow> {
         if self.stop == Some(Stop::Before(ms.id)) {
             return Ok(Flow::Stopped(input.clone()));
@@ -1870,11 +1850,8 @@ impl<'a> Exec<'a> {
 
     fn upload_source(&self, region: Region) -> Img {
         let src = &self.src;
-        let key = (
-            src.id.0.clone(),
-            mix(src.content_hash, (src.size, region).content_hash()),
-        );
-        if let Some(i) = self.eng.uploads.lock_ok().get(&key) {
+        let key: Key<UploadKey> = SourceInputs::of(src).key(region);
+        if let Some(i) = self.eng.caches.get(&key) {
             return i;
         }
         let (w, sw) = (region.w as usize, src.size.w as usize);
@@ -1897,11 +1874,7 @@ impl<'a> Exec<'a> {
         };
         let img = Img::upload(self.gpu(), region.size(), format, &rgba_texels_with_mosaic_in_r, label);
         let bytes = img_bytes(&img);
-        self.eng
-            .uploads
-            .lock()
-            .unwrap()
-            .put(key, img.clone(), bytes);
+        self.eng.caches.put(key, img.clone(), bytes);
         img
     }
 
@@ -2001,29 +1974,19 @@ impl<'a> Exec<'a> {
         })
     }
 
-    pub(crate) fn base_key(&self, reqs: &Reqs) -> u64 {
-        let raw = self.res.raw_key();
-        let a = mix(
-            mix(
-                self.src.content_hash,
-                (
-                    self.src.size,
-                    self.src.proxy_bin_factor(),
-                    self.plan.layout.tool_data.generation(),
-                )
-                    .content_hash(),
-            ),
-            self.scale.to_bits() as u64,
-        );
+    fn develop_inputs(&self) -> DevelopInputs {
+        DevelopInputs::of(&self.src, self.res, self.plan.layout.tool_data.generation())
+    }
+
+    pub(crate) fn base_key(&self, reqs: &Reqs) -> Key<FrameKey> {
         const DEVELOPED_DIRECTLY: u32 = 0;
         let proxy_scale_bits = if self.proxy_mode() {
             self.proxy_scale.to_bits()
         } else {
             DEVELOPED_DIRECTLY
         };
-        let a = mix(a, proxy_scale_bits as u64);
-        let b = mix(self.res.working_key(), raw);
-        mix(mix(a, b), mix(reqs.base.content_hash(), reqs.source.content_hash()))
+        self.develop_inputs()
+            .key((self.scale.to_bits(), proxy_scale_bits, reqs.base, reqs.source))
     }
 
     pub(crate) fn proxy_key(&self) -> u64 {
@@ -2069,17 +2032,26 @@ impl<'a> Exec<'a> {
     }
 
     fn get_or_build_proxy(&mut self) -> Result<Img> {
-        let id = self.src.id.0.clone();
-        let slot = (id.clone(), self.is_binned);
+        let slot: ProxySlot = (self.src.id.0.as_str().into(), self.is_binned);
         let key = self.proxy_key();
         let data_gen = self.plan.layout.tool_data.generation();
         let content_key = proxy_content_key(&self.src, self.res, data_gen);
-        let denser = match self.eng.proxy.lock_ok().get(&slot) {
-            Some(e) if e.key == key => return Ok(e.img.clone()),
+        enum Found {
+            Same(Img),
+            Denser(Img, f32),
+            Nothing,
+        }
+        let found = self.eng.caches.proxy(&slot, |e| match e {
+            Some(e) if e.key == key => Found::Same(e.img.clone()),
             Some(e) if e.content_key == content_key && e.scale > self.proxy_scale => {
-                Some((e.img.clone(), e.scale))
+                Found::Denser(e.img.clone(), e.scale)
             }
-            _ => None,
+            _ => Found::Nothing,
+        });
+        let denser = match found {
+            Found::Same(img) => return Ok(img),
+            Found::Denser(img, scale) => Some((img, scale)),
+            Found::Nothing => None,
         };
         let frame = source_frame(self.src.size);
         let full = self.padded_px(frame, self.proxy_scale);
@@ -2101,20 +2073,15 @@ impl<'a> Exec<'a> {
         }
         let current = self.eng.tool_data.lock_ok();
         if current.generation() == data_gen {
-            let mut map = self.eng.proxy.lock_ok();
-            map.insert(
+            self.eng.caches.keep_proxy(
                 slot,
-                crate::engine::ProxyEntry {
+                ProxyEntry {
                     key,
                     content_key,
                     scale: self.proxy_scale,
                     img: proxy.clone(),
                 },
             );
-            if !self.is_binned {
-                let binned_slot = (id, true);
-                map.remove(&binned_slot);
-            }
         }
         drop(current);
         if developed {
@@ -2158,14 +2125,12 @@ impl<'a> Exec<'a> {
     }
 
     fn get_or_build_analysis_base(&mut self) -> Result<Img> {
-        let id = self.src.id.0.clone();
+        let id: Arc<str> = self.src.id.0.as_str().into();
         let scale = self.scale;
         let content_key = proxy_content_key(&self.src, self.res, self.plan.layout.tool_data.generation());
         let key = mix(content_key, scale.to_bits() as u64);
-        if let Some(e) = self.eng.analysis_bases.lock_ok().get(&id)
-            && e.key == key
-        {
-            return Ok(e.img.clone());
+        if let Some(img) = self.eng.caches.analysis_base(&id, key) {
+            return Ok(img);
         }
         let frame = source_frame(self.src.size);
         let full = self.padded_px(frame, scale);
@@ -2180,9 +2145,9 @@ impl<'a> Exec<'a> {
             let b = self.base(tile, sreg, scale)?;
             self.stamp_to_proxy(&b, &base, tile.origin())?;
         }
-        self.eng.analysis_bases.lock_ok().insert(
+        self.eng.caches.keep_analysis_base(
             id,
-            crate::engine::ProxyEntry {
+            ProxyEntry {
                 key,
                 content_key,
                 scale,
@@ -2249,7 +2214,7 @@ impl<'a> Exec<'a> {
         let entries = &self.rec().stack;
         let base_key = self.base_key(&reqs);
         let mut entry_keys = Vec::with_capacity(entries.len());
-        let mut k = base_key;
+        let mut k = base_key.clone();
         let mut produced = reqs.base;
         for (i, e) in entries.iter().enumerate() {
             if let StackEntry::Tool(t) = e
@@ -2257,8 +2222,8 @@ impl<'a> Exec<'a> {
             {
                 produced = reqs.need_out[i];
             }
-            k = mix(self.entry_key(k, e), produced.content_hash());
-            entry_keys.push(k);
+            k = self.entry_key(&k, e).then(produced);
+            entry_keys.push(k.clone());
         }
         let caching = self.plain_steps() && self.caching;
         let cache_search_end = match self.stop {
@@ -2269,10 +2234,10 @@ impl<'a> Exec<'a> {
         let mut start = 0;
         let mut img = None;
         if caching {
-            let mut cache = self.eng.cache.lock_ok();
+            let caches = &self.eng.caches;
             let hit = (0..cache_search_end).rev().find_map(|i| {
                 self.stats.cache_queries += 1;
-                cache.get(&entry_keys[i]).map(|(t, pt, o)| {
+                caches.get(&entry_keys[i]).map(|(t, pt, o)| {
                     self.stats.cache_entry_hits += 1;
                     (
                         i,
@@ -2291,7 +2256,7 @@ impl<'a> Exec<'a> {
                 }
                 None => {
                     self.stats.cache_queries += 1;
-                    img = cache.get(&base_key).map(|(t, pt, o)| Frm {
+                    img = caches.get(&base_key).map(|(t, pt, o)| Frm {
                         img: t,
                         frame: Frame { pt },
                         origin: o,
@@ -2319,14 +2284,14 @@ impl<'a> Exec<'a> {
                 };
                 self.stats.base_micros += t.elapsed().as_micros() as u64;
                 if caching && !use_proxy {
-                    self.cache_put(base_key, &b);
+                    self.cache_put(base_key.clone(), &b);
                 }
                 b
             }
         };
         let keys = caching.then_some(entry_keys);
         let input_key = caching.then_some(base_key);
-        self.stack_indexed(entries, start, img, keys.as_deref(), input_key, true)
+        self.stack_indexed(entries, start, img, keys.as_deref(), input_key.as_ref(), true)
     }
 
     pub fn run_tile(&mut self, tile: Region) -> Result<Frm> {
@@ -2399,20 +2364,23 @@ impl<'a> Exec<'a> {
         Ok((invert, out))
     }
 
-    fn entry_key(&self, k: u64, e: &StackEntry) -> u64 {
-        mix(mix(k, self.res.entry_key(e)), self.probe_hash(e))
+    fn entry_key(&self, k: &Key<FrameKey>, e: &StackEntry) -> Key<FrameKey> {
+        k.then((self.res.entry_key(e), self.probe_hash(e)))
     }
 
-    fn cache_put(&self, key: u64, f: &Frm) {
+    fn cache_put(&self, key: Key<FrameKey>, f: &Frm) {
         let bytes = img_bytes(&f.img);
         self.eng
-            .cache
-            .lock()
-            .unwrap()
+            .caches
             .put(key, (f.img.clone(), f.frame.pt, f.origin), bytes);
     }
 
-    fn stack(&mut self, entries: &[StackEntry], img: Frm, input_key: Option<u64>) -> Result<Flow> {
+    fn stack(
+        &mut self,
+        entries: &[StackEntry],
+        img: Frm,
+        input_key: Option<&Key<FrameKey>>,
+    ) -> Result<Flow> {
         self.stack_indexed(entries, 0, img, None, input_key, false)
     }
 
@@ -2421,8 +2389,8 @@ impl<'a> Exec<'a> {
         entries: &[StackEntry],
         start: usize,
         mut img: Frm,
-        keys: Option<&[u64]>,
-        input_key: Option<u64>,
+        keys: Option<&[Key<FrameKey>]>,
+        input_key: Option<&Key<FrameKey>>,
         top: bool,
     ) -> Result<Flow> {
         let n = entries.len();
@@ -2521,13 +2489,13 @@ impl<'a> Exec<'a> {
                 StackEntry::Masked(ms) if !ms.enabled && !asks_mask_in(self.stop, ms) => i += 1,
                 StackEntry::Masked(ms) => {
                     let key = match keys {
-                        Some(k) if i > 0 => Some(k[i - 1]),
+                        Some(k) if i > 0 => Some(k[i - 1].clone()),
                         _ => input_key.map(|k| {
                             let before = &entries[..i];
-                            before.iter().fold(k, |k, e| self.entry_key(k, e))
+                            before.iter().fold(k.clone(), |k, e| self.entry_key(&k, e))
                         }),
                     };
-                    match self.run_mask_stack(ms, &img, key)? {
+                    match self.run_mask_stack(ms, &img, key.as_ref())? {
                         Flow::Done(f) => img = f,
                         stopped => return Ok(stopped),
                     }
@@ -2540,7 +2508,7 @@ impl<'a> Exec<'a> {
                 && changed
                 && live_at.is_none_or(|at| i - 1 < at)
             {
-                self.cache_put(keys[i - 1], &img);
+                self.cache_put(keys[i - 1].clone(), &img);
             }
         }
         Ok(Flow::Done(img))

@@ -29,10 +29,8 @@ fn main() {
     eng.set_max_tile(2048.min(eng.max_tile()));
     if env("BENCH_DESKTOP", 0) == 1 {
         eng.set_cache_budget(256 << 20);
-        eng.set_upload_budget(128 << 20);
     } else {
         eng.set_cache_budget(64 << 20);
-        eng.set_upload_budget(48 << 20);
     }
 
     let data = (0..h)

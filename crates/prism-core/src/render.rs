@@ -333,7 +333,7 @@ impl Engine {
             .render_source(rec, render)
             .and_then(|(src, view)| self.render_with(rec, render, src, view, stop, into));
         if render.purpose == Purpose::Export {
-            self.clear_uploads();
+            self.caches.forget_uploads();
         }
         rendered
     }

@@ -6,7 +6,7 @@ use crate::io::{GainMap, LensInfo, LensWarp, SourceImage};
 use crate::params::BlobRef;
 use crate::resolve::Resolved;
 use crate::tool::{Ctx, ToolData, ToolDef};
-use crate::util::ContentHash;
+use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
 use crate::wgsl::{BlobLookup, LUT_SIZE, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -22,21 +22,6 @@ impl Frame {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct LayoutKey(u64);
-
-impl LayoutKey {
-    fn of(res: &Resolved, src: &SourceImage, scale: f32, tool_data: &ToolData) -> Self {
-        LayoutKey(
-            (
-                (res.stack_key(), res.raw_key(), res.working_key()),
-                (src.content_hash, src.size, src.proxy_bin_factor()),
-                (scale.to_bits(), tool_data.generation()),
-            )
-                .content_hash(),
-        )
-    }
-}
 
 struct SourceView {
     size: Size,
@@ -47,7 +32,7 @@ struct SourceView {
 }
 
 pub(crate) struct Layout {
-    key: LayoutKey,
+    key: Key<LayoutKey>,
     pub scale: f32,
     pub frames: HashMap<InstanceId, Frame>,
     pub frames_out: HashMap<InstanceId, Frame>,
@@ -58,14 +43,14 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    pub(crate) fn key_for(res: &Resolved, src: &SourceImage, scale: f32, tool_data: &ToolData) -> LayoutKey {
-        LayoutKey::of(res, src, scale, tool_data)
+    pub(crate) fn key_for(res: &Resolved, src: &SourceImage, scale: f32, tool_data: &ToolData) -> Key<LayoutKey> {
+        DevelopInputs::of(src, res, tool_data.generation()).key((res.stack_key(), scale.to_bits()))
     }
 
     pub(crate) fn build(res: &Resolved, src: &SourceImage, scale: f32, tool_data: ToolData) -> Result<Self> {
         let start = source_frame(src.size);
         let mut layout = Layout {
-            key: LayoutKey::of(res, src, scale, &tool_data),
+            key: Self::key_for(res, src, scale, &tool_data),
             scale,
             frames: HashMap::new(),
             frames_out: HashMap::new(),
@@ -156,8 +141,8 @@ impl Layout {
         BYTES_PER_PLACED_ID * (self.frames.len() + self.frames_out.len()) as u64
     }
 
-    pub(crate) fn uniforms_key(&self) -> UniformsKey {
-        UniformsKey(self.key)
+    pub(crate) fn uniforms_key(&self) -> Key<UniformsKey> {
+        self.key.derive(())
     }
 }
 
@@ -170,9 +155,6 @@ fn lens_warp_of(res: &Resolved, src: &SourceImage) -> Option<Arc<LensWarp>> {
     })?;
     crate::warp::select(w, parts)
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct UniformsKey(LayoutKey);
 
 pub(crate) struct Uniforms {
     by_instance: HashMap<InstanceId, Vec<u8>>,

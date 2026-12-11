@@ -68,7 +68,6 @@ fn main() {
     let n = env_u32("BENCH_N", 300);
     let long = env_u32("BENCH_LONG", 1600) as f32;
     let cache_mb = env_u64("BENCH_CACHE_MB", 64);
-    let upload_mb = env_u64("BENCH_UPLOAD_MB", 48);
     let tile = env_u32("BENCH_TILE", 2048);
     let tools: Vec<String> = std::env::var("BENCH_TOOLS")
         .unwrap_or_else(|_| "exposure,tone,presence,sharpen".into())
@@ -83,19 +82,17 @@ fn main() {
     let gpu = GpuContext::headless().expect("a GPU adapter");
     let eng = Engine::new(gpu, registry());
     eng.set_cache_budget(cache_mb << 20);
-    eng.set_upload_budget(upload_mb << 20);
     eng.set_max_tile(tile);
     eng.set_proxy_enabled(env_bool("BENCH_PROXY", true));
 
     eprintln!(
-        "source {}×{} ({:.1} MP, {}), preview long edge {}, budgets {}MB/{}MB, tile {}",
+        "source {}×{} ({:.1} MP, {}), preview long edge {}, cache budget {}MB, tile {}",
         w,
         h,
         (w as u64 * h as u64) as f64 / 1e6,
         if rgb { "rgb" } else { "raw mosaic" },
         long as u32,
         cache_mb,
-        upload_mb,
         tile
     );
 

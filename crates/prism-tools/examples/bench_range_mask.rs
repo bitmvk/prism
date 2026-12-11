@@ -87,7 +87,6 @@ fn main() {
     let long = env_u32("BENCH_LONG", 1600) as f32;
     let tile = env_u32("BENCH_TILE", 2048);
     let cache_mb = env_u64("BENCH_CACHE_MB", 64);
-    let upload_mb = env_u64("BENCH_UPLOAD_MB", 48);
     let export = env_bool("BENCH_EXPORT", true);
     let rgb = env_bool("BENCH_RGB", false);
     let zoom_long = env_u32("BENCH_ZOOM_LONG", 2200) as f32;
@@ -96,7 +95,6 @@ fn main() {
     let gpu = GpuContext::headless().expect("a GPU adapter");
     let eng = Engine::new(gpu, registry());
     eng.set_cache_budget(cache_mb << 20);
-    eng.set_upload_budget(upload_mb << 20);
     eng.set_max_tile(tile);
 
     let data: Vec<[f32; 4]> = if rgb {
@@ -291,7 +289,6 @@ fn main() {
             invert: false,
         }];
         eng.clear_caches();
-        eng.clear_uploads();
         timed("full-res mask export, radial baseline (cold)", || {
             eng.render(&plain, &Render::analysis(RenderRequest::full(1.0)), Coverage(ms_id))
                 .unwrap()

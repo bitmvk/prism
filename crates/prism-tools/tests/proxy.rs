@@ -183,7 +183,6 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, EditRecord, f32) {
     let eng = engine();
     eng.set_max_tile(2048);
     eng.set_cache_budget(64 << 20);
-    eng.set_upload_budget(48 << 20);
     let data = (0..H)
         .flat_map(|y| (0..W).map(move |x| (x, y)))
         .map(|(x, y)| 0.05 + 0.5 * x as f32 / W as f32 + 0.3 * y as f32 / H as f32)
@@ -245,12 +244,16 @@ fn cropped_50mp_preview_reuses_one_proxy() {
         "exposure",
         0.6f32,
     );
-    eng.clear_caches();
-    eng.clear_uploads();
+    let before = eng.debug_stats();
     let (out, _) = eng.render(&rec, &Render::analysis(req), Encoded).unwrap();
     assert_eq!(out.size.long_edge(), 1600);
     let d = eng.debug_stats();
-    assert_eq!((d.proxy_builds, d.upload_entries), (1, 0));
+    assert_eq!(d.proxy_builds, 1);
+    assert_eq!(
+        (d.upload_entries, d.upload_bytes),
+        (before.upload_entries, before.upload_bytes),
+        "an edit above the proxy uploads no source"
+    );
 
     eng.set_proxy_enabled(false);
     let (direct, _) = eng.render(&rec, &Render::analysis(req), Encoded).unwrap();
@@ -272,7 +275,7 @@ fn proxy_over_the_byte_cap_is_built_as_large_as_fits() {
         built.proxy_bytes
     );
 
-    eng.clear_uploads();
+    let uploaded_before = eng.debug_stats().uploaded_bytes;
     eng.render(&rec, &Render::analysis(RenderRequest::full(scale)), Encoded).unwrap();
     let d = eng.debug_stats();
     assert_eq!(
@@ -280,7 +283,7 @@ fn proxy_over_the_byte_cap_is_built_as_large_as_fits() {
         (1, built.proxy_bytes),
         "the final frame is finer than any proxy that fits"
     );
-    assert!(d.upload_entries > 0, "the final frame develops the source");
+    assert!(d.uploaded_bytes > uploaded_before, "the final frame develops the source");
 }
 
 #[test]

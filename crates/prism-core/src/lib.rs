@@ -16,6 +16,7 @@ pub mod package;
 pub mod raw;
 pub mod registry;
 pub mod resolve;
+mod cache;
 mod plan;
 pub mod render;
 pub mod tool;

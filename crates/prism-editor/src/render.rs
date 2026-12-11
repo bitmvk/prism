@@ -1190,13 +1190,11 @@ pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<Arc<Eng
     #[cfg(target_os = "android")]
     {
         eng.set_cache_budget(64 * 1024 * 1024);
-        eng.set_upload_budget(48 * 1024 * 1024);
         eng.set_max_megapixels(64);
     }
     #[cfg(not(target_os = "android"))]
     {
         eng.set_cache_budget(256 * 1024 * 1024);
-        eng.set_upload_budget(128 * 1024 * 1024);
         eng.set_max_megapixels(128);
     }
     Ok(Arc::new(eng))

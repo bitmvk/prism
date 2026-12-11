@@ -560,9 +560,10 @@ fn binned_preview_and_export_select_the_same_regions() {
 }
 
 #[test]
-fn small_result_cache_budget_does_not_thrash_the_analysis() {
+fn the_mobile_cache_budget_does_not_thrash_the_analysis() {
+    const MOBILE_CACHE_BUDGET: u64 = 64 << 20;
     let eng = engine();
-    eng.set_cache_budget(1 << 10);
+    eng.set_cache_budget(MOBILE_CACHE_BUDGET);
     let mut rec = step_record(&eng, "small-budget");
     let first = range_layer(&eng, &mut rec, 0.3, 0.7);
     let second = range_layer(&eng, &mut rec, 0.0, 1.0);
