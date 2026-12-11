@@ -317,7 +317,7 @@ fn a_failed_probe_is_cached_as_a_failure_until_the_record_changes() {
 fn a_probe_that_timed_out_runs_once_more_after_the_retry_delay() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let timed_out_once = counted_probe(&calls, |n| match n {
-        0 => Err(prism_core::tool::HookError::timed_out("ran longer than 100 ms")),
+        0 => Err(prism_core::tool::HookError::timed_out("ran longer than the 120 s backstop")),
         _ => estimated(),
     });
     let (eng, rec, id) = engine_with_probe("slow-once-probe", timed_out_once);
@@ -325,7 +325,7 @@ fn a_probe_that_timed_out_runs_once_more_after_the_retry_delay() {
     eng.render(&rec, &full, Encoded).unwrap();
     eng.render(&rec, &full, Encoded).unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "no retry before the delay");
-    assert_eq!(failure_reported(&eng, &rec, id), probe_failure("ran longer than 100 ms", prism_core::tool::HookFault::TimedOut));
+    assert_eq!(failure_reported(&eng, &rec, id), probe_failure("ran longer than the 120 s backstop", prism_core::tool::HookFault::TimedOut));
     std::thread::sleep(prism_core::engine::RETRY_A_TIMED_OUT_PROBE_AFTER);
     eng.render(&rec, &full, Encoded).unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -338,7 +338,7 @@ fn a_probe_that_times_out_twice_is_cached_as_a_failure() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let (eng, rec, id) = engine_with_probe(
         "always-slow-probe",
-        counted_probe(&calls, |_| Err(prism_core::tool::HookError::timed_out("ran longer than 100 ms"))),
+        counted_probe(&calls, |_| Err(prism_core::tool::HookError::timed_out("ran longer than the 120 s backstop"))),
     );
     let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     eng.render(&rec, &full, Encoded).unwrap();

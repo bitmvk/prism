@@ -1,4 +1,3 @@
-use crate::Clock;
 use mlua::{AnyUserData, Lua, Table, UserData, UserDataMethods, UserDataRef, Value, Variadic};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
@@ -282,13 +281,6 @@ fn budget(lua: &Lua) -> mlua::Result<Arc<Budget>> {
         .ok_or_else(|| mlua::Error::runtime("no image budget"))
 }
 
-pub(crate) fn paused<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
-    match lua.app_data_ref::<Clock>().map(|c| c.clone()) {
-        Some(clock) => clock.pause(f),
-        None => f(),
-    }
-}
-
 fn image_arg(v: &Value, what: &str, n: usize) -> mlua::Result<UserDataRef<Image>> {
     match v {
         Value::UserData(ud) if ud.is::<Image>() => ud.borrow::<Image>(),
@@ -353,7 +345,7 @@ fn blob(lua: &Lua, (w, h, channels, format): (f64, f64, f64, Option<String>)) ->
         Some("f32") => Format::F32,
         Some(f) => return Err(mlua::Error::runtime(format!("prism.blob: format must be \"u8\" or \"f32\", not {f:?}"))),
     };
-    let img = paused(lua, || Image::make(lua, size, channels, format, |_| {}))?;
+    let img = Image::make(lua, size, channels, format, |_| {})?;
     lua.create_userdata(img).map(Value::UserData)
 }
 
@@ -363,11 +355,9 @@ fn blur(lua: &Lua, (src, sigma): (Value, f64)) -> mlua::Result<Value> {
     if !(0.0..=MAX_SIDE as f64).contains(&sigma) {
         return Err(mlua::Error::runtime(format!("prism.blur: sigma must be in 0..={MAX_SIDE}, not {sigma}")));
     }
-    let img = paused(lua, || {
-        Image::make(lua, src.size, src.channels, src.format, |out| {
-            out.copy_from_slice(&src.data);
-            gaussian(out, src.size, src.channels, sigma);
-        })
+    let img = Image::make(lua, src.size, src.channels, src.format, |out| {
+        out.copy_from_slice(&src.data);
+        gaussian(out, src.size, src.channels, sigma);
     })?;
     lua.create_userdata(img).map(Value::UserData)
 }
@@ -376,10 +366,8 @@ fn resize(lua: &Lua, (src, w, h): (Value, f64, f64)) -> mlua::Result<Value> {
     pixels(lua, "prism.resize")?;
     let src = image_arg(&src, "prism.resize", 1)?;
     let to = Size::new(count(w, 1, MAX_SIDE, "width")?, count(h, 1, MAX_SIDE, "height")?);
-    let img = paused(lua, || {
-        Image::make(lua, to, src.channels, src.format, |out| {
-            *out = resample(&src.data, src.size, src.channels, to);
-        })
+    let img = Image::make(lua, to, src.channels, src.format, |out| {
+        *out = resample(&src.data, src.size, src.channels, to);
     })?;
     lua.create_userdata(img).map(Value::UserData)
 }
@@ -407,7 +395,7 @@ fn histogram(lua: &Lua, (src, channel, bins): (Value, Value, Option<f64>)) -> ml
             )));
         }
     };
-    let counts = paused(lua, || {
+    let counts = {
         let mut counts = vec![0u64; bins];
         for px in src.data.chunks_exact(ch) {
             let v: f64 = px.iter().zip(weights).map(|(s, w)| *s as f64 * w).sum();
@@ -416,7 +404,7 @@ fn histogram(lua: &Lua, (src, channel, bins): (Value, Value, Option<f64>)) -> ml
             }
         }
         counts
-    });
+    };
     lua.create_sequence_from(counts.into_iter().map(|n| n as f64))
 }
 
@@ -424,13 +412,11 @@ fn min_filter(lua: &Lua, (src, radius): (Value, f64)) -> mlua::Result<Value> {
     pixels(lua, "prism.min_filter")?;
     let src = image_arg(&src, "prism.min_filter", 1)?;
     let r = count(radius, 0, MAX_SIDE, "radius")? as usize;
-    let img = paused(lua, || {
-        Image::make(lua, src.size, src.channels, src.format, |out| {
-            out.copy_from_slice(&src.data);
-            let (w, h, ch) = (src.size.w as usize, src.size.h as usize, src.channels);
-            min_lines(out, h, w, ch, w * ch, ch, r);
-            min_lines(out, w, h, w * ch, ch, ch, r);
-        })
+    let img = Image::make(lua, src.size, src.channels, src.format, |out| {
+        out.copy_from_slice(&src.data);
+        let (w, h, ch) = (src.size.w as usize, src.size.h as usize, src.channels);
+        min_lines(out, h, w, ch, w * ch, ch, r);
+        min_lines(out, w, h, w * ch, ch, ch, r);
     })?;
     lua.create_userdata(img).map(Value::UserData)
 }
@@ -442,7 +428,7 @@ fn ml_models(lua: &Lua, kind: String) -> mlua::Result<Table> {
         "matting" => MlKind::Matting,
         k => return Err(mlua::Error::runtime(format!("prism.ml.models: kind must be \"subject\" or \"matting\", not {k:?}"))),
     };
-    let ids = ml.map(|ml| paused(lua, || ml.models(kind))).unwrap_or_default();
+    let ids = ml.map(|ml| ml.models(kind)).unwrap_or_default();
     lua.create_sequence_from(ids)
 }
 
@@ -488,20 +474,20 @@ fn ml_subject(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(V
     };
     let image = src.cpu(WHAT)?;
     if refine {
-        return match paused(lua, || ml.refined(&image, &working, quality, model.as_deref())) {
-            Ok((size, values)) => paused(lua, || ml_result(lua, size, Ok(values))),
+        return match ml.refined(&image, &working, quality, model.as_deref()) {
+            Ok((size, values)) => ml_result(lua, size, Ok(values)),
             Err(e) => Ok((Value::Nil, Some(e))),
         };
     }
-    let r = paused(lua, || ml.subject(&image, &working, quality, model.as_deref()));
-    paused(lua, || ml_result(lua, src.size, r))
+    let r = ml.subject(&image, &working, quality, model.as_deref());
+    ml_result(lua, src.size, r)
 }
 
 fn ml_input_size(lua: &Lua, opts: Option<Table>) -> mlua::Result<Option<u32>> {
     const WHAT: &str = "prism.ml.input_size";
     let ml = ml_state(lua, WHAT)?;
     let (quality, model, refine) = subject_options(opts, WHAT)?;
-    Ok(ml.and_then(|ml| paused(lua, || ml.input_size(quality, model.as_deref(), refine))))
+    Ok(ml.and_then(|ml| ml.input_size(quality, model.as_deref(), refine)))
 }
 
 fn ml_matting(lua: &Lua, (src, coarse, opts): (Value, Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
@@ -519,8 +505,8 @@ fn ml_matting(lua: &Lua, (src, coarse, opts): (Value, Value, Option<Table>)) -> 
         return Ok((Value::Nil, Some("no matting model installed".into())));
     };
     let image = src.cpu(WHAT)?;
-    let r = paused(lua, || ml.matting(&image, &working, coarse.size, &coarse.data, model.as_deref()));
-    paused(lua, || ml_result(lua, src.size, r))
+    let r = ml.matting(&image, &working, coarse.size, &coarse.data, model.as_deref());
+    ml_result(lua, src.size, r)
 }
 
 pub(crate) fn blobs_from_lua(specs: &[ParamSpec], v: &Value) -> Result<Vec<(String, Blob)>, String> {

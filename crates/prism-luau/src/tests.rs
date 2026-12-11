@@ -181,7 +181,7 @@ fn a_bad_script_fails_the_load() {
         ("return { roi = function() end }", "unknown hook `roi`"),
         ("return {", "tool.luau:1"),
         ("error('boom')", "boom"),
-        ("while true do end", "ran longer"),
+        ("while true do end", "ran past its budget"),
     ];
     for (src, want) in cases {
         let e = tool("t.bad", src).err().unwrap_or_else(|| panic!("{src} loaded"));
@@ -581,22 +581,41 @@ fn an_on_change_write_of_the_wrong_kind_fails_the_hook() {
 }
 
 #[test]
-fn on_change_has_a_longer_limit() {
-    let spin = "function(p) if p.amount > 0.5 then while true do end end return nil end";
+fn on_change_has_a_larger_budget_than_drag() {
+    let steps = (HOOK_STEPS.0 + ON_CHANGE_STEPS.0) / 2;
+    let spin = format!("function(p) for i = 1, {steps} do end return {{}} end");
     let def = tool("t.change_slow", &format!("return {{ on_change = {spin}, drag = {spin} }}")).unwrap();
     let mut p = def.default_params();
-    let before = p.clone();
-    let t = Instant::now();
-    let err = def.apply_param(&mut p, &ctx(), param_path!("amount"), ParamValue::Float(1.0)).unwrap_err();
-    let spent = t.elapsed();
-    assert_eq!(p, before, "a timed-out on_change refuses the write");
-    assert!(err.to_string().contains("ran longer than 100 ms"), "{err}");
-    assert!(spent >= ON_CHANGE_TIME && spent < ON_CHANGE_TIME * 5, "{spent:?}");
-    let mut spinning = before.with("amount", 1.0f32);
-    let t = Instant::now();
-    failure(def.drag(&mut spinning, &ctx(), "x", Pt::new(0.0, 0.0)));
-    let spent = t.elapsed();
-    assert!(spent >= HOOK_TIME && spent < ON_CHANGE_TIME, "{spent:?}");
+    def.apply_param(&mut p, &ctx(), param_path!("amount"), ParamValue::Float(1.0)).unwrap();
+    let reason = failure(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+    assert!(reason.contains(&format!("budget of {} steps", HOOK_STEPS.0)), "{reason}");
+}
+
+#[test]
+fn the_budget_stops_a_hook_at_the_same_step_however_busy_the_machine_is() {
+    let loop_of = |n: u64| format!("return {{ handles = function() for i = 1, {n} do end return {{}} end }}");
+    let under = tool("t.under", &loop_of(HOOK_STEPS.0 - 64)).unwrap();
+    let p = under.default_params();
+    let busy = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let load: Vec<_> = (0..std::thread::available_parallelism().map_or(4, |n| n.get()))
+        .map(|_| {
+            let busy = busy.clone();
+            std::thread::spawn(move || {
+                let mut x = 0u64;
+                while busy.load(std::sync::atomic::Ordering::Relaxed) {
+                    x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+                }
+            })
+        })
+        .collect();
+    for _ in 0..20 {
+        value(under.callbacks.handles(&p, &ctx()));
+        let over = tool("t.over", &loop_of(HOOK_STEPS.0 + 64)).unwrap();
+        let HookOutcome::Failed(f) = over.callbacks.handles(&p, &ctx()) else { panic!("past the budget fails") };
+        assert_eq!(f.fault, prism_core::tool::HookFault::OverBudget, "{f:?}");
+    }
+    busy.store(false, std::sync::atomic::Ordering::Relaxed);
+    load.into_iter().for_each(|t| t.join().unwrap());
 }
 
 #[test]
@@ -661,11 +680,9 @@ fn a_runaway_hook_is_stopped_and_fails() {
     )
     .unwrap();
     let p = def.default_params();
-    let t = Instant::now();
     let HookOutcome::Failed(slow) = def.callbacks.halo(&p, &ctx()) else { panic!("the runaway halo fails") };
-    assert!(slow.reason.contains("ran longer than 20 ms"), "{slow}");
-    assert!(slow.timed_out(), "a timeout is told apart from an error: {slow:?}");
-    assert!(t.elapsed() < Duration::from_millis(500));
+    assert!(slow.reason.contains(&format!("ran past its budget of {} steps", HOOK_STEPS.0)), "{slow}");
+    assert_eq!(slow.fault, prism_core::tool::HookFault::OverBudget, "a spent budget is told apart from an error: {slow:?}");
     let HookOutcome::Failed(big) = def.callbacks.handles(&p, &ctx()) else { panic!("the greedy handles fail") };
     assert!(big.reason.contains("used more than 16 MB of memory") && !big.timed_out(), "{big:?}");
 }
@@ -697,18 +714,15 @@ fn native_loops_still_stop() {
     assert!(native_code(), "the test machine runs native code (x86-64 with AVX, or arm64)");
     let spin = "local x = 0\nfor i = 1, math.huge do x = (x + i * 0.5) % 7 end\nreturn x";
     let def = tool("t.native", &format!("return {{ halo = function() {spin} end }}")).unwrap();
-    let t = Instant::now();
     let reason = failure(def.callbacks.halo(&def.default_params(), &ctx()));
-    assert!(t.elapsed() < Duration::from_millis(500));
-    assert!(reason.contains("ran longer than 20 ms"), "{reason}");
+    assert!(reason.contains(&format!("ran past its budget of {} steps", HOOK_STEPS.0)), "{reason}");
 
     let src = format!("return {{ bake = function() {spin} end }}");
-    let def = limited("t.native_bake", &src, None, Duration::from_millis(100), BAKE_BUFFERS);
-    let t = Instant::now();
+    let def = limited("t.native_bake", &src, None, Steps(100_000), BAKE_BUFFERS);
     let e = bake(&def).unwrap_err();
-    assert!(e.contains("ran longer than 100 ms") && t.elapsed() < Duration::from_secs(2), "{e}");
+    assert!(e.contains("ran past its budget of 100000 steps"), "{e}");
 
-    let def = limited("t.native_cancel", &src, None, BAKE_TIME, BAKE_BUFFERS);
+    let def = limited("t.native_cancel", &src, None, BAKE_STEPS, BAKE_BUFFERS);
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cx = BakeCtx {
         input: input(),
@@ -800,10 +814,10 @@ fn bake(def: &ToolDef) -> Result<Vec<(String, prism_core::tool::Blob)>, String> 
     pollster::block_on((def.callbacks.bake().expect("a bake"))(cx))
 }
 
-fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, time: Duration, buffers: usize) -> ToolDef {
+fn limited(id: &str, luau: &str, ml: Option<Arc<dyn Ml>>, steps: Steps, buffers: usize) -> ToolDef {
     let mut def = needing(unattached(id, luau).unwrap(), &[HostCapability::Ml]);
     let limits = Limits {
-        time_per_call: time,
+        steps_per_call: steps,
         live_image_bytes: buffers,
         ..BAKE_LIMITS
     };
@@ -874,7 +888,7 @@ fn ml_refines_and_says_its_input_size() {
         return hooks
         "#,
         Some(fake),
-        BAKE_TIME,
+        BAKE_STEPS,
         BAKE_BUFFERS,
     );
     assert_eq!(value(def.callbacks.bake_size(&def.default_params(), &ctx())), 1025);
@@ -1005,7 +1019,7 @@ fn ml_without_models_returns_nil_and_why() {
         end }
         "#,
         None,
-        BAKE_TIME,
+        BAKE_STEPS,
         BAKE_BUFFERS,
     );
     bake(&def).unwrap_or_else(|e| panic!("{e}"));
@@ -1033,7 +1047,7 @@ fn ml_runs_the_models_at_the_images_size() {
         end }
         "#,
         Some(ml),
-        BAKE_TIME,
+        BAKE_STEPS,
         BAKE_BUFFERS,
     );
     let blobs = bake(&def).unwrap_or_else(|e| panic!("{e}"));
@@ -1041,9 +1055,9 @@ fn ml_runs_the_models_at_the_images_size() {
 }
 
 #[test]
-fn host_calls_dont_count_toward_the_bake_time() {
-    let limit = Duration::from_millis(100);
-    let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: 3 * limit });
+fn host_calls_dont_count_toward_the_bake_budget() {
+    let limit = Steps(10_000);
+    let ml: Arc<dyn Ml> = Arc::new(FakeMl { delay: Duration::from_millis(300) });
     let def = limited(
         "t.clock",
         r#"
@@ -1070,10 +1084,8 @@ fn host_calls_dont_count_toward_the_bake_time() {
         limit,
         BAKE_BUFFERS,
     );
-    let t = Instant::now();
     let e = bake(&slow).unwrap_err();
-    assert!(e.contains("ran longer than 100 ms"), "{e}");
-    assert!(t.elapsed() < Duration::from_secs(2));
+    assert!(e.contains("ran past its budget of 10000 steps"), "{e}");
 }
 
 #[test]
@@ -1082,7 +1094,7 @@ fn a_cancelled_bake_stops() {
         "t.cancel",
         "return { bake = function() while true do end end }",
         None,
-        BAKE_TIME,
+        BAKE_STEPS,
         BAKE_BUFFERS,
     );
     let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1102,7 +1114,7 @@ fn a_cancelled_bake_stops() {
     let e = pollster::block_on((def.callbacks.bake().unwrap())(cx)).unwrap_err();
     stop.join().unwrap();
     assert!(e.contains("cancelled"), "{e}");
-    assert!(t.elapsed() < Duration::from_secs(2), "well before the 30 s limit");
+    assert!(t.elapsed() < Duration::from_secs(2), "well before the budget runs out");
 }
 
 #[test]
@@ -1111,10 +1123,10 @@ fn bake_limits_stop_runaway_scripts() {
         "t.bake_time",
         "return { bake = function() while true do end end }",
         None,
-        Duration::from_millis(50),
+        Steps(50_000),
         BAKE_BUFFERS,
     );
-    assert!(bake(&def).unwrap_err().contains("ran longer than 50 ms"));
+    assert!(bake(&def).unwrap_err().contains("ran past its budget of 50000 steps"));
     let heap = tool(
         "t.bake_heap",
         r#"return { bake = function()
@@ -1128,7 +1140,7 @@ fn bake_limits_stop_runaway_scripts() {
     assert!(e.contains("used more than 64 MB of memory"), "{e}");
     let budget = |id: &str, body: &str| {
         let src = format!("return {{ bake = function()\n{body}\nreturn {{}}\nend }}");
-        limited(id, &src, None, BAKE_TIME, 1 << 20)
+        limited(id, &src, None, BAKE_STEPS, 1 << 20)
     };
     let dropped = budget("t.bake_dropped", "for i = 1, 20 do local b = prism.blob(256, 256, 2) end");
     for _ in 0..2 {
@@ -1149,7 +1161,7 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
           bake = function(input) prism.ml.subject(input); return {} end,
         }"#,
         Some(ml),
-        BAKE_TIME,
+        BAKE_STEPS,
         BAKE_BUFFERS,
     );
     std::thread::scope(|s| {
@@ -1245,11 +1257,9 @@ fn probe_has_the_image_helpers_and_a_longer_limit() {
     let fp = def.callbacks.frame_probe().unwrap();
     let v = fp.compute(&def.default_params(), &probe_ctx(input())).unwrap();
     assert_eq!(v.stat, [0.0, 0.5, 1.0, 1.0], "red is x / 4, so a 3×3 minimum is its leftmost column's");
-    let t = Instant::now();
-    let timed_out = fp.compute(&def.default_params().with("forever", true), &probe_ctx(input()));
-    let spent = t.elapsed();
-    assert!(timed_out.is_err_and(|e| e.reason.contains("ran longer than 100 ms")), "a probe past its limit fails instead of returning zeros");
-    assert!(spent >= PROBE_TIME && spent < PROBE_TIME * 5, "{spent:?}");
+    let over = fp.compute(&def.default_params().with("forever", true), &probe_ctx(input()));
+    let budget = format!("ran past its budget of {} steps", PROBE_STEPS.0);
+    assert!(over.is_err_and(|e| e.reason.contains(&budget)), "a probe past its budget fails instead of returning zeros");
 }
 
 #[test]
@@ -1311,21 +1321,16 @@ fn status_gets_the_probe_stat() {
 }
 
 #[test]
-fn status_and_pick_have_the_hook_limit() {
+fn status_and_pick_have_the_hook_budget() {
     let def = tool(
         "t.slow_status",
         "return { status = function() while true do end end, pick = function() while true do end end }",
     )
     .unwrap();
     let p = def.default_params();
-    let t = Instant::now();
-    failure(def.callbacks.status(&p, &ctx(), None));
-    let spent = t.elapsed();
-    assert!(spent >= HOOK_TIME && spent < PROBE_TIME, "{spent:?}");
-    let t = Instant::now();
-    failure(def.pick(&p, &ctx(), [0.2; 3], false));
-    let spent = t.elapsed();
-    assert!(spent >= HOOK_TIME && spent < PROBE_TIME, "{spent:?}");
+    let budget = format!("ran past its budget of {} steps", HOOK_STEPS.0);
+    assert!(failure(def.callbacks.status(&p, &ctx(), None)).contains(&budget));
+    assert!(failure(def.pick(&p, &ctx(), [0.2; 3], false)).contains(&budget));
 }
 
 #[test]
@@ -1448,12 +1453,12 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
 }
 
 #[test]
-fn a_slow_lens_profile_lookup_is_not_timed() {
+fn a_slow_lens_profile_lookup_is_not_charged_to_the_hook() {
     use prism_core::io::LensInfo;
     let host = Host {
         ml: None,
         lens_profiles: Some(Arc::new(|_| {
-            std::thread::sleep(HOOK_TIME * 2);
+            std::thread::sleep(Duration::from_millis(50));
             Some(LensProfile { lens: "Slow".into(), k: [-0.25, 0.0, 0.0], imported: false })
         })),
     };

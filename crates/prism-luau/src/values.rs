@@ -241,7 +241,7 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Re
                     let mut c = Ctx::new(scale, source_size, frame);
                     c.lens = Some(lens()?);
                     c.data = data.clone();
-                    crate::bake::paused(lua, || lookup(&c))
+                    lookup(&c)
                 });
                 match p {
                     Some(p) => record(

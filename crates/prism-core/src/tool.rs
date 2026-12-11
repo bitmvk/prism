@@ -448,6 +448,7 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HookFault {
     Errored,
+    OverBudget,
     TimedOut,
 }
 

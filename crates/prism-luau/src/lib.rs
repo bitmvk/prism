@@ -22,15 +22,19 @@ use std::time::{Duration, Instant};
 use values::{Conv, Migrations, StrokeAdd, ctx_to_lua, params_to_lua, pt_from_lua, pt_to_lua};
 
 const NO_DEADLINE: u64 = u64::MAX;
-const INTERRUPTS_PER_CLOCK_CHECK: u32 = 256;
+const STEPS_PER_BACKSTOP_CHECK: u64 = 256;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Steps(pub u64);
+
+pub const HOOK_STEPS: Steps = Steps(1_000_000);
+pub const PROBE_STEPS: Steps = Steps(10_000_000);
+pub const ON_CHANGE_STEPS: Steps = Steps(2_000_000);
+pub const MIGRATE_STEPS: Steps = Steps(2_000_000);
+pub const BAKE_STEPS: Steps = Steps(1_000_000_000);
+pub const RUNAWAY_HOST_CALL_BACKSTOP: Duration = Duration::from_secs(120);
 pub const MEMORY_LIMIT: usize = 16 << 20;
-pub const HOOK_TIME: Duration = Duration::from_millis(20);
-pub const PROBE_TIME: Duration = Duration::from_millis(100);
-pub const ON_CHANGE_TIME: Duration = Duration::from_millis(100);
-pub const MIGRATE_TIME: Duration = Duration::from_millis(100);
 pub const PROBE_BUFFERS: usize = 16 << 20;
-pub const BAKE_TIME: Duration = Duration::from_secs(30);
 pub const BAKE_MEMORY_LIMIT: usize = 64 << 20;
 pub const BAKE_BUFFERS: usize = 512 << 20;
 pub const MAX_VMS: usize = 4;
@@ -113,75 +117,85 @@ const GLOBALS: [&str; 28] = [
 
 #[derive(Clone, Copy, Debug)]
 struct Limits {
-    time_per_call: Duration,
+    steps_per_call: Steps,
     heap_bytes: usize,
     live_image_bytes: usize,
 }
 
 const HOOK_LIMITS: Limits = Limits {
-    time_per_call: HOOK_TIME,
+    steps_per_call: HOOK_STEPS,
     heap_bytes: MEMORY_LIMIT,
     live_image_bytes: PROBE_BUFFERS,
 };
 
 const BAKE_LIMITS: Limits = Limits {
-    time_per_call: BAKE_TIME,
+    steps_per_call: BAKE_STEPS,
     heap_bytes: BAKE_MEMORY_LIMIT,
     live_image_bytes: BAKE_BUFFERS,
 };
 
 #[derive(Clone)]
-struct Clock {
-    deadline_ns_since_epoch: Arc<AtomicU64>,
-    limit_ns: Arc<AtomicU64>,
+struct Meter {
+    steps_left: Arc<AtomicU64>,
+    budget: Arc<AtomicU64>,
+    backstop_ns_since_epoch: Arc<AtomicU64>,
     epoch: Instant,
 }
 
-impl Clock {
-    fn pause<R>(&self, f: impl FnOnce() -> R) -> R {
-        let start = Instant::now();
+impl Meter {
+    fn new() -> Self {
+        Self {
+            steps_left: Arc::new(AtomicU64::new(u64::MAX)),
+            budget: Arc::new(AtomicU64::new(u64::MAX)),
+            backstop_ns_since_epoch: Arc::new(AtomicU64::new(NO_DEADLINE)),
+            epoch: Instant::now(),
+        }
+    }
+
+    fn metered<R>(&self, budget: Steps, f: impl FnOnce() -> R) -> R {
+        let backstop = self.epoch.elapsed() + RUNAWAY_HOST_CALL_BACKSTOP;
+        self.budget.store(budget.0, Ordering::Relaxed);
+        self.steps_left.store(budget.0, Ordering::Relaxed);
+        self.backstop_ns_since_epoch.store(backstop.as_nanos() as u64, Ordering::Relaxed);
         let r = f();
-        let spent = start.elapsed().as_nanos() as u64;
-        let _ = (self.deadline_ns_since_epoch).try_update(Ordering::Relaxed, Ordering::Relaxed, |d| {
-            Some(if d == NO_DEADLINE { d } else { d.saturating_add(spent) })
-        });
+        self.steps_left.store(u64::MAX, Ordering::Relaxed);
+        self.backstop_ns_since_epoch.store(NO_DEADLINE, Ordering::Relaxed);
         r
     }
-}
 
-fn timed<R>(clock: &Clock, time: Duration, f: impl FnOnce() -> R) -> R {
-    let until = clock.epoch.elapsed() + time;
-    clock.limit_ns.store(time.as_nanos() as u64, Ordering::Relaxed);
-    (clock.deadline_ns_since_epoch).store(until.as_nanos() as u64, Ordering::Relaxed);
-    let r = f();
-    clock.deadline_ns_since_epoch.store(NO_DEADLINE, Ordering::Relaxed);
-    r
+    fn step(&self) -> Result<(), mlua::Error> {
+        let left = self.steps_left.fetch_sub(1, Ordering::Relaxed);
+        if left == 0 {
+            self.steps_left.store(0, Ordering::Relaxed);
+            let budget = self.budget.load(Ordering::Relaxed);
+            return Err(mlua::Error::external(OverBudget(format!("ran past its budget of {budget} steps"))));
+        }
+        if left.is_multiple_of(STEPS_PER_BACKSTOP_CHECK)
+            && self.epoch.elapsed().as_nanos() as u64 > self.backstop_ns_since_epoch.load(Ordering::Relaxed)
+        {
+            let backstop = RUNAWAY_HOST_CALL_BACKSTOP.as_secs();
+            return Err(mlua::Error::external(TimedOut(format!("ran longer than the {backstop} s backstop"))));
+        }
+        Ok(())
+    }
 }
 
 struct Vm {
     lua: Lua,
     hooks: HashMap<Hook, Function>,
     migrations: Migrations,
-    clock: Clock,
+    meter: Meter,
     limits: Limits,
     cache: Cache,
 }
 
 impl Vm {
-    fn timed<R>(&self, f: impl FnOnce() -> R) -> R {
-        timed(&self.clock, self.limits.time_per_call, f)
+    fn metered<R>(&self, f: impl FnOnce() -> R) -> R {
+        self.meter.metered(self.limits.steps_per_call, f)
     }
 
     fn describe(&self, e: &mlua::Error) -> String {
         describe(e, self.limits.heap_bytes)
-    }
-}
-
-fn format_duration(d: Duration) -> String {
-    if d.subsec_nanos() == 0 {
-        format!("{} s", d.as_secs())
-    } else {
-        format!("{} ms", d.as_millis())
     }
 }
 
@@ -212,41 +226,28 @@ fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm,
     }
     lua.sandbox(true).map_err(err)?;
 
-    let clock = Clock {
-        deadline_ns_since_epoch: Arc::new(AtomicU64::new(NO_DEADLINE)),
-        limit_ns: Arc::new(AtomicU64::new(limits.time_per_call.as_nanos() as u64)),
-        epoch: Instant::now(),
-    };
-    let c = clock.clone();
-    let ticks = std::sync::atomic::AtomicU32::new(0);
+    let meter = Meter::new();
+    let m = meter.clone();
     lua.set_interrupt(move |lua| {
-        if !ticks.fetch_add(1, Ordering::Relaxed).is_multiple_of(INTERRUPTS_PER_CLOCK_CHECK) {
-            Ok(VmState::Continue)
-        } else if c.epoch.elapsed().as_nanos() as u64 > c.deadline_ns_since_epoch.load(Ordering::Relaxed) {
-            let limit = Duration::from_nanos(c.limit_ns.load(Ordering::Relaxed));
-            Err(mlua::Error::external(TimedOut(format!("ran longer than {}", format_duration(limit)))))
-        } else if (lua.app_data_ref::<bake::BakeState>())
-            .is_some_and(|s| s.cancel.load(Ordering::Relaxed))
-        {
-            Err(mlua::Error::runtime("cancelled"))
-        } else {
-            Ok(VmState::Continue)
+        m.step()?;
+        if (lua.app_data_ref::<bake::BakeState>()).is_some_and(|s| s.cancel.load(Ordering::Relaxed)) {
+            return Err(mlua::Error::runtime("cancelled"));
         }
+        Ok(VmState::Continue)
     });
-    lua.set_app_data(clock.clone());
     lua.set_app_data(bake::Budget::new(limits.live_image_bytes));
     let mut vm = Vm {
         lua,
         hooks: HashMap::new(),
         migrations: Migrations::default(),
-        clock,
+        meter,
         limits,
         cache: Cache::default(),
     };
     let source = format!("{HOST_TYPES}{}", script.source);
     let chunk = vm.lua.load(source).set_name("=tool.luau");
     let top = chunk.into_function().map_err(err)?;
-    let returned: Value = vm.timed(|| top.call(())).map_err(err)?;
+    let returned: Value = vm.metered(|| top.call(())).map_err(err)?;
     let Value::Table(table) = returned else {
         return Err(format!("tool.luau must return a table of hooks, not {}", values::type_of(&returned)));
     };
@@ -396,7 +397,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 }))
             }
             Hook::OnChange => cb.set_on_change(Arc::new(move |p, ctx, path: &ParamPath| {
-                s.call_timed(hook, ON_CHANGE_TIME, |a, f| {
+                s.call_metered(hook, ON_CHANGE_STEPS, |a, f| {
                     let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, path.to_string()))?;
                     conv(values::writes_from_lua(a.lua, a.specs, &r, p, "on_change"))
                 })
@@ -414,7 +415,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 })
             })),
             Hook::Migrate => cb.set_migrate(Arc::new(move |from, p| {
-                s.with_vm(MIGRATE_TIME, |a, _, migrations| {
+                s.with_vm(MIGRATE_STEPS, |a, _, migrations| {
                     let tree = params_to_lua(a.lua, a.specs, &p)?;
                     migrations.run(a.lua, from, &tree)?;
                     conv(values::migrated_params_from_lua(a.specs, &tree, &p))
@@ -434,7 +435,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 cb.set_frame_probe(FrameProbe {
                     needed,
                     compute: Arc::new(move |p, pc: &ProbeCtx| {
-                        s.call_timed(hook, PROBE_TIME, |a, f| {
+                        s.call_metered(hook, PROBE_STEPS, |a, f| {
                             let img = match pc.input.size.w * pc.input.size.h {
                                 0 => Value::Nil,
                                 _ => Value::UserData(a.lua.create_userdata(bake::Image::input(pc.input.clone()))?),
@@ -496,9 +497,14 @@ fn conv<T>(r: Conv<T>) -> mlua::Result<T> {
 #[error("{0}")]
 struct TimedOut(String);
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct OverBudget(String);
+
 fn fault_of(e: &mlua::Error) -> HookFault {
     match e {
         mlua::Error::ExternalError(e) if e.downcast_ref::<TimedOut>().is_some() => HookFault::TimedOut,
+        mlua::Error::ExternalError(e) if e.downcast_ref::<OverBudget>().is_some() => HookFault::OverBudget,
         mlua::Error::CallbackError { cause, .. } => fault_of(cause),
         _ => HookFault::Errored,
     }
@@ -565,23 +571,23 @@ impl Script {
     }
 
     fn call<R>(&self, hook: Hook, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> HookResult<R> {
-        self.call_timed(hook, HOOK_TIME, f)
+        self.call_metered(hook, HOOK_STEPS, f)
     }
 
-    fn call_timed<R>(
+    fn call_metered<R>(
         &self,
         hook: Hook,
-        time: Duration,
+        budget: Steps,
         f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
     ) -> HookResult<R> {
-        self.with_vm(time, |a, hooks, _| {
+        self.with_vm(budget, |a, hooks, _| {
             f(a, hooks.get(&hook).expect("a callback is attached only for a hook the script defines"))
         })
     }
 
     fn with_vm<R>(
         &self,
-        time: Duration,
+        budget: Steps,
         f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
     ) -> HookResult<R> {
         if let Some(off) = self.failures.turned_hooks_off() {
@@ -596,7 +602,7 @@ impl Script {
             lens_profiles: &self.host.lens_profiles,
         };
         let (hooks, migrations) = (&vm.hooks, &vm.migrations);
-        timed(&vm.clock, time, || f(&mut args, hooks, migrations))
+        vm.meter.metered(budget, || f(&mut args, hooks, migrations))
             .map_err(|e| self.failed(hook_error(&e, vm.limits.heap_bytes)))
     }
 
@@ -645,7 +651,7 @@ impl Script {
             ml: self.host.ml_for(&cx.ctx),
             cancel: cx.cancel.clone(),
         });
-        let r = vm.timed(|| {
+        let r = vm.metered(|| {
             let input = lua.create_userdata(bake::Image::input(cx.input))?;
             let p = params_to_lua(lua, &self.specs, &cx.params)?;
             let ctx = ctx_to_lua(lua, &cx.ctx, &self.host.lens_profiles)?;
