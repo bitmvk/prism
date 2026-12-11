@@ -683,6 +683,21 @@ fn a_runaway_hook_is_stopped_and_fails() {
 }
 
 #[test]
+fn a_ui_thread_hook_whose_steps_are_slow_is_stopped_by_its_time_limit() {
+    let def = tool(
+        "t.slow_steps",
+        "return { handles = function()\n\
+           while true do local s = string.rep('x', 1000000); s = string.upper(s) end\n\
+         end }",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let HookOutcome::Failed(stopped) = def.callbacks.handles(&def.default_params(), &ctx()) else { panic!("the slow handles fail") };
+    assert_eq!(stopped.fault, prism_core::tool::HookFault::TimedOut, "{stopped:?}");
+    assert!(started.elapsed() < 3 * A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, "stopped after {:?}", started.elapsed());
+}
+
+#[test]
 fn errors_name_the_authors_line_at_o2() {
     let src = "local function check(x)\n\
                  if x > 1 then\n\

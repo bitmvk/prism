@@ -33,7 +33,15 @@ pub const PROBE_STEPS: Steps = Steps(10_000_000);
 pub const ON_CHANGE_STEPS: Steps = Steps(2_000_000);
 pub const MIGRATE_STEPS: Steps = Steps(2_000_000);
 pub const BAKE_STEPS: Steps = Steps(1_000_000_000);
-pub const RUNAWAY_HOST_CALL_BACKSTOP: Duration = Duration::from_secs(120);
+pub const A_WORKER_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER: Duration = Duration::from_secs(120);
+pub const A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER: Duration = Duration::from_secs(2);
+
+fn stopped_at_a_step_after(hook: Hook) -> Duration {
+    match hook {
+        Hook::Probe | Hook::Bake | Hook::BakeSize | Hook::Migrate => A_WORKER_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER,
+        _ => A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER,
+    }
+}
 pub const MEMORY_LIMIT: usize = 16 << 20;
 pub const PROBE_BUFFERS: usize = 16 << 20;
 pub const BAKE_MEMORY_LIMIT: usize = 64 << 20;
@@ -131,7 +139,8 @@ const BAKE_LIMITS: Limits = Limits {
 struct Meter {
     steps_left: Arc<AtomicU64>,
     budget: Arc<AtomicU64>,
-    backstop_ns_since_epoch: Arc<AtomicU64>,
+    stop_at_ns_since_epoch: Arc<AtomicU64>,
+    stop_after: Arc<AtomicU64>,
     epoch: Instant,
 }
 
@@ -140,19 +149,21 @@ impl Meter {
         Self {
             steps_left: Arc::new(AtomicU64::new(u64::MAX)),
             budget: Arc::new(AtomicU64::new(u64::MAX)),
-            backstop_ns_since_epoch: Arc::new(AtomicU64::new(NO_DEADLINE)),
+            stop_at_ns_since_epoch: Arc::new(AtomicU64::new(NO_DEADLINE)),
+            stop_after: Arc::new(AtomicU64::new(NO_DEADLINE)),
             epoch: Instant::now(),
         }
     }
 
-    fn metered<R>(&self, budget: Steps, f: impl FnOnce() -> R) -> R {
-        let backstop = self.epoch.elapsed() + RUNAWAY_HOST_CALL_BACKSTOP;
+    fn metered<R>(&self, budget: Steps, stop_after: Duration, f: impl FnOnce() -> R) -> R {
+        let stop_at = self.epoch.elapsed() + stop_after;
         self.budget.store(budget.0, Ordering::Relaxed);
         self.steps_left.store(budget.0, Ordering::Relaxed);
-        self.backstop_ns_since_epoch.store(backstop.as_nanos() as u64, Ordering::Relaxed);
+        self.stop_after.store(stop_after.as_millis() as u64, Ordering::Relaxed);
+        self.stop_at_ns_since_epoch.store(stop_at.as_nanos() as u64, Ordering::Relaxed);
         let r = f();
         self.steps_left.store(u64::MAX, Ordering::Relaxed);
-        self.backstop_ns_since_epoch.store(NO_DEADLINE, Ordering::Relaxed);
+        self.stop_at_ns_since_epoch.store(NO_DEADLINE, Ordering::Relaxed);
         r
     }
 
@@ -164,10 +175,10 @@ impl Meter {
             return Err(mlua::Error::external(OverBudget(format!("ran past its budget of {budget} steps"))));
         }
         if left.is_multiple_of(STEPS_PER_BACKSTOP_CHECK)
-            && self.epoch.elapsed().as_nanos() as u64 > self.backstop_ns_since_epoch.load(Ordering::Relaxed)
+            && self.epoch.elapsed().as_nanos() as u64 > self.stop_at_ns_since_epoch.load(Ordering::Relaxed)
         {
-            let backstop = RUNAWAY_HOST_CALL_BACKSTOP.as_secs();
-            return Err(mlua::Error::external(TimedOut(format!("ran longer than the {backstop} s backstop"))));
+            let ms = self.stop_after.load(Ordering::Relaxed);
+            return Err(mlua::Error::external(TimedOut(format!("ran longer than {ms} ms"))));
         }
         Ok(())
     }
@@ -184,7 +195,7 @@ struct Vm {
 
 impl Vm {
     fn metered<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.meter.metered(self.limits.steps_per_call, f)
+        self.meter.metered(self.limits.steps_per_call, A_WORKER_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, f)
     }
 
     fn describe(&self, e: &mlua::Error) -> String {
@@ -408,7 +419,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             Hook::Migrate => cb.set_migrate(prism_core::tool::Migrations {
                 steps_from: migration_steps_from.clone(),
                 run: Arc::new(move |from, p| {
-                    s.with_vm(MIGRATE_STEPS, |a, _, migrations| {
+                    s.with_vm(hook, MIGRATE_STEPS, |a, _, migrations| {
                         let tree = params_to_lua(a.lua, a.specs, &p)?;
                         migrations.run(a.lua, from, &tree)?;
                         conv(values::migrated_params_from_lua(a.specs, &tree, &p))
@@ -552,13 +563,14 @@ impl Script {
         budget: Steps,
         f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
     ) -> HookResult<R> {
-        self.with_vm(budget, |a, hooks, _| {
+        self.with_vm(hook, budget, |a, hooks, _| {
             f(a, hooks.get(&hook).expect("a callback is attached only for a hook the script defines"))
         })
     }
 
     fn with_vm<R>(
         &self,
+        hook: Hook,
         budget: Steps,
         f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
     ) -> HookResult<R> {
@@ -571,7 +583,7 @@ impl Script {
             lens_profiles: &self.host.lens_profiles,
         };
         let (hooks, migrations) = (&vm.hooks, &vm.migrations);
-        vm.meter.metered(budget, || f(&mut args, hooks, migrations))
+        vm.meter.metered(budget, stopped_at_a_step_after(hook), || f(&mut args, hooks, migrations))
             .map_err(|e| hook_error(&e, vm.limits.heap_bytes))
     }
 

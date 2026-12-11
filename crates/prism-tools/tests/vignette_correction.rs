@@ -311,20 +311,20 @@ fn a_failed_probe_is_cached_as_a_failure_until_the_record_changes() {
 }
 
 #[test]
-fn a_probe_stopped_by_the_backstop_is_not_cached_and_runs_again() {
+fn a_probe_stopped_by_its_time_limit_is_not_cached_and_runs_again() {
     let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let backstop = || prism_core::tool::HookError {
-        reason: "ran longer than the 120 s backstop".into(),
+    let stopped = || prism_core::tool::HookError {
+        reason: "ran longer than 120000 ms".into(),
         fault: prism_core::tool::HookFault::TimedOut,
     };
-    let (eng, rec, id) = engine_with_probe("backstop-probe", counted_probe(&calls, move |_| Err(backstop())));
+    let (eng, rec, id) = engine_with_probe("time-limited-probe", counted_probe(&calls, move |_| Err(stopped())));
     let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     for _ in 0..3 {
         eng.render(&rec, &full, Encoded).unwrap();
     }
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "the backstop is not a function of the probe's reads");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "the time limit is not a function of the probe's reads");
     assert!(eng.debug_stats().cache_entries == 0, "nothing rendered without the tool is kept for a later render");
-    assert_eq!(failure_reported(&eng, &rec, id), probe_failure("ran longer than the 120 s backstop", prism_core::tool::HookFault::TimedOut));
+    assert_eq!(failure_reported(&eng, &rec, id), probe_failure("ran longer than 120000 ms", prism_core::tool::HookFault::TimedOut));
 }
 
 #[test]
