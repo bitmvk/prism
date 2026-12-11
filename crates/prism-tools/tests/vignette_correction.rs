@@ -1,4 +1,5 @@
 mod common;
+mod vignette_reference;
 
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
@@ -6,7 +7,7 @@ use common::{Photo, add_photo, engine, mosaic_texels_source, px, raw_vignette_st
 use prism_core::io::{GainGrid, GainMap, LensInfo, SourceImage};
 use prism_core::tool::{FrameProbe, ProbeValue};
 use prism_core::{EditRecord, Engine, Size, ToolId};
-use prism_tools::vignette_correction::falloff_at;
+use vignette_reference::falloff_at;
 use std::sync::Arc;
 
 const W: u32 = 120;
@@ -165,8 +166,11 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
     let rec = shaded_record(&eng, "vig-colour");
     let before = render(&eng, &rec);
     let (l, r) = (rgb(&before, 3, H / 2), rgb(&before, W - 4, H / 2));
-    assert!(
-        prism_tools::vignette_correction::encode_gain_map(&shading_map()).is_some(),
+    let mut camera = common::hook_ctx(1.0);
+    camera.shading = Some(Arc::new(shading_map()));
+    assert_eq!(
+        raw_vignette_status(&camera, None).as_deref(),
+        Some("Camera data"),
         "the radial estimate would not take this map's place: it is a valid camera map"
     );
     assert!(
@@ -196,10 +200,9 @@ fn camera_gain_maps_remove_colour_shading_and_off_centre_falloff() {
     let inst = rec.raw.as_ref().unwrap().tools[0].id();
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 2.0);
-    assert_eq!(
-        Some(value.data.clone()),
-        prism_tools::vignette_correction::encode_gain_map(&shading_map())
-    );
+    let gains: Vec<f32> = shading_map().grids().iter().flat_map(|g| g.gains().to_vec()).collect();
+    assert_eq!(value.data[..2], [2.0, 2.0], "the period");
+    assert_eq!(value.data[value.data.len() - gains.len()..], gains[..], "every grid's gains follow the headers");
 
     eng.set_max_tile(48);
     let tiled = render(&eng, &rec);
@@ -469,4 +472,182 @@ fn the_probe_does_not_rerun_when_distortion_toggles() {
     let tool = rec.raw.as_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap();
     tool.params.set("distortion", prism_core::ParamValue::Bool(false));
     assert_eq!(probes(&eng, &rec), 1, "the probe never read `distortion`");
+}
+
+const VIGNETTE: &str = "builtin.raw.vignette";
+const PROBE_MODE_RADIAL: f32 = 1.0;
+const PROBE_MODE_CAMERA_GRIDS: f32 = 2.0;
+const AN_ESTIMATE_BRIGHTENS_THE_CORNERS_BY_AT_MOST_ONE_STOP: f32 = 2.0;
+
+fn probed(ctx: &prism_core::tool::Ctx, input: prism_core::tool::CpuImage) -> ProbeValue {
+    let def = prism_tools::builtin(VIGNETTE).def();
+    let probe = def.callbacks.frame_probe().expect("the vignette tool probes the frame");
+    let pc = prism_core::tool::ProbeCtx { input, working: Default::default(), ctx: ctx.clone() };
+    probe.compute(&def.default_params(), &pc).value.unwrap_or_else(|e| panic!("the probe failed: {e}"))
+}
+
+fn scene(x: f32, y: f32) -> f32 {
+    let hash = |i: i32, j: i32| {
+        let h = (i.wrapping_mul(73_856_093) ^ j.wrapping_mul(19_349_663)) as u32;
+        let h = h.wrapping_mul(2_654_435_761);
+        (h >> 8) as f32 / (1 << 24) as f32
+    };
+    let (u, v) = (x * 0.9 + y * 0.25, y * 0.95 - x * 0.2);
+    let cell = 0.6;
+    let (fi, fj) = (u / cell, v / cell);
+    let (i, j) = (fi.floor() as i32, fj.floor() as i32);
+    let soft = |t: f32| (t.fract() * 2.0 - 1.0).abs().powf(0.15);
+    let level = (hash(i, j) * 3.0 - 1.5) * soft(fi).min(soft(fj));
+    let texture = 0.03 * ((x * 40.0).sin() + (y * 47.0).cos());
+    0.18 * (level + texture).exp2()
+}
+
+const PROBE_W: u32 = 128;
+const PROBE_H: u32 = 85;
+
+fn probe_radius(x: f32, y: f32) -> f32 {
+    let (w, h) = (PROBE_W as f32, PROBE_H as f32);
+    let (dx, dy) = (x - w * 0.5, y - h * 0.5);
+    (dx * dx + dy * dy).sqrt() / (0.5 * (w * w + h * h).sqrt())
+}
+
+fn probe_image(f: impl Fn(f32, f32) -> f32) -> prism_core::tool::CpuImage {
+    let data = (0..PROBE_H)
+        .flat_map(|y| (0..PROBE_W).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let v = f(x as f32 + 0.5, y as f32 + 0.5);
+            [v, v, v, 1.0]
+        })
+        .collect();
+    prism_core::tool::CpuImage { size: Size::new(PROBE_W, PROBE_H), data }
+}
+
+fn estimated_corner_gain(f: impl Fn(f32, f32) -> f32) -> f32 {
+    let v = probed(&common::hook_ctx(1.0), probe_image(f));
+    match v.stat[3] {
+        PROBE_MODE_RADIAL => 1.0 / falloff_at([v.stat[0], v.stat[1], v.stat[2]], 1.0),
+        _ => 1.0,
+    }
+}
+
+#[test]
+fn the_estimate_finds_most_of_a_synthetic_vignette_and_never_more() {
+    for k1 in [-0.3f32, -0.5] {
+        let k = [k1, 0.0, 0.0];
+        let got = estimated_corner_gain(|x, y| scene(x / 40.0, y / 40.0) * falloff_at(k, probe_radius(x, y)));
+        let want = 1.0 / (1.0 + k1);
+        assert!(got > 1.0 + 0.6 * (want - 1.0) && got < want * 1.1, "k1 {k1}: corner gain {got}, true {want}");
+    }
+}
+
+#[test]
+fn the_estimate_leaves_an_unvignetted_scene_nearly_alone_and_stays_weak_on_its_gradients() {
+    let plain = estimated_corner_gain(|x, y| scene(x / 40.0, y / 40.0));
+    assert!(plain < 1.05, "plain texture: {plain}");
+    type Gradient = Box<dyn Fn(f32, f32) -> f32>;
+    let h = PROBE_H as f32;
+    let cases: [(&str, Gradient); 3] = [
+        ("brighter top", Box::new(move |_, y| (-1.5 * y / h).exp())),
+        ("brighter bottom", Box::new(move |_, y| (1.5 * y / h).exp())),
+        ("horizon band", Box::new(move |_, y| (-3.0 * ((y / h) - 0.5).powi(2) * 4.0).exp())),
+    ];
+    for (name, gradient) in cases {
+        let g = estimated_corner_gain(|x, y| 0.5 * scene(x / 40.0, y / 40.0) * gradient(x, y));
+        assert!(g < 1.12, "{name}: corner gain {g}");
+    }
+}
+
+#[test]
+fn the_estimate_never_overcorrects_a_vignette_under_a_sky_and_is_bounded() {
+    let k = [-0.4f32, 0.0, 0.0];
+    for dir in [-1.5f32, 1.5] {
+        let g = estimated_corner_gain(|x, y| {
+            0.5 * scene(x / 40.0, y / 40.0) * (dir * y / PROBE_H as f32).exp() * falloff_at(k, probe_radius(x, y))
+        });
+        assert!(g <= 1.1 / (1.0 + k[0]), "sky {dir}: {g}");
+    }
+    let g = estimated_corner_gain(|x, y| {
+        let r = probe_radius(x, y);
+        scene(x / 40.0, y / 40.0) * (1.0 - 0.85 * r * r)
+    });
+    assert!(g <= AN_ESTIMATE_BRIGHTENS_THE_CORNERS_BY_AT_MOST_ONE_STOP + 1e-3 && g > 1.3, "{g}");
+}
+
+#[test]
+fn camera_gain_grids_reach_the_shader_as_period_headers_then_gains_and_bad_ones_are_refused() {
+    let grid = |g: f32| GainGrid::new([2, 1], [0.25, 0.5], [0.5, 1.0], vec![g, 2.0 * g]).unwrap();
+    let with_map = |map: GainMap| {
+        let mut c = common::hook_ctx(1.0);
+        c.shading = Some(Arc::new(map));
+        c
+    };
+    let good = with_map(GainMap::new([2, 1], vec![grid(1.0), grid(1.5)]).unwrap());
+    let v = probed(&good, probe_image(|_, _| 0.3));
+    const FIRST_GAINS_AT: f32 = 16.0;
+    assert_eq!(v.stat[3], PROBE_MODE_CAMERA_GRIDS);
+    assert_eq!(
+        v.data,
+        [
+            vec![2.0, 1.0],
+            vec![2.0, 1.0, 0.25, 0.5, 0.5, 1.0, FIRST_GAINS_AT],
+            vec![2.0, 1.0, 0.25, 0.5, 0.5, 1.0, FIRST_GAINS_AT + 2.0],
+            vec![1.0, 2.0, 1.5, 3.0],
+        ]
+        .concat()
+    );
+    for v in [f32::NAN, 9.0, 0.2, 0.0] {
+        let bad = GainGrid::new([2, 1], [0.25, 0.5], [0.5, 1.0], vec![v, 3.0]).unwrap();
+        let refused = with_map(GainMap::new([2, 1], vec![grid(1.0), bad]).unwrap());
+        assert_ne!(probed(&refused, probe_image(|_, _| 0.3)).stat[3], PROBE_MODE_CAMERA_GRIDS, "a gain of {v} refuses the map");
+        assert_ne!(raw_vignette_status(&refused, None).as_deref(), Some("Camera data"));
+    }
+    let dense = GainGrid::new([300, 300], [0.0, 0.0], [1.0 / 299.0, 1.0 / 299.0], vec![1.0; 90_000]).unwrap();
+    let oversized = with_map(GainMap::new([2, 1], vec![dense, grid(1.5)]).unwrap());
+    assert_ne!(probed(&oversized, probe_image(|_, _| 0.3)).stat[3], PROBE_MODE_CAMERA_GRIDS, "over the probe data limit");
+}
+
+fn sony_16mm() -> LensInfo {
+    LensInfo {
+        camera_make: "Sony".into(),
+        camera_model: "NEX-7".into(),
+        lens_make: "Sony".into(),
+        lens_model: "E 16mm F2.8".into(),
+        focal_length: Some(16.0),
+        f_number: Some(2.8),
+        crop_factor: None,
+    }
+}
+
+#[test]
+fn the_status_names_the_correction_by_priority_camera_then_lens_then_estimate() {
+    let mut c = common::hook_ctx(1.0);
+    assert_eq!(raw_vignette_status(&c, None), None, "an estimate not yet made says nothing");
+    assert_eq!(raw_vignette_status(&c, Some(&ProbeValue::default())).as_deref(), Some("Unavailable"));
+    assert_eq!(raw_vignette_status(&c, Some(&ProbeValue::from([-0.3, 0.0, 0.0, 1.0]))).as_deref(), Some("Estimated"));
+    c.lens = Some(Arc::new(sony_16mm()));
+    assert_eq!(raw_vignette_status(&c, Some(&ProbeValue::default())).as_deref(), Some("Lens profile: Sony E 16mm f/2.8"));
+    c.shading = Some(Arc::new(GainMap::new([1, 1], vec![GainGrid::new([3, 1], [0.0, 0.5], [0.5, 1.0], vec![1.5, 1.0, 1.5]).unwrap()]).unwrap()));
+    assert_eq!(raw_vignette_status(&c, None).as_deref(), Some("Camera data"));
+}
+
+#[test]
+fn each_switch_turns_its_own_correction_off_and_v1_corrected_vignetting_only() {
+    let def = prism_tools::builtin_variant(VIGNETTE);
+    let switched = |vignetting: bool, distortion: bool, chromatic_aberration: bool| {
+        def.default_params()
+            .with("vignetting", vignetting)
+            .with("distortion", distortion)
+            .with("chromatic_aberration", chromatic_aberration)
+    };
+    for bits in 0..8u32 {
+        let (v, d, ca) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+        let p = switched(v, d, ca);
+        let parts = common::value(def.callbacks.lens_warp(&p));
+        assert_eq!((parts.distortion, parts.chromatic_aberration), (d, ca), "{p:?}");
+        assert_eq!(common::value(def.callbacks.identity(&p)), !v, "only vignetting changes pixels in place");
+    }
+    let v1 = prism_core::Params::default();
+    assert_eq!(common::value(def.callbacks.migrate(1, v1)), switched(true, false, false));
+    let v2 = switched(false, true, false);
+    assert_eq!(common::value(def.callbacks.migrate(2, v2.clone())), v2, "a v2 edit is left alone");
 }

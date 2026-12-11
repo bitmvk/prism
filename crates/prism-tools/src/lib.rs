@@ -14,7 +14,6 @@ pub mod installed;
 pub mod lensfun;
 pub mod matting;
 pub mod sources;
-pub mod vignette_correction;
 pub use prism_luau as luau;
 
 pub fn attach_hooks(def: &mut ToolDef) -> Result<(), String> {
