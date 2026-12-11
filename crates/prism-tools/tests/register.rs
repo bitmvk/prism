@@ -172,3 +172,22 @@ fn a_tools_output_depends_on_the_frame_when_its_shader_reads_placement_or_it_pro
         ]
     );
 }
+
+#[test]
+fn a_manifest_with_a_key_of_older_packages_is_refused_as_made_for_an_older_app() {
+    let grain = |toml: String| {
+        ToolDef::from_files(&move |name| match name {
+            "tool.toml" => Some(toml.clone().into_bytes()),
+            "icon.svg" => Some(include_bytes!("../tools/grain/icon.svg").to_vec()),
+            "shader.wgsl" => Some(include_bytes!("../tools/grain/shader.wgsl").to_vec()),
+            _ => None,
+        })
+    };
+    let current = include_str!("../tools/grain/tool.toml").to_string();
+    assert!(grain(current.clone()).is_ok());
+    let with_halo = current.replacen("\n[kind]", "\nhalo = { render_px = 2 }\n\n[kind]", 1);
+    match grain(with_halo) {
+        Err(prism_core::package::PackageError::MadeForOlderApp { key }) => assert_eq!(key, "halo"),
+        other => panic!("expected a package made for an older app, got {:?}", other.map(|d| d.id)),
+    }
+}

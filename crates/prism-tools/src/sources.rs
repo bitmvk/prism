@@ -7,9 +7,9 @@ pub const BUILTIN_NAMESPACE: &str = "builtin";
 
 pub const INDEX_FORMAT: u32 = 1;
 
-pub const PACKAGE_VERSION: u32 = 4;
+pub const PACKAGE_VERSION: u32 = 5;
 
-pub const OLDEST_READABLE_PACKAGE_VERSION_WITH_HOOKS_THAT_RETURN_WRITES: u32 = 4;
+pub const OLDEST_READABLE_PACKAGE_VERSION_WITH_DECLARED_REACH_AND_RECORDED_READS: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Unfit {
@@ -238,7 +238,7 @@ impl Entry {
     }
 
     pub fn unfit(&self) -> Option<Unfit> {
-        if self.requires.package < OLDEST_READABLE_PACKAGE_VERSION_WITH_HOOKS_THAT_RETURN_WRITES {
+        if self.requires.package < OLDEST_READABLE_PACKAGE_VERSION_WITH_DECLARED_REACH_AND_RECORDED_READS {
             return Some(Unfit::MadeForOlderApp);
         }
         let fits = self.requires.package <= PACKAGE_VERSION
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn an_index_keeps_entries_in_its_namespace() {
-        let req = r#"{"package":4,"luau":null,"app":"0.10.0"}"#;
+        let req = r#"{"package":5,"luau":null,"app":"0.10.0"}"#;
         let json = format!(
             r#"{{"format":1,"name":"Prism built-ins","namespace":"builtin","tools":[{},{},{},{}]}}"#,
             entry_json("builtin.grain", req),
@@ -388,13 +388,14 @@ mod tests {
             );
             Index::parse(json.as_bytes()).unwrap().tools[0].runs_here()
         };
-        assert!(parse(r#"{"package":4}"#));
+        assert!(parse(r#"{"package":5}"#));
+        assert!(!parse(r#"{"package":4}"#), "a package made for part one of the hook API is too old");
         assert!(!parse(r#"{"package":3}"#), "a package from before hooks returned their writes");
         assert!(!parse(r#"{"package":2}"#), "a package from before enum defaults were option keys");
         assert!(!parse(&format!(r#"{{"package":{}}}"#, PACKAGE_VERSION + 1)));
-        assert!(parse(r#"{"package":4,"luau":1}"#));
-        assert!(!parse(&format!(r#"{{"package":4,"luau":{}}}"#, LUAU_API.end() + 1)));
-        assert!(!parse(r#"{"package":4,"app":"999.0.0"}"#));
+        assert!(parse(r#"{"package":5,"luau":1}"#));
+        assert!(!parse(&format!(r#"{{"package":5,"luau":{}}}"#, LUAU_API.end() + 1)));
+        assert!(!parse(r#"{"package":5,"app":"999.0.0"}"#));
     }
 
     #[test]

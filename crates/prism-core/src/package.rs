@@ -21,6 +21,24 @@ pub enum PackageError {
     LuauApi(u32),
     #[error("{0}")]
     Invalid(String),
+    #[error("tool.toml: `{key}` belongs to tool packages made for an older app (package version {OLDER_PACKAGE_VERSION}); this app reads newer ones")]
+    MadeForOlderApp { key: &'static str },
+}
+
+const OLDER_PACKAGE_VERSION: u32 = 4;
+const TOP_LEVEL_KEYS_OF_OLDER_PACKAGES: [&str; 4] = ["halo", "bake_params", "probe_params", "identity_at_default"];
+const KIND_KEYS_OF_OLDER_PACKAGES: [&str; 1] = ["pixel_when_default"];
+
+fn refuse_keys_of_older_packages(manifest: &str) -> Result<(), PackageError> {
+    let table: toml::Table = toml::from_str(manifest)?;
+    let kind = table.get("kind").and_then(toml::Value::as_table);
+    let older = (TOP_LEVEL_KEYS_OF_OLDER_PACKAGES.iter())
+        .find(|k| table.contains_key(**k))
+        .or_else(|| KIND_KEYS_OF_OLDER_PACKAGES.iter().find(|k| kind.is_some_and(|t| t.contains_key(**k))));
+    match older {
+        Some(key) => Err(PackageError::MadeForOlderApp { key }),
+        None => Ok(()),
+    }
 }
 
 #[derive(Deserialize)]
@@ -389,7 +407,9 @@ impl ToolDef {
                 .map_err(|_| PackageError::Invalid(format!("`{name}` is not UTF-8")))
         };
         let wgsl = |name: &str| expand_wgsl(name, &text);
-        let m: Manifest = toml::from_str(&text("tool.toml")?)?;
+        let manifest = text("tool.toml")?;
+        refuse_keys_of_older_packages(&manifest)?;
+        let m: Manifest = toml::from_str(&manifest)?;
         let schema = ParamSchema::new(m.params.clone());
         let load_icon = |name: &str| -> Result<Icon, PackageError> {
             Ok(if name.ends_with(".svg") {
