@@ -29,6 +29,10 @@ impl Blobs {
         self.0.get(r).map(|b| &**b)
     }
 
+    pub(crate) fn shared(&self, r: &BlobRef) -> Option<Arc<Blob>> {
+        self.0.get(r).cloned()
+    }
+
     pub fn contains(&self, r: &BlobRef) -> bool {
         self.0.contains_key(r)
     }

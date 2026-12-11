@@ -6,7 +6,7 @@ use crate::edit::{
     SourceId, SourceRef, StackEntry, index_holding, index_holding_mask,
 };
 use crate::exec::{
-    CoreRes, Exec, Flow, Switches, Frame, Frm, Plan, PlannedProbe, Region, Stop,
+    CoreRes, EngineConstants, Exec, Flow, LutVolume, Switches, Frame, Frm, Plan, PlannedProbe, Region, Stop,
     asks_mask_in, source_frame, through_mask,
 };
 use crate::geom::{Pt, Rect, Size, solve_inverse};
@@ -23,7 +23,7 @@ use crate::tool::{
     ProbeValue, ToolData, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::resolve::{Resolved, Skip, SkipRule, Skipped};
-use crate::cache::{Caches, DevelopInputs, Hold, Key, ProbeInputKey, ProbeStatKey};
+use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeStatKey};
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, Uniforms};
 use crate::render::{Purpose, Render, RenderCtx, Rgb8, Rgb16};
@@ -32,8 +32,9 @@ use crate::wgsl::assemble::Unit;
 use crate::wgsl::block::{GpuBlock, WgslEnum};
 use crate::wgsl::globals::CoreGlobals;
 use crate::wgsl::{
-    ATLAS_WIDTH, LUT_SIZE, Resources, ShaderError,
+    ATLAS_WIDTH, LUT_SIZE, LUT_TEXELS, Resources, ShaderError,
 };
+use crate::util::ContentHash;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -566,6 +567,7 @@ pub struct Engine {
     max_megapixels: AtomicU32,
     encoders: Mutex<HashMap<wgpu::TextureFormat, Arc<Encoder>>>,
     zero_tex: Img,
+    pub(crate) constants: EngineConstants,
     pub(crate) tool_data: Mutex<ToolData>,
     pub(crate) in_flight: Arc<InFlight>,
     gpu_skips: Mutex<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
@@ -611,6 +613,7 @@ pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
 impl Engine {
     pub fn new(gpu: GpuContext, registry: Registry) -> Self {
         let gpu = gpu.counted_separately();
+        let constants = engine_constants(&gpu);
         let max_tile = gpu.device.limits().max_texture_dimension_2d;
         let zero_tex = Img::upload(
             &gpu,
@@ -637,6 +640,7 @@ impl Engine {
             encoders: Mutex::default(),
             max_tile: AtomicU32::new(max_tile),
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
+            constants,
             zero_tex,
             tool_data: Mutex::default(),
             in_flight: Arc::default(),
@@ -1114,73 +1118,44 @@ impl Engine {
         self.tool_data.lock_ok().clone()
     }
 
-    pub(crate) fn upload_core(&self, res: &Resources) -> CoreRes {
-        let rows = res.atlas_rows.len().max(1);
-        let mut atlas = vec![[0.0f32; 4]; ATLAS_WIDTH * rows];
-        for (r, row) in res.atlas_rows.iter().enumerate() {
-            atlas[r * ATLAS_WIDTH..(r + 1) * ATLAS_WIDTH].copy_from_slice(row);
-        }
-        let atlas = Img::upload(
-            &self.gpu,
-            Size::new(ATLAS_WIDTH as u32, rows as u32),
-            wgpu::TextureFormat::Rgba32Float,
-            &atlas,
-            "atlas",
-        );
-        let n = res.luts.len().max(1);
-        let depth = (LUT_SIZE * n) as u32;
-        let lut_tex = self.gpu.create_texture(&wgpu::TextureDescriptor {
-            label: Some("luts"),
-            size: wgpu::Extent3d {
-                width: LUT_SIZE as u32,
-                height: LUT_SIZE as u32,
-                depth_or_array_layers: depth,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D3,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        if !res.luts.is_empty() {
-            let flat: Vec<f32> = res
-                .luts
-                .iter()
-                .flatten()
-                .flat_map(|c| [c[0], c[1], c[2], 1.0])
-                .collect();
-            self.gpu.write_texture(
-                lut_tex.as_image_copy(),
-                bytemuck::cast_slice(&flat),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(LUT_SIZE as u32 * 16),
-                    rows_per_image: Some(LUT_SIZE as u32),
-                },
-                wgpu::Extent3d {
-                    width: LUT_SIZE as u32,
-                    height: LUT_SIZE as u32,
-                    depth_or_array_layers: depth,
-                },
-            );
-        }
-        let mut data = res.data.clone();
-        if data.is_empty() {
-            data.push(0.0);
-        }
-        CoreRes {
-            atlas,
-            lut: lut_tex.create_view(&Default::default()),
-            data: storage(&self.gpu, bytemuck::cast_slice(&data)),
-            no_probe_data: Img::upload(
-                &self.gpu,
-                Size::new(1, 1),
-                wgpu::TextureFormat::R32Float,
-                &[[0.0; 4]],
-                "no probe data",
-            ),
-        }
+    pub(crate) fn core_resources(&self, res: &Resources, hold: &Hold) -> CoreRes {
+        let k = &self.constants;
+        let atlas = match res.atlas_content() {
+            None => k.no_rows.clone(),
+            Some(content) => self.caches.get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
+                let img = upload_atlas(&self.gpu, res.atlas_rows(), &res.atlas_texels());
+                let bytes = crate::exec::img_bytes(&img);
+                (img, bytes)
+            }),
+        };
+        let luts = match res.lut_content() {
+            None => k.no_luts.clone(),
+            Some(content) => self.caches.get_or_make(Key::<LutKey>::of_content(content), hold, || {
+                let volume = lut_volume(&self.gpu, res.luts(), Some(&res.lut_texels()));
+                let bytes = (res.luts() * LUT_TEXELS * RGBA32F_TEXEL_BYTES) as u64;
+                (volume, bytes)
+            }),
+        };
+        let data = match res.data_content() {
+            None => k.no_data.clone(),
+            Some(content) => self.caches.get_or_make(Key::<DataKey>::of_content(content), hold, || {
+                let bytes = bytemuck::cast_slice::<f32, u8>(&res.data);
+                (storage(&self.gpu, bytes), bytes.len() as u64)
+            }),
+        };
+        CoreRes { atlas, luts, data }
+    }
+
+    fn transfer_table(&self, transfer: &TransferFn, hold: &Hold) -> Arc<Img> {
+        let content = ("transfer table", transfer).content_hash();
+        self.caches.get_or_make(Key::<AtlasKey>::of_content(content), hold, || {
+            let mut table = Resources::default();
+            let tf = transfer.clone();
+            table.push_row(content, move |x| [tf.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
+            let img = upload_atlas(&self.gpu, table.atlas_rows(), &table.atlas_texels());
+            let bytes = crate::exec::img_bytes(&img);
+            (img, bytes)
+        })
     }
 
     pub(crate) fn unit(
@@ -1413,7 +1388,7 @@ impl Engine {
         &self,
         ex: &mut Exec,
         out: Region,
-        mut sink: impl FnMut(&Frm, Region, Region, &CoreRes) -> Result<()>,
+        mut sink: impl FnMut(&Frm, Region, Region, &Hold) -> Result<()>,
     ) -> Result<RenderStats> {
         for tile in self.tiles(ex, out)? {
             let rect = tile.intersect(out);
@@ -1422,7 +1397,7 @@ impl Engine {
             }
             let frm = ex.run_tile(tile)?;
             ex.stats.tiles += 1;
-            sink(&frm, rect, out, &ex.core)?;
+            sink(&frm, rect, out, &ex.ctx.hold)?;
         }
         self.gpu.wait()?;
         Ok(ex.stats)
@@ -1451,7 +1426,7 @@ impl Engine {
         target: &OutputTarget,
         frm: &Frm,
         rect: Region,
-        core: &CoreRes,
+        hold: &Hold,
     ) -> Result<Vec<[f32; 4]>> {
         let tex = self.tile_texture(rect.size(), wgpu::TextureFormat::Rgba32Float);
         let view = tex.create_view(&Default::default());
@@ -1460,7 +1435,7 @@ impl Engine {
             format: tex.format(),
             region: rect,
         };
-        self.encode(frm, rect, &into, Spaces { working, output: target }, core);
+        self.encode(frm, rect, &into, Spaces { working, output: target }, hold);
         Ok(read_texture(&self.gpu, &tex)?)
     }
 
@@ -1900,31 +1875,21 @@ impl Engine {
         e
     }
 
-    pub(crate) fn encode(&self, frm: &Frm, rect: Region, into: &EncodeTarget, spaces: Spaces, core: &CoreRes) {
+    pub(crate) fn encode(&self, frm: &Frm, rect: Region, into: &EncodeTarget, spaces: Spaces, hold: &Hold) {
         let Spaces { working, output: out } = spaces;
         let texel = [into.region.x - frm.origin[0], into.region.y - frm.origin[1]];
         let abs_origin = into.region.origin();
         let scissor = Region::new(rect.x - into.region.x, rect.y - into.region.y, rect.w, rect.h);
         let m = rgb_matrix(&working.primaries, &out.space.primaries);
-        let mut table_res = Resources::default();
         use crate::internal::EncodeTransfer as T;
-        const NO_TABLE_ROW: u32 = 0;
-        let (tf, gamma, row) = match &out.space.transfer {
-            TransferFn::Linear => (T::Linear, 1.0f32, NO_TABLE_ROW),
-            TransferFn::Gamma(g) => (T::Gamma, *g as f32, NO_TABLE_ROW),
-            TransferFn::Srgb => (T::Srgb, 1.0, NO_TABLE_ROW),
-            TransferFn::Pq => (T::Pq, 1.0, NO_TABLE_ROW),
-            TransferFn::Hlg => (T::Hlg, 1.0, NO_TABLE_ROW),
-            other => {
-                let other = other.clone();
-                let row = table_res.push_row(move |x| [other.encode(x as f64) as f32, 0.0, 0.0, 0.0]);
-                (T::AtlasTable, 1.0, row)
-            }
-        };
-        let atlas = if tf == T::AtlasTable {
-            Some(self.upload_core(&table_res))
-        } else {
-            None
+        const ONLY_ROW: u32 = 0;
+        let (tf, gamma, table) = match &out.space.transfer {
+            TransferFn::Linear => (T::Linear, 1.0f32, None),
+            TransferFn::Gamma(g) => (T::Gamma, *g as f32, None),
+            TransferFn::Srgb => (T::Srgb, 1.0, None),
+            TransferFn::Pq => (T::Pq, 1.0, None),
+            TransferFn::Hlg => (T::Hlg, 1.0, None),
+            other => (T::AtlasTable, 1.0, Some(self.transfer_table(other, hold))),
         };
         let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
         let params = EncodeParams {
@@ -1934,17 +1899,15 @@ impl Engine {
             gamma,
             levels_0_for_float_output: levels,
             dither: out.dither as u32,
-            row,
+            row: ONLY_ROW,
             pq_linear_per_working_one: (SDR_WHITE_NITS / PQ_SIGNAL_ONE_NITS) as f32,
             pq_peak_linear: out.peak_nits.unwrap_or(PQ_SIGNAL_ONE_NITS as f32) / PQ_SIGNAL_ONE_NITS as f32,
             framebuffer_origin_px: abs_origin,
         };
         let e = self.encoder(into.format);
         let globals = uniform(&self.gpu, &vec![0u8; CoreGlobals::size()]);
-        let atlas_view = atlas
-            .as_ref()
-            .map(|a| &a.atlas.view)
-            .unwrap_or(&core.atlas.view);
+        let k = &self.constants;
+        let atlas_view = &table.as_ref().unwrap_or(&k.no_rows).view;
         let g0 = bind_group(
             &self.gpu,
             &e.1[0],
@@ -1952,9 +1915,9 @@ impl Engine {
                 Res::Buffer(&globals),
                 Res::Tex(&frm.img.view),
                 Res::Tex(atlas_view),
-                Res::Tex(&core.lut),
-                Res::Buffer(&core.data),
-                Res::Tex(&core.no_probe_data.view),
+                Res::Tex(&k.no_luts.view),
+                Res::Buffer(&k.no_data),
+                Res::Tex(&k.no_probe_data.view),
             ],
         );
         let ub = uniform(&self.gpu, &params.bytes());
@@ -2075,6 +2038,63 @@ fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) 
         }
     }
     issues
+}
+
+const RGBA32F_TEXEL_BYTES: usize = 16;
+
+fn upload_atlas(gpu: &GpuContext, rows: usize, texels: &[[f32; 4]]) -> Img {
+    Img::upload(
+        gpu,
+        Size::new(ATLAS_WIDTH as u32, rows as u32),
+        wgpu::TextureFormat::Rgba32Float,
+        texels,
+        "atlas",
+    )
+}
+
+fn lut_volume(gpu: &GpuContext, luts: usize, texels: Option<&[[f32; 4]]>) -> LutVolume {
+    let extent = wgpu::Extent3d {
+        width: LUT_SIZE as u32,
+        height: LUT_SIZE as u32,
+        depth_or_array_layers: (LUT_SIZE * luts.max(1)) as u32,
+    };
+    let texture = gpu.create_texture(&wgpu::TextureDescriptor {
+        label: Some("luts"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    if let Some(texels) = texels {
+        gpu.write_texture(
+            texture.as_image_copy(),
+            bytemuck::cast_slice(texels),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((LUT_SIZE * RGBA32F_TEXEL_BYTES) as u32),
+                rows_per_image: Some(LUT_SIZE as u32),
+            },
+            extent,
+        );
+    }
+    LutVolume {
+        view: texture.create_view(&Default::default()),
+    }
+}
+
+fn engine_constants(gpu: &GpuContext) -> EngineConstants {
+    const NOTHING: f32 = 0.0;
+    const ONE_TEXEL: Size = Size::new(1, 1);
+    const NO_LUTS: usize = 0;
+    EngineConstants {
+        no_rows: Arc::new(upload_atlas(gpu, 1, &vec![[NOTHING; 4]; ATLAS_WIDTH])),
+        no_luts: Arc::new(lut_volume(gpu, NO_LUTS, None)),
+        no_data: Arc::new(storage(gpu, bytemuck::cast_slice(&[NOTHING]))),
+        no_probe_data: Img::upload(gpu, ONE_TEXEL, wgpu::TextureFormat::R32Float, &[[NOTHING; 4]], "no probe data"),
+    }
 }
 
 #[cfg(test)]
@@ -2243,3 +2263,4 @@ mod tests {
         );
     }
 }
+

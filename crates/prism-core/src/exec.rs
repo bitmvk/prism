@@ -198,10 +198,20 @@ impl PlannedProbe {
     }
 }
 
+pub(crate) struct LutVolume {
+    pub view: wgpu::TextureView,
+}
+
 pub(crate) struct CoreRes {
-    pub atlas: Img,
-    pub lut: wgpu::TextureView,
-    pub data: wgpu::Buffer,
+    pub atlas: Arc<Img>,
+    pub luts: Arc<LutVolume>,
+    pub data: Arc<wgpu::Buffer>,
+}
+
+pub(crate) struct EngineConstants {
+    pub no_rows: Arc<Img>,
+    pub no_luts: Arc<LutVolume>,
+    pub no_data: Arc<wgpu::Buffer>,
     pub no_probe_data: Img,
 }
 
@@ -597,7 +607,7 @@ impl<'a> Exec<'a> {
     ) -> Self {
         let eng = ctx.eng;
         let (scale, mut proxy_scale) = (req.scale, req.develop_scale());
-        let core = eng.upload_core(&plan.uniforms.res);
+        let core = eng.core_resources(&plan.uniforms.res, &ctx.hold);
         let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
         let data_gen = plan.layout.tool_data.generation();
         let working_inputs = WorkingInputs::of(&src, res, data_gen);
@@ -998,7 +1008,7 @@ impl<'a> Exec<'a> {
             .probe
             .and_then(|id| self.plan.probes.get(&id))
             .and_then(|p| p.texture(self.eng.gpu()))
-            .unwrap_or(&self.core.no_probe_data);
+            .unwrap_or(&self.eng.constants.no_probe_data);
         let g0 = bind_group(
             self.gpu(),
             &c.layouts[0],
@@ -1006,7 +1016,7 @@ impl<'a> Exec<'a> {
                 Res::Buffer(&globals),
                 Res::Tex(&input.img.view),
                 Res::Tex(&self.core.atlas.view),
-                Res::Tex(&self.core.lut),
+                Res::Tex(&self.core.luts.view),
                 Res::Buffer(&self.core.data),
                 Res::Tex(&probe_data.view),
             ],

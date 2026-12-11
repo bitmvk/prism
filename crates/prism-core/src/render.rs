@@ -164,8 +164,8 @@ impl Target for Display {
             working: &rec.working,
             output: &rec.output,
         };
-        eng.render_tiles_from(ex, out, |frm, rect, _, core| {
-            eng.encode(frm, rect, &into, spaces, core);
+        eng.render_tiles_from(ex, out, |frm, rect, _, hold| {
+            eng.encode(frm, rect, &into, spaces, hold);
             Ok(())
         })?;
         Ok(tex)
@@ -305,8 +305,8 @@ impl Run<'_, '_> {
         let size = out.size();
         let stride = size.w as usize;
         let mut data = vec![T::default(); stride * size.h as usize * N];
-        eng.render_tiles_from(ex, out, |frm, rect, _, core| {
-            let px = eng.encode_to_cpu(&rec.working, &target, frm, rect, core)?;
+        eng.render_tiles_from(ex, out, |frm, rect, _, hold| {
+            let px = eng.encode_to_cpu(&rec.working, &target, frm, rect, hold)?;
             let (w, ox, oy) = (
                 rect.w as usize,
                 (rect.x - out.x) as usize,

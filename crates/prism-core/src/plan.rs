@@ -5,9 +5,9 @@ use crate::geom::Size;
 use crate::io::{GainMap, LensInfo, LensWarp, SourceImage, scale_for_full_res_source_px};
 use crate::params::BlobRef;
 use crate::resolve::Resolved;
-use crate::tool::{Ctx, ToolData, ToolDef};
+use crate::tool::{Blob, Ctx, ToolData, ToolDef};
 use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
-use crate::wgsl::{BlobLookup, LUT_SIZE, Resources, SerializeCtx, serialize_params};
+use crate::wgsl::{BlobLookup, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -214,51 +214,53 @@ impl Uniforms {
     }
 
     pub(crate) fn bytes(&self) -> u64 {
-        let rows = self.res.atlas_rows.iter().map(|r| r.len() * 16).sum::<usize>();
-        let luts = self.res.luts.iter().map(|l| l.len() * 12).sum::<usize>();
         let blocks = self.by_instance.values().map(Vec::len).sum::<usize>();
-        (rows + luts + blocks + self.res.data.len() * 4) as u64
+        (blocks + std::mem::size_of_val(self.res.data.as_slice())) as u64
     }
 }
 
 struct Lookup<'a>(&'a EditRecord);
 
 impl BlobLookup for Lookup<'_> {
-    fn lut(&self, r: &BlobRef) -> Option<Vec<[f32; 3]>> {
-        let b = self.0.blobs().get(r)?;
+    fn lut(&self, r: &BlobRef) -> Option<LutFn> {
+        let b = self.0.blobs().shared(r)?;
         let n = b.width as usize;
         if b.channels < 3 || b.height as usize != n * n {
             return None;
         }
-        let at = |i: usize| -> [f32; 3] {
-            std::array::from_fn(|c| b.data.get(i * b.channels as usize + c))
-        };
-        let m = LUT_SIZE;
-        let mut out = Vec::with_capacity(m * m * m);
-        for bz in 0..m {
-            for gy in 0..m {
-                for rx in 0..m {
-                    let p = [rx, gy, bz].map(|v| v as f32 / (m - 1) as f32 * (n - 1) as f32);
-                    let i0 = p.map(|v| (v.floor() as usize).min(n - 1));
-                    let f = [
-                        p[0] - i0[0] as f32,
-                        p[1] - i0[1] as f32,
-                        p[2] - i0[2] as f32,
-                    ];
-                    let mut acc = [0.0f32; 3];
-                    for k in 0..8 {
-                        let o = [k & 1, (k >> 1) & 1, (k >> 2) & 1];
-                        let q: [usize; 3] = std::array::from_fn(|a| (i0[a] + o[a]).min(n - 1));
-                        let w: f32 = (0..3)
-                            .map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] })
-                            .product();
-                        let v = at(q[0] + q[1] * n + q[2] * n * n);
-                        (0..3).for_each(|c| acc[c] += v[c] * w);
-                    }
-                    out.push(acc);
+        Some(Arc::new(move || resample_lut(&b, n)))
+    }
+}
+
+fn resample_lut(b: &Blob, n: usize) -> Vec<[f32; 3]> {
+    let at = |i: usize| -> [f32; 3] {
+        std::array::from_fn(|c| b.data.get(i * b.channels as usize + c))
+    };
+    let m = LUT_SIZE;
+    let mut out = Vec::with_capacity(m * m * m);
+    for bz in 0..m {
+        for gy in 0..m {
+            for rx in 0..m {
+                let p = [rx, gy, bz].map(|v| v as f32 / (m - 1) as f32 * (n - 1) as f32);
+                let i0 = p.map(|v| (v.floor() as usize).min(n - 1));
+                let f = [
+                    p[0] - i0[0] as f32,
+                    p[1] - i0[1] as f32,
+                    p[2] - i0[2] as f32,
+                ];
+                let mut acc = [0.0f32; 3];
+                for k in 0..8 {
+                    let o = [k & 1, (k >> 1) & 1, (k >> 2) & 1];
+                    let q: [usize; 3] = std::array::from_fn(|a| (i0[a] + o[a]).min(n - 1));
+                    let w: f32 = (0..3)
+                        .map(|a| if o[a] == 1 { f[a] } else { 1.0 - f[a] })
+                        .product();
+                    let v = at(q[0] + q[1] * n + q[2] * n * n);
+                    (0..3).for_each(|c| acc[c] += v[c] * w);
                 }
+                out.push(acc);
             }
         }
-        Some(out)
     }
+    out
 }

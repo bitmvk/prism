@@ -1,4 +1,4 @@
-use crate::exec::{CachedFrame, LayerRaster, RangeInput};
+use crate::exec::{CachedFrame, LayerRaster, LutVolume, RangeInput};
 use crate::gpu::Img;
 use crate::io::SourceImage;
 use crate::params::BlobRef;
@@ -32,6 +32,11 @@ impl<K> Key<K> {
 
     pub(crate) fn derive<L>(&self, more: impl ContentHash) -> Key<L> {
         Key::new(self.source.clone(), mix(self.hash, more.content_hash()))
+    }
+
+    pub(crate) fn of_content(content: u64) -> Self {
+        static SHARED_BY_EVERY_SOURCE: std::sync::OnceLock<Arc<str>> = std::sync::OnceLock::new();
+        Self::new(SHARED_BY_EVERY_SOURCE.get_or_init(|| "".into()).clone(), content)
     }
 }
 
@@ -146,6 +151,9 @@ pub(crate) enum UploadKey {}
 pub(crate) enum ProxyContentKey {}
 pub(crate) enum ProxyKey {}
 pub(crate) enum AnalysisBaseKey {}
+pub(crate) enum AtlasKey {}
+pub(crate) enum LutKey {}
+pub(crate) enum DataKey {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadAgain {
@@ -180,6 +188,9 @@ cached!(ProbeInputKey => CpuImage, probe_inputs, ByLaterStepsOfTheRender);
 cached!(ProbeStatKey => ProbeValue, probe_stats, ByLaterStepsOfTheRender);
 cached!(LayoutKey => Layout, layouts, ByLaterStepsOfTheRender);
 cached!(UniformsKey => Uniforms, uniforms, ByLaterStepsOfTheRender);
+cached!(AtlasKey => Img, atlases, ByLaterStepsOfTheRender);
+cached!(LutKey => LutVolume, luts, ByLaterStepsOfTheRender);
+cached!(DataKey => wgpu::Buffer, data_buffers, ByLaterStepsOfTheRender);
 
 pub(crate) struct ProxyEntry {
     pub(crate) key: Key<ProxyKey>,
@@ -210,12 +221,15 @@ pub(crate) enum Store {
     Proxies,
     AnalysisBases,
     BinnedSources,
+    Atlases,
+    Luts,
+    DataBuffers,
 }
 
 const MIB: u64 = 1 << 20;
 
 impl Store {
-    pub(crate) const ALL: [Store; 13] = [
+    pub(crate) const ALL: [Store; 16] = [
         Store::Frames,
         Store::Uploads,
         Store::MaskLayers,
@@ -229,6 +243,9 @@ impl Store {
         Store::Proxies,
         Store::AnalysisBases,
         Store::BinnedSources,
+        Store::Atlases,
+        Store::Luts,
+        Store::DataBuffers,
     ];
 
     const fn phone_share(self) -> u64 {
@@ -241,11 +258,14 @@ impl Store {
             Store::ProbeInputs => 8 * MIB,
             Store::ProbeStats => 8 * MIB,
             Store::Layouts => 4 * MIB,
-            Store::Uniforms => 16 * MIB,
+            Store::Uniforms => 2 * MIB,
             Store::BlobTextures => 64 * MIB,
             Store::Proxies => 64 * MIB,
             Store::AnalysisBases => 64 * MIB,
             Store::BinnedSources => 96 * MIB,
+            Store::Atlases => 4 * MIB,
+            Store::Luts => 6 * MIB,
+            Store::DataBuffers => 4 * MIB,
         }
     }
 
@@ -259,11 +279,14 @@ impl Store {
             Store::ProbeInputs => 8 * MIB,
             Store::ProbeStats => 8 * MIB,
             Store::Layouts => 8 * MIB,
-            Store::Uniforms => 32 * MIB,
+            Store::Uniforms => 4 * MIB,
             Store::BlobTextures => 128 * MIB,
             Store::Proxies => 256 * MIB,
             Store::AnalysisBases => 128 * MIB,
             Store::BinnedSources => 192 * MIB,
+            Store::Atlases => 8 * MIB,
+            Store::Luts => 12 * MIB,
+            Store::DataBuffers => 8 * MIB,
         }
     }
 
@@ -421,6 +444,9 @@ pub(crate) struct Caches {
     proxies: Mutex<Lru<ProxySlot, ProxyEntry>>,
     analysis_bases: Mutex<Lru<Arc<str>, AnalysisBase>>,
     binned_sources: Mutex<Lru<Arc<str>, SourceImage>>,
+    atlases: Mutex<Lru<Key<AtlasKey>, Img>>,
+    luts: Mutex<Lru<Key<LutKey>, LutVolume>>,
+    data_buffers: Mutex<Lru<Key<DataKey>, wgpu::Buffer>>,
 }
 
 impl Caches {
@@ -443,6 +469,9 @@ impl Caches {
             proxies: lru(Store::Proxies, total),
             analysis_bases: lru(Store::AnalysisBases, total),
             binned_sources: lru(Store::BinnedSources, total),
+            atlases: lru(Store::Atlases, total),
+            luts: lru(Store::Luts, total),
+            data_buffers: lru(Store::DataBuffers, total),
         }
     }
 
@@ -461,6 +490,9 @@ impl Caches {
             Store::Proxies => &self.proxies,
             Store::AnalysisBases => &self.analysis_bases,
             Store::BinnedSources => &self.binned_sources,
+            Store::Atlases => &self.atlases,
+            Store::Luts => &self.luts,
+            Store::DataBuffers => &self.data_buffers,
         }
     }
 
@@ -524,6 +556,17 @@ impl Caches {
         }
         let (value, bytes) = build()?;
         Ok(self.put(key, value, bytes, hold))
+    }
+
+    pub(crate) fn get_or_make<K: Cached>(
+        &self,
+        key: Key<K>,
+        hold: &Hold,
+        make: impl FnOnce() -> (K::Value, u64),
+    ) -> Arc<K::Value> {
+        match self.get_or_build(key, hold, || Ok::<_, std::convert::Infallible>(make())) {
+            Ok(value) => value,
+        }
     }
 
     pub(crate) fn blob_texture(&self, blob: &BlobRef, hold: &Hold, build: impl FnOnce() -> Option<Img>) -> Option<Arc<Img>> {
@@ -608,6 +651,7 @@ mod tests {
     const LUTS_IN_ONE_PLAN: u64 = 8;
     const CURVE_ROWS_IN_ONE_PLAN: u64 = 64;
     const LAYOUT_OF_A_LONG_STACK: u64 = 64 << 10;
+    const STROKE_DABS_OF_A_LONG_PAINTING: u64 = 100_000;
 
     fn square(side: u64, texel: u64) -> u64 {
         side * side * texel
@@ -628,11 +672,10 @@ mod tests {
             Store::ProbeInputs => square(PROBE_LONG_EDGE, RGBA32F_BYTES),
             Store::ProbeStats => crate::tool::ProbeValue::MAX_DATA as u64 * 4,
             Store::Layouts => LAYOUT_OF_A_LONG_STACK,
-            Store::Uniforms => {
-                let lut = (crate::wgsl::LUT_SIZE as u64).pow(3) * 12;
-                let row = crate::wgsl::ATLAS_WIDTH as u64 * RGBA32F_BYTES;
-                LUTS_IN_ONE_PLAN * lut + CURVE_ROWS_IN_ONE_PLAN * row
-            }
+            Store::Uniforms => LAYOUT_OF_A_LONG_STACK,
+            Store::Atlases => CURVE_ROWS_IN_ONE_PLAN * crate::wgsl::ATLAS_WIDTH as u64 * RGBA32F_BYTES,
+            Store::Luts => LUTS_IN_ONE_PLAN * crate::wgsl::LUT_TEXELS as u64 * RGBA32F_BYTES,
+            Store::DataBuffers => STROKE_DABS_OF_A_LONG_PAINTING * crate::wgsl::DAB_LEN as u64 * R32F_BYTES,
             Store::Proxies => {
                 let long = PHONE_PREVIEW_PROXY_LONG_EDGE;
                 long * (long * 3).div_ceil(4) * RGBA16F_BYTES

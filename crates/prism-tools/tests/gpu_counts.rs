@@ -1,0 +1,137 @@
+mod common;
+use common::*;
+use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
+use prism_core::gpu::GpuCounts;
+use prism_core::io::{SourceImage, SourcePixels};
+use prism_core::params::{Curve, Stroke, StrokePoint};
+use prism_core::render::{Encoded, Render};
+use prism_core::{Engine, ExportFormat, ExportSize, ParamValue, Primaries, Pt, RenderRequest, Size};
+
+const SIDE: Size = Size::new(256, 192);
+const TILE: u32 = 128;
+
+fn gradient_source(eng: &Engine, name: &str) -> EditRecord {
+    let px = (0..SIDE.h)
+        .flat_map(|y| (0..SIDE.w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let (u, v) = (x as f32 / SIDE.w as f32, y as f32 / SIDE.h as f32);
+            [u, v, 0.5 * (u + v), 1.0]
+        })
+        .collect();
+    eng.add_source(SourceImage::new(
+        SourceId(name.into()),
+        prism_core::util::hash_bytes(name.as_bytes()),
+        SIDE,
+        Primaries::REC709,
+        SourcePixels::Rgb(px),
+    ))
+    .unwrap()
+}
+
+fn identity_cube() -> prism_core::tool::Blob {
+    let mut s = String::from("LUT_3D_SIZE 2\n");
+    for b in 0..2 {
+        for g in 0..2 {
+            for r in 0..2 {
+                s += &format!("{r} {g} {b}\n");
+            }
+        }
+    }
+    prism_core::engine::parse_cube(&s).unwrap()
+}
+
+fn stroke() -> Stroke {
+    Stroke {
+        points: (0..5)
+            .map(|k| StrokePoint {
+                at: Pt::new(0.2 + 0.15 * k as f32, 0.5),
+                pressure: 1.0,
+            })
+            .collect(),
+        radius: 0.08,
+        hardness: 0.5,
+        flow: 1.0,
+        erase: false,
+    }
+}
+
+fn studio_record(eng: &Engine, name: &str) -> (EditRecord, InstanceId) {
+    let mut rec = gradient_source(eng, name);
+    push(eng, &mut rec, "builtin.tone_curve", |p| {
+        p.set(
+            "master",
+            ParamValue::Curve(Curve {
+                points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, 0.6), Pt::new(1.0, 1.0)],
+            }),
+        )
+    });
+    let lut = rec.put_blob(identity_cube());
+    push(eng, &mut rec, "builtin.lut", |p| p.set("lut", ParamValue::Blob(Some(lut))));
+    let brush = inst(eng, &mut rec, "builtin.mask.brush", |p| p.set("strokes", vec![stroke()]));
+    let inside = inst(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
+    let ms = masked(&mut rec, "brushed", vec![layer(brush, prism_core::Combine::Add)], vec![StackEntry::Tool(inside)]);
+    rec.stack.push(StackEntry::Masked(ms));
+    let slider = push(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.1f32));
+    (rec, slider)
+}
+
+fn preview(eng: &Engine, rec: &EditRecord) {
+    eng.render(rec, &Render::preview(RenderRequest::full(1.0)), Encoded).unwrap();
+}
+
+fn counts(eng: &Engine) -> GpuCounts {
+    eng.debug_stats().gpu
+}
+
+#[test]
+fn what_a_second_render_of_an_unchanged_record_creates_and_uploads() {
+    let eng = engine();
+    eng.set_max_tile(TILE);
+    let (rec, _) = studio_record(&eng, "counts-second");
+    preview(&eng, &rec);
+    let before = counts(&eng);
+    preview(&eng, &rec);
+    let want = GpuCounts {
+        textures_created: 12,
+        buffers_created: 36,
+        submits: 24,
+        uploaded_bytes: 6528,
+    };
+    assert_eq!(counts(&eng) - before, want);
+}
+
+#[test]
+fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
+    let eng = engine();
+    eng.set_max_tile(TILE);
+    let (mut rec, slider) = studio_record(&eng, "counts-slider");
+    preview(&eng, &rec);
+    let before = counts(&eng);
+    let p = &mut rec.find_mut(slider).unwrap().params;
+    set_field(p, "tone", "exposure", 0.2f32);
+    preview(&eng, &rec);
+    let want = GpuCounts {
+        textures_created: 24,
+        buffers_created: 60,
+        submits: 36,
+        uploaded_bytes: 12672,
+    };
+    assert_eq!(counts(&eng) - before, want);
+}
+
+#[test]
+fn what_a_tiled_export_creates_and_uploads() {
+    let eng = engine();
+    eng.set_max_tile(TILE);
+    let (rec, _) = studio_record(&eng, "counts-export");
+    preview(&eng, &rec);
+    let before = counts(&eng);
+    eng.export_image(&rec, ExportFormat::Png8, ExportSize::Original, None).unwrap();
+    let want = GpuCounts {
+        textures_created: 104,
+        buffers_created: 220,
+        submits: 112,
+        uploaded_bytes: 48512,
+    };
+    assert_eq!(counts(&eng) - before, want);
+}

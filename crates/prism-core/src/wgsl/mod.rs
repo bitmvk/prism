@@ -1,7 +1,8 @@
 use crate::params::{ParamKind, ParamSpec, ParamValue, Params, Stroke, Unit};
 use regex::Regex;
+use crate::util::ContentHash;
 use std::collections::HashSet;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub mod assemble;
 pub(crate) mod block;
@@ -315,28 +316,89 @@ pub fn blob_keys(specs: &[ParamSpec]) -> Vec<String> {
         .collect()
 }
 
+pub(crate) type AtlasRowFn = Arc<dyn Fn(f32) -> [f32; 4] + Send + Sync>;
+pub(crate) type LutFn = Arc<dyn Fn() -> Vec<[f32; 3]> + Send + Sync>;
+
+struct Lazy<F> {
+    content: u64,
+    build: F,
+}
+
+fn content_of<F>(items: &[Lazy<F>]) -> Option<u64> {
+    let contents: Vec<u64> = items.iter().map(|i| i.content).collect();
+    (!contents.is_empty()).then(|| contents.content_hash())
+}
+
 #[derive(Default)]
 pub struct Resources {
-    pub atlas_rows: Vec<Vec<[f32; 4]>>,
-    pub data: Vec<f32>,
-    pub luts: Vec<Vec<[f32; 3]>>,
+    atlas_rows: Vec<Lazy<AtlasRowFn>>,
+    luts: Vec<Lazy<LutFn>>,
+    pub(crate) data: Vec<f32>,
 }
 
 pub const ATLAS_WIDTH: usize = 4096;
 pub const LUT_SIZE: usize = 33;
+pub(crate) const LUT_TEXELS: usize = LUT_SIZE * LUT_SIZE * LUT_SIZE;
 
 impl Resources {
-    pub fn push_row(&mut self, f: impl Fn(f32) -> [f32; 4]) -> u32 {
-        let row = (0..ATLAS_WIDTH)
-            .map(|i| f(i as f32 / (ATLAS_WIDTH - 1) as f32))
-            .collect();
-        self.atlas_rows.push(row);
+    pub(crate) fn push_row(
+        &mut self,
+        content: impl ContentHash,
+        f: impl Fn(f32) -> [f32; 4] + Send + Sync + 'static,
+    ) -> u32 {
+        self.atlas_rows.push(Lazy {
+            content: content.content_hash(),
+            build: Arc::new(f),
+        });
         (self.atlas_rows.len() - 1) as u32
+    }
+
+    fn push_lut(&mut self, content: impl ContentHash, lut: LutFn) -> u32 {
+        self.luts.push(Lazy {
+            content: content.content_hash(),
+            build: lut,
+        });
+        (self.luts.len() - 1) as u32
+    }
+
+    pub(crate) fn atlas_content(&self) -> Option<u64> {
+        content_of(&self.atlas_rows)
+    }
+
+    pub(crate) fn atlas_rows(&self) -> usize {
+        self.atlas_rows.len()
+    }
+
+    pub(crate) fn atlas_texels(&self) -> Vec<[f32; 4]> {
+        let last = (ATLAS_WIDTH - 1) as f32;
+        (self.atlas_rows.iter())
+            .flat_map(|row| (0..ATLAS_WIDTH).map(move |i| (row.build)(i as f32 / last)))
+            .collect()
+    }
+
+    pub(crate) fn lut_content(&self) -> Option<u64> {
+        content_of(&self.luts)
+    }
+
+    pub(crate) fn luts(&self) -> usize {
+        self.luts.len()
+    }
+
+    pub(crate) fn lut_texels(&self) -> Vec<[f32; 4]> {
+        const OPAQUE: f32 = 1.0;
+        (self.luts.iter())
+            .flat_map(|lut| (lut.build)())
+            .map(|c| [c[0], c[1], c[2], OPAQUE])
+            .collect()
+    }
+
+    pub(crate) fn data_content(&self) -> Option<u64> {
+        (!self.data.is_empty()).then(|| bytemuck::cast_slice::<f32, u8>(&self.data).content_hash())
     }
 }
 
 pub trait BlobLookup {
-    fn lut(&self, r: &crate::params::BlobRef) -> Option<Vec<[f32; 3]>>;
+    fn lut(&self, r: &crate::params::BlobRef) -> Option<LutFn>;
 }
 
 pub struct SerializeCtx<'a> {
@@ -482,12 +544,14 @@ fn write_value(
         (_, V::Color(c)) => put_f32s(buf, off, c),
         (K::Curve { periodic, .. }, V::Curve(c)) => {
             let (c, p) = (c.clone(), *periodic);
-            let row = cx.res.push_row(move |x| [c.eval(x, p), 0.0, 0.0, 0.0]);
+            let content = ("curve", &c, p).content_hash();
+            let row = cx.res.push_row(content, move |x| [c.eval(x, p), 0.0, 0.0, 0.0]);
             put_u32s(buf, off, &[row, p as u32]);
         }
         (_, V::Gradient(g)) => {
+            let content = ("gradient", g).content_hash();
             let g = g.clone();
-            let row = cx.res.push_row(move |t| {
+            let row = cx.res.push_row(content, move |t| {
                 let c = g.eval(t);
                 [c[0], c[1], c[2], 1.0]
             });
@@ -517,17 +581,14 @@ fn write_value(
             );
         }
         (K::Lut3d, V::Blob(r)) => {
-            let lut = r.as_ref().and_then(|r| cx.blobs.lut(r));
+            const NO_SLOT: u32 = 0;
+            let lut = r.as_ref().and_then(|r| Some((r, cx.blobs.lut(r)?)));
             match lut {
-                Some(l) => {
-                    cx.res.luts.push(l);
-                    put_u32s(
-                        buf,
-                        off,
-                        &[(cx.res.luts.len() - 1) as u32, LUT_SIZE as u32, 1],
-                    );
+                Some((r, l)) => {
+                    let slot = cx.res.push_lut(("lut", r, LUT_SIZE), l);
+                    put_u32s(buf, off, &[slot, LUT_SIZE as u32, true as u32]);
                 }
-                None => put_u32s(buf, off, &[0, LUT_SIZE as u32, 0]),
+                None => put_u32s(buf, off, &[NO_SLOT, LUT_SIZE as u32, false as u32]),
             }
         }
         (_, V::Blob(r)) => put_u32s(buf, off, &[r.is_some() as u32]),
