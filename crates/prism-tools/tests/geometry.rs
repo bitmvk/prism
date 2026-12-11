@@ -2331,6 +2331,19 @@ fn a_saved_rect_covering_every_frame_migrates_to_the_full_frame_default() {
     }
 }
 
+#[test]
+fn a_saved_crop_rect_without_corners_migrates_to_the_full_frame_default() {
+    let def = engine().registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let mut saved = def.default_params();
+    if let Some(ParamValue::Struct(crop)) = saved.value_mut("crop") {
+        crop.insert("rect".into(), ParamValue::Struct(Default::default()));
+    }
+    let prism_core::tool::HookOutcome::Value(p) = def.callbacks.migrate(6, saved) else {
+        panic!("the v6 migration tolerates a rect without min and max");
+    };
+    assert_eq!(p.at_as::<Rect>(param_path!("crop.rect")), Some(Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0))));
+}
+
 fn current_geometry_version(eng: &prism_core::Engine) -> u32 {
     eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().version
 }

@@ -1244,6 +1244,9 @@ local function v6_a_rect_covering_every_frame_is_the_full_frame_default(p: any):
 	if type(rect) ~= "table" then
 		return nil
 	end
+	if rect.min == nil or rect.max == nil then
+		return { ["crop.rect"] = full_frame_crop_rect() }
+	end
 	local covers_every_frame = rect.min.x <= 0 and rect.min.y <= 0 and rect.max.x >= 1 and rect.max.y >= 1
 	return if covers_every_frame then { ["crop.rect"] = full_frame_crop_rect() } else nil
 end
