@@ -5,14 +5,15 @@ use crate::edit::{
     index_holding_mask, walk_entries,
 };
 use crate::cache::{
-    AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Hold, Key, MaskLayerKey, ProxyContentKey, ProxyEntry,
+    AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Key, MaskLayerKey, ProxyContentKey, ProxyEntry,
     ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
 use crate::resolve::Resolved;
 use crate::plan::{Layout, Uniforms};
-use crate::render::{Cancel, Purpose};
+use crate::render::{Purpose, RenderCtx};
 use crate::engine::{
-    Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderStats, Result,
+    Engine, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, RenderRequest, RenderStats,
+    Result,
 };
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{GpuContext, GpuSuspect, Img, Res, bind_group, uniform};
@@ -21,6 +22,7 @@ use crate::params::{BlobRef, ParamPath, Params};
 use crate::raw::Original;
 use crate::tool::{Ctx, MapFn, ProbeValue, TexRef, ToolDef, ToolKind};
 use crate::util::{ContentHash, mix};
+use crate::internal::Internal;
 use crate::wgsl::assemble::{Unit, dab_unit, geometry_unit, pass_unit, pixel_unit};
 use crate::wgsl::{DAB_LEN, param_offset};
 use std::collections::HashMap;
@@ -315,6 +317,26 @@ fn dab_bounds(dabs: &[[f32; DAB_LEN]], k: f32) -> Region {
 }
 
 #[derive(Clone, Copy)]
+struct Input<'i> {
+    img: &'i Img,
+    origin: [i32; 2],
+}
+
+impl<'i> Input<'i> {
+    fn of(frm: &'i Frm) -> Self {
+        Self {
+            img: &frm.img,
+            origin: frm.origin,
+        }
+    }
+}
+
+struct Binds<'b> {
+    g1: &'b [Res<'b>],
+    g2: &'b [Res<'b>],
+}
+
+#[derive(Clone, Copy)]
 struct Site {
     frame: Frame,
     scale: f32,
@@ -435,16 +457,16 @@ fn warped_bounds(w: &crate::io::LensWarp, size: [f32; 2], r: [f32; 4]) -> [f32; 
     [b[0] - m, b[1] - m, b[2] + m, b[3] + m]
 }
 
-pub(crate) struct Switches<'a> {
+pub(crate) struct Switches {
     caching: bool,
     develops_through_proxy: bool,
     live: Option<InstanceId>,
-    cancel: Option<Cancel<'a>>,
+    cancellable: bool,
     base: Option<(Img, f32)>,
 }
 
-impl<'a> Switches<'a> {
-    pub(crate) fn of(purpose: Purpose, cancel: Option<Cancel<'a>>) -> Self {
+impl Switches {
+    pub(crate) fn of(purpose: Purpose) -> Self {
         let (caching, live) = match purpose {
             Purpose::Preview { live } => (true, live),
             Purpose::Final | Purpose::Export => (false, None),
@@ -453,7 +475,7 @@ impl<'a> Switches<'a> {
             caching,
             develops_through_proxy: true,
             live,
-            cancel,
+            cancellable: true,
             base: None,
         }
     }
@@ -461,13 +483,15 @@ impl<'a> Switches<'a> {
     pub(crate) fn direct_from(base: Option<(Img, f32)>) -> Self {
         Self {
             develops_through_proxy: false,
+            cancellable: false,
             base,
-            ..Self::of(Purpose::Final, None)
+            ..Self::of(Purpose::Final)
         }
     }
 }
 
 pub(crate) struct Exec<'a> {
+    pub ctx: &'a RenderCtx<'a>,
     pub eng: &'a Engine,
     pub res: &'a Resolved<'a>,
     pub src: Arc<SourceImage>,
@@ -480,19 +504,15 @@ pub(crate) struct Exec<'a> {
     pub stop: Option<Stop>,
     pub stats: RenderStats,
     pub long_edge: f32,
-    caching: bool,
-    stale: Option<Cancel<'a>>,
-    live: Option<InstanceId>,
+    switches: Switches,
     reqs: Option<Reqs>,
     range_inputs: HashMap<InstanceId, RangeInput>,
     range_masks: HashMap<InstanceId, Img>,
     range_scratch: HashMap<(u32, u32), (Img, Img)>,
-    base_override: Option<(Img, f32)>,
     canonical: OnceLock<Arc<SourceImage>>,
-    hold: Arc<Hold<'a>>,
     working_inputs: WorkingInputs,
     develop_inputs: DevelopInputs,
-    proxy_content: Key<ProxyContentKey>,
+    proxy_content: OnceLock<Key<ProxyContentKey>>,
 }
 
 fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
@@ -536,7 +556,7 @@ fn proxy_too_dense(cached: f32, develop: f32) -> bool {
     cached > proxy_step(develop) * std::f32::consts::SQRT_2 * 1.001
 }
 
-fn proxy_content_key(src: &SourceImage, res: &Resolved, data_gen: u64) -> Key<ProxyContentKey> {
+fn proxy_content_key(working_inputs: &WorkingInputs, res: &Resolved) -> Key<ProxyContentKey> {
     let hash_without_id = |i: &Instance| {
         (&i.tool, i.tool_version, res.runs(i), &i.params, i.opacity, i.blend).content_hash()
     };
@@ -545,7 +565,7 @@ fn proxy_content_key(src: &SourceImage, res: &Resolved, data_gen: u64) -> Key<Pr
             .iter()
             .fold(hash_without_id(&r.demosaic), |h, t| mix(h, hash_without_id(t)))
     });
-    WorkingInputs::of(src, res, data_gen).developed_by(raw_ignoring_ids).key(())
+    working_inputs.developed_by(raw_ignoring_ids).key(())
 }
 
 fn is_pixel_run(def: &ToolDef, inst: &Instance) -> bool {
@@ -561,37 +581,34 @@ fn unit_key(prefix: &str, defs: &[(Arc<ToolDef>, &Instance)]) -> String {
 }
 
 impl<'a> Exec<'a> {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "private plumbing: source, scales, plan, stop"
-    )]
     pub fn new(
-        eng: &'a Engine,
+        ctx: &'a RenderCtx<'a>,
         res: &'a Resolved<'a>,
         src: Arc<SourceImage>,
-        scale: f32,
-        mut proxy_scale: f32,
+        req: RenderRequest,
         plan: Plan,
-        core: CoreRes,
         stop: Option<Stop>,
-        switches: Switches<'a>,
-        hold: Arc<Hold<'a>>,
+        switches: Switches,
     ) -> Self {
+        let eng = ctx.eng;
+        let (scale, mut proxy_scale) = (req.scale, req.develop_scale());
+        let core = eng.upload_core(&plan.uniforms.res);
         let is_binned = matches!(src.original, Some(Original::QuickProxy { .. }));
         let data_gen = plan.layout.tool_data.generation();
         let working_inputs = WorkingInputs::of(&src, res, data_gen);
         let develop_inputs = working_inputs.developed_by(res.raw_key());
-        let proxy_content = proxy_content_key(&src, res, data_gen);
+        let proxy_content = OnceLock::new();
         let mut use_proxy = false;
         let previews = matches!(stop, None | Some(Stop::MaskOf(_)));
         if switches.develops_through_proxy && proxy_scale < 1.0 && previews && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
-            let slot = (src.id.0.as_str().into(), is_binned);
+            let slot = (working_inputs.source().id(), is_binned);
+            let proxy_content = proxy_content.get_or_init(|| proxy_content_key(&working_inputs, res));
             let cached = eng
                 .caches
-                .proxy(&slot, &hold)
-                .filter(|e| e.content_key == proxy_content)
+                .proxy(&slot, &ctx.hold)
+                .filter(|e| e.content_key == *proxy_content)
                 .map(|e| e.scale)
                 .filter(|&c| proxy_reusable(c, scale, proxy_scale));
             let stepped_scale = largest_proxy_scale(src.size, proxy_step(proxy_scale), max_side, cap);
@@ -609,6 +626,7 @@ impl<'a> Exec<'a> {
         }
         let long_edge = src.size.long_edge() as f32;
         Self {
+            ctx,
             eng,
             res,
             src,
@@ -621,16 +639,12 @@ impl<'a> Exec<'a> {
             stop,
             stats: RenderStats::default(),
             long_edge,
-            caching: switches.caching,
-            stale: switches.cancel,
-            live: switches.live,
+            switches,
             reqs: None,
             range_inputs: HashMap::new(),
             range_masks: HashMap::new(),
             range_scratch: HashMap::new(),
-            base_override: switches.base,
             canonical: OnceLock::new(),
-            hold,
             working_inputs,
             develop_inputs,
             proxy_content,
@@ -830,7 +844,7 @@ impl<'a> Exec<'a> {
             out.fit(final_bound)
         };
         let whole =
-            self.caching && self.proxy_mode() && r == final_bound;
+            self.switches.caching && self.proxy_mode() && r == final_bound;
         let mut max = r.w.max(r.h);
         let entries = &self.rec().stack;
         let mut need_out = vec![r; entries.len()];
@@ -858,7 +872,7 @@ impl<'a> Exec<'a> {
     }
 
     fn proxy_mode(&self) -> bool {
-        self.use_proxy && self.caching
+        self.use_proxy && self.switches.caching
     }
 
     fn source_region_at(&self, base: Region, scale: f32) -> Result<Region> {
@@ -966,23 +980,17 @@ impl<'a> Exec<'a> {
         uniform(self.gpu(), &b)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "private plumbing: bind groups + placement"
-    )]
     fn dispatch(
         &mut self,
         unit: &Unit,
         tools: &[&Instance],
-        input: &Img,
-        input_origin: [i32; 2],
+        input: Input,
         site: Site,
-        g1: &[Res],
-        g2: &[Res],
+        binds: Binds,
         grid: Size,
     ) {
         let c = self.eng.pipelines.get(self.gpu(), unit);
-        let globals = self.globals(site, input_origin, grid);
+        let globals = self.globals(site, input.origin, grid);
         let probe_data = site
             .probe
             .and_then(|id| self.plan.probes.get(&id))
@@ -993,15 +1001,15 @@ impl<'a> Exec<'a> {
             &c.layouts[0],
             &[
                 Res::Buffer(&globals),
-                Res::Tex(&input.view),
+                Res::Tex(&input.img.view),
                 Res::Tex(&self.core.atlas.view),
                 Res::Tex(&self.core.lut),
                 Res::Buffer(&self.core.data),
                 Res::Tex(&probe_data.view),
             ],
         );
-        let b1 = bind_group(self.gpu(), &c.layouts[1], g1);
-        let b2 = bind_group(self.gpu(), &c.layouts[2], g2);
+        let b1 = bind_group(self.gpu(), &c.layouts[1], binds.g1);
+        let b2 = bind_group(self.gpu(), &c.layouts[2], binds.g2);
         let mut enc = self
             .gpu()
             .device
@@ -1037,7 +1045,7 @@ impl<'a> Exec<'a> {
             bufs.push(uniform(self.gpu(), self.plan.uniforms.of(inst)));
             for k in crate::wgsl::blob_keys(&def.params) {
                 let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&k)).flatten();
-                blobs.push(self.eng.blob_view(self.rec(), r.as_ref(), &self.hold));
+                blobs.push(self.eng.blob_view(self.rec(), r.as_ref(), &self.ctx.hold));
             }
         }
         (bufs, blobs)
@@ -1117,11 +1125,12 @@ impl<'a> Exec<'a> {
         self.dispatch(
             &unit,
             tools,
-            &input.img,
-            input.origin,
+            Input::of(input),
             site,
-            &g1,
-            &[Res::Tex(&out.view)],
+            Binds {
+                g1: &g1,
+                g2: &[Res::Tex(&out.view)],
+            },
             out.size,
         );
         if !mask_out && !mosaic {
@@ -1157,11 +1166,12 @@ impl<'a> Exec<'a> {
         self.dispatch(
             &unit,
             tools,
-            &input.img,
-            input.origin,
+            Input::of(input),
             site,
-            &g1,
-            &[Res::Tex(&out.view)],
+            Binds {
+                g1: &g1,
+                g2: &[Res::Tex(&out.view)],
+            },
             size,
         );
         self.stats.resamples += 1;
@@ -1254,7 +1264,7 @@ impl<'a> Exec<'a> {
                 }
                 g2.push(Res::Tex(&out.view));
                 let g1 = Self::g1(&defs, &bufs, &blobs);
-                self.dispatch(&unit, &[inst], &input.img, input.origin, site, &g1, &g2, size);
+                self.dispatch(&unit, &[inst], Input::of(input), site, Binds { g1: &g1, g2: &g2 }, size);
             }
             inter.insert(pass.writes.name.clone(), out);
         }
@@ -1267,27 +1277,26 @@ impl<'a> Exec<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn internal(
         &mut self,
-        key: &str,
-        build: fn() -> Unit,
+        shader: Internal,
         input: &Frm,
         site: Site,
-        u: &[u8],
-        g2: &[Res],
+        params: &[u8],
+        outputs: &[Res],
         grid: Size,
     ) -> Result<()> {
-        let unit = self.eng.unit(key.to_string(), || Ok(build()))?;
-        let ub = uniform(self.gpu(), u);
+        let unit = self.eng.unit(format!("{shader:?}"), || Ok(shader.unit()))?;
+        let ub = uniform(self.gpu(), params);
         self.dispatch(
             &unit,
             &[],
-            &input.img,
-            input.origin,
+            Input::of(input),
             site,
-            &[Res::Buffer(&ub)],
-            g2,
+            Binds {
+                g1: &[Res::Buffer(&ub)],
+                g2: outputs,
+            },
             grid,
         );
         Ok(())
@@ -1310,8 +1319,7 @@ impl<'a> Exec<'a> {
         u[4..8].copy_from_slice(&inst.blend.code().to_le_bytes());
         let site = self.site_of(input, self.scale);
         self.internal(
-            "filter_blend",
-            crate::internal::filter_blend,
+            Internal::FilterBlend,
             input,
             site,
             &u,
@@ -1337,7 +1345,7 @@ impl<'a> Exec<'a> {
         }
         let key = input_key.map(|k| k.derive::<MaskLayerKey>(self.res.instance_key(inst)));
         if let Some(k) = &key
-            && let Some(hit) = self.eng.caches.get(k, &self.hold)
+            && let Some(hit) = self.eng.caches.get(k, &self.ctx.hold)
         {
             return Ok(hit.img.clone());
         }
@@ -1358,7 +1366,7 @@ impl<'a> Exec<'a> {
             img: img.clone(),
             dabs,
         };
-        self.eng.caches.put(key, raster, bytes, &self.hold);
+        self.eng.caches.put(key, raster, bytes, &self.ctx.hold);
     }
 
     fn run_dabs(
@@ -1387,8 +1395,9 @@ impl<'a> Exec<'a> {
             (input.frame.pt, self.scale.to_bits(), region),
         ));
         let cached = self
+            .switches
             .caching
-            .then(|| self.eng.caches.get(&raster_key, &self.hold))
+            .then(|| self.eng.caches.get(&raster_key, &self.ctx.hold))
             .flatten()
             .filter(|c| dabs.starts_with(&c.dabs));
         if let Some(c) = &cached
@@ -1426,11 +1435,15 @@ impl<'a> Exec<'a> {
                 self.dispatch(
                     &unit,
                     &[inst],
-                    &input.img,
-                    r.origin(),
+                    Input {
+                        img: &input.img,
+                        origin: r.origin(),
+                    },
                     site,
-                    &g1,
-                    &[Res::Tex(&acc.view), Res::Tex(&out.view)],
+                    Binds {
+                        g1: &g1,
+                        g2: &[Res::Tex(&acc.view), Res::Tex(&out.view)],
+                    },
                     out.size,
                 );
                 self.copy_into(&out, &acc, [r.x - region.x, r.y - region.y]);
@@ -1442,7 +1455,7 @@ impl<'a> Exec<'a> {
             }
             done += n;
         }
-        if self.caching {
+        if self.switches.caching {
             self.layer_put(raster_key, &acc, dabs);
         }
         Ok(acc)
@@ -1471,14 +1484,12 @@ impl<'a> Exec<'a> {
     fn analysis_base(&mut self, canon: &Arc<SourceImage>, scale: f32) -> Result<Img> {
         let rec = self.rec().with_stack(Vec::new());
         let res = self.eng.resolve(&rec);
-        let mut ex = self.eng.executor_with_data(
+        let mut ex = self.ctx.executor(
             &res,
             canon.clone(),
-            crate::engine::RenderRequest::full(scale),
+            RenderRequest::full(scale),
             None,
             Switches::direct_from(None),
-            self.plan.layout.tool_data.clone(),
-            self.hold.clone(),
         )?;
         ex.get_or_build_analysis_base()
     }
@@ -1513,7 +1524,7 @@ impl<'a> Exec<'a> {
             return Ok(i.clone());
         }
         let canon = self.canonical();
-        let cached = self.eng.caches.get(&key, &self.hold);
+        let cached = self.eng.caches.get(&key, &self.ctx.hold);
         let input = if let Some(i) = cached {
             (*i).clone()
         } else {
@@ -1528,13 +1539,11 @@ impl<'a> Exec<'a> {
                 wgpu::TextureFormat::Rgba16Float,
                 "range input",
             );
-            self.eng.render_prefix(
+            self.ctx.render_prefix(
                 &self.rec().with_stack(prefix),
                 canon.clone(),
                 scale,
-                self.plan.layout.tool_data.clone(),
                 Some((base, scale)),
-                &self.hold,
                 |ex, tile, _rect, _out| {
                     let frm = ex.run_tile(tile)?;
                     ex.stamp_to_proxy(&frm, &dst, frm.origin)
@@ -1546,9 +1555,9 @@ impl<'a> Exec<'a> {
                 scale,
                 key: key.clone(),
             };
-            if self.caching {
+            if self.switches.caching {
                 let bytes = img_bytes(&input.img);
-                self.eng.caches.put(key, input.clone(), bytes, &self.hold);
+                self.eng.caches.put(key, input.clone(), bytes, &self.ctx.hold);
             }
             input
         };
@@ -1563,14 +1572,12 @@ impl<'a> Exec<'a> {
         input: &RangeInput,
     ) -> Result<Img> {
         let key: Key<RangeMaskKey> = input.key.derive(self.res.instance_key(inst));
-        let mut analysis_exec = self.eng.executor_with_data(
+        let mut analysis_exec = self.ctx.executor(
             self.res,
             self.canonical(),
-            crate::engine::RenderRequest::full(input.scale),
+            RenderRequest::full(input.scale),
             Some(Stop::MaskOf(ms.id)),
-            Switches::of(Purpose::Final, None),
-            self.plan.layout.tool_data.clone(),
-            self.hold.clone(),
+            Switches::direct_from(None),
         )?;
         let frm = Frm {
             img: input.img.clone(),
@@ -1579,9 +1586,9 @@ impl<'a> Exec<'a> {
         };
         let mask = analysis_exec.run_pixel(&[inst], &frm, false, true, input.scale)?;
         self.eng.range_masks.fetch_add(1, Ordering::Relaxed);
-        if self.caching {
+        if self.switches.caching {
             let bytes = img_bytes(&mask);
-            self.eng.caches.put(key, mask.clone(), bytes, &self.hold);
+            self.eng.caches.put(key, mask.clone(), bytes, &self.ctx.hold);
         }
         Ok(mask)
     }
@@ -1594,7 +1601,7 @@ impl<'a> Exec<'a> {
         let mask = if let Some(m) =
             self.range_masks.get(&inst.id).cloned() {
             m
-        } else if let Some(m) = self.eng.caches.get(&analysis_key, &self.hold) {
+        } else if let Some(m) = self.eng.caches.get(&analysis_key, &self.ctx.hold) {
             self.range_masks.insert(inst.id, (*m).clone());
             (*m).clone()
         } else {
@@ -1631,8 +1638,7 @@ impl<'a> Exec<'a> {
             origin: [0, 0],
         };
         self.internal(
-            "range_sample",
-            crate::internal::range_sample,
+            Internal::RangeSample,
             &input,
             self.site_of(guide, self.scale),
             &u,
@@ -1666,8 +1672,7 @@ impl<'a> Exec<'a> {
         let mut p = [0u8; 16];
         p[0..4].copy_from_slice(&ratio.to_le_bytes());
         self.internal(
-            "guided_init",
-            crate::internal::guided_init,
+            Internal::GuidedInit,
             response,
             site,
             &p,
@@ -1682,8 +1687,7 @@ impl<'a> Exec<'a> {
             origin: guide.origin,
         };
         self.internal(
-            "guided_box_h",
-            crate::internal::guided_box_h,
+            Internal::GuidedBoxH,
             &a,
             site,
             &q,
@@ -1699,8 +1703,7 @@ impl<'a> Exec<'a> {
             origin: guide.origin,
         };
         self.internal(
-            "guided_moments_v",
-            crate::internal::guided_moments_v,
+            Internal::GuidedMomentsV,
             &b,
             site,
             &ab,
@@ -1713,8 +1716,7 @@ impl<'a> Exec<'a> {
             origin: guide.origin,
         };
         self.internal(
-            "guided_box_h",
-            crate::internal::guided_box_h,
+            Internal::GuidedBoxH,
             &c,
             site,
             &q,
@@ -1733,8 +1735,7 @@ impl<'a> Exec<'a> {
             origin: guide.origin,
         };
         self.internal(
-            "guided_ab_v",
-            crate::internal::guided_ab_v,
+            Internal::GuidedAbV,
             &d,
             site,
             &q,
@@ -1774,8 +1775,7 @@ impl<'a> Exec<'a> {
             u[12..16].copy_from_slice(&(layer.invert as u32).to_le_bytes());
             let a = acc.as_ref().unwrap_or(&m).view.clone();
             self.internal(
-                "mask_combine",
-                crate::internal::mask_combine,
+                Internal::MaskCombine,
                 input,
                 site,
                 &u,
@@ -1837,8 +1837,7 @@ impl<'a> Exec<'a> {
         u[4..8].copy_from_slice(&(ms.mask.invert as u32).to_le_bytes());
         let site = self.site_of(input, self.scale);
         self.internal(
-            "mask_mix",
-            crate::internal::mask_mix,
+            Internal::MaskMix,
             input,
             site,
             &u,
@@ -1862,7 +1861,7 @@ impl<'a> Exec<'a> {
     fn upload_source(&self, region: Region) -> Img {
         let src = &self.src;
         let key: Key<UploadKey> = self.working_inputs.source().key(region);
-        if let Some(i) = self.eng.caches.get(&key, &self.hold) {
+        if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
             return (*i).clone();
         }
         let (w, sw) = (region.w as usize, src.size.w as usize);
@@ -1885,7 +1884,7 @@ impl<'a> Exec<'a> {
         };
         let img = Img::upload(self.gpu(), region.size(), format, &rgba_texels_with_mosaic_in_r, label);
         let bytes = img_bytes(&img);
-        (*self.eng.caches.put(key, img, bytes, &self.hold)).clone()
+        (*self.eng.caches.put(key, img, bytes, &self.ctx.hold)).clone()
     }
 
     fn base(&mut self, reqs_base: Region, sreg: Region, scale: f32) -> Result<Frm> {
@@ -1922,8 +1921,7 @@ impl<'a> Exec<'a> {
                 let mut u = [0u8; 16];
                 u[0..12].copy_from_slice(bytemuck::cast_slice(&m.wb));
                 self.internal(
-                    "wb_scale",
-                    crate::internal::wb_scale,
+                    Internal::WbScale,
                     &linear,
                     src_site,
                     &u,
@@ -1955,7 +1953,7 @@ impl<'a> Exec<'a> {
             region: reqs_base,
             probe: None,
         };
-        let (key, build): (&str, fn() -> crate::wgsl::assemble::Unit) = match &self.plan.layout.warp {
+        let shader = match &self.plan.layout.warp {
             Some(w) => {
                 let c = [w.centre[0] * size[0], w.centre[1] * size[1]];
                 u.extend(bytemuck::cast_slice(&c));
@@ -1964,13 +1962,12 @@ impl<'a> Exec<'a> {
                 for k in crate::warp::table(w, crate::internal::WARP_TABLE) {
                     u.extend(bytemuck::cast_slice(&[k[0], k[1], k[2], 0.0]));
                 }
-                ("resample_warp", crate::internal::resample_warp)
+                Internal::ResampleWarp
             }
-            None => ("resample", crate::internal::resample),
+            None => Internal::Resample,
         };
         self.internal(
-            key,
-            build,
+            shader,
             &linear,
             site,
             &u,
@@ -1995,8 +1992,13 @@ impl<'a> Exec<'a> {
             .key((self.scale.to_bits(), proxy_scale_bits, reqs.base, reqs.source))
     }
 
+    fn proxy_content(&self) -> &Key<ProxyContentKey> {
+        self.proxy_content
+            .get_or_init(|| proxy_content_key(&self.working_inputs, self.res))
+    }
+
     pub(crate) fn proxy_key(&self) -> Key<ProxyKey> {
-        self.proxy_content.derive(self.proxy_scale.to_bits())
+        self.proxy_content().derive(self.proxy_scale.to_bits())
     }
 
     fn develop_tiles(&self, full: Region, scale: f32) -> Result<Vec<Region>> {
@@ -2035,16 +2037,16 @@ impl<'a> Exec<'a> {
     }
 
     fn get_or_build_proxy(&mut self) -> Result<Img> {
-        let slot: ProxySlot = (self.src.id.0.as_str().into(), self.is_binned);
+        let slot: ProxySlot = (self.working_inputs.source().id(), self.is_binned);
         let key = self.proxy_key();
         let data_gen = self.plan.layout.tool_data.generation();
-        let content_key = self.proxy_content.clone();
+        let content_key = self.proxy_content().clone();
         enum Found {
             Same(Img),
             Denser(Img, f32),
             Nothing,
         }
-        let found = match self.eng.caches.proxy(&slot, &self.hold) {
+        let found = match self.eng.caches.proxy(&slot, &self.ctx.hold) {
             Some(e) if e.key == key => Found::Same(e.img.clone()),
             Some(e) if e.content_key == content_key && e.scale > self.proxy_scale => {
                 Found::Denser(e.img.clone(), e.scale)
@@ -2084,7 +2086,7 @@ impl<'a> Exec<'a> {
                     scale: self.proxy_scale,
                     img: proxy.clone(),
                 },
-                &self.hold,
+                &self.ctx.hold,
             );
         }
         drop(current);
@@ -2118,8 +2120,7 @@ impl<'a> Exec<'a> {
         let mut u = [0u8; 16];
         u[8..12].copy_from_slice(&(src_scale / self.proxy_scale).to_le_bytes());
         self.internal(
-            "proxy_downsample",
-            crate::internal::proxy_downsample,
+            Internal::ProxyDownsample,
             &input,
             site,
             &u,
@@ -2130,8 +2131,8 @@ impl<'a> Exec<'a> {
 
     fn get_or_build_analysis_base(&mut self) -> Result<Img> {
         let scale = self.scale;
-        let key: Key<AnalysisBaseKey> = self.proxy_content.derive(scale.to_bits());
-        if let Some(img) = self.eng.caches.analysis_base(&key, &self.hold) {
+        let key: Key<AnalysisBaseKey> = self.proxy_content().derive(scale.to_bits());
+        if let Some(img) = self.eng.caches.analysis_base(&key, &self.ctx.hold) {
             return Ok(img);
         }
         let frame = source_frame(self.src.size);
@@ -2152,7 +2153,7 @@ impl<'a> Exec<'a> {
                 key,
                 img: base.clone(),
             },
-            &self.hold,
+            &self.ctx.hold,
         );
         Ok(base)
     }
@@ -2162,8 +2163,7 @@ impl<'a> Exec<'a> {
         let mut u = [0u8; 8];
         u[..].copy_from_slice(bytemuck::cast_slice(&offset));
         self.internal(
-            "stamp_to_proxy",
-            crate::internal::stamp_to_proxy,
+            Internal::StampToProxy,
             src,
             site,
             &u,
@@ -2194,8 +2194,7 @@ impl<'a> Exec<'a> {
         ]));
         u[8..12].copy_from_slice(&ratio.to_le_bytes());
         self.internal(
-            "stamp_from_proxy",
-            crate::internal::stamp_from_proxy,
+            Internal::StampFromProxy,
             &input,
             site,
             &u,
@@ -2225,7 +2224,7 @@ impl<'a> Exec<'a> {
             k = self.entry_key(&k, e).then(produced);
             entry_keys.push(k.clone());
         }
-        let caching = self.plain_steps() && self.caching;
+        let caching = self.plain_steps() && self.switches.caching;
         let cache_search_end = match self.stop {
             Some(Stop::MaskOf(id)) => index_holding_mask(entries, id).unwrap_or(entries.len()),
             _ => entries.len(),
@@ -2235,7 +2234,7 @@ impl<'a> Exec<'a> {
         let mut img = None;
         if caching {
             let caches = &self.eng.caches;
-            let hold = &self.hold;
+            let hold = &self.ctx.hold;
             let hit = (0..cache_search_end).rev().find_map(|i| {
                 self.stats.cache_queries += 1;
                 caches.get(&entry_keys[i], hold).map(|f| {
@@ -2279,7 +2278,7 @@ impl<'a> Exec<'a> {
             Some(i) => i,
             None => {
                 let t = std::time::Instant::now();
-                let b = if let Some((img, scale)) = self.base_override.clone() {
+                let b = if let Some((img, scale)) = self.switches.base.clone() {
                     self.base_from_whole(&img, scale, base_region)?
                 } else if use_proxy {
                     let proxy = self.get_or_build_proxy()?;
@@ -2332,8 +2331,7 @@ impl<'a> Exec<'a> {
             ..self.site_of(&mask, self.scale)
         };
         self.internal(
-            "mask_finish",
-            crate::internal::mask_finish,
+            Internal::MaskFinish,
             &mask,
             site,
             &u,
@@ -2401,12 +2399,12 @@ impl<'a> Exec<'a> {
         let n = entries.len();
         let mut i = start;
         let fuse = self.plain_steps();
-        let live_at = match (top, self.live) {
+        let live_at = match (top, self.switches.live) {
             (true, Some(id)) => crate::edit::index_holding(entries, id),
             _ => None,
         };
         while i < n {
-            if top && self.stale.is_some_and(|stale| stale()) {
+            if top && self.switches.cancellable && self.ctx.is_stale() {
                 return Err(crate::engine::EngineError::Abandoned);
             }
             let first = i;

@@ -681,17 +681,26 @@ pub(crate) mod tests {
     use super::*;
     use crate::geom::Size;
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn gain_map_params(
-        area: [u32; 4],
-        plane: [u32; 2],
-        pitch: [u32; 2],
-        points: [u32; 2],
-        spacing: [f64; 2],
-        origin: [f64; 2],
-        map_planes: u32,
-        gains: &[f32],
-    ) -> Vec<u8> {
+    pub(crate) struct GainMapGrid {
+        pub(crate) area: [u32; 4],
+        pub(crate) plane: [u32; 2],
+        pub(crate) pitch: [u32; 2],
+        pub(crate) points: [u32; 2],
+        pub(crate) spacing: [f64; 2],
+        pub(crate) origin: [f64; 2],
+        pub(crate) map_planes: u32,
+    }
+
+    pub(crate) fn gain_map_params(grid: GainMapGrid, gains: &[f32]) -> Vec<u8> {
+        let GainMapGrid {
+            area,
+            plane,
+            pitch,
+            points,
+            spacing,
+            origin,
+            map_planes,
+        } = grid;
         let mut b = Vec::new();
         for v in area.iter().chain(&plane).chain(&pitch).chain(&points) {
             b.extend(v.to_be_bytes());
@@ -727,13 +736,15 @@ pub(crate) mod tests {
                 (
                     GAIN_MAP_ID,
                     gain_map_params(
-                        [site / 2, site % 2, h, w],
-                        [0, 1],
-                        [2, 2],
-                        [2, 3],
-                        [1.0, 0.5],
-                        [0.0, 0.0],
-                        1,
+                        GainMapGrid {
+                            area: [site / 2, site % 2, h, w],
+                            plane: [0, 1],
+                            pitch: [2, 2],
+                            points: [2, 3],
+                            spacing: [1.0, 0.5],
+                            origin: [0.0, 0.0],
+                            map_planes: 1,
+                        },
                         &gains,
                     ),
                 )
@@ -764,24 +775,28 @@ pub(crate) mod tests {
         assert!(parse_gain_maps(&[]).is_empty());
         assert!(parse_gain_maps(&[0, 0, 0]).is_empty());
         let bad = gain_map_params(
-            [0, 0, 10, 10],
-            [0, 1],
-            [1, 1],
-            [2, 2],
-            [1.0, 1.0],
-            [0.0, 0.0],
-            1,
+            GainMapGrid {
+                area: [0, 0, 10, 10],
+                plane: [0, 1],
+                pitch: [1, 1],
+                points: [2, 2],
+                spacing: [1.0, 1.0],
+                origin: [0.0, 0.0],
+                map_planes: 1,
+            },
             &[1.0, 1.0, 1.0],
         );
         assert!(parse_gain_maps(&opcode_list(&[(GAIN_MAP_ID, bad)])).is_empty());
         let bad = gain_map_params(
-            [0, 0, 10, 10],
-            [0, 1],
-            [1, 1],
-            [1, 1],
-            [0.0, 1.0],
-            [0.0, 0.0],
-            1,
+            GainMapGrid {
+                area: [0, 0, 10, 10],
+                plane: [0, 1],
+                pitch: [1, 1],
+                points: [1, 1],
+                spacing: [0.0, 1.0],
+                origin: [0.0, 0.0],
+                map_planes: 1,
+            },
             &[1.0],
         );
         assert!(parse_gain_maps(&opcode_list(&[(GAIN_MAP_ID, bad)])).is_empty());
@@ -852,13 +867,15 @@ pub(crate) mod tests {
             gains.extend([2.0f32, 3.0, 4.0]);
         }
         let p = gain_map_params(
-            [0, 0, 4, 4],
-            [0, 3],
-            [1, 1],
-            [2, 2],
-            [1.0, 1.0],
-            [0.0, 0.0],
-            3,
+            GainMapGrid {
+                area: [0, 0, 4, 4],
+                plane: [0, 3],
+                pitch: [1, 1],
+                points: [2, 2],
+                spacing: [1.0, 1.0],
+                origin: [0.0, 0.0],
+                map_planes: 3,
+            },
             &gains,
         );
         let maps = parse_gain_maps(&opcode_list(&[(GAIN_MAP_ID, p)]));
@@ -883,13 +900,15 @@ pub(crate) mod tests {
     #[test]
     fn partial_maps_and_wrong_planes_are_skipped() {
         let p = gain_map_params(
-            [0, 0, 5, 10],
-            [0, 1],
-            [1, 1],
-            [1, 1],
-            [1.0, 1.0],
-            [0.0, 0.0],
-            1,
+            GainMapGrid {
+                area: [0, 0, 5, 10],
+                plane: [0, 1],
+                pitch: [1, 1],
+                points: [1, 1],
+                spacing: [1.0, 1.0],
+                origin: [0.0, 0.0],
+                map_planes: 1,
+            },
             &[2.0],
         );
         let maps = parse_gain_maps(&opcode_list(&[(GAIN_MAP_ID, p)]));
@@ -912,13 +931,15 @@ pub(crate) mod tests {
             ops.push((
                 GAIN_MAP_ID,
                 gain_map_params(
-                    [0, 0, 64, 64],
-                    [0, 1],
-                    [pitch, pitch],
-                    [1, 1],
-                    [1.0, 1.0],
-                    [0.0, 0.0],
-                    1,
+                    GainMapGrid {
+                        area: [0, 0, 64, 64],
+                        plane: [0, 1],
+                        pitch: [pitch, pitch],
+                        points: [1, 1],
+                        spacing: [1.0, 1.0],
+                        origin: [0.0, 0.0],
+                        map_planes: 1,
+                    },
                     &[1.0],
                 ),
             ));
@@ -927,13 +948,15 @@ pub(crate) mod tests {
         ops.push((
             GAIN_MAP_ID,
             gain_map_params(
-                [0, 0, 64, 64],
-                [0, 1],
-                [1, 1],
-                [100, 100],
-                [0.01, 0.01],
-                [0.0, 0.0],
-                1,
+                GainMapGrid {
+                    area: [0, 0, 64, 64],
+                    plane: [0, 1],
+                    pitch: [1, 1],
+                    points: [100, 100],
+                    spacing: [0.01, 0.01],
+                    origin: [0.0, 0.0],
+                    map_planes: 1,
+                },
                 &big,
             ),
         ));

@@ -79,6 +79,10 @@ impl SourceInputs {
     pub(crate) fn key<K>(&self, rest: impl ContentHash) -> Key<K> {
         Key::new(self.id.clone(), mix(self.hash, rest.content_hash()))
     }
+
+    pub(crate) fn id(&self) -> Arc<str> {
+        self.id.clone()
+    }
 }
 
 #[derive(Clone)]

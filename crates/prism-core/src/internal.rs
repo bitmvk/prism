@@ -8,10 +8,70 @@ fn unit(body: &str, g1: Vec<Bind>, g2: Vec<Bind>) -> Unit {
     Unit::core(src, module, g1, g2)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Internal {
+    Resample,
+    ResampleWarp,
+    WbScale,
+    StampToProxy,
+    StampFromProxy,
+    ProxyDownsample,
+    MaskCombine,
+    MaskFinish,
+    MaskMix,
+    RangeSample,
+    GuidedInit,
+    GuidedBoxH,
+    GuidedMomentsV,
+    GuidedAbV,
+    FilterBlend,
+}
+
+impl Internal {
+    #[cfg(test)]
+    const ALL: [Internal; 15] = [
+        Internal::Resample,
+        Internal::ResampleWarp,
+        Internal::WbScale,
+        Internal::StampToProxy,
+        Internal::StampFromProxy,
+        Internal::ProxyDownsample,
+        Internal::MaskCombine,
+        Internal::MaskFinish,
+        Internal::MaskMix,
+        Internal::RangeSample,
+        Internal::GuidedInit,
+        Internal::GuidedBoxH,
+        Internal::GuidedMomentsV,
+        Internal::GuidedAbV,
+        Internal::FilterBlend,
+    ];
+
+    pub(crate) fn unit(self) -> Unit {
+        match self {
+            Internal::Resample => resample(),
+            Internal::ResampleWarp => resample_warp(),
+            Internal::WbScale => wb_scale(),
+            Internal::StampToProxy => stamp_to_proxy(),
+            Internal::StampFromProxy => stamp_from_proxy(),
+            Internal::ProxyDownsample => proxy_downsample(),
+            Internal::MaskCombine => mask_combine(),
+            Internal::MaskFinish => mask_finish(),
+            Internal::MaskMix => mask_mix(),
+            Internal::RangeSample => range_sample(),
+            Internal::GuidedInit => guided_init(),
+            Internal::GuidedBoxH => guided_box_h(),
+            Internal::GuidedMomentsV => guided_moments_v(),
+            Internal::GuidedAbV => guided_ab_v(),
+            Internal::FilterBlend => filter_blend(),
+        }
+    }
+}
+
 const WORK_OUT: Bind = Bind::StorageTex(WORKING);
 const R32: Bind = Bind::StorageTex(wgpu::TextureFormat::R32Float);
 
-pub fn resample() -> Unit {
+fn resample() -> Unit {
     unit(
         r#"
 struct P { source_to_working: mat3x3f, src_px_per_render_px: vec2f, src_size_full_res_px: vec2f }
@@ -48,7 +108,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
 pub const WARP_TABLE: usize = crate::warp::SAMPLES;
 
-pub fn resample_warp() -> Unit {
+fn resample_warp() -> Unit {
     let n = WARP_TABLE;
     unit(
         &format!(
@@ -148,7 +208,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     )
 }
 
-pub fn wb_scale() -> Unit {
+fn wb_scale() -> Unit {
     unit(
         r#"
 struct P { wb: vec3f }
@@ -168,7 +228,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn stamp_to_proxy() -> Unit {
+fn stamp_to_proxy() -> Unit {
     unit(
         r#"
 struct P { offset: vec2i }
@@ -186,11 +246,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn stamp_from_proxy() -> Unit {
+fn stamp_from_proxy() -> Unit {
     sample_proxy("rgba32float")
 }
 
-pub fn proxy_downsample() -> Unit {
+fn proxy_downsample() -> Unit {
     sample_proxy("rgba16float")
 }
 
@@ -236,7 +296,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     unit(&body, vec![Bind::Uniform], vec![Bind::StorageTex(out)])
 }
 
-pub fn mask_combine() -> Unit {
+fn mask_combine() -> Unit {
     unit(
         r#"
 const SUBTRACT: u32 = 1u;
@@ -268,7 +328,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn mask_finish() -> Unit {
+fn mask_finish() -> Unit {
     unit(
         r#"
 struct P { invert: u32 }
@@ -291,7 +351,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn mask_mix() -> Unit {
+fn mask_mix() -> Unit {
     unit(
         r#"
 struct P { opacity: f32, invert: u32 }
@@ -315,7 +375,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn range_sample() -> Unit {
+fn range_sample() -> Unit {
     unit(
         r#"
 struct P { analysis_px_per_render_px: f32 }
@@ -347,7 +407,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn guided_init() -> Unit {
+fn guided_init() -> Unit {
     unit(
         r#"
 struct P { analysis_px_per_render_px: f32 }
@@ -372,7 +432,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn guided_box_h() -> Unit {
+fn guided_box_h() -> Unit {
     unit(
         r#"
 struct P { radius: i32 }
@@ -395,7 +455,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn guided_moments_v() -> Unit {
+fn guided_moments_v() -> Unit {
     unit(
         r#"
 struct P { radius: i32, eps: f32 }
@@ -423,7 +483,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn guided_ab_v() -> Unit {
+fn guided_ab_v() -> Unit {
     unit(
         r#"
 struct P { radius: i32 }
@@ -451,7 +511,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     )
 }
 
-pub fn filter_blend() -> Unit {
+fn filter_blend() -> Unit {
     unit(
         r#"
 struct P { opacity: f32, blend: u32 }
@@ -580,24 +640,8 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
 mod tests {
     #[test]
     fn every_core_shader_validates() {
-        for unit in [
-            super::resample,
-            super::resample_warp,
-            super::wb_scale,
-            super::stamp_to_proxy,
-            super::stamp_from_proxy,
-            super::proxy_downsample,
-            super::mask_combine,
-            super::mask_finish,
-            super::mask_mix,
-            super::range_sample,
-            super::guided_init,
-            super::guided_box_h,
-            super::guided_moments_v,
-            super::guided_ab_v,
-            super::filter_blend,
-        ] {
-            unit();
+        for shader in super::Internal::ALL {
+            shader.unit();
         }
         crate::wgsl::validate(&super::encode_src()).unwrap();
     }

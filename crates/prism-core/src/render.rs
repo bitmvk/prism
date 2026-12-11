@@ -1,7 +1,10 @@
 use crate::edit::{EditRecord, InstanceId, index_holding_mask};
 use crate::color::{BitDepth, OutputTarget, WorkingSpace};
 use crate::cache::Hold;
-use crate::engine::{Engine, EngineError, RenderRequest, RenderStats, Result, display_texture};
+use crate::engine::{
+    EncodeTarget, Engine, EngineError, RenderRequest, RenderStats, Result, Spaces, display_texture,
+};
+use crate::tool::ToolData;
 use crate::exec::{Exec, Region, Stop, Switches};
 use crate::geom::Size;
 use crate::io::SourceImage;
@@ -15,6 +18,32 @@ pub(crate) enum Purpose {
 }
 
 pub type Cancel<'a> = &'a (dyn Fn() -> bool + Sync);
+
+pub(crate) struct RenderCtx<'a> {
+    pub(crate) eng: &'a Engine,
+    pub(crate) hold: Hold<'a>,
+    pub(crate) tool_data: ToolData,
+    pub(crate) cancel: Option<Cancel<'a>>,
+}
+
+impl<'a> RenderCtx<'a> {
+    pub(crate) fn new(eng: &'a Engine, cancel: Option<Cancel<'a>>) -> Self {
+        Self {
+            eng,
+            hold: Hold::new(&eng.caches),
+            tool_data: eng.tool_data(),
+            cancel,
+        }
+    }
+
+    pub(crate) fn final_render(eng: &'a Engine) -> Self {
+        Self::new(eng, None)
+    }
+
+    pub(crate) fn is_stale(&self) -> bool {
+        self.cancel.is_some_and(|stale| stale())
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct Render<'a> {
@@ -126,20 +155,17 @@ impl Target for Display {
         }
         let tex = display_texture(&eng.gpu().device, out.size());
         let view = tex.create_view(&Default::default());
-        eng.render_tiles_from(ex, out, |frm, rect, out, core| {
-            let scissor = Region::new(rect.x - out.x, rect.y - out.y, rect.w, rect.h);
-            let texel = [out.x - frm.origin[0], out.y - frm.origin[1]];
-            eng.encode(
-                &frm.img,
-                &rec.working,
-                &rec.output,
-                texel,
-                out.origin(),
-                core,
-                &view,
-                tex.format(),
-                Some(scissor),
-            );
+        let into = EncodeTarget {
+            view: &view,
+            format: tex.format(),
+            region: out,
+        };
+        let spaces = Spaces {
+            working: &rec.working,
+            output: &rec.output,
+        };
+        eng.render_tiles_from(ex, out, |frm, rect, _, core| {
+            eng.encode(frm, rect, &into, spaces, core);
             Ok(())
         })?;
         Ok(tex)
@@ -351,9 +377,8 @@ impl Engine {
     ) -> Result<(T::Output, RenderStats)> {
         let res = self.resolve(rec);
         self.gpu().with_error_scopes(|| {
-            let switches = Switches::of(render.purpose, render.cancel);
-            let hold = Arc::new(Hold::new(&self.caches));
-            let mut ex = self.executor_with(&res, src, view, stop, switches, hold)?;
+            let ctx = RenderCtx::new(self, render.cancel);
+            let mut ex = ctx.executor(&res, src, view, stop, Switches::of(render.purpose))?;
             let out = self.out_region(&ex.plan.layout, ex.long_edge, view);
             let output = into.collect(Run {
                 eng: self,

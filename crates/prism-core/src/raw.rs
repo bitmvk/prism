@@ -1984,13 +1984,15 @@ mod tests {
             ops.push((
                 crate::dng::GAIN_MAP_ID,
                 crate::dng::tests::gain_map_params(
-                    [site / 2, site % 2, 16, 24],
-                    [0, 1],
-                    [2, 2],
-                    [1, 2],
-                    [1.0, 1.0 - 1.0 / 24.0],
-                    [0.5, 0.5 / 24.0],
-                    1,
+                    crate::dng::tests::GainMapGrid {
+                        area: [site / 2, site % 2, 16, 24],
+                        plane: [0, 1],
+                        pitch: [2, 2],
+                        points: [1, 2],
+                        spacing: [1.0, 1.0 - 1.0 / 24.0],
+                        origin: [0.5, 0.5 / 24.0],
+                        map_planes: 1,
+                    },
                     &gains,
                 ),
             ));
