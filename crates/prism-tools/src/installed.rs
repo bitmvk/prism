@@ -1,5 +1,5 @@
-use crate::sources::{Entry, Unfit, released_after_this_app};
-use prism_core::package::PackageError;
+use crate::sources::{Entry, released_after_this_app};
+use prism_core::package::{PackageAge, PackageError};
 use prism_core::registry::{DeviceLimits, Registry, ValidatedTool};
 use prism_core::tool::{ToolDef, ToolId};
 use sha2::{Digest, Sha256};
@@ -38,10 +38,8 @@ pub enum InstallError {
     WrongId { expected: String, found: String },
     #[error("the tool doesn't load: {0}")]
     Invalid(String),
-    #[error("Needs a newer Prism")]
-    NeedsNewer,
-    #[error("Made for an older Prism")]
-    MadeForOlder,
+    #[error("{0}")]
+    ForOtherApp(PackageAge),
     #[error("{0}")]
     Io(String),
 }
@@ -75,15 +73,6 @@ fn verified(entry: &Entry, zip: &[u8]) -> Result<(Files, ValidatedTool), Install
             expected: entry.id.clone(),
             found: def.id.0.clone(),
         });
-    }
-    let api = def.luau.as_ref().map(|l| l.api);
-    if api != entry.requires.luau {
-        let say = |v: Option<u32>| v.map_or("none".to_string(), |v| v.to_string());
-        return Err(InstallError::Malformed(format!(
-            "its Luau API ({}) isn't the index's ({})",
-            say(api),
-            say(entry.requires.luau)
-        )));
     }
     Ok((files, tool))
 }
@@ -152,7 +141,7 @@ fn safe_path(name: &str) -> bool {
 
 fn load(files: &Files) -> Result<ValidatedTool, InstallError> {
     let mut def = ToolDef::from_files(&|n| files.get(n).cloned()).map_err(|e| match e {
-        PackageError::LuauApi(_) => InstallError::NeedsNewer,
+        PackageError::OtherFormat { age, .. } => InstallError::ForOtherApp(age),
         e => InstallError::Invalid(e.to_string()),
     })?;
     crate::attach_hooks(&mut def).map_err(InstallError::Invalid)?;
@@ -234,10 +223,8 @@ impl Store {
     }
 
     pub fn install(&self, namespace: &str, entry: &Entry, zip: &[u8], limits: DeviceLimits) -> Result<(), InstallError> {
-        match entry.unfit() {
-            None => {}
-            Some(Unfit::NeedsNewerApp) => return Err(InstallError::NeedsNewer),
-            Some(Unfit::MadeForOlderApp) => return Err(InstallError::MadeForOlder),
+        if let Some(age) = entry.unfit() {
+            return Err(InstallError::ForOtherApp(age));
         }
         let (files, tool) = verified(entry, zip)?;
         tool.fits(limits).map_err(|e| InstallError::Invalid(e.to_string()))?;
@@ -377,14 +364,13 @@ pub fn pack(files: &Files) -> (Vec<u8>, String) {
 mod tests {
     use super::*;
     use crate::sources::Requires;
-    use crate::sources::PACKAGE_VERSION;
+    use prism_core::package::PACKAGE_FORMAT;
 
     #[test]
     fn every_catalogue_package_installs_as_published() {
         for package in crate::catalogue::PACKAGES {
             let packed = package.packed().unwrap();
-            let mut e = entry(&packed.def.id.0, 1, &packed.zip, &packed.sha256);
-            e.requires.luau = packed.def.luau.as_ref().map(|l| l.api);
+            let e = entry(&packed.def.id.0, 1, &packed.zip, &packed.sha256);
             let files = verify(&e, &packed.zip).unwrap_or_else(|err| panic!("{}: {err}", package.dir));
             assert_eq!(files, package.files(), "{}: the zip holds exactly the catalogued files", package.dir);
             assert_eq!(pack(&files).1, packed.sha256, "{}: packing is reproducible", package.dir);
@@ -412,8 +398,7 @@ mod tests {
             sha256: sha.into(),
             bytes: zip.len() as u64,
             requires: Requires {
-                package: PACKAGE_VERSION,
-                luau: None,
+                package: PACKAGE_FORMAT,
                 app: None,
             },
             notes: None,
@@ -521,10 +506,8 @@ mod tests {
         assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(_))));
     }
 
-    fn grain_luau(api: u32, luau: &str) -> Files {
+    fn grain_luau(luau: &str) -> Files {
         let mut files = grain("Grain", 1);
-        let toml = files.get_mut("tool.toml").unwrap();
-        toml.extend_from_slice(format!("\n[luau]\napi = {api}\n").as_bytes());
         files.insert("tool.luau".into(), luau.as_bytes().to_vec());
         files
     }
@@ -533,9 +516,7 @@ mod tests {
 
     #[test]
     fn a_package_with_luau_hooks_installs_and_runs_them() {
-        let (zip, mut e) = packed(&grain_luau(1, STATUS), 1);
-        e.requires.luau = Some(1);
-        e.requires.package = PACKAGE_VERSION;
+        let (zip, e) = packed(&grain_luau(STATUS), 1);
         assert!(e.runs_here());
         let store = Store::new(temp("luau"));
         store.install("builtin", &e, &zip, DeviceLimits::MOBILE).unwrap();
@@ -548,23 +529,23 @@ mod tests {
     }
 
     #[test]
-    fn a_luau_package_is_checked_against_its_index_entry_and_this_app() {
-        let (zip, e) = packed(&grain_luau(1, STATUS), 1);
-        assert!(matches!(verify(&e, &zip), Err(InstallError::Malformed(m)) if m.contains("Luau API")));
-        let next = prism_core::package::LUAU_API.end() + 1;
-        let (zip, mut e) = packed(&grain_luau(next, STATUS), 1);
-        e.requires.luau = Some(next);
-        assert_eq!(verify(&e, &zip), Err(InstallError::NeedsNewer));
-        assert!(!e.runs_here());
-        let store = Store::new(temp("luau-next"));
-        assert_eq!(store.install("builtin", &e, &zip, DeviceLimits::MOBILE), Err(InstallError::NeedsNewer));
-        let (zip, mut e) = packed(&grain_luau(1, "return { status = 3 }"), 1);
-        e.requires.luau = Some(1);
-        assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("not a function")));
-        let mut files = grain("Grain", 1);
-        files.insert("tool.luau".into(), STATUS.as_bytes().to_vec());
+    fn a_package_of_another_format_is_refused_by_its_index_entry_and_by_its_tool_toml_alike() {
+        let (zip, e) = packed(&grain_luau(STATUS), 1);
+        assert_eq!(verify(&e, &zip).map(drop), Ok(()));
+        let mut newer = e.clone();
+        newer.requires.package = PACKAGE_FORMAT + 1;
+        assert!(!newer.runs_here());
+        let store = Store::new(temp("format-next"));
+        let needs_newer = Err(InstallError::ForOtherApp(PackageAge::NeedsNewerApp));
+        assert_eq!(store.install("builtin", &newer, &zip, DeviceLimits::MOBILE), needs_newer);
+        let mut files = grain_luau(STATUS);
+        let toml = String::from_utf8(files["tool.toml"].clone()).unwrap();
+        let older = toml.replace(&format!("package = {PACKAGE_FORMAT}\n"), "");
+        files.insert("tool.toml".into(), older.into_bytes());
         let (zip, e) = packed(&files, 1);
-        assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("[luau]")));
+        assert_eq!(verify(&e, &zip), Err(InstallError::ForOtherApp(PackageAge::MadeForOlderApp)), "the index says current, the package says older");
+        let (zip, e) = packed(&grain_luau("return { status = 3 }"), 1);
+        assert!(matches!(verify(&e, &zip), Err(InstallError::Invalid(m)) if m.contains("not a function")));
     }
 
     #[test]
@@ -597,9 +578,8 @@ mod tests {
     fn the_bake_key_needs_a_bake_hook() {
         use prism_core::tool::BakeMode;
         let grain = |bake: &str, luau: Option<&str>| {
-            let table = if luau.is_some() { "[luau]\napi = 1\n" } else { "" };
             let toml = format!(
-                "id = \"t.bake\"\nversion = 1\nname = \"T\"\nicon = \"i.svg\"\n{bake}\n{table}\n\
+                "package = 7\nid = \"t.bake\"\nversion = 1\nname = \"T\"\nicon = \"i.svg\"\n{bake}\n\n\
                  [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n\n\
                  [[params]]\nkey = \"m\"\nlabel = \"M\"\nkind = \"blob\"\n"
             );
@@ -731,7 +711,7 @@ mod tests {
         }
 
         let mut v2 = grain("Grain v2", 2);
-        let toml = String::from_utf8(v2["tool.toml"].clone()).unwrap() + "\n[luau]\napi = 1\n";
+        let toml = String::from_utf8(v2["tool.toml"].clone()).unwrap() + "\n";
         v2.insert("tool.toml".into(), toml.into_bytes());
         v2.insert("tool.luau".into(), b"return { migrate = { [1] = function(p) return {} end } }".to_vec());
         let mut def = ToolDef::from_files(&|n| v2.get(n).cloned()).unwrap();

@@ -500,6 +500,7 @@ mod blob_tests {
 
     fn baking_tool() -> ToolDef {
         let manifest = r#"
+package = 7
 id = "t"
 version = 1
 name = "Baked"

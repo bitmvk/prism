@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.geometry"
 version = 7
 name = "Geometry"
@@ -6,9 +7,6 @@ placement = "late"
 category = "geometry"
 
 identity = "at_defaults"
-
-[luau]
-api = 1
 
 [kind]
 type = "geometry"

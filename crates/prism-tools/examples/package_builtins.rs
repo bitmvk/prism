@@ -12,7 +12,7 @@ fn main() {
             "id": id,
             "name": packed.def.name,
             "category": packed.def.category,
-            "luau": packed.def.luau.as_ref().map(|l| l.api),
+            "requires": { "package": prism_core::package::PACKAGE_FORMAT },
             "sha256": packed.sha256,
             "bytes": packed.zip.len(),
         });

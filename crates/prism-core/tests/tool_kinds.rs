@@ -9,7 +9,7 @@ fn package(kind: &str, extra_params: &str, files: &[(&str, &str)]) -> ToolDef {
 
 fn try_package(output: &str, kind: &str, extra_params: &str, files: &[(&str, &str)]) -> Result<ToolDef, PackageError> {
     let toml = format!(
-        "id = \"user.kind\"\nversion = 1\nname = \"Kind\"\nicon = \"icon.svg\"\noutput = \"{output}\"\n\n\
+        "package = 7\nid = \"user.kind\"\nversion = 1\nname = \"Kind\"\nicon = \"icon.svg\"\noutput = \"{output}\"\n\n\
          [[params]]\nkey = \"strokes\"\nlabel = \"Strokes\"\nkind = \"strokes\"\n{extra_params}\n[kind]\n{kind}"
     );
     let mut all: Vec<(&str, &str)> = vec![("tool.toml", &toml), ("icon.svg", "<svg/>")];

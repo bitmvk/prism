@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.presence"
 version = 1
 name = "Presence"
@@ -7,9 +8,6 @@ category = "light"
 advisories = [{ after = "builtin.tone" }]
 
 identity = "at_defaults"
-
-[luau]
-api = 1
 
 [kind]
 type = "filter"

@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.color_grading"
 version = 3
 name = "Color Grading"
@@ -5,9 +6,6 @@ icon = "icon.svg"
 category = "color"
 
 identity = "at_defaults"
-
-[luau]
-api = 1
 
 [kind]
 type = "pixel"

@@ -276,6 +276,7 @@ fn user_demosaic_package() {
     std::fs::write(
         dir.join("tool.toml"),
         r#"
+package = 7
 id = "user.demosaic.superpixel"
 version = 1
 name = "Superpixel (half detail)"
@@ -532,6 +533,7 @@ fn a_raw_pass_reaching_along_y_only_tiles_like_the_whole_frame() {
         dir.join("tool.toml"),
         format!(
             r#"
+package = 7
 id = "user.demosaic.column_mean"
 version = 1
 name = "Column mean"

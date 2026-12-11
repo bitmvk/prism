@@ -86,12 +86,11 @@ fn hook_calls() {
 }
 
 const BAKE_TOML: &str = r#"
+package = 7
 id = "bench.bake"
 version = 1
 name = "Bench"
 icon = "i.svg"
-[luau]
-api = 1
 [kind]
 type = "pixel"
 wgsl = "s.wgsl"

@@ -1,3 +1,4 @@
+package = 7
 id = "example.spotlight"
 version = 2
 name = "Spotlight"
@@ -5,9 +6,6 @@ icon = "icon.svg"
 placement = "late"
 category = "effects"
 identity = "at_defaults"
-
-[luau]
-api = 1
 
 [kind]
 type = "pixel"

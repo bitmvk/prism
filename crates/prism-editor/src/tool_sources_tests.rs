@@ -33,8 +33,9 @@ fn web() -> HashMap<String, Vec<u8>> {
         let url = format!("https://x.test/{id}.zip");
         let json = format!(
             r#"{{"id":"{id}","rev":{rev},"name":"{name}","zip":"{url}","sha256":"{sha}","bytes":{},
-               "requires":{{"package":6,"luau":null}},"notes":"Finer grain.","released":"{RELEASED_AFTER_THIS_APP}"}}"#,
-            zip.len()
+               "requires":{{"package":{}}},"notes":"Finer grain.","released":"{RELEASED_AFTER_THIS_APP}"}}"#,
+            zip.len(),
+            prism_core::package::PACKAGE_FORMAT
         );
         web.insert(url, zip);
         json

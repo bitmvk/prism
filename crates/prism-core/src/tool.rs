@@ -1212,7 +1212,6 @@ pub struct ToolDef {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LuauScript {
-    pub api: u32,
     pub needs: Vec<HostCapability>,
     pub source: String,
 }

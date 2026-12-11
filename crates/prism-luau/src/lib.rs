@@ -209,7 +209,6 @@ fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm,
     lua.enable_jit(true);
     let globals = lua.globals();
     let prism = lua.create_table().map_err(err)?;
-    prism.raw_set("api", script.api).map_err(err)?;
     let f32_fn = lua.create_function(|_, x: f64| Ok(round_to_nearest_f32(x))).map_err(err)?;
     prism.raw_set("f32", f32_fn).map_err(err)?;
     values::register_writes(&lua, &prism, schema).map_err(err)?;

@@ -8,13 +8,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const MANIFEST: &str = r#"
+package = 7
 id = "test.reads_a_when_b"
 version = 1
 name = "Reads a when b"
 icon = "icon.svg"
 
-[luau]
-api = 1
 
 [[params]]
 key = "a"

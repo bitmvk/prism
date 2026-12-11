@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.gradient_map"
 version = 1
 name = "Gradient Map"

@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.mask.subject"
 version = 1
 name = "Subject"
@@ -8,7 +9,6 @@ category = "masking"
 bake = "manual"
 
 [luau]
-api = 1
 needs = ["ml"]
 
 [kind]

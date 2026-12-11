@@ -112,7 +112,7 @@ fn unattached(id: &str, luau: &str) -> Result<ToolDef, String> {
 
 fn unattached_with(id: &str, luau: &str, params: &str) -> Result<ToolDef, String> {
     let toml = format!(
-        "id = \"{id}\"\nversion = 2\nname = \"Test\"\nicon = \"i.svg\"\n\n[luau]\napi = 1\n\n\
+        "package = 7\nid = \"{id}\"\nversion = 2\nname = \"Test\"\nicon = \"i.svg\"\n\n\
          [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n{params}"
     );
     let luau = luau.to_string();
@@ -167,9 +167,9 @@ fn the_sandbox_has_only_the_safe_libraries() {
         function hooks.reach(p, ctx, pass)
           for _, name in absent do assert(_G[name] == nil, name .. " is reachable") end
           for _, name in present do assert(_G[name] ~= nil, name .. " is missing") end
-          assert(prism.api == 1 and prism.f32(0.1) ~= 0.1 and prism.f32(0.5) == 0.5)
+          assert(prism.api == nil and prism.f32(0.1) ~= 0.1 and prism.f32(0.5) == 0.5)
           assert(not pcall(function() math.floor = nil end), "libraries are read-only")
-          assert(not pcall(function() prism.api = 2 end), "prism is read-only")
+          assert(not pcall(function() prism.f32 = nil end), "prism is read-only")
           assert(not pcall(function() ctx.render_px_per_source_px = 2 end), "ctx is read-only")
           assert(not pcall(function() ctx.frame_pt.max = vector.one end), "ctx is read-only throughout")
           assert(pass == "p")

@@ -6,13 +6,12 @@ use prism_core::tool::ToolDef;
 use prism_core::{Engine, ParamValue};
 
 const MANIFEST: &str = r#"
+package = 7
 id = "test.halo_fails_above_half"
 version = 1
 name = "Halo fails above half"
 icon = "icon.svg"
 
-[luau]
-api = 1
 
 [[params]]
 key = "amount"

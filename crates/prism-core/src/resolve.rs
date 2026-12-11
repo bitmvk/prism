@@ -361,7 +361,7 @@ mod tests {
     }
 
     fn registry() -> Registry {
-        let manifest = "id = \"t\"\nversion = 1\nname = \"T\"\nicon = \"icon.svg\"\n\n[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"\n";
+        let manifest = "package = 7\nid = \"t\"\nversion = 1\nname = \"T\"\nicon = \"icon.svg\"\n\n[kind]\ntype = \"pixel\"\nwgsl = \"main.wgsl\"\n";
         let def = ToolDef::from_files(&|name| match name {
             "tool.toml" => Some(manifest.as_bytes().to_vec()),
             "icon.svg" => Some(b"<svg/>".to_vec()),

@@ -1,4 +1,4 @@
-use prism_core::package::LUAU_API;
+use prism_core::package::{PackageAge, age_of_package_format};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_SOURCE: &str = "bitmvk/prism";
@@ -6,18 +6,6 @@ pub const DEFAULT_SOURCE: &str = "bitmvk/prism";
 pub const BUILTIN_NAMESPACE: &str = "builtin";
 
 pub const INDEX_FORMAT: u32 = 1;
-
-pub const PACKAGE_VERSION: u32 = 6;
-
-pub const OLDEST_READABLE_PACKAGE_VERSION_WITH_DECLARED_UNITS: u32 = 6;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum Unfit {
-    #[error("Needs a newer Prism")]
-    NeedsNewerApp,
-    #[error("Made for an older Prism")]
-    MadeForOlderApp,
-}
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -173,8 +161,6 @@ pub struct Entry {
 pub struct Requires {
     pub package: u32,
     #[serde(default)]
-    pub luau: Option<u32>,
-    #[serde(default)]
     pub app: Option<String>,
 }
 
@@ -237,14 +223,10 @@ impl Entry {
         self.unfit().is_none()
     }
 
-    pub fn unfit(&self) -> Option<Unfit> {
-        if self.requires.package < OLDEST_READABLE_PACKAGE_VERSION_WITH_DECLARED_UNITS {
-            return Some(Unfit::MadeForOlderApp);
-        }
-        let fits = self.requires.package <= PACKAGE_VERSION
-            && self.requires.luau.is_none_or(|v| LUAU_API.contains(&v))
-            && (self.requires.app.as_deref()).is_none_or(|v| version_at_least(APP_VERSION, v));
-        (!fits).then_some(Unfit::NeedsNewerApp)
+    pub fn unfit(&self) -> Option<PackageAge> {
+        let app_fits = (self.requires.app.as_deref()).is_none_or(|v| version_at_least(APP_VERSION, v));
+        age_of_package_format(Some(self.requires.package.into()))
+            .or((!app_fits).then_some(PackageAge::NeedsNewerApp))
     }
 }
 
@@ -290,6 +272,7 @@ pub fn namespace_conflict(namespace: &str, is_default_source: bool, taken: &[&st
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prism_core::package::PACKAGE_FORMAT;
 
     fn addr(s: &str) -> Address {
         Address::parse(s).unwrap()
@@ -361,7 +344,7 @@ mod tests {
 
     #[test]
     fn an_index_keeps_entries_in_its_namespace() {
-        let req = r#"{"package":6,"luau":null,"app":"0.10.0"}"#;
+        let req = &format!(r#"{{"package":{PACKAGE_FORMAT},"luau":null,"app":"0.10.0"}}"#);
         let json = format!(
             r#"{{"format":1,"name":"Prism built-ins","namespace":"builtin","tools":[{},{},{},{}]}}"#,
             entry_json("builtin.grain", req),
@@ -388,15 +371,12 @@ mod tests {
             );
             Index::parse(json.as_bytes()).unwrap().tools[0].runs_here()
         };
-        assert!(parse(r#"{"package":6}"#));
-        assert!(!parse(r#"{"package":5}"#), "a package whose params may leave their units undeclared is too old");
-        assert!(!parse(r#"{"package":4}"#), "a package made for part one of the hook API is too old");
-        assert!(!parse(r#"{"package":3}"#), "a package from before hooks returned their writes");
-        assert!(!parse(r#"{"package":2}"#), "a package from before enum defaults were option keys");
-        assert!(!parse(&format!(r#"{{"package":{}}}"#, PACKAGE_VERSION + 1)));
-        assert!(parse(r#"{"package":6,"luau":1}"#));
-        assert!(!parse(&format!(r#"{{"package":6,"luau":{}}}"#, LUAU_API.end() + 1)));
-        assert!(!parse(r#"{"package":6,"app":"999.0.0"}"#));
+        assert!(parse(&format!(r#"{{"package":{PACKAGE_FORMAT}}}"#)));
+        assert!(!parse(&format!(r#"{{"package":{}}}"#, PACKAGE_FORMAT - 1)), "every older format is too old");
+        assert!(!parse(r#"{"package":2}"#));
+        assert!(!parse(&format!(r#"{{"package":{}}}"#, PACKAGE_FORMAT + 1)));
+        assert!(parse(&format!(r#"{{"package":{PACKAGE_FORMAT},"luau":1}}"#)), "an index from before the Luau API number left still reads");
+        assert!(!parse(&format!(r#"{{"package":{PACKAGE_FORMAT},"app":"999.0.0"}}"#)));
     }
 
     #[test]

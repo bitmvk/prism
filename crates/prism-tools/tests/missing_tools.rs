@@ -84,7 +84,6 @@ fn registry_with_grain_v2_that_refuses_strong_grain() -> prism_core::registry::R
     let mut grain = prism_tools::builtin_variant("builtin.grain");
     grain.version = 2;
     grain.luau = Some(prism_core::tool::LuauScript {
-        api: 1,
         needs: Vec::new(),
         source: "return { migrate = { [1] = function(p)\n\
                    if p.amount > 50 then error('too strong for v2') end\n\

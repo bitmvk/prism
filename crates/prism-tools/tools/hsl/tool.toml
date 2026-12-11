@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.hsl"
 version = 1
 name = "HSL"

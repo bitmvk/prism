@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.tone_curve"
 version = 2
 name = "Tone Curve"
@@ -5,9 +6,6 @@ icon = "icon.svg"
 category = "light"
 
 identity = "at_defaults"
-
-[luau]
-api = 1
 
 [kind]
 type = "pixel"

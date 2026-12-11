@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.white_balance"
 version = 2
 name = "White Balance"
@@ -9,9 +10,6 @@ advisories = [{ before = "builtin.tone" }]
 identity = "at_defaults"
 
 pick = "temperature"
-
-[luau]
-api = 1
 
 [kind]
 type = "pixel"

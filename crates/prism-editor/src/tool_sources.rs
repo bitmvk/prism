@@ -2,7 +2,8 @@ use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind};
 use prism_core::{DeviceLimits, Engine, Registry};
 use prism_tools::installed::{self, Package, Store};
-use prism_tools::sources::{Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, Unfit, released_after_this_app};
+use prism_core::package::PackageAge;
+use prism_tools::sources::{Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, released_after_this_app};
 use rune::{Latest, TextEdit, Waker};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -241,7 +242,7 @@ pub(crate) enum Have {
 pub(crate) struct Status {
     pub(crate) package: Option<Package>,
     pub(crate) have: Have,
-    pub(crate) unfit: Option<Unfit>,
+    pub(crate) unfit: Option<PackageAge>,
     pub(crate) update: bool,
     pub(crate) can_revert: bool,
 }

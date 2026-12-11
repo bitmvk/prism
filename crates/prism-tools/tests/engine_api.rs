@@ -728,6 +728,7 @@ fn filter_tools_read_frame_probe_data() {
     std::fs::write(
         dir.join("tool.toml"),
         r#"
+package = 7
 id = "user.probe_data"
 version = 1
 name = "Probe data"
@@ -800,6 +801,7 @@ fn user_tool_package_from_a_folder() {
     std::fs::write(
         dir.join("tool.toml"),
         r#"
+package = 7
 id = "user.invert"
 version = 1
 name = "Invert"
@@ -1097,6 +1099,7 @@ fn dither_varies_codes_but_keeps_the_mean() {
 
 fn conditional_fallback_tool() -> ToolDef {
     let manifest = r#"
+package = 7
 id = "test.conditional"
 version = 1
 name = "Conditional"
@@ -1308,7 +1311,6 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     v2.id = ToolId::new("ann.white_balance");
     v2.version = 2;
     v2.luau = Some(prism_core::tool::LuauScript {
-        api: 1,
         needs: Vec::new(),
         source: "return { migrate = { [1] = function(p)\n\
                    return { temperature = p.temperature / 2 }\n\
@@ -1363,6 +1365,7 @@ fn a_reload_keeps_the_compiled_pipelines_of_unchanged_tools() {
 #[test]
 fn a_swapped_registry_drops_the_pipelines_of_tools_no_live_registry_holds() {
     let manifest = r#"
+package = 7
 id = "test.halves"
 version = 1
 name = "Halves"
@@ -1402,6 +1405,7 @@ writes = { name = "out", format = "rgba16f" }
 #[test]
 fn a_raw_pass_outside_the_catalogue_that_claims_every_texel_gets_a_zeroed_output() {
     let manifest = r#"
+package = 7
 id = "test.writes_left_half"
 version = 1
 name = "Writes the left half"

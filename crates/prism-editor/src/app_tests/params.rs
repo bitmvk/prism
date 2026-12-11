@@ -123,7 +123,6 @@ fn choices_land_together_or_not_at_all() {
     };
     let mut def = test_tool("t.pair", vec![float("a"), float("b")]);
     def.luau = Some(prism_core::tool::LuauScript {
-        api: 1,
         needs: Vec::new(),
         source: "return { on_change = function(p, ctx, path)\n\
                    if path == 'b' then error('b is refused') end\n\

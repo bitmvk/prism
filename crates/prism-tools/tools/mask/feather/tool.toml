@@ -1,3 +1,4 @@
+package = 7
 id = "builtin.mask.feather"
 version = 1
 name = "Feather Mask"
@@ -5,9 +6,6 @@ icon = "icon.svg"
 input = "mask"
 output = "mask"
 category = "masking"
-
-[luau]
-api = 1
 
 [kind]
 type = "filter"

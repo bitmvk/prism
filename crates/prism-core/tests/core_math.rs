@@ -339,6 +339,7 @@ fn the_identity_manifest_field() {
     use prism_core::{DeviceLimits, RegisterError, Registry};
 
     let pixel = r#"
+package = 7
 id = "user.identity"
 version = 1
 name = "Identity"
@@ -417,6 +418,7 @@ fn a_shader_naming_a_blob_texture_directly_is_refused_with_the_accessors_to_use(
     use prism_core::{DeviceLimits, RegisterError, Registry};
 
     let toml = r#"
+package = 7
 id = "user.blob_reader"
 version = 1
 name = "Blob reader"
@@ -451,6 +453,7 @@ fn category_and_gesture_manifest_fields() {
     use prism_core::tool::{Category, ToolDef};
 
     let manifest = r#"
+package = 7
 id = "user.cat"
 version = 1
 name = "Cat"

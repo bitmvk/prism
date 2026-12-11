@@ -8,7 +8,9 @@ use crate::tool::{
 use serde::Deserialize;
 use std::path::Path;
 
-pub const LUAU_API: std::ops::RangeInclusive<u32> = 1..=1;
+pub const PACKAGE_FORMAT: u32 = 7;
+
+const PACKAGE_FORMAT_KEY: &str = "package";
 
 pub const LUAU_FILE: &str = "tool.luau";
 
@@ -18,26 +20,37 @@ pub enum PackageError {
     MissingFile(String),
     #[error("tool.toml: {0}")]
     Manifest(#[from] toml::de::Error),
-    #[error("`[luau] api = {0}`: this app runs Luau API {start}..={end}", start = LUAU_API.start(), end = LUAU_API.end())]
-    LuauApi(u32),
     #[error("{0}")]
     Invalid(String),
-    #[error("tool.toml: `{key}` belongs to tool packages made for an older app (package version {OLDER_PACKAGE_VERSION}); this app reads newer ones")]
-    MadeForOlderApp { key: &'static str },
+    #[error("tool.toml: {age}: the package's format is {}, this app reads format {PACKAGE_FORMAT}", say_format(.found))]
+    OtherFormat { found: Option<i64>, age: PackageAge },
 }
 
-const OLDER_PACKAGE_VERSION: u32 = 4;
-const TOP_LEVEL_KEYS_OF_OLDER_PACKAGES: [&str; 4] = ["halo", "bake_params", "probe_params", "identity_at_default"];
-const KIND_KEYS_OF_OLDER_PACKAGES: [&str; 1] = ["pixel_when_default"];
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PackageAge {
+    #[error("Made for an older Prism")]
+    MadeForOlderApp,
+    #[error("Needs a newer Prism")]
+    NeedsNewerApp,
+}
 
-fn refuse_keys_of_older_packages(manifest: &str) -> Result<(), PackageError> {
+pub fn age_of_package_format(format: Option<i64>) -> Option<PackageAge> {
+    match format {
+        Some(f) if f == PACKAGE_FORMAT as i64 => None,
+        Some(f) if f > PACKAGE_FORMAT as i64 => Some(PackageAge::NeedsNewerApp),
+        _ => Some(PackageAge::MadeForOlderApp),
+    }
+}
+
+fn say_format(found: &Option<i64>) -> String {
+    found.map_or_else(|| format!("unstated (no `{PACKAGE_FORMAT_KEY}` key)"), |f| f.to_string())
+}
+
+fn refuse_other_package_formats(manifest: &str) -> Result<(), PackageError> {
     let table: toml::Table = toml::from_str(manifest)?;
-    let kind = table.get("kind").and_then(toml::Value::as_table);
-    let older = (TOP_LEVEL_KEYS_OF_OLDER_PACKAGES.iter())
-        .find(|k| table.contains_key(**k))
-        .or_else(|| KIND_KEYS_OF_OLDER_PACKAGES.iter().find(|k| kind.is_some_and(|t| t.contains_key(**k))));
-    match older {
-        Some(key) => Err(PackageError::MadeForOlderApp { key }),
+    let found = table.get(PACKAGE_FORMAT_KEY).and_then(toml::Value::as_integer);
+    match age_of_package_format(found) {
+        Some(age) => Err(PackageError::OtherFormat { found, age }),
         None => Ok(()),
     }
 }
@@ -45,6 +58,8 @@ fn refuse_keys_of_older_packages(manifest: &str) -> Result<(), PackageError> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
+    #[serde(rename = "package")]
+    _package: u32,
     id: String,
     version: u32,
     name: String,
@@ -70,7 +85,7 @@ struct Manifest {
     #[serde(default)]
     loop_budget: Option<u32>,
     #[serde(default)]
-    luau: Option<LuauManifest>,
+    luau: LuauManifest,
     #[serde(default)]
     bake: Option<BakeMode>,
     #[serde(default)]
@@ -80,10 +95,9 @@ struct Manifest {
     kind: KindManifest,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LuauManifest {
-    api: u32,
     #[serde(default)]
     needs: Vec<crate::tool::HostCapability>,
 }
@@ -510,7 +524,7 @@ impl ToolDef {
                 .map_err(|_| PackageError::Invalid(format!("`{name}` is not UTF-8")))
         };
         let manifest = text("tool.toml")?;
-        refuse_keys_of_older_packages(&manifest)?;
+        refuse_other_package_formats(&manifest)?;
         let mut m: Manifest = toml::from_str(&manifest)?;
         let constants = std::mem::take(&mut m.constants).checked()?;
         let wgsl_constants = constants.wgsl_declarations();
@@ -601,22 +615,14 @@ impl ToolDef {
                 )));
             }
         };
-        let luau = match (m.luau, read(LUAU_FILE)) {
-            (None, None) => None,
-            (Some(_), None) => return Err(PackageError::MissingFile(LUAU_FILE.into())),
-            (None, Some(_)) => {
-                return Err(PackageError::Invalid(format!(
-                    "`{LUAU_FILE}` needs `[luau] api = {}` in tool.toml",
-                    LUAU_API.end()
-                )));
-            }
-            (Some(LuauManifest { api, .. }), Some(_)) if !LUAU_API.contains(&api) => {
-                return Err(PackageError::LuauApi(api));
-            }
-            (Some(LuauManifest { api, needs }), Some(_)) => {
+        let LuauManifest { needs } = m.luau;
+        let luau = match read(LUAU_FILE) {
+            None if needs.is_empty() => None,
+            None => return Err(PackageError::MissingFile(LUAU_FILE.into())),
+            Some(_) => {
                 let script = text(LUAU_FILE)?;
                 constants.not_declared_again_in_luau(&script)?;
-                Some(LuauScript { api, needs, source: format!("{}{}", constants.luau_declarations_on_one_line(), script) })
+                Some(LuauScript { needs, source: format!("{}{}", constants.luau_declarations_on_one_line(), script) })
             }
         };
         if let Some(path) = &m.pick {
@@ -675,6 +681,7 @@ mod tests {
     use super::*;
 
     const MANIFEST: &str = r#"
+package = 7
 id = "test.includes"
 version = 1
 name = "Includes"
@@ -755,6 +762,26 @@ writes = { name = "out", format = "rgba32f" }
     }
 
     #[test]
+    fn a_package_of_any_other_format_is_refused_saying_which_app_it_was_made_for() {
+        let with = |line: &str| {
+            let manifest = MANIFEST.replace(&format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n"), line);
+            build(&[("tool.toml", manifest.as_str()), ("icon.svg", "<svg/>"), ("main.wgsl", "fn main() {}\n")])
+        };
+        assert!(with(&format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n")).is_ok());
+        let age = |line: &str| match with(line) {
+            Err(e @ PackageError::OtherFormat { age, .. }) => (age, e.to_string()),
+            other => panic!("{line:?} was not refused for its format: {other:?}"),
+        };
+        let (older, said) = age("halo = 2\n");
+        assert_eq!(older, PackageAge::MadeForOlderApp, "a package from before formats were stated, with a key long gone");
+        assert!(said.contains("Made for an older Prism") && said.contains("no `package` key"), "{said}");
+        assert_eq!(age(&format!("{PACKAGE_FORMAT_KEY} = {}\n", PACKAGE_FORMAT - 1)).0, PackageAge::MadeForOlderApp);
+        let (newer, said) = age(&format!("{PACKAGE_FORMAT_KEY} = {}\n", PACKAGE_FORMAT + 1));
+        assert_eq!(newer, PackageAge::NeedsNewerApp);
+        assert!(said.contains("Needs a newer Prism"), "{said}");
+    }
+
+    #[test]
     fn the_luau_table_goes_with_tool_luau() {
         let with = |table: &str, script: bool| {
             let manifest = MANIFEST.replace("[kind]", &format!("{table}\n[kind]"));
@@ -768,14 +795,15 @@ writes = { name = "out", format = "rgba32f" }
             }
             build(&files)
         };
-        let def = with("[luau]\napi = 1\n", true).unwrap();
-        assert_eq!(def.luau, Some(LuauScript { api: 1, needs: Vec::new(), source: "return {}".into() }));
+        let def = with("", true).unwrap();
+        assert_eq!(def.luau, Some(LuauScript { needs: Vec::new(), source: "return {}".into() }));
         assert!(with("", false).unwrap().luau.is_none());
-        assert!(matches!(with("[luau]\napi = 1\n", false), Err(PackageError::MissingFile(_))));
-        assert!(matches!(with("", true), Err(PackageError::Invalid(m)) if m.contains("[luau]")));
-        let next = LUAU_API.end() + 1;
-        assert!(matches!(with(&format!("[luau]\napi = {next}\n"), true), Err(PackageError::LuauApi(n)) if n == next));
-        assert!(with("[luau]\napi = 1\nentry = \"x\"\n", true).is_err(), "unknown keys");
+        let needs_ml = "[luau]\nneeds = [\"ml\"]\n";
+        assert_eq!(with(needs_ml, true).unwrap().luau.unwrap().needs, [crate::tool::HostCapability::Ml]);
+        assert!(matches!(with(needs_ml, false), Err(PackageError::MissingFile(_))), "needs without a script");
+        let api = ["[luau]", "api = 1"].join("\n");
+        assert!(with(&api, true).is_err(), "the Luau API number is gone with the package format");
+        assert!(with("[luau]\nentry = \"x\"\n", true).is_err(), "unknown keys");
     }
 
     #[test]
@@ -823,6 +851,7 @@ writes = { name = "out", format = "rgba32f" }
     }
 
     const CROPPING_MANIFEST: &str = r#"
+package = 7
 id = "test.cropping"
 version = 1
 name = "Cropping"
@@ -1143,6 +1172,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
     #[test]
     fn param_hidden_parses_and_defaults_false() {
         let toml = r#"
+package = 7
 id = "test.hidden"
 version = 1
 name = "Hidden"
