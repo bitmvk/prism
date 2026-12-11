@@ -5,117 +5,47 @@ use common::*;
 use prism_core::edit::StackEntry;
 use prism_core::engine::RenderStats;
 use prism_core::geom::Mat3;
-use prism_core::params::{BlobRef, Curve, ParamValue, WheelVal};
+use prism_core::params::{BlobRef, Curve, ParamKind, ParamValue, WheelVal};
 use prism_core::{Combine, Engine, Params, RenderRequest, ToolId};
 
-type FlaggedTool = (&'static str, &'static str, fn() -> ParamValue);
+const SHARE_OF_THE_RANGE_A_CHANGE_MOVES: f32 = 0.3;
 
-const FLAGGED: &[FlaggedTool] = &[
-    ("builtin.channel_mixer", "matrix", || {
-        ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0]))
-    }),
-    ("builtin.color_grading", "shadows", || {
-        ParamValue::Wheel(WheelVal {
-            hue: 30.0,
-            sat: 0.5,
-            lum: 0.0,
-        })
-    }),
-    ("builtin.geometry", "geometry", geometry_rotate),
-    ("builtin.grain", "amount", || ParamValue::Float(30.0)),
-    ("builtin.hsl", "bands", hsl_band),
-    ("builtin.lut", "lut", || {
-        ParamValue::Blob(Some(BlobRef("missing".into())))
-    }),
-    ("builtin.presence", "presence", presence_clarity),
-    ("builtin.sharpen", "amount", || ParamValue::Float(80.0)),
-    ("builtin.tone", "tone", tone_exposure),
-    ("builtin.tone_curve", "master", || {
-        ParamValue::Curve(Curve {
-            points: vec![
-                prism_core::Pt::new(0.0, 0.0),
-                prism_core::Pt::new(0.5, 0.7),
-                prism_core::Pt::new(1.0, 1.0),
-            ],
-        })
-    }),
-    ("builtin.vignette", "amount", || ParamValue::Float(-30.0)),
-    ("builtin.white_balance", "temperature", || {
-        ParamValue::Float(5200.0)
-    }),
-];
-
-fn presence_clarity() -> ParamValue {
-    ParamValue::Struct(
-        [
-            ("texture", 0.0f32),
-            ("clarity", 30.0),
-            ("dehaze", 0.0),
-            ("vibrance", 0.0),
-            ("saturation", 0.0),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
-        .collect(),
-    )
-}
-
-fn tone_exposure() -> ParamValue {
-    ParamValue::Struct(
-        [
-            ("exposure", 1.0f32),
-            ("contrast", 0.0),
-            ("highlights", 0.0),
-            ("shadows", 0.0),
-            ("whites", 0.0),
-            ("blacks", 0.0),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
-        .collect(),
-    )
-}
-
-fn geometry_rotate() -> ParamValue {
-    ParamValue::Struct(
-        [
-            ("distortion", 0.0f32),
-            ("vertical", 0.0),
-            ("horizontal", 0.0),
-            ("rotate", 5.0),
-            ("aspect", 0.0),
-            ("scale", 100.0),
-            ("offset_x", 0.0),
-            ("offset_y", 0.0),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
-        .chain([
-            ("constrain".to_string(), ParamValue::Bool(false)),
-            ("scale_manual".to_string(), ParamValue::Bool(false)),
-            ("guides".to_string(), ParamValue::List(Vec::new())),
-            ("guide_vertical".to_string(), ParamValue::Float(0.0)),
-            ("guide_horizontal".to_string(), ParamValue::Float(0.0)),
-            ("guide_rotate".to_string(), ParamValue::Float(0.0)),
-        ])
-        .collect(),
-    )
-}
-
-fn hsl_band() -> ParamValue {
-    let band = |sat: f32| {
-        ParamValue::Struct(
-            [("hue", 0.0f32), ("sat", sat), ("lum", 0.0)]
-                .into_iter()
-                .map(|(k, v)| (k.to_string(), ParamValue::Float(v)))
-                .collect(),
-        )
+fn changed(kind: &ParamKind) -> Option<ParamValue> {
+    let toward_the_far_end = |default: f32, min: f32, max: f32| match max - default >= default - min {
+        true => default + (max - default) * SHARE_OF_THE_RANGE_A_CHANGE_MOVES,
+        false => default - (default - min) * SHARE_OF_THE_RANGE_A_CHANGE_MOVES,
     };
-    ParamValue::List(
-        (0..8)
-            .map(|i| band(if i == 0 { 40.0 } else { 0.0 }))
-            .collect(),
-    )
+    Some(match kind {
+        ParamKind::Float { default, min, max, .. } => ParamValue::Float(toward_the_far_end(*default, *min, *max)),
+        ParamKind::Int { default, min, max } => ParamValue::Int(if default < max { default + 1 } else { (default - 1).max(*min) }),
+        ParamKind::Bool { default } => ParamValue::Bool(!default),
+        ParamKind::Enum { default, options, .. } => ParamValue::Enum(options.iter().find(|o| o.key != *default)?.key.clone()),
+        ParamKind::Wheel { .. } => ParamValue::Wheel(WheelVal { hue: 30.0, sat: 0.5, lum: 0.0 }),
+        ParamKind::Curve { .. } => ParamValue::Curve(Curve {
+            points: vec![prism_core::Pt::new(0.0, 0.0), prism_core::Pt::new(0.5, 0.7), prism_core::Pt::new(1.0, 1.0)],
+        }),
+        ParamKind::Matrix3 { .. } => ParamValue::Matrix3(Mat3::diag([1.2, 1.0, 1.0])),
+        ParamKind::Blob | ParamKind::Lut3d => ParamValue::Blob(Some(BlobRef("missing".into()))),
+        ParamKind::Struct { fields } => ParamValue::Struct(
+            (fields.iter())
+                .map(|f| (f.key.clone(), changed(&f.kind).unwrap_or_else(|| f.kind.default_value())))
+                .collect(),
+        ),
+        ParamKind::List { item, default_len } if *default_len > 0 => {
+            ParamValue::List((0..*default_len).map(|_| changed(item).unwrap_or_else(|| item.default_value())).collect())
+        }
+        _ => return None,
+    })
+}
+
+fn changed_params(def: &prism_core::tool::ToolDef) -> prism_core::Params {
+    let mut p = def.default_params();
+    for spec in def.params.iter() {
+        if let Some(v) = changed(&spec.kind) {
+            p.set(&spec.key, v);
+        }
+    }
+    p
 }
 
 fn stats(
@@ -139,12 +69,6 @@ fn tools_that_declare_identity_at_defaults() -> Vec<String> {
 }
 
 #[test]
-fn every_tool_declaring_identity_at_defaults_has_a_changed_value_to_run_with() {
-    let flagged: Vec<String> = FLAGGED.iter().map(|(t, _, _)| t.to_string()).collect();
-    assert_eq!(tools_that_declare_identity_at_defaults(), flagged);
-}
-
-#[test]
 fn every_tool_declaring_identity_at_defaults_leaves_the_pixels_at_its_defaults() {
     let eng = engine();
     let running_every_tool = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE)
@@ -163,7 +87,9 @@ fn every_tool_declaring_identity_at_defaults_leaves_the_pixels_at_its_defaults()
 #[test]
 fn untouched_tool_does_not_run() {
     let eng = engine();
-    for (tool, key, off) in FLAGGED {
+    let reg = registry();
+    for tool in &tools_that_declare_identity_at_defaults() {
+        let changed = changed_params(reg.tool(&ToolId::new(tool)).unwrap());
         let empty = stats(&eng, &format!("cost-empty-{tool}"), |_, _| {});
         let untouched = stats(&eng, &format!("cost-default-{tool}"), |eng, rec| {
             push(eng, rec, tool, |_| {});
@@ -179,11 +105,11 @@ fn untouched_tool_does_not_run() {
         );
 
         let touched = stats(&eng, &format!("cost-changed-{tool}"), |eng, rec| {
-            push(eng, rec, tool, |p| p.set(key, off()));
+            push(eng, rec, tool, |p| *p = changed.clone());
         });
         assert!(
             touched.dispatches > untouched.dispatches,
-            "{tool} with `{key}` changed must run ({touched:?} vs {untouched:?})"
+            "{tool} with every param changed must run ({touched:?} vs {untouched:?})"
         );
     }
 }
@@ -490,7 +416,7 @@ fn probes_see_a_skipped_tool_as_a_noop() {
 #[test]
 fn a_record_saved_before_a_param_or_struct_field_existed_is_still_identity() {
     let reg = registry();
-    for (tool, _, _) in FLAGGED {
+    for tool in &tools_that_declare_identity_at_defaults() {
         let def = reg.tool(&ToolId::new(tool)).unwrap();
         for spec in def.params.iter() {
             let mut without_param = def.default_params();
