@@ -234,7 +234,6 @@ pub(crate) enum Store {
     BlobTextures,
     Proxies,
     AnalysisBases,
-    BinnedSources,
     Atlases,
     Luts,
     DataBuffers,
@@ -244,7 +243,7 @@ pub(crate) enum Store {
 const MIB: u64 = 1 << 20;
 
 impl Store {
-    pub(crate) const ALL: [Store; 17] = [
+    pub(crate) const ALL: [Store; 16] = [
         Store::Frames,
         Store::Uploads,
         Store::MaskLayers,
@@ -257,7 +256,6 @@ impl Store {
         Store::BlobTextures,
         Store::Proxies,
         Store::AnalysisBases,
-        Store::BinnedSources,
         Store::Atlases,
         Store::Luts,
         Store::DataBuffers,
@@ -278,7 +276,6 @@ impl Store {
             Store::BlobTextures => LARGEST_BLOB_TEXTURE,
             Store::Proxies => 64 * MIB,
             Store::AnalysisBases => 64 * MIB,
-            Store::BinnedSources => 96 * MIB,
             Store::Atlases => 4 * MIB,
             Store::Luts => 6 * MIB,
             Store::DataBuffers => 4 * MIB,
@@ -300,7 +297,6 @@ impl Store {
             Store::BlobTextures => LARGEST_BLOB_TEXTURE,
             Store::Proxies => 256 * MIB,
             Store::AnalysisBases => 128 * MIB,
-            Store::BinnedSources => 192 * MIB,
             Store::Atlases => 8 * MIB,
             Store::Luts => 12 * MIB,
             Store::DataBuffers => 8 * MIB,
@@ -314,16 +310,17 @@ impl Store {
         } else {
             ShareTable::Phone
         };
-        let scaled = |s: Store| (table.share(s) as u128 * total as u128 / table.total() as u128) as u64;
+        let scaled = |share: u64| (share as u128 * total as u128 / table.total() as u128) as u64;
         match self {
             Store::Frames => {
-                let rest: u64 = Store::ALL.iter().filter(|&&s| s != Store::Frames).map(|&s| scaled(s)).sum();
-                total.saturating_sub(rest)
+                let rest: u64 = Store::ALL.iter().filter(|&&s| s != Store::Frames).map(|&s| scaled(table.share(s))).sum();
+                total.saturating_sub(rest + scaled(table.binned_sources_reserve()))
             }
-            other => scaled(other),
+            other => scaled(table.share(other)),
         }
     }
 }
+
 
 const BAKED_MASK_BYTES_PER_PX: u64 = 1;
 const LARGEST_SOURCE_PX: u64 = crate::io::SourceImage::DEFAULT_MAX_MEGAPIXELS as u64 * crate::io::PX_PER_MEGAPIXEL;
@@ -343,8 +340,15 @@ impl ShareTable {
         }
     }
 
+    const fn binned_sources_reserve(self) -> u64 {
+        match self {
+            ShareTable::Phone => 96 * MIB,
+            ShareTable::Desktop => 192 * MIB,
+        }
+    }
+
     const fn total(self) -> u64 {
-        let mut total = 0;
+        let mut total = self.binned_sources_reserve();
         let mut i = 0;
         while i < Store::ALL.len() {
             total += self.share(Store::ALL[i]);
@@ -490,7 +494,6 @@ pub(crate) struct Caches {
     blob_textures: Leaf<Lru<BlobContent, Img>>,
     proxies: Leaf<Lru<ProxySlot, ProxyEntry>>,
     analysis_bases: Leaf<Lru<Arc<str>, AnalysisBase>>,
-    binned_sources: Leaf<Lru<Arc<str>, SourceImage>>,
     atlases: Leaf<Lru<Key<AtlasKey>, Img>>,
     luts: Leaf<Lru<Key<LutKey>, LutVolume>>,
     data_buffers: Leaf<Lru<Key<DataKey>, wgpu::Buffer>>,
@@ -517,7 +520,6 @@ impl Caches {
             blob_textures: lru(Store::BlobTextures, total),
             proxies: lru(Store::Proxies, total),
             analysis_bases: lru(Store::AnalysisBases, total),
-            binned_sources: lru(Store::BinnedSources, total),
             atlases: lru(Store::Atlases, total),
             luts: lru(Store::Luts, total),
             data_buffers: lru(Store::DataBuffers, total),
@@ -540,7 +542,6 @@ impl Caches {
             Store::BlobTextures => &self.blob_textures,
             Store::Proxies => &self.proxies,
             Store::AnalysisBases => &self.analysis_bases,
-            Store::BinnedSources => &self.binned_sources,
             Store::Atlases => &self.atlases,
             Store::Luts => &self.luts,
             Store::DataBuffers => &self.data_buffers,
@@ -679,16 +680,6 @@ impl Caches {
         self.analysis_bases.lock().put(source, base, bytes);
     }
 
-    pub(crate) fn binned_source(&self, id: &str) -> Option<Arc<SourceImage>> {
-        self.binned_sources.lock().get(&Arc::from(id))
-    }
-
-    pub(crate) fn keep_binned_source(&self, binned: Arc<SourceImage>) {
-        let bytes = binned.pixel_bytes();
-        let id = Arc::from(binned.id.0.as_str());
-        self.binned_sources.lock().put(id, binned, bytes);
-    }
-
     #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn upload_stats(&self) -> (usize, u64) {
         let uploads = self.uploads.lock();
@@ -728,6 +719,15 @@ mod tests {
         side * side * texel
     }
 
+    fn binned_sources_reserve_of(total: u64) -> u64 {
+        let table = if total >= DESKTOP_CACHE_TOTAL {
+            ShareTable::Desktop
+        } else {
+            ShareTable::Phone
+        };
+        (table.binned_sources_reserve() as u128 * total as u128 / table.total() as u128) as u64
+    }
+
     fn binned_bytes_of(source: crate::geom::Size) -> u64 {
         const RGB_HAS_NO_CFA_PERIOD: u32 = 1;
         let bin = crate::raw::quick_bin_factor(source, RGB_HAS_NO_CFA_PERIOD).unwrap_or(1) as u64;
@@ -754,7 +754,13 @@ mod tests {
             }
             Store::Scratch => square(PHONE_MAX_TILE_SIDE, RGBA32F_BYTES),
             Store::AnalysisBases => ANALYSIS_BASES_KEPT_TOGETHER * square(ANALYSIS_LONG_EDGE, RGBA16F_BYTES),
-            Store::BinnedSources => binned_bytes_of(PHONE_LARGEST_SOURCE),
+        }
+    }
+
+    #[test]
+    fn the_binned_sources_reserve_holds_the_largest_phone_source_binned() {
+        for total in [PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL] {
+            assert!(binned_sources_reserve_of(total) >= binned_bytes_of(PHONE_LARGEST_SOURCE), "at {} MiB", total / MIB);
         }
     }
 
@@ -769,7 +775,7 @@ mod tests {
     fn the_shares_sum_to_the_total() {
         for total in [0, 1 << 10, 64 * MIB, PHONE_CACHE_TOTAL, DESKTOP_CACHE_TOTAL, 3 * PHONE_CACHE_TOTAL + 7] {
             let sum: u64 = Store::ALL.iter().map(|s| s.share_of(total)).sum();
-            assert_eq!(sum, total, "shares of {total}");
+            assert_eq!(sum + binned_sources_reserve_of(total), total, "shares of {total}");
         }
     }
 

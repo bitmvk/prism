@@ -22,12 +22,21 @@ impl std::fmt::Debug for Source {
 
 pub(crate) struct Opened {
     image: Arc<SourceImage>,
+    binned: std::sync::OnceLock<Option<Arc<SourceImage>>>,
     table: Arc<SourceTable>,
 }
 
 impl Opened {
     pub(crate) fn image(&self) -> &Arc<SourceImage> {
         &self.image
+    }
+
+    pub(crate) fn binned(&self, bin: impl FnOnce(&SourceImage) -> Option<SourceImage>) -> Option<Arc<SourceImage>> {
+        self.binned.get_or_init(|| bin(&self.image).map(Arc::new)).clone()
+    }
+
+    pub(crate) fn binned_if_built(&self) -> Option<Arc<SourceImage>> {
+        self.binned.get().cloned().flatten()
     }
 }
 
@@ -70,6 +79,7 @@ impl SourceTable {
         }
         let opened = Arc::new(Opened {
             image: Arc::new(image),
+            binned: std::sync::OnceLock::new(),
             table: self.clone(),
         });
         let replaced = open.insert(id.clone(), Arc::downgrade(&opened)).is_some();

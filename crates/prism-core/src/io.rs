@@ -393,12 +393,6 @@ impl SourceImage {
         }
     }
 
-    pub(crate) fn pixel_bytes(&self) -> u64 {
-        match &self.pixels {
-            SourcePixels::Rgb(px) => size_of_val(px.as_slice()) as u64,
-            SourcePixels::Mosaic(m) => size_of_val(m.data.as_slice()) as u64,
-        }
-    }
 
     pub(crate) fn cfa_period(&self) -> u32 {
         match &self.pixels {

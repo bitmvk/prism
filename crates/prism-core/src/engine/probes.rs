@@ -181,8 +181,9 @@ impl Engine {
         inst: InstanceId,
     ) -> Result<Option<Arc<ProbeValue>>> {
         let res = self.resolve(rec);
-        let full = self.source(rec)?;
-        let binned = self.caches.binned_source(&full.id.0);
+        let opened = self.opened(rec)?;
+        let full = opened.image().clone();
+        let binned = opened.binned_if_built();
         let ctx = RenderCtx::final_render(self);
         for src in [Some(full), binned].into_iter().flatten() {
             let layout = ctx.layout(&res, &src, ReadScale::SOURCE)?;

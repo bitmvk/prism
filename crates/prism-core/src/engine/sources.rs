@@ -142,20 +142,12 @@ impl Engine {
             .ok_or_else(|| EngineError::UnknownSource(rec.source.id.clone()))
     }
 
-    fn binned_source(&self, full: &SourceImage) -> Option<Arc<SourceImage>> {
-        let id = &full.id.0;
-        if let Some(binned) = self.caches.binned_source(id) {
-            return Some(binned);
-        }
-        let bin = crate::raw::quick_bin_factor(full.size, full.cfa_period())?;
-        self.source_bins.fetch_add(1, Ordering::Relaxed);
-        let built = Arc::new(crate::raw::bin_source_image(full, bin));
-        let still_present = (self.sources.get(id))
-            .is_some_and(|s| s.image().content_hash == full.content_hash && s.image().size == full.size);
-        if still_present {
-            self.caches.keep_binned_source(built.clone());
-        }
-        Some(built)
+    fn binned_source(&self, opened: &crate::source::Opened) -> Option<Arc<SourceImage>> {
+        opened.binned(|full| {
+            let bin = crate::raw::quick_bin_factor(full.size, full.cfa_period())?;
+            self.source_bins.fetch_add(1, Ordering::Relaxed);
+            Some(crate::raw::bin_source_image(full, bin))
+        })
     }
 
     pub(crate) fn resolve_render_source(
@@ -163,12 +155,13 @@ impl Engine {
         rec: &EditRecord,
         req: RenderRequest,
     ) -> Result<(Arc<SourceImage>, ReadView)> {
-        let opened = self.source(rec)?;
+        let opened = self.opened(rec)?;
+        let full = opened.image().clone();
         let read = match req.binned {
-            true => self.binned_source(&opened).unwrap_or_else(|| opened.clone()),
-            false => opened.clone(),
+            true => self.binned_source(&opened).unwrap_or_else(|| full.clone()),
+            false => full.clone(),
         };
-        let view = req.reading(opened.size, read.size);
+        let view = req.reading(full.size, read.size);
         Ok((read, view))
     }
 

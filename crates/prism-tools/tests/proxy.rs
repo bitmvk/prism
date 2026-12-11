@@ -769,3 +769,24 @@ fn two_renders_of_a_large_rgb_source_bin_it_once_at_the_phone_budget() {
     eng.render(&rec, &preview, Encoded).unwrap();
     assert_eq!(eng.debug_stats().source_bins, 1, "the binned source outlives the render that made it");
 }
+
+#[test]
+fn four_concurrent_first_renders_of_a_large_source_bin_it_once() {
+    const W: u32 = 3600;
+    const H: u32 = 2700;
+    const FIRST_RENDERS: usize = 4;
+    let eng = engine();
+    let pixels = (0..W * H).map(|i| [0.1 + 0.8 * (i % W) as f32 / W as f32, 0.4, 0.3, 1.0]).collect();
+    let rec = add_photo(&eng, rgba_texels_source("binned-by-four", Size::new(W, H), pixels));
+    let preview = Render::preview(RenderRequest::full(RenderScale::new(0.1)).binned(), prism_core::render::NEVER_STALE);
+    let start = std::sync::Barrier::new(FIRST_RENDERS);
+    std::thread::scope(|scope| {
+        for _ in 0..FIRST_RENDERS {
+            scope.spawn(|| {
+                start.wait();
+                eng.render(&rec, &preview, Encoded).unwrap();
+            });
+        }
+    });
+    assert_eq!(eng.debug_stats().source_bins, 1, "one build per source, however many renders ask at once");
+}
