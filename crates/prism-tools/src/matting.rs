@@ -1,7 +1,7 @@
 use prism_core::geom::Size;
 
 mod banded;
-pub use banded::{MaskRows, MaskValues, matte};
+pub use banded::{MaskRows, MaskValues, Upsampled, matte};
 
 pub const BG: u8 = 0;
 pub const UNKNOWN: u8 = 1;

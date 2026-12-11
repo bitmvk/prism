@@ -3,6 +3,7 @@ use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::host::{Ml, MlKind, MlQuality, MlRequest, MlSettings};
 pub use prism_core::host::MlMask;
+use crate::matting::{MaskValues, Upsampled};
 use prism_core::tool::CpuImage;
 use std::sync::Arc;
 
@@ -229,10 +230,11 @@ fn two_pass(
         };
         lo.min(hi).clamp(0.0, 1.0)
     };
+    let first_values = MaskValues { values: &first.values, size: first.size };
     let mut values = Vec::with_capacity(out.w as usize * out.h as usize);
     for j in 0..out.h {
         for i in 0..out.w {
-            let a = sample(&first, (i as f32 + 0.5) * fx, (j as f32 + 0.5) * fy);
+            let a = first_values.sample((i as f32 + 0.5) * fx, (j as f32 + 0.5) * fy);
             let inside = (x0..x0 + nx).contains(&i) && (y0..y0 + ny).contains(&j);
             if !inside {
                 values.push(a);
@@ -260,7 +262,7 @@ fn refine_edges(
     };
     let tile = model.tile;
     let size = input.size;
-    let upsampled = Upsampled { coarse: &coarse, size };
+    let upsampled = Upsampled { coarse: MaskValues { values: &coarse.values, size: coarse.size }, size };
     let values = crate::matting::matte(&upsampled, tile, |t| {
         let w = size.w as usize;
         let crop = CpuImage {
@@ -279,24 +281,6 @@ fn refine_edges(
         Ok(out.alpha)
     })?;
     Ok(MlMask { size, values })
-}
-
-struct Upsampled<'a> {
-    coarse: &'a MlMask,
-    size: Size,
-}
-
-impl crate::matting::MaskRows for Upsampled<'_> {
-    fn size(&self) -> Size {
-        self.size
-    }
-
-    fn span(&self, x: u32, y: u32, out: &mut [f32]) {
-        let (fx, fy) = (self.coarse.size.w as f32 / self.size.w as f32, self.coarse.size.h as f32 / self.size.h as f32);
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = sample(self.coarse, ((x + i as u32) as f32 + 0.5) * fx, (y as f32 + 0.5) * fy);
-        }
-    }
 }
 
 const BLEND: f32 = 4.0;
@@ -363,18 +347,6 @@ fn box_mean<const C: usize>(
     } else {
         sum
     }
-}
-
-fn sample(mask: &MlMask, x: f32, y: f32) -> f32 {
-    let (w, h) = (mask.size.w as i64, mask.size.h as i64);
-    let (x, y) = (x - 0.5, y - 0.5);
-    let (x0, y0) = (x.floor(), y.floor());
-    let (fx, fy) = (x - x0, y - y0);
-    let at = |i: i64, j: i64| mask.values[(j.clamp(0, h - 1) * w + i.clamp(0, w - 1)) as usize];
-    let (i, j) = (x0 as i64, y0 as i64);
-    let top = at(i, j) + (at(i + 1, j) - at(i, j)) * fx;
-    let bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fx;
-    top + (bottom - top) * fy
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use prism_core::geom::Size;
-use prism_tools::matting::{self, MaskRows, Tile};
+use prism_tools::matting::{self, MaskRows, MaskValues, Tile, Upsampled};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -33,47 +33,19 @@ const COARSE: Size = Size::new(1024, 683);
 const TILE: u32 = 512;
 const BANDED_PEAK_BYTES_PER_PHOTO_PIXEL_MAX: f64 = 11.0;
 
-struct Upsampled {
-    coarse: Vec<f32>,
+fn portrait() -> Vec<f32> {
+    let (cx, cy) = (COARSE.w as f32 * 0.5, COARSE.h as f32 * 0.55);
+    (0..COARSE.h)
+        .flat_map(|y| (0..COARSE.w).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let (dx, dy) = ((x as f32 - cx) / 170.0, (y as f32 - cy) / 260.0);
+            ((1.0 - (dx * dx + dy * dy).sqrt()) * 40.0 + 0.5).clamp(0.0, 1.0)
+        })
+        .collect()
 }
 
-impl Upsampled {
-    fn portrait() -> Self {
-        let (cx, cy) = (COARSE.w as f32 * 0.5, COARSE.h as f32 * 0.55);
-        let coarse = (0..COARSE.h)
-            .flat_map(|y| (0..COARSE.w).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let (dx, dy) = ((x as f32 - cx) / 170.0, (y as f32 - cy) / 260.0);
-                ((1.0 - (dx * dx + dy * dy).sqrt()) * 40.0 + 0.5).clamp(0.0, 1.0)
-            })
-            .collect();
-        Self { coarse }
-    }
-
-    fn at(&self, x: f32, y: f32) -> f32 {
-        let (w, h) = (COARSE.w as i64, COARSE.h as i64);
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
-        let at = |i: i64, j: i64| self.coarse[(j.clamp(0, h - 1) * w + i.clamp(0, w - 1)) as usize];
-        let (i, j) = (x0 as i64, y0 as i64);
-        let top = at(i, j) + (at(i + 1, j) - at(i, j)) * fx;
-        let bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fx;
-        top + (bottom - top) * fy
-    }
-}
-
-impl MaskRows for Upsampled {
-    fn size(&self) -> Size {
-        PHOTO
-    }
-
-    fn span(&self, x: u32, y: u32, out: &mut [f32]) {
-        let (fx, fy) = (COARSE.w as f32 / PHOTO.w as f32, COARSE.h as f32 / PHOTO.h as f32);
-        for (i, o) in out.iter_mut().enumerate() {
-            *o = self.at(((x + i as u32) as f32 + 0.5) * fx, (y as f32 + 0.5) * fy);
-        }
-    }
+fn upsampled(coarse: &[f32]) -> Upsampled<'_> {
+    Upsampled { coarse: MaskValues { values: coarse, size: COARSE }, size: PHOTO }
 }
 
 fn model_stand_in(t: Tile<'_>) -> Result<Vec<f32>, String> {
@@ -90,7 +62,7 @@ fn peak_and_time_of<T>(f: impl FnOnce() -> T) -> (usize, Duration, T) {
     (PEAK.load(Ordering::Relaxed) - before, took, out)
 }
 
-fn full_frame(mask: &Upsampled) -> Vec<f32> {
+fn full_frame(mask: &Upsampled<'_>) -> Vec<f32> {
     let n = PHOTO.w as usize * PHOTO.h as usize;
     let mut up = vec![0.0f32; n];
     for y in 0..PHOTO.h {
@@ -104,7 +76,8 @@ fn full_frame(mask: &Upsampled) -> Vec<f32> {
 
 #[test]
 fn the_banded_matte_peaks_below_its_bytes_per_photo_pixel_and_matches_the_full_frame_one() {
-    let mask = Upsampled::portrait();
+    let coarse = portrait();
+    let mask = upsampled(&coarse);
     let pixels = (PHOTO.w * PHOTO.h) as f64;
     let (whole_peak, whole_time, whole) = peak_and_time_of(|| full_frame(&mask));
     let (banded_peak, banded_time, banded) = peak_and_time_of(|| matting::matte(&mask, TILE, model_stand_in).unwrap());

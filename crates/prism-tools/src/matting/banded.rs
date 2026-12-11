@@ -14,6 +14,39 @@ pub struct MaskValues<'a> {
     pub size: Size,
 }
 
+impl MaskValues<'_> {
+    pub fn sample(&self, x: f32, y: f32) -> f32 {
+        let (w, h) = (self.size.w as i64, self.size.h as i64);
+        let (x, y) = (x - 0.5, y - 0.5);
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let at = |i: i64, j: i64| self.values[(j.clamp(0, h - 1) * w + i.clamp(0, w - 1)) as usize];
+        let (i, j) = (x0 as i64, y0 as i64);
+        let top = at(i, j) + (at(i + 1, j) - at(i, j)) * fx;
+        let bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * fx;
+        top + (bottom - top) * fy
+    }
+}
+
+pub struct Upsampled<'a> {
+    pub coarse: MaskValues<'a>,
+    pub size: Size,
+}
+
+impl MaskRows for Upsampled<'_> {
+    fn size(&self) -> Size {
+        self.size
+    }
+
+    fn span(&self, x: u32, y: u32, out: &mut [f32]) {
+        let coarse = self.coarse.size;
+        let (fx, fy) = (coarse.w as f32 / self.size.w as f32, coarse.h as f32 / self.size.h as f32);
+        for (i, o) in out.iter_mut().enumerate() {
+            *o = self.coarse.sample(((x + i as u32) as f32 + 0.5) * fx, (y as f32 + 0.5) * fy);
+        }
+    }
+}
+
 impl MaskRows for MaskValues<'_> {
     fn size(&self) -> Size {
         self.size
