@@ -392,6 +392,7 @@ mod tests {
             kind: ToolKind::Filter(FilterGraph {
                 passes: vec![Pass {
                     name: "add_probe".into(),
+                    form: crate::tool::PassForm::Raw(crate::tool::PassWrites::EveryTexel),
                     wgsl: "@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) { let dims = textureDimensions(core_out); if (id.x >= dims.x || id.y >= dims.y) { return; } let px = textureLoad(core_input, vec2i(id.xy), 0); textureStore(core_out, vec2i(id.xy), vec4f(px.rgb + vec3f(core_probe().x), px.a)); }".into(),
                     reads: vec![],
                     writes: TexDecl {
@@ -402,6 +403,7 @@ mod tests {
                     when: vec![],
                     fallback: None,
                 }],
+                output: "out".into(),
                 pixel_wgsl: None,
                 pixel_when_default: vec![],
             }),

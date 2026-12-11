@@ -288,10 +288,12 @@ halo = 1
 [kind]
 type = "demosaic"
 patterns = [[2, 2]]
+output = "out"
 
 [[kind.passes]]
 name = "main"
 wgsl = "main.wgsl"
+raw = "every_texel"
 writes = { name = "out", format = "rgba32f" }
 "#,
     )

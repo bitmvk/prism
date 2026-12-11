@@ -11,6 +11,7 @@ identity = "at_defaults"
 
 [kind]
 type = "filter"
+output = "out"
 
 [[kind.passes]]
 name = "blur_h"

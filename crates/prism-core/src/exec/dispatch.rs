@@ -296,10 +296,11 @@ impl<'a> Exec<'a> {
                 let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
                 Size::new(f(s.w), f(s.h))
             };
-            let out = self.texture(size,
-                crate::wgsl::assemble::tex_format(pass.writes.format),
-                &pass.name,
-            );
+            let format = crate::wgsl::assemble::tex_format(pass.writes.format);
+            let out = match pass.form.writes_every_texel() {
+                true => self.texture(size, format, &pass.name),
+                false => self.zeroed_texture(size, format, &pass.name),
+            };
             {
                 let mut g2: Vec<Res> = Vec::new();
                 for r in &pass.reads {
@@ -324,7 +325,7 @@ impl<'a> Exec<'a> {
             }
             inter.insert(pass.writes.name.clone(), out);
         }
-        inter.remove("out").ok_or_else(|| EngineError::Tool {
+        inter.remove(&graph.output).ok_or_else(|| EngineError::Tool {
             tool: def.id.clone(),
             failure: ToolFailure::NoOutput,
         })

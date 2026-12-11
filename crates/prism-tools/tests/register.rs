@@ -28,7 +28,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {\n\
 }";
 
 fn build(passes: &str) -> ToolDef {
-    let toml = format!("{MANIFEST}\n[kind]\ntype = \"filter\"\n{passes}");
+    let passes = passes.replace("wgsl = \"main.wgsl\"", "wgsl = \"main.wgsl\"\nraw = \"every_texel\"");
+    let toml = format!("{MANIFEST}\n[kind]\ntype = \"filter\"\noutput = \"out\"\n{passes}");
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("tool.toml", toml.into_bytes()),
         ("icon.svg", b"<svg/>".to_vec()),

@@ -14,15 +14,18 @@ needs = ["ml"]
 
 [kind]
 type = "filter"
+output = "out"
 
 [[kind.passes]]
 name = "refine"
 wgsl = "refine.wgsl"
+raw = "every_texel"
 writes = { name = "refined", format = "r32f" }
 
 [[kind.passes]]
 name = "feather_h"
 wgsl = "feather_h.wgsl"
+raw = "every_texel"
 reads = ["refined"]
 writes = { name = "feather_h", format = "r32f" }
 when = ["feather"]
@@ -30,6 +33,7 @@ when = ["feather"]
 [[kind.passes]]
 name = "feather_v"
 wgsl = "feather_v.wgsl"
+raw = "every_texel"
 reads = ["feather_h"]
 writes = { name = "soft", format = "r32f" }
 when = ["feather"]

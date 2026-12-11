@@ -10,8 +10,9 @@ category = "masking"
 api = 1
 
 [kind]
-type = "pixel"
+type = "brush"
 wgsl = "shader.wgsl"
+strokes = "strokes"
 
 [[params]]
 key = "strokes"

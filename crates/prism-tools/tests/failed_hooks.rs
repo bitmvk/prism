@@ -21,6 +21,7 @@ kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
 
 [kind]
 type = "filter"
+output = "out"
 
 [[kind.passes]]
 name = "out"

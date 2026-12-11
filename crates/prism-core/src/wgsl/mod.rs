@@ -49,7 +49,7 @@ pub(crate) fn check_tool_names<'a>(
     bad.sort();
     match bad.first() {
         None => Ok(()),
-        Some(n) => Err(ShaderError(format!(
+        Some(n) => Err(ShaderError::from(format!(
             "`{n}`: names starting with `core_` are reserved for the app"
         ))),
     }
@@ -374,42 +374,43 @@ pub(crate) fn tool_textures(specs: &[ParamSpec]) -> Vec<ToolTexture> {
 
 const VALUE_OF_EACH_CODE: &str = "core_internal_value_of_each_code";
 
-const BLOB_ACCESSORS: [&str; 3] = ["load", "sample", "size"];
-
-fn blob_accessor(key: &str, accessor: &str) -> String {
-    format!("blob_{key}_{accessor}")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlobAccessor {
+    Load,
+    Sample,
+    Size,
 }
 
-fn blob_named_directly(src: &str, e: &naga::front::wgsl::ParseError) -> Option<ShaderError> {
-    let named = e.labels().find_map(|(span, _)| src.get(span.to_range()?))?;
-    let key = named.strip_prefix("blob_")?;
-    let declared = format!("fn {}(", blob_accessor(key, BLOB_ACCESSORS[0]));
-    if !src.contains(&declared) {
-        return None;
+impl BlobAccessor {
+    pub(crate) const ALL: [BlobAccessor; 3] = [BlobAccessor::Load, BlobAccessor::Sample, BlobAccessor::Size];
+
+    pub(crate) fn name(self, key: &str) -> String {
+        let accessor = match self {
+            BlobAccessor::Load => "load",
+            BlobAccessor::Sample => "sample",
+            BlobAccessor::Size => "size",
+        };
+        format!("blob_{key}_{accessor}")
     }
-    let accessors: Vec<String> = BLOB_ACCESSORS.iter().map(|a| format!("`{}`", blob_accessor(key, a))).collect();
-    let spans: Vec<_> = (e.labels())
-        .filter_map(|(s, l)| Some((s.to_range()?, l.to_string())))
-        .collect();
-    let message = format!(
-        "`{named}` names the texture of blob param `{key}`, which a tool shader cannot name; read the blob through {}",
-        accessors.join(", ")
-    );
-    Some(ShaderError(report(src, &message, &spans, &[])))
+}
+
+pub(crate) fn blob_texture_named_in_a_tool(key: &str) -> String {
+    format!("blob_{key}")
 }
 
 fn blob_accessors(key: &str, uniform: &str) -> String {
+    let [load, sample, size] = BlobAccessor::ALL.map(|a| a.name(key));
     format!(
-        "fn blob_{key}_size() -> vec2u {{ return textureDimensions(core_internal_blob_{key}); }}\n\
-         fn blob_{key}_load(px: vec2i) -> vec4f {{\n\
+        "fn {size}() -> vec2u {{ return textureDimensions(core_internal_blob_{key}); }}\n\
+         fn {load}(px: vec2i) -> vec4f {{\n\
          \x20   return core_internal_blob_texel(core_internal_blob_{key}, {VALUE_OF_EACH_CODE}, px, {uniform}.{key});\n\
          }}\n\
-         fn blob_{key}_sample(pos: vec2f, frame: vec2f) -> vec4f {{\n\
-         \x20   let p = pos / frame * vec2f(blob_{key}_size()) - 0.5;\n\
+         fn {sample}(pos: vec2f, frame: vec2f) -> vec4f {{\n\
+         \x20   let p = pos / frame * vec2f({size}()) - 0.5;\n\
          \x20   let i = vec2i(floor(p));\n\
          \x20   let f = p - floor(p);\n\
-         \x20   let a = mix(blob_{key}_load(i), blob_{key}_load(i + vec2i(1, 0)), f.x);\n\
-         \x20   let b = mix(blob_{key}_load(i + vec2i(0, 1)), blob_{key}_load(i + vec2i(1, 1)), f.x);\n\
+         \x20   let a = mix({load}(i), {load}(i + vec2i(1, 0)), f.x);\n\
+         \x20   let b = mix({load}(i + vec2i(0, 1)), {load}(i + vec2i(1, 1)), f.x);\n\
          \x20   return mix(a, b, f.y);\n\
          }}\n"
     )
@@ -814,8 +815,46 @@ fn prelude_names() -> &'static HashSet<String> {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct ShaderError(pub String);
+#[error("{message}")]
+pub struct ShaderError {
+    pub message: String,
+    pub unresolved_name: Option<String>,
+}
+
+impl From<String> for ShaderError {
+    fn from(message: String) -> Self {
+        Self { message, unresolved_name: None }
+    }
+}
+
+pub(crate) struct ToolFunctions<'m> {
+    module: &'m naga::Module,
+    prefix: String,
+}
+
+impl<'m> ToolFunctions<'m> {
+    pub(crate) fn of_block(module: &'m naga::Module, block: usize) -> Self {
+        Self { module, prefix: format!("t{block}_") }
+    }
+
+    fn functions(&self) -> impl Iterator<Item = &'m naga::Function> + '_ {
+        (self.module.functions.iter())
+            .map(|(_, f)| f)
+            .filter(|f| f.name.as_deref().is_some_and(|n| n.starts_with(&self.prefix)))
+    }
+
+    pub(crate) fn read_global(&self, global: &str) -> bool {
+        let named = |h: naga::Handle<naga::GlobalVariable>| self.module.global_variables[h].name.as_deref() == Some(global);
+        self.functions()
+            .any(|f| f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::GlobalVariable(h) if named(*h))))
+    }
+
+    pub(crate) fn call(&self, callee: &str) -> bool {
+        let named = |h: naga::Handle<naga::Function>| self.module.functions[h].name.as_deref() == Some(callee);
+        self.functions()
+            .any(|f| f.expressions.iter().any(|(_, e)| matches!(e, naga::Expression::CallResult(h) if named(*h))))
+    }
+}
 
 pub fn line_marker(line: usize, file: &str) -> String {
     format!("{MARKER}{line} \"{file}\"")
@@ -866,15 +905,17 @@ fn report(src: &str, message: &str, spans: &[(std::ops::Range<usize>, String)], 
     out
 }
 
+const NAGA_UNRESOLVED_NAME: &str = "no definition in scope for identifier";
+
 fn parse_error(src: &str, e: &naga::front::wgsl::ParseError) -> ShaderError {
-    if let Some(named_directly) = blob_named_directly(src, e) {
-        return named_directly;
-    }
     let spans: Vec<_> = (e.labels())
         .filter_map(|(s, l)| Some((s.to_range()?, l.to_string())))
         .collect();
     let notes: Vec<String> = e.notes().map(str::to_string).collect();
-    ShaderError(report(src, e.message(), &spans, &notes))
+    let unresolved_name = (e.message().starts_with(NAGA_UNRESOLVED_NAME))
+        .then(|| spans.first().and_then(|(at, _)| src.get(at.clone())).map(str::to_string))
+        .flatten();
+    ShaderError { message: report(src, e.message(), &spans, &notes), unresolved_name }
 }
 
 fn validation_error(src: &str, e: &naga::WithSpan<naga::valid::ValidationError>) -> ShaderError {
@@ -887,7 +928,7 @@ fn validation_error(src: &str, e: &naga::WithSpan<naga::valid::ValidationError>)
         notes.push(next.to_string());
         cause = next;
     }
-    ShaderError(report(src, &e.as_inner().to_string(), &spans, &notes))
+    ShaderError::from(report(src, &e.as_inner().to_string(), &spans, &notes))
 }
 
 pub fn parse(src: &str) -> Result<naga::Module, ShaderError> {
@@ -1105,7 +1146,7 @@ mod tests {
             "fn a() {{}}\n{}\nfn b() {{}}\n\nfn c() -> f32 {{ return nope; }}\n",
             line_marker(10, "grain/shader.wgsl")
         );
-        let e = validate(&src).unwrap_err().0;
+        let e = validate(&src).unwrap_err().message;
         assert!(e.starts_with("grain/shader.wgsl:12: "), "{e}");
         assert!(e.contains("return nope;"), "{e}");
         let (file, line, _) = locate("x\ny\n", 2);

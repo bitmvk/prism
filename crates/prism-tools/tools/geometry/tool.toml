@@ -13,7 +13,7 @@ api = 1
 [kind]
 type = "geometry"
 wgsl = "inverse.wgsl"
-changes_frame = true
+frame = "changes"
 
 [[params]]
 key = "crop"

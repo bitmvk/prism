@@ -397,7 +397,7 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
         .replace("id = \"user.identity\"", "id = \"user.demosaic\"")
         .replace(
             "type = \"pixel\"\nwgsl = \"shader.wgsl\"",
-            "type = \"demosaic\"\n\n[[kind.passes]]\nname = \"out\"\nwgsl = \"main.wgsl\"\nreads = [\"input\"]\nwrites = { name = \"out\", format = \"rgba32f\" }",
+            "type = \"demosaic\"\noutput = \"out\"\n\n[[kind.passes]]\nname = \"out\"\nwgsl = \"main.wgsl\"\nreads = [\"input\"]\nwrites = { name = \"out\", format = \"rgba32f\" }",
         );
     match Registry::new(DeviceLimits::MOBILE).add_tool(build(&demosaic)) {
         Err(RegisterError::Invalid { msg, .. }) => {
@@ -435,13 +435,13 @@ kind = "blob"
     let files: &[(&str, &[u8])] = &[("tool.toml", toml.as_bytes()), ("icon.svg", b"<svg/>"), ("shader.wgsl", shader.as_bytes())];
     let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
     match Registry::new(DeviceLimits::MOBILE).add_tool(def) {
-        Err(e @ RegisterError::Shader { .. }) => {
+        Err(e @ RegisterError::Invalid { .. }) => {
             let msg = e.to_string();
             for named in ["user.blob_reader", "`blob_mask`", "`blob_mask_load`", "`blob_mask_sample`", "`blob_mask_size`"] {
                 assert!(msg.contains(named), "the error names {named}: {msg}");
             }
         }
-        other => panic!("expected a shader error, got {:?}", other.err()),
+        other => panic!("expected an invalid-tool error, got {:?}", other.err()),
     }
 }
 

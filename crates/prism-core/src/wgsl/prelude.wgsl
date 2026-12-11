@@ -63,6 +63,14 @@ fn core_sample_frame(t: texture_2d<f32>, pos: vec2f, frame: vec2f) -> vec4f {
     return mix(a, b, f.y);
 }
 
+fn core_internal_outside_frame() -> vec4f {
+    return vec4f(1.0);
+}
+
+fn core_internal_is_outside_frame(c: vec4f) -> bool {
+    return c.g > 0.5;
+}
+
 fn core_internal_cubic_w(t: f32) -> vec4f {
     let t2 = t * t;
     let t3 = t2 * t;

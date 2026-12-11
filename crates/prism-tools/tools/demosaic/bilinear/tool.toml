@@ -9,6 +9,7 @@ halo = 2
 
 [kind]
 type = "demosaic"
+output = "out"
 
 [[kind.passes]]
 name = "main"

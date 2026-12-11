@@ -5,7 +5,7 @@ use super::{
     ShaderError, prelude, check_tool_names, line_marker, mangle_names, tool_decls, validate,
     validate_module, without_comments,
 };
-use crate::tool::{FilterGraph, Pass, TexFormat, TexRef, ToolDef, ToolKind};
+use crate::tool::{FilterGraph, Pass, PassForm, TexFormat, TexRef, ToolDef, ToolKind};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,29 +124,29 @@ fn validate_tool_unit(
         .filter(|(_, g)| g.binding.is_some())
         .count();
     if bound != CORE_BINDINGS + g1.len() + g2.len() {
-        return Err(ShaderError(
+        return Err(ShaderError::from(
             "tool shaders may not declare bindings (`@group`/`@binding`): the app generates \
              them from tool.toml"
-                .into(),
+                .to_string(),
         ));
     }
     if let Some((_, g)) = (module.global_variables.iter())
         .find(|(_, g)| g.binding.is_none() && g.space != naga::AddressSpace::Private)
     {
-        return Err(ShaderError(format!(
+        return Err(ShaderError::from(format!(
             "`{}`: tool shaders may only declare `var<private>` module variables",
             g.name.as_deref().unwrap_or("?")
         )));
     }
     let [ep] = module.entry_points.as_slice() else {
-        return Err(ShaderError(
+        return Err(ShaderError::from(
             "tool shaders may not declare entry points (`@compute`…) other than a raw pass's \
              `main`: the app generates them"
-                .into(),
+                .to_string(),
         ));
     };
     if ep.name != entry || ep.stage != naga::ShaderStage::Compute {
-        return Err(ShaderError(format!(
+        return Err(ShaderError::from(format!(
             "missing entry point `{entry}` (a raw pass declares `@compute fn main`)"
         )));
     }
@@ -163,7 +163,7 @@ fn validate_tool_unit(
         workgroup,
     };
     validate_module(&unit.shader(true))
-        .map_err(|e| ShaderError(format!("loop budget: {}", e.as_inner())))?;
+        .map_err(|e| ShaderError::from(format!("loop budget: {}", e.as_inner())))?;
     Ok(unit)
 }
 
@@ -181,7 +181,7 @@ fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
         if file.starts_with("core/") {
             continue;
         }
-        let at = |what: String| ShaderError(format!("{file}:{n}: {what}"));
+        let at = |what: String| ShaderError::from(format!("{file}:{n}: {what}"));
         for word in ["enable", "requires"] {
             if code.trim_start().strip_prefix(word).is_some_and(|r| r.starts_with([' ', '\t'])) {
                 return Err(at(format!("tool shaders may not use `{word}` directives")));
@@ -226,14 +226,8 @@ pub fn pixel_unit(
     let mut g1 = Vec::new();
     let mut body = String::new();
     for (i, def) in tools.iter().enumerate() {
-        let wgsl = match &def.kind {
-            ToolKind::Pixel { wgsl, .. } => wgsl.as_str(),
-            ToolKind::Filter(g) => g
-                .pixel_wgsl
-                .as_deref()
-                .ok_or_else(|| ShaderError(format!("{} has no pixel fast path", def.id)))?,
-            _ => return Err(ShaderError(format!("{} is not a Pixel tool", def.id))),
-        };
+        let wgsl = (def.kind.pixel_wgsl())
+            .ok_or_else(|| ShaderError::from(format!("{} has no pixel shader", def.id)))?;
         let (block, binds) = tool_block(def, i, g1.len() as u32, wgsl)?;
         src.push_str(&format!("\n{block}\n"));
         g1.extend(binds);
@@ -264,10 +258,10 @@ pub fn pixel_unit(
 }
 
 pub(crate) fn dab_unit(def: &ToolDef) -> Result<ShaderUnit, ShaderError> {
-    let ToolKind::Pixel { wgsl, .. } = &def.kind else {
-        return Err(ShaderError(format!("{} is not a Pixel tool", def.id)));
+    let Some(brush) = def.brush() else {
+        return Err(ShaderError::from(format!("{} is not a brush", def.id)));
     };
-    let (block, mut g1) = tool_block(def, 0, 0, wgsl)?;
+    let (block, mut g1) = tool_block(def, 0, 0, &brush.wgsl)?;
     g1[0] = Bind::RingUniform;
     let outputs = [
         ("core_prior", Bind::Texture),
@@ -295,7 +289,7 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<ShaderUnit, ShaderError> {
     let mut g1 = Vec::new();
     for (i, def) in tools.iter().enumerate() {
         let ToolKind::Geometry(g) = &def.kind else {
-            return Err(ShaderError(format!("{} is not a Geometry tool", def.id)));
+            return Err(ShaderError::from(format!("{} is not a Geometry tool", def.id)));
         };
         let (block, binds) = tool_block(def, i, g1.len() as u32, &g.inverse_wgsl)?;
         src.push_str(&format!("\n{block}\n"));
@@ -317,7 +311,7 @@ pub fn geometry_unit(tools: &[&ToolDef]) -> Result<ShaderUnit, ShaderError> {
          \x20   let px = vec2i(id.xy);\n\
          \x20   var q = min(core_px_to_pos(vec2f(px) + 0.5), core_globals.frame - vec2f(1e-6));\n\
          \x20   var inside = true;\n{inverse_maps}\
-         \x20   var c = vec4f(1.0);\n\
+         \x20   var c = core_internal_outside_frame();\n\
          \x20   if (inside) {{\n\
          \x20       let t = q * core_globals.scale * core_globals.long_edge - vec2f(core_globals.input_origin) - 0.5;\n\
          \x20       c = core_internal_sample_bicubic_texel(core_input, t);\n\
@@ -337,29 +331,11 @@ fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::Te
         .find(|w| w.name == name)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PassForm {
-    Run,
-    Raw,
-}
-
-impl PassForm {
-    pub fn of(wgsl: &str) -> PassForm {
-        static COMPUTE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        let re = COMPUTE.get_or_init(|| regex::Regex::new(r"@\s*compute\b").unwrap());
-        if re.is_match(&without_comments(wgsl)) {
-            PassForm::Raw
-        } else {
-            PassForm::Run
-        }
-    }
-}
-
 pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<ShaderUnit, ShaderError> {
     check_tool_text(&pass.wgsl, &format!("{} pass {}", def.id, pass.name))?;
-    let form = PassForm::of(&pass.wgsl);
+    let form = pass.form;
     let uniform = match form {
-        PassForm::Raw => "params",
+        PassForm::Raw(_) => "params",
         PassForm::Run => "core_internal_params",
     };
     let mut src = format!("{}\n{}\n{}\n", line_marker(1, "<prelude>"), prelude(), generated_code_marker());
@@ -377,13 +353,13 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Shad
             TexRef::Mask => "core_mask".to_string(),
             TexRef::Intermediate(name) => {
                 decl_of(graph, name).ok_or_else(|| {
-                    ShaderError(format!(
+                    ShaderError::from(format!(
                         "pass `{}` reads unknown intermediate `{name}`",
                         pass.name
                     ))
                 })?;
                 match form {
-                    PassForm::Raw => format!("tex_{name}"),
+                    PassForm::Raw(_) => format!("tex_{name}"),
                     PassForm::Run => format!("core_internal_read_{b}"),
                 }
             }
@@ -404,7 +380,7 @@ pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<Shad
         pass.wgsl
     ));
     let entry = match form {
-        PassForm::Raw => "main",
+        PassForm::Raw(_) => "main",
         PassForm::Run => {
             let scalar = run_returns_scalar(&src, pass, run_texture_args.len())?;
             let mut call = String::from("run(PassCtx(px, dims), core_internal_params");
@@ -449,7 +425,7 @@ fn run_returns_scalar(src: &str, pass: &Pass, reads: usize) -> Result<bool, Shad
         .iter()
         .find(|(_, f)| f.name.as_deref() == Some("run"))
     else {
-        return Err(ShaderError(want));
+        return Err(ShaderError::from(want));
     };
     let ty = |h: naga::Handle<naga::Type>| &module.types[h];
     let named = |h, name: &str| ty(h).name.as_deref() == Some(name);
@@ -480,6 +456,6 @@ fn run_returns_scalar(src: &str, pass: &Pass, reads: usize) -> Result<bool, Shad
     };
     match (args_ok, scalar) {
         (true, Some(s)) => Ok(s),
-        _ => Err(ShaderError(want)),
+        _ => Err(ShaderError::from(want)),
     }
 }

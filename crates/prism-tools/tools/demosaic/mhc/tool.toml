@@ -9,9 +9,11 @@ halo = 2
 
 [kind]
 type = "demosaic"
+output = "out"
 patterns = [[2, 2]]
 
 [[kind.passes]]
 name = "main"
 wgsl = "main.wgsl"
+raw = "every_texel"
 writes = { name = "out", format = "rgba32f" }

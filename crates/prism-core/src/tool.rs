@@ -84,13 +84,18 @@ impl Advisory {
 
 #[derive(Clone, Debug)]
 pub enum ToolKind {
-    Pixel {
-        wgsl: String,
-        reads_image: bool,
-    },
+    Pixel { wgsl: String },
+    RangeMask { wgsl: String },
+    Brush(BrushDef),
     Filter(FilterGraph),
     Geometry(GeometryDef),
     Demosaic(DemosaicDef),
+}
+
+#[derive(Clone, Debug)]
+pub struct BrushDef {
+    pub wgsl: String,
+    pub strokes: String,
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +105,18 @@ pub struct DemosaicDef {
 }
 
 impl ToolKind {
+    pub fn pixel_wgsl(&self) -> Option<&str> {
+        match self {
+            ToolKind::Pixel { wgsl } | ToolKind::RangeMask { wgsl } | ToolKind::Brush(BrushDef { wgsl, .. }) => Some(wgsl),
+            ToolKind::Filter(g) => g.pixel_wgsl.as_deref(),
+            ToolKind::Geometry(_) | ToolKind::Demosaic(_) => None,
+        }
+    }
+
+    pub fn is_pixel_shader(&self) -> bool {
+        matches!(self, ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } | ToolKind::Brush(_))
+    }
+
     pub fn graph(&self) -> Option<&FilterGraph> {
         match self {
             ToolKind::Filter(g) => Some(g),
@@ -118,6 +135,7 @@ impl DemosaicDef {
 #[derive(Clone, Debug)]
 pub struct FilterGraph {
     pub passes: Vec<Pass>,
+    pub output: String,
     pub pixel_wgsl: Option<String>,
     pub pixel_when_default: Vec<ParamPath>,
 }
@@ -126,10 +144,30 @@ pub struct FilterGraph {
 pub struct Pass {
     pub name: String,
     pub wgsl: String,
+    pub form: PassForm,
     pub reads: Vec<TexRef>,
     pub writes: TexDecl,
     pub when: Vec<ParamPath>,
     pub fallback: Option<TexRef>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassForm {
+    Run,
+    Raw(PassWrites),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PassWrites {
+    EveryTexel,
+    SomeTexels,
+}
+
+impl PassForm {
+    pub fn writes_every_texel(self) -> bool {
+        matches!(self, PassForm::Run | PassForm::Raw(PassWrites::EveryTexel))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -157,7 +195,15 @@ pub enum TexFormat {
 #[derive(Clone, Debug)]
 pub struct GeometryDef {
     pub inverse_wgsl: String,
-    pub changes_frame: bool,
+    pub frame: FrameEffect,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameEffect {
+    #[default]
+    Keeps,
+    Changes,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -963,7 +1009,7 @@ impl ToolDef {
     }
 
     pub fn changes_frame(&self) -> bool {
-        matches!(&self.kind, ToolKind::Geometry(g) if g.changes_frame)
+        matches!(&self.kind, ToolKind::Geometry(g) if g.frame == FrameEffect::Changes)
     }
 
     pub fn frame_bounds(&self, params: &Params, ctx: &Ctx, frame: Rect) -> Result<Option<Rect>, HookFailure> {
@@ -1006,29 +1052,11 @@ impl ToolDef {
             .all(|path| self.params.is_default_at(params, path))
     }
 
-    pub(crate) fn dab_param(&self) -> Option<&str> {
-        let ToolKind::Pixel { wgsl, .. } = &self.kind else {
-            return None;
-        };
-        if self.output != ToolOutput::Mask || !wgsl.contains("core_dab_base()") {
-            return None;
+    pub(crate) fn brush(&self) -> Option<&BrushDef> {
+        match &self.kind {
+            ToolKind::Brush(b) => Some(b),
+            _ => None,
         }
-        let mut strokes = self
-            .params
-            .iter()
-            .filter(|s| matches!(s.kind, ParamKind::Strokes));
-        let only = strokes.next()?;
-        strokes.next().is_none().then_some(only.key.as_str())
-    }
-
-    pub(crate) fn is_range_mask(&self) -> bool {
-        matches!(
-            self.kind,
-            ToolKind::Pixel {
-                reads_image: true,
-                ..
-            }
-        )
     }
 
     pub(crate) fn pass_enabled(&self, pass: &Pass, params: &Params) -> bool {

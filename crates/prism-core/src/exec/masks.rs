@@ -52,8 +52,8 @@ impl<'a> Exec<'a> {
         input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
-        if let Some(param) = def.dab_param() {
-            return self.run_dabs(inst, def, param, input);
+        if let Some(brush) = def.brush() {
+            return self.run_dabs(inst, def, &brush.strokes, input);
         }
         let key = input_key.map(|k| k.derive::<MaskLayerKey>(self.res.instance_key(inst)));
         if let Some(k) = &key
@@ -61,9 +61,9 @@ impl<'a> Exec<'a> {
         {
             return Ok(hit.img.clone());
         }
-        let img = match def.kind {
-            _ if def.is_range_mask() => self.range_mask(ms, inst, input)?,
-            ToolKind::Pixel { .. } => self.run_pixel(&[inst], input, false, true, self.pass.scale)?,
+        let img = match &def.kind {
+            ToolKind::RangeMask { .. } => self.range_mask(ms, inst, input)?,
+            kind if kind.is_pixel_shader() => self.run_pixel(&[inst], input, false, true, self.pass.scale)?,
             _ => self.run_graph(inst, input, None, self.pass.scale)?,
         };
         if let Some(k) = key {

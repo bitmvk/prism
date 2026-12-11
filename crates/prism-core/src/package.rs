@@ -1,7 +1,8 @@
 use crate::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, Params, ParamUnit};
-use crate::tool::{Identity, 
-    Advisory, BakeMode, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, GeometryDef, HaloFn, Icon,
-    InputKind, LuauScript, Pass, Placement, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+use crate::tool::{
+    Advisory, BakeMode, BrushDef, Callbacks, Category, Ctx, DemosaicDef, FilterGraph, FrameEffect,
+    GeometryDef, HaloFn, Icon, Identity, InputKind, LuauScript, Pass, PassForm, PassWrites, Placement, TexDecl, TexFormat,
+    TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use serde::Deserialize;
 use std::path::Path;
@@ -91,11 +92,17 @@ enum HaloManifest {
 enum KindManifest {
     Pixel {
         wgsl: String,
-        #[serde(default)]
-        reads_image: bool,
+    },
+    RangeMask {
+        wgsl: String,
+    },
+    Brush {
+        wgsl: String,
+        strokes: String,
     },
     Filter {
         passes: Vec<PassManifest>,
+        output: String,
         #[serde(default)]
         pixel_wgsl: Option<String>,
         #[serde(default)]
@@ -103,13 +110,14 @@ enum KindManifest {
     },
     Demosaic {
         passes: Vec<PassManifest>,
+        output: String,
         #[serde(default)]
         patterns: Vec<[u32; 2]>,
     },
     Geometry {
         wgsl: String,
         #[serde(default)]
-        changes_frame: bool,
+        frame: FrameEffect,
     },
 }
 
@@ -118,6 +126,8 @@ enum KindManifest {
 struct PassManifest {
     name: String,
     wgsl: String,
+    #[serde(default)]
+    raw: Option<PassWrites>,
     #[serde(default)]
     reads: Vec<String>,
     writes: WriteManifest,
@@ -361,6 +371,7 @@ impl ToolDef {
             )));
         }
         let graph = |passes: Vec<PassManifest>,
+                     output: String,
                      pixel_wgsl: Option<String>,
                      pixel_when_default: Vec<ParamPath>|
          -> Result<FilterGraph, PackageError> {
@@ -375,6 +386,7 @@ impl ToolDef {
                 .map(|p| {
                     Ok(Pass {
                         wgsl: wgsl(&p.wgsl)?,
+                        form: p.raw.map_or(PassForm::Run, PassForm::Raw),
                         name: p.name,
                         reads: p.reads.iter().map(|r| tex_ref(r)).collect(),
                         writes: TexDecl {
@@ -390,33 +402,33 @@ impl ToolDef {
             let pixel_wgsl = pixel_wgsl.as_deref().map(wgsl).transpose()?;
             Ok(FilterGraph {
                 passes,
+                output,
                 pixel_wgsl,
                 pixel_when_default,
             })
         };
         let kind = match m.kind {
-            KindManifest::Pixel {
-                wgsl: w,
-                reads_image,
-            } => ToolKind::Pixel {
-                wgsl: wgsl(&w)?,
-                reads_image,
-            },
+            KindManifest::Pixel { wgsl: w } => ToolKind::Pixel { wgsl: wgsl(&w)? },
+            KindManifest::RangeMask { wgsl: w } => ToolKind::RangeMask { wgsl: wgsl(&w)? },
+            KindManifest::Brush { wgsl: w, strokes } => {
+                if !matches!(named_top_level(&schema, "strokes", &ParamPath::key(&strokes))?, ParamKind::Strokes) {
+                    return Err(PackageError::Invalid(format!("`strokes` names `{strokes}`, which is not a strokes param")));
+                }
+                ToolKind::Brush(BrushDef { wgsl: wgsl(&w)?, strokes })
+            }
             KindManifest::Filter {
                 passes,
+                output,
                 pixel_wgsl,
                 pixel_when_default,
-            } => ToolKind::Filter(graph(passes, pixel_wgsl, pixel_when_default)?),
-            KindManifest::Demosaic { passes, patterns } => ToolKind::Demosaic(DemosaicDef {
-                graph: graph(passes, None, Vec::new())?,
+            } => ToolKind::Filter(graph(passes, output, pixel_wgsl, pixel_when_default)?),
+            KindManifest::Demosaic { passes, output, patterns } => ToolKind::Demosaic(DemosaicDef {
+                graph: graph(passes, output, None, Vec::new())?,
                 patterns,
             }),
-            KindManifest::Geometry {
-                wgsl: w,
-                changes_frame,
-            } => ToolKind::Geometry(GeometryDef {
+            KindManifest::Geometry { wgsl: w, frame } => ToolKind::Geometry(GeometryDef {
                 inverse_wgsl: wgsl(&w)?,
-                changes_frame,
+                frame,
             }),
         };
         let halo: Option<HaloFn> = match m.halo {
@@ -546,6 +558,7 @@ placement = "middle"
 
 [kind]
 type = "filter"
+output = "out"
 
 [[kind.passes]]
 name = "out"

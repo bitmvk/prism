@@ -11,34 +11,40 @@ api = 1
 
 [kind]
 type = "filter"
+output = "out"
 
 [[kind.passes]]
 name = "down"
 wgsl = "down.wgsl"
+raw = "every_texel"
 reads = ["mask"]
 writes = { name = "lo", format = "r32f", scale = 0.125 }
 
 [[kind.passes]]
 name = "lo_h"
 wgsl = "lo_h.wgsl"
+raw = "every_texel"
 reads = ["lo"]
 writes = { name = "lo_h", format = "r32f", scale = 0.125 }
 
 [[kind.passes]]
 name = "lo_v"
 wgsl = "lo_v.wgsl"
+raw = "every_texel"
 reads = ["lo_h"]
 writes = { name = "lo_v", format = "r32f", scale = 0.125 }
 
 [[kind.passes]]
 name = "blur_h"
 wgsl = "blur_h.wgsl"
+raw = "every_texel"
 reads = ["mask"]
 writes = { name = "h", format = "r32f" }
 
 [[kind.passes]]
 name = "blur_v"
 wgsl = "blur_v.wgsl"
+raw = "every_texel"
 reads = ["h", "lo_v"]
 writes = { name = "out", format = "r32f" }
 

@@ -127,7 +127,7 @@ impl<'a> Exec<'a> {
         let radius = self.range_radius(self.range_ratio());
         for l in mask.layers.iter().filter(|l| self.res.runs(&l.source)) {
             let def = self.res.def(&l.source)?;
-            if guided && def.is_range_mask() {
+            if guided && matches!(def.kind, ToolKind::RangeMask { .. }) {
                 need = need.union(r.expand(2 * radius));
             } else {
                 need = need.union(self.halo(&l.source, frame, self.pass.scale, r)?);

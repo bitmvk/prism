@@ -2,10 +2,10 @@ use crate::io::Cfa;
 use crate::package::PackageError;
 use crate::params::{ParamKind, ParamPath, PathSeg};
 use crate::tool::{
-    Hook, HookOutcome, InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
+    FrameEffect, Hook, HookOutcome, InputKind, Pass, TexDecl, TexFormat, TexRef, ToolDef, ToolId, ToolKind, ToolOutput,
 };
-use crate::wgsl::assemble::{ShaderUnit, geometry_unit, pass_unit, pixel_unit};
-use crate::wgsl::list_item_ok;
+use crate::wgsl::assemble::{ShaderUnit, dab_unit, geometry_unit, pass_unit, pixel_unit};
+use crate::wgsl::{BlobAccessor, ToolFunctions, blob_texture_named_in_a_tool, list_item_ok};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -21,6 +21,7 @@ pub enum RegisterError {
         tool: ToolId,
         pass: Option<String>,
         msg: String,
+        unresolved_name: Option<String>,
     },
     #[error("tool `{tool}` exceeds device limits: {msg}")]
     Limits { tool: ToolId, msg: String },
@@ -135,7 +136,12 @@ impl Registry {
         };
         check_schema(def).map_err(invalid)?;
         check_kind(def).map_err(invalid)?;
-        for unit in self.build_units(def)? {
+        let units = self.build_units(def).map_err(|e| match blob_named_directly(def, &e) {
+            Some(why) => invalid(why),
+            None => e,
+        })?;
+        check_declarations_against_shaders(def, &units).map_err(invalid)?;
+        for unit in units {
             let n: u32 = unit.workgroup.iter().product();
             if n > self.limits.max_workgroup_invocations {
                 return Err(RegisterError::Limits {
@@ -154,10 +160,12 @@ impl Registry {
         let shader = |pass: Option<&str>, e: crate::wgsl::ShaderError| RegisterError::Shader {
             tool: def.id.clone(),
             pass: pass.map(str::to_string),
-            msg: e.0,
+            msg: e.message,
+            unresolved_name: e.unresolved_name,
         };
         match &def.kind {
-            ToolKind::Pixel { .. } => {
+            ToolKind::Brush(_) => Ok(vec![dab_unit(def).map_err(|e| shader(None, e))?]),
+            ToolKind::Pixel { .. } | ToolKind::RangeMask { .. } => {
                 let (fmt, mask) = match (def.input, def.output) {
                     (InputKind::Mosaic, _) => (wgpu::TextureFormat::R32Float, false),
                     (_, ToolOutput::Mask) => (wgpu::TextureFormat::R32Float, true),
@@ -266,6 +274,37 @@ fn reader_may_run_where_writer_skipped_without_fallback(writer: &Pass, reader: &
     !writer_always_produces_output && !reader_gated_within_writer
 }
 
+fn blob_named_directly(def: &ToolDef, e: &RegisterError) -> Option<String> {
+    let RegisterError::Shader { unresolved_name: Some(named), .. } = e else {
+        return None;
+    };
+    let blob = (def.params.iter())
+        .filter(|p| matches!(p.kind, ParamKind::Blob))
+        .find(|p| blob_texture_named_in_a_tool(&p.key) == *named)?;
+    let accessors: Vec<String> = BlobAccessor::ALL.iter().map(|a| format!("`{}`", a.name(&blob.key))).collect();
+    Some(format!(
+        "`{named}` names the texture of blob param `{}`, which a tool shader cannot name; read the blob through {}",
+        blob.key,
+        accessors.join(", ")
+    ))
+}
+
+const BRUSH_BASE: &str = "core_dab_base";
+const THE_IMAGE: &str = "core_input";
+
+fn check_declarations_against_shaders(def: &ToolDef, units: &[ShaderUnit]) -> Result<(), String> {
+    if let ToolKind::Brush(_) = def.kind {
+        let tool = ToolFunctions::of_block(&units[0].module, 0);
+        if !tool.call(BRUSH_BASE) {
+            return Err(format!("a brush's shader builds on what earlier dabs left: it calls `{BRUSH_BASE}()`"));
+        }
+        if tool.read_global(THE_IMAGE) {
+            return Err(format!("a brush's dabs are cached without the image under them: its shader may not read `{THE_IMAGE}`"));
+        }
+    }
+    Ok(())
+}
+
 fn check_kind(def: &ToolDef) -> Result<(), String> {
     let cb = &def.callbacks;
     match (def.identity, cb.defines(crate::tool::Hook::Identity)) {
@@ -280,13 +319,10 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
     if def.identity != crate::tool::Identity::Never && matches!(def.kind, ToolKind::Demosaic(_)) {
         return Err("a demosaic tool's `identity` is never: skipping one would leave mosaic data".into());
     }
-    if let ToolKind::Pixel { reads_image, .. } = &def.kind
-        && *reads_image
+    if matches!(def.kind, ToolKind::RangeMask { .. } | ToolKind::Brush(_))
         && (def.output != ToolOutput::Mask || def.input != InputKind::Rgb)
     {
-        return Err(
-            "`reads_image` is only for RGB pixel tools that output a mask (range masks)".into(),
-        );
+        return Err("range masks and brushes read RGB and output a mask (`output = \"mask\"`)".into());
     }
     match (&def.kind, def.input, def.output) {
         (ToolKind::Pixel { .. }, InputKind::Mosaic, ToolOutput::Image) => {}
@@ -320,7 +356,7 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
             if !cb.defines(Hook::Inverse) {
                 return Err("Geometry needs `callbacks.inverse`".into());
             }
-            if g.changes_frame && !cb.defines(Hook::Bounds) {
+            if g.frame == FrameEffect::Changes && !cb.defines(Hook::Bounds) {
                 return Err("frame-changing geometry needs `callbacks.bounds`".into());
             }
         }
@@ -419,11 +455,9 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
             }
             last_writer_pass_of.insert(p.writes.name.clone(), i);
         }
-        let out = g
-            .passes
-            .iter()
-            .find(|p| p.writes.name == "out")
-            .ok_or("no pass writes `out`")?;
+        let out = (g.passes.iter())
+            .find(|p| p.writes.name == g.output)
+            .ok_or_else(|| format!("no pass writes `{}`, the kind's `output`", g.output))?;
         let want_mask = def.output == ToolOutput::Mask;
         let demosaic = matches!(def.kind, ToolKind::Demosaic(_));
         let ok = match out.writes.format {
@@ -432,9 +466,10 @@ fn check_kind(def: &ToolDef) -> Result<(), String> {
             TexFormat::Rgba16f => !want_mask && !demosaic,
         };
         if !ok || out.writes.scale != 1.0 {
-            return Err(
-                "`out` must be full scale: r32f for masks, rgba32f for demosaic, rgba16f/rgba32f for images".into(),
-            );
+            return Err(format!(
+                "`{}` (the output) must be full scale: r32f for masks, rgba32f for demosaic, rgba16f/rgba32f for images",
+                g.output
+            ));
         }
     }
     Ok(())
@@ -445,7 +480,8 @@ mod tests {
     use super::*;
     use crate::tool::{Callbacks, Icon, Placement};
 
-    fn pixel(id: &str, output: ToolOutput, reads_image: bool) -> ToolDef {
+    fn pixel(id: &str, output: ToolOutput, range_mask: bool) -> ToolDef {
+        let wgsl = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }".to_string();
         ToolDef {
             id: ToolId::new(id),
             version: 1,
@@ -467,10 +503,9 @@ mod tests {
             bake_params: None,
             probe_params: None,
             pick: None,
-            kind: ToolKind::Pixel {
-                wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }"
-                    .into(),
-                reads_image,
+            kind: match range_mask {
+                true => ToolKind::RangeMask { wgsl },
+                false => ToolKind::Pixel { wgsl },
             },
             callbacks: Callbacks::default(),
         }
@@ -485,8 +520,10 @@ mod tests {
         let mut def = pixel(id, output, false);
         def.input = input;
         def.kind = ToolKind::Filter(crate::tool::FilterGraph {
+            output: "out".into(),
             passes: vec![crate::tool::Pass {
                 name: "out".into(),
+                form: crate::tool::PassForm::Raw(crate::tool::PassWrites::EveryTexel),
                 wgsl: format!(
                     "@compute @workgroup_size(8, 8)\nfn main(@builtin(global_invocation_id) id: vec3u) {{\n\
                      \x20   let p = vec2i(id.xy);\n    textureStore(core_out, p, {src});\n}}\n"
@@ -619,12 +656,12 @@ mod tests {
     }
 
     #[test]
-    fn reads_image_is_only_valid_on_pixel_mask_tools() {
+    fn a_range_mask_reads_rgb_and_outputs_a_mask() {
         let mut reg = Registry::new(DeviceLimits::MOBILE);
         let err = reg
             .add_tool(pixel("test.image", ToolOutput::Image, true))
             .unwrap_err();
-        assert!(err.to_string().contains("reads_image"), "{err}");
+        assert!(err.to_string().contains("range masks and brushes read RGB and output a mask"), "{err}");
         reg.add_tool(pixel("test.mask", ToolOutput::Mask, true))
             .unwrap();
         reg.add_tool(pixel("test.geometry", ToolOutput::Mask, false))

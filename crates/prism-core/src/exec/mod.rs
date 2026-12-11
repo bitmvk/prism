@@ -238,7 +238,7 @@ impl Drop for Exec<'_> {
 }
 
 fn is_pixel_run(def: &ToolDef, inst: &Instance) -> bool {
-    matches!(def.kind, ToolKind::Pixel { .. }) || def.uses_pixel_fast_path(&inst.params)
+    def.kind.is_pixel_shader() || def.uses_pixel_fast_path(&inst.params)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

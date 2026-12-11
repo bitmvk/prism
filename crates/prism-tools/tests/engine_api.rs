@@ -512,7 +512,6 @@ fn bake_tool() -> ToolDef {
                    if (p.bits == 0u) { return 0.0; }\n\
                    return blob_bits_sample(ctx.pos, ctx.frame).r;\n}"
                 .into(),
-            reads_image: false,
         },
         callbacks: {
             let mut callbacks = Callbacks::default();
@@ -739,10 +738,12 @@ placement = "late"
 
 [kind]
 type = "filter"
+output = "out"
 
 [[kind.passes]]
 name = "out"
 wgsl = "main.wgsl"
+raw = "every_texel"
 writes = { name = "out", format = "rgba32f" }
 "#,
     )
@@ -850,6 +851,7 @@ wgsl = "shader.wgsl"
 fn mobile_limits_reject_large_workgroups() {
     let pass = |wg: &str| Pass {
         name: "p".into(),
+        form: prism_core::tool::PassForm::Raw(prism_core::tool::PassWrites::EveryTexel),
         wgsl: format!(
             "@compute @workgroup_size({wg})\nfn main(@builtin(global_invocation_id) id: vec3u) {{\n\
              textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0));\n}}"
@@ -886,6 +888,7 @@ fn mobile_limits_reject_large_workgroups() {
         params: vec![].into(),
         kind: ToolKind::Filter(FilterGraph {
             passes: vec![pass(wg)],
+            output: "out".into(),
             pixel_wgsl: None,
             pixel_when_default: vec![],
         }),
@@ -1116,16 +1119,19 @@ kind = { float = { default = 0.0, min = 0.0, max = 1.0 } }
 
 [kind]
 type = "filter"
+output = "out"
 
 [[kind.passes]]
 name = "a"
 wgsl = "main.wgsl"
+raw = "every_texel"
 writes = { name = "a", format = "rgba32f" }
 when = ["a"]
 
 [[kind.passes]]
 name = "b"
 wgsl = "main.wgsl"
+raw = "every_texel"
 writes = { name = "b", format = "rgba32f" }
 when = ["b"]
 fallback = "a"
@@ -1133,6 +1139,7 @@ fallback = "a"
 [[kind.passes]]
 name = "out"
 wgsl = "main.wgsl"
+raw = "every_texel"
 reads = ["b"]
 writes = { name = "out", format = "rgba32f" }
 "#;

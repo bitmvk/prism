@@ -6,9 +6,8 @@ output = "mask"
 category = "masking"
 
 [kind]
-type = "pixel"
+type = "range_mask"
 wgsl = "shader.wgsl"
-reads_image = true
 
 [[params]]
 key = "range"

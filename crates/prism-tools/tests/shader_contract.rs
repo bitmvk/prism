@@ -5,8 +5,7 @@ use prism_core::render::{Coverage, Render};
 use common::*;
 use prism_core::edit::{Combine, EditRecord, InstanceId, StackEntry};
 use prism_core::io::Cfa;
-use prism_core::tool::{Blob, BlobData, ToolDef, ToolKind};
-use prism_core::wgsl::assemble::PassForm;
+use prism_core::tool::{Blob, BlobData, PassForm, PassWrites, ToolDef, ToolKind};
 use prism_core::{DeviceLimits, Engine, Registry, RenderRequest, Size, ToolId};
 
 const TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tools");
@@ -27,12 +26,12 @@ fn with_raw_passes(tool: &str, dir: &str, id: &str, passes: &[&str]) -> ToolDef 
             "#include \"shared/clarity.wgsl\"",
             &std::fs::read_to_string(format!("{TOOLS}/shared/clarity.wgsl")).unwrap(),
         );
-        assert_eq!(PassForm::of(&raw), PassForm::Raw);
         let pass = (graph.passes.iter_mut())
             .find(|p| p.name == file.trim_end_matches(".wgsl"))
             .unwrap_or_else(|| panic!("{tool} has no pass for {file}"));
-        assert_eq!(PassForm::of(&pass.wgsl), PassForm::Run, "{file} is converted");
+        assert_eq!(pass.form, PassForm::Run, "{file} is converted");
         pass.wgsl = raw;
+        pass.form = PassForm::Raw(PassWrites::EveryTexel);
     }
     def
 }
@@ -324,12 +323,20 @@ fn errors_point_at_the_authors_file_and_line() {
 }
 
 fn filter(pass: &str, reads: &str, mask: bool) -> Result<(), String> {
+    filter_with_form(pass, reads, mask, "")
+}
+
+fn raw_filter(pass: &str) -> Result<(), String> {
+    filter_with_form(pass, "", false, "raw = \"every_texel\"\n")
+}
+
+fn filter_with_form(pass: &str, reads: &str, mask: bool, form: &str) -> Result<(), String> {
     let (input, fmt) = if mask { ("input = \"mask\"\noutput = \"mask\"\n", "r32f") } else { ("", "rgba32f") };
     let toml = format!(
         "id = \"test.f\"\nversion = 1\nname = \"F\"\nicon = \"icon.svg\"\n{input}\
          [[params]]\nkey = \"gain\"\nlabel = \"Gain\"\nkind = {{ float = {{ default = 1.0, min = 0.0, max = 2.0 }} }}\n\
-         [kind]\ntype = \"filter\"\n\
-         [[kind.passes]]\nname = \"out\"\nwgsl = \"out.wgsl\"\nreads = [{reads}]\n\
+         [kind]\ntype = \"filter\"\noutput = \"out\"\n\
+         [[kind.passes]]\nname = \"out\"\nwgsl = \"out.wgsl\"\n{form}reads = [{reads}]\n\
          writes = {{ name = \"out\", format = \"{fmt}\" }}\n"
     );
     let files = [("tool.toml", toml.as_str()), ("icon.svg", "<svg/>"), ("out.wgsl", pass)];
@@ -364,11 +371,9 @@ fn run_passes_declare_what_they_use() {
     let e = filter("fn run(ctx: PassCtx, p: Params) -> f32 { return 1.0; }", "\"mask\"", true)
         .unwrap_err();
     assert!(e.contains("fn run(ctx: PassCtx, p: Params, t0: texture_2d<f32>)"), "a signature not matching `reads` says what it should be: {e}");
-    filter(
+    raw_filter(
         "@compute @workgroup_size(8, 8)\nfn main(@builtin(global_invocation_id) id: vec3u) {\n\
          \x20   textureStore(core_out, vec2i(id.xy), textureLoad(core_input, vec2i(id.xy), 0) * params.gain);\n}",
-        "",
-        false,
     )
     .unwrap();
 }
