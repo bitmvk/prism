@@ -679,7 +679,8 @@ pub type Baked = Recorded<Result<Vec<(String, Blob)>, String>>;
 pub type BakeFn = Arc<dyn Fn(BakeCtx) -> BoxFuture<Baked> + Send + Sync>;
 pub type BakeSizeFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Recorded<u32>> + Send + Sync>;
 pub type ReachFn = Arc<dyn Fn(&Params, &Ctx, &str) -> HookResult<Length> + Send + Sync>;
-pub type MapFn = Arc<dyn Fn(&Params, &Ctx, &[Pt]) -> HookResult<Vec<Pt>> + Send + Sync>;
+pub type PointMap = Arc<dyn Fn(&[Pt]) -> HookResult<Vec<Pt>> + Send + Sync>;
+pub type MapFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<PointMap> + Send + Sync>;
 pub type BoundsFn = Arc<dyn Fn(&Params, &Ctx, Rect) -> HookResult<Rect> + Send + Sync>;
 pub type HandlesFn = Arc<dyn Fn(&Params, &Ctx) -> HookResult<Vec<Handle>> + Send + Sync>;
 pub type DragFn = Arc<dyn Fn(&Params, &Ctx, &str, Pt) -> HookResult<ParamWrites> + Send + Sync>;
@@ -1026,11 +1027,15 @@ impl Callbacks {
     }
 
     pub fn inverse_each(&self, p: &Params, ctx: &Ctx, points: &[Pt]) -> HookOutcome<Vec<Pt>> {
-        HookOutcome::of(Hook::Inverse, &self.inverse, |f| f(p, ctx, points))
+        HookOutcome::of(Hook::Inverse, &self.inverse, |f| f(p, ctx)?(points))
+    }
+
+    pub fn inverse_map(&self, p: &Params, ctx: &Ctx) -> HookOutcome<PointMap> {
+        HookOutcome::of(Hook::Inverse, &self.inverse, |f| f(p, ctx))
     }
 
     pub fn forward(&self, p: &Params, ctx: &Ctx, at: Pt) -> HookOutcome<Pt> {
-        HookOutcome::of(Hook::Forward, &self.forward, |f| f(p, ctx, &[at])).map(the_only_point)
+        HookOutcome::of(Hook::Forward, &self.forward, |f| f(p, ctx)?(&[at])).map(the_only_point)
     }
 
     pub fn bounds(&self, p: &Params, ctx: &Ctx, frame: Rect) -> HookOutcome<Rect> {

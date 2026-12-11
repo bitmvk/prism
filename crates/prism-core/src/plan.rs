@@ -7,7 +7,7 @@ use crate::scale::ReadScale;
 use crate::params::BlobRef;
 use crate::resolve::{PlanFailure, Resolved};
 use crate::host::HostData;
-use crate::tool::{Blob, Ctx, HookOutcome, ToolDef};
+use crate::tool::{Blob, Ctx, HookOutcome, PointMap, ReachPx, ToolDef};
 use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
 use crate::wgsl::{BlobLookup, BlobTexels, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
@@ -50,6 +50,34 @@ pub(crate) struct Layout {
     pub host_data: HostData,
     source: SourceView,
     failed: Vec<PlanFailure>,
+    planned: PlannedHooks,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ReachAt {
+    LayoutScale,
+    SourceScale,
+}
+
+#[derive(Default)]
+pub(crate) struct PlannedHooks {
+    reach: HashMap<(InstanceId, ReachAt), ReachPx>,
+    inverse: HashMap<InstanceId, PointMap>,
+}
+
+impl PlannedHooks {
+    pub(crate) fn reach(&self, id: InstanceId, at: ReachAt) -> ReachPx {
+        *self
+            .reach
+            .get(&(id, at))
+            .unwrap_or_else(|| panic!("the plan evaluates the reach of every instance that runs, {id:?} at {at:?}"))
+    }
+
+    pub(crate) fn inverse(&self, id: InstanceId) -> &PointMap {
+        self.inverse
+            .get(&id)
+            .unwrap_or_else(|| panic!("the plan builds the inverse map of every geometry instance that runs, {id:?}"))
+    }
 }
 
 impl Layout {
@@ -78,6 +106,7 @@ impl Layout {
                 as_shot: src.as_shot,
             },
             failed,
+            planned: PlannedHooks::default(),
         };
         if let Some(raw) = &res.record().raw {
             for t in raw.tools.iter().chain([&raw.demosaic]) {
@@ -85,7 +114,8 @@ impl Layout {
             }
         }
         layout.final_frame = layout.propagate(res, &res.record().stack, start)?;
-        layout.plan_reaches(res);
+        layout.plan_hooks(res);
+        layout.refuse_a_failed_demosaic(res)?;
         Ok(layout)
     }
 
@@ -120,17 +150,55 @@ impl Layout {
         Ok(frame)
     }
 
-    fn plan_reaches(&mut self, res: &Resolved) {
+    fn plan_hooks(&mut self, res: &Resolved) {
+        let raw_ids: Vec<InstanceId> = (res.record().raw.iter())
+            .flat_map(|raw| raw.tools.iter().chain([&raw.demosaic]))
+            .map(|t| t.id())
+            .collect();
         res.record().walk(|n, _| {
             if let Node::Instance(inst, _) = n
                 && !res.noop(inst)
                 && let Ok(def) = res.def(inst)
-                && let Err(failure) = def.reach(&inst.params, &self.ctx_of(def, inst.id(), self.scale))
+                && let Err(failure) = self.plan_hooks_of(def, inst, raw_ids.contains(&inst.id()))
             {
                 self.failed.push(res.fail_in_plan(inst, failure));
             }
             ControlFlow::<()>::Continue(())
         });
+    }
+
+    fn plan_hooks_of(&mut self, def: &ToolDef, inst: &crate::edit::Instance, read_at_source_scale: bool) -> std::result::Result<(), crate::tool::HookFailure> {
+        let id = inst.id();
+        let mut scales = vec![(ReachAt::LayoutScale, self.scale)];
+        if read_at_source_scale {
+            scales.push((ReachAt::SourceScale, ReadScale::SOURCE));
+        }
+        for (at, scale) in scales {
+            let reach = def.reach(&inst.params, &self.ctx_of(def, id, scale))?;
+            self.planned.reach.insert((id, at), reach);
+        }
+        if def.is_geometry() {
+            match def.callbacks.inverse_map(&inst.params, &self.ctx_of(def, id, self.scale)) {
+                HookOutcome::Value(map) => drop(self.planned.inverse.insert(id, map)),
+                HookOutcome::Failed(failure) => return Err(failure),
+                HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse_a_failed_demosaic(&self, res: &Resolved) -> Result<()> {
+        let Some(raw) = &res.record().raw else {
+            return Ok(());
+        };
+        match self.failed.iter().find(|f| f.at == raw.demosaic.id()) {
+            Some(f) => Err(crate::error::EngineError::InstanceFailed { at: f.at, tool: f.tool.clone(), failure: f.failure.clone() }),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn planned(&self) -> &PlannedHooks {
+        &self.planned
     }
 
     pub(crate) fn failures_explained_by_their_inputs(&self) -> bool {

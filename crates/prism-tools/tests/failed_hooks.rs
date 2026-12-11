@@ -183,3 +183,70 @@ fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
     let reason = failed.to_string();
     assert!(reason.contains("test.halo_fails_above_half") && reason.contains("no reach at full resolution"), "{reason}");
 }
+
+fn export_refusal(eng: &Engine, rec: &prism_core::EditRecord) -> String {
+    let exported = eng.export_image(
+        rec,
+        prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8),
+        prism_core::ExportSize::Original,
+        None,
+    );
+    let Err(prism_core::EngineError::ToolsFailedInExport(failed)) = exported else {
+        panic!("the export is refused, got {:?}", exported.map(|_| ()))
+    };
+    failed.to_string()
+}
+
+fn quarter_preview() -> prism_core::render::Render<'static> {
+    prism_core::render::Render::preview(
+        prism_core::RenderRequest::full(prism_core::RenderScale::new(0.25)),
+        prism_core::render::NEVER_STALE,
+    )
+}
+
+#[test]
+fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile() {
+    let mut def = prism_tools::builtin_variant("builtin.demosaic.bilinear");
+    def.id = prism_core::ToolId::new("test.demosaic_reach_fails_at_source_scale");
+    let prism_core::tool::ToolKind::Demosaic(demosaic) = &mut def.kind else { panic!("bilinear is a demosaic") };
+    for pass in &mut demosaic.graph.passes {
+        pass.reach = Some(prism_core::tool::Reach { length: prism_core::tool::ReachLength::Hook, along: Default::default() });
+    }
+    const SOURCE_SCALE: f32 = 1.0;
+    def.callbacks.set_reach(std::sync::Arc::new(|_, ctx, _| match ctx.scale {
+        s if s >= SOURCE_SCALE => Err("no reach at source scale".to_string().into()),
+        _ => Ok(prism_core::tool::Length::RenderPx(2.0)),
+    }));
+    let eng = engine_with(&def);
+    let sensor = |x: u32, y: u32| ((x * 7 + y * 3) % 16) as f32 / 16.0;
+    let mut rec = add_photo(&eng, mosaic_source("raw-reach", prism_core::Size::new(64, 48), prism_core::io::Cfa::bayer("RGGB"), sensor));
+    let demosaic = rec.instance(&def);
+    let id = demosaic.id();
+    rec.raw.as_mut().expect("a mosaic photo is developed").demosaic = demosaic;
+    let failed = |r: prism_core::Result<()>| match r {
+        Err(prism_core::EngineError::InstanceFailed { at, failure, .. }) => at == id && failure.to_string().contains("no reach at source scale"),
+        _ => false,
+    };
+    let preview = eng.render(&rec, &quarter_preview(), prism_core::render::Encoded).map(drop);
+    assert!(failed(preview), "a demosaic cannot be left out, so the plan refuses the render and names it");
+    let exported = eng.export_image(&rec, prism_core::ExportEncoder::Format(prism_core::ExportFormat::Png8), prism_core::ExportSize::Original, None);
+    assert!(failed(exported.map(drop)), "the export is refused the same way");
+}
+
+#[test]
+fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_export() {
+    let mut def = prism_tools::builtin_variant("builtin.geometry");
+    def.id = prism_core::ToolId::new("test.geometry_without_a_map");
+    def.callbacks.set_inverse(std::sync::Arc::new(|_, _| Err("no inverse map".to_string().into())));
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "geometry-without-a-map");
+    let without = render(&eng, &rec);
+    let mut inst = rec.instance(&def);
+    set_field(&mut inst.params, "geometry", "rotate", 5.0f32);
+    let id = inst.id();
+    rec.stack.push(StackEntry::Tool(inst));
+    assert_eq!(max_diff(&render(&eng, &rec), &without), 0.0, "the photo renders as if the tool were not there");
+    let reason = eng.remembered_failure(&rec, id).expect("the row is marked").to_string();
+    assert!(reason.contains("no inverse map"), "{reason}");
+    assert!(export_refusal(&eng, &rec).contains("no inverse map"));
+}

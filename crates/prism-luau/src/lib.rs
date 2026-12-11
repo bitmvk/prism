@@ -349,13 +349,18 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 Ok(Recorded { value, reads: log.reads() })
             })),
             Hook::Inverse | Hook::Forward => {
-                let map: prism_core::tool::MapFn = Arc::new(move |p, ctx, points| {
-                    s.call(hook, |a, f| {
-                        let point_map = a.point_map(hook, f, p, ctx)?;
-                        (points.iter())
-                            .map(|&pt| conv(pt_from_lua(&point_map.call::<Value>(pt_to_lua(pt))?, hook.name())))
-                            .collect()
-                    })
+                let map: prism_core::tool::MapFn = Arc::new(move |p, ctx| {
+                    s.call(hook, |a, f| a.point_map(hook, f, p, ctx).map(drop))?;
+                    let (s, p, ctx) = (s.clone(), p.clone(), ctx.clone());
+                    let built: prism_core::tool::PointMap = Arc::new(move |points| {
+                        s.call(hook, |a, f| {
+                            let point_map = a.point_map(hook, f, &p, &ctx)?;
+                            (points.iter())
+                                .map(|&pt| conv(pt_from_lua(&point_map.call::<Value>(pt_to_lua(pt))?, hook.name())))
+                                .collect()
+                        })
+                    });
+                    Ok(built)
                 });
                 if hook == Hook::Inverse {
                     cb.set_inverse(map);

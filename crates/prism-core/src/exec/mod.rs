@@ -28,7 +28,7 @@ use crate::cache::{
     ProbeOutcome, ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
 use crate::resolve::Resolved;
-use crate::plan::{Layout, LayoutAt, Uniforms};
+use crate::plan::{Layout, LayoutAt, ReachAt, Uniforms};
 use crate::render::{Purpose, RenderCtx, SourceInputs};
 use crate::engine::{
     Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, ReadView, RenderStats,
@@ -40,7 +40,7 @@ use crate::io::{SourceImage, SourcePixels};
 use crate::scale::ReadScale;
 use crate::params::{BlobRef, ParamPath};
 use crate::raw::Original;
-use crate::tool::{CpuImage, HookFailure, HookOutcome, ProbeCtx, ProbeValue, ReachPx, TexRef, ToolDef, ToolId, ToolKind};
+use crate::tool::{CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, ToolDef, ToolId, ToolKind};
 use crate::util::{ContentHash, mix};
 use crate::internal::{
     Internal,
@@ -454,6 +454,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tile_code_reads_the_plans_hook_outcomes_and_calls_no_hook() {
+        let sources = [
+            include_str!("base.rs"),
+            include_str!("dispatch.rs"),
+            include_str!("flow.rs"),
+            include_str!("masks.rs"),
+            include_str!("mod.rs"),
+            include_str!("probes.rs"),
+            include_str!("range.rs"),
+            include_str!("region.rs"),
+            include_str!("reqs.rs"),
+            include_str!("tiles.rs"),
+        ];
+        let calls_a_hook = ["callbacks", "def.reach("];
+        for source in sources {
+            for needle in calls_a_hook {
+                let hits = source.matches(needle).count();
+                let this_test_names_it = usize::from(source.contains("fn tile_code_reads_the_plans_hook_outcomes_and_calls_no_hook"));
+                assert!(hits <= this_test_names_it, "exec calls a hook through `{needle}`: tiles must read what the plan stored");
+            }
+        }
+    }
+
+    #[test]
     fn geometry_bound_sampling_rejects_a_single_nan_sample() {
         let r = Region::new(0, 0, 100, 100);
         let fout = FrameExtent { pt: [1.0, 1.0] };
@@ -463,14 +487,10 @@ mod tests {
                 .map(|&p| if (p.x - 0.125).abs() < 1e-4 && p.y.abs() < 1e-6 { Pt::new(f32::NAN, 0.0) } else { p })
                 .collect())
         };
-        assert_eq!(
-            mapped_bounds(nan_at_one_sample, r, fout, 100.0, 1e6),
-            Ok(None),
-            "one NaN sample makes the whole input be read"
-        );
-        let b = mapped_bounds(|points: &[Pt]| Ok(points.to_vec()), r, fout, 100.0, 1e6)
-            .expect("the identity map does not fail")
-            .expect("finite bounds");
+        assert_eq!(mapped_bounds(nan_at_one_sample, r, fout, 100.0, 1e6), None, "one NaN sample makes the whole input be read");
+        let failing = |_: &[Pt]| Err(crate::tool::HookError::from("a point the map cannot answer"));
+        assert_eq!(mapped_bounds(failing, r, fout, 100.0, 1e6), None, "a point the map cannot answer makes the whole input be read");
+        let b = mapped_bounds(|points: &[Pt]| Ok(points.to_vec()), r, fout, 100.0, 1e6).expect("finite bounds");
         let want = [0.0, 0.0, 100.0, 100.0];
         assert!(
             b.iter().zip(want).all(|(v, w)| (v - w).abs() < 1e-3),

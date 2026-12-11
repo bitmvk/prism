@@ -8,25 +8,27 @@ pub(crate) struct Reqs {
 }
 
 pub(super) fn mapped_bounds(
-    inverse_each: impl Fn(&[Pt]) -> std::result::Result<Vec<Pt>, HookFailure>,
+    inverse_each: impl Fn(&[Pt]) -> std::result::Result<Vec<Pt>, crate::tool::HookError>,
     r: Region,
     fout: FrameExtent,
     k: f32,
     limit: f32,
-) -> std::result::Result<Option<[f32; 4]>, HookFailure> {
-    let mapped = inverse_each(&region_edge_samples(r, fout, k))?;
+) -> Option<[f32; 4]> {
+    let Ok(mapped) = inverse_each(&region_edge_samples(r, fout, k)) else {
+        return None;
+    };
     let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
     for q in mapped {
         let (qx, qy) = (q.x * k, q.y * k);
         if !qx.is_finite() || !qy.is_finite() || qx.abs() > limit || qy.abs() > limit {
-            return Ok(None);
+            return None;
         }
         x0 = x0.min(qx);
         y0 = y0.min(qy);
         x1 = x1.max(qx);
         y1 = y1.max(qy);
     }
-    Ok(Some([x0, y0, x1, y1]))
+    Some([x0, y0, x1, y1])
 }
 
 const EDGE_SEGMENTS_PER_REGION_SIDE: i32 = 8;
@@ -57,13 +59,11 @@ impl<'a> Exec<'a> {
         padded(f.px(self.pass.long_edge, scale))
     }
 
-    fn reach(&self, inst: &Instance, frame: FrameExtent, scale: ReadScale) -> Result<ReachPx> {
+    fn reach(&self, inst: &Instance, at: ReachAt) -> ReachPx {
         if self.res.noop(inst) {
-            return Ok(ReachPx::NONE);
+            return ReachPx::NONE;
         }
-        let def = self.res.def(inst)?;
-        let ctx = self.pass.plan.layout.ctx(def, frame, scale);
-        def.reach(&inst.params, &ctx).map_err(|failure| instance_failed(inst, failure))
+        self.pass.plan.layout.planned().reach(inst.id(), at)
     }
 
     fn geometry_back(&self, inst: &Instance, r: Region) -> Result<Region> {
@@ -77,16 +77,10 @@ impl<'a> Exec<'a> {
         if !def.is_geometry() {
             return Ok(bound);
         }
-        let ctx = self.pass.plan.layout.ctx(def, fin, self.pass.scale);
         let k = self.pass.scale.render_px_per_pt(self.pass.long_edge);
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
-        let inverse_each = |points: &[Pt]| match def.callbacks.inverse_each(&inst.params, &ctx, points) {
-            HookOutcome::Value(mapped) => Ok(mapped),
-            HookOutcome::Failed(failure) => Err(failure),
-            HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
-        };
-        let mapped = mapped_bounds(inverse_each, r, fout, k, limit).map_err(|failure| instance_failed(inst, failure))?;
-        let Some([x0, y0, x1, y1]) = mapped else {
+        let inverse_map = self.pass.plan.layout.planned().inverse(inst.id());
+        let Some([x0, y0, x1, y1]) = mapped_bounds(|points: &[Pt]| inverse_map(points), r, fout, k, limit) else {
             return Ok(bound);
         };
         let cx = |v: f32| v.clamp(bound.x as f32, bound.x1() as f32);
@@ -118,7 +112,7 @@ impl<'a> Exec<'a> {
         self.pass.scale.on_other_read(self.pass.src.size, canon.size)
     }
 
-    fn mask_back(&self, mask: &Mask, frame: FrameExtent, r: Region) -> Result<Region> {
+    fn mask_back(&self, mask: &Mask, r: Region) -> Result<Region> {
         let mut need = r;
         let guided = self.range_guided();
         let radius = self.range_radius(self.range_ratio());
@@ -127,12 +121,12 @@ impl<'a> Exec<'a> {
             if guided && matches!(def.kind, ToolKind::RangeMask { .. }) {
                 need = need.union(r.expand(2 * radius));
             } else {
-                need = need.union(r.reaching(self.reach(&l.source, frame, self.pass.scale)?));
+                need = need.union(r.reaching(self.reach(&l.source, ReachAt::LayoutScale)));
             }
         }
         let mut m = need;
         for md in mask.modifiers.iter().filter(|m| self.res.runs(m)) {
-            m = m.reaching(self.reach(md, frame, self.pass.scale)?);
+            m = m.reaching(self.reach(md, ReachAt::LayoutScale));
         }
         Ok(need.union(m))
     }
@@ -161,13 +155,13 @@ impl<'a> Exec<'a> {
                     match &def.kind {
                         ToolKind::Geometry(_) if whole_fits_one_tile => bound,
                         ToolKind::Geometry(_) => self.geometry_back(inst, r)?,
-                        ToolKind::Filter(_) => r.reaching(self.reach(inst, frame, self.pass.scale)?),
+                        ToolKind::Filter(_) => r.reaching(self.reach(inst, ReachAt::LayoutScale)),
                         _ => r,
                     }
                 }
                 StackEntry::Masked(ms) => {
                     let inner = self.back_entries(&ms.entries, r, max)?;
-                    r.union(inner).union(self.mask_back(&ms.mask, frame, r)?)
+                    r.union(inner).union(self.mask_back(&ms.mask, r)?)
                 }
             }
         };
@@ -254,9 +248,9 @@ impl<'a> Exec<'a> {
             halo.y += r.y;
         };
         if let Some(raw) = &self.rec().raw {
-            pad(self.reach(&raw.demosaic, sf, ReadScale::SOURCE)?);
+            pad(self.reach(&raw.demosaic, ReachAt::SourceScale));
             for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| self.res.runs(t)) {
-                pad(self.reach(t, sf, ReadScale::SOURCE)?);
+                pad(self.reach(t, ReachAt::SourceScale));
             }
         }
         let mut b = [
