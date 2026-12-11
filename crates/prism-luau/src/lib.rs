@@ -488,7 +488,7 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                 cb.frame_probe = Some(FrameProbe {
                     needed,
                     compute: Arc::new(move |p, pc: &ProbeCtx| {
-                        s.call_timed(hook, PROBE_TIME, |a, f| {
+                        let computed = s.try_call_timed(hook, PROBE_TIME, |a, f| {
                             let img = match pc.input.size.w * pc.input.size.h {
                                 0 => Value::Nil,
                                 _ => Value::UserData(a.lua.create_userdata(bake::Image::input(pc.input.clone()))?),
@@ -500,8 +500,8 @@ fn attach_limited(def: &mut ToolDef, app: App, bake_limits: Limits) -> Result<()
                             let r = conv(values::probe_from_lua(&r?));
                             return_images_to_budget(a.lua);
                             r
-                        })
-                        .unwrap_or_default()
+                        });
+                        computed?.ok_or_else(|| format!("{}'s hooks are off after {MAX_ERRORS} errors", s.name))
                     }),
                 });
             }

@@ -383,7 +383,7 @@ impl<'r> ProbeWalk<'_, '_, 'r> {
                 data: Vec::new(),
             }
         };
-        let value = (at.probe.compute)(
+        let computed = (at.probe.compute)(
             &at.inst.params,
             &ProbeCtx {
                 input,
@@ -391,6 +391,8 @@ impl<'r> ProbeWalk<'_, '_, 'r> {
                 ctx,
             },
         );
+        let a_failed_probe_renders_as_no_probe = ProbeValue::default;
+        let value = computed.unwrap_or_else(|_reported_by_the_tool| a_failed_probe_renders_as_no_probe());
         if value.data.len() > ProbeValue::MAX_DATA {
             return Err(EngineError::Other(format!(
                 "`{}` frame probe returned {} values; the limit is {}",
@@ -2070,10 +2072,10 @@ mod tests {
                     needed: Arc::new(|_, _| false),
                     compute: Arc::new(|_, pctx| {
                         let v = pctx.ctx.tool_data::<f32>().copied().unwrap_or(0.0);
-                        ProbeValue {
+                        Ok(ProbeValue {
                             stat: [v, 0.0, 0.0, 0.0],
                             data: vec![],
-                        }
+                        })
                     }),
                 }),
                 ..Default::default()

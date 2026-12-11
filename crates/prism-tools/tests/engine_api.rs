@@ -776,10 +776,10 @@ writes = { name = "out", format = "rgba32f" }
         compute: Arc::new(|_, _| {
             let mut data = vec![0.0; 5000];
             data[4999] = 1.5;
-            ProbeValue {
+            Ok(ProbeValue {
                 stat: [0.5, 0.0, 0.0, 0.0],
                 data,
-            }
+            })
         }),
     });
     reg.add_tool(def).unwrap();

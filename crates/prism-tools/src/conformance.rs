@@ -33,13 +33,7 @@ fn assert_no_luau_hook_failed() {
 }
 
 fn probed_by_luau(probe: &FrameProbe, p: &Params, pc: &ProbeCtx) -> ProbeValue {
-    let value = (probe.compute)(p, pc);
-    let errors = prism_luau::take_errors();
-    assert!(
-        errors.is_empty(),
-        "the Luau probe failed, so it returned the all-zero fallback instead of a result: {errors:?}"
-    );
-    value
+    (probe.compute)(p, pc).unwrap_or_else(|e| panic!("the Luau probe failed instead of computing a value: {e}"))
 }
 
 fn run_on_change(hook: &OnChangeFn, p: &mut Params, c: &Ctx, path: &ParamPath) {
@@ -970,7 +964,7 @@ fn vignette_probe() {
         let (w, h) = [(128, 85), (85, 128), (16, 16), (15, 40), (128, 128), (60, 17)][rng.below(6)];
         let k = [[0.0; 3], [-0.3, 0.05, 0.0], [-0.6, 0.2, -0.05], [0.1, 0.0, 0.0]][rng.below(4)];
         let pc = ProbeCtx { input: vignetted(&mut rng, w, h, k), working: Default::default(), ctx: c.clone() };
-        let (lua, want) = (probed_by_luau(&probe, &p, &pc), (rust_probe.compute)(&p, &pc));
+        let (lua, want) = (probed_by_luau(&probe, &p, &pc), (rust_probe.compute)(&p, &pc).unwrap());
         let estimated = needed && want.data.is_empty();
         estimates += usize::from(estimated);
         if estimated && !bit_identical(&lua, &want) {
@@ -1338,8 +1332,8 @@ fn timings() {
     };
     show(
         "vignette probe (estimate), 128×85",
-        per_call(20, || drop(std::hint::black_box((rust_fp.compute)(&p, &pc)))),
-        per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc)))),
+        per_call(20, || drop(std::hint::black_box((rust_fp.compute)(&p, &pc).unwrap()))),
+        per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc).unwrap()))),
     );
 
     let status = vignette.callbacks.status.clone().unwrap();
@@ -1365,7 +1359,7 @@ fn timings() {
         show(
             &format!("presence probe, {w}×{h}"),
             per_call(20, || { std::hint::black_box(rust::presence_airlight_probe(&pc)); }),
-            per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc)))),
+            per_call(20, || drop(std::hint::black_box((fp.compute)(&p, &pc).unwrap()))),
         );
     }
 

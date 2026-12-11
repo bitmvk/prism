@@ -1137,9 +1137,9 @@ fn probe_runs_on_the_frame_and_gives_stat_and_data() {
     let p = def.default_params();
     let on = p.clone().with("on", true);
     assert!(!(fp.needed)(&p, &ctx()) && (fp.needed)(&on, &ctx()));
-    let v = (fp.compute)(&p, &probe_ctx(no_image()));
+    let v = (fp.compute)(&p, &probe_ctx(no_image())).unwrap();
     assert_eq!(v, ProbeValue { stat: [7.0, 0.0, 0.0, 0.0], data: vec![] });
-    let v = (fp.compute)(&on, &probe_ctx(input()));
+    let v = (fp.compute)(&on, &probe_ctx(input())).unwrap();
     assert_eq!(v.stat, [4.0, 2.0, 0.75, 0.1]);
     assert_eq!(v.data, [1.0, 2.0, f32::INFINITY], "numbers pass as they are");
     assert!(errors_of("t.probe").is_empty());
@@ -1174,11 +1174,12 @@ fn probe_has_the_image_helpers_and_a_longer_limit() {
     )
     .unwrap();
     let fp = def.callbacks.frame_probe.as_ref().unwrap();
-    let v = (fp.compute)(&def.default_params(), &probe_ctx(input()));
+    let v = (fp.compute)(&def.default_params(), &probe_ctx(input())).unwrap();
     assert_eq!(v.stat, [0.0, 0.5, 1.0, 1.0], "red is x / 4, so a 3×3 minimum is its leftmost column's: {:?}", errors_of("t.probe_images"));
     let t = Instant::now();
-    (fp.compute)(&def.default_params().with("forever", true), &probe_ctx(input()));
+    let timed_out = (fp.compute)(&def.default_params().with("forever", true), &probe_ctx(input()));
     let spent = t.elapsed();
+    assert!(timed_out.is_err_and(|e| e.contains("ran longer than 100 ms")), "a probe past its limit fails instead of returning zeros");
     let errs = errors_of("t.probe_images");
     assert!(errs.len() == 1 && errs[0].contains("ran longer than 100 ms"), "{errs:?}");
     assert!(spent >= PROBE_TIME && spent < PROBE_TIME * 5, "{spent:?}");
@@ -1189,11 +1190,11 @@ fn probe_without_probe_needed_always_gets_the_frame() {
     let def = tool("t.probe_always", "return { probe = function(p, ctx, img) return { if img then 1 else 0 } end }").unwrap();
     let fp = def.callbacks.frame_probe.as_ref().unwrap();
     assert!((fp.needed)(&def.default_params(), &ctx()));
-    assert_eq!((fp.compute)(&def.default_params(), &probe_ctx(input())).stat[0], 1.0);
+    assert_eq!((fp.compute)(&def.default_params(), &probe_ctx(input())).unwrap().stat[0], 1.0);
 }
 
 #[test]
-fn a_bad_probe_counts_as_none() {
+fn a_bad_probe_fails_with_its_error() {
     for (i, (body, why)) in [
         ("return {}", "expected 1 to 4 numbers"),
         ("return { 1, 2, 3, 4, 5 }", "expected 1 to 4 numbers"),
@@ -1207,7 +1208,8 @@ fn a_bad_probe_counts_as_none() {
         let id = format!("t.bad_probe{i}");
         let def = tool(&id, &format!("return {{ probe = function(p, ctx, img) {body} end }}")).unwrap();
         let fp = def.callbacks.frame_probe.as_ref().unwrap();
-        assert_eq!((fp.compute)(&def.default_params(), &probe_ctx(input())), ProbeValue::default());
+        let failed = (fp.compute)(&def.default_params(), &probe_ctx(input()));
+        assert!(failed.as_ref().is_err_and(|e| e.contains(why)), "{body}: {failed:?}");
         let errs = errors_of(&id);
         assert!(errs.len() == 1 && errs[0].contains(why), "{body}: {errs:?}");
     }

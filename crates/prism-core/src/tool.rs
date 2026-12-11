@@ -287,7 +287,7 @@ pub struct ProbeCtx {
 }
 
 pub type ProbeNeededFn = Arc<dyn Fn(&Params, &Ctx) -> bool + Send + Sync>;
-pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> ProbeValue + Send + Sync>;
+pub type ProbeComputeFn = Arc<dyn Fn(&Params, &ProbeCtx) -> Result<ProbeValue, String> + Send + Sync>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProbeValue {

@@ -277,9 +277,11 @@ fn probe_data_over_the_limit_fails_the_render() {
     def.id = ToolId::new("test.raw.big_probe");
     def.callbacks.frame_probe = Some(FrameProbe {
         needed: Arc::new(|_, _| true),
-        compute: Arc::new(|_, _| ProbeValue {
-            stat: [0.0; 4],
-            data: vec![1.0; ProbeValue::MAX_DATA + 1],
+        compute: Arc::new(|_, _| {
+            Ok(ProbeValue {
+                stat: [0.0; 4],
+                data: vec![1.0; ProbeValue::MAX_DATA + 1],
+            })
         }),
     });
     let mut reg = common::registry();
