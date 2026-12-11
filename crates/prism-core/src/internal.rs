@@ -633,8 +633,7 @@ fn dither_noise(p: vec2u, seed: u32) -> f32 {
     return f32(h) / 4294967296.0;
 }
 
-@fragment
-fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+fn encoded(pos: vec4f) -> vec4f {
     let px = vec2i(pos.xy) + e.origin;
     let src = core_load(core_input, px);
     let t = e.m * src.rgb;
@@ -667,6 +666,16 @@ fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
         out = clamp(floor(out * levels + 0.5 + n) / levels, vec4f(0.0), vec4f(1.0));
     }
     return out;
+}
+
+@fragment
+fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    return encoded(pos);
+}
+
+@fragment
+fn fs_codes(@builtin(position) pos: vec4f) -> @location(0) vec4u {
+    return vec4u(encoded(pos) * e.levels_0_for_float_output + 0.5);
 }
 "#
     )

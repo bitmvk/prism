@@ -1,4 +1,5 @@
 use crate::util::LockExt;
+use crate::exec::Region;
 use crate::geom::Size;
 use crate::wgsl::assemble::{Bind, Unit, UnitId};
 use std::collections::HashMap;
@@ -32,16 +33,6 @@ impl std::ops::Sub for GpuCounts {
             uploaded_bytes: self.uploaded_bytes - before.uploaded_bytes,
         }
     }
-}
-
-fn texel_bytes(format: wgpu::TextureFormat) -> Option<u32> {
-    use wgpu::TextureFormat as F;
-    Some(match format {
-        F::Rgba32Float => 16,
-        F::Rgba16Float => 8,
-        F::R32Float | F::Rgba8Unorm | F::Bgra8Unorm | F::Rgb10a2Unorm => 4,
-        _ => return None,
-    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -313,33 +304,6 @@ impl Img {
         self.tex.format()
     }
 
-    pub fn upload(
-        gpu: &GpuContext,
-        size: Size,
-        format: wgpu::TextureFormat,
-        data: &[[f32; 4]],
-        label: &str,
-    ) -> Img {
-        let img = Img::new(gpu, size, format, label);
-        match format {
-            wgpu::TextureFormat::Rgba32Float => img.write(gpu, bytemuck::cast_slice(data)),
-            wgpu::TextureFormat::Rgba16Float => {
-                let h: Vec<half::f16> = data
-                    .iter()
-                    .flatten()
-                    .map(|&v| half::f16::from_f32(v))
-                    .collect();
-                img.write(gpu, bytemuck::cast_slice(&h));
-            }
-            wgpu::TextureFormat::R32Float => {
-                let r: Vec<f32> = data.iter().map(|p| p[0]).collect();
-                img.write(gpu, bytemuck::cast_slice(&r));
-            }
-            f => panic!("upload: unsupported format {f:?}"),
-        }
-        img
-    }
-
     pub(crate) fn upload_pod<T: bytemuck::Pod>(
         gpu: &GpuContext,
         size: Size,
@@ -407,10 +371,6 @@ impl Img {
             }
         }
     }
-
-    pub fn read(&self, gpu: &GpuContext) -> Result<Vec<[f32; 4]>, GpuError> {
-        read_texture(gpu, &self.tex)
-    }
 }
 
 const STAGING_CHUNK_BYTES: u64 = 32 << 20;
@@ -419,136 +379,208 @@ fn chunk_rows(row_bytes: u64) -> u32 {
     (STAGING_CHUNK_BYTES / row_bytes.max(1)).max(1) as u32
 }
 
-pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4]>, GpuError> {
-    use wgpu::TextureFormat as F;
-    let (w, h) = (tex.width(), tex.height());
-    let format = tex.format();
-    let bpp = match format {
-        F::Rgba32Float => 16,
-        F::Rgba16Float => 8,
-        F::R32Float | F::Rgba8Unorm | F::Bgra8Unorm | F::Rgb10a2Unorm => 4,
-        f => return Err(GpuError::Format(f)),
-    };
-    let row = (w * bpp).div_ceil(256) * 256;
-    let decode = |p: &[u8]| -> [f32; 4] {
-        match format {
-            F::Rgba32Float => *bytemuck::from_bytes::<[f32; 4]>(p),
-            F::Rgba16Float => bytemuck::from_bytes::<[half::f16; 4]>(p).map(|v| v.to_f32()),
-            F::R32Float => [*bytemuck::from_bytes::<f32>(p), 0.0, 0.0, 1.0],
-            F::Rgba8Unorm => [p[0], p[1], p[2], p[3]].map(|v| v as f32 / 255.0),
-            F::Bgra8Unorm => [p[2], p[1], p[0], p[3]].map(|v| v as f32 / 255.0),
-            _ => {
-                let v = u32::from_le_bytes(p.try_into().unwrap());
-                let c = |s: u32, b: u32| ((v >> s) & ((1 << b) - 1)) as f32 / ((1 << b) - 1) as f32;
-                [c(0, 10), c(10, 10), c(20, 10), c(30, 2)]
-            }
-        }
-    };
-    let mut out = Vec::with_capacity((w * h) as usize);
-    let band = chunk_rows(row as u64);
-    let mut y0 = 0;
-    while y0 < h {
-        let rows = band.min(h - y0);
-        let buf = gpu.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: (row * rows) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: rows,
-                depth_or_array_layers: 1,
-            },
-        );
-        gpu.submit([enc.finish()]);
-        let slice = buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.wait()?;
-        {
-            let data = slice
-                .get_mapped_range()
-                .map_err(|e| GpuError::Poll(format!("map: {e:?}")))?;
-            for y in 0..rows as usize {
-                let r = &data[y * row as usize..y * row as usize + (w * bpp) as usize];
-                out.extend(r.chunks_exact(bpp as usize).map(decode));
-            }
-        }
-        buf.unmap();
-        y0 += rows;
+pub fn texel_bytes(format: wgpu::TextureFormat) -> u32 {
+    format
+        .block_copy_size(None)
+        .unwrap_or_else(|| panic!("{format:?} has one aspect and a fixed texel size"))
+}
+
+const COPY_ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+
+pub(crate) struct Readback {
+    staging: Option<wgpu::Buffer>,
+}
+
+impl Readback {
+    pub(crate) fn new() -> Self {
+        Self { staging: None }
     }
-    Ok(out)
+
+    fn staging(&mut self, gpu: &GpuContext, bytes: u64) -> wgpu::Buffer {
+        match &self.staging {
+            Some(b) if b.size() >= bytes => b.clone(),
+            _ => {
+                let b = gpu.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("readback"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                self.staging = Some(b.clone());
+                b
+            }
+        }
+    }
+
+    pub(crate) fn rows(
+        &mut self,
+        gpu: &GpuContext,
+        tex: &wgpu::Texture,
+        area: Region,
+        mut row: impl FnMut(usize, &[u8]),
+    ) -> Result<(), GpuError> {
+        let (w, h) = (area.w as u32, area.h as u32);
+        let row_bytes = w * texel_bytes(tex.format());
+        let padded_row = row_bytes.div_ceil(COPY_ROW_ALIGNMENT) * COPY_ROW_ALIGNMENT;
+        let band = chunk_rows(padded_row as u64).min(h.max(1));
+        let staging = self.staging(gpu, (padded_row * band) as u64);
+        let mut y0 = 0;
+        while y0 < h {
+            let rows = band.min(h - y0);
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            enc.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: area.x as u32,
+                        y: area.y as u32 + y0,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &staging,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_row),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            gpu.submit([enc.finish()]);
+            let slice = staging.slice(..(padded_row * rows) as u64);
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            gpu.wait()?;
+            {
+                let data = slice
+                    .get_mapped_range()
+                    .map_err(|e| GpuError::Poll(format!("map: {e:?}")))?;
+                for (y, padded) in data.chunks_exact(padded_row as usize).enumerate() {
+                    row((y0 as usize) + y, &padded[..row_bytes as usize]);
+                }
+            }
+            staging.unmap();
+            y0 += rows;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct Stitcher<P> {
+    out: Region,
+    px: Vec<P>,
+    readback: Readback,
+}
+
+impl<P: Copy + Default> Stitcher<P> {
+    pub(crate) fn new(out: Region) -> Self {
+        let size = out.size();
+        Self {
+            out,
+            px: vec![P::default(); size.w as usize * size.h as usize],
+            readback: Readback::new(),
+        }
+    }
+
+    pub(crate) fn place(
+        &mut self,
+        gpu: &GpuContext,
+        tex: &wgpu::Texture,
+        tex_origin: [i32; 2],
+        rect: Region,
+        texel: impl Fn(&[u8]) -> P,
+    ) -> Result<(), GpuError> {
+        let in_tex = Region::new(rect.x - tex_origin[0], rect.y - tex_origin[1], rect.w, rect.h);
+        let stride = self.out.size().w as usize;
+        let (ox, oy) = ((rect.x - self.out.x) as usize, (rect.y - self.out.y) as usize);
+        let bytes = texel_bytes(tex.format()) as usize;
+        let px = &mut self.px;
+        self.readback.rows(gpu, tex, in_tex, |y, row| {
+            let dst = &mut px[(oy + y) * stride + ox..][..rect.w as usize];
+            dst.iter_mut().zip(row.chunks_exact(bytes)).for_each(|(d, b)| *d = texel(b));
+        })
+    }
+
+    pub(crate) fn finish(self) -> (Size, Vec<P>) {
+        (self.out.size(), self.px)
+    }
+}
+
+pub(crate) struct TileTarget {
+    format: wgpu::TextureFormat,
+    tex: Option<wgpu::Texture>,
+}
+
+impl TileTarget {
+    pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
+        Self { format, tex: None }
+    }
+
+    pub(crate) fn fitting(&mut self, gpu: &GpuContext, size: Size) -> wgpu::Texture {
+        match &self.tex {
+            Some(t) if t.width() >= size.w && t.height() >= size.h => t.clone(),
+            _ => {
+                let t = gpu.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("tile"),
+                    size: wgpu::Extent3d {
+                        width: size.w.max(1),
+                        height: size.h.max(1),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+                self.tex = Some(t.clone());
+                t
+            }
+        }
+    }
+}
+
+pub(crate) type TexelToRgba = fn(&[u8]) -> [f32; 4];
+
+pub(crate) fn rgba_f32(format: wgpu::TextureFormat) -> Result<TexelToRgba, GpuError> {
+    use wgpu::TextureFormat as F;
+    fn rgb10a2(p: &[u8]) -> [f32; 4] {
+        let v = u32::from_le_bytes(p.try_into().expect("an Rgb10a2 texel is four bytes"));
+        let c = |s: u32, b: u32| ((v >> s) & ((1 << b) - 1)) as f32 / ((1 << b) - 1) as f32;
+        [c(0, 10), c(10, 10), c(20, 10), c(30, 2)]
+    }
+    Ok(match format {
+        F::Rgba32Float => |p| bytemuck::pod_read_unaligned(p),
+        F::Rgba16Float => |p| bytemuck::pod_read_unaligned::<[half::f16; 4]>(p).map(|v| v.to_f32()),
+        F::R32Float => |p| [bytemuck::pod_read_unaligned(p), 0.0, 0.0, 1.0],
+        F::Rgba8Unorm => |p| [p[0], p[1], p[2], p[3]].map(|v| v as f32 / 255.0),
+        F::Bgra8Unorm => |p| [p[2], p[1], p[0], p[3]].map(|v| v as f32 / 255.0),
+        F::Rgb10a2Unorm => rgb10a2,
+        f => return Err(GpuError::Format(f)),
+    })
+}
+
+fn whole(tex: &wgpu::Texture) -> Region {
+    Region::new(0, 0, tex.width() as i32, tex.height() as i32)
+}
+
+pub fn read_texture(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<[f32; 4]>, GpuError> {
+    let decode = rgba_f32(tex.format())?;
+    let mut stitch = Stitcher::new(whole(tex));
+    stitch.place(gpu, tex, [0, 0], whole(tex), decode)?;
+    Ok(stitch.finish().1)
 }
 
 pub fn read_texture_raw(gpu: &GpuContext, tex: &wgpu::Texture) -> Result<Vec<u8>, GpuError> {
-    let (w, h) = (tex.width(), tex.height());
-    let bpp = texel_bytes(tex.format()).ok_or(GpuError::Format(tex.format()))? as usize;
-    let row = (w as usize * bpp).div_ceil(256) * 256;
-    let mut out = Vec::with_capacity(w as usize * h as usize * bpp);
-    let band = chunk_rows(row as u64);
-    let mut y0 = 0;
-    while y0 < h {
-        let rows = band.min(h - y0);
-        let buf = gpu.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: (row * rows as usize) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = gpu.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row as u32),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d {
-                width: w,
-                height: rows,
-                depth_or_array_layers: 1,
-            },
-        );
-        gpu.submit([enc.finish()]);
-        let slice = buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        gpu.wait()?;
-        {
-            let data = slice
-                .get_mapped_range()
-                .map_err(|e| GpuError::Poll(format!("map: {e:?}")))?;
-            for y in 0..rows as usize {
-                let r = &data[y * row..y * row + (w as usize) * bpp];
-                out.extend_from_slice(r);
-            }
-        }
-        buf.unmap();
-        y0 += rows;
-    }
+    let mut out = Vec::with_capacity(tex.width() as usize * tex.height() as usize * texel_bytes(tex.format()) as usize);
+    Readback::new().rows(gpu, tex, whole(tex), |_, row| out.extend_from_slice(row))?;
     Ok(out)
 }
 

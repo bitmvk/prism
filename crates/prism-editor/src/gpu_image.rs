@@ -44,16 +44,20 @@ impl GpuImage {
     }
 
     pub(crate) fn upload(gpu: &GpuContext, w: u32, h: u32, rgba: &[u8]) -> Self {
-        if w == 0 || h == 0 || rgba.len() != w as usize * h as usize * 4 {
+        if w == 0 || h == 0 {
             return Self::new();
         }
         let tex = display_texture(gpu, Size::new(w, h));
+        let row_bytes = w * prism_core::gpu::texel_bytes(tex.format());
+        if rgba.len() != row_bytes as usize * h as usize {
+            return Self::new();
+        }
         gpu.queue.write_texture(
             tex.as_image_copy(),
             rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(w * 4),
+                bytes_per_row: Some(row_bytes),
                 rows_per_image: None,
             },
             tex.size(),

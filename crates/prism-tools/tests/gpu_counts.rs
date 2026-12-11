@@ -92,8 +92,8 @@ fn what_a_second_render_of_an_unchanged_record_creates_and_uploads() {
     let before = counts(&eng);
     preview(&eng, &rec);
     let want = GpuCounts {
-        textures_created: 12,
-        buffers_created: 24,
+        textures_created: 1,
+        buffers_created: 13,
         submits: 24,
         uploaded_bytes: 1152,
     };
@@ -111,8 +111,8 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
     set_field(p, "tone", "exposure", 0.2f32);
     preview(&eng, &rec);
     let want = GpuCounts {
-        textures_created: 23,
-        buffers_created: 26,
+        textures_created: 12,
+        buffers_created: 15,
         submits: 36,
         uploaded_bytes: 6944,
     };
@@ -128,8 +128,8 @@ fn what_a_tiled_export_creates_and_uploads() {
     let before = counts(&eng);
     eng.export_image(&rec, ExportFormat::Png8, ExportSize::Original, None).unwrap();
     let want = GpuCounts {
-        textures_created: 29,
-        buffers_created: 25,
+        textures_created: 18,
+        buffers_created: 14,
         submits: 36,
         uploaded_bytes: 39040,
     };

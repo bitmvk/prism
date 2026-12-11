@@ -12,7 +12,7 @@ use crate::exec::{
 use crate::geom::{Pt, Rect, Size, solve_inverse};
 use crate::gpu::{
     GpuContext, GpuCounts, GpuError, GpuSuspect, Img, InFlight, PipelineCache, Res, bind_group,
-    read_texture, storage, uniform,
+    Stitcher, rgba_f32, storage, uniform,
 };
 use crate::io::{Cfa, EditStore, IoError, SourceImage, SourceIo, SourcePixels};
 use crate::params::{BlobRef, ParamValue, Params};
@@ -507,8 +507,7 @@ impl RenderCtx<'_> {
     ) -> Result<(CpuImage, u64)> {
         self.eng.probe_inputs.fetch_add(1, Ordering::Relaxed);
         let gpu = self.eng.gpu();
-        let mut size = Size::new(0, 0);
-        let mut data: Vec<[f32; 4]> = Vec::new();
+        let mut stitch: Option<Stitcher<[f32; 4]>> = None;
         self.render_prefix(
             input_rec,
             src.clone(),
@@ -516,30 +515,13 @@ impl RenderCtx<'_> {
             None,
             |ex, tile, rect, frame_out| {
                 let frm = ex.run_tile(tile)?;
-                let px = frm.img.read(gpu)?;
-                size = frame_out.size();
-                if data.is_empty() {
-                    data = vec![[0.0f32; 4]; (size.w * size.h) as usize];
-                }
-                let fw = frm.img.size.w as usize;
-                let (ox, oy) = (
-                    (rect.x - frame_out.x) as usize,
-                    (rect.y - frame_out.y) as usize,
-                );
-                let (sx, sy) = (
-                    (rect.x - frm.origin[0]) as usize,
-                    (rect.y - frm.origin[1]) as usize,
-                );
-                let rw = rect.w as usize;
-                for y in 0..rect.h as usize {
-                    let src_off = (sy + y) * fw + sx;
-                    let dst_off = (oy + y) * size.w as usize + ox;
-                    data[dst_off..dst_off + rw].copy_from_slice(&px[src_off..src_off + rw]);
-                }
-                Ok(())
+                let rgba = rgba_f32(frm.img.format())?;
+                let stitch = stitch.get_or_insert_with(|| Stitcher::new(frame_out));
+                Ok(stitch.place(gpu, &frm.img.tex, frm.origin, rect, rgba)?)
             },
         )?;
-        let bytes = (size.w as u64) * (size.h as u64) * 16;
+        let (size, data) = stitch.map_or((Size::new(0, 0), Vec::new()), Stitcher::finish);
+        let bytes = size.w as u64 * size.h as u64 * std::mem::size_of::<[f32; 4]>() as u64;
         Ok((CpuImage { size, data }, bytes))
     }
 }
@@ -616,11 +598,11 @@ impl Engine {
         let gpu = gpu.counted_separately();
         let constants = engine_constants(&gpu);
         let max_tile = gpu.device.limits().max_texture_dimension_2d;
-        let zero_tex = Img::upload(
+        let zero_tex = Img::upload_pod(
             &gpu,
             Size::new(1, 1),
             wgpu::TextureFormat::Rgba32Float,
-            &[[0.0; 4]],
+            &[[0.0f32; 4]],
             "zero",
         );
         Self {
@@ -1207,11 +1189,10 @@ impl Engine {
             self.gpu.wait()?;
             assert_eq!(frm.origin, [0, 0], "a whole-frame run starts at the frame's corner");
             let size = frm.frame.px(ex.long_edge, ex.scale);
-            let texels = frm.img.read(&self.gpu)?;
-            let stride = frm.img.size.w as usize;
-            let data = (0..size.h as usize)
-                .flat_map(|y| texels[y * stride..][..size.w as usize].iter().copied())
-                .collect();
+            let whole = Region::new(0, 0, size.w as i32, size.h as i32);
+            let mut stitch = Stitcher::new(whole);
+            stitch.place(&self.gpu, &frm.img.tex, frm.origin, whole, rgba_f32(frm.img.format())?)?;
+            let (_, data) = stitch.finish();
             Ok(StoppedFrame {
                 frame: frm.frame,
                 size,
@@ -1404,40 +1385,22 @@ impl Engine {
         Ok(ex.stats)
     }
 
-    fn tile_texture(&self, size: Size, format: wgpu::TextureFormat) -> wgpu::Texture {
-        self.gpu.create_texture(&wgpu::TextureDescriptor {
-            label: Some("tile"),
-            size: wgpu::Extent3d {
-                width: size.w.max(1),
-                height: size.h.max(1),
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        })
-    }
-
-    pub(crate) fn encode_to_cpu(
+    pub(crate) fn encode_tile(
         &self,
         working: &WorkingSpace,
         target: &OutputTarget,
         frm: &Frm,
         rect: Region,
+        tile: &wgpu::Texture,
         hold: &Hold,
-    ) -> Result<Vec<[f32; 4]>> {
-        let tex = self.tile_texture(rect.size(), wgpu::TextureFormat::Rgba32Float);
-        let view = tex.create_view(&Default::default());
+    ) {
+        let view = tile.create_view(&Default::default());
         let into = EncodeTarget {
             view: &view,
-            format: tex.format(),
+            format: tile.format(),
             region: rect,
         };
         self.encode(frm, rect, &into, Spaces { working, output: target }, hold);
-        Ok(read_texture(&self.gpu, &tex)?)
     }
 
     pub(crate) fn export_source(&self, rec: &EditRecord) -> Result<Arc<SourceImage>> {
@@ -1860,7 +1823,7 @@ impl Engine {
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs"),
+                entry_point: Some(if writes_codes(format) { "fs_codes" } else { "fs" }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
@@ -1893,6 +1856,11 @@ impl Engine {
             other => (T::AtlasTable, 1.0, Some(self.transfer_table(other, hold))),
         };
         let levels = out.bit_depth.max_code().map(|n| n as f32).unwrap_or(0.0);
+        assert!(
+            levels > 0.0 || !writes_codes(into.format),
+            "an integer target holds codes of a quantized depth, not {:?}",
+            out.bit_depth
+        );
         let params = EncodeParams {
             m,
             origin: texel,
@@ -1965,6 +1933,10 @@ fn blob_texels(b: &Blob) -> (wgpu::TextureFormat, Vec<u8>) {
         _ => (wgpu::TextureFormat::Rgba32Float, values),
     };
     (format, bytemuck::cast_slice(&texels).to_vec())
+}
+
+fn writes_codes(format: wgpu::TextureFormat) -> bool {
+    format.sample_type(None, None) == Some(wgpu::TextureSampleType::Uint)
 }
 
 pub fn display_texture(gpu: &GpuContext, size: Size) -> wgpu::Texture {
@@ -2043,7 +2015,7 @@ fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) 
 const RGBA32F_TEXEL_BYTES: usize = 16;
 
 fn upload_atlas(gpu: &GpuContext, rows: usize, texels: &[[f32; 4]]) -> Img {
-    Img::upload(
+    Img::upload_pod(
         gpu,
         Size::new(ATLAS_WIDTH as u32, rows as u32),
         wgpu::TextureFormat::Rgba32Float,
@@ -2094,7 +2066,7 @@ fn engine_constants(gpu: &GpuContext) -> EngineConstants {
         no_rows: Arc::new(upload_atlas(gpu, 1, &vec![[NOTHING; 4]; ATLAS_WIDTH])),
         no_luts: Arc::new(lut_volume(gpu, NO_LUTS, None)),
         no_data: Arc::new(storage(gpu, bytemuck::cast_slice(&[NOTHING]))),
-        no_probe_data: Img::upload(gpu, ONE_TEXEL, wgpu::TextureFormat::R32Float, &[[NOTHING; 4]], "no probe data"),
+        no_probe_data: Img::upload_pod(gpu, ONE_TEXEL, wgpu::TextureFormat::R32Float, &[NOTHING], "no probe data"),
     }
 }
 

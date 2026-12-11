@@ -7,6 +7,7 @@ use crate::engine::{
 use crate::tool::ToolData;
 use crate::exec::{Exec, Region, Stop, Switches};
 use crate::geom::Size;
+use crate::gpu::{Stitcher, TileTarget, rgba_f32};
 use crate::io::SourceImage;
 use std::sync::Arc;
 
@@ -185,7 +186,7 @@ impl Target for Encoded {
     fn collect(self, run: Run) -> Result<Pixels<EncodedIn>> {
         let space = EncodedIn(run.rec.output.space.clone());
         let depth = run.rec.output.bit_depth;
-        let (size, data) = run.encoded::<[f32; 4], 1>(depth, |p| [p])?;
+        let (size, data) = run.encoded(depth, wgpu::TextureFormat::Rgba32Float, bytemuck::pod_read_unaligned)?;
         Ok(Pixels { size, data, space })
     }
 }
@@ -199,7 +200,8 @@ impl Target for Rgb8 {
     }
 
     fn collect(self, run: Run) -> Result<(Size, Vec<u8>)> {
-        run.encoded(BitDepth::U8, |p| [to_u8(p[0]), to_u8(p[1]), to_u8(p[2])])
+        let (size, codes) = run.encoded(BitDepth::U8, wgpu::TextureFormat::Rgba8Uint, |b| [b[0], b[1], b[2]])?;
+        Ok((size, codes.into_flattened()))
     }
 }
 
@@ -212,7 +214,11 @@ impl Target for Rgb16 {
     }
 
     fn collect(self, run: Run) -> Result<(Size, Vec<u16>)> {
-        run.encoded(BitDepth::U16, |p| [to_u16(p[0]), to_u16(p[1]), to_u16(p[2])])
+        let (size, codes) = run.encoded(BitDepth::U16, wgpu::TextureFormat::Rgba16Uint, |b| {
+            let [r, g, b, _]: [u16; 4] = bytemuck::pod_read_unaligned(b);
+            [r, g, b]
+        })?;
+        Ok((size, codes.into_flattened()))
     }
 }
 
@@ -271,66 +277,34 @@ impl Target for WorkingAt {
 impl Run<'_, '_> {
     fn tiles_unencoded<T: Copy + Default>(self, take: impl Fn([f32; 4]) -> T) -> Result<(Size, Vec<T>)> {
         let Run { eng, ex, out, .. } = self;
-        let size = out.size();
-        let stride = size.w as usize;
-        let mut data = vec![T::default(); stride * size.h as usize];
-        eng.render_tiles_from(ex, out, |frm, rect, out, _| {
-            let px = frm.img.read(eng.gpu())?;
-            let (w, tw) = (rect.w as usize, frm.img.size.w as usize);
-            let (ox, oy) = ((rect.x - out.x) as usize, (rect.y - out.y) as usize);
-            let (sx, sy) = (
-                (rect.x - frm.origin[0]) as usize,
-                (rect.y - frm.origin[1]) as usize,
-            );
-            for y in 0..rect.h as usize {
-                let row = &px[(sy + y) * tw + sx..][..w];
-                let dst = &mut data[(oy + y) * stride + ox..][..w];
-                dst.iter_mut().zip(row).for_each(|(d, p)| *d = take(*p));
-            }
-            Ok(())
+        let mut stitch = Stitcher::new(out);
+        eng.render_tiles_from(ex, out, |frm, rect, _, _| {
+            let rgba = rgba_f32(frm.img.format())?;
+            Ok(stitch.place(eng.gpu(), &frm.img.tex, frm.origin, rect, |b| take(rgba(b)))?)
         })?;
-        Ok((size, data))
+        Ok(stitch.finish())
     }
 
-    fn encoded<T: Copy + Default, const N: usize>(
+    fn encoded<P: Copy + Default>(
         self,
         quantized_to: BitDepth,
-        convert: impl Fn([f32; 4]) -> [T; N],
-    ) -> Result<(Size, Vec<T>)> {
+        tile_format: wgpu::TextureFormat,
+        texel: impl Fn(&[u8]) -> P,
+    ) -> Result<(Size, Vec<P>)> {
         let Run { eng, ex, rec, out } = self;
         let target = OutputTarget {
             bit_depth: quantized_to,
             ..rec.output.clone()
         };
-        let size = out.size();
-        let stride = size.w as usize;
-        let mut data = vec![T::default(); stride * size.h as usize * N];
+        let mut stitch = Stitcher::new(out);
+        let mut tile = TileTarget::new(tile_format);
         eng.render_tiles_from(ex, out, |frm, rect, _, hold| {
-            let px = eng.encode_to_cpu(&rec.working, &target, frm, rect, hold)?;
-            let (w, ox, oy) = (
-                rect.w as usize,
-                (rect.x - out.x) as usize,
-                (rect.y - out.y) as usize,
-            );
-            for y in 0..rect.h as usize {
-                let dst = ((oy + y) * stride + ox) * N;
-                for (i, p) in px[y * w..(y + 1) * w].iter().enumerate() {
-                    let at = dst + i * N;
-                    data[at..at + N].copy_from_slice(&convert(*p));
-                }
-            }
-            Ok(())
+            let tex = tile.fitting(eng.gpu(), rect.size());
+            eng.encode_tile(&rec.working, &target, frm, rect, &tex, hold);
+            Ok(stitch.place(eng.gpu(), &tex, rect.origin(), rect, &texel)?)
         })?;
-        Ok((size, data))
+        Ok(stitch.finish())
     }
-}
-
-fn to_u8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-fn to_u16(v: f32) -> u16 {
-    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
 }
 
 impl Engine {
