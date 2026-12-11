@@ -1,0 +1,350 @@
+use super::*;
+
+pub(super) fn proxy_fits(size: Size, scale: f32, max_side: u32, cap: u64) -> bool {
+    let full = padded(source_frame(size).px(size.long_edge() as f32, ReadScale::from_policy(scale)));
+    full.w.max(full.h) as u32 <= max_side && full.w as u64 * full.h as u64 * 8 <= cap
+}
+
+pub(super) fn largest_proxy_scale(size: Size, want: f32, max_side: u32, cap: u64) -> f32 {
+    if proxy_fits(size, want, max_side, cap) {
+        return want;
+    }
+    let long = size.long_edge() as f32;
+    let area = size.w as f32 * size.h as f32;
+    let by_bytes = ((cap / 8) as f32 / area).sqrt() * long;
+    let max_long_px = (want * long).min(by_bytes + 1.0).min(max_side as f32) as u32;
+    (1..=max_long_px)
+        .rev()
+        .map(|px| px as f32 / long)
+        .find(|&s| proxy_fits(size, s, max_side, cap))
+        .unwrap_or(NO_PROXY_SCALE)
+}
+
+const PROXY_UPSAMPLE_MIN: f32 = 0.5;
+
+const NO_PROXY_SCALE: f32 = 0.0;
+
+pub(crate) fn proxy_step(scale: f32) -> f32 {
+    if !(scale > 0.0 && scale.is_finite()) {
+        return scale;
+    }
+    const STEP_ROUNDING_EPS: f32 = 1e-4;
+    let k = (2.0 * scale.log2() - STEP_ROUNDING_EPS).ceil();
+    2f32.powf(k * 0.5).min(1.0)
+}
+
+pub(super) fn proxy_reusable(cached: f32, scale: f32, develop: f32) -> bool {
+    cached >= develop || (scale < develop && cached >= scale * PROXY_UPSAMPLE_MIN)
+}
+
+pub(super) fn proxy_too_dense(cached: f32, develop: f32) -> bool {
+    cached > proxy_step(develop) * std::f32::consts::SQRT_2 * 1.001
+}
+
+pub(crate) fn proxy_content_key(working_inputs: &WorkingInputs, res: &Resolved) -> Key<ProxyContentKey> {
+    let hash_without_id = |i: &Instance| {
+        (&i.tool, i.tool_version, res.runs(i), &i.params, i.opacity, i.blend).content_hash()
+    };
+    let raw_ignoring_ids = res.record().raw.as_ref().map_or(0, |r| {
+        r.tools
+            .iter()
+            .fold(hash_without_id(&r.demosaic), |h, t| mix(h, hash_without_id(t)))
+    });
+    working_inputs.developed_by(raw_ignoring_ids).key(())
+}
+
+impl<'a> Exec<'a> {
+    pub(super) fn proxy_mode(&self) -> bool {
+        self.pass.use_proxy && self.pass.switches.caching
+    }
+
+    fn upload_source(&self, region: Region) -> Img {
+        let src = &self.pass.src;
+        let key: Key<UploadKey> = self.pass.inputs.working.source().key(region);
+        if let Some(i) = self.eng.caches.get(&key, &self.ctx.hold) {
+            return (*i).clone();
+        }
+        let (x, y) = (region.x as usize..region.x1() as usize, region.y as usize..region.y1() as usize);
+        let img = match (&src.original, &src.pixels) {
+            (Some(Original::FullRes(full_res)), SourcePixels::Rgb(_)) => {
+                let texels = full_res.texels(x, y);
+                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::Rgba32Float, &texels, "source")
+            }
+            (Some(Original::FullRes(full_res)), SourcePixels::Mosaic(_)) => {
+                let texels: Vec<f32> = full_res.texels(x, y).iter().map(|t| t[0]).collect();
+                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::R32Float, &texels, "mosaic")
+            }
+            (_, SourcePixels::Rgb(d)) => {
+                let texels = rows_of(d, src.size.w as usize, x, y);
+                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::Rgba32Float, &texels, "source")
+            }
+            (_, SourcePixels::Mosaic(m)) => {
+                let texels = rows_of(&m.data, src.size.w as usize, x, y);
+                Img::upload_pod(self.gpu(), region.size(), wgpu::TextureFormat::R32Float, &texels, "mosaic")
+            }
+        };
+        if self.pass.switches.caching {
+            let bytes = img_bytes(&img);
+            self.eng.caches.put(key, img.clone(), bytes, &self.ctx.hold);
+        }
+        img
+    }
+
+    pub(super) fn base(&mut self, reqs_base: Region, sreg: Region, scale: ReadScale) -> Result<FramePixels> {
+        let src = self.pass.src.clone();
+        let frame = source_frame(src.size);
+        let full = self.upload_source(sreg);
+        let src_site = Site {
+            frame,
+            scale: ReadScale::SOURCE,
+            region: sreg,
+            probe: None,
+        };
+        let mut linear = FramePixels {
+            img: full,
+            frame,
+            origin: sreg.origin(),
+        };
+        let matrix = match &src.pixels {
+            SourcePixels::Rgb(_) => rgb_matrix(&src.primaries, &self.rec().working.primaries),
+            SourcePixels::Mosaic(m) => {
+                let raw = self.rec().raw.as_ref().expect("validation pairs a mosaic source with a raw block");
+                for t in raw.tools.iter().take(self.pass.raw_tools).filter(|t| !self.res.noop(t)) {
+                    let img = self.run_pixel(&[t], &linear, true, false, ReadScale::SOURCE)?;
+                    linear = FramePixels { img, ..linear };
+                }
+                let wb = self.texture(linear.img.size,
+                    wgpu::TextureFormat::R32Float,
+                    "wb",
+                );
+                self.internal(
+                    WbScaleParams { wb: m.wb },
+                    &linear,
+                    src_site,
+                    &[Res::Tex(&wb)],
+                    wb.size,
+                )?;
+                linear = FramePixels { img: wb, ..linear };
+                let rgb = self.run_graph(&raw.demosaic, &linear, None, ReadScale::SOURCE)?;
+                linear = FramePixels { img: rgb, ..linear };
+                let xyz_to_working = self.rec().working.to_xyz().inverse().unwrap();
+                let adapt = bradford(Chromaticity::D65, self.rec().working.primaries.white());
+                xyz_to_working.mul(&adapt).mul(&m.cam_to_xyz)
+            }
+        };
+        let fpx = frame.px(self.pass.long_edge, scale);
+        let out = self.texture(reqs_base.size(), crate::wgsl::WORKING, "base");
+        let inv = [
+            src.size.w as f32 / fpx.w as f32,
+            src.size.h as f32 / fpx.h as f32,
+        ];
+        let size = [src.size.w as f32, src.size.h as f32];
+        let site = Site {
+            frame,
+            scale,
+            region: reqs_base,
+            probe: None,
+        };
+        let outputs = [Res::Tex(&out)];
+        match &self.pass.plan.layout.warp {
+            Some(w) => {
+                let mut t = [[0.0f32; 4]; WARP_TABLE];
+                for (row, k) in t.iter_mut().zip(crate::warp::table(w, WARP_TABLE)) {
+                    *row = [k[0], k[1], k[2], 0.0];
+                }
+                let params = ResampleWarpParams {
+                    source_to_working: matrix,
+                    src_px_per_render_px: inv,
+                    src_size_full_res_px: size,
+                    centre_src_px: [w.centre[0] * size[0], w.centre[1] * size[1]],
+                    radius_normalisation_src_px: w.max_radius(size),
+                    t: UniformArray(t),
+                };
+                self.internal(params, &linear, site, &outputs, out.size)?;
+            }
+            None => {
+                let params = ResampleParams {
+                    source_to_working: matrix,
+                    src_px_per_render_px: inv,
+                    src_size_full_res_px: size,
+                };
+                self.internal(params, &linear, site, &outputs, out.size)?;
+            }
+        }
+        Ok(FramePixels {
+            img: out,
+            frame,
+            origin: reqs_base.origin(),
+        })
+    }
+
+    pub(crate) fn base_key(&self, reqs: &Reqs) -> Key<FrameKey> {
+        const DEVELOPED_DIRECTLY: u32 = 0;
+        let proxy_scale_bits = if self.proxy_mode() {
+            self.pass.proxy_scale.bits()
+        } else {
+            DEVELOPED_DIRECTLY
+        };
+        self.pass.develop_inputs
+            .key((self.pass.scale.bits(), proxy_scale_bits, reqs.base, reqs.source))
+    }
+
+    pub(super) fn proxy_content(&self) -> &Key<ProxyContentKey> {
+        self.pass.inputs.proxy_content(self.res)
+    }
+
+    pub(crate) fn proxy_key(&self) -> Key<ProxyKey> {
+        self.proxy_content().derive(self.pass.proxy_scale.bits())
+    }
+
+    pub(super) fn develop_into(&mut self, dst: &Img, full: Region, scale: ReadScale) -> Result<()> {
+        let limit = self.eng.max_tile() as i32;
+        let tiles = plan_tiles(full, limit, TileBound::SourceRead, |tile| self.source_region_at(tile, scale), |s| s.w.max(s.h))?;
+        for (tile, sreg) in tiles {
+            let b = self.base(tile, sreg, scale)?;
+            self.stamp_into(&b, dst, tile)?;
+            drop(b);
+            self.submit();
+        }
+        Ok(())
+    }
+
+    pub(super) fn get_or_build_proxy(&mut self) -> Result<Img> {
+        let slot: ProxySlot = (self.pass.inputs.working.source().id(), self.pass.is_binned);
+        let key = self.proxy_key();
+        let data_gen = self.pass.plan.layout.tool_data.generation();
+        let content_key = self.proxy_content().clone();
+        enum Found {
+            Same(Img),
+            Denser(Img, ReadScale),
+            Nothing,
+        }
+        let found = match self.eng.caches.proxy(&slot, &self.ctx.hold) {
+            Some(e) if e.key == key => Found::Same(e.img.clone()),
+            Some(e) if e.content_key == content_key && e.scale > self.pass.proxy_scale => {
+                Found::Denser(e.img.clone(), e.scale)
+            }
+            _ => Found::Nothing,
+        };
+        let denser = match found {
+            Found::Same(img) => return Ok(img),
+            Found::Denser(img, scale) => Some((img, scale)),
+            Found::Nothing => None,
+        };
+        let frame = source_frame(self.pass.src.size);
+        let full = self.padded_px(frame, self.pass.proxy_scale);
+        let proxy = self.texture_a_cache_keeps(full.size(),
+            wgpu::TextureFormat::Rgba16Float,
+            "proxy",
+        );
+        let developed = denser.is_none();
+        if let Some((img, scale)) = denser {
+            self.downsample_proxy(&img, scale, &proxy, full)?;
+        } else {
+            self.develop_into(&proxy, full, self.pass.proxy_scale)?;
+        }
+        let tool_data_unchanged = self.eng.tool_data().generation() == data_gen;
+        if tool_data_unchanged {
+            self.eng.caches.keep_proxy(
+                slot,
+                ProxyEntry {
+                    key,
+                    content_key,
+                    scale: self.pass.proxy_scale,
+                    img: proxy.clone(),
+                },
+                &self.ctx.hold,
+            );
+        }
+        if developed {
+            self.eng
+                .proxy_builds
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Ok(proxy)
+    }
+
+    fn downsample_proxy(
+        &mut self,
+        src: &Img,
+        src_scale: ReadScale,
+        dst: &Img,
+        full: Region,
+    ) -> Result<()> {
+        let frame = source_frame(self.pass.src.size);
+        let site = Site {
+            frame,
+            scale: self.pass.proxy_scale,
+            region: full,
+            probe: None,
+        };
+        let input = FramePixels {
+            img: src.clone(),
+            frame,
+            origin: [0, 0],
+        };
+        let params = ProxyDownsampleParams {
+            proxy_texel_under_tile_top_left: [0.0, 0.0],
+            proxy_px_per_output_px: src_scale.per(self.pass.proxy_scale),
+        };
+        self.internal(
+            params,
+            &input,
+            site,
+            &[Res::Tex(dst)],
+            full.size(),
+        )
+    }
+
+    pub(super) fn stamp_into(&mut self, src: &FramePixels, dst: &Img, rect: Region) -> Result<()> {
+        assert_eq!(src.region().intersect(rect), rect, "a stamp copies only pixels its source frame holds");
+        let site = self.site_of(src, self.pass.proxy_scale);
+        let [x, y] = src.origin;
+        self.internal(
+            StampIntoParams {
+                read_from: [rect.x - x, rect.y - y],
+                write_to: rect.origin(),
+            },
+            src,
+            site,
+            &[Res::Tex(dst)],
+            rect.size(),
+        )
+    }
+
+    pub(super) fn base_from_whole(&mut self, src: &Img, src_scale: ReadScale, base_region: Region) -> Result<FramePixels> {
+        let frame = source_frame(self.pass.src.size);
+        let out = self.texture(base_region.size(), crate::wgsl::WORKING, "base");
+        let site = Site {
+            frame,
+            scale: self.pass.scale,
+            region: base_region,
+            probe: None,
+        };
+        let input = FramePixels {
+            img: src.clone(),
+            frame,
+            origin: [0, 0],
+        };
+        let ratio = src_scale.per(self.pass.scale);
+        let params = StampFromProxyParams {
+            proxy_texel_under_tile_top_left: [
+                base_region.x as f32 * ratio,
+                base_region.y as f32 * ratio,
+            ],
+            proxy_px_per_output_px: ratio,
+        };
+        self.internal(
+            params,
+            &input,
+            site,
+            &[Res::Tex(&out)],
+            out.size,
+        )?;
+        Ok(FramePixels {
+            img: out,
+            frame,
+            origin: base_region.origin(),
+        })
+    }
+}

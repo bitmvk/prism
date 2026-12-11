@@ -1,0 +1,387 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct Input<'i> {
+    pub(super) img: &'i Img,
+    pub(super) origin: [i32; 2],
+}
+
+impl<'i> Input<'i> {
+    fn of(frame_px: &'i FramePixels) -> Self {
+        Self {
+            img: &frame_px.img,
+            origin: frame_px.origin,
+        }
+    }
+}
+
+pub(super) struct Binds<'b> {
+    pub(super) staged_params: Option<&'b [u8]>,
+    pub(super) g1: &'b [Res<'b>],
+    pub(super) g2: &'b [Res<'b>],
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Site {
+    pub(super) frame: FrameExtent,
+    pub(super) scale: ReadScale,
+    pub(super) region: Region,
+    pub(super) probe: Option<InstanceId>,
+}
+
+impl<'a> Exec<'a> {
+    fn globals(&self, site: Site, input_origin: [i32; 2], grid: Size) -> Vec<u8> {
+        let to = self.rec().working.to_xyz();
+        let from = to.inverse().unwrap();
+        const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
+        let focal_per_sensor_diagonal = self
+            .pass
+            .src
+            .lens
+            .as_ref()
+            .and_then(|l| {
+                let (f, crop) = (l.focal_length?, l.crop_factor?);
+                let sensor_diagonal_mm = FULL_FRAME_DIAGONAL_MM / crop;
+                (f > 0.0 && crop > 0.0).then_some(f / sensor_diagonal_mm)
+            })
+            .unwrap_or(0.0)
+            .clamp(0.0, 1000.0);
+        let rs = site.region.size();
+        let (cfa_size, cfa) = match &self.pass.src.pixels {
+            SourcePixels::Mosaic(m) => ([m.cfa.width, m.cfa.height], CoreGlobals::cfa_colors(&m.cfa.colors)),
+            _ => ([0, 0], CoreGlobals::cfa_colors(&[])),
+        };
+        let probe = site.probe.and_then(|id| self.pass.plan.probes.get(&id));
+        let (stat, len) = probe.map_or(([0.0; 4], 0), |p| (p.value.stat, p.value.data.len()));
+        let as_shot = self.pass.src.as_shot.unwrap_or(Cct::NEUTRAL);
+        let globals = CoreGlobals {
+            to_xyz: to,
+            from_xyz: from,
+            frame: site.frame.pt,
+            scale: site.scale.get(),
+            long_edge: self.pass.long_edge,
+            origin: site.region.origin(),
+            input_origin,
+            render_size: [grid.w, grid.h],
+            region_size: [rs.w, rs.h],
+            cfa_size,
+            source_scale: site.scale.per_full_res_source_px(self.pass.src.bin_factor()),
+            probe_len: len as u32,
+            cfa,
+            probe: stat,
+            lens_focal: focal_per_sensor_diagonal,
+            as_shot: [as_shot.kelvin as f32, as_shot.tint as f32],
+        };
+        globals.bytes()
+    }
+
+    pub(super) fn dispatch(
+        &mut self,
+        unit: &ShaderUnit,
+        tools: &[&Instance],
+        input: Input,
+        site: Site,
+        binds: Binds,
+        grid: Size,
+    ) {
+        let c = self.eng.pipelines.get(self.gpu(), unit);
+        let globals = self.globals(site, input.origin, grid);
+        let params_len = binds.staged_params.map_or(0, <[u8]>::len);
+        self.work.reserve(&[params_len, globals.len()]);
+        let staged = binds.staged_params.map(|p| self.work.stage(p));
+        let (ring, globals_at) = self.work.stage(&globals);
+        let probe_data = site
+            .probe
+            .and_then(|id| self.pass.plan.probes.get(&id))
+            .and_then(|p| p.texture(self.eng.gpu()))
+            .unwrap_or(&self.eng.constants.no_probe_data);
+        let g0 = [
+            Res::Ring(&ring, globals_at),
+            Res::Tex(input.img),
+            Res::Tex(&self.pass.core.atlas),
+            Res::Luts(&self.pass.core.luts),
+            Res::Buffer(&self.pass.core.data),
+            Res::Tex(probe_data),
+        ];
+        let g1: Vec<Res> = (staged.iter().map(|(buffer, at)| Res::Ring(buffer, *at)))
+            .chain(binds.g1.iter().copied())
+            .collect();
+        let workgroups = [grid.w.div_ceil(c.workgroup[0]), grid.h.div_ceil(c.workgroup[1])];
+        self.work.compute(&c, [&g0, &g1, binds.g2], workgroups, tools.iter().map(|i| i.id));
+        self.pass.stats.dispatches += 1;
+    }
+
+    pub(super) fn tool_binds(&self, defs: &[(Arc<ToolDef>, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
+        use crate::wgsl::ToolTexture;
+        let mut bufs = Vec::new();
+        let mut textures = Vec::new();
+        for (def, inst) in defs {
+            bufs.push(self.pass.plan.uniforms.bound(self.gpu(), inst));
+            for t in crate::wgsl::tool_textures(&def.params) {
+                textures.push(match t {
+                    ToolTexture::Blob(key) => {
+                        let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&key)).flatten();
+                        self.eng.blob_view(self.rec(), r.as_ref(), &self.ctx.hold)
+                    }
+                    ToolTexture::ValueOfEachCode => self.eng.constants.value_of_each_code.clone(),
+                });
+            }
+        }
+        (bufs, textures)
+    }
+
+    pub(super) fn g1<'b>(
+        defs: &[(Arc<ToolDef>, &Instance)],
+        bufs: &'b [(wgpu::Buffer, BufferRange)],
+        textures: &'b [Img],
+    ) -> Vec<Res<'b>> {
+        let mut out = Vec::new();
+        let mut textures = textures.iter();
+        for (i, (def, _)) in defs.iter().enumerate() {
+            let (buffer, range) = &bufs[i];
+            out.push(Res::BufferAt(buffer, *range));
+            for _ in crate::wgsl::tool_textures(&def.params) {
+                out.push(Res::Tex(textures.next().expect("tool_binds made one texture per tool texture")));
+            }
+        }
+        out
+    }
+
+    pub(super) fn site_of(&self, f: &FramePixels, scale: ReadScale) -> Site {
+        Site {
+            frame: f.frame,
+            scale,
+            region: f.region(),
+            probe: None,
+        }
+    }
+
+    pub(super) fn run_pixel(
+        &mut self,
+        tools: &[&Instance],
+        input: &FramePixels,
+        mosaic: bool,
+        mask_out: bool,
+        scale: ReadScale,
+    ) -> Result<Img> {
+        let defs: Vec<(Arc<ToolDef>, &Instance)> = tools
+            .iter()
+            .map(|i| Ok((self.res.def(i)?.clone(), *i)))
+            .collect::<Result<Vec<_>>>()?;
+        let fmt = if mosaic || mask_out {
+            wgpu::TextureFormat::R32Float
+        } else {
+            crate::wgsl::WORKING
+        };
+        let key = ShaderUnitKey::Pixel {
+            format: fmt,
+            mask_out,
+            tools: ToolVersion::all(&defs),
+        };
+        let unit = self.eng.unit(key, || {
+            pixel_unit(
+                &defs.iter().map(|(d, _)| d.as_ref()).collect::<Vec<_>>(),
+                fmt,
+                mask_out,
+            )
+        })?;
+        let out = self.texture(input.img.size, fmt, "pixel");
+        let (bufs, blobs) = self.tool_binds(&defs);
+        let g1 = Self::g1(&defs, &bufs, &blobs);
+        let mut site = self.site_of(input, scale);
+        if mosaic && let [only_tool] = tools {
+            site.probe = Some(only_tool.id);
+        }
+        self.dispatch(
+            &unit,
+            tools,
+            Input::of(input),
+            site,
+            Binds {
+                staged_params: None,
+                g1: &g1,
+                g2: &[Res::Tex(&out)],
+            },
+            out.size,
+        );
+        if !mask_out && !mosaic {
+            self.pass.stats.pixel_units += 1;
+        }
+        Ok(out)
+    }
+
+    pub(super) fn run_geometry(
+        &mut self,
+        tools: &[&Instance],
+        input: &FramePixels,
+        out_frame: FrameExtent,
+        out_region: Region,
+    ) -> Result<FramePixels> {
+        let defs: Vec<(Arc<ToolDef>, &Instance)> = tools
+            .iter()
+            .map(|i| Ok((self.res.def(i)?.clone(), *i)))
+            .collect::<Result<Vec<_>>>()?;
+        let unit = self.eng.unit(ShaderUnitKey::Geometry(ToolVersion::all(&defs)), || {
+            geometry_unit(&defs.iter().map(|(d, _)| d.as_ref()).collect::<Vec<_>>())
+        })?;
+        let size = out_region.size();
+        let out = self.texture(size, crate::wgsl::WORKING, "geometry");
+        let (bufs, blobs) = self.tool_binds(&defs);
+        let g1 = Self::g1(&defs, &bufs, &blobs);
+        let site = Site {
+            frame: out_frame,
+            scale: self.pass.scale,
+            region: out_region,
+            probe: None,
+        };
+        self.dispatch(
+            &unit,
+            tools,
+            Input::of(input),
+            site,
+            Binds {
+                staged_params: None,
+                g1: &g1,
+                g2: &[Res::Tex(&out)],
+            },
+            size,
+        );
+        self.pass.stats.resamples += 1;
+        Ok(FramePixels {
+            img: out,
+            frame: out_frame,
+            origin: out_region.origin(),
+        })
+    }
+
+    pub(super) fn run_graph(
+        &mut self,
+        inst: &Instance,
+        input: &FramePixels,
+        mask: Option<&Img>,
+        scale: ReadScale,
+    ) -> Result<Img> {
+        let def = self.res.def(inst)?.clone();
+        let graph = def.kind.graph().expect("validation admits only filter-graph tools where a graph runs");
+        let defs = vec![(def.clone(), inst)];
+        let (bufs, blobs) = self.tool_binds(&defs);
+        let mut inter: HashMap<String, Img> = HashMap::new();
+        let mut site = self.site_of(input, scale);
+        site.probe = Some(inst.id);
+        for pass in &graph.passes {
+            if !def.pass_enabled(pass, &inst.params) {
+                if let Some(fb) = &pass.fallback {
+                    let alias = match fb {
+                        TexRef::Input => input.img.clone(),
+                        TexRef::Mask => mask.expect(MASK_ONLY_INSIDE_A_MASK).clone(),
+                        TexRef::Intermediate(n) => inter.get(n).cloned().ok_or_else(|| EngineError::Tool {
+                            tool: def.id.clone(),
+                            failure: ToolFailure::FallbackSkipped {
+                                pass: pass.name.clone(),
+                                texture: n.clone(),
+                            },
+                        })?,
+                    };
+                    inter.insert(pass.writes.name.clone(), alias);
+                }
+                continue;
+            }
+            let key = ShaderUnitKey::Pass {
+                tool: ToolVersion::of(&def),
+                pass: pass.name.clone(),
+            };
+            let unit = self.eng.unit(key, || pass_unit(&def, graph, pass))?;
+            let size = {
+                let s = input.img.size;
+                let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);
+                Size::new(f(s.w), f(s.h))
+            };
+            let out = self.texture(size,
+                crate::wgsl::assemble::tex_format(pass.writes.format),
+                &pass.name,
+            );
+            {
+                let mut g2: Vec<Res> = Vec::new();
+                for r in &pass.reads {
+                    match r {
+                        TexRef::Input => {}
+                        TexRef::Mask => g2.push(Res::Tex(mask.expect(MASK_ONLY_INSIDE_A_MASK))),
+                        TexRef::Intermediate(n) => {
+                            let t = inter.get(n).ok_or_else(|| EngineError::Tool {
+                                tool: def.id.clone(),
+                                failure: ToolFailure::PassInputSkipped {
+                                    pass: pass.name.clone(),
+                                    texture: n.clone(),
+                                },
+                            })?;
+                            g2.push(Res::Tex(t));
+                        }
+                    }
+                }
+                g2.push(Res::Tex(&out));
+                let g1 = Self::g1(&defs, &bufs, &blobs);
+                self.dispatch(&unit, &[inst], Input::of(input), site, Binds { staged_params: None, g1: &g1, g2: &g2 }, size);
+            }
+            inter.insert(pass.writes.name.clone(), out);
+        }
+        inter.remove("out").ok_or_else(|| EngineError::Tool {
+            tool: def.id.clone(),
+            failure: ToolFailure::NoOutput,
+        })
+    }
+
+    pub(super) fn internal<P: InternalParams>(
+        &mut self,
+        params: P,
+        input: &FramePixels,
+        site: Site,
+        outputs: &[Res],
+        grid: Size,
+    ) -> Result<()> {
+        let shader = P::SHADER;
+        let unit = self.eng.unit(ShaderUnitKey::Internal(shader), || Ok(shader.unit()))?;
+        let bytes = params.bytes();
+        self.dispatch(
+            &unit,
+            &[],
+            Input::of(input),
+            site,
+            Binds {
+                staged_params: Some(&bytes),
+                g1: &[],
+                g2: outputs,
+            },
+            grid,
+        );
+        Ok(())
+    }
+
+    pub(super) fn run_filter_tool(&mut self, inst: &Instance, input: &FramePixels) -> Result<FramePixels> {
+        let result = self.run_graph(inst, input, None, self.pass.scale)?;
+        if inst.opacity == 1.0
+            && inst.blend == crate::edit::Blend::Normal
+            && result.format() == crate::wgsl::WORKING
+        {
+            return Ok(FramePixels {
+                img: result,
+                ..input.clone()
+            });
+        }
+        let out = self.texture(input.img.size, crate::wgsl::WORKING, "blend");
+        let site = self.site_of(input, self.pass.scale);
+        self.internal(
+            FilterBlendParams {
+                opacity: inst.opacity,
+                blend: inst.blend.code(),
+            },
+            input,
+            site,
+            &[Res::Tex(&result), Res::Tex(&out)],
+            out.size,
+        )?;
+        Ok(FramePixels {
+            img: out,
+            ..input.clone()
+        })
+    }
+}

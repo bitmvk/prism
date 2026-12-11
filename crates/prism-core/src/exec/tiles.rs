@@ -1,0 +1,99 @@
+use super::*;
+
+pub(crate) struct Tile {
+    pub region: Region,
+    pub(super) reqs: Reqs,
+}
+
+impl Tile {
+    pub(crate) fn new(region: Region, reqs: Reqs) -> Self {
+        Self { region, reqs }
+    }
+}
+
+pub(crate) fn plan_tiles<C>(
+    area: Region,
+    limit: i32,
+    bound: TileBound,
+    mut plan: impl FnMut(Region) -> Result<C>,
+    need: impl Fn(&C) -> i32,
+) -> Result<Vec<(Region, C)>> {
+    let a = ALIGN;
+    let (x0, y0) = (area.x.div_euclid(a) * a, area.y.div_euclid(a) * a);
+    let (x1, y1) = (area.x + area.w, area.y + area.h);
+    let mut side = ((x1 - x0).max(y1 - y0) + a - 1) / a * a;
+    loop {
+        let mut tiles = Vec::new();
+        let mut most = 0;
+        for y in (y0..y1).step_by(side.max(1) as usize) {
+            for x in (x0..x1).step_by(side.max(1) as usize) {
+                let tile = Region::new(x, y, side.min(x1 - x), side.min(y1 - y));
+                let planned = plan(tile)?;
+                most = most.max(need(&planned));
+                tiles.push((tile, planned));
+            }
+        }
+        if most <= limit {
+            return Ok(tiles);
+        }
+        if side <= 2 * a {
+            return Err(EngineError::TooLargeToTile(TooLargeToTile {
+                bound,
+                limit_px: limit,
+                tile_px: side,
+                need_px: most,
+            }));
+        }
+        side = ((side / 2 + a - 1) / a * a).max(2 * a);
+    }
+}
+
+pub(crate) fn img_bytes(img: &Img) -> u64 {
+    let bpp = img
+        .format()
+        .block_copy_size(None)
+        .expect("cached textures have one aspect and a fixed texel size");
+    img.size.w as u64 * img.size.h as u64 * bpp as u64
+}
+
+impl<'a> Exec<'a> {
+    pub(crate) fn tiles(&self, out: Region) -> Result<Vec<Tile>> {
+        let limit = self.eng.max_tile() as i32;
+        let planned = plan_tiles(out, limit, TileBound::TextureSize, |tile| self.requirements(tile), |r| r.max_dim)?;
+        Ok(planned.into_iter().map(|(region, reqs)| Tile::new(region, reqs)).collect())
+    }
+
+    pub(super) fn whole_out(&self) -> Region {
+        Engine::out_region(self.pass.out_frame(), self.pass.long_edge, ReadView::whole(self.pass.scale))
+    }
+
+    pub(super) fn each_tile(&mut self, out: Region, mut sink: impl FnMut(&mut Self, &FramePixels, Region) -> Result<()>) -> Result<()> {
+        for tile in self.tiles(out)? {
+            let rect = tile.region.intersect(out);
+            if rect.is_empty() {
+                continue;
+            }
+            let frame_px = self.run_tile(tile)?;
+            sink(self, &frame_px, rect)?;
+            drop(frame_px);
+            self.submit();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_whole(&mut self) -> Result<StoppedFrame> {
+        let out = self.whole_out();
+        let mut stitch = Stitcher::new(out);
+        self.each_tile(out, |ex, frame_px, rect| {
+            let rgba = rgba_f32(frame_px.img.format())?;
+            Ok(stitch.place(&mut ex.work, frame_px.img.texture(), frame_px.origin, rect, rgba)?)
+        })?;
+        self.eng.gpu().wait()?;
+        let (size, data) = stitch.finish();
+        Ok(StoppedFrame {
+            frame: self.pass.out_frame(),
+            size,
+            data,
+        })
+    }
+}
