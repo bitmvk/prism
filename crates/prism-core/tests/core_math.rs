@@ -411,6 +411,41 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0 } }
 }
 
 #[test]
+fn a_shader_naming_a_blob_texture_directly_is_refused_with_the_accessors_to_use() {
+    use prism_core::tool::ToolDef;
+    use prism_core::{DeviceLimits, RegisterError, Registry};
+
+    let toml = r#"
+id = "user.blob_reader"
+version = 1
+name = "Blob reader"
+icon = "icon.svg"
+
+[kind]
+type = "pixel"
+wgsl = "shader.wgsl"
+
+[[params]]
+key = "mask"
+label = "Mask"
+kind = "blob"
+"#;
+    let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { \
+                  return px * textureLoad(blob_mask, vec2i(0, 0), 0).r; }";
+    let files: &[(&str, &[u8])] = &[("tool.toml", toml.as_bytes()), ("icon.svg", b"<svg/>"), ("shader.wgsl", shader.as_bytes())];
+    let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
+    match Registry::new(DeviceLimits::MOBILE).add_tool(def) {
+        Err(e @ RegisterError::Shader { .. }) => {
+            let msg = e.to_string();
+            for named in ["user.blob_reader", "`blob_mask`", "`blob_mask_load`", "`blob_mask_sample`", "`blob_mask_size`"] {
+                assert!(msg.contains(named), "the error names {named}: {msg}");
+            }
+        }
+        other => panic!("expected a shader error, got {:?}", other.err()),
+    }
+}
+
+#[test]
 fn category_and_gesture_manifest_fields() {
     use prism_core::tool::{Category, ToolDef};
 

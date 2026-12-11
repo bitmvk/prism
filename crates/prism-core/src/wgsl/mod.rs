@@ -374,6 +374,30 @@ pub(crate) fn tool_textures(specs: &[ParamSpec]) -> Vec<ToolTexture> {
 
 const VALUE_OF_EACH_CODE: &str = "core_internal_value_of_each_code";
 
+const BLOB_ACCESSORS: [&str; 3] = ["load", "sample", "size"];
+
+fn blob_accessor(key: &str, accessor: &str) -> String {
+    format!("blob_{key}_{accessor}")
+}
+
+fn blob_named_directly(src: &str, e: &naga::front::wgsl::ParseError) -> Option<ShaderError> {
+    let named = e.labels().find_map(|(span, _)| src.get(span.to_range()?))?;
+    let key = named.strip_prefix("blob_")?;
+    let declared = format!("fn {}(", blob_accessor(key, BLOB_ACCESSORS[0]));
+    if !src.contains(&declared) {
+        return None;
+    }
+    let accessors: Vec<String> = BLOB_ACCESSORS.iter().map(|a| format!("`{}`", blob_accessor(key, a))).collect();
+    let spans: Vec<_> = (e.labels())
+        .filter_map(|(s, l)| Some((s.to_range()?, l.to_string())))
+        .collect();
+    let message = format!(
+        "`{named}` names the texture of blob param `{key}`, which a tool shader cannot name; read the blob through {}",
+        accessors.join(", ")
+    );
+    Some(ShaderError(report(src, &message, &spans, &[])))
+}
+
 fn blob_accessors(key: &str, uniform: &str) -> String {
     format!(
         "fn blob_{key}_size() -> vec2u {{ return textureDimensions(core_internal_blob_{key}); }}\n\
@@ -843,6 +867,9 @@ fn report(src: &str, message: &str, spans: &[(std::ops::Range<usize>, String)], 
 }
 
 fn parse_error(src: &str, e: &naga::front::wgsl::ParseError) -> ShaderError {
+    if let Some(named_directly) = blob_named_directly(src, e) {
+        return named_directly;
+    }
     let spans: Vec<_> = (e.labels())
         .filter_map(|(s, l)| Some((s.to_range()?, l.to_string())))
         .collect();
