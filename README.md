@@ -55,7 +55,7 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
   frozen masks, crop views) go through `ParamSchema::write_result`, which checks the kind and
   runs no hook.
   Rust tools set `on_change` today; data-only `tool.toml` tools get it with Luau later.
-- **Tiling**: renders are split into tiles from each tool's declared halo; tiled output is
+- **Tiling**: renders are split into tiles from the reach each tool's passes declare; tiled output is
   identical to untiled output.
 
 ## Build
