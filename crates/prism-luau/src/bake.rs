@@ -401,7 +401,7 @@ fn ml_result(lua: &Lua, size: Size, r: Result<Vec<f32>, String>) -> mlua::Result
 
 fn subject_options(opts: Option<Table>, what: &str) -> mlua::Result<(MlQuality, Option<String>, bool)> {
     let [quality, model, refine]: [Value; 3] =
-        options(opts, &["quality", "model", "refine"], what)?.try_into().unwrap();
+        options(opts, &crate::host_types::SUBJECT_OPTIONS.keys(), what)?.try_into().unwrap();
     let quality = match opt_string(quality, "quality")?.as_deref() {
         None | Some("best") => MlQuality::Best,
         Some("balanced") => MlQuality::Balanced,
@@ -456,7 +456,7 @@ fn ml_matting(lua: &Lua, (src, coarse, opts): (Value, Value, Option<Table>)) -> 
     if coarse.channels != 1 {
         return Err(mlua::Error::runtime(format!("{WHAT}: the coarse mask must have 1 channel, not {}", coarse.channels)));
     }
-    let [model]: [Value; 1] = options(opts, &["model"], WHAT)?.try_into().unwrap();
+    let [model]: [Value; 1] = options(opts, &crate::host_types::MATTING_OPTIONS.keys(), WHAT)?.try_into().unwrap();
     let model = opt_string(model, "model")?;
     let Some(ml) = ml else {
         return Ok((Value::Nil, Some("no matting model installed".into())));

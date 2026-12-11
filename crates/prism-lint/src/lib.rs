@@ -71,6 +71,7 @@ pub enum Syntax {
     Toml,
     Shell,
     Xml,
+    Luau,
 }
 
 impl Syntax {
@@ -84,6 +85,7 @@ impl Syntax {
             "toml" => Some(Self::Toml),
             "sh" | "py" => Some(Self::Shell),
             "xml" => Some(Self::Xml),
+            "luau" | "lua" => Some(Self::Luau),
             _ => None,
         }
     }
@@ -95,6 +97,7 @@ pub fn comment_lines(source: &str, syntax: Syntax) -> Vec<usize> {
         Syntax::Toml => hash_comment_lines(source, HashRule::Anywhere),
         Syntax::Shell => hash_comment_lines(source, HashRule::WordStart),
         Syntax::Xml => xml_comment_lines(source),
+        Syntax::Luau => dash_comment_lines(source),
     };
     lines.dedup();
     lines
@@ -298,6 +301,63 @@ fn hash_comment_lines(source: &str, rule: HashRule) -> Vec<usize> {
     lines
 }
 
+fn long_bracket_level(cursor: &Cursor, from: usize) -> Option<usize> {
+    if cursor.peek(from) != Some('[') {
+        return None;
+    }
+    let level = (from + 1..).take_while(|&i| cursor.peek(i) == Some('=')).count();
+    (cursor.peek(from + 1 + level) == Some('[')).then_some(level)
+}
+
+fn skip_long_bracket(cursor: &mut Cursor, level: usize, lines: Option<&mut Vec<usize>>) {
+    let closing: String = std::iter::once(']').chain(std::iter::repeat_n('=', level)).chain(std::iter::once(']')).collect();
+    cursor.advance_by(level + 2);
+    let mut lines = lines;
+    while cursor.peek(0).is_some() && !cursor.starts_with(&closing) {
+        if let Some(lines) = lines.as_deref_mut() {
+            lines.push(cursor.line);
+        }
+        cursor.advance();
+    }
+    cursor.advance_by(closing.chars().count());
+}
+
+const LUAU_MODE_DIRECTIVE: &str = "--!";
+
+fn dash_comment_lines(source: &str) -> Vec<usize> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut cursor = Cursor { chars: &chars, at: 0, line: 1 };
+    let mut lines = Vec::new();
+    if cursor.starts_with(LUAU_MODE_DIRECTIVE) {
+        while cursor.peek(0).is_some_and(|c| c != '\n') {
+            cursor.advance();
+        }
+    }
+    while let Some(c) = cursor.peek(0) {
+        if cursor.starts_with("--") {
+            lines.push(cursor.line);
+            match long_bracket_level(&cursor, 2) {
+                Some(level) => {
+                    cursor.advance_by(2);
+                    skip_long_bracket(&mut cursor, level, Some(&mut lines));
+                }
+                None => {
+                    while cursor.peek(0).is_some_and(|c| c != '\n') {
+                        cursor.advance();
+                    }
+                }
+            }
+        } else if let Some(level) = long_bracket_level(&cursor, 0) {
+            skip_long_bracket(&mut cursor, level, None);
+        } else if c == '"' || c == '\'' || c == '`' {
+            skip_string(&mut cursor, &c.to_string(), Escapes::Honoured, &mut Vec::new());
+        } else {
+            cursor.advance();
+        }
+    }
+    lines
+}
+
 fn xml_comment_lines(source: &str) -> Vec<usize> {
     let line_of = |offset: usize| source[..offset].matches('\n').count() + 1;
     let mut lines = Vec::new();
@@ -354,6 +414,12 @@ mod tests {
     fn xml_comments_cover_every_line_they_span() {
         let source = "<a>\n<!-- one\ntwo -->\n<b/>\n";
         assert_eq!(comment_lines(source, Syntax::Xml), vec![2, 3]);
+    }
+
+    #[test]
+    fn luau_dashes_outside_strings_are_comments_and_long_ones_cover_every_line() {
+        let source = "--!strict\nlocal a = 1 -- c\nlocal s = \"--x\" .. '--y' .. `--{z}`\nlocal l = [==[\n-- kept\n]==]\n--[[ one\ntwo ]] b()\nlocal n = 2 - -1\n";
+        assert_eq!(comment_lines(source, Syntax::Luau), vec![2, 7, 8], "the first line's mode directive is not a comment");
     }
 
     #[test]

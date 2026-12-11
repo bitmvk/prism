@@ -5,6 +5,10 @@ use prism_core::params::{
     PathSeg, RampStop, RangeVal, Stroke, StrokePoint, WheelVal,
 };
 use crate::LensProfileFor;
+use crate::host_types::{
+    AS_SHOT, CTX, CtxOnDemand, GAIN_GRID, GRADIENT_STOP, HANDLE, LENGTH, LENS, LENS_PROFILE, LENS_WARP, LENS_WARP_PARTS, RECT,
+    SHADING, SHAPE, SHAPE_POINT, STROKE, STROKE_EVENT, STROKE_POINT,
+};
 use prism_core::host::LensProfile;
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{Ctx, Handle, HandleShape, Length, LensWarpParts, Phase, Picked, ProbeValue, StrokeEvent};
@@ -179,7 +183,7 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
             lua,
             g.stops.iter().map(|s| {
                 let [r, g, b] = s.color;
-                record(lua, &[("pos", num(s.pos)), ("color", vec3(r, g, b))])
+                GRADIENT_STOP.build(lua, [num(s.pos), vec3(r, g, b)])
             }),
         )?,
         V::Matrix3(m) => array(
@@ -194,16 +198,7 @@ fn value_to_lua(lua: &Lua, kind: Option<&ParamKind>, v: &ParamValue) -> mlua::Re
             lua,
             strokes.iter().map(|s| {
                 let points = points_to_lua(lua, &s.points)?;
-                record(
-                    lua,
-                    &[
-                        ("points", points),
-                        ("radius", num(s.radius)),
-                        ("hardness", num(s.hardness)),
-                        ("flow", num(s.flow)),
-                        ("erase", Value::Boolean(s.erase)),
-                    ],
-                )
+                STROKE.build(lua, [points, num(s.radius), num(s.hardness), num(s.flow), Value::Boolean(s.erase)])
             }),
         )?
         }
@@ -267,7 +262,7 @@ pub(crate) fn pt_to_lua(p: Pt) -> Value {
 }
 
 pub(crate) fn rect_to_lua(lua: &Lua, r: Rect) -> mlua::Result<Value> {
-    record(lua, &[("min", pt_to_lua(r.min)), ("max", pt_to_lua(r.max))])
+    RECT.build(lua, [pt_to_lua(r.min), pt_to_lua(r.max)])
 }
 
 pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profiles: &Option<LensProfileFor>) -> mlua::Result<Value> {
@@ -279,21 +274,10 @@ pub(crate) fn ctx_to_lua(lua: &Lua, ctx: &Ctx, lens_profiles: &Option<LensProfil
     };
     let size = vec3(ctx.source_size.w as f32, ctx.source_size.h as f32, 0.0);
     let as_shot = match ctx.as_shot {
-        Some(c) => frozen(record(
-            lua,
-            &[("kelvin", Value::Number(c.kelvin)), ("tint", Value::Number(c.tint))],
-        )?),
+        Some(c) => frozen(AS_SHOT.build(lua, [Value::Number(c.kelvin), Value::Number(c.tint)])?),
         None => Value::Nil,
     };
-    let v = record(
-        lua,
-        &[
-            ("render_px_per_source_px", f32_to_lua(ctx.scale)),
-            ("source_size_px", size),
-            ("frame_pt", frozen(rect_to_lua(lua, ctx.frame)?)),
-            ("as_shot", as_shot),
-        ],
-    )?;
+    let v = CTX.build(lua, [f32_to_lua(ctx.scale), size, frozen(rect_to_lua(lua, ctx.frame)?), as_shot])?;
     if let Value::Table(t) = &v
         && (ctx.lens.is_some() || ctx.shading.is_some() || ctx.lens_warp.is_some())
     {
@@ -314,12 +298,15 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Re
             return Ok(Value::Nil);
         };
         let lens = || lens.as_ref().and_then(Weak::upgrade);
-        let v = match &*key.to_str()? {
-            "lens" => match lens() {
+        let Some(asked) = CtxOnDemand::named(&key.to_str()?) else {
+            return Ok(Value::Nil);
+        };
+        let v = match asked {
+            CtxOnDemand::Lens => match lens() {
                 Some(l) => lens_to_lua(lua, &l)?,
                 None => Value::Nil,
             },
-            "lens_profile" => {
+            CtxOnDemand::LensProfile => {
                 let Some(lookup) = &lookup else {
                     return Err(mlua::Error::runtime("ctx.lens_profile: the tool's [luau] needs does not list `lens_profiles`"));
                 };
@@ -330,26 +317,21 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Re
                     lookup(&c)
                 });
                 match p {
-                    Some(p) => record(
+                    Some(p) => LENS_PROFILE.build(
                         lua,
-                        &[
-                            ("lens", Value::String(lua.create_string(&p.lens)?)),
-                            ("k", vec3(p.k[0], p.k[1], p.k[2])),
-                            ("imported", Value::Boolean(p.imported)),
-                        ],
+                        [Value::String(lua.create_string(&p.lens)?), vec3(p.k[0], p.k[1], p.k[2]), Value::Boolean(p.imported)],
                     )?,
                     None => Value::Nil,
                 }
             }
-            "shading" => match shading.as_ref().and_then(Weak::upgrade) {
+            CtxOnDemand::Shading => match shading.as_ref().and_then(Weak::upgrade) {
                 Some(g) => shading_to_lua(lua, &g)?,
                 None => Value::Nil,
             },
-            "lens_warp" => match warp.as_ref().and_then(Weak::upgrade) {
+            CtxOnDemand::LensWarp => match warp.as_ref().and_then(Weak::upgrade) {
                 Some(w) => lens_warp_to_lua(lua, &w)?,
                 None => Value::Nil,
             },
-            _ => return Ok(Value::Nil),
         };
         if !v.is_nil() {
             freeze(&v);
@@ -370,16 +352,16 @@ fn lens_fields(lua: &Lua, ctx: &Ctx, lookup: Option<LensProfileFor>) -> mlua::Re
 fn lens_to_lua(lua: &Lua, l: &LensInfo) -> mlua::Result<Value> {
     let s = |x: &str| lua.create_string(x).map(Value::String);
     let n = |x: Option<f32>| x.map_or(Value::Nil, f32_to_lua);
-    record(
+    LENS.build(
         lua,
-        &[
-            ("camera_make", s(&l.camera_make)?),
-            ("camera_model", s(&l.camera_model)?),
-            ("lens_make", s(&l.lens_make)?),
-            ("lens_model", s(&l.lens_model)?),
-            ("focal_length", n(l.focal_length)),
-            ("f_number", n(l.f_number)),
-            ("crop_factor", n(l.crop_factor)),
+        [
+            s(&l.camera_make)?,
+            s(&l.camera_model)?,
+            s(&l.lens_make)?,
+            s(&l.lens_model)?,
+            n(l.focal_length),
+            n(l.f_number),
+            n(l.crop_factor),
         ],
     )
 }
@@ -393,31 +375,28 @@ fn shading_to_lua(lua: &Lua, g: &GainMap) -> mlua::Result<Value> {
                 gains.raw_seti(i + 1, f32_to_lua(*x))?;
             }
             let v2 = |a: [f32; 2]| vec3(a[0], a[1], 0.0);
-            record(
+            GAIN_GRID.build(
                 lua,
-                &[
-                    ("points", vec3(grid.points()[0] as f32, grid.points()[1] as f32, 0.0)),
-                    ("origin", v2(grid.origin())),
-                    ("spacing", v2(grid.spacing())),
-                    ("gains", Value::Table(gains)),
+                [
+                    vec3(grid.points()[0] as f32, grid.points()[1] as f32, 0.0),
+                    v2(grid.origin()),
+                    v2(grid.spacing()),
+                    Value::Table(gains),
                 ],
             )
         }),
     )?;
-    record(
-        lua,
-        &[("period", vec3(g.period()[0] as f32, g.period()[1] as f32, 0.0)), ("grids", grids)],
-    )
+    SHADING.build(lua, [vec3(g.period()[0] as f32, g.period()[1] as f32, 0.0), grids])
 }
 
 fn lens_warp_to_lua(lua: &Lua, w: &LensWarp) -> mlua::Result<Value> {
     let [cx, cy] = w.centre();
     let ratios = array(lua, w.ratios().iter().map(|plane| array(lua, plane.iter().map(|x| Ok(f32_to_lua(*x))))))?;
-    record(lua, &[("centre", vec3(cx, cy, 0.0)), ("ratios", ratios)])
+    LENS_WARP.build(lua, [vec3(cx, cy, 0.0), ratios])
 }
 
 pub(crate) fn lens_warp_from_lua(v: &Value) -> Conv<LensWarpParts> {
-    let [distortion, chromatic_aberration] = fields(v, ["distortion", "chromatic_aberration"], "lens_warp")?;
+    let [distortion, chromatic_aberration] = fields(v, LENS_WARP_PARTS.keys(), "lens_warp")?;
     let flag = |v: Value, key: &str| match v {
         Value::Nil => Ok(false),
         Value::Boolean(b) => Ok(b),
@@ -435,14 +414,7 @@ pub(crate) fn stroke_to_lua(lua: &Lua, ev: StrokeEvent) -> mlua::Result<Value> {
         Phase::Move => "move",
         Phase::End => "end",
     };
-    record(
-        lua,
-        &[
-            ("phase", Value::String(lua.create_string(phase)?)),
-            ("at", pt_to_lua(ev.at)),
-            ("pressure", f32_to_lua(ev.pressure)),
-        ],
-    )
+    STROKE_EVENT.build(lua, [Value::String(lua.create_string(phase)?), pt_to_lua(ev.at), f32_to_lua(ev.pressure)])
 }
 
 const DEFAULT_SENTINEL: &str = "prism.default";
@@ -691,7 +663,7 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
                 .enumerate()
                 .map(|(i, s)| {
                     let path = format!("{path}.{i}");
-                    let [pos, c] = fields(s, ["pos", "color"], &path)?;
+                    let [pos, c] = fields(s, GRADIENT_STOP.keys(), &path)?;
                     Ok(RampStop {
                         pos: float(&pos, &format!("{path}.pos"))?,
                         color: vec3_from_lua(&c, &format!("{path}.color"))?,
@@ -780,7 +752,7 @@ pub(crate) fn stroke_add_from_lua(v: &Value) -> Conv<Option<StrokeAdd>> {
     if t.contains_key("points").map_err(lua_err)? {
         return stroke_from_lua(v, WHAT).map(|s| Some(StrokeAdd::Stroke(s)));
     }
-    let [at, pressure] = fields(v, ["at", "pressure"], WHAT)?;
+    let [at, pressure] = fields(v, STROKE_POINT.keys(), WHAT)?;
     Ok(Some(StrokeAdd::Point(StrokePoint {
         at: pt_from_lua(&at, &format!("{WHAT}.at"))?,
         pressure: float(&pressure, &format!("{WHAT}.pressure"))?,
@@ -789,7 +761,7 @@ pub(crate) fn stroke_add_from_lua(v: &Value) -> Conv<Option<StrokeAdd>> {
 
 fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
     let [points, radius, hardness, flow, erase] =
-        fields(v, ["points", "radius", "hardness", "flow", "erase"], path)?;
+        fields(v, STROKE.keys(), path)?;
     let points = match points_from_lua(&points) {
         Some(points) => points,
         None => items(&points, &format!("{path}.points"))?
@@ -797,7 +769,7 @@ fn stroke_from_lua(v: &Value, path: &str) -> Conv<Stroke> {
         .enumerate()
         .map(|(i, p)| {
             let path = format!("{path}.points.{i}");
-            let [at, pressure] = fields(p, ["at", "pressure"], &path)?;
+            let [at, pressure] = fields(p, STROKE_POINT.keys(), &path)?;
             Ok(StrokePoint {
                 at: pt_from_lua(&at, &format!("{path}.at"))?,
                 pressure: float(&pressure, &format!("{path}.pressure"))?,
@@ -927,7 +899,7 @@ pub(crate) fn pt_from_lua(v: &Value, path: &str) -> Conv<Pt> {
 }
 
 pub(crate) fn rect_from_lua(v: &Value, path: &str) -> Conv<Rect> {
-    let [min, max] = fields(v, ["min", "max"], path)?;
+    let [min, max] = fields(v, RECT.keys(), path)?;
     Ok(Rect::new(pt_from_lua(&min, &format!("{path}.min"))?, pt_from_lua(&max, &format!("{path}.max"))?))
 }
 
@@ -935,7 +907,7 @@ pub(crate) fn handles_from_lua(v: &Value) -> Conv<Vec<Handle>> {
     (items(v, "handles")?.iter().enumerate())
         .map(|(i, h)| {
             let path = format!("handles.{i}");
-            let [id, at, shape] = fields(h, ["id", "at", "shape"], &path)?;
+            let [id, at, shape] = fields(h, HANDLE.keys(), &path)?;
             Ok(Handle {
                 id: string(&id, &format!("{path}.id"))?,
                 at: pt_from_lua(&at, &format!("{path}.at"))?,
@@ -947,11 +919,11 @@ pub(crate) fn handles_from_lua(v: &Value) -> Conv<Vec<Handle>> {
 
 fn shape_from_lua(v: &Value, path: &str) -> Conv<HandleShape> {
     if let Value::String(s) = v
-        && s.to_str().is_ok_and(|s| s == "point")
+        && s.to_str().is_ok_and(|s| s == SHAPE_POINT)
     {
         return Ok(HandleShape::Point);
     }
-    let [line, ellipse, rect] = fields(v, ["line", "ellipse", "rect"], path)
+    let [line, ellipse, rect] = fields(v, SHAPE.keys(), path)
         .map_err(|_| format!("{path}: expected \"point\", {{line = …}}, {{ellipse = …}} or {{rect = …}}"))?;
     match (line, ellipse, rect) {
         (l, Value::Nil, Value::Nil) if !l.is_nil() => {
@@ -969,8 +941,10 @@ fn shape_from_lua(v: &Value, path: &str) -> Conv<HandleShape> {
 }
 
 pub(crate) fn length_from_lua(v: &Value, path: &str) -> Conv<Length> {
+    let [render_px, source_px] = LENGTH.keys();
+    let one_unit = || format!("{path}: a length has exactly one unit, `{render_px}` or `{source_px}`");
     let Value::Table(t) = v else {
-        return Err(format!("{path}: expected a length, `{{ render_px = n }}` or `{{ source_px = n }}`, got {}", type_of(v)));
+        return Err(format!("{path}: expected a length, `{{ {render_px} = n }}` or `{{ {source_px} = n }}`, got {}", type_of(v)));
     };
     let field = |unit: &str| -> Conv<Option<f32>> {
         match t.raw_get::<Value>(unit).map_err(|e| e.to_string())? {
@@ -985,12 +959,12 @@ pub(crate) fn length_from_lua(v: &Value, path: &str) -> Conv<Length> {
         }
     };
     if t.pairs::<Value, Value>().count() != 1 {
-        return Err(format!("{path}: a length has exactly one unit, `render_px` or `source_px`"));
+        return Err(one_unit());
     }
-    match (field("render_px")?, field("source_px")?) {
+    match (field(render_px)?, field(source_px)?) {
         (Some(px), None) => Ok(Length::RenderPx(px)),
         (None, Some(px)) => Ok(Length::SourcePx(px)),
-        _ => Err(format!("{path}: a length has exactly one unit, `render_px` or `source_px`")),
+        _ => Err(one_unit()),
     }
 }
 

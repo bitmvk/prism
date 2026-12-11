@@ -1577,3 +1577,12 @@ fn a_capability_the_tool_does_not_declare_is_an_error_when_used() {
     let e = failure(def.callbacks.bake_size(&def.default_params(), &ctx()));
     assert!(e.contains("does not list `ml`"), "{e}");
 }
+
+#[test]
+fn the_host_type_declarations_compile_and_name_every_hook() {
+    let declarations = host_types::declarations();
+    mlua::Lua::new().load(declarations).exec().expect("the declarations are valid Luau");
+    for hook in Hook::ALL {
+        assert!(declarations.contains(&format!("{}: (", hook.name())), "Hooks<P> declares `{}`", hook.name());
+    }
+}

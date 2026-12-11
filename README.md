@@ -5,7 +5,7 @@
 A personal, extensible photo editor (Lightroom-style, non-destructive) written in Rust.
 The core has no tools of its own: every tool — exposure, curves, masks, crop, even the
 demosaic algorithm — is an extension described as data (a `tool.toml` manifest, WGSL
-shaders and an icon), so users can add their own.
+shaders, an optional `tool.luau` script for its hooks, and an icon), so users can add their own.
 
 ## Install (Android)
 
@@ -45,8 +45,9 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
 - **User-ordered stack**; masks are *ministacks* (`out = mix(in, stack(in), mask)`), nestable.
   Rendering into `render::Coverage` gives a mask as it lies on the rendered photo (for overlays). Brush
   strokes stay vectors; painting only rasterizes the new dabs on a cached mask layer.
-- **Tools are data**: WGSL for pixel math (Rust and, later, Luau tools are equally capable),
-  a typed parameter schema drives the UI, the sidecar and the shader uniforms.
+- **Tools are data**: WGSL for pixel math and Luau for hooks (handles, linked values, probes,
+  bakes, migrations); every built-in tool is such a package, as capable as one a user adds.
+  A typed parameter schema drives the UI, the sidecar and the shader uniforms.
 - **One validated write path**: every value change goes through `Engine::set_param` (or
   `ToolDef::apply_param` for a tool not in the stack yet), which checks it against the schema
   and runs the tool's `on_change` once so linked values follow (Straighten ↔ Geometry › Rotate).
@@ -54,7 +55,6 @@ and a double-tap on it zooms; while hidden, a tap anywhere brings the controls b
   the same check, and the choice and its writes land together or not at all. Values the app computes itself (bake results,
   frozen masks, crop views) go through `ParamSchema::write_result`, which checks the kind and
   runs no hook.
-  Rust tools set `on_change` today; data-only `tool.toml` tools get it with Luau later.
 - **Tiling**: renders are split into tiles from the reach each tool's passes declare; tiled output is
   identical to untiled output.
 

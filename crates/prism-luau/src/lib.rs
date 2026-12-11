@@ -1,4 +1,5 @@
 mod bake;
+mod host_types;
 mod maths;
 mod values;
 
@@ -52,11 +53,6 @@ fn compiler() -> Compiler {
     Compiler::new().set_optimization_level(2).set_debug_level(1).set_type_info_level(1)
 }
 
-pub(crate) const HOST_TYPES: &str = "type Rect = {} type Lens = {} type LensProfile = {} \
-    type GainGrid = {} type Shading = {} type LensWarp = {} type Ctx = {} type Matrix = {} \
-    type Shape = any type Handle = {} type StrokeEvent = {} type StrokePoint = {} \
-    type Stroke = {} type SubjectOptions = {} type GradientStop = {} \
-    type Hooks<P> = {} type Length = {} type Writes = { [string]: any } ";
 
 pub fn native_code() -> bool {
     unsafe { mlua::ffi::luau_codegen_supported() != 0 }
@@ -248,7 +244,7 @@ fn load(script: &LuauScript, schema: &ParamSchema, limits: Limits) -> Result<Vm,
         limits,
         cache: Cache::default(),
     };
-    let source = format!("{HOST_TYPES}{}", script.source);
+    let source = format!("{}{}", host_types::declarations(), script.source);
     let chunk = vm.lua.load(source).set_name("=tool.luau");
     let top = chunk.into_function().map_err(err)?;
     let returned: Value = vm.metered(|| top.call(())).map_err(err)?;
