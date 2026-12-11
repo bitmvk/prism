@@ -36,7 +36,7 @@ fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
 fn sample(rt: &Rt, at: Stage, pos: Pt) -> [f32; 3] {
     let s = &rt.state;
     let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
-    let whole = Render::preview(RenderRequest::full(RenderScale::SOURCE));
+    let whole = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     let (px, _) = eng.render(rec, &whole, WorkingAt(at)).unwrap();
     let long = eng.source_size(rec).unwrap().long_edge() as f32;
     let x = ((pos.x * long) as u32).min(px.size.w - 1);
@@ -500,7 +500,7 @@ fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
     let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
     let tone = rec.stack[0].id();
     let pos = Pt::new(0.5, 0.3);
-    let picked = sample_color(eng, rec, pos, false).unwrap();
+    let picked = sample_color(eng, rec, pos, false, prism_core::render::NEVER_STALE).unwrap();
     let truth = sample(&rt, Stage::After(tone), pos);
     assert!(picked.iter().all(|&c| c > 1.0), "{picked:?}");
     assert!(close(picked, truth), "{picked:?} vs {truth:?}");
@@ -701,8 +701,9 @@ fn answers_for_what_is_gone_are_dropped() {
 fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
-        let rec = s.rec.as_ref().unwrap();
+        let rec = s.rec.as_mut().unwrap();
         let size = eng.source_size(rec).unwrap();
+        rec.source.content_hash ^= u64::from(as_shot.kelvin.to_bits());
         let mut img = prism_core::io::SourceImage::new(
             rec.source.id.clone(),
             rec.source.content_hash,

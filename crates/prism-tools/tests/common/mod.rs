@@ -158,7 +158,7 @@ pub fn layer(source: Instance, combine: prism_core::Combine) -> MaskLayer {
 }
 
 pub fn render(eng: &Engine, rec: &EditRecord) -> prism_core::render::Pixels<prism_core::render::EncodedIn> {
-    eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
+    eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
         .0
 }
@@ -266,7 +266,7 @@ pub fn sample_encoded(eng: &Engine, rec: &EditRecord, pos: prism_core::Pt) -> pr
     let px1 = 1.0 / long;
     let square = prism_core::Rect::new(pos, prism_core::Pt::new(pos.x + px1, pos.y + px1));
     let one_pixel = RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(rec, square, RenderScale::SOURCE)?);
-    let (px, _) = eng.render(rec, &Render::preview(one_pixel), Encoded)?;
+    let (px, _) = eng.render(rec, &Render::preview(one_pixel, prism_core::render::NEVER_STALE), Encoded)?;
     let origin = [(pos.x * long).round() as u32, (pos.y * long).round() as u32];
     Ok(pixel_at(&px.data, px.size, origin, long, pos))
 }
@@ -278,7 +278,7 @@ pub fn sample_working(
     pos: prism_core::Pt,
 ) -> prism_core::Result<[f32; 4]> {
     let long = eng.source_size(rec)?.long_edge() as f32;
-    let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), prism_core::render::WorkingAt(at))?;
+    let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), prism_core::render::WorkingAt(at))?;
     Ok(pixel_at(&px.data, px.size, [0, 0], long, pos))
 }
 

@@ -1418,8 +1418,8 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
             .long_edge() as f32;
         let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
             .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
-        let (px, _) = eng.render(&input, &Render::preview(req), Working).unwrap();
-        let ((_, m), _) = eng.render(rec, &Render::preview(req), Coverage(mask)).unwrap();
+        let (px, _) = eng.render(&input, &Render::preview(req, prism_core::render::NEVER_STALE), Working).unwrap();
+        let ((_, m), _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(mask)).unwrap();
         assert_eq!(m.len(), px.data.len());
         let whole = vec![1.0; m.len()];
         (
@@ -1487,7 +1487,7 @@ fn masked_luma(
     mask_rec: &EditRecord,
     masks: &[InstanceId],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let hist = crate::render_curve_histogram(eng, rec, curve, None, false).unwrap();
+    let hist = crate::render_curve_histogram(eng, rec, curve, None, false, prism_core::render::NEVER_STALE).unwrap();
     let input = crate::input_record(rec, curve, None);
     let long = eng
         .render_size(&input, RenderRequest::full(RenderScale::SOURCE))
@@ -1495,10 +1495,10 @@ fn masked_luma(
         .long_edge() as f32;
     let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
         .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
-    let (px, _) = eng.render(&input, &Render::preview(req), Working).unwrap();
+    let (px, _) = eng.render(&input, &Render::preview(req, prism_core::render::NEVER_STALE), Working).unwrap();
     let mut w = vec![1.0f32; px.data.len()];
     for &id in masks {
-        let ((_, m), _) = eng.render(mask_rec, &Render::preview(req), Coverage(id)).unwrap();
+        let ((_, m), _) = eng.render(mask_rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(id)).unwrap();
         assert_eq!(m.len(), w.len());
         w.iter_mut().zip(&m).for_each(|(w, m)| *w *= m);
     }
@@ -1580,8 +1580,8 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     );
     assert!(distance(&hist, &whole) > 1.0);
     let req = RenderRequest::full(RenderScale::new(0.5));
-    let cropped = eng.render(&rec, &Render::preview(req), Coverage(mask)).unwrap().0.0;
-    let uncropped = eng.render(&mask_rec, &Render::preview(req), Coverage(mask)).unwrap().0.0;
+    let cropped = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(mask)).unwrap().0.0;
+    let uncropped = eng.render(&mask_rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(mask)).unwrap().0.0;
     assert_ne!((cropped.w, cropped.h), (uncropped.w, uncropped.h));
 }
 

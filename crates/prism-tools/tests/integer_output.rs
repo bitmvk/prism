@@ -22,7 +22,7 @@ fn toned_gradient(eng: &Engine, name: &str, depth: BitDepth, dither: bool) -> Ph
 }
 
 fn float_codes(eng: &Engine, rec: &EditRecord, max_code: f32) -> Vec<f32> {
-    let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (px, _) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     px.data
         .iter()
         .flat_map(|p| [p[0], p[1], p[2]])
@@ -36,7 +36,7 @@ fn eight_bit_codes_read_from_the_gpu_equal_the_float_encode_rounded() {
     eng.set_max_tile(TILE);
     for dither in [false, true] {
         let rec = toned_gradient(&eng, &format!("int8-{dither}"), BitDepth::U8, dither);
-        let ((size, codes), _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Rgb8).unwrap();
+        let ((size, codes), _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Rgb8).unwrap();
         assert_eq!(size, SIDE);
         let want = float_codes(&eng, &rec, u8::MAX as f32);
         let got: Vec<f32> = codes.iter().map(|&c| c as f32).collect();
@@ -49,7 +49,7 @@ fn sixteen_bit_codes_read_from_the_gpu_equal_the_float_encode_rounded() {
     let eng = engine();
     eng.set_max_tile(TILE);
     let rec = toned_gradient(&eng, "int16", BitDepth::U16, false);
-    let ((size, codes), _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Rgb16).unwrap();
+    let ((size, codes), _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Rgb16).unwrap();
     assert_eq!(size, SIDE);
     let want = float_codes(&eng, &rec, u16::MAX as f32);
     let got: Vec<f32> = codes.iter().map(|&c| c as f32).collect();
@@ -61,7 +61,7 @@ fn a_pixel_that_is_not_a_number_writes_code_zero() {
     const NAN_SIDE: Size = Size::new(16, 16);
     let eng = engine();
     let mut rec = add_photo(&eng, flat_source("int-nan", NAN_SIDE, [f32::NAN; 3]));
-    let full = Render::preview(RenderRequest::full(RenderScale::SOURCE));
+    let full = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     rec.output.bit_depth = BitDepth::U8;
     let ((_, eight), _) = eng.render(&rec, &full, Rgb8).unwrap();
     assert!(eight.iter().all(|&c| c == 0), "8-bit: {:?}", &eight[..6]);

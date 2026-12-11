@@ -1,4 +1,4 @@
-use prism_core::render::{Render, Working};
+use prism_core::render::{Cancel, NEVER_STALE, Render, Working};
 use crate::gpu_image::GpuImage;
 use crate::masks::{self, Mapping, full};
 use crate::{
@@ -216,12 +216,8 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         let (epoch, open_gen) = (job.epoch, job.open_gen);
         let rgb = guard(
             move || {
-                if epochs.load(Ordering::SeqCst) != epoch
-                    || open_gens.load(Ordering::SeqCst) != open_gen
-                {
-                    return Err("superseded".into());
-                }
-                sample_color(&eng, &prefix, pos, binned)
+                let superseded = || epochs.load(Ordering::SeqCst) != epoch || open_gens.load(Ordering::SeqCst) != open_gen;
+                sample_color(&eng, &prefix, pos, binned, &superseded)
             },
             |e| e,
         );
@@ -229,8 +225,8 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     });
 }
 
-fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool) -> Result<[f32; 3], String> {
-    let err = |e: prism_core::EngineError| e.to_string();
+fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool, stale: Cancel) -> Result<[f32; 3], String> {
+    let err = crate::render::render_failure;
     let frame = eng
         .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(err)?;
@@ -249,7 +245,7 @@ fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool) -> Result
     if binned {
         req = req.binned();
     }
-    let (px, _) = eng.render(rec, &Render::preview(req), Working).map_err(err)?;
+    let (px, _) = eng.render(rec, &Render::preview(req, stale), Working).map_err(err)?;
     let n = px.data.len().max(1) as f32;
     let mut rgb = [0.0; 3];
     for p in &px.data {
@@ -412,14 +408,11 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
                         || open_gens.load(Ordering::SeqCst) != open_gen
                 };
                 if stale() {
-                    return Err("superseded".into());
+                    return Err(crate::render::SUPERSEDED.into());
                 }
                 crate::choose_in_record(&eng, &mut rec, id, &schema, value, Quality::Final)
                     .map_err(|e| e.to_string())?;
-                if stale() {
-                    return Err("superseded".into());
-                }
-                masks::render_preview(&eng, &rec, mask, binned)
+                masks::render_preview(&eng, &rec, mask, binned, &stale)
             },
             |e| e,
         );
@@ -653,7 +646,7 @@ pub(crate) fn scene(s: &mut State) {
     };
     let input = input_record(rec, inst, s.pending_place(id));
     let pos = Pt::new(0.5, 0.5);
-    let rgb = sample_color(&eng, &input, pos, false).ok();
+    let rgb = sample_color(&eng, &input, pos, false, NEVER_STALE).ok();
     if let Some(a) = &mut s.eyedropper.armed {
         a.sample = Some(Sample {
             map,

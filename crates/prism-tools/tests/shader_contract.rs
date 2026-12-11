@@ -184,7 +184,7 @@ fn stress(on: bool) -> (prism_core::render::Pixels<prism_core::render::EncodedIn
     let ms_id: InstanceId = ms.id();
     let img = render(&eng, &rec);
     let ((_, mask), _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
         .unwrap();
     (img, mask)
 }

@@ -61,7 +61,7 @@ fn a_proxy_build_over_many_develop_tiles_keeps_one_tiles_upload_alive() {
     let rec = gradient(&eng, "memory-proxy", Size::new(4096, 3072));
     let view = RenderRequest::full(RenderScale::new(0.05)).develop_at(RenderScale::new(0.1));
     let peak = peak_while(&eng, || {
-        eng.render(&rec, &Render::preview(view), Encoded).unwrap();
+        eng.render(&rec, &Render::preview(view, prism_core::render::NEVER_STALE), Encoded).unwrap();
     });
     assert!(eng.debug_stats().proxy_builds == 1, "the preview went through a proxy");
     assert_within(peak, 2 * tile_texture(MAX_TILE), "a proxy build");

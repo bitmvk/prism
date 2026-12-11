@@ -52,7 +52,7 @@ fn mask_stats(
     req: RenderRequest,
 ) -> (Vec<f32>, RenderStats) {
     let ((size, data), stats) = eng
-        .render(rec, &Render::preview(req), Coverage(id))
+        .render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(id))
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(size, eng.render_size(rec, req).unwrap());
     assert_eq!(data.len(), (size.w * size.h) as usize);
@@ -130,7 +130,7 @@ fn render_mask_lies_where_the_render_shows_the_mask() {
                 let before = rec.clone();
                 let m = mask(&eng, &rec, id, req);
                 assert_eq!(rec.rec, before.rec);
-                let shown = eng.render(&rec, &Render::preview(req), Encoded).unwrap().0;
+                let shown = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap().0;
                 let mut uncovered = 0;
                 for (i, p) in shown.data.iter().enumerate() {
                     if p[0] > 0.9 {
@@ -193,7 +193,7 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
     }
     let unknown = rec.clone().alloc_id();
     assert!(matches!(
-        eng.render(&rec, &Render::preview(FULL), Coverage(unknown)),
+        eng.render(&rec, &Render::preview(FULL, prism_core::render::NEVER_STALE), Coverage(unknown)),
         Err(EngineError::UnknownInstance(i)) if i == unknown
     ));
 }
@@ -291,14 +291,14 @@ fn render_mask_reuses_the_render_and_runs_nothing_above_but_geometry() {
         });
     }
     for req in [RenderRequest::full(RenderScale::SOURCE), RenderRequest::full(RenderScale::new(0.5))] {
-        eng.render(&rec, &Render::preview(req), Encoded).unwrap();
+        eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         let (m, s) = mask_stats(&eng, &rec, id, req);
         assert_eq!(s.cache_hits, 1, "{s:?}");
         assert_eq!(s.base_micros, 0, "{s:?}");
         assert_eq!((s.dispatches, s.resamples), (3, 1), "the layer is cached: combine, warp, finish: {s:?}");
         let (fresh, _fresh_photo) = engine_with(&rec);
-        let (a, _) = eng.render(&rec, &Render::preview(req), Encoded).unwrap();
-        let (b, _) = fresh.render(&rec, &Render::preview(req), Encoded).unwrap();
+        let (a, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let (b, _) = fresh.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         assert!(max_diff(&a, &b) < 1e-6);
         assert!(diff(&m, &mask(&fresh, &rec, id, req)) < 1e-6);
     }
@@ -578,8 +578,8 @@ fn incremental_brush_equals_a_full_rebuild() {
                 assert!((v - want).abs() < 1e-4, "{what}: px {i}: {v} vs {want}");
             }
         }
-        let (a, _) = eng.render(rec, &Render::preview(req), Encoded).unwrap();
-        let (b, _) = fresh.render(rec, &Render::preview(req), Encoded).unwrap();
+        let (a, _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
+        let (b, _) = fresh.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         assert!(max_diff(&a, &b) < 1e-6, "{what}: the render differs");
         s
     };
@@ -1064,7 +1064,7 @@ fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
         p.set("strokes", vec![wave(0, false), wave(1, false)])
     });
     push_masked(&eng, &mut rec, vec![layer(brush, Combine::Add)]);
-    let preview = Render::preview(FULL);
+    let preview = Render::preview(FULL, prism_core::render::NEVER_STALE);
     let (_, cold) = eng.render(&rec, &preview, Encoded).unwrap();
     rec.find_mut(clip_id).unwrap().params.set("threshold", 0.8f32);
     let (_, drag) = eng.render(&rec, &preview, Encoded).unwrap();
@@ -1086,7 +1086,7 @@ fn a_mask_overlay_is_its_coverage_coloured_on_the_gpu_at_any_tiling() {
     for max_tile in [4096, 64] {
         eng.set_max_tile(max_tile);
         let (coverage, _) = mask_stats(&eng, &rec, id, FULL);
-        let (tex, stats) = eng.render(&rec, &Render::preview(FULL), overlay()).unwrap();
+        let (tex, stats) = eng.render(&rec, &Render::preview(FULL, prism_core::render::NEVER_STALE), overlay()).unwrap();
         assert_eq!(stats.tiles > 1, max_tile == 64, "{stats:?}");
         let size = eng.render_size(&rec, FULL).unwrap();
         assert_eq!((tex.width(), tex.height()), (size.w, size.h));

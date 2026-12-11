@@ -34,6 +34,12 @@ impl Purpose {
 
 pub type Cancel<'a> = &'a (dyn Fn() -> bool + Sync);
 
+fn never_stale() -> bool {
+    false
+}
+
+pub const NEVER_STALE: Cancel<'static> = &never_stale;
+
 pub(crate) struct RenderCtx<'a> {
     pub(crate) eng: &'a Engine,
     pub(crate) hold: Hold<'a>,
@@ -70,8 +76,12 @@ impl<'a> RenderCtx<'a> {
         }
     }
 
-    pub(crate) fn take_the_render_turn(&self) {
+    pub(crate) fn take_the_render_turn(&self) -> Result<()> {
         self.turn.get_or_init(|| self.eng.turn.take(self.class));
+        match self.is_stale() {
+            true => Err(EngineError::Abandoned),
+            false => Ok(()),
+        }
     }
 
     pub(crate) fn let_waiting_interactive_renders_go_first(&self) {
@@ -113,12 +123,12 @@ pub struct Render<'a> {
 }
 
 impl<'a> Render<'a> {
-    pub fn preview(view: RenderRequest) -> Self {
-        Self::new(view, Purpose::Preview { live: None })
+    pub fn preview(view: RenderRequest, stale: Cancel<'a>) -> Self {
+        Self::new(view, Purpose::Preview { live: None }).cancel_when(stale)
     }
 
-    pub fn live_preview(view: RenderRequest, dragged: InstanceId) -> Self {
-        Self::new(view, Purpose::Preview { live: Some(dragged) })
+    pub fn live_preview(view: RenderRequest, dragged: InstanceId, stale: Cancel<'a>) -> Self {
+        Self::new(view, Purpose::Preview { live: Some(dragged) }).cancel_when(stale)
     }
 
     pub fn final_render(view: RenderRequest) -> Self {

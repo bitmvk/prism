@@ -271,7 +271,7 @@ fn probe_data_over_the_limit_renders_without_the_probe_and_is_reported() {
             })
         }),
     );
-    eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE)), Encoded)
+    eng.render(&rec, &Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
         .unwrap_or_else(|e| panic!("a failed probe does not fail the render: {e}"));
     assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None, "a failed probe is never cached");
     assert_eq!(
@@ -294,7 +294,7 @@ fn a_probe_that_failed_once_runs_again_on_the_next_render() {
             }),
         }),
     );
-    let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE));
+    let full = Render::preview(prism_core::RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     eng.render(&rec, &full, Encoded).unwrap();
     assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None);
     assert_eq!(failure_reported(&eng, &rec, id), Some(prism_core::ToolFailure::Hook(prism_core::tool::HookFailure { hook: prism_core::tool::Hook::Probe, reason: "timed out under load".into() })));

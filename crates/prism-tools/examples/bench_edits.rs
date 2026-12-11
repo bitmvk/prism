@@ -219,7 +219,7 @@ fn main() {
         let up0 = eng.debug_stats().gpu.uploaded_bytes;
         let t = Instant::now();
         let (px, st) = eng
-            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale))), Encoded)
+            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded)
             .unwrap_or_else(|e| panic!("render {i}: {e}"));
         let _rgba: Vec<u8> = px
             .data
@@ -265,7 +265,7 @@ fn main() {
     let d = eng.debug_stats();
     eprintln!("final state: {d:?}");
     let t = Instant::now();
-    let (_, st) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale))), Encoded).unwrap();
+    let (_, st) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded).unwrap();
     eprintln!(
         "unchanged re-render: {:.1}ms, hits {} dispatches {}",
         t.elapsed().as_secs_f64() * 1000.0,

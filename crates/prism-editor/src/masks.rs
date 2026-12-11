@@ -1,4 +1,5 @@
-use prism_core::render::{Coverage, MaskOverlay, Render};
+use prism_core::render::{Cancel, Coverage, MaskOverlay, NEVER_STALE, Render};
+use crate::render::{SUPERSEDED, render_failure};
 use crate::gpu_image::GpuImage;
 use crate::{
     Ctl, HEADER_H, PANEL_HEADER_H, RUNE_TOUCH_SLOP_PT, PREVIEW_LONG_EDGE,
@@ -1182,6 +1183,7 @@ fn render_overlay(
     long_edge: f32,
     develop: f32,
     binned: bool,
+    stale: Cancel,
 ) -> Result<GpuImage, String> {
     let req = mask_request(eng, rec, long_edge, develop, binned)?;
     let overlay = MaskOverlay {
@@ -1189,7 +1191,7 @@ fn render_overlay(
         color: OVERLAY_RGB,
         opacity: OVERLAY_ALPHA,
     };
-    let (tex, _) = eng.render(rec, &Render::preview(req), overlay).map_err(|e| e.to_string())?;
+    let (tex, _) = eng.render(rec, &Render::preview(req, stale), overlay).map_err(render_failure)?;
     Ok(GpuImage::of(eng.gpu(), tex, None))
 }
 
@@ -1202,9 +1204,9 @@ fn mask_request(eng: &Engine, rec: &EditRecord, long_edge: f32, develop: f32, bi
     Ok(if binned { req.binned() } else { req })
 }
 
-fn coverage_centroid(eng: &Engine, rec: &EditRecord, mask: InstanceId, binned: bool) -> Result<Option<[f32; 2]>, String> {
+fn coverage_centroid(eng: &Engine, rec: &EditRecord, mask: InstanceId, binned: bool, stale: Cancel) -> Result<Option<[f32; 2]>, String> {
     let req = mask_request(eng, rec, PIN_CENTROID_LONG_EDGE_PX, PIN_CENTROID_LONG_EDGE_PX, binned)?;
-    let ((size, coverage), _) = eng.render(rec, &Render::preview(req), Coverage(mask)).map_err(|e| e.to_string())?;
+    let ((size, coverage), _) = eng.render(rec, &Render::preview(req, stale), Coverage(mask)).map_err(render_failure)?;
     Ok(centroid(size.w, &coverage))
 }
 
@@ -1251,12 +1253,6 @@ fn request_overlay(s: &mut State) {
                     epochs.load(Ordering::SeqCst) != key.epoch
                         || open_gens.load(Ordering::SeqCst) != open_gen
                 };
-                if stale() {
-                    return Err(SUPERSEDED.into());
-                }
-                if stale() {
-                    return Err(SUPERSEDED.into());
-                }
                 let img = render_overlay(
                     &eng,
                     &rec,
@@ -1264,6 +1260,7 @@ fn request_overlay(s: &mut State) {
                     key.long_edge as f32,
                     PREVIEW_LONG_EDGE,
                     binned,
+                    &stale,
                 )?;
                 Ok(OverlayOut { key, edit_rev, img })
             },
@@ -1301,6 +1298,7 @@ pub(crate) fn render_preview(
     rec: &EditRecord,
     mask: InstanceId,
     binned: bool,
+    stale: Cancel,
 ) -> Result<GpuImage, String> {
     render_overlay(
         eng,
@@ -1309,6 +1307,7 @@ pub(crate) fn render_preview(
         PICK_PREVIEW_LONG_EDGE_PX,
         PREVIEW_LONG_EDGE,
         binned,
+        stale,
     )
 }
 
@@ -1551,8 +1550,6 @@ fn poll_pins(s: &mut State) -> bool {
     changed
 }
 
-const SUPERSEDED: &str = "superseded";
-
 fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     let Some(rec) = s.rec.clone() else { return };
     let open_gens = s.open_gen.clone();
@@ -1563,12 +1560,10 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     s.masks.pin_req.request((), move |_| {
         guard(
             move || {
-                if open_gens.load(Ordering::SeqCst) != key.open_gen {
-                    return Err(SUPERSEDED.into());
-                }
+                let superseded = || open_gens.load(Ordering::SeqCst) != key.open_gen;
                 Ok(Pin {
                     key,
-                    at: coverage_centroid(&eng, &rec, key.mask, binned)?,
+                    at: coverage_centroid(&eng, &rec, key.mask, binned, &superseded)?,
                 })
             },
             |e| e,
@@ -2232,6 +2227,7 @@ pub(crate) fn scene_overlay(s: &mut State) {
             key.long_edge as f32,
             PREVIEW_LONG_EDGE,
             false,
+            NEVER_STALE,
         )
     {
         let edit_rev = s.edit_rev;
@@ -2242,7 +2238,7 @@ pub(crate) fn scene_overlay(s: &mut State) {
         let at = match pin_source(&eng, m) {
             None => None,
             Some(PinSource::Handles(inst)) => handles_centre(&eng, &rec, inst),
-            Some(PinSource::Centroid) => coverage_centroid(&eng, &rec, m.id(), false).ok().flatten(),
+            Some(PinSource::Centroid) => coverage_centroid(&eng, &rec, m.id(), false, NEVER_STALE).ok().flatten(),
         };
         let key = pin_key(&eng, &rec, m, open_gen);
         s.masks.pins.insert(m.id(), Pin { key, at });

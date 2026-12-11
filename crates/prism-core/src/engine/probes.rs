@@ -147,7 +147,7 @@ impl RenderCtx<'_> {
         switches: Switches,
         work: impl FnOnce(&mut Exec<'r>) -> Result<T>,
     ) -> Result<T> {
-        self.take_the_render_turn();
+        self.take_the_render_turn()?;
         self.hold.keep(self.eng.opened(res.record())?);
         self.eng.gpu().with_error_scopes(|| {
             #[cfg(feature = "test-util")]

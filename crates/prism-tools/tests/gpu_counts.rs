@@ -62,7 +62,7 @@ fn studio_record(eng: &Engine, name: &str) -> (Photo, InstanceId) {
 }
 
 fn preview(eng: &Engine, rec: &EditRecord) {
-    eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
 }
 
 fn counts(eng: &Engine) -> GpuCounts {

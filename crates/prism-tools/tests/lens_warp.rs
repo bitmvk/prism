@@ -71,7 +71,7 @@ fn with_tool(
 }
 
 fn render_at(eng: &Engine, rec: &EditRecord, req: RenderRequest) -> Pixels {
-    eng.render(rec, &Render::preview(req), Encoded)
+    eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
         .0
 }
@@ -421,7 +421,7 @@ fn vignetting_off_skips_the_tools_pixel_pass() {
         let rec = with_tool(&eng, record(&eng, "warp-skip", Some(barrel())), |p| {
             p.set("vignetting", vignetting);
         });
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap()
     };
     let (on_px, on) = stats(true);
     let (off_px, off) = stats(false);

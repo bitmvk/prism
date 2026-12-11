@@ -78,7 +78,7 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1);
 
     let mut split = pattern_record(&eng, "fuse");
@@ -91,9 +91,9 @@ fn consecutive_pixel_tools_fuse_into_one_pass() {
     push(&eng, &mut split, "builtin.vignette", |p| {
         p.set("amount", -20.0f32)
     });
-    let (b, s2) = eng.render(&split, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (b, s2) = eng.render(&split, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s2.pixel_units, 2);
-    let (a, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (a, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert!(max_diff(&a, &b) <= 1.0 / 255.0 + 1e-6);
 }
 
@@ -113,7 +113,7 @@ fn consecutive_geometry_resamples_once() {
             Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
         );
     });
-    let (out, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (out, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.resamples, 1);
     assert_eq!((out.size.w, out.size.h), (32, 19));
 
@@ -133,7 +133,7 @@ fn consecutive_geometry_resamples_once() {
             Rect::new(Pt::new(0.1, 0.1), Pt::new(0.6, 0.4)),
         );
     });
-    let (_, s2) = eng.render(&split, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, s2) = eng.render(&split, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s2.resamples, 2);
 }
 

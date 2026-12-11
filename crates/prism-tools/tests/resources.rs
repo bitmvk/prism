@@ -30,17 +30,17 @@ fn tiled_cache_survives_toggling_a_tool_back_and_forth() {
         p.set("amount", -30.0f32)
     });
 
-    let (base, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (base, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert!(s1.tiles >= 12, "{s1:?}");
-    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!((s2.dispatches, s2.cache_hits), (0, s1.tiles));
 
     rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
-    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert!(s3.dispatches > 0, "changed tool must recompute: {s3:?}");
 
     rec.find_mut(last).unwrap().params.set("amount", -30.0f32);
-    let (back, s4) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (back, s4) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(
         s4.dispatches, 0,
         "the original tiles should still be cached: {s4:?}"
@@ -74,10 +74,10 @@ fn dropping_a_source_frees_only_its_caches() {
         "release-a's source textures were freed"
     );
     assert!(matches!(
-        eng.render(&a, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded),
+        eng.render(&a, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded),
         Err(EngineError::UnknownSource(_))
     ));
-    let (_, kept) = eng.render(&b, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, kept) = eng.render(&b, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(kept.dispatches, 0, "release-b renders from its kept cache: {kept:?}");
     assert!(eng.upload_bytes() > 0);
 
@@ -94,7 +94,7 @@ fn opening_the_same_photo_twice_shares_it_and_dropping_one_handle_keeps_the_othe
     let before = render(&eng, &first);
     let second = add_photo(&eng, image());
     assert_eq!(eng.source_count(), 1, "both handles name one open source");
-    let (_, shared) = eng.render(&second, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, shared) = eng.render(&second, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(shared.dispatches, 0, "the second handle renders from the first one's cache: {shared:?}");
     drop(second);
     assert_eq!(eng.source_count(), 1);
@@ -165,7 +165,7 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
     push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.3f32)
     });
-    let _ = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let _ = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     let cache_before = eng.cache_bytes();
     let upload_before = eng.upload_bytes();
     assert!(cache_before > 0 && upload_before > 0);
@@ -183,7 +183,7 @@ fn low_memory_jpeg_export_is_valid_and_does_not_pollute_the_cache() {
 
     let ((size, rgb), _) = eng.render(&rec, &Render::final_render(RenderRequest::full(RenderScale::SOURCE)), Rgb8).unwrap();
     assert_eq!((size.w, size.h), (W, H));
-    let (px, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (px, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     for (i, p) in px.data.iter().enumerate() {
         for c in 0..3 {
             let want = (p[c].clamp(0.0, 1.0) * 255.0).round() as u8;

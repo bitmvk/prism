@@ -34,7 +34,7 @@ fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> f64 {
     let proxy_scale = (PREVIEW_LONG_EDGE / editing.long_edge().max(1) as f32).min(1.0);
     let scale = (long_edge / editing.long_edge().max(1) as f32).min(1.0);
     let (px, _) = eng
-        .render(rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(proxy_scale))), Encoded)
+        .render(rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(proxy_scale)), prism_core::render::NEVER_STALE), Encoded)
         .unwrap();
     std::hint::black_box(px.data.len());
     t.elapsed().as_secs_f64() * 1000.0

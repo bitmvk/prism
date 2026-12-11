@@ -360,7 +360,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     for scale in [0.75f32, 0.85, 0.95] {
         let t = Instant::now();
         let _ = eng
-            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(scale)).region(eng.region_of(&rec, roi, RenderScale::new(scale)).unwrap())), Encoded)
+            .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(scale)).region(eng.region_of(&rec, roi, RenderScale::new(scale)).unwrap()), prism_core::render::NEVER_STALE), Encoded)
             .unwrap();
         rebuild_times_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
@@ -1074,7 +1074,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
             let region = prism_core::Region::new(ux0 as i32, uy0 as i32, uw as i32, uh as i32);
             let req = RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(proxy_scale)).region(region);
             let (out, _) = eng
-                .render(&rec, &Render::preview(req), Encoded)
+                .render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded)
                 .unwrap();
             assert_eq!((out.size.w, out.size.h), (uw, uh));
             out.data.iter().flatten().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect()

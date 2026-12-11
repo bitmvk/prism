@@ -116,7 +116,7 @@ fn render_with(
     }
     eng.set_proxy_enabled(false);
     let rec = build(&eng);
-    eng.render(&rec, &Render::preview(req), Encoded)
+    eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded)
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
@@ -175,7 +175,7 @@ fn tiled_roi_and_screen_path_match() {
     let eng = engine();
     eng.set_max_tile(320);
     let rec = build(&eng);
-    let (tex, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Display).unwrap();
+    let (tex, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Display).unwrap();
     assert!(stats.tiles > 1);
     let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
     let codes = (DRIVER_TOL * 255.0).ceil() as u8;
@@ -338,7 +338,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         );
     }
     eng.set_max_tile(96);
-    let tiled = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let tiled = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert!(tiled.1.tiles > 1);
     assert_same(&out, &tiled.0, "user demosaic tiled");
 }
@@ -513,7 +513,7 @@ fn an_interactive_render_runs_between_the_tiles_of_a_background_render_that_stil
         while !started.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)).cancel_when(&note_interactive_ran), Encoded).unwrap();
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), &note_interactive_ran), Encoded).unwrap();
         background.join().unwrap()
     });
     assert!(stats.tiles > 4, "the background render is tiled: {stats:?}");

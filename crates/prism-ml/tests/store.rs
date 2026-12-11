@@ -264,7 +264,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     let blobs = eng.bake(&rec, src_id, Default::default()).unwrap();
     assert!(rec.set_baked(&def, src_id, Vec::new(), blobs).unwrap());
     let ((size, m), _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
         .unwrap();
     assert_eq!(size, Size::new(w, h));
     let at = |x: u32| m[(60 * w + x) as usize];

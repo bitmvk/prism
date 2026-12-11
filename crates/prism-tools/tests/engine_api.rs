@@ -43,7 +43,7 @@ fn validation_rules() {
     );
     rec.stack.push(StackEntry::Masked(ms));
     assert_eq!(errors(&eng.validate(&rec)), 1);
-    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).is_err());
+    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).is_err());
 
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.vignette", |p| {
@@ -57,7 +57,7 @@ fn validation_rules() {
         "{issues:?}"
     );
     assert!(
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).is_ok(),
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).is_ok(),
         "advisories never block"
     );
 }
@@ -78,7 +78,7 @@ fn validation_ignores_tools_that_will_not_run() {
     eng.set_gpu_skips([(source.clone(), geometry), (source, bad)]);
     assert_eq!(errors(&eng.validate(&rec)), 0, "a GPU-skipped tool is not validated");
     assert!(
-        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).is_ok(),
+        eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).is_ok(),
         "nor does it block the render"
     );
 }
@@ -239,7 +239,7 @@ fn export_matches_screen_and_embeds_icc() {
     );
     let file = image::DynamicImage::from_decoder(dec).unwrap().to_rgba8();
 
-    let (tex, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Display).unwrap();
+    let (tex, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Display).unwrap();
     let screen = prism_core::gpu::read_texture(eng.gpu(), &tex).unwrap();
     for (i, (s, f)) in screen.iter().zip(file.pixels()).enumerate() {
         let s8 = s.map(|v| (v * 255.0).round() as u8);
@@ -304,12 +304,12 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
     let last = push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (_, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
-    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, s1) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
+    let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s2.cache_hits, 1);
     assert_eq!(s2.dispatches, 0, "fully cached (first: {s1:?})");
     rec.find_mut(last).unwrap().params.set("amount", -40.0f32);
-    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(
         (s3.cache_hits, s3.dispatches),
         (1, 1),
@@ -327,13 +327,13 @@ fn probe_roi_and_scale() {
 
     let roi = Rect::new(Pt::new(0.25, 0.125), Pt::new(0.5, 0.375));
     let (part, _) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap())), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE).region(eng.region_of(&rec, roi, RenderScale::SOURCE).unwrap()), prism_core::render::NEVER_STALE), Encoded)
         .unwrap();
     assert_eq!((part.size.w, part.size.h), (16, 16));
     assert_eq!(px(&part, 0, 0), px(&full, 16, 8));
     assert_eq!(px(&part, 15, 15), px(&full, 31, 23));
 
-    let (half, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded).unwrap();
+    let (half, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!((half.size.w, half.size.h), (32, 24));
 
     let s = sample_encoded(&eng, &rec, Pt::new(10.0 / 64.0, 5.0 / 64.0))
@@ -349,7 +349,7 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
     push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 1.0f32));
     push(&eng, &mut rec, "builtin.geometry", |p| set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90")));
     let err = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)).cancel_when(&|| true), Display)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), &|| true), Display)
         .unwrap_err();
     assert!(matches!(err, prism_core::EngineError::Abandoned), "{err}");
     let asked = AtomicU32::new(0);
@@ -357,8 +357,32 @@ fn a_stale_render_is_abandoned_between_stack_entries() {
         asked.fetch_add(1, Ordering::SeqCst);
         false
     };
-    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)).cancel_when(&fresh), Display).is_ok());
+    assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), &fresh), Display).is_ok());
     assert!(asked.load(Ordering::SeqCst) >= 2, "asked before each entry");
+}
+
+#[test]
+fn a_render_superseded_while_it_waits_for_the_turn_is_abandoned_before_any_work() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+    let eng = engine();
+    let rec = pattern_record(&eng, "superseded-waiting");
+    let superseded = AtomicBool::new(false);
+    let stale = || superseded.load(Ordering::SeqCst);
+    let held = eng.hold_renders();
+    let result = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), &stale), Display).map(drop));
+        let since = std::time::Instant::now();
+        while eng.interactive_renders_waiting() == 0 {
+            assert!(since.elapsed() < WAIT_LIMIT, "the render never asked for the turn");
+            std::thread::yield_now();
+        }
+        superseded.store(true, Ordering::SeqCst);
+        drop(held);
+        waiting.join().unwrap()
+    });
+    assert!(matches!(result, Err(prism_core::EngineError::Abandoned)), "{result:?}");
+    assert_eq!(eng.upload_bytes(), 0, "the source was never uploaded");
 }
 
 #[test]
@@ -1133,7 +1157,7 @@ fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
     let mut rec = pattern_record(&eng, "missing-intermediate");
     push(&eng, &mut rec, "test.conditional", |_| {});
     let err = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)
         .expect_err("the fallback's writer was skipped");
     assert!(
         matches!(
@@ -1168,12 +1192,12 @@ fn renaming_reuses_every_cached_result() {
     push(&eng, &mut rec, "builtin.vignette", |p| {
         p.set("amount", -30.0f32)
     });
-    let (before, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (before, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     for id in [tone, source_id, adjustment_id] {
         rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.number()));
     }
     rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into());
-    let (after, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Encoded).unwrap();
+    let (after, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(stats.dispatches, 0, "names are not render input: {stats:?}");
     assert_eq!(stats.cache_hits, 1);
     assert_eq!(before.data, after.data);
@@ -1309,7 +1333,7 @@ fn a_render_stopping_at_an_instance_outside_the_stack_is_refused() {
     let rec = pattern_record(&eng, "stop-outside");
     let mut other = rec.clone();
     let elsewhere = push(&eng, &mut other, "builtin.grain", |_| {});
-    let full = Render::preview(RenderRequest::full(RenderScale::SOURCE));
+    let full = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     match eng.render(&rec, &full, WorkingAt(Stage::After(elsewhere))) {
         Err(prism_core::EngineError::UnknownInstance(id)) => assert_eq!(id, elsewhere),
         other => panic!("{:?}", other.map(|_| ())),

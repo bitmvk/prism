@@ -108,7 +108,7 @@ fn main() {
 
     let render = |rec: &EditRecord, what: &str| {
         let t = Instant::now();
-        let (_, stats) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Display).unwrap();
+        let (_, stats) = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Display).unwrap();
         println!(
             "{what:<28} {:>9.1} ms  ({} dispatches)",
             t.elapsed().as_secs_f64() * 1e3,

@@ -486,8 +486,8 @@ mod tests {
         );
         drop((fresh_direct_ctx, fresh_proxy_ctx));
 
-        let (out_direct, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(1.0))), crate::render::Encoded).unwrap();
-        let (out_proxy, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(0.5))), crate::render::Encoded).unwrap();
+        let (out_direct, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(1.0)), crate::render::NEVER_STALE), crate::render::Encoded).unwrap();
+        let (out_proxy, _) = eng.render(&rec, &crate::render::Render::preview(RenderRequest::full(RenderScale::new(0.5)), crate::render::NEVER_STALE), crate::render::Encoded).unwrap();
         let probe = eng.frame_probe_value(&rec, inst_id).unwrap().unwrap();
         assert_eq!(probe.stat[0], 0.75, "a fresh render sees the new generation's probe");
         assert!(

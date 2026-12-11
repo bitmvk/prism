@@ -36,7 +36,7 @@ fn decodes_and_renders_real_raw_files() {
             "{path:?} should be a Bayer mosaic"
         );
         assert!(rec.raw.is_some());
-        let (px, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.125))), Encoded).unwrap();
+        let (px, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.125)), prism_core::render::NEVER_STALE), Encoded).unwrap();
         let n = px.data.len() as f32;
         let mean: Vec<f32> = (0..3)
             .map(|c| px.data.iter().map(|p| p[c]).sum::<f32>() / n)
@@ -63,7 +63,7 @@ fn decodes_and_renders_real_raw_files() {
         let (_tiled_source, trec) = tiled_eng.open(&PathSource(path.clone()), &store).unwrap();
         let t2 = std::time::Instant::now();
         let (tiled, tstats) = tiled_eng
-            .render(&trec, &Render::preview(RenderRequest::full(RenderScale::new(0.125))), Encoded)
+            .render(&trec, &Render::preview(RenderRequest::full(RenderScale::new(0.125)), prism_core::render::NEVER_STALE), Encoded)
             .unwrap();
         assert!(
             tstats.tiles > 1,
@@ -135,7 +135,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             bad.push(format!("{name}: implausible for daylight {c:?}"));
         }
         let req = RenderRequest::full(RenderScale::new(0.125));
-        let (base, _) = eng.render(&rec, &Render::preview(req), Encoded).unwrap();
+        let (base, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         let def = eng
             .registry()
             .tool(&prism_core::ToolId::new("builtin.white_balance"))
@@ -151,7 +151,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
             prism_core::params::ParamValue::Enum("custom".into()),
         )
         .unwrap();
-        let (custom, _) = eng.render(&rec, &Render::preview(req), Encoded).unwrap();
+        let (custom, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         if custom.data != base.data {
             bad.push(format!(
                 "{name}: Custom at the as-shot white changed pixels"

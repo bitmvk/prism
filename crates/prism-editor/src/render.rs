@@ -1,4 +1,4 @@
-use prism_core::render::{Coverage, Display, Render, Working};
+use prism_core::render::{Cancel, Coverage, Display, Render, Working};
 use prism_core::RenderScale;
 use super::*;
 
@@ -1268,7 +1268,7 @@ pub(crate) fn render_preview_with(
     }
 
     let t0 = std::time::Instant::now();
-    let (tex, stats) = match eng.render(rec, &preview_with(req, live).cancel_when(stale), Display) {
+    let (tex, stats) = match eng.render(rec, &preview_with(req, live, stale), Display) {
         Ok(r) => r,
         Err(prism_core::EngineError::Abandoned) => {
             return Ok(PreviewOut::skip(generation, quality));
@@ -1294,10 +1294,19 @@ pub(crate) fn render_preview_with(
 
 pub(crate) const HIST_SIZE_MISMATCH: &str = "histogram: the masks and the image differ in size";
 
-pub(crate) fn preview_with<'a>(req: RenderRequest, dragged: Option<InstanceId>) -> Render<'a> {
+pub(crate) fn preview_with<'a>(req: RenderRequest, dragged: Option<InstanceId>, stale: Cancel<'a>) -> Render<'a> {
     match dragged {
-        Some(inst) => Render::live_preview(req, inst),
-        None => Render::preview(req),
+        Some(inst) => Render::live_preview(req, inst, stale),
+        None => Render::preview(req, stale),
+    }
+}
+
+pub(crate) const SUPERSEDED: &str = "superseded";
+
+pub(crate) fn render_failure(e: prism_core::EngineError) -> String {
+    match e {
+        prism_core::EngineError::Abandoned => SUPERSEDED.into(),
+        e => e.to_string(),
     }
 }
 
@@ -1307,6 +1316,7 @@ pub(crate) fn render_curve_histogram(
     inst: &Instance,
     pending: Option<Place>,
     binned: bool,
+    stale: Cancel,
 ) -> Result<widgets::CurveHistogram, String> {
     let prefix = input_record(rec, inst, pending);
     let frame = eng
@@ -1319,13 +1329,13 @@ pub(crate) fn render_curve_histogram(
         req = req.binned();
     }
     let final_linear = Working;
-    let (px, _) = eng.render(&prefix, &Render::preview(req), final_linear).map_err(|e| e.to_string())?;
+    let (px, _) = eng.render(&prefix, &Render::preview(req, stale), final_linear).map_err(render_failure)?;
     let (masks, masks_rec) = enclosing_masks(rec, inst, pending);
     let mut weights: Option<Vec<f32>> = None;
     for id in masks {
         let ((size, mask), _) = eng
-            .render(&masks_rec, &Render::preview(req), Coverage(id))
-            .map_err(|e| e.to_string())?;
+            .render(&masks_rec, &Render::preview(req, stale), Coverage(id))
+            .map_err(render_failure)?;
         if (size.w, size.h) != (px.size.w, px.size.h) {
             return Err(HIST_SIZE_MISMATCH.into());
         }
@@ -2127,14 +2137,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             s.curve_hist_req.request((), move |_| {
                 guard(
                     move || {
-                        if open_gens.load(Ordering::SeqCst) != open_gen {
-                            return Err("superseded".into());
-                        }
-                        if open_gens.load(Ordering::SeqCst) != open_gen {
-                            return Err("superseded".into());
-                        }
-                        let hist =
-                            render_curve_histogram(&eng, &rec_clone, &inst, pending, binned)?;
+                        let superseded = || open_gens.load(Ordering::SeqCst) != open_gen;
+                        let hist = render_curve_histogram(&eng, &rec_clone, &inst, pending, binned, &superseded)?;
                         Ok(CurveHistOut {
                             open_gen,
                             id,

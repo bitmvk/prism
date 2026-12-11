@@ -69,7 +69,7 @@ fn below_drag(
         let v = 0.2 + i as f32 * 0.03;
         set_exposure(rec, below, v);
         let t = Instant::now();
-        eng.render(rec, &Render::preview(req), Encoded).unwrap();
+        eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
         total += t.elapsed().as_secs_f64() * 1000.0;
     }
     total / n as f64
@@ -205,17 +205,17 @@ fn main() {
     };
 
     timed("cold preview (develop + analysis + mask)", || {
-        eng.render(&rec, &Render::preview(preview), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after cold");
     timed("unchanged preview", || {
-        eng.render(&rec, &Render::preview(preview), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after unchanged");
 
     set_exposure(&mut rec, above, 0.8);
     timed("tool above changed", || {
-        eng.render(&rec, &Render::preview(preview), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after above");
 
@@ -228,24 +228,24 @@ fn main() {
         },
     );
     timed("range params changed", || {
-        eng.render(&rec, &Render::preview(preview), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after range");
 
     set_exposure(&mut rec, below, 0.6);
     timed("tool below changed (analysis rebuilt)", || {
-        eng.render(&rec, &Render::preview(preview), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(preview, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after below");
 
     let zoom_scale = (zoom_long / full.long_edge().max(1) as f32).min(1.0);
     let zoom = RenderRequest::full(RenderScale::new(zoom_scale)).develop_at(RenderScale::new(zoom_scale));
     timed("zoomed preview, cold (develop + guided)", || {
-        eng.render(&rec, &Render::preview(zoom), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after zoom cold");
     timed("zoomed preview, unchanged", || {
-        eng.render(&rec, &Render::preview(zoom), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     rec.find_mut(source_id).unwrap().params.set(
         "range",
@@ -256,7 +256,7 @@ fn main() {
         },
     );
     timed("zoomed preview, range params changed", || {
-        eng.render(&rec, &Render::preview(zoom), Encoded).unwrap()
+        eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
     stats("after zoom range");
 
@@ -266,12 +266,12 @@ fn main() {
 
     if export {
         timed("full-res mask export (cold tiles)", || {
-            eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
+            eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
                 .unwrap()
         });
         stats("after export");
         timed("full-res mask export (cached)", || {
-            eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
+            eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
                 .unwrap()
         });
         stats("after second export");
@@ -291,7 +291,7 @@ fn main() {
         }];
         eng.clear_caches();
         timed("full-res mask export, radial baseline (cold)", || {
-            eng.render(&plain, &Render::preview(RenderRequest::full(RenderScale::SOURCE)), Coverage(ms_id))
+            eng.render(&plain, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Coverage(ms_id))
                 .unwrap()
         });
         stats("after baseline");

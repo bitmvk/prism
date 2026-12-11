@@ -958,7 +958,7 @@ pub(crate) fn render_tile_batch_unless(
         req = req.binned();
     }
     let t0 = std::time::Instant::now();
-    let (tex, _) = match eng.render(&job.rec, &crate::render::preview_with(req, job.live).cancel_when(stale), Display) {
+    let (tex, _) = match eng.render(&job.rec, &crate::render::preview_with(req, job.live, stale), Display) {
         Ok(r) => r,
         Err(prism_core::EngineError::Abandoned) => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -1024,7 +1024,7 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
     let region = Region::new(x0 as i32, y0 as i32, w as i32, h as i32);
     let req = RenderRequest::full(job.scale).develop_at(job.develop).region(region);
     let (tex, _) = eng
-        .render(&job.rec, &prism_core::render::Render::preview(req), Display)
+        .render(&job.rec, &prism_core::render::Render::preview(req, prism_core::render::NEVER_STALE), Display)
         .map_err(|e| e.to_string())?;
     Ok(TileResult {
         key: job.key,

@@ -198,7 +198,7 @@ pub fn scene_photo(s: &mut State) {
         let pending = s.pending_place(id);
         let is_pending = pending.is_some();
         let sig = tool_prefix_sig(rec, &inst, pending);
-        if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, pending, false) {
+        if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, pending, false, prism_core::render::NEVER_STALE) {
             s.curve_histograms.insert(
                 (id, is_pending),
                 CachedCurveHist {

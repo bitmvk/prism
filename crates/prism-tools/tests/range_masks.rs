@@ -95,7 +95,7 @@ fn mask(
     id: InstanceId,
     req: RenderRequest,
 ) -> (u32, u32, Vec<f32>) {
-    let ((size, data), _) = eng.render(rec, &Render::preview(req), Coverage(id)).unwrap();
+    let ((size, data), _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(id)).unwrap();
     (size.w, size.h, data)
 }
 
@@ -239,7 +239,7 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     });
 
     let render = |rec: &EditRecord| {
-        eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded).unwrap();
+        eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded).unwrap();
         let d = eng.debug_stats();
         (d.range_inputs, d.range_masks)
     };
@@ -574,7 +574,7 @@ fn within_one_render_nothing_is_built_twice_however_small_the_budget() {
     let bitmaps = vec![bitmap_layer(&eng, &mut rec, 3), bitmap_layer(&eng, &mut rec, 7)];
     push_range(&eng, &mut rec, bitmaps);
     let (_, stats) = eng
-        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5))), Encoded)
+        .render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE), Encoded)
         .unwrap();
     assert!(stats.tiles > 1, "the render spans several tiles: {stats:?}");
     let d = eng.debug_stats();
@@ -605,7 +605,7 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
     let above = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 0.2f32)
     });
-    let preview = Render::preview(RenderRequest::full(RenderScale::new(0.5)));
+    let preview = Render::preview(RenderRequest::full(RenderScale::new(0.5)), prism_core::render::NEVER_STALE);
     eng.render(&rec, &preview, Encoded).unwrap();
     let before = eng.debug_stats();
     assert_eq!((before.range_inputs, before.range_masks), (1, 3));
