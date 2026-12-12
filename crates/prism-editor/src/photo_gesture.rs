@@ -11,6 +11,7 @@ pub(crate) enum PhotoGesture {
     CropPinch,
     Pinch,
     Wheel,
+    PressSpent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,7 +51,7 @@ impl PhotoGesture {
     pub(crate) fn edits_the_photo(&self) -> bool {
         match self {
             Self::Adjust(_) => true,
-            Self::Tap { .. } | Self::DoubleTapZoom(_) | Self::Pan { .. } | Self::CropPinch | Self::Pinch | Self::Wheel => false,
+            Self::Tap { .. } | Self::DoubleTapZoom(_) | Self::Pan { .. } | Self::CropPinch | Self::Pinch | Self::Wheel | Self::PressSpent => false,
         }
     }
 
@@ -86,12 +87,23 @@ impl PhotoGesture {
         match *self {
             Self::Tap { pans_from } => pans_from,
             Self::Pan { from } => Some(from),
-            Self::DoubleTapZoom(_) | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel => None,
+            Self::DoubleTapZoom(_) | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel | Self::PressSpent => None,
         }
     }
 
     pub(crate) fn frees_the_pan(&self) -> bool {
         matches!(self, Self::DoubleTapZoom(DoubleTapDrag { zooms: true, .. }))
+    }
+
+    pub(crate) fn once_its_hold_ends(self) -> Self {
+        match self {
+            Self::Tap { .. } => Self::PressSpent,
+            other => other,
+        }
+    }
+
+    pub(crate) fn spent(&self) -> bool {
+        matches!(self, Self::PressSpent)
     }
 
     pub(crate) fn after(self, end: PhotoGestureEnd) -> Option<Self> {
@@ -100,11 +112,11 @@ impl PhotoGesture {
             PhotoGestureEnd::AllOfIt => None,
             PhotoGestureEnd::ItsDoubleTap | PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation => match self {
                 Self::DoubleTapZoom(_) => a_press_that_pans_from_nowhere,
-                left @ (Self::Tap { .. } | Self::Pan { .. } | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel) => Some(left),
+                left @ (Self::Tap { .. } | Self::Pan { .. } | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel | Self::PressSpent) => Some(left),
             },
             PhotoGestureEnd::ItsPanAndDoubleTap => match self {
                 Self::Tap { .. } | Self::Pan { .. } | Self::DoubleTapZoom(_) => a_press_that_pans_from_nowhere,
-                left @ (Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel) => Some(left),
+                left @ (Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel | Self::PressSpent) => Some(left),
             },
         }
     }

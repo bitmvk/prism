@@ -4008,8 +4008,8 @@ fn every_route_that_ends_a_hold_leaves_no_hold_anywhere() {
         rt.frame(1.0 / 60.0);
         assert!(!rt.state.session.original.holding(), "{route}: the original is no longer held");
         assert!(
-            matches!(rt.state.session.drags.photo, None | Some(PhotoGesture::Tap { pans_from: None }) | Some(PhotoGesture::Pinch) | Some(PhotoGesture::Wheel)),
-            "{route}: the gesture slot is a press or the view gesture that ended the hold: {:?}",
+            matches!(rt.state.session.drags.photo, None | Some(PhotoGesture::PressSpent) | Some(PhotoGesture::Pinch) | Some(PhotoGesture::Wheel)),
+            "{route}: the gesture slot is a spent press or the view gesture that ended the hold: {:?}",
             rt.state.session.drags.photo
         );
     }
@@ -4033,4 +4033,32 @@ fn a_photo_gesture_ends_when_the_preview_it_acts_on_goes_away() {
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.session.drags.photo, None, "the release of a pointer the preview left ends nothing more");
+}
+
+#[test]
+fn a_hold_ended_by_selecting_a_tool_spends_the_rest_of_its_press() {
+    let mut rt = opened();
+    let at = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    rt.pointer_down(at.0, at.1);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.session.original.holding(), "the press became a hold");
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.session.original.holding(), "selecting the tool ended the hold");
+    let drawn = rt.state.session.doc.drawn_version();
+    let view = rt.state.zoom().transform();
+    let moved = (at.0 + 4.0 * RUNE_TOUCH_SLOP_PT, at.1 + 2.0 * RUNE_TOUCH_SLOP_PT);
+    rt.pointer_move(moved.0, moved.1);
+    rt.frame(1.0 / 60.0);
+    assert!(!crate::photo_adjust::active(&rt.state), "the move starts no adjust");
+    rt.pointer_up(moved.0, moved.1);
+    rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session.doc.drawn_version(), drawn, "the photo was not edited");
+    assert_eq!(rt.state.zoom().transform(), view, "the view did not pan");
+    assert!(!rt.state.session.stage.chrome_hidden, "the release did not toggle the chrome");
+    assert!(rt.state.session.drags.photo.is_none(), "the release returned the slot to rest");
 }

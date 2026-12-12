@@ -979,6 +979,10 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geom
                 s.start_double_tap_zoom(dtd.anchor, aspect, tx);
                 return;
             }
+            if s.session.drags.photo.as_ref().is_some_and(PhotoGesture::spent) {
+                s.session.drags.photo = None;
+                return;
+            }
             if photo_adjust::active(s) {
                 s.session.original.disarm();
                 photo_adjust::released(s, d, tx);
@@ -1067,6 +1071,9 @@ fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx
         } else {
             s.set_view(ViewTransform { zoom: next_zoom, pan: next_pan }, How::GestureStep);
         }
+        return Needs::NOTHING;
+    }
+    if s.session.drags.photo.as_ref().is_some_and(PhotoGesture::spent) {
         return Needs::NOTHING;
     }
     if photo_adjust::active(s) {
