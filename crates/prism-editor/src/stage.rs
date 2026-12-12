@@ -341,11 +341,12 @@ pub(crate) fn inset_in(stage: [f32; 2]) -> f32 {
 pub(crate) fn fit_in(stage: [f32; 2], covers: [f32; 4], aspect: crate::geometry::Aspect) -> [f32; 4] {
     let inset = inset_in(stage);
     let [t, r, b, l] = covers_in(covers, stage);
-    let fit = widgets::image_fit_rect(
+    let fit = aspect.fitted_in([
+        0.0,
+        0.0,
         stage[0] - 2.0 * inset - l - r,
         stage[1] - 2.0 * inset - t - b,
-        aspect,
-    );
+    ]);
     [fit[0] + inset + l, fit[1] + inset + t, fit[2], fit[3]]
 }
 
@@ -440,8 +441,7 @@ fn lerp_n<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
 }
 
 fn conform(rect: [f32; 4], aspect: crate::geometry::Aspect) -> [f32; 4] {
-    let fit = widgets::image_fit_rect(rect[2], rect[3], aspect);
-    [rect[0] + fit[0], rect[1] + fit[1], fit[2], fit[3]]
+    aspect.fitted_in(rect)
 }
 
 pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> [f32; 2] {

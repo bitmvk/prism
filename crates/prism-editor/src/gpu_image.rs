@@ -599,7 +599,7 @@ impl Gpu {
             let [x, y, sw, sh] = i.rect;
             let [u0, v0, u1, v1] = image.uv;
             let frame = if fit {
-                fit_rect(i.rect, w.aspect)
+                w.aspect.fitted_in(i.rect)
             } else if u1 > u0 && v1 > v0 {
                 let (fw, fh) = (sw / (u1 - u0), sh / (v1 - v0));
                 [x - u0 * fw, y - v0 * fh, fw, fh]
@@ -638,7 +638,7 @@ impl Gpu {
                 (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
             None if fit => (
-                fit_rect(i.rect, crate::geometry::Aspect::of_frame((tex.width(), tex.height()))),
+                crate::geometry::Aspect::of_frame((tex.width(), tex.height())).fitted_in(i.rect),
                 [0.0, 0.0, 1.0, 1.0],
             ),
             None => (i.rect, [0.0, 0.0, 1.0, 1.0]),
@@ -678,15 +678,6 @@ impl Gpu {
             }
         }
     }
-}
-
-pub(crate) fn fit_rect([x, y, w, h]: [f32; 4], aspect: crate::geometry::Aspect) -> [f32; 4] {
-    let (fw, fh) = if w / h.max(1e-6) > aspect.ratio() {
-        (aspect.width_at_height(h), h)
-    } else {
-        (w, w / aspect.ratio().max(1e-6))
-    };
-    [x + (w - fw) / 2.0, y + (h - fh) / 2.0, fw, fh]
 }
 
 impl Compositor<State> for PhotoCompositor {

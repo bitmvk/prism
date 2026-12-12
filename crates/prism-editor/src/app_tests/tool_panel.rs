@@ -930,9 +930,9 @@ fn range_and_on_canvas_math_maps_values() {
     assert_eq!(widgets::nearest_range_handle(v, lo_x, track), 0);
     assert_eq!(widgets::nearest_range_handle(v, hi_x, track), 1);
 
-    let img = widgets::image_fit_rect(200.0, 100.0, crate::geometry::Aspect::of_ratio(2.0));
+    let img = crate::geometry::Aspect::of_ratio(2.0).fitted_in([0.0, 0.0, 200.0, 100.0]);
     assert_eq!(img, [0.0, 0.0, 200.0, 100.0]);
-    let img = widgets::image_fit_rect(100.0, 200.0, crate::geometry::Aspect::of_ratio(2.0));
+    let img = crate::geometry::Aspect::of_ratio(2.0).fitted_in([0.0, 0.0, 100.0, 200.0]);
     assert_eq!(img, [0.0, 75.0, 100.0, 50.0]);
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(2.0, 1.0));

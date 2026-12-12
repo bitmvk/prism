@@ -34,4 +34,16 @@ impl Aspect {
             false => Self::SQUARE,
         }
     }
+
+    pub(crate) fn fitted_in(self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        if w <= 0.0 || h <= 0.0 {
+            return [x, y, 0.0, 0.0];
+        }
+        let aspect = self.or_square_unless_usable();
+        let (fw, fh) = match w / h > aspect.ratio() {
+            true => (aspect.width_at_height(h), h),
+            false => (w, aspect.height_at_width(w)),
+        };
+        [x + (w - fw) * 0.5, y + (h - fh) * 0.5, fw, fh]
+    }
 }

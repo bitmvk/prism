@@ -639,20 +639,6 @@ fn clamp_rect(r: Rect, frame: Rect) -> Rect {
     )
 }
 
-pub(crate) fn image_fit_rect(w: f32, h: f32, aspect: crate::geometry::Aspect) -> [f32; 4] {
-    let aspect = aspect.or_square_unless_usable();
-    if w <= 0.0 || h <= 0.0 {
-        return [0.0, 0.0, 0.0, 0.0];
-    }
-    if w / h > aspect.ratio() {
-        let iw = aspect.width_at_height(h);
-        [(w - iw) * 0.5, 0.0, iw, h]
-    } else {
-        let ih = aspect.height_at_width(w);
-        [0.0, (h - ih) * 0.5, w, ih]
-    }
-}
-
 pub(crate) fn image_to_local(p: Pt, frame: Rect, img: [f32; 4]) -> [f32; 2] {
     if frame.width() <= 0.0 || frame.height() <= 0.0 {
         return [img[0], img[1]];
