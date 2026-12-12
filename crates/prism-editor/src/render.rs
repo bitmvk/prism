@@ -1220,6 +1220,7 @@ impl State {
         crate::ai_masks::replace_the_installed_models(self);
         crate::tool_sources::install_those_awaiting_the_device(self);
         crate::gpu_loss::reopen(self);
+        library_ui::develop_the_waiting_thumbnails(self);
         if let Some(scene) = self.scene_pending.take() {
             scene(self);
         }

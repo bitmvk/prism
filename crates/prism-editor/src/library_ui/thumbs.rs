@@ -16,7 +16,6 @@ const MAX_THUMB_DEVELOP_TRIES: u32 = 3;
 pub(crate) const THUMB_RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
 const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
 const MAX_THUMB_RETRIES: u32 = 5;
-const WAIT_FOR_A_BUSY_ENGINE: Duration = THUMB_RETRY_FIRST_DELAY;
 const BELOW_EVERY_BUCKET: u32 = 0;
 const THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN: usize = 32 << 20;
 
@@ -547,17 +546,16 @@ impl Thumbs {
         }
     }
 
-    pub(crate) fn queue_develops(&mut self, clock: f64, develop: Option<Develop>, tx: &mut Tx) {
+    pub(crate) fn queue_develops(&mut self, develop: Option<Develop>) {
+        let Some(d) = develop else {
+            return;
+        };
         for (job, shown, f) in std::mem::take(&mut self.to_develop) {
             let Some(slot) = self.slot_of(&job) else {
                 continue;
             };
             let key = job.key;
-            let Some(d) = develop.clone() else {
-                self.entry_in(slot, &key).queued = None;
-                self.retry_after(slot, &key, WAIT_FOR_A_BUSY_ENGINE, clock, tx);
-                continue;
-            };
+            let d = d.clone();
             let entry = self.entry_in(slot, &key);
             let bucket = entry.bucket();
             entry.queued = Some(JobKind::LoadsPixels);
@@ -962,7 +960,7 @@ mod tests {
         land_until(&mut t, "the stand-in", |t, _| !t.to_develop.is_empty());
         assert_eq!(width(&preview), Some(1), "the stand-in shows while it waits");
         let mut tx = Tx::default();
-        t.queue_develops(0.0, None, &mut tx);
+        t.queue_develops(None);
         let free = Develop::for_a_test();
         let mut clock = 0.0;
         for _ in 0..2000 {
@@ -972,13 +970,43 @@ mod tests {
             t.queue_due_retries(clock);
             t.queue_wanted(stand_in);
             t.land(clock, &mut tx);
-            t.queue_develops(clock, Some(free.clone()), &mut tx);
+            t.queue_develops(Some(free.clone()));
             if width(&preview) == Some(2048) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("the preview never sharpened");
+    }
+
+    #[test]
+    fn a_decoded_raw_waits_for_a_busy_engine_without_being_decoded_again() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let decoded = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let decode = |decoded: &Arc<std::sync::atomic::AtomicU32>| {
+            let decoded = decoded.clone();
+            move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+                decoded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(Box::new(|| {
+                    let develop: DevelopFn = Box::new(|_, b| Ok(Some(Thumb { width: b, height: 1, rgba: vec![0; b as usize * 4] })));
+                    Ok(Loaded::Develop(Some(thumb(3)), develop))
+                }))
+            }
+        };
+        let busy_for_seconds = 10;
+        for second in 0..busy_for_seconds {
+            let clock = f64::from(second);
+            t.a_view_build_begins();
+            let _ = t.record_demand(&PHOTO, 600.0);
+            t.queue_due_retries(clock);
+            t.queue_wanted(decode(&decoded));
+            land_until(&mut t, "the decode", |t, _| !t.to_develop.is_empty());
+            t.queue_develops(None);
+        }
+        assert_eq!(decoded.load(std::sync::atomic::Ordering::SeqCst), 1, "decoded once while the engine is busy");
+        t.queue_develops(Some(Develop::for_a_test()));
+        land_until(&mut t, "the develop", |t, _| t.loaded_bucket(&PHOTO).is_some_and(|b| b > BELOW_EVERY_BUCKET));
+        assert_eq!(decoded.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

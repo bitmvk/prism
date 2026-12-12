@@ -826,6 +826,11 @@ pub(crate) fn a_thumbnail_retry_is_due(s: &State) -> bool {
     s.lib.thumbs.a_retry_is_due(s.clock)
 }
 
+pub(crate) fn develop_the_waiting_thumbnails(s: &mut State) {
+    let develop = Develop::of(s);
+    s.lib.thumbs.queue_develops(develop);
+}
+
 pub(crate) fn poll_the_batch(s: &mut State) -> crate::needs::Needs {
     crate::needs::Needs::rebuild_if(poll_batch(s))
 }
@@ -1093,8 +1098,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     changed |= any;
     let media = s.lib.media.clone();
     let originals = s.lib.library.originals_dir();
-    let develop = Develop::of(s);
-    s.lib.thumbs.queue_develops(clock, develop, tx);
+    develop_the_waiting_thumbnails(s);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
     let ready = lib.thumbs_ready();
     s.lib.thumbs.queue_wanted(|key, bucket, need| {
