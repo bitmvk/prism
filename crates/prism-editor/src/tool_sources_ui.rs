@@ -440,7 +440,7 @@ pub(crate) fn row_flag(
     eng: &prism_core::Engine,
     inst: &prism_core::edit::Instance,
 ) -> Option<RowFlag> {
-    let rec = s.rec.as_ref()?;
+    let rec = s.doc.rec()?;
     let base = || match inst.name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         Some(own) => own.to_string(),
         None => ts::tool_name(s, &inst.tool.0),
@@ -463,7 +463,7 @@ fn close_missing(s: &mut State) {
 pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
     let id = s.sources.missing?;
     let (eng, inst) = (s.engine.as_ref()?, s.find_instance(id)?);
-    let why = eng.skip_of(s.rec.as_ref()?, inst)?;
+    let why = eng.skip_of(s.doc.rec()?, inst)?;
     let tool = inst.tool.0.clone();
     let name = ts::tool_name(s, &tool);
     let t = tok::theme(true);

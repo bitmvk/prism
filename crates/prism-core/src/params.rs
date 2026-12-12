@@ -1,6 +1,7 @@
 use crate::geom::{Mat3, Pt, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,6 +267,19 @@ impl EnumOption {
     }
 }
 
+fn holds_an_unresolved_enum_index(kind: &ParamKind, v: &ParamValue) -> bool {
+    match (kind, v) {
+        (ParamKind::Enum { .. }, ParamValue::UnresolvedEnumIndex(_)) => true,
+        (ParamKind::Struct { fields }, ParamValue::Struct(values)) => fields
+            .iter()
+            .any(|f| values.get(&f.key).is_some_and(|v| holds_an_unresolved_enum_index(&f.kind, v))),
+        (ParamKind::List { item, .. }, ParamValue::List(items)) => {
+            items.iter().any(|v| holds_an_unresolved_enum_index(item, v))
+        }
+        _ => false,
+    }
+}
+
 fn resolve_enum_index(kind: &ParamKind, v: &mut ParamValue) {
     match (kind, &mut *v) {
         (ParamKind::Enum { options, .. }, ParamValue::UnresolvedEnumIndex(index)) => {
@@ -468,7 +482,60 @@ fn stroke_is_finite(s: &Stroke) -> bool {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Params(BTreeMap<String, ParamValue>);
+pub struct Params(SharedValues);
+
+#[derive(Debug, Default, PartialEq)]
+struct SharedValues(Arc<BTreeMap<String, ParamValue>>);
+
+thread_local! {
+    static PARAMS_COPIED_ON_WRITE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test-util")]
+pub fn params_copied_on_write_by_this_thread() -> u64 {
+    PARAMS_COPIED_ON_WRITE.with(std::cell::Cell::get)
+}
+
+impl Clone for SharedValues {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl std::ops::Deref for SharedValues {
+    type Target = BTreeMap<String, ParamValue>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedValues {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        if Arc::strong_count(&self.0) > 1 {
+            PARAMS_COPIED_ON_WRITE.with(|n| n.set(n.get() + 1));
+        }
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl Serialize for SharedValues {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for SharedValues {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        BTreeMap::deserialize(d).map(|values| Self(Arc::new(values)))
+    }
+}
+
+impl FromIterator<(String, ParamValue)> for SharedValues {
+    fn from_iter<I: IntoIterator<Item = (String, ParamValue)>>(iter: I) -> Self {
+        Self(Arc::new(iter.into_iter().collect()))
+    }
+}
 
 impl Params {
     fn defaults(specs: &[ParamSpec]) -> Self {
@@ -520,7 +587,8 @@ pub struct ParamSchema {
 impl ParamSchema {
     pub fn resolve_enum_indices(&self, params: &mut Params) {
         for spec in &self.specs {
-            if let Some(v) = params.0.get_mut(&spec.key) {
+            let unresolved = params.0.get(&spec.key).is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v));
+            if unresolved && let Some(v) = params.0.get_mut(&spec.key) {
                 resolve_enum_index(&spec.kind, v);
             }
         }

@@ -422,8 +422,8 @@ pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<Stat
 }
 
 fn instances(s: &State) -> Vec<(String, bool)> {
-    s.rec
-        .as_ref()
+    s.doc
+        .rec()
         .unwrap()
         .stack()
         .iter()
@@ -731,8 +731,8 @@ fn press_done(rt: &mut Runtime<State>, id: InstanceId) {
 
 fn guide_count(rt: &Runtime<State>, id: InstanceId) -> usize {
     rt.state
-        .rec
-        .as_ref()
+        .doc
+        .rec()
         .and_then(|rec| rec.find(id))
         .map(|i| instance_guides(&rt.state, i))
         .map_or(0, |g| g.len())
@@ -748,8 +748,8 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32
     let id = rt.state.selected.expect("geometry selected");
     rt.update(|s, _| {
         let path = |k: &str| param_path!("crop").clone().field(k);
-        set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Quality::Final);
-        set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Quality::Final);
+        set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Progress::Completed);
+        set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Progress::Completed);
     });
     settle(rt, "cropped", idle);
     rt.frame(0.0);

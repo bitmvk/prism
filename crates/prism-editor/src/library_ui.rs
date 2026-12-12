@@ -1346,7 +1346,7 @@ pub(crate) fn show_library(s: &mut State) {
 fn leave_editor(s: &mut State) {
     save_now(s);
     if let (Some(id), Some(rec), Some(key), false) =
-        (s.lib.editing, &s.rec, &s.open_key, s.open_in_flight)
+        (s.lib.editing, s.doc.rec(), &s.open_key, s.open_in_flight)
     {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
@@ -1386,14 +1386,14 @@ pub(crate) fn save_now(s: &mut State) {
 }
 
 fn queue_save(s: &mut State, again: bool) {
-    let (Some(id), Some(rec)) = (s.lib.editing, &s.rec) else {
+    let (Some(id), Some(rec)) = (s.lib.editing, s.doc.snapshot()) else {
         return;
     };
-    if s.edit_rev == s.lib.saved_rev || (!again && s.edit_rev == s.lib.queued_rev) {
+    if s.doc.version() == s.lib.saved_rev || (!again && s.doc.version() == s.lib.queued_rev) {
         return;
     }
-    s.lib.queued_rev = s.edit_rev;
-    s.lib.library.save_record(id, rec, s.edit_rev);
+    s.lib.queued_rev = s.doc.version();
+    s.lib.library.save_record(id, &rec, s.doc.version());
 }
 
 pub(crate) fn open_photo(s: &mut State, id: u64) {
@@ -1458,10 +1458,10 @@ pub(crate) fn opened(s: &mut State) {
         Some((id, open_gen)) if open_gen == current => Some(id),
         _ => None,
     };
-    s.lib.saved_rev = s.edit_rev;
-    s.lib.queued_rev = s.edit_rev;
-    s.lib.seen_rev = (s.edit_rev, s.clock);
-    if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, &s.rec, &s.open_key) {
+    s.lib.saved_rev = s.doc.version();
+    s.lib.queued_rev = s.doc.version();
+    s.lib.seen_rev = (s.doc.version(), s.clock);
+    if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.doc.rec(), &s.open_key) {
         let edited = !rec.stack().is_empty();
         if s.lib.library.note_opened(id, key, edited) && edited {
             s.show_toast("This photo was changed by another app", ToastKind::Info);
@@ -1475,7 +1475,7 @@ pub(crate) fn open_failed(s: &mut State, kind: OpenFailure) {
     if ours && kind == OpenFailure::Unreadable {
         s.lib.check_originals();
     }
-    if s.rec.is_none() {
+    if s.doc.rec().is_none() {
         s.lib.editing = None;
         if s.lib.screen == Screen::Editor && ours {
             s.lib.screen = Screen::Library;
@@ -1962,7 +1962,7 @@ fn land_batch(s: &mut State) -> bool {
             }) => {
                 b.done += 1;
                 s.lib.library.note_opened(id, &key, true);
-                s.lib.library.save_record(id, &rec, 0);
+                s.lib.library.save_record(id, &Arc::new(*rec), 0);
                 show_thumb(s, id, thumb);
             }
             Ok(Done::Unedited { id, thumb }) => {
@@ -2285,15 +2285,15 @@ fn land_writes(s: &mut State) -> bool {
 }
 
 fn autosave(s: &mut State, clock: f64, tx: &mut Tx) {
-    if s.lib.editing.is_none() || s.rec.is_none() || s.edit_rev == s.lib.queued_rev {
+    if s.lib.editing.is_none() || s.doc.rec().is_none() || s.doc.version() == s.lib.queued_rev {
         return;
     }
-    if !s.history.in_gesture() {
+    if !s.doc.history().in_gesture() {
         queue_save(s, false);
         return;
     }
-    if s.lib.seen_rev.0 != s.edit_rev {
-        s.lib.seen_rev = (s.edit_rev, clock);
+    if s.lib.seen_rev.0 != s.doc.version() {
+        s.lib.seen_rev = (s.doc.version(), clock);
         tx.wake_after(Duration::from_secs_f64(DRAG_EDIT_SAVE_DELAY_SECS));
     } else if clock - s.lib.seen_rev.1 >= DRAG_EDIT_SAVE_DELAY_SECS {
         queue_save(s, false);

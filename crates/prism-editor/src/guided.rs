@@ -156,10 +156,10 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let map = s
         .engine
         .as_ref()
-        .zip(s.rec.as_ref())
-        .and_then(|(eng, rec)| {
+        .zip(s.doc.rec())
+        .and_then(|(eng, _)| {
             let def = eng.registry().tool(&inst.tool)?;
-            let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+            let ctx = s.tool_ctx_cached(eng, inst)?;
             Some((def, ctx))
         });
     let shown = |at: Pt| match &map {
@@ -318,11 +318,11 @@ pub(crate) fn guides_value(guides: &[Guide]) -> ParamValue {
     )
 }
 
-pub(crate) fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], quality: Quality) {
+pub(crate) fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], progress: Progress) {
     let Some(path) = s.find_instance(id).and_then(|i| line_guides(s, i)).map(|g| g.lines.clone()) else {
         return;
     };
-    set_param_value(s, id, &path, guides_value(guides), quality);
+    set_param_value(s, id, &path, guides_value(guides), progress);
 }
 
 pub(crate) type GuideSegment = ([f32; 2], [f32; 2]);

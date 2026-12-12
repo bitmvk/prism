@@ -8,7 +8,7 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     open_via(&mut rt, "IMG_0001.JPG", photo_png());
     settle(&mut rt, "first photo", |s| s.has_preview && idle(s));
     let eng = rt.state.engine.clone().unwrap();
-    let first = rt.state.rec.as_ref().unwrap().source.id.clone();
+    let first = rt.state.doc.rec().unwrap().source.id.clone();
     assert!(
         first.0.starts_with("photo-"),
         "ids are content-hashed: {first:?}"
@@ -19,7 +19,7 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     settle(&mut rt, "second photo", |s| {
         idle(s) && s.preview.with_rgba(|w, h, _| (w, h)) == Some((240, 160))
     });
-    let second = rt.state.rec.as_ref().unwrap().source.id.clone();
+    let second = rt.state.doc.rec().unwrap().source.id.clone();
     assert_ne!(first, second, "identity follows content, not the name");
     assert_eq!(eng.source_count(), 1, "the first photo was released");
     assert_eq!(rt.state.name, "IMG_0001.JPG", "the display name is kept");
@@ -80,7 +80,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
             id,
             param_path!("tone.exposure"),
             1.5,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "render after edit", idle);
@@ -96,13 +96,13 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
         "{:?}",
         rt.state.toast
     );
-    assert!(rt.state.rec.is_some(), "the open photo is kept");
+    assert!(rt.state.doc.rec().is_some(), "the open photo is kept");
     assert_eq!(rt.state.name, "test.png");
     assert_eq!(instances(&rt.state), edits, "the edit stack is kept");
     assert_eq!(
         rt.state
-            .rec
-            .as_ref()
+            .doc
+            .rec()
             .unwrap()
             .find(id)
             .unwrap()
@@ -129,7 +129,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
             id,
             param_path!("tone.exposure"),
             -0.5,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "edit after failure", idle);
@@ -149,7 +149,7 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
     settle(&mut rt, "failed open", |s| {
         toast_text(s).starts_with("Could not open") && idle(s)
     });
-    assert!(rt.state.rec.is_none(), "the open released the previous photo's pixels before decoding, so the app shows the empty state rather than a photo that can no longer render");
+    assert!(rt.state.doc.rec().is_none(), "the open released the previous photo's pixels before decoding, so the app shows the empty state rather than a photo that can no longer render");
     assert!(!rt.state.has_preview);
     open_via(&mut rt, "again.png", photo_png());
     settle(&mut rt, "recovered", |s| s.has_preview && idle(s));
@@ -197,7 +197,7 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
 fn a_superseded_open_result_is_ignored() {
     let mut rt = opened();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    let kept = rt.state.rec.as_ref().unwrap().source.id.clone();
+    let kept = rt.state.doc.rec().unwrap().source.id.clone();
     let stale_gen = rt.state.open_gen.load(Ordering::SeqCst);
 
     rt.update(|s, _| {
@@ -223,7 +223,7 @@ fn a_superseded_open_result_is_ignored() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.rec.as_ref().unwrap().source.id,
+        rt.state.doc.rec().unwrap().source.id,
         kept,
         "the active record is kept"
     );
@@ -240,7 +240,7 @@ fn a_superseded_open_result_is_ignored() {
     assert_eq!(rt.state.frame_px, (320, 200));
 
     rt.update(|s, _| {
-        let rec = s.rec.clone().unwrap();
+        let rec = s.doc.rec().cloned().unwrap();
         s.open_result(Ok(Opened {
             source: s.source.clone().unwrap(),
             rec,
@@ -261,7 +261,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     let id = InstanceId::for_test(7);
     let mut s = State::new::<PhoneTest>();
     assert_eq!(panel_view(&s), PanelView::Hidden, "nothing to show");
-    s.rec = Some(record_with(id, "builtin.tone"));
+    s.doc.open(record_with(id, "builtin.tone"));
     assert_eq!(
         panel_view(&s),
         PanelView::Hidden,
@@ -293,7 +293,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
 
     s.raw_open = true;
     assert_eq!(panel_view(&s), PanelView::Hidden);
-    let rec = s.rec.as_mut().unwrap();
+    let rec = s.doc.record_behind_the_apps_back();
     rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
         let demosaic = Instance::for_test(rec.alloc_id(), ToolId::new("builtin.demosaic.bilinear"));
         rec.set_raw(Some(prism_core::edit::RawBlock { demosaic, tools: Vec::new() }));
@@ -314,7 +314,7 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
     let id = rt.state.selected.expect("geometry selected");
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
-        .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
+        .tool_ctx(rt.state.doc.rec().unwrap(), id)
         .unwrap()
         .frame;
     let half = Rect::new(
@@ -327,7 +327,7 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
             id,
             param_path!("crop.rect"),
             ParamValue::Rect(half),
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(rt, "cropped render", idle);
@@ -363,7 +363,7 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     settle(&mut rt, "crop removed", idle);
 
     let eng = rt.state.engine.clone().unwrap();
-    let rec = rt.state.rec.clone().unwrap();
+    let rec = rt.state.doc.rec().cloned().unwrap();
     let jpeg = jpeg_export(&eng, &rec);
     let decoded = image::load_from_memory(&jpeg).expect("valid JPEG");
     assert_eq!((decoded.width(), decoded.height()), (1200, 1000));
@@ -485,7 +485,7 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
         rt.frame(1.0 / 60.0);
     }
     assert!(
-        rt.state.open_in_flight && rt.state.rec.is_none(),
+        rt.state.open_in_flight && rt.state.doc.rec().is_none(),
         "the open is still running"
     );
     let shown = texts(&rt);
@@ -584,7 +584,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
 
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
-    let id = rt.state.pending.as_ref().expect("pending Tone").id();
+    let id = rt.state.doc.pending().expect("pending Tone").id();
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
     let field = rt.state.value_entry.clone().expect("dialog open");
     assert_eq!(field.label, "Exposure");
@@ -615,7 +615,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert_eq!(error(&rt).as_deref(), Some("Must be between -5 and 5 EV"));
     tap(&mut rt, "value-entry-ok");
     assert!(rt.state.value_entry.is_some());
-    assert!(rt.state.pending.is_some(), "nothing was written");
+    assert!(rt.state.doc.pending().is_some(), "nothing was written");
 
     type_value(&mut rt, "+1.5 EV");
     assert_eq!(error(&rt), None);
@@ -623,13 +623,13 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     settle(&mut rt, "typed exposure", idle);
     assert!(rt.state.value_entry.is_none(), "OK closes the dialog");
     assert!(
-        rt.state.pending.is_none(),
+        rt.state.doc.pending().is_none(),
         "the first change commits the instance"
     );
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
 
-    rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Progress::Completed));
     settle(&mut rt, "fine exposure", idle);
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
     assert_eq!(rt.state.value_text.text, "1.5");
@@ -646,7 +646,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert!(value_entry::check(&rt.state, &whole, "6,500").is_err());
     tap(&mut rt, "value-entry-ok");
     assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.504));
-    rt.update(|s, _| set_param(s, id, &exp_path, 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &exp_path, 1.5, Progress::Completed));
     settle(&mut rt, "exposure restored", idle);
 
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
@@ -658,7 +658,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
     rt.frame(0.5);
-    let wb = rt.state.pending.as_ref().expect("pending White Balance").id();
+    let wb = rt.state.doc.pending().expect("pending White Balance").id();
     let temp = param_path!("temperature").clone();
     tap(&mut rt, &format!("{}-value", param_key(wb, &temp)));
     assert_eq!(rt.state.value_text.text, "6500");

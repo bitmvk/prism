@@ -4,63 +4,28 @@ pub(crate) fn place(s: &State) -> Place {
     s.masks.open_mask().map_or(Place::Stack, Place::Mask)
 }
 
-pub(crate) fn entries_rendered_before<'a>(
-    rec: &'a EditRecord,
-    inst: &Instance,
-    pending: Option<Place>,
-) -> Vec<&'a StackEntry> {
-    let before = |id: InstanceId| {
-        walk_entries(rec.stack(), |n, slot| {
-            if n.id() == id {
-                ControlFlow::Break(slot.entries_rendered_before())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-    };
-    if let Some(place) = pending {
-        let mut out = match place {
-            Place::Mask(id) => before(id).unwrap_or_else(|| rec.stack().iter().collect()),
-            Place::Stack => Vec::new(),
-        };
-        let at = rec.entries_at(place).len();
-        out.extend(&rec.entries_at(place)[..at]);
-        return out;
-    }
-    before(inst.id()).unwrap_or_else(|| rec.stack().iter().collect())
+pub(crate) fn entries_rendered_before<'a>(rec: &'a EditRecord, inst: &Instance) -> Vec<&'a StackEntry> {
+    let before = walk_entries(rec.stack(), |n, slot| {
+        if n.id() == inst.id() {
+            ControlFlow::Break(slot.entries_rendered_before())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    before.unwrap_or_else(|| rec.stack().iter().collect())
 }
 
-pub(crate) fn input_record(
-    rec: &EditRecord,
-    inst: &Instance,
-    pending: Option<Place>,
-) -> EditRecord {
-    let stack = entries_rendered_before(rec, inst, pending)
-        .into_iter()
-        .cloned()
-        .collect();
+pub(crate) fn input_record(rec: &EditRecord, inst: &Instance) -> EditRecord {
+    let stack = entries_rendered_before(rec, inst).into_iter().cloned().collect();
     rec.with_stack(stack)
 }
 
-pub(crate) fn mask_path<'a>(
-    rec: &'a EditRecord,
-    inst: &Instance,
-    pending: Option<Place>,
-) -> Vec<(&'a [StackEntry], usize)> {
-    let enclosing = |slot: &Slot<'a, '_>, with_own_slot: bool| {
-        let mut path: Vec<_> = (slot.levels())
-            .skip(usize::from(!with_own_slot))
-            .map(|l| (l.entries(), l.index()))
-            .collect();
-        path.reverse();
-        path
-    };
-    let found = walk_entries(rec.stack(), |n, slot| match (n, pending) {
-        (Node::Mask(m), Some(Place::Mask(id))) if m.id() == id => {
-            ControlFlow::Break(enclosing(slot, true))
-        }
-        (Node::Instance(i, Role::Tool), None) if i.id() == inst.id() => {
-            ControlFlow::Break(enclosing(slot, false))
+pub(crate) fn mask_path<'a>(rec: &'a EditRecord, inst: &Instance) -> Vec<(&'a [StackEntry], usize)> {
+    let found = walk_entries(rec.stack(), |n, slot| match n {
+        Node::Instance(i, Role::Tool) if i.id() == inst.id() => {
+            let mut path: Vec<_> = slot.levels().skip(1).map(|l| (l.entries(), l.index())).collect();
+            path.reverse();
+            ControlFlow::Break(path)
         }
         _ => ControlFlow::Continue(()),
     });
@@ -74,12 +39,8 @@ pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
     }
 }
 
-pub(crate) fn enclosing_masks(
-    rec: &EditRecord,
-    inst: &Instance,
-    pending: Option<Place>,
-) -> (Vec<InstanceId>, EditRecord) {
-    let path = mask_path(rec, inst, pending);
+pub(crate) fn enclosing_masks(rec: &EditRecord, inst: &Instance) -> (Vec<InstanceId>, EditRecord) {
+    let path = mask_path(rec, inst);
     let ids = path.iter().map(|&l| stack_at(l).id()).collect();
     let mut inner = Vec::new();
     for &(entries, i) in path.iter().rev() {
@@ -92,7 +53,7 @@ pub(crate) fn enclosing_masks(
 }
 
 pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
-    let entries = s.rec.as_ref()?.entries_at(place(s));
+    let entries = s.doc.rec()?.entries_at(place(s));
     entries.iter().rev().find_map(|e| match e {
         StackEntry::Tool(i) if &i.tool == tool => Some(i.id()),
         _ => None,
@@ -109,7 +70,7 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
         _ => None,
     };
     let own = topmost(s, tool).or_else(|| {
-        let pending = s.pending.as_ref()?;
+        let pending = s.doc.pending()?;
         (&pending.tool == tool).then_some(pending.id())
     });
     if own.is_some() && own == open {
@@ -122,7 +83,7 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
 }
 
 pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
-    if s.rec.is_none() {
+    if s.doc.rec().is_none() {
         return;
     }
     s.clear_pending();
@@ -134,10 +95,7 @@ pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
     let Some(def) = eng.registry().tool(tool) else {
         return;
     };
-    let Some(pending) = s.rec.as_mut().map(|rec| rec.instance(def)) else {
-        return;
-    };
-    s.set_pending(Some(pending));
+    s.open_pending(def);
     s.set_selected(None);
 }
 
@@ -149,7 +107,7 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
     s.clear_pending();
     let mut new_id = None;
     let place = place(s);
-    s.edit(Quality::Final, |rec| {
+    s.apply(Change::COMPLETED, |rec| {
         let inst = rec.instance(&def);
         new_id = Some(inst.id());
         rec.push(place, StackEntry::Tool(inst));
@@ -159,7 +117,7 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
 }
 
 pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_idx: usize) -> bool {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.doc.rec()) else {
         return false;
     };
     if let Some(raw) = &rec.raw()
@@ -186,21 +144,21 @@ pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_
         s.show_toast(format!("Cannot move: {msg}"), ToastKind::Error);
         return false;
     }
-    s.edit(Quality::Final, |rec| rec.set_stack(candidate.stack().to_vec()));
+    s.apply(Change::COMPLETED, |rec| rec.set_stack(candidate.stack().to_vec()));
     true
 }
 
 pub(crate) fn toggle_entry(s: &mut State, id: InstanceId) {
-    if s.pending.as_ref().is_some_and(|p| p.id() == id) {
+    if s.doc.pending().is_some_and(|p| p.id() == id) {
         return;
     }
-    if s.rec
-        .as_ref()
+    if s.doc
+        .rec()
         .is_some_and(|r| masks::layer(r, id).is_some())
     {
         return masks::toggle_layer(s, id);
     }
-    s.edit(Quality::Final, |rec| {
+    s.apply(Change::COMPLETED, |rec| {
         if let Some(i) = rec.find_mut(id) {
             i.enabled = !i.enabled;
         } else if let Some(m) = rec.find_mask_stack_mut(id) {
@@ -213,7 +171,7 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
     if s.selected == Some(id) {
         s.set_selected(None);
     }
-    if s.pending.as_ref().is_some_and(|p| p.id() == id) {
+    if s.doc.pending().is_some_and(|p| p.id() == id) {
         s.clear_pending();
         return;
     }
@@ -223,15 +181,15 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
     s.curve_histograms
         .retain(|(instance, _), _| *instance != id);
     s.tabs.remove(&id);
-    s.edit(Quality::Final, |rec| drop(rec.take(id)));
+    s.apply(Change::COMPLETED, |rec| drop(rec.take(id)));
 }
 
 pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
-    if s.pending.as_ref().is_some_and(|p| p.id() == id) {
+    if s.doc.pending().is_some_and(|p| p.id() == id) {
         return;
     }
     let Some(eng) = s.engine.clone() else { return };
-    s.edit(Quality::Final, |rec| {
+    s.apply(Change::COMPLETED, |rec| {
         if let Some(i) = rec.find_mut(id)
             && let Some(d) = eng.registry().tool(&i.tool)
         {
@@ -299,8 +257,8 @@ pub(crate) fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Insta
 
 pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
     s.instance_menu = false;
-    if s.rec
-        .as_ref()
+    if s.doc
+        .rec()
         .is_some_and(|r| masks::layer(r, id).is_some())
     {
         return masks::open_layer(s, id);
@@ -311,7 +269,7 @@ pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
-    let Some(rec) = s.rec.as_ref() else { return };
+    let Some(rec) = s.doc.rec() else { return };
     if masks::layer(rec, id).is_some() {
         return masks::delete_layer(s, id);
     }
@@ -323,7 +281,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
         return;
     };
     let tool = inst.tool.clone();
-    let was_open = s.pending.is_none() && s.selected == Some(id);
+    let was_open = s.doc.pending().is_none() && s.selected == Some(id);
     let nearest = tool_instances(entries, &tool)
         .into_iter()
         .filter(|(_, i)| i.id() != id)
@@ -347,7 +305,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) -> bool {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.doc.rec()) else {
         return false;
     };
     let Some(entry) = walk_entries(rec.stack(), |n, slot| match n.id() == id {
@@ -375,6 +333,6 @@ pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) ->
         s.show_toast(format!("Cannot move: {msg}"), ToastKind::Error);
         return false;
     }
-    s.edit(Quality::Final, |rec| rec.set_stack(candidate.stack().to_vec()));
+    s.apply(Change::COMPLETED, |rec| rec.set_stack(candidate.stack().to_vec()));
     true
 }

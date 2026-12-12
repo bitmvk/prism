@@ -1,5 +1,6 @@
+use crate::document::{Change};
 use crate::value_entry::{dialog_button, dialog_card, dialog_field};
-use crate::{Quality, State, default_instance_name, icon, masks};
+use crate::{State, default_instance_name, icon, masks};
 use prism_core::edit::InstanceId;
 use rune::tok::{self, TextStyle, type_};
 use rune::{Align, El, Key, KeyEvent, Side, TextEdit, Tx, row, text, text_input};
@@ -33,7 +34,7 @@ fn own_name(name: Option<&str>) -> Option<String> {
 }
 
 pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
-    let Some(rec) = s.rec.as_ref() else { return };
+    let Some(rec) = s.doc.rec() else { return };
     let r = if let Some(m) = rec.find_mask_stack(id) {
         Rename {
             id,
@@ -141,7 +142,7 @@ pub(crate) fn apply(s: &mut State) {
         return;
     }
     let id = r.id;
-    s.edit(Quality::Final, |rec| {
+    s.apply(Change::COMPLETED, |rec| {
         if r.is_mask {
             if let Some(m) = rec.find_mask_stack_mut(id) {
                 m.name = name;

@@ -16,8 +16,8 @@ fn stack_panel_reorders_hides_and_removes() {
     toggle_stack(&mut rt);
     assert!(rt.state.show_stack);
     rt.frame(0.0);
-    let exposure = rt.state.rec.as_ref().unwrap().stack()[0].id();
-    let vignette = rt.state.rec.as_ref().unwrap().stack()[1].id();
+    let exposure = rt.state.doc.rec().unwrap().stack()[0].id();
+    let vignette = rt.state.doc.rec().unwrap().stack()[1].id();
     let (_, ey) = rt
         .find(&format!("entry-{}", exposure.number()))
         .expect("exposure row");
@@ -69,7 +69,7 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "tools added", idle);
-    let vignette = rt.state.rec.as_ref().unwrap().stack()[1].id();
+    let vignette = rt.state.doc.rec().unwrap().stack()[1].id();
     assert_eq!(instances(&rt.state)[0].0, "builtin.geometry");
 
     rt.update(|s, _| {
@@ -96,7 +96,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
 
     tap(&mut rt, "tool-builtin.tone");
     assert!(instances(&rt.state).is_empty());
-    let pending_id = rt.state.pending.as_ref().expect("pending exposure").id();
+    let pending_id = rt.state.doc.pending().expect("pending exposure").id();
     let exp_path = param_path!("tone.exposure").clone();
     rt.frame(0.0);
 
@@ -122,7 +122,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     );
 
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.pending.as_ref().expect("pending exposure").id();
+    let id = rt.state.doc.pending().expect("pending exposure").id();
     rt.frame(1.0);
     let (sx, sy) = rt.find(&param_key(id, &exp_path)).expect("slider");
     rt.pointer_down(sx, sy);
@@ -131,7 +131,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     settle(&mut rt, "pending promoted", idle);
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
-    assert!(rt.state.pending.is_none());
+    assert!(rt.state.doc.pending().is_none());
 
     close_panel(&mut rt);
     rt.frame(0.0);
@@ -166,26 +166,26 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     );
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
-    let vig_id = rt.state.pending.as_ref().unwrap().id();
+    let vig_id = rt.state.doc.pending().unwrap().id();
     rt.update(|s, _| {
         set_param(
             s,
             vig_id,
             param_path!("amount"),
             -0.4,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "vignette promoted", idle);
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.color_grading")));
-    let cg_id = rt.state.pending.as_ref().unwrap().id();
+    let cg_id = rt.state.doc.pending().unwrap().id();
     rt.update(|s, _| {
         set_param(
             s,
             cg_id,
             param_path!("balance"),
             25.0,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "color grading promoted", idle);
@@ -204,16 +204,16 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "three tools", idle);
-    let exp_id = rt.state.rec.as_ref().unwrap().stack()[0].id();
-    let cg_id = rt.state.rec.as_ref().unwrap().stack()[1].id();
-    let vig_id = rt.state.rec.as_ref().unwrap().stack()[2].id();
+    let exp_id = rt.state.doc.rec().unwrap().stack()[0].id();
+    let cg_id = rt.state.doc.rec().unwrap().stack()[1].id();
+    let vig_id = rt.state.doc.rec().unwrap().stack()[2].id();
     rt.update(|s, _| {
         set_param(
             s,
             exp_id,
             param_path!("tone.exposure"),
             1.2,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "exposure edited", idle);
@@ -268,7 +268,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
             .tool(&ToolId::new("builtin.raw.highlight_clip"))
             .unwrap()
             .clone();
-        let rec = rt.state.rec.as_mut().unwrap();
+        let rec = rt.state.doc.record_behind_the_apps_back();
         rec.edit(eng.registry(), |rec| {
             let inst = rec.instance(&def);
             let id = inst.id();
@@ -276,11 +276,11 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
             id
         })
     };
-    let before_stack = rt.state.rec.as_ref().unwrap().stack().to_vec();
+    let before_stack = rt.state.doc.rec().unwrap().stack().to_vec();
     let mut moved = true;
     rt.update(|s, _| moved = reorder_entry(s, Place::Stack, mosaic_id, 0));
     assert!(!moved, "invalid input-kind move must be refused");
-    assert_eq!(rt.state.rec.as_ref().unwrap().stack(), before_stack);
+    assert_eq!(rt.state.doc.rec().unwrap().stack(), before_stack);
     assert!(
         toast_text(&rt.state).starts_with("Cannot move:"),
         "toast explains refusal: {:?}",
@@ -363,8 +363,8 @@ fn stack_drag_animates_siblings_and_glides_on_drop() {
     toggle_stack(&mut rt);
     settle(&mut rt, "stack settled", idle);
 
-    let cg_id = rt.state.rec.as_ref().unwrap().stack()[1].id();
-    let vig_id = rt.state.rec.as_ref().unwrap().stack()[2].id();
+    let cg_id = rt.state.doc.rec().unwrap().stack()[1].id();
+    let vig_id = rt.state.doc.rec().unwrap().stack()[2].id();
     let row_y = |rt: &Runtime<State>, id: InstanceId| -> f32 {
         rt.elements()
             .into_iter()

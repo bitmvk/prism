@@ -97,7 +97,7 @@ pub(crate) fn scalar_at(v: &ParamValue, comp: Option<usize>) -> Option<f32> {
 
 pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>) -> Option<f32> {
     let Field::Param { path, comp } = &field.into() else {
-        return masks::layer(s.rec.as_ref()?, id).map(|(_, l)| l.density);
+        return masks::layer(s.doc.rec()?, id).map(|(_, l)| l.density);
     };
     s.shown_params(id)?.at(path).and_then(|v| scalar_at(v, *comp))
 }
@@ -106,7 +106,7 @@ pub(crate) fn write_param(
     s: &mut State,
     id: InstanceId,
     schema: &ParamPath,
-    quality: Quality,
+    progress: Progress,
     edit: impl FnOnce(&mut ParamValue),
 ) {
     commit_pending_guides(s);
@@ -121,17 +121,17 @@ pub(crate) fn write_param(
     };
     let mut value = current.clone();
     edit(&mut value);
-    let is_pending = s.pending.as_ref().is_some_and(|p| p.id() == id);
+    let is_pending = s.doc.pending().is_some_and(|p| p.id() == id);
     let unchanged = *current == value;
-    if def.check_param(schema, &value).is_err() || (unchanged && (is_pending || quality == Quality::Interactive)) {
+    if def.check_param(schema, &value).is_err() || (unchanged && (is_pending || progress == Progress::GestureStep)) {
         return;
     }
-    choose(s, id, vec![(schema.clone(), value)], quality);
+    choose(s, id, vec![(schema.clone(), value)], progress);
 }
 
-pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, ParamValue)>, quality: Quality) {
+pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, ParamValue)>, progress: Progress) {
     commit_pending_guides(s);
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.rec.as_ref()) else {
+    let (Some(eng), Some(_)) = (s.engine.clone(), s.doc.rec()) else {
         return;
     };
     let Some(inst) = s.find_instance(id) else {
@@ -140,27 +140,23 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return;
     };
-    let is_pending = s.pending.as_ref().is_some_and(|p| p.id() == id);
-    let place = is_pending.then(|| place(s));
+    let place = s.pending_place(id);
     let ctx = match def.callbacks.defines(Hook::OnChange) {
-        true => s.tool_ctx_cached(&eng, rec, inst, place),
+        true => s.tool_ctx_cached(&eng, inst),
         false => None,
     };
-    if let Some(place) = place {
-        let Some(mut pending) = s.pending.take() else {
-            return;
-        };
-        if let Err(refused) = apply_choices(def, &mut pending.params, &choices, ctx.as_ref()) {
-            s.pending = Some(pending);
-            return report_refused_choice(s, def, &refused);
+    if place.is_some() {
+        let committed = s.commit_pending(Change::recorded(progress), |pending| {
+            apply_choices(def, &mut pending.params, &choices, ctx.as_ref())
+        });
+        if let Some(Err(refused)) = committed {
+            report_refused_choice(s, def, &refused);
         }
-        s.promote_pending(id);
-        s.edit(quality, |rec| assert!(rec.push(place, StackEntry::Tool(pending)), "a pending tool's place is in the record"));
         return;
     }
-    s.live_edit = (quality == Quality::Interactive).then_some(id);
+    s.live_edit = (progress == Progress::GestureStep).then_some(id);
     let mut chosen = Ok(());
-    s.edit(quality, |rec| {
+    s.apply(Change::recorded(progress), |rec| {
         if let Some(inst) = rec.find_mut(id) {
             chosen = apply_choices(def, &mut inst.params, &choices, ctx.as_ref());
         }
@@ -250,15 +246,15 @@ pub(crate) fn report_refused_choice(s: &mut State, tool: &ToolDef, refused: &Cho
     s.show_toast(format!("{}: {refused}", tool.name), ToastKind::Error);
 }
 
-pub(crate) fn set_param(s: &mut State, id: InstanceId, field: impl Into<Field>, x: f32, quality: Quality) {
+pub(crate) fn set_param(s: &mut State, id: InstanceId, field: impl Into<Field>, x: f32, progress: Progress) {
     let Field::Param { path, comp } = field.into() else {
-        return masks::set_density(s, id, x, quality);
+        return masks::set_density(s, id, x, progress);
     };
-    write_param(s, id, &path, quality, |v| set_at(v, comp, x));
+    write_param(s, id, &path, progress, |v| set_at(v, comp, x));
 }
 
-pub(crate) fn set_param_value(s: &mut State, id: InstanceId, path: &ParamPath, new: ParamValue, quality: Quality) {
-    write_param(s, id, path, quality, |v| *v = new);
+pub(crate) fn set_param_value(s: &mut State, id: InstanceId, path: &ParamPath, new: ParamValue, progress: Progress) {
+    write_param(s, id, path, progress, |v| *v = new);
 }
 
 pub(crate) fn current_value<'a>(s: &'a State, id: InstanceId, path: &ParamPath) -> Option<&'a ParamValue> {

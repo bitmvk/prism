@@ -1,3 +1,4 @@
+use crate::document::{Change};
 use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind};
 use prism_core::{DeviceLimits, Engine, Registry};
@@ -614,11 +615,9 @@ pub(crate) fn poll(s: &mut State) -> bool {
         match r {
             Ok(eng) => {
                 s.rows_cache.set(None);
-                if let Some(rec) = &mut s.rec {
-                    rec.upgrade(eng.registry());
-                }
+                s.doc.apply(&eng, Change::OUTSIDE_UNDO, |_| {});
                 s.set_engine(eng);
-                if s.rec.is_some() {
+                if s.doc.rec().is_some() {
                     s.render(Quality::Final);
                 }
             }

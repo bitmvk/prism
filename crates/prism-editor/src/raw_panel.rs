@@ -37,8 +37,8 @@ impl State {
         self.last_preview_render = None;
         self.curve_hist_failed = None;
         self.curve_histograms.clear();
-        if self.rec.is_some() {
-            self.edit_rev += 1;
+        if self.doc.rec().is_some() {
+            self.doc.redraw();
             self.render(Quality::Final);
         }
     }
@@ -48,7 +48,7 @@ pub(crate) fn tap_raw(s: &mut State) {
     if pending_guides::defer_until_settled(s, tap_raw) {
         return;
     }
-    if s.rec.as_ref().is_some_and(|r| r.raw().is_some()) {
+    if s.doc.rec().is_some_and(|r| r.raw().is_some()) {
         let open = panel_view(s) != PanelView::Raw;
         close_panels(s);
         s.raw_open = open;
@@ -279,27 +279,29 @@ pub(crate) fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
 pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
     let Some(eng) = s.engine.clone() else { return };
     let available = s
-        .rec
-        .as_ref()
+        .doc
+        .rec()
         .map(|rec| lens_warp_available(s, &eng, rec))
         .unwrap_or_default();
     let Some(def) = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION)).cloned() else {
         return;
     };
-    let Some(mut next) = s.rec.clone() else { return };
+    let Some(mut next) = s.doc.rec().cloned() else { return };
     match next.edit(eng.registry(), |next| switch_lens_correction(&eng, &def, next, key, available)) {
-        Ok(()) => s.edit(Quality::Final, |rec| rec.commit(next)),
+        Ok(()) => {
+            s.apply(Change::COMPLETED, |rec| rec.commit(next));
+        }
         Err(refused) => report_refused_choice(s, &def, &refused),
     }
 }
 
 pub(crate) fn set_demosaic(s: &mut State, tool: &ToolId) -> bool {
-    let (Some(eng), Some(mut candidate)) = (s.engine.clone(), s.rec.clone()) else {
+    let (Some(eng), Some(mut candidate)) = (s.engine.clone(), s.doc.rec().cloned()) else {
         return false;
     };
     let fits = eng.set_demosaic(&mut candidate, tool).is_ok();
     if fits {
-        s.edit(Quality::Final, |rec| rec.commit(candidate));
+        s.apply(Change::COMPLETED, |rec| rec.commit(candidate));
     }
     fits
 }
@@ -443,7 +445,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
         .filter(|(src, _, _)| *src == rec.source)
         .map(|(_, rev, text)| (*rev, text.clone()));
     let source = match cached {
-        Some((rev, text)) if rev == s.edit_rev => text,
+        Some((rev, text)) if rev == s.doc.version() => text,
         _ => {
             if !def.callbacks.defines(Hook::Status) {
                 return None;
@@ -460,7 +462,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             match s.hook_defined(def, def.callbacks.status(&params, &ctx, probe.as_deref())) {
                 Some(Some(Some(text))) => {
                     s.vignette_source
-                        .replace(Some((rec.source.clone(), s.edit_rev, text.clone())));
+                        .replace(Some((rec.source.clone(), s.doc.version(), text.clone())));
                     text
                 }
                 Some(_) if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),

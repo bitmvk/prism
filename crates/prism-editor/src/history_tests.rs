@@ -1,3 +1,4 @@
+use crate::{Change, Progress, Quality};
 use super::*;
 use prism_core::ParamPath;
 use crate::masks::tests::{
@@ -14,7 +15,7 @@ fn exposure() -> ParamPath {
 }
 
 fn stack(rt: &Rt) -> Vec<StackEntry> {
-    rt.state.rec.as_ref().unwrap().stack().to_vec()
+    rt.state.doc.rec().unwrap().stack().to_vec()
 }
 
 fn undo(rt: &mut Rt) {
@@ -29,8 +30,8 @@ fn redo(rt: &mut Rt) {
 
 fn counts(rt: &Rt) -> (usize, usize) {
     (
-        rt.state.history.len(Dir::Undo),
-        rt.state.history.len(Dir::Redo),
+        rt.state.doc.history().len(Dir::Undo),
+        rt.state.doc.history().len(Dir::Redo),
     )
 }
 
@@ -39,17 +40,17 @@ fn pixels(rt: &Rt) -> Vec<u8> {
 }
 
 fn tone(rt: &mut Rt, ev: f32) -> InstanceId {
-    if rt.state.pending.is_none() && rt.state.selected.is_none() {
+    if rt.state.doc.pending().is_none() && rt.state.selected.is_none() {
         tap(rt, "tool-builtin.tone");
     }
     let open = rt
         .state
-        .pending
-        .as_ref()
+        .doc
+        .pending()
         .map(|p| p.id())
         .or(rt.state.selected);
     let id = open.expect("Tone is open");
-    rt.update(|s, _| set_param(s, id, &exposure(), ev, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &exposure(), ev, Progress::Completed));
     settled(rt);
     id
 }
@@ -70,7 +71,7 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     tap(&mut rt, &format!("add-instance-{}", id.number()));
     let second = rt.state.selected.unwrap();
     note(&mut rt, &mut states);
-    rt.update(|s, _| set_param(s, second, &exposure(), -0.5, Quality::Final));
+    rt.update(|s, _| set_param(s, second, &exposure(), -0.5, Progress::Completed));
     note(&mut rt, &mut states);
     tap(&mut rt, &format!("reset-{}", second.number()));
     note(&mut rt, &mut states);
@@ -89,17 +90,17 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     note(&mut rt, &mut states);
     adjust(&mut rt);
     tap(&mut rt, "tool-builtin.tone");
-    let inner = rt.state.pending.as_ref().unwrap().id();
-    rt.update(|s, _| set_param(s, inner, &exposure(), 1.5, Quality::Final));
+    let inner = rt.state.doc.pending().unwrap().id();
+    rt.update(|s, _| set_param(s, inner, &exposure(), 1.5, Progress::Completed));
     note(&mut rt, &mut states);
 
-    let next_unused = rt.state.rec.clone().unwrap().alloc_id();
+    let next_unused = rt.state.doc.rec().cloned().unwrap().alloc_id();
     let last = states.len() - 1;
     for i in (0..last).rev() {
         undo(&mut rt);
         assert_eq!(stack(&rt), states[i].0, "undo to {i}");
         assert_eq!(pixels(&rt), states[i].1, "the preview of {i}");
-        let next = rt.state.rec.clone().unwrap().alloc_id();
+        let next = rt.state.doc.rec().cloned().unwrap().alloc_id();
         assert!(next.number() >= next_unused.number(), "undo never hands out an id twice");
         assert_eq!(counts(&rt), (i, last - i));
     }
@@ -124,31 +125,31 @@ fn a_gesture_is_one_step_and_changing_nothing_is_none() {
     assert_eq!(counts(&rt), (1, 0));
     rt.update(|s, _| {
         for x in [0.6, 0.8, 1.0] {
-            set_param(s, id, &exposure(), x, Quality::Interactive);
+            set_param(s, id, &exposure(), x, Progress::GestureStep);
         }
-        set_param(s, id, &exposure(), 1.1, Quality::Final);
+        set_param(s, id, &exposure(), 1.1, Progress::Completed);
     });
     assert_eq!(counts(&rt), (2, 0));
     undo(&mut rt);
     assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.5));
     rt.update(|s, _| {
-        set_param(s, id, &exposure(), 3.0, Quality::Interactive);
-        set_param(s, id, &exposure(), 0.5, Quality::Final);
+        set_param(s, id, &exposure(), 3.0, Progress::GestureStep);
+        set_param(s, id, &exposure(), 0.5, Progress::Completed);
     });
     settled(&mut rt);
     assert_eq!(counts(&rt), (1, 1));
     tap(&mut rt, "tool-builtin.vignette");
     tap(&mut rt, "tool-builtin.vignette");
     assert_eq!(counts(&rt), (1, 1));
-    rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
     settled(&mut rt);
     assert_eq!(counts(&rt), (2, 0));
-    rt.update(|s, _| set_param(s, id, &exposure(), 2.5, Quality::Interactive));
+    rt.update(|s, _| set_param(s, id, &exposure(), 2.5, Progress::GestureStep));
     settle(&mut rt, "the settle", |s| {
-        !s.history.in_gesture() && idle(s)
+        !s.doc.history().in_gesture() && idle(s)
     });
     assert_eq!(counts(&rt), (3, 0));
-    rt.update(|s, _| set_param(s, id, &exposure(), 2.8, Quality::Interactive));
+    rt.update(|s, _| set_param(s, id, &exposure(), 2.8, Progress::GestureStep));
     rt.update(|s, tx| step(s, Dir::Undo, tx));
     settled(&mut rt);
     assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(2.5));
@@ -161,7 +162,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
     let id = tone(&mut rt, 0.0 + 0.5);
     rt.update(|s, _| {
         for i in 0..UNDO_STEPS_PER_PHOTO + 5 {
-            set_param(s, id, &exposure(), i as f32 * 0.01, Quality::Final);
+            set_param(s, id, &exposure(), i as f32 * 0.01, Progress::Completed);
         }
     });
     assert_eq!(counts(&rt).0, UNDO_STEPS_PER_PHOTO);
@@ -181,22 +182,20 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
             flow: 1.0,
             erase: false,
         };
-        s.history = History::default();
+        let eng = s.engine.clone().expect("an engine");
+        let mut doc = crate::Document::default();
+        doc.open(s.doc.rec().expect("an open photo").clone());
         for i in 0..6 {
-            if let Some(rec) = &mut s.rec {
-                s.history.before_edit(rec);
-                let strokes = ParamValue::Strokes(vec![stroke.clone()]);
-                crate::app_tests::edit_behind_the_apps_back(rec, |rec| {
-                    let params = &mut rec.find_mut(brush).unwrap().params;
-                    params.set("strokes", strokes);
-                    params.set("feather", i as f32 * 0.1);
-                });
-                s.history.after_edit(rec, Quality::Final, None);
-            }
+            let strokes = ParamValue::Strokes(vec![stroke.clone()]);
+            doc.apply(&eng, Change::COMPLETED, |rec| {
+                let params = &mut rec.find_mut(brush).unwrap().params;
+                params.set("strokes", strokes);
+                params.set("feather", i as f32 * 0.1);
+            });
         }
-        let kept: usize = s.history.undo.iter().map(|u| stroke_bytes(&u.stack)).sum();
+        let kept: usize = doc.history().undo.iter().map(|u| stroke_bytes(u.before.stack())).sum();
         assert!(kept <= UNDO_STROKE_BYTES_MAX, "{kept}");
-        assert!(s.history.undo.len() >= 3);
+        assert!(doc.history().undo.len() >= 3);
     });
 }
 
@@ -204,7 +203,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
 fn undo_during_a_live_drag_cancels_it_first() {
     let mut rt = opened();
     let id = tone(&mut rt, 0.5);
-    rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Progress::Completed));
     settled(&mut rt);
     let key = crate::param_key(id, &exposure());
     let k = element_rect(&rt, &key);
@@ -239,7 +238,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
     rt.pointer_up(b.0, b.1);
     settled(&mut rt);
     assert!(
-        rt.state.rec.as_ref().unwrap().find(layer).is_none(),
+        rt.state.doc.rec().unwrap().find(layer).is_none(),
         "the layer went"
     );
     assert_eq!(layer_ids(&rt.state).len(), 1, "its mask stays");
@@ -260,7 +259,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     tone(&mut rt, 1.0);
     tap(&mut rt, "tool-builtin.geometry");
     settled(&mut rt);
-    let geometry = rt.state.pending.as_ref().expect("a pending Geometry").id();
+    let geometry = rt.state.doc.pending().expect("a pending Geometry").id();
     tap(&mut rt, &format!("tab-{}-geometry", geometry.number()));
     settled(&mut rt);
     tap(&mut rt, &format!("guides-open-{}", geometry.number()));
@@ -268,7 +267,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     assert_eq!(rt.state.guided_open, Some(geometry), "the Guided panel opened");
     undo(&mut rt);
     assert_eq!(
-        rt.state.pending.as_ref().map(|p| p.id()),
+        rt.state.doc.pending().map(|p| p.id()),
         Some(geometry),
         "the pending Geometry keeps its id"
     );
@@ -282,12 +281,12 @@ fn what_is_open_follows_what_is_there() {
     let id = tone(&mut rt, 1.0);
     undo(&mut rt);
     assert!(stack(&rt).is_empty());
-    let pending = rt.state.pending.as_ref().expect("still open");
+    let pending = rt.state.doc.pending().expect("still open");
     assert_eq!(pending.tool.0, "builtin.tone");
     assert!(pending.id().number() > id.number(), "its id was used");
     redo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
-    assert!(rt.state.pending.is_none());
+    assert!(rt.state.doc.pending().is_none());
 
     rt.update(|s, _| {
         s.instance_menu = true;
@@ -339,7 +338,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     rt.update(|s, _| {
         let path = param_path!("crop.rect").clone();
         let half = prism_core::geom::Rect::from_size(0.5, 0.3);
-        crate::set_param_value(s, id, &path, ParamValue::Rect(half), Quality::Final);
+        crate::set_param_value(s, id, &path, ParamValue::Rect(half), Progress::Completed);
     });
     settled(&mut rt);
     let frame = rt.state.frame_px;
@@ -372,7 +371,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     settle(&mut rt, "histogram", |s| {
         s.curve_histogram_for(curve).is_some() && idle(s)
     });
-    rt.update(|s, _| set_param(s, id, &exposure(), 3.0, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &exposure(), 3.0, Progress::Completed));
     let renders = rt.state.curve_hist_renders;
     settle(&mut rt, "newer", |s| {
         s.curve_hist_renders > renders && idle(s)
@@ -427,7 +426,7 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     let id = tone(&mut rt, 1.0);
     let before = counts(&rt).0;
     let drag = |rt: &mut Rt, x: f32| {
-        rt.update(|s, _| set_param(s, id, &exposure(), x, Quality::Interactive));
+        rt.update(|s, _| set_param(s, id, &exposure(), x, Progress::GestureStep));
     };
     drag(&mut rt, 1.1);
     rt.frame(0.1);
@@ -435,7 +434,7 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     assert_eq!(counts(&rt).0, before + 1);
     rt.frame(0.1);
     rt.frame(UNENDED_GESTURE_QUIET_SECS + 0.1);
-    assert!(!rt.state.history.in_gesture());
+    assert!(!rt.state.doc.history().in_gesture());
     drag(&mut rt, 1.3);
     assert_eq!(counts(&rt).0, before + 2, "the next drag is its own step");
     settled(&mut rt);
@@ -449,15 +448,15 @@ fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
     let installed = rt.state.engine.as_ref().unwrap().registry().tool(&tone_tool).unwrap().version;
     let older = installed - 1;
     rt.update(move |s, _| {
-        s.rec.as_mut().unwrap().edit_as_an_older_app_saved_it(|rec| rec.find_mut(id).unwrap().tool_version = older)
+        s.doc.record_behind_the_apps_back().edit_as_an_older_app_saved_it(|rec| rec.find_mut(id).unwrap().tool_version = older)
     });
     tone(&mut rt, 1.0);
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
-        s.rec.as_mut().unwrap().upgrade(eng.registry());
+        s.doc.record_behind_the_apps_back().upgrade(eng.registry());
     });
     undo(&mut rt);
-    let rec = rt.state.rec.as_ref().unwrap();
+    let rec = rt.state.doc.rec().unwrap();
     assert_eq!(rec.find(id).unwrap().tool_version, installed);
     assert!(rt.state.engine.as_ref().unwrap().skipped(rec).is_empty());
 }

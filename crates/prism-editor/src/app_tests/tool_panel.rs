@@ -146,7 +146,7 @@ fn every_kind_tool() -> ToolDef {
 fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     let def = every_kind_tool();
-    let rec = s.rec.as_ref().unwrap();
+    let rec = s.doc.rec().unwrap();
     let inst = rec.find(InstanceId::for_test(1)).unwrap();
     let ctl = Ctl {
         k: &k,
@@ -203,7 +203,7 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
         canvas_tool("test.canvas_b", &["p1"])
     };
     let mut c = col().w_full().h_full();
-    if let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id))
+    if let Some(inst) = s.doc.rec().and_then(|r| r.find(id))
         && let Some((vis, input)) = widgets::on_canvas(
             s,
             inst,
@@ -256,7 +256,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     ]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
         s.set_selected(Some(a));
     });
     rt.frame(0.0);
@@ -279,8 +279,8 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
 
     let b_point = rt
         .state
-        .rec
-        .as_ref()
+        .doc
+        .rec()
         .unwrap()
         .find(b)
         .unwrap()
@@ -330,7 +330,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
 
     let resets_at =
@@ -794,7 +794,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
             id,
             Field::from(param_path!("shadows")).comp(1),
             0.4,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
@@ -826,7 +826,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     settle(&mut rt, "hue 360", idle);
     assert_eq!(wheel(&rt).hue, 0.0);
     assert!(rt.state.toast.is_none(), "{:?}", rt.state.toast);
-    rt.update(|s, _| set_param(s, id, &hue, 360.0, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &hue, 360.0, Progress::Completed));
     assert_eq!(wheel(&rt).hue, 0.0, "a drag to the end too");
 
     let opacity = |rt: &mut Runtime<State>| {
@@ -845,7 +845,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
             id,
             Field::from(param_path!("shadows")).comp(1),
             0.0,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     assert!((opacity(&mut rt) - widgets::HUE_IDLE_OPACITY).abs() < 1e-3);
@@ -1111,7 +1111,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
     ];
     rt.update(|s, _| {
         for (key, value) in extremes {
-            set_param(s, id, &path(key), value, Quality::Final);
+            set_param(s, id, &path(key), value, Progress::Completed);
         }
     });
     settle(&mut rt, "uncoverable transform", idle);
@@ -1149,7 +1149,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
 
     rt.update(|s, _| {
         for (key, _) in extremes {
-            set_param(s, id, &path(key), 0.0, Quality::Final);
+            set_param(s, id, &path(key), 0.0, Progress::Completed);
         }
     });
     settle(&mut rt, "coverable again", idle);
@@ -1167,7 +1167,7 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
     let path = param_path!("tone.exposure").clone();
-    rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &path, 1.5, Progress::Completed));
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
@@ -1213,7 +1213,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     rt.frame(0.0);
     let key = format!("{}-bar", param_key(id, &path));
@@ -1262,7 +1262,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     rt.frame(0.0);
     let key = format!("{}-bar", param_key(id, &path));
@@ -1311,7 +1311,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.0);
-    let id = rt.state.pending.as_ref().expect("tone opens pending").id();
+    let id = rt.state.doc.pending().expect("tone opens pending").id();
     assert!(instances(&rt.state).is_empty());
     for section in ["tone", "levels"] {
         assert!(
@@ -1348,13 +1348,13 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             id,
             param_path!("tone.exposure"),
             1.2,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "tone edit", idle);
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
-    assert!(rt.state.pending.is_none());
+    assert!(rt.state.doc.pending().is_none());
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Tone's exposure changed the preview");
 
@@ -1376,8 +1376,8 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     settle(&mut rt, "exposure reset", idle);
     assert_eq!(
         rt.state
-            .rec
-            .as_ref()
+            .doc
+            .rec()
             .unwrap()
             .find(id)
             .unwrap()
@@ -1388,7 +1388,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
     tap(&mut rt, "tool-builtin.presence");
     rt.frame(0.0);
-    let pid = rt.state.pending.as_ref().expect("presence opens pending").id();
+    let pid = rt.state.doc.pending().expect("presence opens pending").id();
     for k in [
         "presence.texture",
         "presence.clarity",
@@ -1408,7 +1408,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
                 pid,
                 &param_path!("presence").clone().field(k),
                 v,
-                Quality::Final,
+                Progress::Completed,
             );
         }
     });
@@ -1420,7 +1420,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             ("builtin.presence".to_string(), true)
         ]
     );
-    let params = &rt.state.rec.as_ref().unwrap().find(pid).unwrap().params;
+    let params = &rt.state.doc.rec().unwrap().find(pid).unwrap().params;
     assert_eq!(params.at_as::<f32>(param_path!("presence.texture")), Some(35.0));
     assert_eq!(params.at_as::<f32>(param_path!("presence.clarity")), Some(20.0));
     assert_eq!(params.at_as::<f32>(param_path!("presence.dehaze")), Some(40.0));
@@ -1449,7 +1449,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     rt.frame(0.0);
     let fk = param_key(id, &fp);
@@ -1463,7 +1463,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let thumb_x = fr[0] + 0.7 * (fr[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
     let reset_to_4 = |rt: &mut Runtime<State>| {
         rt.update(|s, _| {
-            edit_behind_the_apps_back(s.rec.as_mut().unwrap(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
+            edit_behind_the_apps_back(s.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
         });
         rt.frame(1.0);
     };
@@ -1573,7 +1573,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     rt.frame(0.0);
 
@@ -1604,7 +1604,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "a near-thumb double-tap stepped once and must not reset after the thumb moves: {after_near}"
     );
     rt.update(|s, _| {
-        edit_behind_the_apps_back(s.rec.as_mut().unwrap(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
+        edit_behind_the_apps_back(s.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
     });
     rt.frame(0.0);
     let off_x = fr[0] + fr[2] * 0.15;
@@ -1716,7 +1716,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
             ParamValue::Curve(Curve {
                 points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, 0.5), Pt::new(1.0, 1.0)],
             }),
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "master interior point", idle);
@@ -1762,7 +1762,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
             ParamValue::Curve(Curve {
                 points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, 0.65), Pt::new(1.0, 1.0)],
             }),
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "3-point curve", idle);
@@ -1813,7 +1813,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
             ParamValue::Curve(Curve {
                 points: vec![Pt::new(0.1, 0.5), Pt::new(0.85, 0.5)],
             }),
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "periodic hue_hue points", idle);
@@ -1858,7 +1858,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
             ParamValue::Curve(Curve {
                 points: vec![Pt::new(0.0, 0.5), Pt::new(1.0, 0.5)],
             }),
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "periodic seam points", idle);
@@ -1964,7 +1964,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     let moved = Curve {
         points: vec![Pt::new(0.0, 0.3), Pt::new(1.0, 1.0), Pt::new(0.5, 0.75)],
     };
-    rt.update(|s, _| set_param_value(s, id, &master, ParamValue::Curve(moved), Quality::Final));
+    rt.update(|s, _| set_param_value(s, id, &master, ParamValue::Curve(moved), Progress::Completed));
     settle(&mut rt, "moved endpoint", idle);
     double_tap(&mut rt, at(gr, 0.0, 0.3));
     let c = curve_of(&rt, &master);
@@ -1978,7 +1978,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     let raised = Curve {
         points: vec![Pt::new(0.0, 0.8), Pt::new(1.0, 0.8), Pt::new(0.5, 0.3)],
     };
-    rt.update(|s, _| set_param_value(s, id, &hue, ParamValue::Curve(raised), Quality::Final));
+    rt.update(|s, _| set_param_value(s, id, &hue, ParamValue::Curve(raised), Progress::Completed));
     settle(&mut rt, "raised seam", idle);
     let hgr = graph(&mut rt, &hue);
     double_tap(&mut rt, at(hgr, 0.0, 0.8));
@@ -2080,7 +2080,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     crt.frame(0.0);
     for i in 0..3 {
@@ -2129,7 +2129,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     rt.frame(0.0);
     assert_eq!(name_text(&rt).as_deref(), Some("Green"));
     assert!(rt.find(&param_key(id, &green_hue)).is_some());
-    rt.update(|s, _| set_param(s, id, &green_hue, 12.0, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &green_hue, 12.0, Progress::Completed));
     settle(&mut rt, "hsl green hue edit", idle);
     assert_eq!(current_scalar(&rt.state, id, &green_hue), Some(12.0));
 
@@ -2192,7 +2192,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     let mut brt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     brt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     brt.frame(0.0);
     let bp = param_path!("tones").clone();
@@ -2243,7 +2243,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
     let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     crt.frame(0.0);
     let rect_of = |k: String| {
@@ -2330,7 +2330,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     let mut crt = App::new(app_spec).headless_runtime((390.0, 900.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     crt.frame(0.0);
 
@@ -2370,7 +2370,7 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
             id,
             &mat_path,
             ParamValue::Matrix3(modified),
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "matrix edited", idle);
@@ -2551,8 +2551,8 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
     let id = rt.state.selected.unwrap();
     let tone = |k: &str| param_path!("tone").clone().field(k);
     rt.update(|s, _| {
-        set_param(s, id, &tone("exposure"), 0.35, Quality::Final);
-        set_param(s, id, &tone("contrast"), 22.0, Quality::Final);
+        set_param(s, id, &tone("exposure"), 0.35, Progress::Completed);
+        set_param(s, id, &tone("contrast"), 22.0, Progress::Completed);
     });
     settle(&mut rt, "tone", idle);
     rt.frame(0.5);
@@ -2575,8 +2575,8 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
     let exposure = param_path!("tone.exposure").clone();
     let contrast = param_path!("tone.contrast").clone();
     rt.update(|s, _| {
-        set_param(s, id, &exposure, 5.0, Quality::Final);
-        set_param(s, id, &contrast, 100.0, Quality::Final);
+        set_param(s, id, &exposure, 5.0, Progress::Completed);
+        set_param(s, id, &contrast, 100.0, Progress::Completed);
     });
     settle(&mut rt, "tone", idle);
     rt.frame(0.5);
@@ -2614,7 +2614,7 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
     }
 
     for dy in [-9.0, 9.0] {
-        rt.update(|s, _| set_param(s, id, &exposure, 5.0, Quality::Final));
+        rt.update(|s, _| set_param(s, id, &exposure, 5.0, Progress::Completed));
         rt.frame(1.0);
         for _ in 0..2 {
             rt.pointer_down(thumb_x, mid + dy);
@@ -2651,7 +2651,7 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
     assert!(rt.state.value_entry.is_none());
 
     for dy in [-22.0, 22.0] {
-        rt.update(|s, _| set_param(s, id, &exposure, 0.0, Quality::Final));
+        rt.update(|s, _| set_param(s, id, &exposure, 0.0, Progress::Completed));
         rt.frame(1.0);
         let x = track[0] + track[2] * 0.5;
         rt.pointer_down(x, mid + dy);
@@ -2881,7 +2881,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
     let mut rt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.rec = Some(rec);
+        s.doc.open(rec);
     });
     rt.frame(0.0);
 
@@ -2920,7 +2920,7 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     assert!(!switch_on(&mut rt, &toggle));
     rt.update(|s, _| {
         let straighten = param_path!("crop.straighten").clone();
-        set_param(s, id, &straighten, 10.0, Quality::Final);
+        set_param(s, id, &straighten, 10.0, Progress::Completed);
     });
     settle(&mut rt, "straighten", idle);
     let scale = |rt: &Runtime<State>| {
@@ -3176,7 +3176,7 @@ fn a_third_party_crop_struct_with_other_options_gets_plain_option_controls_and_r
     settle(&mut rt, "third-party tool added", idle);
     let id = rt.state.selected.expect("the third-party tool is selected");
     rt.update(|s, _| {
-        set_param_value(s, id, param_path!("crop.aspect"), ParamValue::Enum("tall".into()), Quality::Final)
+        set_param_value(s, id, param_path!("crop.aspect"), ParamValue::Enum("tall".into()), Progress::Completed)
     });
     settle(&mut rt, "the third-party aspect rendered", idle);
     rt.frame(1.0 / 60.0);
@@ -3194,12 +3194,12 @@ fn with_strings_replaced(v: &mut serde_json::Value, from: &str, to: &str) {
 
 fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
     let eng = rt.state.engine.clone().unwrap();
-    let mut json = serde_json::to_value(rt.state.rec.as_ref().unwrap()).unwrap();
+    let mut json = serde_json::to_value(rt.state.doc.rec().unwrap()).unwrap();
     with_strings_replaced(&mut json, "original", saved_aspect);
     let rec = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
     rt.update(|s, _| {
-        s.rec = Some(rec);
-        s.edit_rev += 1;
+        s.doc.open(rec);
+        s.doc.redraw();
         s.render(Quality::Final);
     });
     settle(rt, "the saved record rendered", idle);
@@ -3214,7 +3214,7 @@ fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_ope
     let id = rt.state.selected.expect("geometry selected");
     reopen_with_aspect(&mut rt, "21_9");
     assert_eq!(rt.state.find_instance(id).unwrap().params.at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
-    let (eng, rec) = (rt.state.engine.as_ref().unwrap(), rt.state.rec.as_ref().unwrap());
+    let (eng, rec) = (rt.state.engine.as_ref().unwrap(), rt.state.doc.rec().unwrap());
     assert!(
         eng.validate(rec).iter().any(|issue| matches!(issue, prism_core::Issue::Error { at: Some(at), .. } if *at == id)),
         "validation reports the key the schema lacks"

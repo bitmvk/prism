@@ -53,7 +53,7 @@ impl From<PanelParts> for Panel {
 
 pub fn tool_panel(s: &State, id: InstanceId, width: f32, scale: f32) -> Option<Panel> {
     let eng = s.engine.as_ref()?;
-    s.rec.as_ref()?;
+    s.doc.rec()?;
     Some(crate::tool_panel(s, eng, id, &Kit::neutral(true), width, scale).into())
 }
 
@@ -69,12 +69,12 @@ pub fn cropping_tool_id(s: &State) -> Option<ToolId> {
 }
 
 pub fn stack_panel(s: &State) -> Option<Panel> {
-    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
     Some(crate::stack_panel(s, eng, rec).into())
 }
 
 pub fn raw_panel(s: &State) -> Option<Panel> {
-    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
     crate::raw_panel(s, eng, rec).map(Panel::from)
 }
 
@@ -95,11 +95,11 @@ pub fn export_panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
 }
 
 pub fn record(s: &State) -> Option<&EditRecord> {
-    s.rec.as_ref()
+    s.doc.rec()
 }
 
 pub fn open_instance(s: &State) -> Option<InstanceId> {
-    s.pending.as_ref().map(|p| p.id()).or(s.selected)
+    s.doc.pending().map(|p| p.id()).or(s.selected)
 }
 
 pub fn instance(s: &State, id: InstanceId) -> Option<&Instance> {
@@ -107,7 +107,7 @@ pub fn instance(s: &State, id: InstanceId) -> Option<&Instance> {
 }
 
 pub fn instance_name(s: &State, id: InstanceId) -> Option<String> {
-    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
     Some(crate::instance_name(eng, rec, s.find_instance(id)?))
 }
 
@@ -222,7 +222,7 @@ pub fn open_export_panel(s: &mut State) {
 }
 
 pub fn export(s: &mut State) {
-    if s.rec.is_none() || s.export_running() {
+    if s.doc.rec().is_none() || s.export_running() {
         return;
     }
     let stem = crate::export::stem(&s.name).to_string();

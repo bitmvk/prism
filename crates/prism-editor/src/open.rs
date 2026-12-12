@@ -190,12 +190,11 @@ impl State {
                     && self.has_preview;
                 let emb_frame_px = self.frame_px;
                 self.source = Some(o.source);
-                self.rec = Some(o.rec);
                 self.name = o.name;
                 self.source_exif = o.source_exif;
                 self.open_key = Some(o.key);
                 self.reset_view_state();
-                self.edit_rev += 1;
+                self.doc.open(o.rec);
                 if embedded_preview_on_screen {
                     self.has_preview = true;
                     self.frame_px = emb_frame_px;
@@ -216,7 +215,7 @@ impl State {
                     return;
                 }
                 if e.previous_photo_released {
-                    self.rec = None;
+                    self.doc.close();
                     self.name.clear();
                     self.reset_view_state();
                     self.has_preview = false;
@@ -242,7 +241,7 @@ impl State {
         self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.lib.editing = None;
         self.source = None;
-        self.rec = None;
+        self.doc.close();
         self.name.clear();
         self.source_exif = None;
         self.open_key = None;

@@ -52,7 +52,6 @@ pub(crate) struct MatrixTap {
 pub(crate) struct ToolInputKey {
     pub(crate) open_gen: u64,
     pub(crate) id: InstanceId,
-    pub(crate) pending: bool,
     pub(crate) prefix_sig: u64,
 }
 
@@ -121,7 +120,6 @@ pub struct State {
     pub(crate) export_panel: Option<export_ui::Panel>,
     pub(crate) export_name: TextEdit,
     pub(crate) export_edge: Option<TextEdit>,
-    pub(crate) rec: Option<EditRecord>,
     pub(crate) name: String,
     pub(crate) preview: GpuImage,
     pub(crate) preview_rev: u64,
@@ -139,7 +137,6 @@ pub struct State {
     pub(crate) tile_worker: tiles::TileWorker,
     pub(crate) frame_px: (u32, u32),
     pub(crate) base_frame_px: (u32, u32),
-    pub(crate) edit_rev: u64,
     pub(crate) fit_preview_rev: u64,
     pub(crate) fit_requested: (u64, u64),
     pub(crate) fit_heal_rev: Option<(u64, Option<CropView>)>,
@@ -147,7 +144,6 @@ pub struct State {
     pub(crate) toast: Option<Toast>,
     pub(crate) toast_seq: u64,
     pub(crate) selected: Option<InstanceId>,
-    pub(crate) pending: Option<Instance>,
     pub(crate) show_stack: bool,
     pub(crate) stack_drag: Option<StackDrag>,
     pub(crate) masks: masks::Masks,
@@ -168,7 +164,6 @@ pub struct State {
     pub(crate) pin_press_skip: Option<String>,
     pub(crate) pin_landed: bool,
     pub(crate) row_geom: Cell<tool_row::RowGeom>,
-    pub(crate) history: history::History,
     pub(crate) eyedropper: eyedropper::Eyedropper,
     pub(crate) wheel_drag: Option<WheelVal>,
     pub(crate) curve_drag: Option<Curve>,
@@ -203,8 +198,9 @@ pub struct State {
     pub(crate) band_selection: HashMap<(InstanceId, String), usize>,
     pub(crate) tabs: HashMap<InstanceId, usize>,
     pub(crate) base_crop_view: Option<CropView>,
-    pub(crate) base_rec: Option<EditRecord>,
-    pub(crate) geometry_drag: Option<EditRecord>,
+    pub(crate) base_rec: Option<Arc<EditRecord>>,
+    pub(crate) doc: Document,
+    pub(crate) geometry_drag: Option<Arc<EditRecord>>,
     pub(crate) last_preview_render: Option<LastPreviewRender>,
     pub(crate) last_tile_render: Option<LastTileRender>,
     pub(crate) cached_tool_ctx: RefCell<Option<CachedToolCtx>>,
@@ -353,7 +349,6 @@ impl State {
             export_panel: None,
             export_name: TextEdit::default(),
             export_edge: None,
-            rec: None,
             name: String::new(),
             preview: GpuImage::new(),
             preview_rev: 0,
@@ -371,7 +366,6 @@ impl State {
             tile_worker: tiles::TileWorker::default(),
             frame_px: (0, 0),
             base_frame_px: (0, 0),
-            edit_rev: 0,
             fit_preview_rev: 0,
             fit_requested: (0, 0),
             fit_heal_rev: None,
@@ -379,7 +373,6 @@ impl State {
             toast: None,
             toast_seq: 0,
             selected: None,
-            pending: None,
             show_stack: false,
             stack_drag: None,
             masks: masks::Masks::default(),
@@ -393,7 +386,6 @@ impl State {
             pin_press_skip: None,
             pin_landed: false,
             row_geom: Cell::new(tool_row::RowGeom::default()),
-            history: history::History::default(),
             eyedropper: eyedropper::Eyedropper::default(),
             wheel_drag: None,
             curve_drag: None,
@@ -429,6 +421,7 @@ impl State {
             tabs: HashMap::new(),
             base_crop_view: None,
             base_rec: None,
+            doc: Document::default(),
             geometry_drag: None,
             last_preview_render: None,
             last_tile_render: None,
@@ -502,18 +495,16 @@ impl State {
         }
     }
 
-    pub(crate) fn set_pending(&mut self, inst: Option<Instance>) {
-        if self.pending.as_ref().map(|p| p.id()) != inst.as_ref().map(|p| p.id()) {
-            self.clear_drags();
-        }
-        if let Some(inst) = &inst {
-            self.last_tool = Some(inst.tool.clone());
-        }
-        self.pending = inst;
+    pub(crate) fn open_pending(&mut self, def: &ToolDef) {
+        let place = place(self);
+        let Some(inst) = self.doc.mint_pending(def, place) else {
+            return;
+        };
+        self.last_tool = Some(inst.tool.clone());
+        self.clear_drags();
     }
 
     pub(crate) fn promote_pending(&mut self, id: InstanceId) {
-        self.pending = None;
         self.selected = Some(id);
         if let Some(entry) = self.curve_histograms.remove(&(id, true)) {
             self.curve_histograms.insert((id, false), entry);
@@ -529,14 +520,11 @@ impl State {
     }
 
     pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
-        self.pending
-            .as_ref()
-            .filter(|p| p.id() == id)
-            .map(|_| place(self))
+        self.doc.pending_place(id)
     }
 
     pub(crate) fn clear_pending(&mut self) {
-        if let Some(inst) = self.pending.take() {
+        if let Some(inst) = self.doc.drop_pending() {
             self.wheel_selection.retain(|(id, _), _| *id != inst.id());
             self.curve_selection.retain(|(id, _), _| *id != inst.id());
             self.band_selection.retain(|(id, _), _| *id != inst.id());
@@ -551,7 +539,6 @@ impl State {
         self.photo_adjust.reset();
         rename::close(self);
         self.masks.reset();
-        self.history = history::History::default();
         eyedropper::disarm(self);
         eyedropper::drop_answers(self);
         self.instance_menu = false;
@@ -615,18 +602,18 @@ impl State {
     }
 
     pub(crate) fn find_instance(&self, id: InstanceId) -> Option<&Instance> {
-        if let Some(p) = &self.pending
+        if let Some(p) = self.doc.pending()
             && p.id() == id
         {
             return Some(p);
         }
-        self.rec.as_ref()?.find(id)
+        self.doc.rec()?.find(id)
     }
 
     pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
-        let (eng, rec) = (self.engine.as_ref()?, self.rec.as_ref()?);
+        let (eng, _) = (self.engine.as_ref()?, self.doc.rec()?);
         let inst = self.find_instance(id)?;
-        self.tool_ctx_cached(eng, rec, inst, self.pending_place(id))
+        self.tool_ctx_cached(eng, inst)
     }
 
     pub(crate) fn shown_params(&self, id: InstanceId) -> Option<Cow<'_, Params>> {
@@ -641,27 +628,37 @@ impl State {
         })
     }
 
-    pub(crate) fn edit(&mut self, quality: Quality, f: impl FnOnce(&mut RecordEdit<'_>)) {
+    pub(crate) fn apply<T>(&mut self, change: Change, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
+        let eng = self.engine.clone()?;
         self.matrix_last_tap = None;
-        if let (Some(rec), Some(eng)) = (&mut self.rec, &self.engine) {
-            self.history.before_edit(rec);
-            let before = (quality == Quality::Final).then(|| rec.clone());
-            if quality != Quality::Interactive {
-                self.live_edit = None;
-            }
-            rec.edit(eng.registry(), f);
-            self.history.after_edit(rec, quality, self.engine.as_deref());
-            if before.as_ref() != Some(rec) {
-                self.edit_rev += 1;
-            }
-            if matches!(crop_view(self), Some(CropView::Crop(_)))
-                && self.effective_tile_zoom().is_zoomed()
-                && self.crop_settle != Some(f64::INFINITY)
-            {
-                self.crop_settle = Some(self.clock + CROP_SETTLE_SECS);
-            }
-            self.render(quality);
+        let out = self.doc.apply(&eng, change, f)?;
+        self.after_document_change();
+        Some(out)
+    }
+
+    pub(crate) fn commit_pending<T>(&mut self, change: Change, set: impl FnOnce(&mut Instance) -> Result<(), T>) -> Option<Result<(), T>> {
+        let eng = self.engine.clone()?;
+        let id = self.doc.pending()?.id();
+        self.matrix_last_tap = None;
+        let out = self.doc.commit_pending(&eng, change, set)?;
+        if out.is_ok() {
+            self.promote_pending(id);
+            self.after_document_change();
         }
+        Some(out)
+    }
+
+    fn after_document_change(&mut self) {
+        if !self.doc.gesture_running() {
+            self.live_edit = None;
+        }
+        if matches!(crop_view(self), Some(CropView::Crop(_)))
+            && self.effective_tile_zoom().is_zoomed()
+            && self.crop_settle != Some(f64::INFINITY)
+        {
+            self.crop_settle = Some(self.clock + CROP_SETTLE_SECS);
+        }
+        self.render_document();
     }
 
     pub(crate) fn export_running(&self) -> bool {
@@ -669,7 +666,7 @@ impl State {
     }
 
     pub(crate) fn open_export_panel(&mut self) {
-        if self.rec.is_none() || pending_guides::defer_until_settled(self, |s| s.open_export_panel()) {
+        if self.doc.rec().is_none() || pending_guides::defer_until_settled(self, |s| s.open_export_panel()) {
             return;
         }
         let stem = export::stem(&self.name).to_string();
@@ -677,14 +674,14 @@ impl State {
     }
 
     pub(crate) fn export(&mut self, choice: export::ExportChoice, stem: &str) {
-        if self.rec.is_none() {
+        if self.doc.rec().is_none() {
             return;
         }
         if self.export_running() {
             self.show_toast("An export is still running", ToastKind::Info);
             return;
         }
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.rec.clone()) else {
+        let (Some(eng), Some(rec)) = (self.engine.clone(), self.doc.snapshot()) else {
             return;
         };
         let photo_source = self.source.clone();
@@ -712,6 +709,6 @@ impl State {
     }
 
     pub(crate) fn finishing_export(&self) -> bool {
-        self.rec.is_none() && self.export_source.is_some()
+        self.doc.rec().is_none() && self.export_source.is_some()
     }
 }

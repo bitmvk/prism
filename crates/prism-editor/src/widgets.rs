@@ -1,6 +1,7 @@
+use crate::document::{Progress};
 use crate::value_entry::{self, Units, ValueField};
 use crate::{
-    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Quality, Field, State, current_bool,
+    CanvasDrag, DOUBLE_TAP_WINDOW_SECS, Field, State, current_bool,
     current_scalar, current_value, param_key, set_param, set_param_value, slider_text,
 };
 use prism_core::edit::{Instance, InstanceId};
@@ -574,7 +575,7 @@ pub(crate) fn slider_with_track(
                     let now = tx.clock().max(s.clock);
                     let last = s.slider_thumb_tap.take();
                     if on_thumb && is_thumb_double_tap(last.as_ref(), &key, now, d.x) {
-                        set_param(s, id, &drag_path, default, Quality::Final);
+                        set_param(s, id, &drag_path, default, Progress::Completed);
                         d.data = f32::NAN;
                         return;
                     }
@@ -598,7 +599,7 @@ pub(crate) fn slider_with_track(
                     let dx = if d.direction() == Direction::Rtl { -dx } else { dx };
                     let next = scale.snap(d.data + (dx / travel) * span);
                     tx.instant();
-                    set_param(s, id, &drag_path, next, Quality::Interactive);
+                    set_param(s, id, &drag_path, next, Progress::GestureStep);
                 }
                 Phase::Up => {
                     if d.data.is_nan() {
@@ -613,7 +614,7 @@ pub(crate) fn slider_with_track(
                     let moved = (live_val(s) - start).abs() > 1e-6;
                     let restore = |s: &mut State| {
                         if moved {
-                            set_param(s, id, &drag_path, start, Quality::Final);
+                            set_param(s, id, &drag_path, start, Progress::Completed);
                         }
                     };
                     let Some(dx) = travel.filter(|_| !d.cancelled()) else {
@@ -636,30 +637,30 @@ pub(crate) fn slider_with_track(
                         let cur = live_val(s);
                         let thumb_x = thumb_x_for(cur, d.w);
                         if let Some(next) = slider_tap_value(cur, d.x, thumb_x, (lo, hi), step) {
-                            set_param(s, id, &drag_path, next, Quality::Final);
+                            set_param(s, id, &drag_path, next, Progress::Completed);
                         }
                         return;
                     }
                     let travel = (d.w - SLIDER_KNOB_D).max(1.0);
                     let dx = if d.direction() == Direction::Rtl { -dx } else { dx };
                     let next = scale.snap(start + (dx / travel) * span);
-                    set_param(s, id, &drag_path, next, Quality::Final);
+                    set_param(s, id, &drag_path, next, Progress::Completed);
                 }
             }
         })
         .on_step(move |s: &mut State, delta: i32, _tx| {
             let cur = current_scalar(s, id, &step_path).unwrap_or(clamped);
             let next = scale.snap(cur + delta as f32 * kbd_step);
-            set_param(s, id, &step_path, next, Quality::Final);
+            set_param(s, id, &step_path, next, Progress::Completed);
         })
         .on_step_limit(move |s: &mut State, to_max: bool, _tx| {
             let next = if to_max { hi } else { lo };
-            set_param(s, id, &limit_path, next, Quality::Final);
+            set_param(s, id, &limit_path, next, Progress::Completed);
         })
         .on_set_value(move |s: &mut State, target: f64, _tx| {
             if target.is_finite() {
                 let next = scale.snap(target as f32);
-                set_param(s, id, &set_path, next, Quality::Final);
+                set_param(s, id, &set_path, next, Progress::Completed);
             }
         });
 
@@ -756,7 +757,7 @@ pub(crate) fn toggle(
         } else {
             1.0
         };
-        set_param(s, id, Field::param(toggle_path.clone()), next, Quality::Final);
+        set_param(s, id, Field::param(toggle_path.clone()), next, Progress::Completed);
     })
 }
 
@@ -1225,7 +1226,7 @@ fn wheel_disc(
                                 id,
                                 &disc_path,
                                 ParamValue::Wheel(default),
-                                Quality::Final,
+                                Progress::Completed,
                             );
                             d.data = -1.0;
                             return;
@@ -1256,7 +1257,7 @@ fn wheel_disc(
                         id,
                         &disc_path,
                         ParamValue::Wheel(next),
-                        Quality::Interactive,
+                        Progress::GestureStep,
                     );
                 }
                 Phase::Up => {
@@ -1276,7 +1277,7 @@ fn wheel_disc(
                                 id,
                                 &disc_path,
                                 ParamValue::Wheel(start),
-                                Quality::Final,
+                                Progress::Completed,
                             );
                         }
                         return;
@@ -1291,7 +1292,7 @@ fn wheel_disc(
                     let mut next = live_wheel(s).unwrap_or(start);
                     next.hue = hue;
                     next.sat = sat;
-                    set_param_value(s, id, &disc_path, ParamValue::Wheel(next), Quality::Final);
+                    set_param_value(s, id, &disc_path, ParamValue::Wheel(next), Progress::Completed);
                 }
             }
         })
@@ -2302,10 +2303,10 @@ fn curve_with_style(
                     if let Some(i) = hit {
                         if let Some(p) = default_point(&c, &default, i) {
                             place_curve_point(&mut c, i, p.x, p.y, periodic);
-                            set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
+                            set_param_value(s, id, &path, ParamValue::Curve(c), Progress::Completed);
                         } else if !is_curve_endpoint(&c, i, periodic) {
                             c.points.remove(i);
-                            set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
+                            set_param_value(s, id, &path, ParamValue::Curve(c), Progress::Completed);
                         }
                     } else {
                         set_param_value(
@@ -2313,7 +2314,7 @@ fn curve_with_style(
                             id,
                             &path,
                             ParamValue::Curve(default.clone()),
-                            Quality::Final,
+                            Progress::Completed,
                         );
                     }
                     d.data = -2.0;
@@ -2326,7 +2327,7 @@ fn curve_with_style(
                         Some(x) => {
                             c.points.push(Pt::new(x, c.eval(x, periodic).clamp(0.0, 1.0)));
                             tx.instant();
-                            set_param_value(s, id, &path, ParamValue::Curve(c.clone()), Quality::Interactive);
+                            set_param_value(s, id, &path, ParamValue::Curve(c.clone()), Progress::GestureStep);
                             (c.points.len() - 1) as f32
                         }
                         None => -1.0,
@@ -2348,7 +2349,7 @@ fn curve_with_style(
                     c.points.push(Pt::new(x, y));
                     d.data = (c.points.len() - 1) as f32;
                     tx.instant();
-                    set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Interactive);
+                    set_param_value(s, id, &path, ParamValue::Curve(c), Progress::GestureStep);
                 } else if d.data >= 0.0 {
                     tx.instant();
                     let mut edit = CurveEdit {
@@ -2357,7 +2358,7 @@ fn curve_with_style(
                         path: &path,
                         rect,
                         periodic,
-                        quality: Quality::Interactive,
+                        progress: Progress::GestureStep,
                     };
                     set_curve_point(&mut edit, &mut c, d.data as usize, d.x, d.y);
                 }
@@ -2373,7 +2374,7 @@ fn curve_with_style(
                     if let Some(orig) = start
                         && orig != c
                     {
-                        set_param_value(s, id, &path, ParamValue::Curve(orig), Quality::Final);
+                        set_param_value(s, id, &path, ParamValue::Curve(orig), Progress::Completed);
                     }
                     d.data = 0.0;
                     return;
@@ -2382,7 +2383,7 @@ fn curve_with_style(
                     let added = start.as_ref().is_some_and(|o| o.points.len() < c.points.len());
                     if d.dx.hypot(d.dy) < DRAG_SLOP && (!moved || added) {
                         if added {
-                            set_param_value(s, id, &path, ParamValue::Curve(c), Quality::Final);
+                            set_param_value(s, id, &path, ParamValue::Curve(c), Progress::Completed);
                         }
                         d.data = 0.0;
                         return;
@@ -2394,7 +2395,7 @@ fn curve_with_style(
                         path: &path,
                         rect,
                         periodic,
-                        quality: Quality::Final,
+                        progress: Progress::Completed,
                     };
                     set_curve_point(&mut edit, &mut c, i, d.x, d.y);
                 }
@@ -2449,7 +2450,7 @@ struct CurveEdit<'a> {
     path: &'a ParamPath,
     rect: [f32; 4],
     periodic: bool,
-    quality: Quality,
+    progress: Progress,
 }
 
 fn place_curve_point(c: &mut Curve, i: usize, vx: f32, vy: f32, periodic: bool) {
@@ -2474,7 +2475,7 @@ fn set_curve_point(edit: &mut CurveEdit<'_>, c: &mut Curve, i: usize, x: f32, y:
             edit.id,
             edit.path,
             ParamValue::Curve(c.clone()),
-            edit.quality,
+            edit.progress,
         );
     }
 }
@@ -2821,7 +2822,7 @@ pub(crate) fn range(
                             id,
                             &bar_path,
                             ParamValue::Range(default),
-                            Quality::Final,
+                            Progress::Completed,
                         );
                         d.data = f32::NAN;
                         return;
@@ -2855,7 +2856,7 @@ pub(crate) fn range(
                         r.hi = v.max(r.lo);
                     }
                     tx.instant();
-                    set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Interactive);
+                    set_param_value(s, id, &bar_path, ParamValue::Range(r), Progress::GestureStep);
                 }
                 Phase::Up => {
                     let Some(handle) = RangeHandleDrag::from_drag_data(d.data) else {
@@ -2873,7 +2874,7 @@ pub(crate) fn range(
                             } else {
                                 r.hi = start.max(r.lo);
                             }
-                            set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Final);
+                            set_param_value(s, id, &bar_path, ParamValue::Range(r), Progress::Completed);
                         }
                         return;
                     };
@@ -2889,7 +2890,7 @@ pub(crate) fn range(
                         } else {
                             r.hi = v.max(r.lo);
                         }
-                        set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Final);
+                        set_param_value(s, id, &bar_path, ParamValue::Range(r), Progress::Completed);
                         return;
                     }
                     let v = (start + dx / span).clamp(0.0, 1.0);
@@ -2898,7 +2899,7 @@ pub(crate) fn range(
                     } else {
                         r.hi = v.max(r.lo);
                     }
-                    set_param_value(s, id, &bar_path, ParamValue::Range(r), Quality::Final);
+                    set_param_value(s, id, &bar_path, ParamValue::Range(r), Progress::Completed);
                 }
             }
         });
@@ -3065,7 +3066,7 @@ pub(crate) fn color(
                 id,
                 &change_path,
                 ParamValue::Color([c.r, c.g, c.b]),
-                Quality::Interactive,
+                Progress::GestureStep,
             );
         })
         .build(k);
@@ -3117,7 +3118,7 @@ pub(crate) fn color(
                                 id,
                                 &reset_path,
                                 ParamValue::Color(default),
-                                Quality::Final,
+                                Progress::Completed,
                             )
                         }),
                 ),
@@ -3205,7 +3206,7 @@ pub(crate) fn matrix3(
                                     id,
                                     &cell_path,
                                     ParamValue::Matrix3(m),
-                                    Quality::Final,
+                                    Progress::Completed,
                                 );
                                 d.data = f32::NAN;
                                 return;
@@ -3231,7 +3232,7 @@ pub(crate) fn matrix3(
                                 id,
                                 &cell_path,
                                 ParamValue::Matrix3(m),
-                                Quality::Interactive,
+                                Progress::GestureStep,
                             );
                         }
                         Phase::Up => {
@@ -3251,7 +3252,7 @@ pub(crate) fn matrix3(
                                         id,
                                         &cell_path,
                                         ParamValue::Matrix3(m),
-                                        Quality::Final,
+                                        Progress::Completed,
                                     );
                                 }
                                 return;
@@ -3284,7 +3285,7 @@ pub(crate) fn matrix3(
                                 id,
                                 &cell_path,
                                 ParamValue::Matrix3(m),
-                                Quality::Final,
+                                Progress::Completed,
                             );
                         }
                     }
@@ -3380,11 +3381,11 @@ pub(crate) fn aspect_picker(
     let framings = state
         .engine
         .as_ref()
-        .zip(state.rec.as_ref())
-        .and_then(|(eng, rec)| {
+        .zip(state.doc.rec())
+        .and_then(|(eng, _)| {
             let inst = state.find_instance(id)?;
             let def = state.cropping_tool(id)?;
-            let ctx = state.tool_ctx_cached(eng, rec, inst, state.pending_place(id))?;
+            let ctx = state.tool_ctx_cached(eng, inst)?;
             state.hook_value(def, def.callbacks.framings(&inst.params, &ctx))
         })
         .unwrap_or_default();
@@ -3403,7 +3404,7 @@ pub(crate) fn aspect_picker(
                 .role("radio")
                 .checked(selected)
                 .label(format!("Orientation {}", o.label))
-                .on_press(move |s: &mut State| set_param_value(s, id, &p, option.clone(), Quality::Final))
+                .on_press(move |s: &mut State| set_param_value(s, id, &p, option.clone(), Progress::Completed))
         })
         .collect();
     let orient_bar = crate::segmented_control(orient_buttons)
@@ -3482,7 +3483,7 @@ pub(crate) fn aspect_picker(
                 .child(label_el)
                 .on_press({
                     let option = ParamValue::Enum(opt.key.clone());
-                    move |s: &mut State| set_param_value(s, id, &p, option.clone(), Quality::Final)
+                    move |s: &mut State| set_param_value(s, id, &p, option.clone(), Progress::Completed)
                 });
             r = r.child(cell);
         }

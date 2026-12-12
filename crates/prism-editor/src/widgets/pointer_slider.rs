@@ -1,6 +1,7 @@
+use crate::document::{Progress};
 use super::{SliderScale, SliderTrack};
 use crate::value_entry::{self, Units, ValueField};
-use crate::{Field, Quality, State, current_scalar, param_key, set_param};
+use crate::{Field, State, current_scalar, param_key, set_param};
 use prism_core::edit::InstanceId;
 use rune::{
     Color, Cursor, Drag, El, Phase, Pixels, TextStyle, Tx, WheelEvent, col, el, row, text, tok,
@@ -89,7 +90,7 @@ pub(crate) fn settle_nudge(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     if let Some(v) = current_scalar(s, n.id, &n.path) {
-        set_param(s, n.id, &n.path, v, Quality::Final);
+        set_param(s, n.id, &n.path, v, Progress::Completed);
     }
     true
 }
@@ -134,7 +135,7 @@ pub(crate) fn slider(sl: Slider) -> El {
         .help(format!("Double-click to reset {label}"))
         .child(label_el)
         .on_double_press(move |s: &mut State| {
-            set_param(s, id, &reset_path, default, Quality::Final)
+            set_param(s, id, &reset_path, default, Progress::Completed)
         });
 
     let knob_x = scale.knob_centre(shown, track_w);
@@ -214,28 +215,28 @@ pub(crate) fn slider(sl: Slider) -> El {
                     d.data = current_scalar(s, id, &drag_path).unwrap_or(shown);
                     s.drag_moved.insert(drag_key.clone());
                     tx.instant();
-                    set_param(s, id, &drag_path, at, Quality::Interactive);
+                    set_param(s, id, &drag_path, at, Progress::GestureStep);
                 }
                 Phase::Move => {
                     tx.instant();
-                    set_param(s, id, &drag_path, at, Quality::Interactive);
+                    set_param(s, id, &drag_path, at, Progress::GestureStep);
                 }
                 Phase::Up => {
                     s.drag_moved.remove(&drag_key);
                     let to = if d.cancelled() { d.data } else { at };
-                    set_param(s, id, &drag_path, to, Quality::Final);
+                    set_param(s, id, &drag_path, to, Progress::Completed);
                 }
             }
         })
         .on_double_press(move |s: &mut State| {
-            set_param(s, id, &double_path, default, Quality::Final)
+            set_param(s, id, &double_path, default, Progress::Completed)
         })
         .on_wheel(move |s: &mut State, e: WheelEvent, tx: &mut Tx| {
             let now = current_scalar(s, id, &wheel_path).unwrap_or(shown);
             let next = scale.nudged(now, &e, track_w);
             if next != now {
                 tx.instant();
-                set_param(s, id, &wheel_path, next, Quality::Interactive);
+                set_param(s, id, &wheel_path, next, Progress::GestureStep);
             }
             s.pointer_nudge = Some(Nudge {
                 id,
@@ -248,12 +249,12 @@ pub(crate) fn slider(sl: Slider) -> El {
         .on_step(move |s: &mut State, delta: i32, _tx| {
             let now = current_scalar(s, id, &step_path).unwrap_or(shown);
             let next = scale.snap(now + delta as f32 * scale.nudge_step());
-            set_param(s, id, &step_path, next, Quality::Final);
+            set_param(s, id, &step_path, next, Progress::Completed);
         })
         .on_set_value(move |s: &mut State, target: f64, _tx| {
             if target.is_finite() {
                 let next = scale.snap(target as f32);
-                set_param(s, id, &set_path, next, Quality::Final);
+                set_param(s, id, &set_path, next, Progress::Completed);
             }
         });
 

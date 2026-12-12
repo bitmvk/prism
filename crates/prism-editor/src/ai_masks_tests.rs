@@ -73,7 +73,7 @@ fn baked(rt: &Rt) -> bool {
 }
 
 fn steps(rt: &Rt) -> usize {
-    rt.state.history.len(Dir::Undo)
+    rt.state.doc.history().len(Dir::Undo)
 }
 
 fn bakes_land(rt: &mut Rt) {
@@ -453,7 +453,7 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
     bake(&mut rt.state, id);
     bakes_land(&mut rt);
     assert!(!rt.state.bakes.running.contains_key(&id));
-    let rec = rt.state.rec.as_ref().unwrap();
+    let rec = rt.state.doc.rec().unwrap();
     assert!(matches!(
         rec.find(id).unwrap().params.at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
@@ -473,7 +473,7 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
     set_default(&mut rt.state, MODEL_ID);
     assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
     let id = enter_mode_with_subject(&mut rt);
-    rt.state.edit(Quality::Final, |rec| {
+    rt.state.apply(Change::COMPLETED, |rec| {
         let inst = rec.find_mut(id).unwrap();
         inst.params.set("model", ParamValue::Text(String::new()));
     });

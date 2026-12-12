@@ -44,12 +44,12 @@ fn nested_bool_params_toggle_on_and_off() {
             spec("horizontal", bool_kind),
         ],
     )]));
-    s.rec = Some(rec);
+    s.doc.open(rec);
     let nested = param_path!("bands.0.enabled").clone();
     let top = param_path!("horizontal").clone();
     let flip = |s: &mut State, path: &ParamPath| {
         let next = if current_bool(s, id, path) { 0.0 } else { 1.0 };
-        set_param(s, id, path, next, Quality::Final);
+        set_param(s, id, path, next, Progress::Completed);
     };
     assert!(!current_bool(&s, id, &nested));
     flip(&mut s, &nested);
@@ -86,13 +86,13 @@ fn a_refused_write_to_a_pending_tool_leaves_it_pending_and_adds_no_undo_step() {
     let mut rt = opened_with((390.0, 844.0), vec![tool_whose_on_change_fails(&tool.0)]);
     rt.update(|s, _| crate::stack::tap_tool(s, &tool));
     rt.frame(0.0);
-    let id = rt.state.pending.as_ref().map(|p| p.id()).expect("tapping a tool opens it pending");
-    let before = rt.state.rec.clone();
-    rt.update(|s, _| set_param_value(s, id, param_path!("amount"), ParamValue::Float(40.0), Quality::Final));
+    let id = rt.state.doc.pending().map(|p| p.id()).expect("tapping a tool opens it pending");
+    let before = rt.state.doc.rec().cloned();
+    rt.update(|s, _| set_param_value(s, id, param_path!("amount"), ParamValue::Float(40.0), Progress::Completed));
     rt.frame(0.0);
-    assert_eq!(rt.state.pending.as_ref().map(|p| p.id()), Some(id), "the tool is still pending");
-    assert_eq!(rt.state.rec, before, "the record did not take the tool");
-    assert_eq!(rt.state.history.len(history::Dir::Undo), 0, "no undo step");
+    assert_eq!(rt.state.doc.pending().map(|p| p.id()), Some(id), "the tool is still pending");
+    assert_eq!(rt.state.doc.rec().cloned(), before, "the record did not take the tool");
+    assert_eq!(rt.state.doc.history().len(history::Dir::Undo), 0, "no undo step");
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     settle(&mut rt, "white balance added", idle);
     let id = rt.state.selected.expect("white balance selected");
     let eng = rt.state.engine.clone().unwrap();
-    let mut rec = rt.state.rec.clone().unwrap();
+    let mut rec = rt.state.doc.rec().cloned().unwrap();
     let def = eng.registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let ctx = eng.tool_ctx(&rec, id).unwrap();
     let (as_shot_temperature, _) = crate::white_balance::as_shot(def, &ctx);
@@ -146,4 +146,28 @@ fn choices_land_together_or_not_at_all() {
     assert_eq!(params, def.default_params(), "so the first, though accepted, does not land");
     crate::params::apply_choices(&def, &mut params, &both[..1], Some(&ctx)).unwrap();
     assert_eq!((params.at_as::<f32>(param_path!("a")), params.at_as::<f32>(param_path!("b"))), (Some(0.5), Some(0.25)));
+}
+
+#[test]
+fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_the_record() {
+    let mut rt = opened();
+    for tool in ["builtin.white_balance", "builtin.color_grading", "builtin.tone"] {
+        rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
+    }
+    settle(&mut rt, "tools added", idle);
+    let tone = rt.state.selected.expect("the tone just added");
+    let untouched = |s: &State| -> usize { s.doc.rec().map_or(0, |rec| rec.stack().len()) - 1 };
+    assert!(untouched(&rt.state) >= 2, "other tools sit in the stack");
+    const DRAG_FRAMES: u64 = 10;
+    let before = prism_core::params::params_copied_on_write_by_this_thread();
+    for frame in 0..DRAG_FRAMES {
+        rt.update(|s, _| {
+            let held_by_a_render = s.doc.snapshot();
+            let exposure = ParamValue::Float(0.05 * (frame + 1) as f32);
+            set_param_value(s, tone, param_path!("tone.exposure"), exposure, Progress::GestureStep);
+            drop(held_by_a_render);
+        });
+    }
+    let copied = prism_core::params::params_copied_on_write_by_this_thread() - before;
+    assert_eq!(copied, DRAG_FRAMES, "one params copy per frame, of the dragged tone only");
 }

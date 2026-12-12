@@ -230,7 +230,7 @@ fn an_index_this_app_cant_read_is_listed_greyed() {
 fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
     let tool = tool.to_string();
     rt.update(move |s, _| {
-        let rec = s.rec.as_mut().unwrap();
+        let rec = s.doc.record_behind_the_apps_back();
         let id = rec.alloc_id();
         let mut params = prism_core::Params::default();
         params.set("amount", 60.0f32);
@@ -238,7 +238,7 @@ fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
         crate::app_tests::edit_behind_the_apps_back(rec, |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
         s.render(Quality::Final);
     });
-    rt.state.rec.as_ref().unwrap().stack().last().unwrap().id()
+    rt.state.doc.rec().unwrap().stack().last().unwrap().id()
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     });
     let id = add_instance(&mut rt, "ann.glow");
     settle(&mut rt, "rendered", crate::app_tests::idle);
-    assert_eq!(rt.state.engine.as_ref().unwrap().skipped(rt.state.rec.as_ref().unwrap()).len(), 1);
+    assert_eq!(rt.state.engine.as_ref().unwrap().skipped(rt.state.doc.rec().unwrap()).len(), 1);
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "Glow (missing)"), "{:?}", texts(&rt));
 
@@ -277,7 +277,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     settle(&mut rt, "installed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
     settle(&mut rt, "rendered", crate::app_tests::idle);
     let s = &rt.state;
-    assert!(s.engine.as_ref().unwrap().skipped(s.rec.as_ref().unwrap()).is_empty());
+    assert!(s.engine.as_ref().unwrap().skipped(s.doc.rec().unwrap()).is_empty());
     rt.update(|s, _| s.sources.missing = None);
     rt.frame(1.0 / 60.0);
     assert!(!texts(&rt).iter().any(|t| t.contains("(missing)")));
@@ -288,7 +288,7 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     let mut rt = opened();
     let id = add_instance(&mut rt, "builtin.grain");
     rt.update(move |s, _| {
-        crate::app_tests::edit_behind_the_apps_back(s.rec.as_mut().unwrap(), |rec| {
+        crate::app_tests::edit_behind_the_apps_back(s.doc.record_behind_the_apps_back(), |rec| {
             let inst = rec.find_mut(id).unwrap();
             inst.tool_version = 9;
             inst.params.set("future", 1.0f32);
@@ -298,7 +298,7 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     settle(&mut rt, "rendered", crate::app_tests::idle);
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "needs a newer Grain"), "{:?}", texts(&rt));
-    let rec = rt.state.rec.clone().unwrap();
+    let rec = rt.state.doc.rec().cloned().unwrap();
     let saved = prism_core::edit::SavedRecord::from_json(&serde_json::to_vec(&rec).unwrap()).unwrap();
     let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
     let inst = back.find(id).unwrap();

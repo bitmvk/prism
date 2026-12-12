@@ -62,7 +62,9 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
     assert!(before.proxy_bytes > 0);
 
     for i in 0..3 {
-        rt.update(|s, _| s.edit(Quality::Interactive, |_| {}));
+        rt.update(|s, _| {
+            s.apply(Change::GESTURE_STEP, |_| {});
+        });
         settle(&mut rt, "interactive frame", is_drag_frame);
         assert!(preview_long_edge(&rt.state) < 1600, "frame {i} is coarse");
         let d = eng.debug_stats();
@@ -70,7 +72,9 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
         assert_eq!(d.proxy_bytes, before.proxy_bytes);
     }
 
-    rt.update(|s, _| s.edit(Quality::Final, |_| {}));
+    rt.update(|s, _| {
+            s.apply(Change::COMPLETED, |_| {});
+        });
     settle(&mut rt, "final frame", idle);
     assert_eq!(preview_long_edge(&rt.state), 1600);
     assert_eq!(
@@ -83,11 +87,15 @@ fn interactive_frames_are_smaller_and_reuse_the_proxy() {
 #[test]
 fn a_late_interactive_frame_never_replaces_the_final() {
     let mut rt = big_opened();
-    rt.update(|s, _| s.edit(Quality::Interactive, |_| {}));
+    rt.update(|s, _| {
+            s.apply(Change::GESTURE_STEP, |_| {});
+        });
     settle(&mut rt, "interactive frame", is_drag_frame);
     let interactive_gen = rt.state.generation.load(Ordering::SeqCst);
 
-    rt.update(|s, _| s.edit(Quality::Final, |_| {}));
+    rt.update(|s, _| {
+            s.apply(Change::COMPLETED, |_| {});
+        });
     settle(&mut rt, "final frame", idle);
     assert_eq!(preview_long_edge(&rt.state), 1600);
     let final_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -140,7 +148,7 @@ fn a_geometry_drag_reuses_the_proxy() {
         s.drag_moved.insert("straighten".into());
     });
     for angle in [3.0f32, 7.0, 12.0] {
-        rt.update(|s, _| set_param(s, id, &path, angle, Quality::Interactive));
+        rt.update(|s, _| set_param(s, id, &path, angle, Progress::GestureStep));
         settle(&mut rt, "interactive straighten", idle_but_held);
         assert!(rt.state.geometry_drag.is_some());
         assert_eq!(
@@ -152,11 +160,11 @@ fn a_geometry_drag_reuses_the_proxy() {
 
     rt.update(|s, _| {
         s.drag_moved.remove("straighten");
-        set_param(s, id, &path, 12.0, Quality::Final);
+        set_param(s, id, &path, 12.0, Progress::Completed);
     });
     settle(&mut rt, "final straighten", idle);
     let expected = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap()
         .long_edge()
         .min(PREVIEW_LONG_EDGE as u32);
@@ -180,7 +188,7 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
                 id,
                 param_path!("tone.exposure"),
                 v,
-                Quality::Interactive,
+                Progress::GestureStep,
             );
         }
         set_param(
@@ -188,7 +196,7 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
             id,
             param_path!("tone.exposure"),
             1.5,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "final after burst", idle);
@@ -257,7 +265,7 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
         rt.state.toast.is_none(),
         "no unexpected toast on late startup"
     );
-    assert!(rt.state.rec.is_some());
+    assert!(rt.state.doc.rec().is_some());
     assert!(rt.state.has_preview);
 }
 
@@ -304,7 +312,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         .unwrap();
 
     let t0 = Instant::now();
-    let fit = render_preview(&eng, &rec, 1, Quality::Final, None, 1).unwrap();
+    let fit = render_preview(&eng, &Arc::new(rec.clone()), 1, Quality::Final, None, 1).unwrap();
     let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(fit.image.size(), (1600, 1067));
     let after_fit = eng.debug_stats();
@@ -347,7 +355,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         "direct pyramid tile strategy never rebuilds the full-frame fit proxy"
     );
     let t_unzoom = Instant::now();
-    let _ = render_preview(&eng, &rec, 10, Quality::Final, None, 1).unwrap();
+    let _ = render_preview(&eng, &Arc::new(rec.clone()), 10, Quality::Final, None, 1).unwrap();
     let unzoom_direct_ms = t_unzoom.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(
         eng.debug_stats().proxy_builds,
@@ -371,7 +379,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         "the 0.75 step builds a full-density proxy (density steps); 0.85 and 0.95 reuse it"
     );
     let t_unzoom2 = Instant::now();
-    let _ = render_preview(&eng, &rec, 20, Quality::Final, None, 1).unwrap();
+    let _ = render_preview(&eng, &Arc::new(rec.clone()), 20, Quality::Final, None, 1).unwrap();
     let unzoom_rebuild_ms = t_unzoom2.elapsed().as_secs_f64() * 1000.0;
 
     eprintln!(
@@ -545,7 +553,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
             id,
             param_path!("tone.exposure"),
             1.2,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     rt.frame(1.0 / 60.0);
@@ -626,7 +634,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             geom_id,
             param_path!("crop.rotate90"),
             ParamValue::Enum("90".into()),
-            Quality::Final,
+            Progress::Completed,
         );
         add_tool(s, &ToolId::new("builtin.tone"));
         let exp_id = s.selected.unwrap();
@@ -635,22 +643,22 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             exp_id,
             param_path!("tone.exposure"),
             3.0,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "edited raw", idle);
     rt.frame(1.0 / 60.0);
 
-    let orig_rec = original_fit_record(rt.state.rec.as_ref().unwrap());
+    let orig_rec = original_fit_record(rt.state.doc.rec().unwrap());
     assert!(orig_rec.stack().is_empty(), "original fit has empty stack");
     assert_eq!(
         orig_rec.raw(),
-        rt.state.rec.as_ref().unwrap().raw(),
+        rt.state.doc.rec().unwrap().raw(),
         "original fit keeps the edited raw block"
     );
     assert_eq!(orig_rec.raw().unwrap().demosaic.tool, bilinear);
 
-    let rec_before = rt.state.rec.clone();
+    let rec_before = rt.state.doc.rec().cloned();
     let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
     assert_eq!(rt.state.frame_px, (80, 120), "edited view is rotated 90°");
@@ -671,7 +679,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         "Original label is visible"
     );
     assert!(rt.state.toast.is_none());
-    assert_eq!(rt.state.rec, rec_before, "edit record not modified");
+    assert_eq!(rt.state.doc.rec().cloned(), rec_before, "edit record not modified");
 
     settle_checking(
         &mut rt,
@@ -714,7 +722,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
         edited_pixels
     );
-    assert_eq!(rt.state.rec, rec_before);
+    assert_eq!(rt.state.doc.rec().cloned(), rec_before);
 
     rt.frame(1.0);
     rt.pointer_down(px, py);
@@ -837,7 +845,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
         builds, 2,
         "the open's proxy and the edit's; none for the original"
     );
-    let raw = rt.state.rec.as_ref().unwrap().raw().cloned();
+    let raw = rt.state.doc.rec().unwrap().raw().cloned();
     assert_eq!(rt.state.original_fit.as_ref().unwrap().raw, raw);
 
     tap(&mut rt, "tool-raw");
@@ -1260,7 +1268,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    let old_rev = rt.state.edit_rev;
+    let old_rev = rt.state.doc.version();
     let fit_rev_before = rt.state.fit_preview_rev;
     let vis_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!vis_slots.is_empty());
@@ -1277,9 +1285,9 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     };
 
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
-    rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.8, Quality::Final));
-    assert!(rt.state.edit_rev > old_rev);
-    let new_rev = rt.state.edit_rev;
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.8, Progress::Completed));
+    assert!(rt.state.doc.version() > old_rev);
+    let new_rev = rt.state.doc.version();
 
     for step in 0..5 {
         rt.frame(1.0 / 60.0);
@@ -1415,7 +1423,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
         .unwrap();
 
     let t_fit = Instant::now();
-    let fit = render_preview(&eng, &rec, 1, Quality::Final, None, 1).unwrap();
+    let fit = render_preview(&eng, &Arc::new(rec.clone()), 1, Quality::Final, None, 1).unwrap();
     let fit_ms = t_fit.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(fit.frame_px, (w, h));
     let proxies_after_fit = eng.debug_stats().proxy_builds;
@@ -1589,7 +1597,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
         "test needs >= 2 visible tiles to detect mixed revs (got {})",
         vis_slots.len()
     );
-    let old_rev = rt.state.edit_rev;
+    let old_rev = rt.state.doc.version();
 
     let staged_rev = old_rev + 1;
     let half = vis_slots.len() / 2;
@@ -1680,7 +1688,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     };
 
     for (step, ev) in [(0, 0.4f32), (1, 0.9), (2, 1.5)] {
-        rt.update(|s, _| set_param(s, exp_id, &exp_path, ev, Quality::Interactive));
+        rt.update(|s, _| set_param(s, exp_id, &exp_path, ev, Progress::GestureStep));
         settle_checking(
             &mut rt,
             &format!("interactive slider step {step}"),
@@ -1688,14 +1696,14 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
             |rt, f| check_uniform(rt, &format!("interactive step {step} frame {f}")),
         );
     }
-    rt.update(|s, _| set_param(s, exp_id, &exp_path, 2.0, Quality::Final));
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 2.0, Progress::Completed));
     settle_checking(
         &mut rt,
         "final slider release",
         |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
         |rt, f| check_uniform(rt, &format!("final release frame {f}")),
     );
-    let final_rev = rt.state.edit_rev;
+    let final_rev = rt.state.doc.version();
     for slot in &vis_slots {
         assert_eq!(rt.state.tile_cache.get(slot).unwrap().edit_rev, final_rev);
     }
@@ -1751,8 +1759,8 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     );
 
     let calls2 = rt.state.tile_worker.visible_engine_calls();
-    rt.update(|s, _| set_param(s, exp_id, &exp_path, 0.75, Quality::Interactive));
-    let rev2 = rt.state.edit_rev;
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 0.75, Progress::GestureStep));
+    let rev2 = rt.state.doc.version();
     settle(&mut rt, "interactive edit", |s| {
         s.applied_tile_log.iter().any(|&(rev, _, q, _)| rev == rev2 && q == Quality::Interactive)
     });
@@ -1771,7 +1779,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
         1
     };
     let calls3 = rt.state.tile_worker.visible_engine_calls();
-    rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.5, Progress::Completed));
     settle(&mut rt, "final edit", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
@@ -1803,7 +1811,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     settle(&mut rt, "100% tiles", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let old_rev = rt.state.edit_rev;
+    let old_rev = rt.state.doc.version();
     assert_eq!(rt.state.fit_preview_rev, old_rev);
     let old_fit_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
 
@@ -1841,8 +1849,8 @@ fn fit_layer_and_tiles_stay_consistent() {
         "fit pixels must stay unchanged while tiles are still at old_rev"
     );
 
-    rt.update(|s, _| set_param(s, exp_id, &exp_path, 2.0, Quality::Final));
-    let new_rev = rt.state.edit_rev;
+    rt.update(|s, _| set_param(s, exp_id, &exp_path, 2.0, Progress::Completed));
+    let new_rev = rt.state.doc.version();
     settle_checking(
         &mut rt,
         "zoomed final edit + background fit sync",
@@ -1884,7 +1892,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
             id,
             param_path!("tone.exposure"),
             3.0,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "edited photo + background original fit", idle);
@@ -1944,7 +1952,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
             id,
             param_path!("tone.exposure"),
             3.0,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "exposure applied", idle);
@@ -2060,7 +2068,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
             id,
             param_path!("tone.exposure"),
             2.5,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "exposure applied", idle);
@@ -2274,7 +2282,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
             exp_id,
             param_path!("tone.exposure"),
             1.6,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     let expected_gen = rt.state.generation.load(Ordering::SeqCst);
@@ -2319,14 +2327,14 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
             gid,
             param_path!("crop.aspect"),
             ParamValue::Enum("free".into()),
-            Quality::Final,
+            Progress::Completed,
         );
         set_param_value(
             s,
             gid,
             &path,
             ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 1.0))),
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "crop set", idle);
@@ -2343,7 +2351,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
             gid,
             &path,
             ParamValue::Rect(Rect::new(Pt::new(0.0, 0.01), Pt::new(1.0, 1.0))),
-            Quality::Interactive,
+            Progress::GestureStep,
         );
         assert_eq!(
             s.generation.load(Ordering::SeqCst),
@@ -2363,7 +2371,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
         rt.state.applied_fit_log
     );
     assert_eq!(
-        rt.state.fit_preview_rev, rt.state.edit_rev,
+        rt.state.fit_preview_rev, rt.state.doc.version(),
         "a deduped nudge must leave the fit layer marked current"
     );
 }
@@ -2383,7 +2391,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
             exp_id,
             param_path!("tone.exposure"),
             1.1,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     let expected_gen = rt.state.generation.load(Ordering::SeqCst);
@@ -2415,7 +2423,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
             exp_id,
             param_path!("tone.exposure"),
             1.8,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "fast zoomed edit", |s| {
@@ -2445,7 +2453,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
             exp_id,
             param_path!("tone.exposure"),
             0.9,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "final landed", idle);
@@ -2455,7 +2463,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
 
     for stale_gen in [current_gen, current_gen.saturating_sub(1)] {
         rt.update(|s, _| {
-            let rev = s.edit_rev;
+            let rev = s.doc.version();
             s.rendered.request((), move |_| {
                 Ok(PreviewOut {
                     generation: stale_gen,
@@ -2505,7 +2513,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     assert_eq!(
         rt.state
             .best_uniform_edited_level(&pyramid, visible_uv, target_lvl),
-        Some((target_lvl, rt.state.edit_rev)),
+        Some((target_lvl, rt.state.doc.version())),
         "target level stays displayed over any coarser level of the same rev"
     );
 }
@@ -2545,10 +2553,10 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
             exp_id,
             param_path!("tone.exposure"),
             1.4,
-            Quality::Final,
+            Progress::Completed,
         );
     });
-    let edit_rev_final = rt.state.edit_rev;
+    let edit_rev_final = rt.state.doc.version();
     settle_checking(
         &mut rt,
         "slow zoomed final edit",
@@ -2587,10 +2595,10 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
             exp_id,
             param_path!("tone.exposure"),
             2.1,
-            Quality::Interactive,
+            Progress::GestureStep,
         );
     });
-    let edit_rev_inter = rt.state.edit_rev;
+    let edit_rev_inter = rt.state.doc.version();
     settle_checking(
         &mut rt,
         "slow zoomed interactive edit",
@@ -2694,7 +2702,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
             id,
             param_path!("tone.exposure"),
             2.0,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "stage 2 edit rendered", |s| {
@@ -2727,8 +2735,8 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     let exp_id = rt.state.selected.unwrap();
     assert_eq!(
         rt.state
-            .rec
-            .as_ref()
+            .doc
+            .rec()
             .unwrap()
             .find(exp_id)
             .unwrap()
@@ -2814,8 +2822,8 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     });
     assert!(
         rt.state
-            .rec
-            .as_ref()
+            .doc
+            .rec()
             .unwrap()
             .raw()
             .as_ref()
@@ -2865,9 +2873,9 @@ fn measure_zoom_and_geometry_latency() {
     let (source, rec) = eng.add_source(src).unwrap();
     rt.update(|s, _| {
         s.source = Some(source);
-        s.rec = Some(rec);
+        s.doc.open(rec);
         s.name = "bench_50mp.dng".into();
-        s.edit_rev += 1;
+        s.doc.redraw();
         s.render(Quality::Final);
     });
     settle(&mut rt, "50mp initial fit", |s| s.has_preview && idle(s));
@@ -2978,7 +2986,7 @@ fn measure_zoom_and_geometry_latency() {
             bid,
             param_path!("tone.exposure"),
             0.35,
-            Quality::Final,
+            Progress::Completed,
         );
         add_tool(s, &ToolId::new("builtin.presence"));
         let bid = s.selected.unwrap();
@@ -2987,7 +2995,7 @@ fn measure_zoom_and_geometry_latency() {
             bid,
             param_path!("presence.clarity"),
             20.0,
-            Quality::Final,
+            Progress::Completed,
         );
         add_tool(s, &ToolId::new("builtin.geometry"));
     });
@@ -3000,7 +3008,7 @@ fn measure_zoom_and_geometry_latency() {
     for i in 1..=15 {
         let angle = i as f32 * 0.8;
         let t0 = Instant::now();
-        rt.update(|s, _| set_param(s, gid, &straight_path, angle, Quality::Interactive));
+        rt.update(|s, _| set_param(s, gid, &straight_path, angle, Progress::GestureStep));
         rt.frame(1.0 / 60.0);
         ui_ticks.push(t0.elapsed().as_secs_f64() * 1000.0);
         let tr = Instant::now();
@@ -3120,8 +3128,8 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
     let curve_id = rt.state.selected.expect("tone curve selected");
     let tone_id = rt
         .state
-        .rec
-        .as_ref()
+        .doc
+        .rec()
         .unwrap()
         .stack()
         .iter()
@@ -3132,8 +3140,8 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .expect("tone id");
     let vig_id = rt
         .state
-        .rec
-        .as_ref()
+        .doc
+        .rec()
         .unwrap()
         .stack()
         .iter()
@@ -3166,7 +3174,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
             ParamValue::Curve(Curve {
                 points: vec![Pt::new(0.0, 0.0), Pt::new(0.5, 0.75), Pt::new(1.0, 1.0)],
             }),
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "curve self edit", idle);
@@ -3184,7 +3192,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
             vig_id,
             param_path!("amount"),
             -50.0,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "downstream vignette edit", idle);
@@ -3202,7 +3210,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
             tone_id,
             param_path!("tone.exposure"),
             2.0,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "upstream tone edit refreshes histogram", |s| {
@@ -3268,14 +3276,14 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
     let pop = |rec: &mut RecordEdit<'_>| drop(rec.remove(Place::Stack, rec.stack().len() - 1));
     rt.update(|s, _| {
         let registry = eng.registry();
-        let rec = s.rec.as_mut().unwrap();
+        let rec = s.doc.record_behind_the_apps_back();
         rec.edit(registry, |rec| {
             let inst = rec.instance(&vignette);
             rec.push(Place::Stack, StackEntry::Tool(inst))
         });
         current(s);
         assert!(!s.show_rough_crop(id), "a vignette above reads the frame");
-        let rec = s.rec.as_mut().unwrap();
+        let rec = s.doc.record_behind_the_apps_back();
         rec.edit(registry, |rec| {
             pop(rec);
             let inside = rec.instance(&exposure);
@@ -3284,7 +3292,7 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
         });
         current(s);
         assert!(!s.show_rough_crop(id), "a masked entry above");
-        let rec = s.rec.as_mut().unwrap();
+        let rec = s.doc.record_behind_the_apps_back();
         rec.edit(registry, |rec| {
             pop(rec);
             let inst = rec.instance(&curve);
@@ -3334,7 +3342,7 @@ fn no_rough_crop_from_a_stale_base() {
             id,
             param_path!("crop.straighten"),
             ParamValue::Float(5.0),
-            Quality::Final,
+            Progress::Completed,
         );
         assert!(!s.show_rough_crop(id), "the base predates the Straighten");
         close_panels(s);
@@ -3366,7 +3374,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
             id,
             param_path!("crop.rotate90"),
             ParamValue::Enum("90".into()),
-            Quality::Final,
+            Progress::Completed,
         );
     });
     let s = &rt.state;
@@ -3395,7 +3403,7 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.unwrap();
     let eng = rt.state.engine.clone().unwrap();
-    let before = rt.state.rec.clone().unwrap();
+    let before = rt.state.doc.rec().cloned().unwrap();
     let mut after = before.clone();
     for (path, v) in [
         ("geometry.constrain", ParamValue::Bool(false)),
@@ -3425,7 +3433,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     let before = generation(&rt.state);
     rt.update(|s, _| {
         s.drag_moved.insert("rotate".into());
-        set_param(s, id, &rotate, 1.0, Quality::Interactive);
+        set_param(s, id, &rotate, 1.0, Progress::GestureStep);
     });
     let started = generation(&rt.state);
     assert_eq!(started, before + 1, "the drag's start renders");
@@ -3442,7 +3450,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     assert_eq!(base.find(id).unwrap().params, geometry_default, "rendered at identity");
 
     for step in [2, 0, 3, 4, 5, 6, 7] {
-        rt.update(|s, _| set_param(s, id, &rotate, step as f32, Quality::Interactive));
+        rt.update(|s, _| set_param(s, id, &rotate, step as f32, Progress::GestureStep));
         assert_eq!(generation(&rt.state), started, "step {step} renders nothing");
         rt.frame(1.0 / 60.0);
     }
@@ -3452,7 +3460,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
 
     rt.update(|s, _| {
         s.drag_moved.remove("rotate");
-        set_param(s, id, &rotate, 8.0, Quality::Final);
+        set_param(s, id, &rotate, 8.0, Progress::Completed);
     });
     assert!(rt.state.geometry_drag.is_none());
     assert!(generation(&rt.state) > started, "the release renders");
@@ -3462,7 +3470,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
 
     rt.update(|s, _| {
         s.drag_moved.insert("rotate".into());
-        set_param(s, id, &rotate, 9.0, Quality::Interactive);
+        set_param(s, id, &rotate, 9.0, Progress::GestureStep);
     });
     assert!(rt.state.geometry_drag.is_some());
     rt.update(|s, _| {
@@ -3540,7 +3548,7 @@ fn perf_slider_drag_ui_time() {
                     add_tool(s, &ToolId::new(tool));
                     let id = s.selected.unwrap();
                     let p = ParamPath::parse(&path.join(".")).unwrap();
-                    set_param(s, id, &p, *v, Quality::Final);
+                    set_param(s, id, &p, *v, Progress::Completed);
                 });
                 settle(&mut rt, "added below", idle);
             }
@@ -3555,7 +3563,7 @@ fn perf_slider_drag_ui_time() {
                         add_tool(s, &ToolId::new(tool));
                         let id = s.selected.unwrap();
                         let p = ParamPath::parse(&path.join(".")).unwrap();
-                        set_param(s, id, &p, *v, Quality::Final);
+                        set_param(s, id, &p, *v, Progress::Completed);
                     });
                     settle(&mut rt, "added", idle);
                 }
@@ -3609,7 +3617,7 @@ fn perf_slider_drag_ui_time() {
             });
             let settle_ms = t0.elapsed().as_secs_f64() * 1e3;
             println!("PERF   sharp on screen after {:7.1} ms", shown_ms.get().unwrap_or(f64::NAN));
-            let n = rt.state.rec.as_ref().unwrap().stack().len();
+            let n = rt.state.doc.rec().unwrap().stack().len();
             steps.sort_by(|a, b| a.partial_cmp(b).unwrap());
             queue.sort_by(|a, b| a.partial_cmp(b).unwrap());
             println!(

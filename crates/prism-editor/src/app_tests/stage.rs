@@ -18,7 +18,7 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
     let path = param_path!("tone.exposure").clone();
-    rt.update(|s, _| set_param(s, id, &path, 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &path, 1.5, Progress::Completed));
     settle(&mut rt, "exposure set", idle);
     rt.frame(0.0);
 
@@ -230,7 +230,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     });
     let before = rt.state.frame_px;
 
-    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Quality::Final));
+    rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Progress::Completed));
     settle(&mut rt, "rotated while zoomed", |s| {
         idle(s)
             && s.frame_px != before
@@ -269,14 +269,14 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
             id,
             param_path!("crop.straighten"),
             6.0,
-            Quality::Final,
+            Progress::Completed,
         );
         set_param_value(
             s,
             id,
             param_path!("crop.rect"),
             ParamValue::Rect(Rect::new(Pt::new(0.3, 0.3), Pt::new(0.7, 0.7))),
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "cropped", idle);
@@ -305,7 +305,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     });
 
     let eng = rt.state.engine.clone().unwrap();
-    let mut uncropped = rt.state.rec.clone().unwrap();
+    let mut uncropped = rt.state.doc.rec().cloned().unwrap();
     edit_behind_the_apps_back(&mut uncropped, |rec| rec.find_mut(id).unwrap().params =
         rt.state.cropping_tool(id).unwrap().uncropped(&rt.state.find_instance(id).unwrap().params).defined().unwrap().unwrap());
     let want_frame = eng
@@ -358,7 +358,7 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     let before = rt.state.frame_px;
 
     rt.update(|s, _| {
-        set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Quality::Final);
+        set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Progress::Completed);
         assert!(s.rendered.is_pending(), "fit refresh started immediately");
         assert_eq!(s.frame_px, before, "frame_px waits for the new fit base");
         let aspect = s.preview_aspect();
@@ -448,13 +448,13 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     let mut rt = opened();
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
-    let id = rt.state.pending.as_ref().expect("pending geometry").id();
+    let id = rt.state.doc.pending().expect("pending geometry").id();
     tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     assert_eq!(rt.state.tabs.get(&id), Some(&1), "Geometry tab is open");
 
     close_panel(&mut rt);
     rt.frame(0.0);
-    assert!(rt.state.pending.is_none());
+    assert!(rt.state.doc.pending().is_none());
     assert!(
         !rt.state.tabs.contains_key(&id),
         "closing the unedited pending tool drops its tab choice"
@@ -464,8 +464,8 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     rt.frame(0.0);
     let reopened = rt
         .state
-        .pending
-        .as_ref()
+        .doc
+        .pending()
         .expect("pending geometry again")
         .id();
     assert_ne!(reopened, id, "a pending tool reserves a fresh id each time it opens");
@@ -534,7 +534,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     let rect_path = param_path!("crop.rect").clone();
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
-        .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
+        .tool_ctx(rt.state.doc.rec().unwrap(), id)
         .unwrap()
         .frame;
     let start_rect = Rect::new(
@@ -547,7 +547,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
             id,
             &rect_path,
             ParamValue::Rect(start_rect),
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "initial crop", idle);
@@ -602,7 +602,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     rt.frame(1.0);
     rt.frame(0.0);
     settle(&mut rt, "uncropped base", idle);
-    let id = rt.state.pending.as_ref().expect("pending geometry").id();
+    let id = rt.state.doc.pending().expect("pending geometry").id();
     let rect_path = param_path!("crop.rect").clone();
     let aspect_path = param_path!("crop.aspect").clone();
     let rot90_path = param_path!("crop.rotate90").clone();
@@ -621,7 +621,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     rt.pointer_up(hx - 60.0, hy - 40.0);
     settle(&mut rt, "br handle drag", idle);
 
-    assert!(rt.state.pending.is_none(), "drag promoted pending geometry");
+    assert!(rt.state.doc.pending().is_none(), "drag promoted pending geometry");
     assert_eq!(rt.state.selected, Some(id));
     let Some(ParamValue::Rect(r1)) = current_value(&rt.state, id, &rect_path).cloned() else {
         panic!("missing crop.rect after br drag");
@@ -639,7 +639,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "bottom-right y moved inward without collapsing: {r1:?}"
     );
     let out1 = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         out1.w < 320 && out1.h < 200 && out1.w > 60 && out1.h > 40,
@@ -657,9 +657,9 @@ fn crop_handle_drag_updates_rect_and_output_size() {
             id,
             &rect_path,
             ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
-            Quality::Final,
+            Progress::Completed,
         );
-        set_param_value(s, id, &aspect_path, ParamValue::Enum("1_1".into()), Quality::Final);
+        set_param_value(s, id, &aspect_path, ParamValue::Enum("1_1".into()), Progress::Completed);
     });
     settle(&mut rt, "1:1 aspect", idle);
     rt.frame(0.0);
@@ -682,7 +682,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "1:1 aspect lock kept dragged crop square: {r2:?}"
     );
     let out2 = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         (out2.w as i32 - out2.h as i32).abs() <= 1 && out2.w < 200,
@@ -690,15 +690,15 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     );
 
     rt.update(|s, _| {
-        set_param_value(s, id, &aspect_path, ParamValue::Enum("free".into()), Quality::Final);
+        set_param_value(s, id, &aspect_path, ParamValue::Enum("free".into()), Progress::Completed);
         set_param_value(
             s,
             id,
             &rect_path,
             ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0))),
-            Quality::Final,
+            Progress::Completed,
         );
-        set_param_value(s, id, &rot90_path, ParamValue::Enum("90".into()), Quality::Final);
+        set_param_value(s, id, &rot90_path, ParamValue::Enum("90".into()), Progress::Completed);
     });
     settle(&mut rt, "rotate 90", idle);
     rt.frame(0.0);
@@ -721,7 +721,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "handle mapped in post-rotate pre_crop_frame: {r3:?}"
     );
     let out3 = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         out3.w < 200 && out3.h < 320,
@@ -735,7 +735,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
     past_stage_motion(&mut rt);
-    let id = rt.state.pending.as_ref().expect("pending geometry").id();
+    let id = rt.state.doc.pending().expect("pending geometry").id();
     let straighten = param_path!("crop.straighten").clone();
     let rotate = param_path!("geometry.rotate").clone();
     let scale = param_path!("geometry.scale").clone();
@@ -810,16 +810,16 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
     rt.update(|s, _| {
         let path = |k: &str| param_path!("crop").clone().field(k);
-        set_param(s, id, &path("straighten"), 10.0, Quality::Final);
-        set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Quality::Final);
-        set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Quality::Final);
+        set_param(s, id, &path("straighten"), 10.0, Progress::Completed);
+        set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Progress::Completed);
+        set_param_value(s, id, &path("rect"), ParamValue::Rect(crop), Progress::Completed);
     });
     settle(&mut rt, "cropped", idle);
     rt.frame(0.0);
     settle(&mut rt, "crop view render", idle);
     let eng = rt.state.engine.clone().unwrap();
     let cropped = eng
-        .render_size(rt.state.rec.as_ref().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert_eq!(
         (cropped.w, cropped.h),
@@ -900,7 +900,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
             id,
             param_path!("tone.exposure"),
             0.8,
-            Quality::Interactive,
+            Progress::GestureStep,
         );
     });
     check_clean(&rt, "interactive edit requested");
@@ -916,7 +916,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
             id,
             param_path!("tone.exposure"),
             1.1,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     check_clean(&rt, "final edit requested");
@@ -965,7 +965,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             geom_id,
             param_path!("crop.rotate90"),
             ParamValue::Enum("90".into()),
-            Quality::Final,
+            Progress::Completed,
         );
         add_tool(s, &ToolId::new("builtin.tone"));
         let exp_id = s.selected.unwrap();
@@ -974,7 +974,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             exp_id,
             param_path!("tone.exposure"),
             3.0,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "geometry + exposure", idle);
@@ -982,7 +982,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     settle(&mut rt, "panel closed", idle);
 
     let eng = rt.state.engine.clone().unwrap();
-    let zrec = original_zoomed_record(&eng, rt.state.rec.as_ref().unwrap());
+    let zrec = original_zoomed_record(&eng, rt.state.doc.rec().unwrap());
     for entry in zrec.stack() {
         if let StackEntry::Tool(i) = entry {
             let is_geom = eng
@@ -1004,7 +1004,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    let rec_before = rt.state.rec.clone();
+    let rec_before = rt.state.doc.rec().cloned();
     let gen_before = rt.state.generation.load(Ordering::SeqCst);
     let edited_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!edited_slots.is_empty());
@@ -1091,7 +1091,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             edited_tile_bytes[i]
         );
     }
-    assert_eq!(rt.state.rec, rec_before);
+    assert_eq!(rt.state.doc.rec().cloned(), rec_before);
 }
 
 #[test]
@@ -1108,9 +1108,9 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
             id,
             param_path!("crop.aspect"),
             ParamValue::Enum("free".into()),
-            Quality::Final,
+            Progress::Completed,
         );
-        set_param_value(s, id, &rect_path, ParamValue::Rect(crop), Quality::Final);
+        set_param_value(s, id, &rect_path, ParamValue::Rect(crop), Progress::Completed);
     });
     settle(&mut rt, "crop set", idle);
     rt.frame(1.0 / 60.0);
@@ -1277,7 +1277,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
             exp_id,
             param_path!("tone.exposure"),
             1.2,
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "exposure applied", idle);
@@ -1471,7 +1471,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let rect_path = param_path!("crop.rect").clone();
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
-        .tool_ctx(rt.state.rec.as_ref().unwrap(), id)
+        .tool_ctx(rt.state.doc.rec().unwrap(), id)
         .unwrap()
         .frame;
     rt.frame(0.0);
@@ -1495,14 +1495,14 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
             id,
             param_path!("crop.aspect"),
             ParamValue::Enum("free".into()),
-            Quality::Final,
+            Progress::Completed,
         );
         set_param_value(
             s,
             id,
             &rect_path,
             ParamValue::Rect(start_rect),
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "1600% crop view", idle);
@@ -2091,7 +2091,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
             gid,
             &crop_path,
             ParamValue::Rect(Rect::new(Pt::new(0.2, 0.2), Pt::new(0.8, 0.8))),
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "custom crop set", idle);
@@ -2106,7 +2106,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         .zoom
         .image_rect(ov_rect[2], ov_rect[3], rt.state.preview_aspect());
     let eng = rt.state.engine.clone().unwrap();
-    let rec = rt.state.rec.as_ref().unwrap();
+    let rec = rt.state.doc.rec().unwrap();
     let ctx = eng.tool_ctx(rec, gid).unwrap();
     let eff = match current_value(&rt.state, gid, &crop_path) {
         Some(ParamValue::Rect(r)) => *r,
@@ -2615,7 +2615,7 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     assert_framed(&rt, id, "on entry");
     let frame = test_frame();
     let (x, y) = crop_centre_on_screen(origin, img, crop);
-    let undo = rt.state.history.len(history::Dir::Undo);
+    let undo = rt.state.doc.history().len(history::Dir::Undo);
     rt.frame(1.0);
     rt.pointer_down(x, y);
     rt.pointer_move(x + 15.0, y + 5.0);
@@ -2636,7 +2636,7 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     );
     assert!((r.width() - crop.width()).abs() < 1e-4 && (r.height() - crop.height()).abs() < 1e-4);
     assert_eq!(
-        rt.state.history.len(history::Dir::Undo),
+        rt.state.doc.history().len(history::Dir::Undo),
         undo + 1,
         "one edit"
     );
@@ -2677,7 +2677,7 @@ fn hold_and_double_tap_in_the_crop_view_do_nothing() {
     let (id, origin, img) = open_crop(&mut rt, crop);
     let (x, y) = crop_centre_on_screen(origin, img, crop);
     let view = (rt.state.zoom.zoom, rt.state.zoom.pan);
-    let undo = rt.state.history.len(history::Dir::Undo);
+    let undo = rt.state.doc.history().len(history::Dir::Undo);
     rt.frame(1.0);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -2698,7 +2698,7 @@ fn hold_and_double_tap_in_the_crop_view_do_nothing() {
     settle(&mut rt, "hold", idle);
     assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan), view);
     assert_eq!(crop_rect_of(&rt, id), crop, "the crop did not move");
-    assert_eq!(rt.state.history.len(history::Dir::Undo), undo, "no edit");
+    assert_eq!(rt.state.doc.history().len(history::Dir::Undo), undo, "no edit");
 }
 
 #[test]
@@ -2804,7 +2804,7 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     };
     let edits = |rt: &Runtime<State>| {
         (
-            rt.state.edit_rev,
+            rt.state.doc.version(),
             crate::editor::history(&rt.state).done.len(),
         )
     };
@@ -2826,14 +2826,14 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     let (id, _, _) = open_crop(&mut rt, test_frame());
     let path = |a: &str, b: &str| ParamPath::key(a).field(b);
     rt.update(|s, _| {
-        set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Quality::Final);
+        set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Progress::Completed);
     });
     settle(&mut rt, "tilted", idle);
     rt.frame(0.0);
     assert!(geometry_scale(&rt, id) > 100.5, "Constrain zoomed in for the tilt");
     let picture = |rt: &Runtime<State>, drawn: bool| {
         let s = &rt.state;
-        let (eng, rec) = (s.engine.as_ref().unwrap(), s.rec.as_ref().unwrap());
+        let (eng, rec) = (s.engine.as_ref().unwrap(), s.doc.rec().unwrap());
         let ctx = eng.tool_ctx(rec, id).unwrap();
         let p = if drawn {
             s.drawn_instance(id).unwrap().params.clone()
@@ -3158,14 +3158,14 @@ fn a_crop_move_under_constrain_holds_scale_and_writes_the_box_at_100() {
             id,
             &path("geometry", "constrain"),
             ParamValue::Bool(true),
-            Quality::Final,
+            Progress::Completed,
         );
         set_param_value(
             s,
             id,
             &path("geometry", "rotate"),
             ParamValue::Float(10.0),
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "constrained", idle);
@@ -3362,7 +3362,7 @@ fn double_tapping_a_crop_handle_does_nothing() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
     let (id, _, _) = open_crop(&mut rt, crop);
-    let undo = rt.state.history.len(history::Dir::Undo);
+    let undo = rt.state.doc.history().len(history::Dir::Undo);
     let [x, y] = crop_point_on_screen(&rt, crop.min);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -3372,7 +3372,7 @@ fn double_tapping_a_crop_handle_does_nothing() {
     rt.pointer_up(x, y);
     settle(&mut rt, "double-tap", idle);
     assert_eq!(crop_rect_of(&rt, id), crop, "the crop was not reset");
-    assert_eq!(rt.state.history.len(history::Dir::Undo), undo, "no edit");
+    assert_eq!(rt.state.doc.history().len(history::Dir::Undo), undo, "no edit");
 }
 
 #[test]
@@ -3414,7 +3414,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     let full = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
     let (id, origin, img) = open_crop(&mut rt, full);
     let before = crop_rect_of(&rt, id);
-    let undo = rt.state.history.len(history::Dir::Undo);
+    let undo = rt.state.doc.history().len(history::Dir::Undo);
     let (x, y) = crop_centre_on_screen(origin, img, full);
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -3424,7 +3424,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     settle(&mut rt, "drag", idle);
     assert_eq!(crop_rect_of(&rt, id), before);
     assert_eq!(
-        rt.state.history.len(history::Dir::Undo),
+        rt.state.doc.history().len(history::Dir::Undo),
         undo,
         "no no-op undo step"
     );
@@ -3440,7 +3440,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     });
     rt.frame(0.0);
     let before = crop_rect_of(&rt, id);
-    let undo = rt.state.history.len(history::Dir::Undo);
+    let undo = rt.state.doc.history().len(history::Dir::Undo);
     let (x, y) = rt.find("preview").expect("preview");
     rt.frame(1.0);
     rt.pointer_down(x, y);
@@ -3450,7 +3450,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     settle(&mut rt, "drag", idle);
     assert_eq!(crop_rect_of(&rt, id), before);
     assert_eq!(
-        rt.state.history.len(history::Dir::Undo),
+        rt.state.doc.history().len(history::Dir::Undo),
         undo,
         "no no-op undo step"
     );
@@ -3516,14 +3516,14 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
             id,
             &path("geometry", "constrain"),
             ParamValue::Bool(true),
-            Quality::Final,
+            Progress::Completed,
         );
         set_param_value(
             s,
             id,
             &path("geometry", "rotate"),
             ParamValue::Float(10.0),
-            Quality::Final,
+            Progress::Completed,
         );
     });
     settle(&mut rt, "tilt", idle);
@@ -3534,12 +3534,12 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     let smaller = Rect::new(Pt::new(0.2, 0.05), Pt::new(0.2 + 0.5 * h, 0.05 + 0.5 * h));
     rt.update(|s, _| {
         s.clear_zoom();
-        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Quality::Final);
+        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Progress::Completed);
     });
     assert_ne!(geometry_scale(&rt, id), scale, "the box is written at 100 %");
     assert!(rt.state.rendered.is_pending(), "the fit render is in flight");
     rt.update(|s, _| {
-        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Quality::Final);
+        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Progress::Completed);
     });
     rt.update(|s, _| {
         s.zoom.zoom = 3.0;
@@ -3551,7 +3551,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     rt.update(|s, _| s.reset_zoom());
     settle(&mut rt, "zoomed out", idle);
     let s = &rt.state;
-    assert_eq!(s.fit_preview_rev, s.edit_rev, "the fit layer is current");
+    assert_eq!(s.fit_preview_rev, s.doc.version(), "the fit layer is current");
     assert_eq!(s.base_crop_view, Some(CropView::Crop(id)));
     assert!(
         s.base_rec == s.preview_record(),
@@ -3565,9 +3565,9 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, origin, img) = open_crop(&mut rt, crop);
     let stored = |rt: &Runtime<State>| {
-        rt.state.rec.as_ref().unwrap().find(id).unwrap().params.at(param_path!("crop.rect")).cloned()
+        rt.state.doc.rec().unwrap().find(id).unwrap().params.at(param_path!("crop.rect")).cloned()
     };
-    let (rev, before) = (rt.state.edit_rev, stored(&rt));
+    let (rev, before) = (rt.state.doc.version(), stored(&rt));
     let done_before = crate::editor::history(&rt.state).done.len();
     let (x, y) = crop_centre_on_screen(origin, img, crop);
     rt.frame(1.0);
@@ -3579,13 +3579,13 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     let moving = crop_rect_of(&rt, id);
     assert!((moving.min.x - crop.min.x).abs() > 0.01, "the box moved: {moving:?}");
     assert!(rt.state.crop_draft.is_some(), "the gesture holds a draft box");
-    assert_eq!(rt.state.edit_rev, rev, "nothing is edited while the finger is down");
+    assert_eq!(rt.state.doc.version(), rev, "nothing is edited while the finger is down");
     assert_eq!(stored(&rt), before, "the record keeps its crop while dragging");
     assert!(!rt.state.rendered.is_pending(), "nothing renders while dragging");
     rt.pointer_up(x + 40.0, y);
     settle(&mut rt, "released", idle);
     assert!(rt.state.crop_draft.is_none());
-    assert!(rt.state.edit_rev > rev, "the release edits");
+    assert!(rt.state.doc.version() > rev, "the release edits");
     assert_eq!(
         crate::editor::history(&rt.state).done.len(),
         done_before + 1,
@@ -3616,7 +3616,7 @@ fn a_second_finger_that_never_pinches_still_commits_the_drag() {
     rt.frame(1.0);
     settle(&mut rt, "committed", |s| idle(s) && s.crop_draft.is_none());
     assert_eq!(done(&rt), before + 1, "one edit");
-    let stored = rt.state.rec.as_ref().unwrap().find(id).unwrap().params.at(param_path!("crop.rect")).cloned();
+    let stored = rt.state.doc.rec().unwrap().find(id).unwrap().params.at(param_path!("crop.rect")).cloned();
     assert_eq!(stored, Some(ParamValue::Rect(moved)), "the drag's box was kept");
 }
 
@@ -3629,9 +3629,9 @@ fn a_constrained_corner_drag_refits_scale_only_on_release() {
     let (id, _, _) = open_crop(&mut rt, crop);
     let path = |a: &str, b: &str| ParamPath::key(a).field(b);
     rt.update(|s, _| {
-        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(crop), Quality::Final);
-        set_param_value(s, id, &path("geometry", "constrain"), ParamValue::Bool(true), Quality::Final);
-        set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Quality::Final);
+        set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(crop), Progress::Completed);
+        set_param_value(s, id, &path("geometry", "constrain"), ParamValue::Bool(true), Progress::Completed);
+        set_param_value(s, id, &path("geometry", "rotate"), ParamValue::Float(10.0), Progress::Completed);
     });
     settle(&mut rt, "constrained", idle);
     rt.frame(0.0);
@@ -3670,6 +3670,6 @@ fn a_crop_view_with_a_lost_base_render_heals() {
     assert!(rt.state.applied_fit_log.len() > landed, "poll re-rendered the fit");
     assert_eq!(
         rt.state.fit_heal_rev,
-        Some((rt.state.edit_rev, Some(CropView::Crop(id))))
+        Some((rt.state.doc.version(), Some(CropView::Crop(id))))
     );
 }

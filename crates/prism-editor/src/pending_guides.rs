@@ -1,10 +1,11 @@
+use crate::document::{Progress};
 use std::rc::Rc;
 
 use prism_core::edit::{Instance, InstanceId};
 use rune::*;
 
 use crate::settings::UnappliedGuides;
-use crate::{Guide, Quality, State, icon, instance_guides, modal_layers, tok, type_, value_entry};
+use crate::{Guide, State, icon, instance_guides, modal_layers, tok, type_, value_entry};
 
 pub(crate) struct Pending {
     pub(crate) instance: InstanceId,
@@ -38,7 +39,7 @@ pub(crate) fn stage(s: &mut State, id: InstanceId, guides: Vec<Guide>) {
 pub(crate) fn apply(s: &mut State, id: InstanceId, guides: &[Guide]) {
     s.guides_pending = None;
     if s.find_instance(id).is_some_and(|i| instance_guides(s, i) != guides) {
-        crate::write_guides(s, id, guides, Quality::Final);
+        crate::write_guides(s, id, guides, Progress::Completed);
     }
 }
 

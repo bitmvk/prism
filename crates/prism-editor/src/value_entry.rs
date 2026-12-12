@@ -1,4 +1,5 @@
-use crate::{Field, Look, Quality, State, current_value, set_at, set_param};
+use crate::document::{Progress};
+use crate::{Field, Look, State, current_value, set_at, set_param};
 use prism_core::ParamError;
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamUnit;
@@ -111,7 +112,7 @@ fn cancel_inline(s: &mut State) {
     if let (Some(f), Some(Inline { was, .. })) = (s.value_entry.clone(), s.value_entry_inline)
         && crate::current_scalar(s, f.id, &f.path) != Some(was)
     {
-        set_param(s, f.id, &f.path, was, Quality::Final);
+        set_param(s, f.id, &f.path, was, Progress::Completed);
     }
     close(s);
 }
@@ -139,7 +140,7 @@ fn step(s: &mut State, notches: f32) {
         return;
     };
     let next = (now + notches * inline.step).clamp(f.range.0, f.range.1);
-    set_param(s, f.id, &f.path, next, Quality::Final);
+    set_param(s, f.id, &f.path, next, Progress::Completed);
     let shown = crate::current_scalar(s, f.id, &f.path).unwrap_or(next);
     let mut edit = TextEdit::new(f.units.number(shown));
     edit.anchor = 0;
@@ -234,7 +235,7 @@ pub(crate) fn apply(s: &mut State) {
                 crate::scalar_at(&value, comps)
             })
             .unwrap_or(v);
-        set_param(s, field.id, &field.path, v, Quality::Final);
+        set_param(s, field.id, &field.path, v, Progress::Completed);
         let written = crate::current_scalar(s, field.id, &field.path)
             .is_some_and(|c| (c - normalised_by_set_at).abs() <= 1e-4 * normalised_by_set_at.abs().max(1.0));
         if !written {

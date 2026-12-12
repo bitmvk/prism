@@ -1,4 +1,5 @@
-use crate::{Quality, choose_in_record, report_refusal_of};
+use crate::document::{Change};
+use crate::{choose_in_record, report_refusal_of};
 use crate::jobs::Jobs;
 use crate::settings::Targets;
 use crate::settings_ui::radio_row;
@@ -141,7 +142,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     let Some(store) = s.ai.store.clone() else {
         return;
     };
-    let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
+    let Some(inst) = s.doc.rec().and_then(|r| r.find(id)) else {
         return;
     };
     let model = layer_model(s, inst);
@@ -745,7 +746,7 @@ fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<
         quality.map(|q| (param_path!("quality"), ParamValue::Enum(q.key().into()))),
     ];
     let mut chosen = Ok(());
-    s.edit(Quality::Final, |rec| {
+    s.apply(Change::COMPLETED, |rec| {
         chosen = (choices.into_iter().flatten())
             .try_for_each(|(path, v)| choose_in_record(&eng, rec, id, path, v));
     });

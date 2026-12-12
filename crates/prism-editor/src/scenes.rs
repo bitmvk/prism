@@ -24,13 +24,12 @@ pub fn scene_photo(s: &mut State) {
     )
     .expect("open");
     s.source = Some(o.source);
-    s.rec = Some(o.rec);
+    s.doc.open(o.rec);
     s.name = o.name;
     s.lib.screen = library_ui::Screen::Editor;
     let set = |s: &mut State, path: &ParamPath, v: ParamValue| {
-        if let (Some(rec), Some(id)) = (&mut s.rec, s.selected) {
-            rec.edit(eng.registry(), |rec| crate::choose_in_record(&eng, rec, id, path, v)).expect("scene value");
-            s.edit_rev += 1;
+        if let Some(id) = s.selected {
+            s.doc.apply(&eng, Change::OUTSIDE_UNDO, |rec| crate::choose_in_record(&eng, rec, id, path, v)).expect("an open photo").expect("scene value");
         }
     };
     if std::env::var("PRISM_SNAP_TONE").is_ok() {
@@ -135,7 +134,7 @@ pub fn scene_photo(s: &mut State) {
                         enabled: false,
                     },
                 ];
-                write_guides(s, id, &guides, Quality::Final);
+                write_guides(s, id, &guides, Progress::Completed);
                 open_guided(s, id);
                 select_guide(s, id, Some(0));
             }
@@ -176,13 +175,13 @@ pub fn scene_photo(s: &mut State) {
         generation,
         Quality::Final,
         s.shown_crop_view,
-        s.edit_rev,
+        s.doc.version(),
     )
     .expect("render");
     s.set_preview(p.image);
     s.frame_px = p.frame_px;
     s.base_frame_px = p.frame_px;
-    s.fit_preview_rev = s.edit_rev;
+    s.fit_preview_rev = s.doc.version();
     s.base_crop_view = s.shown_crop_view;
     s.base_rec = p.rec;
     s.has_preview = true;
@@ -190,15 +189,14 @@ pub fn scene_photo(s: &mut State) {
         masks::scene_overlay(s);
     }
     if let PanelView::Tool(id) = panel_view(s)
-        && let Some(rec) = &s.rec
+        && let Some(rec) = s.doc.rec_with_pending(eng.registry())
         && let Some(inst) = s.find_instance(id).cloned()
         && let Some(def) = eng.registry().tool(&inst.tool)
         && tool_has_curves(def)
     {
-        let pending = s.pending_place(id);
-        let is_pending = pending.is_some();
-        let sig = tool_prefix_sig(rec, &inst, pending);
-        if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, pending, false, prism_core::render::NEVER_STALE) {
+        let is_pending = s.doc.is_pending(id);
+        let sig = tool_prefix_sig(rec, &inst);
+        if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, false, prism_core::render::NEVER_STALE) {
             s.curve_histograms.insert(
                 (id, is_pending),
                 CachedCurveHist {
@@ -221,7 +219,7 @@ pub fn scene_photo(s: &mut State) {
         }
         s.show_stack = true;
         if std::env::var("PRISM_SNAP_STACK_DRAG").is_ok()
-            && let Some(rec) = &s.rec
+            && let Some(rec) = s.doc.rec()
             && let Some(top_id) = rec.stack().last().map(StackEntry::id)
         {
             s.stack_drag = Some(StackDrag {
@@ -249,12 +247,12 @@ pub fn scene_photo(s: &mut State) {
         let develop = prism_core::RenderScale::new(pyramid.proxy_scale_for(level));
         let visible_uv = s.zoom.visible_uv(aspect);
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
-        let rec = Arc::new(s.preview_record().unwrap());
+        let rec = s.preview_record().unwrap();
         let protected = s.visible_tile_slots(tiles::TileNamespace::Edited);
         let job = tiles::TileBatchJob {
             eng: eng.clone(),
             ns: tiles::TileNamespace::Edited,
-            edit_rev: s.edit_rev,
+            edit_rev: s.doc.version(),
             generation,
             crop_view: s.shown_crop_view,
             frame_px: s.frame_px,
@@ -285,14 +283,14 @@ pub fn scene_photo(s: &mut State) {
                 };
                 s.tile_cache.insert(
                     slot,
-                    s.edit_rev,
+                    s.doc.version(),
                     tp.image,
                     tp.uv,
                     tp.px_rect,
                     &protected,
                     s.base_crop_view,
                     s.base_frame_px,
-                    s.edit_rev,
+                    s.doc.version(),
                 );
             }
         }

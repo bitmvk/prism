@@ -4,7 +4,7 @@ use super::*;
 fn tapping_icons_adds_selects_and_edits() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
-    assert!(rt.state.pending.is_some(), "exposure opens pending");
+    assert!(rt.state.doc.pending().is_some(), "exposure opens pending");
     assert!(
         instances(&rt.state).is_empty(),
         "opening a tool without editing leaves the stack empty"
@@ -13,7 +13,7 @@ fn tapping_icons_adds_selects_and_edits() {
     assert!(instances(&rt.state).is_empty());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.pending.as_ref().expect("pending again").id();
+    let id = rt.state.doc.pending().expect("pending again").id();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     rt.update(|s, _| {
         set_param(
@@ -21,13 +21,13 @@ fn tapping_icons_adds_selects_and_edits() {
             id,
             param_path!("tone.exposure"),
             1.5,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     settle(&mut rt, "render after edit", idle);
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
-    assert!(rt.state.pending.is_none());
+    assert!(rt.state.doc.pending().is_none());
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(instances(&rt.state).len(), 1);
     assert_eq!(rt.state.selected, None, "the active icon deselects");
@@ -49,8 +49,8 @@ fn tapping_icons_adds_selects_and_edits() {
     );
     assert_eq!(
         rt.state
-            .rec
-            .as_ref()
+            .doc
+            .rec()
             .unwrap()
             .find(id)
             .unwrap()
@@ -100,7 +100,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
 }
 
 fn tool_ids(s: &State, tool: &str) -> Vec<InstanceId> {
-    tool_instances(s.rec.as_ref().unwrap().stack(), &ToolId::new(tool))
+    tool_instances(s.doc.rec().unwrap().stack(), &ToolId::new(tool))
         .into_iter()
         .map(|(_, i)| i.id())
         .collect()
@@ -115,7 +115,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);
     let id1 = rt.state.selected.expect("tone 1 selected");
-    rt.update(|s, _| set_param(s, id1, &exp_path, 1.0, Quality::Final));
+    rt.update(|s, _| set_param(s, id1, &exp_path, 1.0, Progress::Completed));
     settle(&mut rt, "tone 1 edited", idle);
     rt.frame(0.0);
     assert!(rt.find("instance-dropdown-builtin.tone").is_some());
@@ -123,7 +123,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     tap(&mut rt, &format!("add-instance-{}", id1.number()));
     settle(&mut rt, "tone 2 added", idle);
     assert!(
-        rt.state.pending.is_none(),
+        rt.state.doc.pending().is_none(),
         "'+' does not leave a pending instance"
     );
     let ids = tool_ids(&rt.state, "builtin.tone");
@@ -159,14 +159,14 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
     rt.frame(0.5);
     assert!(
-        rt.state.pending.is_some(),
+        rt.state.doc.pending().is_some(),
         "tool bar opens a pending instance"
     );
     assert!(tool_ids(&rt.state, "builtin.vignette").is_empty());
-    let pending = rt.state.pending.as_ref().unwrap().id();
+    let pending = rt.state.doc.pending().unwrap().id();
     tap(&mut rt, &format!("add-instance-{}", pending.number()));
     settle(&mut rt, "vignette added", idle);
-    assert!(rt.state.pending.is_none());
+    assert!(rt.state.doc.pending().is_none());
     assert_eq!(tool_ids(&rt.state, "builtin.vignette").len(), 1);
 
     tap(&mut rt, "tool-builtin.tone");
@@ -221,7 +221,7 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     tap(&mut rt, &format!("instance-delete-{}", a.number()));
     settle(&mut rt, "a deleted", idle);
     assert!(tool_ids(&rt.state, "builtin.tone").is_empty());
-    let pending = rt.state.pending.as_ref().expect("a fresh pending Tone");
+    let pending = rt.state.doc.pending().expect("a fresh pending Tone");
     assert_eq!(pending.tool, tone);
     assert!(!rt.state.instance_menu);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(pending.id()));

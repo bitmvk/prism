@@ -31,7 +31,7 @@ pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
 }
 
 pub(crate) fn missing(s: &State) -> usize {
-    match (&s.engine, &s.rec) {
+    match (&s.engine, s.doc.rec()) {
         (Some(eng), Some(rec)) => eng.skipped(rec).len(),
         _ => 0,
     }

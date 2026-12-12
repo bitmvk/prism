@@ -1,7 +1,7 @@
 #[macro_use]
 extern crate prism_core;
 use prism_core::edit::{
-    EditRecord, InstanceId, MaskStack, Node, RawBlock, Role, Slot, SourceId, SourceRef,
+    EditRecord, InstanceId, MaskStack, Node, RawBlock, Role, SourceId, SourceRef,
     StackEntry, index_of_entry, walk_entries, Place, RecordEdit,
 };
 use prism_core::Issue;
@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tool_row::{tool_bar, tool_label};
+use document::{Change, Document, Progress};
 
 fn setup(s: &mut State, waker: Waker) {
     s.waker = Some(waker.clone());
@@ -109,7 +110,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = chrome.then(|| {
         if mask_mode {
             masks::header(s)
-        } else if s.rec.is_none() && s.open_in_flight {
+        } else if s.doc.rec().is_none() && s.open_in_flight {
             library_ui::chrome_in(header(s), -12.0)
         } else {
             header(s)
@@ -126,7 +127,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .frame_motion(Anim::INSTANT)
             .children(header),
     );
-    let row = match (&s.engine, &s.rec) {
+    let row = match (&s.engine, s.doc.rec()) {
         _ if !chrome => None,
         (Some(eng), Some(rec)) if mask_mode => {
             let tools = tool_row_shown(s).then(|| tool_bar(s, eng, rec, 0.0));
@@ -273,6 +274,7 @@ mod crop_frame;
 mod exif;
 mod jpeg;
 mod eyedropper;
+mod document;
 mod history;
 mod hook_failures;
 mod jobs;

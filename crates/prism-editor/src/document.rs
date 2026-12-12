@@ -1,0 +1,243 @@
+use crate::history::{Dir, History};
+use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
+use prism_core::{Engine, Instance, Registry};
+use std::cell::OnceCell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Progress {
+    GestureStep,
+    GestureStepDrawnByAnOverlay,
+    Completed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Undo {
+    Recorded,
+    NotRecorded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Change {
+    pub(crate) progress: Progress,
+    pub(crate) undo: Undo,
+}
+
+impl Change {
+    pub(crate) const COMPLETED: Self = Self::recorded(Progress::Completed);
+    pub(crate) const GESTURE_STEP: Self = Self::recorded(Progress::GestureStep);
+    pub(crate) const OUTSIDE_UNDO: Self = Self {
+        progress: Progress::Completed,
+        undo: Undo::NotRecorded,
+    };
+
+    pub(crate) const fn recorded(progress: Progress) -> Self {
+        Self {
+            progress,
+            undo: Undo::Recorded,
+        }
+    }
+}
+
+fn next_version() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingTool {
+    instance: Instance,
+    place: Place,
+}
+
+impl PendingTool {
+    pub(crate) fn instance(&self) -> &Instance {
+        &self.instance
+    }
+
+    pub(crate) fn place(&self) -> Place {
+        self.place
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Document {
+    rec: Option<Arc<EditRecord>>,
+    pending: Option<PendingTool>,
+    history: History,
+    version: u64,
+    gesture_running: bool,
+    with_pending: OnceCell<EditRecord>,
+}
+
+impl Document {
+    pub(crate) fn open(&mut self, rec: EditRecord) {
+        *self = Self {
+            rec: Some(Arc::new(rec)),
+            version: next_version(),
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn close(&mut self) {
+        *self = Self {
+            version: next_version(),
+            ..Self::default()
+        };
+    }
+
+    pub(crate) fn rec(&self) -> Option<&EditRecord> {
+        self.rec.as_deref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_behind_the_apps_back(&mut self) -> &mut EditRecord {
+        self.with_pending = OnceCell::new();
+        Arc::make_mut(self.rec.as_mut().expect("an open photo"))
+    }
+
+    pub(crate) fn snapshot(&self) -> Option<Arc<EditRecord>> {
+        self.rec.clone()
+    }
+
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub(crate) fn redraw(&mut self) {
+        self.version = next_version();
+    }
+
+    pub(crate) fn gesture_running(&self) -> bool {
+        self.gesture_running
+    }
+
+    pub(crate) fn history(&self) -> &History {
+        &self.history
+    }
+
+    pub(crate) fn history_mut(&mut self) -> &mut History {
+        &mut self.history
+    }
+
+    pub(crate) fn apply<T>(
+        &mut self,
+        eng: &Engine,
+        change: Change,
+        f: impl FnOnce(&mut RecordEdit<'_>) -> T,
+    ) -> Option<T> {
+        let rec = self.rec.as_mut()?;
+        if change.undo == Undo::Recorded {
+            self.history.before_edit(rec);
+        }
+        let before = (change.progress == Progress::Completed).then(|| rec.clone());
+        let out = Arc::make_mut(rec).edit(eng.registry(), f);
+        self.with_pending = OnceCell::new();
+        self.gesture_running = change.progress != Progress::Completed;
+        if change.progress == Progress::Completed && change.undo == Undo::Recorded {
+            self.history.end_gesture(rec, Some(eng));
+        }
+        let changed = match (&before, change.progress) {
+            (_, Progress::GestureStepDrawnByAnOverlay) => false,
+            (Some(before), _) => **before != **rec,
+            (None, _) => true,
+        };
+        if changed {
+            self.version = next_version();
+        }
+        Some(out)
+    }
+
+    pub(crate) fn end_gesture(&mut self, eng: Option<&Engine>) {
+        self.gesture_running = false;
+        if let Some(rec) = &self.rec {
+            self.history.end_gesture(rec, eng);
+        }
+    }
+
+    pub(crate) fn take_history_step(&mut self, dir: Dir, registry: &Registry) -> bool {
+        let Some(now) = &self.rec else { return false };
+        let Some(before) = self.history.take(dir, now) else {
+            return false;
+        };
+        self.restore(&before, registry);
+        true
+    }
+
+    pub(crate) fn abandon_gesture(&mut self, registry: &Registry) -> bool {
+        let Some(before) = self.history.abandon_gesture() else {
+            return false;
+        };
+        self.restore(&before, registry);
+        true
+    }
+
+    fn restore(&mut self, to: &EditRecord, registry: &Registry) {
+        let Some(rec) = &mut self.rec else { return };
+        Arc::make_mut(rec).edit(registry, |rec| {
+            rec.set_raw(to.raw().cloned());
+            rec.set_stack(to.stack().to_vec());
+            rec.merge_blobs(to.blobs());
+        });
+        self.with_pending = OnceCell::new();
+        self.gesture_running = false;
+        self.version = next_version();
+    }
+
+    pub(crate) fn pending(&self) -> Option<&Instance> {
+        self.pending.as_ref().map(PendingTool::instance)
+    }
+
+    pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
+        self.pending.as_ref().filter(|p| p.instance.id() == id).map(PendingTool::place)
+    }
+
+    pub(crate) fn is_pending(&self, id: InstanceId) -> bool {
+        self.pending_place(id).is_some()
+    }
+
+    pub(crate) fn mint_pending(&mut self, def: &prism_core::tool::ToolDef, place: Place) -> Option<&Instance> {
+        let instance = Arc::make_mut(self.rec.as_mut()?).instance(def);
+        self.with_pending = OnceCell::new();
+        self.pending = Some(PendingTool { instance, place });
+        self.pending()
+    }
+
+    pub(crate) fn drop_pending(&mut self) -> Option<Instance> {
+        self.with_pending = OnceCell::new();
+        self.pending.take().map(|p| p.instance)
+    }
+
+    pub(crate) fn commit_pending<T>(
+        &mut self,
+        eng: &Engine,
+        change: Change,
+        set: impl FnOnce(&mut Instance) -> Result<(), T>,
+    ) -> Option<Result<(), T>> {
+        let mut pending = self.pending.take()?;
+        if let Err(refused) = set(&mut pending.instance) {
+            self.pending = Some(pending);
+            return Some(Err(refused));
+        }
+        let PendingTool { instance, place } = pending;
+        self.apply(eng, change, |rec| {
+            assert!(rec.push(place, StackEntry::Tool(instance)), "a pending tool's place is in the record")
+        })?;
+        Some(Ok(()))
+    }
+
+    pub(crate) fn rec_with_pending(&self, registry: &Registry) -> Option<&EditRecord> {
+        let rec = self.rec.as_deref()?;
+        let Some(PendingTool { instance, place }) = &self.pending else {
+            return Some(rec);
+        };
+        Some(self.with_pending.get_or_init(|| {
+            let mut with = rec.clone();
+            with.edit(registry, |with| {
+                assert!(with.push(*place, StackEntry::Tool(instance.clone())), "a pending tool's place is in the record")
+            });
+            with
+        }))
+    }
+}

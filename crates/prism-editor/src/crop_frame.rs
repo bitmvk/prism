@@ -1,3 +1,4 @@
+use crate::document::{Progress};
 use crate::{
     CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt,
     Quality, Rect, State, Tx, ZOOM_ANIM_SECS, ZoomAnim, crop_view, set_param_value,
@@ -15,10 +16,10 @@ impl State {
     }
 
     pub(crate) fn crop_view_params(&self, id: InstanceId) -> Option<Params> {
-        let (eng, rec) = (self.engine.as_ref()?, self.rec.as_ref()?);
+        let (eng, _) = (self.engine.as_ref()?, self.doc.rec()?);
         let inst = self.find_instance(id)?;
         let def = self.cropping_tool(id)?;
-        let ctx = self.tool_ctx_cached(eng, rec, inst, self.pending_place(id))?;
+        let ctx = self.tool_ctx_cached(eng, inst)?;
         self.hook_value(def, def.cropping(&inst.params, &ctx))
     }
 
@@ -79,7 +80,7 @@ pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
     if unchanged {
         return false;
     }
-    set_param_value(s, id, &path, rect, Quality::Final);
+    set_param_value(s, id, &path, rect, Progress::Completed);
     true
 }
 
@@ -92,7 +93,7 @@ const MIN_CROP_SIDE_OF_FRAME_SHORT_SIDE: f32 = 0.02;
 
 pub(crate) fn leave(s: &mut State, id: InstanceId) {
     commit_crop_draft(s);
-    let (Some(eng), Some(rec)) = (s.engine.as_ref(), s.rec.as_ref()) else {
+    let (Some(eng), Some(_)) = (s.engine.as_ref(), s.doc.rec()) else {
         return;
     };
     let Some(inst) = s.find_instance(id) else {
@@ -101,7 +102,7 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     let Some(def) = s.cropping_tool(id) else {
         return;
     };
-    let Some(ctx) = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id)) else {
+    let Some(ctx) = s.tool_ctx_cached(eng, inst) else {
         return;
     };
     let Some(writes) = s.hook_value(def, def.cropped(&inst.params, &ctx)) else {
@@ -110,11 +111,11 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     if writes.is_empty() {
         return;
     }
-    if !s.history.in_gesture() {
-        s.history.join_last();
+    if !s.doc.history().in_gesture() {
+        s.doc.history_mut().join_last();
     }
     for (path, value) in writes.iter() {
-        set_param_value(s, id, path, value.clone(), Quality::Final);
+        set_param_value(s, id, path, value.clone(), Progress::Completed);
     }
 }
 
@@ -139,10 +140,10 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
 }
 
 fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
-    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let (eng, _) = (s.engine.as_ref()?, s.doc.rec()?);
     let inst = s.find_instance(id)?;
     let def = s.cropping_tool(id)?;
-    let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+    let ctx = s.tool_ctx_cached(eng, inst)?;
     let drawn = s.drawn_instance(id)?;
     let uncropped = s.hook_value(def, def.uncropped(&drawn.params))?;
     let frame = s.hook_value(def, def.callbacks.bounds(&uncropped, &ctx, ctx.frame))?;

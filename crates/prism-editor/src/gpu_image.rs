@@ -722,12 +722,12 @@ impl State {
     fn view_geometry(&self) -> std::cell::RefMut<'_, ViewGeometry> {
         let key = (
             self.open_gen.load(Ordering::SeqCst),
-            self.edit_rev,
+            self.doc.version(),
             crate::stage::crop_view(self),
         );
         let mut g = self.view_geometry.borrow_mut();
         if g.key != Some(key) {
-            let rec = self.preview_record().map(Arc::new);
+            let rec = self.preview_record();
             let aspect = self.engine.as_ref().zip(rec.as_ref()).and_then(|(eng, rec)| {
                 let map = eng.output_map(rec, rec).ok().flatten()?;
                 Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0)

@@ -99,7 +99,7 @@ impl Tab {
 pub(super) fn bar(s: &State) -> El {
     let accent = tok::accent(0, true);
     let now = Tab::of(s);
-    let editing = s.rec.is_some() && s.engine.is_some();
+    let editing = s.doc.rec().is_some() && s.engine.is_some();
     Tab::ALL.into_iter().fold(
         row()
             .key("desk-tabs")

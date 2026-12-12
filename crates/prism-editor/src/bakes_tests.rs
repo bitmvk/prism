@@ -1,3 +1,4 @@
+use crate::{Change, Progress};
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
@@ -97,7 +98,7 @@ fn with_tools(defs: Vec<ToolDef>) -> Rt {
     let was = rt.state.open_gen.load(Ordering::SeqCst);
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "the photo", |s| {
-        s.open_gen.load(Ordering::SeqCst) != was && s.rec.is_some() && idle(s)
+        s.open_gen.load(Ordering::SeqCst) != was && s.doc.rec().is_some() && idle(s)
     });
     settled(&mut rt);
     rt
@@ -107,7 +108,7 @@ fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     let eng = rt.state.engine.clone().unwrap();
     let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
     let mut id = None;
-    rt.state.edit(Quality::Final, |rec| {
+    rt.state.apply(Change::COMPLETED, |rec| {
         let inst = rec.instance(&def);
         id = Some(inst.id());
         rec.push(prism_core::Place::Stack, StackEntry::Tool(inst));
@@ -115,8 +116,8 @@ fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     id.unwrap()
 }
 
-fn set_amount(rt: &mut Rt, id: InstanceId, a: f32, q: Quality) {
-    rt.state.edit(q, |rec| rec.find_mut(id).unwrap().params.set("amount", a));
+fn set_amount(rt: &mut Rt, id: InstanceId, a: f32, progress: Progress) {
+    rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params.set("amount", a));
 }
 
 fn amount(rt: &Rt, id: InstanceId) -> f32 {
@@ -124,7 +125,7 @@ fn amount(rt: &Rt, id: InstanceId) -> f32 {
 }
 
 fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
-    let rec = rt.state.rec.as_ref()?;
+    let rec = rt.state.doc.rec()?;
     match rec.find(id)?.params.at(&prism_core::ParamPath::key(key))? {
         ParamValue::Blob(Some(r)) => rec.blobs().get(r).cloned(),
         _ => None,
@@ -151,7 +152,7 @@ fn frames(rt: &mut Rt, secs: f64) {
 }
 
 fn steps(rt: &Rt) -> usize {
-    rt.state.history.len(Dir::Undo)
+    rt.state.doc.history().len(Dir::Undo)
 }
 
 fn element(rt: &Rt, key: &str) -> Option<rune::ElementInfo> {
@@ -183,7 +184,7 @@ fn an_auto_tool_bakes_when_added_and_after_a_change_without_undo_steps_of_its_ow
     assert_eq!(fx.finished_amounts(), [0.0]);
     assert_eq!(steps(&rt), before + 1, "the bake joined no step");
 
-    set_amount(&mut rt, id, 0.5, Quality::Final);
+    set_amount(&mut rt, id, 0.5, Progress::Completed);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.5), "baked again for the new params");
     assert_eq!(fx.finished_amounts(), [0.0, 0.5]);
@@ -205,7 +206,7 @@ fn slider_drags_bake_after_a_pause_or_on_release() {
 
     rt.state.drag_moved.insert("test-drag".into());
     for a in [0.1, 0.2, 0.3] {
-        set_amount(&mut rt, id, a, Quality::Interactive);
+        set_amount(&mut rt, id, a, Progress::GestureStep);
         frames(&mut rt, AUTO_BAKE_HOLD_STILL_SECS / 4.0);
         assert!(rt.state.bakes.running.is_empty(), "no bake while it moves");
     }
@@ -218,11 +219,11 @@ fn slider_drags_bake_after_a_pause_or_on_release() {
     assert_eq!(baked(&rt, id), Some(0.3));
     assert_eq!(fx.finished_amounts(), [0.0, 0.3], "only the value it rested on");
 
-    set_amount(&mut rt, id, 0.4, Quality::Interactive);
+    set_amount(&mut rt, id, 0.4, Progress::GestureStep);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.bakes.running.is_empty());
     rt.state.drag_moved.clear();
-    set_amount(&mut rt, id, 0.4, Quality::Final);
+    set_amount(&mut rt, id, 0.4, Progress::Completed);
     fx.hold.store(true, Ordering::SeqCst);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.bakes.running.contains_key(&id), "the release bakes at once");
@@ -241,7 +242,7 @@ fn a_newer_change_supersedes_a_running_bake() {
     let first = rt.state.bakes.running[&id].seq;
     let token = rt.state.bakes.running[&id].token.clone();
 
-    set_amount(&mut rt, id, 0.5, Quality::Final);
+    set_amount(&mut rt, id, 0.5, Progress::Completed);
     rt.frame(1.0 / 60.0);
     assert!(token.load(Ordering::SeqCst), "the running bake is cancelled");
     assert!(rt.state.bakes.running[&id].seq > first, "a new one replaces it");
@@ -258,7 +259,7 @@ fn a_failed_bake_keeps_the_last_good_one_says_why_and_is_not_retried() {
     let mut rt = with_tools(vec![def]);
     let id = add(&mut rt, AUTO);
     bakes_land(&mut rt);
-    set_amount(&mut rt, id, 0.95, Quality::Final);
+    set_amount(&mut rt, id, 0.95, Progress::Completed);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0), "the last good bake stays");
     assert!(rt.state.bakes.failed(id).unwrap().contains("too much"));
@@ -273,7 +274,7 @@ fn a_failed_bake_keeps_the_last_good_one_says_why_and_is_not_retried() {
     tap(&mut rt, &format!("bake-{}", id.number()));
     bakes_land(&mut rt);
     assert_eq!(fx.finished_amounts().len(), 3);
-    set_amount(&mut rt, id, 0.25, Quality::Final);
+    set_amount(&mut rt, id, 0.25, Progress::Completed);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.25));
     assert!(rt.state.bakes.failed(id).is_none());
@@ -286,7 +287,7 @@ fn a_bake_the_record_refuses_to_store_is_a_failure_that_says_why() {
     let mut rt = with_tools(vec![def]);
     let id = add(&mut rt, AUTO);
     bakes_land(&mut rt);
-    set_amount(&mut rt, id, AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS, Quality::Final);
+    set_amount(&mut rt, id, AMOUNT_THAT_BAKES_A_KEY_THE_TOOL_LACKS, Progress::Completed);
     bakes_land(&mut rt);
     assert_eq!(baked(&rt, id), Some(0.0), "the last good bake stays");
     let why = rt.state.bakes.failed(id).expect("the refused bake is a failure");
@@ -318,7 +319,7 @@ fn a_manual_tool_bakes_on_its_button() {
     assert_eq!(steps(&rt), before + 1, "the bake is its own step");
     assert!(!shows(&rt, &note), "baked for these params");
 
-    set_amount(&mut rt, id, 0.5, Quality::Final);
+    set_amount(&mut rt, id, 0.5, Progress::Completed);
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     settled(&mut rt);
     assert_eq!(fx.finished_amounts(), [0.0], "a change doesn't bake");
@@ -348,7 +349,7 @@ fn a_manual_tool_bakes_on_its_button() {
 #[test]
 fn only_params_the_bake_read_make_it_stale() {
     let set = |rt: &mut Rt, id: InstanceId, key: &str, v: f32| {
-        rt.state.edit(Quality::Final, |rec| rec.find_mut(id).unwrap().params.set(key, v));
+        rt.state.apply(Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params.set(key, v));
     };
     let (auto, fx) = rust_tool(AUTO, None);
     let (manual, _) = rust_tool(MANUAL, Some(BakeMode::Manual));
@@ -473,7 +474,7 @@ fn the_luau_example_bakes_as_an_auto_tool_and_not_again_for_params_it_does_not_r
     assert!(subject.width > 0 && subject.channels == 1, "a mask");
 
     set_models(&rt, Arc::new(NoModels));
-    set_amount(&mut rt, id, 50.0, Quality::Final);
+    set_amount(&mut rt, id, 50.0, Progress::Completed);
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     bakes_land(&mut rt);
     assert!(rt.state.bakes.failed(id).is_none(), "no bake ran");
@@ -514,16 +515,16 @@ fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
     let eng = rt.state.engine.clone().unwrap();
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     for v in [0.25, 0.75] {
-        rt.state.edit(Quality::Final, |rec| {
+        rt.state.apply(Change::COMPLETED, |rec| {
             rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask(v))])).unwrap();
         });
         settled(&mut rt);
     }
-    assert_eq!(rt.state.rec.as_ref().unwrap().blobs().len(), 1, "the replaced bake is dropped");
+    assert_eq!(rt.state.doc.rec().unwrap().blobs().len(), 1, "the replaced bake is dropped");
     tap(&mut rt, "undo");
     settled(&mut rt);
     assert_eq!(blob(&rt, id, "subject").as_ref(), Some(&mask(0.25)));
-    assert_eq!(rt.state.rec.as_ref().unwrap().blobs().len(), 1);
+    assert_eq!(rt.state.doc.rec().unwrap().blobs().len(), 1);
 }
 
 #[test]
@@ -538,13 +539,13 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
     };
     let eng = rt.state.engine.clone().unwrap();
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
-    rt.state.edit(Quality::Final, |rec| {
+    rt.state.apply(Change::COMPLETED, |rec| {
         rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask.clone())])).unwrap();
     });
     settled(&mut rt);
-    rt.state.edit(Quality::Final, |rec| rec.retain(|e| e.id() != id));
+    rt.state.apply(Change::COMPLETED, |rec| rec.retain(|e| e.id() != id));
     settled(&mut rt);
-    assert!(rt.state.rec.as_ref().unwrap().blobs().is_empty(), "no param references the bake any more");
+    assert!(rt.state.doc.rec().unwrap().blobs().is_empty(), "no param references the bake any more");
     tap(&mut rt, "undo");
     settled(&mut rt);
     assert_eq!(blob(&rt, id, "subject"), Some(mask));

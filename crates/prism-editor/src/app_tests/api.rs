@@ -12,10 +12,10 @@ fn exposure() -> ParamPath {
 fn history_steps_are_named_by_what_they_changed() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.pending.as_ref().expect("Tone opens pending").id();
-    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Quality::Final));
+    let id = rt.state.doc.pending().expect("Tone opens pending").id();
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));
     settle(&mut rt, "Tone added", idle);
-    rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Progress::Completed));
     settle(&mut rt, "exposure set", idle);
     rt.update(|s, _| toggle_entry(s, id));
     settle(&mut rt, "Tone hidden", idle);
@@ -34,14 +34,14 @@ fn history_steps_are_named_by_what_they_changed() {
     });
     settle(&mut rt, "moved", idle);
     rt.update(|s, _| {
-        s.edit(Quality::Final, |rec| {
+        s.apply(Change::COMPLETED, |rec| {
             let entry = rec.take(second).unwrap();
             let ms = rec.mask_stack("", Default::default()).with_entries(vec![entry]);
             rec.push(Place::Stack, StackEntry::Masked(ms));
-        })
+        });
     });
     settle(&mut rt, "moved into a new mask", idle);
-    let rec = rt.state.rec.as_ref().unwrap();
+    let rec = rt.state.doc.rec().unwrap();
     let title = masks::mask_title(rec, mask);
     let new_title = match rec.stack().last() {
         Some(StackEntry::Masked(m)) => masks::mask_title(rec, m.id()),
@@ -62,9 +62,9 @@ fn history_steps_are_named_by_what_they_changed() {
     );
     assert!(h.undone.is_empty());
 
-    rt.update(|s, _| set_param(s, id, &exposure(), 1.7, Quality::Interactive));
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.7, Progress::GestureStep));
     assert_eq!(api::history(&rt.state).done.len(), 7, "the drag runs");
-    rt.update(|s, _| set_param(s, id, &exposure(), 1.8, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.8, Progress::Completed));
     settle(&mut rt, "drag released", idle);
     assert_eq!(api::history(&rt.state).done.last().unwrap(), "Exposure");
 
@@ -117,8 +117,8 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.pending.as_ref().unwrap().id();
-    rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Quality::Final));
+    let id = rt.state.doc.pending().unwrap().id();
+    rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
     settle(&mut rt, "brighter", idle);
     let b = api::photo_histogram(&rt.state).unwrap();
     assert!(!Arc::ptr_eq(&a, &b), "a new preview, a new histogram");
@@ -160,7 +160,7 @@ fn shells_build_panels_and_act_through_the_editor_api() {
 
     rt.update(|s, _| api::select_tool(s, &ToolId::new("builtin.tone")));
     let tone = api::open_instance(&rt.state).unwrap();
-    rt.update(|s, _| set_param(s, tone, &exposure(), 0.5, Quality::Final));
+    rt.update(|s, _| set_param(s, tone, &exposure(), 0.5, Progress::Completed));
     settle(&mut rt, "Tone added", idle);
     assert_eq!(
         api::instance_name(&rt.state, tone).as_deref(),

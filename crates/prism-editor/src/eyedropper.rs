@@ -1,8 +1,9 @@
+use crate::document::{Progress};
 use prism_core::render::{Cancel, NEVER_STALE, Render, Working};
 use crate::gpu_image::GpuImage;
 use crate::masks::{self, Mapping, full};
 use crate::{
-    Ctl, PREVIEW_LONG_EDGE, PanelView, Quality, StageLayout, State, ToastKind, current_value,
+    Ctl, PREVIEW_LONG_EDGE, PanelView, StageLayout, State, ToastKind, current_value,
     guard, history, input_record, panel_view, set_param_value, widgets,
 };
 use prism_core::Engine;
@@ -187,22 +188,21 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
 }
 
 fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
-    Mapping::new(
-        s.engine.as_ref()?,
-        s.rec.as_ref()?,
-        s.find_instance(id)?,
-        s.pending_place(id),
-    )
+    let eng = s.engine.as_ref()?;
+    Mapping::new(eng, s.doc.rec_with_pending(eng.registry())?, s.find_instance(id)?)
 }
 
 fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), &s.rec) else {
+    let Some(eng) = s.engine.clone() else {
+        return;
+    };
+    let Some(rec) = s.doc.rec_with_pending(eng.registry()) else {
         return;
     };
     let Some(inst) = s.find_instance(id).filter(|_| !s.open_in_flight) else {
         return;
     };
-    let prefix = input_record(rec, inst, s.pending_place(id));
+    let prefix = input_record(rec, inst);
     let (epochs, open_gens) = (s.eyedropper.epoch.clone(), s.open_gen.clone());
     let job = Job {
         epoch: epochs.load(Ordering::SeqCst),
@@ -305,7 +305,7 @@ fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {
         let current = sampling
             && job.epoch == s.eyedropper.epoch.load(Ordering::SeqCst)
             && job.open_gen == s.open_gen.load(Ordering::SeqCst)
-            && job.edit_rev == s.edit_rev;
+            && job.edit_rev == s.doc.version();
         match img {
             Ok(img) if current => {
                 masks::show_preview(s, job.mask, img);
@@ -322,7 +322,7 @@ fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
-    if !sampling && !s.eyedropper.req.is_pending() && masks::preview_rev(s) == Some(s.edit_rev) {
+    if !sampling && !s.eyedropper.req.is_pending() && masks::preview_rev(s) == Some(s.doc.version()) {
         masks::clear_preview(s);
         changed = true;
     }
@@ -342,7 +342,7 @@ fn preview_key(v: &ParamValue) -> Option<[i32; 3]> {
 }
 
 fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), &s.rec) else {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.doc.rec()) else {
         return false;
     };
     let Some(a) = armed(s) else { return false };
@@ -387,7 +387,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     let job = PreviewJob {
         epoch: epochs.load(Ordering::SeqCst),
         open_gen: open_gens.load(Ordering::SeqCst),
-        edit_rev: s.edit_rev,
+        edit_rev: s.doc.version(),
         mask,
     };
     if let Some(sample) = s.eyedropper.armed.as_mut().and_then(|a| a.sample.as_mut()) {
@@ -430,7 +430,7 @@ fn picked(current: &ParamValue, working: &WorkingSpace, rgb: [f32; 3]) -> Option
 }
 
 fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3]) {
-    let (Some(rec), Some(eng)) = (&s.rec, s.engine.clone()) else {
+    let (Some(rec), Some(eng)) = (s.doc.rec(), s.engine.clone()) else {
         return;
     };
     let (working, is_raw) = (rec.working, rec.raw().is_some());
@@ -444,7 +444,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
         _ => return,
     }
     history::gesture_settled(s);
-    if s.history.in_gesture() {
+    if s.doc.history().in_gesture() {
         return;
     }
     match pick {
@@ -453,7 +453,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
             else {
                 return;
             };
-            set_param_value(s, id, path, value, Quality::Final);
+            set_param_value(s, id, path, value, Progress::Completed);
         }
         Pick::Hook => apply_hook(s, &eng, id, tool, working.to_xyz_d65().apply(rgb.map(f64::from)), is_raw),
     }
@@ -477,7 +477,7 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
         .map(|(path, want)| (path.clone(), want.clone()))
         .collect();
     if !changed.is_empty() {
-        crate::params::choose(s, id, changed, Quality::Final);
+        crate::params::choose(s, id, changed, Progress::Completed);
     }
 }
 
@@ -583,7 +583,7 @@ pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
         .a11y_hidden()
         .touch_drags_at_once()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| drag(s, d, aspect, tx));
-    if let (Some(sample), Some(rec)) = (&a.sample, &s.rec)
+    if let (Some(sample), Some(rec)) = (&a.sample, s.doc.rec())
         && sample.frame_pos.is_some()
     {
         input = input.child(loupe(sample, &rec.working));
@@ -627,17 +627,17 @@ fn loupe(sample: &Sample, working: &WorkingSpace) -> El {
 }
 
 pub(crate) fn scene(s: &mut State) {
-    let Some(id) = s.pending.as_ref().map(|p| p.id()) else {
+    let Some(id) = s.doc.pending().map(|p| p.id()) else {
         return;
     };
     arm(s, id, Pick::Hook);
-    let (Some(eng), Some(map), Some(rec)) = (s.engine.clone(), mapping(s, id), &s.rec) else {
+    let (Some(eng), Some(map)) = (s.engine.clone(), mapping(s, id)) else {
         return;
     };
-    let Some(inst) = s.find_instance(id) else {
+    let (Some(rec), Some(inst)) = (s.doc.rec_with_pending(eng.registry()), s.find_instance(id)) else {
         return;
     };
-    let input = input_record(rec, inst, s.pending_place(id));
+    let input = input_record(rec, inst);
     let pos = Pt::new(0.5, 0.5);
     let rgb = sample_color(&eng, &input, pos, false, NEVER_STALE).ok();
     if let Some(a) = &mut s.eyedropper.armed {

@@ -78,7 +78,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 struct QueuedSave {
     seq: u64,
-    saved: SavedRecord,
+    rec: Arc<EditRecord>,
 }
 
 pub(crate) struct LibraryStore {
@@ -96,13 +96,13 @@ impl LibraryStore {
         }
     }
 
-    fn hold(&self, key: &SourceId, rec: &EditRecord) -> u64 {
+    fn hold(&self, key: &SourceId, rec: &Arc<EditRecord>) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.not_on_disk_yet).insert(
             key.0.clone(),
             QueuedSave {
                 seq,
-                saved: SavedRecord::current(rec.clone()),
+                rec: Arc::clone(rec),
             },
         );
         seq
@@ -134,7 +134,7 @@ impl LibraryStore {
 impl EditStore for LibraryStore {
     fn load(&self, id: &SourceId) -> Result<Option<SavedRecord>, IoError> {
         if let Some(q) = lock(&self.not_on_disk_yet).get(&id.0) {
-            return Ok(Some(q.saved.clone()));
+            return Ok(Some(SavedRecord::current(EditRecord::clone(&q.rec))));
         }
         match &self.disk {
             Some(disk) => disk.load(id),
@@ -143,7 +143,7 @@ impl EditStore for LibraryStore {
     }
 
     fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        let seq = self.hold(id, rec);
+        let seq = self.hold(id, &Arc::new(rec.clone()));
         self.write(id, rec).map_err(std::io::Error::other)?;
         self.release(&id.0, seq);
         Ok(())
@@ -683,10 +683,10 @@ impl Library {
             .map_or_else(|| rec.source.id.clone(), SourceId)
     }
 
-    pub(crate) fn save_record(&self, photo: u64, rec: &EditRecord, rev: u64) {
+    pub(crate) fn save_record(&self, photo: u64, rec: &Arc<EditRecord>, rev: u64) {
         let key = self.record_key(photo, rec);
         let seq = self.store.hold(&key, rec);
-        let (store, live, rec) = (self.store.clone(), self.live.clone(), rec.clone());
+        let (store, live, rec) = (self.store.clone(), self.live.clone(), Arc::clone(rec));
         self.writer.push_back(
             format!("rec:{}", key.0),
             Box::new(move || {
@@ -1027,7 +1027,7 @@ mod tests {
         let mut lib = Library::load(Some(&dir));
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
-        lib.save_record(1, &rec, 1);
+        lib.save_record(1, &Arc::new(rec.clone()), 1);
         lib.note_opened(1, &rec.source.id, false);
         let thumb = lib.thumb_path(1, 512).unwrap();
         let t = crate::media::Thumb {
@@ -1202,7 +1202,7 @@ mod tests {
             rgba: vec![9; 4],
         };
         writer.write(&t, 512).unwrap();
-        lib.save_record(1, &rec, 7);
+        lib.save_record(1, &Arc::new(rec.clone()), 7);
         let done = lib.flush();
         assert!(done.contains(&(
             format!("rec:{}", rec.source.id.0),
@@ -1232,7 +1232,7 @@ mod tests {
         for rev in 1..=20 {
             rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));
             rec.source.content_hash = rev;
-            lib.save_record(1, &rec, rev);
+            lib.save_record(1, &Arc::new(rec.clone()), rev);
             let saved = lib.store().load(&rec.source.id).unwrap().unwrap();
             assert_eq!(eng.admit(saved).unwrap().source.content_hash, rev);
         }
@@ -1357,7 +1357,7 @@ mod tests {
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
         lib.note_opened(1, &rec.source.id, true);
-        lib.save_record(1, &rec, 1);
+        lib.save_record(1, &Arc::new(rec.clone()), 1);
         assert_eq!(lib.reset_edits(1), [1]);
         lib.save();
         lib.flush();
@@ -1382,7 +1382,7 @@ mod tests {
         lib.import(&[pair("a"), pair("b")], 0);
         let rec = record("photo-a");
         lib.note_opened(1, &rec.source.id, true);
-        lib.save_record(1, &rec, 1);
+        lib.save_record(1, &Arc::new(rec.clone()), 1);
         lib.note_opened(2, &rec.source.id, false);
         lib.flush();
         let mut reset = lib.reset_edits(2);
@@ -1450,7 +1450,7 @@ mod tests {
         assert!(lib.take_warning().is_some());
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
-        lib.save_record(1, &rec, 1);
+        lib.save_record(1, &Arc::new(rec.clone()), 1);
         lib.flush();
         assert_eq!(
             std::fs::read_to_string(lib_dir.join(LIBRARY_FILE)).unwrap(),

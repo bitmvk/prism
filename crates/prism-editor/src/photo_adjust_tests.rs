@@ -1,10 +1,11 @@
+use crate::Progress;
 use super::{AXIS_TRAVEL_PT, PICK_STEP_PT, collect, start};
 use crate::history::{self, Dir};
 use crate::masks::tests::{Rt, drag as drag_on, settled};
 use crate::settings::PhotoDrag;
 use crate::app_tests::{close_panel, element_rect, opened, tap};
 use crate::{
-    DOUBLE_TAP_WINDOW_SECS, PanelView, Quality, crop_view, current_scalar, eyedropper,
+    DOUBLE_TAP_WINDOW_SECS, PanelView, crop_view, current_scalar, eyedropper,
     panel_view, set_param,
 };
 
@@ -28,7 +29,7 @@ fn value(rt: &Rt, path: &ParamPath) -> f32 {
 }
 
 fn undo_steps(rt: &Rt) -> usize {
-    rt.state.history.len(Dir::Undo)
+    rt.state.doc.history().len(Dir::Undo)
 }
 
 fn stage(rt: &Rt) -> ((f32, f32), f32) {
@@ -109,7 +110,7 @@ fn a_vertical_drag_picks_the_slider_the_next_drag_changes() {
     assert!(!has(&rt, "adjust-pick"));
     assert_eq!(undo_steps(&rt), 0, "picking edits nothing");
     assert!(
-        rt.state.rec.as_ref().unwrap().stack().is_empty(),
+        rt.state.doc.rec().unwrap().stack().is_empty(),
         "picking leaves a pending tool pending"
     );
 
@@ -165,7 +166,7 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
 
     drag_on(&mut rt, (cx, cy), (cx + w * 0.2, cy));
     settled(&mut rt);
-    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
+    assert!(rt.state.doc.rec().unwrap().stack().is_empty());
 
     tap(&mut rt, "tool-builtin.geometry");
     settled(&mut rt);
@@ -216,7 +217,7 @@ fn undo_mid_drag_puts_the_value_back() {
     assert!(!rt.state.photo_adjust.active());
     assert_eq!(value(&rt, &tone("exposure")), 0.0, "the drag was cancelled, then the step before it undone");
     assert_eq!(undo_steps(&rt), 0);
-    assert_eq!(rt.state.history.len(Dir::Redo), 1);
+    assert_eq!(rt.state.doc.history().len(Dir::Redo), 1);
 }
 
 #[test]
@@ -262,7 +263,7 @@ fn a_second_finger_is_ignored_while_adjusting() {
         "no zoom or pan"
     );
     assert_eq!(undo_steps(&rt), 1);
-    assert!(!rt.state.history.in_gesture());
+    assert!(!rt.state.doc.history().in_gesture());
 }
 
 #[test]
@@ -281,12 +282,12 @@ fn a_drag_back_to_its_start_still_closes_its_undo_step() {
     rt.frame(1.0 / 60.0);
     rt.pointer_up(cx + AXIS_TRAVEL_PT, cy);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.history.in_gesture(), "the drag's step is closed");
+    assert!(!rt.state.doc.history().in_gesture(), "the drag's step is closed");
     assert!(value(&rt, &tone("exposure")).abs() < 1e-4);
 
     let before = undo_steps(&rt);
     let id = open_id(&rt);
-    rt.update(|s, _| set_param(s, id, &tone("contrast"), 30.0, Quality::Final));
+    rt.update(|s, _| set_param(s, id, &tone("contrast"), 30.0, Progress::Completed));
     rt.frame(0.05);
     assert_eq!(undo_steps(&rt), before + 1);
     rt.update(|s, tx| history::step(s, Dir::Undo, tx));
@@ -333,7 +334,7 @@ fn a_tool_that_opts_out_is_not_adjusted_from_the_photo() {
     settled(&mut rt);
     assert!(!has(&rt, "adjust-value"));
     assert_eq!(undo_steps(&rt), 0);
-    assert!(rt.state.rec.as_ref().unwrap().stack().is_empty());
+    assert!(rt.state.doc.rec().unwrap().stack().is_empty());
 }
 
 fn float_spec(key: &str) -> ParamSpec {

@@ -1,3 +1,4 @@
+use crate::document::{Progress};
 use super::*;
 
 const MASK_ACCENTS: [usize; 5] = [1, 2, 3, 4, 0];
@@ -52,7 +53,7 @@ pub(crate) fn header(s: &State) -> El {
 
 pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     let v = s.masks.view.as_ref()?;
-    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
     let t = tok::theme(true);
     let names = shown_names(rec, None);
     let name_of = |id: InstanceId| {
@@ -329,7 +330,7 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
                 .role("switch")
                 .checked(m.mask.invert)
                 .on_press(move |s: &mut State| {
-                    edit_mask_of(s, mask, Quality::Final, |m| m.mask.invert = !m.mask.invert);
+                    edit_mask_of(s, mask, Progress::Completed, |m| m.mask.invert = !m.mask.invert);
                 }),
         )
         .child(
@@ -359,7 +360,7 @@ const LAYERS_HEADER_H: f32 = 48.0;
 const ADD_ROW_H: f32 = 48.0;
 
 pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
-    let (Some(eng), Some(rec)) = (s.engine.as_ref(), s.rec.as_ref()) else {
+    let (Some(eng), Some(rec)) = (s.engine.as_ref(), s.doc.rec()) else {
         return PanelParts::body(col());
     };
     let Some(m) = current(s).filter(|m| m.id() == id) else {
@@ -538,7 +539,7 @@ const PIN_DOT: f32 = 14.0;
 
 fn pins(s: &State, lay: &StageLayout) -> El {
     let mut host = full(el().key("mask-pins"));
-    let Some(rec) = s.rec.as_ref() else {
+    let Some(rec) = s.doc.rec() else {
         return host;
     };
     if !pins_visible(s) {
@@ -846,7 +847,7 @@ fn invert_button(s: &State, l: &MaskLayer, name: &str) -> El {
         l.invert,
     )
     .on_press(move |s: &mut State| {
-        edit_layer(s, id, Quality::Final, |l| l.invert = !l.invert);
+        edit_layer(s, id, Progress::Completed, |l| l.invert = !l.invert);
     })
 }
 
@@ -879,7 +880,7 @@ pub(crate) fn layer_panel(
                 l.combine,
                 first,
                 move |s, combine| {
-                    edit_layer(s, id, Quality::Final, |l| l.combine = combine);
+                    edit_layer(s, id, Progress::Completed, |l| l.combine = combine);
                 },
             )))
             .child(invert_button(s, l, &def.name)),
@@ -987,7 +988,7 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
 
 pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     let picker = s.masks.view.as_ref()?.picker?;
-    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
     let t = tok::theme(true);
     let title = match picker {
         Picker::Create => "New mask".to_string(),
@@ -1149,7 +1150,7 @@ pub(super) fn set_menu(s: &mut State, menu: Option<InstanceId>) {
 
 pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
     let id = s.masks.view.as_ref()?.menu?;
-    let rec = s.rec.as_ref()?;
+    let rec = s.doc.rec()?;
     rec.find_mask_stack(id)?;
     let t = tok::theme(true);
     let title = mask_title(rec, id);

@@ -4,7 +4,7 @@ use super::*;
 
 fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f32; 4]) {
     let eng = rt.state.engine.as_ref().unwrap();
-    let rec = rt.state.rec.as_ref().unwrap();
+    let rec = rt.state.doc.rec().unwrap();
     let inst = rec.find(id).unwrap();
     let def = eng.registry().tool(&inst.tool).unwrap();
     let ctx = eng.tool_ctx(rec, id).unwrap();
@@ -138,7 +138,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     let local = [target[0] - preview[0], target[1] - preview[1]];
     let out = screen_to_output(local[0], local[1], img, out_frame).unwrap();
     let eng = rt.state.engine.clone().unwrap();
-    let rec = rt.state.rec.clone().unwrap();
+    let rec = rt.state.doc.rec().cloned().unwrap();
     let def = eng
         .registry()
         .tool(&rec.find(id).unwrap().tool)
@@ -176,7 +176,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         .params
         .at_as::<f32>(param_path!("geometry.guide_rotate"))
         .unwrap();
-    rt.update(|s, _| write_guides(s, id, &after, Quality::Final));
+    rt.update(|s, _| write_guides(s, id, &after, Progress::Completed));
     let solved_after = rt
         .state
         .find_instance(id)
@@ -224,7 +224,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
             id,
             param_path!("geometry.vertical"),
             20.0,
-            Quality::Final,
+            Progress::Completed,
         )
     });
     assert_eq!(
@@ -288,7 +288,7 @@ fn geometry_scale_reset_refits_in_the_same_edit() {
     let id = open_geometry_tab(&mut rt);
     rt.update(|s, _| {
         let rotate = param_path!("geometry.rotate").clone();
-        set_param(s, id, &rotate, 10.0, Quality::Final);
+        set_param(s, id, &rotate, 10.0, Progress::Completed);
         let fit = current_scalar(
             s,
             id,
@@ -297,8 +297,8 @@ fn geometry_scale_reset_refits_in_the_same_edit() {
         .unwrap();
         assert!(fit > 100.0, "Rotate auto-fits: {fit}");
         let scale = param_path!("geometry.scale").clone();
-        set_param(s, id, &scale, fit + 30.0, Quality::Final);
-        set_param(s, id, &scale, 100.0, Quality::Final);
+        set_param(s, id, &scale, fit + 30.0, Progress::Completed);
+        set_param(s, id, &scale, 100.0, Progress::Completed);
         assert!(
             current_scalar(s, id, &scale).unwrap() > 100.0,
             "a Scale reset refits immediately"
@@ -679,7 +679,7 @@ fn guide_handles_stay_on_their_endpoints() {
 
     rt.update(|s, _| {
         let scale = param_path!("geometry.scale").clone();
-        set_param(s, id, &scale, 400.0, Quality::Final);
+        set_param(s, id, &scale, 400.0, Progress::Completed);
     });
     settle(&mut rt, "scaled", idle);
     rt.frame(0.0);
@@ -798,7 +798,7 @@ fn added_and_moved_guides_wait_for_done() {
         "Done {done:?} is pinned at the panel's bottom, under the rows {rows:?}"
     );
 
-    let undo_steps = rt.state.history.len(history::Dir::Undo);
+    let undo_steps = rt.state.doc.history().len(history::Dir::Undo);
     tap(&mut rt, &done_key(id));
     settle(&mut rt, "done", idle);
     rt.frame(0.0);
@@ -807,7 +807,7 @@ fn added_and_moved_guides_wait_for_done() {
     assert_ne!(aligned, [0.0; 3], "and aligns the photo");
     assert!(rt.find(&done_key(id)).is_none(), "then Done goes away");
     assert_eq!(
-        rt.state.history.len(history::Dir::Undo),
+        rt.state.doc.history().len(history::Dir::Undo),
         undo_steps + 1,
         "Done is one undo step"
     );
@@ -913,7 +913,7 @@ fn leaving_with_unapplied_guides_asks() {
 
         leave(&mut rt, id, how);
         tap(&mut rt, "guides-leave-discard");
-        settle(&mut rt, "discarded", |s| idle(s) || s.rec.is_none());
+        settle(&mut rt, "discarded", |s| idle(s) || s.doc.rec().is_none());
         assert!(left(&rt.state, how), "{how:?}: Discard leaves");
         assert!(rt.state.guides_pending.is_none());
         if !matches!(how, Leave::Library) {
@@ -1122,10 +1122,10 @@ fn scale_written_as_exactly_100_with_constrain_on_refits_even_mid_drag() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
     let scale = |rt: &Runtime<State>| rt.state.find_instance(id).unwrap().params.at_as::<f32>(param_path!("geometry.scale")).unwrap();
-    rt.update(|s, _| set_param(s, id, param_path!("geometry.vertical"), 30.0, Quality::Final));
+    rt.update(|s, _| set_param(s, id, param_path!("geometry.vertical"), 30.0, Progress::Completed));
     let fit = scale(&rt);
     assert!(fit > 100.0, "Constrain crop is on by default and Vertical uncovers the crop: {fit}");
-    rt.update(|s, _| set_param(s, id, param_path!("geometry.scale"), 100.0, Quality::Interactive));
+    rt.update(|s, _| set_param(s, id, param_path!("geometry.scale"), 100.0, Progress::GestureStep));
     assert_eq!(scale(&rt), fit, "a drag through exactly 100 refits to the fit");
     let manual = rt.state.find_instance(id).unwrap().params.at_as::<bool>(param_path!("geometry.scale_manual"));
     assert_eq!(manual, Some(false));

@@ -1,3 +1,4 @@
+use crate::document::{Progress};
 use super::*;
 use crate::crop_frame::shown_value;
 
@@ -213,7 +214,7 @@ pub(crate) fn on_canvas(
                             id,
                             &target.path,
                             target.default.clone(),
-                            Quality::Final,
+                            Progress::Completed,
                         );
                         d.data = -2.0;
                         return;
@@ -297,7 +298,7 @@ pub(crate) fn on_canvas(
                                 crate::crop_frame::keep_on_stage(s, id);
                             }
                         } else {
-                            set_param_value(s, id, &target.path, new, Quality::Interactive);
+                            set_param_value(s, id, &target.path, new, Progress::GestureStep);
                         }
                     }
                 }
@@ -349,7 +350,7 @@ pub(crate) fn on_canvas(
                             && let Some(now) =
                                 draft.or_else(|| shown_value(s, id, &target.path))
                         {
-                            set_param_value(s, id, &target.path, now, Quality::Final);
+                            set_param_value(s, id, &target.path, now, Progress::Completed);
                         }
                         return;
                     }
@@ -373,7 +374,7 @@ pub(crate) fn on_canvas(
                     if let Some(new) = new.or(draft)
                         && (moved || Some(&new) != value_at_drag_start.as_ref())
                     {
-                        set_param_value(s, id, &target.path, new, Quality::Final);
+                        set_param_value(s, id, &target.path, new, Progress::Completed);
                     }
                 }
             }
@@ -415,7 +416,7 @@ fn apply_geometry_crop_drag(
     let real_ctx = s
         .engine
         .as_ref()
-        .zip(s.rec.as_ref())
+        .zip(s.doc.rec())
         .and_then(|(eng, rec)| eng.tool_ctx(rec, id).ok());
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     let tool = s.find_instance(id)?.tool.clone();

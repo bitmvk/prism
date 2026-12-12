@@ -1,5 +1,6 @@
+use crate::document::{Change};
 use crate::jobs::Jobs;
-use crate::{Quality, State, ToastKind, tok, type_};
+use crate::{State, ToastKind, tok, type_};
 use prism_core::edit::{Instance, InstanceId};
 use prism_core::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
 use prism_core::host::HostData;
@@ -116,7 +117,7 @@ fn timing_key(def: &ToolDef) -> String {
 }
 
 pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
-    let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.rec.clone()) else {
+    let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.doc.rec().cloned()) else {
         return None;
     };
     let def = eng.registry().tool(&rec.find(id)?.tool)?;
@@ -178,12 +179,10 @@ fn bake_job_key(id: InstanceId) -> String {
 }
 
 fn bake_now(s: &mut State, id: InstanceId) {
-    if let Some(inst) = s.pending.clone().filter(|p| p.id() == id) {
-        let place = crate::stack::place(s);
-        s.promote_pending(id);
-        s.edit(Quality::Final, |rec| assert!(rec.push(place, prism_core::StackEntry::Tool(inst)), "a pending tool's place is in the record"));
+    if s.doc.is_pending(id) {
+        s.commit_pending(Change::COMPLETED, |_| Ok::<(), ()>(()));
     }
-    let (Some(eng), Some(rec)) = (&s.engine, &s.rec) else {
+    let (Some(eng), Some(rec)) = (&s.engine, s.doc.rec()) else {
         return;
     };
     let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(&i.tool)) else {
@@ -279,7 +278,7 @@ fn land(s: &mut State, b: Landed) {
         Ok(baked) => baked,
         Err(e) => return fail(s, id, &req, e),
     };
-    let Some(inst) = s.rec.as_ref().and_then(|r| r.find(id)) else {
+    let Some(inst) = s.doc.rec().and_then(|r| r.find(id)) else {
         return;
     };
     let Some(eng) = s.engine.clone() else {
@@ -292,18 +291,18 @@ fn land(s: &mut State, b: Landed) {
     let stored = if req.ask.own_undo_step {
         let asked = req.ask.params_to_set.clone();
         let mut stored = Ok(false);
-        s.edit(Quality::Final, |rec| stored = rec.set_baked(def, id, asked, baked));
+        s.apply(Change::COMPLETED, |rec| stored = rec.set_baked(def, id, asked, baked));
         stored
     } else {
         if !baked_for_current_params {
             return;
         }
-        let Some(rec) = &mut s.rec else { return };
-        let before = rec.find(id).map(|i| i.params.clone());
-        let stored = rec.edit(eng.registry(), |rec| rec.set_baked(def, id, Vec::new(), baked));
-        if rec.find(id).map(|i| i.params.clone()) != before {
-            s.edit_rev += 1;
-            s.render(Quality::Final);
+        let before = s.doc.version();
+        let Some(stored) = s.doc.apply(&eng, Change::OUTSIDE_UNDO, |rec| rec.set_baked(def, id, Vec::new(), baked)) else {
+            return;
+        };
+        if s.doc.version() != before {
+            s.render_document();
         }
         stored
     };
@@ -332,12 +331,12 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let host = eng.host_data();
-    let now = Scanned { edit_rev: s.edit_rev, host_generation: host.generation() };
+    let now = Scanned { edit_rev: s.doc.version(), host_generation: host.generation() };
     if s.bakes.scanned == Some(now) && s.bakes.due.is_empty() {
         return false;
     }
     s.bakes.scanned = Some(now);
-    let Some(rec) = s.rec.as_ref() else {
+    let Some(rec) = s.doc.rec() else {
         return false;
     };
     let wanted: Vec<(InstanceId, u64, String)> = (rec.instances().into_iter())

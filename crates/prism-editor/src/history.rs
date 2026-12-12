@@ -1,7 +1,8 @@
-use crate::{Quality, State, eyedropper, header_button, masks, open_tool, value_entry};
-use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, RawBlock, StackEntry, walk_entries};
+use crate::document::{Document};
+use std::sync::Arc;
+use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
+use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, StackEntry, walk_entries};
 use std::ops::ControlFlow;
-use prism_core::edit::Blobs;
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
 use prism_core::Registry;
 use prism_core::{Engine, Instance};
@@ -15,34 +16,22 @@ const UNENDED_GESTURE_QUIET_SECS: f64 = 0.3;
 
 const CANCELLED_GESTURE_POLLS: u8 = 3;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Step {
-    raw: Option<RawBlock>,
-    stack: Vec<StackEntry>,
-    blobs: Blobs,
+    before: Arc<EditRecord>,
     label: Option<String>,
 }
 
 impl Step {
-    fn of(rec: &EditRecord) -> Self {
+    fn of(rec: &Arc<EditRecord>) -> Self {
         Self {
-            raw: rec.raw().cloned(),
-            stack: rec.stack().to_vec(),
-            blobs: rec.blobs().clone(),
+            before: rec.clone(),
             label: None,
         }
     }
 
     fn is(&self, rec: &EditRecord) -> bool {
-        self.raw.as_ref() == rec.raw() && self.stack == rec.stack()
-    }
-
-    fn restore(self, rec: &mut EditRecord, registry: &Registry) {
-        rec.edit(registry, |rec| {
-            rec.set_raw(self.raw);
-            rec.set_stack(self.stack);
-            rec.merge_blobs(&self.blobs);
-        });
+        self.before.raw() == rec.raw() && self.before.stack() == rec.stack()
     }
 }
 
@@ -94,7 +83,7 @@ impl History {
         }
     }
 
-    pub(crate) fn before_edit(&mut self, rec: &EditRecord) {
+    pub(crate) fn before_edit(&mut self, rec: &Arc<EditRecord>) {
         self.quiet_since = None;
         if !self.in_gesture {
             self.undo.push(Step::of(rec));
@@ -102,13 +91,7 @@ impl History {
         }
     }
 
-    pub(crate) fn after_edit(&mut self, rec: &EditRecord, quality: Quality, eng: Option<&Engine>) {
-        if quality != Quality::Interactive {
-            self.end_gesture(rec, eng);
-        }
-    }
-
-    fn end_gesture(&mut self, rec: &EditRecord, eng: Option<&Engine>) {
+    pub(crate) fn end_gesture(&mut self, rec: &EditRecord, eng: Option<&Engine>) {
         if let Some(eng) = eng {
             eng.end_gesture();
         }
@@ -127,10 +110,30 @@ impl History {
             None => "Edit".into(),
         });
         self.redo.clear();
-        let mut bytes: usize = self.undo.iter().map(|s| stroke_bytes(&s.stack)).sum();
+        let mut bytes: usize = self.undo.iter().map(|s| stroke_bytes(s.before.stack())).sum();
         while self.undo.len() > UNDO_STEPS_PER_PHOTO || (bytes > UNDO_STROKE_BYTES_MAX && self.undo.len() > 1) {
-            bytes -= stroke_bytes(&self.undo.remove(0).stack);
+            bytes -= stroke_bytes(self.undo.remove(0).before.stack());
         }
+    }
+
+    pub(crate) fn take(&mut self, dir: Dir, now: &Arc<EditRecord>) -> Option<Arc<EditRecord>> {
+        let (from, to) = match dir {
+            Dir::Undo => (&mut self.undo, &mut self.redo),
+            Dir::Redo => (&mut self.redo, &mut self.undo),
+        };
+        let step = from.pop()?;
+        to.push(Step {
+            before: now.clone(),
+            label: step.label,
+        });
+        Some(step.before)
+    }
+
+    pub(crate) fn abandon_gesture(&mut self) -> Option<Arc<EditRecord>> {
+        if !std::mem::take(&mut self.in_gesture) {
+            return None;
+        }
+        Some(self.undo.pop()?.before)
     }
 }
 
@@ -166,10 +169,8 @@ pub(crate) fn gesture_live(s: &State) -> bool {
 }
 
 pub(crate) fn gesture_settled(s: &mut State) {
-    if !gesture_live(s)
-        && let Some(rec) = &s.rec
-    {
-        s.history.end_gesture(rec, s.engine.as_deref());
+    if !gesture_live(s) {
+        s.doc.end_gesture(s.engine.as_deref());
     }
 }
 
@@ -188,7 +189,7 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
         s.stack_drag = None;
         s.photo_adjust.clear();
         tx.cancel_pointer();
-        s.history.waiting = Some((dir, CANCELLED_GESTURE_POLLS));
+        s.doc.history_mut().waiting = Some((dir, CANCELLED_GESTURE_POLLS));
         tx.wake_after(Duration::ZERO);
         return;
     }
@@ -197,11 +198,11 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let Some((dir, polls)) = s.history.waiting.take() else {
+    let Some((dir, polls)) = s.doc.history_mut().waiting.take() else {
         return poll_quiet(s, tx);
     };
     if gesture_live(s) && polls > 0 {
-        s.history.waiting = Some((dir, polls - 1));
+        s.doc.history_mut().waiting = Some((dir, polls - 1));
         tx.wake_after(Duration::ZERO);
         return false;
     }
@@ -209,22 +210,18 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some(eng) = &s.engine {
         eng.end_gesture();
     }
-    if std::mem::take(&mut s.history.in_gesture)
-        && s.engine.is_some()
-        && let Some(step) = s.history.undo.pop()
-    {
-        restore(s, step);
-    }
+    restore(s, |doc, registry| doc.abandon_gesture(registry));
     take_step(s, dir);
     true
 }
 
 fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
-    if !s.history.in_gesture || gesture_live(s) {
-        s.history.quiet_since = None;
+    if !s.doc.history().in_gesture || gesture_live(s) {
+        s.doc.history_mut().quiet_since = None;
         return false;
     }
-    let since = *s.history.quiet_since.get_or_insert(s.clock);
+    let clock = s.clock;
+    let since = *s.doc.history_mut().quiet_since.get_or_insert(clock);
     if s.clock - since < UNENDED_GESTURE_QUIET_SECS {
         tx.wake_after(Duration::from_secs_f64(UNENDED_GESTURE_QUIET_SECS + 0.02));
         return false;
@@ -234,32 +231,19 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn take_step(s: &mut State, dir: Dir) {
-    let Some(rec) = s.rec.as_ref().filter(|_| s.engine.is_some()) else {
-        return;
-    };
-    let now = Step::of(rec);
-    let (from, to) = match dir {
-        Dir::Undo => (&mut s.history.undo, &mut s.history.redo),
-        Dir::Redo => (&mut s.history.redo, &mut s.history.undo),
-    };
-    if let Some(step) = from.pop() {
-        to.push(Step {
-            label: step.label.clone(),
-            ..now
-        });
-        restore(s, step);
-    }
+    restore(s, |doc, registry| doc.take_history_step(dir, registry));
 }
 
-fn restore(s: &mut State, step: Step) {
-    let open = s.pending.as_ref().map(|p| p.id()).or(s.selected);
+fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Registry) -> bool) {
+    let open = s.doc.pending().map(|p| p.id()).or(s.selected);
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool.clone()));
-    let pending = s.pending.as_ref().map(|p| p.id());
+    let pending = s.doc.pending().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
-    let eng = s.engine.clone().expect("history steps are taken only once the engine that upgrades them exists");
-    let Some(rec) = &mut s.rec else { return };
-    step.restore(rec, eng.registry());
+    let Some(eng) = s.engine.clone() else { return };
+    if !change(&mut s.doc, eng.registry()) {
+        return;
+    }
     value_entry::close(s);
     s.instance_menu = false;
     s.stack_drag = None;
@@ -268,52 +252,53 @@ fn restore(s: &mut State, step: Step) {
     eyedropper::drop_answers(s);
     masks::restored(s);
     let restored = s
-        .history
+        .doc
+        .history_mut()
         .restored_selection(pending)
         .filter(|id| s.find_instance(*id).is_some());
     if let Some(id) = restored {
+        s.doc.drop_pending();
         s.promote_pending(id);
-    } else if s.pending.is_none()
+    } else if s.doc.pending().is_none()
         && let Some(tool) = tool
         && selected.is_some_and(|id| s.find_instance(id).is_none())
     {
         let replaced = selected.expect("a selected id that is now missing");
         open_tool(s, &tool);
-        if let Some(pending) = s.pending.as_ref().map(|p| p.id()) {
-            s.history.remember_pending_stand_in(pending, replaced);
+        if let Some(pending) = s.doc.pending().map(|p| p.id()) {
+            s.doc.history_mut().remember_pending_stand_in(pending, replaced);
         }
     }
     if let (Some(id), selected) = guided
-        && s.pending.as_ref().map(|p| p.id()).or(s.selected) == Some(id)
+        && s.doc.pending().map(|p| p.id()).or(s.selected) == Some(id)
         && s.find_instance(id).is_some()
     {
         s.guided_open = Some(id);
         s.guide_selected = selected;
     }
-    s.edit_rev += 1;
-    s.render(Quality::Final);
+    s.render_document();
 }
 
 pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
     let pending = s.guides_pending.is_some();
     match dir {
-        Dir::Undo => !s.history.steps(dir).is_empty() || pending,
-        Dir::Redo => !s.history.steps(dir).is_empty() && !pending,
+        Dir::Undo => !s.doc.history().steps(dir).is_empty() || pending,
+        Dir::Redo => !s.doc.history().steps(dir).is_empty() && !pending,
     }
 }
 
 pub(crate) fn jump(s: &mut State, dir: Dir, steps: usize, tx: &mut Tx) {
-    if gesture_live(s) || s.history.in_gesture || s.guides_pending.is_some() {
+    if gesture_live(s) || s.doc.history().in_gesture || s.guides_pending.is_some() {
         return;
     }
-    for _ in 0..steps.min(s.history.steps(dir).len()) {
+    for _ in 0..steps.min(s.doc.history().steps(dir).len()) {
         take_step(s, dir);
     }
     tx.instant();
 }
 
 pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
-    let h = &s.history;
+    let h = s.doc.history();
     let mut done: Vec<String> = h.undo.iter().filter_map(|st| st.label.clone()).collect();
     if s.guides_pending.is_some() {
         done.push("Guides".into());
@@ -327,10 +312,8 @@ pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
     (done, undone)
 }
 
-fn name_step(eng: &Engine, step: &mut Step, after: &EditRecord) -> String {
-    let mut before = after.clone();
-    step.clone().restore(&mut before, eng.registry());
-    label(eng, &before, after)
+fn name_step(eng: &Engine, step: &Step, after: &EditRecord) -> String {
+    label(eng, &step.before, after)
 }
 
 #[derive(Clone, Copy, PartialEq)]

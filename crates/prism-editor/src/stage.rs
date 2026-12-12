@@ -637,7 +637,7 @@ impl State {
     pub(crate) fn schedule_zoom_tiles(&mut self, quality: Quality) {
         let next_crop_view = crop_view(self);
         if self.has_preview
-            && self.rec.is_some()
+            && self.doc.rec().is_some()
             && self.engine.is_some()
             && self.effective_tile_zoom().is_zoomed()
             && self.base_crop_view == next_crop_view
@@ -645,15 +645,15 @@ impl State {
             && self.base_frame_px.1 > 0
         {
             self.shown_crop_view = next_crop_view;
-            let refit = (self.rendered.is_pending() && self.fit_preview_rev != self.edit_rev)
-                || self.base_shows_other_geometry(self.preview_record().as_ref());
+            let refit = (self.rendered.is_pending() && self.fit_preview_rev != self.doc.version())
+                || self.base_shows_other_geometry(self.preview_record().as_deref());
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             self.settle.cancel();
             self.render_in_flight = None;
             self.schedule_tiles(tiles::TileNamespace::Edited, quality);
             if refit {
                 let binned = self.uses_binned_stage;
-                let edit_rev = self.edit_rev;
+                let edit_rev = self.doc.version();
                 self.request_fit_render(
                     None,
                     generation,
@@ -717,7 +717,7 @@ impl State {
             anchor: None,
         });
         self.sync_zoom_live();
-        if self.rec.is_some() && (self.fit_preview_rev != self.edit_rev || !self.has_preview) {
+        if self.doc.rec().is_some() && (self.fit_preview_rev != self.doc.version() || !self.has_preview) {
             self.render_fit(Quality::Final);
         }
         tx.wake_after(Duration::ZERO);
@@ -812,10 +812,10 @@ impl State {
         self.tile_worker.cancel();
         self.tile_cache
             .clear_namespace(tiles::TileNamespace::Original);
-        if self.rec.is_none() {
+        if self.doc.rec().is_none() {
             return;
         }
-        if self.fit_preview_rev != self.edit_rev || !self.has_preview {
+        if self.fit_preview_rev != self.doc.version() || !self.has_preview {
             self.render(Quality::Final);
         } else {
             self.generation.fetch_add(1, Ordering::SeqCst);
@@ -1365,14 +1365,14 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
     let PanelView::Tool(id) = panel_view(s) else {
         return None;
     };
-    let (eng, rec) = (s.engine.as_ref()?, s.rec.as_ref()?);
+    let (eng, _) = (s.engine.as_ref()?, s.doc.rec()?);
     let inst = s.find_instance(id)?;
     let def = eng.registry().tool(&inst.tool)?;
     let specs = visible_specs(s, id, def);
     if !inst.enabled || s.base_crop_view != crop_view(s) {
         return None;
     }
-    let ctx = s.tool_ctx_cached(eng, rec, inst, s.pending_place(id))?;
+    let ctx = s.tool_ctx_cached(eng, inst)?;
     if guides_tab_open(s, id, def)
         && (s.guided_open == Some(id) || !instance_guides(s, inst).is_empty())
     {
@@ -1476,12 +1476,12 @@ pub(crate) fn photo_stage(
                                 tx,
                                 ty,
                             };
-                            s.tile_cache.has_fresh(&slot, s.edit_rev)
+                            s.tile_cache.has_fresh(&slot, s.doc.version())
                         })
                     });
                 original_pixels_ready = all_orig_ready;
                 let best_uniform: Option<(u8, tiles::TileNamespace, u64)> = if all_orig_ready {
-                    Some((target_level, tiles::TileNamespace::Original, s.edit_rev))
+                    Some((target_level, tiles::TileNamespace::Original, s.doc.version()))
                 } else {
                     s.best_uniform_edited_level(&pyramid, visible_uv, target_level)
                         .map(|(lvl, rev)| (lvl, tiles::TileNamespace::Edited, rev))
@@ -1621,7 +1621,7 @@ pub(crate) fn photo_stage(
         }
         (p, original_pixels_ready)
     } else {
-        let opening = s.open_in_flight || s.rec.is_some();
+        let opening = s.open_in_flight || s.doc.rec().is_some();
         let (msg, hint) = if opening {
             ("Opening…", "")
         } else {

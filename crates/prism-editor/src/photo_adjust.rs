@@ -1,6 +1,7 @@
+use crate::document::{Progress};
 use crate::settings::PhotoDrag;
 use crate::{
-    PanelView, Quality, Field, State, child, guides_tab_open, crop_view, current_scalar, eyedropper,
+    PanelView, Field, State, child, guides_tab_open, crop_view, current_scalar, eyedropper,
     has_canvas_targets, panel_view, set_param, slider_text,
     visible_specs,
 };
@@ -186,7 +187,7 @@ pub(crate) fn drag(s: &mut State, d: &Drag, tx: &mut Tx) {
                             g.id,
                             &g.sliders[g.active].path,
                             next,
-                            Quality::Interactive,
+                            Progress::GestureStep,
                         );
                     }
                 }
@@ -216,7 +217,7 @@ fn finish(s: &mut State, g: Gesture, value: Option<f32>) {
     s.photo_adjust.pick = Some((g.id, slider.path.to_string()));
     if g.axis == Some(Axis::Value) {
         let v = value.unwrap_or_else(|| current_value(s, g.id, slider));
-        set_param(s, g.id, &slider.path, v, Quality::Final);
+        set_param(s, g.id, &slider.path, v, Progress::Completed);
     }
 }
 
