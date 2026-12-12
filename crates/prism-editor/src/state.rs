@@ -331,11 +331,13 @@ impl State {
     }
 
     pub(crate) fn replace_session(&mut self, session: crate::session::Session) {
+        self.tile_worker.cancel();
+        self.preview_asks.forget();
         self.session = session;
         self.publish_live_transform();
     }
 
-    pub(crate) fn clear_the_screen_around_the_session(&mut self) {
+    pub(crate) fn close_the_panels_and_the_selection(&mut self) {
         value_entry::close(self);
         self.photo_adjust.reset();
         rename::close(self);
@@ -347,8 +349,6 @@ impl State {
         self.clear_pending();
         self.close_other_panels();
         self.end_drags();
-        self.tile_worker.cancel();
-        self.preview_asks.forget();
     }
 
     pub(crate) fn find_instance(&self, id: InstanceId) -> Option<&Instance> {
