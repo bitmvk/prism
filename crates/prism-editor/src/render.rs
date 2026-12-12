@@ -1434,12 +1434,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= crate::ai_bench::poll(s);
     changed |= crate::tool_sources::poll(s);
     pending_guides::poll(s);
-    if s.matrix_last_tap
-        .as_ref()
-        .is_some_and(|t| clock - t.at_secs > DOUBLE_TAP_WINDOW_SECS)
-        && let Some(tap) = s.matrix_last_tap.take()
-    {
-        value_entry::open(s, tap.field, clock);
+    if let Some(field) = s.matrix_taps.take_a_single_tap_whose_window_passed(clock) {
+        value_entry::open(s, field, clock);
         changed = true;
     }
     if s.pending_chrome_toggle

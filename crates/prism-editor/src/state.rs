@@ -35,13 +35,6 @@ pub(crate) struct PhotoTap {
     pub(crate) closed_panel: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct MatrixTap {
-    pub(crate) cell_key: String,
-    pub(crate) at_secs: f64,
-    pub(crate) field: value_entry::ValueField,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToolInputKey {
     pub(crate) session_id: crate::session::SessionId,
@@ -157,7 +150,7 @@ pub struct State {
     pub(crate) last_tool: Option<ToolId>,
     pub(crate) panel_scroll: std::rc::Rc<Cell<PanelScroll>>,
     pub(crate) slider_taps: widgets::SliderThumbTaps,
-    pub(crate) matrix_last_tap: Option<MatrixTap>,
+    pub(crate) matrix_taps: widgets::MatrixCellTaps,
     pub(crate) value_entry: value_entry::ValueEntry,
     pub(crate) rename: rename::Renaming,
     pub(crate) instance_menu: bool,
@@ -347,7 +340,7 @@ impl State {
             last_tool: None,
             panel_scroll: std::rc::Rc::new(Cell::new(PanelScroll::default())),
             slider_taps: Default::default(),
-            matrix_last_tap: None,
+            matrix_taps: Default::default(),
             value_entry: value_entry::ValueEntry::default(),
             rename: rename::Renaming::default(),
             instance_menu: false,
@@ -407,7 +400,7 @@ impl State {
         self.axis_lock.clear();
         self.panel_fling.stop();
         self.slider_taps.forget();
-        self.matrix_last_tap = None;
+        self.matrix_taps.forget();
         self.photo_adjust.clear();
         crate::history::gesture_settled(self);
     }
@@ -542,7 +535,7 @@ impl State {
 
     pub(crate) fn apply<T>(&mut self, change: Change, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
         let eng = self.engine.clone()?;
-        self.matrix_last_tap = None;
+        self.matrix_taps.forget();
         let out = self.session.doc.apply(&eng, change, f)?;
         self.report_contexts_not_followed(Vec::new());
         self.after_document_change();
@@ -552,7 +545,7 @@ impl State {
     pub(crate) fn commit_pending<T>(&mut self, change: Change, set: impl FnOnce(&mut Instance) -> Result<(), T>) -> Option<Result<(), T>> {
         let eng = self.engine.clone()?;
         let id = self.session.doc.pending()?.id();
-        self.matrix_last_tap = None;
+        self.matrix_taps.forget();
         let out = self.session.doc.commit_pending(&eng, change, set)?;
         if out.is_ok() {
             self.promote_pending(id);

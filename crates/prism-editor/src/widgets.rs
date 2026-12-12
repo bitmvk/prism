@@ -270,6 +270,36 @@ pub(crate) fn is_on_slider_thumb(x: f32, thumb_x: f32) -> bool {
 }
 
 #[derive(Default)]
+pub(crate) struct MatrixCellTaps {
+    single_tap: Option<MatrixTap>,
+}
+
+struct MatrixTap {
+    cell_key: String,
+    at_secs: f64,
+    field: ValueField,
+}
+
+impl MatrixCellTaps {
+    fn is_a_double_tap(&self, cell_key: &str, now: f64) -> bool {
+        self.single_tap.as_ref().is_some_and(|t| t.cell_key == cell_key && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.at_secs)))
+    }
+
+    fn tapped(&mut self, cell_key: &str, now: f64, field: ValueField) {
+        self.single_tap = Some(MatrixTap { cell_key: cell_key.to_string(), at_secs: now, field });
+    }
+
+    pub(crate) fn take_a_single_tap_whose_window_passed(&mut self, clock: f64) -> Option<ValueField> {
+        let passed = self.single_tap.as_ref().is_some_and(|t| clock - t.at_secs > DOUBLE_TAP_WINDOW_SECS);
+        passed.then(|| self.single_tap.take()).flatten().map(|t| t.field)
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.single_tap = None;
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct SliderThumbTaps {
     pressed_secs: f64,
     released: Option<ThumbTap>,
@@ -3211,13 +3241,9 @@ pub(crate) fn matrix3(
                     match d.phase {
                         Phase::Down => {
                             s.drag_moved.remove(&cell_key);
-                            let is_double = d.clicks >= 2
-                                || s.matrix_last_tap.as_ref().is_some_and(|t| {
-                                    t.cell_key == cell_key
-                                        && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.at_secs))
-                                });
+                            let is_double = d.clicks >= 2 || s.matrix_taps.is_a_double_tap(&cell_key, now);
                             if is_double {
-                                s.matrix_last_tap = None;
+                                s.matrix_taps.forget();
                                 m.0[row_i][col_i] = def_v;
                                 set_param_value(
                                     s,
@@ -3229,7 +3255,7 @@ pub(crate) fn matrix3(
                                 d.data = f32::NAN;
                                 return;
                             }
-                            s.matrix_last_tap = None;
+                            s.matrix_taps.forget();
                             d.data = m.0[row_i][col_i] as f32;
                             axis_down(s, &cell_key);
                         }
@@ -3241,7 +3267,7 @@ pub(crate) fn matrix3(
                                 return;
                             };
                             s.drag_moved.insert(cell_key.clone());
-                            s.matrix_last_tap = None;
+                            s.matrix_taps.forget();
                             let next = (d.data + dx * 0.01).clamp(MATRIX_RANGE.0, MATRIX_RANGE.1);
                             m.0[row_i][col_i] = next as f64;
                             tx.instant();
@@ -3262,7 +3288,7 @@ pub(crate) fn matrix3(
                             let dragged = s.drag_moved.remove(&cell_key) || d.dx.abs() >= DRAG_SLOP;
                             let moved = (cur - d.data).abs() > 1e-6;
                             let Some(dx) = travel.filter(|_| !d.cancelled()) else {
-                                s.matrix_last_tap = None;
+                                s.matrix_taps.forget();
                                 if moved {
                                     m.0[row_i][col_i] = d.data as f64;
                                     set_param_value(
@@ -3285,17 +3311,13 @@ pub(crate) fn matrix3(
                                     units: Units::of_slider(ParamUnit::Plain, MATRIX_RANGE, 0.0),
                                     whole: false,
                                 };
-                                s.matrix_last_tap = Some(crate::state::MatrixTap {
-                                    cell_key: cell_key.clone(),
-                                    at_secs: now,
-                                    field,
-                                });
+                                s.matrix_taps.tapped(&cell_key, now, field);
                                 tx.wake_after(std::time::Duration::from_secs_f64(
                                     DOUBLE_TAP_WINDOW_SECS + 0.02,
                                 ));
                                 return;
                             }
-                            s.matrix_last_tap = None;
+                            s.matrix_taps.forget();
                             let next = (d.data + dx * 0.01).clamp(MATRIX_RANGE.0, MATRIX_RANGE.1);
                             m.0[row_i][col_i] = next as f64;
                             set_param_value(
