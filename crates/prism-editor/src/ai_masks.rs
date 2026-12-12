@@ -636,7 +636,7 @@ pub(crate) fn replace_the_installed_models(s: &mut State) {
 fn give_the_engine_the_installed_models(s: &mut State) {
     if let (Some(eng), Some(models)) = (s.engine.get(), &s.ai.models) {
         eng.set_ml(Some(std::sync::Arc::new(models.clone().with_settings(ml_settings(s)))));
-        s.engine.its_output_changed();
+        s.the_engines_output_changed(|_| {});
     }
 }
 

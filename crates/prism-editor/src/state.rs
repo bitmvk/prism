@@ -504,7 +504,18 @@ impl EngineSlot {
         self.its_output_changed();
     }
 
-    pub(crate) fn its_output_changed(&mut self) {
+    fn its_output_changed(&mut self) {
         self.epoch.0 += 1;
+    }
+}
+
+impl State {
+    pub(crate) fn the_engines_output_changed(&mut self, follow: impl FnOnce(&mut Self)) {
+        self.engine.its_output_changed();
+        follow(self);
+        if self.session.doc.rec().is_some() {
+            self.session.doc.redraw();
+            self.render(crate::render::Quality::Final);
+        }
     }
 }

@@ -387,6 +387,25 @@ fn the_shells_histogram_turned_on_while_zoomed_on_the_phone_gets_the_look_of_the
 }
 
 #[test]
+fn clearing_a_gpu_skip_while_zoomed_renders_the_tiles_again() {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    let id = rt.state.selected.unwrap();
+    settle(&mut rt, "the tool is in", idle);
+    zoom_to_200_percent(&mut rt);
+    let (drawn_before, tiles_before) = (rt.state.session.doc.drawn_version(), crate::test_seam::tiles_applied().len());
+    rt.update(|s, _| crate::gpu_loss::retry(s, id));
+    settle(&mut rt, "redrawn without the skip", idle);
+    let drawn = rt.state.session.doc.drawn_version();
+    assert_ne!(drawn, drawn_before, "what the engine draws changed");
+    let tiles = crate::test_seam::tiles_applied()[tiles_before..].to_vec();
+    assert!(
+        tiles.iter().any(|&(version, _, quality, coarse)| version == drawn && quality == Quality::Final && !coarse),
+        "the zoomed tiles are rendered again: {tiles:?}"
+    );
+}
+
+#[test]
 fn a_drag_with_the_histogram_hidden_publishes_none() {
     const DRAG_FRAMES: u32 = 8;
     let mut rt = opened();

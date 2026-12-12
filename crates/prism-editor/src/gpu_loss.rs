@@ -51,9 +51,7 @@ pub(crate) fn retry(s: &mut State, at: InstanceId) {
     if let Some(eng) = s.engine.cloned() {
         eng.set_gpu_skips(s.gpu_loss.skips.keys().cloned());
     }
-    s.engine.its_output_changed();
-    s.sources.missing = None;
-    s.render(crate::Quality::Final);
+    s.the_engines_output_changed(|s| s.sources.missing = None);
 }
 
 pub(crate) fn notice(s: &mut State, blamed: Option<String>) {
