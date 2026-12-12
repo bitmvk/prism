@@ -187,7 +187,7 @@ fn long_press(rt: &mut Rt, key: &str) {
     rt.frame(1.0 / 60.0);
 }
 
-fn strokes(s: &State) -> Vec<Stroke> {
+fn strokes(s: &State) -> Vec<std::sync::Arc<Stroke>> {
     let id = layer_of(s);
     s.find_instance(id).unwrap().params().at_as(param_path!("strokes")).unwrap()
 }
@@ -705,6 +705,54 @@ pub(crate) fn tap_at(rt: &mut Rt, p: (f32, f32)) {
     rt.frame(1.0 / 60.0);
     rt.pointer_up(p.0, p.1);
     rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn a_brush_layer_holding_an_out_of_range_size_paints_and_checks_only_its_live_stroke() {
+    const HELD_STROKES: usize = 200;
+    const MOVES: usize = 20;
+    const OUT_OF_RANGE_SIZE: f32 = 0.5;
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.brush");
+    let layer = layer_of(&rt.state);
+    let held: Vec<Stroke> = (0..HELD_STROKES)
+        .map(|k| Stroke {
+            points: vec![prism_core::params::StrokePoint { at: Pt::new(0.9, k as f32 / HELD_STROKES as f32), pressure: 1.0 }],
+            radius: 0.01,
+            hardness: 0.5,
+            flow: 1.0,
+            erase: false,
+        })
+        .collect();
+    rt.update(|s, _| {
+        crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
+            let inst = rec.find_mut(layer).unwrap();
+            *inst = inst.with_saved_params(|p| {
+                p.set("size", OUT_OF_RANGE_SIZE);
+                p.set("strokes", held);
+            });
+        })
+    });
+    settled(&mut rt);
+    let checked_before = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::StrokeChecked);
+    let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.7, 0.5]));
+    rt.pointer_down(a.0, a.1);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=MOVES {
+        rt.pointer_move(a.0 + (b.0 - a.0) * i as f32 / MOVES as f32, a.1);
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    }
+    rt.pointer_up(b.0, b.1);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    let checked = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::StrokeChecked) - checked_before;
+    assert_eq!(strokes(&rt.state).len(), HELD_STROKES + 1, "the new stroke lands beside the held ones");
+    assert_eq!(
+        rt.state.find_instance(layer).unwrap().params().at_as::<f32>(param_path!("size")),
+        Some(OUT_OF_RANGE_SIZE),
+        "the held size stays as loaded"
+    );
+    assert!(checked <= MOVES as u64 + 2, "each flush checks the live stroke, not the {HELD_STROKES} held: {checked} checked");
 }
 
 #[test]

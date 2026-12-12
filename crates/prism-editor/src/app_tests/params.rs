@@ -160,7 +160,7 @@ fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_
     let untouched = |s: &State| -> usize { s.session.doc.rec().map_or(0, |rec| rec.stack().len()) - 1 };
     assert!(untouched(&rt.state) >= 2, "other tools sit in the stack");
     const DRAG_FRAMES: u64 = 10;
-    let before = prism_core::params::params_copied_on_write_by_this_thread();
+    let before = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::ParamsCopiedOnWrite);
     for frame in 0..DRAG_FRAMES {
         rt.update(|s, _| {
             let held_by_a_render = s.session.doc.snapshot();
@@ -169,6 +169,6 @@ fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_
             drop(held_by_a_render);
         });
     }
-    let copied = prism_core::params::params_copied_on_write_by_this_thread() - before;
+    let copied = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::ParamsCopiedOnWrite) - before;
     assert_eq!(copied, DRAG_FRAMES, "one params copy per frame, of the dragged tone only");
 }

@@ -596,7 +596,7 @@ pub fn list_item_ok(kind: &ParamKind) -> bool {
 
 pub(crate) const DAB_LEN: usize = 6;
 
-pub fn stroke_dabs(strokes: &[Stroke]) -> Vec<f32> {
+pub fn stroke_dabs<'a>(strokes: impl IntoIterator<Item = &'a Stroke>) -> Vec<f32> {
     const DAB_SPACING_PER_RADIUS: f32 = 0.25;
     let mut out = Vec::new();
     for s in strokes {
@@ -689,7 +689,7 @@ fn write_value(
         (_, V::Point(p)) => put_f32s(buf, off, &[p.x, p.y]),
         (_, V::Rect(r)) => put_f32s(buf, off, &[r.min.x, r.min.y, r.max.x, r.max.y]),
         (_, V::Strokes(s)) => {
-            let dabs = stroke_dabs(s);
+            let dabs = stroke_dabs(s.iter().map(|stroke| &**stroke));
             let offset = cx.res.data.len() as u32;
             let count = (dabs.len() / DAB_LEN) as u32;
             cx.res.data.extend(dabs);

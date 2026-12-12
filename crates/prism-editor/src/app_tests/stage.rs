@@ -2597,6 +2597,38 @@ fn a_crop_tool_whose_cropping_hook_fails_leaves_the_crop_view_and_reports_the_fa
     assert!(shown.is_some_and(|r| r.contains("no crop view for these settings")), "the failure is reported");
 }
 
+const OUT_OF_RANGE_ROTATE: f32 = 90.0;
+
+fn load_an_out_of_range_rotate(s: &mut State, id: InstanceId) {
+    edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
+        let inst = rec.find_mut(id).expect("the geometry");
+        *inst = inst.with_saved_params(|p| match p.value_mut("geometry") {
+            Some(ParamValue::Struct(geometry)) => {
+                geometry.insert("rotate".into(), ParamValue::Float(OUT_OF_RANGE_ROTATE));
+            }
+            _ => panic!("the geometry tool holds a geometry struct"),
+        });
+    });
+}
+
+#[test]
+fn a_geometry_holding_an_out_of_range_rotate_drags_its_other_sliders_and_draws_its_crop_view() {
+    let mut rt = opened();
+    let (id, _, _) = open_crop(&mut rt, Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4)));
+    rt.update(|s, _| load_an_out_of_range_rotate(s, id));
+    const DRAG_STEPS: u8 = 3;
+    for step in 1..=DRAG_STEPS {
+        let progress = if step == DRAG_STEPS { Progress::Completed } else { Progress::GestureStep };
+        rt.update(|s, _| set_param_value(s, id, param_path!("geometry.vertical"), ParamValue::Float(f32::from(step)), progress));
+    }
+    settle(&mut rt, "the drag lands", idle);
+    assert_eq!(current_scalar(&rt.state, id, param_path!("geometry.vertical")), Some(f32::from(DRAG_STEPS)), "the other slider moved");
+    assert_eq!(current_scalar(&rt.state, id, param_path!("geometry.rotate")), Some(OUT_OF_RANGE_ROTATE), "the held rotate stays as loaded");
+    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert!(rt.state.view_record(Some(CropView::Crop(id))).is_some(), "the crop view has a record to preview");
+    assert!(rt.state.drawn_instance(id).is_some(), "the crop view has an instance to frame");
+}
+
 #[test]
 fn re_entering_the_crop_view_frames_the_box_at_once() {
     let mut rt = opened();

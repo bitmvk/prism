@@ -700,7 +700,7 @@ fn value_from_lua(kind: &ParamKind, v: Value, path: &str, old: Option<&ParamValu
             items(&v, path)?
                 .iter()
                 .enumerate()
-                .map(|(i, s)| stroke_from_lua(s, &format!("{path}.{i}")))
+                .map(|(i, s)| stroke_from_lua(s, &format!("{path}.{i}")).map(std::sync::Arc::new))
                 .collect::<Conv<_>>()?,
         ),
         K::Text { .. } => V::Text(string(&v, path)?),

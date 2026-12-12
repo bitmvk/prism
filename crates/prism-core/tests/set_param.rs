@@ -369,7 +369,7 @@ fn compound_float_values_must_be_finite() {
         ),
         (
             "strokes",
-            ParamValue::Strokes(vec![Stroke {
+            ParamValue::from(vec![Stroke {
                 points: vec![StrokePoint {
                     at: Pt::new(0.0, 0.0),
                     pressure: nan,

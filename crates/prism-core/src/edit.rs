@@ -147,14 +147,14 @@ impl Instance {
         self.assert_is_an_instance_of(def);
         let mut changed = self.params.clone();
         let out = change(&mut changed)?;
-        def.params.check_all(&changed)?;
+        def.params.check_changed(&self.params, &changed)?;
         self.params = changed;
         Ok(out)
     }
 
     pub fn set_params(&mut self, def: &ToolDef, params: Params) -> Result<(), ParamError> {
         self.assert_is_an_instance_of(def);
-        def.params.check_all(&params)?;
+        def.params.check_changed(&self.params, &params)?;
         self.params = params;
         Ok(())
     }
@@ -1026,5 +1026,114 @@ wgsl = "main.wgsl"
         let copy = rec.clone();
         let (r, _) = rec.blobs().iter().next().unwrap();
         assert!(rec.blobs().shares_pixels_with(copy.blobs(), r));
+    }
+}
+
+#[cfg(test)]
+mod held_value_tests {
+    use super::*;
+    use crate::cost::{Cost, paid_by_this_thread};
+    use crate::geom::Pt;
+    use crate::params::{ParamValue, Stroke, StrokeEdit, StrokePoint};
+
+    const HELD_STROKES: usize = 50;
+
+    fn tool_with_two_amounts_and_strokes() -> ToolDef {
+        let manifest = crate::package::in_this_package_format(r#"
+id = "t"
+version = 1
+name = "Held"
+icon = "icon.svg"
+output = "mask"
+
+[[params]]
+key = "amount"
+label = "Amount"
+kind = { float = { default = 0.5, min = 0.0, max = 1.0, unit = "plain" } }
+
+[[params]]
+key = "size"
+label = "Size"
+kind = { float = { default = 0.5, min = 0.0, max = 1.0, unit = "plain" } }
+
+[[params]]
+key = "strokes"
+label = "Strokes"
+kind = "strokes"
+
+[kind]
+type = "pixel"
+wgsl = "main.wgsl"
+"#);
+        ToolDef::from_files(&|name| match name {
+            "tool.toml" => Some(manifest.as_bytes().to_vec()),
+            "icon.svg" => Some(b"<svg/>".to_vec()),
+            "main.wgsl" => Some(b"fn main() {}\n".to_vec()),
+            _ => None,
+        })
+        .expect("a tool with two amounts and strokes")
+    }
+
+    fn stroke(x: f32) -> Stroke {
+        Stroke {
+            points: vec![StrokePoint { at: Pt::new(x, 0.0), pressure: 1.0 }],
+            radius: 1.0,
+            hardness: 1.0,
+            flow: 1.0,
+            erase: false,
+        }
+    }
+
+    fn holding_an_out_of_range_amount(def: &ToolDef) -> Instance {
+        let mut fresh = Instance::for_test(InstanceId(1), def.id.clone());
+        fresh.set_params(def, def.default_params()).expect("defaults pass the schema");
+        fresh.with_saved_params(|p| {
+            p.set("amount", 7.0f32);
+            p.set("strokes", (0..HELD_STROKES).map(|i| stroke(i as f32)).collect::<Vec<_>>());
+        })
+    }
+
+    fn size_of(inst: &Instance) -> Option<f32> {
+        inst.params().at_as(&ParamPath::key("size"))
+    }
+
+    #[test]
+    fn a_held_out_of_range_value_does_not_refuse_a_change_to_another_param() {
+        let def = tool_with_two_amounts_and_strokes();
+        let mut inst = holding_an_out_of_range_amount(&def);
+        inst.write_param(&def, &ParamPath::key("size"), 0.25f32).unwrap();
+        inst.change_params(&def, |p| def.params.write_computed_value(p, &ParamPath::key("size"), ParamValue::Float(0.75))).unwrap();
+        assert_eq!(size_of(&inst), Some(0.75));
+        let mut moved = inst.params().clone();
+        def.params.write_computed_value(&mut moved, &ParamPath::key("size"), ParamValue::Float(0.5)).unwrap();
+        inst.set_params(&def, moved.clone()).unwrap();
+        assert_eq!(inst.with_params(&def, moved).map(|i| size_of(&i)), Ok(Some(0.5)));
+        assert_eq!(inst.params().at_as::<f32>(&ParamPath::key("amount")), Some(7.0), "the held value stays as loaded");
+    }
+
+    #[test]
+    fn a_change_that_writes_an_out_of_range_value_is_still_refused() {
+        let def = tool_with_two_amounts_and_strokes();
+        let mut inst = holding_an_out_of_range_amount(&def);
+        let mut out_of_range = inst.params().clone();
+        out_of_range.set("size", 3.0f32);
+        assert!(matches!(inst.set_params(&def, out_of_range), Err(ParamError::OutOfRange { .. })));
+        let mut another_held = inst.params().clone();
+        another_held.set("amount", 8.0f32);
+        assert!(matches!(inst.set_params(&def, another_held), Err(ParamError::OutOfRange { .. })), "a new out-of-range value is a change");
+    }
+
+    #[test]
+    fn a_brush_flush_on_a_layer_with_many_strokes_checks_and_copies_only_the_live_stroke() {
+        let def = tool_with_two_amounts_and_strokes();
+        let mut inst = holding_an_out_of_range_amount(&def);
+        inst.change_params(&def, |p| def.params.edit_strokes(p, "strokes", StrokeEdit::Begin(stroke(0.5)))).unwrap();
+        let held_by_a_render = inst.clone();
+        let (checked, copied) = (paid_by_this_thread(Cost::StrokeChecked), paid_by_this_thread(Cost::StrokeCopiedOnWrite));
+        let point = StrokePoint { at: Pt::new(0.6, 0.0), pressure: 1.0 };
+        inst.change_params(&def, |p| def.params.edit_strokes(p, "strokes", StrokeEdit::AddPoint(point))).unwrap();
+        assert_eq!(paid_by_this_thread(Cost::StrokeChecked) - checked, 1, "only the live stroke is checked");
+        assert_eq!(paid_by_this_thread(Cost::StrokeCopiedOnWrite) - copied, 1, "only the live stroke is copied");
+        drop(held_by_a_render);
     }
 }

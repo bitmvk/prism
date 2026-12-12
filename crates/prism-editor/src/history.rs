@@ -146,7 +146,7 @@ fn stroke_bytes(entries: &[StackEntry]) -> usize {
             .map(|v| match v {
                 ParamValue::Strokes(s) => s
                     .iter()
-                    .map(|s| size_of_val(s) + size_of_val(&*s.points))
+                    .map(|s| size_of::<prism_core::params::Stroke>() + size_of_val(&*s.points))
                     .sum(),
                 _ => 0,
             })

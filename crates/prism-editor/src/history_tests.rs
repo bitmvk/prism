@@ -188,7 +188,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
         let mut session = crate::session::Session::none(None);
         session.doc.open(s.session.doc.rec().expect("an open photo").clone());
         for i in 0..6 {
-            let strokes = ParamValue::Strokes(vec![stroke.clone()]);
+            let strokes = ParamValue::from(vec![stroke.clone()]);
             session.apply(&eng, Change::COMPLETED, |rec| {
                 let params = &mut rec.find_mut(brush).unwrap().params_checked_on_drop(eng.registry());
                 params.set("strokes", strokes);
@@ -245,7 +245,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
     );
     assert_eq!(layer_ids(&rt.state).len(), 1, "its mask stays");
     redo(&mut rt);
-    let strokes: Vec<prism_core::params::Stroke> = rt
+    let strokes: Vec<std::sync::Arc<prism_core::params::Stroke>> = rt
         .state
         .find_instance(layer)
         .unwrap()

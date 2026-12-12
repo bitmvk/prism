@@ -1,3 +1,4 @@
+use crate::cost::{Cost, pay};
 use crate::geom::{Mat3, Pt, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -399,7 +400,7 @@ pub enum ParamValue {
     Matrix3(Mat3),
     Point(Pt),
     Rect(Rect),
-    Strokes(Vec<Stroke>),
+    Strokes(Vec<Arc<Stroke>>),
     Blob(Option<BlobRef>),
     Text(String),
     Struct(BTreeMap<String, ParamValue>),
@@ -470,7 +471,7 @@ impl ParamKind {
 pub enum StrokeEdit<'a> {
     Begin(Stroke),
     AddPoint(StrokePoint),
-    ReplaceAfter { keep: usize, with: &'a [Stroke] },
+    ReplaceAfter { keep: usize, with: &'a [Arc<Stroke>] },
 }
 
 fn point_is_finite(p: &StrokePoint) -> bool {
@@ -478,7 +479,15 @@ fn point_is_finite(p: &StrokePoint) -> bool {
 }
 
 fn stroke_is_finite(s: &Stroke) -> bool {
+    pay(Cost::StrokeChecked);
     s.radius.is_finite() && s.hardness.is_finite() && s.flow.is_finite() && s.points.iter().all(point_is_finite)
+}
+
+fn stroke_mut(stroke: &mut Arc<Stroke>) -> &mut Stroke {
+    if Arc::strong_count(stroke) > 1 {
+        pay(Cost::StrokeCopiedOnWrite);
+    }
+    Arc::make_mut(stroke)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -486,15 +495,6 @@ pub struct Params(SharedValues);
 
 #[derive(Debug, Default, PartialEq)]
 struct SharedValues(Arc<BTreeMap<String, ParamValue>>);
-
-thread_local! {
-    static PARAMS_COPIED_ON_WRITE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(feature = "test-util")]
-pub fn params_copied_on_write_by_this_thread() -> u64 {
-    PARAMS_COPIED_ON_WRITE.with(std::cell::Cell::get)
-}
 
 impl Clone for SharedValues {
     fn clone(&self) -> Self {
@@ -513,7 +513,7 @@ impl std::ops::Deref for SharedValues {
 impl std::ops::DerefMut for SharedValues {
     fn deref_mut(&mut self) -> &mut Self::Target {
         if Arc::strong_count(&self.0) > 1 {
-            PARAMS_COPIED_ON_WRITE.with(|n| n.set(n.get() + 1));
+            pay(Cost::ParamsCopiedOnWrite);
         }
         Arc::make_mut(&mut self.0)
     }
@@ -630,7 +630,7 @@ impl ParamSchema {
         let added_are_finite = match &edit {
             StrokeEdit::Begin(stroke) => stroke_is_finite(stroke),
             StrokeEdit::AddPoint(point) => point_is_finite(point),
-            StrokeEdit::ReplaceAfter { with, .. } => with.iter().all(stroke_is_finite),
+            StrokeEdit::ReplaceAfter { .. } => true,
         };
         if !added_are_finite {
             return Err(ParamError::NotFinite { path: key.into() });
@@ -640,10 +640,10 @@ impl ParamSchema {
             return Err(ParamError::WrongKind { path: key.into() });
         };
         match edit {
-            StrokeEdit::Begin(stroke) => strokes.push(stroke),
+            StrokeEdit::Begin(stroke) => strokes.push(Arc::new(stroke)),
             StrokeEdit::AddPoint(point) => {
                 if let Some(last) = strokes.last_mut() {
-                    last.points.push(point);
+                    stroke_mut(last).points.push(point);
                 }
             }
             StrokeEdit::ReplaceAfter { keep, with } => {
@@ -682,8 +682,21 @@ impl ParamSchema {
         kind_at(&self.specs, path)
     }
 
-    pub(crate) fn check_all(&self, params: &Params) -> Result<(), ParamError> {
-        params.iter().try_for_each(|(key, value)| self.check(&ParamPath::key(key), value))
+    pub(crate) fn check_changed(&self, before: &Params, after: &Params) -> Result<(), ParamError> {
+        if Arc::ptr_eq(&before.0.0, &after.0.0) {
+            return Ok(());
+        }
+        after.iter().try_for_each(|(key, value)| {
+            let path = ParamPath::key(key);
+            let Some(held) = before.0.get(key) else {
+                return self.check(&path, value);
+            };
+            match kind_at(&self.specs, &path) {
+                Some(kind) => check_changed_value(kind, held, value, key),
+                None if held == value => Ok(()),
+                None => Err(ParamError::UnknownPath(path.to_string())),
+            }
+        })
     }
 
     pub(crate) fn check(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
@@ -901,7 +914,13 @@ param_conv!(ColorRamp, Gradient => Gradient);
 param_conv!(Mat3, Matrix3 => Matrix3);
 param_conv!(Pt, Point => Point);
 param_conv!(Rect, Rect => Rect);
-param_conv!(Vec<Stroke>, Strokes => Strokes);
+param_conv!(Vec<Arc<Stroke>>, Strokes => Strokes);
+
+impl From<Vec<Stroke>> for ParamValue {
+    fn from(strokes: Vec<Stroke>) -> Self {
+        ParamValue::Strokes(strokes.into_iter().map(Arc::new).collect())
+    }
+}
 param_conv!(Option<BlobRef>, Blob => Blob);
 param_conv!(Vec<ParamValue>, List => List);
 param_conv!(BTreeMap<String, ParamValue>, Struct => Struct);
@@ -1088,7 +1107,7 @@ fn floats_are_finite(v: &ParamValue) -> bool {
         V::Rect(r) => {
             r.min.x.is_finite() && r.min.y.is_finite() && r.max.x.is_finite() && r.max.y.is_finite()
         }
-        V::Strokes(strokes) => strokes.iter().all(stroke_is_finite),
+        V::Strokes(strokes) => strokes.iter().all(|s| stroke_is_finite(s)),
         V::Float(_)
         | V::Int(_)
         | V::UnresolvedEnumIndex(_)
@@ -1098,6 +1117,38 @@ fn floats_are_finite(v: &ParamValue) -> bool {
         | V::Text(_)
         | V::Struct(_)
         | V::List(_) => true,
+    }
+}
+
+fn check_changed_value(kind: &ParamKind, held: &ParamValue, changed: &ParamValue, path: &str) -> Result<(), ParamError> {
+    use ParamKind as K;
+    use ParamValue as V;
+    match (kind, held, changed) {
+        (K::Struct { fields }, V::Struct(held), V::Struct(changed)) => fields.iter().try_for_each(|f| {
+            let field_path = format!("{path}.{}", f.key);
+            match (held.get(&f.key), changed.get(&f.key)) {
+                (Some(h), Some(c)) => check_changed_value(&f.kind, h, c, &field_path),
+                (None, Some(c)) => check_value(&f.kind, c, &field_path),
+                (None, None) => Ok(()),
+                (Some(_), None) => Err(ParamError::MissingField { path: field_path }),
+            }
+        }),
+        (K::List { item, .. }, V::List(held), V::List(changed)) => changed.iter().enumerate().try_for_each(|(i, c)| {
+            let item_path = format!("{path}.{i}");
+            match held.get(i) {
+                Some(h) => check_changed_value(item, h, c, &item_path),
+                None => check_value(item, c, &item_path),
+            }
+        }),
+        (K::Strokes, V::Strokes(held), V::Strokes(changed)) => {
+            let is_new_or_changed = |(i, stroke): &(usize, &Arc<Stroke>)| held.get(*i).is_none_or(|h| !Arc::ptr_eq(h, stroke));
+            match changed.iter().enumerate().filter(is_new_or_changed).all(|(_, stroke)| stroke_is_finite(stroke)) {
+                true => Ok(()),
+                false => Err(ParamError::NotFinite { path: path.into() }),
+            }
+        }
+        _ if held == changed => Ok(()),
+        _ => check_value(kind, changed, path),
     }
 }
 
@@ -1270,7 +1321,7 @@ mod tests {
             Err(ParamError::WrongKind { .. })
         ));
         assert_eq!(p, before, "a refused stroke edit changes nothing");
-        let kept = [stroke(3.0)];
+        let kept = [Arc::new(stroke(3.0))];
         schema.edit_strokes(&mut p, "strokes", StrokeEdit::ReplaceAfter { keep: 0, with: &kept }).unwrap();
         assert_eq!(strokes(&p), kept);
     }

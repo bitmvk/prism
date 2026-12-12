@@ -190,7 +190,8 @@ fn dragging_a_radial_gradients_handle_sets_the_value_whose_handle_lands_nearest_
 }
 
 fn strokes_of(p: &Params) -> Vec<Stroke> {
-    p.at_as(&prism_core::ParamPath::key("strokes")).unwrap_or_default()
+    let shared: Vec<std::sync::Arc<Stroke>> = p.at_as(&prism_core::ParamPath::key("strokes")).unwrap_or_default();
+    shared.iter().map(|s| Stroke::clone(s)).collect()
 }
 
 fn stroked(def: &ToolDef, p: &Params, phase: Phase, at: Pt, pressure: f32) -> Params {
@@ -304,7 +305,7 @@ fn a_v1_brush_keeps_its_strokes_exactly_as_drawn() {
         Stroke { points: vec![point(0.7, 0.25)], radius: 0.1, hardness: 0.0, flow: 1.0, erase: true },
     ];
     let v1 = Params::default()
-        .with("strokes", ParamValue::Strokes(drawn.clone()))
+        .with("strokes", ParamValue::from(drawn.clone()))
         .with("erase", ParamValue::Bool(true))
         .with("hardness", 80.0);
     let p = migrated(&def, 1, v1);

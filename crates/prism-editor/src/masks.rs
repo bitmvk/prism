@@ -22,6 +22,7 @@ use prism_core::engine::RenderRequest;
 use prism_core::RenderScale;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit, ParamUnit};
+use crate::params::ChoiceRefused;
 use prism_core::tool::{
     Category, Ctx, Hook, HookFailure, InputKind, StrokeEvent, ToolDef, ToolId, ToolOutput,
 };
@@ -1791,7 +1792,7 @@ fn stroke_point(
     }
 }
 
-fn strokes_of(params: &Params) -> &[Stroke] {
+fn strokes_of(params: &Params) -> &[Arc<Stroke>] {
     params
         .values()
         .find_map(|v| match v {
@@ -1805,13 +1806,18 @@ fn strokes_key(params: &Params) -> Option<&str> {
     params.iter().find(|(_, v)| matches!(v, ParamValue::Strokes(_))).map(|(k, _)| k)
 }
 
-fn write_strokes(eng: &Engine, rec: &mut RecordEdit<'_>, layer: InstanceId, base: usize, live: &[Stroke]) {
-    let Some(inst) = rec.find_mut(layer) else { return };
-    let Some(def) = eng.registry().tool(inst.tool()) else { return };
-    let Some(key) = strokes_key(inst.params()).map(str::to_string) else { return };
+fn write_strokes(
+    eng: &Engine,
+    rec: &mut RecordEdit<'_>,
+    layer: InstanceId,
+    base: usize,
+    live: &[Arc<Stroke>],
+) -> Result<(), ChoiceRefused> {
+    let inst = rec.find_mut(layer).ok_or(ChoiceRefused::UnknownInstance(layer))?;
+    let def = eng.registry().tool(inst.tool()).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool().clone()))?;
+    let Some(key) = strokes_key(inst.params()).map(str::to_string) else { return Ok(()) };
     let edit = StrokeEdit::ReplaceAfter { keep: base, with: live };
-    inst.change_params(def, |params| def.params.edit_strokes(params, &key, edit))
-        .expect("a live stroke is finite: its points come from the stage");
+    Ok(inst.change_params(def, |params| def.params.edit_strokes(params, &key, edit))?)
 }
 
 fn flush_stroke(s: &mut State) {
@@ -1830,7 +1836,9 @@ fn flush_stroke(s: &mut State) {
     let (layer, base) = (st.layer, st.strokes_before);
     let live = strokes_of(&st.scratch).to_vec();
     let Some(eng) = s.engine.clone() else { return };
-    edit_live(s, |rec| write_strokes(&eng, rec, layer, base, &live));
+    let mut written = Ok(());
+    edit_live(s, |rec| written = write_strokes(&eng, rec, layer, base, &live));
+    report_refusal_of(s, layer, written);
 }
 
 fn end_stroke(s: &mut State) {
@@ -1839,9 +1847,9 @@ fn end_stroke(s: &mut State) {
     };
     let live = strokes_of(&st.scratch).to_vec();
     let Some(eng) = s.engine.clone() else { return };
-    s.apply(Change::COMPLETED, |rec| {
-        write_strokes(&eng, rec, st.layer, st.strokes_before, &live)
-    });
+    let mut written = Ok(());
+    s.apply(Change::COMPLETED, |rec| written = write_strokes(&eng, rec, st.layer, st.strokes_before, &live));
+    report_refusal_of(s, st.layer, written);
 }
 
 fn cancel_stroke(s: &mut State) {
@@ -1851,9 +1859,9 @@ fn cancel_stroke(s: &mut State) {
     if st.moved
         && let Some(eng) = s.engine.clone()
     {
-        s.apply(Change::COMPLETED, |rec| {
-            write_strokes(&eng, rec, st.layer, st.strokes_before, &[])
-        });
+        let mut written = Ok(());
+        s.apply(Change::COMPLETED, |rec| written = write_strokes(&eng, rec, st.layer, st.strokes_before, &[]));
+        report_refusal_of(s, st.layer, written);
     }
 }
 
@@ -2149,7 +2157,7 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
             flow: 1.0,
             erase: false,
         };
-        set(s, "strokes", ParamValue::Strokes(vec![stroke]));
+        set(s, "strokes", ParamValue::from(vec![stroke]));
     }
     eyedropper::disarm(s);
     match mode {

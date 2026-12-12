@@ -1,6 +1,7 @@
 #[macro_use]
 pub mod params;
 pub mod color;
+pub mod cost;
 mod dng;
 pub mod edit;
 pub mod engine;
