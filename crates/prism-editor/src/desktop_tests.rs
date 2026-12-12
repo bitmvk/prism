@@ -74,6 +74,25 @@ fn a_side_panel_resizes_only_within_its_bounds() {
 }
 
 #[test]
+fn the_editors_toast_is_centred_on_the_stage_not_the_window() {
+    let mut rt = desk();
+    rt.update(|s, _| {
+        s.toast_what_happened("Saved", ToastKind::Info);
+        s.toasts.keep_shown();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
+    let crate::frame_metrics::Measured::Measured([x, y, w, _]) = rt.state.metrics.stage_rect else {
+        panic!("the stage was measured");
+    };
+    let toast = crate::app_tests::element_rect(&rt, "toast");
+    let centre = toast[0] + toast[2] / 2.0;
+    assert!((centre - (x + w / 2.0)).abs() < 1.0, "toast {toast:?} on the stage {x} {w}");
+    assert!((centre - 720.0).abs() > 1.0, "not on the window's centre");
+    assert!(toast[1] >= y, "inside the stage");
+}
+
+#[test]
 fn a_side_toggled_while_all_are_hidden_is_the_only_one_shown() {
     let mut sides = Sides::default();
     sides.toggle_all();

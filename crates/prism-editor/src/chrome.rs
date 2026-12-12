@@ -1120,6 +1120,60 @@ fn top_bar_height(s: &State) -> f32 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ToastArea {
+    UnderTheTopBar,
+    Below { y: f32 },
+    Within(crate::frame_metrics::WindowRect),
+}
+
+fn toast_area(s: &State) -> ToastArea {
+    use crate::frame_metrics::Measured;
+    use crate::library_ui::Screen;
+    let within = |rect: Measured<crate::frame_metrics::WindowRect>| match rect {
+        Measured::Measured(rect) => ToastArea::Within(rect),
+        Measured::Unmeasured => ToastArea::UnderTheTopBar,
+    };
+    match (s.lib.screen, s.phone()) {
+        (Screen::Editor, false) => within(s.metrics.stage_rect),
+        (Screen::Library, false) => within(s.metrics.desk_library_centre),
+        (Screen::Library, true) if crate::library_ui::access_banner_shown(s) => {
+            match s.metrics.library_access_banner {
+                Measured::Measured([_, y, _, h]) => ToastArea::Below { y: y + h },
+                Measured::Unmeasured => ToastArea::UnderTheTopBar,
+            }
+        }
+        (Screen::Library | Screen::Editor, true) | (Screen::Picker | Screen::Settings, _) => {
+            ToastArea::UnderTheTopBar
+        }
+    }
+}
+
+const TOAST_INSET_X: f32 = 12.0;
+const TOAST_INSET_TOP: f32 = 10.0;
+
+fn place_toast_host(s: &State, host: El, safe_top: f32) -> El {
+    use crate::frame_metrics::Measured;
+    let under_the_top_bar = safe_top + top_bar_height(s);
+    match (toast_area(s), s.metrics.window) {
+        (ToastArea::Within([x, y, w, _]), Measured::Measured([window_w, _])) => host.pin(
+            Some(x + TOAST_INSET_X),
+            Some(y + TOAST_INSET_TOP),
+            Some(window_w - (x + w) + TOAST_INSET_X),
+            None,
+        ),
+        (ToastArea::Below { y }, _) => {
+            host.pin(Some(TOAST_INSET_X), Some(y + TOAST_INSET_TOP), Some(TOAST_INSET_X), None)
+        }
+        (ToastArea::UnderTheTopBar | ToastArea::Within(_), _) => host.pin(
+            Some(TOAST_INSET_X),
+            Some(under_the_top_bar + TOAST_INSET_TOP),
+            Some(TOAST_INSET_X),
+            None,
+        ),
+    }
+}
+
 pub(crate) fn toast_host(s: &State, safe_top: f32) -> Option<El> {
     let toast = s.toasts.shown().filter(|_| s.toasts_can_be_seen())?;
     let t = tok::theme(true);
@@ -1171,9 +1225,7 @@ pub(crate) fn toast_host(s: &State, safe_top: f32) -> Option<El> {
                 .wrap(),
         );
     Some(
-        row()
-            .key("toast-host")
-            .pin(Some(12.0), Some(safe_top + top_bar_height(s) + 10.0), Some(12.0), None)
+        place_toast_host(s, row().key("toast-host"), safe_top)
             .justify_center()
             .paint_order(25)
             .child(pill),

@@ -2479,8 +2479,12 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
         stack = stack.child(add);
     }
     let mut out_body = col().w_full().grow(1.0).min_h(0.0);
-    if !lib.media.access().any() && lib.uses_media() {
-        out_body = out_body.child(no_access_banner(s));
+    if access_banner_shown(s) {
+        out_body = out_body.child(crate::frame_metrics::measures(
+            no_access_banner(s),
+            crate::frame_metrics::Part::LibraryAccessBanner,
+            None,
+        ));
     }
     let stack = out_body.child(stack);
     page(area, top_bar(bar), stack).children(confirm_layers(s, area))
@@ -3121,6 +3125,10 @@ fn access_card(s: &State) -> El {
                 },
             )
         }))
+}
+
+pub(crate) fn access_banner_shown(s: &State) -> bool {
+    !s.lib.media.access().any() && s.lib.uses_media()
 }
 
 fn no_access_banner(s: &State) -> El {

@@ -823,6 +823,27 @@ fn a_thumbnail_that_fails_for_now_is_tried_again() {
 }
 
 #[test]
+fn with_the_access_banner_showing_the_phone_librarys_toast_sits_below_it() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    media.set_access(Access::None);
+    settle(&mut rt, "access checked", idle);
+    rt.update(|s, _| {
+        s.toast_what_happened("Imported", ToastKind::Info);
+        s.toasts.keep_shown();
+    });
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "library-no-access"));
+    let banner = crate::app_tests::element_rect(&rt, "library-no-access");
+    let toast = crate::app_tests::element_rect(&rt, "toast");
+    assert!(toast[1] >= banner[1] + banner[3], "toast {toast:?} under the banner {banner:?}");
+}
+
+#[test]
 fn originals_that_cant_be_checked_are_never_shown_missing() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

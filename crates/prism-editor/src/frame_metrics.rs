@@ -13,7 +13,11 @@ pub(crate) enum Part {
     Stage,
     ChromeTop,
     ChromeBottom,
+    DeskLibraryCentre,
+    LibraryAccessBanner,
 }
+
+pub(crate) type WindowRect = [f32; 4];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FrameMetrics {
@@ -21,6 +25,9 @@ pub(crate) struct FrameMetrics {
     pub(crate) scale: Measured<f32>,
     pub(crate) safe_area: Measured<[f32; 4]>,
     pub(crate) stage: Measured<crate::geometry::StageSize>,
+    pub(crate) stage_rect: Measured<WindowRect>,
+    pub(crate) desk_library_centre: Measured<WindowRect>,
+    pub(crate) library_access_banner: Measured<WindowRect>,
     pub(crate) chrome_top: Measured<f32>,
     pub(crate) chrome_bottom: Measured<f32>,
 }
@@ -28,11 +35,17 @@ pub(crate) struct FrameMetrics {
 impl FrameMetrics {
     pub(crate) const SCALE_BEFORE_THE_FIRST_LAYOUT: f32 = 1.0;
 
-    fn record(&mut self, part: Part, [_, _, w, h]: [f32; 4], scale: f32, safe_area: Option<[f32; 4]>) -> bool {
+    fn record(&mut self, part: Part, rect: WindowRect, scale: f32, safe_area: Option<[f32; 4]>) -> bool {
         let before = *self;
+        let [_, _, w, h] = rect;
         match part {
             Part::Window => self.window = Measured::Measured([w, h]),
-            Part::Stage => self.stage = Measured::Measured(crate::geometry::StageSize::new(w, h)),
+            Part::Stage => {
+                self.stage = Measured::Measured(crate::geometry::StageSize::new(w, h));
+                self.stage_rect = Measured::Measured(rect);
+            }
+            Part::DeskLibraryCentre => self.desk_library_centre = Measured::Measured(rect),
+            Part::LibraryAccessBanner => self.library_access_banner = Measured::Measured(rect),
             Part::ChromeTop => self.chrome_top = Measured::Measured(h),
             Part::ChromeBottom => self.chrome_bottom = Measured::Measured(h),
         }
