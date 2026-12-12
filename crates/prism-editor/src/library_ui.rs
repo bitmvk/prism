@@ -158,6 +158,7 @@ pub(crate) struct LibraryUi {
     aspect_found: Vec<(PhotoId, Option<f32>)>,
     aspect_committed: Option<f64>,
     shown: Kept<(LibraryRevision, ShownQuery), Vec<PhotoId>>,
+    uses_media: Kept<LibraryRevision, bool>,
     bento: RefCell<Layout>,
     phone_bands: Kept<PhoneBandsKey, PhoneBands>,
     access_asked: bool,
@@ -203,6 +204,7 @@ impl LibraryUi {
             aspect_reading: Vec::new(),
             toasts_once_placed: Vec::new(),
             shown: Kept::new(crate::test_seam::Seen::LibraryShownComputed),
+            uses_media: Kept::new(crate::test_seam::Seen::LibraryMediaUseComputed),
             bento: RefCell::new(Layout::default()),
             phone_bands: Kept::new(crate::test_seam::Seen::PhoneBandsLaidOut),
             access_asked: false,
@@ -427,10 +429,8 @@ impl LibraryUi {
     }
 
     fn uses_media(&self) -> bool {
-        self.library
-            .photos()
-            .iter()
-            .any(|p| Library::copy_name(&p.uri).is_none())
+        let photos = &self.library;
+        *self.uses_media.get(photos.revision(), || photos.photos().iter().any(|p| Library::copy_name(&p.uri).is_none()))
     }
 }
 

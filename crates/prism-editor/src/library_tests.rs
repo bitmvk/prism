@@ -2879,6 +2879,27 @@ fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos_and_lays_out
 }
 
 #[test]
+fn whether_the_library_uses_media_is_kept_while_the_access_banner_shows() {
+    use crate::test_seam::Seen::LibraryMediaUseComputed;
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:b"]);
+    settle(&mut rt, "imported", idle);
+    media.set_access(Access::None);
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "library-no-access"), "the banner shows");
+    let before = walks(LibraryMediaUseComputed);
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!(walks(LibraryMediaUseComputed), before, "a frame with the photos unchanged walks none of them");
+    let a = photo_id(&rt.state, "fake:a");
+    rt.update(move |s, _| s.lib.library.remove(a));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(walks(LibraryMediaUseComputed), before + 1, "a change to the photos is one walk");
+}
+
+#[test]
 fn a_second_phone_library_frame_with_nothing_changed_walks_no_photos_and_lays_out_nothing() {
     use crate::test_seam::Seen::{LibraryShownComputed, PhoneBandsLaidOut};
     let mut rt = app_on(phone(), None);
