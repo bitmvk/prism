@@ -5,7 +5,7 @@ use crate::masks::tests::{
     Rt, add, add_layer_of, adjust, done, drag, layer_ids, on_photo, rotate_photo, settled,
 };
 use crate::app_tests::{
-    close_panel, element_rect, hold_a_pointer_down, idle, land_a_tool_reload, let_the_pointer_go, open_via, opened, photo_png2, settle, tap,
+    a_pointer_is_held, close_panel, element_rect, hold_a_pointer_down, idle, land_a_tool_reload, open_via, opened, photo_png2, settle, tap,
 };
 use crate::{PanelView, Field, panel_view, set_param};
 use prism_core::edit::InstanceId;
@@ -482,7 +482,7 @@ fn a_tool_reload_while_a_tool_is_pending_upgrades_the_pending_tool() {
 }
 
 #[test]
-fn a_tool_reload_mid_drag_keeps_the_drag_one_undo_step() {
+fn a_tool_reload_mid_drag_ends_the_drag_as_one_undo_step_at_the_new_version() {
     let mut rt = opened();
     let id = tone(&mut rt, 0.5);
     let before = counts(&rt).0;
@@ -490,11 +490,10 @@ fn a_tool_reload_mid_drag_keeps_the_drag_one_undo_step() {
     rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Progress::GestureStep));
     let (updated, version) = tone_one_version_newer();
     land_a_tool_reload(&mut rt, updated);
-    assert!(rt.state.session.doc.gesture_running(), "a reload does not end the drag");
+    assert!(!a_pointer_is_held(&rt.state), "the reload ended the drag");
+    assert!(!rt.state.session.doc.gesture_running(), "a reload ends the drag");
     assert_eq!(tone_version(&rt, id), version);
-    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::GestureStep));
-    let_the_pointer_go(&mut rt.state);
-    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));
+    assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.8), "the drag ends where it was");
     settled(&mut rt);
     assert_eq!(counts(&rt).0, before + 1, "the drag is one step");
     undo(&mut rt);

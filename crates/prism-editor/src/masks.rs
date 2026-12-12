@@ -2045,11 +2045,20 @@ fn cancel_handle(s: &mut State) {
         return;
     };
     if h.moved {
+        let mut put_back = Ok(());
         s.apply(Change::COMPLETED, |rec| {
             if let Some(i) = rec.find_mut(h.layer) {
-                i.put_back(h.start);
+                put_back = i.put_back(h.start).map_err(ChoiceRefused::PutBack);
             }
         });
+        report_refusal_of(s, h.layer, put_back);
+    }
+}
+
+pub(crate) fn finish_gesture_where_it_is(s: &mut State) {
+    end_stroke(s);
+    if let Some(v) = &mut s.masks.view {
+        v.handle = None;
     }
 }
 

@@ -629,8 +629,9 @@ pub(crate) fn poll(s: &mut State) -> bool {
         match r {
             Ok(eng) => {
                 s.rows_cache.set(None);
+                crate::masks::finish_gesture_where_it_is(s);
+                s.end_drags();
                 if let Some(dropped) = s.session.follow_a_tool_reload(&eng) {
-                    s.end_drags();
                     tell_of_a_dropped_pending_tool(s, dropped);
                 }
                 s.set_engine(eng);

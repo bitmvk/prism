@@ -952,6 +952,46 @@ fn a_second_finger_cancels_a_handle_drag_on_a_layer_holding_an_out_of_range_para
 }
 
 #[test]
+fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_new_versions_params() {
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
+    let layer = layer_of(&rt.state);
+    settled(&mut rt);
+    let steps_before = rt.state.session.doc.history().len(Dir::Undo);
+    let from = handle_at(&rt, "center");
+    rt.touch(1, TouchPhase::Started, from.0, from.1, 0.0);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=4 {
+        rt.touch(1, TouchPhase::Moved, from.0 + 10.0 * i as f32, from.1, 0.02 * f64::from(i));
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    }
+    let mut newer = crate::app_tests::builtin_variant("builtin.mask.radial");
+    newer.version += 1;
+    newer.callbacks.set_migrate(prism_core::tool::Migrations {
+        steps_from: (1..newer.version).collect(),
+        run: std::sync::Arc::new(|_, params| Ok(params)),
+    });
+    let version = newer.version;
+    let open = rt.state.engine.clone().expect("an engine");
+    let mut registry = prism_core::registry::Registry::new(open.registry().limits());
+    registry.install(&prism_tools::Builtins).unwrap();
+    registry.replace_tool(newer).unwrap();
+    crate::app_tests::land_a_tool_reload(&mut rt, std::sync::Arc::new(open.with_registry(registry)));
+    assert!(!gesture_live(&rt.state), "the reload ended the handle drag");
+    let at_reload = rt.state.find_instance(layer).unwrap().clone();
+    assert_eq!(at_reload.tool_version(), version, "the layer is at the new version");
+    rt.touch(1, TouchPhase::Moved, from.0 + 60.0, from.1, 0.2);
+    rt.frame(1.0 / 60.0);
+    rt.touch(1, TouchPhase::Cancelled, from.0 + 60.0, from.1, 0.22);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    assert!(rt.state.toasts.shown().is_none(), "nothing was refused");
+    assert_eq!(rt.state.find_instance(layer), Some(&at_reload), "the ended drag puts back nothing");
+    assert_eq!(rt.state.session.doc.history().len(Dir::Undo), steps_before + 1, "the drag is one undo step");
+}
+
+#[test]
 fn a_drag_places_a_gradient_just_added() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.linear");

@@ -179,6 +179,7 @@ pub(crate) enum ChoiceRefused {
     UnknownTool(ToolId),
     NoContext,
     Param(ParamError),
+    PutBack(prism_core::edit::PutBackRefused),
 }
 
 impl std::fmt::Display for ChoiceRefused {
@@ -188,6 +189,7 @@ impl std::fmt::Display for ChoiceRefused {
             Self::UnknownTool(tool) => write!(f, "the tool `{tool}` is not installed"),
             Self::NoContext => f.write_str("the tool's on_change has no context to run in"),
             Self::Param(e) => e.fmt(f),
+            Self::PutBack(e) => e.fmt(f),
         }
     }
 }

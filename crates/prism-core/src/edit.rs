@@ -174,17 +174,24 @@ impl Instance {
         HeldParams {
             id: self.0.id,
             tool: self.0.tool.clone(),
+            tool_version: self.0.tool_version,
             params: self.0.params.clone(),
         }
     }
 
-    pub fn put_back(&mut self, held: HeldParams) {
+    pub fn put_back(&mut self, held: HeldParams) -> Result<(), PutBackRefused> {
         assert_eq!(
             (self.0.id, &self.0.tool),
             (held.id, &held.tool),
             "params are put back on the instance and tool that held them"
         );
-        self.fields_mut().params = held.params;
+        if held.tool_version != self.0.tool_version {
+            return Err(PutBackRefused { tool: held.tool, held_at: held.tool_version, now_at: self.0.tool_version });
+        }
+        if held.params != self.0.params {
+            self.fields_mut().params = held.params;
+        }
+        Ok(())
     }
 
     pub(crate) fn adopt_migration_to(&mut self, def: &ToolDef, migrated: Params) {
@@ -289,7 +296,16 @@ impl Instance {
 pub struct HeldParams {
     id: InstanceId,
     tool: ToolId,
+    tool_version: u32,
     params: Params,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("params held at version {held_at} of `{tool}` are not put back on version {now_at}")]
+pub struct PutBackRefused {
+    pub tool: ToolId,
+    pub held_at: u32,
+    pub now_at: u32,
 }
 
 impl HeldParams {
