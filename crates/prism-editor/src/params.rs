@@ -227,7 +227,7 @@ pub(crate) fn choose_in_record(
     let inst = rec.find(id).ok_or(ChoiceRefused::UnknownInstance(id))?;
     let def = eng.registry().tool(&inst.tool).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool.clone()))?;
     let ctx = match def.callbacks.defines(Hook::OnChange) {
-        true => Some(eng.tool_ctx(rec, id).map_err(|_| ChoiceRefused::NoContext)?),
+        true => Some(eng.tool_ctx(Caller::Gesture, rec, id).map_err(|_| ChoiceRefused::NoContext)?),
         false => None,
     };
     let inst = rec.find_mut(id).expect("found above");

@@ -1,5 +1,6 @@
 mod common;
 use prism_core::RenderScale;
+use prism_core::tool::Caller;
 use prism_core::render::{Encoded, Render, Rgb16};
 use prism_core::param_path;
 use common::*;
@@ -224,7 +225,7 @@ fn android_50mp(name: &str, keep: f32) -> (Engine, Photo, f32) {
             Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
         );
     });
-    let frame = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let frame = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     (eng, rec, 1600.0 / frame.long_edge() as f32)
 }
 
@@ -616,7 +617,7 @@ fn crop_commit_timing_50mp() {
     for keep in [0.9f32, 0.7, 0.5, 0.3] {
         let (eng, mut rec, _) = android_50mp(&format!("proxy-commit-{keep}"), 1.0);
         let fit = |eng: &Engine, rec: &EditRecord, long: f32| {
-            let frame = eng.render_size(rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+            let frame = eng.render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
             let f = (1600.0 / frame.long_edge() as f32).min(1.0);
             (
                 RenderRequest::full(RenderScale::new((long / frame.long_edge() as f32).min(1.0))).develop_at(RenderScale::new(f)),
@@ -714,7 +715,7 @@ fn proxy_peak_bytes_50mp() {
     ));
     let cropped = 1600.0
         / eng
-            .render_size(&rec, RenderRequest::full(RenderScale::SOURCE))
+            .render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE))
             .unwrap()
             .long_edge() as f32;
     run(

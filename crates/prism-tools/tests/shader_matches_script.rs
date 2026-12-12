@@ -107,7 +107,7 @@ fn worst_disagreement_in_texels(eng: &Engine, def: &ToolDef, variant: &Variant) 
     let (before, _) = working_pixels(eng, &rec, Stage::Before(id));
     let (after, out) = working_pixels(eng, &rec, Stage::After(id));
     let decoder = RampDecoder::of(&before);
-    let ctx: Ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx: Ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let texels_per_pt = RAMP.w.max(RAMP.h) as f32;
     let centres: Vec<Pt> = (0..out.h)
         .flat_map(|y| (0..out.w).map(move |x| Pt::new((x as f32 + 0.5) / texels_per_pt, (y as f32 + 0.5) / texels_per_pt)))

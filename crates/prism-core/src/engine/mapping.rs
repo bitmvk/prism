@@ -16,15 +16,15 @@ impl Engine {
         Ok(Region::covering(view, long, scale.reading_opened()))
     }
 
-    pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
-        self.render_size_of(rec, req, crate::render::Working)
+    pub fn render_size(&self, caller: Caller, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
+        self.render_size_of(caller, rec, req, crate::render::Working)
     }
 
-    pub fn render_size_of<T: crate::render::Target>(&self, rec: &EditRecord, req: RenderRequest, into: T) -> Result<Size> {
+    pub fn render_size_of<T: crate::render::Target>(&self, caller: Caller, rec: &EditRecord, req: RenderRequest, into: T) -> Result<Size> {
         let stop = into.stop().0.map(|s| s.in_record(rec));
         let (src, view) = self.resolve_render_source(rec, req)?;
         self.planned(rec, |res| {
-            let layout = RenderCtx::final_render(self).layout(res, &src, view.scale)?;
+            let layout = RenderCtx::final_render(self).layout(caller, res, &src, view.scale)?;
             let long = src.size.long_edge() as f32;
             Ok(Self::out_region(crate::exec::frame_at(&layout, stop, src.size), long, view).size())
         })
@@ -60,9 +60,9 @@ impl Engine {
         res.def(i)?.map_to_output(caller, &i.params, ctx, p).map_err(|failure| instance_failed(i, failure))
     }
 
-    pub(super) fn source_layout(&self, res: &Resolved) -> Result<Arc<Layout>> {
+    pub(super) fn source_layout(&self, caller: Caller, res: &Resolved) -> Result<Arc<Layout>> {
         let src = self.source(res.record())?;
-        RenderCtx::final_render(self).layout(res, &src, ReadScale::SOURCE)
+        RenderCtx::final_render(self).layout(caller, res, &src, ReadScale::SOURCE)
     }
 
     pub fn handles(&self, caller: Caller, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
@@ -76,7 +76,7 @@ impl Engine {
         if !def.callbacks.defines(Hook::Handles) {
             return Ok(vec![]);
         }
-        let layout = self.source_layout(res)?;
+        let layout = self.source_layout(caller, res)?;
         let after = Self::geometry_after(res, &layout, inst)?;
         let handles = match def.callbacks.handles(caller, &i.params, &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
             HookOutcome::Value(h) => h,
@@ -100,7 +100,7 @@ impl Engine {
 
     pub fn screen_to_tool(&self, caller: Caller, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
         self.planned(rec, |res| {
-            let layout = self.source_layout(res)?;
+            let layout = self.source_layout(caller, res)?;
             let after = Self::geometry_after(res, &layout, inst)?;
             let mut p = pos;
             for (g, ctx) in after.iter().rev() {
@@ -110,12 +110,12 @@ impl Engine {
         })
     }
 
-    pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
+    pub fn output_map(&self, caller: Caller, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
         if from.source() != to.source() {
             return Ok(None);
         }
         let (from, to) = (self.resolve(from), self.resolve(to));
-        let (from_layout, to_layout) = (self.source_layout(&from)?, self.source_layout(&to)?);
+        let (from_layout, to_layout) = (self.source_layout(caller, &from)?, self.source_layout(caller, &to)?);
         if from_layout.warp != to_layout.warp {
             return Ok(None);
         }

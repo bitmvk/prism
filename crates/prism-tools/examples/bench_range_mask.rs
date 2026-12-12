@@ -1,4 +1,5 @@
 use prism_core::RenderScale;
+use prism_core::tool::Caller;
 use prism_core::render::{Coverage, Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -184,7 +185,7 @@ fn main() {
     let above = add_tool(&eng, &mut rec, "builtin.tone");
     set_exposure(&eng, &mut rec, above, 0.3);
 
-    let full = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let full = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let scale = (long / full.long_edge().max(1) as f32).min(1.0);
     let analysis = (2048.0f32 / full.long_edge().max(1) as f32).min(1.0);
     let preview = RenderRequest::full(RenderScale::new(scale)).develop_at(RenderScale::new(scale));

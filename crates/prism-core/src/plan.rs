@@ -85,11 +85,11 @@ impl Layout {
         DevelopInputs::of(src, res.run_view(), host_data.generation()).key((res.stack_key(), at.scale.bits(), at.raw_tools))
     }
 
-    pub(crate) fn build(res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: HostData) -> Result<Self> {
+    pub(crate) fn build(caller: Caller, res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: HostData) -> Result<Self> {
         let start = source_frame(src.size);
         let scale = at.scale;
         let mut failed = Vec::new();
-        let warp = lens_warp_of(res, src, at.raw_tools, &mut failed)?;
+        let warp = lens_warp_of(caller, res, src, at.raw_tools, &mut failed)?;
         let mut layout = Layout {
             key: Self::key_for(res, src, at, &host_data),
             scale,
@@ -113,13 +113,13 @@ impl Layout {
                 layout.frames.insert(t.id(), start);
             }
         }
-        layout.final_frame = layout.propagate(res, res.record().stack(), start)?;
-        layout.plan_hooks(res);
+        layout.final_frame = layout.propagate(caller, res, res.record().stack(), start)?;
+        layout.plan_hooks(caller, res);
         layout.refuse_a_failed_demosaic(res)?;
         Ok(layout)
     }
 
-    fn propagate(&mut self, res: &Resolved, entries: &[StackEntry], mut frame: FrameExtent) -> Result<FrameExtent> {
+    fn propagate(&mut self, caller: Caller, res: &Resolved, entries: &[StackEntry], mut frame: FrameExtent) -> Result<FrameExtent> {
         for e in entries {
             match e {
                 StackEntry::Tool(inst) => {
@@ -127,7 +127,7 @@ impl Layout {
                     if !res.noop(inst) {
                         let def = res.def(inst)?;
                         let ctx = self.ctx(def, frame, self.scale);
-                        match def.frame_bounds(Caller::Plan, &inst.params, &ctx, frame.rect()) {
+                        match def.frame_bounds(caller, &inst.params, &ctx, frame.rect()) {
                             Ok(Some(r)) => frame = FrameExtent::bounded_by(r),
                             Ok(None) => {}
                             Err(failure) => self.failed.push(res.fail_in_plan(inst, failure)),
@@ -143,14 +143,14 @@ impl Layout {
                     for m in &ms.mask.modifiers {
                         self.frames.insert(m.id(), frame);
                     }
-                    self.propagate(res, ms.entries(), frame)?;
+                    self.propagate(caller, res, ms.entries(), frame)?;
                 }
             }
         }
         Ok(frame)
     }
 
-    fn plan_hooks(&mut self, res: &Resolved) {
+    fn plan_hooks(&mut self, caller: Caller, res: &Resolved) {
         let raw_ids: Vec<InstanceId> = (res.record().raw().iter())
             .flat_map(|raw| raw.tools.iter().chain([&raw.demosaic]))
             .map(|t| t.id())
@@ -159,7 +159,7 @@ impl Layout {
             if let Node::Instance(inst, _) = n
                 && !res.noop(inst)
                 && let Ok(def) = res.def(inst)
-                && let Err(failure) = self.plan_hooks_of(def, inst, raw_ids.contains(&inst.id()))
+                && let Err(failure) = self.plan_hooks_of(caller, def, inst, raw_ids.contains(&inst.id()))
             {
                 self.failed.push(res.fail_in_plan(inst, failure));
             }
@@ -167,18 +167,18 @@ impl Layout {
         });
     }
 
-    fn plan_hooks_of(&mut self, def: &ToolDef, inst: &crate::edit::Instance, read_at_source_scale: bool) -> std::result::Result<(), crate::tool::HookFailure> {
+    fn plan_hooks_of(&mut self, caller: Caller, def: &ToolDef, inst: &crate::edit::Instance, read_at_source_scale: bool) -> std::result::Result<(), crate::tool::HookFailure> {
         let id = inst.id();
         let mut scales = vec![(ReachAt::LayoutScale, self.scale)];
         if read_at_source_scale {
             scales.push((ReachAt::SourceScale, ReadScale::SOURCE));
         }
         for (at, scale) in scales {
-            let reach = def.reach(Caller::Plan, &inst.params, &self.ctx_of(def, id, scale))?;
+            let reach = def.reach(caller, &inst.params, &self.ctx_of(def, id, scale))?;
             self.planned.reach.insert((id, at), reach);
         }
         if def.is_geometry() {
-            match def.callbacks.inverse_map(Caller::Plan, &inst.params, &self.ctx_of(def, id, self.scale)) {
+            match def.callbacks.inverse_map(caller, &inst.params, &self.ctx_of(def, id, self.scale)) {
                 HookOutcome::Value(map) => drop(self.planned.inverse.insert(id, map)),
                 HookOutcome::Failed(failure) => return Err(failure),
                 HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
@@ -263,13 +263,13 @@ impl Layout {
     }
 }
 
-fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize, failed: &mut Vec<PlanFailure>) -> Result<Option<Arc<LensWarp>>> {
+fn lens_warp_of(caller: Caller, res: &Resolved, src: &SourceImage, raw_tools: usize, failed: &mut Vec<PlanFailure>) -> Result<Option<Arc<LensWarp>>> {
     let (Some(w), Some(raw)) = (src.lens_warp.as_ref(), res.record().raw()) else {
         return Ok(None);
     };
     for t in raw.tools.iter().take(raw_tools).filter(|t| res.runs(t)) {
         let def = res.def(t)?;
-        match def.callbacks.lens_warp(Caller::Plan, &t.params) {
+        match def.callbacks.lens_warp(caller, &t.params) {
             HookOutcome::NotDefined => continue,
             HookOutcome::Value(parts) => return Ok(crate::warp::select(w, parts)),
             HookOutcome::Failed(failure) => failed.push(res.fail_in_plan(t, failure)),

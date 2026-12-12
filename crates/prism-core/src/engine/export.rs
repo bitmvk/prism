@@ -39,7 +39,7 @@ impl Engine {
         let scale = self.planned(rec, |res| {
             let size_at = |scale: RenderScale| -> Result<Size> {
                 let view = ReadView::whole(scale.reading_opened());
-                let layout = ctx.layout(res, &src, view.scale)?;
+                let layout = ctx.layout(Caller::Plan, res, &src, view.scale)?;
                 let long = src.size.long_edge() as f32;
                 Ok(Self::out_region(layout.final_frame, long, view).size())
             };

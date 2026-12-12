@@ -624,7 +624,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         s.set_engine(fresh.clone());
     });
     let raw = rec.raw().unwrap();
-    let ctx = fresh.tool_ctx(&rec, raw.tools[0].id()).unwrap();
+    let ctx = fresh.tool_ctx(Caller::Plan, &rec, raw.tools[0].id()).unwrap();
     let def = fresh.registry().tool(&raw.tools[0].tool).unwrap();
     assert_eq!(
         def.callbacks.status(Caller::Gesture, &raw.tools[0].params, &ctx, None).defined().unwrap().flatten().as_deref(),
@@ -697,7 +697,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
             t.params.set("distortion", false);
         }
     });
-    let seen = crate::follow_context::ContextsSeen::before_the_host_changes(&eng, &rec);
+    let seen = crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Plan, &rec);
     rec.edit(eng.registry(), |rec| {
         let has_lens = rec.raw().unwrap().tools.iter().any(|t| t.tool == lens.id);
         match has_lens {

@@ -8,7 +8,7 @@ fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f3
     let rec = rt.state.doc.rec().unwrap();
     let inst = rec.find(id).unwrap();
     let def = eng.registry().tool(&inst.tool).unwrap();
-    let ctx = eng.tool_ctx(rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, rec, id).unwrap();
     let params = inst.params.clone();
     let crop = def.callbacks.bounds(Caller::Gesture, &params, &ctx, ctx.frame).defined().unwrap().unwrap();
     let out_frame = Rect::from_size(crop.width(), crop.height());

@@ -1,4 +1,5 @@
 use prism_core::RenderScale;
+use prism_core::tool::Caller;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
@@ -29,7 +30,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
 
 fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> f64 {
     let t = Instant::now();
-    let editing = eng.render_size(rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let editing = eng.render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let _full = eng.source_original_size(rec).unwrap();
     let proxy_scale = (PREVIEW_LONG_EDGE / editing.long_edge().max(1) as f32).min(1.0);
     let scale = (long_edge / editing.long_edge().max(1) as f32).min(1.0);
@@ -107,7 +108,7 @@ fn main() {
             }
         });
     }
-    let editing = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let editing = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     eprintln!("crop {keep}: editing frame {}×{}", editing.w, editing.h);
 
     let t = Instant::now();

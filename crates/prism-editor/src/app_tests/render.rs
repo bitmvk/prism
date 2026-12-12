@@ -165,7 +165,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     });
     settle(&mut rt, "final straighten", idle);
     let expected = eng
-        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap()
         .long_edge()
         .min(PREVIEW_LONG_EDGE as u32);
@@ -3417,7 +3417,7 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
     ] {
         eng.set_param(Caller::Gesture, &mut after, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     }
-    let map = eng.output_map(&before, &after).unwrap().expect("a geometry map");
+    let map = eng.output_map(Caller::Plan, &before, &after).unwrap().expect("a geometry map");
     let warp = Warp::new(&map).expect("the tilt moves pixels");
     let rect = [0.0, 0.0, 320.0, 200.0];
     let all = WARP_CELLS * WARP_CELLS * 6;

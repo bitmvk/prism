@@ -1,4 +1,5 @@
 use super::*;
+use prism_core::tool::Caller;
 
 #[test]
 fn nested_bool_params_toggle_on_and_off() {
@@ -104,7 +105,7 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     let eng = rt.state.engine.clone().unwrap();
     let mut rec = rt.state.doc.rec().cloned().unwrap();
     let def = eng.registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
-    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let (as_shot_temperature, _) = crate::white_balance::as_shot(def, &ctx);
     let mode = |rec: &EditRecord| rec.find(id).unwrap().params.at_as::<prism_core::params::OptionKey>(param_path!("mode")).unwrap();
     let choose = |rec: &mut EditRecord, path: &ParamPath, v: ParamValue| {

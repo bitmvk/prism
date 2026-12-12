@@ -681,8 +681,8 @@ impl State {
         }
         let bounds = |p: &Params, ctx: &Ctx, frame: Rect| def.callbacks.bounds(Caller::Gesture, p, ctx, frame).defined().ok().flatten();
         let (Ok(ctx), Ok(frame)) = (
-            eng.tool_ctx(rec, id),
-            eng.render_size(rec, RenderRequest::full(RenderScale::SOURCE)),
+            eng.tool_ctx(Caller::Gesture, rec, id),
+            eng.render_size(Caller::Gesture, rec, RenderRequest::full(RenderScale::SOURCE)),
         ) else {
             return false;
         };
@@ -821,7 +821,7 @@ impl State {
             && self.has_preview
             && self.base_crop_view == next_crop_view
             && !self.base_shows_other_geometry(Some(&*rec))
-            && let Ok(frame) = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE))
+            && let Ok(frame) = eng.render_size(Caller::Gesture, &rec, RenderRequest::full(RenderScale::SOURCE))
             && self.base_frame_px == (frame.w, frame.h)
             && frame.w > 0
             && frame.h > 0
@@ -866,7 +866,7 @@ impl State {
         let defaults = eng.registry().tool(&rec.find(id)?.tool)?.default_params();
         let mut base = rec.clone();
         base.edit(eng.registry(), |base| base.find_mut(id).expect("found above").params = defaults);
-        eng.output_map(&base, rec).ok().flatten()?;
+        eng.output_map(Caller::Gesture, &base, rec).ok().flatten()?;
         Some(base)
     }
 
@@ -1270,7 +1270,7 @@ pub(crate) fn render_preview_with(
     drag_long_edge: f32,
 ) -> Result<PreviewOut, String> {
     let frame = eng
-        .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
     let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
     let scale = match quality {
@@ -1335,7 +1335,7 @@ pub(crate) fn render_curve_histogram(
 ) -> Result<widgets::CurveHistogram, String> {
     let input = InputInItsFrame(inst.id());
     let frame = eng
-        .render_size_of(rec, RenderRequest::full(RenderScale::SOURCE), input)
+        .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
         .map_err(|e| e.to_string())?;
     let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
     let hist_scale = RenderScale::fitting(HISTOGRAM_LONG_EDGE, frame);

@@ -1,5 +1,6 @@
 mod common;
 use prism_core::RenderScale;
+use prism_core::tool::Caller;
 use prism_core::param_path;
 use common::*;
 use prism_core::render::{Encoded, Render};
@@ -45,8 +46,8 @@ fn render_skips_missing_and_too_new_tools() {
     let want = render(&eng, &plain);
     assert!(max_diff(&got, &want) < 1e-6, "{}", max_diff(&got, &want));
     assert_eq!(
-        eng.render_size(&rec, RenderRequest::full(RenderScale::new(0.5))).unwrap(),
-        eng.render_size(&plain, RenderRequest::full(RenderScale::new(0.5))).unwrap()
+        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::new(0.5))).unwrap(),
+        eng.render_size(Caller::Plan, &plain, RenderRequest::full(RenderScale::new(0.5))).unwrap()
     );
     assert!(eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::new(0.25)), prism_core::render::NEVER_STALE), Encoded).is_ok());
 }

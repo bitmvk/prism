@@ -40,7 +40,7 @@ use crate::io::{SourceImage, SourcePixels};
 use crate::scale::ReadScale;
 use crate::params::{BlobRef, ParamPath};
 use crate::raw::Original;
-use crate::tool::{CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, Tool, ToolId, ToolKind};
+use crate::tool::{Caller, CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, Tool, ToolId, ToolKind};
 use crate::util::{ContentHash, mix};
 use crate::internal::{
     Internal,
@@ -310,7 +310,7 @@ impl Pass {
             Some(Stop::BeforeStack { raw_tools }) => raw_tools,
             _ => res.raw_tool_count(),
         };
-        let layout = ctx.layout_at(res, &src, LayoutAt { scale: view.scale, raw_tools })?;
+        let layout = ctx.layout_at(Caller::Plan, res, &src, LayoutAt { scale: view.scale, raw_tools })?;
         let uniforms = ctx.uniforms(res, &layout)?;
         let plan = Plan {
             layout,

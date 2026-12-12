@@ -1076,7 +1076,7 @@ pub(crate) fn packed_tail(s: &State) -> Option<El> {
 }
 
 pub(crate) fn tool_ctx_for(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<Ctx> {
-    eng.tool_ctx(rec, inst.id()).ok()
+    eng.tool_ctx(Caller::Gesture, rec, inst.id()).ok()
 }
 
 pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance) -> u64 {

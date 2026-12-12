@@ -39,7 +39,7 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, path: &str, v: ParamV
 
 fn preview(eng: &Engine, rec: &EditRecord, long_edge: f32) -> (f64, f64, Stats) {
     let t = Instant::now();
-    let frame = eng.render_size(rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let frame = eng.render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let proxy_scale = (PREVIEW_LONG_EDGE / frame.long_edge().max(1) as f32).min(1.0);
     let scale = (long_edge / frame.long_edge().max(1) as f32).min(1.0);
     let (px, stats) = eng
@@ -161,7 +161,7 @@ fn main() {
     let mut ctx_ms = Vec::new();
     for _ in 0..n {
         let t = Instant::now();
-        let _ = eng.tool_ctx(&rec, geom).unwrap();
+        let _ = eng.tool_ctx(Caller::Plan, &rec, geom).unwrap();
         ctx_ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
     eprintln!(

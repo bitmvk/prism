@@ -52,7 +52,7 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
             set_field(p, "crop", "orientation", prism_core::params::OptionKey::new(orientation));
         });
         assert_eq!(
-            eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
+            eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
             want,
             "aspect {aspect} orientation {orientation}"
         );
@@ -64,7 +64,7 @@ fn crop_and_aspect_change_output_frame_size_exactly() {
         set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
     });
     assert_eq!(
-        eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
+        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(48, 60)
     );
 }
@@ -262,7 +262,7 @@ fn distortion_zero_is_identity_and_extremes_round_trip() {
         let id = push(&eng, &mut rec, "builtin.geometry", |p| {
             set_field(p, "geometry", "distortion", d);
         });
-        let ctx = eng.tool_ctx(&rec, id).unwrap();
+        let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
         let p = &rec.find(id).unwrap().params;
         for (x, y) in [
             (0.5, 0.375),
@@ -312,7 +312,7 @@ fn constrain_fits_the_crop_not_the_whole_frame() {
 
     let mut rec = flat_record(&eng, "geom-fit-crop", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let frame = eng.tool_ctx(&rec, id).unwrap().frame;
+    let frame = eng.tool_ctx(Caller::Plan, &rec, id).unwrap().frame;
     let crop = Rect::new(
         Pt::new(
             frame.min.x + frame.width() * 0.25,
@@ -361,7 +361,7 @@ fn flips_mirror_the_crop_rect_so_the_content_stays_framed() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-flip-crop");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let frame = eng.tool_ctx(&rec, id).unwrap().frame;
+    let frame = eng.tool_ctx(Caller::Plan, &rec, id).unwrap().frame;
     let r = Rect::new(
         Pt::new(
             frame.min.x + frame.width() * 0.2,
@@ -484,7 +484,7 @@ fn perspective_keystone_maps_known_points_correctly() {
         set_field(p, "geometry", "offset_x", 10.0f32);
         set_field(p, "geometry", "offset_y", -15.0f32);
     });
-    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let p = &rec.find(id).unwrap().params;
     for &(x, y) in &[
         (0.5, 0.375),
@@ -506,7 +506,7 @@ fn perspective_keystone_maps_known_points_correctly() {
     let id = push(&eng, &mut rec, "builtin.geometry", |p| {
         set_field(p, "geometry", "vertical", 100.0f32);
     });
-    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let p = &rec.find(id).unwrap().params;
     let center = fwd(p, &ctx, Pt::new(0.5, 0.375));
     assert!((center.x - 0.5).abs() < 1e-5 && (center.y - 0.375).abs() < 1e-5);
@@ -673,7 +673,7 @@ fn radial_mask_after_geometry_uses_post_geometry_frame() {
         ParamValue::Float(12.0),
     )
     .unwrap();
-    let out_sz = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let out_sz = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let side_pt = out_sz.w as f32 / W as f32;
     let center = Pt::new(side_pt * 0.5, side_pt * 0.5);
     let src = inst(&eng, &mut rec, "builtin.mask.radial", |p| {
@@ -805,7 +805,7 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
         ParamValue::Float(8.0),
     )
     .unwrap();
-    let cropped = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let cropped = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     assert!(cropped.w < H && cropped.h < W, "{cropped:?}");
     let full = geometry(&eng).uncropped(&rec.find(id).unwrap().params).unwrap();
     assert_eq!(
@@ -814,7 +814,7 @@ fn uncropped_params_keep_the_transform_and_drop_the_crop() {
     );
     rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().params = full);
     assert_eq!(
-        eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
+        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(H, W)
     );
 }
@@ -824,7 +824,7 @@ fn constrain_only_zooms_in_and_returns_to_100_after_the_tilt_is_removed() {
     let eng = engine();
     let mut rec = flat_record(&eng, "geom-fit-up", 0.5);
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let frame = eng.tool_ctx(&rec, id).unwrap().frame;
+    let frame = eng.tool_ctx(Caller::Plan, &rec, id).unwrap().frame;
     let crop = Rect::new(
         Pt::new(
             frame.min.x + frame.width() * 0.25,
@@ -1031,7 +1031,7 @@ fn a_hand_built_nan_crop_rect_does_not_panic() {
             );
         }
     });
-    let size = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let size = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     assert!(size.w > 0 && size.h > 0);
     let out = render(&eng, &rec);
     assert!(out.data.iter().flatten().all(|v| v.is_finite()));
@@ -1042,7 +1042,7 @@ fn constrain_is_only_available_when_400_percent_covers() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-can");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let can = |rec: &prism_core::EditRecord| {
         let p = &rec.find(id).unwrap().params;
         geometry(&eng).can_constrain(p, &ctx)
@@ -1195,7 +1195,7 @@ fn v1_params_migrate_to_the_two_level_schema() {
         Some(true),
         "migrated v1 transforms start with Constrain on (v1 auto-cropped)"
     );
-    assert!(eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).is_ok());
+    assert!(eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).is_ok());
 }
 
 #[test]
@@ -1486,7 +1486,7 @@ fn crop_rect_drag_moves_the_box_inside_the_frame() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "geom-crop-move");
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -1538,7 +1538,7 @@ fn constrained_move_reaches_the_frame(name: &str, setup: &[(&str, ParamValue)]) 
         set(&mut base, path, v.clone());
     }
     set(&mut base, "geometry.constrain", ParamValue::Bool(true));
-    let ctx = eng.tool_ctx(&base, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &base, id).unwrap();
     let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
     let pre = geometry(&eng).pre_crop_frame(&params(&base), ctx.frame);
     let half = 0.25 * pre[0].min(pre[1]);
@@ -1625,7 +1625,7 @@ fn constrain_fit_follows_the_box_size() {
     set(&mut rec, "crop.aspect", ParamValue::Enum("free".into()));
     set(&mut rec, "geometry.rotate", ParamValue::Float(10.0));
     set(&mut rec, "geometry.constrain", ParamValue::Bool(true));
-    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let pre = geometry(&eng).pre_crop_frame(&rec.find(id).unwrap().params, ctx.frame);
     let c = Pt::new(pre[0] * 0.5, pre[1] * 0.5);
     let square = |half: f32| {
@@ -1796,7 +1796,7 @@ fn keystone_uses_the_lens_focal_without_saving_it() {
         "the lens focal changes the keystone"
     );
 
-    let ctx = eng.tool_ctx(&with_lens, a).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &with_lens, a).unwrap();
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -2093,7 +2093,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         for (path, v) in *setup {
             set(&mut rec, path, v.clone());
         }
-        let ctx = eng.tool_ctx(&rec, id).unwrap();
+        let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
         let params = |rec: &prism_core::EditRecord| rec.find(id).unwrap().params.clone();
         let pre = geometry(&eng).pre_crop_frame(&params(&rec), ctx.frame);
         set(
@@ -2155,7 +2155,7 @@ fn committing_the_crop_views_box_keeps_the_picture() {
         ParamValue::Float(100.0),
     )
     .unwrap();
-    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let p = rec.find(id).unwrap().params.clone();
     assert!(geom_f(&rec, id, "geometry.scale") > 150.0);
     let view = geometry(&eng).crop_view(&p, ctx.frame).unwrap();
@@ -2179,7 +2179,7 @@ fn a_constrained_corner_drag_reaches_the_frame_corner() {
     set(&mut rec, "crop.aspect", ParamValue::Enum("free".into()));
     set(&mut rec, "geometry.rotate", ParamValue::Float(12.0));
     assert!(geom_f(&rec, id, "geometry.scale") > 100.0);
-    let ctx = eng.tool_ctx(&rec, id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -2272,7 +2272,7 @@ fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows
         let mut rec = pattern_record(&eng, name);
         let tone = push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
         push(&eng, &mut rec, "builtin.geometry", geometry);
-        assert_ne!(eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(), Size::new(W, H), "{name} changes the output size");
+        assert_ne!(eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(), Size::new(W, H), "{name} changes the output size");
         let (before, _) = eng.render(&rec, &analysis, WorkingAt(Stage::Before(tone))).unwrap();
         let (source, _) = eng.render(&rec.with_stack(Vec::new()), &analysis, Working).unwrap();
         assert_eq!(before.size, Size::new(W, H), "{name}: the frame tone reads is the whole source");

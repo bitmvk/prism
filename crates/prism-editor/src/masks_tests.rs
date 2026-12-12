@@ -1415,7 +1415,7 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
         let rec = s.doc.rec_with_pending(eng.registry()).unwrap();
         let input = prism_core::render::InputInItsFrame(id);
         let long = eng
-            .render_size_of(rec, RenderRequest::full(RenderScale::SOURCE), input)
+            .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
             .unwrap()
             .long_edge() as f32;
         let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
@@ -1490,7 +1490,7 @@ fn masked_luma(
     let hist = crate::render_curve_histogram(eng, rec, curve, false, prism_core::render::NEVER_STALE).unwrap();
     let input = prism_core::render::InputInItsFrame(curve.id());
     let long = eng
-        .render_size_of(rec, RenderRequest::full(RenderScale::SOURCE), input)
+        .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
         .unwrap()
         .long_edge() as f32;
     let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))

@@ -355,3 +355,40 @@ fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_ex
     assert!(reason.contains("no inverse map"), "{reason}");
     assert!(export_refusal(&eng, &rec).contains("no inverse map"));
 }
+
+#[test]
+fn a_handle_drag_over_a_tool_whose_bounds_never_return_waits_one_gesture_ceiling_and_the_next_move_does_not_ask_again() {
+    use prism_core::tool::{HookError, HookFault};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{Duration, Instant};
+    const A_PLAN_WAITS_THIS_LONG_FOR_THE_HOOK: Duration = Duration::from_secs(5);
+    const A_MOVE_THAT_CALLS_NO_SLOW_HOOK_TAKES_LESS: Duration = Duration::from_secs(2);
+    let gesture_calls = std::sync::Arc::new(AtomicU32::new(0));
+    let mut def = common::builtin_variant("builtin.geometry");
+    def.id = prism_core::ToolId::new("test.geometry_whose_bounds_never_return");
+    let counted = gesture_calls.clone();
+    def.callbacks.set_bounds(std::sync::Arc::new(move |caller, _, _, _| match caller {
+        Caller::Gesture => {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(HookError { reason: "ran longer than the gesture ceiling".into(), fault: HookFault::TimedOut })
+        }
+        Caller::Plan => {
+            std::thread::sleep(A_PLAN_WAITS_THIS_LONG_FOR_THE_HOOK);
+            Err(HookError { reason: "ran longer than the plan ceiling".into(), fault: HookFault::TimedOut })
+        }
+    }));
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "bounds-never-return");
+    let mut inst = rec.instance(&def);
+    set_field(&mut inst.params, "geometry", "rotate", 5.0f32);
+    let id = inst.id();
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    let first_move = Instant::now();
+    let _ = eng.handles(Caller::Gesture, &rec, id);
+    let _ = eng.screen_to_tool(Caller::Gesture, &rec, id, prism_core::Pt::new(0.5, 0.5));
+    assert!(first_move.elapsed() < A_MOVE_THAT_CALLS_NO_SLOW_HOOK_TAKES_LESS, "the drag's layout asks the hook as a gesture, never under the plan ceiling");
+    assert_eq!(gesture_calls.load(Ordering::SeqCst), 1, "the first move asks the hook once and stalls it");
+    let _ = eng.handles(Caller::Gesture, &rec, id);
+    let _ = eng.screen_to_tool(Caller::Gesture, &rec, id, prism_core::Pt::new(0.5, 0.5));
+    assert_eq!(gesture_calls.load(Ordering::SeqCst), 1, "the next move does not ask the stalled hook again");
+}

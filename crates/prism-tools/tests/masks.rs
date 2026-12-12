@@ -55,7 +55,7 @@ fn mask_stats(
     let ((size, data), stats) = eng
         .render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(id))
         .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(size, eng.render_size(rec, req).unwrap());
+    assert_eq!(size, eng.render_size(Caller::Plan, rec, req).unwrap());
     assert_eq!(data.len(), (size.w * size.h) as usize);
     (data, stats)
 }
@@ -575,7 +575,7 @@ fn incremental_brush_equals_a_full_rebuild() {
             else {
                 panic!()
             };
-            let w = eng.render_size(rec, req).unwrap().w as usize;
+            let w = eng.render_size(Caller::Plan, rec, req).unwrap().w as usize;
             for (i, v) in m.iter().enumerate().step_by(7) {
                 let pos = [i % w, i / w].map(|v| (v as f32 + 0.5) / 256.0);
                 let want = fold(strokes, Pt::new(pos[0], pos[1]));
@@ -800,7 +800,7 @@ impl<'a> Canvas<'a> {
     fn handles(&self) -> Vec<Handle> {
         let i = self.rec.find(self.id).unwrap();
         let def = self.eng.registry().tool(&i.tool).unwrap();
-        let ctx = self.eng.tool_ctx(&self.rec, self.id).unwrap();
+        let ctx = self.eng.tool_ctx(Caller::Plan, &self.rec, self.id).unwrap();
         value(def.callbacks.handles(Caller::Plan, &i.params, &ctx))
     }
 
@@ -811,7 +811,7 @@ impl<'a> Canvas<'a> {
     fn drag(&mut self, id: &str, pos: Pt) {
         let tool = self.rec.find(self.id).unwrap().tool.clone();
         let def: &prism_core::ToolDef = self.eng.registry().tool(&ToolId(tool.0)).unwrap();
-        let ctx = self.eng.tool_ctx(&self.rec, self.id).unwrap();
+        let ctx = self.eng.tool_ctx(Caller::Plan, &self.rec, self.id).unwrap();
         self.rec.edit(self.eng.registry(), |rec| value(def.drag(
             Caller::Plan,
             &mut rec.find_mut(self.id).unwrap().params,
@@ -1145,7 +1145,7 @@ fn a_mask_overlay_is_its_coverage_coloured_on_the_gpu_at_any_tiling() {
         let (coverage, _) = mask_stats(&eng, &rec, id, FULL);
         let (tex, stats) = eng.render(&rec, &Render::preview(FULL, prism_core::render::NEVER_STALE), overlay()).unwrap();
         assert_eq!(stats.tiles > 1, max_tile == 64, "{stats:?}");
-        let size = eng.render_size(&rec, FULL).unwrap();
+        let size = eng.render_size(Caller::Plan, &rec, FULL).unwrap();
         assert_eq!((tex.width(), tex.height()), (size.w, size.h));
         let rgba = prism_core::gpu::read_texture_raw(eng.gpu(), &tex).unwrap();
         for (i, (px, c)) in rgba.as_chunks::<4>().0.iter().zip(&coverage).enumerate() {

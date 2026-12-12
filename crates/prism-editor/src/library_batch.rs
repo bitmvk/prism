@@ -6,6 +6,7 @@ use crate::{PREVIEW_LONG_EDGE, content_key, export, guard, open_bytes};
 use crate::export::{ExportChoice, ExportLocation};
 use crate::media::Media;
 use prism_core::Engine;
+use prism_core::tool::Caller;
 use prism_core::Registry;
 use prism_core::edit::{Blobs, EditRecord, Instance, RecordEdit, SourceId, StackEntry};
 use prism_core::engine::RenderRequest;
@@ -131,7 +132,7 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     let key = content_key(&bytes);
     let platform = ctx.platform.as_deref();
     let source_exif = crate::exif::extract(&bytes);
-    let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform, prism_core::tool::Caller::Plan)?;
+    let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform, Caller::Plan)?;
     Ok(Open {
         _kept_open: source,
         key,
@@ -230,7 +231,7 @@ pub(crate) fn develop_thumb(
 
 fn render_thumb(eng: &Engine, rec: &EditRecord, long_edge: u32) -> Result<Thumb, String> {
     let frame = eng
-        .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
     let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
     let scale = RenderScale::fitting(long_edge as f32, frame);

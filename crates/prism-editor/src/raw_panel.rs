@@ -26,7 +26,7 @@ impl State {
         let Some(eng) = self.engine.clone() else {
             return;
         };
-        let seen = self.doc.rec().map(|rec| crate::follow_context::ContextsSeen::before_the_host_changes(&eng, rec));
+        let seen = self.doc.rec().map(|rec| crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, rec));
         self.app_data.apply_lens_profiles(&eng);
         if let Some(seen) = seen {
             self.doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
@@ -388,7 +388,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
                 scratch.push(Place::Stack, StackEntry::Tool(first));
                 id
             });
-            eng.tool_ctx(&scratch, id)
+            eng.tool_ctx(Caller::Gesture, &scratch, id)
                 .is_ok_and(|c| c.lens_warp.is_some())
         }))
     })()
@@ -452,7 +452,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             if !def.callbacks.defines(Hook::Status) {
                 return None;
             }
-            let ctx = eng.tool_ctx(rec, raw.demosaic.id()).ok()?;
+            let ctx = eng.tool_ctx(Caller::Gesture, rec, raw.demosaic.id()).ok()?;
             let params = match inst {
                 Some(i) => i.params.clone(),
                 None => (LENS_SWITCHES.iter()).fold(def.default_params(), |mut p, k| {

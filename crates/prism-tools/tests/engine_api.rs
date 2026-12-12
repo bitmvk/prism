@@ -167,7 +167,7 @@ fn raw_block_instances_have_a_source_frame_context() {
 
     let mut rec = mosaic_record(&eng, "raw-ctx", |_, _| 0.18);
     let demosaic = rec.raw().unwrap().demosaic.id();
-    let ctx = eng.tool_ctx(&rec, demosaic).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, demosaic).unwrap();
     assert_eq!(ctx.source_size, Size::new(W, H));
     assert!((ctx.frame.width() / ctx.frame.height() - W as f32 / H as f32).abs() < 1e-5);
 
@@ -175,8 +175,8 @@ fn raw_block_instances_have_a_source_frame_context() {
     clip.params.set("threshold", 0.8f32);
     let clip_id = clip.id();
     rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(clip));
-    let ctx = eng.tool_ctx(&rec, clip_id).unwrap();
-    assert_eq!(ctx.frame, eng.tool_ctx(&rec, demosaic).unwrap().frame);
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, clip_id).unwrap();
+    assert_eq!(ctx.frame, eng.tool_ctx(Caller::Plan, &rec, demosaic).unwrap().frame);
 
     eng.set_param(
         Caller::Plan,
@@ -393,13 +393,13 @@ fn output_map_lines_up_two_records_through_their_geometry() {
 
     let mut toned = plain.clone();
     push(&eng, &mut toned, "builtin.tone", |_| {});
-    let map = eng.output_map(&plain, &toned).unwrap().unwrap();
+    let map = eng.output_map(Caller::Plan, &plain, &toned).unwrap().unwrap();
     assert!(map.is_identity());
     assert!((map.to_aspect() - W as f32 / H as f32).abs() < 1e-5);
 
     let mut rotated = plain.clone();
     rotated.edit(eng.registry(), |rotated| set_field(&mut rotated.find_mut(geom).unwrap().params, "crop", "rotate90", prism_core::params::OptionKey::new("90")));
-    let map = eng.output_map(&plain, &rotated).unwrap().unwrap();
+    let map = eng.output_map(Caller::Plan, &plain, &rotated).unwrap().unwrap();
     assert!(!map.is_identity());
     assert!((map.to_aspect() - H as f32 / W as f32).abs() < 1e-5);
     let from = map.to_from(Caller::Plan, [0.25, 0.1]).unwrap();
@@ -411,15 +411,15 @@ fn output_map_lines_up_two_records_through_their_geometry() {
         set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
     });
-    let map = eng.output_map(&plain, &cropped).unwrap().unwrap();
+    let map = eng.output_map(Caller::Plan, &plain, &cropped).unwrap().unwrap();
     assert!(close(map.to_from(Caller::Plan, [0.0, 0.0]).unwrap(), [0.25, 0.125 / 0.75]));
     assert!(close(map.to_from(Caller::Plan, [1.0, 1.0]).unwrap(), [0.75, 0.625 / 0.75]));
-    let map = eng.output_map(&cropped, &plain).unwrap().unwrap();
+    let map = eng.output_map(Caller::Plan, &cropped, &plain).unwrap().unwrap();
     assert!(close(map.to_from(Caller::Plan, [0.25, 0.125 / 0.75]).unwrap(), [0.0, 0.0]));
     assert!(close(map.to_from(Caller::Plan, [0.0, 0.0]).unwrap(), [-0.5, -0.25]));
 
     let other = pattern_record(&eng, "output-map-other");
-    assert!(eng.output_map(&plain, &other).unwrap().is_none());
+    assert!(eng.output_map(Caller::Plan, &plain, &other).unwrap().is_none());
 }
 
 #[test]
@@ -471,12 +471,12 @@ fn handles_map_through_geometry_above_and_back() {
         .tool(&prism_core::ToolId::new("builtin.geometry"))
         .unwrap()
         .clone();
-    let ctx = eng.tool_ctx(&rec, geom_id).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, geom_id).unwrap();
     rec.edit(eng.registry(), |rec| {
         value(def.drag(Caller::Plan, &mut rec.find_mut(geom_id).unwrap().params, &ctx, "br", Pt::new(0.5, 0.5)))
     });
     assert_eq!(
-        eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
+        eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
         Size::new(24, 16)
     );
 }

@@ -730,7 +730,7 @@ impl State {
         if g.key != Some(key) {
             let rec = self.preview_record();
             let aspect = self.engine.as_ref().zip(rec.as_ref()).and_then(|(eng, rec)| {
-                let map = eng.output_map(rec, rec).ok().flatten()?;
+                let map = eng.output_map(Caller::Gesture, rec, rec).ok().flatten()?;
                 Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0)
             });
             *g = ViewGeometry {
@@ -762,7 +762,7 @@ impl State {
         }
         let p = match (&self.engine, &g.rec) {
             (_, Some(now)) if Arc::ptr_eq(now, placed) || now == placed => Placement::Same,
-            (Some(eng), Some(now)) => match eng.output_map(placed, now).ok().flatten() {
+            (Some(eng), Some(now)) => match eng.output_map(Caller::Gesture, placed, now).ok().flatten() {
                 Some(map) => Warp::new(&map).map_or(Placement::Same, |w| Placement::Warped(Arc::new(w))),
                 None => Placement::Unknown,
             },

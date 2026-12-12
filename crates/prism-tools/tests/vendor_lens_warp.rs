@@ -1,6 +1,7 @@
 mod common;
 
 use prism_core::RenderScale;
+use prism_core::tool::Caller;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{RawBlock, StackEntry};
 use prism_core::io::{LensWarp, PathSource, SourceImage};
@@ -107,7 +108,7 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
             let first = r.instance(&geometry);
             let id = first.id();
             r.edit(eng.registry(), |r| r.push(prism_core::Place::Stack, StackEntry::Tool(first)));
-            eng.tool_ctx(&r, id).unwrap().lens_warp.is_some()
+            eng.tool_ctx(Caller::Plan, &r, id).unwrap().lens_warp.is_some()
         };
         assert!(applied(&with(true, true)), "{name}: switches on, no warp");
         assert!(

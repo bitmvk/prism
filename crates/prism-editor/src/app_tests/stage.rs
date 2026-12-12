@@ -310,7 +310,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     edit_behind_the_apps_back(&mut uncropped, |rec| rec.find_mut(id).unwrap().params =
         rt.state.cropping_tool(id).unwrap().uncropped(Caller::Gesture, &rt.state.find_instance(id).unwrap().params).defined().unwrap().unwrap());
     let want_frame = eng
-        .render_size(&uncropped, RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, &uncropped, RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert_eq!(
         rt.state.frame_px,
@@ -535,7 +535,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     let rect_path = param_path!("crop.rect").clone();
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
-        .tool_ctx(rt.state.doc.rec().unwrap(), id)
+        .tool_ctx(Caller::Plan, rt.state.doc.rec().unwrap(), id)
         .unwrap()
         .frame;
     let start_rect = Rect::new(
@@ -640,7 +640,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "bottom-right y moved inward without collapsing: {r1:?}"
     );
     let out1 = eng
-        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         out1.w < 320 && out1.h < 200 && out1.w > 60 && out1.h > 40,
@@ -683,7 +683,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "1:1 aspect lock kept dragged crop square: {r2:?}"
     );
     let out2 = eng
-        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         (out2.w as i32 - out2.h as i32).abs() <= 1 && out2.w < 200,
@@ -722,7 +722,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
         "handle mapped in post-rotate pre_crop_frame: {r3:?}"
     );
     let out3 = eng
-        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert!(
         out3.w < 200 && out3.h < 320,
@@ -820,7 +820,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     settle(&mut rt, "crop view render", idle);
     let eng = rt.state.engine.clone().unwrap();
     let cropped = eng
-        .render_size(rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, rt.state.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert_eq!(
         (cropped.w, cropped.h),
@@ -1472,7 +1472,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let rect_path = param_path!("crop.rect").clone();
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
-        .tool_ctx(rt.state.doc.rec().unwrap(), id)
+        .tool_ctx(Caller::Plan, rt.state.doc.rec().unwrap(), id)
         .unwrap()
         .frame;
     rt.frame(0.0);
@@ -2108,7 +2108,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         .image_rect(ov_rect[2], ov_rect[3], rt.state.preview_aspect());
     let eng = rt.state.engine.clone().unwrap();
     let rec = rt.state.doc.rec().unwrap();
-    let ctx = eng.tool_ctx(rec, gid).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, rec, gid).unwrap();
     let eff = match current_value(&rt.state, gid, &crop_path) {
         Some(ParamValue::Rect(r)) => *r,
         _ => unreachable!(),
@@ -2850,7 +2850,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     let picture = |rt: &Runtime<State>, drawn: bool| {
         let s = &rt.state;
         let (eng, rec) = (s.engine.as_ref().unwrap(), s.doc.rec().unwrap());
-        let ctx = eng.tool_ctx(rec, id).unwrap();
+        let ctx = eng.tool_ctx(Caller::Plan, rec, id).unwrap();
         let p = if drawn {
             s.drawn_instance(id).unwrap().params.clone()
         } else {
@@ -3725,7 +3725,7 @@ fn a_constrained_geometry_refits_when_an_earlier_tool_changes_its_frame() {
     crop_upstream_to_a_tall_strip(&mut rt, upstream);
     let eng = rt.state.engine.clone().unwrap();
     let rec = rt.state.doc.rec().unwrap();
-    let ctx = eng.tool_ctx(rec, tilted).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, rec, tilted).unwrap();
     let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
     let refit = def.on_ctx_change(Caller::Plan, &rec.find(tilted).unwrap().params, &ctx).defined().unwrap().unwrap();
     let fitted_to_the_strip = refit.at_as::<f32>(param_path!("geometry.scale")).unwrap();

@@ -1,4 +1,5 @@
 use super::*;
+use prism_core::tool::Caller;
 
 #[test]
 fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
@@ -188,7 +189,7 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
         "it never cleared or replaced the source"
     );
     let size = eng
-        .render_size(&current.rec, RenderRequest::full(prism_core::RenderScale::SOURCE))
+        .render_size(Caller::Plan, &current.rec, RenderRequest::full(prism_core::RenderScale::SOURCE))
         .expect("the current photo's source is intact");
     assert_eq!((size.w, size.h), (320, 200));
 }
@@ -316,7 +317,7 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
     let id = rt.state.selected.expect("geometry selected");
     let eng = rt.state.engine.clone().unwrap();
     let frame = eng
-        .tool_ctx(rt.state.doc.rec().unwrap(), id)
+        .tool_ctx(Caller::Plan, rt.state.doc.rec().unwrap(), id)
         .unwrap()
         .frame;
     let half = Rect::new(

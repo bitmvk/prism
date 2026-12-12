@@ -1197,7 +1197,7 @@ fn render_overlay(
 
 fn mask_request(eng: &Engine, rec: &EditRecord, long_edge: f32, develop: f32, binned: bool) -> Result<RenderRequest, String> {
     let frame = eng
-        .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
+        .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
         .map_err(|e| e.to_string())?;
     let scale = |long: f32| RenderScale::fitting(long, frame);
     let req = RenderRequest::full(scale(long_edge)).develop_at(scale(develop));
@@ -1643,7 +1643,7 @@ impl Mapping {
         stack.extend(geometry(&rec.stack()[at..]));
         let map = rec.with_stack(stack);
         let long = eng.source_size(&map).ok()?.long_edge().max(1) as f32;
-        let px = eng.render_size(&map, RenderRequest::full(RenderScale::SOURCE)).ok()?;
+        let px = eng.render_size(Caller::Gesture, &map, RenderRequest::full(RenderScale::SOURCE)).ok()?;
         Some(Self {
             rec: map,
             id: inst.id(),
@@ -1769,7 +1769,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
         s.show_toast("This layer is turned off", ToastKind::Info);
         return;
     }
-    let Ok(ctx) = eng.tool_ctx(&map.rec, map.id) else {
+    let Ok(ctx) = eng.tool_ctx(Caller::Gesture, &map.rec, map.id) else {
         return;
     };
     let img = s.zoom.image_rect(stage[0], stage[1], aspect);
@@ -1984,7 +1984,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
         return false;
     };
     let (true, Some(def), Ok(ctx)) =
-        (def.callbacks.defines(Hook::Drag), eng.registry().tool_arc(&def.id), eng.tool_ctx(&map.rec, map.id))
+        (def.callbacks.defines(Hook::Drag), eng.registry().tool_arc(&def.id), eng.tool_ctx(Caller::Gesture, &map.rec, map.id))
     else {
         return false;
     };

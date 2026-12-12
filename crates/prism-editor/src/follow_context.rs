@@ -23,11 +23,11 @@ struct FollowFrom {
 }
 
 impl ContextsSeen {
-    pub(crate) fn before_the_host_changes(eng: &Engine, rec: &EditRecord) -> Self {
+    pub(crate) fn before_the_host_changes(eng: &Engine, caller: Caller, rec: &EditRecord) -> Self {
         let seen = following_tools(eng, rec)
             .into_iter()
             .filter_map(|id| {
-                let ctx = eng.tool_ctx(rec, id).ok()?;
+                let ctx = eng.tool_ctx(caller, rec, id).ok()?;
                 Some((id, (rec.find(id)?.params.clone(), ctx)))
             })
             .collect();
@@ -38,7 +38,7 @@ impl ContextsSeen {
         Self::BeforeTheRecordChanged(rec.clone())
     }
 
-    fn follow_from(&self, eng: &Engine, now: &EditRecord, id: InstanceId) -> Option<FollowFrom> {
+    fn follow_from(&self, eng: &Engine, caller: Caller, now: &EditRecord, id: InstanceId) -> Option<FollowFrom> {
         let params = &now.find(id)?.params;
         let from = |params: &Params, ctx_before| Some(FollowFrom { params: params.clone(), ctx_before });
         match self {
@@ -55,7 +55,7 @@ impl ContextsSeen {
                 if was.params != *params || !context_inputs_may_differ(before, now, id) {
                     return None;
                 }
-                from(params, Some(eng.tool_ctx(before, id).ok()?))
+                from(params, Some(eng.tool_ctx(caller, before, id).ok()?))
             }
             Self::DuringAGesture { start, this_step, followed } => {
                 let at_start = &start.find(id)?.params;
@@ -65,9 +65,9 @@ impl ContextsSeen {
                     return None;
                 }
                 let ctx_at_start = match (context_inputs_may_differ(start, now, id), at_start == params) {
-                    (true, _) => eng.tool_ctx(start, id).ok()?,
+                    (true, _) => eng.tool_ctx(caller, start, id).ok()?,
                     (false, true) => return None,
-                    (false, false) => eng.tool_ctx(now, id).ok()?,
+                    (false, false) => eng.tool_ctx(caller, now, id).ok()?,
                 };
                 from(at_start, Some(ctx_at_start))
             }
@@ -136,10 +136,10 @@ pub(crate) fn follow_and_say_what_was_written(
 ) -> Followed {
     let mut out = Followed { not_followed: Vec::new(), written: Vec::new() };
     for id in following_tools(eng, rec) {
-        let Some(FollowFrom { params, ctx_before }) = seen.follow_from(eng, rec, id) else {
+        let Some(FollowFrom { params, ctx_before }) = seen.follow_from(eng, caller, rec, id) else {
             continue;
         };
-        let Ok(ctx) = eng.tool_ctx(rec, id) else {
+        let Ok(ctx) = eng.tool_ctx(caller, rec, id) else {
             continue;
         };
         let Some(i) = rec.find_mut(id) else {

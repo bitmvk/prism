@@ -118,18 +118,18 @@ pub(crate) fn probe_sites<'r>(
 }
 
 impl RenderCtx<'_> {
-    pub(crate) fn layout(&self, res: &Resolved, src: &SourceImage, scale: ReadScale) -> Result<Arc<Layout>> {
-        self.layout_at(res, src, LayoutAt { scale, raw_tools: res.raw_tool_count() })
+    pub(crate) fn layout(&self, caller: Caller, res: &Resolved, src: &SourceImage, scale: ReadScale) -> Result<Arc<Layout>> {
+        self.layout_at(caller, res, src, LayoutAt { scale, raw_tools: res.raw_tool_count() })
     }
 
-    pub(crate) fn layout_at(&self, res: &Resolved, src: &SourceImage, at: LayoutAt) -> Result<Arc<Layout>> {
+    pub(crate) fn layout_at(&self, caller: Caller, res: &Resolved, src: &SourceImage, at: LayoutAt) -> Result<Arc<Layout>> {
         let key = Layout::key_for(res, src, at, &self.host_data);
         if let Some(layout) = self.eng.caches.get(&key, &self.hold) {
             layout.mark_failures(res);
             return Ok(layout);
         }
         self.eng.check_valid_src(res, Some(src))?;
-        let layout = Layout::build(res, src, at, self.host_data.clone())?;
+        let layout = Layout::build(caller, res, src, at, self.host_data.clone())?;
         match layout.failures_explained_by_their_inputs() {
             true => {
                 let bytes = layout.bytes();
@@ -174,7 +174,7 @@ impl Engine {
         let binned = opened.binned_if_built();
         let ctx = RenderCtx::final_render(self);
         for src in [Some(full), binned].into_iter().flatten() {
-            let layout = ctx.layout(&res, &src, ReadScale::SOURCE)?;
+            let layout = ctx.layout(Caller::Plan, &res, &src, ReadScale::SOURCE)?;
             let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
             let computed = |site: &ProbeSite| match self.caches.probe_outcome(&site.site_key, &site.inst.params, &ctx.hold) {
                 Some(ProbeOutcome::Computed(value)) => Some(value),

@@ -1,4 +1,5 @@
 use prism_core::RenderScale;
+use prism_core::tool::Caller;
 use prism_core::render::{Encoded, Render};
 use prism_core::Primaries;
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
@@ -197,7 +198,7 @@ fn main() {
         .map(|(_, id)| *id)
         .expect("exposure tool required");
 
-    let full = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let full = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     let scale = if long > 0.0 {
         (long / full.long_edge().max(1) as f32).min(1.0)
     } else {
@@ -221,7 +222,7 @@ fn main() {
         let iu = i as usize;
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
         rec.edit(eng.registry(), |rec| rec.find_mut(exposure).unwrap().params.set("exposure", v));
-        let _full = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+        let _full = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
         let up0 = eng.debug_stats().gpu.uploaded_bytes;
         let t = Instant::now();
         let (px, st) = eng

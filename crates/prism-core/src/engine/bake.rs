@@ -25,7 +25,7 @@ impl Engine {
         let (stopped, ctx) = self.planned(rec, |res| {
             let src = self.source(rec)?;
             let whole_source_at_source_scale = RenderCtx::final_render(self)
-                .layout(res, &src, ReadScale::SOURCE)?
+                .layout(Caller::Plan, res, &src, ReadScale::SOURCE)?
                 .ctx(def, source_frame(src.size), ReadScale::SOURCE);
             let want = match def.callbacks.bake_size(&target.params, &whole_source_at_source_scale) {
                 HookOutcome::NotDefined => None,

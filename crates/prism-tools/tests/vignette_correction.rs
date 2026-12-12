@@ -225,7 +225,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     render(&eng, &rec);
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat, [0.0; 4]);
-    let ctx = eng.tool_ctx(&rec, inst).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, inst).unwrap();
     assert_eq!(raw_vignette_status(&ctx, Some(&value)).as_deref(), Some("Unavailable"));
 
     let rec = with_tool(&eng, record(&eng, "vig-some", K, |_| {}));
@@ -233,7 +233,7 @@ fn frame_probe_value_reports_an_empty_estimate_as_unavailable() {
     render(&eng, &rec);
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat[3], 1.0);
-    let ctx = eng.tool_ctx(&rec, inst).unwrap();
+    let ctx = eng.tool_ctx(Caller::Plan, &rec, inst).unwrap();
     assert_eq!(raw_vignette_status(&ctx, Some(&value)).as_deref(), Some("Estimated"));
 
     let demosaic = rec.raw().unwrap().demosaic.id();
@@ -399,7 +399,7 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
     let inst = rec.raw().unwrap().tools[0].id();
     let status = |eng: &Engine| {
         let value = eng.frame_probe_value(&rec, inst).unwrap();
-        raw_vignette_status(&eng.tool_ctx(&rec, inst).unwrap(), value.as_deref()).unwrap()
+        raw_vignette_status(&eng.tool_ctx(Caller::Plan, &rec, inst).unwrap(), value.as_deref()).unwrap()
     };
     render(&eng, &rec);
     assert_eq!(status(&eng), "Estimated");

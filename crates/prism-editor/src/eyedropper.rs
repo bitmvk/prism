@@ -233,7 +233,7 @@ where
 {
     let err = crate::render::render_failure;
     let frame = eng
-        .render_size_of(rec, RenderRequest::full(RenderScale::SOURCE), input)
+        .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
         .map_err(err)?;
     let long = eng.source_size(rec).map_err(err)?.long_edge().max(1) as f32;
     let scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);

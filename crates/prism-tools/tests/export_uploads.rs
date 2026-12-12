@@ -1,5 +1,6 @@
 mod common;
 use prism_core::RenderScale;
+use prism_core::tool::Caller;
 use common::*;
 use prism_core::engine::ExportFormat;
 use prism_core::{Pt, Rect, RenderRequest, Size};
@@ -26,7 +27,7 @@ fn exporting_a_tight_crop_does_not_upload_the_whole_input_frame() {
     export_bytes(&eng, &rec, ExportFormat::Png8);
     let uploaded = eng.debug_stats().gpu.uploaded_bytes - before;
 
-    let output = eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
+    let output = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
     assert!(
         output.w < 64 && output.h < 64,
         "tight crop output {output:?}"
