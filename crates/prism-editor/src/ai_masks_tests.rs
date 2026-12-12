@@ -769,3 +769,26 @@ fn a_cancelled_download_or_a_removal_that_changes_nothing_moves_no_epoch_and_ren
     assert_eq!(rt.state.engine.epoch(), epoch, "the engine was given the models it already runs");
     assert_eq!(rt.state.session.doc.drawn_version(), drawn, "nothing is drawn again");
 }
+
+fn host_data_generation(rt: &Rt) -> u64 {
+    rt.state.engine.get().expect("an engine").host_data().generation()
+}
+
+#[test]
+fn updating_a_model_under_the_same_id_hands_the_engine_the_new_models() {
+    let mut rt = opened();
+    with_store(&mut rt, "same-id-update", false);
+    let before = host_data_generation(&rt);
+    install(&mut rt.state, MODEL_ID, "Brightness");
+    assert!(host_data_generation(&rt) > before, "the re-installed file reaches the engine though its id is the same");
+}
+
+#[test]
+fn a_settings_change_that_picks_the_same_models_leaves_the_engines_host_data_alone() {
+    let mut rt = opened();
+    with_store(&mut rt, "same-choice", false);
+    let before = host_data_generation(&rt);
+    let refine = rt.state.settings.ai_refine.clone();
+    set_refine(&mut rt.state, refine);
+    assert_eq!(host_data_generation(&rt), before);
+}

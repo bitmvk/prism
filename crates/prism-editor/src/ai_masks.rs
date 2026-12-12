@@ -209,14 +209,13 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         s.ai.cancels.remove(&id);
         (s.ai.progress.lock().unwrap_or_else(|p| p.into_inner())).remove(&id);
         match r {
-            Ok(_) => {}
+            Ok(_) => replace_the_installed_models(s),
             Err(e) if e == prism_ml::MlError::Cancelled.to_string() => {}
             Err(e) => s.show_toast(
                 format!("Couldn't download the model: {e}"),
                 ToastKind::Error,
             ),
         }
-        replace_the_installed_models(s);
         changed = true;
     }
     if !s.ai.cancels.is_empty() {
@@ -273,9 +272,13 @@ fn cancel_download(s: &mut State, id: &str) {
 }
 
 fn remove_model(s: &mut State, id: &str) {
-    if let Some(store) = s.ai.store.clone()
-        && let Err(e) = store.remove(id)
-    {
+    let Some(store) = s.ai.store.clone() else {
+        return;
+    };
+    if s.ai.installed_model(id).is_none() {
+        return;
+    }
+    if let Err(e) = store.remove(id) {
         s.show_toast(format!("Couldn't remove the model: {e}"), ToastKind::Error);
     }
     replace_the_installed_models(s);
@@ -630,21 +633,31 @@ pub(crate) fn replace_the_installed_models(s: &mut State) {
     s.ai.installed = (s.ai.store.as_ref()).map(|store| store.installed()).unwrap_or_default();
     let listed = prism_ml::mask_models_in(&s.ai.installed);
     s.ai.models = s.ai.store.clone().map(|store| MaskModels::listed(store, listed));
-    give_the_engine_the_installed_models(s);
+    if let Some(models) = the_installed_models_as_chosen(s) {
+        hand_the_engine(s, models);
+    }
 }
 
-fn give_the_engine_the_installed_models(s: &mut State) {
-    let Some(models) = &s.ai.models else {
+fn give_the_engine_a_changed_choice_of_models(s: &mut State) {
+    let Some(models) = the_installed_models_as_chosen(s) else {
         return;
     };
-    let models = std::sync::Arc::new(models.clone().with_settings(ml_settings(s)));
-    if s.engine.get().is_some_and(|eng| the_engine_runs_the_same_models(eng, &*models)) {
+    if s.engine.get().is_some_and(|eng| the_engine_runs_the_same_choice_of_models(eng, &*models)) {
         return;
     }
+    hand_the_engine(s, models);
+}
+
+fn the_installed_models_as_chosen(s: &State) -> Option<std::sync::Arc<MaskModels>> {
+    let models = s.ai.models.as_ref()?;
+    Some(std::sync::Arc::new(models.clone().with_settings(ml_settings(s))))
+}
+
+fn hand_the_engine(s: &mut State, models: std::sync::Arc<MaskModels>) {
     s.change_the_engines_host_data(|_, eng, key| eng.set_ml(Some(models), key), |_| {});
 }
 
-fn the_engine_runs_the_same_models(eng: &prism_core::Engine, models: &dyn prism_core::host::Ml) -> bool {
+fn the_engine_runs_the_same_choice_of_models(eng: &prism_core::Engine, models: &dyn prism_core::host::Ml) -> bool {
     let host_data = eng.host_data();
     let Some(given) = host_data.ml() else {
         return false;
@@ -656,7 +669,7 @@ fn the_engine_runs_the_same_models(eng: &prism_core::Engine, models: &dyn prism_
 fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::Settings)) {
     change(&mut s.settings);
     crate::settings::save(s);
-    give_the_engine_the_installed_models(s);
+    give_the_engine_a_changed_choice_of_models(s);
 }
 
 fn matting_files(s: &State) -> Vec<&Installed> {
