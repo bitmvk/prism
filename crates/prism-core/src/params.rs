@@ -493,8 +493,14 @@ fn stroke_mut(stroke: &mut Arc<Stroke>) -> &mut Stroke {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Params(SharedValues);
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default)]
 struct SharedValues(Arc<BTreeMap<String, ParamValue>>);
+
+impl PartialEq for SharedValues {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
 
 impl Clone for SharedValues {
     fn clone(&self) -> Self {

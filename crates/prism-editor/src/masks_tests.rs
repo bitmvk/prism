@@ -707,17 +707,15 @@ pub(crate) fn tap_at(rt: &mut Rt, p: (f32, f32)) {
     rt.frame(1.0 / 60.0);
 }
 
-#[test]
-fn a_brush_layer_holding_an_out_of_range_size_paints_and_checks_only_its_live_stroke() {
-    const HELD_STROKES: usize = 200;
-    const MOVES: usize = 20;
-    const OUT_OF_RANGE_SIZE: f32 = 0.5;
+use prism_core::cost::{Cost, paid_by_this_thread as paid};
+
+fn a_brush_layer_holding(strokes: usize, saved: impl FnOnce(&mut Params)) -> (Rt, InstanceId) {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.brush");
     let layer = layer_of(&rt.state);
-    let held: Vec<Stroke> = (0..HELD_STROKES)
+    let held: Vec<Stroke> = (0..strokes)
         .map(|k| Stroke {
-            points: vec![prism_core::params::StrokePoint { at: Pt::new(0.9, k as f32 / HELD_STROKES as f32), pressure: 1.0 }],
+            points: vec![prism_core::params::StrokePoint { at: Pt::new(0.9, k as f32 / strokes as f32), pressure: 1.0 }],
             radius: 0.01,
             hardness: 0.5,
             flow: 1.0,
@@ -728,24 +726,73 @@ fn a_brush_layer_holding_an_out_of_range_size_paints_and_checks_only_its_live_st
         crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
             let inst = rec.find_mut(layer).unwrap();
             *inst = inst.with_saved_params(|p| {
-                p.set("size", OUT_OF_RANGE_SIZE);
                 p.set("strokes", held);
+                saved(p);
             });
         })
     });
     settled(&mut rt);
-    let checked_before = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::StrokeChecked);
-    let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.7, 0.5]));
+    (rt, layer)
+}
+
+fn paint_across(rt: &mut Rt, moves: usize, mut each_move: impl FnMut(&mut State)) {
+    let (a, b) = (on_photo(rt, [0.3, 0.5]), on_photo(rt, [0.7, 0.5]));
     rt.pointer_down(a.0, a.1);
     rt.frame(1.0 / 60.0);
-    for i in 1..=MOVES {
-        rt.pointer_move(a.0 + (b.0 - a.0) * i as f32 / MOVES as f32, a.1);
-        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    for i in 1..=moves {
+        rt.pointer_move(a.0 + (b.0 - a.0) * i as f32 / moves as f32, a.1);
+        rt.update(|s, _| each_move(s));
+        crate::app_tests::frame_and_let_jobs_land(rt, 1.0 / 60.0);
     }
     rt.pointer_up(b.0, b.1);
     rt.frame(1.0 / 60.0);
-    settled(&mut rt);
-    let checked = prism_core::cost::paid_by_this_thread(prism_core::cost::Cost::StrokeChecked) - checked_before;
+    settled(rt);
+}
+
+#[test]
+fn a_brush_step_copies_only_the_stroke_being_drawn_while_renders_hold_snapshots() {
+    const HELD_STROKES: usize = 200;
+    const MOVES: usize = 20;
+    let (mut rt, _) = a_brush_layer_holding(HELD_STROKES, |_| {});
+    let mut held_by_renders = Vec::new();
+    let copied_before = paid(Cost::StrokeCopiedOnWrite);
+    paint_across(&mut rt, MOVES, |s| {
+        held_by_renders.push(s.session.doc.snapshot());
+        held_by_renders.push(s.preview_record());
+    });
+    let copied = paid(Cost::StrokeCopiedOnWrite) - copied_before;
+    assert_eq!(strokes(&rt.state).len(), HELD_STROKES + 1);
+    assert!(copied <= MOVES as u64, "only the stroke being drawn is copied, at most once a move: {copied} copies");
+    drop(held_by_renders);
+}
+
+#[test]
+fn a_slider_drag_on_a_brush_layer_copies_none_of_its_strokes() {
+    const HELD_STROKES: usize = 200;
+    const DRAG_FRAMES: u8 = 10;
+    let (mut rt, layer) = a_brush_layer_holding(HELD_STROKES, |_| {});
+    let (strokes_before, params_before) = (paid(Cost::StrokeCopiedOnWrite), paid(Cost::ParamsCopiedOnWrite));
+    for frame in 1..=DRAG_FRAMES {
+        rt.update(|s, _| {
+            let held_by_a_render = s.session.doc.snapshot();
+            let feather = ParamValue::Float(f32::from(frame));
+            crate::params::set_param_value(s, layer, param_path!("feather"), feather, Progress::GestureStep);
+            drop(held_by_a_render);
+        });
+    }
+    assert_eq!(paid(Cost::StrokeCopiedOnWrite) - strokes_before, 0, "no stroke is copied");
+    assert_eq!(paid(Cost::ParamsCopiedOnWrite) - params_before, u64::from(DRAG_FRAMES), "one params copy a frame: a list of stroke pointers");
+}
+
+#[test]
+fn a_brush_layer_holding_an_out_of_range_size_paints_and_checks_only_its_live_stroke() {
+    const HELD_STROKES: usize = 200;
+    const MOVES: usize = 20;
+    const OUT_OF_RANGE_SIZE: f32 = 0.5;
+    let (mut rt, layer) = a_brush_layer_holding(HELD_STROKES, |p| p.set("size", OUT_OF_RANGE_SIZE));
+    let checked_before = paid(Cost::StrokeChecked);
+    paint_across(&mut rt, MOVES, |_| {});
+    let checked = paid(Cost::StrokeChecked) - checked_before;
     assert_eq!(strokes(&rt.state).len(), HELD_STROKES + 1, "the new stroke lands beside the held ones");
     assert_eq!(
         rt.state.find_instance(layer).unwrap().params().at_as::<f32>(param_path!("size")),

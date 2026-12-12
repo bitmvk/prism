@@ -266,7 +266,7 @@ impl State {
     }
 
     pub(crate) fn schedule_tiles(&mut self, ns: tiles::TileNamespace, quality: Quality) {
-        let (Some(eng), Some(view_rec)) = (self.engine.clone(), self.shared_preview_record()) else {
+        let (Some(eng), Some(view_rec)) = (self.engine.clone(), self.preview_record()) else {
             return;
         };
         let frame_px = self.base_frame_px;

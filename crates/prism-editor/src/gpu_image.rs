@@ -707,7 +707,6 @@ impl Compositor<State> for PhotoCompositor {
 #[derive(Default)]
 pub(crate) struct ViewGeometry {
     key: Option<(crate::session::SessionId, crate::document::DrawnVersion, Option<crate::stage::CropView>)>,
-    rec: Option<Arc<EditRecord>>,
     aspect: Option<f32>,
     placements: Vec<(Arc<EditRecord>, Placement)>,
 }
@@ -735,7 +734,6 @@ impl State {
             });
             *g = ViewGeometry {
                 key: Some(key),
-                rec,
                 aspect,
                 placements: Vec::new(),
             };
@@ -751,16 +749,12 @@ impl State {
         self.view_geometry().aspect
     }
 
-    pub(crate) fn shared_preview_record(&self) -> Option<Arc<EditRecord>> {
-        self.view_geometry().rec.clone()
-    }
-
     pub(crate) fn placement(&self, placed: &Arc<EditRecord>) -> Placement {
         let mut g = self.view_geometry();
         if let Some((_, p)) = g.placements.iter().find(|(r, _)| Arc::ptr_eq(r, placed)) {
             return p.clone();
         }
-        let p = match (&self.engine, &g.rec) {
+        let p = match (&self.engine, &self.preview_record()) {
             (_, Some(now)) if Arc::ptr_eq(now, placed) || now == placed => Placement::Same,
             (Some(eng), Some(now)) => match eng.output_map(Caller::Gesture, placed, now).ok().flatten() {
                 Some(map) => Warp::new(&map).map_or(Placement::Same, |w| Placement::Warped(Arc::new(w))),
