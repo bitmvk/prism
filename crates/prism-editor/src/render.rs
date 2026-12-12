@@ -134,9 +134,9 @@ impl State {
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
-                out.insert(tiles::TileGrid { namespace: ns, crop: self.base_crop_view, frame_px: self.base_frame_px, level: level }.tile(tx, ty));
+                out.insert(tiles::TileGrid { namespace: ns, crop: self.base_crop_view, frame_px: self.base_frame_px, level }.tile(tx, ty));
                 if ns == tiles::TileNamespace::Original {
-                    out.insert(tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.base_crop_view, frame_px: self.base_frame_px, level: level }.tile(tx, ty));
+                    out.insert(tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.base_crop_view, frame_px: self.base_frame_px, level }.tile(tx, ty));
                 }
             }
         }
@@ -167,7 +167,7 @@ impl State {
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
-                let slot = tiles::TileGrid { namespace: ns, crop: self.base_crop_view, frame_px: self.base_frame_px, level: level }.tile(tx, ty);
+                let slot = tiles::TileGrid { namespace: ns, crop: self.base_crop_view, frame_px: self.base_frame_px, level }.tile(tx, ty);
                 if !self.tile_cache.has_fresh(&slot, self.session.doc.drawn_version()) {
                     return false;
                 }
