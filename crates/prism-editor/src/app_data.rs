@@ -35,17 +35,14 @@ pub(crate) struct LensProfileFile {
 pub(crate) struct AppData {
     dir: Option<PathBuf>,
     settings: Prefs,
+    linked_folders: Vec<String>,
     lens_profiles: Vec<LensProfileFile>,
 }
 
 impl AppData {
     pub(crate) fn load(dir: Option<&Path>) -> Self {
         let Some(dir) = dir else {
-            return Self {
-                dir: None,
-                settings: Prefs::memory(),
-                lens_profiles: Vec::new(),
-            };
+            return Self::with(None, Prefs::memory(), Vec::new());
         };
         let mut lens_profiles: Vec<LensProfileFile> = std::fs::read_dir(dir.join(LENS_DIR))
             .into_iter()
@@ -62,11 +59,12 @@ impl AppData {
             })
             .collect();
         lens_profiles.sort_by(|a, b| a.name.cmp(&b.name));
-        Self {
-            dir: Some(dir.to_path_buf()),
-            settings: Prefs::at(dir.join(SETTINGS_FILE)),
-            lens_profiles,
-        }
+        Self::with(Some(dir.to_path_buf()), Prefs::at(dir.join(SETTINGS_FILE)), lens_profiles)
+    }
+
+    fn with(dir: Option<PathBuf>, settings: Prefs, lens_profiles: Vec<LensProfileFile>) -> Self {
+        let linked_folders = settings.get(LINKED_FOLDERS_KEY).unwrap_or_default();
+        Self { dir, settings, linked_folders, lens_profiles }
     }
 
     pub(crate) fn dir(&self) -> Option<&Path> {
@@ -95,13 +93,14 @@ impl AppData {
         self.settings.set(AI_MODEL_SECS_KEY, &all).map_err(|e| e.to_string())
     }
 
-    pub(crate) fn linked_folders(&self) -> Vec<String> {
-        self.settings.get(LINKED_FOLDERS_KEY).unwrap_or_default()
+    pub(crate) fn linked_folders(&self) -> &[String] {
+        &self.linked_folders
     }
 
     pub(crate) fn set_linked_folders(&mut self, folders: &[String]) -> Result<(), String> {
+        self.linked_folders = folders.to_vec();
         self.settings
-            .set(LINKED_FOLDERS_KEY, &folders.to_vec())
+            .set(LINKED_FOLDERS_KEY, &self.linked_folders)
             .map_err(|e| e.to_string())
     }
 

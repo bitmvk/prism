@@ -307,7 +307,7 @@ fn scan_folder(s: &mut State, folder: String) {
 
 pub(crate) fn link_folder(s: &mut State, folder: PathBuf) {
     let folder = folder.to_string_lossy().into_owned();
-    let mut folders = s.app_data.linked_folders();
+    let mut folders = s.app_data.linked_folders().to_vec();
     if !folders.contains(&folder) {
         folders.push(folder.clone());
         folders.sort();
@@ -320,7 +320,7 @@ pub(crate) fn link_folder(s: &mut State, folder: PathBuf) {
 }
 
 fn unlink_folder(s: &mut State, folder: &str) {
-    let mut folders = s.app_data.linked_folders();
+    let mut folders = s.app_data.linked_folders().to_vec();
     folders.retain(|f| f != folder);
     if let Err(e) = s.app_data.set_linked_folders(&folders) {
         s.toast_what_happened(format!("Can't forget the folder: {e}"), ToastKind::Error);
@@ -416,7 +416,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
     if !s.lib.desk.scanned {
         s.lib.desk.scanned = true;
-        for f in s.app_data.linked_folders() {
+        for f in s.app_data.linked_folders().to_vec() {
             scan_folder(s, f);
         }
     }
@@ -837,7 +837,7 @@ fn sidebar(s: &State) -> El {
                 .wrap(),
         );
     }
-    for f in &folders {
+    for f in folders {
         let open = !s.lib.desk.collapsed.contains(f);
         let count = photos.iter().filter(|p| under(&p.uri, f)).count();
         let subs = subfolders(photos, f);
