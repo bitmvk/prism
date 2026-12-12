@@ -521,7 +521,10 @@ impl State {
     }
 
     pub(crate) fn set_view(&mut self, transform: ViewTransform, how: How) {
-        self.session.view.set(transform, how);
+        if self.session.view.set(transform, how) == crate::session::view::GestureStepped::StartedMoving {
+            self.end_original_hold_leaving_tile_work();
+            self.tile_worker.cancel();
+        }
         self.publish_live_transform();
         if how == How::ComesToRestAndRenders {
             self.render_what_the_view_shows();
@@ -725,10 +728,7 @@ impl State {
     }
 
     pub(crate) fn begin_zoom_gesture(&mut self) {
-        if self.session.view.begin_gesture() {
-            self.end_original_hold_leaving_tile_work();
-            self.tile_worker.cancel();
-        }
+        self.session.view.begin_gesture();
     }
 
     fn schedule_zoom_tiles(&mut self) {

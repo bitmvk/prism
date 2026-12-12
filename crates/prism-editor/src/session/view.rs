@@ -22,6 +22,12 @@ pub(crate) enum How {
     ComesToRestAndRenders,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GestureStepped {
+    StartedMoving,
+    AsBefore,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PanDrag {
     pub(crate) start_pan: Option<[f32; 2]>,
@@ -77,6 +83,7 @@ pub(crate) struct View {
     transform: ViewTransform,
     laid_out: ViewTransform,
     gesture: bool,
+    gesture_moved: bool,
     anim: Option<ZoomAnim>,
     pub(crate) pan_drag: PanDrag,
     pub(crate) crop: CropFraming,
@@ -89,6 +96,7 @@ impl Default for View {
             transform: ViewTransform::FIT,
             laid_out: ViewTransform::FIT,
             gesture: false,
+            gesture_moved: false,
             anim: None,
             pan_drag: PanDrag::default(),
             crop: CropFraming::default(),
@@ -118,30 +126,36 @@ impl View {
         self.anim
     }
 
-    pub(crate) fn set(&mut self, transform: ViewTransform, how: How) {
+    pub(crate) fn set(&mut self, transform: ViewTransform, how: How) -> GestureStepped {
+        let mut stepped = GestureStepped::AsBefore;
         match how {
             How::GestureStep => {
+                if transform != self.transform && !self.gesture_moved {
+                    self.gesture_moved = true;
+                    stepped = GestureStepped::StartedMoving;
+                }
                 self.gesture = true;
                 self.anim = None;
             }
             How::AnimationFrame => assert!(self.anim.is_some(), "an animation frame with no animation running"),
             How::SettledWithoutRendering | How::ComesToRestAndRenders => {
                 self.gesture = false;
+                self.gesture_moved = false;
                 self.anim = None;
             }
         }
         self.transform = transform;
         self.lay_out_once_settled();
+        stepped
     }
 
-    pub(crate) fn begin_gesture(&mut self) -> bool {
-        let began = !self.gesture;
+    pub(crate) fn begin_gesture(&mut self) {
         self.gesture = true;
-        began
     }
 
     pub(crate) fn end_gesture(&mut self) {
         self.gesture = false;
+        self.gesture_moved = false;
         self.lay_out_once_settled();
     }
 

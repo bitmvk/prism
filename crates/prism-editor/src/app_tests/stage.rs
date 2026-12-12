@@ -2336,6 +2336,29 @@ fn a_touch_wheel_end_without_movement_during_an_animated_reset_still_reaches_fit
 }
 
 #[test]
+fn touch_wheel_fingers_that_land_and_lift_without_moving_cancel_no_tile_work() {
+    let mut rt = big_opened();
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.session.view.animation().is_some_and(|a| !a.to_fit), "the double tap zooms in");
+    let (_, cancels) = tile_clears_and_cancels();
+    for phase in [GesturePhase::Began, GesturePhase::Ended] {
+        let mut still = WheelEvent::new(0.0, 0.0).at(px, py).phase(phase);
+        still.touch = true;
+        still.precise = true;
+        rt.wheel_event(still);
+    }
+    assert_eq!(tile_clears_and_cancels().1, cancels, "a gesture that has not moved cancels nothing");
+    settle(&mut rt, "sharp tiles", |s| idle(s) && s.session.view.animation().is_none() && s.visible_tiles_fresh(tiles::TileNamespace::Edited));
+}
+
+#[test]
 fn a_zoomed_pan_cancels_tile_work_once_and_clears_original_tiles_only_when_a_press_armed_a_hold() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
