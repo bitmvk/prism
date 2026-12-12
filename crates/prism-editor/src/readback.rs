@@ -134,6 +134,25 @@ impl ReadbacksWanted {
             Self::Nothing
         }
     }
+
+    pub(crate) fn reads_at_least(self, wanted: Self) -> bool {
+        wanted.depth() <= self.depth()
+    }
+
+    fn depth(self) -> ReadbackDepth {
+        match self {
+            Self::Nothing => ReadbackDepth::Nothing,
+            Self::Look(_) => ReadbackDepth::TheLook,
+            Self::PixelsAndTheirLook(_) => ReadbackDepth::FullPixels,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ReadbackDepth {
+    Nothing,
+    TheLook,
+    FullPixels,
 }
 
 #[derive(Default)]

@@ -2,7 +2,7 @@ use super::*;
 
 fn ask(quality: Quality) -> Ask {
     let source = prism_core::edit::SourceRef { id: prism_core::edit::SourceId("preview".into()), content_hash: 0 };
-    Ask { rec: Arc::new(EditRecord::new(source)), crop_view: None, binned: false, quality }
+    Ask { rec: Arc::new(EditRecord::new(source)), crop_view: None, binned: false, quality, readbacks: ReadbacksWanted::Nothing }
 }
 
 fn fit(p: &mut Preview, a: Ask) -> Asking {
@@ -185,4 +185,22 @@ fn forgetting_or_superseding_ends_the_wait() {
     defer(&mut p);
     p.supersede();
     assert!(!p.has_deferred(), "a superseded preview waits for nothing");
+}
+
+#[test]
+fn an_ask_that_reads_back_more_than_the_one_on_record_asks_again_and_one_that_reads_less_is_already_asked() {
+    use crate::desktop::scopes::LookConsumers;
+    let reading = |quality, readbacks| Ask { readbacks, ..ask(quality) };
+    let look = ReadbacksWanted::Look(LookConsumers::NONE);
+    let pixels = ReadbacksWanted::PixelsAndTheirLook(LookConsumers::NONE);
+    let mut p = Preview::default();
+    ticket_of(fit(&mut p, reading(Quality::Final, look)));
+    let with_pixels = p.ask(reading(Quality::Final, pixels), true, rendering(), || Route::Fit { slow_final: false });
+    assert!(matches!(with_pixels, Asking::Fit { .. }), "full pixels are more than the look being rendered: {with_pixels:?}");
+    let asked_twice = p.ask(reading(Quality::Final, pixels), true, rendering(), || unreachable!());
+    assert_eq!(asked_twice, Asking::AlreadyAsked { shown_final: false }, "the full pixels are already being read back");
+    let a_drag_step = p.ask(reading(Quality::Interactive, look), true, rendering(), || unreachable!());
+    assert_eq!(a_drag_step, Asking::AlreadyAsked { shown_final: false }, "the look comes with the full pixels asked");
+    let nothing = p.ask(reading(Quality::Final, ReadbacksWanted::Nothing), true, rendering(), || unreachable!());
+    assert_eq!(nothing, Asking::AlreadyAsked { shown_final: false });
 }

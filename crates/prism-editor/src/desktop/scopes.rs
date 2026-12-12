@@ -1,6 +1,5 @@
 use crate::State;
 use crate::editor::Histogram;
-use crate::render::Quality;
 use crate::readback::{OffTheUiThread, PreviewConsumers, PreviewLook, PreviewPixels};
 use crate::state::Layout;
 use super::Side;
@@ -224,17 +223,9 @@ pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
 }
 
 pub(crate) fn show_clipping(s: &mut State, shadows: bool, highlights: bool) {
-    let was_shown = look_consumers(s).clip.any();
     s.scope.show_shadows = shadows;
     s.scope.show_highlights = highlights;
-    if !was_shown && look_consumers(s).clip.any() && !full_pixels_of_the_look(s) {
-        s.preview_asks.forget_the_ask();
-        s.render_fit(Quality::Final);
-    }
-}
-
-fn full_pixels_of_the_look(s: &State) -> bool {
-    published(s).is_some_and(|look| matches!(ClipSource::of(look, s.session.published.pixels.as_ref()), ClipSource::Pixels(_)))
+    s.render_document();
 }
 
 pub(crate) fn scopes(s: &State) -> Option<Scopes> {

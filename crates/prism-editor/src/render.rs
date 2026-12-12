@@ -401,7 +401,8 @@ impl State {
     }
 
     pub(crate) fn ask_a_final_while_zoomed(&mut self, crop_view: Option<CropView>, route: Route) -> Option<Ticket> {
-        let ask = Ask { rec: self.preview_record()?, crop_view, binned: self.uses_binned_stage, quality: Quality::Final };
+        let readbacks = self.readbacks_of_the_preview(Quality::Final);
+        let ask = Ask { rec: self.preview_record()?, crop_view, binned: self.uses_binned_stage, quality: Quality::Final, readbacks };
         let busy = Busy {
             zoomed: true,
             fit_rendering: self.session.jobs.rendered.is_pending(),
@@ -444,7 +445,7 @@ impl State {
     ) {
         let readbacks = match &of {
             FitOf::GeometryDragBase(_) => ReadbacksWanted::Nothing,
-            FitOf::TheDocument => ReadbacksWanted::for_a_preview(quality, crate::desktop::scopes::preview_consumers(self)),
+            FitOf::TheDocument => self.readbacks_of_the_preview(quality),
         };
         let rec = match of {
             FitOf::GeometryDragBase(base) => Some(base),
@@ -548,7 +549,7 @@ impl State {
         let next_crop_view = self.base_crop_view;
         let life = self.session.life();
         let drag_long_edge = self.drag_long_edge();
-        let readbacks = ReadbacksWanted::for_a_preview(Quality::Final, crate::desktop::scopes::preview_consumers(self));
+        let readbacks = self.readbacks_of_the_preview(Quality::Final);
         self.session.jobs.proxy_upgrade.request(move || {
             guard(
                 move || {
@@ -636,6 +637,10 @@ impl State {
             .as_ref()
             .zip(rec)
             .is_some_and(|(base, rec)| only_geometry_differs(eng, base, rec).is_some())
+    }
+
+    fn readbacks_of_the_preview(&self, quality: Quality) -> ReadbacksWanted {
+        ReadbacksWanted::for_a_preview(quality, crate::desktop::scopes::preview_consumers(self))
     }
 
     pub(crate) fn render_fit(&mut self, quality: Quality) {
@@ -739,7 +744,13 @@ impl State {
             return;
         } else if let Some(base) = self.geometry_drag_base(&eng, &rec).map(Arc::new) {
             if self.geometry_drag.as_ref() != Some(&base) {
-                let ask = Ask { rec: base.clone(), crop_view: next_crop_view, binned, quality: Quality::Final };
+                let ask = Ask {
+                    rec: base.clone(),
+                    crop_view: next_crop_view,
+                    binned,
+                    quality: Quality::Final,
+                    readbacks: ReadbacksWanted::Nothing,
+                };
                 let ticket = self.preview_asks.ask_a_drag_base(ask);
                 self.tile_worker.cancel();
                 self.geometry_drag = Some(base.clone());
@@ -786,7 +797,7 @@ impl State {
             && self.open_stage >= OpenStage::Binned
             && self.session.rendered.last_fit_final_ms > PROGRESSIVE_THRESHOLD_MS
             && long_edge > QUICK_LONG_EDGE as u32;
-        let ask = Ask { rec: rec.clone(), crop_view: next_crop_view, binned, quality };
+        let ask = Ask { rec: rec.clone(), crop_view: next_crop_view, binned, quality, readbacks: self.readbacks_of_the_preview(quality) };
         let route = || {
             tile_frame = may_use_tiles
                 .then(|| eng.render_size(Caller::Gesture, &rec, RenderRequest::full(RenderScale::SOURCE)).ok())
