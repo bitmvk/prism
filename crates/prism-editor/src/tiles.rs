@@ -6,7 +6,7 @@ use prism_core::engine::RenderRequest;
 use prism_core::{Region, RenderScale};
 use rune::Waker;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use crate::gpu_image::GpuImage;
 use crate::{CropView, PREVIEW_LONG_EDGE, Quality, guard};
@@ -627,20 +627,38 @@ pub(crate) struct TileBatchResult {
     pub tiles: Vec<TileResult>,
 }
 
-struct TileQueueInner {
-    epochs: [u64; 2],
-    pending: VecDeque<TileBatchJob>,
-    completed: Vec<Result<TileBatchResult, String>>,
-    running: bool,
-    running_visible_ns: Option<TileNamespace>,
-    running_job: Option<JobKey>,
-    running_kept: bool,
-    running_live: bool,
+type Epoch = u64;
+
+struct Queued {
+    epoch: Epoch,
+    job: TileBatchJob,
+}
+
+struct Finished {
+    namespace: TileNamespace,
+    cancellation: Epoch,
+    result: Result<TileBatchResult, String>,
+}
+
+struct RunningBatch {
+    key: JobKey,
+    namespace: TileNamespace,
+    epoch: Epoch,
+    is_visible: bool,
+    is_live_edit: bool,
+}
+
+struct TileQueue {
+    epochs: [Epoch; 2],
+    cancellations: [Epoch; 2],
+    pending: VecDeque<Queued>,
+    completed: Vec<Finished>,
+    running: Option<RunningBatch>,
     waker: Option<Waker>,
     closed: bool,
 }
 
-impl TileQueueInner {
+impl TileQueue {
     fn ns_idx(ns: TileNamespace) -> usize {
         match ns {
             TileNamespace::Edited => 0,
@@ -648,8 +666,12 @@ impl TileQueueInner {
         }
     }
 
-    fn epoch_for(&self, ns: TileNamespace) -> u64 {
+    fn epoch_for(&self, ns: TileNamespace) -> Epoch {
         self.epochs[Self::ns_idx(ns)]
+    }
+
+    fn is_current(&self, ns: TileNamespace, epoch: Epoch) -> bool {
+        !self.closed && self.epoch_for(ns) == epoch
     }
 
     fn bump_epoch(&mut self, ns: TileNamespace) {
@@ -658,167 +680,196 @@ impl TileQueueInner {
     }
 
     fn bump_all_epochs(&mut self) {
-        self.epochs[0] = self.epochs[0].wrapping_add(1);
-        self.epochs[1] = self.epochs[1].wrapping_add(1);
+        self.bump_epoch(TileNamespace::Edited);
+        self.bump_epoch(TileNamespace::Original);
+    }
+
+    fn cancellation_for(&self, ns: TileNamespace) -> Epoch {
+        self.cancellations[Self::ns_idx(ns)]
+    }
+
+    fn cancel_namespace(&mut self, ns: TileNamespace) {
+        self.bump_epoch(ns);
+        let i = Self::ns_idx(ns);
+        self.cancellations[i] = self.cancellations[i].wrapping_add(1);
+    }
+
+    fn cancel_all(&mut self) {
+        self.cancel_namespace(TileNamespace::Edited);
+        self.cancel_namespace(TileNamespace::Original);
+    }
+
+    fn is_finished_current(&self, f: &Finished) -> bool {
+        !self.closed && self.cancellation_for(f.namespace) == f.cancellation
+    }
+
+    fn is_queued_current(&self, q: &Queued) -> bool {
+        self.is_current(q.job.grid.namespace, q.epoch)
+    }
+
+    fn running_is_current(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| self.is_current(r.namespace, r.epoch))
+    }
+
+    fn next_current_job(&mut self) -> Option<TileBatchJob> {
+        while let Some(queued) = self.pending.pop_front() {
+            if self.is_queued_current(&queued) && !queued.job.life.ended() {
+                return Some(queued.job);
+            }
+        }
+        None
+    }
+}
+
+struct TileShared {
+    queue: Mutex<TileQueue>,
+    work: Condvar,
+}
+
+impl TileShared {
+    fn lock(&self) -> MutexGuard<'_, TileQueue> {
+        self.queue.lock().unwrap_or_else(|p| p.into_inner())
     }
 }
 
 pub(crate) struct TileWorker {
-    inner: Arc<Mutex<TileQueueInner>>,
+    shared: Arc<TileShared>,
 }
 
 impl Default for TileWorker {
     fn default() -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(TileQueueInner {
+        let shared = Arc::new(TileShared {
+            queue: Mutex::new(TileQueue {
                 epochs: [0, 0],
+                cancellations: [0, 0],
                 pending: VecDeque::new(),
                 completed: Vec::new(),
-                running: false,
-                running_visible_ns: None,
-                running_job: None,
-                running_kept: false,
-                running_live: false,
+                running: None,
                 waker: None,
                 closed: false,
-            })),
-        }
+            }),
+            work: Condvar::new(),
+        });
+        let worker_side = shared.clone();
+        crate::test_seam::spawn(TILE_WORKER_THREAD, move || run_tile_worker(&worker_side))
+            .expect("a thread for the tile worker");
+        Self { shared }
     }
 }
 
 impl Drop for TileWorker {
     fn drop(&mut self) {
-        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut g = self.shared.lock();
         g.closed = true;
-        g.bump_all_epochs();
+        g.cancel_all();
         g.pending.clear();
         g.completed.clear();
-        g.running_kept = false;
+        drop(g);
+        self.shared.work.notify_all();
     }
 }
 
 impl TileWorker {
     pub(crate) fn set_waker(&self, waker: Waker) {
-        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.waker = Some(waker);
+        self.shared.lock().waker = Some(waker);
     }
 
     pub(crate) fn set_jobs(&self, mut jobs: Vec<TileBatchJob>) {
-        let spawn = {
-            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            g.bump_all_epochs();
-            g.pending.clear();
-            let running = g.running_job;
-            let before = jobs.len();
-            jobs.retain(|j| Some(j.key()) != running);
-            g.running_kept = jobs.len() < before;
-            for j in &jobs {
-                crate::test_seam::note(crate::test_seam::Seen::TileBatchSubmitted { level: j.grid.level });
-            }
-            g.pending.extend(jobs);
-            if !g.pending.is_empty() && !g.running && !g.closed {
-                g.running = true;
-                true
-            } else {
-                false
-            }
-        };
-        if spawn {
-            let inner = self.inner.clone();
-            crate::test_seam::spawn("prism-tiles", move || run_tile_worker(inner)).expect("a thread for the tile worker");
+        let mut g = self.shared.lock();
+        g.bump_all_epochs();
+        g.pending.clear();
+        let running_key = g.running.as_ref().map(|r| r.key);
+        let before = jobs.len();
+        jobs.retain(|j| Some(j.key()) != running_key);
+        if jobs.len() < before {
+            let running = g.running.as_ref().map(|r| r.namespace).expect("a kept job is running");
+            let epoch = g.epoch_for(running);
+            g.running.as_mut().expect("a kept job is running").epoch = epoch;
         }
+        for j in jobs {
+            crate::test_seam::note(crate::test_seam::Seen::TileBatchSubmitted { level: j.grid.level });
+            let epoch = g.epoch_for(j.grid.namespace);
+            g.pending.push_back(Queued { epoch, job: j });
+        }
+        drop(g);
+        self.shared.work.notify_one();
     }
 
     pub(crate) fn cancel(&self) {
-        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.bump_all_epochs();
+        let mut g = self.shared.lock();
+        g.cancel_all();
         g.pending.clear();
         g.completed.clear();
     }
 
     pub(crate) fn cancel_namespace(&self, ns: TileNamespace) {
-        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.bump_epoch(ns);
-        g.running_kept = false;
-        g.pending.retain(|j| j.grid.namespace != ns);
-        g.completed
-            .retain(|r| !matches!(r, Ok(res) if res.grid.namespace == ns));
+        self.shared.lock().cancel_namespace(ns);
     }
 
     pub(crate) fn drain_completed(&self) -> Vec<Result<TileBatchResult, String>> {
-        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        std::mem::take(&mut g.completed)
+        let mut g = self.shared.lock();
+        let finished = std::mem::take(&mut g.completed);
+        finished
+            .into_iter()
+            .filter(|f| g.is_finished_current(f))
+            .map(|f| f.result)
+            .collect()
     }
 
     pub(crate) fn is_busy(&self) -> bool {
-        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.running || !g.pending.is_empty() || !g.completed.is_empty()
+        let g = self.shared.lock();
+        g.running.is_some()
+            || g.pending.iter().any(|q| g.is_queued_current(q))
+            || g.completed.iter().any(|f| g.is_finished_current(f))
     }
 
     pub(crate) fn running_live_edit(&self) -> bool {
-        self.inner.lock().unwrap_or_else(|p| p.into_inner()).running_live
+        self.shared.lock().running.as_ref().is_some_and(|r| r.is_live_edit)
     }
 
     pub(crate) fn has_visible_pending_for(&self, ns: TileNamespace) -> bool {
-        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.running_visible_ns == Some(ns) || g.pending.iter().any(|j| j.is_visible && j.grid.namespace == ns)
+        let g = self.shared.lock();
+        g.running.as_ref().is_some_and(|r| r.is_visible && r.namespace == ns)
+            || g.pending
+                .iter()
+                .any(|q| q.job.is_visible && q.job.grid.namespace == ns && g.is_queued_current(q))
     }
-
-
-
-
 }
 
-fn run_tile_worker(inner: Arc<Mutex<TileQueueInner>>) {
+pub(crate) const TILE_WORKER_THREAD: &str = "prism-tiles";
+
+fn run_tile_worker(shared: &TileShared) {
     loop {
-        let (job, epoch) = {
-            let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
-            if g.closed {
-                g.running = false;
-                g.running_visible_ns = None;
-                g.running_job = None;
-                g.running_live = false;
-                return;
+        let job = {
+            let mut g = shared.lock();
+            loop {
+                if g.closed {
+                    return;
+                }
+                if let Some(job) = g.next_current_job() {
+                    let namespace = job.grid.namespace;
+                    g.running = Some(RunningBatch {
+                        key: job.key(),
+                        namespace,
+                        epoch: g.epoch_for(namespace),
+                        is_visible: job.is_visible,
+                        is_live_edit: job.is_visible
+                            && namespace == TileNamespace::Edited
+                            && job.quality <= Quality::Interactive,
+                    });
+                    break job;
+                }
+                g = shared.work.wait(g).unwrap_or_else(|p| p.into_inner());
             }
-            let Some(job) = g.pending.pop_front() else {
-                g.running = false;
-                g.running_visible_ns = None;
-                g.running_job = None;
-                g.running_live = false;
-                return;
-            };
-            g.running_visible_ns = job.is_visible.then_some(job.grid.namespace);
-            g.running_job = Some(job.key());
-            g.running_kept = false;
-            g.running_live = job.is_visible
-                && job.grid.namespace == TileNamespace::Edited
-                && job.quality <= Quality::Interactive;
-            let epoch = g.epoch_for(job.grid.namespace);
-            (job, epoch)
         };
 
-        if job.life.ended() {
-            inner.lock().unwrap_or_else(|p| p.into_inner()).running_job = None;
-            continue;
-        }
-
-        let job_ns = job.grid.namespace;
         let job_is_visible = job.is_visible;
         let res = guard(
             || {
-                if job.life.ended() {
+                let stale = || job.life.ended() || !shared.lock().running_is_current();
+                if stale() {
                     return Ok(None);
                 }
-                {
-                    let g = inner.lock().unwrap_or_else(|p| p.into_inner());
-                    if g.closed || (g.epoch_for(job_ns) != epoch && !g.running_kept) {
-                        return Ok(None);
-                    }
-                }
-                let stale = || {
-                    let g = inner.lock().unwrap_or_else(|p| p.into_inner());
-                    g.closed || (g.epoch_for(job_ns) != epoch && !g.running_kept)
-                };
                 let Some(out) = render_tile_batch_unless(&job.eng, &job, &stale)? else {
                     return Ok(None);
                 };
@@ -828,40 +879,30 @@ fn run_tile_worker(inner: Arc<Mutex<TileQueueInner>>) {
             |panic| panic,
         );
 
-        let (wake, done) = {
-            let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
-            g.running_visible_ns = None;
-            let kept = std::mem::take(&mut g.running_kept);
-            g.running_job = None;
-            g.running_live = false;
+        let wake = {
+            let mut g = shared.lock();
+            let Some(ran) = g.running.take() else {
+                return;
+            };
             if g.closed {
-                g.running = false;
                 return;
             }
-            let done = g.pending.is_empty();
-            if done {
-                g.running = false;
-            }
-            let stale = g.epoch_for(job_ns) != epoch && !kept;
-            let w = match res {
-                Ok(Some(batch)) if !stale => {
-                    g.completed.push(Ok(batch));
-                    g.waker.clone()
-                }
-                Ok(_) => done.then(|| g.waker.clone()).flatten(),
-                Err(e) if !stale => {
-                    g.completed.push(Err(e));
-                    g.waker.clone()
-                }
-                Err(_) => done.then(|| g.waker.clone()).flatten(),
+            let current = g.is_current(ran.namespace, ran.epoch);
+            let landed = match res {
+                Ok(Some(batch)) if current => Some(Ok(batch)),
+                Err(e) if current => Some(Err(e)),
+                _ => None,
             };
-            (w, done)
+            let idle = !g.pending.iter().any(|q| g.is_queued_current(q));
+            let pushed = landed.is_some();
+            if let Some(result) = landed {
+                let cancellation = g.cancellation_for(ran.namespace);
+                g.completed.push(Finished { namespace: ran.namespace, cancellation, result });
+            }
+            (pushed || idle).then(|| g.waker.clone()).flatten()
         };
         if let Some(w) = wake {
             w();
-        }
-        if done {
-            return;
         }
     }
 }

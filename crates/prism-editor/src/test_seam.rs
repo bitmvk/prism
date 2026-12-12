@@ -12,6 +12,7 @@ pub(crate) enum Seen {
     TileBatchSubmitted { level: u8 },
     TileBatchRendered { visible: bool },
     EyedropperPreviewStarted,
+    ThreadSpawned(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -31,7 +32,8 @@ pub(crate) fn held(_: Hold) -> bool {
 pub(crate) fn thumbnail_develop_started() {}
 
 #[cfg(not(test))]
-pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+pub(crate) fn spawn(name: &'static str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    note(Seen::ThreadSpawned(name));
     std::thread::Builder::new().name(name.into()).spawn(work).map(drop)
 }
 
@@ -79,7 +81,8 @@ mod seam {
         }
     }
 
-    pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    pub(crate) fn spawn(name: &'static str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+        note(Seen::ThreadSpawned(name));
         let seam = THIS_TESTS_SEAM.with(|seam| seam.borrow().clone());
         let work = move || {
             THIS_TESTS_SEAM.with(|this| *this.borrow_mut() = seam);

@@ -2221,6 +2221,43 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
 }
 
 #[test]
+fn two_gesture_ends_render_tiles_on_the_tile_worker_that_is_already_running() {
+    let mut rt = big_opened();
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "100% edited tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    rt.frame(1.0);
+    let tile_workers = || crate::test_seam::count(crate::test_seam::Seen::ThreadSpawned(tiles::TILE_WORKER_THREAD));
+    let workers_before = tile_workers();
+    let batches_before = crate::test_seam::tile_batches_submitted();
+    for gesture in 1..=2 {
+        rt.pointer_down(px, py);
+        rt.frame(1.0 / 60.0);
+        for i in 1..=6 {
+            rt.pointer_move(px + i as f32 * 8.0 * gesture as f32, py + i as f32 * 4.0);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.pointer_up(px + 48.0 * gesture as f32, py + 24.0);
+        settle(&mut rt, "sharp tiles after pan", |s| {
+            idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+        });
+    }
+    assert!(
+        crate::test_seam::tile_batches_submitted() > batches_before,
+        "each pan end schedules sharp tiles"
+    );
+    assert_eq!(tile_workers(), workers_before, "a gesture end spawns no thread");
+}
+
+#[test]
 fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
