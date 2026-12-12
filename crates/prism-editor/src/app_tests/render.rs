@@ -3892,3 +3892,17 @@ fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered
         "photo B's batch is rendered although the worker started under photo A"
     );
 }
+
+#[test]
+fn the_crop_view_record_is_built_once_per_drawn_version_and_crop_view() {
+    let mut rt = opened();
+    let same = |s: &State| Arc::ptr_eq(&s.preview_record().unwrap(), &s.preview_record().unwrap());
+    assert!(same(&rt.state), "the record of one drawn version is shared");
+    let fit = rt.state.preview_record().unwrap();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    assert!(crate::stage::crop_view(&rt.state).is_some(), "the crop shows its whole frame");
+    let cropping = rt.state.preview_record().unwrap();
+    assert!(!Arc::ptr_eq(&fit, &cropping), "a new version and crop view, a new record");
+    assert!(same(&rt.state), "the crop view's record is made once and shared by every ask");
+}

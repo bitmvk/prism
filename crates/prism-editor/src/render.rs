@@ -981,10 +981,6 @@ impl State {
         true
     }
 
-    pub(crate) fn preview_record(&self) -> Option<Arc<EditRecord>> {
-        self.view_record(crop_view(self))
-    }
-
     pub(crate) fn view_record(&self, view: Option<CropView>) -> Option<Arc<EditRecord>> {
         let mut rec = self.session.doc.snapshot()?;
         if let Some(view) = view

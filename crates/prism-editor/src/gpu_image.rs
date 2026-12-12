@@ -728,6 +728,7 @@ impl Compositor<State> for PhotoCompositor {
 #[derive(Default)]
 pub(crate) struct ViewGeometry {
     key: Option<(crate::session::SessionId, crate::document::DrawnVersion, Option<crate::stage::CropView>)>,
+    record: Option<Arc<EditRecord>>,
     aspect: Option<f32>,
     placements: Vec<(Arc<EditRecord>, Placement)>,
 }
@@ -748,13 +749,14 @@ impl State {
         );
         let mut g = self.view_geometry.borrow_mut();
         if g.key != Some(key) {
-            let rec = self.preview_record();
-            let aspect = self.engine.as_ref().zip(rec.as_ref()).and_then(|(eng, rec)| {
+            let record = self.view_record(key.2);
+            let aspect = self.engine.as_ref().zip(record.as_ref()).and_then(|(eng, rec)| {
                 let map = eng.output_map(Caller::Gesture, rec, rec).ok().flatten()?;
                 Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0)
             });
             *g = ViewGeometry {
                 key: Some(key),
+                record,
                 aspect,
                 placements: Vec::new(),
             };
@@ -770,12 +772,16 @@ impl State {
         self.view_geometry().aspect
     }
 
+    pub(crate) fn preview_record(&self) -> Option<Arc<EditRecord>> {
+        self.view_geometry().record.clone()
+    }
+
     pub(crate) fn placement(&self, placed: &Arc<EditRecord>) -> Placement {
         let mut g = self.view_geometry();
         if let Some((_, p)) = g.placements.iter().find(|(r, _)| Arc::ptr_eq(r, placed)) {
             return p.clone();
         }
-        let p = match (&self.engine, &self.preview_record()) {
+        let p = match (&self.engine, &g.record) {
             (_, Some(now)) if Arc::ptr_eq(now, placed) || now == placed => Placement::Same,
             (Some(eng), Some(now)) => match eng.output_map(Caller::Gesture, placed, now).ok().flatten() {
                 Some(map) => Warp::new(&map).map_or(Placement::Same, |w| Placement::Warped(Arc::new(w))),
