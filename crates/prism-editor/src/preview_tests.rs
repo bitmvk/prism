@@ -158,3 +158,31 @@ fn forgetting_resets_what_is_shown_and_asked() {
     p.forget();
     assert!(matches!(p.ask(ask(Quality::Final), true, Busy::default(), || Route::Fit { slow_final: false }), Asking::Fit { .. }), "a forgotten ask is asked again");
 }
+
+#[test]
+fn an_ask_equal_to_the_one_in_flight_ends_the_wait() {
+    let mut p = Preview::default();
+    let in_flight = ask(Quality::Interactive);
+    ticket_of(fit(&mut p, in_flight.clone()));
+    let mut moved = ask(Quality::Interactive);
+    moved.binned = true;
+    assert_eq!(p.ask(moved, false, rendering(), || unreachable!()), Asking::Deferred);
+    assert_eq!(p.ask(in_flight, true, rendering(), || unreachable!()), Asking::AlreadyAsked { shown_final: false });
+    assert!(!p.has_deferred(), "the drag came back to what renders, so nothing waits");
+    assert!(!p.deferred_is_due(false, false));
+}
+
+#[test]
+fn forgetting_or_superseding_ends_the_wait() {
+    let defer = |p: &mut Preview| {
+        ticket_of(fit(p, ask(Quality::Interactive)));
+        assert_eq!(p.ask(ask(Quality::Interactive), false, rendering(), || unreachable!()), Asking::Deferred);
+    };
+    let mut p = Preview::default();
+    defer(&mut p);
+    p.forget();
+    assert!(!p.has_deferred(), "a forgotten preview waits for nothing");
+    defer(&mut p);
+    p.supersede();
+    assert!(!p.has_deferred(), "a superseded preview waits for nothing");
+}

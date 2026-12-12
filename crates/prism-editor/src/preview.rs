@@ -112,12 +112,14 @@ impl Preview {
 
     pub(crate) fn supersede(&mut self) -> Ticket {
         self.settle.cancel();
+        self.deferred = false;
         Ticket(self.wanted.0.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
     pub(crate) fn forget(&mut self) {
         self.asked = None;
         self.shown = (Ticket::default(), Quality::Quick);
+        self.deferred = false;
     }
 
     pub(crate) fn forget_the_ask(&mut self) {
@@ -135,6 +137,7 @@ impl Preview {
             a.rec == ask.rec && a.crop_view == ask.crop_view && a.binned == ask.binned && a.quality >= ask.quality
         });
         if view_unchanged && !busy.zoomed && (busy.fit_rendering || self.shown.0 == current) && same_ask {
+            self.deferred = false;
             return Asking::AlreadyAsked { shown_final: self.shown == (current, Quality::Final) };
         }
         let live_fit_rendering = !busy.zoomed
@@ -145,7 +148,6 @@ impl Preview {
             self.deferred = true;
             return Asking::Deferred;
         }
-        self.deferred = false;
         let ticket = self.supersede();
         match route() {
             Route::Tiles => Asking::Tiles { ticket },
