@@ -69,6 +69,7 @@ pub(crate) struct Document {
     history: History,
     version: u64,
     gesture_running: bool,
+    content_at_gesture_start: Option<Arc<EditRecord>>,
     with_pending: OnceCell<EditRecord>,
     contexts_not_followed: Vec<ContextNotFollowed>,
 }
@@ -144,7 +145,13 @@ impl Document {
         if change.undo == Undo::Recorded {
             self.history.before_edit(rec);
         }
-        let before = (change.progress == Progress::Completed).then(|| rec.clone());
+        let before = match change.progress {
+            Progress::Completed => Some(self.content_at_gesture_start.take().unwrap_or_else(|| rec.clone())),
+            _ => {
+                self.content_at_gesture_start.get_or_insert_with(|| rec.clone());
+                None
+            }
+        };
         let (out, not_followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
             (out, follow_a_changed_context(eng, rec, seen))
@@ -172,8 +179,10 @@ impl Document {
 
     pub(crate) fn end_gesture(&mut self, eng: Option<&Engine>) {
         self.gesture_running = false;
-        if let Some(rec) = &self.rec {
-            self.history.end_gesture(rec, eng);
+        let Some(rec) = &self.rec else { return };
+        self.history.end_gesture(rec, eng);
+        if self.content_at_gesture_start.take().is_some_and(|start| *start != **rec) {
+            self.version = next_version();
         }
     }
 
@@ -203,6 +212,7 @@ impl Document {
         });
         self.with_pending = OnceCell::new();
         self.gesture_running = false;
+        self.content_at_gesture_start = None;
         self.version = next_version();
     }
 

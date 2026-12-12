@@ -2631,3 +2631,42 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.lib.screen, Screen::Editor, "Enter edits the photo");
 }
+
+fn closing_saves_what_the_overlay_gesture_drew(gesture: impl FnOnce(&mut Rt)) {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a"]);
+    let id = photo_id(&rt.state, "fake:a");
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    gesture(&mut rt);
+    let drawn = rt.state.doc.rec().cloned().expect("an open photo");
+    rt.update(|s, _| crate::library_ui::show_library(s));
+    settle(&mut rt, "saved", quiet);
+    assert_eq!(saved(&rt, id), Some(drawn));
+}
+
+#[test]
+fn an_overlay_brush_stroke_is_saved_when_the_photo_closes() {
+    use crate::masks::tests::{add, drag, on_photo, overlay_is_on, settled};
+    closing_saves_what_the_overlay_gesture_drew(|rt| {
+        add(rt, "builtin.mask.brush");
+        settled(rt);
+        assert!(overlay_is_on(&rt.state));
+        let (from, to) = (on_photo(rt, [0.3, 0.3]), on_photo(rt, [0.6, 0.5]));
+        drag(rt, from, to);
+    });
+}
+
+#[test]
+fn an_overlay_handle_drag_is_saved_when_the_photo_closes() {
+    use crate::masks::tests::{add, drag, handle_at, settled, skip_placing};
+    closing_saves_what_the_overlay_gesture_drew(|rt| {
+        add(rt, "builtin.mask.radial");
+        skip_placing(rt);
+        settled(rt);
+        assert!(crate::masks::tests::overlay_is_on(&rt.state));
+        let before = rt.state.doc.rec().cloned();
+        let from = handle_at(rt, "center");
+        drag(rt, from, (from.0 + 30.0, from.1 + 20.0));
+        assert_ne!(rt.state.doc.rec().cloned(), before, "the drag moved the center");
+    });
+}

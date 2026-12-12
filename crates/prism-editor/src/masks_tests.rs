@@ -192,7 +192,7 @@ fn strokes(s: &State) -> Vec<Stroke> {
     s.find_instance(id).unwrap().params.at_as(param_path!("strokes")).unwrap()
 }
 
-fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
+pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
     let s = &rt.state;
     let handles = mapping_of(s).handles(s.engine.as_ref().unwrap(), photo_rect(rt));
     let p = handles
@@ -3539,4 +3539,12 @@ fn a_pin_whose_small_read_finds_no_coverage_reads_again_at_the_quick_size() {
     assert_eq!(at, Some([0.375, 0.375]), "the centroid of the one covered pixel");
     let found_at_once = first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |_| Ok((1, vec![1.0]))).unwrap();
     assert_eq!(found_at_once, Some([0.5, 0.5]));
+}
+
+pub(crate) fn overlay_is_on(s: &State) -> bool {
+    overlay_on(s)
+}
+
+pub(crate) fn skip_placing(rt: &mut Rt) {
+    rt.update(|s, _| s.masks.view.as_mut().expect("mask mode").place = None);
 }
