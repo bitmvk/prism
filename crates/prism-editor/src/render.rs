@@ -175,7 +175,9 @@ impl State {
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
                 let slot = tiles::TileGrid { namespace: ns, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty);
-                if !self.session.rendered.tiles.has_fresh(&slot, self.session.doc.drawn_version()) {
+                let drawn = self.session.doc.drawn_version();
+                let given_up = self.session.rendered.given_up_tiles.has_given_up(&slot, drawn, self.engine.epoch());
+                if !given_up && !self.session.rendered.tiles.has_fresh(&slot, drawn) {
                     return false;
                 }
             }
@@ -275,6 +277,7 @@ impl State {
         let session_id = self.session.id();
         let generation = self.preview_asks.current().0;
         let edit_rev = self.session.doc.drawn_version();
+        let engine_epoch = self.engine.epoch();
         let uses_binned_stage = self.session.shown.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
         let life = self.session.life();
@@ -333,7 +336,9 @@ impl State {
                             self.session.rendered.tiles.touch(&slot);
                             continue;
                         }
-                        if self.session.rendered.tiles.has_staged_or_committed(&slot, edit_rev) {
+                        if self.session.rendered.tiles.has_staged_or_committed(&slot, edit_rev)
+                            || self.session.rendered.given_up_tiles.has_given_up(&slot, edit_rev, engine_epoch)
+                        {
                             continue;
                         }
                         bx0 = bx0.min(tx);
@@ -2088,12 +2093,16 @@ fn land_tiles(s: &mut State) -> Needs {
                     }
                 }
             }
-            Err(e) => {
+            Err(failed) => {
                 if s.gpu_lost() {
                     s.engine_lost();
                     break;
                 } else if s.engine.get().is_some() {
-                    s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+                    let cause = format!("Render failed: {}", failed.cause);
+                    let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
+                    if s.session.rendered.given_up_tiles.give_up(failed, drawn, epoch) == tiles::TellTheCause::FirstTime {
+                        s.show_toast(cause, ToastKind::Error);
+                    }
                 }
             }
         }

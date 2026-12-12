@@ -695,6 +695,11 @@ pub(crate) struct TileBatchJob {
 type JobKey = (TileGrid, DrawnVersion, [u32; 4], crate::session::SessionId);
 
 impl TileBatchJob {
+    fn failed(&self, cause: String) -> FailedTileBatch {
+        let tiles = (self.ty0..=self.ty1).flat_map(|ty| (self.tx0..=self.tx1).map(move |tx| self.grid.tile(tx, ty))).collect();
+        FailedTileBatch { version: self.version, tiles, cause }
+    }
+
     fn key(&self) -> JobKey {
         (self.grid, self.version, [self.tx0, self.tx1, self.ty0, self.ty1], self.session_id)
     }
@@ -728,7 +733,45 @@ struct Queued {
 struct Finished {
     namespace: TileNamespace,
     cancellation: Epoch,
-    result: Result<TileBatchResult, String>,
+    result: Result<TileBatchResult, FailedTileBatch>,
+}
+
+pub(crate) struct FailedTileBatch {
+    pub version: DrawnVersion,
+    pub tiles: Vec<TileRef>,
+    pub cause: String,
+}
+
+#[derive(Default)]
+pub(crate) struct GivenUpTiles {
+    at: Option<(DrawnVersion, crate::state::EngineEpoch)>,
+    tiles: HashSet<TileRef>,
+    causes_told: HashSet<String>,
+}
+
+impl GivenUpTiles {
+    pub(crate) fn give_up(&mut self, failed: FailedTileBatch, drawn: DrawnVersion, epoch: crate::state::EngineEpoch) -> TellTheCause {
+        if self.at != Some((drawn, epoch)) {
+            *self = Self { at: Some((drawn, epoch)), ..Self::default() };
+        }
+        if failed.version == drawn {
+            self.tiles.extend(failed.tiles);
+        }
+        match self.causes_told.insert(failed.cause) {
+            true => TellTheCause::FirstTime,
+            false => TellTheCause::AlreadyTold,
+        }
+    }
+
+    pub(crate) fn has_given_up(&self, slot: &TileRef, drawn: DrawnVersion, epoch: crate::state::EngineEpoch) -> bool {
+        self.at == Some((drawn, epoch)) && self.tiles.contains(slot)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TellTheCause {
+    FirstTime,
+    AlreadyTold,
 }
 
 struct RunningBatch {
@@ -896,7 +939,7 @@ impl TileWorker {
         self.shared.lock().cancel_namespace(ns);
     }
 
-    pub(crate) fn drain_completed(&self) -> Vec<Result<TileBatchResult, String>> {
+    pub(crate) fn drain_completed(&self) -> Vec<Result<TileBatchResult, FailedTileBatch>> {
         let mut g = self.shared.lock();
         let finished = std::mem::take(&mut g.completed);
         finished
@@ -989,7 +1032,7 @@ fn run_tile_worker(shared: &TileShared) {
             }
             let landed = match res {
                 Ok(Some(batch)) if current => Some(Ok(batch)),
-                Err(e) if current => Some(Err(e)),
+                Err(cause) if current => Some(Err(job.failed(cause))),
                 _ => None,
             };
             let idle = !g.pending.iter().any(|q| g.is_queued_current(q));

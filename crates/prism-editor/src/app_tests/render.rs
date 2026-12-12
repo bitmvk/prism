@@ -3862,7 +3862,7 @@ fn a_whole_level_batch(rt: &Runtime<State>, session: &crate::session::Session) -
     }
 }
 
-fn batches_landed_on(worker: &tiles::TileWorker) -> Vec<Result<tiles::TileBatchResult, String>> {
+fn batches_landed_on(worker: &tiles::TileWorker) -> Vec<Result<tiles::TileBatchResult, tiles::FailedTileBatch>> {
     const WAITS_FOR_THE_WORKER: usize = 20_000;
     let mut landed = Vec::new();
     for _ in 0..WAITS_FOR_THE_WORKER {
@@ -3981,4 +3981,49 @@ fn the_crop_view_record_is_built_once_per_drawn_version_and_crop_view() {
     let cropping = rt.state.preview_record().unwrap();
     assert!(!Arc::ptr_eq(&fit, &cropping), "a new version and crop view, a new record");
     assert!(same(&rt.state), "the crop view's record is made once and shared by every ask");
+}
+
+fn failed_batch(version: crate::document::DrawnVersion, tiles: Vec<tiles::TileRef>, cause: &str) -> tiles::FailedTileBatch {
+    tiles::FailedTileBatch { version, tiles, cause: cause.into() }
+}
+
+#[test]
+fn a_failed_tile_is_given_up_for_its_drawn_version_and_engine_epoch_and_its_cause_told_once() {
+    let slot = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (4000, 3000), level: 2, tx: 0, ty: 0 };
+    let (drawn, later) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
+    let mut engine = crate::state::EngineSlot::default();
+    let epoch = engine.epoch();
+    let mut given_up = tiles::GivenUpTiles::default();
+    assert_eq!(given_up.give_up(failed_batch(drawn, vec![slot], "out of memory"), drawn, epoch), tiles::TellTheCause::FirstTime);
+    assert!(given_up.has_given_up(&slot, drawn, epoch));
+    assert_eq!(given_up.give_up(failed_batch(drawn, vec![slot], "out of memory"), drawn, epoch), tiles::TellTheCause::AlreadyTold, "one toast per cause");
+    assert_eq!(given_up.give_up(failed_batch(drawn, vec![], "device lost"), drawn, epoch), tiles::TellTheCause::FirstTime, "another cause is told");
+    assert!(!given_up.has_given_up(&slot, later, epoch), "a new drawn version asks the tile again");
+    engine.lose();
+    assert!(!given_up.has_given_up(&slot, drawn, engine.epoch()), "a new engine epoch asks the tile again");
+    assert_eq!(given_up.give_up(failed_batch(drawn, vec![slot], "out of memory"), later, epoch), tiles::TellTheCause::FirstTime, "causes are forgotten with the version");
+    assert!(!given_up.has_given_up(&slot, later, epoch), "a batch that failed for an older version gives up nothing");
+}
+
+#[test]
+fn visible_tiles_that_were_given_up_are_not_stale_work_in_flight() {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom().stage_size();
+        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
+        let mut zoomed = s.zoom();
+        zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px);
+        s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed in", idle);
+    rt.update(|s, _| {
+        s.session.rendered.tiles.clear_namespace(tiles::TileNamespace::Edited);
+        assert!(s.in_flight().any(|f| f == InFlight::StaleZoomTiles), "missing visible tiles are owed");
+        let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
+        let visible = s.on_screen_tiles(tiles::TileNamespace::Edited).protected.into_iter().collect();
+        let _ = s.session.rendered.given_up_tiles.give_up(failed_batch(drawn, visible, "out of memory"), drawn, epoch);
+        assert!(!s.in_flight().any(|f| f == InFlight::StaleZoomTiles), "given-up tiles are not asked again for this version");
+    });
 }

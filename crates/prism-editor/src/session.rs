@@ -156,6 +156,7 @@ pub(crate) struct RenderedSoFar {
     pub(crate) last_settled_tiles: crate::document::DrawnVersion,
     pub(crate) last_tile_render: Option<crate::render::LastTileRender>,
     pub(crate) tiles: crate::tiles::TileCache,
+    pub(crate) given_up_tiles: crate::tiles::GivenUpTiles,
 }
 
 impl Session {
