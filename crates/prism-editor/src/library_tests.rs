@@ -2766,9 +2766,9 @@ fn desk_on(media: Arc<FakeMedia>) -> Rt {
 
 fn desk_shown(rt: &Rt) -> Vec<String> {
     crate::library_ui::desk::shown(&rt.state)
-        .placed
-        .iter()
-        .map(|&id| rt.state.lib.library.get(id).unwrap().name.clone())
+        .ids()
+        .into_iter()
+        .map(|id| rt.state.lib.library.get(id).unwrap().name.clone())
         .collect()
 }
 
@@ -2969,7 +2969,7 @@ fn the_recent_collection_and_its_count_are_kept_for_the_day_and_change_with_it()
 }
 
 fn desk_shown_ids(s: &State) -> Vec<PhotoId> {
-    crate::library_ui::desk::shown(s).placed.clone()
+    crate::library_ui::desk::shown(s).ids()
 }
 
 fn walks(what: crate::test_seam::Seen) -> usize {
@@ -3001,6 +3001,28 @@ fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos_and_lays_out
     assert_eq!(walks(LibraryShownComputed), before.0 + 1, "a new filter is one walk");
     assert_eq!(walks(DeskCountsComputed), before.1, "the counts do not depend on the chip");
     assert!(desk_shown(&rt).is_empty(), "none of the opened files is raw");
+}
+
+#[test]
+fn a_metadata_change_that_does_not_move_a_photo_re_justifies_nothing() {
+    use crate::test_seam::Seen::{DeskRowsLaidOut, LibraryShownComputed};
+    let mut rt = desk_on(phone());
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
+    rt.frame(1.0 / 60.0);
+    let version = crate::library_ui::desk::shown(&rt.state).version();
+    let before = (walks(LibraryShownComputed), walks(DeskRowsLaidOut));
+    let a = photo_id(&rt.state, "fake:a");
+    rt.update(move |s, _| {
+        let mut meta = s.lib.library.meta(a).cloned().unwrap_or_default();
+        meta.bytes += 1;
+        s.lib.library.set_meta(a, meta);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(walks(LibraryShownComputed), before.0 + 1, "the change is looked at");
+    assert_eq!(crate::library_ui::desk::shown(&rt.state).version(), version, "the list is the same one");
+    assert_eq!(walks(DeskRowsLaidOut), before.1, "so nothing is justified again");
 }
 
 #[test]
@@ -3061,7 +3083,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     assert!(has(&rt, "desk-lib-opened"));
     assert!(has(&rt, "desk-lib-selection-bar"));
 
-    let order = crate::library_ui::desk::shown(&rt.state).placed.clone();
+    let order = crate::library_ui::desk::shown(&rt.state).ids();
     tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
     assert_eq!(rt.state.lib.selection.ids(), [order[0]], "a click selects one");
     assert!(!has(&rt, "desk-lib-selection-bar"));

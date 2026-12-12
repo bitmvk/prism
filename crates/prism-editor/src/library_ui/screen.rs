@@ -128,7 +128,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
             text_button("library-select-all", "Select all").on_press(select_all),
         ];
     } else {
-        if !shown.placed.is_empty() && lib.batch.is_none() {
+        if !shown.photos.is_empty() && lib.batch.is_none() {
             bar.push(
                 header_button(s, "library-select", "ui:select", "Select photos", false).on_press(
                     |s: &mut State| {
@@ -153,14 +153,14 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
                 .on_press(crate::settings_ui::open),
         );
     }
-    let body = if shown.placed.is_empty() && shown.reading > 0 {
+    let body = if shown.photos.is_empty() && shown.reading > 0 {
         col()
             .key("library-empty")
             .w_full()
             .grow(1.0)
             .center()
             .child(reading_line(shown.reading))
-    } else if shown.placed.is_empty() {
+    } else if shown.photos.is_empty() {
         col()
             .key("library-empty")
             .w_full()

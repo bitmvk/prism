@@ -283,8 +283,9 @@ pub(super) fn select(lib: &Library, q: &DeskQuery, today: DayNumber) -> Shown {
         Sort::Added => out.sort_by_key(|p| std::cmp::Reverse((p.added, p.id))),
         Sort::Name => out.sort_by_cached_key(|p| p.name.to_lowercase()),
     }
+    let day_taken = |p: &Photo| (q.sort == Sort::Taken).then(|| DayNumber::of(when_of(lib, p)));
     Shown {
-        placed: out.into_iter().map(|p| p.id).collect(),
+        photos: out.into_iter().map(|p| ShownPhoto::of(p, day_taken(p))).collect(),
         reading: lib.held().filter(|p| matches(lib, q, p, today)).count(),
     }
 }
@@ -344,7 +345,7 @@ fn counts(s: &State) -> Versioned<DeskCounts> {
 }
 
 pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
-    let order = &shown(s).placed;
+    let order = shown(s).ids();
     if mods.shift
         && let Some(anchor) = s.lib.desk.anchor
         && let (Some(a), Some(b)) = (
@@ -365,8 +366,7 @@ pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
 }
 
 fn step_focus(s: &mut State, by: isize) {
-    let shown = shown(s);
-    let order = &shown.placed;
+    let order = shown(s).ids();
     if order.is_empty() {
         return;
     }
@@ -393,7 +393,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(c) if c.eq_ignore_ascii_case(&'o') => open_files(s, tx),
         Key::Command(c) if c.eq_ignore_ascii_case(&'f') => tx.focus("desk-lib-search", true),
         Key::Command(c) if c.eq_ignore_ascii_case(&'a') => {
-            let ids = shown(s).placed.clone();
+            let ids = shown(s).ids();
             s.lib.selection.set_all(ids);
         }
         Key::Escape if s.lib.desk.preview => s.lib.desk.preview = false,

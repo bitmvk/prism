@@ -61,9 +61,8 @@ pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: 
     rows
 }
 
-pub(super) fn items(s: &State, shown: &[PhotoId], width: f32) -> Vec<Item> {
-    let lib = &s.lib.library;
-    let photos: Vec<&Photo> = shown.iter().filter_map(|&id| lib.get(id)).collect();
+pub(super) fn items(s: &State, photos: &[ShownPhoto], width: f32) -> Vec<Item> {
+    let day_of = |p: &ShownPhoto| p.day_taken_when_sorted_by_it;
     if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
         let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN))).collect();
         return justify(&a, width, ROW_TARGET_H, GAP);
@@ -71,13 +70,13 @@ pub(super) fn items(s: &State, shown: &[PhotoId], width: f32) -> Vec<Item> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < photos.len() {
-        let day = DayNumber::of(when_of(lib, photos[i]));
+        let day = day_of(&photos[i]);
         let mut j = i;
-        while j < photos.len() && DayNumber::of(when_of(lib, photos[j])) == day {
+        while j < photos.len() && day_of(&photos[j]) == day {
             j += 1;
         }
         out.push(Item::Day {
-            label: day_label(day),
+            label: day_label(day.expect("photos sorted by capture time carry its day")),
             count: j - i,
         });
         let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN))).collect();
@@ -691,7 +690,7 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
         .lib
         .desk
         .rows
-        .get((shown.version(), width.to_bits(), s.lib.desk.group), || items(s, &shown.placed, width));
+        .get((shown.version(), width.to_bits(), s.lib.desk.group), || items(s, &shown.photos, width));
     let key_items = items.clone();
     let build_items = items.clone();
     col()
@@ -1085,7 +1084,7 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
 pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
     let t = tok::theme(true);
     let photos = shown(s);
-    let body = if photos.placed.is_empty() {
+    let body = if photos.photos.is_empty() {
         empty(s, photos.reading)
     } else {
         col()
@@ -1104,7 +1103,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
             col()
                 .w_full()
                 .h_full()
-                .child(toolbar(s, photos.placed.len()))
+                .child(toolbar(s, photos.photos.len()))
                 .child(body),
         );
     if let Some(b) = &s.lib.batch {
@@ -1129,7 +1128,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
         .pt(area[0])
         .fill(t.bg)
         .child(main)
-        .child(status_bar(s, photos.placed.len()))
+        .child(status_bar(s, photos.photos.len()))
         .children(confirm_layers(s, area));
     if let Some(layers) = preview(s) {
         out = out.children(layers);

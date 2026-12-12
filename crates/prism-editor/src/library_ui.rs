@@ -68,12 +68,36 @@ pub(crate) enum ShownQuery {
     Desk(desk::DeskQuery),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ShownPhoto {
+    pub(crate) id: PhotoId,
+    aspect: f32,
+    day_taken_when_sorted_by_it: Option<DayNumber>,
+}
+
+impl ShownPhoto {
+    fn of(p: &Photo, day_taken_when_sorted_by_it: Option<DayNumber>) -> Self {
+        Self { id: p.id, aspect: p.aspect_or_assumed(), day_taken_when_sorted_by_it }
+    }
+
+    pub(crate) fn aspect_within(&self, shown: &std::ops::RangeInclusive<f32>) -> f32 {
+        self.aspect.clamp(*shown.start(), *shown.end())
+    }
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Shown {
-    pub(crate) placed: Vec<PhotoId>,
+    pub(crate) photos: Vec<ShownPhoto>,
     pub(crate) reading: usize,
 }
 
+impl Shown {
+    pub(crate) fn ids(&self) -> Vec<PhotoId> {
+        self.photos.iter().map(|p| p.id).collect()
+    }
+}
+
+#[derive(PartialEq)]
 struct PhoneBands {
     bands: Vec<Band>,
     ids: Vec<PhotoId>,
@@ -331,7 +355,7 @@ impl LibraryUi {
         let today = DayNumber::today();
         self.shown.get((lib.revision(), today, query.clone()), || match &query {
             ShownQuery::EveryPlacedPhoto => Shown {
-                placed: lib.placed().map(|p| p.id).collect(),
+                photos: lib.placed().map(|p| ShownPhoto::of(p, None)).collect(),
                 reading: lib.held().count(),
             },
             ShownQuery::Desk(q) => desk::select(lib, q, today),
@@ -341,14 +365,10 @@ impl LibraryUi {
     fn bands(&self, width: f32) -> Versioned<PhoneBands> {
         let shown = self.shown(ShownQuery::EveryPlacedPhoto);
         self.phone_bands.get((shown.version(), width.to_bits()), || {
-            let aspects: Vec<f32> = shown
-                .placed
-                .iter()
-                .map(|&id| self.library.get(id).expect("the shown list is of the library as it is").aspect_or_assumed())
-                .collect();
+            let aspects: Vec<f32> = shown.photos.iter().map(|p| p.aspect).collect();
             PhoneBands {
                 bands: self.bento.borrow_mut().update(&aspects, width),
-                ids: shown.placed.clone(),
+                ids: shown.ids(),
             }
         })
     }

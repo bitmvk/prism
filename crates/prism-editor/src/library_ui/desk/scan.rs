@@ -142,7 +142,7 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
         s.toast_what_happened(e, ToastKind::Error);
     }
     s.lib.desk.scanned = true;
-    let ids: Vec<PhotoId> = shown(s).placed.iter().take(3).copied().collect();
+    let ids: Vec<PhotoId> = shown(s).ids().into_iter().take(3).collect();
     s.lib.selection.set_all(ids.iter().copied());
     s.lib.desk.focus = ids.first().copied();
 }

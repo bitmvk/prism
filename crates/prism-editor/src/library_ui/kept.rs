@@ -48,20 +48,25 @@ pub(crate) struct Kept<K, V> {
     slot: RefCell<Option<(K, Versioned<V>)>>,
 }
 
-impl<K: PartialEq, V> Kept<K, V> {
+impl<K: PartialEq, V: PartialEq> Kept<K, V> {
     pub(crate) fn new(computing: Seen) -> Self {
         Self { computing, slot: RefCell::new(None) }
     }
 
     pub(crate) fn get(&self, key: K, compute: impl FnOnce() -> V) -> Versioned<V> {
-        if let Some((kept, value)) = &*self.slot.borrow()
+        let mut slot = self.slot.borrow_mut();
+        if let Some((kept, value)) = &*slot
             && *kept == key
         {
             return value.clone();
         }
         test_seam::note(self.computing);
-        let value = Versioned::new(compute());
-        *self.slot.borrow_mut() = Some((key, value.clone()));
+        let computed = compute();
+        let value = match slot.take() {
+            Some((_, old)) if *old == computed => old,
+            _ => Versioned::new(computed),
+        };
+        *slot = Some((key, value.clone()));
         value
     }
 }
@@ -71,7 +76,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_kept_value_is_computed_once_per_key_and_each_computation_has_its_own_version() {
+    fn a_kept_value_is_computed_once_per_key_and_a_new_value_has_a_new_version() {
         let kept = Kept::new(Seen::LibraryShownComputed);
         let computed = std::cell::Cell::new(0);
         let get = |key: u8| kept.get(key, || { computed.set(computed.get() + 1); key });
@@ -80,7 +85,14 @@ mod tests {
         assert_eq!(computed.get(), 1, "the same key is not computed again");
         let second = get(2);
         assert_eq!((*second, computed.get()), (2, 2));
-        assert_ne!(get(1).version(), first, "a value computed again is a new version");
-        assert_ne!(second.version(), first);
+        assert_ne!(second.version(), first, "a different value is a new version");
+    }
+
+    #[test]
+    fn a_value_computed_again_that_equals_the_kept_one_keeps_its_version() {
+        let kept = Kept::new(Seen::LibraryShownComputed);
+        let first = kept.get(1, || "same").version();
+        assert_eq!(kept.get(2, || "same").version(), first, "a new key with the same value is the same version");
+        assert_ne!(kept.get(3, || "other").version(), first);
     }
 }
