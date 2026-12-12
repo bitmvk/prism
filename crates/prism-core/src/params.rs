@@ -1127,7 +1127,7 @@ fn check_changed_value(kind: &ParamKind, held: &ParamValue, changed: &ParamValue
             }
         }),
         (K::List { item, max_len, .. }, V::List(held), V::List(changed)) => {
-            if changed.len() != held.len() {
+            if changed.len() > held.len() {
                 check_list_len(*max_len, changed, path)?;
             }
             changed.iter().enumerate().try_for_each(|(i, c)| {
@@ -1305,7 +1305,7 @@ mod tests {
     }
 
     #[test]
-    fn a_list_longer_than_its_max_len_is_refused_once_its_length_changes() {
+    fn a_list_longer_than_its_max_len_is_refused_only_when_it_grows() {
         const MAX_LEN: usize = 2;
         let schema = ParamSchema::new(vec![ParamSpec {
             key: "picks".into(),
@@ -1331,6 +1331,12 @@ mod tests {
         let same_length = held_too_long.clone();
         held_too_long.set("picks", ParamValue::List(vec![ParamValue::Float(0.25); MAX_LEN + 1]));
         assert_eq!(schema.check_changed(&same_length, &held_too_long), Ok(()), "a held length stays as loaded");
+        let held_five = picks(MAX_LEN + 3);
+        assert_eq!(schema.check_changed(&held_five, &picks(MAX_LEN + 2)), Ok(()), "a list held over its limit can lose an item");
+        assert!(
+            matches!(schema.check_changed(&picks(MAX_LEN + 2), &held_five), Err(ParamError::TooLong { .. })),
+            "a list over its limit cannot grow"
+        );
     }
 
     #[test]
