@@ -77,22 +77,23 @@ pub(crate) struct Nudge {
     last_clock: f64,
 }
 
-pub(crate) fn settle_nudge(s: &mut State, tx: &mut Tx) -> bool {
+pub(crate) fn settle_nudge(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
+    use crate::needs::Needs;
     let Some(n) = &s.pointer_nudge else {
-        return false;
+        return Needs::NOTHING;
     };
     let quiet = s.clock - n.last_clock;
     if quiet < NUDGE_SETTLE.as_secs_f64() {
         tx.wake_after(NUDGE_SETTLE.saturating_sub(Duration::from_secs_f64(quiet)));
-        return false;
+        return Needs::NOTHING;
     }
     let Some(n) = s.pointer_nudge.take() else {
-        return false;
+        return Needs::NOTHING;
     };
     if let Some(v) = current_scalar(s, n.id, &n.path) {
         set_param(s, n.id, &n.path, v, Progress::Completed);
     }
-    true
+    Needs::REBUILD
 }
 
 pub(crate) fn slider(sl: Slider) -> El {

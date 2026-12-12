@@ -1368,195 +1368,28 @@ pub(crate) fn original_zoomed_record(eng: &Engine, rec: &EditRecord) -> EditReco
     orig
 }
 
-fn poll_bakes_then_ai_masks(s: &mut State, tx: &mut Tx) -> bool {
-    let bakes_changed = crate::bakes::poll(s, tx);
-    bakes_changed | ai_masks::poll(s)
-}
-
 pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     s.clock = clock;
-    let mut changed = history::poll(s, tx);
-    changed |= widgets::pointer_slider::settle_nudge(s, tx);
-    if let Some(to) = s.panel_fling.step(clock, panel_view(s)) {
-        tx.scroll_to_y("panel", to);
-        if s.panel_fling.running() {
-            tx.wake_after(Duration::ZERO);
-        }
-    }
-    changed |= library_ui::poll(s, clock, tx);
-    changed |= poll_bakes_then_ai_masks(s, tx);
-    changed |= crate::ai_bench::poll(s);
-    changed |= crate::tool_sources::poll(s);
-    pending_guides::poll(s);
-    if let Some(field) = s.matrix_taps.take_a_single_tap_whose_window_passed(clock) {
-        value_entry::open(s, field, clock);
-        changed = true;
-    }
-    if s.pending_chrome_toggle
-        .is_some_and(|t0| clock - t0 > DOUBLE_TAP_WINDOW_SECS)
-    {
-        s.pending_chrome_toggle = None;
-        if can_toggle_chrome(s) && !s.holding_original && !s.hold_armed {
-            s.chrome_hidden = !s.chrome_hidden;
-            changed = true;
-        }
-    }
-    if let Some(anim) = s.zoom_anim {
-        let aspect = s.preview_aspect();
-        let (bz, bp) = s.zoom_baked.get();
-        let stage = s.zoom.stage_size();
-        let fit = s.zoom.fit_rect(stage[0], stage[1], aspect);
-        s.zoom_baked
-            .set((bz, s.zoom.clamp_pan(stage, fit[2] * bz, fit[3] * bz, bp)));
-        let u = if anim.duration > 0.0 {
-            ((clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        if u >= 1.0 {
-            s.zoom_anim = None;
-            s.sync_free_pan();
-            if anim.to_fit {
-                s.zoom.reset();
-                s.finish_unzoom();
-            } else {
-                s.zoom.zoom = anim.to_zoom;
-                s.zoom.pan = anim.to_pan;
-                s.zoom.reclamp(aspect);
-            }
-            tx.instant();
-            changed = true;
-        } else {
-            let inv = 1.0 - u as f32;
-            let ease = 1.0 - inv * inv * inv;
-            let z = anim.from_zoom + (anim.to_zoom - anim.from_zoom) * ease;
-            let lerp = |a: f32, b: f32| a + (b - a) * ease;
-            let pan = match anim.anchor {
-                Some(at) => {
-                    let a = [at[0] - stage[0] * 0.5, at[1] - stage[1] * 0.5];
-                    let held = |z: f32| {
-                        let k = z / anim.from_zoom.max(1e-4);
-                        [
-                            a[0] - (a[0] - anim.from_pan[0]) * k,
-                            a[1] - (a[1] - anim.from_pan[1]) * k,
-                        ]
-                    };
-                    let (now, end) = (held(z), held(anim.to_zoom));
-                    [
-                        now[0] + (anim.to_pan[0] - end[0]) * ease,
-                        now[1] + (anim.to_pan[1] - end[1]) * ease,
-                    ]
-                }
-                None => [
-                    lerp(anim.from_pan[0], anim.to_pan[0]),
-                    lerp(anim.from_pan[1], anim.to_pan[1]),
-                ],
-            };
-            s.zoom.zoom = z;
-            s.zoom.pan = s.zoom.clamp_pan(stage, fit[2] * z, fit[3] * z, pan);
-            s.sync_zoom_live();
-            tx.wake_after(Duration::ZERO);
-        }
-    }
-    if let Some(room) = s.stage_room.get() {
-        let target = StageTarget {
-            chrome: chrome_target(s),
-            covers: covers_target(s),
-            room,
-            safe: s.safe_bottom_pt.get(),
-        };
-        if s.stage_anim.is_some_and(|a| a.held) && s.panel_swipe.is_none() {
-            release_panel(s, clock, 0.0, 0.0);
-        }
-        if !s.stage_anim.is_some_and(|a| a.held) && !same_target(&target, &s.stage_target) {
-            s.retarget_stage(target, clock);
-            changed = true;
-        }
-    }
-    if let Some(anim) = s.stage_anim {
-        if anim.done(clock) {
-            s.stage_anim = None;
-            s.zoom.reclamp(s.preview_aspect());
-        } else if !anim.held {
-            tx.wake_after(Duration::ZERO);
-        }
-        s.sync_zoom_live();
-        changed = true;
-    }
-    changed |= s.toasts.expire(clock, tx);
-    if s.guide_selected.is_some()
-        && s.guided_open
-            .and_then(|id| s.find_instance(id))
-            .is_none_or(|i| pending_guides::shown(s, i).len() != s.guide_selected_len)
-    {
-        s.guide_selected = None;
-        s.guide_flash_until_secs = 0.0;
-        changed = true;
-    }
-    if s.guide_flash_until_secs > 0.0 {
-        if clock >= s.guide_flash_until_secs {
-            s.guide_flash_until_secs = 0.0;
-        } else {
-            tx.wake_after(Duration::ZERO);
-        }
-        changed = true;
-    }
-    if s.has_preview && s.session.doc.rec().is_some() && crop_view(s) != s.shown_crop_view {
-        if let Some(CropView::Crop(id)) = s.shown_crop_view {
-            crop_frame::leave(s, id);
-        }
-        s.session.doc.redraw();
-        let is_crop = |v: Option<CropView>| matches!(v, Some(CropView::Crop(_)));
-        if (is_crop(crop_view(s)) || is_crop(s.shown_crop_view))
-            && (s.zoom.is_zoomed() || s.zoom_anim.is_some())
-        {
-            s.clear_zoom();
-        }
-        if matches!(crop_view(s), Some(CropView::Crop(_))) {
-            s.crop_framed = None;
-            crop_frame::keep_framed(s, tx);
-        }
-        if s.zoom.is_zoomed() {
-            s.render_fit(Quality::Final);
-        } else {
-            let rough = match (crop_view(s), s.shown_crop_view) {
-                (None, Some(CropView::Crop(id))) if panel_view(s) != PanelView::Tool(id) => {
-                    s.show_rough_crop(id)
-                }
-                _ => false,
-            };
-            s.render_inner(Quality::Final, true, !rough);
-        }
-        changed = true;
-    }
-    if crop_frame::commit_orphaned_draft(s, clock, tx) {
-        changed = true;
-    }
-    if heal_fit_base(s) {
-        changed = true;
-    }
-    if s.has_preview && crop_frame::keep_framed(s, tx) {
-        changed = true;
-    }
-    if let Some(at) = s.crop_settle {
-        if !matches!(crop_view(s), Some(CropView::Crop(_))) {
-            s.crop_settle = None;
-        } else if at.is_finite()
-            && clock >= at
-            && !history::gesture_live(s)
-            && !s.zoom_gesture_active
-            && s.zoom_anim.is_none()
-        {
-            s.crop_settle = None;
-            changed = true;
-        } else if at.is_finite() {
-            tx.wake_after(Duration::from_secs_f64((at - clock).max(0.0)));
-        }
-    }
-    if s.geometry_drag.is_some() && !history::gesture_live(s) && s.guide_drag.is_none() {
-        s.render(Quality::Final);
-        changed = true;
-    }
+    let ui = Needs::all([
+        history::poll(s, tx),
+        widgets::pointer_slider::settle_nudge(s, tx),
+        poll_panel_fling(s, clock, tx),
+        library_ui::poll(s, clock, tx),
+        crate::bakes::poll(s, tx),
+        ai_masks::poll(s),
+        crate::ai_bench::poll(s),
+        crate::tool_sources::poll(s),
+        pending_guides::poll(s),
+        value_entry::open_a_single_tap_whose_window_passed(s, clock),
+        poll_chrome_toggle(s, clock),
+        poll_zoom_animation(s, clock, tx),
+        poll_stage_motion(s, clock),
+        s.toasts.expire(clock, tx),
+        poll_guide_selection(s, clock),
+        poll_crop(s, clock, tx),
+        render_once_the_geometry_drag_ends(s),
+    ]);
+    let mut changed = false;
     let mut zoom_refresh = false;
     if s.has_preview
         && s.zoom.is_zoomed()
@@ -1936,7 +1769,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    changed |= crate::curve_histograms::poll(s);
+    changed |= crate::curve_histograms::poll(s).rebuilds();
     if s.session.jobs.slow_render.take_due(clock, tx).is_some() && s.has_preview && s.any_render_in_flight() {
         s.show_render_indicator = true;
         changed = true;
@@ -1972,10 +1805,80 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
         changed = true;
     }
-    changed |= eyedropper::poll(s, tx);
-    changed |= masks::poll(s, tx);
+    changed |= eyedropper::poll(s, tx).rebuilds();
+    changed |= masks::poll(s, tx).rebuilds();
     changed |= s.hide_render_indicator_once_idle();
-    crate::needs::Needs::rebuild_if(changed).answer(tx)
+    ui.and(Needs::rebuild_if(changed)).answer(tx)
+}
+
+fn poll_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
+    Needs::all([
+        follow_a_changed_crop_view(s, tx),
+        Needs::rebuild_if(crop_frame::commit_orphaned_draft(s, clock, tx)),
+        Needs::rebuild_if(heal_fit_base(s)),
+        Needs::rebuild_if(s.has_preview && crop_frame::keep_framed(s, tx)),
+        settle_the_crop(s, clock, tx),
+    ])
+}
+
+fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
+    if !s.has_preview || s.session.doc.rec().is_none() || crop_view(s) == s.shown_crop_view {
+        return Needs::NOTHING;
+    }
+    if let Some(CropView::Crop(id)) = s.shown_crop_view {
+        crop_frame::leave(s, id);
+    }
+    s.session.doc.redraw();
+    let is_crop = |v: Option<CropView>| matches!(v, Some(CropView::Crop(_)));
+    if (is_crop(crop_view(s)) || is_crop(s.shown_crop_view))
+        && (s.zoom.is_zoomed() || s.zoom_anim.is_some())
+    {
+        s.clear_zoom();
+    }
+    if matches!(crop_view(s), Some(CropView::Crop(_))) {
+        s.crop_framed = None;
+        crop_frame::keep_framed(s, tx);
+    }
+    if s.zoom.is_zoomed() {
+        s.render_fit(Quality::Final);
+    } else {
+        let rough = match (crop_view(s), s.shown_crop_view) {
+            (None, Some(CropView::Crop(id))) if panel_view(s) != PanelView::Tool(id) => {
+                s.show_rough_crop(id)
+            }
+            _ => false,
+        };
+        s.render_inner(Quality::Final, true, !rough);
+    }
+    Needs::REBUILD
+}
+
+fn settle_the_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
+    let Some(at) = s.crop_settle else {
+        return Needs::NOTHING;
+    };
+    if !matches!(crop_view(s), Some(CropView::Crop(_))) {
+        s.crop_settle = None;
+    } else if at.is_finite()
+        && clock >= at
+        && !history::gesture_live(s)
+        && !s.zoom_gesture_active
+        && s.zoom_anim.is_none()
+    {
+        s.crop_settle = None;
+        return Needs::REBUILD;
+    } else if at.is_finite() {
+        tx.wake_after(Duration::from_secs_f64((at - clock).max(0.0)));
+    }
+    Needs::NOTHING
+}
+
+fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
+    if s.geometry_drag.is_none() || history::gesture_live(s) || s.guide_drag.is_some() {
+        return Needs::NOTHING;
+    }
+    s.render(Quality::Final);
+    Needs::REBUILD
 }
 
 pub(crate) fn heal_fit_base(s: &mut State) -> bool {

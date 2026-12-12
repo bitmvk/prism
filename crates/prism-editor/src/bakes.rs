@@ -206,7 +206,7 @@ pub(crate) fn cancel(s: &mut State, id: InstanceId) -> bool {
     true
 }
 
-pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
     let mut changed = false;
     let session_id = s.session.id();
     if session_id != s.bakes.session_id {
@@ -236,7 +236,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_millis(100));
         changed = true;
     }
-    changed
+    crate::needs::Needs::rebuild_if(changed)
 }
 
 fn forget_the_previous_photos_bakes(s: &mut State, session_id: crate::session::SessionId) {

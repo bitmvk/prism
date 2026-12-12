@@ -576,7 +576,7 @@ pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
         .learn(eng.registry().tools().map(|d| (d.id.0.as_str(), d.name.as_str())));
 }
 
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let mut changed = false;
     s.report_contexts_not_followed(Vec::new());
     let hook_failures = s.hook_failures.borrow_mut().take_unshown();
@@ -636,7 +636,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             Err(e) => s.show_toast(format!("Couldn't load the tools: {e}"), ToastKind::Error),
         }
     }
-    changed
+    crate::needs::Needs::rebuild_if(changed)
 }
 
 #[cfg(test)]

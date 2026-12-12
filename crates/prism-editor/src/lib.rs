@@ -237,6 +237,7 @@ mod stage;
 mod state;
 mod tool_panel;
 use gpu_image::PhotoCompositor;
+use needs::Needs;
 pub use scenes::*;
 use gpu_image::GpuImage;
 pub use state::*;

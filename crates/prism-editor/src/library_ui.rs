@@ -2078,7 +2078,7 @@ pub(crate) fn on_back(s: &mut State) -> bool {
     true
 }
 
-pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Needs {
     let mut changed = false;
     if s.lib.pending_open.is_some() && !s.finishing_export() && s.lib.batch.is_none() {
         let id = s.lib.pending_open.take().expect("checked");
@@ -2201,7 +2201,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     for t in std::mem::take(&mut s.lib.placed_toasts) {
         s.show_toast(t, ToastKind::Info);
     }
-    changed
+    crate::needs::Needs::rebuild_if(changed)
 }
 
 fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {

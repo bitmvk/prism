@@ -771,3 +771,24 @@ pub(crate) fn guide_canvas(
         .a11y_hidden();
     Some((visuals, input))
 }
+
+pub(crate) fn poll_guide_selection(s: &mut State, clock: f64) -> Needs {
+    let mut needs = Needs::NOTHING;
+    if s.guide_selected.is_some()
+        && s.guided_open
+            .and_then(|id| s.find_instance(id))
+            .is_none_or(|i| pending_guides::shown(s, i).len() != s.guide_selected_len)
+    {
+        s.guide_selected = None;
+        s.guide_flash_until_secs = 0.0;
+        needs = Needs::REBUILD;
+    }
+    if s.guide_flash_until_secs > 0.0 {
+        let flashing = clock < s.guide_flash_until_secs;
+        if !flashing {
+            s.guide_flash_until_secs = 0.0;
+        }
+        needs = Needs::REBUILD.and(Needs::redraw_if(flashing));
+    }
+    needs
+}

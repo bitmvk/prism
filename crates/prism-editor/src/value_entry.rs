@@ -540,3 +540,13 @@ mod tests {
         assert_eq!(keyboard_for(&field((0.0, 100.0), true)), InputMode::Numeric);
     }
 }
+
+pub(crate) fn open_a_single_tap_whose_window_passed(s: &mut State, clock: f64) -> crate::needs::Needs {
+    match s.matrix_taps.take_a_single_tap_whose_window_passed(clock) {
+        Some(field) => {
+            open(s, field, clock);
+            crate::needs::Needs::REBUILD
+        }
+        None => crate::needs::Needs::NOTHING,
+    }
+}

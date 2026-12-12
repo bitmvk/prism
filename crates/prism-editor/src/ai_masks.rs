@@ -177,7 +177,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     }
 }
 
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let mut changed = false;
     if (s.ai.run.as_ref()).is_some_and(|r| {
         (s.bakes.running.get(&r.layer)).is_none_or(|q| q.seq != r.seq)
@@ -218,7 +218,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     if !s.ai.cancels.is_empty() {
         changed = true;
     }
-    changed
+    crate::needs::Needs::rebuild_if(changed)
 }
 
 pub(crate) fn load_catalog(s: &mut State) {

@@ -132,21 +132,22 @@ impl Toasts {
         self.shown = None;
     }
 
-    pub(crate) fn expire(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let Some(toast) = &mut self.shown else { return false };
+    pub(crate) fn expire(&mut self, clock: f64, tx: &mut Tx) -> crate::needs::Needs {
+        use crate::needs::Needs;
+        let Some(toast) = &mut self.shown else { return Needs::NOTHING };
         match toast.expires_at {
             None => {
                 toast.expires_at = Some(clock + TOAST_DURATION_SECS);
                 tx.wake_after(std::time::Duration::from_secs_f64(TOAST_DURATION_SECS));
-                false
+                Needs::NOTHING
             }
             Some(at) if clock >= at => {
                 self.shown = None;
-                true
+                Needs::REBUILD
             }
             Some(at) => {
                 tx.wake_after(std::time::Duration::from_secs_f64((at - clock).max(0.0)));
-                false
+                Needs::NOTHING
             }
         }
     }

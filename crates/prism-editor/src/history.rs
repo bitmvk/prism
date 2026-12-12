@@ -1,5 +1,6 @@
 use crate::follow_context::ContextsAt;
 use std::sync::Arc;
+use crate::needs::Needs;
 use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, StackEntry, walk_entries};
 use std::ops::ControlFlow;
@@ -199,14 +200,13 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
     take_steps(s, dir, 1);
 }
 
-pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
     let Some((dir, polls)) = s.session.doc.history_mut().waiting.take() else {
         return poll_quiet(s, tx);
     };
     if gesture_live(s) && polls > 0 {
         s.session.doc.history_mut().waiting = Some((dir, polls - 1));
-        tx.wake_after(Duration::ZERO);
-        return false;
+        return Needs::REDRAW;
     }
     if let Some(eng) = &s.engine {
         eng.end_gesture();
@@ -214,22 +214,22 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     restore(s, |session, eng| session.abandon_gesture(eng));
     s.end_drags();
     take_steps(s, dir, 1);
-    true
+    Needs::REBUILD
 }
 
-fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
+fn poll_quiet(s: &mut State, tx: &mut Tx) -> Needs {
     if !s.session.doc.history().in_gesture || gesture_live(s) {
         s.session.doc.history_mut().quiet_since = None;
-        return false;
+        return Needs::NOTHING;
     }
     let clock = s.clock;
     let since = *s.session.doc.history_mut().quiet_since.get_or_insert(clock);
     if s.clock - since < UNENDED_GESTURE_QUIET_SECS {
         tx.wake_after(Duration::from_secs_f64(UNENDED_GESTURE_QUIET_SECS + 0.02));
-        return false;
+        return Needs::NOTHING;
     }
     gesture_settled(s);
-    true
+    Needs::REBUILD
 }
 
 fn take_steps(s: &mut State, dir: Dir, steps: usize) {

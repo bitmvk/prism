@@ -266,7 +266,7 @@ where
     Ok(rgb)
 }
 
-pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
     let mut changed = false;
     if s.eyedropper.armed.is_some() && armed(s).is_none() {
         s.eyedropper.armed = None;
@@ -289,7 +289,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             }
             (Err(_), _) if s.gpu_lost() => {
                 s.engine_lost();
-                return true;
+                return crate::needs::Needs::REBUILD;
             }
             (Err(e), Some(_)) => s.show_toast(format!("Could not pick: {e}"), ToastKind::Error),
             (Err(_), None) => {}
@@ -305,7 +305,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         let id = a.id;
         request(s, id, pos, None);
     }
-    changed
+    crate::needs::Needs::rebuild_if(changed)
 }
 
 fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {

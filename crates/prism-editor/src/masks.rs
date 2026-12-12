@@ -1345,9 +1345,9 @@ pub(crate) fn clear_preview(s: &mut State) {
     s.masks.preview = None;
 }
 
-pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
     if s.masks.view.is_none() {
-        return false;
+        return crate::needs::Needs::NOTHING;
     }
     let mut changed = false;
     if s.masks
@@ -1363,7 +1363,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
             Ok(out) => changed |= apply_overlay(s, out),
             Err(_) if s.gpu_lost() => {
                 s.engine_lost();
-                return true;
+                return crate::needs::Needs::REBUILD;
             }
             Err(e) => {
                 if let (Some((_, rev)), Some(p)) = (requested, s.masks.preview)
@@ -1385,7 +1385,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     flush_stroke(s);
     changed |= flash(s, tx);
     request_overlay(s);
-    changed
+    crate::needs::Needs::rebuild_if(changed)
 }
 
 enum PinSource<'a> {

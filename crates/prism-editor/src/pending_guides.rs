@@ -108,13 +108,11 @@ pub(crate) fn cancel_dialog(s: &mut State) -> bool {
     s.guides_leave.take().is_some()
 }
 
-pub(crate) fn poll(s: &mut State) {
+pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let Some(id) = s.guides_pending.as_ref().map(|p| p.instance) else {
-        return;
+        return crate::needs::Needs::NOTHING;
     };
-    if s.guides_leave.is_none() && s.guided_open != Some(id) {
-        settle(s);
-    }
+    crate::needs::Needs::rebuild_if(s.guides_leave.is_none() && s.guided_open != Some(id) && settle(s))
 }
 
 pub(crate) fn settle(s: &mut State) -> bool {

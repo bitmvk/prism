@@ -1751,3 +1751,113 @@ pub(crate) fn photo_stage(
     }
     preview
 }
+
+pub(crate) fn poll_panel_fling(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
+    let Some(to) = s.panel_fling.step(clock, panel_view(s)) else {
+        return Needs::NOTHING;
+    };
+    tx.scroll_to_y("panel", to);
+    Needs::redraw_if(s.panel_fling.running())
+}
+
+pub(crate) fn poll_chrome_toggle(s: &mut State, clock: f64) -> Needs {
+    if !s.pending_chrome_toggle.is_some_and(|t0| clock - t0 > DOUBLE_TAP_WINDOW_SECS) {
+        return Needs::NOTHING;
+    }
+    s.pending_chrome_toggle = None;
+    if !can_toggle_chrome(s) || s.holding_original || s.hold_armed {
+        return Needs::NOTHING;
+    }
+    s.chrome_hidden = !s.chrome_hidden;
+    Needs::REBUILD
+}
+
+pub(crate) fn poll_zoom_animation(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
+    let Some(anim) = s.zoom_anim else {
+        return Needs::NOTHING;
+    };
+    let aspect = s.preview_aspect();
+    let (bz, bp) = s.zoom_baked.get();
+    let stage = s.zoom.stage_size();
+    let fit = s.zoom.fit_rect(stage[0], stage[1], aspect);
+    s.zoom_baked
+        .set((bz, s.zoom.clamp_pan(stage, fit[2] * bz, fit[3] * bz, bp)));
+    let u = if anim.duration > 0.0 {
+        ((clock - anim.start_clock) / anim.duration).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if u >= 1.0 {
+        s.zoom_anim = None;
+        s.sync_free_pan();
+        if anim.to_fit {
+            s.zoom.reset();
+            s.finish_unzoom();
+        } else {
+            s.zoom.zoom = anim.to_zoom;
+            s.zoom.pan = anim.to_pan;
+            s.zoom.reclamp(aspect);
+        }
+        tx.instant();
+        return Needs::REBUILD;
+    }
+    let inv = 1.0 - u as f32;
+    let ease = 1.0 - inv * inv * inv;
+    let z = anim.from_zoom + (anim.to_zoom - anim.from_zoom) * ease;
+    let lerp = |a: f32, b: f32| a + (b - a) * ease;
+    let pan = match anim.anchor {
+        Some(at) => {
+            let a = [at[0] - stage[0] * 0.5, at[1] - stage[1] * 0.5];
+            let held = |z: f32| {
+                let k = z / anim.from_zoom.max(1e-4);
+                [
+                    a[0] - (a[0] - anim.from_pan[0]) * k,
+                    a[1] - (a[1] - anim.from_pan[1]) * k,
+                ]
+            };
+            let (now, end) = (held(z), held(anim.to_zoom));
+            [
+                now[0] + (anim.to_pan[0] - end[0]) * ease,
+                now[1] + (anim.to_pan[1] - end[1]) * ease,
+            ]
+        }
+        None => [
+            lerp(anim.from_pan[0], anim.to_pan[0]),
+            lerp(anim.from_pan[1], anim.to_pan[1]),
+        ],
+    };
+    s.zoom.zoom = z;
+    s.zoom.pan = s.zoom.clamp_pan(stage, fit[2] * z, fit[3] * z, pan);
+    s.sync_zoom_live();
+    Needs::REDRAW
+}
+
+pub(crate) fn poll_stage_motion(s: &mut State, clock: f64) -> Needs {
+    let held = |s: &State| s.stage_anim.is_some_and(|a| a.held);
+    let mut retargeted = false;
+    if let Some(room) = s.stage_room.get() {
+        let target = StageTarget {
+            chrome: chrome_target(s),
+            covers: covers_target(s),
+            room,
+            safe: s.safe_bottom_pt.get(),
+        };
+        if held(s) && s.panel_swipe.is_none() {
+            release_panel(s, clock, 0.0, 0.0);
+        }
+        if !held(s) && !same_target(&target, &s.stage_target) {
+            s.retarget_stage(target, clock);
+            retargeted = true;
+        }
+    }
+    let Some(anim) = s.stage_anim else {
+        return Needs::rebuild_if(retargeted);
+    };
+    let done = anim.done(clock);
+    if done {
+        s.stage_anim = None;
+        s.zoom.reclamp(s.preview_aspect());
+    }
+    s.sync_zoom_live();
+    Needs::REBUILD.and(Needs::redraw_if(!done && !anim.held))
+}

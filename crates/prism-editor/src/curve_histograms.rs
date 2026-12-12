@@ -90,10 +90,10 @@ impl State {
     }
 }
 
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let changed = land(s);
     request_for_the_open_tool(s);
-    changed
+    crate::needs::Needs::rebuild_if(changed)
 }
 
 fn land(s: &mut State) -> bool {

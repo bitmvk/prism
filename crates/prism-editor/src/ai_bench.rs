@@ -59,9 +59,9 @@ impl Bench {
     }
 }
 
-pub(crate) fn poll(s: &mut State) -> bool {
+pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     let rev = lock(&s.ai_bench.shared).rev;
-    std::mem::replace(&mut s.ai_bench.seen, rev) != rev
+    crate::needs::Needs::rebuild_if(std::mem::replace(&mut s.ai_bench.seen, rev) != rev)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
