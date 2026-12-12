@@ -49,7 +49,7 @@ fn setup(s: &mut State, waker: Waker) {
     s.ai_bench.set_waker(waker.clone());
     s.sources.set_waker(waker.clone());
     eyedropper::set_waker(s, waker.clone());
-    s.exported.set_waker(waker.clone());
+    s.exporting.set_waker(waker.clone());
     s.lib.set_waker(waker);
     if !cfg!(test) {
         tool_sources::check_due(s);

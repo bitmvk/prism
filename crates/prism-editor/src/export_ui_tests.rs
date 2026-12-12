@@ -28,9 +28,9 @@ fn the_panel_hangs_from_the_top_with_the_defaults_and_the_photos_name() {
     let mut rt = opened();
     rt.state.settings.export_format = FileFormat::Png;
     tap(&mut rt, "export");
-    let p = rt.state.export_panel.as_ref().expect("open");
+    let p = rt.state.export_form.panel.as_ref().expect("open");
     assert_eq!(p.choice, rt.state.settings.export_choice());
-    assert_eq!(rt.state.export_name.text, "test");
+    assert_eq!(rt.state.export_form.name.text, "test");
     let panel = element_rect(&rt, "export-panel");
     let header = element_rect(&rt, "header");
     assert!(panel[1] <= header[1] + 1.0, "anchored at the top: {panel:?}");
@@ -38,7 +38,7 @@ fn the_panel_hangs_from_the_top_with_the_defaults_and_the_photos_name() {
     tap(&mut rt, "export-location");
     rt.key(rune::KeyEvent::from(rune::Key::Escape));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.export_panel.is_none());
+    assert!(rt.state.export_form.panel.is_none());
     assert!(!shown(&rt, "export-panel"));
 }
 
@@ -50,7 +50,7 @@ fn the_panels_choices_change_only_its_export() {
     tap(&mut rt, "export-format-png");
     tap(&mut rt, "export-depth-high");
     tap(&mut rt, "export-space-p3");
-    rt.update(|s, _| s.export_name = TextEdit::new("holiday"));
+    rt.update(|s, _| s.export_form.name = TextEdit::new("holiday"));
     let f = press_export(&mut rt);
     assert_eq!(f.name, "holiday.png");
     assert_eq!(f.mime, "image/png");
@@ -62,7 +62,7 @@ fn the_panels_choices_change_only_its_export() {
         "Exported holiday.png to Prism album"
     );
     tap(&mut rt, "export");
-    assert_eq!(rt.state.export_panel.as_ref().unwrap().choice, defaults);
+    assert_eq!(rt.state.export_form.panel.as_ref().unwrap().choice, defaults);
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn options_a_format_cannot_use_say_why() {
     assert!(!shown(&rt, "export-quality-lossless"));
     tap(&mut rt, "export-depth-high");
     assert_eq!(
-        rt.state.export_panel.as_ref().unwrap().choice.depth,
+        rt.state.export_form.panel.as_ref().unwrap().choice.depth,
         BitDepthChoice::High
     );
     assert!(!shown(&rt, "export-format-heic"));
@@ -99,7 +99,7 @@ fn heic_is_offered_where_the_phone_encodes_it_in_srgb() {
     tap(&mut rt, "export-format-heic");
     assert!(shown(&rt, "export-space-na"), "HEIC says it is sRGB");
     assert_eq!(
-        rt.state.export_panel.as_ref().unwrap().choice.effective_space(),
+        rt.state.export_form.panel.as_ref().unwrap().choice.effective_space(),
         ColorSpaceChoice::Srgb
     );
     let f = press_export(&mut rt);
@@ -122,7 +122,7 @@ fn sizes_take_a_preset_or_a_typed_long_edge_and_never_enlarge() {
     tap(&mut rt, "export-format-png");
     tap(&mut rt, "export-size-custom");
     assert!(shown(&rt, "export-size-field"));
-    rt.update(|s, _| s.export_edge = Some(TextEdit::new("160")));
+    rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("160")));
     let f = press_export(&mut rt);
     let img = image::load_from_memory(&f.bytes).unwrap();
     assert_eq!((img.width(), img.height()), (160, 100));
@@ -134,7 +134,7 @@ fn sharpening_picks_a_medium_then_an_amount() {
     tap(&mut rt, "export");
     assert!(!shown(&rt, "export-amount-high"), "Off shows no amounts");
     tap(&mut rt, "export-sharpen-matte");
-    let choice = |rt: &Runtime<State>| rt.state.export_panel.as_ref().unwrap().choice.sharpen;
+    let choice = |rt: &Runtime<State>| rt.state.export_form.panel.as_ref().unwrap().choice.sharpen;
     assert_eq!(
         choice(&rt),
         SharpenChoice::On(Medium::MattePaper, Amount::Standard)
@@ -154,11 +154,11 @@ fn keep_location_is_per_export() {
     let mut rt = opened();
     tap(&mut rt, "export");
     tap(&mut rt, "export-location-on");
-    assert!(rt.state.export_panel.as_ref().unwrap().choice.keep_location);
+    assert!(rt.state.export_form.panel.as_ref().unwrap().choice.keep_location);
     press_export(&mut rt);
     assert!(!rt.state.settings.keep_location);
     tap(&mut rt, "export");
-    assert!(!rt.state.export_panel.as_ref().unwrap().choice.keep_location);
+    assert!(!rt.state.export_form.panel.as_ref().unwrap().choice.keep_location);
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn a_second_export_waits_for_the_first_and_says_so() {
         crate::app_tests::texts(&rt).iter().any(|t| t == "An export is still running")
     );
     tap(&mut rt, "export-go");
-    assert!(rt.state.export_panel.is_some(), "Export did nothing: the panel stays");
+    assert!(rt.state.export_form.panel.is_some(), "Export did nothing: the panel stays");
     drop(held);
     settle(&mut rt, "the first lands", |s| !s.export_running());
     rt.frame(0.0);
@@ -187,19 +187,19 @@ fn a_custom_size_that_isnt_one_says_why_and_blocks_export() {
     let mut rt = opened();
     tap(&mut rt, "export");
     tap(&mut rt, "export-size-custom");
-    rt.update(|s, _| s.export_edge = Some(TextEdit::new("12a")));
+    rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("12a")));
     rt.frame(0.0);
     assert!(shown(&rt, "export-size-error"));
     assert!(shown(&rt, "export-blocked"));
     tap(&mut rt, "export-go");
-    assert!(rt.state.export_panel.is_some(), "nothing exported");
-    rt.update(|s, _| s.export_edge = Some(TextEdit::new("")));
+    assert!(rt.state.export_form.panel.is_some(), "nothing exported");
+    rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("")));
     rt.frame(0.0);
     assert!(shown(&rt, "export-size-error"), "empty is no size either");
-    rt.update(|s, _| s.export_edge = Some(TextEdit::new("9")));
+    rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("9")));
     rt.frame(0.0);
     assert!(shown(&rt, "export-size-error"), "below 16 px");
-    rt.update(|s, _| s.export_edge = Some(TextEdit::new("100")));
+    rt.update(|s, _| s.export_form.edge = Some(TextEdit::new("100")));
     rt.frame(0.0);
     assert!(!shown(&rt, "export-size-error") && !shown(&rt, "export-blocked"));
     let f = press_export(&mut rt);
@@ -212,7 +212,7 @@ fn a_typed_extension_is_not_doubled() {
     let mut rt = opened();
     tap(&mut rt, "export");
     tap(&mut rt, "export-format-png");
-    rt.update(|s, _| s.export_name = TextEdit::new("beach.jpg"));
+    rt.update(|s, _| s.export_form.name = TextEdit::new("beach.jpg"));
     assert_eq!(press_export(&mut rt).name, "beach.png");
 }
 

@@ -898,7 +898,7 @@ fn leaving_with_unapplied_guides_asks() {
         rt.frame(0.0);
         assert!(rt.find("guides-leave-dialog").is_some(), "{how:?} asks");
         assert_eq!(rt.state.guided_open, Some(id), "{how:?}: still in the panel");
-        assert!(rt.state.export_panel.is_none(), "{how:?}: nothing else opened");
+        assert!(!rt.state.export_form.is_open(), "{how:?}: nothing else opened");
         tap(&mut rt, "guides-leave-cancel");
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -930,7 +930,7 @@ fn leaving_with_unapplied_guides_asks() {
     leave(&mut rt, id, Leave::Export);
     tap(&mut rt, "guides-leave-apply");
     settle(&mut rt, "applied", idle);
-    assert!(rt.state.export_panel.is_some(), "Apply goes on to the export panel");
+    assert!(rt.state.export_form.is_open(), "Apply goes on to the export panel");
     assert_eq!(guide_count(&rt, id), 1, "which exports the applied guides");
     assert_ne!(solved(&rt, id), [0.0; 3]);
     assert_eq!(

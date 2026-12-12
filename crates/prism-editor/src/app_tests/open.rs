@@ -500,14 +500,14 @@ fn an_export_shows_progress_until_its_bytes_land() {
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.exported.is_pending());
+    assert!(rt.state.exporting.in_flight());
     assert!(
         rt.find("render-indicator").is_some(),
         "the export shows the corner loader"
     );
     assert_eq!(toast_text(&rt.state), "Exporting…");
     drop(held);
-    settle(&mut rt, "exported", |s| !s.exported.is_pending());
+    settle(&mut rt, "exported", |s| !s.exporting.in_flight());
     rt.frame(0.0);
     assert!(
         rt.find("render-indicator").is_none(),

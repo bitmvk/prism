@@ -9,7 +9,7 @@ use crate::value_entry::{DANGER, dialog_button, dialog_card};
 use crate::{State, ToastKind, header_button, icon, modal_layers};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
-    Color, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text,
+    Color, El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text,
 };
 use std::rc::Rc;
 use std::time::Duration;
@@ -169,7 +169,7 @@ fn open_dialog(s: &mut State, build: fn(&State) -> Choices) {
 
 fn close_dialog(s: &mut State) {
     s.lib.settings.dialog = None;
-    s.export_edge = None;
+    s.export_form.end_edge_entry();
     s.sources.adding = None;
 }
 
@@ -958,7 +958,7 @@ fn amount_choices(s: &State) -> Choices {
 }
 
 fn size_choices(s: &State) -> Choices {
-    let typing = s.export_edge.is_some();
+    let typing = s.export_form.edge().is_some();
     let size = s.settings.export_size;
     let mut options = vec![Choice::new(
         "setting-export-size-original".into(),
@@ -979,13 +979,11 @@ fn size_choices(s: &State) -> Choices {
         detail: size.custom().then(|| size_label(size)),
         stays: true,
         pick: Rc::new(move |s, _| {
-            if s.export_edge.is_none() {
-                let start = match s.settings.export_size {
-                    SizeChoice::LongEdge(px) => px.to_string(),
-                    SizeChoice::Original => String::new(),
-                };
-                s.export_edge = Some(TextEdit::new(start));
-            }
+            let size = s.settings.export_size;
+            s.export_form.begin_edge_entry(|| match size {
+                SizeChoice::LongEdge(px) => px.to_string(),
+                SizeChoice::Original => String::new(),
+            });
         }),
         ..Choice::new(
             "setting-export-size-custom".into(),
@@ -996,7 +994,7 @@ fn size_choices(s: &State) -> Choices {
     };
     options.push(custom);
     let ok = typing.then(|| {
-        let valid = (s.export_edge.as_ref())
+        let valid = s.export_form.edge()
             .is_some_and(|e| export_ui::edge_error(&e.text).is_none());
         let ok = dialog_button(crate::Look::of(s), "setting-export-size-ok", "OK", true);
         if valid {
@@ -1013,7 +1011,7 @@ fn size_choices(s: &State) -> Choices {
         extra: export_ui::edge_field(s, "setting-export", |s, f| {
             apply_export(s, f);
             s.lib.settings.dialog = None;
-            s.export_edge = None;
+            s.export_form.end_edge_entry();
         }),
         ok,
     }

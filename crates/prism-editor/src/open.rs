@@ -240,7 +240,7 @@ impl State {
         self.clear_render_busy();
         self.clear_original_busy();
         self.lib.editing = None;
-        self.export_panel = None;
+        export_ui::close(self);
         self.reset_view_state();
         self.has_preview = false;
         self.preview = GpuImage::new();

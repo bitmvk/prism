@@ -125,7 +125,7 @@ pub(super) fn idle_but_held(s: &State) -> bool {
         && s.original_in_flight.is_none()
         && !s.session.jobs.opened.is_pending()
         && !s.open_in_flight
-        && !s.exported.is_pending()
+        && !s.exporting.in_flight()
         && !s.session.jobs.settle.is_pending()
         && s.zoom_anim.is_none()
         && s.stage_anim.is_none()
@@ -479,9 +479,9 @@ pub(super) fn exports_of(s: &State) -> Vec<crate::media::ExportedFile> {
 
 pub(super) fn export_now(rt: &mut Runtime<State>) {
     tap(rt, "export");
-    assert!(rt.state.export_panel.is_some(), "the export panel opened");
+    assert!(rt.state.export_form.is_open(), "the export panel opened");
     tap(rt, "export-go");
-    assert!(rt.state.export_panel.is_none(), "Export closes the panel");
+    assert!(!rt.state.export_form.is_open(), "Export closes the panel");
 }
 
 fn record_with(id: InstanceId, tool: &str) -> EditRecord {
@@ -896,7 +896,7 @@ fn leave(rt: &mut Runtime<State>, id: InstanceId, how: Leave) {
 
 fn left(s: &State, how: Leave) -> bool {
     match how {
-        Leave::Export => s.export_panel.is_some(),
+        Leave::Export => s.export_form.is_open(),
         Leave::Library => s.lib.screen == library_ui::Screen::Library,
         _ => s.guided_open.is_none(),
     }

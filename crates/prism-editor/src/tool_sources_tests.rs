@@ -274,8 +274,8 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     tap(&mut rt, "export-go");
     assert!(has(&rt, "export-missing"), "export asks first");
     assert!(texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
-    assert!(rt.state.export_panel.is_some(), "nothing exported yet");
-    rt.update(|s, _| s.export_panel = None);
+    assert!(rt.state.export_form.is_open(), "nothing exported yet");
+    rt.update(|s, _| { crate::export_ui::close(s); });
     rt.frame(1.0 / 60.0);
 
     tap(&mut rt, &format!("stack-edit-{}", id.number()));

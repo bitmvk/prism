@@ -202,7 +202,7 @@ fn the_tabs_switch_between_geometry_edit_masks_and_export() {
     assert!(!shown(&rt, "export-panel"), "not as a dialog");
 
     assert_eq!(tab(&mut rt, "desk-tab-geometry"), tabs::Tab::Geometry);
-    assert!(rt.state.export_panel.is_none());
+    assert!(!rt.state.export_form.is_open());
 
     assert_eq!(tab(&mut rt, "desk-tab-masks"), tabs::Tab::Masks);
     assert!(rt.state.masks.open());

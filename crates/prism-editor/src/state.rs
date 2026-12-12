@@ -61,6 +61,8 @@ pub(crate) type CachedHistogram = (u64, Arc<editor::Histogram>);
 pub struct State {
     pub(crate) engine: Option<Arc<Engine>>,
     pub(crate) session: crate::session::Session,
+    pub(crate) exporting: export_ui::Exporting,
+    pub(crate) export_form: export_ui::ExportForm,
     pub(crate) startup: Latest<Result<Arc<Engine>, String>>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
     pub(crate) deferred_interactive: bool,
@@ -110,10 +112,6 @@ pub struct State {
     pub(crate) curve_histograms: HashMap<(InstanceId, bool), CachedCurveHist>,
     #[cfg(test)]
     pub(crate) curve_hist_renders: usize,
-    pub(crate) exported: Latest<Result<ExportOut, String>>,
-    pub(crate) export_panel: Option<export_ui::Panel>,
-    pub(crate) export_name: TextEdit,
-    pub(crate) export_edge: Option<TextEdit>,
     pub(crate) preview: GpuImage,
     pub(crate) preview_rev: u64,
     pub(crate) has_preview: bool,
@@ -205,7 +203,6 @@ pub struct State {
     pub(crate) crop_settle: Option<f64>,
     pub(crate) crop_draft: Option<(InstanceId, ParamValue)>,
     pub(crate) crop_draft_orphaned_secs: Option<f64>,
-    pub(crate) export_source: Option<SourceId>,
     pub(crate) generation: Arc<AtomicU64>,
     pub(crate) engine_epoch: u64,
     pub(crate) icons: HashMap<String, Pixels>,
@@ -277,6 +274,8 @@ impl State {
             lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
             session: crate::session::Session::none(None),
+            exporting: Default::default(),
+            export_form: Default::default(),
             startup: Latest::default(),
             scene_pending: None,
             deferred_interactive: false,
@@ -326,10 +325,6 @@ impl State {
             curve_histograms: HashMap::new(),
             #[cfg(test)]
             curve_hist_renders: 0,
-            exported: Latest::default(),
-            export_panel: None,
-            export_name: TextEdit::default(),
-            export_edge: None,
             preview: GpuImage::new(),
             preview_rev: 0,
             has_preview: false,
@@ -414,7 +409,6 @@ impl State {
             crop_settle: None,
             crop_draft: None,
             crop_draft_orphaned_secs: None,
-            export_source: None,
             generation: Arc::new(AtomicU64::new(0)),
             engine_epoch: 0,
             icons,
@@ -639,7 +633,7 @@ impl State {
     }
 
     pub(crate) fn export_running(&self) -> bool {
-        self.export_source.is_some() || library_ui::exporting(self)
+        self.exporting.of().is_some() || library_ui::exporting(self)
     }
 
     pub(crate) fn open_export_panel(&mut self) {
@@ -666,9 +660,8 @@ impl State {
         let media = self.lib.media.clone();
         let location = self.settings.export_location.clone();
         let name = export::file_name(stem, choice.format.extension());
-        self.export_source = Some(rec.source().id.clone());
         self.show_toast("Exporting…", ToastKind::Info);
-        self.exported.request((), move |_| {
+        self.exporting.start(rec.source().id.clone(), move || {
             guard(
                 move || {
                     let file = export::render_file(&eng, &rec, source_exif.as_deref(), &choice, &*media)?;
@@ -686,6 +679,6 @@ impl State {
     }
 
     pub(crate) fn finishing_export(&self) -> bool {
-        self.session.doc.rec().is_none() && self.export_source.is_some()
+        self.session.doc.rec().is_none() && self.exporting.of().is_some()
     }
 }

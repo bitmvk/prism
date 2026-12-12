@@ -900,7 +900,7 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
     crate::app_tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.exported.is_pending());
+    assert!(rt.state.exporting.in_flight());
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen, Screen::Library);
     assert!(rt.state.session.doc.rec().is_none());
@@ -1229,7 +1229,7 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     choose(&mut rt, "setting-export-format", "tif");
     choose(&mut rt, "setting-export-depth", "high");
     choose(&mut rt, "setting-export-size", "custom");
-    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("80")));
+    rt.update(|s, _| s.export_form.type_edge("80"));
     tap(&mut rt, "setting-export-size-ok");
     assert_eq!(
         rt.state.settings.export_size,
@@ -1366,23 +1366,23 @@ fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
     choose(&mut rt, "setting-export-size", "custom");
     assert!(has(&rt, "settings-dialog"), "Custom keeps the dialog open");
     assert!(has(&rt, "setting-export-size-field"));
-    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("3000")));
+    rt.update(|s, _| s.export_form.type_edge("3000"));
     escape(&mut rt);
     assert!(!has(&rt, "settings-dialog"));
     assert_eq!(rt.state.lib.screen, Screen::Settings, "Back closed only the dialog");
     assert_eq!(rt.state.settings.export_size, SizeChoice::Original);
-    assert!(rt.state.export_edge.is_none(), "the field doesn't come back");
+    assert!(rt.state.export_form.edge().is_none(), "the field doesn't come back");
 
     choose(&mut rt, "setting-export-size", "custom");
-    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("12")));
+    rt.update(|s, _| s.export_form.type_edge("12"));
     rt.frame(0.0);
     assert!(has(&rt, "setting-export-size-error"), "too small");
-    rt.update(|s, _| s.export_edge = Some(rune::TextEdit::new("3000")));
+    rt.update(|s, _| s.export_form.type_edge("3000"));
     tap(&mut rt, "setting-export-size-ok");
     assert!(!has(&rt, "settings-dialog"));
     assert_eq!(rt.state.settings.export_size, SizeChoice::LongEdge(3000));
     assert_eq!(text_of(&rt, "setting-export-size-detail"), "3000 px");
-    assert!(rt.state.export_edge.is_none());
+    assert!(rt.state.export_form.edge().is_none());
 }
 
 #[test]

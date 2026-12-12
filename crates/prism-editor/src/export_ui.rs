@@ -15,6 +15,76 @@ pub(crate) struct Panel {
 
 pub(crate) type Apply = fn(&mut State, &dyn Fn(&mut ExportChoice));
 
+#[derive(Default)]
+pub(crate) struct ExportForm {
+    panel: Option<Panel>,
+    name: TextEdit,
+    edge: Option<TextEdit>,
+}
+
+impl ExportForm {
+    pub(crate) fn is_open(&self) -> bool {
+        self.panel.is_some()
+    }
+
+    pub(crate) fn edge(&self) -> Option<&TextEdit> {
+        self.edge.as_ref()
+    }
+
+    pub(crate) fn begin_edge_entry(&mut self, start: impl FnOnce() -> String) {
+        self.edge.get_or_insert_with(|| TextEdit::new(start()));
+    }
+
+    pub(crate) fn end_edge_entry(&mut self) {
+        self.edge = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_edge(&mut self, text: &str) {
+        self.edge = Some(TextEdit::new(text));
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Exporting {
+    job: rune::Latest<Result<crate::ExportOut, String>>,
+    source: Option<prism_core::edit::SourceId>,
+}
+
+impl Exporting {
+    pub(crate) fn set_waker(&self, waker: rune::Waker) {
+        self.job.set_waker(waker);
+    }
+
+    pub(crate) fn of(&self) -> Option<&prism_core::edit::SourceId> {
+        self.source.as_ref()
+    }
+
+    pub(crate) fn in_flight(&self) -> bool {
+        self.job.is_pending()
+    }
+
+    pub(crate) fn start(
+        &mut self,
+        source: prism_core::edit::SourceId,
+        work: impl FnOnce() -> Result<crate::ExportOut, String> + Send + 'static,
+    ) {
+        self.source = Some(source);
+        self.job.request((), move |_| work());
+    }
+
+    pub(crate) fn take_finished(&mut self) -> Option<Result<crate::ExportOut, String>> {
+        let finished = self.job.take()?;
+        self.source = None;
+        Some(finished)
+    }
+
+    pub(crate) fn abandon(&mut self) {
+        self.job.cancel();
+        self.source = None;
+    }
+}
+
 pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
     if choice.format == FileFormat::Heic && !s.lib.media.heic_supported() {
         choice.format = FileFormat::Jpeg;
@@ -22,9 +92,9 @@ pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
     let mut name = TextEdit::new(stem.to_string());
     name.anchor = 0;
     name.focus = name.text.len();
-    s.export_name = name;
-    s.export_edge = None;
-    s.export_panel = Some(Panel {
+    s.export_form.name = name;
+    s.export_form.edge = None;
+    s.export_form.panel = Some(Panel {
         choice,
         warned: false,
     });
@@ -45,12 +115,12 @@ pub(crate) fn missing_text(n: usize) -> String {
 }
 
 pub(crate) fn close(s: &mut State) -> bool {
-    s.export_edge = None;
-    s.export_panel.take().is_some()
+    s.export_form.edge = None;
+    s.export_form.panel.take().is_some()
 }
 
 fn apply_panel(s: &mut State, f: &dyn Fn(&mut ExportChoice)) {
-    if let Some(p) = s.export_panel.as_mut() {
+    if let Some(p) = s.export_form.panel.as_mut() {
         f(&mut p.choice);
     }
 }
@@ -59,7 +129,7 @@ fn blocked(s: &State) -> Option<&'static str> {
     if s.export_running() {
         return Some("An export is still running");
     }
-    s.export_edge.as_ref().and_then(|e| edge_error(&e.text))
+    s.export_form.edge.as_ref().and_then(|e| edge_error(&e.text))
 }
 
 fn export(s: &mut State) {
@@ -67,17 +137,17 @@ fn export(s: &mut State) {
         return;
     }
     if missing(s) > 0
-        && let Some(p) = s.export_panel.as_mut().filter(|p| !p.warned)
+        && let Some(p) = s.export_form.panel.as_mut().filter(|p| !p.warned)
     {
         p.warned = true;
         return;
     }
     commit_edge(s, apply_panel);
-    let Some(p) = s.export_panel.take() else {
+    let Some(p) = s.export_form.panel.take() else {
         return;
     };
-    s.export_edge = None;
-    let name = s.export_name.text.clone();
+    s.export_form.edge = None;
+    let name = s.export_form.name.text.clone();
     s.export(p.choice, &name);
 }
 
@@ -95,7 +165,7 @@ pub(crate) fn edge_error(text: &str) -> Option<&'static str> {
 
 pub(crate) fn commit_edge(s: &mut State, apply: Apply) {
     let Some(px) = s
-        .export_edge
+        .export_form.edge
         .as_ref()
         .filter(|e| edge_error(&e.text).is_none())
         .and_then(|e| e.text.trim().parse::<u32>().ok())
@@ -103,7 +173,7 @@ pub(crate) fn commit_edge(s: &mut State, apply: Apply) {
         return;
     };
     apply(s, &|c| c.size = SizeChoice::LongEdge(px));
-    if let Some(e) = s.export_edge.as_mut() {
+    if let Some(e) = s.export_form.edge.as_mut() {
         *e = TextEdit::new(px.to_string());
     }
 }
@@ -279,8 +349,8 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
 
 pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
     let t = tok::theme(true);
-    let error = s.export_edge.as_ref().and_then(|e| edge_error(&e.text));
-    let field = s.export_edge.as_ref().map(|edge| {
+    let error = s.export_form.edge.as_ref().and_then(|e| edge_error(&e.text));
+    let field = s.export_form.edge.as_ref().map(|edge| {
         let valid = error.is_none();
         let input = text_input(edge, TextStyle::new(17.0, 500.0))
             .key(format!("{prefix}-size-field"))
@@ -291,7 +361,7 @@ pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
             .color(t.text)
             .w_full()
             .invalid(!valid)
-            .on_edit(|s: &mut State| s.export_edge.get_or_insert_default())
+            .on_edit(|s: &mut State| s.export_form.edge.get_or_insert_default())
             .on_submit(move |s: &mut State, _| commit_edge(s, apply));
         dialog_field(crate::Look::of(s), input, valid)
     });
@@ -307,7 +377,7 @@ pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
 }
 
 fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
-    let custom_open = s.export_edge.is_some();
+    let custom_open = s.export_form.edge.is_some();
     let current = c.size;
     let preset = |px| !custom_open && c.size == SizeChoice::LongEdge(px);
     let mut buttons = vec![
@@ -317,14 +387,14 @@ fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
             !custom_open && c.size == SizeChoice::Original,
         )
         .on_press(move |s: &mut State| {
-            s.export_edge = None;
+            s.export_form.edge = None;
             apply(s, &|c| c.size = SizeChoice::Original)
         }),
     ];
     buttons.extend(SizeChoice::PRESETS.into_iter().map(|px| {
         segment_button(format!("{prefix}-size-{px}"), &px.to_string(), preset(px)).on_press(
             move |s: &mut State| {
-                s.export_edge = None;
+                s.export_form.edge = None;
                 apply(s, &|c| c.size = SizeChoice::LongEdge(px))
             },
         )
@@ -336,12 +406,12 @@ fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
             custom_open || c.size.custom(),
         )
         .on_press(move |s: &mut State| {
-            if s.export_edge.is_none() {
+            if s.export_form.edge.is_none() {
                 let start = match current {
                     SizeChoice::LongEdge(px) => px.to_string(),
                     SizeChoice::Original => String::new(),
                 };
-                s.export_edge = Some(TextEdit::new(start));
+                s.export_form.edge = Some(TextEdit::new(start));
             }
         }),
     );
@@ -395,7 +465,7 @@ pub(crate) fn amount_key(a: Amount) -> &'static str {
 }
 
 pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
-    let p = s.export_panel.as_ref()?;
+    let p = s.export_form.panel.as_ref()?;
     let t = tok::theme(true);
     let scrim = el()
         .key("export-scrim")
@@ -491,14 +561,14 @@ fn form(s: &State, p: &Panel) -> Form {
     let t = tok::theme(true);
     let heic = s.lib.media.heic_supported();
     let ext = p.choice.format.extension();
-    let name = text_input(&s.export_name, TextStyle::new(17.0, 500.0))
+    let name = text_input(&s.export_form.name, TextStyle::new(17.0, 500.0))
         .key("export-name-field")
         .single_line()
         .label("File name")
         .placeholder("photo".to_string(), t.text_secondary)
         .color(t.text)
         .grow(1.0)
-        .on_edit(|s: &mut State| &mut s.export_name)
+        .on_edit(|s: &mut State| &mut s.export_form.name)
         .on_submit(|s: &mut State, _| export(s));
     let name = col()
         .key("export-name")
@@ -561,7 +631,7 @@ fn form(s: &State, p: &Panel) -> Form {
 }
 
 pub(crate) fn sidebar(s: &State) -> Option<El> {
-    let p = s.export_panel.as_ref()?;
+    let p = s.export_form.panel.as_ref()?;
     let Form {
         options,
         name,

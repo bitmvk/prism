@@ -91,7 +91,7 @@ impl State {
     }
 
     pub(crate) fn waiting_on_open_or_export(&self) -> bool {
-        self.open_in_flight || self.exported.is_pending()
+        self.open_in_flight || self.exporting.in_flight()
     }
 
     pub(crate) fn any_render_in_flight(&self) -> bool {
@@ -1075,11 +1075,10 @@ impl State {
         pending_guides::settle(self);
         library_ui::save_now(self);
         self.end_session();
-        self.exported.cancel();
+        self.exporting.abandon();
         self.engine_epoch += 1;
         self.engine = None;
         self.original_fit = None;
-        self.export_source = None;
         crate::gpu_loss::notice(self, blamed);
         if let Some(gpu) = own_gpu() {
             self.start_engine(gpu);
@@ -2143,9 +2142,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             s.render(Quality::Final);
         }
     }
-    if let Some(r) = s.exported.take() {
+    if let Some(r) = s.exporting.take_finished() {
         changed = true;
-        s.export_source = None;
         match r {
             Ok(out) => {
                 let saved = format!("Exported {} to {}", out.name, out.location);

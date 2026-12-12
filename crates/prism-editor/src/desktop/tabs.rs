@@ -17,7 +17,7 @@ impl Tab {
     pub(crate) const ALL: [Tab; 4] = [Tab::Geometry, Tab::Edit, Tab::Masks, Tab::Export];
 
     pub(crate) fn of(s: &State) -> Tab {
-        if s.export_panel.is_some() {
+        if s.export_form.is_open() {
             Tab::Export
         } else if s.masks.open() {
             Tab::Masks
