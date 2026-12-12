@@ -99,6 +99,7 @@ struct Entry {
     failed: Option<Failed>,
     develop_failures: u32,
     generation: u64,
+    kept_only_for_its_rewrite: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,6 +141,7 @@ impl Entry {
             failed: None,
             develop_failures: 0,
             generation,
+            kept_only_for_its_rewrite: false,
         }
     }
 
@@ -321,6 +323,7 @@ impl Thumbs {
         self.next_use += 1;
         let used = self.next_use;
         let entry = Self::entry_mut(self.entries.get_mut(), &self.next_generation, key);
+        entry.kept_only_for_its_rewrite = false;
         if let Some(before) = entry.last_used.replace(used) {
             self.recency.remove(&before);
         }
@@ -532,6 +535,10 @@ impl Thumbs {
             let Some(slot) = self.slot_of(&job) else {
                 continue;
             };
+            if job.kind == JobKind::RewritesTheFile && self.entries.get_mut().get(&job.key).is_some_and(|e| e.kept_only_for_its_rewrite) {
+                self.entries.get_mut().remove(&job.key);
+                continue;
+            }
             let entry = self.entry_in(slot, &job.key);
             if developed && matches!(r, Ok(Loaded::Interim(_)) | Err(_)) {
                 entry.develop_failures += 1;
@@ -687,7 +694,8 @@ impl Thumbs {
             self.recency.remove(&used);
         }
         if rewriting {
-            entry.pixels.set(0, 0, Vec::new());
+            entry.pixels = Pixels::default();
+            entry.kept_only_for_its_rewrite = true;
             return;
         }
         self.entries.get_mut().remove(key);
@@ -853,9 +861,48 @@ mod tests {
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
         }
-        land_until(&mut t, "the rewrite", |t, _| shown(t, &PHOTO) == Some(7));
+        land_until(&mut t, "the rewrite", |t, _| !t.jobs.busy());
         assert!(rewritten.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(t.bytes, 4, "the rewritten pixels are counted again");
+        assert!(t.entries.borrow().is_empty(), "the slot kept only for its rewrite goes once it lands");
+        assert_eq!(t.bytes, 0);
+    }
+
+    #[test]
+    fn a_clone_of_the_pixels_taken_before_an_eviction_still_holds_the_image() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(0.0, |_, _, _| None);
+        t.show_now(&PHOTO, thumb(6));
+        let go = occupy_every_loader(&mut t);
+        t.push_front(PHOTO, 512, Box::new(|| Ok(thumb(7))));
+        let flight = t.shown(&PHOTO).expect("the tile shows its image");
+        t.a_view_build_begins();
+        t.queue_wanted(0.0, |_, _, _| None);
+        t.evict_until(|t| t.recency.is_empty());
+        assert_eq!(flight.with_rgba(|_, _, rgba| rgba[0]), Some(6), "the clone still holds the image");
+        assert_eq!(t.pixels_of(&PHOTO).map(|p| p.size()), Some((0, 0)), "the evicted slot holds no pixels");
+        for _ in 0..THUMB_LOADER_THREADS {
+            go.send(()).unwrap();
+        }
+        land_until(&mut t, "the rewrite", |t, _| !t.jobs.busy());
+        assert!(t.entries.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_slot_kept_for_its_rewrite_that_is_asked_for_again_shows_the_rewrite() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let go = occupy_every_loader(&mut t);
+        t.push_front(PHOTO, 512, Box::new(|| Ok(thumb(7))));
+        t.a_view_build_begins();
+        t.queue_wanted(0.0, |_, _, _| None);
+        t.forget_the_pixels_of(&PHOTO);
+        t.a_view_build_begins();
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(0.0, |_, _, _| None);
+        for _ in 0..THUMB_LOADER_THREADS {
+            go.send(()).unwrap();
+        }
+        land_until(&mut t, "the rewrite", |t, _| shown(t, &PHOTO) == Some(7));
     }
 
     #[test]
