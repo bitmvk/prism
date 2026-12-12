@@ -582,7 +582,7 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> 
         .clip_rounded(3.0)
         .role("button")
         .checked(selected)
-        .label(p.name.clone())
+        .label(image.label_for(&p.name))
         .opacity(if missing { 0.45 } else { 1.0 })
         .child(thumb_in(s, el().w_full().h_full().fill(t.card), &image, SurfaceFit::Fill).a11y_hidden())
         .on_press(move |s: &mut State, tx: &mut Tx| press_photo(s, id, tx.mods()))
@@ -1061,7 +1061,7 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
         .gap(10.0)
         .items_center()
         .role("dialog")
-        .label(p.name.clone())
+        .label(image.label_for(&p.name))
         .child(thumb_in(s, el().w_full().grow(1.0).min_h(0.0), &image, SurfaceFit::Fit))
         .child(
             text(format!(

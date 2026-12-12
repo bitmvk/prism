@@ -458,7 +458,7 @@ pub(super) fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32)
         .pin(Some(tile.x), Some(tile.y), None, None)
         .size(tile.w, tile.h)
         .role("button")
-        .label(p.name.clone())
+        .label(image.label_for(&p.name))
         .opacity(if missing { 0.45 } else { 1.0 })
         .child(
             thumb_in(s, el().key(format!("lib-image-{id}")).w_full().h_full().fill(t.card), &image, SurfaceFit::Fill)

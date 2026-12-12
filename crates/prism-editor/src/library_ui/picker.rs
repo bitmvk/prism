@@ -334,7 +334,7 @@ pub(super) fn pick_cell(s: &State, item: &MediaItem) -> El {
     let uri = item.uri.clone();
     let imported = s.lib.library.contains_uri(&item.uri);
     let mut c = cell(s, ThumbKey::Media(item.uri.clone()).cell_key(), PICKER_COLS, &image)
-        .label(item.name.clone())
+        .label(image.label_for(&item.name))
         .role("checkbox")
         .checked(order.is_some())
         .on_press(move |s: &mut State| toggle_pick(s, &uri))

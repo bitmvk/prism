@@ -119,6 +119,15 @@ pub(crate) struct TileImage {
     pub(crate) could_not_load: bool,
 }
 
+impl TileImage {
+    pub(crate) fn label_for(&self, name: &str) -> String {
+        match self.could_not_load {
+            true => format!("{name}, could not load"),
+            false => name.to_string(),
+        }
+    }
+}
+
 impl Entry {
     fn image(&self) -> TileImage {
         TileImage { pixels: self.pixels.clone(), could_not_load: matches!(self.failed, Some(Failed::GaveUp)) }

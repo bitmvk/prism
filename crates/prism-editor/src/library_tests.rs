@@ -860,28 +860,48 @@ fn the_last_thumbnail_job_failing_wakes_the_app_when_its_retry_is_due() {
     settle(&mut rt, "both thumbnails", |s| shown(s, a) && shown(s, c));
 }
 
-#[test]
-fn a_tile_whose_thumbnail_gave_up_shows_that_it_could_not_load() {
-    let media = phone();
-    let mut rt = app_on(media.clone(), None);
-    open_picker(&mut rt);
-    settle(&mut rt, "the picker's thumbnails", idle);
+fn import_two_whose_thumbnails_never_load(rt: &mut Rt, media: &FakeMedia) {
+    open_picker(rt);
+    settle(rt, "the picker's thumbnails", idle);
     media.thumb_failures.store(u64::MAX, Ordering::SeqCst);
     for uri in ["fake:a", "fake:c"] {
-        tap(&mut rt, &ThumbKey::Media(uri.into()).cell_key());
+        tap(rt, &ThumbKey::Media(uri.into()).cell_key());
     }
-    tap(&mut rt, "picker-done");
-    settle(&mut rt, "the first failures", idle);
-    assert!(!has(&rt, "could-not-load"), "a tile still retrying looks like one loading");
+    tap(rt, "picker-done");
+    settle(rt, "the first failures", idle);
+}
+
+fn retry_until_a_tile_could_not_load(rt: &mut Rt) {
     for _ in 0..100 {
-        if has(&rt, "could-not-load") {
+        if has(rt, "could-not-load") {
             return;
         }
         let wake = rt.next_wake().expect("a retry is due");
         rt.frame(wake.as_secs_f64());
-        settle(&mut rt, "the retry", idle);
+        settle(rt, "the retry", idle);
     }
     panic!("no tile shows that it could not load");
+}
+
+#[test]
+fn a_tile_whose_thumbnail_gave_up_shows_that_it_could_not_load() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import_two_whose_thumbnails_never_load(&mut rt, &media);
+    assert!(!has(&rt, "could-not-load"), "a tile still retrying looks like one loading");
+    retry_until_a_tile_could_not_load(&mut rt);
+}
+
+#[test]
+fn a_tile_that_could_not_load_says_so_to_a_screen_reader() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import_two_whose_thumbnails_never_load(&mut rt, &media);
+    let labels = |rt: &Rt| ["fake:a", "fake:c"].map(|u| element(rt, &ThumbKey::Library(photo_id(&rt.state, u)).cell_key()).label);
+    assert!(labels(&rt).iter().all(|l| l.as_deref().is_some_and(|l| !l.contains("could not load"))), "{:?}", labels(&rt));
+    retry_until_a_tile_could_not_load(&mut rt);
+    let labels = labels(&rt);
+    assert!(labels.iter().any(|l| l.as_deref().is_some_and(|l| l.ends_with(", could not load"))), "{labels:?}");
 }
 
 #[test]
