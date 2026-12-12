@@ -21,6 +21,7 @@ pub(crate) enum Seen {
     LookOfTheZoomedPhotoPublished,
     ReadBack { width: u32, height: u32 },
     PhotoBufferMade,
+    ThumbnailEntryTouched,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -1203,7 +1203,7 @@ fn delete_selected(s: &mut State) {
         s.lib.library.remove(id);
         s.lib.missing.remove(&id);
         s.lib.unknown.remove(&id);
-        s.lib.thumbs.forget(&ThumbKey::Library(id));
+        s.lib.thumbs.remove(&ThumbKey::Library(id));
     }
     stop_selecting(s);
     s.toast_what_happened(
