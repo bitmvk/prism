@@ -788,7 +788,7 @@ fn a_settings_change_that_picks_the_same_models_leaves_the_engines_host_data_alo
     let mut rt = opened();
     with_store(&mut rt, "same-choice", false);
     let before = host_data_generation(&rt);
-    let refine = rt.state.settings.ai_refine.clone();
+    let refine = rt.state.settings.ai_refine;
     set_refine(&mut rt.state, refine);
     assert_eq!(host_data_generation(&rt), before);
 }
