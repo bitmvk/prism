@@ -492,6 +492,28 @@ fn record_with(id: InstanceId, tool: &str) -> EditRecord {
     EditRecord::assembled_for_test(source, None, vec![StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)))])
 }
 
+const A_POINTER_HELD_BY_THE_TEST: &str = "a pointer held down by the test";
+
+pub(crate) fn hold_a_pointer_down(s: &mut State) {
+    s.drag_moved.insert(A_POINTER_HELD_BY_THE_TEST.into());
+}
+
+pub(crate) fn let_the_pointer_go(s: &mut State) {
+    s.drag_moved.remove(A_POINTER_HELD_BY_THE_TEST);
+}
+
+pub(crate) fn a_pointer_is_held(s: &State) -> bool {
+    s.drag_moved.contains(A_POINTER_HELD_BY_THE_TEST)
+}
+
+pub(crate) fn land_a_tool_reload(rt: &mut Runtime<State>, reloaded: Arc<Engine>) {
+    let landed = reloaded.clone();
+    rt.update(move |s, _| crate::tool_sources::reload_to(s, reloaded));
+    settle(rt, "the reload lands through the tools poll", move |s| {
+        s.engine.as_ref().is_some_and(|eng| Arc::ptr_eq(eng, &landed))
+    });
+}
+
 pub(crate) fn edit_behind_the_apps_back<T>(rec: &mut EditRecord, change: impl FnOnce(&mut RecordEdit<'_>) -> T) -> T {
     rec.edit(&Registry::new(DeviceLimits::DESKTOP), change)
 }

@@ -341,6 +341,14 @@ impl Document {
         self.drop_a_pending_tool_without_a_place();
     }
 
+    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &Engine) {
+        self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {});
+        if let Some(pending) = &mut self.pending {
+            reloaded.registry().upgrade_instance(&mut pending.instance);
+            self.with_pending = OnceCell::new();
+        }
+    }
+
     fn drop_a_pending_tool_without_a_place(&mut self) {
         let Some(rec) = self.rec.as_deref() else { return };
         if self.pending.as_ref().is_some_and(|p| !rec.has_place(p.place)) {

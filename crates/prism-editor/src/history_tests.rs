@@ -4,7 +4,9 @@ use prism_core::ParamPath;
 use crate::masks::tests::{
     Rt, add, add_layer_of, adjust, done, drag, layer_ids, on_photo, rotate_photo, settled,
 };
-use crate::app_tests::{close_panel, element_rect, idle, open_via, opened, photo_png2, settle, tap};
+use crate::app_tests::{
+    close_panel, element_rect, hold_a_pointer_down, idle, land_a_tool_reload, let_the_pointer_go, open_via, opened, photo_png2, settle, tap,
+};
 use crate::{PanelView, Field, panel_view, set_param};
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamValue;
@@ -440,25 +442,139 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     settled(&mut rt);
 }
 
+fn tone_one_version_newer() -> (Arc<prism_core::Engine>, u32) {
+    let mut newer = crate::app_tests::builtin_variant("builtin.tone");
+    newer.version += 1;
+    newer.callbacks.set_migrate(prism_core::tool::Migrations {
+        steps_from: (1..newer.version).collect(),
+        run: Arc::new(|_, params| Ok(params)),
+    });
+    let version = newer.version;
+    (crate::app_tests::engine_with(vec![newer]), version)
+}
+
+fn tone_version(rt: &Rt, id: InstanceId) -> u32 {
+    rt.state.find_instance(id).expect("the tone instance").tool_version
+}
+
 #[test]
 fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
     let mut rt = opened();
     let id = tone(&mut rt, 0.5);
-    let tone_tool = ToolId::new("builtin.tone");
-    let installed = rt.state.engine.as_ref().unwrap().registry().tool(&tone_tool).unwrap().version;
-    let older = installed - 1;
-    rt.update(move |s, _| {
-        s.doc.record_behind_the_apps_back().edit_as_an_older_app_saved_it(|rec| rec.find_mut(id).unwrap().tool_version = older)
-    });
     tone(&mut rt, 1.0);
-    rt.update(|s, _| {
-        let eng = s.engine.clone().unwrap();
-        s.doc.record_behind_the_apps_back().edit(eng.registry(), |_| ());
-    });
+    let (updated, version) = tone_one_version_newer();
+    land_a_tool_reload(&mut rt, updated);
+    assert_eq!(tone_version(&rt, id), version, "the reload upgrades the open record");
     undo(&mut rt);
-    let rec = rt.state.doc.rec().unwrap();
-    assert_eq!(rec.find(id).unwrap().tool_version, installed);
-    assert!(rt.state.engine.as_ref().unwrap().skipped(rec).is_empty());
+    assert_eq!(tone_version(&rt, id), version, "the step undone to was saved before the update");
+    assert!(rt.state.engine.as_ref().unwrap().skipped(rt.state.doc.rec().unwrap()).is_empty());
+}
+
+#[test]
+fn a_tool_reload_while_a_tool_is_pending_upgrades_the_pending_tool() {
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.tone");
+    let id = rt.state.doc.pending().expect("Tone is pending").id();
+    let (updated, version) = tone_one_version_newer();
+    land_a_tool_reload(&mut rt, updated);
+    let pending = rt.state.doc.pending().expect("Tone is still pending");
+    assert_eq!((pending.id(), pending.tool_version), (id, version));
+}
+
+#[test]
+fn a_tool_reload_mid_drag_keeps_the_drag_one_undo_step() {
+    let mut rt = opened();
+    let id = tone(&mut rt, 0.5);
+    let before = counts(&rt).0;
+    hold_a_pointer_down(&mut rt.state);
+    rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Progress::GestureStep));
+    let (updated, version) = tone_one_version_newer();
+    land_a_tool_reload(&mut rt, updated);
+    assert!(rt.state.doc.gesture_running(), "a reload does not end the drag");
+    assert_eq!(tone_version(&rt, id), version);
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::GestureStep));
+    let_the_pointer_go(&mut rt.state);
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));
+    settled(&mut rt);
+    assert_eq!(counts(&rt).0, before + 1, "the drag is one step");
+    undo(&mut rt);
+    assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.5));
+}
+
+fn slider_of(rt: &Rt, id: InstanceId) -> ([f32; 4], f32) {
+    let k = element_rect(rt, &crate::param_key(id, &exposure()));
+    (k, k[1] + k[3] * 0.5)
+}
+
+#[test]
+fn pointer_cancel_mid_drag_leaves_no_step_and_does_not_merge_into_the_next_edit() {
+    let mut rt = opened();
+    let id = tone(&mut rt, 0.5);
+    let before = counts(&rt).0;
+    let (k, y) = slider_of(&rt, id);
+    rt.pointer_down(k[0] + k[2] * 0.5, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(k[0] + k[2] * 0.8, y);
+    rt.frame(1.0 / 60.0);
+    assert!(crate::current_scalar(&rt.state, id, &exposure()).unwrap() > 1.0);
+    rt.cancel_pointer();
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.5));
+    assert_eq!(counts(&rt).0, before, "a cancelled drag leaves no step");
+    assert!(!rt.state.doc.history().in_gesture());
+    tone(&mut rt, 1.0);
+    assert_eq!(counts(&rt).0, before + 1);
+    undo(&mut rt);
+    assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.5), "the next edit is its own step");
+}
+
+#[test]
+fn opening_and_closing_pending_tools_does_not_queue_a_save() {
+    let mut rt = opened();
+    let version = rt.state.doc.content_version();
+    for tool in ["tool-builtin.tone", "tool-builtin.grain"] {
+        tap(&mut rt, tool);
+        assert!(rt.state.doc.pending().is_some(), "{tool} is pending");
+        close_panel(&mut rt);
+        assert!(rt.state.doc.pending().is_none());
+    }
+    settled(&mut rt);
+    assert_eq!(rt.state.doc.content_version(), version, "nothing new to save");
+}
+
+#[test]
+fn an_id_minted_for_a_pending_tool_is_never_reused_after_undo() {
+    let mut rt = opened();
+    let committed = tone(&mut rt, 1.0);
+    close_panel(&mut rt);
+    undo(&mut rt);
+    assert!(rt.state.doc.rec().unwrap().find(committed).is_none(), "the commit is undone");
+    tap(&mut rt, "tool-builtin.tone");
+    let again = rt.state.doc.pending().expect("Tone is pending").id();
+    assert_ne!(again, committed);
+    close_panel(&mut rt);
+    tap(&mut rt, "tool-builtin.tone");
+    let third = rt.state.doc.pending().expect("Tone is pending").id();
+    assert!(third != again && third != committed, "a pending tool dropped without a commit keeps its id spent");
+}
+
+#[test]
+fn undo_during_a_drag_that_committed_a_pending_tool_leaves_no_half_step() {
+    let mut rt = opened();
+    let before = counts(&rt);
+    tap(&mut rt, "tool-builtin.tone");
+    let id = rt.state.doc.pending().expect("Tone is pending").id();
+    hold_a_pointer_down(&mut rt.state);
+    rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Progress::GestureStep));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.doc.rec().unwrap().find(id).is_some(), "the drag committed the tool");
+    rt.update(|s, tx| step(s, Dir::Undo, tx));
+    settled(&mut rt);
+    assert!(!crate::app_tests::a_pointer_is_held(&rt.state), "undo ends the drag it cancels");
+    assert!(rt.state.doc.rec().unwrap().find(id).is_none(), "undo takes the tool back out");
+    assert!(!rt.state.doc.history().in_gesture());
+    assert_eq!(counts(&rt), before, "no step holds half the drag");
 }
 
 #[test]
@@ -483,7 +599,7 @@ fn closing_the_tool_mid_drag_then_tapping_makes_two_steps() {
     let mut rt = opened();
     let id = tone(&mut rt, 1.0);
     let before = counts(&rt).0;
-    rt.state.drag_moved.insert("test-drag".into());
+    crate::app_tests::hold_a_pointer_down(&mut rt.state);
     rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Progress::GestureStep));
     close_panel(&mut rt);
     assert!(!rt.state.doc.history().in_gesture(), "closing the tool ends its drag");

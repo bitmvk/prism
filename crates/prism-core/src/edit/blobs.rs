@@ -6,10 +6,16 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
 pub struct BlobContent(BlobRef);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct Stored {
     blob: Arc<Blob>,
     content: BlobContent,
+}
+
+impl PartialEq for Stored {
+    fn eq(&self, other: &Self) -> bool {
+        self.content == other.content
+    }
 }
 
 impl Stored {
@@ -103,5 +109,16 @@ mod tests {
         let mut put = Blobs::default();
         let r = put.put(one_value(0.25));
         assert_eq!(put.content_of(&r), a.content_of(&name), "a blob put by content has the same key as one loaded by name");
+    }
+
+    #[test]
+    fn stores_compare_by_the_content_key_without_reading_pixels() {
+        let name = BlobRef("named-by-hand".into());
+        let mut same_key_other_pixels = Blobs::from_saved(BTreeMap::from([(name.clone(), one_value(0.25))]));
+        let original = same_key_other_pixels.clone();
+        let stored = same_key_other_pixels.0.get_mut(&name).expect("the blob just saved");
+        stored.blob = Arc::new(one_value(0.75));
+        assert_eq!(same_key_other_pixels, original, "two stores holding one content key are equal whatever the pixels behind it");
+        assert_ne!(Blobs::from_saved(BTreeMap::from([(name, one_value(0.75))])), original);
     }
 }

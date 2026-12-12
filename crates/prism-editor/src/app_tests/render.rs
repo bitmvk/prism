@@ -146,7 +146,7 @@ fn a_geometry_drag_reuses_the_proxy() {
 
     let path = param_path!("crop.straighten").clone();
     rt.update(|s, _| {
-        s.drag_moved.insert("straighten".into());
+        hold_a_pointer_down(s);
     });
     for angle in [3.0f32, 7.0, 12.0] {
         rt.update(|s, _| set_param(s, id, &path, angle, Progress::GestureStep));
@@ -160,7 +160,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     }
 
     rt.update(|s, _| {
-        s.drag_moved.remove("straighten");
+        let_the_pointer_go(s);
         set_param(s, id, &path, 12.0, Progress::Completed);
     });
     settle(&mut rt, "final straighten", idle);
@@ -3438,7 +3438,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
 
     let before = generation(&rt.state);
     rt.update(|s, _| {
-        s.drag_moved.insert("rotate".into());
+        hold_a_pointer_down(s);
         set_param(s, id, &rotate, 1.0, Progress::GestureStep);
     });
     let started = generation(&rt.state);
@@ -3465,7 +3465,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     assert!(preview_warp(&rt.state).is_some(), "the base is warped to the drag");
 
     rt.update(|s, _| {
-        s.drag_moved.remove("rotate");
+        let_the_pointer_go(s);
         set_param(s, id, &rotate, 8.0, Progress::Completed);
     });
     assert!(rt.state.geometry_drag.is_none());
@@ -3475,12 +3475,12 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     assert!(preview_warp(&rt.state).is_none());
 
     rt.update(|s, _| {
-        s.drag_moved.insert("rotate".into());
+        hold_a_pointer_down(s);
         set_param(s, id, &rotate, 9.0, Progress::GestureStep);
     });
     assert!(rt.state.geometry_drag.is_some());
     rt.update(|s, _| {
-        s.drag_moved.remove("rotate");
+        let_the_pointer_go(s);
     });
     settle(&mut rt, "a drag ended without a Final", |s| {
         s.geometry_drag.is_none() && idle(s)

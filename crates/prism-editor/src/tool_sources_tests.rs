@@ -227,16 +227,23 @@ fn an_index_this_app_cant_read_is_listed_greyed() {
     assert!(detail.contains(crate::tool_sources_ui::NEEDS_NEWER), "{detail}");
 }
 
+fn reopen_edited(rt: &mut Rt, change: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) + 'static) {
+    rt.update(move |s, _| {
+        let mut rec = s.doc.rec().expect("an open photo").clone();
+        crate::app_tests::edit_behind_the_apps_back(&mut rec, change);
+        s.doc.open(rec);
+        s.render(Quality::Final);
+    });
+}
+
 fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
     let tool = tool.to_string();
-    rt.update(move |s, _| {
-        let rec = s.doc.record_behind_the_apps_back();
+    reopen_edited(rt, move |rec| {
         let id = rec.alloc_id();
         let mut params = prism_core::Params::default();
         params.set("amount", 60.0f32);
         let inst = Instance::for_test(id, ToolId::new(&tool)).with_params(params);
-        crate::app_tests::edit_behind_the_apps_back(rec, |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
-        s.render(Quality::Final);
+        rec.push(prism_core::Place::Stack, StackEntry::Tool(inst));
     });
     rt.state.doc.rec().unwrap().stack().last().unwrap().id()
 }
@@ -287,13 +294,10 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
 fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     let mut rt = opened();
     let id = add_instance(&mut rt, "builtin.grain");
-    rt.update(move |s, _| {
-        crate::app_tests::edit_behind_the_apps_back(s.doc.record_behind_the_apps_back(), |rec| {
-            let inst = rec.find_mut(id).unwrap();
-            inst.tool_version = 9;
-            inst.params.set("future", 1.0f32);
-        });
-        s.render(Quality::Final);
+    reopen_edited(&mut rt, move |rec| {
+        let inst = rec.find_mut(id).unwrap();
+        inst.tool_version = 9;
+        inst.params.set("future", 1.0f32);
     });
     settle(&mut rt, "rendered", crate::app_tests::idle);
     toggle_stack(&mut rt);

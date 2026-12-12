@@ -204,7 +204,7 @@ fn slider_drags_bake_after_a_pause_or_on_release() {
     let id = add(&mut rt, AUTO);
     bakes_land(&mut rt);
 
-    rt.state.drag_moved.insert("test-drag".into());
+    crate::app_tests::hold_a_pointer_down(&mut rt.state);
     for a in [0.1, 0.2, 0.3] {
         set_amount(&mut rt, id, a, Progress::GestureStep);
         frames(&mut rt, AUTO_BAKE_HOLD_STILL_SECS / 4.0);
@@ -212,7 +212,7 @@ fn slider_drags_bake_after_a_pause_or_on_release() {
     }
     fx.hold.store(true, Ordering::SeqCst);
     frames(&mut rt, AUTO_BAKE_HOLD_STILL_SECS * 1.5);
-    assert!(rt.state.drag_moved.contains("test-drag"), "still held");
+    assert!(crate::app_tests::a_pointer_is_held(&rt.state), "still held");
     assert!(rt.state.bakes.running.contains_key(&id), "held still: it bakes");
     fx.hold.store(false, Ordering::SeqCst);
     bakes_land(&mut rt);
@@ -222,7 +222,7 @@ fn slider_drags_bake_after_a_pause_or_on_release() {
     set_amount(&mut rt, id, 0.4, Progress::GestureStep);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.bakes.running.is_empty());
-    rt.state.drag_moved.clear();
+    crate::app_tests::let_the_pointer_go(&mut rt.state);
     set_amount(&mut rt, id, 0.4, Progress::Completed);
     fx.hold.store(true, Ordering::SeqCst);
     rt.frame(1.0 / 60.0);
@@ -588,14 +588,14 @@ fn a_bake_landing_mid_drag_survives_undoing_the_drag() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.bakes.running.contains_key(&baking), "the new amount bakes");
 
-    rt.state.drag_moved.insert("test-drag".into());
+    crate::app_tests::hold_a_pointer_down(&mut rt.state);
     set_gain(&mut rt, dragged, 0.2, Progress::GestureStep);
     fx.hold.store(false, Ordering::SeqCst);
     settle(&mut rt, "the bake lands mid-drag", |s| !s.bakes.running.contains_key(&baking));
     assert_eq!(baked(&rt, baking), Some(0.5));
     assert!(rt.state.doc.gesture_running(), "a bake landing does not end the drag");
     set_gain(&mut rt, dragged, 0.3, Progress::GestureStep);
-    rt.state.drag_moved.clear();
+    crate::app_tests::let_the_pointer_go(&mut rt.state);
     set_gain(&mut rt, dragged, 0.3, Progress::Completed);
 
     undo(&mut rt);

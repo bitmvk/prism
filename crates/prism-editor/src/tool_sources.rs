@@ -1,4 +1,3 @@
-use crate::document::{Change};
 use crate::jobs::Jobs;
 use crate::{Quality, State, ToastKind};
 use prism_core::{DeviceLimits, Engine, Registry};
@@ -564,6 +563,11 @@ pub(crate) fn reload(s: &mut State) {
     });
 }
 
+#[cfg(test)]
+pub(crate) fn reload_to(s: &mut State, reloaded: Arc<Engine>) {
+    s.sources.reload.request((), move |_| Ok(reloaded));
+}
+
 pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
     s.sources
         .learn(eng.registry().tools().map(|d| (d.id.0.as_str(), d.name.as_str())));
@@ -616,7 +620,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         match r {
             Ok(eng) => {
                 s.rows_cache.set(None);
-                s.doc.apply(&eng, Change::OUTSIDE_UNDO, |_| {});
+                s.doc.follow_a_tool_reload(&eng);
                 s.set_engine(eng);
                 if s.doc.rec().is_some() {
                     s.render(Quality::Final);

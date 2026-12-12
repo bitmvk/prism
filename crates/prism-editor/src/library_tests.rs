@@ -694,7 +694,7 @@ fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_wa
 
     let path = param_path!("tone.exposure").clone();
     let rest_save_on_its_way = rt.state.lib.library.hold_the_writer_until_dropped();
-    rt.state.drag_moved.insert("a slider held down".into());
+    crate::app_tests::hold_a_pointer_down(&mut rt.state);
     rt.update(|s, _| set_param(s, tool, &path, 0.7, Progress::GestureStep));
     rt.frame(1.0 / 60.0);
     rt.frame(1.0);
@@ -702,7 +702,7 @@ fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_wa
     rt.update(|s, _| {
         set_param(s, tool, &path, 0.2, Progress::GestureStep);
         set_param(s, tool, &path, 0.2, Progress::Completed);
-        s.drag_moved.clear();
+        crate::app_tests::let_the_pointer_go(s);
     });
     rt.update(|s, _| crate::library_ui::show_library(s));
     drop(rest_save_on_its_way);
