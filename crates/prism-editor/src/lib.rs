@@ -283,6 +283,7 @@ mod library_batch;
 mod library_ui;
 mod masks;
 mod media;
+mod needs;
 mod export;
 mod export_ui;
 mod pending_guides;

@@ -1974,7 +1974,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= eyedropper::poll(s, tx);
     changed |= masks::poll(s, tx);
-    changed | s.hide_render_indicator_once_idle()
+    changed |= s.hide_render_indicator_once_idle();
+    crate::needs::Needs::rebuild_if(changed).answer(tx)
 }
 
 pub(crate) fn heal_fit_base(s: &mut State) -> bool {
