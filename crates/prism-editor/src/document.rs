@@ -170,6 +170,7 @@ impl Document {
         if changed {
             self.version = next_version();
         }
+        self.drop_a_pending_tool_without_a_place();
         Some(out)
     }
 
@@ -214,6 +215,14 @@ impl Document {
         self.gesture_running = false;
         self.content_at_gesture_start = None;
         self.version = next_version();
+        self.drop_a_pending_tool_without_a_place();
+    }
+
+    fn drop_a_pending_tool_without_a_place(&mut self) {
+        let Some(rec) = self.rec.as_deref() else { return };
+        if self.pending.as_ref().is_some_and(|p| !rec.has_place(p.place)) {
+            self.drop_pending();
+        }
     }
 
     pub(crate) fn pending(&self) -> Option<&Instance> {

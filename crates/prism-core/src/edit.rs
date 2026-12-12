@@ -333,6 +333,13 @@ impl EditRecord {
         }
     }
 
+    pub fn has_place(&self, place: Place) -> bool {
+        match place {
+            Place::Stack => true,
+            Place::Mask(id) => self.find_mask_stack(id).is_some(),
+        }
+    }
+
     pub fn with_stack(&self, stack: Vec<StackEntry>) -> Self {
         Self {
             source: self.source.clone(),

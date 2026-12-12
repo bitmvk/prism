@@ -586,3 +586,44 @@ fn a_hidden_mask_shows_its_eye_closed() {
     assert!(!rec.find_mask_stack(id).unwrap().enabled);
     assert!(eye_says(&rt, "Show this mask"), "the eye offers to show the hidden mask");
 }
+
+fn secondary_click(rt: &mut Rt, key: &str) {
+    rt.frame(0.0);
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element `{key}`"));
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+fn open_a_pending_tool_in_a_new_mask(rt: &mut Rt) -> crate::InstanceId {
+    step(rt, "desk-tab-masks");
+    step(rt, "desk-mask-new");
+    let mask = masks_of(rt)[0];
+    open_tone(rt);
+    let pending = rt.state.doc.pending().expect("the tool opens pending").id();
+    assert_eq!(rt.state.pending_place(pending), Some(crate::Place::Mask(mask)));
+    mask
+}
+
+#[test]
+fn deleting_the_open_mask_from_the_desktop_menu_drops_its_pending_tool() {
+    let mut rt = desk();
+    let mask = open_a_pending_tool_in_a_new_mask(&mut rt);
+    secondary_click(&mut rt, &format!("desk-mask-{}", mask.number()));
+    choose(&mut rt, "delete");
+    assert!(masks_of(&rt).is_empty());
+    assert!(rt.state.doc.pending().is_none());
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn the_pending_tools_record_follows_undo() {
+    let mut rt = desk();
+    open_a_pending_tool_in_a_new_mask(&mut rt);
+    press(&mut rt, Key::Command('z'), ctrl(false));
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    assert!(masks_of(&rt).is_empty(), "undo takes back the mask");
+    assert!(rt.state.doc.pending().is_none(), "its pending tool goes with it");
+    let eng = rt.state.engine.clone().unwrap();
+    assert_eq!(rt.state.doc.rec_with_pending(eng.registry()), rt.state.doc.rec());
+}
