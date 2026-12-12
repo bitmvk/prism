@@ -274,30 +274,3 @@ pub(crate) fn current_bool(s: &State, id: InstanceId, path: &ParamPath) -> bool 
         .and_then(|i| i.params.at_as::<bool>(path))
         .unwrap_or(false)
 }
-
-pub(crate) fn follow_a_changed_context(eng: &Engine, rec: &mut RecordEdit<'_>) {
-    let mut ids = Vec::new();
-    walk_entries(rec.stack(), |n, _| {
-        if let Node::Instance(i, Role::Tool) = n
-            && i.enabled
-            && eng.registry().tool(&i.tool).is_some_and(|def| def.callbacks.defines(Hook::OnCtxChange))
-        {
-            ids.push(i.id());
-        }
-        ControlFlow::<()>::Continue(())
-    });
-    for id in ids {
-        let Ok(ctx) = eng.tool_ctx(rec, id) else {
-            continue;
-        };
-        let Some(i) = rec.find_mut(id) else {
-            continue;
-        };
-        let Some(def) = eng.registry().tool(&i.tool) else {
-            continue;
-        };
-        if let HookOutcome::Value(followed) = def.on_ctx_change(Caller::Gesture, &i.params, &ctx) {
-            i.params = followed;
-        }
-    }
-}

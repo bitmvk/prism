@@ -216,6 +216,7 @@ fn a_superseded_open_result_is_ignored() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     rt.update(|s, _| s.open_result(Err(OpenErr::after_previous_released("stale", stale_gen))));
@@ -249,6 +250,7 @@ fn a_superseded_open_result_is_ignored() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "fresh open lands", idle);

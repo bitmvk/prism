@@ -571,6 +571,7 @@ pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
 
 pub(crate) fn poll(s: &mut State) -> bool {
     let mut changed = false;
+    s.report_contexts_not_followed(Vec::new());
     let hook_failures = s.hook_failures.borrow_mut().take_unshown();
     if !hook_failures.is_empty() {
         s.show_toast(hook_failures.join("\n"), ToastKind::Error);

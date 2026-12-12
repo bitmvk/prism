@@ -26,7 +26,12 @@ impl State {
         let Some(eng) = self.engine.clone() else {
             return;
         };
+        let seen = self.doc.rec().map(|rec| crate::follow_context::ContextsSeen::of(&eng, rec));
         self.app_data.apply_lens_profiles(&eng);
+        if let Some(seen) = seen {
+            self.doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
+            self.report_contexts_not_followed(Vec::new());
+        }
         self.vignette_source.replace(None);
         self.lens_warp_available.replace(None);
         self.original_gen.fetch_add(1, Ordering::SeqCst);
@@ -337,10 +342,6 @@ fn switch_lens_correction(
                 choose_lens_switch(eng, rec, id, k, k == key)?;
             }
         }
-    }
-    let refits = key == "distortion" && available[0];
-    if refits {
-        follow_a_changed_context(eng, rec);
     }
     Ok(())
 }

@@ -1,3 +1,4 @@
+use crate::follow_context::{ContextNotFollowed, ContextsSeen, follow_a_changed_context};
 use crate::history::{Dir, History};
 use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
 use prism_core::{Engine, Instance, Registry};
@@ -69,6 +70,7 @@ pub(crate) struct Document {
     version: u64,
     gesture_running: bool,
     with_pending: OnceCell<EditRecord>,
+    contexts_not_followed: Vec<ContextNotFollowed>,
 }
 
 impl Document {
@@ -127,12 +129,27 @@ impl Document {
         change: Change,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Option<T> {
+        let seen = ContextsSeen::of(eng, self.rec.as_deref()?);
+        self.apply_since(eng, change, &seen, f)
+    }
+
+    pub(crate) fn apply_since<T>(
+        &mut self,
+        eng: &Engine,
+        change: Change,
+        seen: &ContextsSeen,
+        f: impl FnOnce(&mut RecordEdit<'_>) -> T,
+    ) -> Option<T> {
         let rec = self.rec.as_mut()?;
         if change.undo == Undo::Recorded {
             self.history.before_edit(rec);
         }
         let before = (change.progress == Progress::Completed).then(|| rec.clone());
-        let out = Arc::make_mut(rec).edit(eng.registry(), f);
+        let (out, not_followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
+            let out = f(rec);
+            (out, follow_a_changed_context(eng, rec, seen))
+        });
+        self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
         self.gesture_running = change.progress != Progress::Completed;
         if change.progress == Progress::Completed && change.undo == Undo::Recorded {
@@ -147,6 +164,10 @@ impl Document {
             self.version = next_version();
         }
         Some(out)
+    }
+
+    pub(crate) fn take_contexts_not_followed(&mut self) -> Vec<ContextNotFollowed> {
+        std::mem::take(&mut self.contexts_not_followed)
     }
 
     pub(crate) fn end_gesture(&mut self, eng: Option<&Engine>) {

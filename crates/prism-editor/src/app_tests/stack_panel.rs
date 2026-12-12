@@ -319,6 +319,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));

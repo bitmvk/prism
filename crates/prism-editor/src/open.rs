@@ -27,6 +27,7 @@ pub(crate) struct Opened {
     pub(crate) use_binned_stage: bool,
     pub(crate) key: SourceId,
     pub(crate) source_exif: Option<Arc<[u8]>>,
+    pub(crate) contexts_not_followed: Vec<crate::follow_context::ContextNotFollowed>,
 }
 
 const CONTENT_KEY_XXH64_SEED: u64 = 0;
@@ -195,6 +196,7 @@ impl State {
                 self.open_key = Some(o.key);
                 self.reset_view_state();
                 self.doc.open(o.rec);
+                self.report_contexts_not_followed(o.contexts_not_followed);
                 if embedded_preview_on_screen {
                     self.has_preview = true;
                     self.frame_px = emb_frame_px;
@@ -374,7 +376,7 @@ pub(crate) fn open_photo_with(
         waker,
     );
     bail_if_superseded(gens, open_gen)?;
-    let (size, source, rec) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform)
+    let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform)
         .map_err(|e| OpenErr::after_previous_released(e, open_gen))?;
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
@@ -387,6 +389,7 @@ pub(crate) fn open_photo_with(
         use_binned_stage,
         key,
         source_exif,
+        contexts_not_followed,
     })
 }
 
@@ -397,7 +400,7 @@ pub(crate) fn open_bytes(
     key: &SourceId,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
-) -> Result<(prism_core::Size, prism_core::Source, EditRecord), String> {
+) -> Result<(prism_core::Size, prism_core::Source, EditRecord, Vec<crate::follow_context::ContextNotFollowed>), String> {
     let src = MemorySource {
         id: key.clone(),
         bytes,
@@ -449,13 +452,14 @@ pub(crate) fn open_bytes(
             (size, handle, source, None, rec)
         }
     };
-    if rec.source.id != source.id {
-        refit_record_to_other_bytes(eng, &mut rec, source, cfa.as_ref(), raw_tools);
-    }
+    let contexts_not_followed = match rec.source.id != source.id {
+        true => refit_record_to_other_bytes(eng, &mut rec, source, cfa.as_ref(), raw_tools),
+        false => Vec::new(),
+    };
     if !saved {
         rec.edit(eng.registry(), |rec| add_default_raw_tools(eng, rec, raw_tools));
     }
-    Ok((size, handle, rec))
+    Ok((size, handle, rec, contexts_not_followed))
 }
 
 fn refit_record_to_other_bytes(
@@ -464,19 +468,22 @@ fn refit_record_to_other_bytes(
     source: SourceRef,
     cfa: Option<&prism_core::io::Cfa>,
     raw_tools: &[&str],
-) {
+) -> Vec<crate::follow_context::ContextNotFollowed> {
     rec.source = source;
-    rec.edit(eng.registry(), |rec| match cfa {
-        Some(cfa) if rec.raw().is_none() => {
-            if let Some(def) = eng.demosaic_tools(cfa).first().copied() {
-                let demosaic = rec.instance(def);
-                rec.set_raw(Some(RawBlock { demosaic, tools: vec![] }));
-                add_default_raw_tools(eng, rec, raw_tools);
+    rec.edit(eng.registry(), |rec| {
+        match cfa {
+            Some(cfa) if rec.raw().is_none() => {
+                if let Some(def) = eng.demosaic_tools(cfa).first().copied() {
+                    let demosaic = rec.instance(def);
+                    rec.set_raw(Some(RawBlock { demosaic, tools: vec![] }));
+                    add_default_raw_tools(eng, rec, raw_tools);
+                }
             }
+            Some(_) => {}
+            None => rec.set_raw(None),
         }
-        Some(_) => {}
-        None => rec.set_raw(None),
-    });
+        crate::follow_context::follow_a_changed_context(eng, rec, &crate::follow_context::ContextsSeen::Unknown)
+    })
 }
 
 pub(crate) fn platform_source(

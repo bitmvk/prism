@@ -131,7 +131,7 @@ fn open(ctx: &Ctx, handle: FileHandle, store: &dyn EditStore) -> Result<Open, St
     let key = content_key(&bytes);
     let platform = ctx.platform.as_deref();
     let source_exif = crate::exif::extract(&bytes);
-    let (_, source, rec) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform)?;
+    let (_, source, rec, _contexts_not_followed_show_in_the_editor_not_in_a_batch) = open_bytes(&ctx.eng, bytes, store, &key, &ctx.raw_tools, platform)?;
     Ok(Open {
         _kept_open: source,
         key,

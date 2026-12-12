@@ -621,6 +621,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }));
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
@@ -832,6 +833,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));

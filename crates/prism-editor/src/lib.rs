@@ -275,6 +275,7 @@ mod exif;
 mod jpeg;
 mod eyedropper;
 mod document;
+mod follow_context;
 mod history;
 mod hook_failures;
 mod jobs;

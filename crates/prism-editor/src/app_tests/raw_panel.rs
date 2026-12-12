@@ -35,6 +35,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -126,6 +127,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -199,6 +201,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -347,6 +350,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -372,11 +376,12 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
         tap(rt, key);
         settle(rt, key, idle);
     };
-    assert_eq!(scale(&rt, auto), 100.0);
+    assert_eq!(scale(&rt, auto), 100.0, "the photo opens as saved, unfitted to the distortion already on");
     press(&mut rt, "raw-chromatic-aberration");
-    assert_eq!(scale(&rt, auto), 100.0, "CA toggles never refit");
+    let fitted_on_opening = scale(&rt, auto);
+    assert!(fitted_on_opening > 100.5, "a CA toggle changes the lens warp, so an automatic Scale refits to the distortion in force: {fitted_on_opening}");
     press(&mut rt, "raw-distortion");
-    assert_eq!(scale(&rt, auto), 100.0);
+    assert!((scale(&rt, auto) - 100.0).abs() < 0.01, "without distortion nothing needs a zoom: {}", scale(&rt, auto));
     assert_eq!(scale(&rt, manual), 150.0);
     press(&mut rt, "raw-distortion");
     let fitted = scale(&rt, auto);
@@ -530,6 +535,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
+        contexts_not_followed: Vec::new(),
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
@@ -686,6 +692,13 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         .unwrap()
         .clone();
     rec.edit(eng.registry(), |rec| {
+        let raw = rec.raw_mut().unwrap();
+        if let Some(t) = raw.tools.iter_mut().find(|t| t.tool == lens.id) {
+            t.params.set("distortion", false);
+        }
+    });
+    let seen = crate::follow_context::ContextsSeen::of(&eng, &rec);
+    rec.edit(eng.registry(), |rec| {
         let has_lens = rec.raw().unwrap().tools.iter().any(|t| t.tool == lens.id);
         match has_lens {
             true => {
@@ -701,7 +714,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
                 rec.raw_mut().unwrap().tools.push(inst);
             }
         }
-        follow_a_changed_context(&eng, rec);
+        assert!(crate::follow_context::follow_a_changed_context(&eng, rec, &seen).is_empty(), "every context is followed");
     });
     let scale = |id| {
         rec.find(id)

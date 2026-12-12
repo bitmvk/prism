@@ -632,6 +632,7 @@ impl State {
         let eng = self.engine.clone()?;
         self.matrix_last_tap = None;
         let out = self.doc.apply(&eng, change, f)?;
+        self.report_contexts_not_followed(Vec::new());
         self.after_document_change();
         Some(out)
     }

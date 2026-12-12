@@ -3689,3 +3689,59 @@ fn a_crop_view_with_a_lost_base_render_heals() {
         Some((rt.state.doc.version(), Some(CropView::Crop(id))))
     );
 }
+
+fn tilted_geometry_after_a_crop(rt: &mut Runtime<State>) -> (InstanceId, InstanceId) {
+    let eng = rt.state.engine.clone().unwrap();
+    let geometry = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let ids = rt.state.apply(Change::COMPLETED, |rec| {
+        let (upstream, tilted) = (rec.instance(&geometry), rec.instance(&geometry));
+        let ids = (upstream.id(), tilted.id());
+        rec.push(Place::Stack, StackEntry::Tool(upstream));
+        rec.push(Place::Stack, StackEntry::Tool(tilted));
+        ids
+    });
+    let ids = ids.expect("an open photo");
+    rt.update(|s, _| {
+        set_param_value(s, ids.0, &param_path!("crop").clone().field("aspect"), ParamValue::Enum("free".into()), Progress::Completed);
+        set_param_value(s, ids.1, &param_path!("geometry").clone().field("rotate"), ParamValue::Float(10.0), Progress::Completed);
+    });
+    ids
+}
+
+fn crop_upstream_to_a_tall_strip(rt: &mut Runtime<State>, upstream: InstanceId) {
+    let tall = Rect::new(Pt::new(0.4, 0.0), Pt::new(0.6, 0.75));
+    rt.update(|s, _| set_param_value(s, upstream, &param_path!("crop").clone().field("rect"), ParamValue::Rect(tall), Progress::Completed));
+}
+
+fn scale_of(rt: &Runtime<State>, id: InstanceId) -> f32 {
+    rt.state.find_instance(id).unwrap().params.at_as::<f32>(param_path!("geometry.scale")).unwrap()
+}
+
+#[test]
+fn a_constrained_geometry_refits_when_an_earlier_tool_changes_its_frame() {
+    let mut rt = opened();
+    let (upstream, tilted) = tilted_geometry_after_a_crop(&mut rt);
+    let fitted_to_the_whole_frame = scale_of(&rt, tilted);
+    crop_upstream_to_a_tall_strip(&mut rt, upstream);
+    let eng = rt.state.engine.clone().unwrap();
+    let rec = rt.state.doc.rec().unwrap();
+    let ctx = eng.tool_ctx(rec, tilted).unwrap();
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let refit = def.on_ctx_change(Caller::Plan, &rec.find(tilted).unwrap().params, &ctx).defined().unwrap().unwrap();
+    let fitted_to_the_strip = refit.at_as::<f32>(param_path!("geometry.scale")).unwrap();
+    assert_ne!(fitted_to_the_strip, fitted_to_the_whole_frame, "the strip needs another zoom");
+    assert_eq!(scale_of(&rt, tilted), fitted_to_the_strip, "the edit that changed the frame refit the tool after it");
+}
+
+#[test]
+fn a_geometry_whose_context_hook_fails_keeps_its_params_and_the_failure_is_reported() {
+    let mut geometry = builtin_variant("builtin.geometry");
+    geometry.callbacks.set_on_ctx_change(Arc::new(|_, _, _| Err("cannot follow this frame".to_string().into())));
+    let mut rt = opened_with((390.0, 844.0), vec![geometry]);
+    let (upstream, tilted) = tilted_geometry_after_a_crop(&mut rt);
+    let before = rt.state.find_instance(tilted).unwrap().params.clone();
+    crop_upstream_to_a_tall_strip(&mut rt, upstream);
+    assert_eq!(rt.state.find_instance(tilted).unwrap().params, before);
+    let reason = rt.state.hook_failures.borrow().latest_reason(&ToolId::new("builtin.geometry"), prism_core::tool::Hook::OnCtxChange, prism_core::tool::HookFault::Errored).map(str::to_string);
+    assert!(reason.is_some_and(|r| r.contains("cannot follow this frame")), "the failure is reported");
+}
