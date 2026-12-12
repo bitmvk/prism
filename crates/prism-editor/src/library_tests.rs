@@ -2905,6 +2905,41 @@ fn a_first_import_on_the_phone_says_its_photos_are_being_read() {
     assert!(!has(&rt, "library-reading"));
 }
 
+#[test]
+fn select_all_while_an_import_is_held_selects_none_of_it() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:b"]);
+    settle(&mut rt, "imported", idle);
+    media.hold(&["fake:c"]);
+    import(&mut rt, &["fake:c", "fake:d"]);
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "library-select");
+    tap(&mut rt, "library-select-all");
+    let placed = [photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:b")];
+    assert_eq!(rt.state.lib.selection.len(), 2, "only what the grid shows");
+    assert!(placed.iter().all(|&id| rt.state.lib.selection.contains(id)));
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+}
+
+#[test]
+fn files_opened_on_the_desk_are_selected_and_focused_when_they_appear() {
+    let media = phone();
+    let mut rt = desk_on(media.clone());
+    media.hold(&["fake:a"]);
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.lib.selection.is_empty(), "nothing invisible is selected");
+    assert_eq!(rt.state.lib.desk.focus, None, "nor focused");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+    let opened = [photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c")];
+    assert_eq!(rt.state.lib.selection.ids(), opened);
+    assert_eq!(rt.state.lib.desk.focus, Some(opened[0]));
+}
+
 fn desk_shown_ids(s: &State) -> Vec<PhotoId> {
     crate::library_ui::desk::shown(s).placed.clone()
 }

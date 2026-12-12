@@ -114,18 +114,16 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
             Some((p.to_string_lossy().into_owned(), name))
         })
         .collect();
-    s.lib.add_photos(&found, OncePlaced::Nothing);
-    let ids: Vec<PhotoId> = found
-        .iter()
-        .filter_map(|(uri, _)| s.lib.library.id_of(uri))
-        .collect();
-    if let [id] = ids[..] {
-        open_photo(s, id);
+    if let [(uri, _)] = &found[..] {
+        s.lib.add_photos(&found, OncePlaced::Nothing);
+        if let Some(id) = s.lib.library.id_of(uri) {
+            open_photo(s, id);
+        }
         return;
     }
+    let uris = found.iter().map(|(uri, _)| uri.clone()).collect();
+    s.lib.add_photos(&found, OncePlaced::SelectAndFocus { uris });
     s.lib.desk.collection = Collection::Opened;
-    s.lib.selection.set_all(ids.iter().copied());
-    s.lib.desk.focus = ids.first().copied();
 }
 
 pub(crate) fn scene(s: &mut State, folder: &str) {

@@ -97,8 +97,7 @@ pub(super) fn copy_edits(s: &mut State) {
 pub(super) fn batch_targets(s: &State) -> Vec<PhotoId> {
     s.lib
         .library
-        .photos_placed_or_held()
-        .iter()
+        .placed()
         .map(|p| p.id)
         .filter(|&id| s.lib.selection.contains(id) && !s.lib.missing.contains(&id))
         .collect()

@@ -146,6 +146,7 @@ pub(crate) enum OncePlaced {
     Nothing,
     SayImportedIfNoneSkipped { asked: usize },
     SayAddedFrom { folder: String },
+    SelectAndFocus { uris: Vec<String> },
 }
 
 #[derive(Debug, PartialEq, Eq)]

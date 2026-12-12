@@ -1015,6 +1015,11 @@ fn carry_out_once_placed(s: &mut State, placed: PlacedImport) {
                 s.toast_what_happened(format!("Added {n} photo{} from {}", plural(n), desk::folder_name(&folder)), ToastKind::Info);
             }
         }
+        OncePlaced::SelectAndFocus { uris } => {
+            let ids: Vec<PhotoId> = uris.iter().filter_map(|uri| s.lib.library.id_of(uri)).collect();
+            s.lib.selection.set_all(ids.iter().copied());
+            s.lib.desk.focus = ids.first().copied();
+        }
     }
 }
 
