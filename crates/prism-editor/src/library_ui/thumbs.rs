@@ -294,8 +294,10 @@ impl Thumbs {
         entries.get(key).map(|e| &e.pixels).filter(|p| p.size() != (0, 0)).cloned()
     }
 
-    pub(crate) fn show_now(&self, key: &ThumbKey, t: Thumb) {
-        Self::entry_mut(&mut self.entries.borrow_mut(), &self.next_generation, key).pixels.set(t.width, t.height, t.rgba);
+    pub(crate) fn show_now(&mut self, key: &ThumbKey, t: Thumb) {
+        let shown = library::thumb_bucket(t.width.max(t.height) as f32);
+        self.set_pixels(Slot::Grid, key, t, shown);
+        self.evict();
     }
 
     pub(crate) fn bucket(&self, key: &ThumbKey) -> u32 {
@@ -564,6 +566,10 @@ impl Thumbs {
 
     fn show(&mut self, slot: Slot, key: &ThumbKey, t: Thumb, loaded: u32, landed: &mut Vec<(ThumbKey, u32, u32)>) {
         landed.push((key.clone(), t.width, t.height));
+        self.set_pixels(slot, key, t, loaded);
+    }
+
+    fn set_pixels(&mut self, slot: Slot, key: &ThumbKey, t: Thumb, loaded: u32) {
         let bytes = t.rgba.len();
         let entry = self.entry_in(slot, key);
         if slot == Slot::Preview {
@@ -640,11 +646,18 @@ impl Thumbs {
     }
 
     fn evict_until(&mut self, within_budget: impl Fn(&Self) -> bool) {
+        let on_screen = lock(&self.on_screen).clone();
+        let mut kept_on_screen = Vec::new();
         while !within_budget(self)
-            && let Some((_, key)) = self.recency.pop_first()
+            && let Some((used, key)) = self.recency.pop_first()
         {
+            if on_screen.contains(&key) {
+                kept_on_screen.push((used, key));
+                continue;
+            }
             self.forget_the_pixels_of(&key);
         }
+        self.recency.extend(kept_on_screen);
     }
 
     fn forget_the_pixels_of(&mut self, key: &ThumbKey) {
@@ -823,7 +836,10 @@ mod tests {
             wrote.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(thumb(7))
         }));
+        t.a_view_build_begins();
+        t.queue_wanted(|_, _, _| None);
         t.evict_until(|t| t.recency.is_empty());
+        assert!(t.recency.is_empty(), "the entry was evicted");
         assert!(t.jobs.with_queue(|q| q.iter().any(|(k, _)| k.key == PHOTO)), "eviction keeps the rewrite queued");
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
@@ -1101,6 +1117,36 @@ mod tests {
         let _ = t.record_demand(&PHOTO, 1500.0);
         t.queue_wanted(job);
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "back in the library the tile asks for its sharper copy");
+    }
+
+    #[test]
+    fn pixels_shown_at_once_are_counted_and_take_a_recency_slot() {
+        let mut t = Thumbs::new(&AppWake::default());
+        t.show_now(&PHOTO, thumb(5));
+        assert_eq!((t.bytes, t.recency.len()), (4, 1));
+        t.show_now(&PHOTO, Thumb { width: 2, height: 1, rgba: vec![0; 8] });
+        assert_eq!((t.bytes, t.recency.len()), (8, 1), "showing again replaces what it counted");
+        t.remove(&PHOTO);
+        assert_eq!((t.bytes, t.recency.len()), (0, 0));
+    }
+
+    #[test]
+    fn what_is_on_screen_is_not_evicted_even_over_the_budget() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let off = ThumbKey::Library(PhotoId::numbered(2));
+        t.a_view_build_begins();
+        for key in [&off, &PHOTO] {
+            let _ = t.record_demand(key, 0.0);
+        }
+        t.queue_wanted(|_, _, _| Some(Box::new(|| Ok(Loaded::Done(thumb(9))))));
+        land_until(&mut t, "both", |t, _| t.loaded_bucket(&PHOTO).is_some() && t.loaded_bucket(&off).is_some());
+        t.a_view_build_begins();
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(|_, _, _| None);
+        t.evict_until(|t| t.bytes == 0);
+        assert!(t.loaded_bucket(&off).is_none(), "what left the screen is evicted");
+        assert!(t.loaded_bucket(&PHOTO).is_some(), "the visible tile stays though the budget is exceeded");
+        assert_eq!((t.bytes, t.recency.len()), (4, 1));
     }
 
     #[test]
