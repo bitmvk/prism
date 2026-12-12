@@ -246,7 +246,7 @@ fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (
     def.callbacks.set_frame_probe(FrameProbe { needed: None, compute });
     let mut reg = common::registry();
     reg.add_tool(def.clone()).unwrap();
-    let eng = Engine::new(common::gpu(), reg);
+    let eng = Engine::new(common::gpu(), reg).engine;
     let mut rec = record(&eng, name, [0.0; 3], |_| {});
     let inst = rec.instance(&def);
     let id = inst.id();
@@ -382,7 +382,7 @@ fn metadata_corrections_skip_the_probe_develop() {
 #[test]
 fn user_lens_profiles_replace_the_estimate_after_set() {
     use prism_tools::lensfun::{Db, set_lens_profiles};
-    let mut eng = engine();
+    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = common::keyed_engine();
     let info = LensInfo {
         camera_make: "Testmaker".into(),
         camera_model: "TC-1".into(),
@@ -416,7 +416,6 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
         </lensdatabase>"#,
         K[0], K[1], K[2]
     );
-    let key = eng.key_to_its_host_data();
     set_lens_profiles(&eng, &key, vec![Db::from_xml(&xml).unwrap()]);
     assert_eq!(
         eng.frame_probe_value(&rec, inst).unwrap(),

@@ -92,19 +92,48 @@ pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
     }
 }
 
-pub struct HostDataKey(());
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EngineId(u64);
+
+impl EngineId {
+    pub(super) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+pub struct HostDataKey {
+    engine: EngineId,
+}
+
+impl HostDataKey {
+    pub(super) fn of(engine: &Engine) -> Self {
+        Self { engine: engine.id }
+    }
+}
+
+pub struct KeyedEngine {
+    pub engine: Engine,
+    pub host_data: HostDataKey,
+}
 
 impl Engine {
-    pub fn key_to_its_host_data(&mut self) -> HostDataKey {
-        HostDataKey(())
+    pub fn id(&self) -> EngineId {
+        self.id
     }
 
-    pub fn set_ml(&self, ml: Option<Arc<dyn crate::host::Ml>>, _: &HostDataKey) {
+    fn assert_its_key(&self, key: &HostDataKey) {
+        assert_eq!(key.engine, self.id, "the host-data key of engine {:?} was used on engine {:?}", key.engine, self.id);
+    }
+
+    pub fn set_ml(&self, ml: Option<Arc<dyn crate::host::Ml>>, key: &HostDataKey) {
+        self.assert_its_key(key);
         let mut data = self.host_data.lock();
         *data = data.with_ml(ml);
     }
 
-    pub fn set_lens_profiles(&self, lens_profiles: Option<Arc<dyn crate::host::LensProfiles>>, _: &HostDataKey) {
+    pub fn set_lens_profiles(&self, lens_profiles: Option<Arc<dyn crate::host::LensProfiles>>, key: &HostDataKey) {
+        self.assert_its_key(key);
         let mut data = self.host_data.lock();
         *data = data.with_lens_profiles(lens_profiles);
     }

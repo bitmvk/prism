@@ -29,7 +29,7 @@ fn nested_bool_params_toggle_on_and_off() {
         gesture: true,
     };
     let bool_kind = ParamKind::Bool { default: false };
-    s.engine.put(engine_with(vec![test_tool(
+    s.engine.put(crate::app_tests::keyed_engine_with(vec![test_tool(
         "test.bands",
         vec![
             spec(

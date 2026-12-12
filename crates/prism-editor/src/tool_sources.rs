@@ -95,7 +95,7 @@ pub(crate) struct ToolSources {
     pub(crate) field: TextEdit,
     pub(crate) adding: Option<Adding>,
     pub(crate) missing: Option<prism_core::InstanceId>,
-    reload: crate::jobs::Background<Result<Engine, String>>,
+    reload: crate::jobs::Background<Result<prism_core::engine::KeyedEngine, String>>,
 }
 
 impl ToolSources {
@@ -571,7 +571,7 @@ pub(crate) fn reload(s: &mut State) {
 }
 
 #[cfg(test)]
-pub(crate) fn reload_to(s: &mut State, reloaded: Engine) {
+pub(crate) fn reload_to(s: &mut State, reloaded: prism_core::engine::KeyedEngine) {
     s.sources.reload.request(move || Ok(reloaded));
 }
 
@@ -628,7 +628,7 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
             Ok(eng) => {
                 crate::masks::finish_gesture_where_it_is(s);
                 s.end_drags();
-                if let Some(dropped) = s.session.follow_a_tool_reload(&eng) {
+                if let Some(dropped) = s.session.follow_a_tool_reload(&eng.engine) {
                     tell_of_a_dropped_pending_tool(s, dropped);
                 }
                 s.set_engine(eng);

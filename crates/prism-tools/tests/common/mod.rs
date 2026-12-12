@@ -41,6 +41,10 @@ pub fn registry() -> Registry {
 }
 
 pub fn engine() -> Engine {
+    keyed_engine().engine
+}
+
+pub fn keyed_engine() -> prism_core::engine::KeyedEngine {
     Engine::new(gpu(), registry())
 }
 

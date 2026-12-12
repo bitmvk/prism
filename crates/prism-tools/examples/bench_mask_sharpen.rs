@@ -27,7 +27,7 @@ fn main() {
     );
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
-    let eng = Engine::new(gpu, reg);
+    let eng = Engine::new(gpu, reg).engine;
     eng.set_max_tile(2048.min(eng.max_tile()));
     if env("BENCH_DESKTOP", 0) == 1 {
         eng.set_cache_budget(prism_core::engine::DESKTOP_CACHE_TOTAL);

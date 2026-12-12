@@ -214,8 +214,7 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
     const ROUNDS: usize = 6;
     const TIGHT_BUDGET: u64 = 1 << 20;
     const ROOMY_BUDGET: u64 = 1 << 30;
-    let mut eng = engine();
-    let key = eng.key_to_its_host_data();
+    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = keyed_engine();
     eng.set_max_tile(64);
     let mut rec = big_record(&eng, "churn-kept");
     push(&eng, &mut rec, "builtin.tone", |p| {

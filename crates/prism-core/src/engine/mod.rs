@@ -13,7 +13,7 @@ mod sample_every;
 use encode::{Encoder, Encoding};
 use uploads::engine_constants;
 pub use encode::display_texture;
-pub use uploads::HostDataKey;
+pub use uploads::{EngineId, HostDataKey, KeyedEngine};
 pub(crate) use encode::{EncodeTarget, Spaces};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
 
@@ -239,6 +239,7 @@ pub struct Engine {
     zero_tex: Img,
     pub(crate) constants: EngineConstants,
     pub(crate) host_data: Leaf<crate::host::HostData>,
+    id: EngineId,
     pub(crate) in_flight: Arc<InFlight>,
     gpu_skips: Leaf<HashMap<SourceId, Arc<HashSet<InstanceId>>>>,
     #[cfg(feature = "test-util")]
@@ -285,7 +286,13 @@ pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
 }
 
 impl Engine {
-    pub fn new(gpu: GpuContext, registry: Registry) -> Self {
+    pub fn new(gpu: GpuContext, registry: Registry) -> KeyedEngine {
+        let engine = Self::without_its_key(gpu, registry);
+        let host_data = HostDataKey::of(&engine);
+        KeyedEngine { engine, host_data }
+    }
+
+    fn without_its_key(gpu: GpuContext, registry: Registry) -> Self {
         let gpu = gpu.counted_separately();
         let constants = engine_constants(&gpu);
         let max_tile = gpu.device.limits().max_texture_dimension_2d;
@@ -301,6 +308,7 @@ impl Engine {
         );
         let pipelines = crate::gpu::ServedPipelines::new(Arc::default(), &registry);
         Self {
+            id: EngineId::next(),
             gpu,
             registry,
             pipelines,
@@ -348,8 +356,8 @@ impl Engine {
         &self.gpu
     }
 
-    pub fn with_registry(&self, registry: Registry) -> Engine {
-        let mut eng = Engine::new(self.gpu.clone(), registry);
+    pub fn with_registry(&self, registry: Registry) -> KeyedEngine {
+        let mut eng = Engine::without_its_key(self.gpu.clone(), registry);
         eng.sources = self.sources.clone();
         eng.sources.caches_follow(&eng.caches);
         eng.turn = self.turn.clone();
@@ -362,7 +370,8 @@ impl Engine {
         *eng.host_data.lock() = self.host_data();
         let gpu_skips = self.gpu_skips.lock().clone();
         *eng.gpu_skips.lock() = gpu_skips;
-        eng
+        let host_data = HostDataKey::of(&eng);
+        KeyedEngine { engine: eng, host_data }
     }
 
 }
@@ -445,13 +454,22 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "was used on engine")]
+    fn a_host_data_key_of_one_engine_is_refused_by_another() {
+        let gpu = crate::testing::gpu();
+        let one = Engine::new(gpu.clone(), Registry::new(crate::registry::DeviceLimits::DESKTOP));
+        let copy = one.engine.with_registry(Registry::new(crate::registry::DeviceLimits::DESKTOP));
+        copy.engine.set_ml(None, &copy.host_data);
+        copy.engine.set_ml(None, &one.host_data);
+    }
+
+    #[test]
     fn stale_render_after_the_host_data_changes_does_not_poison_caches_or_proxy() {
         let gpu = crate::testing::gpu();
         let mut reg = Registry::new(crate::registry::DeviceLimits::DESKTOP);
         let def = probe_tool();
         reg.add_tool(def.clone()).unwrap();
-        let mut eng = Engine::new(gpu, reg);
-        let key = eng.key_to_its_host_data();
+        let KeyedEngine { engine: eng, host_data: key } = Engine::new(gpu, reg);
 
         let size = Size::new(64, 64);
         let src_img = SourceImage::new(

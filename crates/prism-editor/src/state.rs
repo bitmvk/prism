@@ -44,7 +44,7 @@ pub struct State {
     pub(crate) session: crate::session::Session,
     pub(crate) exporting: export_ui::Exporting,
     pub(crate) export_form: export_ui::ExportForm,
-    pub(crate) startup: crate::jobs::Background<Result<Engine, String>>,
+    pub(crate) startup: crate::jobs::Background<Result<prism_core::engine::KeyedEngine, String>>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
     pub(crate) live_edit: Option<InstanceId>,
     pub(crate) wake: crate::jobs::AppWake,
@@ -494,8 +494,7 @@ impl EngineSlot {
         self.epoch
     }
 
-    pub(crate) fn put(&mut self, mut engine: Engine) {
-        let host_data = engine.key_to_its_host_data();
+    pub(crate) fn put(&mut self, prism_core::engine::KeyedEngine { engine, host_data }: prism_core::engine::KeyedEngine) {
         self.held = Some(HeldEngine { engine: Arc::new(engine), host_data });
         self.its_output_changed();
     }

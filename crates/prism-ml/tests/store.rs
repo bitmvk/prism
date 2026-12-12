@@ -218,8 +218,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     let gpu = prism_core::testing::gpu();
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
-    let mut eng = Engine::new(gpu, reg);
-    let key = eng.key_to_its_host_data();
+    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = Engine::new(gpu, reg);
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(s.clone()))), &key);
     let (w, h) = (200u32, 120u32);
     let data = (0..h)

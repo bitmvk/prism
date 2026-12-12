@@ -163,7 +163,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     reg.add_tool(def.clone()).unwrap();
-    let eng = Engine::new(gpu(), reg);
+    let eng = Engine::new(gpu(), reg).engine;
 
     let mut rec = mosaic_record(&eng, "raw-ctx", |_, _| 0.18);
     let demosaic = rec.raw().unwrap().demosaic.id();
@@ -546,7 +546,7 @@ fn bake_tool() -> ToolDef {
 fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
     let mut reg = registry();
     reg.add_tool(bake_tool()).unwrap();
-    let eng = prism_core::Engine::new(gpu(), reg);
+    let eng = prism_core::Engine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "bake");
     let base = render(&eng, &rec);
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
@@ -606,7 +606,7 @@ fn bake_size_renders_the_input_at_the_asked_size() {
     }));
     let mut reg = registry();
     reg.add_tool(def).unwrap();
-    let eng = prism_core::Engine::new(gpu(), reg);
+    let eng = prism_core::Engine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "bake-size");
     let src = inst(&eng, &mut rec, "test.bake_mask", |_| {});
     let src_id = src.id();
@@ -702,7 +702,7 @@ fn migrate_upgrades_old_params() {
         }),
     });
     reg.add_tool(def.clone()).unwrap();
-    let eng = prism_core::Engine::new(gpu(), reg);
+    let eng = prism_core::Engine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "migrate");
     let mut i = rec.instance(&def);
     i = i.as_saved_at_version(1, |params| {
@@ -786,7 +786,7 @@ writes = { name = "out", format = "rgba32f" }
         }),
     });
     reg.add_tool(def).unwrap();
-    let eng = prism_core::Engine::new(gpu(), reg);
+    let eng = prism_core::Engine::new(gpu(), reg).engine;
     let mut rec = flat_record(&eng, "probe-data", 0.25);
     push(&eng, &mut rec, "user.probe_data_cb", |_| {});
     let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
@@ -827,7 +827,7 @@ wgsl = "shader.wgsl"
     let mut reg = registry();
     let id = reg.load_dir(&dir).unwrap();
     assert!(matches!(reg.tool(&id).unwrap().icon, Icon::Raster(_)));
-    let eng = prism_core::Engine::new(gpu(), reg);
+    let eng = prism_core::Engine::new(gpu(), reg).engine;
     let mut rec = flat_record(&eng, "invert", 0.25);
     push(&eng, &mut rec, "user.invert", |_| {});
     let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
@@ -1170,7 +1170,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {\n\
 fn a_missing_graph_texture_returns_an_error_instead_of_panicking() {
     let mut reg = registry();
     reg.add_tool(conditional_fallback_tool()).unwrap();
-    let eng = prism_core::Engine::new(gpu(), reg);
+    let eng = prism_core::Engine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "missing-intermediate");
     push(&eng, &mut rec, "test.conditional", |_| {});
     let err = eng
@@ -1298,7 +1298,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     let mut def = installed.tool(&ToolId::new("builtin.white_balance")).unwrap().clone();
     def.id = ToolId::new("ann.uninstalled");
     installed.add_tool(def).unwrap();
-    let reopened = eng.with_registry(installed).admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
+    let reopened = eng.with_registry(installed).engine.admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
     assert_eq!(key(reopened.find(missing).unwrap().params(), "mode"), Some("custom".into()));
 }
 
@@ -1329,7 +1329,7 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     prism_luau::attach(&mut v2, &prism_luau::Host::without_capabilities()).unwrap();
     let mut installed = registry();
     installed.add_tool(v2).unwrap();
-    let eng = eng.with_registry(installed);
+    let eng = eng.with_registry(installed).engine;
     let opened = eng.admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
     assert!(eng.skipped(&opened).is_empty());
     let migrated = opened.find(saved_id).unwrap();
@@ -1365,7 +1365,7 @@ fn a_reload_keeps_the_compiled_pipelines_of_unchanged_tools() {
     render(&eng, &rec);
     let compiled = eng.debug_stats().pipelines;
     assert!(compiled > 0);
-    let reloaded = eng.with_registry(registry());
+    let reloaded = eng.with_registry(registry()).engine;
     assert_eq!(reloaded.debug_stats().pipelines, compiled, "the reload starts with the compiled pipelines");
     render(&reloaded, &rec);
     assert_eq!(reloaded.debug_stats().pipelines, compiled, "no pipeline was compiled again");
@@ -1393,14 +1393,14 @@ writes = { name = "out", format = "rgba16f" }
     let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
     let mut with_halves = registry();
     with_halves.add_tool(def).unwrap();
-    let eng = Engine::new(gpu(), with_halves);
+    let eng = Engine::new(gpu(), with_halves).engine;
     let mut rec = pattern_record(&eng, "swap-drops");
     push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
     push(&eng, &mut rec, "test.halves", |_| {});
     render(&eng, &rec);
     let with_halves = eng.debug_stats().pipelines;
 
-    let swapped = eng.with_registry(registry());
+    let swapped = eng.with_registry(registry()).engine;
     assert_eq!(swapped.debug_stats().pipelines, with_halves, "the replaced engine still holds the halves tool");
     drop(eng);
     let kept = swapped.debug_stats().pipelines;
@@ -1436,7 +1436,7 @@ writes = { name = "out", format = "rgba16f" }
     let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
     let mut reg = registry();
     reg.add_tool(def.clone()).unwrap();
-    let eng = Engine::new(gpu(), reg);
+    let eng = Engine::new(gpu(), reg).engine;
     let mut rec = flat_record(&eng, "zeroed-raw", 0.8);
     let unwritten = |rec: &prism_core::EditRecord| {
         let out = render(&eng, rec);

@@ -156,7 +156,7 @@ fn main() {
     let gpu = GpuContext::headless().expect("GPU adapter");
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
-    let eng = Engine::new(gpu, reg);
+    let eng = Engine::new(gpu, reg).engine;
     eng.set_cache_budget(prism_core::engine::PHONE_CACHE_TOTAL);
     eng.set_max_tile(2048);
 

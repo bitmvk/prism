@@ -495,7 +495,7 @@ pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<Stat
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
     if !extra.is_empty() {
-        rt.state.engine.put(engine_with(extra));
+        rt.state.engine.put(crate::app_tests::keyed_engine_with(extra));
     }
     assert!(
         rt.state.icons.contains_key("builtin.tone"),
@@ -599,7 +599,7 @@ pub(crate) fn a_pointer_is_held(s: &State) -> bool {
     s.drag_moved.contains(A_POINTER_HELD_BY_THE_TEST)
 }
 
-pub(crate) fn land_a_tool_reload(rt: &mut Runtime<State>, reloaded: Engine) {
+pub(crate) fn land_a_tool_reload(rt: &mut Runtime<State>, reloaded: prism_core::engine::KeyedEngine) {
     let before_the_reload = rt.state.engine.epoch();
     rt.update(move |s, _| crate::tool_sources::reload_to(s, reloaded));
     settle(rt, "the reload lands through the tools poll", move |s| s.engine.epoch() != before_the_reload);
@@ -610,6 +610,10 @@ pub(crate) fn edit_behind_the_apps_back<T>(rec: &mut EditRecord, change: impl Fn
 }
 
 pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Engine {
+    keyed_engine_with(extra_or_replacing_builtins).engine
+}
+
+pub(crate) fn keyed_engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> prism_core::engine::KeyedEngine {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     for def in extra_or_replacing_builtins {

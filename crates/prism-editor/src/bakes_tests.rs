@@ -2,7 +2,7 @@ use crate::{Change, InFlight, Progress};
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
-use crate::app_tests::{engine_with, idle, idle_but, open_via, opened, photo_png2, settle, tap, test_tool};
+use crate::app_tests::{keyed_engine_with, idle, idle_but, open_via, opened, photo_png2, settle, tap, test_tool};
 use prism_core::ToolId;
 use prism_core::edit::StackEntry;
 use prism_core::params::{ParamKind, ParamSpec, ParamUnit};
@@ -94,7 +94,7 @@ const MANUAL: &str = "test.bake_manual";
 
 pub(crate) fn with_tools(defs: Vec<ToolDef>) -> Rt {
     let mut rt = opened();
-    rt.state.engine.put(engine_with(defs));
+    rt.state.engine.put(keyed_engine_with(defs));
     let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "the photo", |s| {

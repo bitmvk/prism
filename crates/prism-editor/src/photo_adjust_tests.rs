@@ -324,7 +324,7 @@ fn a_tool_that_opts_out_is_not_adjusted_from_the_photo() {
     let mut def = crate::app_tests::test_tool("test.no_drag", vec![float_spec("amount")]);
     def.gesture = false;
     let tool = def.id.clone();
-    rt.state.engine.put(crate::app_tests::engine_with(vec![def]));
+    rt.state.engine.put(crate::app_tests::keyed_engine_with(vec![def]));
     rt.update(|s, _| crate::tap_tool(s, &tool));
     settled(&mut rt);
     open_id(&rt);

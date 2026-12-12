@@ -96,7 +96,7 @@ fn registry_with_grain_v2_that_refuses_strong_grain() -> prism_core::registry::R
 
 #[test]
 fn an_instance_whose_migrate_fails_is_skipped() {
-    let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain());
+    let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain()).engine;
 
     let mut rec = pattern_record(&eng, "migrate-fails");
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
@@ -119,7 +119,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     let mut plain = rec.clone();
     plain.edit(eng.registry(), |plain| plain.remove(prism_core::Place::Stack, 0));
     assert!(max_diff(&render(&eng, &rec), &render(&eng, &plain)) < 1e-6);
-    let again = eng.with_registry(registry_with_grain_v2_that_refuses_strong_grain());
+    let again = eng.with_registry(registry_with_grain_v2_that_refuses_strong_grain()).engine;
     assert!(again.skipped(&rec).iter().any(|s| matches!(s.why, Skip::Unmigrated { .. })), "a new engine for the same open record keeps skipping it");
     let grain = again.registry().tool(&prism_core::ToolId("builtin.grain".into())).unwrap();
     match grain.callbacks.migrate(1, saved.instances()[0].params().clone()) {
@@ -130,7 +130,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
 
 #[test]
 fn a_failed_migration_travels_with_every_copy_of_the_record() {
-    let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain());
+    let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain()).engine;
     let mut rec = pattern_record(&eng, "migrate-fails-copies");
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
     rec.edit_as_an_older_app_saved_it(|rec| {

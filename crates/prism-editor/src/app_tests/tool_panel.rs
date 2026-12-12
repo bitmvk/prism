@@ -251,7 +251,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 400.0), Env::new(true, 1.0));
-    let eng = engine_with(vec![
+    let eng = keyed_engine_with(vec![
         canvas_tool("test.canvas_a", &["p1", "p2"]),
         canvas_tool("test.canvas_b", &["p1"]),
     ]);
@@ -331,7 +331,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    let eng = engine_with(vec![every_kind_tool()]);
+    let eng = keyed_engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
@@ -623,7 +623,7 @@ fn oklab_hue(srgb: [f32; 3]) -> f32 {
 
 #[test]
 fn wheel_hue_ramp_is_the_applied_tint() {
-    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU").engine;
     let (_source, mut rec) = eng
         .add_source(prism_core::io::SourceImage::new(
             SourceId("grey".into()),
@@ -1217,7 +1217,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
         ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    let eng = engine_with(vec![every_kind_tool()]);
+    let eng = keyed_engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
@@ -1269,7 +1269,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
         ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    let eng = engine_with(vec![every_kind_tool()]);
+    let eng = keyed_engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
@@ -1460,7 +1460,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     rt.update(|s, _| {
-        s.engine.put(engine_with(vec![every_kind_tool()]));
+        s.engine.put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
         s.session.doc.open(rec);
     });
     let eng = rt.state.engine.cloned().unwrap();
@@ -1587,7 +1587,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     rt.update(|s, _| {
-        s.engine.put(engine_with(vec![every_kind_tool()]));
+        s.engine.put(crate::app_tests::keyed_engine_with(vec![every_kind_tool()]));
         s.session.doc.open(rec);
     });
     let eng = rt.state.engine.cloned().unwrap();
@@ -2079,7 +2079,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
             spec_curve("gamma_hue", true),
         ],
     );
-    let eng = engine_with(vec![custom]);
+    let eng = keyed_engine_with(vec![custom]);
     let cid = InstanceId::for_test(9);
     let rec = record_with(cid, "test.custom_curves");
     let app_spec = AppSpec {
@@ -2191,7 +2191,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
             gesture: true,
         }],
     );
-    let eng = engine_with(vec![custom]);
+    let eng = keyed_engine_with(vec![custom]);
     let cid = InstanceId::for_test(10);
     let rec = record_with(cid, "test.custom_bands");
     let app_spec = AppSpec {
@@ -2234,7 +2234,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         "test.wide_curve_tabs",
         vec![spec_curve("long", "WWWWW"), spec_curve("short", "RGB")],
     );
-    let eng = engine_with(vec![custom]);
+    let eng = keyed_engine_with(vec![custom]);
     let cid = InstanceId::for_test(9);
     let mut rec = record_with(cid, "test.wide_curve_tabs");
     edit_behind_the_apps_back(&mut rec, |rec| {
@@ -2321,7 +2321,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         gesture: true,
     };
     let custom = test_tool("test.mixed_bands", vec![list]);
-    let eng = engine_with(vec![custom]);
+    let eng = keyed_engine_with(vec![custom]);
     let cid = InstanceId::for_test(9);
     let mut rec = record_with(cid, "test.mixed_bands");
     let item = |hue: f32, enabled: bool| {
@@ -2886,7 +2886,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
             },
         ],
     );
-    let eng = engine_with(vec![custom]);
+    let eng = keyed_engine_with(vec![custom]);
     let cid = InstanceId::for_test(11);
     let rec = record_with(cid, "test.hidden_ui");
     let app_spec = AppSpec {
@@ -3157,7 +3157,7 @@ fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
     def
 }
 
-fn opened_with_engine(eng: Engine) -> Runtime<State> {
+fn opened_with_engine(eng: prism_core::engine::KeyedEngine) -> Runtime<State> {
     let mut rt = opened();
     rt.update(|s, _| s.engine.put(eng));
     rt.frame(0.0);
@@ -3170,7 +3170,7 @@ fn aspect_grid_shown(rt: &Runtime<State>, id: InstanceId) -> bool {
 
 #[test]
 fn a_newer_built_in_geometry_with_an_aspect_its_script_does_not_frame_still_shows_it_in_the_picker() {
-    let mut rt = opened_with_engine(engine_with(vec![geometry_with_an_aspect_this_app_does_not_know()]));
+    let mut rt = opened_with_engine(keyed_engine_with(vec![geometry_with_an_aspect_this_app_does_not_know()]));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
@@ -3193,7 +3193,7 @@ fn a_third_party_crop_struct_with_other_options_gets_plain_option_controls_and_r
         gesture: true,
     };
     let tool = ToolId::new("thirdparty.frame");
-    let mut rt = opened_with_engine(engine_with(vec![test_tool(&tool.0, vec![crop])]));
+    let mut rt = opened_with_engine(keyed_engine_with(vec![test_tool(&tool.0, vec![crop])]));
     rt.update(|s, _| add_tool(s, &tool));
     settle(&mut rt, "third-party tool added", idle);
     let id = rt.state.selected.expect("the third-party tool is selected");

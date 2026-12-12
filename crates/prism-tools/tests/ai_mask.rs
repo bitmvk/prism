@@ -21,10 +21,9 @@ fn inside(x: f32, y: f32) -> bool {
     (x - 300.0).powi(2) + (y - 250.0).powi(2) < 150.0f32.powi(2)
 }
 
-fn setup(name: &str) -> (Engine, Photo, Arc<Threshold>) {
-    let mut eng = engine();
+fn setup(name: &str) -> (prism_core::engine::KeyedEngine, Photo, Arc<Threshold>) {
+    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = keyed_engine();
     let runner = Arc::new(Threshold(Mutex::default()));
-    let key = eng.key_to_its_host_data();
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))), &key);
     let scene = |x: u32, y: u32| {
         let v = if inside(x as f32 + 0.5, y as f32 + 0.5) {
@@ -35,7 +34,7 @@ fn setup(name: &str) -> (Engine, Photo, Arc<Threshold>) {
         [v; 3]
     };
     let rec = add_photo(&eng, rgb_source(name, Size::new(W, H), scene));
-    (eng, rec, runner)
+    (prism_core::engine::KeyedEngine { engine: eng, host_data: key }, rec, runner)
 }
 
 fn add_subject(
@@ -80,7 +79,7 @@ fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: f32) {
 
 #[test]
 fn bake_runs_the_model_at_its_input_size_and_stores_a_u8_mask() {
-    let (eng, mut rec, runner) = setup("ai-bake");
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, runner) = setup("ai-bake");
     let (ms, src) = add_subject(&eng, &mut rec, false, |p| p.set("quality", prism_core::params::OptionKey::new("best")));
     assert!(
         mask(&eng, &rec, ms).iter().all(|v| *v == 0.0),
@@ -103,7 +102,7 @@ fn bake_runs_the_model_at_its_input_size_and_stores_a_u8_mask() {
 
 #[test]
 fn a_cancelled_bake_stops_while_reading_its_input_and_runs_no_model() {
-    let (eng, mut rec, runner) = setup("ai-cancelled");
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, runner) = setup("ai-cancelled");
     let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let e = eng.bake(&rec, src, cancelled).unwrap_err();
@@ -113,7 +112,7 @@ fn a_cancelled_bake_stops_while_reading_its_input_and_runs_no_model() {
 
 #[test]
 fn bake_fails_without_a_model_or_a_runner() {
-    let (eng, mut rec, _) = setup("ai-no-model");
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, _) = setup("ai-no-model");
     let (_, src) = add_subject(&eng, &mut rec, false, |p| {
         p.set("model", ParamValue::Text(String::new()))
     });
@@ -129,7 +128,7 @@ fn bake_fails_without_a_model_or_a_runner() {
 
 #[test]
 fn guided_lift_follows_the_photo_edge() {
-    let (eng, mut rec, _) = setup("ai-guided");
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, _) = setup("ai-guided");
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     eng.rebake(&mut rec, src).unwrap();
     let guided = mask(&eng, &rec, ms);
@@ -162,7 +161,7 @@ fn guided_lift_follows_the_photo_edge() {
 
 #[test]
 fn background_is_the_subject_inverted() {
-    let (eng, mut rec, _) = setup("ai-background");
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, _) = setup("ai-background");
     let (subject, s1) = add_subject(&eng, &mut rec, false, |_| {});
     let (background, s2) = add_subject(&eng, &mut rec, true, |_| {});
     eng.rebake(&mut rec, s1).unwrap();
@@ -173,7 +172,7 @@ fn background_is_the_subject_inverted() {
 
 #[test]
 fn fine_tune_controls_move_and_soften_the_edge() {
-    let (eng, mut rec, _) = setup("ai-tune");
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, _) = setup("ai-tune");
     let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
     eng.rebake(&mut rec, src).unwrap();
     set(&eng, &mut rec, src, "feather", 8.0);
@@ -208,7 +207,7 @@ fn fine_tune_controls_move_and_soften_the_edge() {
 
 #[test]
 fn tiled_mask_equals_untiled() {
-    let (eng, mut rec, _) = setup("ai-tiles");
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, _) = setup("ai-tiles");
     let (ms, src) = add_subject(&eng, &mut rec, false, |p| p.set("feather", 6.0f32));
     eng.rebake(&mut rec, src).unwrap();
     let whole = mask(&eng, &rec, ms);
@@ -225,9 +224,8 @@ fn tiled_mask_equals_untiled() {
 
 #[test]
 fn upsampling_follows_an_edge_in_colour_alone() {
-    let mut eng = engine();
+    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = keyed_engine();
     let runner = Arc::new(Threshold(Mutex::default()));
-    let key = eng.key_to_its_host_data();
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))), &key);
     let k = 0.3 * 0.2126 / 0.7152;
     let scene = |x: u32, y: u32| {
@@ -322,9 +320,8 @@ fn stages(second_pass: bool, matting: bool) -> MlSettings {
 #[test]
 fn two_pass_reruns_the_model_on_the_subject_crop() {
     let one_pass = |second_pass: bool| {
-        let (mut eng, mut rec, _) = setup(&format!("ai-two-pass-{second_pass}"));
+        let (prism_core::engine::KeyedEngine { engine: eng, host_data: key }, mut rec, _) = setup(&format!("ai-two-pass-{second_pass}"));
         let runner = Arc::new(Shrinking(Mutex::default()));
-        let key = eng.key_to_its_host_data();
         eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()).with_settings(stages(second_pass, false)))), &key);
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
@@ -438,9 +435,8 @@ fn bake_matting(
     matting_model: Option<&str>,
 ) -> (Size, Vec<u8>) {
     let (w, h) = (1200u32, 800u32);
-    let mut eng = engine();
+    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = keyed_engine();
     let settings = MlSettings { matting_model: matting_model.map(String::from), ..stages(second_pass, true) };
-    let key = eng.key_to_its_host_data();
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))), &key);
     let scene = |x: u32, y: u32| {
         let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();
@@ -534,7 +530,7 @@ fn a_tile_from_a_file_without_the_trimap_is_guarded_by_the_coarse_mask() {
 
 #[test]
 fn clearing_a_baked_blob_through_set_param_drops_the_blob() {
-    let (eng, mut rec, _) = setup("ai-clear-blob");
+    let (prism_core::engine::KeyedEngine { engine: eng, .. }, mut rec, _) = setup("ai-clear-blob");
     let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
     eng.rebake(&mut rec, src).unwrap();
     assert_eq!(rec.blobs().len(), 1);
@@ -545,9 +541,8 @@ fn clearing_a_baked_blob_through_set_param_drops_the_blob() {
 #[test]
 fn a_subject_bake_reads_the_stage_settings_and_the_matting_model_only_when_it_mattes() {
     let read = |settings: MlSettings| {
-        let (mut eng, mut rec, _) = setup("ai-reads");
+        let (prism_core::engine::KeyedEngine { engine: eng, host_data: key }, mut rec, _) = setup("ai-reads");
         let runner = Arc::new(Threshold(Mutex::default()));
-        let key = eng.key_to_its_host_data();
         eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))), &key);
         let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
         let baked = eng.bake(&rec, src, Arc::default()).unwrap();

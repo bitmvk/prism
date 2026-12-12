@@ -62,7 +62,7 @@ fn tool_from(manifest: &str, hooks: &str) -> ToolDef {
 fn engine_with(def: &ToolDef) -> Engine {
     let mut reg = registry();
     reg.add_tool(def.clone()).unwrap();
-    Engine::new(gpu(), reg)
+    Engine::new(gpu(), reg).engine
 }
 
 fn set_amount(eng: &Engine, rec: &mut prism_core::EditRecord, amount: f32) {

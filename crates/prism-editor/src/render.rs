@@ -1142,11 +1142,11 @@ impl State {
         });
     }
 
-    pub(crate) fn set_engine(&mut self, mut eng: Engine) {
-        crate::gpu_loss::engine_ready(self, &eng);
-        let not_yet_shared = eng.key_to_its_host_data();
-        self.app_data.apply_lens_profiles(&eng, &not_yet_shared);
-        crate::tool_sources::learn_tools(self, &eng);
+    pub(crate) fn set_engine(&mut self, keyed: prism_core::engine::KeyedEngine) {
+        let eng = &keyed.engine;
+        crate::gpu_loss::engine_ready(self, eng);
+        self.app_data.apply_lens_profiles(eng, &keyed.host_data);
+        crate::tool_sources::learn_tools(self, eng);
         let raster = |icon: &Icon| match icon {
             Icon::Svg(svg) => svg_pixels(svg),
             Icon::Raster(png) => png_pixels(png),
@@ -1164,7 +1164,7 @@ impl State {
         if let Some(before) = self.engine.get() {
             self.hook_failures.borrow_mut().forget_tools_redefined(before.registry(), eng.registry());
         }
-        self.engine.put(eng);
+        self.engine.put(keyed);
         crate::ai_masks::replace_the_installed_models(self);
         crate::tool_sources::install_those_awaiting_the_device(self);
         crate::gpu_loss::reopen(self);
@@ -1205,15 +1205,16 @@ pub(crate) fn own_gpu() -> Option<GpuContext> {
 }
 
 #[cfg(test)]
-pub(crate) fn make_engine(gpu: GpuContext) -> Result<Engine, String> {
+pub(crate) fn make_engine(gpu: GpuContext) -> Result<prism_core::engine::KeyedEngine, String> {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins)
         .map_err(|e| e.to_string())?;
     make_engine_with(gpu, reg)
 }
 
-pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<Engine, String> {
-    let eng = Engine::new(gpu, reg);
+pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<prism_core::engine::KeyedEngine, String> {
+    let keyed = Engine::new(gpu, reg);
+    let eng = &keyed.engine;
     eng.set_max_tile(MAX_TILE_SIDE_PX.min(eng.max_tile()));
     #[cfg(target_os = "android")]
     {
@@ -1225,7 +1226,7 @@ pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<Engine,
         eng.set_cache_budget(prism_core::engine::DESKTOP_CACHE_TOTAL);
         eng.set_max_megapixels(128);
     }
-    Ok(eng)
+    Ok(keyed)
 }
 
 pub(crate) enum FitOf {

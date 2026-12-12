@@ -167,7 +167,7 @@ fn a_decode_failure_keeps_the_open_photo_and_its_source_until_another_lands() {
 
 #[test]
 fn a_superseded_open_never_wipes_the_newer_photos_source() {
-    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
+    let eng = make_engine(prism_core::testing::gpu()).expect("GPU").engine;
     let session = crate::session::Session::none(&crate::jobs::AppWake::default());
     let superseded = session.life();
     let current = open_photo_here(&eng, &superseded, FileHandle::from_bytes("a.png", photo_png())).expect("open");

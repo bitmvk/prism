@@ -441,7 +441,7 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     settled(&mut rt);
 }
 
-fn tone_one_version_newer() -> (prism_core::Engine, u32) {
+fn tone_one_version_newer() -> (prism_core::engine::KeyedEngine, u32) {
     let mut newer = crate::app_tests::builtin_variant("builtin.tone");
     newer.version += 1;
     newer.callbacks.set_migrate(prism_core::tool::Migrations {
@@ -449,7 +449,7 @@ fn tone_one_version_newer() -> (prism_core::Engine, u32) {
         run: Arc::new(|_, params| Ok(params)),
     });
     let version = newer.version;
-    (crate::app_tests::engine_with(vec![newer]), version)
+    (crate::app_tests::keyed_engine_with(vec![newer]), version)
 }
 
 fn tone_version(rt: &Rt, id: InstanceId) -> u32 {
