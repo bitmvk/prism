@@ -395,7 +395,7 @@ pub(crate) fn pill_button(key: String, label: &str, selected: bool) -> El {
 }
 
 pub(crate) fn header(s: &State) -> El {
-    let has_photo = s.doc.rec().is_some();
+    let has_photo = s.session.doc.rec().is_some();
     let open =
         header_button(s, "library", "ui:back", "Library", false).on_press(library_ui::show_library);
     let export = header_button(s, "export", "ui:export", "Export", false)
@@ -426,7 +426,7 @@ pub(crate) fn stack_cell(s: &State) -> Option<El> {
 }
 
 pub(crate) fn tap_stack(s: &mut State) {
-    if s.doc.rec().is_none() {
+    if s.session.doc.rec().is_none() {
         return;
     }
     if panel_view(s) == PanelView::Stack {
@@ -538,7 +538,7 @@ pub(crate) fn modal_layers(
 const DESK_SCRIM: f32 = 0.3;
 
 pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
-    let (Some(eng), Some(rec)) = (&s.engine, s.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
         return PanelParts::body(col());
     };
     let view = panel_view(s);
@@ -617,7 +617,7 @@ pub(crate) fn tool_row_shown(s: &State) -> bool {
 
 pub(crate) fn rows_below_panel(s: &State) -> f32 {
     let safe = s.safe_bottom_pt.get();
-    if s.engine.is_none() || (s.doc.rec().is_none() && !s.open_in_flight) {
+    if s.engine.is_none() || (s.session.doc.rec().is_none() && !s.open_in_flight) {
         return safe;
     }
     let tools = if tool_row_shown(s) { TOOL_ROW_H } else { 0.0 };
@@ -692,14 +692,14 @@ pub(crate) fn panel_view(s: &State) -> PanelView {
     if let Some(v) = masks::panel_view(s) {
         return v;
     }
-    let rec = s.doc.rec();
+    let rec = s.session.doc.rec();
     if s.show_stack && rec.is_some() {
         return PanelView::Stack;
     }
     if s.tools_open && rec.is_some() {
         return PanelView::Tools;
     }
-    if let Some(p) = s.doc.pending()
+    if let Some(p) = s.session.doc.pending()
         && rec.is_some()
     {
         return PanelView::Tool(p.id());
@@ -716,7 +716,7 @@ pub(crate) fn panel_view(s: &State) -> PanelView {
 }
 
 pub(crate) fn can_toggle_chrome(s: &State) -> bool {
-    if !s.phone() || s.doc.rec().is_none() || !s.has_preview {
+    if !s.phone() || s.session.doc.rec().is_none() || !s.has_preview {
         return false;
     }
     if s.masks.layer_selected() {

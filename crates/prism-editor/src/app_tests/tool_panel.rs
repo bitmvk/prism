@@ -147,7 +147,7 @@ fn every_kind_tool() -> ToolDef {
 fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
     let k = Kit::neutral(true);
     let def = every_kind_tool();
-    let rec = s.doc.rec().unwrap();
+    let rec = s.session.doc.rec().unwrap();
     let inst = rec.find(InstanceId::for_test(1)).unwrap();
     let ctl = Ctl {
         k: &k,
@@ -204,7 +204,7 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
         canvas_tool("test.canvas_b", &["p1"])
     };
     let mut c = col().w_full().h_full();
-    if let Some(inst) = s.doc.rec().and_then(|r| r.find(id))
+    if let Some(inst) = s.session.doc.rec().and_then(|r| r.find(id))
         && let Some((vis, input)) = widgets::on_canvas(
             s,
             inst,
@@ -257,7 +257,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     ]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
         s.set_selected(Some(a));
     });
     rt.frame(0.0);
@@ -280,7 +280,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
 
     let b_point = rt
         .state
-        .doc
+        .session.doc
         .rec()
         .unwrap()
         .find(b)
@@ -331,7 +331,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
 
     let resets_at =
@@ -1214,7 +1214,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     rt.frame(0.0);
     let key = format!("{}-bar", param_key(id, &path));
@@ -1263,7 +1263,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     rt.frame(0.0);
     let key = format!("{}-bar", param_key(id, &path));
@@ -1312,7 +1312,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.0);
-    let id = rt.state.doc.pending().expect("tone opens pending").id();
+    let id = rt.state.session.doc.pending().expect("tone opens pending").id();
     assert!(instances(&rt.state).is_empty());
     for section in ["tone", "levels"] {
         assert!(
@@ -1355,7 +1355,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     settle(&mut rt, "tone edit", idle);
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
     assert_eq!(rt.state.selected, Some(id));
-    assert!(rt.state.doc.pending().is_none());
+    assert!(rt.state.session.doc.pending().is_none());
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Tone's exposure changed the preview");
 
@@ -1377,7 +1377,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     settle(&mut rt, "exposure reset", idle);
     assert_eq!(
         rt.state
-            .doc
+            .session.doc
             .rec()
             .unwrap()
             .find(id)
@@ -1389,7 +1389,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
 
     tap(&mut rt, "tool-builtin.presence");
     rt.frame(0.0);
-    let pid = rt.state.doc.pending().expect("presence opens pending").id();
+    let pid = rt.state.session.doc.pending().expect("presence opens pending").id();
     for k in [
         "presence.texture",
         "presence.clarity",
@@ -1421,7 +1421,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             ("builtin.presence".to_string(), true)
         ]
     );
-    let params = &rt.state.doc.rec().unwrap().find(pid).unwrap().params;
+    let params = &rt.state.session.doc.rec().unwrap().find(pid).unwrap().params;
     assert_eq!(params.at_as::<f32>(param_path!("presence.texture")), Some(35.0));
     assert_eq!(params.at_as::<f32>(param_path!("presence.clarity")), Some(20.0));
     assert_eq!(params.at_as::<f32>(param_path!("presence.dehaze")), Some(40.0));
@@ -1450,7 +1450,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     rt.frame(0.0);
     let fk = param_key(id, &fp);
@@ -1464,7 +1464,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let thumb_x = fr[0] + 0.7 * (fr[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
     let reset_to_4 = |rt: &mut Runtime<State>| {
         rt.update(|s, _| {
-            edit_behind_the_apps_back(s.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
+            edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
         });
         rt.frame(1.0);
     };
@@ -1574,7 +1574,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     rt.frame(0.0);
 
@@ -1605,7 +1605,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "a near-thumb double-tap stepped once and must not reset after the thumb moves: {after_near}"
     );
     rt.update(|s, _| {
-        edit_behind_the_apps_back(s.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
+        edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
     });
     rt.frame(0.0);
     let off_x = fr[0] + fr[2] * 0.15;
@@ -2081,7 +2081,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     crt.frame(0.0);
     for i in 0..3 {
@@ -2193,7 +2193,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     let mut brt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     brt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     brt.frame(0.0);
     let bp = param_path!("tones").clone();
@@ -2244,7 +2244,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
     let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     crt.frame(0.0);
     let rect_of = |k: String| {
@@ -2331,7 +2331,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     let mut crt = App::new(app_spec).headless_runtime((390.0, 900.0), Env::new(true, 1.0));
     crt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     crt.frame(0.0);
 
@@ -2882,7 +2882,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
     let mut rt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     rt.update(|s, _| {
         s.engine = Some(eng);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
     });
     rt.frame(0.0);
 
@@ -3195,12 +3195,12 @@ fn with_strings_replaced(v: &mut serde_json::Value, from: &str, to: &str) {
 
 fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
     let eng = rt.state.engine.clone().unwrap();
-    let mut json = serde_json::to_value(rt.state.doc.rec().unwrap()).unwrap();
+    let mut json = serde_json::to_value(rt.state.session.doc.rec().unwrap()).unwrap();
     with_strings_replaced(&mut json, "original", saved_aspect);
     let rec = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
     rt.update(|s, _| {
-        s.doc.open(rec);
-        s.doc.redraw();
+        s.session.doc.open(rec);
+        s.session.doc.redraw();
         s.render(Quality::Final);
     });
     settle(rt, "the saved record rendered", idle);
@@ -3215,7 +3215,7 @@ fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_ope
     let id = rt.state.selected.expect("geometry selected");
     reopen_with_aspect(&mut rt, "21_9");
     assert_eq!(rt.state.find_instance(id).unwrap().params.at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
-    let (eng, rec) = (rt.state.engine.as_ref().unwrap(), rt.state.doc.rec().unwrap());
+    let (eng, rec) = (rt.state.engine.as_ref().unwrap(), rt.state.session.doc.rec().unwrap());
     assert!(
         eng.validate(rec).iter().any(|issue| matches!(issue, prism_core::Issue::Error { at: Some(at), .. } if *at == id)),
         "validation reports the key the schema lacks"

@@ -11,7 +11,7 @@ use rune::Runtime;
 type Rt = Runtime<State>;
 
 fn rec(rt: &Rt) -> &EditRecord {
-    rt.state.doc.rec().unwrap()
+    rt.state.session.doc.rec().unwrap()
 }
 
 fn name_of(rt: &Rt, id: InstanceId) -> Option<String> {
@@ -27,7 +27,7 @@ fn renaming(rt: &Rt) -> Option<InstanceId> {
 }
 
 fn steps(rt: &Rt) -> usize {
-    rt.state.doc.history().len(Dir::Undo)
+    rt.state.session.doc.history().len(Dir::Undo)
 }
 
 fn shown_text(rt: &Rt, key: &str) -> Option<String> {

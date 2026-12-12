@@ -20,7 +20,7 @@ pub(crate) fn blame(s: &mut State) -> Option<String> {
     for g in suspects {
         s.gpu_loss.skips.insert((g.source, g.at), g.tool);
     }
-    let open_photo_holds_blamed = s.doc.rec().is_some_and(|r| r.source().id == first.source);
+    let open_photo_holds_blamed = s.session.doc.rec().is_some_and(|r| r.source().id == first.source);
     s.gpu_loss.reopen = s.lib.editing.filter(|_| open_photo_holds_blamed).map(|id| (id, first.at));
     Some(name)
 }
@@ -44,7 +44,7 @@ pub(crate) fn reopen(s: &mut State) {
 }
 
 pub(crate) fn retry(s: &mut State, at: InstanceId) {
-    let Some(source) = s.doc.rec().map(|r| r.source().id.clone()) else {
+    let Some(source) = s.session.doc.rec().map(|r| r.source().id.clone()) else {
         return;
     };
     s.gpu_loss.skips.remove(&(source, at));

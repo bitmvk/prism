@@ -51,7 +51,7 @@ pub(crate) struct MatrixTap {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToolInputKey {
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
     pub(crate) id: InstanceId,
     pub(crate) prefix_sig: u64,
 }
@@ -60,16 +60,13 @@ pub(crate) type CachedHistogram = (u64, Arc<editor::Histogram>);
 
 pub struct State {
     pub(crate) engine: Option<Arc<Engine>>,
+    pub(crate) session: crate::session::Session,
     pub(crate) startup: Latest<Result<Arc<Engine>, String>>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
-    pub(crate) opened: Latest<Result<Opened, OpenErr>>,
-    pub(crate) rendered: Latest<Result<PreviewOut, String>>,
     pub(crate) deferred_interactive: bool,
     pub(crate) live_edit: Option<InstanceId>,
-    pub(crate) proxy_upgrade: Latest<Result<ProxyUpgradeOut, String>>,
-    pub(crate) embedded_slot: Arc<Mutex<Option<EmbeddedOut>>>,
     pub(crate) waker: Option<Waker>,
-    pub(crate) embedded_open_gen: u64,
+    pub(crate) embedded_session: crate::session::SessionId,
     pub(crate) open_stage: OpenStage,
     pub(crate) uses_binned_stage: bool,
     pub(crate) last_fit_final_ms: u64,
@@ -84,12 +81,9 @@ pub struct State {
     pub(crate) applied_tile_log: Vec<(DrawnVersion, u8, Quality, bool)>,
     #[cfg(test)]
     pub(crate) open_stage_log: Vec<OpenStage>,
-    pub(crate) settle: Latest<u64>,
-    pub(crate) slow_render: Latest<u64>,
     pub(crate) open_in_flight: bool,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
-    pub(crate) original_rendered: Latest<Result<PreviewOut, String>>,
     pub(crate) original_gen: Arc<AtomicU64>,
     pub(crate) original_in_flight: Option<u64>,
     pub(crate) original_fit: Option<CachedOriginalFit>,
@@ -109,7 +103,6 @@ pub struct State {
     pub(crate) stage_room: Cell<Option<[f32; 2]>>,
     pub(crate) snap_panel_bottom: bool,
     pub(crate) stage_anim: Option<StageAnim>,
-    pub(crate) curve_hist_req: Latest<Result<CurveHistOut, String>>,
     pub(crate) curve_hist_in_flight: Option<ToolInputKey>,
     pub(crate) curve_hist_failed: Option<ToolInputKey>,
     #[cfg(test)]
@@ -121,7 +114,6 @@ pub struct State {
     pub(crate) export_panel: Option<export_ui::Panel>,
     pub(crate) export_name: TextEdit,
     pub(crate) export_edge: Option<TextEdit>,
-    pub(crate) name: String,
     pub(crate) preview: GpuImage,
     pub(crate) preview_rev: u64,
     pub(crate) has_preview: bool,
@@ -200,7 +192,6 @@ pub struct State {
     pub(crate) tabs: HashMap<InstanceId, usize>,
     pub(crate) base_crop_view: Option<CropView>,
     pub(crate) base_rec: Option<Arc<EditRecord>>,
-    pub(crate) doc: Document,
     pub(crate) geometry_drag: Option<Arc<EditRecord>>,
     pub(crate) last_preview_render: Option<LastPreviewRender>,
     pub(crate) last_tile_render: Option<LastTileRender>,
@@ -215,12 +206,8 @@ pub struct State {
     pub(crate) crop_draft: Option<(InstanceId, ParamValue)>,
     pub(crate) crop_draft_orphaned_secs: Option<f64>,
     pub(crate) export_source: Option<SourceId>,
-    pub(crate) source_exif: Option<Arc<[u8]>>,
-    pub(crate) open_key: Option<SourceId>,
     pub(crate) generation: Arc<AtomicU64>,
-    pub(crate) open_gen: Arc<AtomicU64>,
     pub(crate) engine_epoch: u64,
-    pub(crate) source: Option<prism_core::Source>,
     pub(crate) icons: HashMap<String, Pixels>,
     pub(crate) last_layout_window_h: Cell<f32>,
     pub(crate) layout: Layout,
@@ -289,16 +276,13 @@ impl State {
             ai_bench: crate::ai_bench::Bench::new(app_data.dir()),
             lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
+            session: crate::session::Session::none(None),
             startup: Latest::default(),
             scene_pending: None,
-            opened: Latest::default(),
-            rendered: Latest::default(),
             deferred_interactive: false,
             live_edit: None,
-            proxy_upgrade: Latest::default(),
-            embedded_slot: Arc::new(Mutex::new(None)),
             waker: None,
-            embedded_open_gen: 0,
+            embedded_session: crate::session::SessionId::default(),
             open_stage: OpenStage::None,
             uses_binned_stage: false,
             last_fit_final_ms: 0,
@@ -313,12 +297,9 @@ impl State {
             applied_tile_log: Vec::new(),
             #[cfg(test)]
             open_stage_log: Vec::new(),
-            settle: Latest::default().debounce(Duration::from_millis(SETTLE_MS)),
-            slow_render: Latest::default().debounce(Duration::from_millis(SLOW_RENDER_MS)),
             open_in_flight: false,
             render_in_flight: None,
             show_render_indicator: false,
-            original_rendered: Latest::default(),
             original_gen: Arc::new(AtomicU64::new(0)),
             original_in_flight: None,
             original_fit: None,
@@ -338,7 +319,6 @@ impl State {
             stage_room: Cell::new(None),
             snap_panel_bottom: false,
             stage_anim: None,
-            curve_hist_req: Latest::default(),
             curve_hist_in_flight: None,
             curve_hist_failed: None,
             #[cfg(test)]
@@ -350,7 +330,6 @@ impl State {
             export_panel: None,
             export_name: TextEdit::default(),
             export_edge: None,
-            name: String::new(),
             preview: GpuImage::new(),
             preview_rev: 0,
             has_preview: false,
@@ -422,7 +401,6 @@ impl State {
             tabs: HashMap::new(),
             base_crop_view: None,
             base_rec: None,
-            doc: Document::default(),
             geometry_drag: None,
             last_preview_render: None,
             last_tile_render: None,
@@ -437,12 +415,8 @@ impl State {
             crop_draft: None,
             crop_draft_orphaned_secs: None,
             export_source: None,
-            source_exif: None,
-            open_key: None,
             generation: Arc::new(AtomicU64::new(0)),
-            open_gen: Arc::new(AtomicU64::new(0)),
             engine_epoch: 0,
-            source: None,
             icons,
             last_layout_window_h: Cell::new(0.0),
             layout: Layout::Phone,
@@ -499,7 +473,7 @@ impl State {
 
     pub(crate) fn open_pending(&mut self, def: &ToolDef) {
         let place = place(self);
-        let Some(inst) = self.doc.mint_pending(def, place) else {
+        let Some(inst) = self.session.doc.mint_pending(def, place) else {
             return;
         };
         self.last_tool = Some(inst.tool.clone());
@@ -522,11 +496,11 @@ impl State {
     }
 
     pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
-        self.doc.pending_place(id)
+        self.session.doc.pending_place(id)
     }
 
     pub(crate) fn clear_pending(&mut self) {
-        if let Some(inst) = self.doc.drop_pending() {
+        if let Some(inst) = self.session.doc.drop_pending() {
             self.wheel_selection.retain(|(id, _), _| *id != inst.id());
             self.curve_selection.retain(|(id, _), _| *id != inst.id());
             self.band_selection.retain(|(id, _), _| *id != inst.id());
@@ -559,8 +533,8 @@ impl State {
         self.zoom_live_offset.set([0.0, 0.0]);
         self.tile_cache.clear();
         self.tile_worker.cancel();
-        self.proxy_upgrade.cancel();
-        self.embedded_open_gen = 0;
+        self.session.jobs.proxy_upgrade.cancel();
+        self.embedded_session = crate::session::SessionId::default();
         self.open_stage = OpenStage::None;
         self.uses_binned_stage = false;
         self.last_fit_final_ms = 0;
@@ -571,11 +545,11 @@ impl State {
         self.hold_armed = false;
         self.holding_original = false;
         self.original_gen.fetch_add(1, Ordering::SeqCst);
-        self.original_rendered.cancel();
+        self.session.jobs.original_rendered.cancel();
         self.original_in_flight = None;
         self.render_in_flight = None;
         self.show_render_indicator = false;
-        self.slow_render.cancel();
+        self.session.jobs.slow_render.cancel();
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = DrawnVersion::default();
@@ -584,7 +558,7 @@ impl State {
         self.stage_target = StageTarget::default();
         self.chrome_hidden = false;
         self.stage_anim = None;
-        self.curve_hist_req.cancel();
+        self.session.jobs.curve_hist_req.cancel();
         self.curve_hist_in_flight = None;
         self.curve_hist_failed = None;
         self.curve_histograms.clear();
@@ -604,16 +578,16 @@ impl State {
     }
 
     pub(crate) fn find_instance(&self, id: InstanceId) -> Option<&Instance> {
-        if let Some(p) = self.doc.pending()
+        if let Some(p) = self.session.doc.pending()
             && p.id() == id
         {
             return Some(p);
         }
-        self.doc.rec()?.find(id)
+        self.session.doc.rec()?.find(id)
     }
 
     pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
-        let (eng, _) = (self.engine.as_ref()?, self.doc.rec()?);
+        let (eng, _) = (self.engine.as_ref()?, self.session.doc.rec()?);
         let inst = self.find_instance(id)?;
         self.tool_ctx_cached(eng, inst)
     }
@@ -633,7 +607,7 @@ impl State {
     pub(crate) fn apply<T>(&mut self, change: Change, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
         let eng = self.engine.clone()?;
         self.matrix_last_tap = None;
-        let out = self.doc.apply(&eng, change, f)?;
+        let out = self.session.doc.apply(&eng, change, f)?;
         self.report_contexts_not_followed(Vec::new());
         self.after_document_change();
         Some(out)
@@ -641,9 +615,9 @@ impl State {
 
     pub(crate) fn commit_pending<T>(&mut self, change: Change, set: impl FnOnce(&mut Instance) -> Result<(), T>) -> Option<Result<(), T>> {
         let eng = self.engine.clone()?;
-        let id = self.doc.pending()?.id();
+        let id = self.session.doc.pending()?.id();
         self.matrix_last_tap = None;
-        let out = self.doc.commit_pending(&eng, change, set)?;
+        let out = self.session.doc.commit_pending(&eng, change, set)?;
         if out.is_ok() {
             self.promote_pending(id);
             self.after_document_change();
@@ -652,7 +626,7 @@ impl State {
     }
 
     fn after_document_change(&mut self) {
-        if !self.doc.gesture_running() {
+        if !self.session.doc.gesture_running() {
             self.live_edit = None;
         }
         if matches!(crop_view(self), Some(CropView::Crop(_)))
@@ -669,26 +643,26 @@ impl State {
     }
 
     pub(crate) fn open_export_panel(&mut self) {
-        if self.doc.rec().is_none() || pending_guides::defer_until_settled(self, |s| s.open_export_panel()) {
+        if self.session.doc.rec().is_none() || pending_guides::defer_until_settled(self, |s| s.open_export_panel()) {
             return;
         }
-        let stem = export::stem(&self.name).to_string();
+        let stem = export::stem(&self.session.photo.name).to_string();
         export_ui::open(self, self.settings.export_choice(), &stem);
     }
 
     pub(crate) fn export(&mut self, choice: export::ExportChoice, stem: &str) {
-        if self.doc.rec().is_none() {
+        if self.session.doc.rec().is_none() {
             return;
         }
         if self.export_running() {
             self.show_toast("An export is still running", ToastKind::Info);
             return;
         }
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.doc.snapshot()) else {
+        let (Some(eng), Some(rec)) = (self.engine.clone(), self.session.doc.snapshot()) else {
             return;
         };
-        let photo_source = self.source.clone();
-        let source_exif = self.source_exif.clone();
+        let photo_source = self.session.photo.source.clone();
+        let source_exif = self.session.photo.exif.clone();
         let media = self.lib.media.clone();
         let location = self.settings.export_location.clone();
         let name = export::file_name(stem, choice.format.extension());
@@ -712,6 +686,6 @@ impl State {
     }
 
     pub(crate) fn finishing_export(&self) -> bool {
-        self.doc.rec().is_none() && self.export_source.is_some()
+        self.session.doc.rec().is_none() && self.export_source.is_some()
     }
 }

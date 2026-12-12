@@ -5,7 +5,7 @@ use super::*;
 
 fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f32; 4]) {
     let eng = rt.state.engine.as_ref().unwrap();
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     let inst = rec.find(id).unwrap();
     let def = eng.registry().tool(&inst.tool).unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, rec, id).unwrap();
@@ -139,7 +139,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     let local = [target[0] - preview[0], target[1] - preview[1]];
     let out = screen_to_output(local[0], local[1], img, out_frame).unwrap();
     let eng = rt.state.engine.clone().unwrap();
-    let rec = rt.state.doc.rec().cloned().unwrap();
+    let rec = rt.state.session.doc.rec().cloned().unwrap();
     let def = eng
         .registry()
         .tool(&rec.find(id).unwrap().tool)
@@ -799,7 +799,7 @@ fn added_and_moved_guides_wait_for_done() {
         "Done {done:?} is pinned at the panel's bottom, under the rows {rows:?}"
     );
 
-    let undo_steps = rt.state.doc.history().len(history::Dir::Undo);
+    let undo_steps = rt.state.session.doc.history().len(history::Dir::Undo);
     tap(&mut rt, &done_key(id));
     settle(&mut rt, "done", idle);
     rt.frame(0.0);
@@ -808,7 +808,7 @@ fn added_and_moved_guides_wait_for_done() {
     assert_ne!(aligned, [0.0; 3], "and aligns the photo");
     assert!(rt.find(&done_key(id)).is_none(), "then Done goes away");
     assert_eq!(
-        rt.state.doc.history().len(history::Dir::Undo),
+        rt.state.session.doc.history().len(history::Dir::Undo),
         undo_steps + 1,
         "Done is one undo step"
     );
@@ -914,7 +914,7 @@ fn leaving_with_unapplied_guides_asks() {
 
         leave(&mut rt, id, how);
         tap(&mut rt, "guides-leave-discard");
-        settle(&mut rt, "discarded", |s| idle(s) || s.doc.rec().is_none());
+        settle(&mut rt, "discarded", |s| idle(s) || s.session.doc.rec().is_none());
         assert!(left(&rt.state, how), "{how:?}: Discard leaves");
         assert!(rt.state.guides_pending.is_none());
         if !matches!(how, Leave::Library) {

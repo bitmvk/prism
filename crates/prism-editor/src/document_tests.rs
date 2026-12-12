@@ -79,9 +79,9 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
     use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle};
     let mut rt = opened();
     rt.state.engine = Some(engine_with(vec![follower_of_the_host()]));
-    let was = rt.state.open_gen.load(Ordering::SeqCst);
+    let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
-    settle(&mut rt, "the photo", |s| s.open_gen.load(Ordering::SeqCst) != was && s.doc.rec().is_some() && idle(s));
+    settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
     let eng = rt.state.engine.clone().unwrap();
     let (tone_def, follower_def) = (eng.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone(), eng.registry().tool(&ToolId::new(FOLLOWS_THE_HOST)).unwrap().clone());
     let mut ids = (None, None);
@@ -92,7 +92,7 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
         rec.push(Place::Stack, StackEntry::Tool(f));
     });
     let (tone, follower) = (ids.0.unwrap(), ids.1.unwrap());
-    let doc = &mut rt.state.doc;
+    let doc = &mut rt.state.session.doc;
     let the_host_changes = |doc: &mut Document| {
         let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
         let models = prism_tools::ai_mask::MaskModels::new(Arc::new(NoModels));

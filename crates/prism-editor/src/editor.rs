@@ -1,5 +1,5 @@
 use crate::history::Dir;
-use crate::{PanelParts, SessionStore, State, masks};
+use crate::{PanelParts, State, masks};
 use prism_core::edit::{EditRecord, Instance, InstanceId};
 use prism_core::tool::ToolId;
 use rune::{El, FileHandle, Tx};
@@ -53,7 +53,7 @@ impl From<PanelParts> for Panel {
 
 pub fn tool_panel(s: &State, id: InstanceId, width: f32, scale: f32) -> Option<Panel> {
     let eng = s.engine.as_ref()?;
-    s.doc.rec()?;
+    s.session.doc.rec()?;
     Some(crate::tool_panel(s, eng, id, &Kit::neutral(true), width, scale).into())
 }
 
@@ -69,12 +69,12 @@ pub fn cropping_tool_id(s: &State) -> Option<ToolId> {
 }
 
 pub fn stack_panel(s: &State) -> Option<Panel> {
-    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
     Some(crate::stack_panel(s, eng, rec).into())
 }
 
 pub fn raw_panel(s: &State) -> Option<Panel> {
-    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
     crate::raw_panel(s, eng, rec).map(Panel::from)
 }
 
@@ -95,11 +95,11 @@ pub fn export_panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
 }
 
 pub fn record(s: &State) -> Option<&EditRecord> {
-    s.doc.rec()
+    s.session.doc.rec()
 }
 
 pub fn open_instance(s: &State) -> Option<InstanceId> {
-    s.doc.pending().map(|p| p.id()).or(s.selected)
+    s.session.doc.pending().map(|p| p.id()).or(s.selected)
 }
 
 pub fn instance(s: &State, id: InstanceId) -> Option<&Instance> {
@@ -107,7 +107,7 @@ pub fn instance(s: &State, id: InstanceId) -> Option<&Instance> {
 }
 
 pub fn instance_name(s: &State, id: InstanceId) -> Option<String> {
-    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
     Some(crate::instance_name(eng, rec, s.find_instance(id)?))
 }
 
@@ -186,7 +186,7 @@ pub(crate) fn histogram_of(w: u32, h: u32, rgba: &[u8]) -> Histogram {
 }
 
 pub fn open_photo(s: &mut State, handle: FileHandle) {
-    s.open_with(handle, Arc::new(SessionStore));
+    s.open_photo(handle, crate::Persistence::unsaved());
 }
 
 pub fn undo(s: &mut State, tx: &mut Tx) {
@@ -222,10 +222,10 @@ pub fn open_export_panel(s: &mut State) {
 }
 
 pub fn export(s: &mut State) {
-    if s.doc.rec().is_none() || s.export_running() {
+    if s.session.doc.rec().is_none() || s.export_running() {
         return;
     }
-    let stem = crate::export::stem(&s.name).to_string();
+    let stem = crate::export::stem(&s.session.photo.name).to_string();
     s.export(s.settings.export_choice(), &stem);
 }
 

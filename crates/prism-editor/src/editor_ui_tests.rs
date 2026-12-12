@@ -131,7 +131,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
 
     toggle_stack(&mut rt);
     settled(&mut rt);
-    let id = rt.state.doc.rec().unwrap().stack()[0].id();
+    let id = rt.state.session.doc.rec().unwrap().stack()[0].id();
     rt.frame(1.0);
     tap(&mut rt, &format!("rename-{}", id.number()));
     assert!(rt.state.rename.is_some());
@@ -234,7 +234,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
     crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     let mask = rt
         .state
-        .doc
+        .session.doc
         .rec()
         .unwrap()
         .stack()
@@ -247,7 +247,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
     settled(&mut rt);
     tap(&mut rt, "mask-done");
     settled(&mut rt);
-    let stack = rt.state.doc.rec().unwrap().stack().to_vec();
+    let stack = rt.state.session.doc.rec().unwrap().stack().to_vec();
     let vignette = stack[0].id();
     let StackEntry::Masked(m) = stack.iter().find(|e| e.id() == mask).unwrap() else {
         unreachable!()
@@ -279,10 +279,10 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
     }
 
     for id in [adjustment, mask, vignette] {
-        let before = rt.state.doc.rec().unwrap().stack().to_vec();
+        let before = rt.state.session.doc.rec().unwrap().stack().to_vec();
         tap(&mut rt, &format!("remove-{}", id.number()));
         settled(&mut rt);
-        assert!(!holds(rt.state.doc.rec().unwrap().stack(), id), "deleted");
+        assert!(!holds(rt.state.session.doc.rec().unwrap().stack(), id), "deleted");
         assert!(
             rt.state.rename.is_none() && !rt.state.instance_menu,
             "no confirmation"
@@ -290,7 +290,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
         tap(&mut rt, "undo");
         settled(&mut rt);
         assert_eq!(
-            rt.state.doc.rec().unwrap().stack(),
+            rt.state.session.doc.rec().unwrap().stack(),
             before,
             "undo brings it back"
         );
@@ -829,7 +829,7 @@ fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
     settled(rt);
     toggle_stack(rt);
     settled(rt);
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     let tone = rec
         .stack()
         .iter()
@@ -860,7 +860,7 @@ fn hold_row_at(rt: &mut Rt, id: InstanceId, to: f32) -> (f32, f32) {
 }
 
 fn lists(rt: &Rt, mask: InstanceId) -> (Vec<InstanceId>, Vec<InstanceId>) {
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     let top = rec.stack().iter().map(StackEntry::id).collect();
     let inner = rec.find_mask_stack(mask)
         .unwrap()
@@ -975,7 +975,7 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
     settled(&mut rt);
     let geometry = rt
         .state
-        .doc
+        .session.doc
         .rec()
         .unwrap()
         .stack()
@@ -983,7 +983,7 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
         .find(|e| matches!(e, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"))
         .unwrap()
         .id();
-    let before = rt.state.doc.rec().cloned();
+    let before = rt.state.session.doc.rec().cloned();
     let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
     let at = hold_row_at(&mut rt, geometry, mask_row[1] + mask_row[3] * 0.8);
     assert_eq!(
@@ -994,7 +994,7 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
     assert!(held.opacity < 0.9, "it shows it can't drop there: {held:?}");
     rt.pointer_up(at.0, at.1);
     settled(&mut rt);
-    assert_eq!(rt.state.doc.rec().cloned(), before, "nothing moved");
+    assert_eq!(rt.state.session.doc.rec().cloned(), before, "nothing moved");
 }
 
 #[test]
@@ -1141,7 +1141,7 @@ fn a_brush_layer_keeps_its_taps() {
     crate::masks::tests::tap_at(&mut rt, p);
     settled(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer), "still open");
-    let strokes = rt.state.doc.rec().unwrap().find_mask_stack(rt.state.masks.open_mask().unwrap(),
+    let strokes = rt.state.session.doc.rec().unwrap().find_mask_stack(rt.state.masks.open_mask().unwrap(),
     )
     .unwrap()
     .mask
@@ -1188,7 +1188,7 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "tone", idle);
     close_panels(&mut rt.state);
-    let main_tone = rt.state.doc.rec().unwrap().stack()[0].id();
+    let main_tone = rt.state.session.doc.rec().unwrap().stack()[0].id();
     let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
@@ -1285,14 +1285,14 @@ fn a_touch_swipe_on_a_header_button_never_presses_it() {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!()
     };
-    let stack = rt.state.doc.rec().unwrap().stack().len();
+    let stack = rt.state.session.doc.rec().unwrap().stack().len();
     let mut t = 10.0;
     touch_flick_down(&mut rt, &format!("add-instance-{}", id.number()), &mut t);
-    assert_eq!(rt.state.doc.rec().unwrap().stack().len(), stack, "no instance added");
+    assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), stack, "no instance added");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
     touch_flick_down(&mut rt, &format!("tool-header-title-{}", id.number()), &mut t);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "the swipe closed it");
-    assert_eq!(rt.state.doc.rec().unwrap().stack().len(), stack);
+    assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), stack);
 }
 
 #[test]
@@ -1593,7 +1593,7 @@ fn the_desktop_layout_swaps_the_phone_chrome_for_side_panels_and_pointer_control
     tap_photo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "a tap leaves the panel");
 
-    let stack = rt.state.doc.rec().unwrap().stack().to_vec();
+    let stack = rt.state.session.doc.rec().unwrap().stack().to_vec();
     rt.frame(1.0);
     rt.pointer_down(cx, cy);
     for i in 1..=6 {
@@ -1603,7 +1603,7 @@ fn the_desktop_layout_swaps_the_phone_chrome_for_side_panels_and_pointer_control
     assert!(!rt.state.photo_adjust.active(), "no adjustment");
     rt.pointer_up(cx + 120.0, cy);
     settled(&mut rt);
-    assert_eq!(rt.state.doc.rec().unwrap().stack(), stack, "nothing written");
+    assert_eq!(rt.state.session.doc.rec().unwrap().stack(), stack, "nothing written");
 
     let path = param_path!("tone.contrast").clone();
     let key = param_key(id, &path);
@@ -1675,14 +1675,14 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
     assert!(rt.state.photo_adjust.active(), "the phone adjusts");
     set(&mut rt, Layout::Desktop);
     assert!(!rt.state.photo_adjust.active(), "let go");
-    let stack = rt.state.doc.rec().unwrap().stack().to_vec();
+    let stack = rt.state.session.doc.rec().unwrap().stack().to_vec();
     for i in 4..=6 {
         rt.pointer_move(cx + 20.0 * i as f32, cy);
         rt.frame(1.0 / 60.0);
     }
     rt.pointer_up(cx + 120.0, cy);
     settled(&mut rt);
-    assert_eq!(rt.state.doc.rec().unwrap().stack(), stack, "nothing more written");
+    assert_eq!(rt.state.session.doc.rec().unwrap().stack(), stack, "nothing more written");
 
     set(&mut rt, Layout::Phone);
     rt.update(|s, _| crate::widgets::axis_down(s, "some-slider"));

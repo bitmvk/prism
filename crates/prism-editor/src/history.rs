@@ -170,7 +170,7 @@ pub(crate) fn gesture_live(s: &State) -> bool {
 
 pub(crate) fn gesture_settled(s: &mut State) {
     if !gesture_live(s) {
-        s.doc.end_gesture(s.engine.as_deref());
+        s.session.doc.end_gesture(s.engine.as_deref());
     }
 }
 
@@ -189,7 +189,7 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
         s.stack_drag = None;
         s.photo_adjust.clear();
         tx.cancel_pointer();
-        s.doc.history_mut().waiting = Some((dir, CANCELLED_GESTURE_POLLS));
+        s.session.doc.history_mut().waiting = Some((dir, CANCELLED_GESTURE_POLLS));
         tx.wake_after(Duration::ZERO);
         return;
     }
@@ -198,11 +198,11 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
-    let Some((dir, polls)) = s.doc.history_mut().waiting.take() else {
+    let Some((dir, polls)) = s.session.doc.history_mut().waiting.take() else {
         return poll_quiet(s, tx);
     };
     if gesture_live(s) && polls > 0 {
-        s.doc.history_mut().waiting = Some((dir, polls - 1));
+        s.session.doc.history_mut().waiting = Some((dir, polls - 1));
         tx.wake_after(Duration::ZERO);
         return false;
     }
@@ -216,12 +216,12 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
-    if !s.doc.history().in_gesture || gesture_live(s) {
-        s.doc.history_mut().quiet_since = None;
+    if !s.session.doc.history().in_gesture || gesture_live(s) {
+        s.session.doc.history_mut().quiet_since = None;
         return false;
     }
     let clock = s.clock;
-    let since = *s.doc.history_mut().quiet_since.get_or_insert(clock);
+    let since = *s.session.doc.history_mut().quiet_since.get_or_insert(clock);
     if s.clock - since < UNENDED_GESTURE_QUIET_SECS {
         tx.wake_after(Duration::from_secs_f64(UNENDED_GESTURE_QUIET_SECS + 0.02));
         return false;
@@ -235,13 +235,13 @@ fn take_step(s: &mut State, dir: Dir) {
 }
 
 fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
-    let open = s.doc.pending().map(|p| p.id()).or(s.selected);
+    let open = s.session.doc.pending().map(|p| p.id()).or(s.selected);
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool.clone()));
-    let pending = s.doc.pending().map(|p| p.id());
+    let pending = s.session.doc.pending().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
     let Some(eng) = s.engine.clone() else { return };
-    if !change(&mut s.doc, &eng) {
+    if !change(&mut s.session.doc, &eng) {
         return;
     }
     value_entry::close(s);
@@ -252,20 +252,20 @@ fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
     eyedropper::drop_answers(s);
     masks::restored(s);
     if let Some(id) = take_the_tool_a_stand_in_was_standing_for(s, pending) {
-        s.doc.drop_pending();
+        s.session.doc.drop_pending();
         s.promote_pending(id);
-    } else if s.doc.pending().is_none()
+    } else if s.session.doc.pending().is_none()
         && let Some(tool) = tool
         && selected.is_some_and(|id| s.find_instance(id).is_none())
     {
         let replaced = selected.expect("a selected id that is now missing");
         open_tool(s, &tool);
-        if let Some(pending) = s.doc.pending().map(|p| p.id()) {
-            s.doc.history_mut().remember_pending_stand_in(pending, replaced);
+        if let Some(pending) = s.session.doc.pending().map(|p| p.id()) {
+            s.session.doc.history_mut().remember_pending_stand_in(pending, replaced);
         }
     }
     if let (Some(id), selected) = guided
-        && s.doc.pending().map(|p| p.id()).or(s.selected) == Some(id)
+        && s.session.doc.pending().map(|p| p.id()).or(s.selected) == Some(id)
         && s.find_instance(id).is_some()
     {
         s.guided_open = Some(id);
@@ -275,11 +275,11 @@ fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
 }
 
 fn take_the_tool_a_stand_in_was_standing_for(s: &mut State, pending: Option<InstanceId>) -> Option<InstanceId> {
-    let (stand_in, selected) = s.doc.history().pending_stand_in?;
-    let still_standing_in = pending == Some(stand_in) && s.doc.pending().map(|p| p.id()) == Some(stand_in);
+    let (stand_in, selected) = s.session.doc.history().pending_stand_in?;
+    let still_standing_in = pending == Some(stand_in) && s.session.doc.pending().map(|p| p.id()) == Some(stand_in);
     let resolved = still_standing_in && s.find_instance(selected).is_some();
     if resolved || !still_standing_in {
-        s.doc.history_mut().pending_stand_in = None;
+        s.session.doc.history_mut().pending_stand_in = None;
     }
     resolved.then_some(selected)
 }
@@ -287,23 +287,23 @@ fn take_the_tool_a_stand_in_was_standing_for(s: &mut State, pending: Option<Inst
 pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
     let pending = s.guides_pending.is_some();
     match dir {
-        Dir::Undo => !s.doc.history().steps(dir).is_empty() || pending,
-        Dir::Redo => !s.doc.history().steps(dir).is_empty() && !pending,
+        Dir::Undo => !s.session.doc.history().steps(dir).is_empty() || pending,
+        Dir::Redo => !s.session.doc.history().steps(dir).is_empty() && !pending,
     }
 }
 
 pub(crate) fn jump(s: &mut State, dir: Dir, steps: usize, tx: &mut Tx) {
-    if gesture_live(s) || s.doc.history().in_gesture || s.guides_pending.is_some() {
+    if gesture_live(s) || s.session.doc.history().in_gesture || s.guides_pending.is_some() {
         return;
     }
-    for _ in 0..steps.min(s.doc.history().steps(dir).len()) {
+    for _ in 0..steps.min(s.session.doc.history().steps(dir).len()) {
         take_step(s, dir);
     }
     tx.instant();
 }
 
 pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
-    let h = s.doc.history();
+    let h = s.session.doc.history();
     let mut done: Vec<String> = h.undo.iter().filter_map(|st| st.label.clone()).collect();
     if s.guides_pending.is_some() {
         done.push("Guides".into());

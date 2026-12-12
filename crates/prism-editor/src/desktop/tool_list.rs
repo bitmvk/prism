@@ -33,7 +33,7 @@ pub(super) fn opens_in_place(s: &State) -> bool {
 }
 
 pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
-    let (Some(eng), Some(rec)) = (&s.engine, s.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
         return col();
     };
     let place = place(s);
@@ -149,19 +149,19 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
 }
 
 fn title(s: &State, id: InstanceId) -> Option<String> {
-    let (eng, rec, inst) = (s.engine.as_ref()?, s.doc.rec()?, s.find_instance(id)?);
-    let pending = s.doc.pending().is_some_and(|p| p.id() == id);
+    let (eng, rec, inst) = (s.engine.as_ref()?, s.session.doc.rec()?, s.find_instance(id)?);
+    let pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     (!pending).then(|| instance_name(eng, rec, inst))
 }
 
 fn actions(s: &State, id: InstanceId) -> Vec<El> {
-    let (Some(eng), Some(rec), Some(inst)) = (&s.engine, s.doc.rec(), s.find_instance(id)) else {
+    let (Some(eng), Some(rec), Some(inst)) = (&s.engine, s.session.doc.rec(), s.find_instance(id)) else {
         return Vec::new();
     };
     let Some(def) = eng.registry().tool(&inst.tool) else {
         return Vec::new();
     };
-    let pending = s.doc.pending().is_some_and(|p| p.id() == id);
+    let pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     let committed = siblings(rec, place(s), inst).len();
     let tool_id = inst.tool.clone();
     let action = |key: String, icon_id: &str, help: String| {

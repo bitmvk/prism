@@ -157,7 +157,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
     let map = s
         .engine
         .as_ref()
-        .zip(s.doc.rec())
+        .zip(s.session.doc.rec())
         .and_then(|(eng, _)| {
             let def = eng.registry().tool(&inst.tool)?;
             let ctx = s.tool_ctx_cached(eng, inst)?;

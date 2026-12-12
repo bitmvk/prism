@@ -8,7 +8,7 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     tap(&mut rt, "tool-builtin.tone");
     let id = rt
         .state
-        .doc
+        .session.doc
         .pending()
         .expect("exposure opened pending")
         .id();
@@ -17,12 +17,12 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "icon closes");
     tap(&mut rt, "tool-builtin.tone");
-    let reopened = rt.state.doc.pending().expect("tone pending again").id();
+    let reopened = rt.state.session.doc.pending().expect("tone pending again").id();
     assert_eq!(panel_view(&rt.state), PanelView::Tool(reopened));
     close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
     assert_eq!(rt.state.selected, None);
-    assert!(rt.state.doc.pending().is_none());
+    assert!(rt.state.session.doc.pending().is_none());
     toggle_stack(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
     close_panel(&mut rt);

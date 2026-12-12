@@ -620,9 +620,9 @@ pub(crate) fn poll(s: &mut State) -> bool {
         match r {
             Ok(eng) => {
                 s.rows_cache.set(None);
-                s.doc.follow_a_tool_reload(&eng);
+                s.session.doc.follow_a_tool_reload(&eng);
                 s.set_engine(eng);
-                if s.doc.rec().is_some() {
+                if s.session.doc.rec().is_some() {
                     s.render(Quality::Final);
                 }
             }

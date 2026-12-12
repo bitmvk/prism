@@ -129,14 +129,6 @@ impl Document {
         };
     }
 
-    pub(crate) fn close(&mut self) {
-        *self = Self {
-            content: ContentVersion::next(),
-            drawn: DrawnVersion::next(),
-            ..Self::default()
-        };
-    }
-
     pub(crate) fn rec(&self) -> Option<&EditRecord> {
         self.rec.as_deref()
     }

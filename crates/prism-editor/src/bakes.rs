@@ -39,7 +39,7 @@ pub(crate) struct Failure {
 struct Landed {
     id: InstanceId,
     seq: u64,
-    open_gen: u64,
+    session_id: crate::session::SessionId,
     blobs: Result<Recorded<Vec<(String, Blob)>>, String>,
 }
 
@@ -49,7 +49,7 @@ pub(crate) struct Bakes {
     next_seq: u64,
     pub(crate) errors: HashMap<InstanceId, Failure>,
     due: HashMap<InstanceId, (f64, u64)>,
-    open_gen: u64,
+    session_id: crate::session::SessionId,
     scanned: Option<Scanned>,
     pub(crate) rev: u64,
 }
@@ -62,7 +62,7 @@ impl Bakes {
             next_seq: 0,
             errors: HashMap::new(),
             due: HashMap::new(),
-            open_gen: 0,
+            session_id: crate::session::SessionId::default(),
             scanned: None,
             rev: 0,
         }
@@ -118,7 +118,7 @@ fn timing_key(def: &ToolDef) -> String {
 }
 
 pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
-    let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.doc.rec().cloned()) else {
+    let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.session.doc.rec().cloned()) else {
         return None;
     };
     let def = eng.registry().tool(&rec.find(id)?.tool)?;
@@ -137,8 +137,8 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
     s.bakes.rev += 1;
     let token = Arc::new(AtomicBool::new(false));
     let store = s.ai.store.clone();
-    let open_gen = s.open_gen.load(Ordering::SeqCst);
-    let open_gens = s.open_gen.clone();
+    let session_id = s.session.id();
+    let life = s.session.life();
     s.bakes.running.insert(
         id,
         Request {
@@ -159,7 +159,7 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
             }
             let blobs = if token.load(Ordering::SeqCst) {
                 Err(prism_ml::MlError::Cancelled.to_string())
-            } else if open_gens.load(Ordering::SeqCst) != open_gen {
+            } else if life.ended() {
                 Ok(Recorded::reading_everything(Vec::new()))
             } else {
                 eng.bake(&rec, id, token).map_err(|e| e.to_string())
@@ -167,7 +167,7 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
             Ok(Landed {
                 id,
                 seq,
-                open_gen,
+                session_id,
                 blobs,
             })
         }),
@@ -180,10 +180,10 @@ fn bake_job_key(id: InstanceId) -> String {
 }
 
 fn bake_now(s: &mut State, id: InstanceId) {
-    if s.doc.is_pending(id) {
+    if s.session.doc.is_pending(id) {
         s.commit_pending(Change::COMPLETED, |_| Ok::<(), ()>(()));
     }
-    let (Some(eng), Some(rec)) = (&s.engine, s.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
         return;
     };
     let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(&i.tool)) else {
@@ -212,9 +212,9 @@ pub(crate) fn cancel(s: &mut State, id: InstanceId) -> bool {
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let open_gen = s.open_gen.load(Ordering::SeqCst);
-    if open_gen != s.bakes.open_gen {
-        forget_the_previous_photos_bakes(s, open_gen);
+    let session_id = s.session.id();
+    if session_id != s.bakes.session_id {
+        forget_the_previous_photos_bakes(s, session_id);
     }
     for (key, r) in s.bakes.jobs.take_done() {
         changed = true;
@@ -228,7 +228,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
                 Landed {
                     id,
                     seq: req.seq,
-                    open_gen,
+                    session_id,
                     blobs: Err(e),
                 }
             }
@@ -243,7 +243,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     changed
 }
 
-fn forget_the_previous_photos_bakes(s: &mut State, open_gen: u64) {
+fn forget_the_previous_photos_bakes(s: &mut State, session_id: crate::session::SessionId) {
     let ids: Vec<InstanceId> = s.bakes.running.keys().copied().collect();
     for id in ids {
         cancel(s, id);
@@ -252,7 +252,7 @@ fn forget_the_previous_photos_bakes(s: &mut State, open_gen: u64) {
     b.errors.clear();
     b.due.clear();
         b.scanned = None;
-    b.open_gen = open_gen;
+    b.session_id = session_id;
     b.rev += 1;
 }
 
@@ -271,7 +271,7 @@ fn land(s: &mut State, b: Landed) {
             let _ = s.app_data.set_model_secs(&req.ask.timing_key, secs);
         }
     }
-    if b.open_gen != s.open_gen.load(Ordering::SeqCst) {
+    if b.session_id != s.session.id() {
         return;
     }
     let id = b.id;
@@ -279,7 +279,7 @@ fn land(s: &mut State, b: Landed) {
         Ok(baked) => baked,
         Err(e) => return fail(s, id, &req, e),
     };
-    let Some(inst) = s.doc.rec().and_then(|r| r.find(id)) else {
+    let Some(inst) = s.session.doc.rec().and_then(|r| r.find(id)) else {
         return;
     };
     let Some(eng) = s.engine.clone() else {
@@ -298,11 +298,11 @@ fn land(s: &mut State, b: Landed) {
         if !baked_for_current_params {
             return;
         }
-        let before = s.doc.drawn_version();
-        let Some(stored) = s.doc.apply(&eng, Change::OUTSIDE_UNDO, |rec| rec.set_baked(def, id, Vec::new(), baked)) else {
+        let before = s.session.doc.drawn_version();
+        let Some(stored) = s.session.doc.apply(&eng, Change::OUTSIDE_UNDO, |rec| rec.set_baked(def, id, Vec::new(), baked)) else {
             return;
         };
-        if s.doc.drawn_version() != before {
+        if s.session.doc.drawn_version() != before {
             s.render_document();
         }
         stored
@@ -332,12 +332,12 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let host = eng.host_data();
-    let now = Scanned { edit_rev: s.doc.drawn_version(), host_generation: host.generation() };
+    let now = Scanned { edit_rev: s.session.doc.drawn_version(), host_generation: host.generation() };
     if s.bakes.scanned == Some(now) && s.bakes.due.is_empty() {
         return false;
     }
     s.bakes.scanned = Some(now);
-    let Some(rec) = s.doc.rec() else {
+    let Some(rec) = s.session.doc.rec() else {
         return false;
     };
     let wanted: Vec<(InstanceId, u64, String)> = (rec.instances().into_iter())

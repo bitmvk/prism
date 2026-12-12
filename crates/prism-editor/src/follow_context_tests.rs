@@ -95,9 +95,9 @@ fn a_drag_through_a_frame_the_follower_gives_up_on_leaves_it_as_it_started() {
     use prism_core::geom::{Pt, Rect};
     let mut rt = opened();
     rt.state.engine = Some(engine_with(vec![follower_that_gives_up_on_a_small_frame()]));
-    let was = rt.state.open_gen.load(std::sync::atomic::Ordering::SeqCst);
+    let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
-    settle(&mut rt, "the photo", |s| s.open_gen.load(std::sync::atomic::Ordering::SeqCst) != was && s.doc.rec().is_some() && idle(s));
+    settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
     let eng = rt.state.engine.clone().unwrap();
     let geometry_def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
     let follower_def = eng.registry().tool(&ToolId::new("t.follows")).unwrap().clone();
@@ -132,9 +132,9 @@ fn a_tool_the_user_edits_during_a_drag_upstream_is_not_followed_for_the_rest_of_
     use prism_core::geom::{Pt, Rect};
     let mut rt = opened();
     rt.state.engine = Some(engine_with(vec![follower_that_gives_up_on_a_small_frame()]));
-    let was = rt.state.open_gen.load(std::sync::atomic::Ordering::SeqCst);
+    let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
-    settle(&mut rt, "the photo", |s| s.open_gen.load(std::sync::atomic::Ordering::SeqCst) != was && s.doc.rec().is_some() && idle(s));
+    settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
     let eng = rt.state.engine.clone().unwrap();
     let geometry_def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
     let follower_def = eng.registry().tool(&ToolId::new("t.follows")).unwrap().clone();

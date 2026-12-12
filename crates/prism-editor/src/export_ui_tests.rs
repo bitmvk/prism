@@ -253,7 +253,7 @@ fn a_jpeg_export_carries_the_originals_exif() {
     let mut rt = opened();
     let tiff = crate::exif::tests::sample_tiff();
     crate::app_tests::open_via(&mut rt, "camera.jpg", crate::jpeg::tests::jpeg(40, 30, Some(&tiff)));
-    settle(&mut rt, "the camera JPEG opens", |s| s.name == "camera.jpg" && crate::app_tests::idle(s));
+    settle(&mut rt, "the camera JPEG opens", |s| s.session.photo.name == "camera.jpg" && crate::app_tests::idle(s));
     tap(&mut rt, "export");
     tap(&mut rt, "export-format-jpg");
     let f = press_export(&mut rt);

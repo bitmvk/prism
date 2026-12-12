@@ -17,7 +17,7 @@ fn exposure() -> ParamPath {
 }
 
 fn stack(rt: &Rt) -> Vec<StackEntry> {
-    rt.state.doc.rec().unwrap().stack().to_vec()
+    rt.state.session.doc.rec().unwrap().stack().to_vec()
 }
 
 fn undo(rt: &mut Rt) {
@@ -32,8 +32,8 @@ fn redo(rt: &mut Rt) {
 
 fn counts(rt: &Rt) -> (usize, usize) {
     (
-        rt.state.doc.history().len(Dir::Undo),
-        rt.state.doc.history().len(Dir::Redo),
+        rt.state.session.doc.history().len(Dir::Undo),
+        rt.state.session.doc.history().len(Dir::Redo),
     )
 }
 
@@ -42,12 +42,12 @@ fn pixels(rt: &Rt) -> Vec<u8> {
 }
 
 fn tone(rt: &mut Rt, ev: f32) -> InstanceId {
-    if rt.state.doc.pending().is_none() && rt.state.selected.is_none() {
+    if rt.state.session.doc.pending().is_none() && rt.state.selected.is_none() {
         tap(rt, "tool-builtin.tone");
     }
     let open = rt
         .state
-        .doc
+        .session.doc
         .pending()
         .map(|p| p.id())
         .or(rt.state.selected);
@@ -92,17 +92,17 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     note(&mut rt, &mut states);
     adjust(&mut rt);
     tap(&mut rt, "tool-builtin.tone");
-    let inner = rt.state.doc.pending().unwrap().id();
+    let inner = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| set_param(s, inner, &exposure(), 1.5, Progress::Completed));
     note(&mut rt, &mut states);
 
-    let next_unused = rt.state.doc.rec().cloned().unwrap().alloc_id();
+    let next_unused = rt.state.session.doc.rec().cloned().unwrap().alloc_id();
     let last = states.len() - 1;
     for i in (0..last).rev() {
         undo(&mut rt);
         assert_eq!(stack(&rt), states[i].0, "undo to {i}");
         assert_eq!(pixels(&rt), states[i].1, "the preview of {i}");
-        let next = rt.state.doc.rec().cloned().unwrap().alloc_id();
+        let next = rt.state.session.doc.rec().cloned().unwrap().alloc_id();
         assert!(next.number() >= next_unused.number(), "undo never hands out an id twice");
         assert_eq!(counts(&rt), (i, last - i));
     }
@@ -148,7 +148,7 @@ fn a_gesture_is_one_step_and_changing_nothing_is_none() {
     assert_eq!(counts(&rt), (2, 0));
     rt.update(|s, _| set_param(s, id, &exposure(), 2.5, Progress::GestureStep));
     settle(&mut rt, "the settle", |s| {
-        !s.doc.history().in_gesture() && idle(s)
+        !s.session.doc.history().in_gesture() && idle(s)
     });
     assert_eq!(counts(&rt), (3, 0));
     rt.update(|s, _| set_param(s, id, &exposure(), 2.8, Progress::GestureStep));
@@ -185,8 +185,8 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
             erase: false,
         };
         let eng = s.engine.clone().expect("an engine");
-        let mut doc = crate::Document::default();
-        doc.open(s.doc.rec().expect("an open photo").clone());
+        let mut doc = crate::document::Document::default();
+        doc.open(s.session.doc.rec().expect("an open photo").clone());
         for i in 0..6 {
             let strokes = ParamValue::Strokes(vec![stroke.clone()]);
             doc.apply(&eng, Change::COMPLETED, |rec| {
@@ -240,7 +240,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
     rt.pointer_up(b.0, b.1);
     settled(&mut rt);
     assert!(
-        rt.state.doc.rec().unwrap().find(layer).is_none(),
+        rt.state.session.doc.rec().unwrap().find(layer).is_none(),
         "the layer went"
     );
     assert_eq!(layer_ids(&rt.state).len(), 1, "its mask stays");
@@ -261,7 +261,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     tone(&mut rt, 1.0);
     tap(&mut rt, "tool-builtin.geometry");
     settled(&mut rt);
-    let geometry = rt.state.doc.pending().expect("a pending Geometry").id();
+    let geometry = rt.state.session.doc.pending().expect("a pending Geometry").id();
     tap(&mut rt, &format!("tab-{}-geometry", geometry.number()));
     settled(&mut rt);
     tap(&mut rt, &format!("guides-open-{}", geometry.number()));
@@ -269,7 +269,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     assert_eq!(rt.state.guided_open, Some(geometry), "the Guided panel opened");
     undo(&mut rt);
     assert_eq!(
-        rt.state.doc.pending().map(|p| p.id()),
+        rt.state.session.doc.pending().map(|p| p.id()),
         Some(geometry),
         "the pending Geometry keeps its id"
     );
@@ -283,12 +283,12 @@ fn what_is_open_follows_what_is_there() {
     let id = tone(&mut rt, 1.0);
     undo(&mut rt);
     assert!(stack(&rt).is_empty());
-    let pending = rt.state.doc.pending().expect("still open");
+    let pending = rt.state.session.doc.pending().expect("still open");
     assert_eq!(pending.tool.0, "builtin.tone");
     assert!(pending.id().number() > id.number(), "its id was used");
     redo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
-    assert!(rt.state.doc.pending().is_none());
+    assert!(rt.state.session.doc.pending().is_none());
 
     rt.update(|s, _| {
         s.instance_menu = true;
@@ -395,7 +395,7 @@ fn another_photo_has_a_history_of_its_own() {
     assert_eq!(counts(&rt), (0, 1));
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "second photo", |s| {
-        s.has_preview && idle(s) && s.name == "other.png"
+        s.has_preview && idle(s) && s.session.photo.name == "other.png"
     });
     assert_eq!(counts(&rt), (0, 0));
     redo(&mut rt);
@@ -436,7 +436,7 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     assert_eq!(counts(&rt).0, before + 1);
     rt.frame(0.1);
     rt.frame(UNENDED_GESTURE_QUIET_SECS + 0.1);
-    assert!(!rt.state.doc.history().in_gesture());
+    assert!(!rt.state.session.doc.history().in_gesture());
     drag(&mut rt, 1.3);
     assert_eq!(counts(&rt).0, before + 2, "the next drag is its own step");
     settled(&mut rt);
@@ -467,17 +467,17 @@ fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
     assert_eq!(tone_version(&rt, id), version, "the reload upgrades the open record");
     undo(&mut rt);
     assert_eq!(tone_version(&rt, id), version, "the step undone to was saved before the update");
-    assert!(rt.state.engine.as_ref().unwrap().skipped(rt.state.doc.rec().unwrap()).is_empty());
+    assert!(rt.state.engine.as_ref().unwrap().skipped(rt.state.session.doc.rec().unwrap()).is_empty());
 }
 
 #[test]
 fn a_tool_reload_while_a_tool_is_pending_upgrades_the_pending_tool() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.doc.pending().expect("Tone is pending").id();
+    let id = rt.state.session.doc.pending().expect("Tone is pending").id();
     let (updated, version) = tone_one_version_newer();
     land_a_tool_reload(&mut rt, updated);
-    let pending = rt.state.doc.pending().expect("Tone is still pending");
+    let pending = rt.state.session.doc.pending().expect("Tone is still pending");
     assert_eq!((pending.id(), pending.tool_version), (id, version));
 }
 
@@ -490,7 +490,7 @@ fn a_tool_reload_mid_drag_keeps_the_drag_one_undo_step() {
     rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Progress::GestureStep));
     let (updated, version) = tone_one_version_newer();
     land_a_tool_reload(&mut rt, updated);
-    assert!(rt.state.doc.gesture_running(), "a reload does not end the drag");
+    assert!(rt.state.session.doc.gesture_running(), "a reload does not end the drag");
     assert_eq!(tone_version(&rt, id), version);
     rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::GestureStep));
     let_the_pointer_go(&mut rt.state);
@@ -522,7 +522,7 @@ fn pointer_cancel_mid_drag_leaves_no_step_and_does_not_merge_into_the_next_edit(
     settled(&mut rt);
     assert_eq!(crate::current_scalar(&rt.state, id, &exposure()), Some(0.5));
     assert_eq!(counts(&rt).0, before, "a cancelled drag leaves no step");
-    assert!(!rt.state.doc.history().in_gesture());
+    assert!(!rt.state.session.doc.history().in_gesture());
     tone(&mut rt, 1.0);
     assert_eq!(counts(&rt).0, before + 1);
     undo(&mut rt);
@@ -532,15 +532,15 @@ fn pointer_cancel_mid_drag_leaves_no_step_and_does_not_merge_into_the_next_edit(
 #[test]
 fn opening_and_closing_pending_tools_does_not_queue_a_save() {
     let mut rt = opened();
-    let version = rt.state.doc.content_version();
+    let version = rt.state.session.doc.content_version();
     for tool in ["tool-builtin.tone", "tool-builtin.grain"] {
         tap(&mut rt, tool);
-        assert!(rt.state.doc.pending().is_some(), "{tool} is pending");
+        assert!(rt.state.session.doc.pending().is_some(), "{tool} is pending");
         close_panel(&mut rt);
-        assert!(rt.state.doc.pending().is_none());
+        assert!(rt.state.session.doc.pending().is_none());
     }
     settled(&mut rt);
-    assert_eq!(rt.state.doc.content_version(), version, "nothing new to save");
+    assert_eq!(rt.state.session.doc.content_version(), version, "nothing new to save");
 }
 
 #[test]
@@ -549,13 +549,13 @@ fn an_id_minted_for_a_pending_tool_is_never_reused_after_undo() {
     let committed = tone(&mut rt, 1.0);
     close_panel(&mut rt);
     undo(&mut rt);
-    assert!(rt.state.doc.rec().unwrap().find(committed).is_none(), "the commit is undone");
+    assert!(rt.state.session.doc.rec().unwrap().find(committed).is_none(), "the commit is undone");
     tap(&mut rt, "tool-builtin.tone");
-    let again = rt.state.doc.pending().expect("Tone is pending").id();
+    let again = rt.state.session.doc.pending().expect("Tone is pending").id();
     assert_ne!(again, committed);
     close_panel(&mut rt);
     tap(&mut rt, "tool-builtin.tone");
-    let third = rt.state.doc.pending().expect("Tone is pending").id();
+    let third = rt.state.session.doc.pending().expect("Tone is pending").id();
     assert!(third != again && third != committed, "a pending tool dropped without a commit keeps its id spent");
 }
 
@@ -564,16 +564,16 @@ fn undo_during_a_drag_that_committed_a_pending_tool_leaves_no_half_step() {
     let mut rt = opened();
     let before = counts(&rt);
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.doc.pending().expect("Tone is pending").id();
+    let id = rt.state.session.doc.pending().expect("Tone is pending").id();
     hold_a_pointer_down(&mut rt.state);
     rt.update(|s, _| set_param(s, id, &exposure(), 0.8, Progress::GestureStep));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.doc.rec().unwrap().find(id).is_some(), "the drag committed the tool");
+    assert!(rt.state.session.doc.rec().unwrap().find(id).is_some(), "the drag committed the tool");
     rt.update(|s, tx| step(s, Dir::Undo, tx));
     settled(&mut rt);
     assert!(!crate::app_tests::a_pointer_is_held(&rt.state), "undo ends the drag it cancels");
-    assert!(rt.state.doc.rec().unwrap().find(id).is_none(), "undo takes the tool back out");
-    assert!(!rt.state.doc.history().in_gesture());
+    assert!(rt.state.session.doc.rec().unwrap().find(id).is_none(), "undo takes the tool back out");
+    assert!(!rt.state.session.doc.history().in_gesture());
     assert_eq!(counts(&rt), before, "no step holds half the drag");
 }
 
@@ -585,13 +585,13 @@ fn two_undos_then_two_redos_with_a_stand_in_show_the_restored_tool() {
     close_panel(&mut rt);
     let id = tone(&mut rt, 1.0);
     undo(&mut rt);
-    let stand_in = rt.state.doc.pending().expect("a stand-in opens for the undone tool").id();
+    let stand_in = rt.state.session.doc.pending().expect("a stand-in opens for the undone tool").id();
     undo(&mut rt);
-    assert_eq!(rt.state.doc.pending().map(|p| p.id()), Some(stand_in), "the stand-in stays open");
+    assert_eq!(rt.state.session.doc.pending().map(|p| p.id()), Some(stand_in), "the stand-in stays open");
     redo(&mut rt);
     redo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "the restored tool replaces its stand-in");
-    assert!(rt.state.doc.pending().is_none());
+    assert!(rt.state.session.doc.pending().is_none());
 }
 
 #[test]
@@ -602,7 +602,7 @@ fn closing_the_tool_mid_drag_then_tapping_makes_two_steps() {
     crate::app_tests::hold_a_pointer_down(&mut rt.state);
     rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Progress::GestureStep));
     close_panel(&mut rt);
-    assert!(!rt.state.doc.history().in_gesture(), "closing the tool ends its drag");
+    assert!(!rt.state.session.doc.history().in_gesture(), "closing the tool ends its drag");
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
     settled(&mut rt);
     assert_eq!(counts(&rt).0, before + 2);

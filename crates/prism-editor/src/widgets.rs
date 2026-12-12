@@ -3382,7 +3382,7 @@ pub(crate) fn aspect_picker(
     let framings = state
         .engine
         .as_ref()
-        .zip(state.doc.rec())
+        .zip(state.session.doc.rec())
         .and_then(|(eng, _)| {
             let inst = state.find_instance(id)?;
             let def = state.cropping_tool(id)?;

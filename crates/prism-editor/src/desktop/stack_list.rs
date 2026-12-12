@@ -92,7 +92,7 @@ fn entry_row(
         StackEntry::Masked(m) => ("ui:mask", m.enabled),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
-    let selected = s.doc.pending().is_none() && s.selected == Some(id) || s.masks.open_mask() == Some(id);
+    let selected = s.session.doc.pending().is_none() && s.selected == Some(id) || s.masks.open_mask() == Some(id);
     let open = move |s: &mut State| open_entry(s, id, place, is_mask, missing);
     let toggle = row()
         .key(format!("desk-entry-toggle-{}", id.number()))
@@ -172,7 +172,7 @@ fn entry_row(
 }
 
 pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
-    let rec = s.doc.rec()?;
+    let rec = s.session.doc.rec()?;
     if !s.sides.shown(Side::Left) {
         return None;
     }
@@ -219,7 +219,7 @@ pub(crate) enum Move {
 }
 
 pub(crate) fn move_target(s: &State, place: Place, id: InstanceId, to: Move) -> Option<usize> {
-    let entries = s.doc.rec()?.entries_at(place);
+    let entries = s.session.doc.rec()?.entries_at(place);
     let at = index_of_entry(entries, id)?;
     match to {
         Move::Up => (at + 1 < entries.len()).then_some(at + 1),
@@ -239,7 +239,7 @@ fn open_entry_menu(
     tx: &mut Tx,
 ) {
     let enabled = s.find_instance(id).map(|i| i.enabled).or_else(|| {
-        let rec = s.doc.rec()?;
+        let rec = s.session.doc.rec()?;
         rec.find_mask_stack(id).map(|m| m.enabled)
     });
     let up = move_target(s, place, id, Move::Up);

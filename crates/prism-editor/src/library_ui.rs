@@ -21,7 +21,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use prism_core::edit::{EditRecord, SourceId};
 use prism_core::io::{EditStore, IoError};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub(crate) mod desk;
@@ -592,7 +591,7 @@ pub(crate) struct LibraryUi {
     pub(crate) library: Library,
     pub(crate) media: Arc<dyn Media>,
     pub(crate) editing: Option<u64>,
-    opening: Option<(u64, u64)>,
+    pub(crate) opening: Option<(u64, crate::session::SessionId)>,
     pub(crate) picking_folder: bool,
     pub(crate) settings: crate::settings_ui::Nav,
     pending_open: Option<u64>,
@@ -1068,8 +1067,7 @@ impl EditStore for AsShot {
 #[derive(Clone)]
 pub(crate) struct Develop {
     ctx: library_batch::Ctx,
-    open_gen: Arc<AtomicU64>,
-    at: u64,
+    life: crate::session::SessionLife,
     #[cfg(test)]
     started: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -1085,8 +1083,7 @@ impl Develop {
                 raw_tools: s.raw_tools(),
                 platform: None,
             },
-            open_gen: s.open_gen.clone(),
-            at: s.open_gen.load(Ordering::SeqCst),
+            life: s.session.life(),
             #[cfg(test)]
             started: s.lib.develop_started.clone(),
         })
@@ -1099,7 +1096,7 @@ impl Develop {
         long_edge: u32,
     ) -> Result<Option<Thumb>, String> {
         library_batch::develop_thumb(&self.ctx, file, store, long_edge, || {
-            let free = self.open_gen.load(Ordering::SeqCst) == self.at;
+            let free = !self.life.ended();
             #[cfg(test)]
             if free && let Some(started) = &self.started {
                 started();
@@ -1343,7 +1340,7 @@ pub(crate) fn show_library(s: &mut State) {
 fn leave_editor(s: &mut State) {
     save_now(s);
     if let (Some(id), Some(rec), Some(key), false) =
-        (s.lib.editing, s.doc.rec(), &s.open_key, s.open_in_flight)
+        (s.lib.editing, s.session.doc.rec(), &s.session.photo.key, s.open_in_flight)
     {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
@@ -1375,7 +1372,7 @@ fn leave_editor(s: &mut State) {
             );
         }
     }
-    s.close_photo();
+    s.end_session();
 }
 
 pub(crate) fn save_now(s: &mut State) {
@@ -1383,13 +1380,13 @@ pub(crate) fn save_now(s: &mut State) {
 }
 
 fn queue_save(s: &mut State, again: bool) {
-    let (Some(id), Some(rec)) = (s.lib.editing, s.doc.snapshot()) else {
+    let (Some(id), Some(rec)) = (s.lib.editing, s.session.doc.snapshot()) else {
         return;
     };
-    if !s.lib.autosave.take_unsaved(s.doc.content_version(), again) {
+    if !s.lib.autosave.take_unsaved(s.session.doc.content_version(), again) {
         return;
     }
-    s.lib.library.save_record(id, &rec, s.doc.content_version());
+    s.lib.library.save_record(id, &rec, s.session.doc.content_version());
 }
 
 pub(crate) fn open_photo(s: &mut State, id: u64) {
@@ -1433,9 +1430,8 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
             uri: photo.uri.clone(),
         },
     );
-    let store = s.lib.library.store_for(id);
-    s.open_with(handle, store);
-    s.lib.opening = Some((id, s.open_gen.load(Ordering::SeqCst)));
+    let persistence = crate::Persistence::in_the_library(&s.lib.library, id);
+    s.open_photo(handle, persistence);
     s.lib.flight = s.lib.thumbs.shown(&library_thumb_key(id)).map(|image| {
         let (w, h) = image.size();
         Flight {
@@ -1449,13 +1445,13 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
 }
 
 pub(crate) fn opened(s: &mut State) {
-    let current = s.open_gen.load(Ordering::SeqCst);
+    let current = s.session.id();
     s.lib.editing = match s.lib.opening.take() {
-        Some((id, open_gen)) if open_gen == current => Some(id),
+        Some((id, session_id)) if session_id == current => Some(id),
         _ => None,
     };
-    s.lib.autosave.opened(s.doc.content_version(), s.clock);
-    if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.doc.rec(), &s.open_key) {
+    s.lib.autosave.opened(s.session.doc.content_version(), s.clock);
+    if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
         let edited = !rec.stack().is_empty();
         if s.lib.library.note_opened(id, key, edited) && edited {
             s.show_toast("This photo was changed by another app", ToastKind::Info);
@@ -1463,13 +1459,16 @@ pub(crate) fn opened(s: &mut State) {
     }
 }
 
-pub(crate) fn open_failed(s: &mut State, kind: OpenFailure) {
-    let current = s.open_gen.load(Ordering::SeqCst);
-    let ours = s.lib.opening.take().is_some_and(|(_, g)| g == current);
+pub(crate) fn take_our_opening(s: &mut State) -> bool {
+    let current = s.session.id();
+    s.lib.opening.take().is_some_and(|(_, g)| g == current)
+}
+
+pub(crate) fn open_failed(s: &mut State, kind: OpenFailure, ours: bool) {
     if ours && kind == OpenFailure::Unreadable {
         s.lib.check_originals();
     }
-    if s.doc.rec().is_none() {
+    if s.session.doc.rec().is_none() {
         s.lib.editing = None;
         if s.lib.screen == Screen::Editor && ours {
             s.lib.screen = Screen::Library;
@@ -2279,11 +2278,11 @@ fn land_writes(s: &mut State) -> bool {
 }
 
 fn autosave(s: &mut State, clock: f64, tx: &mut Tx) {
-    if s.lib.editing.is_none() || s.doc.rec().is_none() {
+    if s.lib.editing.is_none() || s.session.doc.rec().is_none() {
         return;
     }
-    let in_gesture = s.doc.history().in_gesture();
-    match s.lib.autosave.due(s.doc.content_version(), in_gesture, clock) {
+    let in_gesture = s.session.doc.history().in_gesture();
+    match s.lib.autosave.due(s.session.doc.content_version(), in_gesture, clock) {
         SaveDue::Now => queue_save(s, false),
         SaveDue::After(wait) => tx.wake_after(wait),
         SaveDue::Never => {}

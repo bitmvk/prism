@@ -417,7 +417,7 @@ fn apply_geometry_crop_drag(
     let real_ctx = s
         .engine
         .as_ref()
-        .zip(s.doc.rec())
+        .zip(s.session.doc.rec())
         .and_then(|(eng, rec)| eng.tool_ctx(Caller::Gesture, rec, id).ok());
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     let tool = s.find_instance(id)?.tool.clone();

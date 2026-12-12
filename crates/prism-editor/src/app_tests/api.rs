@@ -12,7 +12,7 @@ fn exposure() -> ParamPath {
 fn history_steps_are_named_by_what_they_changed() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.doc.pending().expect("Tone opens pending").id();
+    let id = rt.state.session.doc.pending().expect("Tone opens pending").id();
     rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));
     settle(&mut rt, "Tone added", idle);
     rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Progress::Completed));
@@ -41,7 +41,7 @@ fn history_steps_are_named_by_what_they_changed() {
         });
     });
     settle(&mut rt, "moved into a new mask", idle);
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     let title = masks::mask_title(rec, mask);
     let new_title = match rec.stack().last() {
         Some(StackEntry::Masked(m)) => masks::mask_title(rec, m.id()),
@@ -117,7 +117,7 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
     settle(&mut rt, "brighter", idle);
     let b = api::photo_histogram(&rt.state).unwrap();

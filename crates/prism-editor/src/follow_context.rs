@@ -151,7 +151,7 @@ impl crate::state::State {
         let Some(eng) = self.engine.clone() else {
             return;
         };
-        for ContextNotFollowed { tool, failure } in not_followed.into_iter().chain(self.doc.take_contexts_not_followed()) {
+        for ContextNotFollowed { tool, failure } in not_followed.into_iter().chain(self.session.doc.take_contexts_not_followed()) {
             if let Some(def) = eng.registry().tool(&tool) {
                 self.hook_failures.borrow_mut().note(def, &failure);
             }

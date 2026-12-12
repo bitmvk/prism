@@ -144,7 +144,7 @@ fn escape(rt: &mut Rt) {
 }
 
 fn steps(s: &State) -> usize {
-    s.doc.history().len(Dir::Undo)
+    s.session.doc.history().len(Dir::Undo)
 }
 
 fn mapping_of(s: &State) -> Mapping {
@@ -206,7 +206,7 @@ pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
 fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
     let s = &rt.state;
     let eng = s.engine.as_ref().unwrap();
-    let map = Mapping::new(eng, s.doc.snapshot().unwrap(), id).unwrap();
+    let map = Mapping::new(eng, s.session.doc.snapshot().unwrap(), id).unwrap();
     let p = map
         .handles(eng, photo_rect(rt))
         .into_iter()
@@ -267,7 +267,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     tap(&mut rt, "tool-masks");
     settled(&mut rt);
     assert!(rt.state.masks.open());
-    assert!(rt.state.doc.pending().is_none(), "the editor's panel closed");
+    assert!(rt.state.session.doc.pending().is_none(), "the editor's panel closed");
     assert_eq!(picker(&rt.state), None, "no mask: the rail with its \"New mask\" and nothing else. No tool row, selected mask, hint, panel or dialog");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert!(!crate::tool_row_shown(&rt.state));
@@ -287,7 +287,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     }
     element_rect(&rt, "mask-new");
     assert_eq!(steps(&rt.state), 0);
-    assert!(rt.state.doc.rec().unwrap().stack().is_empty());
+    assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
 
     tap(&mut rt, "mask-new");
     assert_eq!(picker(&rt.state), Some(Picker::Create));
@@ -304,7 +304,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     tap(&mut rt, "mask-type-builtin.mask.brush");
     settled(&mut rt);
     assert!(!has(&rt, "mask-picker"));
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     let m = top_masks(rec).last().expect("a mask");
     assert_eq!(m.mask.layers.len(), 1, "made with its first layer");
     assert_eq!(m.mask.layers[0].source.tool.0, "builtin.mask.brush");
@@ -389,7 +389,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
         let m = mask_of(s);
         assert_eq!(m.name, None, "a new mask is unnamed");
         assert_eq!(
-            mask_title(s.doc.rec().unwrap(), m.id()),
+            mask_title(s.session.doc.rec().unwrap(), m.id()),
             format!("Mask {}", i + 1)
         );
         assert_eq!(m.mask.layers.len(), 1);
@@ -404,7 +404,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
         settled(&mut rt);
         element_rect(&rt, "mask-overlay");
     }
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     let first = rec.stack().first().unwrap();
     assert!(
         matches!(first, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"),
@@ -530,7 +530,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     let mask = mask_of(&rt.state).id();
     rt.update(|s, _| delete_layer(s, ids[1]));
     settled(&mut rt);
-    assert!(rt.state.doc.rec().unwrap().find_mask_stack(mask).is_none());
+    assert!(rt.state.session.doc.rec().unwrap().find_mask_stack(mask).is_none());
     assert_eq!(rt.state.masks.open_mask(), None);
     assert_eq!(picker(&rt.state), None);
     assert_eq!(
@@ -539,7 +539,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     );
     tap(&mut rt, "undo");
     settled(&mut rt);
-    assert!(rt.state.doc.rec().unwrap().find_mask_stack(mask).is_some());
+    assert!(rt.state.session.doc.rec().unwrap().find_mask_stack(mask).is_some());
 }
 
 #[test]
@@ -596,7 +596,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     tap(&mut rt, "mask-duplicate");
     settled(&mut rt);
     assert_eq!(view_of(&rt.state).menu, None);
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     assert_ne!(mask_of(&rt.state).id(), original);
     assert_eq!(mask_of(&rt.state).name.as_deref(), Some("Face copy 1"));
     let mut ids: Vec<u64> = rec.instances().iter().map(|i| i.id().number()).collect();
@@ -616,7 +616,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     long_press(&mut rt, CURRENT);
     tap(&mut rt, "mask-delete");
     settled(&mut rt);
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     assert_eq!(
         top_masks(rec).rev().map(|m| m.id()).collect::<Vec<_>>(),
         [original]
@@ -672,7 +672,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     let st = strokes(&rt.state);
     assert!(st.len() == 2 && st[1].erase, "a tap paints one erasing dab");
 
-    let before = rt.state.doc.rec().unwrap().stack().to_vec();
+    let before = rt.state.session.doc.rec().unwrap().stack().to_vec();
     let before_steps = steps(&rt.state);
     rt.touch(1, TouchPhase::Started, a.0, a.1, 0.0);
     rt.frame(1.0 / 60.0);
@@ -689,7 +689,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     rt.touch(1, TouchPhase::Ended, a.0 - 30.0, a.1, 0.12);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert_eq!(rt.state.doc.rec().unwrap().stack(), before);
+    assert_eq!(rt.state.session.doc.rec().unwrap().stack(), before);
     assert_eq!(steps(&rt.state), before_steps);
     assert!(rt.state.zoom.is_zoomed(), "the two fingers zoomed");
 
@@ -843,7 +843,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(!has(&rt, "mask-overlay"), "opening a tool is no edit");
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     let key = crate::param_key(id, &exposure());
     let k = element_rect(&rt, &key);
     let y = k[1] + k[3] * 0.5;
@@ -858,7 +858,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     settled(&mut rt);
     assert!(!has(&rt, "mask-overlay"), "nor after it");
     assert_eq!(
-        rt.state.doc.rec().unwrap().find_mask_stack(mask)
+        rt.state.session.doc.rec().unwrap().find_mask_stack(mask)
             .unwrap()
             .entries()
             .len(),
@@ -948,7 +948,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
         assert!(!has(&rt, key), "{key}");
     }
     let entries = |rt: &Rt| {
-        rt.state.doc.rec().unwrap().find_mask_stack(mask)
+        rt.state.session.doc.rec().unwrap().find_mask_stack(mask)
             .unwrap()
             .entries()
             .to_vec()
@@ -957,13 +957,13 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
 
     tap(&mut rt, "tool-builtin.tone");
     tap(&mut rt, "tool-builtin.tone");
-    assert!(entries(&rt).is_empty() && rt.state.doc.pending().is_none());
+    assert!(entries(&rt).is_empty() && rt.state.session.doc.pending().is_none());
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 1.0, Progress::Completed));
     settled(&mut rt);
     assert_eq!(entries(&rt).len(), 1);
-    assert_eq!(rt.state.doc.rec().unwrap().stack().len(), 1);
+    assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), 1);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Tool(id));
 
     assert!(!has(&rt, "mask-chip-text"), "no \"Mask 1 ▸ Tone\" label over the panel: the rail's selected mask and the header say where edits land");
@@ -981,7 +981,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert_eq!(entries(&rt).len(), 2);
     let (eng, rec) = (
         rt.state.engine.clone().unwrap(),
-        rt.state.doc.rec().cloned().unwrap(),
+        rt.state.session.doc.rec().cloned().unwrap(),
     );
     assert_eq!(
         instance_name(&eng, &rec, rec.find(second).unwrap()),
@@ -1059,9 +1059,9 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     rt.update(|s, _| crate::delete_instance(s, id));
     assert!(entries(&rt).is_empty());
-    assert_eq!(rt.state.doc.pending().unwrap().tool.0, "builtin.tone");
+    assert_eq!(rt.state.session.doc.pending().unwrap().tool.0, "builtin.tone");
     done(&mut rt);
-    assert!(rt.state.doc.pending().is_none());
+    assert!(rt.state.session.doc.pending().is_none());
 }
 
 #[test]
@@ -1281,7 +1281,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     add(&mut rt, "builtin.mask.radial");
     let mask = adjust(&mut rt);
     let inner = |rt: &Rt| -> Vec<InstanceId> {
-        let rec = rt.state.doc.rec().unwrap();
+        let rec = rt.state.session.doc.rec().unwrap();
         rec.find_mask_stack(mask)
             .unwrap()
             .entries()
@@ -1299,7 +1299,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     };
     done(&mut rt);
     tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| crate::set_param(s, id, &exposure(), 0.5, Progress::Completed));
     settled(&mut rt);
     toggle_stack(&mut rt);
@@ -1319,7 +1319,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
 
     let top = rt
         .state
-        .doc
+        .session.doc
         .rec()
         .unwrap()
         .stack()
@@ -1333,7 +1333,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     assert_eq!(inner(&rt), [b, a]);
     let after: Vec<_> = rt
         .state
-        .doc
+        .session.doc
         .rec()
         .unwrap()
         .stack()
@@ -1360,7 +1360,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     tap(&mut rt, &format!("remove-{}", a.number()));
     assert_eq!(inner(&rt), [b]);
     tap(&mut rt, &format!("remove-{}", mask.number()));
-    assert_eq!(rt.state.doc.rec().unwrap().stack().len(), 1);
+    assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), 1);
 }
 
 #[test]
@@ -1369,12 +1369,12 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| crate::tap_tool(s, &ToolId::new("builtin.tone_curve")));
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     settle(&mut rt, "histogram", |s| {
         s.curve_histogram_for(id).is_some()
     });
     let s = &rt.state;
-    let rec = s.doc.rec_with_pending(s.engine.as_ref().unwrap().registry()).unwrap();
+    let rec = s.session.doc.rec_with_pending(s.engine.as_ref().unwrap().registry()).unwrap();
     let before = crate::entries_rendered_before(
         rec,
         s.find_instance(id).unwrap(),
@@ -1405,14 +1405,14 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
     add(&mut rt, "builtin.mask.radial");
     let mask = adjust(&mut rt);
     rt.update(|s, _| crate::tap_tool(s, &ToolId::new("builtin.tone_curve")));
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     settle(&mut rt, "histogram", |s| {
         s.curve_histogram_for(id).is_some()
     });
     let reference = |rt: &Rt| {
         let s = &rt.state;
         let eng = s.engine.as_ref().unwrap();
-        let rec = s.doc.rec_with_pending(eng.registry()).unwrap();
+        let rec = s.session.doc.rec_with_pending(eng.registry()).unwrap();
         let input = prism_core::render::InputInItsFrame(id);
         let long = eng
             .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
@@ -1524,7 +1524,7 @@ fn curve_instance(eng: &Engine, rec: &mut EditRecord) -> Instance {
 fn nested_masks_weight_a_histogram_by_their_product() {
     let rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let mut rec = rt.state.doc.rec().cloned().unwrap();
+    let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
     let (a, b) = (
         radial(&eng, &mut rec, [0.35, 0.5], 0.4),
@@ -1553,7 +1553,7 @@ fn nested_masks_weight_a_histogram_by_their_product() {
 fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     let rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let mut rec = rt.state.doc.rec().cloned().unwrap();
+    let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
     let l = radial(&eng, &mut rec, [0.4, 0.5], 0.3);
     let m = mask_of_layer(&mut rec, l, vec![StackEntry::Tool(curve.clone())]);
@@ -1591,7 +1591,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
 fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_another_frame() {
     let rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let mut rec = rt.state.doc.rec().cloned().unwrap();
+    let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
     let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
     let geometry = rec.instance(&def);
@@ -1610,7 +1610,7 @@ fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_anothe
 fn a_disabled_mask_still_weights_its_histogram() {
     let rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let mut rec = rt.state.doc.rec().cloned().unwrap();
+    let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
     let l = radial(&eng, &mut rec, [0.4, 0.5], 0.3);
     let mut m = mask_of_layer(&mut rec, l, vec![StackEntry::Tool(curve.clone())]);
@@ -1629,12 +1629,12 @@ fn another_photo_leaves_mask_mode() {
     let old = rt.state.masks.shown.unwrap();
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "second photo", |s| {
-        s.has_preview && idle(s) && s.name == "other.png"
+        s.has_preview && idle(s) && s.session.photo.name == "other.png"
     });
     assert!(rt.state.masks.view.is_none());
     assert!(rt.state.masks.pins.is_empty());
     assert_eq!(steps(&rt.state), 0, "a history of its own");
-    assert!(rt.state.doc.rec().unwrap().stack().is_empty());
+    assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
     add(&mut rt, "builtin.mask.radial");
     let out = OverlayOut {
         key: old,
@@ -1648,7 +1648,7 @@ fn another_photo_leaves_mask_mode() {
 fn exports_include_the_mask() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = jpeg_export(&eng, rt.state.doc.rec().unwrap());
+    let plain = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -1666,7 +1666,7 @@ fn exports_include_the_mask() {
             .unwrap();
         });
     });
-    let masked = jpeg_export(&eng, rt.state.doc.rec().unwrap());
+    let masked = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     let px = |jpeg: &[u8], x, y| {
         image::load_from_memory(jpeg)
             .unwrap()
@@ -1793,7 +1793,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
         assert!(dialog(&rt), "{what} asks");
         let name = instance_name(
             rt.state.engine.as_ref().unwrap(),
-            rt.state.doc.rec().unwrap(),
+            rt.state.session.doc.rec().unwrap(),
             &mask_of(&rt.state).mask.layers[1].source,
         );
         let message = rt
@@ -1907,7 +1907,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
         add_layer_of(rt, "builtin.mask.linear");
         rt.update(|s, _| {
             let id = s.masks.open_mask().unwrap();
-            crate::app_tests::edit_behind_the_apps_back(s.doc.record_behind_the_apps_back(), |rec| {
+            crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
                 let m = rec.find_mask_stack_mut(id).unwrap();
                 m.mask.layers[0].source.enabled = false;
                 for (l, c) in m.mask.layers.iter_mut().zip(combines) {
@@ -1957,7 +1957,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     let ids = layer_ids(&rt.state);
     rt.update(|s, _| {
         let id = s.masks.open_mask().unwrap();
-        crate::app_tests::edit_behind_the_apps_back(s.doc.record_behind_the_apps_back(), |rec| {
+        crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
             let m = rec.find_mask_stack_mut(id).unwrap();
             m.mask.layers[0].combine = Combine::Subtract;
             m.mask.layers[1].combine = Combine::Add;
@@ -2203,14 +2203,14 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
             settled(&mut rt);
             rt.frame(1.0);
             assert_eq!(rt.state.masks.open_mask(), Some(id), "{size:?}");
-            let order = rt.state.doc.rec().unwrap();
+            let order = rt.state.session.doc.rec().unwrap();
             let in_stack: Vec<InstanceId> = top_masks(order).map(|m| m.id()).collect();
             assert_eq!(in_stack, masks, "selecting moves nothing in the stack");
             let rects = rail_rects(&rt, &masks);
             for w in rects.windows(2) {
                 assert!(w[1][0] >= w[0][0] + w[0][2] - 0.5, "{size:?}: {rects:?}");
             }
-            let name = mask_title(rt.state.doc.rec().unwrap(), id);
+            let name = mask_title(rt.state.session.doc.rec().unwrap(), id);
             assert_eq!(thumb_label(&rt, CURRENT), format!("{name}, layers"));
             let rail = element_rect(&rt, "mask-rail");
             let item = element_rect(&rt, &format!("mask-thumb-{}", id.number()));
@@ -2234,7 +2234,7 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
                 );
                 assert!((t[1] - item[1]).abs() < 0.5, "{size:?}: level with the selected");
                 assert!(!has(&rt, &format!("mask-current-name-{}", other.number())));
-                let name = mask_title(rt.state.doc.rec().unwrap(), other);
+                let name = mask_title(rt.state.session.doc.rec().unwrap(), other);
                 assert_eq!(thumb_label(&rt, &format!("mask-thumb-{}", other.number())), name);
                 let icon = element_rect(&rt, &format!("mask-thumb-icon-{}", other.number()));
                 let (l, r) = (icon[0] - t[0], t[0] + t[2] - icon[0] - icon[2]);
@@ -2252,7 +2252,7 @@ fn selecting_a_mask_keeps_the_rails_order_and_expands_it_in_place() {
         }
     });
     settled(&mut rt);
-    let ids: Vec<InstanceId> = top_masks(rt.state.doc.rec().unwrap())
+    let ids: Vec<InstanceId> = top_masks(rt.state.session.doc.rec().unwrap())
         .map(|m| m.id())
         .collect();
     for (i, id) in ids.iter().enumerate() {
@@ -2355,7 +2355,7 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
 fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
     let eng = rt.state.engine.clone().unwrap();
-    let plain = jpeg_export(&eng, rt.state.doc.rec().unwrap());
+    let plain = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
@@ -2371,11 +2371,11 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
             .get_pixel(160, 105)
             .0
     };
-    let masked = jpeg_export(&eng, rt.state.doc.rec().unwrap());
+    let masked = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     assert!(px(&masked)[1] > px(&plain)[1] + 30);
     tap(&mut rt, "mask-hide");
     settled(&mut rt);
-    let hidden = jpeg_export(&eng, rt.state.doc.rec().unwrap());
+    let hidden = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     let (a, b) = (px(&plain), px(&hidden));
     assert!(
         a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6),
@@ -2812,7 +2812,7 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     });
     settled(&mut rt);
     let amount = |rt: &Rt| {
-        let rec = rt.state.doc.rec().unwrap();
+        let rec = rt.state.session.doc.rec().unwrap();
         let f = &rec.find_mask_stack(mask).unwrap().mask.modifiers[0];
         (f.enabled, f.params.clone())
     };
@@ -2902,7 +2902,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     rt.frame(FLASH_SECS + 0.1);
     settled(&mut rt);
     assert_ne!(edited, hidden);
-    let rec_before = rt.state.doc.rec().cloned();
+    let rec_before = rt.state.session.doc.rec().cloned();
 
     let p = on_photo(&rt, [0.1, 0.9]);
     rt.frame(1.0);
@@ -2916,7 +2916,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     });
     rt.frame(1.0 / 60.0);
     let o = rt.state.original_fit.as_ref().unwrap();
-    assert_eq!(o.without, Some((mask, rt.state.doc.drawn_version())));
+    assert_eq!(o.without, Some((mask, rt.state.session.doc.drawn_version())));
     let held = o.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_eq!(held.len(), hidden.len());
     let worst = held
@@ -2939,7 +2939,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     rt.pointer_up(p.0, p.1);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.holding_original);
-    assert_eq!(rt.state.doc.rec().cloned(), rec_before, "the record is untouched");
+    assert_eq!(rt.state.session.doc.rec().cloned(), rec_before, "the record is untouched");
     assert!(mask_of(&rt.state).enabled);
     assert!(
         rt.state
@@ -3148,7 +3148,7 @@ fn dragging_the_feather_keeps_the_pinned_overlay() {
     rt.pointer_move(k[0] + k[2] * 0.8, y);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.doc.history().in_gesture());
+    assert!(rt.state.session.doc.history().in_gesture());
     assert!(has(&rt, "mask-overlay"), "up during the drag");
     rt.pointer_up(k[0] + k[2] * 0.8, y);
     rt.frame(1.0 / 60.0);
@@ -3281,7 +3281,7 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     assert!(!layers_open(&rt.state) && !has(&rt, "mask-layers-header"));
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
-    assert!(rt.state.doc.pending().is_none() && rt.state.selected.is_none());
+    assert!(rt.state.session.doc.pending().is_none() && rt.state.selected.is_none());
     for (cell, view) in [("stack", PanelView::Stack), ("tool-all", PanelView::Tools)] {
         if cell == "stack" {
             toggle_stack(&mut rt);
@@ -3510,7 +3510,7 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
     });
     settled(&mut rt);
     let s = &rt.state;
-    assert_eq!(s.engine.as_ref().unwrap().skipped(s.doc.rec().unwrap()).len(), 1);
+    assert_eq!(s.engine.as_ref().unwrap().skipped(s.session.doc.rec().unwrap()).len(), 1);
     open_layers(&mut rt);
     let texts = crate::app_tests::texts(&rt);
     assert!(texts.iter().any(|t| t == "acme.gone (missing)"), "{texts:?}");

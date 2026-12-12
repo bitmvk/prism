@@ -229,9 +229,9 @@ fn an_index_this_app_cant_read_is_listed_greyed() {
 
 fn reopen_edited(rt: &mut Rt, change: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) + 'static) {
     rt.update(move |s, _| {
-        let mut rec = s.doc.rec().expect("an open photo").clone();
+        let mut rec = s.session.doc.rec().expect("an open photo").clone();
         crate::app_tests::edit_behind_the_apps_back(&mut rec, change);
-        s.doc.open(rec);
+        s.session.doc.open(rec);
         s.render(Quality::Final);
     });
 }
@@ -245,7 +245,7 @@ fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
         let inst = Instance::for_test(id, ToolId::new(&tool)).with_params(params);
         rec.push(prism_core::Place::Stack, StackEntry::Tool(inst));
     });
-    rt.state.doc.rec().unwrap().stack().last().unwrap().id()
+    rt.state.session.doc.rec().unwrap().stack().last().unwrap().id()
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     });
     let id = add_instance(&mut rt, "ann.glow");
     settle(&mut rt, "rendered", crate::app_tests::idle);
-    assert_eq!(rt.state.engine.as_ref().unwrap().skipped(rt.state.doc.rec().unwrap()).len(), 1);
+    assert_eq!(rt.state.engine.as_ref().unwrap().skipped(rt.state.session.doc.rec().unwrap()).len(), 1);
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "Glow (missing)"), "{:?}", texts(&rt));
 
@@ -284,7 +284,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     settle(&mut rt, "installed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
     settle(&mut rt, "rendered", crate::app_tests::idle);
     let s = &rt.state;
-    assert!(s.engine.as_ref().unwrap().skipped(s.doc.rec().unwrap()).is_empty());
+    assert!(s.engine.as_ref().unwrap().skipped(s.session.doc.rec().unwrap()).is_empty());
     rt.update(|s, _| s.sources.missing = None);
     rt.frame(1.0 / 60.0);
     assert!(!texts(&rt).iter().any(|t| t.contains("(missing)")));
@@ -302,7 +302,7 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     settle(&mut rt, "rendered", crate::app_tests::idle);
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "needs a newer Grain"), "{:?}", texts(&rt));
-    let rec = rt.state.doc.rec().cloned().unwrap();
+    let rec = rt.state.session.doc.rec().cloned().unwrap();
     let saved = prism_core::edit::SavedRecord::from_json(&serde_json::to_vec(&rec).unwrap()).unwrap();
     let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
     let inst = back.find(id).unwrap();

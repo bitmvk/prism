@@ -1,6 +1,7 @@
 use prism_core::tool::Caller;
 use crate::document::DrawnVersion;
 use super::*;
+use crate::session::SessionLife;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum OpenStage {
@@ -10,9 +11,9 @@ pub(crate) enum OpenStage {
     Full,
 }
 
-pub(crate) struct SessionStore;
+struct Unsaved;
 
-impl EditStore for SessionStore {
+impl EditStore for Unsaved {
     fn load(&self, _: &SourceId) -> Result<Option<prism_core::edit::SavedRecord>, IoError> {
         Ok(None)
     }
@@ -21,11 +22,31 @@ impl EditStore for SessionStore {
     }
 }
 
+pub(crate) struct Persistence {
+    store: Arc<dyn EditStore>,
+    library_photo: Option<u64>,
+}
+
+impl Persistence {
+    pub(crate) fn unsaved() -> Self {
+        Self { store: Arc::new(Unsaved), library_photo: None }
+    }
+
+    pub(crate) fn in_the_library(library: &crate::library::Library, photo: u64) -> Self {
+        Self { store: library.store_for(photo), library_photo: Some(photo) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_by(store: Arc<dyn EditStore>) -> Self {
+        Self { store, library_photo: None }
+    }
+}
+
 pub(crate) struct Opened {
     pub(crate) source: prism_core::Source,
     pub(crate) rec: EditRecord,
     pub(crate) name: String,
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
     pub(crate) use_binned_stage: bool,
     pub(crate) key: SourceId,
     pub(crate) source_exif: Option<Arc<[u8]>>,
@@ -46,14 +67,14 @@ pub(crate) fn key_of(hash: u64, len: u64) -> SourceId {
 }
 
 pub(crate) struct EmbeddedOut {
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
     pub(crate) w: u32,
     pub(crate) h: u32,
     pub(crate) rgba: Vec<u8>,
 }
 
 pub(crate) struct ProxyUpgradeOut {
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
     pub(crate) edit_rev: DrawnVersion,
     pub(crate) crop_view: Option<CropView>,
     pub(crate) preview: PreviewOut,
@@ -64,7 +85,7 @@ pub(crate) struct OpenErr {
     pub(crate) msg: String,
     pub(crate) kind: OpenFailure,
     pub(crate) previous_photo_released: bool,
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,22 +100,22 @@ impl OpenErr {
     pub(crate) fn before_engine_touched(
         kind: OpenFailure,
         msg: impl Into<String>,
-        open_gen: u64,
+        session_id: crate::session::SessionId,
     ) -> Self {
         Self {
             msg: msg.into(),
             kind,
             previous_photo_released: false,
-            open_gen,
+            session_id,
         }
     }
 
-    pub(crate) fn after_previous_released(msg: impl Into<String>, open_gen: u64) -> Self {
+    pub(crate) fn after_previous_released(msg: impl Into<String>, session_id: crate::session::SessionId) -> Self {
         Self {
             msg: msg.into(),
             kind: OpenFailure::Engine,
             previous_photo_released: true,
-            open_gen,
+            session_id,
         }
     }
 }
@@ -112,12 +133,7 @@ impl State {
 
     #[cfg(test)]
     pub(crate) fn open(&mut self, handle: FileHandle) {
-        self.open_with_store(handle, Arc::new(SessionStore));
-    }
-
-    #[cfg(test)]
-    pub(crate) fn open_with_store(&mut self, handle: FileHandle, store: Arc<dyn EditStore>) {
-        self.open_with(handle, store);
+        self.open_photo(handle, Persistence::unsaved());
     }
 
     pub(crate) fn raw_tools(&self) -> Vec<&'static str> {
@@ -127,32 +143,27 @@ impl State {
             .collect()
     }
 
-    pub(crate) fn open_with(
-        &mut self,
-        handle: FileHandle,
-        store: Arc<dyn EditStore>,
-    ) {
+    pub(crate) fn open_photo(&mut self, handle: FileHandle, persistence: Persistence) {
         let Some(eng) = self.engine.clone() else {
             return;
         };
         library_ui::save_now(self);
         self.lib.screen = library_ui::Screen::Editor;
         let raw_tools = self.raw_tools();
-        let open_gen = self.cancel_renders_and_claim_open_generation();
+        self.stop_rendering_the_photo_being_replaced();
+        let life = self.session.begin_an_open(self.waker.as_ref());
+        self.lib.opening = persistence.library_photo.map(|id| (id, life.id()));
         self.open_in_flight = true;
-        let (gens, embedded_slot, waker) = (
-            self.open_gen.clone(),
-            self.embedded_slot.clone(),
-            self.waker.clone(),
-        );
+        let (embedded_slot, waker) = (self.session.jobs.embedded.clone(), self.waker.clone());
         let platform = self.lib.media.clone();
-        self.opened.request(handle, move |h| {
+        let store = persistence.store;
+        let session_id = life.id();
+        self.session.jobs.opened.request(handle, move |h| {
             guard(
                 move || {
                     open_photo_with(
                         &eng,
-                        &gens,
-                        open_gen,
+                        &life,
                         &embedded_slot,
                         waker.as_ref(),
                         store.as_ref(),
@@ -161,99 +172,80 @@ impl State {
                         h,
                     )
                 },
-                |panic| OpenErr::after_previous_released(panic, open_gen),
+                |panic| OpenErr::after_previous_released(panic, session_id),
             )
         });
     }
 
-    fn cancel_renders_and_claim_open_generation(&mut self) -> u64 {
+    fn stop_rendering_the_photo_being_replaced(&mut self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.tile_worker.cancel();
-        self.proxy_upgrade.cancel();
-        self.settle.cancel();
         self.clear_render_busy();
         self.end_original_hold();
         self.original_gen.fetch_add(1, Ordering::SeqCst);
-        self.original_rendered.cancel();
         self.clear_original_busy();
-        *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        self.open_gen.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     pub(crate) fn open_result(&mut self, r: Result<Opened, OpenErr>) {
-        let current = self.open_gen.load(Ordering::SeqCst);
+        let current = self.session.id();
         match r {
-            Ok(o) if o.open_gen != current => {}
-            Err(e) if e.open_gen != current => {}
-            Ok(o) => {
-                self.open_in_flight = false;
-                self.generation.fetch_add(1, Ordering::SeqCst);
-                let embedded_preview_on_screen = self.open_stage == OpenStage::Embedded
-                    && self.embedded_open_gen == o.open_gen
-                    && self.has_preview;
-                let emb_frame_px = self.frame_px;
-                self.source = Some(o.source);
-                self.name = o.name;
-                self.source_exif = o.source_exif;
-                self.open_key = Some(o.key);
-                self.reset_view_state();
-                self.doc.open(o.rec);
-                self.report_contexts_not_followed(o.contexts_not_followed);
-                if embedded_preview_on_screen {
-                    self.has_preview = true;
-                    self.frame_px = emb_frame_px;
-                    self.base_frame_px = emb_frame_px;
-                    self.open_stage = OpenStage::Embedded;
-                    self.embedded_open_gen = o.open_gen;
-                } else {
-                    self.has_preview = false;
-                }
-                self.uses_binned_stage = o.use_binned_stage;
-                self.render(Quality::Final);
-                library_ui::opened(self);
-            }
+            Ok(o) if o.session_id != current => {}
+            Err(e) if e.session_id != current => {}
+            Ok(o) => self.land_an_open(o),
             Err(e) => {
                 self.open_in_flight = false;
                 if self.gpu_lost() {
                     self.engine_lost();
                     return;
                 }
+                let ours = library_ui::take_our_opening(self);
                 if e.previous_photo_released {
-                    self.doc.close();
-                    self.name.clear();
-                    self.reset_view_state();
-                    self.has_preview = false;
+                    self.end_session();
                 }
                 self.show_toast(format!("Could not open: {}", e.msg), ToastKind::Error);
-                library_ui::open_failed(self, e.kind);
+                library_ui::open_failed(self, e.kind, ours);
             }
         }
     }
 
-    pub(crate) fn close_photo(&mut self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        self.opened.cancel();
+    pub(crate) fn land_an_open(&mut self, o: Opened) {
         self.open_in_flight = false;
-        self.proxy_upgrade.cancel();
-        self.settle.cancel();
-        self.slow_render.cancel();
-        self.original_rendered.cancel();
-        self.curve_hist_req.cancel();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        let embedded_preview_on_screen =
+            self.open_stage == OpenStage::Embedded && self.embedded_session == o.session_id && self.has_preview;
+        let emb_frame_px = self.frame_px;
+        let use_binned_stage = o.use_binned_stage;
+        let session_id = o.session_id;
+        self.reset_view_state();
+        let not_followed = self.session.adopt(o);
+        self.report_contexts_not_followed(not_followed);
+        if embedded_preview_on_screen {
+            self.has_preview = true;
+            self.frame_px = emb_frame_px;
+            self.base_frame_px = emb_frame_px;
+            self.open_stage = OpenStage::Embedded;
+            self.embedded_session = session_id;
+        } else {
+            self.has_preview = false;
+        }
+        self.uses_binned_stage = use_binned_stage;
+        self.render(Quality::Final);
+        library_ui::opened(self);
+    }
+
+    pub(crate) fn end_session(&mut self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.session = crate::session::Session::none(self.waker.as_ref());
+        self.open_in_flight = false;
         self.clear_render_busy();
         self.clear_original_busy();
-        *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.lib.editing = None;
-        self.source = None;
-        self.doc.close();
-        self.name.clear();
-        self.source_exif = None;
-        self.open_key = None;
         self.export_panel = None;
         self.reset_view_state();
         self.has_preview = false;
         self.preview = GpuImage::new();
     }
+
 }
 
 pub(crate) fn fit_embedded_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec<u8>) {
@@ -272,32 +264,27 @@ pub(crate) fn fit_embedded_rgba(w: u32, h: u32, rgba: Vec<u8>) -> (u32, u32, Vec
     (nw, nh, resized.into_raw())
 }
 
-pub(crate) fn open_photo(
-    eng: &Engine,
-    gens: &AtomicU64,
-    open_gen: u64,
-    handle: FileHandle,
-) -> Result<Opened, OpenErr> {
+pub(crate) fn open_photo_here(eng: &Engine, life: &SessionLife, handle: FileHandle) -> Result<Opened, OpenErr> {
     let slot = Mutex::new(None);
     open_photo_with(
         eng,
-        gens,
-        open_gen,
+        life,
         &slot,
         None,
-        &SessionStore,
+        &Unsaved,
         &DEFAULT_RAW_TOOLS,
         None,
         handle,
     )
 }
 
-fn bail_if_superseded(gens: &AtomicU64, open_gen: u64) -> Result<(), OpenErr> {
-    if gens.load(Ordering::SeqCst) != open_gen {
+fn bail_if_superseded(life: &SessionLife) -> Result<(), OpenErr> {
+    let session_id = life.id();
+    if life.ended() {
         return Err(OpenErr::before_engine_touched(
             OpenFailure::Superseded,
             "superseded",
-            open_gen,
+            session_id,
         ));
     }
     Ok(())
@@ -307,11 +294,11 @@ fn publish_embedded_preview_unless_edited(
     eng: &Engine,
     source: &MemorySource,
     store: &dyn EditStore,
-    gens: &AtomicU64,
-    open_gen: u64,
+    life: &SessionLife,
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
 ) {
+    let session_id = life.id();
     let saved = store.load(&source.id).ok().flatten().and_then(|s| eng.admit(s).ok());
     if saved.as_ref().is_some_and(|r| !r.stack().is_empty()) {
         return;
@@ -319,13 +306,13 @@ fn publish_embedded_preview_unless_edited(
     let Ok(Some((size, rgba))) = Engine::embedded_preview(source) else {
         return;
     };
-    if gens.load(Ordering::SeqCst) != open_gen {
+    if life.ended() {
         return;
     }
     let (w, h, rgba) = fit_embedded_rgba(size.w, size.h, rgba);
-    if w > 0 && h > 0 && !rgba.is_empty() && gens.load(Ordering::SeqCst) == open_gen {
+    if w > 0 && h > 0 && !rgba.is_empty() && !life.ended() {
         *embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(EmbeddedOut {
-            open_gen,
+            session_id,
             w,
             h,
             rgba,
@@ -339,8 +326,7 @@ fn publish_embedded_preview_unless_edited(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_photo_with(
     eng: &Engine,
-    gens: &AtomicU64,
-    open_gen: u64,
+    life: &SessionLife,
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
     waker: Option<&Waker>,
     store: &dyn EditStore,
@@ -348,23 +334,24 @@ pub(crate) fn open_photo_with(
     platform: Option<&dyn media::Media>,
     handle: FileHandle,
 ) -> Result<Opened, OpenErr> {
+    let session_id = life.id();
     let bytes: Arc<Vec<u8>> = Arc::new(handle.read_bytes().map_err(|e| {
         OpenErr::before_engine_touched(
             OpenFailure::Unreadable,
             format!("read failed: {e}"),
-            open_gen,
+            session_id,
         )
     })?);
     if bytes.is_empty() {
         return Err(OpenErr::before_engine_touched(
             OpenFailure::Empty,
             "the file is empty",
-            open_gen,
+            session_id,
         ));
     }
     let name = handle.name().to_string();
     let key = content_key(&bytes);
-    bail_if_superseded(gens, open_gen)?;
+    bail_if_superseded(life)?;
     publish_embedded_preview_unless_edited(
         eng,
         &MemorySource {
@@ -372,14 +359,13 @@ pub(crate) fn open_photo_with(
             bytes: bytes.clone(),
         },
         store,
-        gens,
-        open_gen,
+        life,
         embedded_slot,
         waker,
     );
-    bail_if_superseded(gens, open_gen)?;
+    bail_if_superseded(life)?;
     let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform, Caller::Gesture)
-        .map_err(|e| OpenErr::after_previous_released(e, open_gen))?;
+        .map_err(|e| OpenErr::after_previous_released(e, session_id))?;
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);
@@ -387,7 +373,7 @@ pub(crate) fn open_photo_with(
         source,
         rec,
         name,
-        open_gen,
+        session_id,
         use_binned_stage,
         key,
         source_exif,

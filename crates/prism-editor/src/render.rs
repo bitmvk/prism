@@ -33,13 +33,13 @@ pub(crate) enum Quality {
 
 #[derive(Clone, Debug)]
 pub(crate) struct CachedCurveHist {
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
     pub(crate) prefix_sig: u64,
     pub(crate) hist: widgets::CurveHistogram,
 }
 
 pub(crate) struct CurveHistOut {
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
     pub(crate) id: InstanceId,
     pub(crate) is_pending: bool,
     pub(crate) prefix_sig: u64,
@@ -48,7 +48,7 @@ pub(crate) struct CurveHistOut {
 
 pub(crate) struct CachedOriginalFit {
     pub(crate) pixels: GpuImage,
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
     pub(crate) raw: Option<RawBlock>,
     pub(crate) without: Option<(InstanceId, DrawnVersion)>,
     #[cfg(test)]
@@ -61,11 +61,11 @@ pub(crate) type LastTileRender = (u64, Arc<EditRecord>, Option<CropView>, Qualit
 
 impl State {
     pub(crate) fn curve_histogram_for(&self, id: InstanceId) -> Option<&widgets::CurveHistogram> {
-        let is_pending = self.doc.pending().is_some_and(|p| p.id() == id);
-        let open_gen = self.open_gen.load(Ordering::SeqCst);
+        let is_pending = self.session.doc.pending().is_some_and(|p| p.id() == id);
+        let session_id = self.session.id();
         self.curve_histograms
             .get(&(id, is_pending))
-            .filter(|c| c.open_gen == open_gen)
+            .filter(|c| c.session_id == session_id)
             .map(|c| &c.hist)
     }
 
@@ -222,7 +222,7 @@ impl State {
                     tx,
                     ty,
                 };
-                if !self.tile_cache.has_fresh(&slot, self.doc.drawn_version()) {
+                if !self.tile_cache.has_fresh(&slot, self.session.doc.drawn_version()) {
                     return false;
                 }
             }
@@ -326,9 +326,9 @@ impl State {
         };
         let (gx, gy) = pyramid.grid_dims(level);
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
-        let open_gen = self.open_gen.load(Ordering::SeqCst);
+        let session_id = self.session.id();
         let generation = self.generation.load(Ordering::SeqCst);
-        let edit_rev = self.doc.drawn_version();
+        let edit_rev = self.session.doc.drawn_version();
         let uses_binned_stage = self.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
 
@@ -358,7 +358,7 @@ impl State {
                 develop,
                 binned: lvl == 0 && uses_binned_stage,
                 rec: rec.clone(),
-                open_gen,
+                session_id,
                 is_visible,
                 is_coarse_pass,
                 quality: q,
@@ -459,7 +459,7 @@ impl State {
         }
 
         self.tile_worker
-            .set_jobs(jobs, self.open_gen.clone());
+            .set_jobs(jobs, self.session.life());
         if (ns == tiles::TileNamespace::Edited || self.holding_original)
             && self.tile_worker.has_visible_pending_for(ns)
         {
@@ -473,7 +473,7 @@ impl State {
     pub(crate) fn refresh_fit_in_background(&mut self) {
         let next_crop_view = self.base_crop_view;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let edit_rev = self.doc.drawn_version();
+        let edit_rev = self.session.doc.drawn_version();
         let binned = self.uses_binned_stage;
         self.request_fit_render(
             None,
@@ -508,7 +508,7 @@ impl State {
         if track_slow {
             self.note_render_started(generation);
         }
-        self.rendered.request((), move |_| {
+        self.session.jobs.rendered.request((), move |_| {
             guard(
                 move || {
                     if gens.load(Ordering::SeqCst) != generation {
@@ -541,31 +541,31 @@ impl State {
         if self.hold_stage3 {
             return;
         }
-        if !self.uses_binned_stage || self.proxy_upgrade.is_pending() {
+        if !self.uses_binned_stage || self.session.jobs.proxy_upgrade.is_pending() {
             return;
         }
         let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
             return;
         };
-        let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let edit_rev = self.doc.drawn_version();
+        let session_id = self.session.id();
+        let edit_rev = self.session.doc.drawn_version();
         let next_crop_view = self.base_crop_view;
-        let open_gens = self.open_gen.clone();
+        let life = self.session.life();
         let drag_long_edge = self.drag_long_edge();
-        self.proxy_upgrade.request((), move |_| {
+        self.session.jobs.proxy_upgrade.request((), move |_| {
             guard(
                 move || {
-                    if open_gens.load(Ordering::SeqCst) != open_gen {
+                    if life.ended() {
                         return Ok(ProxyUpgradeOut {
-                            open_gen,
+                            session_id,
                             edit_rev,
                             crop_view: next_crop_view,
                             preview: PreviewOut::skip(0, Quality::Final),
                         });
                     }
-                    if open_gens.load(Ordering::SeqCst) != open_gen {
+                    if life.ended() {
                         return Ok(ProxyUpgradeOut {
-                            open_gen,
+                            session_id,
                             edit_rev,
                             crop_view: next_crop_view,
                             preview: PreviewOut::skip(0, Quality::Final),
@@ -580,12 +580,12 @@ impl State {
                         next_crop_view,
                         edit_rev,
                         false,
-                        &|| open_gens.load(Ordering::SeqCst) != open_gen,
+                        &|| life.ended(),
                         None,
                         drag_long_edge,
                     )?;
                     Ok(ProxyUpgradeOut {
-                        open_gen,
+                        session_id,
                         edit_rev,
                         crop_view: next_crop_view,
                         preview,
@@ -597,15 +597,15 @@ impl State {
     }
 
     pub(crate) fn note_render_started(&mut self, tag: u64) {
-        if !self.show_render_indicator && !self.slow_render.is_pending() {
-            self.slow_render.request(tag, |g| g);
+        if !self.show_render_indicator && !self.session.jobs.slow_render.is_pending() {
+            self.session.jobs.slow_render.request(tag, |g| g);
         }
     }
 
     pub(crate) fn sync_render_indicator(&mut self) {
         if !self.any_render_in_flight() {
             self.show_render_indicator = false;
-            self.slow_render.cancel();
+            self.session.jobs.slow_render.cancel();
         }
     }
 
@@ -624,7 +624,7 @@ impl State {
     }
 
     pub(crate) fn render_document(&mut self) {
-        let quality = match self.doc.gesture_running() {
+        let quality = match self.session.doc.gesture_running() {
             true => Quality::Interactive,
             false => Quality::Final,
         };
@@ -653,7 +653,7 @@ impl State {
         {
             return false;
         }
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.doc.rec()) else {
+        let (Some(eng), Some(rec)) = (self.engine.clone(), self.session.doc.rec()) else {
             return false;
         };
         let Some(at) = rec
@@ -743,12 +743,12 @@ impl State {
         } else if let Some(base) = self.geometry_drag_base(&eng, &rec).map(Arc::new) {
             if self.geometry_drag.as_ref() != Some(&base) {
                 let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-                self.settle.cancel();
+                self.session.jobs.settle.cancel();
                 self.tile_worker.cancel();
                 self.last_preview_render =
                     Some((generation, base.clone(), next_crop_view, binned, Quality::Final));
                 self.geometry_drag = Some(base.clone());
-                let edit_rev = self.doc.drawn_version();
+                let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
                     Some(base),
                     generation,
@@ -767,7 +767,7 @@ impl State {
             && !self.effective_tile_zoom().is_zoomed()
             && self.has_preview
             && self.base_crop_view == next_crop_view
-            && (self.rendered.is_pending() || self.applied_preview_tag.0 == current_gen)
+            && (self.session.jobs.rendered.is_pending() || self.applied_preview_tag.0 == current_gen)
             && self.last_preview_render.as_ref().is_some_and(
                 |(prev_gen, prev_rec, prev_cv, prev_binned, prev_q)| {
                     *prev_gen == current_gen
@@ -779,9 +779,9 @@ impl State {
             )
         {
             if self.applied_preview_tag == (current_gen, Quality::Final) {
-                self.fit_preview_rev = self.doc.drawn_version();
+                self.fit_preview_rev = self.session.doc.drawn_version();
             } else {
-                self.fit_requested = (current_gen, self.doc.drawn_version());
+                self.fit_requested = (current_gen, self.session.doc.drawn_version());
             }
             return;
         }
@@ -803,7 +803,7 @@ impl State {
         }
         let zoomed = self.effective_tile_zoom().is_zoomed();
         let live_fit_running = !zoomed
-            && self.rendered.is_pending()
+            && self.session.jobs.rendered.is_pending()
             && self
                 .last_preview_render
                 .as_ref()
@@ -817,7 +817,7 @@ impl State {
         }
         self.deferred_interactive = false;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.settle.cancel();
+        self.session.jobs.settle.cancel();
         if allow_zoom
             && self.effective_tile_zoom().is_zoomed()
             && self.has_preview
@@ -835,7 +835,7 @@ impl State {
             return;
         }
         self.tile_worker.cancel();
-        let edit_rev = self.doc.drawn_version();
+        let edit_rev = self.session.doc.drawn_version();
         let long_edge = self.base_frame_px.0.max(self.base_frame_px.1);
         let initial_quality = if quality == Quality::Final
             && progressive
@@ -874,23 +874,23 @@ impl State {
 
     pub(crate) fn hold_without(&self) -> Option<(InstanceId, DrawnVersion)> {
         let id = self.masks.open_mask()?;
-        self.doc.rec()?.find_mask_stack(id)?;
-        Some((id, self.doc.drawn_version()))
+        self.session.doc.rec()?.find_mask_stack(id)?;
+        Some((id, self.session.doc.drawn_version()))
     }
 
     pub(crate) fn original_fit_fresh(&self) -> bool {
-        let open_gen = self.open_gen.load(Ordering::SeqCst);
+        let session_id = self.session.id();
         let without = self.hold_without();
         self.original_fit.as_ref().is_some_and(|o| {
-            o.open_gen == open_gen
+            o.session_id == session_id
                 && o.without == without
-                && self.doc.rec().is_some_and(|r| r.raw() == o.raw.as_ref())
+                && self.session.doc.rec().is_some_and(|r| r.raw() == o.raw.as_ref())
         })
     }
 
     pub(crate) fn schedule_original_fit(&mut self) {
-        let Some(rec) = self.doc.rec() else { return };
-        let in_flight = self.original_in_flight.is_some() || self.original_rendered.is_pending();
+        let Some(rec) = self.session.doc.rec() else { return };
+        let in_flight = self.original_in_flight.is_some() || self.session.jobs.original_rendered.is_pending();
         let without = self.hold_without();
         if self.original_fit_fresh()
             || (in_flight && self.original_raw.as_ref() == rec.raw() && self.original_without == without)
@@ -901,7 +901,7 @@ impl State {
             return;
         };
         let (orig_rec, shown) = match without {
-            None => (self.doc.snapshot().expect("an open photo"), Shown::Developed),
+            None => (self.session.doc.snapshot().expect("an open photo"), Shown::Developed),
             Some((mask, _)) => {
                 let Some(r) = self.preview_record() else {
                     return;
@@ -912,25 +912,25 @@ impl State {
         self.original_raw = orig_rec.raw().cloned();
         self.original_without = without;
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let (gens, open_gens) = (self.original_gen.clone(), self.open_gen.clone());
-        let edit_rev = self.doc.drawn_version();
+        let session_id = self.session.id();
+        let (gens, life) = (self.original_gen.clone(), self.session.life());
+        let edit_rev = self.session.doc.drawn_version();
         let binned = self.uses_binned_stage;
         let drag_long_edge = self.drag_long_edge();
         self.original_in_flight = Some(generation);
         if self.holding_original {
             self.note_render_started(generation);
         }
-        self.original_rendered.request((), move |_| {
+        self.session.jobs.original_rendered.request((), move |_| {
             guard(
                 move || {
                     if gens.load(Ordering::SeqCst) != generation
-                        || open_gens.load(Ordering::SeqCst) != open_gen
+                        || life.ended()
                     {
                         return Ok(PreviewOut::skip(generation, Quality::Final));
                     }
                     if gens.load(Ordering::SeqCst) != generation
-                        || open_gens.load(Ordering::SeqCst) != open_gen
+                        || life.ended()
                     {
                         return Ok(PreviewOut::skip(generation, Quality::Final));
                     }
@@ -945,12 +945,12 @@ impl State {
                         binned,
                         &|| {
                             gens.load(Ordering::SeqCst) != generation
-                                || open_gens.load(Ordering::SeqCst) != open_gen
+                                || life.ended()
                         },
                         None,
                         drag_long_edge,
                     )?;
-                    out.open_gen = open_gen;
+                    out.session_id = session_id;
                     Ok(out)
                 },
                 |e| e,
@@ -961,7 +961,7 @@ impl State {
     pub(crate) fn drop_mask_off_original(&mut self) {
         if self.original_without.take().is_some() {
             self.original_gen.fetch_add(1, Ordering::SeqCst);
-            self.original_rendered.cancel();
+            self.session.jobs.original_rendered.cancel();
             self.clear_original_busy();
         }
         if self
@@ -982,7 +982,7 @@ impl State {
 
     pub(crate) fn speculate_original_tiles(&mut self) {
         if !self.has_preview
-            || self.doc.rec().is_none()
+            || self.session.doc.rec().is_none()
             || !self.zoom.is_zoomed()
             || self.holding_original
             || !self.base_is_current(crop_view(self))
@@ -1006,7 +1006,7 @@ impl State {
     }
 
     pub(crate) fn start_original_hold(&mut self) {
-        if !self.has_preview || self.doc.rec().is_none() {
+        if !self.has_preview || self.session.doc.rec().is_none() {
             return;
         }
         self.holding_original = true;
@@ -1054,7 +1054,7 @@ impl State {
     }
 
     pub(crate) fn view_record(&self, view: Option<CropView>) -> Option<Arc<EditRecord>> {
-        let mut rec = self.doc.snapshot()?;
+        let mut rec = self.session.doc.snapshot()?;
         if let Some(view) = view
             && let Some(eng) = self.engine.as_ref()
             && let Some(inst) = rec.find(view.id())
@@ -1074,31 +1074,12 @@ impl State {
         let blamed = crate::gpu_loss::blame(self);
         pending_guides::settle(self);
         library_ui::save_now(self);
-        self.lib.editing = None;
-        self.generation.fetch_add(1, Ordering::SeqCst);
-        self.opened.cancel();
-        self.open_in_flight = false;
-        self.proxy_upgrade.cancel();
-        self.settle.cancel();
-        self.slow_render.cancel();
-        self.original_rendered.cancel();
-        self.curve_hist_req.cancel();
+        self.end_session();
         self.exported.cancel();
-        *self.embedded_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        self.open_gen.fetch_add(1, Ordering::SeqCst);
         self.engine_epoch += 1;
         self.engine = None;
-        self.preview = GpuImage::new();
         self.original_fit = None;
         self.export_source = None;
-        self.source = None;
-        self.doc.close();
-        self.name.clear();
-        self.reset_view_state();
-        self.has_preview = false;
-        self.source_exif = None;
-        self.open_key = None;
-        self.export_panel = None;
         crate::gpu_loss::notice(self, blamed);
         if let Some(gpu) = own_gpu() {
             self.start_engine(gpu);
@@ -1220,7 +1201,7 @@ pub(crate) struct PreviewOut {
     pub(crate) crop_view: Option<CropView>,
     pub(crate) edit_rev: DrawnVersion,
     pub(crate) rec: Option<Arc<EditRecord>>,
-    pub(crate) open_gen: u64,
+    pub(crate) session_id: crate::session::SessionId,
     pub(crate) binned: bool,
     pub(crate) elapsed_ms: u64,
     pub(crate) stack_ms: u64,
@@ -1236,7 +1217,7 @@ impl PreviewOut {
             crop_view: None,
             edit_rev: DrawnVersion::default(),
             rec: None,
-            open_gen: 0,
+            session_id: crate::session::SessionId::default(),
             binned: false,
             elapsed_ms: 0,
             stack_ms: 0,
@@ -1318,7 +1299,7 @@ pub(crate) fn render_preview_with(
         crop_view,
         edit_rev,
         rec: Some(Arc::clone(rec)),
-        open_gen: 0,
+        session_id: crate::session::SessionId::default(),
         binned,
         elapsed_ms,
         stack_ms,
@@ -1606,11 +1587,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
-    if s.has_preview && s.doc.rec().is_some() && crop_view(s) != s.shown_crop_view {
+    if s.has_preview && s.session.doc.rec().is_some() && crop_view(s) != s.shown_crop_view {
         if let Some(CropView::Crop(id)) = s.shown_crop_view {
             crop_frame::leave(s, id);
         }
-        s.doc.redraw();
+        s.session.doc.redraw();
         let is_crop = |v: Option<CropView>| matches!(v, Some(CropView::Crop(_)));
         if (is_crop(crop_view(s)) || is_crop(s.shown_crop_view))
             && (s.zoom.is_zoomed() || s.zoom_anim.is_some())
@@ -1675,7 +1656,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         if !s.holding_original
             && !s.hold_armed
             && s.geometry_drag.is_none()
-            && !s.rendered.is_pending()
+            && !s.session.jobs.rendered.is_pending()
             && !s.tile_worker.is_busy()
             && s.base_is_current(crop_view(s))
             && !s.visible_tiles_fresh(tiles::TileNamespace::Edited)
@@ -1695,13 +1676,13 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     let embedded = s
-        .embedded_slot
+        .session.jobs.embedded
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take();
     if let Some(emb) = embedded {
-        let current_open = s.open_gen.load(Ordering::SeqCst);
-        if emb.open_gen == current_open
+        let current_open = s.session.id();
+        if emb.session_id == current_open
             && s.open_stage == OpenStage::None
             && emb.w > 0
             && emb.h > 0
@@ -1712,24 +1693,24 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             s.has_preview = true;
             s.frame_px = (emb.w, emb.h);
             s.base_frame_px = (emb.w, emb.h);
-            s.embedded_open_gen = emb.open_gen;
+            s.embedded_session = emb.session_id;
             s.set_open_stage(OpenStage::Embedded);
         }
     }
-    if let Some(r) = s.opened.take() {
+    if let Some(r) = s.session.jobs.opened.take() {
         changed = true;
         s.open_result(r);
     }
     let tile_results = s.tile_worker.drain_completed();
     if !tile_results.is_empty() {
         changed = true;
-        let current_open = s.open_gen.load(Ordering::SeqCst);
+        let current_open = s.session.id();
         let mut saw_interactive = false;
         let mut need_bg_fit_refresh = false;
         for res in tile_results {
             match res {
                 Ok(batch) => {
-                    if batch.open_gen != current_open || s.doc.rec().is_none() {
+                    if batch.session_id != current_open || s.session.doc.rec().is_none() {
                         continue;
                     }
                     if batch.ns == tiles::TileNamespace::Original
@@ -1741,7 +1722,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     if batch.ns == tiles::TileNamespace::Edited {
                         let tag = (batch.edit_rev, batch.generation, batch.level);
                         if batch.is_coarse_pass {
-                            let behind = batch.edit_rev < s.doc.drawn_version() && !s.deferred_interactive;
+                            let behind = batch.edit_rev < s.session.doc.drawn_version() && !s.deferred_interactive;
                             if behind || tag <= s.last_committed_tile {
                                 continue;
                             }
@@ -1789,7 +1770,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             &protected,
                             s.base_crop_view,
                             s.base_frame_px,
-                            s.doc.drawn_version(),
+                            s.session.doc.drawn_version(),
                         );
                         if committed > 0 && batch.ns == tiles::TileNamespace::Edited {
                             if batch.is_visible {
@@ -1815,7 +1796,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             );
                             if !batch.is_coarse_pass
                                 && batch.quality == Quality::Final
-                                && batch.edit_rev == s.doc.drawn_version()
+                                && batch.edit_rev == s.session.doc.drawn_version()
                                 && s.fit_preview_rev < batch.edit_rev
                                 && s.base_crop_view == batch.crop_view
                                 && s.base_frame_px == batch.frame_px
@@ -1839,22 +1820,22 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             && s.geometry_drag.is_none()
             && s.zoom.is_zoomed()
             && !s.holding_original
-            && !s.rendered.is_pending()
+            && !s.session.jobs.rendered.is_pending()
         {
             s.refresh_fit_in_background();
         }
         if saw_interactive
             && s.zoom.is_zoomed()
             && !s.tile_worker.is_busy()
-            && !s.rendered.is_pending()
+            && !s.session.jobs.rendered.is_pending()
             && !s.holding_original
         {
             let generation = s.generation.load(Ordering::SeqCst);
-            s.settle.request(generation, |g| g);
+            s.session.jobs.settle.request(generation, |g| g);
         }
         s.sync_render_indicator();
     }
-    if let Some(r) = s.rendered.take() {
+    if let Some(r) = s.session.jobs.rendered.take() {
         changed = true;
         match r {
             Ok(p) => {
@@ -1862,7 +1843,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 let newer_than_applied = (p.generation, p.quality) > s.applied_preview_tag;
                 if p.generation == current_gen
                     && newer_than_applied
-                    && s.doc.rec().is_some()
+                    && s.session.doc.rec().is_some()
                     && p.image.size() != (0, 0)
                 {
                     let same_geometry = s.has_preview
@@ -1909,7 +1890,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         s.base_crop_view = p.crop_view;
                         s.base_rec = p.rec;
                     }
-                    if p.quality == Quality::Quick && !s.rendered.is_pending() {
+                    if p.quality == Quality::Quick && !s.session.jobs.rendered.is_pending() {
                         s.request_fit_render(
                             None,
                             p.generation,
@@ -1920,7 +1901,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             false,
                         );
                     }
-                    if !s.rendered.is_pending() {
+                    if !s.session.jobs.rendered.is_pending() {
                         s.render_in_flight = None;
                     }
                     if p.quality == Quality::Final && p.binned && s.uses_binned_stage {
@@ -1929,7 +1910,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     if p.quality == Quality::Final
                         && !s.uses_binned_stage
                         && s.has_preview
-                        && !s.rendered.is_pending()
+                        && !s.session.jobs.rendered.is_pending()
                         && s.hold_without().is_none()
                         && !s.original_fit_fresh()
                     {
@@ -1948,11 +1929,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             s.schedule_tiles(tiles::TileNamespace::Edited, p.quality);
                             zoom_refresh = false;
                         }
-                    } else if p.quality == Quality::Interactive && !s.rendered.is_pending() {
-                        s.settle.request(p.generation, |g| g);
+                    } else if p.quality == Quality::Interactive && !s.session.jobs.rendered.is_pending() {
+                        s.session.jobs.settle.request(p.generation, |g| g);
                     }
                     s.sync_render_indicator();
-                } else if !s.rendered.is_pending()
+                } else if !s.session.jobs.rendered.is_pending()
                     && s.render_in_flight.is_some_and(|g| g != current_gen)
                 {
                     s.clear_render_busy();
@@ -1960,7 +1941,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
             Err(e) => {
                 s.last_preview_render = None;
-                if !s.rendered.is_pending() {
+                if !s.session.jobs.rendered.is_pending() {
                     s.clear_render_busy();
                 }
                 if s.gpu_lost() {
@@ -1971,19 +1952,19 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if s.deferred_interactive && !s.rendered.is_pending() && !s.tile_worker.running_live_edit()
+    if s.deferred_interactive && !s.session.jobs.rendered.is_pending() && !s.tile_worker.running_live_edit()
     {
         s.render(Quality::Interactive);
     }
-    if let Some(r) = s.proxy_upgrade.take() {
+    if let Some(r) = s.session.jobs.proxy_upgrade.take() {
         changed = true;
         match r {
             Ok(up) => {
-                let current_open = s.open_gen.load(Ordering::SeqCst);
-                if up.open_gen == current_open && s.doc.rec().is_some() {
+                let current_open = s.session.id();
+                if up.session_id == current_open && s.session.doc.rec().is_some() {
                     s.uses_binned_stage = false;
                     let p = up.preview;
-                    if up.edit_rev == s.doc.drawn_version()
+                    if up.edit_rev == s.session.doc.drawn_version()
                         && up.crop_view == crop_view(s)
                         && p.image.size() != (0, 0)
                     {
@@ -2031,31 +2012,31 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if let Some(r) = s.original_rendered.take() {
+    if let Some(r) = s.session.jobs.original_rendered.take() {
         changed = true;
         match r {
             Ok(p) => {
-                let current_open = s.open_gen.load(Ordering::SeqCst);
+                let current_open = s.session.id();
                 if p.generation == s.original_gen.load(Ordering::SeqCst)
-                    && p.open_gen == current_open
-                    && s.doc.rec().is_some()
+                    && p.session_id == current_open
+                    && s.session.doc.rec().is_some()
                     && p.image.size() != (0, 0)
                 {
                     s.original_fit = Some(CachedOriginalFit {
                         pixels: p.image,
-                        open_gen: p.open_gen,
+                        session_id: p.session_id,
                         raw: s.original_raw.clone(),
                         without: s.original_without,
                         #[cfg(test)]
                         frame_px: p.frame_px,
                     });
                 }
-                if !s.original_rendered.is_pending() {
+                if !s.session.jobs.original_rendered.is_pending() {
                     s.clear_original_busy();
                 }
             }
             Err(e) => {
-                if !s.original_rendered.is_pending() {
+                if !s.session.jobs.original_rendered.is_pending() {
                     s.clear_original_busy();
                 }
                 if s.gpu_lost() {
@@ -2066,20 +2047,20 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if let Some(r) = s.curve_hist_req.take() {
-        let key = if s.curve_hist_req.is_pending() {
+    if let Some(r) = s.session.jobs.curve_hist_req.take() {
+        let key = if s.session.jobs.curve_hist_req.is_pending() {
             None
         } else {
             s.curve_hist_in_flight.take()
         };
         match r {
             Ok(out) => {
-                let current_open = s.open_gen.load(Ordering::SeqCst);
-                if out.open_gen == current_open && s.doc.rec().is_some() {
+                let current_open = s.session.id();
+                if out.session_id == current_open && s.session.doc.rec().is_some() {
                     s.curve_histograms.insert(
                         (out.id, out.is_pending),
                         CachedCurveHist {
-                            open_gen: out.open_gen,
+                            session_id: out.session_id,
                             prefix_sig: out.prefix_sig,
                             hist: out.hist,
                         },
@@ -2105,20 +2086,20 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let PanelView::Tool(id) = panel_view(s)
         && !s.open_in_flight
         && let Some(eng) = s.engine.clone()
-        && let Some(rec) = s.doc.rec_with_pending(eng.registry())
+        && let Some(rec) = s.session.doc.rec_with_pending(eng.registry())
         && let Some(inst) = s.find_instance(id).cloned()
         && let Some(def) = eng.registry().tool(&inst.tool)
         && tool_has_curves(def)
     {
-        let is_pending = s.doc.is_pending(id);
-        let open_gen = s.open_gen.load(Ordering::SeqCst);
+        let is_pending = s.session.doc.is_pending(id);
+        let session_id = s.session.id();
         let sig = s.open_record_prefix_sig(rec, &inst);
         let fresh = s
             .curve_histograms
             .get(&(id, is_pending))
-            .is_some_and(|c| c.open_gen == open_gen && c.prefix_sig == sig);
+            .is_some_and(|c| c.session_id == session_id && c.prefix_sig == sig);
         let key = Some(crate::state::ToolInputKey {
-            open_gen,
+            session_id,
             id,
             prefix_sig: sig,
         });
@@ -2130,16 +2111,16 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 s.curve_hist_requests += 1;
             }
             let rec_clone = rec.clone();
-            let open_gens = s.open_gen.clone();
+            let life = s.session.life();
             let binned = s.uses_binned_stage;
             s.curve_hist_in_flight = key;
-            s.curve_hist_req.request((), move |_| {
+            s.session.jobs.curve_hist_req.request((), move |_| {
                 guard(
                     move || {
-                        let superseded = || open_gens.load(Ordering::SeqCst) != open_gen;
+                        let superseded = || life.ended();
                         let hist = render_curve_histogram(&eng, &rec_clone, &inst, binned, &superseded)?;
                         Ok(CurveHistOut {
-                            open_gen,
+                            session_id,
                             id,
                             is_pending,
                             prefix_sig: sig,
@@ -2151,13 +2132,13 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             });
         }
     }
-    if s.slow_render.take().is_some() && s.has_preview && s.any_render_in_flight() {
+    if s.session.jobs.slow_render.take().is_some() && s.has_preview && s.any_render_in_flight() {
         s.show_render_indicator = true;
         changed = true;
     }
-    if let Some(generation) = s.settle.take() {
+    if let Some(generation) = s.session.jobs.settle.take() {
         changed = true;
-        if generation == s.generation.load(Ordering::SeqCst) && s.doc.rec().is_some() {
+        if generation == s.generation.load(Ordering::SeqCst) && s.session.doc.rec().is_some() {
             history::gesture_settled(s);
             s.render(Quality::Final);
         }
@@ -2182,7 +2163,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if zoom_refresh && !s.rendered.is_pending() && !s.tile_worker.is_busy() {
+    if zoom_refresh && !s.session.jobs.rendered.is_pending() && !s.tile_worker.is_busy() {
         s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
         changed = true;
     }
@@ -2192,17 +2173,17 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 
 pub(crate) fn heal_fit_base(s: &mut State) -> bool {
     if !s.has_preview
-        || s.doc.rec().is_none()
+        || s.session.doc.rec().is_none()
         || s.engine.is_none()
-        || s.rendered.is_pending()
+        || s.session.jobs.rendered.is_pending()
         || s.holding_original
-        || s.fit_heal_rev == Some((s.doc.drawn_version(), crop_view(s)))
+        || s.fit_heal_rev == Some((s.session.doc.drawn_version(), crop_view(s)))
         || crop_view(s) != s.shown_crop_view
         || s.base_crop_view == crop_view(s)
     {
         return false;
     }
-    s.fit_heal_rev = Some((s.doc.drawn_version(), crop_view(s)));
+    s.fit_heal_rev = Some((s.session.doc.drawn_version(), crop_view(s)));
     s.render_fit(Quality::Final);
     true
 }

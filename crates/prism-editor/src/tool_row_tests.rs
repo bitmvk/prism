@@ -1089,7 +1089,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     settled(&mut rt);
 
     open_via(&mut rt, "other.png", photo_png2());
-    settle(&mut rt, "second photo", |s| s.has_preview && idle(s) && s.name == "other.png");
+    settle(&mut rt, "second photo", |s| s.has_preview && idle(s) && s.session.photo.name == "other.png");
     settled(&mut rt);
     pull_up(&mut rt, "stack", &climb(8.0, far), 0.3);
     let PanelView::Tool(id) = panel_view(&rt.state) else {

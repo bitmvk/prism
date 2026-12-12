@@ -95,10 +95,10 @@ const MANUAL: &str = "test.bake_manual";
 pub(crate) fn with_tools(defs: Vec<ToolDef>) -> Rt {
     let mut rt = opened();
     rt.state.engine = Some(engine_with(defs));
-    let was = rt.state.open_gen.load(Ordering::SeqCst);
+    let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "the photo", |s| {
-        s.open_gen.load(Ordering::SeqCst) != was && s.doc.rec().is_some() && idle(s)
+        s.session.id() != was && s.session.doc.rec().is_some() && idle(s)
     });
     settled(&mut rt);
     rt
@@ -125,7 +125,7 @@ fn amount(rt: &Rt, id: InstanceId) -> f32 {
 }
 
 pub(crate) fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
-    let rec = rt.state.doc.rec()?;
+    let rec = rt.state.session.doc.rec()?;
     match rec.find(id)?.params.at(&prism_core::ParamPath::key(key))? {
         ParamValue::Blob(Some(r)) => rec.blobs().get(r).cloned(),
         _ => None,
@@ -152,7 +152,7 @@ pub(crate) fn frames(rt: &mut Rt, secs: f64) {
 }
 
 fn steps(rt: &Rt) -> usize {
-    rt.state.doc.history().len(Dir::Undo)
+    rt.state.session.doc.history().len(Dir::Undo)
 }
 
 fn element(rt: &Rt, key: &str) -> Option<rune::ElementInfo> {
@@ -541,11 +541,11 @@ fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
         });
         settled(&mut rt);
     }
-    assert_eq!(rt.state.doc.rec().unwrap().blobs().len(), 1, "the replaced bake is dropped");
+    assert_eq!(rt.state.session.doc.rec().unwrap().blobs().len(), 1, "the replaced bake is dropped");
     tap(&mut rt, "undo");
     settled(&mut rt);
     assert_eq!(blob(&rt, id, "subject").as_ref(), Some(&mask(0.25)));
-    assert_eq!(rt.state.doc.rec().unwrap().blobs().len(), 1);
+    assert_eq!(rt.state.session.doc.rec().unwrap().blobs().len(), 1);
 }
 
 #[test]
@@ -566,7 +566,7 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
     settled(&mut rt);
     rt.state.apply(Change::COMPLETED, |rec| rec.retain(|e| e.id() != id));
     settled(&mut rt);
-    assert!(rt.state.doc.rec().unwrap().blobs().is_empty(), "no param references the bake any more");
+    assert!(rt.state.session.doc.rec().unwrap().blobs().is_empty(), "no param references the bake any more");
     tap(&mut rt, "undo");
     settled(&mut rt);
     assert_eq!(blob(&rt, id, "subject"), Some(mask));
@@ -593,7 +593,7 @@ fn a_bake_landing_mid_drag_survives_undoing_the_drag() {
     fx.hold.store(false, Ordering::SeqCst);
     settle(&mut rt, "the bake lands mid-drag", |s| !s.bakes.running.contains_key(&baking));
     assert_eq!(baked(&rt, baking), Some(0.5));
-    assert!(rt.state.doc.gesture_running(), "a bake landing does not end the drag");
+    assert!(rt.state.session.doc.gesture_running(), "a bake landing does not end the drag");
     set_gain(&mut rt, dragged, 0.3, Progress::GestureStep);
     crate::app_tests::let_the_pointer_go(&mut rt.state);
     set_gain(&mut rt, dragged, 0.3, Progress::Completed);

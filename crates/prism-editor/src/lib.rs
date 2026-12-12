@@ -36,19 +36,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tool_row::{tool_bar, tool_label};
-use document::{Change, Document, Progress};
+use document::{Change, Progress};
 
 fn setup(s: &mut State, waker: Waker) {
     s.waker = Some(waker.clone());
+    s.session = session::Session::none(Some(&waker));
     s.startup.set_waker(waker.clone());
-    s.opened.set_waker(waker.clone());
-    s.rendered.set_waker(waker.clone());
-    s.proxy_upgrade.set_waker(waker.clone());
     s.tile_worker.set_waker(waker.clone());
-    s.settle.set_waker(waker.clone());
-    s.slow_render.set_waker(waker.clone());
-    s.original_rendered.set_waker(waker.clone());
-    s.curve_hist_req.set_waker(waker.clone());
     s.masks.set_waker(waker.clone());
     s.ai.set_waker(waker.clone());
     s.bakes.set_waker(waker.clone());
@@ -110,7 +104,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = chrome.then(|| {
         if mask_mode {
             masks::header(s)
-        } else if s.doc.rec().is_none() && s.open_in_flight {
+        } else if s.session.doc.rec().is_none() && s.open_in_flight {
             library_ui::chrome_in(header(s), -12.0)
         } else {
             header(s)
@@ -127,7 +121,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .frame_motion(Anim::INSTANT)
             .children(header),
     );
-    let row = match (&s.engine, s.doc.rec()) {
+    let row = match (&s.engine, s.session.doc.rec()) {
         _ if !chrome => None,
         (Some(eng), Some(rec)) if mask_mode => {
             let tools = tool_row_shown(s).then(|| tool_bar(s, eng, rec, 0.0));
@@ -244,6 +238,7 @@ mod params;
 mod raw_panel;
 mod render;
 mod scenes;
+mod session;
 mod stack;
 mod stack_panel;
 mod stage;

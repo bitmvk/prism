@@ -35,7 +35,7 @@ pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
 }
 
 pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
-    let entries = s.doc.rec()?.entries_at(place(s));
+    let entries = s.session.doc.rec()?.entries_at(place(s));
     entries.iter().rev().find_map(|e| match e {
         StackEntry::Tool(i) if &i.tool == tool => Some(i.id()),
         _ => None,
@@ -52,7 +52,7 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
         _ => None,
     };
     let own = topmost(s, tool).or_else(|| {
-        let pending = s.doc.pending()?;
+        let pending = s.session.doc.pending()?;
         (&pending.tool == tool).then_some(pending.id())
     });
     if own.is_some() && own == open {
@@ -65,7 +65,7 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
 }
 
 pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
-    if s.doc.rec().is_none() {
+    if s.session.doc.rec().is_none() {
         return;
     }
     s.clear_pending();
@@ -99,7 +99,7 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
 }
 
 pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_idx: usize) -> bool {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.rec()) else {
         return false;
     };
     if let Some(raw) = &rec.raw()
@@ -131,10 +131,10 @@ pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_
 }
 
 pub(crate) fn toggle_entry(s: &mut State, id: InstanceId) {
-    if s.doc.pending().is_some_and(|p| p.id() == id) {
+    if s.session.doc.pending().is_some_and(|p| p.id() == id) {
         return;
     }
-    if s.doc
+    if s.session.doc
         .rec()
         .is_some_and(|r| masks::layer(r, id).is_some())
     {
@@ -153,7 +153,7 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
     if s.selected == Some(id) {
         s.set_selected(None);
     }
-    if s.doc.pending().is_some_and(|p| p.id() == id) {
+    if s.session.doc.pending().is_some_and(|p| p.id() == id) {
         s.clear_pending();
         return;
     }
@@ -167,7 +167,7 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
-    if s.doc.pending().is_some_and(|p| p.id() == id) {
+    if s.session.doc.pending().is_some_and(|p| p.id() == id) {
         return;
     }
     let Some(eng) = s.engine.clone() else { return };
@@ -239,7 +239,7 @@ pub(crate) fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Insta
 
 pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
     s.instance_menu = false;
-    if s.doc
+    if s.session.doc
         .rec()
         .is_some_and(|r| masks::layer(r, id).is_some())
     {
@@ -251,7 +251,7 @@ pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
-    let Some(rec) = s.doc.rec() else { return };
+    let Some(rec) = s.session.doc.rec() else { return };
     if masks::layer(rec, id).is_some() {
         return masks::delete_layer(s, id);
     }
@@ -263,7 +263,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
         return;
     };
     let tool = inst.tool.clone();
-    let was_open = s.doc.pending().is_none() && s.selected == Some(id);
+    let was_open = s.session.doc.pending().is_none() && s.selected == Some(id);
     let nearest = tool_instances(entries, &tool)
         .into_iter()
         .filter(|(_, i)| i.id() != id)
@@ -287,7 +287,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) -> bool {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.rec()) else {
         return false;
     };
     let Some(entry) = walk_entries(rec.stack(), |n, slot| match n.id() == id {

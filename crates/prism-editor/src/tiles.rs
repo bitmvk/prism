@@ -6,7 +6,6 @@ use prism_core::engine::RenderRequest;
 use prism_core::{Region, RenderScale};
 use rune::Waker;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::gpu_image::GpuImage;
@@ -565,7 +564,7 @@ pub(crate) struct TileJob {
     pub px_rect: [u32; 4],
     pub uv: [f32; 4],
     pub rec: Arc<EditRecord>,
-    pub open_gen: u64,
+    pub session_id: crate::session::SessionId,
     pub is_visible: bool,
     pub quality: Quality,
 }
@@ -586,14 +585,14 @@ pub(crate) struct TileBatchJob {
     pub develop: RenderScale,
     pub binned: bool,
     pub rec: Arc<EditRecord>,
-    pub open_gen: u64,
+    pub session_id: crate::session::SessionId,
     pub is_visible: bool,
     pub is_coarse_pass: bool,
     pub quality: Quality,
     pub live: Option<prism_core::edit::InstanceId>,
 }
 
-type JobKey = (TileNamespace, DrawnVersion, Option<CropView>, (u32, u32), u8, [u32; 4], u64);
+type JobKey = (TileNamespace, DrawnVersion, Option<CropView>, (u32, u32), u8, [u32; 4], crate::session::SessionId);
 
 impl TileBatchJob {
     fn key(&self) -> JobKey {
@@ -604,7 +603,7 @@ impl TileBatchJob {
             self.frame_px,
             self.level,
             [self.tx0, self.tx1, self.ty0, self.ty1],
-            self.open_gen,
+            self.session_id,
         )
     }
 }
@@ -624,7 +623,7 @@ pub(crate) struct TileBatchResult {
     pub crop_view: Option<CropView>,
     pub frame_px: (u32, u32),
     pub level: u8,
-    pub open_gen: u64,
+    pub session_id: crate::session::SessionId,
     pub quality: Quality,
     pub is_visible: bool,
     pub is_coarse_pass: bool,
@@ -727,7 +726,7 @@ impl TileWorker {
     pub(crate) fn set_jobs(
         &self,
         mut jobs: Vec<TileBatchJob>,
-        open_gens: Arc<AtomicU64>,
+        life: crate::session::SessionLife,
     ) {
         let spawn = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -756,7 +755,7 @@ impl TileWorker {
         if spawn {
             let inner = self.inner.clone();
             std::thread::spawn(move || {
-                run_tile_worker(inner, open_gens);
+                run_tile_worker(inner, life);
             });
         }
     }
@@ -823,7 +822,7 @@ impl TileWorker {
 
 fn run_tile_worker(
     inner: Arc<Mutex<TileQueueInner>>,
-    open_gens: Arc<AtomicU64>,
+    life: crate::session::SessionLife,
 ) {
     loop {
         let (job, epoch) = {
@@ -852,7 +851,7 @@ fn run_tile_worker(
             (job, epoch)
         };
 
-        if open_gens.load(Ordering::SeqCst) != job.open_gen {
+        if life.ended() {
             inner.lock().unwrap_or_else(|p| p.into_inner()).running_job = None;
             continue;
         }
@@ -861,7 +860,7 @@ fn run_tile_worker(
         let job_is_visible = job.is_visible;
         let res = guard(
             || {
-                if open_gens.load(Ordering::SeqCst) != job.open_gen {
+                if life.ended() {
                     return Ok(None);
                 }
                 {
@@ -1010,7 +1009,7 @@ pub(crate) fn render_tile_batch_unless(
         crop_view: job.crop_view,
         frame_px: job.frame_px,
         level: job.level,
-        open_gen: job.open_gen,
+        session_id: job.session_id,
         quality: job.quality,
         is_visible: job.is_visible,
         is_coarse_pass: job.is_coarse_pass,

@@ -34,7 +34,7 @@ fn own_name(name: Option<&str>) -> Option<String> {
 }
 
 pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
-    let Some(rec) = s.doc.rec() else { return };
+    let Some(rec) = s.session.doc.rec() else { return };
     let r = if let Some(m) = rec.find_mask_stack(id) {
         Rename {
             id,

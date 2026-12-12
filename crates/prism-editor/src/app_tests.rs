@@ -116,17 +116,17 @@ pub(super) fn idle(s: &State) -> bool {
 }
 
 pub(super) fn idle_but_held(s: &State) -> bool {
-    !s.rendered.is_pending()
+    !s.session.jobs.rendered.is_pending()
         && s.render_in_flight.is_none()
-        && !s.proxy_upgrade.is_pending()
+        && !s.session.jobs.proxy_upgrade.is_pending()
         && !s.uses_binned_stage
         && !s.tile_worker.is_busy()
-        && !s.original_rendered.is_pending()
+        && !s.session.jobs.original_rendered.is_pending()
         && s.original_in_flight.is_none()
-        && !s.opened.is_pending()
+        && !s.session.jobs.opened.is_pending()
         && !s.open_in_flight
         && !s.exported.is_pending()
-        && !s.settle.is_pending()
+        && !s.session.jobs.settle.is_pending()
         && s.zoom_anim.is_none()
         && s.stage_anim.is_none()
 }
@@ -422,7 +422,7 @@ pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<Stat
 }
 
 fn instances(s: &State) -> Vec<(String, bool)> {
-    s.doc
+    s.session.doc
         .rec()
         .unwrap()
         .stack()
@@ -753,7 +753,7 @@ fn press_done(rt: &mut Runtime<State>, id: InstanceId) {
 
 fn guide_count(rt: &Runtime<State>, id: InstanceId) -> usize {
     rt.state
-        .doc
+        .session.doc
         .rec()
         .and_then(|rec| rec.find(id))
         .map(|i| instance_guides(&rt.state, i))

@@ -6,7 +6,7 @@ pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
 pub(crate) type RowsKey = (PanelView, u32, DrawnVersion, u64);
 
-pub(crate) type CachedPrefixSig = ((u64, DrawnVersion, InstanceId, ToolId), u64);
+pub(crate) type CachedPrefixSig = ((crate::session::SessionId, DrawnVersion, InstanceId, ToolId), u64);
 
 impl State {
     pub(crate) fn wheel_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
@@ -555,7 +555,7 @@ pub(crate) fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
 }
 
 pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
-    let (Some(eng), Some(rec)) = (&s.engine, s.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
         return None;
     };
     let (open, order, holder) = match panel_view(s) {
@@ -576,7 +576,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
         instances.reverse();
     }
     let t = tok::theme(true);
-    let current = (s.doc.pending().is_none()).then_some(open);
+    let current = (s.session.doc.pending().is_none()).then_some(open);
     let mut list = col()
         .key("instance-list")
         .w_full()
@@ -663,14 +663,14 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     let t = tok::theme(true);
     let id = inst.id();
-    let is_pending = s.doc.pending().is_some_and(|p| p.id() == id);
+    let is_pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     let is_layer = panel_view(s) == PanelView::Layer(id);
     let tool_id = inst.tool.clone();
     let committed = s
-        .doc
+        .session.doc
         .rec()
         .map_or(0, |rec| siblings(rec, place(s), inst).len());
-    let title_text = match (s.doc.rec(), &s.engine) {
+    let title_text = match (s.session.doc.rec(), &s.engine) {
         (Some(rec), Some(eng)) if !is_pending => instance_name(eng, rec, inst),
         _ => def.name.clone(),
     };
@@ -840,7 +840,7 @@ pub(crate) fn fill_toggle(s: &State, id: InstanceId, path: &ParamPath, label: &s
     let blocked = s
         .engine
         .as_ref()
-        .zip(s.doc.rec())
+        .zip(s.session.doc.rec())
         .and_then(|(eng, _)| {
             let ctx = s.tool_ctx_cached(eng, inst)?;
             s.hook_value(def, def.callbacks.fill_blocked(Caller::Gesture, &inst.params, &ctx))
@@ -1008,7 +1008,7 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
 }
 
 pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
-    let key = (view, panel_width().to_bits(), s.doc.drawn_version(), s.bakes.rev);
+    let key = (view, panel_width().to_bits(), s.session.doc.drawn_version(), s.bakes.rev);
     if let Some((k, rows)) = s.rows_cache.get()
         && k == key
     {
@@ -1098,8 +1098,8 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance) -> u64 {
 impl State {
     pub(crate) fn open_record_prefix_sig(&self, rec: &EditRecord, inst: &Instance) -> u64 {
         let key = (
-            self.open_gen.load(Ordering::SeqCst),
-            self.doc.drawn_version(),
+            self.session.id(),
+            self.session.doc.drawn_version(),
             inst.id(),
             inst.tool.clone(),
         );
@@ -1114,9 +1114,9 @@ impl State {
     }
 
     pub(crate) fn tool_ctx_cached(&self, eng: &Engine, inst: &Instance) -> Option<Ctx> {
-        let rec = self.doc.rec_with_pending(eng.registry())?;
+        let rec = self.session.doc.rec_with_pending(eng.registry())?;
         let key = crate::state::ToolInputKey {
-            open_gen: self.open_gen.load(Ordering::SeqCst),
+            session_id: self.session.id(),
             id: inst.id(),
             prefix_sig: self.open_record_prefix_sig(rec, inst),
         };

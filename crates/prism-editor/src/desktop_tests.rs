@@ -34,7 +34,7 @@ fn open_tone(rt: &mut Rt) {
 }
 
 fn stack_len(rt: &Rt) -> usize {
-    rt.state.doc.rec().unwrap().stack().len()
+    rt.state.session.doc.rec().unwrap().stack().len()
 }
 
 fn shown(rt: &Rt, key: &str) -> bool {
@@ -119,7 +119,7 @@ fn ctrl_z_takes_back_an_added_tool_and_delete_removes_the_selected_one() {
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert_eq!(stack_len(&rt), before + 1, "redone");
 
-    let id = rt.state.doc.rec().unwrap().stack().last().unwrap().id();
+    let id = rt.state.session.doc.rec().unwrap().stack().last().unwrap().id();
     rt.update(|s, _| s.selected = Some(id));
     press(&mut rt, Key::Delete, Mods::default());
     settle(&mut rt, "idle", crate::app_tests::idle);
@@ -353,7 +353,7 @@ fn choose(rt: &mut Rt, item: &str) {
 }
 
 fn masks_of(rt: &Rt) -> Vec<crate::InstanceId> {
-    crate::masks::top_masks(rt.state.doc.rec().unwrap())
+    crate::masks::top_masks(rt.state.session.doc.rec().unwrap())
         .map(|m| m.id())
         .collect()
 }
@@ -367,7 +367,7 @@ fn the_plus_in_the_masks_header_makes_an_empty_mask_and_opens_it() {
     let made = masks_of(&rt);
     assert_eq!(made.len(), 1);
     let id = made[0];
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     assert!(
         rec.find_mask_stack(id)
             .unwrap()
@@ -391,7 +391,7 @@ fn deleting_the_last_part_keeps_the_mask_on_desktop() {
     step(&mut rt, &format!("desk-mask-add-{}", id.number()));
     choose(&mut rt, "builtin.mask.radial");
     let part = {
-        let rec = rt.state.doc.rec().unwrap();
+        let rec = rt.state.session.doc.rec().unwrap();
         rec.find_mask_stack(id)
             .unwrap()
             .mask
@@ -418,7 +418,7 @@ fn the_plus_inside_a_mask_adds_a_part_and_a_part_opens_to_its_settings() {
     choose(&mut rt, "builtin.mask.radial");
     step(&mut rt, &format!("desk-mask-add-{}", id.number()));
     choose(&mut rt, "builtin.mask.linear");
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     let m = rec.find_mask_stack(id).unwrap();
     let tools: Vec<_> = m
         .mask
@@ -562,7 +562,7 @@ fn a_menu_item_takes_a_click_held_across_frames() {
     let id = masks_of(&rt)[0];
     click_held(&mut rt, &format!("desk-mask-add-{}", id.number()));
     click_held(&mut rt, "desk-popup-item-builtin.mask.radial");
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     let m = rec.find_mask_stack(id).unwrap();
     assert_eq!(m.mask.layers.len(), 1, "the held click picked the item");
     assert!(rt.state.popup_request.is_none(), "the menu closed");
@@ -582,7 +582,7 @@ fn a_hidden_mask_shows_its_eye_closed() {
     };
     assert!(eye_says(&rt, "Hide this mask"));
     step(&mut rt, &format!("desk-mask-eye-{}", id.number()));
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     assert!(!rec.find_mask_stack(id).unwrap().enabled);
     assert!(eye_says(&rt, "Show this mask"), "the eye offers to show the hidden mask");
 }
@@ -600,7 +600,7 @@ fn open_a_pending_tool_in_a_new_mask(rt: &mut Rt) -> crate::InstanceId {
     step(rt, "desk-mask-new");
     let mask = masks_of(rt)[0];
     open_tone(rt);
-    let pending = rt.state.doc.pending().expect("the tool opens pending").id();
+    let pending = rt.state.session.doc.pending().expect("the tool opens pending").id();
     assert_eq!(rt.state.pending_place(pending), Some(crate::Place::Mask(mask)));
     mask
 }
@@ -612,7 +612,7 @@ fn deleting_the_open_mask_from_the_desktop_menu_drops_its_pending_tool() {
     secondary_click(&mut rt, &format!("desk-mask-{}", mask.number()));
     choose(&mut rt, "delete");
     assert!(masks_of(&rt).is_empty());
-    assert!(rt.state.doc.pending().is_none());
+    assert!(rt.state.session.doc.pending().is_none());
     rt.frame(1.0 / 60.0);
 }
 
@@ -623,7 +623,7 @@ fn the_pending_tools_record_follows_undo() {
     press(&mut rt, Key::Command('z'), ctrl(false));
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert!(masks_of(&rt).is_empty(), "undo takes back the mask");
-    assert!(rt.state.doc.pending().is_none(), "its pending tool goes with it");
+    assert!(rt.state.session.doc.pending().is_none(), "its pending tool goes with it");
     let eng = rt.state.engine.clone().unwrap();
-    assert_eq!(rt.state.doc.rec_with_pending(eng.registry()), rt.state.doc.rec());
+    assert_eq!(rt.state.session.doc.rec_with_pending(eng.registry()), rt.state.session.doc.rec());
 }

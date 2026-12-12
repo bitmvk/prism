@@ -20,7 +20,7 @@ fn has_key(rt: &Rt, key: &str) -> bool {
 }
 
 fn steps(rt: &Rt) -> usize {
-    rt.state.doc.history().len(Dir::Undo)
+    rt.state.session.doc.history().len(Dir::Undo)
 }
 
 fn frame_pos(rt: &Rt, id: InstanceId, uv: [f32; 2]) -> Pt {
@@ -37,7 +37,7 @@ fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
 
 fn sample(rt: &Rt, at: Stage, pos: Pt) -> [f32; 3] {
     let s = &rt.state;
-    let (eng, rec) = (s.engine.as_ref().unwrap(), s.doc.rec().unwrap());
+    let (eng, rec) = (s.engine.as_ref().unwrap(), s.session.doc.rec().unwrap());
     let whole = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     let (px, _) = eng.render(rec, &whole, WorkingAt(at)).unwrap();
     let long = eng.source_size(rec).unwrap().long_edge() as f32;
@@ -70,7 +70,7 @@ fn it_arms_and_disarms() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     let button = format!("eyedropper-{}-#pick", id.number());
     let r = element_rect(&rt, &button);
     assert!(r[2] >= 48.0 && r[3] >= 48.0, "a 48 dp touch area: {r:?}");
@@ -91,13 +91,13 @@ fn it_arms_and_disarms() {
     tap(&mut rt, "tool-builtin.white_balance");
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt));
-    let reopened = rt.state.doc.pending().unwrap().id();
+    let reopened = rt.state.session.doc.pending().unwrap().id();
     let button = format!("eyedropper-{}-#pick", reopened.number());
     tap(&mut rt, &button);
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(!is_on(&rt), "its panel closed");
-    assert!(rt.state.doc.rec().unwrap().stack().is_empty());
+    assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     assert!(!rt.elements().iter().any(|e| {
@@ -118,7 +118,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
         s.schedule_zoom_tiles(Quality::Final);
     });
     settled(&mut rt);
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
     let p = element_rect(&rt, "preview");
     let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
@@ -146,7 +146,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     settled(&mut rt);
     assert!(rt.state.zoom.zoom > zoom, "the two fingers zoomed");
     assert!(armed(&rt.state).is_some());
-    assert!(rt.state.doc.pending().is_some() && steps(&rt) == 0);
+    assert!(rt.state.session.doc.pending().is_some() && steps(&rt) == 0);
 
     let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
     rt.pointer_down(c.0, c.1);
@@ -200,7 +200,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     expose(&mut rt, 0.5);
     rotate_photo(&mut rt);
     let id = add_picking(&mut rt, "builtin.mask.color");
-    let (mask, _) = crate::masks::layer(rt.state.doc.rec().unwrap(), id).unwrap();
+    let (mask, _) = crate::masks::layer(rt.state.session.doc.rec().unwrap(), id).unwrap();
     let mask = mask.id();
     let uv = [0.62, 0.4];
     let at = on_photo(&rt, uv);
@@ -256,7 +256,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     tap_at(&mut rt, at);
     settled(&mut rt);
     let r = range(&rt);
-    let mid = tone(&rt.state.doc.rec().unwrap().working(), want);
+    let mid = tone(&rt.state.session.doc.rec().unwrap().working(), want);
     assert!(((r.lo + r.hi) * 0.5 - mid).abs() < 0.03, "{r:?} {mid}");
     for mid in [0.0, 1.0, 0.5] {
         let r = centred(r, mid);
@@ -286,7 +286,7 @@ fn flat(rgb: [u8; 3]) -> Vec<u8> {
 fn open_flat(rt: &mut Rt, name: &str, rgb: [u8; 3]) {
     rt.update(|s, _| s.open(FileHandle::from_bytes(name, flat(rgb))));
     settle(rt, "flat photo", |s| {
-        s.has_preview && idle(s) && s.name == name
+        s.has_preview && idle(s) && s.session.photo.name == name
     });
 }
 
@@ -323,7 +323,7 @@ fn preview_is_newest(s: &State) -> bool {
     let (Some(rgb), Some(current)) = (x.rgb, current_value(s, a.id, path)) else {
         return false;
     };
-    let working = s.doc.rec().unwrap().working();
+    let working = s.session.doc.rec().unwrap().working();
     !x.dirty && x.previewed == picked(current, &working, rgb).and_then(|v| preview_key(&v))
 }
 
@@ -350,7 +350,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         let mut rt = opened();
         open_via(&mut rt, "big.png", big.clone());
         settle(&mut rt, "the big photo", |s| {
-            s.has_preview && idle(s) && s.name == "big.png"
+            s.has_preview && idle(s) && s.session.photo.name == "big.png"
         });
         let id = add_picking(&mut rt, tool);
         settled(&mut rt);
@@ -498,7 +498,7 @@ fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
     open_flat(&mut rt, "highlight", [200, 200, 200]);
     expose(&mut rt, TWO_STOPS_OVER);
     let s = &rt.state;
-    let (eng, rec) = (s.engine.as_ref().unwrap(), s.doc.rec().unwrap());
+    let (eng, rec) = (s.engine.as_ref().unwrap(), s.session.doc.rec().unwrap());
     let tone = rec.stack()[0].id();
     let pos = Pt::new(0.5, 0.3);
     let picked = sample_color(eng, rec, prism_core::render::Working, pos, false, prism_core::render::NEVER_STALE).unwrap();
@@ -520,7 +520,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         open_flat(&mut rt, name, rgb);
         tap(&mut rt, "tool-builtin.white_balance");
         settled(&mut rt);
-        let id = rt.state.doc.pending().unwrap().id();
+        let id = rt.state.session.doc.pending().unwrap().id();
         tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
         let uv = [0.5, 0.5];
         let pos = frame_pos(&rt, id, uv);
@@ -536,12 +536,12 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         assert!(px.iter().all(|c| c.abs_diff(px[1]) <= 2), "{name}: {px:?}");
         tap(&mut rt, "undo");
         settled(&mut rt);
-        assert!(rt.state.doc.rec().unwrap().stack().is_empty());
+        assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
     }
     open_flat(&mut rt, "very green", [30, 200, 30]);
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
@@ -551,7 +551,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         open_flat(&mut rt, name, rgb);
         tap(&mut rt, "tool-builtin.white_balance");
         settled(&mut rt);
-        let id = rt.state.doc.pending().unwrap().id();
+        let id = rt.state.session.doc.pending().unwrap().id();
         tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
         tap_photo(&mut rt, [0.5, 0.5]);
         settle(&mut rt, "its answer", |s| !is_busy(s) && s.toast.is_some());
@@ -560,7 +560,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
             "{}",
             toast_text(&rt.state)
         );
-        let rec = rt.state.doc.rec().unwrap();
+        let rec = rt.state.session.doc.rec().unwrap();
         assert!(
             rec.stack().is_empty() && steps(&rt) == 0,
             "{name}: {:?}",
@@ -573,7 +573,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
 fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.white_balance");
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     rt.update(|s, _| {
         let path = param_path!("temperature").clone();
         write_param(s, id, &path, Progress::Completed, |v| {
@@ -607,7 +607,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let spread = |c: [f32; 3]| {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };
-    let working = rt.state.doc.rec().unwrap().working();
+    let working = rt.state.session.doc.rec().unwrap().working();
     let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let xyz = working.to_xyz_d65().apply(input.map(f64::from)).map(|v| v as f32);
     let ctx = rt.state.instance_ctx(id).unwrap();
@@ -635,10 +635,10 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     expose(&mut rt, 0.7);
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     let s = &rt.state;
     let before = entries_rendered_before(
-        s.doc.rec_with_pending(s.engine.as_ref().unwrap().registry()).unwrap(),
+        s.session.doc.rec_with_pending(s.engine.as_ref().unwrap().registry()).unwrap(),
         s.find_instance(id).unwrap(),
     );
     assert!(before.iter().all(|e| e.id() != mask));
@@ -646,7 +646,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
     tap_photo(&mut rt, [0.5, 0.5]);
     settled(&mut rt);
-    let entries = &rt.state.doc.rec().unwrap().find_mask_stack(mask)
+    let entries = &rt.state.session.doc.rec().unwrap().find_mask_stack(mask)
         .unwrap()
         .entries();
     assert_eq!(
@@ -670,7 +670,7 @@ fn answers_for_what_is_gone_are_dropped() {
     rt.update(|s, tx| crate::history::step(s, Dir::Undo, tx));
     settled(&mut rt);
     assert!(stale(&rt) > epoch);
-    let gone = |rt: &Rt| rt.state.doc.rec().unwrap().find(id).is_none();
+    let gone = |rt: &Rt| rt.state.session.doc.rec().unwrap().find(id).is_none();
     assert!(gone(&rt));
     rt.update(|s, _| {
         apply(
@@ -682,27 +682,27 @@ fn answers_for_what_is_gone_are_dropped() {
         )
     });
     assert!(gone(&rt));
-    assert!(rt.state.doc.rec().unwrap().stack().is_empty());
+    assert!(rt.state.session.doc.rec().unwrap().stack().is_empty());
 
     tap(&mut rt, "mask-done");
     settled(&mut rt);
     tap(&mut rt, "tool-builtin.white_balance");
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
     tap_at(&mut rt, at);
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "second photo", |s| {
-        s.has_preview && idle(s) && s.name == "other.png"
+        s.has_preview && idle(s) && s.session.photo.name == "other.png"
     });
     settled(&mut rt);
     assert!(armed(&rt.state).is_none());
-    assert!(rt.state.doc.rec().unwrap().stack().is_empty() && steps(&rt) == 0);
+    assert!(rt.state.session.doc.rec().unwrap().stack().is_empty() && steps(&rt) == 0);
 }
 
 fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
-        let rec = s.doc.record_behind_the_apps_back();
+        let rec = s.session.doc.record_behind_the_apps_back();
         let size = eng.source_size(rec).unwrap();
         let source = prism_core::edit::SourceRef { content_hash: rec.source().content_hash ^ as_shot.kelvin.to_bits(), ..rec.source().clone() };
         rec.edit(eng.registry(), |rec| rec.set_source(source));
@@ -717,7 +717,7 @@ fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
             ]),
         );
         img.as_shot = Some(as_shot);
-        s.source = Some(eng.add_source(img).unwrap().0);
+        s.session.photo.source = Some(eng.add_source(img).unwrap().0);
     });
     settled(rt);
 }
@@ -738,7 +738,7 @@ fn white_balance_shows_the_as_shot_white_and_switches_to_custom() {
     );
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     let defaults = wb_params(&rt, id);
     let shown = |rt: &Rt, key: &str| crate::current_scalar(&rt.state, id, &ParamPath::key(key));
     assert_eq!(shown(&rt, "temperature"), Some(5210.0));
@@ -808,7 +808,7 @@ fn white_balance_notes_a_file_without_an_as_shot_white() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     assert!(has_key(&rt, &format!("wb-relative-{}", id.number())));
     let temp = param_path!("temperature").clone();
     assert_eq!(crate::current_scalar(&rt.state, id, &temp), Some(6500.0));
@@ -844,7 +844,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
 
     tap(&mut rt, "tool-builtin.white_balance");
     settled(&mut rt);
-    let id = rt.state.doc.pending().unwrap().id();
+    let id = rt.state.session.doc.pending().unwrap().id();
     let key = format!("eyedropper-{}-#pick", id.number());
     let temp = format!(
         "{}-value",

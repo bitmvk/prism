@@ -12,7 +12,7 @@ const MASK_ROW_H: f32 = ROW_H + 4.0;
 
 pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
-    let Some(rec) = s.doc.rec() else {
+    let Some(rec) = s.session.doc.rec() else {
         return col();
     };
     let head = row()
@@ -77,7 +77,7 @@ pub(super) fn view(s: &State, k: &Kit, width: f32, scale: f32) -> El {
 fn adjustments(s: &State, k: &Kit, mask: InstanceId, width: f32, scale: f32) -> El {
     let t = tok::theme(true);
     let name = s
-        .doc
+        .session.doc
         .rec()
         .map(|rec| masks::mask_title(rec, mask))
         .unwrap_or_default();
@@ -163,7 +163,7 @@ fn mask_block(s: &State, k: &Kit, m: &MaskStack, width: f32, scale: f32) -> El {
     let id = m.id();
     let open = s.masks.open_mask() == Some(id);
     let name = s
-        .doc
+        .session.doc
         .rec()
         .map(|rec| masks::mask_title(rec, id))
         .unwrap_or_default();
@@ -372,7 +372,7 @@ fn part(
 ) -> El {
     let t = tok::theme(true);
     let id = l.source.id();
-    let name = match (&s.engine, s.doc.rec()) {
+    let name = match (&s.engine, s.session.doc.rec()) {
         (Some(eng), Some(rec)) => instance_name(eng, rec, &l.source),
         _ => String::new(),
     };
@@ -450,7 +450,7 @@ fn part(
 
 pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
     let is_mask = s
-        .doc
+        .session.doc
         .rec()
         .is_some_and(|rec| masks::top_masks(rec).any(|m| m.id() == id));
     if !is_mask || !s.sides.shown(Side::Right) || tabs::Tab::of(s) != tabs::Tab::Masks {
@@ -466,7 +466,7 @@ pub(super) fn rename_at(s: &State, id: InstanceId) -> Option<rename::InlineAt> {
 }
 
 fn mask_menu(s: &mut State, id: InstanceId, at: rune::PointerPress, tx: &mut Tx) {
-    let enabled = s.doc.rec().and_then(|rec| rec.find_mask_stack(id)).is_none_or(|m| m.enabled);
+    let enabled = s.session.doc.rec().and_then(|rec| rec.find_mask_stack(id)).is_none_or(|m| m.enabled);
     let menu = context_menu([
         ("rename", "Rename…".to_string(), true),
         (

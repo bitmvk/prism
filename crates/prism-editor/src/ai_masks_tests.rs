@@ -79,7 +79,7 @@ fn baked(rt: &Rt) -> bool {
 }
 
 fn steps(rt: &Rt) -> usize {
-    rt.state.doc.history().len(Dir::Undo)
+    rt.state.session.doc.history().len(Dir::Undo)
 }
 
 fn bakes_land(rt: &mut Rt) {
@@ -459,7 +459,7 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
     bake(&mut rt.state, id);
     bakes_land(&mut rt);
     assert!(!rt.state.bakes.running.contains_key(&id));
-    let rec = rt.state.doc.rec().unwrap();
+    let rec = rt.state.session.doc.rec().unwrap();
     assert!(matches!(
         rec.find(id).unwrap().params.at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))

@@ -31,7 +31,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             source,
             rec,
             name: "raw".into(),
-            open_gen: s.open_gen.load(Ordering::SeqCst),
+            session_id: s.session.id(),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
@@ -46,7 +46,7 @@ fn raw_mosaic_offers_demosaic_choice() {
     settle(&mut rt, "render", idle);
     assert_eq!(
         rt.state
-            .doc
+            .session.doc
             .rec()
             .unwrap()
             .raw()
@@ -58,7 +58,7 @@ fn raw_mosaic_offers_demosaic_choice() {
     );
     let demosaic = |rt: &Runtime<State>| {
         rt.state
-            .doc
+            .session.doc
             .rec()
             .unwrap()
             .raw()
@@ -123,7 +123,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             source,
             rec,
             name: "raw".into(),
-            open_gen: s.open_gen.load(Ordering::SeqCst),
+            session_id: s.session.id(),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
@@ -147,7 +147,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     );
     let vignette = ToolId::new("builtin.raw.vignette");
     let on = |rt: &Runtime<State>| {
-        let raw = rt.state.doc.rec().unwrap().raw().unwrap();
+        let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
         raw.tools.iter().filter(|t| t.tool == vignette).count()
     };
     assert_eq!(
@@ -197,7 +197,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
             source,
             rec,
             name: "raw".into(),
-            open_gen: s.open_gen.load(Ordering::SeqCst),
+            session_id: s.session.id(),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
@@ -232,7 +232,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     let vignette = |rt: &Runtime<State>| {
-        let raw = rt.state.doc.rec().unwrap().raw().unwrap();
+        let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
         raw.tools
             .iter()
             .filter(|t| t.tool.0 == VIGNETTE_CORRECTION)
@@ -240,7 +240,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     };
     assert_eq!(vignette(&rt), 1);
     assert_eq!(
-        rt.state.doc.history().len(history::Dir::Undo),
+        rt.state.session.doc.history().len(history::Dir::Undo),
         0,
         "part of the opened record"
     );
@@ -249,7 +249,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
         rt.frame(1.0 / 60.0);
     }
     let switch = |rt: &Runtime<State>, key: &str| {
-        let raw = rt.state.doc.rec().unwrap().raw().unwrap();
+        let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
         let t = raw.tools.iter().find(|t| t.tool.0 == VIGNETTE_CORRECTION);
         t.and_then(|t| t.params.at_as::<bool>(&prism_core::ParamPath::key(key)))
     };
@@ -265,7 +265,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     tap(&mut rt, "raw-distortion");
     settle(&mut rt, "unavailable", idle);
     assert_eq!(switch(&rt, "distortion"), Some(true), "nothing to press");
-    assert_eq!(rt.state.doc.history().len(history::Dir::Undo), 0);
+    assert_eq!(rt.state.session.doc.history().len(history::Dir::Undo), 0);
     reveal_panel_row(&mut rt, "raw-vignette");
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "uncorrected", idle);
@@ -281,7 +281,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     );
     open_via(&mut rt, "test.png", photo_png());
     settle(&mut rt, "png open", |s| s.has_preview && idle(s));
-    assert!(rt.state.doc.rec().unwrap().raw().is_none());
+    assert!(rt.state.session.doc.rec().unwrap().raw().is_none());
 }
 
 fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, InstanceId) {
@@ -346,7 +346,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
             source,
             rec,
             name: "warped".into(),
-            open_gen: s.open_gen.load(Ordering::SeqCst),
+            session_id: s.session.id(),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
@@ -362,7 +362,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
     assert_eq!(camera, 2, "{:?}", texts(&rt));
     let scale = |rt: &Runtime<State>, id| {
         rt.state
-            .doc
+            .session.doc
             .rec()
             .unwrap()
             .find(id)
@@ -399,7 +399,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
     );
     assert_eq!(scale(&rt, manual), 150.0);
     let count = |rt: &Runtime<State>| {
-        let raw = rt.state.doc.rec().unwrap().raw().unwrap();
+        let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
         raw.tools
             .iter()
             .filter(|t| t.tool.0 == VIGNETTE_CORRECTION)
@@ -531,7 +531,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
             source,
             rec,
             name: "raw".into(),
-            open_gen: s.open_gen.load(Ordering::SeqCst),
+            session_id: s.session.id(),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
@@ -539,7 +539,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         }))
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
-    let steps = |rt: &Runtime<State>| rt.state.doc.history().len(history::Dir::Undo);
+    let steps = |rt: &Runtime<State>| rt.state.session.doc.history().len(history::Dir::Undo);
     tap(&mut rt, "tool-raw");
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
@@ -610,9 +610,9 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         "{:?}",
         texts(&rt)
     );
-    let inst = rt.state.doc.rec().unwrap().raw().unwrap().tools[0].id();
+    let inst = rt.state.session.doc.rec().unwrap().raw().unwrap().tools[0].id();
     let value = eng
-        .frame_probe_value(rt.state.doc.rec().unwrap(), inst)
+        .frame_probe_value(rt.state.session.doc.rec().unwrap(), inst)
         .unwrap()
         .unwrap();
     assert_eq!(value.stat, [-0.3, 0.0, 0.0, 1.0]);
@@ -737,11 +737,11 @@ fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
     rt.state.engine = Some(engine_with(vec![vignette]));
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
-    let before = rt.state.doc.rec().cloned();
+    let before = rt.state.session.doc.rec().cloned();
     rt.update(|s, _| crate::raw_panel::toggle_lens_switch(s, "vignetting"));
     settle(&mut rt, "refused", idle);
-    assert_eq!(rt.state.doc.rec().cloned(), before, "a refused switch leaves the record as it was");
-    assert_eq!(rt.state.doc.history().len(history::Dir::Undo), 0, "and adds no undo step");
+    assert_eq!(rt.state.session.doc.rec().cloned(), before, "a refused switch leaves the record as it was");
+    assert_eq!(rt.state.session.doc.history().len(history::Dir::Undo), 0, "and adds no undo step");
     let toast = rt.state.toast.as_ref().map(|t| t.message.clone()).unwrap_or_default();
     assert!(toast.contains("the hook broke"), "the refusal is reported: {toast:?}");
 }

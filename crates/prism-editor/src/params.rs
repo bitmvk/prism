@@ -98,7 +98,7 @@ pub(crate) fn scalar_at(v: &ParamValue, comp: Option<usize>) -> Option<f32> {
 
 pub(crate) fn current_scalar(s: &State, id: InstanceId, field: impl Into<Field>) -> Option<f32> {
     let Field::Param { path, comp } = &field.into() else {
-        return masks::layer(s.doc.rec()?, id).map(|(_, l)| l.density);
+        return masks::layer(s.session.doc.rec()?, id).map(|(_, l)| l.density);
     };
     s.shown_params(id)?.at(path).and_then(|v| scalar_at(v, *comp))
 }
@@ -122,7 +122,7 @@ pub(crate) fn write_param(
     };
     let mut value = current.clone();
     edit(&mut value);
-    let is_pending = s.doc.pending().is_some_and(|p| p.id() == id);
+    let is_pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     let unchanged = *current == value;
     if def.check_param(schema, &value).is_err() || (unchanged && (is_pending || progress == Progress::GestureStep)) {
         return;
@@ -132,7 +132,7 @@ pub(crate) fn write_param(
 
 pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, ParamValue)>, progress: Progress) {
     commit_pending_guides(s);
-    let (Some(eng), Some(_)) = (s.engine.clone(), s.doc.rec()) else {
+    let (Some(eng), Some(_)) = (s.engine.clone(), s.session.doc.rec()) else {
         return;
     };
     let Some(inst) = s.find_instance(id) else {

@@ -25,7 +25,7 @@ impl State {
     }
 
     fn cropping_outcome(&self, id: InstanceId) -> Option<Option<Params>> {
-        let (eng, _) = (self.engine.as_ref()?, self.doc.rec()?);
+        let (eng, _) = (self.engine.as_ref()?, self.session.doc.rec()?);
         let inst = self.find_instance(id)?;
         let def = self.cropping_tool(id)?;
         let ctx = self.tool_ctx_cached(eng, inst)?;
@@ -102,7 +102,7 @@ const MIN_CROP_SIDE_OF_FRAME_SHORT_SIDE: f32 = 0.02;
 
 pub(crate) fn leave(s: &mut State, id: InstanceId) {
     commit_crop_draft(s);
-    let (Some(eng), Some(_)) = (s.engine.as_ref(), s.doc.rec()) else {
+    let (Some(eng), Some(_)) = (s.engine.as_ref(), s.session.doc.rec()) else {
         return;
     };
     let Some(inst) = s.find_instance(id) else {
@@ -120,8 +120,8 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     if writes.is_empty() {
         return;
     }
-    if !s.doc.history().in_gesture() {
-        s.doc.history_mut().join_last();
+    if !s.session.doc.history().in_gesture() {
+        s.session.doc.history_mut().join_last();
     }
     for (path, value) in writes.iter() {
         set_param_value(s, id, path, value.clone(), Progress::Completed);
@@ -149,7 +149,7 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
 }
 
 fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
-    let (eng, _) = (s.engine.as_ref()?, s.doc.rec()?);
+    let (eng, _) = (s.engine.as_ref()?, s.session.doc.rec()?);
     let inst = s.find_instance(id)?;
     let def = s.cropping_tool(id)?;
     let ctx = s.tool_ctx_cached(eng, inst)?;

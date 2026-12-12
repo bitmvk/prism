@@ -112,7 +112,7 @@ pub(crate) struct Masks {
     confirm: Option<Confirm>,
     pins: HashMap<InstanceId, Pin>,
     pin_keys: Vec<PinKey>,
-    pin_keys_of: Option<(DrawnVersion, u64, u64)>,
+    pin_keys_of: Option<(DrawnVersion, u64, crate::session::SessionId)>,
     pin_req: Latest<Result<Pin, String>>,
     pin_asked: Option<PinKey>,
     #[cfg(test)]
@@ -246,7 +246,7 @@ struct OverlayOut {
 struct PinKey {
     mask: InstanceId,
     content: u64,
-    open_gen: u64,
+    session_id: crate::session::SessionId,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -351,12 +351,12 @@ pub(crate) fn layer(rec: &EditRecord, id: InstanceId) -> Option<(&MaskStack, &Ma
 }
 
 fn current(s: &State) -> Option<&MaskStack> {
-    s.doc.rec()?.find_mask_stack(s.masks.open_mask()?)
+    s.session.doc.rec()?.find_mask_stack(s.masks.open_mask()?)
 }
 
 pub(crate) fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
     let id = s.masks.open_layer()?;
-    let (m, l) = layer(s.doc.rec()?, id)?;
+    let (m, l) = layer(s.session.doc.rec()?, id)?;
     let def = s.engine.as_ref()?.registry().tool(&l.source.tool)?;
     Some((m, l, def))
 }
@@ -413,7 +413,7 @@ fn change_layers(s: &mut State, change: LayerChange) {
 }
 
 fn layer_that_would_turn_add(s: &State, change: LayerChange) -> Option<String> {
-    let (eng, rec, m) = (s.engine.as_ref()?, s.doc.rec()?, current(s)?);
+    let (eng, rec, m) = (s.engine.as_ref()?, s.session.doc.rec()?, current(s)?);
     let before = m
         .mask
         .layers
@@ -522,7 +522,7 @@ fn new_layer(rec: &mut RecordEdit<'_>, def: &ToolDef, combine: Combine) -> MaskL
 }
 
 pub(crate) fn create_empty_mask(s: &mut State) -> Option<InstanceId> {
-    if s.open_in_flight || s.doc.rec().is_none() {
+    if s.open_in_flight || s.session.doc.rec().is_none() {
         return None;
     }
     let mut added = None;
@@ -547,7 +547,7 @@ pub(crate) fn create_mask_with(
 ) -> Option<(InstanceId, InstanceId)> {
     let eng = s.engine.clone()?;
     let def = eng.registry().tool(tool).cloned()?;
-    if s.open_in_flight || s.doc.rec().is_none() {
+    if s.open_in_flight || s.session.doc.rec().is_none() {
         return None;
     }
     let mut added = None;
@@ -669,7 +669,7 @@ fn feather_back(s: &mut State) {
 
 fn toggle_feather(s: &mut State, mask: InstanceId) {
     let has = s
-        .doc
+        .session.doc
         .rec()
         .and_then(|r| r.find_mask_stack(mask))
         .and_then(feather_of)
@@ -693,7 +693,7 @@ fn delete_mask(s: &mut State, id: InstanceId) {
     crate::remove_entry(s, id);
     if s.masks.open_mask() == Some(id) {
         let next = s
-            .doc
+            .session.doc
             .rec()
             .and_then(|r| top_masks(r).last().map(|m| m.id()));
         select_mask(s, next);
@@ -722,7 +722,7 @@ fn duplicate_mask(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
-    if s.open_in_flight || s.doc.rec().is_none() {
+    if s.open_in_flight || s.session.doc.rec().is_none() {
         return;
     }
     if !s.masks.open() {
@@ -734,7 +734,7 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
             overlay: false,
             layer_overlay: true,
             flash: Flash::Off,
-            seen_rev: s.doc.drawn_version(),
+            seen_rev: s.session.doc.drawn_version(),
             seen: None,
             menu: None,
             stroke: None,
@@ -747,7 +747,7 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
         });
     }
     let mask = mask.or_else(|| {
-        s.doc
+        s.session.doc
             .rec()
             .and_then(|r| top_masks(r).last().map(|m| m.id()))
     });
@@ -766,7 +766,7 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
         close_panels(s);
         s.masks.drop_answers();
     }
-    let rev = s.doc.drawn_version();
+    let rev = s.session.doc.drawn_version();
     if let Some(v) = &mut s.masks.view {
         if other {
             v.revealed = None;
@@ -1028,7 +1028,7 @@ pub(crate) fn restored(s: &mut State) {
     v.handle = None;
     v.place = None;
     let (mask, open) = (v.mask, s.masks.open_layer());
-    let Some(rec) = s.doc.rec() else { return };
+    let Some(rec) = s.session.doc.rec() else { return };
     if mask.is_none_or(|m| rec.find_mask_stack(m).is_none()) {
         let next = top_masks(rec).last().map(|m| m.id());
         select_mask(s, next);
@@ -1061,7 +1061,7 @@ pub(crate) fn panel_view(s: &State) -> Option<PanelView> {
             let Some(m) = current(s) else {
                 return Some(PanelView::Hidden);
             };
-            if s.selected.is_some() || s.doc.pending().is_some() {
+            if s.selected.is_some() || s.session.doc.pending().is_some() {
                 return None;
             }
             if v.feather
@@ -1080,7 +1080,7 @@ pub(crate) fn open_layer(s: &mut State, id: InstanceId) {
 
 fn adjusting(s: &State) -> bool {
     s.masks.adjusted().is_some()
-        && s.doc.history().in_gesture()
+        && s.session.doc.history().in_gesture()
         && !s.masks.view.as_ref().is_some_and(|v| v.feather)
 }
 
@@ -1110,7 +1110,7 @@ fn overlay_mask(s: &State) -> Option<InstanceId> {
     let v = s.masks.view.as_ref()?;
     let on = v.overlay_pinned() || v.flash != Flash::Off;
     let id = v.mask.filter(|_| on)?;
-    s.doc.rec()?.find_mask_stack(id).map(|m| m.id())
+    s.session.doc.rec()?.find_mask_stack(id).map(|m| m.id())
 }
 
 fn overlay_on(s: &State) -> bool {
@@ -1122,7 +1122,7 @@ fn selection(s: &State) -> Option<(Mask, bool)> {
 }
 
 fn flash(s: &mut State, tx: &mut Tx) -> bool {
-    let (rev, gesture, clock) = (s.doc.drawn_version(), s.doc.history().in_gesture(), s.clock);
+    let (rev, gesture, clock) = (s.session.doc.drawn_version(), s.session.doc.history().in_gesture(), s.clock);
     let mut changed = false;
     if !gesture && s.masks.view.as_ref().is_some_and(|v| v.seen_rev != rev) {
         let now = selection(s);
@@ -1168,7 +1168,7 @@ fn wanted_overlay(s: &State) -> Option<OverlayKey> {
         mask,
         content: content_of(s, mask)?,
         live_rev: s.masks.view.as_ref().map_or(0, |v| v.live_rev),
-        long_edge: if s.doc.history().in_gesture() {
+        long_edge: if s.session.doc.history().in_gesture() {
             s.drag_long_edge() as u32
         } else {
             PREVIEW_LONG_EDGE as u32
@@ -1227,14 +1227,14 @@ fn first_covered_centroid(
 
 fn content_of(s: &State, mask: InstanceId) -> Option<u64> {
     if let Some((rev, id, c)) = s.masks.content.get()
-        && rev == s.doc.drawn_version()
+        && rev == s.session.doc.drawn_version()
         && id == mask
     {
         return Some(c);
     }
-    let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
+    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
     let c = mask_content(eng, rec, rec.find_mask_stack(mask)?);
-    s.masks.content.set(Some((s.doc.drawn_version(), mask, c)));
+    s.masks.content.set(Some((s.session.doc.drawn_version(), mask, c)));
     Some(c)
 }
 
@@ -1249,24 +1249,23 @@ fn request_overlay(s: &mut State) {
     };
     let Some(eng) = s.engine.clone() else { return };
     let m = &s.masks;
-    if !m.shown.is_some_and(|k| k.same(key)) && !overlay_up(s) && !s.doc.history().in_gesture() {
+    if !m.shown.is_some_and(|k| k.same(key)) && !overlay_up(s) && !s.session.doc.history().in_gesture() {
         key.long_edge = key.long_edge.min(QUICK_LONG_EDGE as u32);
     }
     if m.overlay_req.is_pending() || m.shown == Some(key) || m.failed == Some(key) {
         return;
     }
-    let Some(rec) = s.doc.snapshot() else { return };
-    let (epochs, open_gens) = (s.masks.epoch.clone(), s.open_gen.clone());
-    let open_gen = open_gens.load(Ordering::SeqCst);
+    let Some(rec) = s.session.doc.snapshot() else { return };
+    let (epochs, life) = (s.masks.epoch.clone(), s.session.life());
     let binned = s.uses_binned_stage;
-    let edit_rev = s.doc.drawn_version();
+    let edit_rev = s.session.doc.drawn_version();
     s.masks.requested = Some((key, edit_rev));
     s.masks.overlay_req.request((), move |_| {
         guard(
             move || {
                 let stale = || {
                     epochs.load(Ordering::SeqCst) != key.epoch
-                        || open_gens.load(Ordering::SeqCst) != open_gen
+                        || life.ended()
                 };
                 let img = render_overlay(
                     &eng,
@@ -1300,7 +1299,7 @@ fn apply_overlay(s: &mut State, out: OverlayOut) -> bool {
 const PICK_PREVIEW_LONG_EDGE_PX: f32 = QUICK_LONG_EDGE;
 
 pub(crate) fn preview_mask(s: &State, id: InstanceId) -> Option<InstanceId> {
-    let (m, l) = layer(s.doc.rec()?, id)?;
+    let (m, l) = layer(s.session.doc.rec()?, id)?;
     (l.source.enabled && s.masks.open_mask() == Some(m.id())).then_some(m.id())
 }
 
@@ -1333,7 +1332,7 @@ pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: GpuImage) {
     s.masks.preview_overlay = img;
     s.masks.preview = Some(PreviewShown {
         mask,
-        edit_rev: s.doc.drawn_version(),
+        edit_rev: s.session.doc.drawn_version(),
     });
 }
 
@@ -1444,11 +1443,11 @@ fn reads_pixels(eng: &Engine, m: &MaskStack) -> bool {
     })
 }
 
-fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, open_gen: u64) -> PinKey {
+fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, session_id: crate::session::SessionId) -> PinKey {
     PinKey {
         mask: m.id(),
         content: mask_content(eng, rec, m),
-        open_gen,
+        session_id,
     }
 }
 
@@ -1485,13 +1484,13 @@ pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &Ma
 }
 
 fn pin_keys(s: &mut State) -> &[PinKey] {
-    let open_gen = s.open_gen.load(Ordering::SeqCst);
+    let session_id = s.session.id();
     let live_rev = s.masks.view.as_ref().map_or(0, |v| v.live_rev);
-    let of = Some((s.doc.drawn_version(), live_rev, open_gen));
+    let of = Some((s.session.doc.drawn_version(), live_rev, session_id));
     if s.masks.pin_keys_of != of {
-        s.masks.pin_keys = match (&s.engine, s.doc.rec()) {
+        s.masks.pin_keys = match (&s.engine, s.session.doc.rec()) {
             (Some(eng), Some(rec)) => top_masks(rec)
-                .map(|m| pin_key(eng, rec, m, open_gen))
+                .map(|m| pin_key(eng, rec, m, session_id))
                 .collect(),
             _ => Vec::new(),
         };
@@ -1526,11 +1525,11 @@ fn poll_pins(s: &mut State) -> bool {
         let asked = s.masks.pin_asked.take();
         changed |= land_pin(s, asked, r);
     }
-    if !pins_visible(s) || s.doc.history().in_gesture() {
+    if !pins_visible(s) || s.session.doc.history().in_gesture() {
         return changed;
     }
     let mut keys = pin_keys(s).to_vec();
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.rec()) else {
         return changed;
     };
     let selected = s.masks.open_mask();
@@ -1560,7 +1559,7 @@ fn poll_pins(s: &mut State) -> bool {
         s.masks.pins.insert(pin.key.mask, pin);
         changed = true;
     }
-    let idle = !s.rendered.is_pending()
+    let idle = !s.session.jobs.rendered.is_pending()
         && s.render_in_flight.is_none()
         && !s.masks.overlay_req.is_pending()
         && !s.masks.pin_req.is_pending();
@@ -1573,8 +1572,8 @@ fn poll_pins(s: &mut State) -> bool {
 }
 
 fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
-    let Some(rec) = s.doc.snapshot() else { return };
-    let open_gens = s.open_gen.clone();
+    let Some(rec) = s.session.doc.snapshot() else { return };
+    let life = s.session.life();
     let binned = s.uses_binned_stage;
     s.masks.pin_asked = Some(key);
     #[cfg(test)]
@@ -1582,7 +1581,7 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     s.masks.pin_req.request((), move |_| {
         guard(
             move || {
-                let superseded = || open_gens.load(Ordering::SeqCst) != key.open_gen;
+                let superseded = || life.ended();
                 Ok(Pin {
                     key,
                     at: coverage_centroid(&eng, &rec, key.mask, binned, &superseded)?,
@@ -1637,7 +1636,7 @@ impl Mapping {
 
 fn layer_mapping(s: &State) -> Option<Mapping> {
     let (_, l, _) = current_layer(s)?;
-    Mapping::new(s.engine.as_ref()?, s.doc.snapshot()?, l.source.id())
+    Mapping::new(s.engine.as_ref()?, s.session.doc.snapshot()?, l.source.id())
 }
 
 fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
@@ -1646,7 +1645,7 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
         return;
     }
     let Some(eng) = s.engine.clone() else { return };
-    if s.doc.apply(&eng, Change::recorded(Progress::GestureStepDrawnByAnOverlay), f).is_some()
+    if s.session.doc.apply(&eng, Change::recorded(Progress::GestureStepDrawnByAnOverlay), f).is_some()
         && let Some(v) = &mut s.masks.view
     {
         v.live_rev += 1;
@@ -1826,7 +1825,7 @@ fn flush_stroke(s: &mut State) {
     let busy = if overlay_on(s) {
         s.masks.overlay_req.is_pending()
     } else {
-        s.rendered.is_pending() || s.tile_worker.is_busy()
+        s.session.jobs.rendered.is_pending() || s.tile_worker.is_busy()
     };
     let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.as_mut()) else {
         return;
@@ -2179,7 +2178,7 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
 }
 
 pub(crate) fn scene_overlay(s: &mut State) {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.doc.snapshot()) else {
+    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.snapshot()) else {
         return;
     };
     if let Some(key) = wanted_overlay(s)
@@ -2193,17 +2192,17 @@ pub(crate) fn scene_overlay(s: &mut State) {
             NEVER_STALE,
         )
     {
-        let edit_rev = s.doc.drawn_version();
+        let edit_rev = s.session.doc.drawn_version();
         apply_overlay(s, OverlayOut { key, edit_rev, img });
     }
-    let open_gen = s.open_gen.load(Ordering::SeqCst);
+    let session_id = s.session.id();
     for m in top_masks(&rec) {
         let at = match pin_source(&eng, m) {
             None => None,
             Some(PinSource::Handles(inst)) => handles_centre(&eng, &rec, inst),
             Some(PinSource::Centroid) => coverage_centroid(&eng, &rec, m.id(), false, NEVER_STALE).ok().flatten(),
         };
-        let key = pin_key(&eng, &rec, m, open_gen);
+        let key = pin_key(&eng, &rec, m, session_id);
         s.masks.pins.insert(m.id(), Pin { key, at });
     }
 }

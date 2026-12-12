@@ -706,7 +706,7 @@ impl Compositor<State> for PhotoCompositor {
 
 #[derive(Default)]
 pub(crate) struct ViewGeometry {
-    key: Option<(u64, crate::document::DrawnVersion, Option<crate::stage::CropView>)>,
+    key: Option<(crate::session::SessionId, crate::document::DrawnVersion, Option<crate::stage::CropView>)>,
     rec: Option<Arc<EditRecord>>,
     aspect: Option<f32>,
     placements: Vec<(Arc<EditRecord>, Placement)>,
@@ -722,8 +722,8 @@ pub(crate) enum Placement {
 impl State {
     fn view_geometry(&self) -> std::cell::RefMut<'_, ViewGeometry> {
         let key = (
-            self.open_gen.load(Ordering::SeqCst),
-            self.doc.drawn_version(),
+            self.session.id(),
+            self.session.doc.drawn_version(),
             crate::stage::crop_view(self),
         );
         let mut g = self.view_geometry.borrow_mut();
