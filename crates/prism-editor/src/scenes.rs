@@ -157,13 +157,12 @@ pub fn scene_photo(s: &mut State) {
         eyedropper::scene(s);
     }
     s.shown_crop_view = crop_view(s);
-    let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    s.session.jobs.settle.cancel();
+    let ticket = s.preview_asks.supersede();
     s.clear_render_busy();
     let p = render_preview(
         &eng,
         &s.preview_record().unwrap(),
-        generation,
+        ticket.0,
         Quality::Final,
         s.shown_crop_view,
         s.session.doc.drawn_version(),
@@ -222,7 +221,7 @@ pub fn scene_photo(s: &mut State) {
             eng: eng.clone(),
             grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: s.shown_crop_view, frame_px: s.frame_px, level },
             version: s.session.doc.drawn_version(),
-            generation,
+            generation: ticket.0,
             tx0,
             tx1,
             ty0,

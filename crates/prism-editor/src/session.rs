@@ -3,7 +3,7 @@ pub(crate) mod document;
 use crate::clock_debounce::ClockDebounce;
 use crate::document::Document;
 use crate::open::{EmbeddedOut, OpenErr, Opened, ProxyUpgradeOut};
-use crate::render::{PreviewOut, SETTLE_MS, SLOW_RENDER_MS};
+use crate::render::{PreviewOut, SLOW_RENDER_MS};
 use prism_core::edit::SourceId;
 use rune::{Latest, Waker};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -51,7 +51,6 @@ pub(crate) struct SessionJobs {
     life: SessionLife,
     pub(crate) rendered: Latest<Result<PreviewOut, String>>,
     pub(crate) proxy_upgrade: Latest<Result<ProxyUpgradeOut, String>>,
-    pub(crate) settle: ClockDebounce<u64>,
     pub(crate) slow_render: ClockDebounce<u64>,
     pub(crate) original_rendered: Latest<Result<PreviewOut, String>>,
     pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
@@ -66,7 +65,6 @@ impl SessionJobs {
             life: SessionLife::begin(),
             rendered: job(waker),
             proxy_upgrade: job(waker),
-            settle: ClockDebounce::after(Duration::from_millis(SETTLE_MS)),
             slow_render: ClockDebounce::after(Duration::from_millis(SLOW_RENDER_MS)),
             original_rendered: job(waker),
             curve_histograms: crate::curve_histograms::CurveHistograms::new(waker),

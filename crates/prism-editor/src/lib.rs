@@ -235,6 +235,7 @@ mod gpu_loss;
 mod guided;
 mod open;
 mod params;
+mod preview;
 mod raw_panel;
 mod readback;
 mod render;

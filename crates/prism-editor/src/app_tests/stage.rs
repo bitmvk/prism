@@ -111,7 +111,7 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
     );
     let (px, py) = rt.find("preview").expect("preview");
 
-    let gen_before_pinch = rt.state.generation.load(Ordering::SeqCst);
+    let gen_before_pinch = rt.state.preview_asks.current().0;
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
     rt.touch(2, TouchPhase::Started, px + 30.0, py, 0.01);
     rt.touch(1, TouchPhase::Moved, px - 75.0, py, 0.02);
@@ -123,7 +123,7 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         rt.state.zoom.zoom
     );
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen_before_pinch,
         "no engine/tile render scheduled mid-pinch"
     );
@@ -1006,7 +1006,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     });
 
     let rec_before = rt.state.session.doc.rec().cloned();
-    let gen_before = rt.state.generation.load(Ordering::SeqCst);
+    let gen_before = rt.state.preview_asks.current().0;
     let edited_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!edited_slots.is_empty());
     let edited_tile_bytes: Vec<Vec<u8>> = edited_slots
@@ -1074,7 +1074,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     assert!(rt.find("original-badge").is_none());
     assert_photo_visible_this_frame(&rt, "immediately after zoomed hold release");
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen_before,
         "release must not trigger a new render"
     );
@@ -1727,7 +1727,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
         rt.state.zoom_anim.is_some(),
         "double-tap starts smooth zoom animation"
     );
-    let gen_after_start = rt.state.generation.load(Ordering::SeqCst);
+    let gen_after_start = rt.state.preview_asks.current().0;
     let jobs_after_start = crate::test_seam::tile_batches_submitted();
 
     for _ in 0..5 {
@@ -1739,7 +1739,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
         "mid-animation zoom {mid_z} should be smoothly between 1.0 and {expected_z}"
     );
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen_after_start,
         "no per-frame render requests during zoom-in animation"
     );
@@ -2026,7 +2026,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     rt.pointer_up(anchor[0], anchor[1]);
     rt.frame(0.1);
     rt.pointer_down(anchor[0], anchor[1]);
-    let gen0 = rt.state.generation.load(Ordering::SeqCst);
+    let gen0 = rt.state.preview_asks.current().0;
     let jobs0 = crate::test_seam::tile_batches_submitted();
     for step in 1..=10 {
         rt.pointer_move(anchor[0], anchor[1] + step as f32 * 22.0);
@@ -2042,7 +2042,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         "dragging down on second tap zoomed in continuously: {zoomed_in}"
     );
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen0,
         "zero mid-gesture renders during double-tap-drag"
     );
@@ -2142,7 +2142,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
     rt.frame(1.0 / 60.0);
     let (px, py) = rt.find("preview").expect("preview");
 
-    let gen0 = rt.state.generation.load(Ordering::SeqCst);
+    let gen0 = rt.state.preview_asks.current().0;
     let jobs0 = crate::test_seam::tile_batches_submitted();
     let live_before = rt.live_only_events();
     let mut t = 1.0f64;
@@ -2156,7 +2156,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen0,
         "pinch move events must not trigger engine renders"
     );
@@ -2188,7 +2188,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
     rt.frame(1.0);
     rt.pointer_down(px, py);
     rt.frame(1.0 / 60.0);
-    let gen_pan = rt.state.generation.load(Ordering::SeqCst);
+    let gen_pan = rt.state.preview_asks.current().0;
     let jobs_pan = crate::test_seam::tile_batches_submitted();
     let live_pan = rt.live_only_events();
     for i in 1..=15 {
@@ -2196,7 +2196,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen_pan,
         "pan move events must not trigger engine renders"
     );
@@ -2280,7 +2280,7 @@ fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    let gen1 = rt.state.generation.load(Ordering::SeqCst);
+    let gen1 = rt.state.preview_asks.current().0;
     let pan_before = rt.state.zoom.pan;
     rt.wheel_event(
         WheelEvent::new(240.0, 120.0)
@@ -2298,7 +2298,7 @@ fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
         "notched wheel panned the view"
     );
     assert!(
-        rt.state.generation.load(Ordering::SeqCst) > gen1,
+        rt.state.preview_asks.current().0 > gen1,
         "notched wheel pan reaches the tile scheduler"
     );
     settle(&mut rt, "sharp tiles after notched wheel", |s| {
@@ -2370,7 +2370,7 @@ fn a_zoomed_pan_cancels_tile_work_once_and_clears_original_tiles_only_when_a_pre
 fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
     let mut rt = opened();
     rt.frame(0.5);
-    let gen_before = rt.state.generation.load(Ordering::SeqCst);
+    let gen_before = rt.state.preview_asks.current().0;
 
     tap(&mut rt, "tool-builtin.tone");
     assert!(
@@ -2397,7 +2397,7 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
         "stage resize animation settled"
     );
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen_before,
         "opening a non-crop panel triggers zero per-frame preview re-renders"
     );
@@ -3211,7 +3211,7 @@ fn settling_crop_tiles_do_not_restart_the_sharp_render() {
     let log_from = crate::test_seam::tiles_applied().len();
     settle_checking(&mut rt, "settled", idle, |rt, step| {
         assert!(
-            !rt.state.session.jobs.settle.is_pending(),
+            !rt.state.preview_asks.settle_is_pending(),
             "step {step}: the gesture-end fallback was requested"
         );
     });

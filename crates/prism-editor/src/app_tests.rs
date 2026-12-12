@@ -230,7 +230,7 @@ pub(super) fn idle_but_held(s: &State) -> bool {
         && s.original_in_flight.is_none()
         && !s.open_in_flight()
         && !s.exporting.in_flight()
-        && !s.session.jobs.settle.is_pending()
+        && !s.preview_asks.settle_is_pending()
         && s.zoom_anim.is_none()
         && s.stage_anim.is_none()
 }

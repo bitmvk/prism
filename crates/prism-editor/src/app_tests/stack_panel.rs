@@ -237,20 +237,20 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     rt.frame(0.0);
     settle(&mut rt, "stack reopened", idle);
 
-    let gen_before = rt.state.generation.load(Ordering::SeqCst);
+    let gen_before = rt.state.preview_asks.current().0;
     let (hx, hy) = rt.find(&format!("drag-{}", exp_id.number())).expect("exp handle");
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx, hy - STACK_ROW_PITCH * 2.0);
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen_before,
         "dragging in the stack does not render mid-drag"
     );
     rt.pointer_up(hx, hy - STACK_ROW_PITCH * 2.0);
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen_before + 1,
         "dropping triggers exactly one Final render"
     );

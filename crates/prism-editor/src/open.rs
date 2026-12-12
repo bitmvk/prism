@@ -161,7 +161,7 @@ impl State {
     }
 
     fn stop_rendering_the_photo_being_replaced(&mut self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.preview_asks.supersede();
         self.tile_worker.cancel();
         self.clear_render_busy();
         self.end_original_hold();
@@ -201,7 +201,7 @@ impl State {
         };
         let library_photo = opening.library_photo();
         library_ui::save_now(self);
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.preview_asks.supersede();
         let embedded_preview_on_screen =
             self.open_stage == OpenStage::Embedded && self.embedded_session == o.session_id && self.has_preview;
         let emb_frame_px = self.frame_px;
@@ -226,7 +226,7 @@ impl State {
     }
 
     pub(crate) fn end_session(&mut self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.preview_asks.supersede();
         self.session = crate::session::Session::none(self.waker.as_ref());
         self.opening = None;
         self.clear_render_busy();

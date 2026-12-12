@@ -8,9 +8,9 @@ fn stale_render_answers_never_reach_the_preview() {
     let mut rt = opened();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
 
-    let stale = rt.state.generation.load(Ordering::SeqCst);
+    let stale = rt.state.preview_asks.current().0;
     rt.update(|s, _| {
-        s.generation.fetch_add(1, Ordering::SeqCst);
+        s.preview_asks.supersede();
     });
     rt.update(|s, _| {
         s.session.jobs.rendered.request((), move |_| {
@@ -43,7 +43,7 @@ fn stale_render_answers_never_reach_the_preview() {
 
     rt.update(|s, _| s.render(Quality::Final));
     rt.update(|s, _| {
-        s.generation.fetch_add(1, Ordering::SeqCst);
+        s.preview_asks.supersede();
     });
     for _ in 0..50 {
         frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
@@ -93,7 +93,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
             s.apply(Change::GESTURE_STEP, |_| {});
         });
     settle(&mut rt, "interactive frame", is_drag_frame);
-    let interactive_gen = rt.state.generation.load(Ordering::SeqCst);
+    let interactive_gen = rt.state.preview_asks.current().0;
 
     rt.update(|s, _| {
             s.apply(Change::COMPLETED, |_| {});
@@ -102,7 +102,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
     assert_eq!(preview_long_edge(&rt.state), 1600);
     let final_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
 
-    assert!(interactive_gen < rt.state.generation.load(Ordering::SeqCst), "the superseded interactive answer lands late: it must not overwrite the final frame, nor start the settle fallback that would render the photo again");
+    assert!(interactive_gen < rt.state.preview_asks.current().0, "the superseded interactive answer lands late: it must not overwrite the final frame, nor start the settle fallback that would render the photo again");
     rt.update(|s, _| {
         s.session.jobs.rendered.request((), move |_| {
             Ok(PreviewOut {
@@ -134,7 +134,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
         final_pixels,
         "a late interactive answer cannot replace the final frame"
     );
-    assert!(!rt.state.session.jobs.settle.is_pending());
+    assert!(!rt.state.preview_asks.settle_is_pending());
 }
 
 #[test]
@@ -654,7 +654,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
 
     let rec_before = rt.state.session.doc.rec().cloned();
     let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    let gen_before = rt.state.generation.load(Ordering::SeqCst);
+    let gen_before = rt.state.preview_asks.current().0;
     assert_eq!(rt.state.frame_px, (80, 120), "edited view is rotated 90°");
 
     rt.frame(1.0);
@@ -707,7 +707,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     assert!(rt.find("original-badge").is_none());
     assert_photo_visible_this_frame(&rt, "immediately after release at fit");
     assert_eq!(
-        rt.state.generation.load(Ordering::SeqCst),
+        rt.state.preview_asks.current().0,
         gen_before,
         "release must not trigger a new render"
     );
@@ -1888,7 +1888,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     assert_eq!(rt.state.fit_preview_rev, old_rev);
     let old_fit_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
 
-    let fake_gen = rt.state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let fake_gen = rt.state.preview_asks.supersede().0;
     let frame_px = rt.state.base_frame_px;
     let crop_v = rt.state.base_crop_view;
     rt.update(|s, _| {
@@ -2360,7 +2360,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
             Progress::Completed,
         );
     });
-    let expected_gen = rt.state.generation.load(Ordering::SeqCst);
+    let expected_gen = rt.state.preview_asks.current().0;
 
     let mut saw_quick_on_screen = false;
     settle_checking(&mut rt, "quick then final", idle, |rt, frame| {
@@ -2417,10 +2417,10 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
 
     let mut final_gen = 0;
     rt.update(|s, _| {
-        s.last_preview_render = None;
+        s.preview_asks.forget_the_ask();
         crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::FitApplied { .. }));
         s.render(Quality::Final);
-        final_gen = s.generation.load(Ordering::SeqCst);
+        final_gen = s.preview_asks.current().0;
         set_param_value(
             s,
             gid,
@@ -2429,7 +2429,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
             Progress::GestureStep,
         );
         assert_eq!(
-            s.generation.load(Ordering::SeqCst),
+            s.preview_asks.current().0,
             final_gen,
             "a preview-neutral nudge must not supersede the in-flight Final"
         );
@@ -2468,7 +2468,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
             Progress::Completed,
         );
     });
-    let expected_gen = rt.state.generation.load(Ordering::SeqCst);
+    let expected_gen = rt.state.preview_asks.current().0;
     settle(&mut rt, "fast fit edit", idle);
     assert_eq!(
         crate::test_seam::fits_applied(),
@@ -2530,7 +2530,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
         );
     });
     settle(&mut rt, "final landed", idle);
-    let current_gen = rt.state.generation.load(Ordering::SeqCst);
+    let current_gen = rt.state.preview_asks.current().0;
     let final_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
 
@@ -2963,7 +2963,7 @@ fn measure_zoom_and_geometry_latency() {
     };
 
     let mut t = 1.0f64;
-    let gen0 = rt.state.generation.load(Ordering::SeqCst);
+    let gen0 = rt.state.preview_asks.current().0;
     let mut pinch1_event = Vec::new();
     let mut pinch1_frame = Vec::new();
     rt.touch(1, TouchPhase::Started, px - 20.0, py, t);
@@ -2979,7 +2979,7 @@ fn measure_zoom_and_geometry_latency() {
         rt.frame(1.0 / 60.0);
         pinch1_frame.push(tf.elapsed().as_secs_f64() * 1000.0);
     }
-    let gens_during_pinch1 = rt.state.generation.load(Ordering::SeqCst) - gen0;
+    let gens_during_pinch1 = rt.state.preview_asks.current().0 - gen0;
     let end_t0 = Instant::now();
     rt.touch(2, TouchPhase::Ended, px + 500.0, py, t + 0.01);
     rt.touch(1, TouchPhase::Ended, px - 500.0, py, t + 0.012);
@@ -2992,7 +2992,7 @@ fn measure_zoom_and_geometry_latency() {
 
     let mut pan1_event = Vec::new();
     let mut pan1_frame = Vec::new();
-    let gen_pan0 = rt.state.generation.load(Ordering::SeqCst);
+    let gen_pan0 = rt.state.preview_asks.current().0;
     rt.pointer_down(px, py);
     for i in 1..=24 {
         let t0 = Instant::now();
@@ -3002,7 +3002,7 @@ fn measure_zoom_and_geometry_latency() {
         rt.frame(1.0 / 60.0);
         pan1_frame.push(tf.elapsed().as_secs_f64() * 1000.0);
     }
-    let gens_during_pan1 = rt.state.generation.load(Ordering::SeqCst) - gen_pan0;
+    let gens_during_pan1 = rt.state.preview_asks.current().0 - gen_pan0;
     let pan_end_t0 = Instant::now();
     rt.pointer_up(px + 120.0, py + 60.0);
     settle(&mut rt, "sharp tiles after pan1", |s| {
@@ -3013,7 +3013,7 @@ fn measure_zoom_and_geometry_latency() {
 
     let mut pinch2_event = Vec::new();
     let mut pinch2_frame = Vec::new();
-    let gen_p2 = rt.state.generation.load(Ordering::SeqCst);
+    let gen_p2 = rt.state.preview_asks.current().0;
     t += 0.5;
     rt.touch(3, TouchPhase::Started, px - 25.0, py, t);
     rt.touch(4, TouchPhase::Started, px + 25.0, py, t + 0.004);
@@ -3028,7 +3028,7 @@ fn measure_zoom_and_geometry_latency() {
         rt.frame(1.0 / 60.0);
         pinch2_frame.push(tf.elapsed().as_secs_f64() * 1000.0);
     }
-    let gens_during_pinch2 = rt.state.generation.load(Ordering::SeqCst) - gen_p2;
+    let gens_during_pinch2 = rt.state.preview_asks.current().0 - gen_p2;
     let p2_end_t0 = Instant::now();
     rt.touch(4, TouchPhase::Ended, px + 300.0, py, t + 0.01);
     rt.touch(3, TouchPhase::Ended, px - 300.0, py, t + 0.012);
@@ -3512,7 +3512,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.unwrap();
     let rotate = param_path!("geometry.rotate").clone();
-    let generation = |s: &State| s.generation.load(Ordering::SeqCst);
+    let generation = |s: &State| s.preview_asks.current().0;
 
     let before = generation(&rt.state);
     rt.update(|s, _| {
@@ -3668,7 +3668,7 @@ fn perf_slider_drag_ui_time() {
             let (cx, cy) = rt.find(&param_key(tone, &tone_path)).expect("exposure slider");
             let mut steps = Vec::new();
             let mut queue = Vec::new();
-            let gen0 = rt.state.generation.load(Ordering::SeqCst);
+            let gen0 = rt.state.preview_asks.current().0;
             let jobs0 = crate::test_seam::tile_batches_submitted();
             rt.pointer_down(cx, cy);
             rt.frame(1.0 / 60.0);
@@ -3684,7 +3684,7 @@ fn perf_slider_drag_ui_time() {
                 queue.push(t1.elapsed().as_secs_f64() * 1e3);
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
-            let gens = rt.state.generation.load(Ordering::SeqCst) - gen0;
+            let gens = rt.state.preview_asks.current().0 - gen0;
             let jobs = crate::test_seam::tile_batches_submitted() - jobs0;
             rt.pointer_up(cx + 90.0, cy);
             let t0 = Instant::now();

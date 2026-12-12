@@ -50,7 +50,6 @@ pub struct State {
     pub(crate) export_form: export_ui::ExportForm,
     pub(crate) startup: Latest<Result<Arc<Engine>, String>>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
-    pub(crate) deferred_interactive: bool,
     pub(crate) live_edit: Option<InstanceId>,
     pub(crate) waker: Option<Waker>,
     pub(crate) embedded_session: crate::session::SessionId,
@@ -58,7 +57,6 @@ pub struct State {
     pub(crate) uses_binned_stage: bool,
     pub(crate) last_fit_final_ms: u64,
     pub(crate) last_zoom_final_ms: u64,
-    pub(crate) applied_preview_tag: (u64, Quality),
     pub(crate) last_committed_tile: (DrawnVersion, u64, u8),
     pub(crate) opening: Option<crate::session::Opening>,
     pub(crate) render_in_flight: Option<u64>,
@@ -148,7 +146,6 @@ pub struct State {
     pub(crate) base_crop_view: Option<CropView>,
     pub(crate) base_rec: Option<Arc<EditRecord>>,
     pub(crate) geometry_drag: Option<Arc<EditRecord>>,
-    pub(crate) last_preview_render: Option<LastPreviewRender>,
     pub(crate) last_tile_render: Option<LastTileRender>,
     pub(crate) cached_tool_ctx: RefCell<Option<CachedToolCtx>>,
     pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, String)>>,
@@ -160,7 +157,7 @@ pub struct State {
     pub(crate) crop_settle: Option<f64>,
     pub(crate) crop_draft: Option<(InstanceId, ParamValue)>,
     pub(crate) crop_draft_orphaned_secs: Option<f64>,
-    pub(crate) generation: Arc<AtomicU64>,
+    pub(crate) preview_asks: crate::preview::Preview,
     pub(crate) engine_epoch: u64,
     pub(crate) icons: HashMap<String, Pixels>,
     pub(crate) last_layout_window_h: Cell<f32>,
@@ -241,7 +238,6 @@ impl State {
             export_form: Default::default(),
             startup: Latest::default(),
             scene_pending: None,
-            deferred_interactive: false,
             live_edit: None,
             waker: None,
             embedded_session: crate::session::SessionId::default(),
@@ -249,7 +245,6 @@ impl State {
             uses_binned_stage: false,
             last_fit_final_ms: 0,
             last_zoom_final_ms: 0,
-            applied_preview_tag: (0, Quality::Quick),
             last_committed_tile: (DrawnVersion::default(), 0, 0),
             opening: None,
             render_in_flight: None,
@@ -332,7 +327,6 @@ impl State {
             base_crop_view: None,
             base_rec: None,
             geometry_drag: None,
-            last_preview_render: None,
             last_tile_render: None,
             cached_tool_ctx: RefCell::new(None),
             vignette_source: RefCell::new(None),
@@ -344,7 +338,7 @@ impl State {
             crop_settle: None,
             crop_draft: None,
             crop_draft_orphaned_secs: None,
-            generation: Arc::new(AtomicU64::new(0)),
+            preview_asks: crate::preview::Preview::default(),
             engine_epoch: 0,
             icons,
             last_layout_window_h: Cell::new(0.0),
@@ -458,7 +452,7 @@ impl State {
         self.uses_binned_stage = false;
         self.last_fit_final_ms = 0;
         self.last_zoom_final_ms = 0;
-        self.applied_preview_tag = (0, Quality::Quick);
+        self.preview_asks.forget();
         self.last_committed_tile = (DrawnVersion::default(), 0, 0);
         self.original_fit = None;
         self.hold_armed = false;
@@ -480,7 +474,6 @@ impl State {
         self.base_crop_view = None;
         self.base_rec = None;
         self.geometry_drag = None;
-        self.last_preview_render = None;
         self.last_tile_render = None;
         self.crop_framed = None;
         self.crop_settle = None;

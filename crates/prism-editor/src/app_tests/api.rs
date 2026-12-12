@@ -213,11 +213,11 @@ fn a_final_superseded_while_it_renders_is_not_read_back() {
     tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.session.doc.pending().unwrap().id();
     settle(&mut rt, "the tool is in", idle);
-    let generation = rt.state.generation.clone();
+    let wanted = rt.state.preview_asks.wanted();
     let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
     crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
         if once.swap(false, Ordering::SeqCst) {
-            generation.fetch_add(1, Ordering::SeqCst);
+            wanted.supersede_from_a_worker();
         }
     });
     let readbacks_before = crate::test_seam::readbacks().len();

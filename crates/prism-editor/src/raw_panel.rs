@@ -40,7 +40,7 @@ impl State {
         self.original_fit = None;
         self.original_raw = None;
         self.original_without = None;
-        self.last_preview_render = None;
+        self.preview_asks.forget_the_ask();
         self.session.jobs.curve_histograms.forget_all();
         if self.session.doc.rec().is_some() {
             self.session.doc.redraw();

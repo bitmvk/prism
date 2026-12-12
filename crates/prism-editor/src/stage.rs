@@ -649,8 +649,7 @@ impl State {
             self.shown_crop_view = next_crop_view;
             let refit = (self.session.jobs.rendered.is_pending() && self.fit_preview_rev != self.session.doc.drawn_version())
                 || self.base_shows_other_geometry(self.preview_record().as_deref());
-            let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-            self.session.jobs.settle.cancel();
+            let ticket = self.preview_asks.supersede();
             self.render_in_flight = None;
             self.schedule_tiles(tiles::TileNamespace::Edited, quality);
             if refit {
@@ -658,7 +657,7 @@ impl State {
                 let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
                     crate::render::FitOf::TheDocument,
-                    generation,
+                    ticket,
                     Quality::Final,
                     next_crop_view,
                     edit_rev,
@@ -819,8 +818,7 @@ impl State {
         if self.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview {
             self.render(Quality::Final);
         } else {
-            self.generation.fetch_add(1, Ordering::SeqCst);
-            self.session.jobs.settle.cancel();
+            self.preview_asks.supersede();
             self.clear_render_busy();
         }
     }
