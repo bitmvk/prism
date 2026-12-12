@@ -547,6 +547,26 @@ fn a_planned_point_map_keeps_mapping_for_its_own_params_after_other_calls_change
 }
 
 #[test]
+fn a_planned_point_map_that_reads_its_params_when_called_reads_its_own_params_after_another_call_changed_the_vms() {
+    let def = tool(
+        "t.late_reading_map",
+        r#"
+        return {
+          inverse = function(p, ctx)
+            return function(pt) return pt + vector.create(p.amount, 0) end
+          end,
+        }
+        "#,
+    )
+    .unwrap();
+    let (cb, p) = (&def.callbacks, def.default_params().with("amount", 0.5f32));
+    let HookOutcome::Value(planned) = cb.inverse_map(Caller::Plan, &p, &ctx()) else { panic!("the map is planned") };
+    let moved = p.clone().with("amount", -0.5f32);
+    assert_eq!(value(cb.inverse(Caller::Gesture, &moved, &ctx(), Pt::new(0.0, 0.0))), Pt::new(-0.5, 0.0));
+    assert_eq!(planned(&[Pt::new(0.0, 0.0)]).unwrap(), vec![Pt::new(0.5, 0.0)], "the planned map reads the params it was planned with");
+}
+
+#[test]
 fn a_map_hook_that_returns_a_point_instead_of_a_point_map_fails() {
     let def = tool("t.old_map", "return { inverse = function(p, ctx) return vector.zero end }").unwrap();
     let reason = failure(def.callbacks.inverse(Caller::Plan, &def.default_params(), &ctx(), Pt::new(0.0, 0.0)));

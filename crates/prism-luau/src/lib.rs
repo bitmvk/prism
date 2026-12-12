@@ -1000,6 +1000,12 @@ impl Args<'_> {
         r
     }
 
+    fn params_owned_by_the_planned_map(&self, p: &Params) -> mlua::Result<Table> {
+        let t = params_to_lua(self.lua, self.specs, p)?;
+        values::freeze(&Value::Table(t.clone()));
+        Ok(t)
+    }
+
     fn ctx(&mut self, ctx: &Ctx) -> mlua::Result<Value> {
         if let Some((k, v)) = &self.cache.ctx
             && k.holds(ctx)
@@ -1027,14 +1033,15 @@ impl Args<'_> {
     }
 
     fn point_map(&mut self, hook: Hook, build: &Function, p: &Params, ctx: &Ctx) -> mlua::Result<Function> {
-        let args = (self.read_only_params(p)?, self.ctx(ctx)?);
+        self.read_only_params(p)?;
+        let ctx = self.ctx(ctx)?;
         let seen = self.cache.inputs;
         if let Some((at, built)) = self.cache.point_maps.get(&hook)
             && *at == seen
         {
             return Ok(built.clone());
         }
-        match build.call::<Value>(args)? {
+        match build.call::<Value>((self.params_owned_by_the_planned_map(p)?, ctx))? {
             Value::Function(built) => {
                 self.cache.point_maps.insert(hook, (seen, built.clone()));
                 Ok(built)
