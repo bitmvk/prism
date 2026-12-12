@@ -3624,12 +3624,12 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
         assert_eq!(s.base_crop_view, None);
         assert_eq!(s.frame_px, (160, 128));
     });
-    let (w, h, rough) = rt.state.preview.to_rgba().unwrap();
+    let (w, h, rough) = rt.state.preview.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
     assert_eq!((w, h), (160, 128), "the crop box's share of the preview");
     rt.update(|s, _| s.shown_crop_view = Some(CropView::Crop(id)));
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "cropped render", idle);
-    let (fw, fh, real) = rt.state.preview.to_rgba().unwrap();
+    let (fw, fh, real) = rt.state.preview.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
     assert_eq!((fw, fh), (160, 128));
     let diff = rough
         .iter()

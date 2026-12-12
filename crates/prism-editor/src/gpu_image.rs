@@ -109,13 +109,13 @@ impl GpuImage {
         self.0.as_ref().map(|s| s.mark)
     }
 
+    #[cfg(test)]
     pub(crate) fn with_rgba<R>(&self, f: impl FnOnce(u32, u32, &[u8]) -> R) -> Option<R> {
-        let s = self.0.as_ref()?;
-        let rgba = prism_core::gpu::read_texture_raw(&s.gpu, &s.tex).ok()?;
-        Some(f(s.tex.width(), s.tex.height(), &rgba))
+        let (w, h, rgba) = self.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test())?;
+        Some(f(w, h, &rgba))
     }
 
-    pub(crate) fn to_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
+    pub(crate) fn to_rgba(&self, _: &crate::readback::OffTheUiThread) -> Option<(u32, u32, Vec<u8>)> {
         let s = self.0.as_ref()?;
         let rgba = prism_core::gpu::read_texture_raw(&s.gpu, &s.tex).ok()?;
         Some((s.tex.width(), s.tex.height(), rgba))

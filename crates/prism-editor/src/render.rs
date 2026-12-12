@@ -465,6 +465,7 @@ impl State {
                         live,
                         drag_long_edge,
                     )
+                    .map(PreviewOut::with_pixels_read_here_if_final)
                 },
                 |e| e,
             )
@@ -517,7 +518,8 @@ impl State {
                         &|| life.ended(),
                         None,
                         drag_long_edge,
-                    )?;
+                    )?
+                    .with_pixels_read_here_if_final();
                     Ok(ProxyUpgradeOut {
                         session_id,
                         edit_rev,
@@ -1145,6 +1147,17 @@ pub(crate) struct PreviewOut {
     pub(crate) elapsed_ms: u64,
     pub(crate) stack_ms: u64,
     pub(crate) image: GpuImage,
+    pub(crate) pixels: Option<Arc<crate::readback::PreviewPixels>>,
+}
+
+impl PreviewOut {
+    fn with_pixels_read_here_if_final(mut self) -> Self {
+        if self.quality == Quality::Final {
+            let worker = crate::readback::OffTheUiThread::on_this_worker();
+            self.pixels = crate::readback::PreviewPixels::read(&self.image, self.edit_rev, self.crop_view, &worker);
+        }
+        self
+    }
 }
 
 impl PreviewOut {
@@ -1161,6 +1174,7 @@ impl PreviewOut {
             elapsed_ms: 0,
             stack_ms: 0,
             image: GpuImage::new(),
+            pixels: None,
         }
     }
 }
@@ -1243,6 +1257,7 @@ pub(crate) fn render_preview_with(
         elapsed_ms,
         stack_ms,
         image: GpuImage::of(eng.gpu(), tex, Some(Arc::clone(rec))),
+        pixels: None,
     })
 }
 
@@ -1769,6 +1784,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             s.base_frame_px = p.frame_px;
                         }
                         s.set_preview(p.image);
+                        s.publish_pixels(p.pixels);
                         s.has_preview = true;
                         s.applied_preview_tag = (p.generation, p.quality);
                         crate::test_seam::note(crate::test_seam::Seen::FitApplied {
@@ -1889,6 +1905,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                                 s.base_frame_px = p.frame_px;
                             }
                             s.set_preview(p.image);
+                            s.publish_pixels(p.pixels);
                             s.has_preview = true;
                             s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
                             s.base_crop_view = p.crop_view;

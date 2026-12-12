@@ -1330,26 +1330,25 @@ fn leave_editor(s: &mut State) {
     if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
-        if s.has_preview
-            && s.base_crop_view.is_none()
-            && let Some(px) = s.preview.to_rgba()
-        {
+        if s.has_preview && s.base_crop_view.is_none() {
             let writer = s.lib.library.renew_thumbs(id);
             let key = library_thumb_key(id);
             let bucket = s.lib.thumbs.bucket(&key);
-            s.lib.thumbs.show_now(
-                &key,
-                Thumb {
-                    width: px.0,
-                    height: px.1,
-                    rgba: px.2.clone(),
-                },
-            );
+            let drawn = s.session.doc.drawn_version();
+            let published = s.published_pixels.clone().filter(|p| p.edit_rev == drawn && p.crop_view.is_none());
+            if let Some(p) = &published {
+                s.lib.thumbs.show_now(&key, Thumb { width: p.width, height: p.height, rgba: p.rgba.clone() });
+            }
+            let preview = s.preview.clone();
             s.lib.thumbs.push_front(
                 key,
                 bucket,
                 Box::new(move || {
-                    let img = image::RgbaImage::from_raw(px.0, px.1, px.2).ok_or("bad preview")?;
+                    let (width, height, rgba) = match published {
+                        Some(p) => (p.width, p.height, p.rgba.clone()),
+                        None => preview.to_rgba(&crate::readback::OffTheUiThread::on_this_worker()).ok_or("the preview could not be read")?,
+                    };
+                    let img = image::RgbaImage::from_raw(width, height, rgba).ok_or("bad preview")?;
                     let full = media::fit_thumb(image::DynamicImage::ImageRgba8(img), u32::MAX);
                     let kept = library::thumb_bucket(full.width.max(full.height) as f32);
                     writer.replace(&full, kept)?;

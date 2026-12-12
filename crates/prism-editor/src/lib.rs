@@ -236,6 +236,7 @@ mod guided;
 mod open;
 mod params;
 mod raw_panel;
+mod readback;
 mod render;
 mod scenes;
 mod session;

@@ -26,6 +26,8 @@ fn stale_render_answers_never_reach_the_preview() {
                 elapsed_ms: 0,
                 stack_ms: 0,
                 image: gpu_image(4, 4, &[255u8, 0, 0, 255].repeat(16)),
+
+                pixels: None,
             })
         })
     });
@@ -115,6 +117,8 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 elapsed_ms: 0,
                 stack_ms: 0,
                 image: gpu_image(4, 4, &[255u8, 0, 0, 255].repeat(16)),
+
+                pixels: None,
             })
         })
     });
@@ -1049,7 +1053,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         assert_eq!(tile_a.image.size(), (ra[2], ra[3]));
         assert_eq!(tile_b.image.size(), (rb[2], rb[3]));
         assert_eq!(tile_c.image.size(), (rc[2], rc[3]));
-        let rgba = |t: &tiles::TileResult| t.image.to_rgba().unwrap().2;
+        let rgba = |t: &tiles::TileResult| t.image.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap().2;
         let (a_px, b_px, c_px) = (rgba(&tile_a), rgba(&tile_b), rgba(&tile_c));
 
         let render_union = |ux0: u32, uy0: u32, uw: u32, uh: u32| -> Vec<u8> {
@@ -1592,7 +1596,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
         assert_eq!(bt.image.size(), pt.image.size());
         let (bw, bh) = bt.image.size();
         total_px += (bw as usize) * (bh as usize);
-        let (b_px, p_px) = (bt.image.to_rgba().unwrap().2, pt.image.to_rgba().unwrap().2);
+        let (b_px, p_px) = (bt.image.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap().2, pt.image.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap().2);
         for (&a, &b) in b_px.iter().zip(&p_px) {
             max_diff = max_diff.max(a.abs_diff(b));
         }
@@ -1902,6 +1906,8 @@ fn fit_layer_and_tiles_stay_consistent() {
                 elapsed_ms: 0,
                 stack_ms: 0,
                 image: gpu_image(8, 4, &[255u8, 0, 255, 255].repeat(32)),
+
+                pixels: None,
             })
         });
     });
@@ -2544,6 +2550,8 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                     elapsed_ms: 5,
                     stack_ms: 5,
                     image: gpu_image(400, 200, &[255u8, 0, 0, 255].repeat(400 * 200)),
+
+                    pixels: None,
                 })
             });
         });

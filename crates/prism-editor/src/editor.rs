@@ -146,17 +146,8 @@ pub struct Histogram {
 }
 
 pub fn photo_histogram(s: &State) -> Option<Arc<Histogram>> {
-    if !s.has_preview {
-        return None;
-    }
-    if let Some((rev, h)) = &*s.photo_histogram.borrow()
-        && *rev == s.preview_rev
-    {
-        return Some(h.clone());
-    }
-    let h = Arc::new(s.preview.with_rgba(histogram_of)?);
-    *s.photo_histogram.borrow_mut() = Some((s.preview_rev, h.clone()));
-    Some(h)
+    let published = s.published_pixels.as_ref().filter(|_| s.has_preview)?;
+    Some(published.histogram.clone())
 }
 
 pub(crate) fn histogram_of(w: u32, h: u32, rgba: &[u8]) -> Histogram {

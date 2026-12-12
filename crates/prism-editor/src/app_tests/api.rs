@@ -134,6 +134,39 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
 }
 
 #[test]
+fn a_slider_drag_publishes_no_histogram_until_it_settles() {
+    const DRAG_FRAMES: u32 = 8;
+    let mut rt = opened();
+    tap(&mut rt, "tool-builtin.tone");
+    let id = rt.state.session.doc.pending().unwrap().id();
+    rt.update(|s, _| set_param(s, id, &exposure(), 0.5, Progress::Completed));
+    settle(&mut rt, "the tool is in", idle);
+    let before = api::photo_histogram(&rt.state).expect("a settled preview has a histogram");
+    let published = || crate::test_seam::count(crate::test_seam::Seen::PreviewPixelsPublished);
+    let published_before = published();
+    hold_a_pointer_down(&mut rt.state);
+    for frame in 1..=DRAG_FRAMES {
+        rt.update(|s, _| set_param(s, id, &exposure(), 0.5 + 0.1 * frame as f32, Progress::GestureStep));
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+        let during = api::photo_histogram(&rt.state).expect("the drag keeps the last histogram");
+        assert!(Arc::ptr_eq(&during, &before), "frame {frame}: an interactive preview reuses the last histogram");
+    }
+    assert_eq!(published(), published_before, "no histogram is read while the slider moves");
+    let_the_pointer_go(&mut rt.state);
+    rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
+    settle(&mut rt, "the drag settled", idle);
+    assert!(published() > published_before, "the settled preview publishes its histogram");
+    assert!(!Arc::ptr_eq(&api::photo_histogram(&rt.state).unwrap(), &before));
+}
+
+#[test]
+#[should_panic(expected = "never on the UI thread")]
+fn a_blocking_readback_is_refused_on_the_ui_thread() {
+    let rt = opened();
+    let _ = rt.state.preview.to_rgba(&crate::readback::OffTheUiThread::on_this_worker());
+}
+
+#[test]
 fn shells_build_panels_and_act_through_the_editor_api() {
     let mut rt = runtime();
     rt.frame(0.0);

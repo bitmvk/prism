@@ -16,6 +16,7 @@ pub(crate) enum Seen {
     TileNamespaceCleared,
     TileWorkCancelled,
     CropsSubmitted,
+    PreviewPixelsPublished,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -1,5 +1,6 @@
 use crate::State;
-use crate::editor::{Histogram, histogram_of};
+use crate::editor::Histogram;
+use crate::readback::PreviewPixels;
 use rune::Pixels;
 use std::sync::Arc;
 
@@ -78,7 +79,7 @@ pub(crate) struct Clipping {
 
 #[derive(Clone)]
 pub(crate) struct Scopes {
-    rev: u64,
+    of: Arc<PreviewPixels>,
     pub(crate) hist: Arc<Histogram>,
     pub(crate) clipping: Clipping,
     pub(crate) thumb: Pixels,
@@ -89,51 +90,45 @@ pub(crate) struct Scopes {
 
 #[derive(Clone)]
 pub(crate) struct ClipOverlay {
-    rev: u64,
+    of: Arc<PreviewPixels>,
     shadows: bool,
     highlights: bool,
     pub(crate) pixels: Pixels,
 }
 
+fn published(s: &State) -> Option<&Arc<PreviewPixels>> {
+    s.published_pixels.as_ref().filter(|_| s.has_preview)
+}
+
 pub(crate) fn scopes(s: &State) -> Option<Scopes> {
-    if !s.has_preview {
-        return None;
-    }
-    if let Some(c) = s
-        .scopes
-        .borrow()
-        .as_ref()
-        .filter(|c| c.rev == s.preview_rev)
-    {
+    let of = published(s)?;
+    if let Some(c) = s.scopes.borrow().as_ref().filter(|c| Arc::ptr_eq(&c.of, of)) {
         return Some(c.clone());
     }
-    let built = s
-        .preview
-        .with_rgba(|w, h, rgba| build(s.preview_rev, w, h, rgba))?;
-    *s.photo_histogram.borrow_mut() = Some((s.preview_rev, built.hist.clone()));
+    let built = build(of);
     *s.scopes.borrow_mut() = Some(built.clone());
     Some(built)
 }
 
 pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
     let v = s.scope;
-    if !s.has_preview || !(v.show_shadows || v.show_highlights) {
+    if !(v.show_shadows || v.show_highlights) {
         return None;
     }
-    if let Some(c) = s.clip_overlay.borrow().as_ref().filter(|c| {
-        c.rev == s.preview_rev && c.shadows == v.show_shadows && c.highlights == v.show_highlights
-    }) {
+    let of = published(s)?;
+    if let Some(c) = s
+        .clip_overlay
+        .borrow()
+        .as_ref()
+        .filter(|c| Arc::ptr_eq(&c.of, of) && c.shadows == v.show_shadows && c.highlights == v.show_highlights)
+    {
         return Some(c.pixels.clone());
     }
-    let pixels = s.preview.with_rgba(|w, h, rgba| {
-        let (sw, sh, small) = downsample(w, h, rgba, OVERLAY_EDGE);
-        let out = clip_map(&small, v.show_shadows, v.show_highlights);
-        let px = Pixels::new();
-        px.set(sw, sh, out);
-        px
-    })?;
+    let (sw, sh, small) = downsample(of.width, of.height, &of.rgba, OVERLAY_EDGE);
+    let pixels = Pixels::new();
+    pixels.set(sw, sh, clip_map(&small, v.show_shadows, v.show_highlights));
     *s.clip_overlay.borrow_mut() = Some(ClipOverlay {
-        rev: s.preview_rev,
+        of: of.clone(),
         shadows: v.show_shadows,
         highlights: v.show_highlights,
         pixels: pixels.clone(),
@@ -141,9 +136,9 @@ pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
     Some(pixels)
 }
 
-fn build(rev: u64, w: u32, h: u32, rgba: &[u8]) -> Scopes {
-    let hist = Arc::new(histogram_of(w, h, rgba));
-    let (sw, sh, small) = downsample(w, h, rgba, SMALL_EDGE);
+fn build(of: &Arc<PreviewPixels>) -> Scopes {
+    let hist = of.histogram.clone();
+    let (sw, sh, small) = downsample(of.width, of.height, &of.rgba, SMALL_EDGE);
     let image = |iw: usize, ih: usize, data: Vec<u8>| {
         let px = Pixels::new();
         px.set(iw as u32, ih as u32, data);
@@ -155,7 +150,7 @@ fn build(rev: u64, w: u32, h: u32, rgba: &[u8]) -> Scopes {
     let parade = image(cols * 3, SCOPE_ROWS, parade(&small, cols, sh as usize));
     let vector = image(VECTOR_SIZE, VECTOR_SIZE, vectorscope(&small));
     Scopes {
-        rev,
+        of: of.clone(),
         clipping: clipping(&hist),
         hist,
         thumb,

@@ -604,7 +604,7 @@ pub(crate) fn overlay_shown(s: &State) -> Option<&GpuImage> {
 
 #[cfg(test)]
 pub(crate) fn overlay_rgba(s: &State) -> Option<(u32, u32, Vec<u8>)> {
-    overlay_shown(s)?.to_rgba()
+    overlay_shown(s)?.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test())
 }
 
 fn overlay_layer(s: &State, lay: &StageLayout) -> El {

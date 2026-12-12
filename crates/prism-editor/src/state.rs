@@ -42,7 +42,6 @@ pub(crate) struct ToolInputKey {
     pub(crate) prefix_sig: u64,
 }
 
-pub(crate) type CachedHistogram = (u64, Arc<editor::Histogram>);
 
 pub struct State {
     pub(crate) engine: Option<Arc<Engine>>,
@@ -167,7 +166,7 @@ pub struct State {
     pub(crate) last_layout_window_h: Cell<f32>,
     pub(crate) layout: Layout,
     pub(crate) expanded: HashSet<String>,
-    pub(crate) photo_histogram: RefCell<Option<CachedHistogram>>,
+    pub(crate) published_pixels: Option<Arc<crate::readback::PreviewPixels>>,
     pub(crate) pointer_nudge: Option<widgets::pointer_slider::Nudge>,
     pub(crate) sides: desktop::Sides,
     pub(crate) scope: desktop::scopes::ScopeView,
@@ -202,6 +201,13 @@ impl State {
         self.preview_rev += 1;
     }
 
+    pub(crate) fn publish_pixels(&mut self, pixels: Option<Arc<crate::readback::PreviewPixels>>) {
+        if let Some(pixels) = pixels {
+            crate::test_seam::note(crate::test_seam::Seen::PreviewPixelsPublished);
+            self.published_pixels = Some(pixels);
+        }
+    }
+
     pub(crate) fn set_preview_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
         if let Some(eng) = &self.engine {
             let image = GpuImage::upload(eng.gpu(), w, h, rgba);
@@ -219,6 +225,7 @@ impl State {
     }
 
     pub(crate) fn with_media(app_data: app_data::AppData, media: Arc<dyn media::Media>) -> Self {
+        crate::readback::mark_this_as_the_ui_thread();
         let mut icons = HashMap::new();
         for (name, svg) in UI_ICONS {
             if let Some(p) = svg_pixels(svg) {
@@ -349,7 +356,7 @@ impl State {
             last_layout_window_h: Cell::new(0.0),
             layout: Layout::Phone,
             expanded: HashSet::new(),
-            photo_histogram: RefCell::new(None),
+            published_pixels: None,
             pointer_nudge: None,
             sides: desktop::Sides::default(),
             scope: desktop::scopes::ScopeView::default(),
@@ -474,6 +481,7 @@ impl State {
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = DrawnVersion::default();
+        self.published_pixels = None;
         self.fit_requested = (0, DrawnVersion::default());
         self.fit_heal_rev = None;
         self.stage_target = StageTarget::default();
