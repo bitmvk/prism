@@ -130,7 +130,7 @@ fn lazy_tool_insertion_and_in_stack_dot() {
     rt.pointer_up(sx + 40.0, sy);
     settle(&mut rt, "pending promoted", idle);
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
-    assert_eq!(rt.state.selected, Some(id));
+    assert_eq!(rt.state.open_committed_tool(), Some(id));
     assert!(rt.state.session.doc.pending().is_none());
 
     close_panel(&mut rt);
@@ -231,7 +231,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     );
     tap(&mut rt, &format!("stack-edit-{}", exp_id.number()));
     assert_ne!(rt.state.panel(), EditorPanel::Stack);
-    assert_eq!(rt.state.selected, Some(exp_id));
+    assert_eq!(rt.state.open_committed_tool(), Some(exp_id));
     assert_eq!(instances(&rt.state).len(), 3);
     toggle_stack(&mut rt);
     rt.frame(0.0);
@@ -325,7 +325,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure", idle);
-    let exp_id = rt.state.selected.unwrap();
+    let exp_id = rt.state.open_committed_tool().unwrap();
 
     let mut moved = true;
     rt.update(|s, _| moved = reorder_entry(s, Place::Stack, raw_demosaic_id, 0));

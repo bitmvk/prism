@@ -21,7 +21,7 @@ fn the_panel_appears_and_disappears_from_real_taps() {
     assert_eq!(panel_view(&rt.state), PanelView::Tool(reopened));
     close_panel(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "× closes");
-    assert_eq!(rt.state.selected, None);
+    assert_eq!(rt.state.open_committed_tool(), None);
     assert!(rt.state.session.doc.pending().is_none());
     toggle_stack(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
@@ -86,7 +86,7 @@ fn panel_header_icon_does_not_morph_when_switching_from_stack_to_tone() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "tone added", idle);
-    let tone_id = rt.state.selected.expect("tone id");
+    let tone_id = rt.state.open_committed_tool().expect("tone id");
 
     toggle_stack(&mut rt);
     settle(&mut rt, "stack open", idle);
@@ -151,7 +151,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let geom_id = rt.state.selected.expect("geometry id");
+    let geom_id = rt.state.open_committed_tool().expect("geometry id");
     let tab_el = rt
         .elements()
         .into_iter()

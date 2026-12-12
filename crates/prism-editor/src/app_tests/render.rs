@@ -146,7 +146,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let eng = rt.state.engine.cloned().unwrap();
     let before = eng.debug_stats().proxy_builds;
 
@@ -184,7 +184,7 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt.state.open_committed_tool().expect("exposure selected");
     let eng = rt.state.engine.cloned().unwrap();
     let before = eng.debug_stats().proxy_builds;
 
@@ -220,7 +220,7 @@ fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure", idle);
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt.state.open_committed_tool().expect("exposure selected");
     rt.frame(0.0);
     let (x, y) = rt
         .find(&param_key(
@@ -550,7 +550,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     });
     locked_rx.recv().unwrap();
 
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt.state.open_committed_tool().expect("exposure selected");
     rt.update(|s, _| {
         set_param(
             s,
@@ -633,7 +633,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     rt.update(|s, _| {
         assert!(crate::raw_panel::set_demosaic(s, &bilinear));
         add_tool(s, &ToolId::new("builtin.geometry"));
-        let geom_id = s.selected.unwrap();
+        let geom_id = s.open_committed_tool().unwrap();
         set_param_value(
             s,
             geom_id,
@@ -642,7 +642,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             Progress::Completed,
         );
         add_tool(s, &ToolId::new("builtin.tone"));
-        let exp_id = s.selected.unwrap();
+        let exp_id = s.open_committed_tool().unwrap();
         set_param(
             s,
             exp_id,
@@ -1237,7 +1237,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let exp_path = param_path!("tone.exposure").clone();
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -1644,7 +1644,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let exp_path = param_path!("tone.exposure").clone();
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -1773,7 +1773,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let exp_path = param_path!("tone.exposure").clone();
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -1855,7 +1855,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let exp_path = param_path!("tone.exposure").clone();
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
@@ -1947,7 +1947,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     let mut rt = opened();
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         set_param(
             s,
             id,
@@ -2007,7 +2007,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     let mut rt = big_opened();
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         set_param(
             s,
             id,
@@ -2123,7 +2123,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     let mut rt = big_opened();
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         set_param(
             s,
             id,
@@ -2331,7 +2331,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     let eng = rt.state.engine.cloned().unwrap();
     let proxy_builds_before = eng.debug_stats().proxy_builds;
 
@@ -2380,7 +2380,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let gid = rt.state.selected.expect("geometry selected");
+    let gid = rt.state.open_committed_tool().expect("geometry selected");
     let path = param_path!("crop.rect").clone();
     rt.update(|s, _| {
         set_param_value(
@@ -2441,7 +2441,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
 
     rt.update(|s, _| {
         s.session.rendered.last_fit_final_ms = 20;
@@ -2502,7 +2502,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
 
     rt.update(|s, _| {
         s.session.rendered.last_fit_final_ms = 15;
@@ -2582,7 +2582,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
 
@@ -2750,7 +2750,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
 
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         set_param(
             s,
             id,
@@ -2786,7 +2786,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
         (stage3_edited - stage2_edited).abs() < 15.0 && stage3_edited > stage2_unedited + 30.0,
         "Stage-2 edit must survive Stage-3 swap: unedited={stage2_unedited:.1}, stage2={stage2_edited:.1}, stage3={stage3_edited:.1}"
     );
-    let exp_id = rt.state.selected.unwrap();
+    let exp_id = rt.state.open_committed_tool().unwrap();
     assert_eq!(
         rt.state
             .session.doc
@@ -3035,7 +3035,7 @@ fn measure_zoom_and_geometry_latency() {
     settle(&mut rt, "back to fit", idle);
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
-        let bid = s.selected.unwrap();
+        let bid = s.open_committed_tool().unwrap();
         set_param(
             s,
             bid,
@@ -3044,7 +3044,7 @@ fn measure_zoom_and_geometry_latency() {
             Progress::Completed,
         );
         add_tool(s, &ToolId::new("builtin.presence"));
-        let bid = s.selected.unwrap();
+        let bid = s.open_committed_tool().unwrap();
         set_param(
             s,
             bid,
@@ -3055,7 +3055,7 @@ fn measure_zoom_and_geometry_latency() {
         add_tool(s, &ToolId::new("builtin.geometry"));
     });
     settle(&mut rt, "geometry added", idle);
-    let gid = rt.state.selected.unwrap();
+    let gid = rt.state.open_committed_tool().unwrap();
     let proxies_before_geom = eng.debug_stats().proxy_builds;
     let mut ui_ticks = Vec::new();
     let mut render_latencies = Vec::new();
@@ -3173,14 +3173,14 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
         add_tool(s, &ToolId::new("builtin.tone_curve"));
-        let curve = s.selected;
+        let curve = s.open_committed_tool().expect("the curve is open");
         add_tool(s, &ToolId::new("builtin.vignette"));
-        s.set_selected(curve);
+        s.open_the_committed_tool(curve);
     });
     settle(&mut rt, "curve histogram computed", |s| {
         idle(s) && crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered) == 1
     });
-    let curve_id = rt.state.selected.expect("tone curve selected");
+    let curve_id = rt.state.open_committed_tool().expect("tone curve selected");
     let tone_id = rt
         .state
         .session.doc
@@ -3412,7 +3412,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     assert!((rt.state.preview_aspect().ratio() - 1.6).abs() < 1e-3);
     assert!(preview_warp(&rt.state).is_none(), "nothing moved yet");
 
@@ -3449,7 +3449,7 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let eng = rt.state.engine.cloned().unwrap();
     let before = rt.state.session.doc.rec().cloned().unwrap();
     let mut after = before.clone();
@@ -3472,7 +3472,7 @@ fn a_geometry_drag_base_is_not_read_back() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let rotate = param_path!("geometry.rotate").clone();
     let pixels = || crate::test_seam::count(crate::test_seam::Seen::PreviewPixelsPublished);
     let (pixels_before, readbacks_before) = (pixels(), crate::test_seam::readbacks().len());
@@ -3492,7 +3492,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let rotate = param_path!("geometry.rotate").clone();
     let generation = |s: &State| s.preview_asks.current().0;
 
@@ -3553,7 +3553,7 @@ fn a_change_of_the_engines_output_mid_geometry_drag_renders_the_drag_base_again_
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let rotate = param_path!("geometry.rotate").clone();
     let generation = |s: &State| s.preview_asks.current().0;
     rt.update(|s, _| {
@@ -3697,7 +3697,7 @@ fn perf_slider_drag_ui_time() {
             for (tool, path, v) in below {
                 rt.update(|s, _| {
                     add_tool(s, &ToolId::new(tool));
-                    let id = s.selected.unwrap();
+                    let id = s.open_committed_tool().unwrap();
                     let p = ParamPath::parse(&path.join(".")).unwrap();
                     set_param(s, id, &p, *v, Progress::Completed);
                 });
@@ -3707,18 +3707,18 @@ fn perf_slider_drag_ui_time() {
                 add_tool(s, &ToolId::new("builtin.tone"));
             });
             settle(&mut rt, "tone", idle);
-            let tone = rt.state.selected.unwrap();
+            let tone = rt.state.open_committed_tool().unwrap();
             if big {
                 for (tool, path, v) in over {
                     rt.update(|s, _| {
                         add_tool(s, &ToolId::new(tool));
-                        let id = s.selected.unwrap();
+                        let id = s.open_committed_tool().unwrap();
                         let p = ParamPath::parse(&path.join(".")).unwrap();
                         set_param(s, id, &p, *v, Progress::Completed);
                     });
                     settle(&mut rt, "added", idle);
                 }
-                rt.update(|s, _| s.set_selected(Some(tone)));
+                rt.update(|s, _| s.open_the_committed_tool(tone));
                 settle(&mut rt, "tone selected", idle);
             }
             if zoomed {

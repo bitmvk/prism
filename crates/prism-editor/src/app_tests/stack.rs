@@ -26,15 +26,15 @@ fn tapping_icons_adds_selects_and_edits() {
     });
     settle(&mut rt, "render after edit", idle);
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
-    assert_eq!(rt.state.selected, Some(id));
+    assert_eq!(rt.state.open_committed_tool(), Some(id));
     assert!(rt.state.session.doc.pending().is_none());
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(instances(&rt.state).len(), 1);
-    assert_eq!(rt.state.selected, None, "the active icon deselects");
+    assert_eq!(rt.state.open_committed_tool(), None, "the active icon deselects");
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     tap(&mut rt, "tool-builtin.tone");
     assert_eq!(instances(&rt.state).len(), 1);
-    assert_eq!(rt.state.selected, Some(id));
+    assert_eq!(rt.state.open_committed_tool(), Some(id));
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let mean = |v: &[u8]| v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
     assert!(
@@ -67,7 +67,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let first = rt.state.selected.expect("color grading selected");
+    let first = rt.state.open_committed_tool().expect("color grading selected");
     assert_eq!(
         rt.state.session.picks.wheel_pick(first, "", 3),
         0,
@@ -89,7 +89,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "second color grading", idle);
-    let second = rt.state.selected.expect("second instance selected");
+    let second = rt.state.open_committed_tool().expect("second instance selected");
     assert_ne!(first, second);
     assert_eq!(rt.state.session.picks.wheel_pick(second, "", 3), 0);
     assert_eq!(
@@ -114,7 +114,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
 
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);
-    let id1 = rt.state.selected.expect("tone 1 selected");
+    let id1 = rt.state.open_committed_tool().expect("tone 1 selected");
     rt.update(|s, _| set_param(s, id1, &exp_path, 1.0, Progress::Completed));
     settle(&mut rt, "tone 1 edited", idle);
     rt.frame(0.0);
@@ -131,7 +131,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     assert_eq!(ids[0], id1);
     let id2 = ids[1];
     assert_eq!(
-        rt.state.selected,
+        rt.state.open_committed_tool(),
         Some(id2),
         "the new instance is the one being edited"
     );
@@ -153,7 +153,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
         !rt.state.instance_menu,
         "picking an instance closes the list"
     );
-    assert_eq!(rt.state.selected, Some(id1));
+    assert_eq!(rt.state.open_committed_tool(), Some(id1));
     assert_eq!(current_scalar(&rt.state, id1, &exp_path), Some(1.0));
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.vignette")));
@@ -172,7 +172,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(0.5);
     assert_eq!(
-        rt.state.selected,
+        rt.state.open_committed_tool(),
         Some(id2),
         "toolbar opens topmost existing instance"
     );
@@ -182,7 +182,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     rt.frame(0.5);
     assert_ne!(rt.state.panel(), EditorPanel::Stack);
     assert_eq!(
-        rt.state.selected,
+        rt.state.open_committed_tool(),
         Some(id1),
         "stack Edit button opens the exact instance"
     );
@@ -206,7 +206,7 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     tap(&mut rt, &format!("instance-delete-{}", b.number()));
     settle(&mut rt, "b deleted", idle);
     assert_eq!(tool_ids(&rt.state, "builtin.tone"), [a, c]);
-    assert_eq!(rt.state.selected, Some(a));
+    assert_eq!(rt.state.open_committed_tool(), Some(a));
     assert!(
         rt.state.instance_menu,
         "the list stays open while instances remain"
@@ -215,7 +215,7 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     tap(&mut rt, &format!("instance-delete-{}", c.number()));
     settle(&mut rt, "c deleted", idle);
     assert_eq!(tool_ids(&rt.state, "builtin.tone"), [a]);
-    assert_eq!(rt.state.selected, Some(a));
+    assert_eq!(rt.state.open_committed_tool(), Some(a));
 
     assert!(rt.find("instance-dropdown-builtin.tone").is_some(), "deleting the last one leaves the tool open on a fresh pending instance");
     tap(&mut rt, &format!("instance-delete-{}", a.number()));

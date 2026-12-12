@@ -199,7 +199,7 @@ fn canvas_tool(id: &str, keys: &[&str]) -> ToolDef {
 }
 
 fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
-    let id = s.selected.unwrap_or(InstanceId::for_test(0));
+    let id = s.open_committed_tool().unwrap_or(InstanceId::for_test(0));
     let def = if id == InstanceId::for_test(1) {
         canvas_tool("test.canvas_a", &["p1", "p2"])
     } else {
@@ -260,7 +260,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     rt.update(|s, _| {
         s.engine.put(eng);
         s.session.doc.open(rec);
-        s.set_selected(Some(a));
+        s.open_the_committed_tool(a);
     });
     rt.frame(0.0);
 
@@ -274,7 +274,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
     rt.pointer_move(hx + 4.0, hy + 4.0);
     rt.frame(1.0 / 60.0);
 
-    rt.update(|s, _| s.set_selected(Some(b)));
+    rt.update(|s, _| s.open_the_committed_tool(b));
     rt.frame(0.0);
     rt.pointer_move(hx + 20.0, hy + 20.0);
     rt.pointer_up(hx + 20.0, hy + 20.0);
@@ -779,7 +779,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let id = rt.state.selected.expect("color grading selected");
+    let id = rt.state.open_committed_tool().expect("color grading selected");
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
@@ -867,7 +867,7 @@ fn wheel_double_tap_resets_to_default() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let id = rt.state.selected.expect("color grading selected");
+    let id = rt.state.open_committed_tool().expect("color grading selected");
     rt.frame(0.0);
     let (cx, cy) = rt
         .find(&format!("p{}-shadows-disc", id.number()))
@@ -953,7 +953,7 @@ fn slider_tap_on_the_thumb_does_nothing() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt.state.open_committed_tool().expect("exposure selected");
     let path = param_path!("tone.exposure").clone();
     rt.frame(0.0);
     let (cx, cy) = rt.find(&param_key(id, &path)).expect("exposure slider");
@@ -1016,7 +1016,7 @@ fn color_grading_saturation_slider_and_fourth_global_wheel() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let id = rt.state.selected.expect("color grading selected");
+    let id = rt.state.open_committed_tool().expect("color grading selected");
     rt.frame(0.0);
 
     let mut ys = Vec::new();
@@ -1104,7 +1104,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let path = |k: &str| param_path!("geometry").clone().field(k);
     let extremes = [
         ("distortion", -100.0),
@@ -1171,7 +1171,7 @@ fn slider_drag_back_to_its_start_does_not_step_on_release() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt.state.open_committed_tool().expect("exposure selected");
     let path = param_path!("tone.exposure").clone();
     rt.update(|s, _| set_param(s, id, &path, 1.5, Progress::Completed));
     settle(&mut rt, "exposure set", idle);
@@ -1365,7 +1365,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     });
     settle(&mut rt, "tone edit", idle);
     assert_eq!(instances(&rt.state), [("builtin.tone".to_string(), true)]);
-    assert_eq!(rt.state.selected, Some(id));
+    assert_eq!(rt.state.open_committed_tool(), Some(id));
     assert!(rt.state.session.doc.pending().is_none());
     let after = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_ne!(after, before, "Tone's exposure changed the preview");
@@ -1723,7 +1723,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
     settle(&mut rt, "tone_curve added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
 
     let master_path = param_path!("master").clone();
     rt.update(|s, _| {
@@ -1920,7 +1920,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
     settle(&mut rt, "tone_curve added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let curve_of = |rt: &Runtime<State>, path: &ParamPath| match current_value(&rt.state, id, path) {
         Some(ParamValue::Curve(c)) => c.clone(),
         other => panic!("expected curve, got {other:?}"),
@@ -2011,7 +2011,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
     settle(&mut rt, "tone_curve added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     rt.frame(0.0);
 
     for i in 0..9 {
@@ -2112,7 +2112,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
     settle(&mut rt, "hsl added", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     rt.frame(0.0);
 
     let parent = param_path!("bands").clone();
@@ -2385,7 +2385,7 @@ fn channel_mixer_double_tap_resets_only_that_cell_even_with_finger_offset() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "channel mixer added", idle);
-    let id = rt.state.selected.expect("channel mixer selected");
+    let id = rt.state.open_committed_tool().expect("channel mixer selected");
     let mat_path = param_path!("matrix").clone();
     let modified = Mat3([[1.4, 0.2, 0.0], [0.0, 0.6, 0.0], [0.0, 0.0, 1.0]]);
     rt.update(|s, _| {
@@ -2459,7 +2459,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.color_grading")));
     settle(&mut rt, "color grading", idle);
-    let cg = rt.state.selected.expect("color grading");
+    let cg = rt.state.open_committed_tool().expect("color grading");
     let sat = Field::from(param_path!("shadows")).comp(1);
     tap(&mut rt, &format!("{}-value", param_key(cg, &sat)));
     assert_eq!(rt.state.value_entry.typed(), "0");
@@ -2489,7 +2489,7 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "channel mixer", idle);
-    let cm = rt.state.selected.expect("channel mixer");
+    let cm = rt.state.open_committed_tool().expect("channel mixer");
     let mat = param_path!("matrix").clone();
     let cell = format!("{}-1", param_key(cm, &mat));
     tap(&mut rt, &cell);
@@ -2572,7 +2572,7 @@ fn check_slider_heads(rt: &Runtime<State>) -> usize {
 fn slider_values_share_the_right_edge_and_the_names_line() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let tone = |k: &str| param_path!("tone").clone().field(k);
     rt.update(|s, _| {
         set_param(s, id, &tone("exposure"), 0.35, Progress::Completed);
@@ -2595,7 +2595,7 @@ fn slider_values_share_the_right_edge_and_the_names_line() {
 fn taps_between_adjacent_sliders_reach_the_right_control() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let exposure = param_path!("tone.exposure").clone();
     let contrast = param_path!("tone.contrast").clone();
     rt.update(|s, _| {
@@ -2692,7 +2692,7 @@ fn constrain_switch_appears_only_in_geometry_section() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let constrain_path = param_path!("geometry.constrain").clone();
     let toggle_key = param_key(id, &constrain_path);
 
@@ -2723,7 +2723,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
     let mut rt = opened_at((320.0, 700.0));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let aspect_path = param_path!("crop.aspect").clone();
     let orient_path = param_path!("crop.orientation").clone();
     let aspect_base = param_key(id, &aspect_path);
@@ -3175,7 +3175,7 @@ fn a_newer_built_in_geometry_with_an_aspect_its_script_does_not_frame_still_show
     let mut rt = opened_with_engine(keyed_engine_with(vec![geometry_with_an_aspect_this_app_does_not_know()]));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     reopen_with_aspect(&mut rt, "16_9");
     assert_eq!(rt.state.find_instance(id).unwrap().params().at(param_path!("crop.aspect")), Some(&ParamValue::Enum("16_9".into())));
     assert!(aspect_grid_shown(&rt, id), "the picker draws every option the manifest lists");
@@ -3198,7 +3198,7 @@ fn a_third_party_crop_struct_with_other_options_gets_plain_option_controls_and_r
     let mut rt = opened_with_engine(keyed_engine_with(vec![test_tool(&tool.0, vec![crop])]));
     rt.update(|s, _| add_tool(s, &tool));
     settle(&mut rt, "third-party tool added", idle);
-    let id = rt.state.selected.expect("the third-party tool is selected");
+    let id = rt.state.open_committed_tool().expect("the third-party tool is selected");
     rt.update(|s, _| {
         set_param_value(s, id, param_path!("crop.aspect"), ParamValue::Enum("tall".into()), Progress::Completed)
     });
@@ -3222,7 +3222,11 @@ fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
     with_strings_replaced(&mut json, "original", saved_aspect);
     let rec = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
     rt.update(|s, _| {
+        let open = s.open_committed_tool();
         s.session.doc.open(rec);
+        if let Some(id) = open {
+            s.open_the_committed_tool(id);
+        }
         s.session.doc.redraw();
         s.render(Quality::Final);
     });
@@ -3235,7 +3239,7 @@ fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_ope
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     reopen_with_aspect(&mut rt, "21_9");
     assert_eq!(rt.state.find_instance(id).unwrap().params().at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
     let (eng, rec) = (rt.state.engine.get().unwrap(), rt.state.session.doc.rec().unwrap());

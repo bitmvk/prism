@@ -101,7 +101,7 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.white_balance")));
     settle(&mut rt, "white balance added", idle);
-    let id = rt.state.selected.expect("white balance selected");
+    let id = rt.state.open_committed_tool().expect("white balance selected");
     let eng = rt.state.engine.cloned().unwrap();
     let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let def = eng.registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
@@ -156,7 +156,7 @@ fn a_slider_drag_copies_only_the_dragged_tools_params_even_while_a_render_holds_
         rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
     }
     settle(&mut rt, "tools added", idle);
-    let tone = rt.state.selected.expect("the tone just added");
+    let tone = rt.state.open_committed_tool().expect("the tone just added");
     let untouched = |s: &State| -> usize { s.session.doc.rec().map_or(0, |rec| rec.stack().len()) - 1 };
     assert!(untouched(&rt.state) >= 2, "other tools sit in the stack");
     const DRAG_FRAMES: u64 = 10;

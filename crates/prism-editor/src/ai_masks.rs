@@ -138,7 +138,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     let Some(store) = s.ai.store.clone() else {
         return;
     };
-    let Some(inst) = s.session.doc.rec().and_then(|r| r.find(id)) else {
+    let Some(inst) = s.session.doc.find_committed(id) else {
         return;
     };
     let model = layer_model(s, inst);

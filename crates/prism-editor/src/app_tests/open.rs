@@ -75,7 +75,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "render", idle);
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt.state.open_committed_tool().expect("exposure selected");
     rt.update(|s, _| {
         set_param(
             s,
@@ -264,29 +264,29 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
         "a photo alone shows no panel"
     );
 
-    s.selected = Some(id);
+    s.open_the_committed_tool(id);
     assert_eq!(panel_view(&s), PanelView::Tool(id));
 
     s.open_panel(EditorPanel::Stack);
-    s.selected = Some(id);
+    s.open_the_committed_tool(id);
     assert_eq!(
         panel_view(&s),
         PanelView::Stack,
         "the stack wins over a tool"
     );
 
-    s.selected = None;
+    s.close_the_tool();
     assert_eq!(panel_view(&s), PanelView::Stack);
     s.close_panels();
     assert_eq!(panel_view(&s), PanelView::Hidden);
 
-    s.selected = Some(InstanceId::for_test(99));
+    s.open_the_committed_tool(InstanceId::for_test(99));
     assert_eq!(
         panel_view(&s),
         PanelView::Hidden,
         "a stale id shows nothing"
     );
-    s.selected = None;
+    s.close_the_tool();
 
     s.open_panel(EditorPanel::Raw { lens_profiles: false });
     assert_eq!(panel_view(&s), PanelView::Hidden);
@@ -296,7 +296,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
         rec.set_raw(Some(prism_core::edit::RawBlock { demosaic, tools: Vec::new() }));
     });
     assert_eq!(panel_view(&s), PanelView::Raw);
-    s.selected = Some(id);
+    s.open_the_committed_tool(id);
     assert_eq!(
         panel_view(&s),
         PanelView::Tool(id),
@@ -309,9 +309,9 @@ fn opening_a_panel_closes_the_open_tool_and_the_panel_open_before_it() {
     let id = InstanceId::for_test(7);
     let mut s = State::new::<PhoneTest>();
     s.session.doc.open(record_with(id, "builtin.tone"));
-    s.selected = Some(id);
+    s.open_the_committed_tool(id);
     s.open_panel(EditorPanel::Tools);
-    assert_eq!(s.selected, None, "the tool closed");
+    assert_eq!(s.open_committed_tool(), None, "the tool closed");
     assert_eq!(panel_view(&s), PanelView::Tools);
     s.open_panel(EditorPanel::Stack);
     assert_eq!(s.panel(), EditorPanel::Stack, "Tools closed");
@@ -324,7 +324,7 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
     let full_width = preview_width(&rt.state);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let eng = rt.state.engine.cloned().unwrap();
     let frame = eng
         .tool_ctx(Caller::Plan, rt.state.session.doc.rec().unwrap(), id)
@@ -349,7 +349,7 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
         full_width,
         "while Crop & Rotate is open the preview shows the uncropped photo"
     );
-    rt.update(|s, _| s.selected = None);
+    rt.update(|s, _| s.close_the_tool());
     rt.frame(0.0);
     settle(rt, "closed crop render", idle);
     assert!(
@@ -387,7 +387,7 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let first = rt.state.selected.expect("geometry selected");
+    let first = rt.state.open_committed_tool().expect("geometry selected");
     tap(&mut rt, &format!("tab-{}-geometry", first.number()));
     rt.frame(0.0);
     assert_eq!(rt.state.session.picks.tab(first), Some(1), "Geometry tab is open");
@@ -402,7 +402,7 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added on new photo", idle);
-    let second = rt.state.selected.expect("geometry selected again");
+    let second = rt.state.open_committed_tool().expect("geometry selected again");
     let eng = rt.state.engine.cloned().unwrap();
     let def = eng
         .registry()
@@ -557,10 +557,10 @@ fn instance_dropdown_announces_its_state_and_the_open_instance() {
     let tone = ToolId::new("builtin.tone");
     rt.update(|s, _| add_tool(s, &tone));
     settle(&mut rt, "tone 1 added", idle);
-    let id1 = rt.state.selected.expect("tone 1");
+    let id1 = rt.state.open_committed_tool().expect("tone 1");
     tap(&mut rt, &format!("add-instance-{}", id1.number()));
     settle(&mut rt, "tone 2 added", idle);
-    let id2 = rt.state.selected.expect("tone 2");
+    let id2 = rt.state.open_committed_tool().expect("tone 2");
 
     let (role, st) = states(&rt, "instance-dropdown-builtin.tone");
     assert_eq!(role, "button");

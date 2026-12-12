@@ -1077,7 +1077,7 @@ pub(crate) fn panel_view(s: &State, editors: PanelView) -> PanelView {
             let Some(m) = current(s) else {
                 return PanelView::Hidden;
             };
-            if s.selected.is_some() || s.session.doc.pending().is_some() {
+            if s.open_tool_id().is_some() {
                 return editors;
             }
             match (v.panel, feather_of(m)) {

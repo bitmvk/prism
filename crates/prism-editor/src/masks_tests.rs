@@ -228,7 +228,7 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
     rt.update(|s, _| {
         let eng = s.engine.cloned().unwrap();
         crate::add_tool(s, &ToolId::new("builtin.geometry"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         s.apply(Change::COMPLETED, |rec| {
             crate::choose_in_record(
                 &eng,
@@ -239,7 +239,7 @@ pub(crate) fn rotate_photo(rt: &mut Rt) {
             )
             .unwrap();
         });
-        s.set_selected(None);
+        s.close_the_tool();
     });
     settled(rt);
 }
@@ -1230,7 +1230,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
 
     tap(&mut rt, &format!("add-instance-{}", id.number()));
     settled(&mut rt);
-    let second = rt.state.selected.unwrap();
+    let second = rt.state.open_committed_tool().unwrap();
     assert_eq!(entries(&rt).len(), 2);
     let (eng, rec) = (
         rt.state.engine.cloned().unwrap(),
@@ -1243,7 +1243,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     tap(&mut rt, "instance-dropdown-builtin.tone");
     settled(&mut rt);
     tap(&mut rt, &format!("instance-option-{}", id.number()));
-    assert_eq!(rt.state.selected, Some(id));
+    assert_eq!(rt.state.open_committed_tool(), Some(id));
 
     settled(&mut rt);
     toggle_stack(&mut rt);
@@ -1543,7 +1543,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     rt.update(|s, _| {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
         crate::add_tool(s, &ToolId::new("builtin.vignette"));
-        s.set_selected(None);
+        s.close_the_tool();
     });
     let [a, b] = inner(&rt)[..] else {
         panic!("two adjustments")
@@ -1906,7 +1906,7 @@ fn exports_include_the_mask() {
     rt.update(|s, _| {
         let eng = s.engine.cloned().unwrap();
         crate::add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         s.apply(Change::COMPLETED, |rec| {
             crate::choose_in_record(
                 &eng,
@@ -2612,7 +2612,7 @@ fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     adjust(&mut rt);
     rt.update(|s, _| {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Progress::Completed);
     });
     settled(&mut rt);
@@ -3126,7 +3126,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     for x in [-1.0, 0.6] {
         rt.update(|s, _| {
             crate::add_tool(s, &ToolId::new("builtin.tone"));
-            let id = s.selected.unwrap();
+            let id = s.open_committed_tool().unwrap();
             crate::set_param(s, id, &exposure(), x, Progress::Completed);
             above = Some(id);
         });
@@ -3145,7 +3145,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     settled(&mut rt);
     rt.update(|s, _| {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Progress::Completed);
         s.close_panels();
     });
@@ -3323,7 +3323,7 @@ fn hiding_a_mask_reuses_its_overlay_and_a_changed_one_renders_roughly_first() {
     let shown = rt.state.masks.shown;
     rt.update(|s, _| {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         crate::set_param(s, id, &exposure(), 1.0, Progress::Completed);
     });
     rt.frame(1.0 / 60.0);
@@ -3451,7 +3451,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     adjust(&mut rt);
     rt.update(|s, _| {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Progress::Completed);
         s.close_panels();
     });
@@ -3552,7 +3552,7 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     assert!(!layers_open(&rt.state) && !has(&rt, "mask-layers-header"));
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
-    assert!(rt.state.session.doc.pending().is_none() && rt.state.selected.is_none());
+    assert!(rt.state.session.doc.pending().is_none() && rt.state.open_committed_tool().is_none());
     for (cell, view) in [("stack", PanelView::Stack), ("tool-all", PanelView::Tools)] {
         if cell == "stack" {
             toggle_stack(&mut rt);

@@ -829,10 +829,10 @@ fn editor_panel_view(s: &State) -> PanelView {
     let Some(rec) = s.session.doc.rec() else {
         return PanelView::Hidden;
     };
-    let tool = match (s.session.doc.pending(), s.selected) {
-        (Some(p), _) => Some(p.id()),
-        (None, Some(id)) => rec.find(id).map(|_| id),
-        (None, None) => None,
+    let tool = match s.session.doc.open_tool() {
+        crate::document::OpenTool::Pending(_) => s.open_tool_id(),
+        crate::document::OpenTool::Committed(id) => s.session.doc.find_committed(*id).map(|_| *id),
+        crate::document::OpenTool::Nothing => None,
     };
     match (s.panel(), tool) {
         (EditorPanel::Stack, _) => PanelView::Stack,

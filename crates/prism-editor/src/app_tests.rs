@@ -790,7 +790,7 @@ pub(super) fn type_value(rt: &mut Runtime<State>, input: &str) {
 pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     tap(rt, &format!("tab-{}-geometry", id.number()));
     settle(rt, "geometry tab preview", |s| {
         idle(s) && s.session.shown.base_crop_view == crop_view(s)
@@ -855,7 +855,7 @@ fn guides_of(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
 fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.update(|s, _| {
         let path = |k: &str| param_path!("crop").clone().field(k);
         set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Progress::Completed);

@@ -20,7 +20,7 @@ fn history_steps_are_named_by_what_they_changed() {
     rt.update(|s, _| toggle_entry(s, id));
     settle(&mut rt, "Tone hidden", idle);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    let second = rt.state.selected.expect("the second Tone is open");
+    let second = rt.state.open_committed_tool().expect("the second Tone is open");
     settle(&mut rt, "second Tone", idle);
     let second_name = api::instance_name(&rt.state, second).unwrap();
     assert_ne!(second_name, "Tone", "numbered");
@@ -117,7 +117,7 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
     settle(&mut rt, "brighter", idle);
     let b = api::photo_histogram(&rt.state).unwrap();
@@ -145,7 +145,7 @@ fn opened_on_the_desktop() -> Runtime<State> {
 
 fn readbacks_of_a_settled_edit(rt: &mut Runtime<State>) -> Vec<(u32, u32)> {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     settle(rt, "the tool is in", idle);
     let before = crate::test_seam::readbacks().len();
     let fits_before = crate::test_seam::fits_applied().len();
@@ -241,7 +241,7 @@ fn a_look_sampled_from_full_pixels_equals_the_look_sampled_on_the_gpu() {
 
 fn drag_exposure_for(rt: &mut Runtime<State>, frames: u32, mut each_frame: impl FnMut(&mut Runtime<State>, u32)) {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     rt.update(|s, _| set_param(s, id, &exposure(), 0.5, Progress::Completed));
     settle(rt, "the tool is in", idle);
     hold_a_pointer_down(&mut rt.state);
@@ -415,7 +415,7 @@ fn a_zoomed_drag_on_the_phone_renders_the_shells_histogram_only_once_its_final_t
 fn clearing_a_gpu_skip_while_zoomed_renders_the_tiles_again() {
     let mut rt = crate::app_tests::big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     settle(&mut rt, "the tool is in", idle);
     zoom_to_200_percent(&mut rt);
     let (drawn_before, tiles_before) = (rt.state.session.doc.drawn_version(), crate::test_seam::tiles_applied().len());

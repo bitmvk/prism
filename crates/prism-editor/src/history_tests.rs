@@ -43,7 +43,7 @@ fn pixels(rt: &Rt) -> Vec<u8> {
 }
 
 fn tone(rt: &mut Rt, ev: f32) -> InstanceId {
-    if rt.state.session.doc.pending().is_none() && rt.state.selected.is_none() {
+    if rt.state.session.doc.pending().is_none() && rt.state.open_committed_tool().is_none() {
         tap(rt, "tool-builtin.tone");
     }
     let open = rt
@@ -51,7 +51,7 @@ fn tone(rt: &mut Rt, ev: f32) -> InstanceId {
         .session.doc
         .pending()
         .map(|p| p.id())
-        .or(rt.state.selected);
+        .or(rt.state.open_committed_tool());
     let id = open.expect("Tone is open");
     rt.update(|s, _| set_param(s, id, &exposure(), ev, Progress::Completed));
     settled(rt);
@@ -72,7 +72,7 @@ fn each_kind_of_edit_is_one_step_that_undoes_and_redoes() {
     tap(&mut rt, &format!("toggle-tool-{}", id.number()));
     note(&mut rt, &mut states);
     tap(&mut rt, &format!("add-instance-{}", id.number()));
-    let second = rt.state.selected.unwrap();
+    let second = rt.state.open_committed_tool().unwrap();
     note(&mut rt, &mut states);
     rt.update(|s, _| set_param(s, second, &exposure(), -0.5, Progress::Completed));
     note(&mut rt, &mut states);
@@ -369,7 +369,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     redo(&mut rt);
 
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone_curve")));
-    let curve = rt.state.selected.unwrap();
+    let curve = rt.state.open_committed_tool().unwrap();
     settle(&mut rt, "histogram", |s| {
         s.curve_histogram_for(curve).is_some() && idle(s)
     });

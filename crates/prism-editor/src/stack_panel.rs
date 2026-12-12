@@ -337,12 +337,12 @@ pub(crate) fn stack_row(
             masks::enter(s, Some(id));
         } else if let Some(mask) = mask {
             masks::enter(s, Some(mask));
-            s.set_selected(Some(id));
+            s.open_the_committed_tool(id);
         } else {
             switch_instance(s, id);
         }
     };
-    entry_row(format!("entry-{}", id.number()), s.selected == Some(id))
+    entry_row(format!("entry-{}", id.number()), s.open_committed_tool() == Some(id))
         .child(handle)
         .child(icon(s, icon_id, 20.0).opacity(if missing { 0.4 } else { 1.0 }))
         .child(rename::name_button(s, id, name, enabled && !missing).h(48.0))

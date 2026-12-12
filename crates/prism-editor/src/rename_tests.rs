@@ -140,7 +140,7 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
         add_tool(s, &ToolId::new("builtin.vignette"));
-        s.set_selected(None);
+        s.close_the_tool();
     });
     settle(&mut rt, "render", idle);
     let tone = rec(&rt).stack()[0].id();
@@ -154,7 +154,7 @@ fn the_blank_part_of_a_stack_row_opens_the_tool() {
     assert!(blank[2] > 48.0, "the rest of the row: {blank:?}");
     tap(&mut rt, &format!("entry-open-{}", tone.number()));
     assert_eq!(renaming(&rt), None);
-    assert_eq!(rt.state.selected, Some(tone), "it opened the tool");
+    assert_eq!(rt.state.open_committed_tool(), Some(tone), "it opened the tool");
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn an_adjustment_inside_a_mask_renames_from_the_stack() {
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.tone"));
-        s.set_selected(None);
+        s.close_the_tool();
     });
     settled(&mut rt);
     let inner = rec(&rt).find_mask_stack(mask).unwrap().entries()[0].id();

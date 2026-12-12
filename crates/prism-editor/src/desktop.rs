@@ -585,7 +585,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             scopes::show_clipping(s, on, on);
         }
         Shortcut::Rename if editing => {
-            let Some(id) = s.selected.or(s.masks.open_mask()) else {
+            let Some(id) = s.open_committed_tool().or(s.masks.open_mask()) else {
                 return false;
             };
             match mask_panel::rename_at(s, id).or_else(|| stack_list::rename_at(s, id)) {
@@ -596,7 +596,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Shortcut::Panels => s.sides.toggle_all(),
         Shortcut::Panel(side) => s.sides.toggle(side),
         Shortcut::DeleteSelected if editing => {
-            let Some(id) = s.selected.filter(|_| s.session.doc.pending().is_none()) else {
+            let Some(id) = s.open_committed_tool() else {
                 return false;
             };
             remove_entry(s, id);

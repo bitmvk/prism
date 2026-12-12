@@ -279,7 +279,7 @@ fn land(s: &mut State, b: Landed) {
         Ok(baked) => baked,
         Err(e) => return fail(s, id, &req, e),
     };
-    let Some(inst) = s.session.doc.rec().and_then(|r| r.find(id)) else {
+    let Some(inst) = s.session.doc.find_committed(id) else {
         return;
     };
     let Some(eng) = s.engine.cloned() else {

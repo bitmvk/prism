@@ -71,7 +71,7 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
             inline: None,
         }
     } else {
-        let (Some(inst), Some(eng)) = (rec.find(id), s.engine.get()) else {
+        let (Some(inst), Some(eng)) = (s.session.doc.find_committed(id), s.engine.get()) else {
             return;
         };
         Rename {

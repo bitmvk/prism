@@ -20,7 +20,7 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt.state.open_committed_tool().expect("exposure selected");
     let path = param_path!("tone.exposure").clone();
     rt.update(|s, _| set_param(s, id, &path, 1.5, Progress::Completed));
     settle(&mut rt, "exposure set", idle);
@@ -265,7 +265,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.update(|s, _| {
         set_param(
             s,
@@ -345,7 +345,7 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let rotate90 = param_path!("crop.rotate90").clone();
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
@@ -387,7 +387,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     close_panel(&mut rt);
     settle(&mut rt, "cropped preview", idle);
     rt.update(|s, _| {
@@ -428,7 +428,7 @@ fn disabling_geometry_hides_its_crop_view_and_overlay() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.frame(0.0);
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
     assert!(rt.find(&format!("on-canvas-{}", id.number())).is_some());
@@ -529,7 +529,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let rect_path = param_path!("crop.rect").clone();
     let eng = rt.state.engine.cloned().unwrap();
     let frame = eng
@@ -620,7 +620,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     settle(&mut rt, "br handle drag", idle);
 
     assert!(rt.state.session.doc.pending().is_none(), "drag promoted pending geometry");
-    assert_eq!(rt.state.selected, Some(id));
+    assert_eq!(rt.state.open_committed_tool(), Some(id));
     let Some(ParamValue::Rect(r1)) = current_value(&rt.state, id, &rect_path).cloned() else {
         panic!("missing crop.rect after br drag");
     };
@@ -804,7 +804,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
     rt.update(|s, _| {
         let path = |k: &str| param_path!("crop").clone().field(k);
@@ -891,7 +891,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
     settle_checking(&mut rt, "exposure added", idle, |rt, i| {
         check_clean(rt, &format!("add_tool frame {i}"));
     });
-    let id = rt.state.selected.expect("exposure selected");
+    let id = rt.state.open_committed_tool().expect("exposure selected");
     rt.update(|s, _| {
         set_param(
             s,
@@ -957,7 +957,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     let mut rt = big_opened();
     rt.update(|s, _| {
         add_tool(s, &ToolId::new("builtin.geometry"));
-        let geom_id = s.selected.unwrap();
+        let geom_id = s.open_committed_tool().unwrap();
         set_param_value(
             s,
             geom_id,
@@ -966,7 +966,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
             Progress::Completed,
         );
         add_tool(s, &ToolId::new("builtin.tone"));
-        let exp_id = s.selected.unwrap();
+        let exp_id = s.open_committed_tool().unwrap();
         set_param(
             s,
             exp_id,
@@ -1097,7 +1097,7 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let rect_path = param_path!("crop.rect").clone();
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.8, 0.5));
     rt.update(|s, _| {
@@ -1268,7 +1268,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
-    let exp_id = rt.state.selected.expect("exposure selected");
+    let exp_id = rt.state.open_committed_tool().expect("exposure selected");
     rt.update(|s, _| {
         set_param(
             s,
@@ -1465,7 +1465,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let mut rt = big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     let rect_path = param_path!("crop.rect").clone();
     let eng = rt.state.engine.cloned().unwrap();
     let frame = eng
@@ -2082,7 +2082,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry opened", idle);
-    let gid = rt.state.selected.unwrap();
+    let gid = rt.state.open_committed_tool().unwrap();
     let crop_path = param_path!("crop.rect").clone();
     rt.update(|s, _| {
         set_param_value(
@@ -2456,7 +2456,7 @@ fn a_touch_pan_over_the_sliders_scrolls_the_panel() {
     use rune::TouchPhase;
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let exposure = param_path!("tone.exposure").clone();
     settle(&mut rt, "tone", idle);
     rt.frame(0.5);
@@ -2589,12 +2589,12 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     );
 
     rt.update(|s, _| {
-        s.selected = None;
+        s.close_the_tool();
         add_tool(s, &ToolId::new("builtin.white_balance"));
     });
     settle(&mut rt, "wb open", idle);
     zoom_in(&mut rt);
-    let wb_id = rt.state.selected.expect("wb selected");
+    let wb_id = rt.state.open_committed_tool().expect("wb selected");
     tap(&mut rt, &format!("eyedropper-{}-#pick", wb_id.number()));
     rt.frame(1.0 / 60.0);
     assert!(eyedropper::any_armed(&rt.state), "eyedropper armed");
@@ -2633,7 +2633,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
         let mut rt = opened_at(size);
         rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
         settle(&mut rt, "geometry added", idle);
-        let id = rt.state.selected.expect("geometry selected");
+        let id = rt.state.open_committed_tool().expect("geometry selected");
         rt.frame(0.0);
         settle(&mut rt, "crop view", |s| {
             idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
@@ -2733,7 +2733,7 @@ fn a_crop_tool_whose_cropping_hook_fails_leaves_the_crop_view_and_reports_the_fa
     let mut rt = opened_with((390.0, 844.0), vec![geometry]);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "the geometry panel is open");
     assert_eq!(crop_view(&rt.state), None, "the box is not drawn from the stored params at the wrong scale");
     let def = rt.state.engine.get().unwrap().registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
@@ -3681,7 +3681,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
-    let id = rt.state.selected.expect("geometry selected");
+    let id = rt.state.open_committed_tool().expect("geometry selected");
     rt.frame(0.0);
     settle(&mut rt, "crop view", |s| {
         idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))

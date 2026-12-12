@@ -913,7 +913,7 @@ fn edit_exposure(rt: &mut Rt, x: f32) {
         .session.doc
         .pending()
         .map(|p| p.id())
-        .or(rt.state.selected)
+        .or(rt.state.open_committed_tool())
         .unwrap();
     rt.update(|s, _| {
         set_param(
@@ -2508,7 +2508,7 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         let photo = rt.state.lib.editing.expect("editing");
         rt.state.settings.unapplied_guides = setting;
         tap(&mut rt, "tool-builtin.geometry");
-        let id = rt.state.session.doc.pending().map(|p| p.id()).or(rt.state.selected).unwrap();
+        let id = rt.state.session.doc.pending().map(|p| p.id()).or(rt.state.open_committed_tool()).unwrap();
         rt.update(|s, _| {
             crate::open_guided(s, id);
             crate::pending_guides::stage(
@@ -2642,7 +2642,7 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     let photo = rt.state.lib.editing.expect("editing");
     rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("builtin.grain")));
-    let at = rt.state.selected.expect("the grain tool is open");
+    let at = rt.state.open_committed_tool().expect("the grain tool is open");
     rt.update(|s, _| crate::set_param(s, at, prism_core::param_path!("amount"), 60.0, Progress::Completed));
     settle(&mut rt, "rendered", |s| s.has_preview && idle(s));
     let source = rt.state.session.doc.rec().unwrap().source().id.clone();
@@ -2820,7 +2820,7 @@ fn switching_the_crop_view_redraws_without_queueing_a_save() {
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added and saved", idle);
-    let geometry = rt.state.selected.expect("the geometry tool is open");
+    let geometry = rt.state.open_committed_tool().expect("the geometry tool is open");
     let (content, drawn) = (rt.state.session.doc.content_version(), rt.state.session.doc.drawn_version());
     let shown = crate::stage::crop_view(&rt.state);
     let other_tab = if shown.is_some() { "geometry" } else { "crop" };
@@ -2844,7 +2844,7 @@ fn an_edit_made_while_another_photo_opens_is_on_disk_once_that_photo_lands() {
     settle(&mut rt, "the first edit saved", idle);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
     let a_source = crate::library_ui::source_of(&rt.state, a).unwrap();
-    let tool = rt.state.selected.or(rt.state.session.doc.pending().map(|p| p.id())).unwrap();
+    let tool = rt.state.open_committed_tool().or(rt.state.session.doc.pending().map(|p| p.id())).unwrap();
     media.hold(&["fake:c"]);
     rt.update(|s, _| crate::library_ui::open_photo(s, c));
     settle(&mut rt, "c's open waits for its original", |_| !media.held.lock().unwrap().is_empty());

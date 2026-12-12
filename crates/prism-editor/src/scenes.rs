@@ -21,7 +21,7 @@ pub fn scene_photo(s: &mut State) {
     s.land_an_open(o);
     s.lib.screen = library_ui::Screen::Editor;
     let set = |s: &mut State, path: &ParamPath, v: ParamValue| {
-        if let Some(id) = s.selected {
+        if let Some(id) = s.open_committed_tool() {
             s.session.apply(&eng, Change::OUTSIDE_UNDO, |rec| crate::choose_in_record(&eng, rec, id, path, v)).expect("an open photo").expect("scene value");
         }
     };
@@ -51,7 +51,7 @@ pub fn scene_photo(s: &mut State) {
     }
     if let Ok(curve_pick) = std::env::var("PRISM_SNAP_CURVES") {
         add_tool(s, &ToolId::new("builtin.tone_curve"));
-        let id = s.selected.expect("tone_curve selected");
+        let id = s.open_committed_tool().expect("tone_curve selected");
         set(
             s,
             param_path!("master"),
@@ -92,7 +92,7 @@ pub fn scene_photo(s: &mut State) {
     }
     if let Ok(band_pick) = std::env::var("PRISM_SNAP_HSL") {
         add_tool(s, &ToolId::new("builtin.hsl"));
-        let id = s.selected.expect("hsl selected");
+        let id = s.open_committed_tool().expect("hsl selected");
         let idx = band_pick.parse::<usize>().unwrap_or(1);
         s.session.picks.select_band(id, "bands", idx);
         set(s, &ParamPath::parse(&format!("bands.{idx}.hue")).unwrap(), ParamValue::Float(18.0));
@@ -101,7 +101,7 @@ pub fn scene_photo(s: &mut State) {
     }
     if let Ok(mode) = std::env::var("PRISM_SNAP_GEOMETRY") {
         add_tool(s, &ToolId::new("builtin.geometry"));
-        let id = s.selected.expect("geometry selected");
+        let id = s.open_committed_tool().expect("geometry selected");
         match mode.as_str() {
             "tilt" => {
                 set(s, param_path!("geometry.constrain"), ParamValue::Bool(false));

@@ -56,8 +56,7 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
         (pending.tool() == tool).then_some(pending.id())
     });
     if own.is_some() && own == open {
-        s.clear_pending();
-        s.set_selected(None);
+        s.close_the_tool();
         return;
     }
     open_tool(s, tool);
@@ -68,9 +67,8 @@ pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
     if s.session.doc.rec().is_none() {
         return;
     }
-    s.clear_pending();
     if let Some(id) = topmost(s, tool) {
-        s.set_selected(Some(id));
+        s.open_the_committed_tool(id);
         return;
     }
     let Some(eng) = s.engine.cloned() else { return };
@@ -78,7 +76,6 @@ pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
         return;
     };
     s.open_pending(def);
-    s.set_selected(None);
 }
 
 pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
@@ -94,7 +91,10 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
         new_id = Some(inst.id());
         rec.push(place, StackEntry::Tool(inst));
     });
-    s.set_selected(new_id);
+    match new_id {
+        Some(id) => s.open_the_committed_tool(id),
+        None => s.close_the_tool(),
+    }
     s.close_the_panels_beside_the_tool();
 }
 
@@ -150,8 +150,8 @@ pub(crate) fn toggle_entry(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
-    if s.selected == Some(id) {
-        s.set_selected(None);
+    if s.open_committed_tool() == Some(id) {
+        s.close_the_tool();
     }
     if s.session.doc.pending().is_some_and(|p| p.id() == id) {
         s.clear_pending();
@@ -240,8 +240,7 @@ pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
     {
         return masks::open_layer(s, id);
     }
-    s.clear_pending();
-    s.set_selected(Some(id));
+    s.open_the_committed_tool(id);
     s.close_the_panels_beside_the_tool();
 }
 
@@ -258,7 +257,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
         return;
     };
     let tool = inst.tool().clone();
-    let was_open = s.session.doc.pending().is_none() && s.selected == Some(id);
+    let was_open = s.open_committed_tool() == Some(id);
     let nearest = tool_instances(entries, &tool)
         .into_iter()
         .filter(|(_, i)| i.id() != id)
@@ -271,7 +270,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
     if was_open {
         match nearest {
             Some(next) => {
-                s.set_selected(Some(next));
+                s.open_the_committed_tool(next);
             }
             None => {
                 open_tool(s, &tool);

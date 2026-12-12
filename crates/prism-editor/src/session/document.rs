@@ -151,10 +151,42 @@ impl PendingTool {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) enum OpenTool {
+    #[default]
+    Nothing,
+    Committed(InstanceId),
+    Pending(PendingTool),
+}
+
+impl OpenTool {
+    pub(crate) fn id(&self) -> Option<InstanceId> {
+        match self {
+            OpenTool::Nothing => None,
+            OpenTool::Committed(id) => Some(*id),
+            OpenTool::Pending(p) => Some(p.instance.id()),
+        }
+    }
+
+    pub(crate) fn committed(&self) -> Option<InstanceId> {
+        match self {
+            OpenTool::Committed(id) => Some(*id),
+            OpenTool::Nothing | OpenTool::Pending(_) => None,
+        }
+    }
+
+    fn pending(&self) -> Option<&PendingTool> {
+        match self {
+            OpenTool::Pending(p) => Some(p),
+            OpenTool::Nothing | OpenTool::Committed(_) => None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Document {
     rec: Option<Arc<EditRecord>>,
-    pending: Option<PendingTool>,
+    open: OpenTool,
     history: History,
     content: ContentVersion,
     drawn: DrawnVersionWatch,
@@ -386,7 +418,7 @@ impl Document {
         if self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {}).pending == PendingAfterChange::ItsPlaceIsGone {
             return PendingAfterChange::ItsPlaceIsGone;
         }
-        let Some(pending) = self.pending.as_mut() else {
+        let OpenTool::Pending(pending) = &mut self.open else {
             return PendingAfterChange::Kept;
         };
         if reloaded.registry().tool(pending.instance.tool()).is_none() {
@@ -398,18 +430,37 @@ impl Document {
     }
 
     fn pending_after_the_record_changed(&self) -> PendingAfterChange {
-        match (&self.pending, self.rec.as_deref()) {
+        match (self.open.pending(), self.rec.as_deref()) {
             (Some(pending), Some(rec)) if !rec.has_place(pending.place) => PendingAfterChange::ItsPlaceIsGone,
             _ => PendingAfterChange::Kept,
         }
     }
 
+    pub(crate) fn open_tool(&self) -> &OpenTool {
+        &self.open
+    }
+
+    pub(crate) fn find_committed(&self, id: InstanceId) -> Option<&Instance> {
+        self.rec()?.find(id)
+    }
+
+    pub(crate) fn open_the_committed(&mut self, id: InstanceId) {
+        assert!(self.open.pending().is_none(), "a pending tool is dropped through Session::drop_pending before another tool opens");
+        self.open = OpenTool::Committed(id);
+    }
+
+    pub(crate) fn close_the_committed(&mut self) {
+        if self.open.committed().is_some() {
+            self.open = OpenTool::Nothing;
+        }
+    }
+
     pub(crate) fn pending(&self) -> Option<&Instance> {
-        self.pending.as_ref().map(PendingTool::instance)
+        self.open.pending().map(PendingTool::instance)
     }
 
     pub(crate) fn pending_place(&self, id: InstanceId) -> Option<Place> {
-        self.pending.as_ref().filter(|p| p.instance.id() == id).map(PendingTool::place)
+        self.open.pending().filter(|p| p.instance.id() == id).map(PendingTool::place)
     }
 
     pub(crate) fn is_pending(&self, id: InstanceId) -> bool {
@@ -419,13 +470,24 @@ impl Document {
     pub(crate) fn mint_pending(&mut self, def: &prism_core::tool::ToolDef, place: Place) -> Option<&Instance> {
         let instance = Arc::make_mut(self.rec.as_mut()?).instance(def);
         self.with_pending = OnceCell::new();
-        self.pending = Some(PendingTool { instance, place });
+        self.open = OpenTool::Pending(PendingTool { instance, place });
         self.pending()
     }
 
     pub(in crate::session) fn drop_pending(&mut self) -> Option<Instance> {
+        let pending = self.take_pending()?;
         self.with_pending = OnceCell::new();
-        self.pending.take().map(|p| p.instance)
+        Some(pending.instance)
+    }
+
+    fn take_pending(&mut self) -> Option<PendingTool> {
+        match std::mem::take(&mut self.open) {
+            OpenTool::Pending(pending) => Some(pending),
+            other => {
+                self.open = other;
+                None
+            }
+        }
     }
 
     pub(crate) fn commit_pending<T>(
@@ -434,16 +496,20 @@ impl Document {
         change: Change,
         set: impl FnOnce(&mut Instance) -> Result<(), T>,
     ) -> Option<Result<(), T>> {
-        let mut pending = self.pending.take()?;
+        let mut pending = self.take_pending()?;
         if let Err(refused) = set(&mut pending.instance) {
-            self.pending = Some(pending);
+            self.open = OpenTool::Pending(pending);
             return Some(Err(refused));
         }
         let PendingTool { instance, place } = pending;
+        let id = instance.id();
         let Applied { out, pending } = self.apply(eng, change, |rec| {
             assert!(rec.push(place, StackEntry::Tool(instance)), "a pending tool's place is in the record")
         });
         assert_eq!(pending, PendingAfterChange::Kept, "a committed pending tool leaves no pending tool behind");
+        if out.is_some() {
+            self.open = OpenTool::Committed(id);
+        }
         out.map(Ok)
     }
 
@@ -457,7 +523,7 @@ impl Document {
 
     fn snapshot_with_pending_ref(&self, registry: &Registry) -> Option<&Arc<EditRecord>> {
         let rec = self.rec.as_ref()?;
-        let Some(PendingTool { instance, place }) = &self.pending else {
+        let Some(PendingTool { instance, place }) = self.open.pending() else {
             return Some(rec);
         };
         Some(self.with_pending.get_or_init(|| {

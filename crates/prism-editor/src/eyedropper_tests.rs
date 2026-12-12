@@ -57,12 +57,12 @@ fn expose(rt: &mut Rt, ev: f32) {
     rt.update(|s, _| {
         let eng = s.engine.cloned().unwrap();
         crate::add_tool(s, &ToolId::new("builtin.tone"));
-        let id = s.selected.unwrap();
+        let id = s.open_committed_tool().unwrap();
         s.apply(Change::COMPLETED, |rec| {
             let path = param_path!("tone.exposure").clone();
             crate::choose_in_record(&eng, rec, id, &path, ParamValue::Float(ev)).unwrap();
         });
-        s.set_selected(None);
+        s.close_the_tool();
     });
     settled(rt);
 }
@@ -163,7 +163,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     settled(&mut rt);
     assert_eq!((rt.state.zoom().zoom, rt.state.zoom().pan), (zoom, pan));
     assert_eq!(
-        rt.state.selected,
+        rt.state.open_committed_tool(),
         Some(id),
         "the pick committed the pending instance"
     );
@@ -577,11 +577,11 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         write_param(s, id, &path, Progress::Completed, |v| {
             *v = ParamValue::Float(4000.0)
         });
-        s.set_selected(None);
+        s.close_the_tool();
     });
     rotate_photo(&mut rt);
     rt.update(|s, _| {
-        s.set_selected(Some(id));
+        s.open_the_committed_tool(id);
         let aspect = s.preview_aspect();
         { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, StagePt::new(150.0, 150.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
@@ -622,7 +622,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     assert!(spread(out) < spread(input), "{out:?} {input:?}");
     rt.update(|s, _| {
         { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
-        s.set_selected(None);
+        s.close_the_tool();
     });
     settled(&mut rt);
 

@@ -99,7 +99,7 @@ pub fn record(s: &State) -> Option<&EditRecord> {
 }
 
 pub fn open_instance(s: &State) -> Option<InstanceId> {
-    s.session.doc.pending().map(|p| p.id()).or(s.selected)
+    s.open_tool_id()
 }
 
 pub fn instance(s: &State, id: InstanceId) -> Option<&Instance> {

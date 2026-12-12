@@ -65,7 +65,6 @@ pub struct State {
     pub(crate) tile_worker: tiles::TileWorker,
     pub(crate) rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     pub(crate) toasts: chrome::Toasts,
-    pub(crate) selected: Option<InstanceId>,
     panel: EditorPanel,
     pub(crate) masks: masks::Masks,
     pub(crate) app_data: app_data::AppData,
@@ -214,7 +213,6 @@ impl State {
             tile_worker: tiles::TileWorker::new(&wake),
             rows_cache: Cell::new(None),
             toasts: chrome::Toasts::default(),
-            selected: None,
             panel: EditorPanel::Closed,
             masks: masks::Masks::new(&wake),
             app_data,
@@ -277,18 +275,37 @@ impl State {
         crate::history::gesture_settled(self);
     }
 
-    pub(crate) fn set_selected(&mut self, id: Option<InstanceId>) {
-        if self.selected != id {
+    pub(crate) fn open_tool_id(&self) -> Option<InstanceId> {
+        self.session.doc.open_tool().id()
+    }
+
+    pub(crate) fn open_committed_tool(&self) -> Option<InstanceId> {
+        self.session.doc.open_tool().committed()
+    }
+
+    pub(crate) fn open_the_committed_tool(&mut self, id: InstanceId) {
+        self.clear_pending();
+        if self.open_committed_tool() != Some(id) {
             self.end_drags();
             self.end_original_hold();
         }
-        self.selected = id;
-        if let Some(inst) = id.and_then(|id| self.find_instance(id)) {
+        self.session.doc.open_the_committed(id);
+        if let Some(inst) = self.find_instance(id) {
             self.last_tool = Some(inst.tool().clone());
         }
     }
 
+    pub(crate) fn close_the_tool(&mut self) {
+        self.clear_pending();
+        if self.open_committed_tool().is_some() {
+            self.end_drags();
+            self.end_original_hold();
+        }
+        self.session.doc.close_the_committed();
+    }
+
     pub(crate) fn open_pending(&mut self, def: &ToolDef) {
+        self.close_the_tool();
         let place = place(self);
         let Some(inst) = self.session.doc.mint_pending(def, place) else {
             return;
@@ -297,8 +314,10 @@ impl State {
         self.end_drags();
     }
 
-    pub(crate) fn promote_pending(&mut self, id: InstanceId) {
-        self.selected = Some(id);
+    pub(crate) fn open_the_tool_a_stand_in_stood_for(&mut self, id: InstanceId) {
+        let stand_in = self.session.drop_pending().map(|i| i.id());
+        assert!(stand_in.is_some(), "a stand-in is pending when the tool it stood for comes back");
+        self.session.doc.open_the_committed(id);
         self.session.jobs.curve_histograms.promote_pending(id);
     }
 
@@ -318,8 +337,7 @@ impl State {
     }
 
     pub(crate) fn close_panels(&mut self) {
-        self.set_selected(None);
-        self.clear_pending();
+        self.close_the_tool();
         self.close_the_panels_beside_the_tool();
         self.instance_menu = false;
         self.session.drags.stack = None;
@@ -367,8 +385,7 @@ impl State {
         eyedropper::disarm(self);
         eyedropper::drop_answers(self);
         self.instance_menu = false;
-        self.set_selected(None);
-        self.clear_pending();
+        self.close_the_tool();
         self.close_the_panels_beside_the_tool();
         self.end_drags();
     }
@@ -379,7 +396,7 @@ impl State {
         {
             return Some(p);
         }
-        self.session.doc.rec()?.find(id)
+        self.session.doc.find_committed(id)
     }
 
     pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
@@ -414,7 +431,7 @@ impl State {
         self.matrix_taps.forget();
         let out = self.session.doc.commit_pending(&eng, change, set)?;
         if out.is_ok() {
-            self.promote_pending(id);
+            self.session.jobs.curve_histograms.promote_pending(id);
             self.after_document_change();
         }
         Some(out)

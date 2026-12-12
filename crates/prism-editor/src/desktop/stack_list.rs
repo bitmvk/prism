@@ -90,7 +90,7 @@ fn entry_row(
         StackEntry::Masked(m) => ("ui:mask", m.enabled),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
-    let selected = s.session.doc.pending().is_none() && s.selected == Some(id) || s.masks.open_mask() == Some(id);
+    let selected = s.open_committed_tool() == Some(id) || s.masks.open_mask() == Some(id);
     let open = move |s: &mut State| open_entry(s, id, place, is_mask, missing);
     let toggle = row()
         .key(format!("desk-entry-toggle-{}", id.number()))
@@ -204,7 +204,7 @@ fn open_entry(s: &mut State, id: InstanceId, place: Place, is_mask: bool, missin
         && s.masks.open_mask() != Some(mask)
     {
         masks::enter(s, Some(mask));
-        s.set_selected(Some(id));
+        s.open_the_committed_tool(id);
     } else {
         switch_instance(s, id);
     }

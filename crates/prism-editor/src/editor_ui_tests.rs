@@ -672,7 +672,7 @@ fn a_swipe_up_on_a_channel_mixer_cell_scrolls_the_panel_and_leaves_the_value() {
     let mut rt = crate::app_tests::opened_at((390.0, 560.0));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(&mut rt, "mixer", idle);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     let path = param_path!("matrix").clone();
     let cell = |rt: &Rt, i: usize| match current_value(&rt.state, id, &path) {
         Some(ParamValue::Matrix3(m)) => m.0[i / 3][i % 3],
@@ -732,7 +732,7 @@ fn mixer(rt: &mut Rt) -> impl Fn(&Rt, usize) -> f64 + use<> {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.channel_mixer")));
     settle(rt, "mixer", idle);
     rt.frame(1.0);
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     move |rt: &Rt, i: usize| match current_value(&rt.state, id, param_path!("matrix")) {
         Some(ParamValue::Matrix3(m)) => m.0[i / 3][i % 3],
         v => panic!("{v:?}"),
@@ -740,7 +740,7 @@ fn mixer(rt: &mut Rt) -> impl Fn(&Rt, usize) -> f64 + use<> {
 }
 
 fn mixer_cell(rt: &Rt, i: usize) -> String {
-    let id = rt.state.selected.unwrap();
+    let id = rt.state.open_committed_tool().unwrap();
     format!("{}-{i}", param_key(id, param_path!("matrix")))
 }
 
@@ -1710,7 +1710,7 @@ fn escape_closes_the_tool_menu_the_value_and_rename_dialogs_and_the_missing_tool
     let mut rt = opened();
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
     settled(&mut rt);
-    let id = rt.state.selected.expect("tone selected");
+    let id = rt.state.open_committed_tool().expect("tone selected");
     let escape = |rt: &mut Rt| {
         rt.key(rune::KeyEvent::from(rune::Key::Escape));
         rt.frame(1.0 / 60.0);
@@ -1778,6 +1778,24 @@ fn a_toast_waits_its_turn_so_an_error_is_not_replaced_by_the_toast_after_it() {
     assert_eq!(shown_toast(&rt), "Exporting…", "its turn comes when the error has had its time");
     frames_for(&mut rt, crate::TOAST_DURATION_SECS + 0.5);
     assert_eq!(shown_toast(&rt), "");
+}
+
+#[test]
+fn the_open_tool_is_one_value_nothing_a_committed_instance_or_the_pending_one() {
+    use crate::document::OpenTool;
+    let mut rt = opened();
+    assert!(matches!(rt.state.session.doc.open_tool(), OpenTool::Nothing));
+    tap(&mut rt, "tool-builtin.tone");
+    let pending = rt.state.session.doc.pending().map(|p| p.id()).expect("a tool not in the stack opens pending");
+    assert_eq!(rt.state.open_tool_id(), Some(pending));
+    assert_eq!(rt.state.open_committed_tool(), None, "the pending tool is not a committed one");
+    rt.update(|s, _| {
+        s.commit_pending(Change::COMPLETED, |_| Ok::<(), ()>(()));
+    });
+    assert_eq!(rt.state.open_committed_tool(), Some(pending), "committing it opens it as committed");
+    assert!(rt.state.session.doc.pending().is_none());
+    tap(&mut rt, "tool-builtin.tone");
+    assert!(matches!(rt.state.session.doc.open_tool(), OpenTool::Nothing), "the tool's cell closes it");
 }
 
 #[test]

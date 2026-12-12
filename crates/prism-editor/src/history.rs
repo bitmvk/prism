@@ -241,10 +241,10 @@ fn take_steps(s: &mut State, dir: Dir, steps: usize) {
 }
 
 fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Engine) -> bool) {
-    let open = s.session.doc.pending().map(|p| p.id()).or(s.selected);
+    let open = s.open_tool_id();
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool().clone()));
     let pending = s.session.doc.pending().map(|p| p.id());
-    let selected = s.selected;
+    let selected = s.open_committed_tool();
     let guided = (s.session.guides.open_instance(), s.session.guides.selected());
     let Some(eng) = s.engine.cloned() else { return };
     if !change(&mut s.session, &eng) {
@@ -258,8 +258,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Eng
     eyedropper::drop_answers(s);
     masks::restored(s);
     if let Some(id) = take_the_tool_a_stand_in_was_standing_for(s, pending) {
-        s.session.drop_pending();
-        s.promote_pending(id);
+        s.open_the_tool_a_stand_in_stood_for(id);
     } else if s.session.doc.pending().is_none()
         && let Some(tool) = tool
         && selected.is_some_and(|id| s.find_instance(id).is_none())
@@ -271,7 +270,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Eng
         }
     }
     if let (Some(id), selected) = guided
-        && s.session.doc.pending().map(|p| p.id()).or(s.selected) == Some(id)
+        && s.open_tool_id() == Some(id)
         && s.find_instance(id).is_some()
     {
         s.session.guides.reopen(id, selected);
