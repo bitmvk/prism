@@ -3,23 +3,55 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use prism_core::edit::{EditRecord, Instance, InstanceId, Node, RecordEdit, Role, StackEntry, walk_entries};
-use prism_core::tool::{Caller, Ctx, Hook, HookFailure, HookOutcome, ToolId};
+use prism_core::error::{EngineError, ToolFailure};
+use prism_core::tool::{Caller, Ctx, Hook, HookFailure, HookFault, HookOutcome, ToolId};
 use prism_core::{Engine, Params};
 
+#[derive(Clone, Debug, PartialEq)]
+enum ContextWas {
+    Known(Ctx),
+    Unknown,
+}
+
+impl ContextWas {
+    fn known(self) -> Option<Ctx> {
+        match self {
+            Self::Known(ctx) => Some(ctx),
+            Self::Unknown => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ContextsAt(HashMap<InstanceId, (Params, Ctx)>);
+pub(crate) struct ContextsAt(HashMap<InstanceId, (Params, ContextWas)>);
 
 impl ContextsAt {
     pub(crate) fn computed_now(eng: &Engine, caller: Caller, rec: &EditRecord) -> Self {
         let at = following_tools(eng, rec)
             .into_iter()
             .filter_map(|id| {
-                let ctx = eng.tool_ctx(caller, rec, id).ok()?;
+                let ctx = match eng.tool_ctx(caller, rec, id) {
+                    Ok(ctx) => ContextWas::Known(ctx),
+                    Err(_) => ContextWas::Unknown,
+                };
                 Some((id, (rec.find(id)?.params.clone(), ctx)))
             })
             .collect();
         Self(at)
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_unknown_for(&self, id: InstanceId) -> bool {
+        matches!(self.0.get(&id), Some((_, ContextWas::Unknown)))
+    }
+}
+
+fn context_not_worked_out(error: EngineError) -> HookFailure {
+    let fault = match &error {
+        EngineError::Tool { failure: ToolFailure::Hook(failure), .. } | EngineError::InstanceFailed { failure: ToolFailure::Hook(failure), .. } => failure.fault,
+        _ => HookFault::Errored,
+    };
+    HookFailure { hook: Hook::OnCtxChange, reason: format!("its context could not be worked out: {error}"), fault }
 }
 
 pub(crate) struct ParamsOfFollowingTools(HashMap<InstanceId, Params>);
@@ -105,14 +137,14 @@ impl ContextsSeen {
                 if was_params != params {
                     return None;
                 }
-                from(params, Some(was_ctx.clone()))
+                from(params, was_ctx.clone().known())
             }
             Self::BeforeTheRecordChanged(before) => {
                 let was = before.find(id)?;
                 if was.params != *params || !context_inputs_may_differ(eng, before, now, id) {
                     return None;
                 }
-                from(params, Some(eng.tool_ctx(caller, before, id).ok()?))
+                from(params, eng.tool_ctx(caller, before, id).ok())
             }
             Self::DuringAGesture { start, this_step, following } => {
                 let (at_start, ctx_at_start) = start.contexts.0.get(&id)?;
@@ -123,7 +155,7 @@ impl ContextsSeen {
                 if at_start == params && !context_inputs_may_differ(eng, &start.record, now, id) {
                     return None;
                 }
-                from(at_start, Some(ctx_at_start.clone()))
+                from(at_start, ctx_at_start.clone().known())
             }
         }
     }
@@ -202,8 +234,14 @@ pub(crate) fn follow_and_say_what_was_written(
         let Some(FollowFrom { params, ctx_before }) = seen.follow_from(eng, caller, rec, id) else {
             continue;
         };
-        let Ok(ctx) = eng.tool_ctx(caller, rec, id) else {
-            continue;
+        let ctx = match eng.tool_ctx(caller, rec, id) {
+            Ok(ctx) => ctx,
+            Err(error) => {
+                if let Some(i) = rec.find(id) {
+                    out.not_followed.push(ContextNotFollowed { tool: i.tool.clone(), failure: context_not_worked_out(error) });
+                }
+                continue;
+            }
         };
         let Some(i) = rec.find_mut(id) else {
             continue;

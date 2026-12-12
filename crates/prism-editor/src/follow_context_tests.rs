@@ -162,3 +162,51 @@ fn a_tool_the_user_edits_during_a_drag_upstream_is_not_followed_for_the_rest_of_
     crop(&mut rt, 1.0);
     assert_eq!(constrain(&rt), Some(0.5), "and for the rest of the gesture");
 }
+
+#[test]
+fn a_following_tool_whose_context_cannot_be_worked_out_is_reported_as_not_followed() {
+    let eng = crate::app_tests::engine_with(Vec::new());
+    let (mut rec, _) = record_with(&eng, &["builtin.geometry"]);
+    let not_followed = rec.edit(eng.registry(), |rec| follow_a_changed_context(&eng, Caller::Gesture, rec, &ContextsSeen::Unknown));
+    assert_eq!(not_followed.len(), 1, "a source the engine never opened has no context");
+    assert_eq!(not_followed[0].tool, ToolId::new("builtin.geometry"));
+    assert_eq!(not_followed[0].failure.hook, Hook::OnCtxChange);
+}
+
+#[test]
+fn a_context_unknown_when_seen_is_followed_once_it_is_known() {
+    use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle};
+    use prism_core::geom::{Pt, Rect};
+    let mut rt = opened();
+    rt.state.engine = Some(engine_with(vec![follower_that_gives_up_on_a_small_frame()]));
+    let was = rt.state.session.id();
+    open_via(&mut rt, "second.png", photo_png2());
+    settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
+    let eng = rt.state.engine.clone().unwrap();
+    let geometry_def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let follower_def = eng.registry().tool(&ToolId::new("t.follows")).unwrap().clone();
+    let mut small = rt.state.session.doc.rec().unwrap().clone();
+    let mut follower = None;
+    small.edit(eng.registry(), |rec| {
+        let (mut g, f) = (rec.instance(&geometry_def), rec.instance(&follower_def));
+        let rect = prism_core::params::ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(0.3, 0.3)));
+        geometry_def.params.write_computed_value(&mut g.params, prism_core::param_path!("crop.rect"), rect).unwrap();
+        follower = Some(f.id());
+        rec.push(Place::Stack, StackEntry::Tool(g));
+        rec.push(Place::Stack, StackEntry::Tool(f));
+    });
+    let follower = follower.unwrap();
+    let mut unopened = small.clone();
+    unopened.edit(eng.registry(), |rec| rec.set_source(SourceRef { id: SourceId("never opened".into()), content_hash: 0 }));
+    let unknown = ContextsAt::computed_now(&eng, Caller::Gesture, &unopened);
+    assert!(unknown.is_unknown_for(follower), "a context that could not be worked out is recorded as unknown, not dropped");
+    let known = ContextsAt::computed_now(&eng, Caller::Gesture, &small);
+    let constrain_after = |seen: ContextsAt| {
+        let mut rec = small.clone();
+        let not_followed = rec.edit(eng.registry(), |rec| follow_a_changed_context(&eng, Caller::Gesture, rec, &ContextsSeen::Computed(seen)));
+        assert!(not_followed.is_empty());
+        rec.find(follower).unwrap().params.at_as::<f32>(prism_core::param_path!("constrain"))
+    };
+    assert_eq!(constrain_after(known), Some(1.0), "a context seen as it is now is not followed again");
+    assert_eq!(constrain_after(unknown), Some(0.0), "a context that was unknown is followed into the known one");
+}

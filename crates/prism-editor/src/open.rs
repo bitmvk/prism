@@ -364,7 +364,7 @@ pub(crate) fn open_photo_with(
         waker,
     );
     bail_if_superseded(life)?;
-    let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform, Caller::Gesture)
+    let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform, Caller::Plan)
         .map_err(|e| OpenErr::after_previous_released(e, session_id))?;
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
