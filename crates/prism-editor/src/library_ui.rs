@@ -1337,9 +1337,7 @@ pub(crate) fn show_library(s: &mut State) {
 
 fn leave_editor(s: &mut State) {
     save_now(s);
-    if let (Some(id), Some(rec), Some(key), false) =
-        (s.lib.editing, s.session.doc.rec(), &s.session.photo.key, s.open_in_flight())
-    {
+    if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
         if s.has_preview

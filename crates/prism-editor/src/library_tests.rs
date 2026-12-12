@@ -537,6 +537,27 @@ fn opening_the_photo_that_is_open_or_opening_starts_no_open() {
 }
 
 #[test]
+fn leaving_the_editor_while_another_photo_opens_still_notes_the_one_left() {
+    let dir = temp_dir("left-while-opening");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:b"]);
+    open_from_library(&mut rt, "fake:a");
+    let left = photo_id(&rt.state, "fake:a");
+    edit_exposure(&mut rt, 1.0);
+    settle(&mut rt, "edited", quiet);
+    let other = photo_id(&rt.state, "fake:b");
+    rt.update(|s, _| {
+        crate::library_ui::open_photo(s, other);
+        assert!(s.open_in_flight());
+        crate::library_ui::show_library(s);
+    });
+    settle(&mut rt, "thumbnail saved", quiet);
+    assert!(rt.state.lib.library.get(left).unwrap().edited, "the photo left is noted as edited");
+    assert!(rt.state.lib.library.has_thumb(left), "its tile shows the edit");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_missing_original_is_shown_and_never_opened() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);
