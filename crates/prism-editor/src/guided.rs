@@ -106,7 +106,7 @@ pub(crate) struct GuideDrag {
 pub(crate) fn open_guided(s: &mut State, id: InstanceId) {
     s.session.guides.open(id);
     s.instance_menu = false;
-    s.clear_photo_tap();
+    s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
 }
 
 pub(crate) fn leave_guided(s: &mut State) -> bool {
@@ -306,7 +306,7 @@ pub(crate) fn add_guide(s: &mut State, id: InstanceId) {
         .find_instance(id)
         .is_some_and(|i| pending_guides::shown(s, i).len() < guides_at_most(s, i));
     s.session.guides.armed = !s.session.guides.armed && room;
-    s.clear_photo_tap();
+    s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
 }
 
 fn label_at(def: &ToolDef, path: &ParamPath) -> Option<String> {
@@ -675,7 +675,7 @@ pub(crate) fn guide_canvas(
                     if d.clicks >= 2
                         && let Some(i) = nearest_guide(&segments, d.x, d.y)
                     {
-                        s.clear_photo_tap();
+                        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
                         s.cancel_original_speculation();
                         if i < committed.len() {
                             let mut guides = committed;
@@ -687,7 +687,7 @@ pub(crate) fn guide_canvas(
                     }
                     if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, [d.w, d.h], d.x, d.y)
                     {
-                        s.clear_photo_tap();
+                        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
                         s.cancel_original_speculation();
                         select_guide(s, id, Some(index));
                         s.session.guides.drag = Some(GuideDrag {
@@ -711,7 +711,7 @@ pub(crate) fn guide_canvas(
                         return;
                     };
                     if s.session.guides.open == Some(id) && s.session.guides.armed && committed.len() < at_most {
-                        s.clear_photo_tap();
+                        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
                         s.cancel_original_speculation();
                         s.session.guides.drag = Some(GuideDrag {
                             instance: id,

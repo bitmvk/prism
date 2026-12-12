@@ -5,12 +5,19 @@ use crate::stage::RUNE_TOUCH_SLOP_PT;
 pub(crate) enum PhotoGesture {
     Tap { pans_from: Option<[f32; 2]> },
     DoubleTapZoom(DoubleTapDrag),
-    HoldOriginal,
     Adjust(AdjustDrag),
     Pan { from: [f32; 2] },
     CropPinch,
     Pinch,
     Wheel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PhotoGestureEnd {
+    ItsDoubleTap,
+    ItsDoubleTapAndTheViewsAnimation,
+    ItsPanAndDoubleTap,
+    AllOfIt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,7 +49,7 @@ impl PhotoGesture {
     pub(crate) fn edits_the_photo(&self) -> bool {
         match self {
             Self::Adjust(_) => true,
-            Self::Tap { .. } | Self::DoubleTapZoom(_) | Self::HoldOriginal | Self::Pan { .. } | Self::CropPinch | Self::Pinch | Self::Wheel => false,
+            Self::Tap { .. } | Self::DoubleTapZoom(_) | Self::Pan { .. } | Self::CropPinch | Self::Pinch | Self::Wheel => false,
         }
     }
 
@@ -66,11 +73,8 @@ impl PhotoGesture {
         }
     }
 
-    pub(crate) fn becomes_once_held_still(&self, offset: [f32; 2], the_hold_is_armed: bool) -> Option<Self> {
-        match self {
-            Self::Tap { .. } if the_hold_is_armed && !left_the_slop(offset) => Some(Self::HoldOriginal),
-            _ => None,
-        }
+    pub(crate) fn becomes_a_hold_once_held_still(&self, offset: [f32; 2], the_hold_is_armed: bool) -> bool {
+        matches!(self, Self::Tap { .. }) && the_hold_is_armed && !left_the_slop(offset)
     }
 
     pub(crate) fn may_start_an_adjust(&self, offset: [f32; 2]) -> bool {
@@ -81,7 +85,7 @@ impl PhotoGesture {
         match *self {
             Self::Tap { pans_from } => pans_from,
             Self::Pan { from } => Some(from),
-            Self::DoubleTapZoom(_) | Self::HoldOriginal | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel => None,
+            Self::DoubleTapZoom(_) | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel => None,
         }
     }
 
@@ -89,24 +93,18 @@ impl PhotoGesture {
         matches!(self, Self::DoubleTapZoom(DoubleTapDrag { zooms: true, .. }))
     }
 
-    pub(crate) fn without_its_hold(self) -> Self {
-        match self {
-            Self::HoldOriginal => Self::Tap { pans_from: None },
-            other => other,
-        }
-    }
-
-    pub(crate) fn without_its_double_tap(self) -> Self {
-        match self {
-            Self::DoubleTapZoom(_) => Self::Tap { pans_from: None },
-            other => other,
-        }
-    }
-
-    pub(crate) fn without_its_pan(self) -> Self {
-        match self {
-            Self::Tap { .. } | Self::Pan { .. } | Self::DoubleTapZoom(_) => Self::Tap { pans_from: None },
-            other @ (Self::HoldOriginal | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel) => other,
+    pub(crate) fn after(self, end: PhotoGestureEnd) -> Option<Self> {
+        let a_press_that_pans_from_nowhere = Some(Self::Tap { pans_from: None });
+        match end {
+            PhotoGestureEnd::AllOfIt => None,
+            PhotoGestureEnd::ItsDoubleTap | PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation => match self {
+                Self::DoubleTapZoom(_) => a_press_that_pans_from_nowhere,
+                left @ (Self::Tap { .. } | Self::Pan { .. } | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel) => Some(left),
+            },
+            PhotoGestureEnd::ItsPanAndDoubleTap => match self {
+                Self::Tap { .. } | Self::Pan { .. } | Self::DoubleTapZoom(_) => a_press_that_pans_from_nowhere,
+                left @ (Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel) => Some(left),
+            },
         }
     }
 }

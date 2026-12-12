@@ -3,7 +3,7 @@ use prism_core::tool::Caller;
 use super::*;
 use crate::frame_metrics::{FrameMetrics, Measured, Part};
 use crate::needs::Needs;
-use crate::photo_gesture::{DoubleTapDrag, PhotoGesture, left_the_slop};
+use crate::photo_gesture::{DoubleTapDrag, PhotoGesture, PhotoGestureEnd, left_the_slop};
 use crate::session::view::{How, ViewTransform};
 
 pub(crate) const HOLD_ORIGINAL_MS: u64 = 300;
@@ -477,14 +477,21 @@ pub(crate) struct CanvasDrag {
 }
 
 impl State {
-    pub(crate) fn clear_photo_tap(&mut self) {
-        self.forget_the_photo_tap();
-        self.end_view_animation();
+    pub(crate) fn stop_showing_the_preview(&mut self) {
+        self.has_preview = false;
+        self.end_photo_gesture(PhotoGestureEnd::AllOfIt);
     }
 
-    fn forget_the_photo_tap(&mut self) {
+    pub(crate) fn end_photo_gesture(&mut self, end: PhotoGestureEnd) {
         self.session.taps.forget();
-        self.session.drags.photo = self.session.drags.photo.take().map(PhotoGesture::without_its_double_tap);
+        if end == PhotoGestureEnd::AllOfIt {
+            photo_adjust::end(self);
+            self.end_view_gesture();
+        }
+        self.session.drags.photo = self.session.drags.photo.take().and_then(|gesture| gesture.after(end));
+        if end == PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation {
+            self.end_view_animation();
+        }
     }
 
     pub(crate) fn zoom(&self) -> ZoomView {
@@ -760,7 +767,7 @@ impl State {
 
     #[cfg(test)]
     pub(crate) fn reset_zoom(&mut self) {
-        self.clear_photo_tap();
+        self.end_photo_gesture(PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
         self.end_original_hold();
         self.tile_worker.cancel();
         self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
@@ -772,10 +779,10 @@ impl State {
     }
 
     pub(crate) fn animate_reset_zoom(&mut self, tx: &mut Tx) {
-        self.clear_photo_tap();
+        self.end_photo_gesture(PhotoGestureEnd::ItsPanAndDoubleTap);
+        self.end_view_animation();
         self.end_original_hold();
         self.end_view_gesture();
-        self.session.drags.photo = self.session.drags.photo.take().map(PhotoGesture::without_its_pan);
         if !self.zoom().is_zoomed() {
             self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             return;
@@ -801,10 +808,9 @@ impl State {
     }
 
     pub(crate) fn start_double_tap_zoom(&mut self, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
-        self.session.taps.forget();
+        self.end_photo_gesture(PhotoGestureEnd::ItsPanAndDoubleTap);
         self.end_view_gesture();
         self.end_original_hold();
-        self.session.drags.photo = self.session.drags.photo.take().map(PhotoGesture::without_its_pan);
         if self.zoom().double_tap_returns_to_fit() {
             self.animate_reset_zoom(tx);
             return;
@@ -922,6 +928,9 @@ impl CropView {
 
 pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     if !s.has_preview {
+        if d.phase == Phase::Up {
+            s.end_photo_gesture(PhotoGestureEnd::AllOfIt);
+        }
         return;
     }
     let now = tx.clock().max(s.clock);
@@ -1074,16 +1083,11 @@ fn photo_drag_moved(s: &mut State, d: &Drag, aspect: f32, tx: &mut Tx) -> Needs 
     }
     if tx.drag_repeat() {
         let the_hold_is_armed = s.session.original.armed() && !s.session.original.holding();
-        if let Some(pressed @ PhotoGesture::Tap { .. }) = &s.session.drags.photo
-            && pressed.becomes_once_held_still([d.dx, d.dy], the_hold_is_armed) == Some(PhotoGesture::HoldOriginal)
-        {
+        if s.session.drags.photo.as_ref().is_some_and(|pressed| pressed.becomes_a_hold_once_held_still([d.dx, d.dy], the_hold_is_armed)) {
             s.session.original.disarm();
             s.session.taps.forget_the_last_tap();
             s.session.drags.photo = Some(PhotoGesture::Tap { pans_from: None });
             s.start_original_hold();
-            if s.session.original.holding() {
-                s.session.drags.photo = Some(PhotoGesture::HoldOriginal);
-            }
             return Needs::REBUILD;
         }
         return Needs::NOTHING;
@@ -1189,7 +1193,7 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
 
 fn pinch_the_photo(s: &mut State, e: MagnifyEvent, aspect: f32) -> Needs {
     photo_adjust::end(s);
-    s.clear_photo_tap();
+    s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
     s.end_original_hold();
     let factor = (1.0 + e.delta).clamp(0.1, 10.0);
     let how = match (e.wheel, e.phase) {
@@ -1245,7 +1249,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
 fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: f32) -> Needs {
     let was_active = s.session.view.gesture_running();
     photo_adjust::end(s);
-    s.forget_the_photo_tap();
+    s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTap);
     s.end_original_hold();
     let moved = e.dx != 0.0 || e.dy != 0.0;
     match e.phase {
@@ -1276,7 +1280,7 @@ fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: f32) -> 
 }
 
 fn scroll_the_zoomed_photo(s: &mut State, e: WheelEvent, aspect: f32) -> Needs {
-    s.forget_the_photo_tap();
+    s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTap);
     s.end_original_hold();
     let unphased =
         e.notch || !e.precise || (e.phase == GesturePhase::Moved && !s.session.view.gesture_running());

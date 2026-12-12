@@ -1682,7 +1682,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     s.masks.cursor.set([at[0] - radius, at[1] - radius]);
     match d.phase {
         Phase::Down => {
-            s.clear_photo_tap();
+            s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
             begin_stroke(s, at, stage, aspect, tx.clock().max(s.clock));
         }
         Phase::Move => {
@@ -1928,7 +1928,7 @@ fn drag_handles(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
                 return;
             }
             d.data = 1.0;
-            s.clear_photo_tap();
+            s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
             s.cancel_original_speculation();
         }
         _ if d.data < 0.0 => crate::handle_photo_drag(s, d, aspect, tx),

@@ -3972,3 +3972,64 @@ fn a_geometry_whose_context_hook_fails_keeps_its_params_and_the_failure_is_repor
     let reason = rt.state.hook_failures.borrow().latest_reason(&ToolId::new("builtin.geometry"), prism_core::tool::Hook::OnCtxChange, prism_core::tool::HookFault::Errored).map(str::to_string);
     assert!(reason.is_some_and(|r| r.contains("cannot follow this frame")), "the failure is reported");
 }
+
+#[test]
+fn every_route_that_ends_a_hold_leaves_no_hold_anywhere() {
+    use crate::photo_gesture::PhotoGesture;
+    type Route = fn(&mut Runtime<State>, (f32, f32));
+    let routes: [(&str, Route); 8] = [
+        ("release", |rt, (x, y)| rt.pointer_up(x, y)),
+        ("pointer cancel", |rt, _| rt.cancel_pointer()),
+        ("second finger", |rt, (x, y)| rt.magnify_event(MagnifyEvent::new(0.5).at(x, y).wheel(true))),
+        ("two-finger wheel", |rt, (x, y)| {
+            let mut pan = WheelEvent::new(0.0, 40.0).at(x, y).phase(GesturePhase::Moved);
+            pan.touch = true;
+            pan.precise = true;
+            rt.wheel_event(pan);
+        }),
+        ("tool opened", |rt, _| rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")))),
+        ("undo", |rt, _| rt.update(|s, tx| crate::history::step(s, crate::history::Dir::Undo, tx))),
+        ("photo closed", |rt, _| rt.update(|s, _| s.end_session())),
+        ("hold ended elsewhere", |rt, _| rt.update(|s, _| s.end_original_hold())),
+    ];
+    for (route, end) in routes {
+        let mut rt = opened();
+        rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+        settle(&mut rt, "a step to undo", idle);
+        let at = rt.find("preview").expect("preview");
+        rt.frame(1.0);
+        rt.pointer_down(at.0, at.1);
+        for _ in 0..25 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(rt.state.session.original.holding(), "{route}: the press became a hold");
+        end(&mut rt, at);
+        rt.frame(1.0 / 60.0);
+        assert!(!rt.state.session.original.holding(), "{route}: the original is no longer held");
+        assert!(
+            matches!(rt.state.session.drags.photo, None | Some(PhotoGesture::Tap { pans_from: None }) | Some(PhotoGesture::Pinch) | Some(PhotoGesture::Wheel)),
+            "{route}: the gesture slot is a press or the view gesture that ended the hold: {:?}",
+            rt.state.session.drags.photo
+        );
+    }
+}
+
+#[test]
+fn a_photo_gesture_ends_when_the_preview_it_acts_on_goes_away() {
+    use crate::photo_gesture::PhotoGesture;
+    let mut rt = opened();
+    let at = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    rt.pointer_down(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        let zooming = PhotoGesture::pressed_for_a_second_tap([at.0, at.1], 1.0, [0.0, 0.0]).becomes_once_moved([0.0, 100.0]);
+        assert!(zooming.as_ref().is_some_and(PhotoGesture::frees_the_pan));
+        s.session.drags.photo = zooming;
+        s.stop_showing_the_preview();
+    });
+    assert_eq!(rt.state.session.drags.photo, None, "no gesture is left on a photo that is not shown");
+    rt.pointer_up(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.session.drags.photo, None, "the release of a pointer the preview left ends nothing more");
+}

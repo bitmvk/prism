@@ -112,7 +112,7 @@ pub(crate) fn arm(s: &mut State, id: InstanceId, pick: Pick) {
     let Some(tool) = s.find_instance(id).map(|i| i.tool().clone()) else {
         return;
     };
-    s.clear_photo_tap();
+    s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
     s.eyedropper.armed = Some(Armed {
         id,
         tool,
@@ -148,7 +148,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     let img = s.zoom().image_rect(d.w, d.h, aspect);
     let at = [d.x, d.y];
     if d.phase == Phase::Down {
-        s.clear_photo_tap();
+        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
         let map = armed(s).map(|a| a.id).and_then(|id| mapping(s, id));
         if let (Some(a), Some(map)) = (&mut s.eyedropper.armed, map) {
             a.sample = Some(Sample {

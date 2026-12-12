@@ -286,6 +286,7 @@ impl State {
     pub(crate) fn set_selected(&mut self, id: Option<InstanceId>) {
         if self.selected != id {
             self.end_drags();
+            self.end_original_hold();
         }
         self.selected = id;
         if let Some(inst) = id.and_then(|id| self.find_instance(id)) {

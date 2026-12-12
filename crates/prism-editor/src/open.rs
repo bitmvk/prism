@@ -219,7 +219,7 @@ impl State {
             self.session.shown.open_stage = OpenStage::Embedded;
             self.session.shown.embedded_session = session_id;
         } else {
-            self.has_preview = false;
+            self.stop_showing_the_preview();
         }
         self.session.shown.uses_binned_stage = use_binned_stage;
         self.render(Quality::Final);
@@ -235,7 +235,7 @@ impl State {
         self.session.original.rendering_stopped();
         self.lib.editing = None;
         export_ui::close(self);
-        self.has_preview = false;
+        self.stop_showing_the_preview();
         self.preview = GpuImage::new();
     }
 

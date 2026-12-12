@@ -178,7 +178,7 @@ pub(crate) fn on_canvas(
                             d.data = -1.0;
                             return;
                         }
-                        s.clear_photo_tap();
+                        s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
                         s.cancel_original_speculation();
                         s.hold_crop_tiles();
                         d.data = 0.0;
@@ -198,7 +198,7 @@ pub(crate) fn on_canvas(
                         }
                         return;
                     };
-                    s.clear_photo_tap();
+                    s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
                     s.cancel_original_speculation();
                     if is_geom_crop {
                         s.hold_crop_tiles();
