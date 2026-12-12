@@ -299,15 +299,14 @@ fn a_zoomed_drag_with_the_histogram_shown_publishes_the_look_of_what_lands_on_sc
     });
     settle(&mut rt, "zoomed in", idle);
     assert!(rt.state.zoom().is_zoomed());
-    let (mut at_the_first_frame, mut published_during_the_drag) = (0, 0);
+    let zoomed_looks = || crate::test_seam::count(crate::test_seam::Seen::LookOfTheZoomedPhotoPublished);
+    let before = zoomed_looks();
     drag_exposure_for(&mut rt, DRAG_FRAMES, |rt, frame| {
         assert!(rt.state.zoom().is_zoomed());
-        match frame {
-            1 => at_the_first_frame = looks_published(),
-            _ => published_during_the_drag = looks_published() - at_the_first_frame,
+        if frame == DRAG_FRAMES {
+            settle(rt, "the look of the zoomed photo while the drag is held", |_| zoomed_looks() > before);
         }
     });
-    assert!(published_during_the_drag > 0, "looks follow the drag while zoomed");
     let look = rt.state.session.published.look.clone().expect("a published look");
     assert_eq!(look.edit_rev, rt.state.session.doc.drawn_version(), "the look follows the photo while zoomed");
     assert!(look.width.max(look.height) <= crate::readback::LOOK_LONG_EDGE_PX);

@@ -1762,6 +1762,9 @@ fn land_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
     match s.session.jobs.look_while_zoomed.job.take() {
         None => Needs::NOTHING,
         Some(Ok(readbacks)) => {
+            if readbacks.look.is_some() {
+                crate::test_seam::note(crate::test_seam::Seen::LookOfTheZoomedPhotoPublished);
+            }
             s.publish_readbacks(readbacks);
             Needs::REBUILD
         }

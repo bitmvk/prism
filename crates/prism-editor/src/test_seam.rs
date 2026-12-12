@@ -18,6 +18,7 @@ pub(crate) enum Seen {
     CropsSubmitted,
     PreviewPixelsPublished,
     PreviewLookPublished,
+    LookOfTheZoomedPhotoPublished,
     ReadBack { width: u32, height: u32 },
     PhotoBufferMade,
 }
