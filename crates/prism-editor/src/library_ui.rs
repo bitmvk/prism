@@ -1095,7 +1095,7 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
             lands: s.clock + f64::from(FLIGHT_SECS),
         }
     });
-    s.lib.thumbs.clear();
+    s.lib.thumbs.keep_a_budget_while_a_photo_is_open();
 }
 
 fn photo_on_stage(s: &State) -> Option<u64> {

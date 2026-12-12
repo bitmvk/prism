@@ -808,6 +808,20 @@ fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_wa
 }
 
 #[test]
+fn returning_from_a_photo_shows_the_thumbnails_kept_without_reading_them_again() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    let shown = |rt: &Rt, id: u64| thumb_size(rt, &ThumbKey::Library(id)).is_some_and(|(w, _)| w > 0);
+    settle(&mut rt, "both thumbnails", |s| idle(s) && [a, c].iter().all(|&id| s.lib_thumb(id).and_then(|px| px.with_rgba(|w, _, _| w)).is_some_and(|w| w > 0)));
+    tap(&mut rt, &ThumbKey::Library(a).cell_key());
+    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    rt.update(|s, _| crate::library_ui::show_library(s));
+    assert!(shown(&rt, c), "the other photo's thumbnail was kept while the photo was open");
+}
+
+#[test]
 fn a_thumbnail_that_fails_for_now_is_tried_again() {
     let media = phone();
     media.thumb_failures.store(2, Ordering::SeqCst);

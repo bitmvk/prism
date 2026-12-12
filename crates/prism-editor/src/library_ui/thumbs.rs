@@ -18,6 +18,7 @@ const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
 const MAX_THUMB_RETRIES: u32 = 5;
 const WAIT_FOR_A_BUSY_ENGINE: Duration = THUMB_RETRY_FIRST_DELAY;
 const BELOW_EVERY_BUCKET: u32 = 0;
+const THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN: usize = 32 << 20;
 
 pub(crate) enum Loaded {
     Done(Thumb),
@@ -111,6 +112,19 @@ struct Demand {
     asked: Vec<(ThumbKey, f32)>,
     since_the_view_build: HashSet<ThumbKey>,
     changed: bool,
+    built: bool,
+    preview_asked: bool,
+}
+
+struct Preview {
+    key: ThumbKey,
+    entry: Entry,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Grid,
+    Preview,
 }
 
 pub(crate) struct Thumbs {
@@ -121,6 +135,7 @@ pub(crate) struct Thumbs {
     entries: RefCell<HashMap<ThumbKey, Entry>>,
     next_generation: Cell<u64>,
     demand: RefCell<Demand>,
+    preview: RefCell<Option<Preview>>,
     requeue: Vec<(ThumbKey, Requeued)>,
     retries: HashMap<ThumbKey, f64>,
     bytes: usize,
@@ -138,6 +153,7 @@ impl Thumbs {
             entries: RefCell::default(),
             next_generation: Cell::new(0),
             demand: RefCell::default(),
+            preview: RefCell::default(),
             requeue: Vec::new(),
             retries: HashMap::new(),
             bytes: 0,
@@ -178,6 +194,25 @@ impl Thumbs {
         let mut demand = self.demand.borrow_mut();
         demand.changed |= !demand.since_the_view_build.is_empty();
         demand.since_the_view_build.clear();
+        demand.built = true;
+        demand.preview_asked = false;
+    }
+
+    pub(crate) fn record_preview_demand(&self, key: &ThumbKey, px: f32) -> Pixels {
+        let mut demand = self.demand.borrow_mut();
+        demand.preview_asked = true;
+        if demand.since_the_view_build.insert(key.clone()) {
+            demand.changed = true;
+        }
+        drop(demand);
+        let mut preview = self.preview.borrow_mut();
+        if preview.as_ref().is_none_or(|p| p.key != *key) {
+            let entry = Entry::new(next_generation(&self.next_generation));
+            *preview = Some(Preview { key: key.clone(), entry });
+        }
+        let entry = &mut preview.as_mut().expect("made above").entry;
+        entry.wanted_px = Some(px);
+        entry.pixels.clone()
     }
 
     pub(crate) fn record_demand(&self, key: &ThumbKey, px: f32) -> Pixels {
@@ -229,6 +264,9 @@ impl Thumbs {
         entry.develop_failures = 0;
         self.retries.remove(&key);
         self.drop_queued_jobs_of(&key);
+        if let Some(p) = self.preview.get_mut().as_mut().filter(|p| p.key == key) {
+            p.entry = Entry { pixels: p.entry.pixels.clone(), wanted_px: p.entry.wanted_px, ..Entry::new(next_generation(&self.next_generation)) };
+        }
         let job_key = JobKey { key, generation, bucket };
         self.jobs.with_queue(|q| q.push_front((job_key, Box::new(move || job().map(Loaded::Done)))));
     }
@@ -256,9 +294,13 @@ impl Thumbs {
         if std::mem::take(&mut demand.changed) {
             *lock(&self.on_screen) = demand.since_the_view_build.clone();
         }
+        if std::mem::take(&mut demand.built) && !demand.preview_asked {
+            *self.preview.get_mut() = None;
+        }
         let demanded = std::mem::take(&mut demand.asked);
         let requeued = std::mem::take(&mut self.requeue);
-        if demanded.is_empty() && requeued.is_empty() {
+        let preview = self.preview_job(&job);
+        if demanded.is_empty() && requeued.is_empty() && preview.is_none() {
             return;
         }
         let mut asked: HashMap<ThumbKey, (Option<f32>, Option<Requeued>)> = HashMap::new();
@@ -278,7 +320,7 @@ impl Thumbs {
         }
         keys.reverse();
         let mut front: Vec<ThumbKey> = Vec::new();
-        let mut new: Vec<(JobKey, Job<Loaded>)> = Vec::new();
+        let mut new: Vec<(JobKey, Job<Loaded>)> = preview.into_iter().collect();
         for key in keys {
             let (demanded_px, requeued) = asked[&key];
             if demanded_px.is_some() {
@@ -339,8 +381,37 @@ impl Thumbs {
         self.evict();
     }
 
-    fn current(&mut self, job: &JobKey) -> Option<&mut Entry> {
-        self.entries.get_mut().get_mut(&job.key).filter(|e| e.generation == job.generation)
+    fn preview_job(&mut self, job: &impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>) -> Option<(JobKey, Job<Loaded>)> {
+        let p = self.preview.get_mut().as_mut()?;
+        if self.entries.get_mut().get(&p.key).is_some_and(|e| e.queued.is_some()) {
+            return None;
+        }
+        let e = &mut p.entry;
+        let px = e.wanted_px?;
+        let bucket = library::thumb_bucket(px);
+        let loaded = e.held.map(|h| h.bucket);
+        if e.queued.is_some() || e.failed.is_some() || loaded.is_some_and(|b| b >= bucket) {
+            return None;
+        }
+        let b = if loaded.is_none() { THUMB_BUCKETS[0] } else { bucket };
+        let j = job(&p.key, b, needed(px, b))?;
+        e.queued = Some(b);
+        Some((JobKey { key: p.key.clone(), generation: e.generation, bucket: b }, j))
+    }
+
+    fn slot_of(&mut self, job: &JobKey) -> Option<Slot> {
+        let current = |e: &Entry| e.generation == job.generation;
+        if self.preview.get_mut().as_ref().is_some_and(|p| p.key == job.key && current(&p.entry)) {
+            return Some(Slot::Preview);
+        }
+        self.entries.get_mut().get(&job.key).filter(|e| current(e)).map(|_| Slot::Grid)
+    }
+
+    fn entry_in(&mut self, slot: Slot, key: &ThumbKey) -> &mut Entry {
+        match slot {
+            Slot::Grid => self.entry(key),
+            Slot::Preview => &mut self.preview.get_mut().as_mut().expect("the job's slot is the preview").entry,
+        }
     }
 
     pub(crate) fn land(&mut self, clock: f64) -> (bool, Vec<(ThumbKey, u32, u32)>) {
@@ -350,9 +421,10 @@ impl Thumbs {
         let any = !done.is_empty();
         let mut landed = Vec::new();
         for (job, r, developed) in done {
-            let Some(entry) = self.current(&job) else {
+            let Some(slot) = self.slot_of(&job) else {
                 continue;
             };
+            let entry = self.entry_in(slot, &job.key);
             if developed && matches!(r, Ok(Loaded::Interim(_)) | Err(_)) {
                 entry.develop_failures += 1;
             }
@@ -362,7 +434,7 @@ impl Thumbs {
                 Ok(Loaded::Interim(t)) => (t, BELOW_EVERY_BUCKET),
                 Ok(Loaded::Develop(shown, develop)) => {
                     if let Some(t) = &shown {
-                        self.show(&key, t.clone(), BELOW_EVERY_BUCKET, &mut landed);
+                        self.show(slot, &key, t.clone(), BELOW_EVERY_BUCKET, &mut landed);
                     }
                     self.to_develop.push((job, shown, develop));
                     continue;
@@ -373,19 +445,21 @@ impl Thumbs {
                 }
                 Err(e) => {
                     entry.queued = None;
-                    self.note_failure(&key, &e, clock);
+                    self.note_failure(slot, &key, &e, clock);
                     continue;
                 }
             };
             entry.queued = None;
             if loaded == BELOW_EVERY_BUCKET {
-                self.note_failure(&key, "its raw can't be developed yet", clock);
+                self.note_failure(slot, &key, "its raw can't be developed yet", clock);
             } else {
                 entry.failed = None;
-                self.retries.remove(&key);
+                if slot == Slot::Grid {
+                    self.retries.remove(&key);
+                }
             }
-            self.show(&key, t, loaded, &mut landed);
-            if self.entry(&key).bucket() > loaded {
+            self.show(slot, &key, t, loaded, &mut landed);
+            if slot == Slot::Grid && self.entry(&key).bucket() > loaded {
                 self.requeue.push((key, Requeued::ForASharperBucket));
             }
         }
@@ -393,10 +467,15 @@ impl Thumbs {
         (any, landed)
     }
 
-    fn show(&mut self, key: &ThumbKey, t: Thumb, loaded: u32, landed: &mut Vec<(ThumbKey, u32, u32)>) {
+    fn show(&mut self, slot: Slot, key: &ThumbKey, t: Thumb, loaded: u32, landed: &mut Vec<(ThumbKey, u32, u32)>) {
         landed.push((key.clone(), t.width, t.height));
         let bytes = t.rgba.len();
-        let entry = self.entry(key);
+        let entry = self.entry_in(slot, key);
+        if slot == Slot::Preview {
+            entry.pixels.set(t.width, t.height, t.rgba);
+            entry.held = Some(Held { bytes, bucket: loaded });
+            return;
+        }
         entry.pixels.set(t.width, t.height, t.rgba);
         let before = entry.held.replace(Held { bytes, bucket: loaded });
         let fresh = entry.last_used.is_none();
@@ -411,13 +490,20 @@ impl Thumbs {
 
     pub(crate) fn queue_develops(&mut self, clock: f64, develop: Option<Develop>) {
         for (job, shown, f) in std::mem::take(&mut self.to_develop) {
-            let key = job.key;
-            let Some(d) = develop.clone() else {
-                self.entry(&key).queued = None;
-                self.retry_after(&key, WAIT_FOR_A_BUSY_ENGINE, clock);
+            let Some(slot) = self.slot_of(&job) else {
                 continue;
             };
-            let entry = self.entry(&key);
+            let key = job.key;
+            let Some(d) = develop.clone() else {
+                let entry = self.entry_in(slot, &key);
+                entry.queued = None;
+                match slot {
+                    Slot::Grid => self.retry_after(&key, WAIT_FOR_A_BUSY_ENGINE, clock),
+                    Slot::Preview => entry.failed = Some(Failed { tries: 1 }),
+                }
+                continue;
+            };
+            let entry = self.entry_in(slot, &key);
             let bucket = entry.bucket();
             entry.queued = Some(bucket);
             let last = entry.develop_failures + 1 >= MAX_THUMB_DEVELOP_TRIES;
@@ -444,12 +530,15 @@ impl Thumbs {
         }
     }
 
-    fn note_failure(&mut self, key: &ThumbKey, e: &str, clock: f64) {
-        let entry = self.entry(key);
+    fn note_failure(&mut self, slot: Slot, key: &ThumbKey, e: &str, clock: f64) {
+        let entry = self.entry_in(slot, key);
         let tries = entry.failed.map_or(0, |f| f.tries) + 1;
         entry.failed = Some(Failed { tries });
         if tries == 1 {
             eprintln!("prism: no thumbnail for {key} yet: {e}");
+        }
+        if slot == Slot::Preview {
+            return;
         }
         if tries > MAX_THUMB_RETRIES {
             eprintln!("prism: no thumbnail for {key} after {MAX_THUMB_RETRIES} retries: {e}");
@@ -460,10 +549,13 @@ impl Thumbs {
     }
 
     fn evict(&mut self) {
-        while self.bytes > THUMB_MEMORY_CAP_BYTES || self.recency.len() > MAX_THUMB_KEYS_REMEMBERED {
-            let Some((_, key)) = self.recency.pop_first() else {
-                break;
-            };
+        self.evict_until(|t| t.bytes <= THUMB_MEMORY_CAP_BYTES && t.recency.len() <= MAX_THUMB_KEYS_REMEMBERED);
+    }
+
+    fn evict_until(&mut self, within_budget: impl Fn(&Self) -> bool) {
+        while !within_budget(self)
+            && let Some((_, key)) = self.recency.pop_first()
+        {
             if let Some(e) = self.entries.get_mut().get_mut(&key) {
                 e.last_used = None;
             }
@@ -472,6 +564,9 @@ impl Thumbs {
     }
 
     pub(crate) fn remove(&mut self, key: &ThumbKey) {
+        if self.preview.get_mut().as_ref().is_some_and(|p| p.key == *key) {
+            *self.preview.get_mut() = None;
+        }
         let Some(entry) = self.entries.get_mut().remove(key) else {
             return;
         };
@@ -517,17 +612,21 @@ impl Thumbs {
         self.entries.borrow().get(key).map(|e| e.pixels.clone())
     }
 
-    pub(crate) fn clear(&mut self) {
+    pub(crate) fn keep_a_budget_while_a_photo_is_open(&mut self) {
         self.jobs.clear();
         self.develops.clear();
         self.to_develop.clear();
         lock(&self.on_screen).clear();
-        self.entries.get_mut().clear();
         *self.demand.get_mut() = Demand::default();
+        *self.preview.get_mut() = None;
         self.requeue.clear();
         self.retries.clear();
-        self.bytes = 0;
-        self.recency.clear();
+        for e in self.entries.get_mut().values_mut() {
+            e.queued = None;
+            e.failed = None;
+            e.develop_failures = 0;
+        }
+        self.evict_until(|t| t.bytes <= THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN);
     }
 }
 
@@ -705,6 +804,52 @@ mod tests {
         t.a_view_build_begins();
         t.queue_wanted(|_, _, _| None);
         assert!(lock(&t.on_screen).is_empty(), "a build that shows no thumbnail leaves none on screen");
+    }
+
+    #[test]
+    fn the_desk_preview_holds_its_image_outside_the_grids_budget_and_recency() {
+        let mut t = Thumbs::new(&AppWake::default());
+        t.a_view_build_begins();
+        let tile = t.record_demand(&PHOTO, 300.0);
+        let preview = t.record_preview_demand(&PHOTO, 2048.0);
+        let sized = |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
+            Some(Box::new(move || Ok(Loaded::Done(Thumb { width: b, height: 1, rgba: vec![0; b as usize * 4] }))))
+        };
+        t.queue_wanted(sized);
+        for _ in 0..2000 {
+            t.land(0.0);
+            t.queue_wanted(sized);
+            if preview.with_rgba(|w, _, _| w) == Some(2048) && t.loaded_bucket(&PHOTO).is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(preview.with_rgba(|w, _, _| w), Some(2048), "the preview is sharp");
+        assert_eq!(tile.with_rgba(|w, _, _| w), Some(512), "the tile keeps its own size");
+        assert_eq!(t.bytes, 512 * 4, "only the tile counts against the grid's budget");
+        assert_eq!(t.recency.len(), 1);
+        t.a_view_build_begins();
+        t.queue_wanted(sized);
+        assert!(t.preview.borrow().is_none(), "a build without the preview lets its image go");
+    }
+
+    #[test]
+    fn opening_a_photo_keeps_the_most_recent_thumbnails_within_a_budget() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let big = THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN / 4;
+        let ids = 0..8u64;
+        for id in ids.clone() {
+            let key = ThumbKey::Library(id);
+            let _ = t.record_demand(&key, 0.0);
+            t.queue_wanted(|_, _, _| None);
+            t.push_front(key.clone(), 512, Box::new(move || Ok(Thumb { width: 1, height: 1, rgba: vec![0; big] })));
+            land_until(&mut t, "the thumbnail", |t, _| t.loaded_bucket(&key).is_some());
+        }
+        t.keep_a_budget_while_a_photo_is_open();
+        assert!(t.bytes <= THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN);
+        let kept: Vec<u64> = ids.filter(|id| t.loaded_bucket(&ThumbKey::Library(*id)).is_some()).collect();
+        assert_eq!(kept, [4, 5, 6, 7], "the most recently used are kept");
+        assert!(!t.in_flight());
     }
 
     #[test]

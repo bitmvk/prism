@@ -13,6 +13,7 @@ const ROW_TARGET_H: f32 = 170.0;
 const GAP: f32 = 4.0;
 const DAY_H: f32 = 36.0;
 const GRID_PAD: f32 = 14.0;
+const DESK_PREVIEW_PX: f32 = 2048.0;
 const RECENT_SECS: i64 = 7 * 24 * 3600;
 const SCAN_DEPTH: usize = 6;
 const HEAD_BYTES: u64 = 512 << 10;
@@ -1696,7 +1697,7 @@ fn preview(s: &State) -> Option<[El; 2]> {
         return None;
     }
     let p = s.lib.desk.focus.and_then(|id| s.lib.library.get(id))?;
-    let px = s.lib.thumbs.record_demand(&ThumbKey::Library(p.id), 2048.0);
+    let px = s.lib.thumbs.record_preview_demand(&ThumbKey::Library(p.id), DESK_PREVIEW_PX);
     let card = col()
         .key("desk-lib-preview")
         .w_full()
