@@ -202,7 +202,9 @@ impl Instance {
 
     pub(crate) fn resolve_enum_indices(&mut self, def: &ToolDef) {
         self.assert_is_an_instance_of(def);
-        def.params.resolve_enum_indices(&mut self.fields_mut().params);
+        if def.params.holds_an_unresolved_enum_index(&self.0.params) {
+            def.params.resolve_enum_indices(&mut self.fields_mut().params);
+        }
     }
 
     pub(crate) fn parts_that_render(&self) -> (&ToolId, u32, &Params, f32, Blend) {

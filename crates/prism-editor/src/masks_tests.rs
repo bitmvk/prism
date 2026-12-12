@@ -767,6 +767,29 @@ fn a_brush_step_copies_only_the_stroke_being_drawn_while_renders_hold_snapshots(
 }
 
 #[test]
+fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
+    const MOVES: usize = 20;
+    let mut rt = opened();
+    for tool in ["builtin.tone", "builtin.white_balance"] {
+        rt.update(|s, _| crate::add_tool(s, &ToolId::new(tool)));
+    }
+    add(&mut rt, "builtin.mask.brush");
+    settled(&mut rt);
+    let mut held_by_renders = Vec::new();
+    let (instances_before, strokes_before) = (paid(Cost::InstanceCopiedOnWrite), paid(Cost::StrokeCopiedOnWrite));
+    paint_across(&mut rt, MOVES, |s| held_by_renders.push(s.session.doc.snapshot()));
+    let (instances, strokes) = (paid(Cost::InstanceCopiedOnWrite) - instances_before, paid(Cost::StrokeCopiedOnWrite) - strokes_before);
+    assert!(strokes > 0, "the brush wrote its stroke");
+    const THE_STEP_THAT_BEGINS_THE_STROKE: u64 = 1;
+    assert_eq!(
+        instances,
+        strokes + THE_STEP_THAT_BEGINS_THE_STROKE,
+        "each brush step copies the brushed layer, and each but the first its live stroke, nothing else"
+    );
+    drop(held_by_renders);
+}
+
+#[test]
 fn a_slider_drag_on_a_brush_layer_copies_none_of_its_strokes() {
     const HELD_STROKES: usize = 200;
     const DRAG_FRAMES: u8 = 10;

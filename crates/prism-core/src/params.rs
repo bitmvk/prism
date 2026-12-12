@@ -594,6 +594,12 @@ pub struct ParamSchema {
 }
 
 impl ParamSchema {
+    pub fn holds_an_unresolved_enum_index(&self, params: &Params) -> bool {
+        self.specs
+            .iter()
+            .any(|spec| params.0.get(&spec.key).is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v)))
+    }
+
     pub fn resolve_enum_indices(&self, params: &mut Params) {
         for spec in &self.specs {
             let unresolved = params.0.get(&spec.key).is_some_and(|v| holds_an_unresolved_enum_index(&spec.kind, v));
