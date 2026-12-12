@@ -254,7 +254,7 @@ fn refine_key(r: Refine) -> &'static str {
 
 pub(crate) fn save(s: &mut State) {
     if let Err(e) = s.app_data.save_settings(&s.settings) {
-        s.show_toast(format!("Couldn't save settings: {e}"), ToastKind::Error);
+        s.toast_what_happened(format!("Couldn't save settings: {e}"), ToastKind::Error);
     }
 }
 

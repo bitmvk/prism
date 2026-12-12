@@ -251,12 +251,12 @@ impl State {
             popup_request: None,
         };
         if no_storage {
-            s.show_toast(
+            s.toast_what_happened(
                 "Can't find the app's storage: photos, edits and settings won't be kept",
                 ToastKind::Error,
             );
         } else if let Some(w) = s.lib.library.take_warning() {
-            s.show_toast(w, ToastKind::Error);
+            s.toast_what_happened(w, ToastKind::Error);
         }
         s
     }
@@ -439,7 +439,7 @@ impl State {
             return;
         }
         if self.export_running() {
-            self.show_toast("An export is still running", ToastKind::Info);
+            self.toast_what_happened("An export is still running", ToastKind::Info);
             return;
         }
         let (Some(eng), Some(rec)) = (self.engine.cloned(), self.session.doc.snapshot()) else {
@@ -450,7 +450,7 @@ impl State {
         let media = self.lib.media.clone();
         let location = self.settings.export_location.clone();
         let name = export::file_name(stem, choice.format.extension());
-        self.show_toast("Exporting…", ToastKind::Info);
+        self.toast_work_going_on("Exporting…");
         self.exporting.start(rec.source().id.clone(), move || {
             guard(
                 move || {

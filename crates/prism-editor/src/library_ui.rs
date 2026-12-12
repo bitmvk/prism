@@ -1382,32 +1382,32 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         return;
     }
     if s.lib.missing.contains(&id) {
-        s.show_toast(
+        s.toast_what_happened(
             format!("The original of {} is missing", photo.name),
             ToastKind::Error,
         );
         return;
     }
     if s.engine.get().is_none() {
-        s.show_toast(
+        s.toast_what_happened(
             "Prism is still starting, try again in a moment",
             ToastKind::Info,
         );
         return;
     }
     if Library::copy_name(&photo.uri).is_none() && !s.lib.media.access().any() {
-        s.show_toast("Allow photo access to open it", ToastKind::Error);
+        s.toast_what_happened("Allow photo access to open it", ToastKind::Error);
         return;
     }
     if s.finishing_export() {
         s.lib.pending_open = Some(id);
-        s.show_toast("Finishing export…", ToastKind::Info);
+        s.toast_work_going_on("Finishing export…");
         return;
     }
     if let Some(b) = &s.lib.batch {
         let what = batch_verb(b.kind);
         s.lib.pending_open = Some(id);
-        s.show_toast(format!("Opens once {what} is done"), ToastKind::Info);
+        s.toast_what_happened(format!("Opens once {what} is done"), ToastKind::Info);
         return;
     }
     let handle = FileHandle::from_provider(
@@ -1447,7 +1447,7 @@ pub(crate) fn opened(s: &mut State, library_photo: Option<u64>) {
     if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
         let edited = !rec.stack().is_empty();
         if s.lib.library.note_opened(id, key, edited) && edited {
-            s.show_toast("This photo was changed by another app", ToastKind::Info);
+            s.toast_what_happened("This photo was changed by another app", ToastKind::Info);
         }
     }
 }
@@ -1538,10 +1538,10 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
         format!("Imported {n} photo{}", plural(n))
     });
     if let Some(t) = s.lib.place(&ids, toast) {
-        s.show_toast(t, ToastKind::Info);
+        s.toast_what_happened(t, ToastKind::Info);
     }
     if skipped > 0 {
-        s.show_toast(format!("{skipped} already in the library"), ToastKind::Info);
+        s.toast_what_happened(format!("{skipped} already in the library"), ToastKind::Info);
     }
 }
 
@@ -1556,7 +1556,7 @@ fn delete_selected(s: &mut State) {
         s.lib.thumbs.forget(&library_thumb_key(id));
     }
     stop_selecting(s);
-    s.show_toast(
+    s.toast_what_happened(
         format!("Removed {n} photo{} from the library", plural(n)),
         ToastKind::Info,
     );
@@ -1614,18 +1614,18 @@ fn copy_edits(s: &mut State) {
             Some(c) => {
                 s.lib.copied = Some(Arc::new(c));
                 s.lib.selection.clear();
-                s.show_toast(
+                s.toast_what_happened(
                     format!("Copied the edits of {name}: select photos to paste them on"),
                     ToastKind::Info,
                 );
             }
-            None if rec.is_some_and(|r| !r.stack().is_empty()) => s.show_toast(
+            None if rec.is_some_and(|r| !r.stack().is_empty()) => s.toast_what_happened(
                 format!("The edits of {name} need their own photo and can't be pasted"),
                 ToastKind::Info,
             ),
-            None => s.show_toast(format!("{name} has no edits to copy"), ToastKind::Info),
+            None => s.toast_what_happened(format!("{name} has no edits to copy"), ToastKind::Info),
         },
-        Err(e) => s.show_toast(format!("Can't read the edits: {e}"), ToastKind::Error),
+        Err(e) => s.toast_what_happened(format!("Can't read the edits: {e}"), ToastKind::Error),
     }
 }
 
@@ -1712,18 +1712,18 @@ fn start_batch(s: &mut State, kind: BatchKind) {
         return;
     }
     if s.engine.get().is_none() && kind != BatchKind::Reset {
-        s.show_toast(
+        s.toast_what_happened(
             "Prism is still starting, try again in a moment",
             ToastKind::Info,
         );
         return;
     }
     if kind == BatchKind::Export && s.export_running() {
-        s.show_toast("An export is still running", ToastKind::Info);
+        s.toast_what_happened("An export is still running", ToastKind::Info);
         return;
     }
     if s.finishing_export() {
-        s.show_toast("Finishing export…", ToastKind::Info);
+        s.toast_work_going_on("Finishing export…");
         return;
     }
     let copied = match kind {
@@ -1746,11 +1746,11 @@ fn start_batch(s: &mut State, kind: BatchKind) {
         } else {
             "The selected photos have no edits"
         };
-        s.show_toast(msg, ToastKind::Info);
+        s.toast_what_happened(msg, ToastKind::Info);
         return;
     }
     if missing > 0 {
-        s.show_toast(
+        s.toast_what_happened(
             format!(
                 "Skipping {missing} photo{} whose original is missing",
                 plural(missing)
@@ -1905,10 +1905,10 @@ fn finish_batch_if_done(s: &mut State) {
         msg += &format!(". {l}");
     }
     if b.failed.is_empty() {
-        s.show_toast(msg, ToastKind::Info);
+        s.toast_what_happened(msg, ToastKind::Info);
     } else {
         let f = b.failed.len();
-        s.show_toast(
+        s.toast_what_happened(
             format!("{msg}; {f} failed: {}", failures(&b.failed)),
             ToastKind::Error,
         );
@@ -2120,7 +2120,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
                 import_picked(s);
             }
             Ok(picked) => import(s, &picked, false),
-            Err(e) => s.show_toast(format!("Import failed: {e}"), ToastKind::Error),
+            Err(e) => s.toast_what_happened(format!("Import failed: {e}"), ToastKind::Error),
         }
         changed = true;
     }
@@ -2196,7 +2196,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     s.lib.read_aspects();
     changed |= s.lib.commit_aspects(clock, tx);
     for t in std::mem::take(&mut s.lib.placed_toasts) {
-        s.show_toast(t, ToastKind::Info);
+        s.toast_what_happened(t, ToastKind::Info);
     }
     crate::needs::Needs::rebuild_if(changed)
 }
@@ -2259,14 +2259,14 @@ fn land_writes(s: &mut State, clock: f64) -> bool {
             Ok(Written::RecordWriteFailed { why }) => {
                 let message = format!("Edits not saved: {why}");
                 if s.lib.library.record_write_failed(why, clock) == FailureCause::New {
-                    s.show_toast(message, ToastKind::Error);
+                    s.toast_what_happened(message, ToastKind::Error);
                 }
                 changed = true;
             }
             Ok(Written::Upright) => changed = true,
             Ok(_) => {}
             Err(e) => {
-                s.show_toast(e, ToastKind::Error);
+                s.toast_what_happened(e, ToastKind::Error);
                 changed = true;
             }
         }
@@ -3116,7 +3116,7 @@ fn access_card(s: &State) -> El {
             value_entry::dialog_button(crate::Look::of(s), "picker-settings", "Open settings", false).on_press(
                 |s: &mut State| {
                     if !s.lib.media.open_app_settings() {
-                        s.show_toast("Can't open the settings", ToastKind::Error);
+                        s.toast_what_happened("Can't open the settings", ToastKind::Error);
                     }
                 },
             )
@@ -3144,7 +3144,7 @@ fn no_access_banner(s: &State) -> El {
         .child(if s.lib.access_asked {
             accent_button("library-allow", "Open settings").on_press(|s: &mut State| {
                 if !s.lib.media.open_app_settings() {
-                    s.show_toast("Can't open the settings", ToastKind::Error);
+                    s.toast_what_happened("Can't open the settings", ToastKind::Error);
                 }
             })
         } else {
@@ -3290,7 +3290,7 @@ fn albums_sheet(s: &State) -> El {
 
 pub(crate) fn copy_picked(s: &mut State, handles: Vec<FileHandle>) {
     let Some(dir) = s.lib.library.originals_dir() else {
-        s.show_toast("No app storage to copy the files into", ToastKind::Error);
+        s.toast_what_happened("No app storage to copy the files into", ToastKind::Error);
         return;
     };
     let n = handles.len();
@@ -3299,7 +3299,7 @@ pub(crate) fn copy_picked(s: &mut State, handles: Vec<FileHandle>) {
         format!("copy-{}", s.lib.copy_batches),
         Box::new(move || library::copy_originals(&dir, &handles)),
     );
-    s.show_toast(format!("Copying {n} file{}…", plural(n)), ToastKind::Info);
+    s.toast_work_going_on(format!("Copying {n} file{}…", plural(n)));
 }
 
 fn pick_files(s: &mut State, tx: &mut Tx) {
@@ -3311,7 +3311,7 @@ fn pick_files(s: &mut State, tx: &mut Tx) {
     tx.pick_files(options, |s: &mut State, res, _tx: &mut Tx| match res {
         Ok(Some(handles)) if !handles.is_empty() => copy_picked(s, handles),
         Ok(_) => {}
-        Err(e) => s.show_toast(format!("Picker failed: {e}"), ToastKind::Error),
+        Err(e) => s.toast_what_happened(format!("Picker failed: {e}"), ToastKind::Error),
     });
 }
 

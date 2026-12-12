@@ -143,7 +143,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     };
     let model = layer_model(s, inst);
     if model.is_empty() {
-        s.show_toast(
+        s.toast_what_happened(
             "Download a subject model in Settings first",
             ToastKind::Error,
         );
@@ -156,7 +156,7 @@ pub(crate) fn bake(s: &mut State, id: InstanceId) {
     let refine = s.settings.ai_refine;
     let matting = refine.matting() && s.ai.has_matting();
     if refine.matting() && !matting {
-        s.show_toast(
+        s.toast_what_happened(
             "No matting model is installed: making the mask without matting. Download one in Settings",
             ToastKind::Info,
         );
@@ -214,13 +214,13 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
             Ok(Ok(())) => replace_the_installed_models(s),
             Ok(Err(e)) if matches!(e.cause(), prism_ml::MlError::Cancelled) => {}
             Ok(Err(e)) => {
-                s.show_toast(format!("Couldn't download the model: {e}"), ToastKind::Error);
+                s.toast_what_happened(format!("Couldn't download the model: {e}"), ToastKind::Error);
                 if e.removed_the_installed_model() {
                     replace_the_installed_models(s);
                 }
             }
             Err(panicked) => {
-                s.show_toast(format!("Couldn't download the model: {panicked}"), ToastKind::Error);
+                s.toast_what_happened(format!("Couldn't download the model: {panicked}"), ToastKind::Error);
                 replace_the_installed_models(s);
             }
         }
@@ -244,7 +244,7 @@ pub(crate) fn load_catalog(s: &mut State) {
 
 fn download(s: &mut State, entry: CatalogEntry) {
     let Some(store) = s.ai.store.clone() else {
-        s.show_toast("Models can't be kept on this device", ToastKind::Error);
+        s.toast_what_happened("Models can't be kept on this device", ToastKind::Error);
         return;
     };
     let id = entry.manifest.id.clone();
@@ -284,7 +284,7 @@ fn remove_model(s: &mut State, id: &str) {
         return;
     }
     if let Err(e) = store.remove(id) {
-        s.show_toast(format!("Couldn't remove the model: {e}"), ToastKind::Error);
+        s.toast_what_happened(format!("Couldn't remove the model: {e}"), ToastKind::Error);
     }
     replace_the_installed_models(s);
 }

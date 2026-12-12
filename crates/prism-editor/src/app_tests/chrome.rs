@@ -114,7 +114,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     let mut rt = opened();
     assert!(rt.find("status").is_none(), "status bar is removed");
 
-    rt.update(|s, _| s.show_toast("Exported test.jpg", ToastKind::Info));
+    rt.update(|s, _| s.toast_what_happened("Exported test.jpg", ToastKind::Info));
     rt.frame(1.0 / 60.0);
     assert!(rt.find("toast").is_some(), "toast appears over photo");
     rt.frame(1.5);
@@ -190,11 +190,11 @@ fn toasts_are_live_regions_alert_for_errors_status_for_info() {
             .expect("toast shown")
             .role
     };
-    rt.update(|s, _| s.show_toast("Export failed: disk full", ToastKind::Error));
+    rt.update(|s, _| s.toast_what_happened("Export failed: disk full", ToastKind::Error));
     rt.frame(0.0);
     assert_eq!(role(&rt), "alert");
     rt.state.toasts.dismiss_all();
-    rt.update(|s, _| s.show_toast("Exported out.jpg", ToastKind::Info));
+    rt.update(|s, _| s.toast_what_happened("Exported out.jpg", ToastKind::Info));
     rt.frame(0.0);
     assert_eq!(role(&rt), "status");
 }

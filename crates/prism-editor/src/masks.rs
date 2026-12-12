@@ -449,7 +449,7 @@ fn apply_change(s: &mut State, change: LayerChange) {
     match current(s) {
         Some(m) if s.phone() && m.mask.layers.iter().all(|l| l.source.id() == id) => {
             delete_mask(s, m.id());
-            s.show_toast("Last layer deleted \u{2014} mask removed", ToastKind::Info);
+            s.toast_what_happened("Last layer deleted \u{2014} mask removed", ToastKind::Info);
         }
         _ => edit_mask(s, Progress::Completed, |m| change.apply(&mut m.mask.layers)),
     }
@@ -634,7 +634,7 @@ fn delete_layer_now(s: &mut State, id: InstanceId) {
     let converted = layer_that_would_turn_add(s, LayerChange::Delete(id));
     apply_change(s, LayerChange::Delete(id));
     if let Some(name) = converted {
-        s.show_toast(format!("{name} now acts as Add"), ToastKind::Info);
+        s.toast_what_happened(format!("{name} now acts as Add"), ToastKind::Info);
     }
 }
 
@@ -980,7 +980,7 @@ fn confirm_first_layer(s: &mut State) {
     if c.dont_show
         && let Err(e) = s.app_data.set_hide_first_layer_warning()
     {
-        s.show_toast(format!("Couldn't save the setting: {e}"), ToastKind::Error);
+        s.toast_what_happened(format!("Couldn't save the setting: {e}"), ToastKind::Error);
     }
     apply_change(s, c.change);
 }
@@ -1443,7 +1443,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
                 let current = wanted_overlay(s).map(|k| k.epoch);
                 if requested.is_some_and(|(k, _)| Some(k.epoch) == current) {
                     s.masks.failed = requested.map(|(k, _)| k);
-                    s.show_toast(format!("Mask overlay failed: {e}"), ToastKind::Error);
+                    s.toast_what_happened(format!("Mask overlay failed: {e}"), ToastKind::Error);
                     changed = true;
                 }
             }
@@ -1801,7 +1801,7 @@ fn begin_stroke(s: &mut State, at: StagePt, stage: StageSize, aspect: crate::geo
         return;
     };
     if !l.source.enabled() {
-        s.show_toast("This layer is turned off", ToastKind::Info);
+        s.toast_what_happened("This layer is turned off", ToastKind::Info);
         return;
     }
     let Ok(ctx) = eng.tool_ctx(Caller::Gesture, &map.rec, map.id) else {

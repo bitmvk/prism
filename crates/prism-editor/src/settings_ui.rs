@@ -1078,7 +1078,7 @@ fn choose_export_folder(s: &mut State, tx: &mut Tx) {
             set_location(s, ExportLocation::Folder { uri, name });
         }
         Ok(None) => {}
-        Err(e) => s.show_toast(format!("Couldn't choose a folder: {e}"), ToastKind::Error),
+        Err(e) => s.toast_what_happened(format!("Couldn't choose a folder: {e}"), ToastKind::Error),
     });
 }
 
@@ -1118,7 +1118,7 @@ fn about_page(_: &State) -> Vec<El> {
     let link = |url: &'static str| -> Option<Press> {
         Some(Rc::new(move |s: &mut State, tx: &mut Tx| {
             if let Err(e) = tx.open_url(url) {
-                s.show_toast(format!("Couldn't open the link: {e}"), ToastKind::Error);
+                s.toast_what_happened(format!("Couldn't open the link: {e}"), ToastKind::Error);
             }
         }))
     };

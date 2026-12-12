@@ -282,7 +282,7 @@ pub(crate) fn apply(s: &mut State) {
         let written = crate::current_scalar(s, field.id, &field.path)
             .is_some_and(|c| (c - normalised_by_set_at).abs() <= 1e-4 * normalised_by_set_at.abs().max(1.0));
         if !written {
-            s.show_toast("That value couldn't be applied", crate::ToastKind::Error);
+            s.toast_what_happened("That value couldn't be applied", crate::ToastKind::Error);
         }
     }
     close(s);

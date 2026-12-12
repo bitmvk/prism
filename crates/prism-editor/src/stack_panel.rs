@@ -537,7 +537,7 @@ pub(crate) fn drop_stack_row(
         return;
     }
     if has_raw && d.to_display >= n {
-        s.show_toast("Tools cannot move below RAW demosaic", ToastKind::Error);
+        s.toast_what_happened("Tools cannot move below RAW demosaic", ToastKind::Error);
         return;
     }
     reorder_entry(s, place, id, n.saturating_sub(1 + d.to_display));

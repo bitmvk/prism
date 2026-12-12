@@ -186,7 +186,7 @@ impl State {
                 if self.session.doc.rec().is_some() {
                     self.render(Quality::Final);
                 }
-                self.show_toast(format!("Could not open: {}", e.msg), ToastKind::Error);
+                self.toast_what_happened(format!("Could not open: {}", e.msg), ToastKind::Error);
                 library_ui::open_failed(self, e.kind, ours);
             }
         }

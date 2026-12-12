@@ -1178,7 +1178,7 @@ impl State {
         }
         self.startup.cancel();
         if !supported {
-            self.show_toast("GPU unavailable: Vulkan required", ToastKind::Error);
+            self.toast_what_happened("GPU unavailable: Vulkan required", ToastKind::Error);
             return;
         }
         self.start_engine(gpu);
@@ -1850,7 +1850,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
             if s.gpu_lost() {
                 s.engine_lost();
             } else if s.engine.get().is_some() {
-                s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+                s.toast_what_happened(format!("Render failed: {e}"), ToastKind::Error);
             }
         }
     }
@@ -1902,7 +1902,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
             } else {
                 s.session.shown.uses_binned_stage = false;
                 if s.engine.get().is_some() {
-                    s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+                    s.toast_what_happened(format!("Render failed: {e}"), ToastKind::Error);
                 }
             }
         }
@@ -1927,7 +1927,7 @@ fn land_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
             Needs::REBUILD
         }
         Some(Err(e)) => {
-            s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+            s.toast_what_happened(format!("Render failed: {e}"), ToastKind::Error);
             Needs::REBUILD
         }
     }
@@ -1954,7 +1954,7 @@ fn land_the_original(s: &mut State) -> Needs {
             if s.gpu_lost() {
                 s.engine_lost();
             } else if s.engine.get().is_some() {
-                s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+                s.toast_what_happened(format!("Render failed: {e}"), ToastKind::Error);
             }
         }
     }
@@ -2014,7 +2014,7 @@ fn poll_the_engine(s: &mut State) -> Needs {
     };
     match r {
         Ok(eng) => s.set_engine(eng),
-        Err(e) => s.show_toast(format!("GPU unavailable: {e}"), ToastKind::Error),
+        Err(e) => s.toast_what_happened(format!("GPU unavailable: {e}"), ToastKind::Error),
     }
     Needs::REBUILD
 }
@@ -2146,7 +2146,7 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
                     let (grid, version) = (failed.grid, failed.version);
                     let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
                     if s.session.rendered.given_up_tiles.give_up(failed, drawn, epoch) == tiles::TellTheCause::FirstTime {
-                        s.show_toast(cause, ToastKind::Error);
+                        s.toast_what_happened(cause, ToastKind::Error);
                     }
                     s.commit_a_settled_level(grid, version, CommitBy::TilesStagedEarlier);
                 }

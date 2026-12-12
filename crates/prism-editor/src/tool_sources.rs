@@ -332,7 +332,7 @@ pub(crate) fn tell_of_a_dropped_pending_tool(s: &mut State, dropped: PendingDrop
         return;
     };
     let name = (s.engine.get()).and_then(|was| was.registry().tool(dropped.tool())).map_or(dropped.tool().to_string(), |def| crate::tool_row::tool_label(def).to_string());
-    s.show_toast(format!("{name} is no longer installed, so it was not added"), ToastKind::Info);
+    s.toast_what_happened(format!("{name} is no longer installed, so it was not added"), ToastKind::Info);
 }
 
 pub(crate) fn check_all(s: &mut State) {
@@ -476,7 +476,7 @@ pub(crate) fn remove(s: &mut State, address: &str) {
     if let (Some(store), Some(ns)) = (&s.sources.store, src.namespace())
         && let Err(e) = store.remove_namespace(ns)
     {
-        s.show_toast(format!("Couldn't delete its tools: {e}"), ToastKind::Error);
+        s.toast_what_happened(format!("Couldn't delete its tools: {e}"), ToastKind::Error);
     }
     s.sources.sources.retain(|src| src.address != address);
     s.sources.save();
@@ -486,7 +486,7 @@ pub(crate) fn remove(s: &mut State, address: &str) {
 
 pub(crate) fn install(s: &mut State, address: &str, id: &str) {
     let Some(store) = s.sources.store.clone() else {
-        s.show_toast("Tools can't be kept on this device", ToastKind::Error);
+        s.toast_what_happened("Tools can't be kept on this device", ToastKind::Error);
         return;
     };
     let Some(src) = s.sources.source(address) else {
@@ -553,7 +553,7 @@ pub(crate) fn revert(s: &mut State, address: &str, id: &str) {
     };
     match r {
         Ok(()) => reload(s),
-        Err(e) => s.show_toast(format!("Couldn't revert: {e}"), ToastKind::Error),
+        Err(e) => s.toast_what_happened(format!("Couldn't revert: {e}"), ToastKind::Error),
     }
 }
 
@@ -585,7 +585,7 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
     s.report_contexts_not_followed(Vec::new());
     let hook_failures = s.hook_failures.borrow_mut().take_unshown();
     if !hook_failures.is_empty() {
-        s.show_toast(hook_failures.join("\n"), ToastKind::Error);
+        s.toast_what_happened(hook_failures.join("\n"), ToastKind::Error);
         changed = true;
     }
     for (key, r) in s.sources.checks.take_done() {
@@ -611,10 +611,10 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         match r {
             Ok(name) => {
                 installed = true;
-                s.show_toast(format!("{name} is installed"), ToastKind::Info);
+                s.toast_what_happened(format!("{name} is installed"), ToastKind::Info);
             }
             Err(e) => {
-                s.show_toast(format!("Couldn't install the tool: {e}"), ToastKind::Error);
+                s.toast_what_happened(format!("Couldn't install the tool: {e}"), ToastKind::Error);
                 s.sources.errors.insert(id, e);
             }
         }
@@ -636,7 +636,7 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
                     s.render(Quality::Final);
                 }
             }
-            Err(e) => s.show_toast(format!("Couldn't load the tools: {e}"), ToastKind::Error),
+            Err(e) => s.toast_what_happened(format!("Couldn't load the tools: {e}"), ToastKind::Error),
         }
     }
     crate::needs::Needs::rebuild_if(changed)

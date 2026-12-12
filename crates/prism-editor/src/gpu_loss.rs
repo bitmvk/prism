@@ -56,10 +56,10 @@ pub(crate) fn retry(s: &mut State, at: InstanceId) {
 
 pub(crate) fn notice(s: &mut State, blamed: Option<String>) {
     match blamed {
-        Some(name) => s.show_toast(
+        Some(name) => s.toast_what_happened(
             format!("The GPU stopped while {name} ran. It's skipped for now."),
             ToastKind::Error,
         ),
-        None => s.show_toast("GPU reset — reopen the photo", ToastKind::Error),
+        None => s.toast_what_happened("GPU reset — reopen the photo", ToastKind::Error),
     }
 }

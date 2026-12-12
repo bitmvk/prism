@@ -107,11 +107,37 @@ pub(crate) enum ToastKind {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToastReports {
+    WorkGoingOn,
+    WhatHappened,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Toast {
     pub(crate) message: String,
     pub(crate) kind: ToastKind,
+    reports: ToastReports,
     timer: ToastTimer,
+}
+
+impl Toast {
+    fn work_going_on(message: String) -> Self {
+        Self::new(message, ToastKind::Info, ToastReports::WorkGoingOn)
+    }
+
+    fn what_happened(message: String, kind: ToastKind) -> Self {
+        Self::new(message, kind, ToastReports::WhatHappened)
+    }
+
+    fn new(message: String, kind: ToastKind, reports: ToastReports) -> Self {
+        let timer = ToastTimer::PausedWith { secs_left: TOAST_DURATION_SECS };
+        Self { message, kind, reports, timer }
+    }
+
+    fn says_the_same_as(&self, other: &Toast) -> bool {
+        self.message == other.message && self.kind == other.kind
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,12 +156,26 @@ impl Toasts {
         self.in_turn.front()
     }
 
-    pub(crate) fn show(&mut self, message: String, kind: ToastKind) {
-        if self.in_turn.iter().any(|t| t.message == message && t.kind == kind) {
+    fn raise(&mut self, toast: Toast) {
+        if let Some(shown) = self.in_turn.front_mut()
+            && shown.says_the_same_as(&toast)
+        {
+            *shown = toast;
             return;
         }
-        let timer = ToastTimer::PausedWith { secs_left: TOAST_DURATION_SECS };
-        self.in_turn.push_back(Toast { message, kind, timer });
+        if self.in_turn.iter().any(|t| t.says_the_same_as(&toast)) {
+            return;
+        }
+        let shown = self.in_turn.pop_front();
+        self.in_turn.retain(|t| t.reports == ToastReports::WhatHappened);
+        match shown {
+            Some(progress) if progress.reports == ToastReports::WorkGoingOn => self.in_turn.push_front(toast),
+            Some(shown) => {
+                self.in_turn.push_front(shown);
+                self.in_turn.push_back(toast);
+            }
+            None => self.in_turn.push_back(toast),
+        }
     }
 
     #[cfg(test)]
@@ -194,8 +234,12 @@ pub(crate) struct PanelScroll {
 }
 
 impl State {
-    pub(crate) fn show_toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
-        self.toasts.show(msg.into(), kind);
+    pub(crate) fn toast_what_happened(&mut self, msg: impl Into<String>, kind: ToastKind) {
+        self.toasts.raise(Toast::what_happened(msg.into(), kind));
+    }
+
+    pub(crate) fn toast_work_going_on(&mut self, msg: impl Into<String>) {
+        self.toasts.raise(Toast::work_going_on(msg.into()));
     }
 
     pub(crate) fn toasts_can_be_seen(&self) -> bool {

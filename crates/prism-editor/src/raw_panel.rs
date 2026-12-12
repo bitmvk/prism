@@ -6,9 +6,9 @@ impl State {
         match self.app_data.add_lens_profile(name, bytes) {
             Ok(name) => {
                 self.lens_profiles_changed();
-                self.show_toast(format!("Imported lens profile {name}"), ToastKind::Info);
+                self.toast_what_happened(format!("Imported lens profile {name}"), ToastKind::Info);
             }
-            Err(e) => self.show_toast(
+            Err(e) => self.toast_what_happened(
                 format!("{name} is not a usable lens profile: {e}"),
                 ToastKind::Error,
             ),
@@ -18,7 +18,7 @@ impl State {
     pub(crate) fn remove_lens_profile(&mut self, name: &str) {
         match self.app_data.remove_lens_profile(name) {
             Ok(()) => self.lens_profiles_changed(),
-            Err(e) => self.show_toast(format!("{name}: {e}"), ToastKind::Error),
+            Err(e) => self.toast_what_happened(format!("{name}: {e}"), ToastKind::Error),
         }
     }
 
@@ -155,7 +155,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
                         .and_then(|p| std::fs::metadata(p).ok())
                         .is_some_and(|m| m.len() > app_data::MAX_PROFILE_BYTES as u64);
                     if too_large {
-                        s.show_toast(
+                        s.toast_what_happened(
                             format!(
                                 "{} is not a usable lens profile: the file is too large for a lens profile",
                                 handle.name()
@@ -165,12 +165,12 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
                     } else {
                         match handle.reader().and_then(app_data::read_capped) {
                             Ok(bytes) => s.add_lens_profile(handle.name(), &bytes),
-                            Err(e) => s.show_toast(format!("Read failed: {e}"), ToastKind::Error),
+                            Err(e) => s.toast_what_happened(format!("Read failed: {e}"), ToastKind::Error),
                         }
                     }
                 }
                 Ok(None) => {}
-                Err(e) => s.show_toast(format!("Picker failed: {e}"), ToastKind::Error),
+                Err(e) => s.toast_what_happened(format!("Picker failed: {e}"), ToastKind::Error),
             });
         },
     );

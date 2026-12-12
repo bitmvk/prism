@@ -241,12 +241,12 @@ pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<()
     let tool = (s.engine.cloned()).zip(s.find_instance(id)).and_then(|(eng, inst)| eng.registry().tool(inst.tool()).cloned());
     match tool {
         Some(def) => report_refused_choice(s, &def, &refused),
-        None => s.show_toast(refused.to_string(), ToastKind::Error),
+        None => s.toast_what_happened(refused.to_string(), ToastKind::Error),
     }
 }
 
 pub(crate) fn report_refused_choice(s: &mut State, tool: &ToolDef, refused: &ChoiceRefused) {
-    s.show_toast(format!("{}: {refused}", tool.name), ToastKind::Error);
+    s.toast_what_happened(format!("{}: {refused}", tool.name), ToastKind::Error);
 }
 
 pub(crate) fn set_param(s: &mut State, id: InstanceId, field: impl Into<Field>, x: f32, progress: Progress) {

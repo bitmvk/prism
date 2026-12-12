@@ -359,7 +359,7 @@ pub(crate) fn link_folder(s: &mut State, folder: PathBuf) {
         folders.push(folder.clone());
         folders.sort();
         if let Err(e) = s.app_data.set_linked_folders(&folders) {
-            s.show_toast(format!("Can't remember the folder: {e}"), ToastKind::Error);
+            s.toast_what_happened(format!("Can't remember the folder: {e}"), ToastKind::Error);
         }
     }
     s.lib.desk.collection = Collection::Folder(folder.clone());
@@ -370,13 +370,13 @@ fn unlink_folder(s: &mut State, folder: &str) {
     let mut folders = s.app_data.linked_folders();
     folders.retain(|f| f != folder);
     if let Err(e) = s.app_data.set_linked_folders(&folders) {
-        s.show_toast(format!("Can't forget the folder: {e}"), ToastKind::Error);
+        s.toast_what_happened(format!("Can't forget the folder: {e}"), ToastKind::Error);
     }
     if matches!(&s.lib.desk.collection, Collection::Folder(f) if under(&folder_prefix(f), folder) || f == folder)
     {
         s.lib.desk.collection = Collection::All;
     }
-    s.show_toast(
+    s.toast_what_happened(
         format!(
             "{} is no longer watched; its photos stay in the library",
             folder_name(folder)
@@ -399,7 +399,7 @@ pub(crate) fn open_folder(_: &mut State, tx: &mut Tx) {
     tx.open_folder(options, |s: &mut State, res, _: &mut Tx| match res {
         Ok(Some(folder)) => link_folder(s, folder),
         Ok(None) => {}
-        Err(e) => s.show_toast(format!("Can't open the folder: {e}"), ToastKind::Error),
+        Err(e) => s.toast_what_happened(format!("Can't open the folder: {e}"), ToastKind::Error),
     });
 }
 
@@ -418,7 +418,7 @@ pub(crate) fn open_files(_: &mut State, tx: &mut Tx) {
     tx.open_files(options, |s: &mut State, res, _: &mut Tx| match res {
         Ok(Some(paths)) => opened_files(s, &paths),
         Ok(None) => {}
-        Err(e) => s.show_toast(format!("Can't open the files: {e}"), ToastKind::Error),
+        Err(e) => s.toast_what_happened(format!("Can't open the files: {e}"), ToastKind::Error),
     });
 }
 
@@ -451,7 +451,7 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
     scan(Path::new(folder), 0, &mut found);
     add(s, &found);
     if let Err(e) = s.app_data.set_linked_folders(&[folder.to_string()]) {
-        s.show_toast(e, ToastKind::Error);
+        s.toast_what_happened(e, ToastKind::Error);
     }
     s.lib.desk.scanned = true;
     let ids: Vec<u64> = shown(s).iter().take(3).map(|p| p.id).collect();
@@ -473,13 +473,13 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 let ids = add(s, &found);
                 if !ids.is_empty() {
                     let n = ids.len();
-                    s.show_toast(
+                    s.toast_what_happened(
                         format!("Added {n} photo{} from {}", plural(n), folder_name(&folder)),
                         ToastKind::Info,
                     );
                 }
             }
-            Err(e) => s.show_toast(format!("Can't read {folder}: {e}"), ToastKind::Error),
+            Err(e) => s.toast_what_happened(format!("Can't read {folder}: {e}"), ToastKind::Error),
         }
         changed = true;
     }
@@ -1322,7 +1322,7 @@ fn show_in_folder(s: &mut State, id: u64, tx: &mut Tx) {
         return;
     };
     if let Err(e) = tx.open_url(&format!("file://{}", dir.display())) {
-        s.show_toast(format!("Can't show the folder: {e}"), ToastKind::Error);
+        s.toast_what_happened(format!("Can't show the folder: {e}"), ToastKind::Error);
     }
 }
 

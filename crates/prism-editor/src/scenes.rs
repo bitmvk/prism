@@ -258,7 +258,7 @@ pub fn scene_photo(s: &mut State) {
         } else {
             ToastKind::Info
         };
-        s.show_toast(msg, kind);
+        s.toast_what_happened(msg, kind);
     }
     if std::env::var("PRISM_SNAP_PANEL_BOTTOM").is_ok() {
         s.snap_panel_bottom = true;

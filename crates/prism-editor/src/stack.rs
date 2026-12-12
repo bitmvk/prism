@@ -105,7 +105,7 @@ pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_
     if let Some(raw) = &rec.raw()
         && (raw.demosaic.id() == id || raw.tools.iter().any(|t| t.id() == id))
     {
-        s.show_toast("RAW entries stay at the bottom", ToastKind::Error);
+        s.toast_what_happened("RAW entries stay at the bottom", ToastKind::Error);
         return false;
     }
     let entries = rec.entries_at(place);
@@ -123,7 +123,7 @@ pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_
         Issue::Error { problem, .. } => Some(problem.to_string()),
         Issue::Advisory { .. } => None,
     }) {
-        s.show_toast(format!("Cannot move: {msg}"), ToastKind::Error);
+        s.toast_what_happened(format!("Cannot move: {msg}"), ToastKind::Error);
         return false;
     }
     s.apply(Change::COMPLETED, |rec| rec.set_stack(candidate.stack().to_vec()));
@@ -307,7 +307,7 @@ pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) ->
         Issue::Error { problem, .. } => Some(problem.to_string()),
         Issue::Advisory { .. } => None,
     }) {
-        s.show_toast(format!("Cannot move: {msg}"), ToastKind::Error);
+        s.toast_what_happened(format!("Cannot move: {msg}"), ToastKind::Error);
         return false;
     }
     s.apply(Change::COMPLETED, |rec| rec.set_stack(candidate.stack().to_vec()));

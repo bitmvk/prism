@@ -661,15 +661,15 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         Ok(out) => {
             let saved = format!("Exported {} to {}", out.name, out.location);
             match out.warning {
-                Some(w) => s.show_toast(format!("{saved}. {w}"), crate::ToastKind::Error),
-                None => s.show_toast(saved, crate::ToastKind::Info),
+                Some(w) => s.toast_what_happened(format!("{saved}. {w}"), crate::ToastKind::Error),
+                None => s.toast_what_happened(saved, crate::ToastKind::Info),
             }
         }
         Err(e) => {
             if s.gpu_lost() {
                 s.engine_lost();
             } else if s.engine.get().is_some() {
-                s.show_toast(format!("Export failed: {e}"), crate::ToastKind::Error);
+                s.toast_what_happened(format!("Export failed: {e}"), crate::ToastKind::Error);
             }
         }
     }

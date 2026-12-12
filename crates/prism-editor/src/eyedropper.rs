@@ -292,7 +292,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
                 s.engine_lost();
                 return crate::needs::Needs::REBUILD;
             }
-            (Err(e), Some(_)) => s.show_toast(format!("Could not pick: {e}"), ToastKind::Error),
+            (Err(e), Some(_)) => s.toast_what_happened(format!("Could not pick: {e}"), ToastKind::Error),
             (Err(_), None) => {}
         }
     }
@@ -445,7 +445,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     match s.find_instance(id) {
         Some(i) if i.tool() == tool => {
             if !i.enabled() {
-                s.show_toast("This is turned off", ToastKind::Info);
+                s.toast_what_happened("This is turned off", ToastKind::Info);
                 return;
             }
         }
@@ -478,7 +478,7 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
         return;
     };
     if let Some(msg) = picked.message {
-        s.show_toast(msg, ToastKind::Info);
+        s.toast_what_happened(msg, ToastKind::Info);
     }
     let changed: Vec<_> = (picked.writes.iter())
         .filter(|(path, want)| crate::current_value(s, id, path) != Some(*want))

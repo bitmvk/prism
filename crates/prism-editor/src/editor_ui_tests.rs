@@ -124,7 +124,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
 
     rt.state.close_panels();
     settled(&mut rt);
-    rt.update(|s, _| s.show_toast("Saved", ToastKind::Info));
+    rt.update(|s, _| s.toast_what_happened("Saved", ToastKind::Info));
     rt.frame(1.0 / 60.0);
     rt.state.toasts.keep_shown();
     tap_background(&mut rt, "toast");
@@ -1767,9 +1767,9 @@ fn frames_for(rt: &mut Rt, secs: f64) {
 fn a_toast_waits_its_turn_so_an_error_is_not_replaced_by_the_toast_after_it() {
     let mut rt = opened();
     rt.update(|s, _| {
-        s.show_toast("Couldn't save the edit", ToastKind::Error);
-        s.show_toast("Exporting…", ToastKind::Info);
-        s.show_toast("Exporting…", ToastKind::Info);
+        s.toast_what_happened("Couldn't save the edit", ToastKind::Error);
+        s.toast_work_going_on("Exporting…");
+        s.toast_work_going_on("Exporting…");
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(shown_toast(&rt), "Couldn't save the edit", "the error stays");
@@ -1781,11 +1781,47 @@ fn a_toast_waits_its_turn_so_an_error_is_not_replaced_by_the_toast_after_it() {
 }
 
 #[test]
+fn a_result_raised_while_its_progress_toast_shows_replaces_it_at_once() {
+    let mut rt = opened();
+    rt.update(|s, _| s.toast_work_going_on("Exporting…"));
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| s.toast_what_happened("Exported", ToastKind::Info));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(shown_toast(&rt), "Exported");
+    assert!(rt.state.toasts.waiting().is_empty());
+}
+
+#[test]
+fn a_progress_toast_behind_an_error_never_shows_when_its_result_arrives_first() {
+    let mut rt = opened();
+    rt.update(|s, _| {
+        s.toast_what_happened("Couldn't save the edit", ToastKind::Error);
+        s.toast_work_going_on("Exporting…");
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(shown_toast(&rt), "Couldn't save the edit", "a progress toast does not replace an error");
+    rt.update(|s, _| s.toast_what_happened("Exported", ToastKind::Info));
+    assert_eq!(rt.state.toasts.waiting(), ["Exported"], "the progress toast was dropped");
+}
+
+#[test]
+fn raising_the_message_on_screen_again_restarts_its_time() {
+    let mut rt = opened();
+    rt.update(|s, _| s.toast_what_happened("Saved", ToastKind::Info));
+    frames_for(&mut rt, crate::TOAST_DURATION_SECS - 0.5);
+    rt.update(|s, _| s.toast_what_happened("Saved", ToastKind::Info));
+    frames_for(&mut rt, 1.0);
+    assert_eq!(shown_toast(&rt), "Saved", "its time started again");
+    frames_for(&mut rt, crate::TOAST_DURATION_SECS);
+    assert_eq!(shown_toast(&rt), "");
+}
+
+#[test]
 fn a_toast_raised_while_the_chrome_is_hidden_waits_unseen_until_it_comes_back() {
     let mut rt = opened();
     rt.update(|s, _| {
         s.session.stage.chrome_hidden = true;
-        s.show_toast("Saved", ToastKind::Info);
+        s.toast_what_happened("Saved", ToastKind::Info);
     });
     frames_for(&mut rt, 2.0 * crate::TOAST_DURATION_SECS);
     assert!(!has(&rt, "toast"), "hidden with the chrome");
@@ -1808,7 +1844,7 @@ fn every_screen_shows_a_toast_without_placing_it() {
     ] {
         rt.update(|s, _| {
             s.lib.screen = screen;
-            s.show_toast(format!("On {screen:?}"), ToastKind::Info);
+            s.toast_what_happened(format!("On {screen:?}"), ToastKind::Info);
             s.toasts.keep_shown();
         });
         rt.frame(1.0 / 60.0);

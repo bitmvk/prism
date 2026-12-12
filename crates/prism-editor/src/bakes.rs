@@ -314,7 +314,7 @@ fn land(s: &mut State, b: Landed) {
 
 fn fail(s: &mut State, id: InstanceId, req: &Request, message: String) {
     if let Some(what) = req.ask.failure_toast_prefix {
-        s.show_toast(format!("{what}: {message}"), ToastKind::Error);
+        s.toast_what_happened(format!("{what}: {message}"), ToastKind::Error);
     }
     s.bakes.errors.insert(id, Failure { sig: req.sig, message });
 }
