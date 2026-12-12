@@ -212,10 +212,10 @@ fn clip_triangle(s: &State, shadows: bool, clipped: bool, width: f32) -> El {
             }),
     )
     .on_press(move |s: &mut State| {
-        if shadows {
-            s.scope.show_shadows = !s.scope.show_shadows;
-        } else {
-            s.scope.show_highlights = !s.scope.show_highlights;
+        let v = s.scope;
+        match shadows {
+            true => super::scopes::show_clipping(s, !v.show_shadows, v.show_highlights),
+            false => super::scopes::show_clipping(s, v.show_shadows, !v.show_highlights),
         }
     })
 }

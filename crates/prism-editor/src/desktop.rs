@@ -583,8 +583,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Shortcut::Tab(tab) if editing && s.engine.is_some() => tab.go(s),
         Shortcut::Clipping => {
             let on = !(s.scope.show_shadows || s.scope.show_highlights);
-            s.scope.show_shadows = on;
-            s.scope.show_highlights = on;
+            scopes::show_clipping(s, on, on);
         }
         Shortcut::Rename if editing => {
             let Some(id) = s.selected.or(s.masks.open_mask()) else {

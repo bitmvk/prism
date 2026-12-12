@@ -82,8 +82,29 @@ impl PreviewLook {
         }
         let sampled = image.sampled_every(eng, look_stride(w, h))?;
         let (width, height, rgba) = sampled.to_rgba(worker)?;
+        Some(Self::of_samples(edit_rev, crop_view, width, height, rgba))
+    }
+
+    pub(crate) fn sampled_from(pixels: &PreviewPixels) -> Option<Arc<Self>> {
+        let (w, h) = (pixels.width, pixels.height);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let stride = look_stride(w, h);
+        let (width, height) = (w.div_ceil(stride), h.div_ceil(stride));
+        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+        for y in (0..h).step_by(stride as usize) {
+            for x in (0..w).step_by(stride as usize) {
+                let i = ((y * w + x) * 4) as usize;
+                rgba.extend_from_slice(&[pixels.rgba[i], pixels.rgba[i + 1], pixels.rgba[i + 2], u8::MAX]);
+            }
+        }
+        Some(Self::of_samples(pixels.edit_rev, pixels.crop_view, width, height, rgba))
+    }
+
+    fn of_samples(edit_rev: DrawnVersion, crop_view: Option<CropView>, width: u32, height: u32, rgba: Vec<u8>) -> Arc<Self> {
         let histogram = Arc::new(histogram_of(width, height, &rgba));
-        Some(Arc::new(Self { edit_rev, crop_view, width, height, rgba, histogram }))
+        Arc::new(Self { edit_rev, crop_view, width, height, rgba, histogram })
     }
 }
 
@@ -91,15 +112,25 @@ impl PreviewLook {
 pub(crate) enum ReadbacksWanted {
     Nothing,
     Look,
-    LookAndPixels,
+    PixelsAndTheirLook,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PreviewConsumers {
+    pub(crate) look_now: bool,
+    pub(crate) look_once_settled: bool,
+    pub(crate) full_pixels: bool,
 }
 
 impl ReadbacksWanted {
-    pub(crate) fn for_a_shown_preview(quality: Quality, look_is_shown: bool) -> Self {
-        match (quality, look_is_shown) {
-            (Quality::Final, _) => Self::LookAndPixels,
-            (_, true) => Self::Look,
-            (_, false) => Self::Nothing,
+    pub(crate) fn for_a_preview(quality: Quality, consumers: PreviewConsumers) -> Self {
+        let settled = quality == Quality::Final;
+        if settled && consumers.full_pixels {
+            Self::PixelsAndTheirLook
+        } else if consumers.look_now || (settled && consumers.look_once_settled) {
+            Self::Look
+        } else {
+            Self::Nothing
         }
     }
 }
@@ -119,12 +150,13 @@ impl Readbacks {
         wanted: ReadbacksWanted,
         worker: &OffTheUiThread,
     ) -> Self {
-        let look = || PreviewLook::read(eng, image, edit_rev, crop_view, worker);
-        let pixels = || PreviewPixels::read(image, edit_rev, crop_view, worker);
         match wanted {
             ReadbacksWanted::Nothing => Self::default(),
-            ReadbacksWanted::Look => Self { look: look(), pixels: None },
-            ReadbacksWanted::LookAndPixels => Self { look: look(), pixels: pixels() },
+            ReadbacksWanted::Look => Self { look: PreviewLook::read(eng, image, edit_rev, crop_view, worker), pixels: None },
+            ReadbacksWanted::PixelsAndTheirLook => {
+                let pixels = PreviewPixels::read(image, edit_rev, crop_view, worker);
+                Self { look: pixels.as_deref().and_then(PreviewLook::sampled_from), pixels }
+            }
         }
     }
 }

@@ -109,15 +109,15 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
         "Rec. 709 luma of pure red is 54"
     );
 
-    let mut rt = opened();
+    let mut rt = opened_on_the_desktop();
     let a = api::photo_histogram(&rt.state).expect("a preview");
     assert_eq!(rt.state.preview.size(), (320, 200), "320×200, sampled every 2nd pixel to stay within 256 along the long edge");
     assert_eq!(a.luma.iter().sum::<u32>(), 160 * 100, "a grid of samples");
     let again = api::photo_histogram(&rt.state).unwrap();
     assert!(Arc::ptr_eq(&a, &again), "computed once per preview");
 
-    tap(&mut rt, "tool-builtin.tone");
-    let id = rt.state.session.doc.pending().unwrap().id();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    let id = rt.state.selected.unwrap();
     rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
     settle(&mut rt, "brighter", idle);
     let b = api::photo_histogram(&rt.state).unwrap();
@@ -131,6 +131,81 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
             / h.luma.iter().sum::<u32>() as f64
     };
     assert!(mean(&b) > mean(&a) + 10.0, "{} vs {}", mean(&b), mean(&a));
+}
+
+fn opened_on_the_desktop() -> Runtime<State> {
+    let mut rt = runtime_at((390.0, 844.0));
+    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
+    rt.frame(0.0);
+    settle(&mut rt, "engine", |s| s.engine.is_some());
+    open_via(&mut rt, "test.png", photo_png());
+    settle(&mut rt, "open + first render", |s| s.has_preview && idle(s));
+    rt
+}
+
+fn readbacks_of_a_settled_edit(rt: &mut Runtime<State>) -> Vec<(u32, u32)> {
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    let id = rt.state.selected.unwrap();
+    settle(rt, "the tool is in", idle);
+    let before = crate::test_seam::readbacks().len();
+    let fits_before = crate::test_seam::fits_applied().len();
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));
+    settle(rt, "the edit settled", idle);
+    let fits = crate::test_seam::fits_applied()[fits_before..].to_vec();
+    assert!(
+        fits.len() == 1 && fits[0].1 == crate::render::Quality::Final,
+        "one Final answers the edit: {fits:?}"
+    );
+    crate::test_seam::readbacks()[before..].to_vec()
+}
+
+#[test]
+fn a_settled_preview_on_the_phone_reads_back_nothing() {
+    let mut rt = opened();
+    let (looks, pixels) = (looks_published(), pixels_published());
+    assert_eq!(readbacks_of_a_settled_edit(&mut rt), [], "nothing on the phone shows the look");
+    assert_eq!((looks_published(), pixels_published()), (looks, pixels));
+}
+
+#[test]
+fn a_settled_preview_on_the_desktop_reads_back_its_look_once() {
+    let mut rt = opened_on_the_desktop();
+    let pixels = pixels_published();
+    let seen = readbacks_of_a_settled_edit(&mut rt);
+    assert_eq!(seen.len(), 1, "the scopes' look is the only readback: {seen:?}");
+    assert!(seen[0].0.max(seen[0].1) <= crate::readback::LOOK_LONG_EDGE_PX, "only the small reduction: {seen:?}");
+    assert_eq!(pixels_published(), pixels, "nothing shows full pixels");
+}
+
+#[test]
+fn a_settled_preview_under_the_clipping_overlay_reads_back_its_full_pixels_once_and_makes_the_look_from_them() {
+    let mut rt = opened_on_the_desktop();
+    rt.update(|s, _| crate::desktop::scopes::show_clipping(s, true, true));
+    settle(&mut rt, "the overlay's pixels", idle);
+    assert!(rt.state.session.published.pixels.is_some(), "showing the overlay reads the full pixels of the shown preview");
+    let seen = readbacks_of_a_settled_edit(&mut rt);
+    assert_eq!(seen, [rt.state.preview.size()], "one full-size readback");
+    let (look, full) = (rt.state.session.published.look.clone().unwrap(), rt.state.session.published.pixels.clone().unwrap());
+    let drawn = rt.state.session.doc.drawn_version();
+    assert_eq!((look.edit_rev, full.edit_rev), (drawn, drawn), "the look of the settled edit comes with its pixels");
+}
+
+#[test]
+fn a_look_sampled_from_full_pixels_equals_the_look_sampled_on_the_gpu() {
+    let rt = opened();
+    let (w, h) = (515u32, 300u32);
+    assert!(crate::readback::look_stride(w, h) == 3 && w % 3 != 0, "the stride does not divide the width");
+    let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 241) as u8, (i % 239) as u8, 9]).collect();
+    let eng = rt.state.engine.clone().unwrap();
+    let image = crate::gpu_image::GpuImage::upload(eng.gpu(), w, h, &rgba);
+    let worker = crate::readback::OffTheUiThread::checked_by_a_test();
+    let drawn = rt.state.session.doc.drawn_version();
+    let on_the_gpu = crate::readback::PreviewLook::read(&eng, &image, drawn, None, &worker).unwrap();
+    let pixels = crate::readback::PreviewPixels::read(&image, drawn, None, &worker).unwrap();
+    let on_the_cpu = crate::readback::PreviewLook::sampled_from(&pixels).unwrap();
+    assert_eq!((on_the_cpu.width, on_the_cpu.height), (on_the_gpu.width, on_the_gpu.height));
+    assert!(on_the_cpu.rgba == on_the_gpu.rgba, "the same texels");
+    assert_eq!(on_the_cpu.histogram, on_the_gpu.histogram);
 }
 
 fn drag_exposure_for(rt: &mut Runtime<State>, frames: u32, mut each_frame: impl FnMut(&mut Runtime<State>, u32)) {
@@ -307,12 +382,9 @@ fn each_shell_starts_its_app_in_its_own_layout() {
 
 #[test]
 fn closing_a_photo_frees_its_published_pixels_everywhere() {
-    let mut rt = opened();
-    rt.update(|s, _| {
-        crate::editor::set_layout(s, crate::state::Layout::Desktop);
-        s.scope.show_highlights = true;
-    });
-    settle(&mut rt, "desktop", idle);
+    let mut rt = opened_on_the_desktop();
+    rt.update(|s, _| crate::desktop::scopes::show_clipping(s, false, true));
+    settle(&mut rt, "the clipping overlay's pixels", idle);
     let s = &rt.state;
     assert!(crate::desktop::scopes::scopes(s).is_some() && crate::desktop::scopes::clip_overlay(s).is_some());
     let look = Arc::downgrade(s.session.published.look.as_ref().expect("a published look"));

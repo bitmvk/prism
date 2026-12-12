@@ -450,7 +450,7 @@ impl State {
     ) {
         let readbacks = match &of {
             FitOf::GeometryDragBase(_) => ReadbacksWanted::Nothing,
-            FitOf::TheDocument => ReadbacksWanted::for_a_shown_preview(quality, crate::desktop::scopes::look_is_shown(self)),
+            FitOf::TheDocument => ReadbacksWanted::for_a_preview(quality, crate::desktop::scopes::preview_consumers(self)),
         };
         let rec = match of {
             FitOf::GeometryDragBase(base) => Some(base),
@@ -511,6 +511,7 @@ impl State {
         let next_crop_view = self.base_crop_view;
         let life = self.session.life();
         let drag_long_edge = self.drag_long_edge();
+        let readbacks = ReadbacksWanted::for_a_preview(Quality::Final, crate::desktop::scopes::preview_consumers(self));
         self.session.jobs.proxy_upgrade.request(move || {
             guard(
                 move || {
@@ -535,7 +536,7 @@ impl State {
                         None,
                         drag_long_edge,
                     )?;
-                    let wanted = if life.ended() { ReadbacksWanted::Nothing } else { ReadbacksWanted::LookAndPixels };
+                    let wanted = if life.ended() { ReadbacksWanted::Nothing } else { readbacks };
                     let preview = preview.with_readbacks_made_here(&eng, wanted);
                     Ok(ProxyUpgradeOut {
                         session_id,

@@ -1,6 +1,7 @@
 use crate::State;
 use crate::editor::Histogram;
-use crate::readback::{PreviewLook, PreviewPixels};
+use crate::render::Quality;
+use crate::readback::{PreviewConsumers, PreviewLook, PreviewPixels};
 use crate::state::Layout;
 use super::Side;
 use rune::Pixels;
@@ -145,9 +146,32 @@ fn published(s: &State) -> Option<&Arc<PreviewLook>> {
     s.session.published.look.as_ref().filter(|_| s.has_preview)
 }
 
+pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
+    let desktop = s.layout == Layout::Desktop;
+    PreviewConsumers { look_now: look_is_shown(s), look_once_settled: desktop, full_pixels: desktop && clipping_is_shown(s) }
+}
+
+fn clipping_is_shown(s: &State) -> bool {
+    s.scope.show_shadows || s.scope.show_highlights
+}
+
+pub(crate) fn show_clipping(s: &mut State, shadows: bool, highlights: bool) {
+    let was_shown = clipping_is_shown(s);
+    s.scope.show_shadows = shadows;
+    s.scope.show_highlights = highlights;
+    if !was_shown && clipping_is_shown(s) && !full_pixels_of_the_look(s) {
+        s.preview_asks.forget_the_ask();
+        s.render_fit(Quality::Final);
+    }
+}
+
+fn full_pixels_of_the_look(s: &State) -> bool {
+    matches!(ClipSource::of(s), Some(ClipSource::Pixels(_)))
+}
+
 pub(crate) fn look_is_shown(s: &State) -> bool {
     s.layout == Layout::Desktop
-        && (s.sides.shown(Side::Left) || s.sides.shown(Side::Right) || s.scope.show_shadows || s.scope.show_highlights)
+        && (s.sides.shown(Side::Left) || s.sides.shown(Side::Right) || clipping_is_shown(s))
 }
 
 pub(crate) fn scopes(s: &State) -> Option<Scopes> {
