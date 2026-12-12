@@ -490,6 +490,49 @@ impl State {
         });
     }
 
+    fn ask_the_look_once_zoomed_tiles_land(&mut self) {
+        let shown = crate::desktop::scopes::look_consumers(self);
+        let drawn = self.session.doc.drawn_version();
+        if !shown.any()
+            || !self.zoom().is_zoomed()
+            || self.session.jobs.look_while_zoomed.asked_for == Some(drawn)
+            || self.session.published.look.as_ref().is_some_and(|l| l.edit_rev == drawn)
+        {
+            return;
+        }
+        let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
+            return;
+        };
+        let crop_view = crop_view(self);
+        let life = self.session.life();
+        self.session.jobs.look_while_zoomed.asked_for = Some(drawn);
+        self.session.jobs.look_while_zoomed.job.request(move || {
+            guard(
+                move || {
+                    if life.ended() {
+                        return Ok(crate::readback::Readbacks::default());
+                    }
+                    let out = render_preview_with(
+                        &eng,
+                        &rec,
+                        Shown::Edit,
+                        0,
+                        Quality::Interactive,
+                        crop_view,
+                        drawn,
+                        false,
+                        &|| life.ended(),
+                        None,
+                        crate::readback::LOOK_LONG_EDGE_PX as f32,
+                    )?;
+                    let worker = crate::readback::OffTheUiThread::on_this_worker();
+                    Ok(crate::readback::Readbacks::of_a_preview(&eng, &out.image, drawn, crop_view, ReadbacksWanted::Look(shown), &worker))
+                },
+                |e| e,
+            )
+        });
+    }
+
     pub(crate) fn schedule_full_proxy_upgrade(&mut self) {
         if crate::test_seam::held(crate::test_seam::Hold::TheFullProxyUpgrade) {
             return;
@@ -1385,6 +1428,7 @@ pub(crate) enum InFlight {
     Tiles,
     Preview,
     ProxyUpgrade,
+    LookWhileZoomed,
     LookBuild,
     Original,
     CurveHistograms,
@@ -1465,6 +1509,10 @@ const POLLED: &[Polled] = &[
     Polled {
         poll: |s, _| land_the_proxy_upgrade(s),
         in_flight: While(InFlight::ProxyUpgrade, |s| s.session.jobs.proxy_upgrade.in_flight() || s.uses_binned_stage),
+    },
+    Polled {
+        poll: |s, _| land_the_look_of_the_zoomed_photo(s),
+        in_flight: While(InFlight::LookWhileZoomed, |s| s.session.jobs.look_while_zoomed.job.in_flight()),
     },
     Polled {
         poll: |s, _| crate::desktop::scopes::build_what_the_look_shows(s),
@@ -1710,6 +1758,20 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
     Needs::REBUILD
 }
 
+fn land_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
+    match s.session.jobs.look_while_zoomed.job.take() {
+        None => Needs::NOTHING,
+        Some(Ok(readbacks)) => {
+            s.publish_readbacks(readbacks);
+            Needs::REBUILD
+        }
+        Some(Err(e)) => {
+            s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+            Needs::REBUILD
+        }
+    }
+}
+
 fn land_the_original(s: &mut State) -> Needs {
     let Some(r) = s.session.jobs.original_rendered.take() else {
         return Needs::NOTHING;
@@ -1906,6 +1968,9 @@ fn land_tiles(s: &mut State) -> Needs {
                             batch.grid.frame_px,
                             batch.version,
                         );
+                        if batch.is_visible {
+                            s.ask_the_look_once_zoomed_tiles_land();
+                        }
                         if !batch.is_coarse_pass
                             && batch.quality == Quality::Final
                             && batch.version == s.session.doc.drawn_version()

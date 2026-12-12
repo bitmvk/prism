@@ -535,7 +535,7 @@ fn is_drag_frame(s: &State) -> bool {
     (preview_long_edge(s) as f32 - s.drag_long_edge()).abs() <= 1.0
 }
 
-fn big_opened() -> Runtime<State> {
+pub(super) fn big_opened() -> Runtime<State> {
     let (w, h) = (1800u32, 900u32);
     let img = image::RgbImage::from_fn(w, h, |x, y| {
         let fx = x as f32 / w as f32;

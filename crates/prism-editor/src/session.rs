@@ -57,6 +57,12 @@ pub(crate) struct SessionJobs {
     pub(crate) original_rendered: Background<Result<PreviewOut, String>>,
     pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
     pub(crate) look_builds: Background<crate::desktop::scopes::BuiltFromTheLook>,
+    pub(crate) look_while_zoomed: LookWhileZoomed,
+}
+
+pub(crate) struct LookWhileZoomed {
+    pub(crate) job: Background<Result<crate::readback::Readbacks, String>>,
+    pub(crate) asked_for: Option<crate::document::DrawnVersion>,
 }
 
 impl SessionJobs {
@@ -69,6 +75,7 @@ impl SessionJobs {
             original_rendered: wake.background(),
             curve_histograms: crate::curve_histograms::CurveHistograms::new(wake),
             look_builds: wake.background(),
+            look_while_zoomed: LookWhileZoomed { job: wake.background(), asked_for: None },
         }
     }
 }

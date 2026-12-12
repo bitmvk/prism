@@ -282,6 +282,38 @@ fn a_drag_with_the_histogram_shown_publishes_one_per_frame_and_reads_back_only_t
 }
 
 #[test]
+fn a_zoomed_drag_with_the_histogram_shown_publishes_the_look_of_what_lands_on_screen() {
+    const DRAG_FRAMES: u32 = 8;
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
+    settle(&mut rt, "on the desktop", idle);
+    assert!(crate::desktop::scopes::look_consumers(&rt.state).any());
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom().stage_size();
+        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.frame_px);
+        let mut zoomed = s.zoom();
+        zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        s.set_view(zoomed.transform(), crate::session::view::How::Settled);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed in", idle);
+    assert!(rt.state.zoom().is_zoomed());
+    let (mut at_the_first_frame, mut published_during_the_drag) = (0, 0);
+    drag_exposure_for(&mut rt, DRAG_FRAMES, |rt, frame| {
+        assert!(rt.state.zoom().is_zoomed());
+        match frame {
+            1 => at_the_first_frame = looks_published(),
+            _ => published_during_the_drag = looks_published() - at_the_first_frame,
+        }
+    });
+    assert!(published_during_the_drag > 0, "looks follow the drag while zoomed");
+    let look = rt.state.session.published.look.clone().expect("a published look");
+    assert_eq!(look.edit_rev, rt.state.session.doc.drawn_version(), "the look follows the photo while zoomed");
+    assert!(look.width.max(look.height) <= crate::readback::LOOK_LONG_EDGE_PX);
+}
+
+#[test]
 fn a_drag_with_the_histogram_hidden_publishes_none() {
     const DRAG_FRAMES: u32 = 8;
     let mut rt = opened();
