@@ -169,16 +169,8 @@ impl Document {
         let rec = self.rec.as_ref()?;
         let in_a_gesture = change.undo == Undo::Recorded && (change.progress != Progress::Completed || self.gesture_start.is_some());
         let seen = match (&self.gesture_start, in_a_gesture) {
-            (Some(start), true) => ContextsSeen::DuringAGesture {
-                start: start.content.clone(),
-                this_step: rec.clone(),
-                followed: start.followed.clone(),
-            },
-            (None, true) => ContextsSeen::DuringAGesture {
-                start: rec.clone(),
-                this_step: rec.clone(),
-                followed: HashSet::new(),
-            },
+            (Some(start), true) => ContextsSeen::during_a_gesture_step(eng, start.content.clone(), rec, start.followed.clone()),
+            (None, true) => ContextsSeen::during_a_gesture_step(eng, rec.clone(), rec, HashSet::new()),
             (_, false) => ContextsSeen::before_the_record_changes(rec),
         };
         self.apply_since(eng, change, &seen, f)
@@ -401,3 +393,7 @@ fn rebaked_instances(before: &EditRecord, after: &EditRecord) -> Vec<InstanceId>
     });
     rebaked
 }
+
+#[cfg(test)]
+#[path = "document_tests.rs"]
+mod tests;

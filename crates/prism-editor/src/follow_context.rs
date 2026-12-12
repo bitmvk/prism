@@ -12,9 +12,17 @@ pub(crate) enum ContextsSeen {
     BeforeTheRecordChanged(Arc<EditRecord>),
     DuringAGesture {
         start: Arc<EditRecord>,
-        this_step: Arc<EditRecord>,
+        this_step: ParamsOfFollowingTools,
         followed: HashSet<InstanceId>,
     },
+}
+
+pub(crate) struct ParamsOfFollowingTools(HashMap<InstanceId, Params>);
+
+impl ParamsOfFollowingTools {
+    fn of(eng: &Engine, rec: &EditRecord) -> Self {
+        Self(following_tools(eng, rec).into_iter().filter_map(|id| Some((id, rec.find(id)?.params.clone()))).collect())
+    }
 }
 
 struct FollowFrom {
@@ -32,6 +40,10 @@ impl ContextsSeen {
             })
             .collect();
         Self::BeforeTheHostChanged(seen)
+    }
+
+    pub(crate) fn during_a_gesture_step(eng: &Engine, start: Arc<EditRecord>, now: &EditRecord, followed: HashSet<InstanceId>) -> Self {
+        Self::DuringAGesture { start, this_step: ParamsOfFollowingTools::of(eng, now), followed }
     }
 
     pub(crate) fn before_the_record_changes(rec: &Arc<EditRecord>) -> Self {
@@ -59,7 +71,7 @@ impl ContextsSeen {
             }
             Self::DuringAGesture { start, this_step, followed } => {
                 let at_start = &start.find(id)?.params;
-                let edited_this_step = this_step.find(id)?.params != *params;
+                let edited_this_step = this_step.0.get(&id) != Some(params);
                 let edited_earlier_in_the_gesture = !followed.contains(&id) && at_start != params;
                 if edited_this_step || edited_earlier_in_the_gesture {
                     return None;
