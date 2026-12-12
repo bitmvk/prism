@@ -1,3 +1,4 @@
+use crate::geometry::StageRect;
 use crate::geometry::ImageSize;
 use crate::geometry::StagePt;
 use prism_core::tool::Caller;
@@ -9,8 +10,8 @@ fn max_pan(s: &State) -> [f32; 2] {
     let stage = s.zoom().stage_size();
     let fit = s.zoom().fit_rect(stage, s.preview_aspect());
     [
-        ((fit[2] * s.zoom().zoom - stage.width) * 0.5).max(0.0),
-        ((fit[3] * s.zoom().zoom - stage.height) * 0.5).max(0.0),
+        ((fit.size.width * s.zoom().zoom - stage.width) * 0.5).max(0.0),
+        ((fit.size.height * s.zoom().zoom - stage.height) * 0.5).max(0.0),
     ]
 }
 
@@ -567,7 +568,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), aspect);
     let handle_local = widgets::image_to_local(start_rect.min, frame, img);
-    let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
+    let (hx, hy) = (ox + handle_local.x, oy + handle_local.y);
 
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
@@ -578,8 +579,8 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     else {
         panic!("missing crop rect");
     };
-    let expected_x = start_rect.min.x + 40.0 / img[2] * frame.width();
-    let expected_y = start_rect.min.y + 20.0 / img[3] * frame.height();
+    let expected_x = start_rect.min.x + 40.0 / img.size.width * frame.width();
+    let expected_y = start_rect.min.y + 20.0 / img.size.height * frame.height();
     assert!(
         (moved_rect.min.x - expected_x).abs() < 1e-3
             && (moved_rect.min.y - expected_y).abs() < 1e-3,
@@ -611,7 +612,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
 
     let br = widgets::image_to_local(frame.max, frame, img);
-    let (hx, hy) = (ox + br[0] - 2.0, oy + br[1] - 2.0);
+    let (hx, hy) = (ox + br.x - 2.0, oy + br.y - 2.0);
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx - 60.0, hy - 40.0);
@@ -664,7 +665,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     let eff_tl = Pt::new((1.0 - frame.height()) * 0.5, 0.0);
     let img2 = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
     let tl = widgets::image_to_local(eff_tl, frame, img2);
-    let (tx, ty) = (ox + tl[0], oy + tl[1]);
+    let (tx, ty) = (ox + tl.x, oy + tl.y);
     rt.frame(1.0);
     rt.pointer_down(tx, ty);
     rt.pointer_move(tx + 30.0, ty + 10.0);
@@ -703,7 +704,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     let pre_rot = Rect::new(Pt::new(0.0, 0.0), Pt::new(200.0 / 320.0, 1.0));
     let img3 = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
     let br3 = widgets::image_to_local(pre_rot.max, pre_rot, img3);
-    let (bx, by) = (ox + br3[0] - 2.0, oy + br3[1] - 2.0);
+    let (bx, by) = (ox + br3.x - 2.0, oy + br3.y - 2.0);
     rt.frame(1.0);
     rt.pointer_down(bx, by);
     rt.pointer_move(bx - 30.0, by - 40.0);
@@ -833,7 +834,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
 
     let tl = widgets::image_to_local(crop.min, frame, img);
-    let (hx, hy) = (ox + tl[0], oy + tl[1]);
+    let (hx, hy) = (ox + tl.x, oy + tl.y);
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx + 10.0, hy + 6.0);
@@ -850,8 +851,8 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
         panic!("crop rect");
     };
     let want = Pt::new(
-        crop.min.x + 20.0 / img[2] * frame.width(),
-        crop.min.y + 12.0 / img[3] * frame.height(),
+        crop.min.x + 20.0 / img.size.width * frame.width(),
+        crop.min.y + 12.0 / img.size.height * frame.height(),
     );
     assert!(
         (r.min.x - want.x).abs() < 1e-3 && (r.min.y - want.y).abs() < 1e-3,
@@ -1118,7 +1119,7 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
     let tl = widgets::image_to_local(crop.min, frame, img);
-    let (hx, hy) = (ox + tl[0], oy + tl[1]);
+    let (hx, hy) = (ox + tl.x, oy + tl.y);
 
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
@@ -1478,8 +1479,8 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let stage = rt.state.zoom().stage_size();
     let z1600 = rt.state.zoom().one_to_one_zoom(frame_px) * 16.0;
     let fit = rt.state.zoom().fit_rect(stage, aspect);
-    let inset = (stage.width - fit[2]) * 0.5;
-    let w = (stage.width - 2.0 * inset) / (fit[2] * z1600) * frame.width();
+    let inset = (stage.width - fit.size.width) * 0.5;
+    let w = (stage.width - 2.0 * inset) / (fit.size.width * z1600) * frame.width();
     let h = w * 0.4;
     let c = frame.center();
     let start_rect = Rect::new(
@@ -1512,7 +1513,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), aspect);
     let handle_local = widgets::image_to_local(start_rect.min, frame, img);
-    let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
+    let (hx, hy) = (ox + handle_local.x, oy + handle_local.y);
 
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
@@ -1523,8 +1524,8 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let Some(ParamValue::Rect(moved)) = current_value(&rt.state, id, &rect_path).cloned() else {
         panic!("missing crop rect");
     };
-    let expected_x = start_rect.min.x + 32.0 / img[2] * frame.width();
-    let expected_y = start_rect.min.y + 16.0 / img[3] * frame.height();
+    let expected_x = start_rect.min.x + 32.0 / img.size.width * frame.width();
+    let expected_y = start_rect.min.y + 16.0 / img.size.height * frame.height();
     let tol = 1e-3 * w;
     assert!(
         (moved.min.x - expected_x).abs() < tol && (moved.min.y - expected_y).abs() < tol,
@@ -1841,8 +1842,8 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
     let k = rt.state.zoom_live_scale.get();
     let off = rt.state.zoom_live_offset.get();
     let mapped = [
-        stage.width * 0.5 + (br[0] + br[2] * 0.5 - stage.width * 0.5) * k + off[0],
-        stage.height * 0.5 + (br[1] + br[3] * 0.5 - stage.height * 0.5) * k + off[1],
+        stage.width * 0.5 + (br.origin.x + br.size.width * 0.5 - stage.width * 0.5) * k + off[0],
+        stage.height * 0.5 + (br.origin.y + br.size.height * 0.5 - stage.height * 0.5) * k + off[1],
     ];
     let want = rt.state.zoom().clamped_pan(aspect);
     assert!(
@@ -1864,8 +1865,8 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     let under = |rt: &Runtime<State>| {
         let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         [
-            (anchor[0] - stage[0] - img[0]) / img[2],
-            (anchor[1] - stage[1] - img[1]) / img[3],
+            (anchor[0] - stage[0] - img.origin.x) / img.size.width,
+            (anchor[1] - stage[1] - img.origin.y) / img.size.height,
         ]
     };
     let at_fit = under(&rt);
@@ -1890,8 +1891,8 @@ fn double_tap_drag_zooms_about_the_tap_point() {
         }
     }
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
-    assert!(img[3] > stage[3] * 1.2, "zoomed past the stage's height: {img:?}");
-    assert!(img[1] > 0.0, "the photo's top edge left the stage's top: {img:?}");
+    assert!(img.size.height > stage[3] * 1.2, "zoomed past the stage's height: {img:?}");
+    assert!(img.origin.y > 0.0, "the photo's top edge left the stage's top: {img:?}");
 
     rt.pointer_up(anchor[0], anchor[1] + 16.0 * 22.0);
     rt.frame(1.0 / 60.0);
@@ -1920,7 +1921,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     settle(&mut rt, "eased in bounds", idle);
     assert!(!rt.state.zoom().geometry.free_pan);
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
-    assert!(img[1] <= 1e-3, "the top edge is back up: {img:?}");
+    assert!(img.origin.y <= 1e-3, "the top edge is back up: {img:?}");
     let aspect = rt.state.preview_aspect();
     let p = rt.state.zoom().pan;
     let c = rt.state.zoom().clamped_pan(aspect);
@@ -1937,8 +1938,8 @@ fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
     let under = |rt: &Runtime<State>| {
         let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         [
-            (anchor[0] - stage[0] - img[0]) / img[2],
-            (anchor[1] - stage[1] - img[1]) / img[3],
+            (anchor[0] - stage[0] - img.origin.x) / img.size.width,
+            (anchor[1] - stage[1] - img.origin.y) / img.size.height,
         ]
     };
     let start = under(&rt);
@@ -2111,8 +2112,8 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         _ => unreachable!(),
     };
     let tl = widgets::image_to_local(eff.min, ctx.frame, img);
-    let hx = ov_rect[0] + tl[0];
-    let hy = ov_rect[1] + tl[1];
+    let hx = ov_rect[0] + tl.x;
+    let hy = ov_rect[1] + tl.y;
     rt.frame(1.0);
     for _ in 0..2 {
         rt.pointer_down(hx, hy);
@@ -2646,10 +2647,10 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         let r = FIT_MARGIN - 0.01;
         for [x, y] in [
-            [img[0], img[1]],
-            [img[0] + img[2], img[1]],
-            [img[0], img[1] + img[3]],
-            [img[0] + img[2], img[1] + img[3]],
+            [img.origin.x, img.origin.y],
+            [img.origin.x + img.size.width, img.origin.y],
+            [img.origin.x, img.origin.y + img.size.height],
+            [img.origin.x + img.size.width, img.origin.y + img.size.height],
         ] {
             assert!(
                 x - r >= 0.0 && y - r >= 0.0 && x + r <= stage[2] && y + r <= stage[3],
@@ -2658,7 +2659,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
         }
         let fit = element_rect(&rt, "preview-fit");
         assert!(
-            (fit[0] - (stage[0] + img[0])).abs() < 0.5 && (fit[2] - img[2]).abs() < 0.5,
+            (fit[0] - (stage[0] + img.origin.x)).abs() < 0.5 && (fit[2] - img.size.width).abs() < 0.5,
             "{size:?}: photo {fit:?} vs inset fit {img:?}"
         );
         tap(&mut rt, &format!("tab-{}-geometry", id.number()));
@@ -2669,7 +2670,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             .zoom()
             .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         assert!(
-            (img[0] - FIT_MARGIN).abs() < 0.5 || (img[1] - FIT_MARGIN).abs() < 0.5,
+            (img.origin.x - FIT_MARGIN).abs() < 0.5 || (img.origin.y - FIT_MARGIN).abs() < 0.5,
             "{size:?}: the same margin outside the crop view: {img:?}"
         );
     }
@@ -2698,9 +2699,9 @@ fn test_frame() -> Rect {
     Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0))
 }
 
-fn crop_centre_on_screen(origin: [f32; 2], img: [f32; 4], r: Rect) -> (f32, f32) {
+fn crop_centre_on_screen(origin: [f32; 2], img: StageRect, r: Rect) -> (f32, f32) {
     let c = widgets::image_to_local(r.center(), test_frame(), img);
-    (origin[0] + c[0], origin[1] + c[1])
+    (origin[0] + c.x, origin[1] + c.y)
 }
 
 fn assert_framed(rt: &Runtime<State>, id: InstanceId, what: &str) {
@@ -2876,8 +2877,8 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     settle(&mut rt, "crop moved", idle);
     let r = crop_rect_of(&rt, id);
     let (dx, dy) = (
-        30.0 / img[2] * frame.width(),
-        10.0 / img[3] * frame.height(),
+        30.0 / img.size.width * frame.width(),
+        10.0 / img.size.height * frame.height(),
     );
     assert!(
         (r.min.x - (crop.min.x - dx)).abs() < 1e-3 && (r.min.y - (crop.min.y - dy)).abs() < 1e-3,
@@ -2899,12 +2900,12 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
         .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     let tl = widgets::image_to_local(r.min, frame, img);
     let br = widgets::image_to_local(r.max, frame, img);
-    let below = (br[1] + stage[3]) * 0.5;
+    let below = (br.y + stage[3]) * 0.5;
     assert!(
-        below - br[1] > widgets::HIT_R * 2.0,
+        below - br.y > widgets::HIT_R * 2.0,
         "room below the box: {br:?} in {stage:?}"
     );
-    let (x, y) = (stage[0] + tl[0] + (br[0] - tl[0]) * 0.25, stage[1] + below);
+    let (x, y) = (stage[0] + tl.x + (br.x - tl.x) * 0.25, stage[1] + below);
     rt.frame(1.0);
     rt.pointer_down(x, y);
     rt.pointer_move(x - 2000.0, y - 2000.0);
@@ -3001,7 +3002,7 @@ fn a_crop_view_pinch_zooms_about_the_fingers() {
     };
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     let at = widgets::image_to_local(Pt::new(0.35, 0.2), test_frame(), img);
-    let (x, y) = (stage[0] + at[0], stage[1] + at[1]);
+    let (x, y) = (stage[0] + at.x, stage[1] + at.y);
     let f = under(&rt, x, y);
     rt.frame(1.0);
     rt.magnify_event(MagnifyEvent::new(0.5).at(x, y).phase(GesturePhase::Began));
@@ -3365,7 +3366,7 @@ fn the_crop_view_reframes_the_box_after_a_resize() {
     let (id, origin, img) = open_crop(&mut rt, crop);
     let zoom_before = rt.state.zoom().zoom;
     let tl = widgets::image_to_local(crop.min, test_frame(), img);
-    let (hx, hy) = (origin[0] + tl[0], origin[1] + tl[1]);
+    let (hx, hy) = (origin[0] + tl.x, origin[1] + tl.y);
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx + 40.0, hy + 20.0);
@@ -3452,7 +3453,7 @@ fn crop_point_on_screen(rt: &Runtime<State>, pt: Pt) -> [f32; 2] {
         .zoom()
         .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     let l = widgets::image_to_local(pt, test_frame(), img);
-    [stage[0] + l[0], stage[1] + l[1]]
+    [stage[0] + l.x, stage[1] + l.y]
 }
 
 #[test]

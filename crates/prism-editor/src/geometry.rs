@@ -35,7 +35,15 @@ impl Aspect {
         }
     }
 
-    pub(crate) fn fitted_in(self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    pub(crate) fn fitted_in(self, rect: StageRect) -> StageRect {
+        StageRect::of_xywh(self.fitted_in_xywh(rect.to_xywh()))
+    }
+
+    pub(crate) fn fitted_in_device_px(self, device_px_xywh: [f32; 4]) -> [f32; 4] {
+        self.fitted_in_xywh(device_px_xywh)
+    }
+
+    fn fitted_in_xywh(self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
         if w <= 0.0 || h <= 0.0 {
             return [x, y, 0.0, 0.0];
         }
@@ -61,8 +69,13 @@ impl StagePt {
         Self { x, y }
     }
 
+    #[cfg(test)]
     pub(crate) fn of_array([x, y]: [f32; 2]) -> Self {
         Self { x, y }
+    }
+
+    pub(crate) fn to_array(self) -> [f32; 2] {
+        [self.x, self.y]
     }
 
     pub(crate) fn length(self) -> f32 {
@@ -115,6 +128,92 @@ impl StageSize {
 
     pub(crate) fn is_empty(self) -> bool {
         self.width <= 0.0 || self.height <= 0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StageRect {
+    pub(crate) origin: StagePt,
+    pub(crate) size: StageSize,
+}
+
+impl StageRect {
+    pub(crate) const fn new(origin: StagePt, size: StageSize) -> Self {
+        Self { origin, size }
+    }
+
+    pub(crate) const fn of_size(size: StageSize) -> Self {
+        Self { origin: StagePt::ORIGIN, size }
+    }
+
+    pub(crate) const fn of_xywh([x, y, width, height]: [f32; 4]) -> Self {
+        Self { origin: StagePt::new(x, y), size: StageSize::new(width, height) }
+    }
+
+    pub(crate) fn to_xywh(self) -> [f32; 4] {
+        [self.origin.x, self.origin.y, self.size.width, self.size.height]
+    }
+
+    pub(crate) fn right(self) -> f32 {
+        self.origin.x + self.size.width
+    }
+
+    pub(crate) fn bottom(self) -> f32 {
+        self.origin.y + self.size.height
+    }
+
+    pub(crate) fn centre(self) -> StagePt {
+        self.origin + self.size.centre()
+    }
+
+    pub(crate) fn contains(self, p: StagePt) -> bool {
+        (self.origin.x..=self.right()).contains(&p.x) && (self.origin.y..=self.bottom()).contains(&p.y)
+    }
+
+    pub(crate) fn at_uv(self, uv: UvPt) -> StagePt {
+        StagePt::new(self.origin.x + uv.u * self.size.width, self.origin.y + uv.v * self.size.height)
+    }
+
+    pub(crate) fn scaled(self, by: f32) -> Self {
+        Self::of_xywh(self.to_xywh().map(|v| v * by))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StageInsets {
+    pub(crate) top: f32,
+    pub(crate) right: f32,
+    pub(crate) bottom: f32,
+    pub(crate) left: f32,
+}
+
+impl StageInsets {
+    pub(crate) const NONE: Self = Self { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 };
+
+    pub(crate) fn to_array(self) -> [f32; 4] {
+        [self.top, self.right, self.bottom, self.left]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StageChrome {
+    pub(crate) above: f32,
+    pub(crate) below: f32,
+}
+
+impl StageChrome {
+    pub(crate) const NONE: Self = Self { above: 0.0, below: 0.0 };
+
+    pub(crate) const fn new(above: f32, below: f32) -> Self {
+        Self { above, below }
+    }
+
+    pub(crate) fn to_array(self) -> [f32; 2] {
+        [self.above, self.below]
+    }
+
+    pub(crate) fn of_array([above, below]: [f32; 2]) -> Self {
+        Self { above, below }
     }
 }
 

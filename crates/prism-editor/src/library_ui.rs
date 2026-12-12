@@ -1274,11 +1274,11 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
     }
     let z = &lay.baked;
     if z.is_zoomed() {
-        let [x, y, w, h] = z.image_rect(lay.size, aspect);
+        let [x, y, w, h] = z.image_rect(lay.size, aspect).to_xywh();
         return Some(photo.absolute(x, y).size(w, h));
     }
     let inset = z.inset_in(lay.size);
-    let [t, r, b, l] = z.covers_in(lay.size);
+    let crate::geometry::StageInsets { top: t, right: r, bottom: b, left: l } = z.covers_in(lay.size);
     Some(
         el().key("stage-photo-room")
             .pin(Some(l + inset), Some(t + inset), Some(r + inset), Some(b + inset))

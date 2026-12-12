@@ -601,7 +601,7 @@ impl Gpu {
             let [x, y, sw, sh] = i.rect;
             let UvRect { u0, v0, u1, v1 } = image.uv;
             let frame = if fit {
-                w.aspect.fitted_in(i.rect)
+                w.aspect.fitted_in_device_px(i.rect)
             } else if u1 > u0 && v1 > v0 {
                 let (fw, fh) = (sw / (u1 - u0), sh / (v1 - v0));
                 [x - u0 * fw, y - v0 * fh, fw, fh]
@@ -640,7 +640,7 @@ impl Gpu {
                 (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
             None if fit => (
-                crate::geometry::Aspect::of_frame(ImageSize::of_pair((tex.width(), tex.height()))).fitted_in(i.rect),
+                crate::geometry::Aspect::of_frame(ImageSize::of_pair((tex.width(), tex.height()))).fitted_in_device_px(i.rect),
                 [0.0, 0.0, 1.0, 1.0],
             ),
             None => (i.rect, [0.0, 0.0, 1.0, 1.0]),

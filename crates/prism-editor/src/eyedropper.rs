@@ -167,8 +167,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
         return;
     };
     let Some(sample) = &mut a.sample else { return };
-    let inside =
-        (img[0]..=img[0] + img[2]).contains(&at.x) && (img[1]..=img[1] + img[3]).contains(&at.y);
+    let inside = img.contains(at);
     sample.at_stage_pt = at;
     sample.frame_pos = sample.map.to_tool(&eng, at, img).filter(|_| inside);
     sample.dirty = true;

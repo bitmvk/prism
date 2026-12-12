@@ -184,7 +184,7 @@ fn framed(s: &State, uv: crate::geometry::UvRect, aspect: crate::geometry::Aspec
     let stage = s.zoom().stage_size();
     let fit = s.zoom().fit_rect(stage, aspect);
     let inset = s.zoom().inset_in(stage);
-    let (bw, bh) = (fit[2] * (uv.u1 - uv.u0), fit[3] * (uv.v1 - uv.v0));
+    let (bw, bh) = (fit.size.width * (uv.u1 - uv.u0), fit.size.height * (uv.v1 - uv.v0));
     if bw <= 0.0 || bh <= 0.0 {
         return (1.0, StagePt::ORIGIN);
     }
@@ -194,7 +194,7 @@ fn framed(s: &State, uv: crate::geometry::UvRect, aspect: crate::geometry::Aspec
     if z <= 1.001 {
         return (1.0, StagePt::ORIGIN);
     }
-    let (w, h) = (fit[2] * z, fit[3] * z);
+    let (w, h) = (fit.size.width * z, fit.size.height * z);
     let centre = [(uv.u0 + uv.u1) * 0.5, (uv.v0 + uv.v1) * 0.5];
     let pan = StagePt::new(w * (0.5 - centre[0]), h * (0.5 - centre[1]));
     (z, s.zoom().clamp_pan(stage, crate::geometry::StageSize::new(w, h), pan))
@@ -278,8 +278,8 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     let stage = s.zoom().stage_size();
     let inset = s.zoom().inset_in(stage);
     let img = s.zoom().image_rect(stage, aspect);
-    let x = |u: f32| img[0] + u * img[2];
-    let y = |v: f32| img[1] + v * img[3];
+    let x = |u: f32| img.origin.x + u * img.size.width;
+    let y = |v: f32| img.origin.y + v * img.size.height;
     let tol = 0.5;
     let fits = x(uv.u0) >= inset - tol
         && y(uv.v0) >= inset - tol
@@ -313,7 +313,7 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
         .min(frame.height() / h)
         .max(min_side / w.min(h));
     let (nw, nh) = (w * k, h * k);
-    let f = pinch_point(s, [e.x, e.y], frame, r).unwrap_or_else(|| r.center());
+    let f = pinch_point(s, StagePt::new(e.x, e.y), frame, r).unwrap_or_else(|| r.center());
     let (x0, y0) = (f.x + (r.min.x - f.x) * k, f.y + (r.min.y - f.y) * k);
     let x0 = x0.clamp(frame.min.x, (frame.max.x - nw).max(frame.min.x));
     let y0 = y0.clamp(frame.min.y, (frame.max.y - nh).max(frame.min.y));
@@ -342,13 +342,13 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
     true
 }
 
-fn pinch_point(s: &State, at: [f32; 2], frame: Rect, r: Rect) -> Option<Pt> {
+fn pinch_point(s: &State, at: StagePt, frame: Rect, r: Rect) -> Option<Pt> {
     let stage = s.zoom().stage_size();
     let img = s.zoom().image_rect(stage, crate::geometry::Aspect::width_per_height(frame.width(), frame.height()));
-    if !(img[2] > 0.0 && img[3] > 0.0 && at[0].is_finite() && at[1].is_finite()) {
+    if !(img.size.width > 0.0 && img.size.height > 0.0 && at.x.is_finite() && at.y.is_finite()) {
         return None;
     }
-    let p = crate::widgets::local_to_image(at[0], at[1], frame, img);
+    let p = crate::widgets::local_to_image(at.x, at.y, frame, img);
     Some(Pt::new(p.x.clamp(r.min.x, r.max.x), p.y.clamp(r.min.y, r.max.y)))
 }
 

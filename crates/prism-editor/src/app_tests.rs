@@ -21,7 +21,7 @@ pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
             let image = crate::gpu_image::shown_image(&rt.state, &frame, slot.mark)?;
             let rect = if slot.data[1] > 0.5 {
                 let (w, h) = image.size();
-                crate::geometry::Aspect::of_frame(ImageSize::new(w, h)).fitted_in(slot.rect)
+                crate::geometry::Aspect::of_frame(ImageSize::new(w, h)).fitted_in_device_px(slot.rect)
             } else {
                 slot.rect
             };
@@ -263,7 +263,7 @@ pub(super) fn stage_settled(s: &State) -> bool {
     let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.5);
     s.session.stage.anim.is_none_or(|a| a.held)
         && (t.stage().is_none()
-            || (near(&t.chrome, &chrome_target(s, s.safe_bottom_pt())) && near(&t.covers, &covers_target(s))))
+            || (near(&t.chrome.to_array(), &chrome_target(s, s.safe_bottom_pt()).to_array()) && near(&t.covers.to_array(), &covers_target(s).to_array())))
 }
 
 pub(super) fn past_stage_motion(rt: &mut Runtime<State>) {
@@ -852,7 +852,7 @@ fn guides_of(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
     rt.state.find_instance(id).map(|i| instance_guides(&rt.state, i)).unwrap()
 }
 
-fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32; 4]) {
+fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");

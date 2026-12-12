@@ -2,6 +2,7 @@ use prism_core::tool::Caller;
 use crate::document::{Progress};
 use super::*;
 use crate::crop_frame::shown_value;
+use crate::geometry::{StagePt, StageRect, StageSize};
 
 #[derive(Clone)]
 struct Target {
@@ -18,7 +19,7 @@ enum TargetKind {
 }
 
 impl Target {
-    fn handles(&self, frame: Rect, img: [f32; 4]) -> Vec<(usize, Pt)> {
+    fn handles(&self, frame: Rect, img: StageRect) -> Vec<(usize, Pt)> {
         match (&self.kind, &self.value) {
             (TargetKind::Point, ParamValue::Point(p)) => vec![(0, clamp_point(*p, frame))],
             (TargetKind::Rect, ParamValue::Rect(r)) => {
@@ -36,8 +37,8 @@ impl Target {
         .filter(|(_, p)| {
             frame.width() > 0.0
                 && frame.height() > 0.0
-                && img[2] > 0.0
-                && img[3] > 0.0
+                && img.size.width > 0.0
+                && img.size.height > 0.0
                 && p.x.is_finite()
                 && p.y.is_finite()
         })
@@ -380,7 +381,7 @@ pub(crate) fn on_canvas(
     Some((visuals, input))
 }
 
-fn crop_drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: [f32; 4]) -> Option<Pt> {
+fn crop_drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: StageRect) -> Option<Pt> {
     if cd.comp == CROP_MOVE {
         drag_point(cd, -dx, -dy, frame, img)
     } else {
@@ -388,14 +389,14 @@ fn crop_drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: [f32; 4]
     }
 }
 
-fn drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: [f32; 4]) -> Option<Pt> {
-    if img[2] <= 0.0 || img[3] <= 0.0 {
+fn drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: StageRect) -> Option<Pt> {
+    if img.size.width <= 0.0 || img.size.height <= 0.0 {
         return None;
     }
     Some(clamp_point(
         Pt::new(
-            cd.start_pt.x + dx / img[2] * frame.width(),
-            cd.start_pt.y + dy / img[3] * frame.height(),
+            cd.start_pt.x + dx / img.size.width * frame.width(),
+            cd.start_pt.y + dy / img.size.height * frame.height(),
         ),
         frame,
     ))
@@ -438,7 +439,7 @@ fn apply_handle_drag(
     dx: f32,
     dy: f32,
     frame: Rect,
-    img: [f32; 4],
+    img: StageRect,
 ) -> Option<ParamValue> {
     let p = drag_point(cd, dx, dy, frame, img)?;
     match (kind, cd.start_val.clone()) {
@@ -478,7 +479,7 @@ struct Hit {
     target: usize,
     comp: usize,
     pt: Pt,
-    at: [f32; 2],
+    at: StagePt,
 }
 
 const CROP_MOVE: usize = 4;
@@ -494,12 +495,12 @@ fn crop_move_grab(targets: &[Target], frame: Rect, x: f32, y: f32) -> Option<Hit
             target: i,
             comp: CROP_MOVE,
             pt: clamp_rect(*r, frame).center(),
-            at: [x, y],
+            at: StagePt::new(x, y),
         })
     })
 }
 
-fn handle_hits(targets: &[Target], frame: Rect, img: [f32; 4]) -> Vec<Hit> {
+fn handle_hits(targets: &[Target], frame: Rect, img: StageRect) -> Vec<Hit> {
     let mut hits = Vec::new();
     for (i, target) in targets.iter().enumerate() {
         for (comp, p) in target.handles(frame, img) {
@@ -518,24 +519,24 @@ fn nearest_hit(hits: &[Hit], x: f32, y: f32) -> Option<usize> {
     hits.iter()
         .enumerate()
         .filter_map(|(idx, h)| {
-            let d = ((h.at[0] - x).powi(2) + (h.at[1] - y).powi(2)).sqrt();
+            let d = ((h.at.x - x).powi(2) + (h.at.y - y).powi(2)).sqrt();
             (d <= HIT_R).then_some((idx, d))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(idx, _)| idx)
 }
 
-fn targets_shape(targets: &[Target], img: [f32; 4], frame: Rect, dim_outside: bool) -> Shape {
+fn targets_shape(targets: &[Target], img: StageRect, frame: Rect, dim_outside: bool) -> Shape {
     let mut s = Shape::new();
     for target in targets {
         if let (TargetKind::Rect, ParamValue::Rect(r)) = (&target.kind, &target.value) {
             let r = clamp_rect(*r, frame);
             if dim_outside {
                 let [a, b] = [
-                    image_to_local(r.min, frame, img),
-                    image_to_local(r.max, frame, img),
+                    image_to_local(r.min, frame, img).to_array(),
+                    image_to_local(r.max, frame, img).to_array(),
                 ];
-                let (x0, y0, x1, y1) = (img[0], img[1], img[0] + img[2], img[1] + img[3]);
+                let (x0, y0, x1, y1) = (img.origin.x, img.origin.y, img.right(), img.bottom());
                 let quad = |l: f32, t: f32, r: f32, b: f32| vec![[l, t], [r, t], [r, b], [l, b]];
                 let shade = Color::BLACK.alpha(0.55);
                 s = s
@@ -551,14 +552,15 @@ fn targets_shape(targets: &[Target], img: [f32; 4], frame: Rect, dim_outside: bo
                 image_to_local(r.max, frame, img),
                 image_to_local(Pt::new(r.min.x, r.max.y), frame, img),
                 tl,
-            ];
+            ]
+            .map(StagePt::to_array);
             s = s.stroke(corners.to_vec(), 1.0, Color::WHITE);
         }
     }
     s
 }
 
-fn target_handle_points(targets: &[Target], img: [f32; 4], frame: Rect) -> Vec<[f32; 2]> {
+fn target_handle_points(targets: &[Target], img: StageRect, frame: Rect) -> Vec<StagePt> {
     targets
         .iter()
         .flat_map(|t| t.handles(frame, img))
@@ -574,19 +576,19 @@ fn handle_dot(s: Shape, at: [f32; 2]) -> Shape {
 
 #[derive(Clone)]
 pub(crate) struct LineLayer {
-    pub stage: [f32; 2],
-    pub img: [f32; 4],
+    pub stage: StageSize,
+    pub img: StageRect,
     pub rect: Live<[f32; 4]>,
     pub counter: Live<f32>,
 }
 
 impl LineLayer {
     #[cfg(test)]
-    pub(crate) fn at_rest(stage: [f32; 2], img: [f32; 4]) -> Self {
+    pub(crate) fn at_rest(stage: StageSize, img: StageRect) -> Self {
         Self {
             stage,
             img,
-            rect: Live::new([0.0, 0.0, stage[0], stage[1]]),
+            rect: Live::new(StageRect::of_size(stage).to_xywh()),
             counter: Live::new(1.0),
         }
     }
@@ -595,7 +597,7 @@ impl LineLayer {
 pub(crate) fn photo_lines(
     key: String,
     lines: &LineLayer,
-    build: impl Fn([f32; 4], [f32; 2], f32) -> Shape + 'static,
+    build: impl Fn(StageRect, [f32; 2], f32) -> Shape + 'static,
 ) -> El {
     let (stage, img) = (lines.stage, lines.img);
     el().key(key)
@@ -605,17 +607,17 @@ pub(crate) fn photo_lines(
         .live_rect(&lines.rect)
         .live_scale(&lines.counter)
         .shape_with(move |[w, h], dpr| {
-            let f = if stage[0] > 0.0 { w / stage[0] } else { 1.0 };
-            build(img.map(|v| v * f), [w, h], dpr)
+            let f = if stage.width > 0.0 { w / stage.width } else { 1.0 };
+            build(img.scaled(f), [w, h], dpr)
         })
         .transition(rune::Transition::none())
         .a11y_hidden()
 }
 
-pub(crate) fn handle_el(key: String, at: [f32; 2], counter: &Live<f32>) -> El {
+pub(crate) fn handle_el(key: String, at: StagePt, counter: &Live<f32>) -> El {
     let r = PHOTO_HANDLE_R + 1.0;
     el().key(key)
-        .absolute(at[0] - r, at[1] - r)
+        .absolute(at.x - r, at.y - r)
         .size(r * 2.0, r * 2.0)
         .live_scale(counter)
         .shape_with(move |_, _| handle_dot(Shape::new(), [r, r]))
@@ -639,22 +641,22 @@ fn clamp_rect(r: Rect, frame: Rect) -> Rect {
     )
 }
 
-pub(crate) fn image_to_local(p: Pt, frame: Rect, img: [f32; 4]) -> [f32; 2] {
+pub(crate) fn image_to_local(p: Pt, frame: Rect, img: StageRect) -> StagePt {
     if frame.width() <= 0.0 || frame.height() <= 0.0 {
-        return [img[0], img[1]];
+        return img.origin;
     }
-    [
-        img[0] + (p.x - frame.min.x) / frame.width() * img[2],
-        img[1] + (p.y - frame.min.y) / frame.height() * img[3],
-    ]
+    StagePt::new(
+        img.origin.x + (p.x - frame.min.x) / frame.width() * img.size.width,
+        img.origin.y + (p.y - frame.min.y) / frame.height() * img.size.height,
+    )
 }
 
-pub(crate) fn local_to_image(x: f32, y: f32, frame: Rect, img: [f32; 4]) -> Pt {
-    if img[2] <= 0.0 || img[3] <= 0.0 {
+pub(crate) fn local_to_image(x: f32, y: f32, frame: Rect, img: StageRect) -> Pt {
+    if img.size.width <= 0.0 || img.size.height <= 0.0 {
         return frame.min;
     }
     Pt::new(
-        (frame.min.x + (x - img[0]) / img[2] * frame.width()).clamp(frame.min.x, frame.max.x),
-        (frame.min.y + (y - img[1]) / img[3] * frame.height()).clamp(frame.min.y, frame.max.y),
+        (frame.min.x + (x - img.origin.x) / img.size.width * frame.width()).clamp(frame.min.x, frame.max.x),
+        (frame.min.y + (y - img.origin.y) / img.size.height * frame.height()).clamp(frame.min.y, frame.max.y),
     )
 }

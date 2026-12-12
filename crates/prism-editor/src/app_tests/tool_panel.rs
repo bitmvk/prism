@@ -1,3 +1,5 @@
+use crate::geometry::StagePt;
+use crate::geometry::StageRect;
 use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
@@ -165,7 +167,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         &def.params,
         frame,
         crate::geometry::Aspect::of_ratio(1.0),
-        &widgets::LineLayer::at_rest([200.0, 200.0], [0.0, 0.0, 200.0, 200.0]),
+        &widgets::LineLayer::at_rest(crate::geometry::StageSize::new(200.0, 200.0), StageRect::of_xywh([0.0, 0.0, 200.0, 200.0])),
         false,
     )
     .unwrap();
@@ -212,7 +214,7 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
             &def.params,
             Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
             crate::geometry::Aspect::of_ratio(1.0),
-            &widgets::LineLayer::at_rest([200.0, 200.0], [0.0, 0.0, 200.0, 200.0]),
+            &widgets::LineLayer::at_rest(crate::geometry::StageSize::new(200.0, 200.0), StageRect::of_xywh([0.0, 0.0, 200.0, 200.0])),
             false,
         )
     {
@@ -930,19 +932,19 @@ fn range_and_on_canvas_math_maps_values() {
     assert_eq!(widgets::nearest_range_handle(v, lo_x, track), 0);
     assert_eq!(widgets::nearest_range_handle(v, hi_x, track), 1);
 
-    let img = crate::geometry::Aspect::of_ratio(2.0).fitted_in([0.0, 0.0, 200.0, 100.0]);
-    assert_eq!(img, [0.0, 0.0, 200.0, 100.0]);
-    let img = crate::geometry::Aspect::of_ratio(2.0).fitted_in([0.0, 0.0, 100.0, 200.0]);
-    assert_eq!(img, [0.0, 75.0, 100.0, 50.0]);
+    let img = crate::geometry::Aspect::of_ratio(2.0).fitted_in(StageRect::of_xywh([0.0, 0.0, 200.0, 100.0]));
+    assert_eq!(img, StageRect::of_xywh([0.0, 0.0, 200.0, 100.0]));
+    let img = crate::geometry::Aspect::of_ratio(2.0).fitted_in(StageRect::of_xywh([0.0, 0.0, 100.0, 200.0]));
+    assert_eq!(img, StageRect::of_xywh([0.0, 75.0, 100.0, 50.0]));
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(2.0, 1.0));
     let img = [0.0, 0.0, 100.0, 50.0];
     let p = Pt::new(0.5, 0.25);
-    let local = widgets::image_to_local(p, frame, img);
-    assert_eq!(local, [25.0, 12.5]);
-    let back = widgets::local_to_image(local[0], local[1], frame, img);
+    let local = widgets::image_to_local(p, frame, StageRect::of_xywh(img));
+    assert_eq!(local, StagePt::new(25.0, 12.5));
+    let back = widgets::local_to_image(local.x, local.y, frame, StageRect::of_xywh(img));
     assert!((back.x - p.x).abs() < 1e-5 && (back.y - p.y).abs() < 1e-5);
-    let clamped = widgets::local_to_image(-100.0, 500.0, frame, img);
+    let clamped = widgets::local_to_image(-100.0, 500.0, frame, StageRect::of_xywh(img));
     assert_eq!(clamped, Pt::new(0.0, 1.0));
 }
 

@@ -89,7 +89,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         .pr(right)
         .pl(left)
         .fill(t.bg);
-    let [above, below] = s.chrome_now(bottom);
+    let crate::geometry::StageChrome { above, below } = s.chrome_now(bottom);
     let header = chrome.then(|| {
         if mask_mode {
             masks::header(s)
@@ -122,7 +122,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         )),
         _ => None,
     };
-    let under_panel = chrome_target(s, bottom)[1] - desired_panel_height(s);
+    let under_panel = chrome_target(s, bottom).below - desired_panel_height(s);
     let row = row.unwrap_or_else(|| el().key("safe-bottom").h(bottom));
     let chrome_bottom = col()
         .key("chrome-bottom")

@@ -1,3 +1,4 @@
+use crate::geometry::StageRect;
 use crate::geometry::StagePt;
 use prism_core::tool::Caller;
 use crate::{Change, Progress};
@@ -27,7 +28,7 @@ fn steps(rt: &Rt) -> usize {
 fn frame_pos(rt: &Rt, id: InstanceId, uv: [f32; 2]) -> Pt {
     let map = mapping(&rt.state, id).unwrap();
     let (at, r) = (on_photo(rt, uv), photo_rect(rt));
-    map.to_tool(rt.state.engine.get().unwrap(), StagePt::new(at.0, at.1), r)
+    map.to_tool(rt.state.engine.get().unwrap(), StagePt::new(at.0, at.1), StageRect::of_xywh(r))
         .unwrap()
 }
 
@@ -592,7 +593,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         .to_tool(
             rt.state.engine.get().unwrap(),
             StagePt::new(at.0, at.1),
-            photo_rect(&rt),
+            StageRect::of_xywh(photo_rect(&rt)),
         )
         .unwrap();
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));

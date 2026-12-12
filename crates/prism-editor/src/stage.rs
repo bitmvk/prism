@@ -7,7 +7,7 @@ use crate::frame_metrics::{FrameMetrics, Measured, Part};
 use crate::needs::Needs;
 use crate::photo_gesture::{DoubleTapDrag, PhotoGesture, PhotoGestureEnd, left_the_slop};
 use crate::session::view::{How, ViewTransform};
-use crate::geometry::{StagePt, StageSize};
+use crate::geometry::{StageChrome, StageInsets, StagePt, StageRect, StageSize};
 
 pub(crate) const HOLD_ORIGINAL_MS: u64 = 300;
 
@@ -33,7 +33,7 @@ pub(crate) const STAGE_BEFORE_THE_FIRST_LAYOUT: StageSize = StageSize::new(370.0
 pub(crate) struct StageGeometry {
     stage: StageSize,
     dpi_scale: f32,
-    covers: [f32; 4],
+    covers: StageInsets,
     pub(crate) crop_pan: bool,
     pub(crate) free_pan: bool,
 }
@@ -43,7 +43,7 @@ impl Default for StageGeometry {
         Self {
             stage: STAGE_BEFORE_THE_FIRST_LAYOUT,
             dpi_scale: FrameMetrics::SCALE_BEFORE_THE_FIRST_LAYOUT,
-            covers: [0.0; 4],
+            covers: StageInsets::NONE,
             crop_pan: false,
             free_pan: false,
         }
@@ -51,7 +51,7 @@ impl Default for StageGeometry {
 }
 
 impl StageGeometry {
-    pub(crate) fn sync_layout(&mut self, stage: StageSize, dpi_scale: f32, covers: [f32; 4]) {
+    pub(crate) fn sync_layout(&mut self, stage: StageSize, dpi_scale: f32, covers: StageInsets) {
         if !stage.is_empty() {
             self.stage = stage;
         }
@@ -101,11 +101,11 @@ impl ZoomView {
         self.pan = StagePt::ORIGIN;
     }
 
-    pub(crate) fn fit_rect(&self, stage: StageSize, aspect: crate::geometry::Aspect) -> [f32; 4] {
+    pub(crate) fn fit_rect(&self, stage: StageSize, aspect: crate::geometry::Aspect) -> StageRect {
         fit_in(stage, self.geometry.covers, aspect)
     }
 
-    pub(crate) fn covers_in(&self, stage: StageSize) -> [f32; 4] {
+    pub(crate) fn covers_in(&self, stage: StageSize) -> StageInsets {
         covers_in(self.geometry.covers, stage)
     }
 
@@ -121,7 +121,7 @@ impl ZoomView {
         if self.geometry.free_pan {
             return pan;
         }
-        let [t, r, b, l] = self.covers_in(stage);
+        let StageInsets { top: t, right: r, bottom: b, left: l } = self.covers_in(stage);
         let axis = |pan: f32, img: f32, side: f32, lo: f32, hi: f32| {
             let centre = (lo - hi) * 0.5;
             let reach = if self.geometry.crop_pan {
@@ -141,17 +141,15 @@ impl ZoomView {
         )
     }
 
-    pub(crate) fn image_rect(&self, stage: StageSize, aspect: crate::geometry::Aspect) -> [f32; 4] {
+    pub(crate) fn image_rect(&self, stage: StageSize, aspect: crate::geometry::Aspect) -> StageRect {
         let fit = self.fit_rect(stage, aspect);
-        let w = fit[2] * self.zoom;
-        let h = fit[3] * self.zoom;
+        let w = fit.size.width * self.zoom;
+        let h = fit.size.height * self.zoom;
         let pan = self.clamp_pan(stage, StageSize::new(w, h), self.pan);
-        [
-            (stage.width - w) * 0.5 + pan.x,
-            (stage.height - h) * 0.5 + pan.y,
-            w,
-            h,
-        ]
+        StageRect::new(
+            StagePt::new((stage.width - w) * 0.5 + pan.x, (stage.height - h) * 0.5 + pan.y),
+            StageSize::new(w, h),
+        )
     }
 
     pub(crate) fn natural_one_to_one_zoom(&self, frame_px: crate::geometry::ImageSize) -> Option<f32> {
@@ -161,7 +159,7 @@ impl ZoomView {
         let stage = self.stage_size();
         let aspect = crate::geometry::Aspect::of_frame(frame_px);
         let fit = self.fit_rect(stage, aspect);
-        let fit_px = fit[2] * self.geometry.dpi_scale.max(0.5);
+        let fit_px = fit.size.width * self.geometry.dpi_scale.max(0.5);
         (fit_px > 0.0).then(|| frame_px.width as f32 / fit_px)
     }
 
@@ -203,13 +201,13 @@ impl ZoomView {
             return (1.0, StagePt::ORIGIN);
         }
         let fit = self.fit_rect(stage, aspect);
-        let cur_pan = self.clamp_pan(stage, StageSize::new(fit[2] * self.zoom, fit[3] * self.zoom), self.pan);
+        let cur_pan = self.clamp_pan(stage, StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom), self.pan);
         let ratio = next / self.zoom.max(1e-4);
         let a = at - stage.centre();
         let next_pan = a - (a - cur_pan) * ratio;
         (
             next,
-            self.clamp_pan(stage, StageSize::new(fit[2] * next, fit[3] * next), next_pan),
+            self.clamp_pan(stage, StageSize::new(fit.size.width * next, fit.size.height * next), next_pan),
         )
     }
 
@@ -243,18 +241,18 @@ impl ZoomView {
         }
         let stage = self.stage_size();
         let fit = self.fit_rect(stage, aspect);
-        self.pan = self.clamp_pan(stage, StageSize::new(fit[2] * self.zoom, fit[3] * self.zoom), pan);
+        self.pan = self.clamp_pan(stage, StageSize::new(fit.size.width * self.zoom, fit.size.height * self.zoom), pan);
     }
 
     pub(crate) fn clamped_pan(&self, aspect: crate::geometry::Aspect) -> StagePt {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage, aspect);
         let zoom = self.zoom.max(1.0);
-        self.clamp_pan(stage, StageSize::new(fit[2] * zoom, fit[3] * zoom), self.pan)
+        self.clamp_pan(stage, StageSize::new(fit.size.width * zoom, fit.size.height * zoom), self.pan)
     }
 
     pub(crate) fn fit_pan(&self) -> StagePt {
-        let [t, r, b, l] = self.covers_in(self.stage_size());
+        let StageInsets { top: t, right: r, bottom: b, left: l } = self.covers_in(self.stage_size());
         StagePt::new((l - r) * 0.5, (t - b) * 0.5)
     }
 
@@ -267,7 +265,7 @@ impl ZoomView {
     pub(crate) fn center_on(&mut self, uv: crate::geometry::UvPt, aspect: crate::geometry::Aspect) {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage, aspect);
-        let (w, h) = (fit[2] * self.zoom, fit[3] * self.zoom);
+        let (w, h) = (fit.size.width * self.zoom, fit.size.height * self.zoom);
         self.set_pan(StagePt::new((0.5 - uv.u) * w, (0.5 - uv.v) * h), aspect);
     }
 
@@ -279,20 +277,21 @@ impl ZoomView {
     pub(crate) fn visible_uv(&self, aspect: crate::geometry::Aspect) -> crate::geometry::UvRect {
         let stage = self.stage_size();
         let img = self.image_rect(stage, aspect);
-        if img[2] <= 0.0 || img[3] <= 0.0 {
+        let StageRect { origin, size } = img;
+        if size.is_empty() {
             return UvRect::WHOLE;
         }
-        let u0 = ((0.0 - img[0]) / img[2]).clamp(0.0, 1.0);
-        let v0 = ((0.0 - img[1]) / img[3]).clamp(0.0, 1.0);
-        let u1 = ((stage.width - img[0]) / img[2]).clamp(u0, 1.0);
-        let v1 = ((stage.height - img[1]) / img[3]).clamp(v0, 1.0);
+        let u0 = ((0.0 - origin.x) / size.width).clamp(0.0, 1.0);
+        let v0 = ((0.0 - origin.y) / size.height).clamp(0.0, 1.0);
+        let u1 = ((stage.width - origin.x) / size.width).clamp(u0, 1.0);
+        let v1 = ((stage.height - origin.y) / size.height).clamp(v0, 1.0);
         UvRect::new(u0, v0, u1, v1)
     }
 
     pub(crate) fn displayed_width_px(&self, aspect: crate::geometry::Aspect) -> f32 {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage, aspect);
-        fit[2] * self.zoom * self.geometry.dpi_scale.max(0.5)
+        fit.size.width * self.zoom * self.geometry.dpi_scale.max(0.5)
     }
 
     pub(crate) fn fit_long_edge_px(&self, aspect: crate::geometry::Aspect) -> f32 {
@@ -301,7 +300,7 @@ impl ZoomView {
             return 0.0;
         }
         let fit = self.fit_rect(stage, aspect);
-        (fit[2].max(fit[3]) * self.geometry.dpi_scale.max(0.5)).max(0.0)
+        (fit.size.width.max(fit.size.height) * self.geometry.dpi_scale.max(0.5)).max(0.0)
     }
 
     pub(crate) fn display_percent(&self, frame_px: crate::geometry::ImageSize) -> u32 {
@@ -322,31 +321,28 @@ pub(crate) struct ZoomAnim {
     pub(crate) anchor: Option<StagePt>,
 }
 
-pub(crate) fn covers_in(covers: [f32; 4], stage: StageSize) -> [f32; 4] {
-    let [t, r, b, l] = covers;
+pub(crate) fn covers_in(covers: StageInsets, stage: StageSize) -> StageInsets {
     let cap = |v: f32, side: f32| v.min(side * 0.25).max(0.0);
-    [
-        cap(t, stage.height),
-        cap(r, stage.width),
-        cap(b, stage.height),
-        cap(l, stage.width),
-    ]
+    StageInsets {
+        top: cap(covers.top, stage.height),
+        right: cap(covers.right, stage.width),
+        bottom: cap(covers.bottom, stage.height),
+        left: cap(covers.left, stage.width),
+    }
 }
 
 pub(crate) fn inset_in(stage: StageSize) -> f32 {
     FIT_MARGIN.min(stage.width * 0.25).min(stage.height * 0.25).max(0.0)
 }
 
-pub(crate) fn fit_in(stage: StageSize, covers: [f32; 4], aspect: crate::geometry::Aspect) -> [f32; 4] {
+pub(crate) fn fit_in(stage: StageSize, covers: StageInsets, aspect: crate::geometry::Aspect) -> StageRect {
     let inset = inset_in(stage);
-    let [t, r, b, l] = covers_in(covers, stage);
-    let fit = aspect.fitted_in([
-        0.0,
-        0.0,
+    let StageInsets { top: t, right: r, bottom: b, left: l } = covers_in(covers, stage);
+    let fit = aspect.fitted_in(StageRect::of_size(StageSize::new(
         stage.width - 2.0 * inset - l - r,
         stage.height - 2.0 * inset - t - b,
-    ]);
-    [fit[0] + inset + l, fit[1] + inset + t, fit[2], fit[3]]
+    )));
+    StageRect::new(StagePt::new(fit.origin.x + inset + l, fit.origin.y + inset + t), fit.size)
 }
 
 #[derive(Default)]
@@ -358,8 +354,8 @@ pub(crate) struct OnStage {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct StageTarget {
-    pub(crate) chrome: [f32; 2],
-    pub(crate) covers: [f32; 4],
+    pub(crate) chrome: StageChrome,
+    pub(crate) covers: StageInsets,
     pub(crate) room: StageSize,
     pub(crate) safe: f32,
 }
@@ -367,18 +363,18 @@ pub(crate) struct StageTarget {
 impl StageTarget {
     pub(crate) fn stage(&self) -> Option<StageSize> {
         let StageSize { width: w, height: h } = self.room;
-        (w > 0.0 && h > 0.0).then(|| StageSize::new(w, (h - self.chrome[0] - self.chrome[1]).max(1.0)))
+        (w > 0.0 && h > 0.0).then(|| StageSize::new(w, (h - self.chrome.above - self.chrome.below).max(1.0)))
     }
 
-    pub(crate) fn fit(&self, aspect: crate::geometry::Aspect) -> Option<[f32; 4]> {
+    pub(crate) fn fit(&self, aspect: crate::geometry::Aspect) -> Option<StageRect> {
         Some(fit_in(self.stage()?, self.covers, aspect))
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StageAnim {
-    pub(crate) from_chrome: [f32; 2],
-    pub(crate) from_fit: [f32; 4],
+    pub(crate) from_chrome: StageChrome,
+    pub(crate) from_fit: StageRect,
     pub(crate) p0: f32,
     pub(crate) start: f64,
     pub(crate) duration: f64,
@@ -387,7 +383,7 @@ pub(crate) struct StageAnim {
 }
 
 impl StageAnim {
-    pub(crate) fn run(from_chrome: [f32; 2], from_fit: [f32; 4], p0: f32, speed: Option<f32>, now: f64) -> Self {
+    pub(crate) fn run(from_chrome: StageChrome, from_fit: StageRect, p0: f32, speed: Option<f32>, now: f64) -> Self {
         let rest = 1.0 - p0;
         let mut duration = PANEL_ANIM_SECS;
         let slope = speed.map(|v| {
@@ -439,28 +435,34 @@ fn lerp_n<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
-fn conform(rect: [f32; 4], aspect: crate::geometry::Aspect) -> [f32; 4] {
-    aspect.fitted_in(rect)
+fn stacked(chrome: StageChrome, fit: StageRect) -> [f32; 6] {
+    let [above, below] = chrome.to_array();
+    let [x, y, w, h] = fit.to_xywh();
+    [above, below, x, y, w, h]
 }
 
-pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> [f32; 2] {
+fn unstacked([above, below, x, y, w, h]: [f32; 6]) -> (StageChrome, StageRect) {
+    (StageChrome::new(above, below), StageRect::of_xywh([x, y, w, h]))
+}
+
+pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> StageChrome {
     if !s.phone() {
-        return [0.0, 0.0];
+        return StageChrome::NONE;
     }
     if s.session.stage.chrome_hidden {
-        return [0.0, safe_bottom];
+        return StageChrome::new(0.0, safe_bottom);
     }
-    [HEADER_H, desired_panel_height(s) + rows_below_panel(s, safe_bottom)]
+    StageChrome::new(HEADER_H, desired_panel_height(s) + rows_below_panel(s, safe_bottom))
 }
 
-pub(crate) fn covers_target(_: &State) -> [f32; 4] {
-    [0.0; 4]
+pub(crate) fn covers_target(_: &State) -> StageInsets {
+    StageInsets::NONE
 }
 
 pub(crate) fn same_target(a: &StageTarget, b: &StageTarget) -> bool {
     let near = |x: &[f32], y: &[f32]| x.iter().zip(y).all(|(x, y)| (x - y).abs() < 0.5);
-    near(&a.chrome, &b.chrome)
-        && near(&a.covers, &b.covers)
+    near(&a.chrome.to_array(), &b.chrome.to_array())
+        && near(&a.covers.to_array(), &b.covers.to_array())
         && near(&a.room.to_array(), &b.room.to_array())
         && near(&[a.safe], &[b.safe])
 }
@@ -472,7 +474,7 @@ pub(crate) struct CanvasDrag {
     pub comp: usize,
     pub start_val: ParamValue,
     pub start_pt: Pt,
-    pub img: [f32; 4],
+    pub img: StageRect,
 }
 
 impl State {
@@ -578,7 +580,7 @@ impl State {
         }
     }
 
-    pub(crate) fn stage_now(&self, now: f64) -> ([f32; 2], [f32; 4], [f32; 6]) {
+    pub(crate) fn stage_now(&self, now: f64) -> (StageChrome, StageRect, [f32; 6]) {
         let target = self.session.stage.target;
         let aspect = self.preview_aspect();
         let stage = target.stage().unwrap_or_else(|| self.zoom().stage_size());
@@ -586,25 +588,20 @@ impl State {
         let Some(anim) = self.session.stage.anim else {
             return (target.chrome, to_fit, [0.0; 6]);
         };
-        let from_fit = conform(anim.from_fit, aspect);
+        let from = stacked(anim.from_chrome, aspect.fitted_in(anim.from_fit));
+        let to = stacked(target.chrome, to_fit);
         let (p, v) = (anim.progress(now), anim.speed(now));
-        let d: [f32; 6] = std::array::from_fn(|i| match i {
-            0 | 1 => target.chrome[i] - anim.from_chrome[i],
-            _ => to_fit[i - 2] - from_fit[i - 2],
-        });
-        (
-            lerp_n(anim.from_chrome, target.chrome, p),
-            lerp_n(from_fit, to_fit, p),
-            d.map(|d| d * v),
-        )
+        let d: [f32; 6] = std::array::from_fn(|i| to[i] - from[i]);
+        let (chrome, fit) = unstacked(lerp_n(from, to, p));
+        (chrome, fit, d.map(|d| d * v))
     }
 
-    pub(crate) fn chrome_now(&self, safe_bottom: f32) -> [f32; 2] {
+    pub(crate) fn chrome_now(&self, safe_bottom: f32) -> StageChrome {
         let safe_moved = (safe_bottom - self.session.stage.target.safe).abs() >= 0.5;
         if self.session.stage.target.stage().is_none() || safe_moved {
             return chrome_target(self, safe_bottom);
         }
-        self.stage_now(self.clock).0.map(|v| v.max(0.0))
+        StageChrome::of_array(self.stage_now(self.clock).0.to_array().map(|v| v.max(0.0)))
     }
 
     pub(crate) fn retarget_stage(&mut self, target: StageTarget, now: f64) {
@@ -618,11 +615,9 @@ impl State {
             return;
         }
         let (chrome, fit, vel) = self.stage_now(now);
-        let to_fit = target.fit(self.preview_aspect()).unwrap_or(fit);
-        let d: [f32; 6] = std::array::from_fn(|i| match i {
-            0 | 1 => target.chrome[i] - chrome[i],
-            _ => to_fit[i - 2] - fit[i - 2],
-        });
+        let to = stacked(target.chrome, target.fit(self.preview_aspect()).unwrap_or(fit));
+        let from = stacked(chrome, fit);
+        let d: [f32; 6] = std::array::from_fn(|i| to[i] - from[i]);
         let dd: f32 = d.iter().map(|d| d * d).sum();
         let vv: f32 = vel.iter().map(|v| v * v).sum();
         self.session.stage.target = target;
@@ -660,13 +655,12 @@ impl State {
         };
         let to = fit_in(stage, self.session.stage.target.covers, aspect);
         let (_, cur, _) = self.stage_now(self.clock);
-        if to[2] <= 0.0 {
+        if to.size.width <= 0.0 {
             return (1.0, StagePt::ORIGIN);
         }
-        let k = cur[2] / to[2];
+        let k = cur.size.width / to.size.width;
         let o = stage.centre();
-        let centre = |r: [f32; 4]| StagePt::new(r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
-        let (ct, cc) = (centre(to), centre(cur));
+        let (ct, cc) = (to.centre(), cur.centre());
         (k, cc - o - (ct - o) * k)
     }
 
@@ -709,12 +703,12 @@ impl State {
         self.zoom_live_scale.set(k);
         self.handle_live_scale.set(1.0 / k);
         self.overlay_live_rect
-            .set(overlay_rect(self.geometry.stage_size().to_array(), k));
+            .set(overlay_rect(self.geometry.stage_size(), k).to_xywh());
     }
 
     pub(crate) fn line_layer(&self, lay: &StageLayout) -> widgets::LineLayer {
         widgets::LineLayer {
-            stage: lay.size.to_array(),
+            stage: lay.size,
             img: lay.baked.image_rect(lay.size, lay.aspect),
             rect: self.overlay_live_rect.clone(),
             counter: self.handle_live_scale.clone(),
@@ -1170,13 +1164,12 @@ pub(crate) fn close_open_panel(s: &mut State) {
     close_panels(s);
 }
 
-pub(crate) fn overlay_rect([w, h]: [f32; 2], k: f32) -> [f32; 4] {
-    [w * (1.0 - k) * 0.5, h * (1.0 - k) * 0.5, w * k, h * k]
+pub(crate) fn overlay_rect(StageSize { width: w, height: h }: StageSize, k: f32) -> StageRect {
+    StageRect::of_xywh([w * (1.0 - k) * 0.5, h * (1.0 - k) * 0.5, w * k, h * k])
 }
 
 pub(crate) fn on_photo(zoom: &ZoomView, stage: StageSize, aspect: crate::geometry::Aspect, p: StagePt) -> bool {
-    let [x, y, w, h] = zoom.image_rect(stage, aspect);
-    (x..=x + w).contains(&p.x) && (y..=y + h).contains(&p.y)
+    zoom.image_rect(stage, aspect).contains(p)
 }
 
 pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: crate::geometry::Aspect, tx: &mut Tx) -> bool {
@@ -1408,7 +1401,7 @@ pub(crate) fn photo_stage(
             .a11y_hidden();
         let mut original_pixels_ready = false;
         if baked_zoom.is_zoomed() {
-            let [ix, iy, iw, ih] = baked_zoom.image_rect(stage_size, aspect);
+            let [ix, iy, iw, ih] = baked_zoom.image_rect(stage_size, aspect).to_xywh();
             scale_layer = scale_layer.child(
                 s.preview
                     .paint(el(), ImageFilter::Linear)
@@ -1526,7 +1519,7 @@ pub(crate) fn photo_stage(
                 (w, h) if unplaced && w > 0 && h > 0 => crate::geometry::Aspect::of_frame(ImageSize::new(w, h)),
                 _ => aspect,
             };
-            let [x, y, w, h] = baked_zoom.fit_rect(stage_size, fit_aspect);
+            let [x, y, w, h] = baked_zoom.fit_rect(stage_size, fit_aspect).to_xywh();
             let (r, b) = (stage_size.width - x - w, stage_size.height - y - h);
             let fit = el().pin(Some(x), Some(y), Some(r), Some(b));
             scale_layer = scale_layer.child(
@@ -1794,7 +1787,7 @@ pub(crate) fn poll_zoom_animation(s: &mut State, clock: f64, tx: &mut Tx) -> Nee
         }
         None => anim.from_pan + (anim.to_pan - anim.from_pan) * ease,
     };
-    let pan = s.zoom().clamp_pan(stage, StageSize::new(fit[2] * z, fit[3] * z), pan);
+    let pan = s.zoom().clamp_pan(stage, StageSize::new(fit.size.width * z, fit.size.height * z), pan);
     s.set_view(ViewTransform { zoom: z, pan }, How::AnimationFrame);
     Needs::REDRAW
 }

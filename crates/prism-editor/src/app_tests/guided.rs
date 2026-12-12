@@ -1,9 +1,11 @@
+use crate::geometry::StagePt;
+use crate::geometry::StageRect;
 use prism_core::tool::Caller;
 use prism_core::param_path;
 const GUIDE_MAX: usize = 4;
 use super::*;
 
-fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f32; 4]) {
+fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, StageRect) {
     let eng = rt.state.engine.get().unwrap();
     let rec = rt.state.session.doc.rec().unwrap();
     let inst = rec.find(id).unwrap();
@@ -36,8 +38,8 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
     let (a, b) = segments[0].expect("guide 0 is shown");
     let preview = element_rect(rt, "preview");
     (
-        [preview[0] + a[0], preview[1] + a[1]],
-        [preview[0] + b[0], preview[1] + b[1]],
+        [preview[0] + a.x, preview[1] + a.y],
+        [preview[0] + b.x, preview[1] + b.y],
     )
 }
 
@@ -54,16 +56,16 @@ fn guide_segment_on_photo(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f3
         .into_iter()
         .flatten()
         .find(|(a, b)| {
-            let m = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
-            m[0] > img[0] + 8.0
-                && m[0] < img[0] + img[2] - 8.0
-                && m[1] > img[1] + 8.0
-                && m[1] < img[1] + img[3] - 8.0
+            let m = [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5];
+            m[0] > img.origin.x + 8.0
+                && m[0] < img.origin.x + img.size.width - 8.0
+                && m[1] > img.origin.y + 8.0
+                && m[1] < img.origin.y + img.size.height - 8.0
         })
         .expect("a guide on the photo");
     (
-        [preview[0] + a[0], preview[1] + a[1]],
-        [preview[0] + b[0], preview[1] + b[1]],
+        [preview[0] + a.x, preview[1] + a.y],
+        [preview[0] + b.x, preview[1] + b.y],
     )
 }
 
@@ -497,26 +499,27 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
 
 #[test]
 fn guide_extensions_reach_the_image_edges() {
-    let img = [10.0, 20.0, 100.0, 50.0];
-    let ext = guide_extensions([60.0, 40.0], [60.0, 50.0], img);
+    let pt = StagePt::new;
+    let img = StageRect::of_xywh([10.0, 20.0, 100.0, 50.0]);
+    let ext = guide_extensions(pt(60.0, 40.0), pt(60.0, 50.0), img);
     assert_eq!(
         ext,
-        vec![([60.0, 20.0], [60.0, 40.0]), ([60.0, 50.0], [60.0, 70.0])]
+        vec![(pt(60.0, 20.0), pt(60.0, 40.0)), (pt(60.0, 50.0), pt(60.0, 70.0))]
     );
-    let ext = guide_extensions([50.0, 40.0], [55.0, 45.0], img);
+    let ext = guide_extensions(pt(50.0, 40.0), pt(55.0, 45.0), img);
     assert_eq!(ext.len(), 2);
-    assert_eq!(ext[0].0, [30.0, 20.0]);
-    assert_eq!(ext[1].1, [80.0, 70.0]);
-    assert!(guide_extensions([0.0, 0.0], [5.0, 0.0], img).is_empty(), "off the image: nothing to draw");
+    assert_eq!(ext[0].0, StagePt::new(30.0, 20.0));
+    assert_eq!(ext[1].1, StagePt::new(80.0, 70.0));
+    assert!(guide_extensions(pt(0.0, 0.0), pt(5.0, 0.0), img).is_empty(), "off the image: nothing to draw");
     assert_eq!(
-        guide_extensions([0.0, 40.0], [5.0, 40.0], img),
-        vec![([10.0, 40.0], [110.0, 40.0])]
+        guide_extensions(pt(0.0, 40.0), pt(5.0, 40.0), img),
+        vec![(pt(10.0, 40.0), pt(110.0, 40.0))]
     );
     assert_eq!(
-        guide_extensions([60.0, 90.0], [60.0, 80.0], img),
-        vec![([60.0, 70.0], [60.0, 20.0])]
+        guide_extensions(pt(60.0, 90.0), pt(60.0, 80.0), img),
+        vec![(pt(60.0, 70.0), pt(60.0, 20.0))]
     );
-    assert_eq!(dashes([0.0, 0.0], [20.0, 0.0], 6.0, 5.0).len(), 2);
+    assert_eq!(dashes(pt(0.0, 0.0), pt(20.0, 0.0), 6.0, 5.0).len(), 2);
 }
 
 #[test]
@@ -648,8 +651,8 @@ fn guide_handles_stay_on_their_endpoints() {
     open_guided_panel(&mut rt, id);
     let (_, _, _, img) = guide_mapping(&rt, id);
     let preview = element_rect(&rt, "preview");
-    let (x0, x1) = (img[0] + img[2] * 0.3, img[0] + img[2] * 0.38);
-    let (y0, y1) = (img[1] + 1.0, img[1] + img[3] - 1.0);
+    let (x0, x1) = (img.origin.x + img.size.width * 0.3, img.origin.x + img.size.width * 0.38);
+    let (y0, y1) = (img.origin.y + 1.0, img.origin.y + img.size.height - 1.0);
     tap(&mut rt, &format!("guide-add-{}", id.number()));
     rt.frame(1.0);
     rt.pointer_down(preview[0] + x0, preview[1] + y0);

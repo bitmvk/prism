@@ -1,5 +1,6 @@
 use prism_core::tool::Caller;
 use super::*;
+use crate::geometry::{StagePt, StageRect, StageSize};
 
 pub(crate) const GUIDE_FLASH_SECS: f64 = 0.6;
 
@@ -99,7 +100,7 @@ pub(crate) struct GuideDrag {
     pub(crate) params_at_down: Params,
     pub(crate) new_guide_start: Pt,
     pub(crate) past_touch_slop: bool,
-    pub(crate) img_rect: [f32; 4],
+    pub(crate) img_rect: StageRect,
     pub(crate) out_frame: Rect,
 }
 
@@ -385,12 +386,12 @@ pub(crate) fn write_guides(s: &mut State, id: InstanceId, guides: &[Guide], prog
     set_param_value(s, id, &path, guides_value(guides), progress);
 }
 
-pub(crate) type GuideSegment = ([f32; 2], [f32; 2]);
+pub(crate) type GuideSegment = (StagePt, StagePt);
 
 pub(crate) fn guide_screen_segments(
     guides: &[Guide],
     out_frame: Rect,
-    img: [f32; 4],
+    img: StageRect,
     forward: impl Fn(Pt) -> Option<Pt>,
 ) -> Vec<Option<GuideSegment>> {
     guides
@@ -402,17 +403,17 @@ pub(crate) fn guide_screen_segments(
         .collect()
 }
 
-pub(crate) fn line_range(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<(f32, f32)> {
-    let d = [b[0] - a[0], b[1] - a[1]];
-    if d[0].hypot(d[1]) < 1e-3 || r[2] <= 0.0 || r[3] <= 0.0 {
+pub(crate) fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f32)> {
+    let d = b - a;
+    if d.length() < 1e-3 || r.size.width <= 0.0 || r.size.height <= 0.0 {
         return None;
     }
     let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
     for (p, q) in [
-        (-d[0], a[0] - r[0]),
-        (d[0], r[0] + r[2] - a[0]),
-        (-d[1], a[1] - r[1]),
-        (d[1], r[1] + r[3] - a[1]),
+        (-d.x, a.x - r.origin.x),
+        (d.x, r.right() - a.x),
+        (-d.y, a.y - r.origin.y),
+        (d.y, r.bottom() - a.y),
     ] {
         if p.abs() < 1e-9 {
             if q < 0.0 {
@@ -427,24 +428,24 @@ pub(crate) fn line_range(a: [f32; 2], b: [f32; 2], r: [f32; 4]) -> Option<(f32, 
     (t0 <= t1).then_some((t0, t1))
 }
 
-pub(crate) fn handle_on_stage(p: [f32; 2], [w, h]: [f32; 2]) -> bool {
-    p[0].is_finite() && p[1].is_finite() && (0.0..=w).contains(&p[0]) && (0.0..=h).contains(&p[1])
+pub(crate) fn handle_on_stage(p: StagePt, stage: StageSize) -> bool {
+    p.x.is_finite() && p.y.is_finite() && (0.0..=stage.width).contains(&p.x) && (0.0..=stage.height).contains(&p.y)
 }
 
-pub(crate) fn clip_rect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
-    let x0 = a[0].max(b[0]);
-    let y0 = a[1].max(b[1]);
-    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
-    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
-    [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+pub(crate) fn clip_rect(a: StageRect, b: StageRect) -> StageRect {
+    let x0 = a.origin.x.max(b.origin.x);
+    let y0 = a.origin.y.max(b.origin.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    StageRect::of_xywh([x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)])
 }
 
-pub(crate) fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<GuideSegment> {
+pub(crate) fn guide_extensions(a: StagePt, b: StagePt, img: StageRect) -> Vec<GuideSegment> {
     let Some((t0, t1)) = line_range(a, b, img) else {
         return Vec::new();
     };
-    let d = [b[0] - a[0], b[1] - a[1]];
-    let at = |t: f32| [a[0] + d[0] * t, a[1] + d[1] * t];
+    let d = b - a;
+    let at = |t: f32| a + d * t;
     let mut out = Vec::new();
     if t0 < 0.0 {
         out.push((at(t0), at(0.0f32.min(t1))));
@@ -457,32 +458,32 @@ pub(crate) fn guide_extensions(a: [f32; 2], b: [f32; 2], img: [f32; 4]) -> Vec<G
 
 pub(crate) const MAX_DASHES: f32 = 200.0;
 
-pub(crate) fn dashes(from: [f32; 2], to: [f32; 2], dash: f32, gap: f32) -> Vec<[[f32; 2]; 2]> {
-    let len = (to[0] - from[0]).hypot(to[1] - from[1]);
+pub(crate) fn dashes(from: StagePt, to: StagePt, dash: f32, gap: f32) -> Vec<GuideSegment> {
+    let len = (to - from).length();
     if len <= 0.0 {
         return Vec::new();
     }
-    let dir = [(to[0] - from[0]) / len, (to[1] - from[1]) / len];
+    let dir = StagePt::new((to.x - from.x) / len, (to.y - from.y) / len);
     let stretch = (len / ((dash + gap) * MAX_DASHES)).max(1.0);
     let (dash, gap) = (dash * stretch, gap * stretch);
-    let at = |t: f32| [from[0] + dir[0] * t, from[1] + dir[1] * t];
+    let at = |t: f32| from + dir * t;
     let mut out = Vec::new();
     let mut t = 0.0;
     while t < len {
-        out.push([at(t), at((t + dash).min(len))]);
+        out.push((at(t), at((t + dash).min(len))));
         t += dash + gap;
     }
     out
 }
 
-pub(crate) fn segment_distance(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+pub(crate) fn segment_distance(p: StagePt, a: StagePt, b: StagePt) -> f32 {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
     let len2 = dx * dx + dy * dy;
     if len2 <= 1e-6 {
-        return ((p[0] - a[0]).powi(2) + (p[1] - a[1]).powi(2)).sqrt();
+        return ((p.x - a.x).powi(2) + (p.y - a.y).powi(2)).sqrt();
     }
-    let t = (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0);
-    ((p[0] - (a[0] + t * dx)).powi(2) + (p[1] - (a[1] + t * dy)).powi(2)).sqrt()
+    let t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / len2).clamp(0.0, 1.0);
+    ((p.x - (a.x + t * dx)).powi(2) + (p.y - (a.y + t * dy)).powi(2)).sqrt()
 }
 
 pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -> Option<usize> {
@@ -491,7 +492,7 @@ pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -
         .enumerate()
         .filter_map(|(i, seg)| {
             let (a, b) = (*seg)?;
-            let d = segment_distance([x, y], a, b);
+            let d = segment_distance(StagePt::new(x, y), a, b);
             (d <= widgets::HIT_R).then_some((i, d))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -500,7 +501,7 @@ pub(crate) fn nearest_guide(segments: &[Option<GuideSegment>], x: f32, y: f32) -
 
 pub(crate) fn nearest_guide_endpoint(
     segments: &[Option<GuideSegment>],
-    stage: [f32; 2],
+    stage: StageSize,
     x: f32,
     y: f32,
 ) -> Option<(usize, usize)> {
@@ -511,20 +512,20 @@ pub(crate) fn nearest_guide_endpoint(
         .flat_map(|(i, a, b)| [(i, 0, a), (i, 1, b)])
         .filter(|&(_, _, at)| handle_on_stage(at, stage))
         .filter_map(|(i, endpoint, at)| {
-            let d = ((at[0] - x).powi(2) + (at[1] - y).powi(2)).sqrt();
+            let d = ((at.x - x).powi(2) + (at.y - y).powi(2)).sqrt();
             (d <= widgets::HIT_R).then_some((i, endpoint, d))
         })
         .min_by(|a, b| a.2.total_cmp(&b.2))
         .map(|(i, endpoint, _)| (i, endpoint))
 }
 
-pub(crate) fn screen_to_output(x: f32, y: f32, img: [f32; 4], out_frame: Rect) -> Option<Pt> {
-    if img[2] <= 0.0 || img[3] <= 0.0 {
+pub(crate) fn screen_to_output(x: f32, y: f32, img: StageRect, out_frame: Rect) -> Option<Pt> {
+    if img.size.width <= 0.0 || img.size.height <= 0.0 {
         return None;
     }
     Some(Pt::new(
-        out_frame.min.x + (x - img[0]) / img[2] * out_frame.width(),
-        out_frame.min.y + (y - img[1]) / img[3] * out_frame.height(),
+        out_frame.min.x + (x - img.origin.x) / img.size.width * out_frame.width(),
+        out_frame.min.y + (y - img.origin.y) / img.size.height * out_frame.height(),
     ))
 }
 
@@ -571,7 +572,7 @@ pub(crate) fn guide_canvas(
         .map(|guide| Some((forward_of(&draw_params, guide.start)?, forward_of(&draw_params, guide.end)?)))
         .collect();
     let lines = s.line_layer(lay);
-    let handles: Vec<[f32; 2]> = if hide_visuals {
+    let handles: Vec<StagePt> = if hide_visuals {
         Vec::new()
     } else {
         let img = lines.img;
@@ -580,7 +581,7 @@ pub(crate) fn guide_canvas(
             .into_iter()
             .flatten()
             .flat_map(|(a, b)| [a, b])
-            .filter(|p| handle_on_stage(*p, lay.size.to_array()))
+            .filter(|p| handle_on_stage(*p, lay.size))
             .collect()
     };
     let guide_lines = widgets::photo_lines(
@@ -601,33 +602,35 @@ pub(crate) fn guide_canvas(
                 }
                 let a = widgets::image_to_local(a, out_frame, img);
                 let b = widgets::image_to_local(b, out_frame, img);
+                let line = vec![a.to_array(), b.to_array()];
                 let is_selected = selected == Some(i);
                 if is_selected && flash > 0.0 {
                     let pulse = (flash * std::f32::consts::PI * 4.0).sin().abs() * flash;
                     let strength = if guide.enabled { 0.6 } else { 0.35 };
-                    shape = shape.stroke(vec![a, b], 8.0, accent.alpha(strength * pulse));
+                    shape = shape.stroke(line.clone(), 8.0, accent.alpha(strength * pulse));
                 }
                 if !guide.enabled {
-                    let line = if is_selected {
+                    let stroke = if is_selected {
                         accent.alpha(0.6)
                     } else {
                         Color::WHITE.alpha(0.35)
                     };
-                    shape = shape.stroke(vec![a, b], 1.0, line);
+                    shape = shape.stroke(line, 1.0, stroke);
                     continue;
                 }
-                let visible = clip_rect(img, [0.0, 0.0, w, h]);
+                let visible = clip_rect(img, StageRect::of_size(StageSize::new(w, h)));
                 for (from, to) in guide_extensions(a, b, visible) {
                     for dash in dashes(from, to, GUIDE_EXTENSION_DASH_PT, GUIDE_EXTENSION_GAP_PT) {
+                        let dash = vec![dash.0.to_array(), dash.1.to_array()];
                         shape = shape
-                            .stroke(dash.to_vec(), 2.0, Color::BLACK.alpha(0.45))
-                            .stroke(dash.to_vec(), 1.0, Color::WHITE.alpha(0.85));
+                            .stroke(dash.clone(), 2.0, Color::BLACK.alpha(0.45))
+                            .stroke(dash, 1.0, Color::WHITE.alpha(0.85));
                     }
                 }
-                let line = if is_selected { accent } else { Color::WHITE };
+                let stroke = if is_selected { accent } else { Color::WHITE };
                 shape = shape
-                    .stroke(vec![a, b], 2.5, Color::BLACK.alpha(0.55))
-                    .stroke(vec![a, b], if is_selected { 1.5 } else { 1.0 }, line);
+                    .stroke(line.clone(), 2.5, Color::BLACK.alpha(0.55))
+                    .stroke(line, if is_selected { 1.5 } else { 1.0 }, stroke);
             }
             shape
         },
@@ -685,7 +688,7 @@ pub(crate) fn guide_canvas(
                         }
                         return;
                     }
-                    if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, [d.w, d.h], d.x, d.y)
+                    if let Some((index, endpoint)) = nearest_guide_endpoint(&segments, StageSize::of_dragged(d), d.x, d.y)
                     {
                         s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
                         s.cancel_original_speculation();

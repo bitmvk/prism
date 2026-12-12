@@ -555,7 +555,7 @@ fn pins(s: &State, lay: &StageLayout) -> El {
             .iter()
             .find_map(|(m, n)| (*m == id).then_some(n.as_str()))
             .unwrap_or_default();
-        let (x, y) = (img[0] + at[0] * img[2], img[1] + at[1] * img[3]);
+        let crate::geometry::StagePt { x, y } = img.at_uv(at);
         let on = selected == Some(id);
         let dot = el()
             .size(PIN_DOT, PIN_DOT)
@@ -612,7 +612,7 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     let Some(px) = overlay_shown(s) else {
         return host;
     };
-    let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect);
+    let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect).to_xywh();
     host.child(
         px.paint_over(
             el().key("mask-overlay")
@@ -626,14 +626,9 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
 
 fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) -> El {
     let lines = s.line_layer(lay);
-    let unit = map.handles(&eng, [0.0, 0.0, 1.0, 1.0]);
-    let place = move |img: [f32; 4]| -> Vec<(String, [f32; 2])> {
-        unit.iter()
-            .map(|(id, p)| {
-                let at = [img[0] + p[0] * img[2], img[1] + p[1] * img[3]];
-                (id.clone(), at)
-            })
-            .collect()
+    let unit = map.handles_uv(&eng);
+    let place = move |img: crate::geometry::StageRect| -> Vec<(String, crate::geometry::StagePt)> {
+        unit.iter().map(|(id, p)| (id.clone(), img.at_uv(*p))).collect()
     };
     let mut dots = place(lines.img);
     dots.sort_by_key(|(id, _)| id == "center");
@@ -642,7 +637,7 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
         .child(widgets::photo_lines(
             "mask-gradient-lines".into(),
             &lines,
-            move |img, _, _| gradient_shape(&place(img), img[2].hypot(img[3])),
+            move |img, _, _| gradient_shape(&place(img), img.size.width.hypot(img.size.height)),
         ));
     for (id, at) in dots {
         layer = layer.child(widgets::handle_el(

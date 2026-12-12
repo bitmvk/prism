@@ -1,4 +1,4 @@
-use crate::geometry::{StagePt, StageSize};
+use crate::geometry::{StagePt, StageRect, StageSize, UvPt};
 use crate::document::DrawnVersion;
 use crate::jobs::{AppWake, Background};
 use prism_core::tool::Caller;
@@ -255,7 +255,7 @@ struct PinKey {
 #[derive(Clone, Copy, Debug)]
 struct Pin {
     key: PinKey,
-    at: Option<[f32; 2]>,
+    at: Option<UvPt>,
 }
 
 #[derive(Clone, Copy)]
@@ -286,7 +286,7 @@ struct HandleDrag {
     ctx: Ctx,
     start: HeldParams,
     press_screen_pt: StagePt,
-    img: [f32; 4],
+    img: StageRect,
     moved: bool,
 }
 
@@ -1210,7 +1210,7 @@ fn coverage_centroid(
     binned: bool,
     stale: Cancel,
     _: &crate::readback::OffTheUiThread,
-) -> Result<Option<[f32; 2]>, String> {
+) -> Result<Option<UvPt>, String> {
     first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |long_edge| {
         let req = mask_request(eng, rec, long_edge, long_edge, binned)?;
         let ((size, coverage), _) = eng.render(rec, &Render::preview(req, stale), Coverage(mask)).map_err(render_failure)?;
@@ -1221,7 +1221,7 @@ fn coverage_centroid(
 fn first_covered_centroid(
     long_edges: impl IntoIterator<Item = f32>,
     mut read: impl FnMut(f32) -> Result<(u32, Vec<f32>), String>,
-) -> Result<Option<[f32; 2]>, String> {
+) -> Result<Option<UvPt>, String> {
     for long_edge in long_edges {
         let (w, coverage) = read(long_edge)?;
         if let Some(at) = centroid(w, &coverage) {
@@ -1408,25 +1408,31 @@ fn pin_source<'a>(eng: &Engine, m: &'a MaskStack) -> Option<PinSource<'a>> {
     })
 }
 
+fn uv_in_frame(p: Pt, frame: Rect) -> UvPt {
+    if frame.width() <= 0.0 || frame.height() <= 0.0 {
+        return UvPt::new(0.0, 0.0);
+    }
+    UvPt::new((p.x - frame.min.x) / frame.width(), (p.y - frame.min.y) / frame.height())
+}
+
 fn frame_in_points(eng: &Engine, rec: &EditRecord) -> Option<Rect> {
     let long = eng.source_size(rec).ok()?.long_edge().max(1) as f32;
     let px = eng.render_size(Caller::Gesture, rec, RenderRequest::full(RenderScale::SOURCE)).ok()?;
     Some(Rect::from_size(px.w as f32 / long, px.h as f32 / long))
 }
 
-fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<[f32; 2]> {
+fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<UvPt> {
     let frame_pt = frame_in_points(eng, rec)?;
     let handles = eng.handles(Caller::Gesture, rec, inst.id()).unwrap_or_default();
-    let on_screen = |p: Pt| widgets::image_to_local(p, frame_pt, [0.0, 0.0, 1.0, 1.0]);
-    let at = |id: &str| handles.iter().find(|h| h.id == id).map(|h| on_screen(h.at));
+    let at = |id: &str| handles.iter().find(|h| h.id == id).map(|h| uv_in_frame(h.at, frame_pt));
     match (at("center"), at("start"), at("end")) {
         (Some(c), _, _) => Some(c),
-        (None, Some(a), Some(b)) => Some([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]),
+        (None, Some(a), Some(b)) => Some(UvPt::new((a.u + b.u) * 0.5, (a.v + b.v) * 0.5)),
         _ => None,
     }
 }
 
-fn centroid(w: u32, coverage: &[f32]) -> Option<[f32; 2]> {
+fn centroid(w: u32, coverage: &[f32]) -> Option<UvPt> {
     let h = coverage.len() as u32 / w.max(1);
     let (mut sum, mut x, mut y) = (0.0f64, 0.0f64, 0.0f64);
     for (i, c) in coverage.iter().enumerate() {
@@ -1438,7 +1444,7 @@ fn centroid(w: u32, coverage: &[f32]) -> Option<[f32; 2]> {
             y += a * (px_y + 0.5);
         }
     }
-    (sum > 0.0).then(|| [(x / sum / w as f64) as f32, (y / sum / h as f64) as f32])
+    (sum > 0.0).then(|| UvPt::new((x / sum / w as f64) as f32, (y / sum / h as f64) as f32))
 }
 
 fn reads_pixels(eng: &Engine, m: &MaskStack) -> bool {
@@ -1596,7 +1602,7 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     });
 }
 
-fn pin_at(s: &State, id: InstanceId) -> Option<[f32; 2]> {
+fn pin_at(s: &State, id: InstanceId) -> Option<UvPt> {
     s.masks.pins.get(&id)?.at
 }
 
@@ -1613,27 +1619,31 @@ impl Mapping {
         Some(Self { rec, id, frame_pt })
     }
 
-    pub(crate) fn to_tool(&self, eng: &Engine, at: StagePt, img: [f32; 4]) -> Option<Pt> {
-        if img[2] <= 0.0 || img[3] <= 0.0 {
+    pub(crate) fn to_tool(&self, eng: &Engine, at: StagePt, img: StageRect) -> Option<Pt> {
+        if img.size.width <= 0.0 || img.size.height <= 0.0 {
             return None;
         }
         let p = Pt::new(
-            (at.x - img[0]) / img[2] * self.frame_pt.width(),
-            (at.y - img[1]) / img[3] * self.frame_pt.height(),
+            (at.x - img.origin.x) / img.size.width * self.frame_pt.width(),
+            (at.y - img.origin.y) / img.size.height * self.frame_pt.height(),
         );
         let p = eng.screen_to_tool(Caller::Gesture, &self.rec, self.id, p).ok()?;
         (p.x.is_finite() && p.y.is_finite()).then_some(p)
     }
 
-    fn to_screen(&self, p: Pt, img: [f32; 4]) -> [f32; 2] {
-        widgets::image_to_local(p, self.frame_pt, img)
-    }
-
-    fn handles(&self, eng: &Engine, img: [f32; 4]) -> Vec<(String, [f32; 2])> {
+    fn handles(&self, eng: &Engine, img: StageRect) -> Vec<(String, StagePt)> {
         let handles = eng.handles(Caller::Gesture, &self.rec, self.id).unwrap_or_default();
         handles
             .into_iter()
-            .map(|h| (h.id, self.to_screen(h.at, img)))
+            .map(|h| (h.id, widgets::image_to_local(h.at, self.frame_pt, img)))
+            .collect()
+    }
+
+    fn handles_uv(&self, eng: &Engine) -> Vec<(String, UvPt)> {
+        let handles = eng.handles(Caller::Gesture, &self.rec, self.id).unwrap_or_default();
+        handles
+            .into_iter()
+            .map(|h| (h.id, uv_in_frame(h.at, self.frame_pt)))
             .collect()
     }
 }
@@ -1658,7 +1668,7 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
 
 fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: StageSize, aspect: crate::geometry::Aspect) -> f32 {
     let fit = zoom.fit_rect(stage, aspect);
-    params.at_as::<f32>(param_path!("size")).unwrap_or(0.0) * fit[2].max(fit[3])
+    params.at_as::<f32>(param_path!("size")).unwrap_or(0.0) * fit.size.width.max(fit.size.height)
 }
 
 fn tool_length(
@@ -1666,7 +1676,7 @@ fn tool_length(
     eng: &Engine,
     at: StagePt,
     radius: f32,
-    img: [f32; 4],
+    img: StageRect,
 ) -> Option<f32> {
     let p = map.to_tool(eng, at, img)?;
     let x = map.to_tool(eng, StagePt::new(at.x + radius, at.y), img)?;
@@ -1899,8 +1909,8 @@ fn cancel_stroke(s: &mut State) {
     }
 }
 
-fn hit_handle(handles: &[(String, [f32; 2])], at: [f32; 2]) -> Option<usize> {
-    let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+fn hit_handle(handles: &[(String, StagePt)], at: StagePt) -> Option<usize> {
+    let dist = |a: StagePt, b: StagePt| (a - b).length();
     let center = handles.iter().position(|(id, _)| id == "center");
     let hit = handles
         .iter()
@@ -1964,7 +1974,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     };
     let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
     let handles = map.handles(&eng, img);
-    let hit = hit_handle(&handles, [d.x, d.y]);
+    let hit = hit_handle(&handles, StagePt::at_drag(d));
     let place = s
         .masks
         .view
@@ -1984,7 +1994,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     let start = l.source.held_params();
     let (id, at) = match hit.map(|i| handles[i].clone()) {
         Some((id, at)) => (Some(id), at),
-        None => (None, [d.x, d.y]),
+        None => (None, StagePt::at_drag(d)),
     };
     let layer = map.id;
     if let Some(v) = &mut s.masks.view {
@@ -1995,7 +2005,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
             def,
             ctx,
             start,
-            press_screen_pt: StagePt::of_array(at),
+            press_screen_pt: at,
             img,
             moved: false,
         });
@@ -2096,8 +2106,8 @@ pub(crate) fn finish_gesture_where_it_is(s: &mut State) {
     }
 }
 
-fn gradient_shape(handles: &[(String, [f32; 2])], reach: f32) -> Shape {
-    let at = |id: &str| handles.iter().find(|(h, _)| h == id).map(|(_, p)| *p);
+fn gradient_shape(handles: &[(String, StagePt)], reach: f32) -> Shape {
+    let at = |id: &str| handles.iter().find(|(h, _)| h == id).map(|(_, p)| p.to_array());
     let line = |s: Shape, pts: Vec<[f32; 2]>, alpha: f32| {
         s.stroke(pts.clone(), 3.0, Color::BLACK.alpha(0.35 * alpha))
             .stroke(pts, 1.5, Color::WHITE.alpha(alpha))

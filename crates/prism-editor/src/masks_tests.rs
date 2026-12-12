@@ -1,3 +1,4 @@
+use crate::geometry::StageRect;
 use crate::geometry::StagePt;
 use prism_core::tool::Caller;
 use crate::{Change, Progress};
@@ -152,7 +153,7 @@ fn mapping_of(s: &State) -> Mapping {
 pub(crate) fn photo_rect(rt: &Rt) -> [f32; 4] {
     let [x, y, w, h] = element_rect(rt, "preview");
     let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(w, h), rt.state.preview_aspect());
-    [x + img[0], y + img[1], img[2], img[3]]
+    [x + img.origin.x, y + img.origin.y, img.size.width, img.size.height]
 }
 
 pub(crate) fn on_photo(rt: &Rt, uv: [f32; 2]) -> (f32, f32) {
@@ -192,13 +193,13 @@ fn strokes(s: &State) -> Vec<prism_core::shared::Shared<Stroke>> {
 
 pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
     let s = &rt.state;
-    let handles = mapping_of(s).handles(s.engine.get().unwrap(), photo_rect(rt));
+    let handles = mapping_of(s).handles(s.engine.get().unwrap(), StageRect::of_xywh(photo_rect(rt)));
     let p = handles
         .into_iter()
         .find(|(h, _)| h == id)
         .expect("handle")
         .1;
-    (p[0], p[1])
+    (p.x, p.y)
 }
 
 fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
@@ -206,12 +207,12 @@ fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
     let eng = s.engine.get().unwrap();
     let map = Mapping::new(eng, s.session.doc.snapshot().unwrap(), id).unwrap();
     let p = map
-        .handles(eng, photo_rect(rt))
+        .handles(eng, StageRect::of_xywh(photo_rect(rt)))
         .into_iter()
         .find(|(h, _)| h == "center")
         .expect("handle")
         .1;
-    (p[0], p[1])
+    (p.x, p.y)
 }
 
 fn centre_of(rt: &Rt, key: &str) -> (f32, f32) {
@@ -903,7 +904,7 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     let dab = strokes(&rt.state)[0].points[0].at;
     let s = &rt.state;
     let img = s.zoom().image_rect(crate::geometry::StageSize::new(p[2], p[3]), s.preview_aspect());
-    let uv = [(at[0] - img[0]) / img[2], (at[1] - img[1]) / img[3]];
+    let uv = [(at[0] - img.origin.x) / img.size.width, (at[1] - img.origin.y) / img.size.height];
     let alpha = |u: f32, v: f32| {
         s.masks
             .overlay
@@ -1948,9 +1949,9 @@ fn a_disabled_gradients_handles_are_not_draggable() {
     let before = center(&rt);
     let r = photo_rect(&rt);
     let eng = rt.state.engine.cloned().unwrap();
-    let handles = mapping_of(&rt.state).handles(&eng, r);
+    let handles = mapping_of(&rt.state).handles(&eng, StageRect::of_xywh(r));
     let at = handles.iter().find(|(h, _)| h == "center").unwrap().1;
-    drag(&mut rt, (at[0], at[1]), (at[0] + 40.0, at[1] + 10.0));
+    drag(&mut rt, (at.x, at.y), (at.x + 40.0, at.y + 10.0));
     settled(&mut rt);
     assert_eq!(center(&rt), before);
 }
@@ -3804,9 +3805,9 @@ fn a_pin_whose_small_read_finds_no_coverage_reads_again_at_the_quick_size() {
     })
     .unwrap();
     assert_eq!(asked, [128.0, QUICK_LONG_EDGE]);
-    assert_eq!(at, Some([0.375, 0.375]), "the centroid of the one covered pixel");
+    assert_eq!(at, Some(crate::geometry::UvPt::new(0.375, 0.375)), "the centroid of the one covered pixel");
     let found_at_once = first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |_| Ok((1, vec![1.0]))).unwrap();
-    assert_eq!(found_at_once, Some([0.5, 0.5]));
+    assert_eq!(found_at_once, Some(crate::geometry::UvPt::new(0.5, 0.5)));
 }
 
 pub(crate) fn overlay_is_on(s: &State) -> bool {

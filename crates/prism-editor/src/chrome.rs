@@ -908,7 +908,7 @@ fn open_pulled_panel(s: &mut State) -> bool {
 
 fn hold_opened_panel(s: &mut State, now: f64) -> f32 {
     let (chrome, fit, _) = s.stage_now(now);
-    let open = [chrome[0], chrome_target(s, s.safe_bottom_pt())[1]];
+    let open = crate::geometry::StageChrome::new(chrome.above, chrome_target(s, s.safe_bottom_pt()).below);
     let from = StageTarget {
         chrome: open,
         ..s.session.stage.target
@@ -920,17 +920,17 @@ fn hold_opened_panel(s: &mut State, now: f64) -> f32 {
         held: true,
         ..StageAnim::run(open, from_fit, 1.0, None, now)
     });
-    (open[1] - chrome[1]).max(0.0)
+    (open.below - chrome.below).max(0.0)
 }
 
 fn hold_panel(s: &mut State, now: f64) {
     let (chrome, fit, _) = s.stage_now(now);
-    let below = chrome_target(s, s.safe_bottom_pt())[1] - desired_panel_height(s);
-    let span = (chrome[1] - below).max(0.0);
+    let below = chrome_target(s, s.safe_bottom_pt()).below - desired_panel_height(s);
+    let span = (chrome.below - below).max(0.0);
     if let Some(p) = &mut s.panel_swipe {
         p.panel_h_at_start = span;
     }
-    s.session.stage.target.chrome = [chrome[0], chrome[1] - span];
+    s.session.stage.target.chrome = crate::geometry::StageChrome::new(chrome.above, chrome.below - span);
     s.sync_stage_target();
     s.session.stage.anim = Some(StageAnim {
         held: true,

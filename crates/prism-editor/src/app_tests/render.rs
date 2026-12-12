@@ -1503,7 +1503,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     assert_eq!(proxies_after_fit, 1);
 
     let mut geometry = crate::stage::StageGeometry::default();
-    geometry.sync_layout(StageSize::new(390.0, 680.0), 2.0, [0.0; 4]);
+    geometry.sync_layout(StageSize::new(390.0, 680.0), 2.0, crate::geometry::StageInsets::NONE);
     let mut zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let aspect = crate::geometry::Aspect::of_frame(ImageSize::new(w, h));
     let z100 = zoom.one_to_one_zoom(ImageSize::new(w, h));

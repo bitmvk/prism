@@ -213,7 +213,7 @@ fn with_clipping(
     let Some(px) = scopes::clip_overlay(s).filter(|_| !showing_original) else {
         return canvas;
     };
-    let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect);
+    let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect).to_xywh();
     let overlay = el()
         .key("desk-clip-overlay")
         .absolute(x, y)
