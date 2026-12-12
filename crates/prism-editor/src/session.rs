@@ -108,6 +108,11 @@ impl Session {
         self.jobs.life.clone()
     }
 
+    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &prism_core::Engine) {
+        self.doc.follow_a_tool_reload(reloaded);
+        self.jobs.curve_histograms.forget_failures();
+    }
+
     pub(crate) fn of_an_open(opening: Opening, o: Opened) -> (Self, Vec<crate::follow_context::ContextNotFollowed>) {
         let photo = OpenPhoto {
             source: Some(o.source),

@@ -67,8 +67,12 @@ impl CurveHistograms {
     }
 
     pub(crate) fn forget_all(&mut self) {
-        self.failed = None;
+        self.forget_failures();
         self.cached.clear();
+    }
+
+    pub(crate) fn forget_failures(&mut self) {
+        self.failed = None;
     }
 
     fn fresh(&self, key: &ToolInputKey, is_pending: bool) -> bool {
@@ -176,4 +180,19 @@ fn request_for_the_open_tool(s: &mut State) {
             |e| e,
         )
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::session::Session;
+
+    #[test]
+    fn a_tool_reload_lets_a_failed_histogram_be_asked_for_again() {
+        let eng = crate::app_tests::engine_with(Vec::new());
+        let mut session = Session::none(None);
+        let key = crate::state::ToolInputKey { session_id: session.id(), id: prism_core::edit::InstanceId::for_test(1), prefix_sig: 0 };
+        session.jobs.curve_histograms.failed = Some(key);
+        session.follow_a_tool_reload(&eng);
+        assert_eq!(session.jobs.curve_histograms.failed, None, "the reload may have fixed what failed");
+    }
 }
