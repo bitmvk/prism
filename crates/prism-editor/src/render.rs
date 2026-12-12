@@ -540,12 +540,12 @@ impl State {
         }
     }
 
-    fn hide_render_indicator_once_idle(&mut self) -> bool {
+    fn hide_render_indicator_once_idle(&mut self) -> Needs {
         if self.any_render_in_flight() {
-            return false;
+            return Needs::NOTHING;
         }
         self.session.jobs.slow_render.cancel();
-        std::mem::take(&mut self.show_render_indicator)
+        Needs::rebuild_if(std::mem::take(&mut self.show_render_indicator))
     }
 
     fn fit_has_the_shown_geometry(&self, p: &PreviewOut) -> bool {
@@ -1397,45 +1397,36 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         poll_the_preview(s, &mut stale_zoom_tiles),
         land_the_proxy_upgrade(s),
         land_the_original(s),
+        crate::curve_histograms::poll(s),
+        show_the_render_indicator_once_slow(s, clock, tx),
+        settle_the_preview(s, clock, tx),
+        crate::export_ui::poll(s),
+        refresh_stale_zoom_tiles(s, stale_zoom_tiles),
+        eyedropper::poll(s, tx),
+        masks::poll(s, tx),
+        s.hide_render_indicator_once_idle(),
     ]);
-    let mut changed = false;
-    changed |= crate::curve_histograms::poll(s).rebuilds();
-    if s.session.jobs.slow_render.take_due(clock, tx).is_some() && s.has_preview && s.any_render_in_flight() {
-        s.show_render_indicator = true;
-        changed = true;
+    ui.and(landed).answer(tx)
+}
+
+fn show_the_render_indicator_once_slow(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
+    if s.session.jobs.slow_render.take_due(clock, tx).is_none() || !s.has_preview || !s.any_render_in_flight() {
+        return Needs::NOTHING;
     }
+    s.show_render_indicator = true;
+    Needs::REBUILD
+}
+
+fn settle_the_preview(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     let settle = s.preview_asks.take_settle(clock, tx);
-    if settle != Settle::NotDue {
-        changed = true;
-        if settle == Settle::Settled && s.session.doc.rec().is_some() {
-            history::gesture_settled(s);
-            s.render(Quality::Final);
-        }
+    if settle == Settle::NotDue {
+        return Needs::NOTHING;
     }
-    if let Some(r) = s.exporting.take_finished() {
-        changed = true;
-        match r {
-            Ok(out) => {
-                let saved = format!("Exported {} to {}", out.name, out.location);
-                match out.warning {
-                    Some(w) => s.show_toast(format!("{saved}. {w}"), ToastKind::Error),
-                    None => s.show_toast(saved, ToastKind::Info),
-                }
-            }
-            Err(e) => {
-                if s.gpu_lost() {
-                    s.engine_lost();
-                } else if s.engine.is_some() {
-                    s.show_toast(format!("Export failed: {e}"), ToastKind::Error);
-                }
-            }
-        }
+    if settle == Settle::Settled && s.session.doc.rec().is_some() {
+        history::gesture_settled(s);
+        s.render(Quality::Final);
     }
-    let refreshed = refresh_stale_zoom_tiles(s, stale_zoom_tiles);
-    changed |= eyedropper::poll(s, tx).rebuilds();
-    changed |= masks::poll(s, tx).rebuilds();
-    changed |= s.hide_render_indicator_once_idle();
-    ui.and(landed).and(refreshed).and(Needs::rebuild_if(changed)).answer(tx)
+    Needs::REBUILD
 }
 
 fn poll_the_preview(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {

@@ -31,10 +31,6 @@ impl Needs {
         each.into_iter().fold(Self::NOTHING, Self::and)
     }
 
-    pub(crate) fn rebuilds(self) -> bool {
-        self.rebuild
-    }
-
     pub(crate) fn answer(self, tx: &mut Tx) -> bool {
         if self.next_frame {
             tx.wake_after(Duration::ZERO);
@@ -50,8 +46,8 @@ mod tests {
     #[test]
     fn combining_keeps_every_need_so_an_animation_that_rebuilds_still_gets_its_next_frame() {
         let both = Needs::all([Needs::REDRAW, Needs::NOTHING, Needs::REBUILD]);
-        assert!(both.rebuilds());
         assert_eq!(both, Needs::REDRAW.and(Needs::REBUILD));
+        assert_ne!(both, Needs::REDRAW, "the rebuild is not lost to the next frame");
         assert_ne!(both, Needs::REBUILD, "the next frame is not lost to the rebuild");
     }
 

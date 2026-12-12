@@ -658,3 +658,26 @@ pub(crate) fn sidebar(s: &State) -> Option<El> {
 #[cfg(test)]
 #[path = "export_ui_tests.rs"]
 mod tests;
+
+pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
+    let Some(r) = s.exporting.take_finished() else {
+        return crate::needs::Needs::NOTHING;
+    };
+    match r {
+        Ok(out) => {
+            let saved = format!("Exported {} to {}", out.name, out.location);
+            match out.warning {
+                Some(w) => s.show_toast(format!("{saved}. {w}"), crate::ToastKind::Error),
+                None => s.show_toast(saved, crate::ToastKind::Info),
+            }
+        }
+        Err(e) => {
+            if s.gpu_lost() {
+                s.engine_lost();
+            } else if s.engine.is_some() {
+                s.show_toast(format!("Export failed: {e}"), crate::ToastKind::Error);
+            }
+        }
+    }
+    crate::needs::Needs::REBUILD
+}
