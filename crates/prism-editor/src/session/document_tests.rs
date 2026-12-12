@@ -26,8 +26,7 @@ fn a_second_and_later_gesture_step_edits_the_record_without_copying_it() {
     let (mut doc, ids) = opened_with(&eng, &["builtin.tone", "builtin.geometry"]);
     let tone = ids[0];
     let step = |doc: &mut Document, opacity: f32| {
-        let ((), _no_pending_tool_in_this_test) = doc
-            .apply(&eng, Change::recorded(Progress::GestureStep), |rec| rec.find_mut(tone).unwrap().set_opacity(opacity))
+        with_no_pending_tool_to_follow(doc.apply(&eng, Change::recorded(Progress::GestureStep), |rec| rec.find_mut(tone).unwrap().set_opacity(opacity)))
             .expect("an open photo");
     };
     step(&mut doc, 0.1);
@@ -98,19 +97,19 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
         let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
         let models = prism_tools::ai_mask::MaskModels::new(Arc::new(NoModels));
         eng.set_ml(Some(Arc::new(models)));
-        doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
+        with_no_pending_tool_to_follow(doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {}));
     };
     let seen_by_the_follower = |doc: &Document| doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen"));
     the_host_changes(doc);
     let followed_first = seen_by_the_follower(doc);
-    doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().set_opacity(0.5));
+    with_no_pending_tool_to_follow(doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().set_opacity(0.5)));
     the_host_changes(doc);
     let followed_now = seen_by_the_follower(doc);
     assert_ne!(followed_now, followed_first, "the follower followed the second host change");
     let before_undo = doc.rec().unwrap().clone();
-    assert!(doc.take_history_steps(Dir::Undo, 1, &eng).is_some());
+    assert!(with_no_pending_tool_to_follow(doc.take_history_steps(Dir::Undo, 1, &eng)).is_some());
     assert_eq!(seen_by_the_follower(doc), followed_now, "the restored record follows the host it is restored into");
-    assert!(doc.take_history_steps(Dir::Redo, 1, &eng).is_some());
+    assert!(with_no_pending_tool_to_follow(doc.take_history_steps(Dir::Redo, 1, &eng)).is_some());
     assert_eq!(doc.rec().unwrap(), &before_undo, "redo returns the record undo left");
 }
 
@@ -145,12 +144,12 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
     for step in 0..STEPS {
         let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
         eng.set_ml(Some(Arc::new(prism_tools::ai_mask::MaskModels::new(Arc::new(NoModels)))));
-        doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
-        doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().set_opacity(0.1 * (step + 1) as f32));
+        with_no_pending_tool_to_follow(doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {}));
+        with_no_pending_tool_to_follow(doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().set_opacity(0.1 * (step + 1) as f32)));
     }
     let now_seen = doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen"));
     follows.store(0, Ordering::SeqCst);
-    assert!(doc.take_history_steps(Dir::Undo, STEPS, &eng).is_some());
+    assert!(with_no_pending_tool_to_follow(doc.take_history_steps(Dir::Undo, STEPS, &eng)).is_some());
     assert_eq!(follows.load(Ordering::SeqCst), 1, "one follow for the whole jump, not one per step");
     assert_eq!(doc.rec().unwrap().find(tone).unwrap().opacity(), 1.0, "the jump lands where it started");
     assert_eq!(doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen")), now_seen, "into the host it is restored into");
@@ -171,4 +170,9 @@ fn a_reload_says_whether_the_pending_tool_lost_its_definition() {
     doc.mint_pending(&tone, Place::Stack).expect("an open photo");
     assert_eq!(doc.follow_a_tool_reload(&without_it), PendingAfterChange::Kept, "a pending tool the reload still defines stays");
     assert!(doc.pending().is_some());
+}
+
+fn with_no_pending_tool_to_follow<T>(applied: Applied<T>) -> Option<T> {
+    assert_eq!(applied.pending, PendingAfterChange::Kept, "these tests mint no pending tool for a change to drop");
+    applied.out
 }

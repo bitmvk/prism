@@ -1060,6 +1060,8 @@ pub enum ParamError {
     },
     #[error("`{path}`: value is not finite")]
     NotFinite { path: String },
+    #[error("`{path}`: {len} items is more than the {max_len} the list holds")]
+    TooLong { path: String, len: usize, max_len: usize },
     #[error("`{first}` and `{second}` are written together, but one holds the other")]
     OverlappingWrites { first: String, second: String },
     #[error("`{path}`: the tool's on_change failed: {reason}")]
@@ -1124,13 +1126,18 @@ fn check_changed_value(kind: &ParamKind, held: &ParamValue, changed: &ParamValue
                 (Some(_), None) => Err(ParamError::MissingField { path: field_path }),
             }
         }),
-        (K::List { item, .. }, V::List(held), V::List(changed)) => changed.iter().enumerate().try_for_each(|(i, c)| {
-            let item_path = format!("{path}.{i}");
-            match held.get(i) {
-                Some(h) => check_changed_value(item, h, c, &item_path),
-                None => check_value(item, c, &item_path),
+        (K::List { item, max_len, .. }, V::List(held), V::List(changed)) => {
+            if changed.len() != held.len() {
+                check_list_len(*max_len, changed, path)?;
             }
-        }),
+            changed.iter().enumerate().try_for_each(|(i, c)| {
+                let item_path = format!("{path}.{i}");
+                match held.get(i) {
+                    Some(h) => check_changed_value(item, h, c, &item_path),
+                    None => check_value(item, c, &item_path),
+                }
+            })
+        }
         (K::Strokes, V::Strokes(held), V::Strokes(changed)) => {
             let is_new_or_changed = |(i, stroke): &(usize, &Shared<Stroke>)| held.get(*i).is_none_or(|h| !Shared::same(h, stroke));
             match changed.iter().enumerate().filter(is_new_or_changed).all(|(_, stroke)| stroke_is_finite(stroke)) {
@@ -1140,6 +1147,13 @@ fn check_changed_value(kind: &ParamKind, held: &ParamValue, changed: &ParamValue
         }
         _ if held == changed => Ok(()),
         _ => check_value(kind, changed, path),
+    }
+}
+
+fn check_list_len(max_len: Option<usize>, items: &[ParamValue], path: &str) -> Result<(), ParamError> {
+    match max_len {
+        Some(max_len) if items.len() > max_len => Err(ParamError::TooLong { path: path.into(), len: items.len(), max_len }),
+        _ => Ok(()),
     }
 }
 
@@ -1155,7 +1169,8 @@ pub(crate) fn check_value(kind: &ParamKind, v: &ParamValue, path: &str) -> Resul
                 check_value(&f.kind, v, &format!("{path}.{}", f.key))
             });
         }
-        (K::List { item, .. }, V::List(items)) => {
+        (K::List { item, max_len, .. }, V::List(items)) => {
+            check_list_len(*max_len, items, path)?;
             return items
                 .iter()
                 .enumerate()
@@ -1287,6 +1302,35 @@ mod tests {
         assert_eq!(hue(stored), Some(ParamValue::Float(3.0)));
         assert_eq!(hue(schema.list_item_default(&ParamPath::key("none"))), Some(ParamValue::Float(3.0)));
         assert!(schema.list_item_default(&ParamPath::key("missing")).is_none());
+    }
+
+    #[test]
+    fn a_list_longer_than_its_max_len_is_refused_once_its_length_changes() {
+        const MAX_LEN: usize = 2;
+        let schema = ParamSchema::new(vec![ParamSpec {
+            key: "picks".into(),
+            label: "Picks".into(),
+            kind: ParamKind::List {
+                item: Box::new(ParamKind::Float { default: 0.0, min: 0.0, max: 1.0, unit: ParamUnit::Plain }),
+                default_len: 0,
+                max_len: Some(MAX_LEN),
+            },
+            hidden: false,
+            gesture: true,
+        }]);
+        let picks = |n: usize| {
+            let mut p = Params::default();
+            p.set("picks", ParamValue::List(vec![ParamValue::Float(0.5); n]));
+            p
+        };
+        let too_long = |r: Result<(), ParamError>| matches!(r, Err(ParamError::TooLong { len: 3, max_len: MAX_LEN, .. }));
+        assert!(too_long(schema.check(&ParamPath::key("picks"), &ParamValue::List(vec![ParamValue::Float(0.5); 3]))));
+        assert_eq!(schema.check_changed(&picks(MAX_LEN), &picks(MAX_LEN - 1)), Ok(()));
+        assert!(too_long(schema.check_changed(&picks(MAX_LEN), &picks(MAX_LEN + 1))), "growing past max_len is a change");
+        let mut held_too_long = picks(MAX_LEN + 1);
+        let same_length = held_too_long.clone();
+        held_too_long.set("picks", ParamValue::List(vec![ParamValue::Float(0.25); MAX_LEN + 1]));
+        assert_eq!(schema.check_changed(&same_length, &held_too_long), Ok(()), "a held length stays as loaded");
     }
 
     #[test]

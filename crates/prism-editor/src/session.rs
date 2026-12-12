@@ -131,9 +131,9 @@ impl Session {
         change: document::Change,
         f: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) -> T,
     ) -> Option<T> {
-        let (out, after) = self.doc.apply(eng, change, f)?;
-        self.follow_the_pending_tool(after);
-        Some(out)
+        let document::Applied { out, pending } = self.doc.apply(eng, change, f);
+        self.follow_the_pending_tool(pending);
+        out
     }
 
     pub(crate) fn apply_since<T>(
@@ -143,19 +143,21 @@ impl Session {
         seen: &crate::follow_context::ContextsSeen,
         f: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) -> T,
     ) -> Option<T> {
-        let (out, after) = self.doc.apply_since(eng, change, seen, f)?;
-        self.follow_the_pending_tool(after);
-        Some(out)
+        let document::Applied { out, pending } = self.doc.apply_since(eng, change, seen, f);
+        self.follow_the_pending_tool(pending);
+        out
     }
 
     pub(crate) fn take_history_steps(&mut self, dir: crate::history::Dir, steps: usize, eng: &prism_core::Engine) -> bool {
-        let after = self.doc.take_history_steps(dir, steps, eng);
-        after.map(|after| self.follow_the_pending_tool(after)).is_some()
+        let document::Applied { out, pending } = self.doc.take_history_steps(dir, steps, eng);
+        self.follow_the_pending_tool(pending);
+        out.is_some()
     }
 
     pub(crate) fn abandon_gesture(&mut self, eng: &prism_core::Engine) -> bool {
-        let after = self.doc.abandon_gesture(eng);
-        after.map(|after| self.follow_the_pending_tool(after)).is_some()
+        let document::Applied { out, pending } = self.doc.abandon_gesture(eng);
+        self.follow_the_pending_tool(pending);
+        out.is_some()
     }
 
     fn follow_the_pending_tool(&mut self, after: document::PendingAfterChange) -> Option<PendingDropped> {

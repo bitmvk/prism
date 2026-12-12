@@ -57,6 +57,18 @@ pub(crate) enum PendingAfterChange {
     ItsToolIsGone,
 }
 
+#[must_use]
+pub(crate) struct Applied<T> {
+    pub(crate) out: Option<T>,
+    pub(crate) pending: PendingAfterChange,
+}
+
+impl<T> Applied<T> {
+    fn nothing_applied() -> Self {
+        Self { out: None, pending: PendingAfterChange::Kept }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ContentVersion(u64);
 
@@ -182,8 +194,8 @@ impl Document {
         eng: &Engine,
         change: Change,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
-    ) -> Option<(T, PendingAfterChange)> {
-        let rec = self.rec.as_ref()?;
+    ) -> Applied<T> {
+        let Some(rec) = self.rec.as_ref() else { return Applied::nothing_applied() };
         let in_a_gesture = change.undo == Undo::Recorded && (change.progress != Progress::Completed || self.gesture_start.is_some());
         let seen = match in_a_gesture {
             true => {
@@ -201,11 +213,11 @@ impl Document {
         change: Change,
         seen: &ContextsSeen,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
-    ) -> Option<(T, PendingAfterChange)> {
+    ) -> Applied<T> {
         if change.undo == Undo::NotRecorded {
             return self.apply_outside_undo(eng, change, seen, f);
         }
-        let rec = self.rec.as_mut()?;
+        let Some(rec) = self.rec.as_mut() else { return Applied::nothing_applied() };
         let gesture_start = &self.gesture_start;
         let contexts_now = || match gesture_start {
             Some(start) if Arc::ptr_eq(&start.at.record, rec) => start.at.contexts.clone(),
@@ -246,7 +258,7 @@ impl Document {
                 self.drawn = DrawnVersion::next();
             }
         }
-        Some((out, self.pending_after_the_record_changed()))
+        Applied { out: Some(out), pending: self.pending_after_the_record_changed() }
     }
 
     fn apply_outside_undo<T>(
@@ -255,9 +267,9 @@ impl Document {
         change: Change,
         seen: &ContextsSeen,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
-    ) -> Option<(T, PendingAfterChange)> {
+    ) -> Applied<T> {
         assert_eq!(change.progress, Progress::Completed, "a change outside undo is never a step of a gesture");
-        let rec = self.rec.as_mut()?;
+        let Some(rec) = self.rec.as_mut() else { return Applied::nothing_applied() };
         let before = rec.clone();
         let (out, not_followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
@@ -274,7 +286,7 @@ impl Document {
             self.content = ContentVersion::next();
             self.drawn = DrawnVersion::next();
         }
-        Some((out, self.pending_after_the_record_changed()))
+        Applied { out: Some(out), pending: self.pending_after_the_record_changed() }
     }
 
     fn complete_gesture(&mut self, before_this_change: &EditRecord) {
@@ -306,19 +318,21 @@ impl Document {
         }
     }
 
-    pub(in crate::session) fn take_history_steps(&mut self, dir: Dir, steps: usize, eng: &Engine) -> Option<PendingAfterChange> {
-        let now = self.rec.as_ref()?;
-        let (before, its_contexts) = self.history.take(dir, steps, now, || ContextsAt::computed_now(eng, Caller::Gesture, now))?;
+    pub(in crate::session) fn take_history_steps(&mut self, dir: Dir, steps: usize, eng: &Engine) -> Applied<()> {
+        let Some(now) = self.rec.as_ref() else { return Applied::nothing_applied() };
+        let Some((before, its_contexts)) = self.history.take(dir, steps, now, || ContextsAt::computed_now(eng, Caller::Gesture, now)) else {
+            return Applied::nothing_applied();
+        };
         self.restore(&before, its_contexts, eng)
     }
 
-    pub(in crate::session) fn abandon_gesture(&mut self, eng: &Engine) -> Option<PendingAfterChange> {
-        let (before, its_contexts) = self.history.abandon_gesture()?;
+    pub(in crate::session) fn abandon_gesture(&mut self, eng: &Engine) -> Applied<()> {
+        let Some((before, its_contexts)) = self.history.abandon_gesture() else { return Applied::nothing_applied() };
         self.restore(&before, its_contexts, eng)
     }
 
-    fn restore(&mut self, to: &EditRecord, its_contexts: ContextsAt, eng: &Engine) -> Option<PendingAfterChange> {
-        let rec = self.rec.as_mut()?;
+    fn restore(&mut self, to: &EditRecord, its_contexts: ContextsAt, eng: &Engine) -> Applied<()> {
+        let Some(rec) = self.rec.as_mut() else { return Applied::nothing_applied() };
         let now = rec.clone();
         let host = eng.host_data();
         let baked_outside_undo = &self.baked_outside_undo;
@@ -337,11 +351,11 @@ impl Document {
         self.gesture_start = None;
         self.content = ContentVersion::next();
         self.drawn = DrawnVersion::next();
-        Some(self.pending_after_the_record_changed())
+        Applied { out: Some(()), pending: self.pending_after_the_record_changed() }
     }
 
     pub(in crate::session) fn follow_a_tool_reload(&mut self, reloaded: &Engine) -> PendingAfterChange {
-        if let Some(((), PendingAfterChange::ItsPlaceIsGone)) = self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {}) {
+        if self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {}).pending == PendingAfterChange::ItsPlaceIsGone {
             return PendingAfterChange::ItsPlaceIsGone;
         }
         let Some(pending) = self.pending.as_mut() else {
@@ -398,11 +412,11 @@ impl Document {
             return Some(Err(refused));
         }
         let PendingTool { instance, place } = pending;
-        let ((), after) = self.apply(eng, change, |rec| {
+        let Applied { out, pending } = self.apply(eng, change, |rec| {
             assert!(rec.push(place, StackEntry::Tool(instance)), "a pending tool's place is in the record")
-        })?;
-        assert_eq!(after, PendingAfterChange::Kept, "a committed pending tool leaves no pending tool behind");
-        Some(Ok(()))
+        });
+        assert_eq!(pending, PendingAfterChange::Kept, "a committed pending tool leaves no pending tool behind");
+        out.map(Ok)
     }
 
     pub(crate) fn rec_with_pending(&self, registry: &Registry) -> Option<&EditRecord> {
