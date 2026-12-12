@@ -1426,7 +1426,7 @@ fn a_tile_fades_in_only_where_no_other_level_of_its_view_covers_it() {
             frame_px,
             version,
         );
-        cache.get(&tile).unwrap().fading_in_since.is_some()
+        cache.get(&tile).unwrap().arrival.fades_in()
     };
     assert!(put(&mut cache, grid(coarse).tile(0, 0)), "the first coverage fades in");
     assert!(!put(&mut cache, grid(pyramid.max_level).tile(0, 0)), "a finer tile under a coarse one swaps in");
@@ -3557,6 +3557,39 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
 }
 
 #[test]
+fn a_new_tile_fades_in_from_the_first_frame_that_draws_it() {
+    let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
+    let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
+    let slot = tiles::TileRef {
+        namespace: tiles::TileNamespace::Edited,
+        crop: None,
+        frame_px: (4000, 3000),
+        level: 2,
+        tx: 0,
+        ty: 0,
+    };
+    let version = crate::document::DrawnVersion::next();
+    cache.insert(
+        slot,
+        version,
+        gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
+        [0.0, 0.0, 0.1, 0.1],
+        &HashSet::new(),
+        None,
+        (4000, 3000),
+        version,
+    );
+    let arrival = &cache.get(&slot).unwrap().arrival;
+    assert!(arrival.fades_in());
+    assert_eq!(arrival.fade_started(), None, "committing a tile does not start its fade");
+    let first_drawn = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    assert_eq!(arrival.fade_start_drawn_at(first_drawn), Some(first_drawn));
+    let later = first_drawn + std::time::Duration::from_millis(50);
+    assert_eq!(arrival.fade_start_drawn_at(later), Some(first_drawn), "later frames keep the first one's start");
+    assert_eq!(arrival.fade_started(), Some(first_drawn));
+}
+
+#[test]
 fn only_new_tile_coverage_fades_in() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
     let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
@@ -3582,19 +3615,19 @@ fn only_new_tile_coverage_fades_in() {
     };
     let (first, second) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
     put(&mut cache, slot, first);
-    assert!(cache.get(&slot).unwrap().fading_in_since.is_some(), "new coverage fades in");
+    assert!(cache.get(&slot).unwrap().arrival.fades_in(), "new coverage fades in");
     put(&mut cache, slot, second);
-    assert!(!cache.get(&slot).unwrap().fading_in_since.is_some(), "a replacement swaps in at once");
+    assert!(!cache.get(&slot).unwrap().arrival.fades_in(), "a replacement swaps in at once");
     let finer = tiles::TileRef { level: 3, ..slot };
     put(&mut cache, finer, second);
-    assert!(!cache.get(&finer).unwrap().fading_in_since.is_some(), "another level already covers it");
+    assert!(!cache.get(&finer).unwrap().arrival.fades_in(), "another level already covers it");
     let original = tiles::TileRef {
         namespace: tiles::TileNamespace::Original,
         tx: 5,
         ..slot
     };
     put(&mut cache, original, second);
-    assert!(!cache.get(&original).unwrap().fading_in_since.is_some(), "the held original swaps in");
+    assert!(!cache.get(&original).unwrap().arrival.fades_in(), "the held original swaps in");
 }
 
 #[test]

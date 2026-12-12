@@ -61,7 +61,34 @@ pub(crate) struct CachedTile {
     pub uv: [f32; 4],
     pub bytes: usize,
     pub last_used: u64,
-    pub fading_in_since: Option<Instant>,
+    pub arrival: Arrival,
+}
+
+pub(crate) enum Arrival {
+    SwapsIn,
+    FadesInFromItsFirstDrawnFrame(std::cell::OnceCell<Instant>),
+}
+
+impl Arrival {
+    #[cfg(test)]
+    pub(crate) fn fades_in(&self) -> bool {
+        matches!(self, Self::FadesInFromItsFirstDrawnFrame(_))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fade_started(&self) -> Option<Instant> {
+        match self {
+            Self::SwapsIn => None,
+            Self::FadesInFromItsFirstDrawnFrame(first_drawn) => first_drawn.get().copied(),
+        }
+    }
+
+    pub(crate) fn fade_start_drawn_at(&self, now: Instant) -> Option<Instant> {
+        match self {
+            Self::SwapsIn => None,
+            Self::FadesInFromItsFirstDrawnFrame(first_drawn) => Some(*first_drawn.get_or_init(|| now)),
+        }
+    }
 }
 
 pub(crate) struct StagedTile {
@@ -578,13 +605,16 @@ impl TileCache {
         let bytes = w as usize * h as usize * 4;
         self.clock = self.clock.wrapping_add(1);
         let now = self.clock;
-        let fading_in_since = match self.entries.get(&slot) {
+        let arrival = match self.entries.get(&slot) {
             Some(existing) if edit_rev < existing.edit_rev => return,
             Some(existing) => {
                 self.total_bytes = self.total_bytes.saturating_sub(existing.bytes);
-                None
+                Arrival::SwapsIn
             }
-            None => (slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv)).then(Instant::now),
+            None if slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv) => {
+                Arrival::FadesInFromItsFirstDrawnFrame(std::cell::OnceCell::new())
+            }
+            None => Arrival::SwapsIn,
         };
         self.total_bytes = self.total_bytes.saturating_add(bytes);
         self.entries.insert(
@@ -595,7 +625,7 @@ impl TileCache {
                 uv,
                 bytes,
                 last_used: now,
-                fading_in_since,
+                arrival,
             },
         );
     }

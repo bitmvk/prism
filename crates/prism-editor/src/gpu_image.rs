@@ -158,18 +158,18 @@ enum Drawn {
     OverWhatIsBelow,
 }
 
-pub(crate) struct ShownImage {
+pub(crate) struct ShownImage<'s> {
     tex: wgpu::Texture,
     uv: [f32; 4],
     warp: Option<Arc<Warp>>,
-    fading_in_since: Option<Instant>,
+    arrival: Option<&'s crate::tiles::Arrival>,
     fills: bool,
     drawn: Drawn,
 }
 
 const FADE: Duration = Duration::from_millis(150);
 
-impl ShownImage {
+impl ShownImage<'_> {
     #[cfg(test)]
     pub(crate) fn size(&self) -> (u32, u32) {
         (self.tex.width(), self.tex.height())
@@ -190,15 +190,15 @@ impl<'s> FrameFacts<'s> {
     }
 }
 
-pub(crate) fn shown_image(s: &State, frame: &FrameFacts, mark: u32) -> Option<ShownImage> {
+pub(crate) fn shown_image<'s>(s: &'s State, frame: &FrameFacts, mark: u32) -> Option<ShownImage<'s>> {
     let fills = frame.fit_fills_the_crop_view;
-    let shown = |img: &GpuImage, uv: [f32; 4], fading_in_since: Option<Instant>, warps: bool, drawn: Drawn| {
+    let shown = |img: &GpuImage, uv: [f32; 4], arrival: Option<&'s crate::tiles::Arrival>, warps: bool, drawn: Drawn| {
         let sh = img.0.as_ref().filter(|sh| sh.mark == mark)?;
         Some(ShownImage {
             tex: sh.tex.clone(),
             uv,
             warp: sh.placed.as_ref().filter(|_| warps).and_then(|r| s.warp_for(r)),
-            fading_in_since,
+            arrival,
             fills,
             drawn,
         })
@@ -209,7 +209,7 @@ pub(crate) fn shown_image(s: &State, frame: &FrameFacts, mark: u32) -> Option<Sh
     let original = || s.session.original.fit().and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque));
     let tile = || {
         let tile = s.tile_cache.showing(mark)?;
-        shown(&tile.pixels, tile.uv, tile.fading_in_since, true, Drawn::Opaque)
+        shown(&tile.pixels, tile.uv, Some(&tile.arrival), true, Drawn::Opaque)
     };
     overlay().or_else(preview).or_else(original).or_else(tile)
 }
@@ -717,9 +717,10 @@ impl Compositor<State> for PhotoCompositor {
             let Some(image) = shown_image(state, &frame, site.mark) else {
                 return;
             };
-            let opacity = fade_in_opacity(image.fading_in_since, now);
+            let fade_started = image.arrival.and_then(|a| a.fade_start_drawn_at(now));
+            let opacity = fade_in_opacity(fade_started, now);
             if opacity < 1.0 {
-                fading_until = fading_until.max(image.fading_in_since.map(|t| t + FADE));
+                fading_until = fading_until.max(fade_started.map(|t| t + FADE));
             }
             gpu.draw(device, queue, pass, site, &image, opacity);
         });
@@ -902,12 +903,12 @@ mod tests {
         }
     }
 
-    fn shown(image: &GpuImage, warp: Option<Arc<Warp>>) -> ShownImage {
+    fn shown(image: &GpuImage, warp: Option<Arc<Warp>>) -> ShownImage<'static> {
         ShownImage {
             tex: image.0.as_ref().expect("an uploaded image").tex.clone(),
             uv: [0.0, 0.0, 1.0, 1.0],
             warp,
-            fading_in_since: None,
+            arrival: None,
             fills: false,
             drawn: Drawn::Opaque,
         }
