@@ -329,11 +329,11 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
 }
 
 pub(super) fn pick_cell(s: &State, item: &MediaItem) -> El {
-    let px = s.lib.thumbs.record_demand(&ThumbKey::Media(item.uri.clone()), SMALLEST_BUCKET_ON_SCREEN_PX);
+    let image = s.lib.thumbs.record_demand(&ThumbKey::Media(item.uri.clone()), SMALLEST_BUCKET_ON_SCREEN_PX);
     let order = s.lib.picker.selected.iter().position(|u| *u == item.uri);
     let uri = item.uri.clone();
     let imported = s.lib.library.contains_uri(&item.uri);
-    let mut c = cell(ThumbKey::Media(item.uri.clone()).cell_key(), PICKER_COLS, &px)
+    let mut c = cell(s, ThumbKey::Media(item.uri.clone()).cell_key(), PICKER_COLS, &image)
         .label(item.name.clone())
         .role("checkbox")
         .checked(order.is_some())
@@ -572,7 +572,8 @@ pub(super) fn album_row(
     let t = tok::theme(true);
     let mut thumb = el().size(44.0, 44.0).radius(8.0).fill(t.bg).a11y_hidden();
     if let Some(uri) = cover {
-        thumb = thumb.pixels_fit(&s.lib.thumbs.record_demand(&ThumbKey::Media(uri.to_string()), SMALLEST_BUCKET_ON_SCREEN_PX), SurfaceFit::Fill);
+        let image = s.lib.thumbs.record_demand(&ThumbKey::Media(uri.to_string()), SMALLEST_BUCKET_ON_SCREEN_PX);
+        thumb = thumb_in(s, thumb, &image, SurfaceFit::Fill);
     }
     row()
         .key(key)

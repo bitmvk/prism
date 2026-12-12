@@ -3,6 +3,20 @@ use super::*;
 pub(super) const INITIAL_LIBRARY_WIDTH: f32 = 390.0;
 pub(super) const GRID_GAP: f32 = 2.0;
 pub(super) const LIBRARY_GRID_ROOM_FOR_ADD_BUTTON: f32 = 96.0;
+pub(super) const COULD_NOT_LOAD_ICON_PX: f32 = 20.0;
+pub(super) const COULD_NOT_LOAD_ICON_OPACITY: f32 = 0.6;
+
+pub(super) fn thumb_in(s: &State, frame: El, image: &TileImage, fit: SurfaceFit) -> El {
+    let framed = frame.pixels_fit(&image.pixels, fit);
+    if !image.could_not_load {
+        return framed;
+    }
+    framed.center().child(
+        icon(s, "ui:alert", COULD_NOT_LOAD_ICON_PX)
+            .key("could-not-load")
+            .opacity(COULD_NOT_LOAD_ICON_OPACITY),
+    )
+}
 pub(super) fn page(cx_area: [f32; 4], bar: El, body: El) -> El {
     let t = tok::theme(true);
     let [top, right, bottom, left] = cx_area;
@@ -40,20 +54,14 @@ pub(super) fn spacer() -> El {
     el().grow(1.0)
 }
 
-pub(super) fn cell(key: String, cols: usize, px: &Pixels) -> El {
+pub(super) fn cell(s: &State, key: String, cols: usize, image: &TileImage) -> El {
     let t = tok::theme(true);
     el().key(key)
         .w_frac(1.0 / cols as f32)
         .aspect_ratio(1.0)
         .padding(GRID_GAP / 2.0)
         .role("button")
-        .child(
-            el().w_full()
-                .h_full()
-                .fill(t.card)
-                .pixels_fit(px, SurfaceFit::Fill)
-                .a11y_hidden(),
-        )
+        .child(thumb_in(s, el().w_full().h_full().fill(t.card), image, SurfaceFit::Fill).a11y_hidden())
 }
 
 pub(super) fn grid<S: 'static>(
@@ -422,7 +430,7 @@ pub(super) fn tile_px(p: &Photo, tile: &bento::Tile, scale: f32) -> f32 {
 pub(super) fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32) -> El {
     let t = tok::theme(true);
     let id = p.id;
-    let px = s.lib.thumbs.record_demand(&ThumbKey::Library(id), tile_px(p, tile, scale));
+    let image = s.lib.thumbs.record_demand(&ThumbKey::Library(id), tile_px(p, tile, scale));
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()
@@ -433,11 +441,7 @@ pub(super) fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32)
         .label(p.name.clone())
         .opacity(if missing { 0.45 } else { 1.0 })
         .child(
-            el().key(format!("lib-image-{id}"))
-                .w_full()
-                .h_full()
-                .fill(t.card)
-                .pixels_fit(&px, SurfaceFit::Fill)
+            thumb_in(s, el().key(format!("lib-image-{id}")).w_full().h_full().fill(t.card), &image, SurfaceFit::Fill)
                 .matched(flight_id(id))
                 .matched_motion(flight_curve())
                 .a11y_hidden(),

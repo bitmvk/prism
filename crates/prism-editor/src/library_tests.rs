@@ -861,6 +861,30 @@ fn the_last_thumbnail_job_failing_wakes_the_app_when_its_retry_is_due() {
 }
 
 #[test]
+fn a_tile_whose_thumbnail_gave_up_shows_that_it_could_not_load() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    open_picker(&mut rt);
+    settle(&mut rt, "the picker's thumbnails", idle);
+    media.thumb_failures.store(u64::MAX, Ordering::SeqCst);
+    for uri in ["fake:a", "fake:c"] {
+        tap(&mut rt, &ThumbKey::Media(uri.into()).cell_key());
+    }
+    tap(&mut rt, "picker-done");
+    settle(&mut rt, "the first failures", idle);
+    assert!(!has(&rt, "could-not-load"), "a tile still retrying looks like one loading");
+    for _ in 0..100 {
+        if has(&rt, "could-not-load") {
+            return;
+        }
+        let wake = rt.next_wake().expect("a retry is due");
+        rt.frame(wake.as_secs_f64());
+        settle(&mut rt, "the retry", idle);
+    }
+    panic!("no tile shows that it could not load");
+}
+
+#[test]
 fn with_the_access_banner_showing_the_phone_librarys_toast_sits_below_it() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

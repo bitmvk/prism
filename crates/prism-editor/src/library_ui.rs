@@ -39,7 +39,7 @@ pub(crate) use kept::{Kept, Versioned};
 pub(crate) use thumbs::ThumbKey;
 #[cfg(test)]
 pub(crate) use thumbs::THUMB_RETRY_FIRST_DELAY;
-use thumbs::{Loaded, Thumbs};
+use thumbs::{Loaded, Thumbs, TileImage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Screen {

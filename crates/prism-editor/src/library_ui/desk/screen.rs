@@ -558,7 +558,7 @@ pub(super) fn toolbar(s: &State, shown: usize) -> El {
 pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> El {
     let t = tok::theme(true);
     let id = p.id;
-    let px = s
+    let image = s
         .lib
         .thumbs
         .record_demand(&ThumbKey::Library(id), w.max(h) * scale);
@@ -575,13 +575,7 @@ pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> 
         .checked(selected)
         .label(p.name.clone())
         .opacity(if missing { 0.45 } else { 1.0 })
-        .child(
-            el().w_full()
-                .h_full()
-                .fill(t.card)
-                .pixels_fit(&px, SurfaceFit::Fill)
-                .a11y_hidden(),
-        )
+        .child(thumb_in(s, el().w_full().h_full().fill(t.card), &image, SurfaceFit::Fill).a11y_hidden())
         .on_press(move |s: &mut State, tx: &mut Tx| press_photo(s, id, tx.mods()))
         .on_double_press(move |s: &mut State| open_photo(s, id))
         .on_secondary_press(move |s: &mut State, at: rune::PointerPress, tx: &mut Tx| {
@@ -868,7 +862,7 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
     let id = p.id;
     let w = INFO_W - 28.0;
     let aspect = p.desk_aspect();
-    let px = s
+    let image = s
         .lib
         .thumbs
         .record_demand(&ThumbKey::Library(id), w * scale);
@@ -911,14 +905,12 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
         crate::value_entry::dialog_button(crate::Look::Pointer, key, label, primary).w_full()
     };
     panel
-        .child(
-            el().key("desk-lib-info-preview")
-                .w(w)
-                .h(w / aspect)
-                .radius(4.0)
-                .fill(t.bg)
-                .pixels_fit(&px, SurfaceFit::Fit),
-        )
+        .child(thumb_in(
+            s,
+            el().key("desk-lib-info-preview").w(w).h(w / aspect).radius(4.0).fill(t.bg),
+            &image,
+            SurfaceFit::Fit,
+        ))
         .child(
             text(p.name.clone())
                 .key("desk-lib-info-name")
@@ -1036,7 +1028,7 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
         return None;
     }
     let p = s.lib.desk.focus.and_then(|id| s.lib.library.get(id))?;
-    let px = s.lib.thumbs.record_preview_demand(&ThumbKey::Library(p.id), DESK_PREVIEW_PX);
+    let image = s.lib.thumbs.record_preview_demand(&ThumbKey::Library(p.id), DESK_PREVIEW_PX);
     let card = col()
         .key("desk-lib-preview")
         .w_full()
@@ -1046,12 +1038,7 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
         .items_center()
         .role("dialog")
         .label(p.name.clone())
-        .child(
-            el().w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .pixels_fit(&px, SurfaceFit::Fit),
-        )
+        .child(thumb_in(s, el().w_full().grow(1.0).min_h(0.0), &image, SurfaceFit::Fit))
         .child(
             text(format!(
                 "{} · ←/→ next · Enter edits · Space or Esc closes",

@@ -108,8 +108,25 @@ struct Held {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Failed {
-    tries: u32,
+enum Failed {
+    WaitsForARetry { tries: u32 },
+    GaveUp,
+}
+
+pub(crate) struct TileImage {
+    pub(crate) pixels: Pixels,
+    pub(crate) could_not_load: bool,
+}
+
+impl Entry {
+    fn image(&self) -> TileImage {
+        TileImage { pixels: self.pixels.clone(), could_not_load: self.failed == Some(Failed::GaveUp) }
+    }
+
+    fn forget_its_failures(&mut self) {
+        self.failed = None;
+        self.develop_failures = 0;
+    }
 }
 
 enum More {
@@ -150,8 +167,10 @@ impl Entry {
         if self.queued.is_some() {
             return NextLoad::AlreadyQueued;
         }
-        if self.failed.is_some() && requeued != Some(Requeued::ForItsRetry) {
-            return NextLoad::Nothing;
+        match (self.failed, requeued) {
+            (Some(Failed::GaveUp), _) => return NextLoad::Nothing,
+            (Some(Failed::WaitsForARetry { .. }), Some(Requeued::ForItsRetry)) | (None, _) => {}
+            (Some(Failed::WaitsForARetry { .. }), _) => return NextLoad::Nothing,
         }
         NextLoad::Bucket(if loaded.is_none() { THUMB_BUCKETS[0] } else { self.bucket() })
     }
@@ -262,7 +281,7 @@ impl Thumbs {
         demand.preview_asked = false;
     }
 
-    pub(crate) fn record_preview_demand(&self, key: &ThumbKey, px: f32) -> Pixels {
+    pub(crate) fn record_preview_demand(&self, key: &ThumbKey, px: f32) -> TileImage {
         let mut demand = self.demand.borrow_mut();
         demand.preview_asked = true;
         if demand.since_the_view_build.insert(key.clone()) {
@@ -276,17 +295,17 @@ impl Thumbs {
         }
         let entry = &mut preview.as_mut().expect("made above").entry;
         entry.wanted_px = Some(px);
-        entry.pixels.clone()
+        entry.image()
     }
 
-    pub(crate) fn record_demand(&self, key: &ThumbKey, px: f32) -> Pixels {
+    pub(crate) fn record_demand(&self, key: &ThumbKey, px: f32) -> TileImage {
         let mut demand = self.demand.borrow_mut();
         demand.asked.push((key.clone(), px));
         if demand.since_the_view_build.insert(key.clone()) {
             demand.changed = true;
         }
         drop(demand);
-        Self::entry_mut(&mut self.entries.borrow_mut(), &self.next_generation, key).pixels.clone()
+        Self::entry_mut(&mut self.entries.borrow_mut(), &self.next_generation, key).image()
     }
 
     pub(crate) fn shown(&self, key: &ThumbKey) -> Option<Pixels> {
@@ -327,8 +346,7 @@ impl Thumbs {
         let entry = self.entry(&key);
         entry.generation = generation;
         entry.queued = Some(JobKind::RewritesTheFile);
-        entry.failed = None;
-        entry.develop_failures = 0;
+        entry.forget_its_failures();
         self.drop_retries_of(&key);
         self.drop_queued_jobs_of(&key, Cancel::Everything);
         if let Some(p) = self.preview.get_mut().as_mut().filter(|p| p.key == key) {
@@ -369,6 +387,13 @@ impl Thumbs {
         }
     }
 
+    fn forget_the_failures_of(&mut self, key: &ThumbKey) {
+        if let Some(e) = self.entries.get_mut().get_mut(key) {
+            e.forget_its_failures();
+        }
+        self.retries.remove(&(Slot::Grid, key.clone()));
+    }
+
     fn drop_retries_of(&mut self, key: &ThumbKey) {
         self.retries.retain(|(_, k), _| k != key);
     }
@@ -393,8 +418,14 @@ impl Thumbs {
         }
         let demand = self.demand.get_mut();
         if std::mem::take(&mut demand.changed) {
-            *lock(&self.on_screen) = demand.since_the_view_build.clone();
+            let now_on_screen = demand.since_the_view_build.clone();
+            let left: Vec<ThumbKey> = lock(&self.on_screen).difference(&now_on_screen).cloned().collect();
+            *lock(&self.on_screen) = now_on_screen;
+            for key in left {
+                self.forget_the_failures_of(&key);
+            }
         }
+        let demand = self.demand.get_mut();
         let the_preview_went = std::mem::take(&mut demand.built) && !demand.preview_asked;
         let demanded = std::mem::take(&mut demand.asked);
         if the_preview_went {
@@ -628,15 +659,20 @@ impl Thumbs {
 
     fn note_failure(&mut self, slot: Slot, key: &ThumbKey, e: &str, clock: f64, tx: &mut Tx) {
         let entry = self.entry_in(slot, key);
-        let tries = entry.failed.map_or(0, |f| f.tries) + 1;
-        entry.failed = Some(Failed { tries });
+        let tries = match entry.failed {
+            None => 1,
+            Some(Failed::WaitsForARetry { tries }) => tries + 1,
+            Some(Failed::GaveUp) => return,
+        };
         if tries == 1 {
             eprintln!("prism: no thumbnail for {key} yet: {e}");
         }
         if tries > MAX_THUMB_RETRIES {
             eprintln!("prism: no thumbnail for {key} after {MAX_THUMB_RETRIES} retries: {e}");
+            entry.failed = Some(Failed::GaveUp);
             return;
         }
+        entry.failed = Some(Failed::WaitsForARetry { tries });
         let wait = THUMB_RETRY_FIRST_DELAY.saturating_mul(1 << (tries - 1)).min(THUMB_RETRY_MAX);
         self.ask_for_more(slot, key, More::ItsRetry(wait), clock, tx);
     }
@@ -702,8 +738,7 @@ impl Thumbs {
     pub(crate) fn blank(&mut self, key: &ThumbKey) {
         let entry = self.entry(key);
         let held = entry.held.take();
-        entry.failed = None;
-        entry.develop_failures = 0;
+        entry.forget_its_failures();
         entry.pixels.set(0, 0, Vec::new());
         self.retries.remove(&(Slot::Grid, key.clone()));
         if let Some(held) = held {
@@ -745,8 +780,7 @@ impl Thumbs {
         self.retries.clear();
         for e in self.entries.get_mut().values_mut() {
             e.queued = e.queued.filter(|&kind| kind == JobKind::RewritesTheFile);
-            e.failed = None;
-            e.develop_failures = 0;
+            e.forget_its_failures();
         }
         self.evict_until(|t| t.bytes <= THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN);
     }
@@ -852,7 +886,7 @@ mod tests {
     #[test]
     fn a_large_thumbnail_loads_small_first_then_sharp() {
         let mut t = Thumbs::new(&AppWake::default());
-        let px = t.record_demand(&PHOTO, 1500.0);
+        let px = t.record_demand(&PHOTO, 1500.0).pixels;
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let job = |asked: &std::sync::Arc<std::sync::Mutex<Vec<u32>>>| {
             let asked = asked.clone();
@@ -922,13 +956,45 @@ mod tests {
         let mut clock = 0.0;
         t.queue_wanted(&failing);
         for tried in 1..=MAX_THUMB_RETRIES + 1 {
-            land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].failed.is_some_and(|f| f.tries == tried));
+            let after_this_try = if tried > MAX_THUMB_RETRIES { Failed::GaveUp } else { Failed::WaitsForARetry { tries: tried } };
+            land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].failed == Some(after_this_try));
             clock += THUMB_RETRY_MAX.as_secs_f64();
             t.queue_due_retries(clock);
             t.queue_wanted(&failing);
         }
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), MAX_THUMB_RETRIES + 1, "the first try and its retries");
         assert!(t.retries.is_empty(), "no retry is left once they are spent");
+    }
+
+    #[test]
+    fn a_thumbnail_that_gave_up_says_so_and_is_asked_for_again_once_scrolled_back() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = asked.clone();
+        let failing = move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Box::new(|| Err("never".into())))
+        };
+        let look = |t: &mut Thumbs| {
+            t.a_view_build_begins();
+            t.record_demand(&PHOTO, 0.0).could_not_load
+        };
+        let mut clock = 0.0;
+        while !look(&mut t) {
+            t.queue_due_retries(clock);
+            t.queue_wanted(&failing);
+            land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+            clock += THUMB_RETRY_MAX.as_secs_f64();
+        }
+        let tries = asked.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(tries, MAX_THUMB_RETRIES + 1, "it gave up after its retries");
+        t.queue_wanted(&failing);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), tries, "looking at a tile that gave up does not ask again");
+        t.a_view_build_begins();
+        t.queue_wanted(&failing);
+        assert!(!look(&mut t), "scrolled back, it is loading again");
+        t.queue_wanted(&failing);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), tries + 1, "scrolled away and back it is asked for again");
     }
 
     #[test]
@@ -974,8 +1040,8 @@ mod tests {
     fn the_desk_preview_holds_its_image_outside_the_grids_budget_and_recency() {
         let mut t = Thumbs::new(&AppWake::default());
         t.a_view_build_begins();
-        let tile = t.record_demand(&PHOTO, 300.0);
-        let preview = t.record_preview_demand(&PHOTO, 2048.0);
+        let tile = t.record_demand(&PHOTO, 300.0).pixels;
+        let preview = t.record_preview_demand(&PHOTO, 2048.0).pixels;
         let sized = |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
             Some(Box::new(move || Ok(Loaded::Done(Thumb { width: b, height: 1, rgba: vec![0; b as usize * 4] }))))
         };
@@ -1008,7 +1074,7 @@ mod tests {
         };
         let width = |px: &Pixels| px.with_rgba(|w, _, _| w);
         t.a_view_build_begins();
-        let preview = t.record_preview_demand(&PHOTO, 2048.0);
+        let preview = t.record_preview_demand(&PHOTO, 2048.0).pixels;
         t.queue_wanted(stand_in);
         land_until(&mut t, "the stand-in", |t, _| !t.to_develop.is_empty());
         assert_eq!(width(&preview), Some(1), "the stand-in shows while it waits");
