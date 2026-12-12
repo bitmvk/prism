@@ -3,6 +3,8 @@ use crate::history::{Dir, History};
 use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
 use prism_core::{Engine, Instance, Registry};
 use std::cell::OnceCell;
+use std::collections::HashSet;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -97,6 +99,7 @@ pub(crate) struct Document {
     gesture_start: Option<GestureStart>,
     with_pending: OnceCell<EditRecord>,
     contexts_not_followed: Vec<ContextNotFollowed>,
+    baked_outside_undo: HashSet<InstanceId>,
 }
 
 impl Document {
@@ -172,10 +175,11 @@ impl Document {
         seen: &ContextsSeen,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Option<T> {
-        let rec = self.rec.as_mut()?;
-        if change.undo == Undo::Recorded {
-            self.history.before_edit(rec);
+        if change.undo == Undo::NotRecorded {
+            return self.apply_outside_undo(eng, change, seen, f);
         }
+        let rec = self.rec.as_mut()?;
+        self.history.before_edit(rec);
         let before = match change.progress {
             Progress::Completed => Some(rec.clone()),
             progress => {
@@ -196,7 +200,7 @@ impl Document {
         self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
         self.gesture_running = change.progress != Progress::Completed;
-        if change.progress == Progress::Completed && change.undo == Undo::Recorded {
+        if change.progress == Progress::Completed {
             self.history.end_gesture(rec, Some(eng));
         }
         match (before, change.progress) {
@@ -206,6 +210,31 @@ impl Document {
                 self.content = ContentVersion::next();
                 self.drawn = DrawnVersion::next();
             }
+        }
+        self.drop_a_pending_tool_without_a_place();
+        Some(out)
+    }
+
+    fn apply_outside_undo<T>(
+        &mut self,
+        eng: &Engine,
+        change: Change,
+        seen: &ContextsSeen,
+        f: impl FnOnce(&mut RecordEdit<'_>) -> T,
+    ) -> Option<T> {
+        assert_eq!(change.progress, Progress::Completed, "a change outside undo is never a step of a gesture");
+        let rec = self.rec.as_mut()?;
+        let before = rec.clone();
+        let (out, not_followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
+            let out = f(rec);
+            (out, follow_a_changed_context(eng, rec, seen))
+        });
+        self.contexts_not_followed.extend(not_followed);
+        self.with_pending = OnceCell::new();
+        self.baked_outside_undo.extend(rebaked_instances(&before, rec));
+        if *before != **rec {
+            self.content = ContentVersion::next();
+            self.drawn = DrawnVersion::next();
         }
         self.drop_a_pending_tool_without_a_place();
         Some(out)
@@ -240,29 +269,33 @@ impl Document {
         }
     }
 
-    pub(crate) fn take_history_step(&mut self, dir: Dir, registry: &Registry) -> bool {
+    pub(crate) fn take_history_step(&mut self, dir: Dir, eng: &Engine) -> bool {
         let Some(now) = &self.rec else { return false };
         let Some(before) = self.history.take(dir, now) else {
             return false;
         };
-        self.restore(&before, registry);
+        self.restore(&before, eng);
         true
     }
 
-    pub(crate) fn abandon_gesture(&mut self, registry: &Registry) -> bool {
+    pub(crate) fn abandon_gesture(&mut self, eng: &Engine) -> bool {
         let Some(before) = self.history.abandon_gesture() else {
             return false;
         };
-        self.restore(&before, registry);
+        self.restore(&before, eng);
         true
     }
 
-    fn restore(&mut self, to: &EditRecord, registry: &Registry) {
+    fn restore(&mut self, to: &EditRecord, eng: &Engine) {
         let Some(rec) = &mut self.rec else { return };
-        Arc::make_mut(rec).edit(registry, |rec| {
+        let now = rec.clone();
+        let host = eng.host_data();
+        let baked_outside_undo = &self.baked_outside_undo;
+        Arc::make_mut(rec).edit(eng.registry(), |rec| {
             rec.set_raw(to.raw().cloned());
             rec.set_stack(to.stack().to_vec());
             rec.merge_blobs(to.blobs());
+            rec.keep_bakes_that_still_hold(&now, &host, |id| baked_outside_undo.contains(&id));
         });
         self.with_pending = OnceCell::new();
         self.gesture_running = false;
@@ -334,4 +367,17 @@ impl Document {
             with
         }))
     }
+}
+
+fn rebaked_instances(before: &EditRecord, after: &EditRecord) -> Vec<InstanceId> {
+    let mut rebaked = Vec::new();
+    after.walk(|node, _| {
+        if let Some(inst) = node.instance()
+            && before.find(inst.id()).is_none_or(|was| was.bake_read != inst.bake_read)
+        {
+            rebaked.push(inst.id());
+        }
+        ControlFlow::<()>::Continue(())
+    });
+    rebaked
 }

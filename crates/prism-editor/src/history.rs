@@ -4,7 +4,6 @@ use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, StackEntry, walk_entries};
 use std::ops::ControlFlow;
 use prism_core::params::{ParamKind, ParamSpec, ParamValue};
-use prism_core::Registry;
 use prism_core::{Engine, Instance};
 use rune::{El, Tx};
 use std::time::Duration;
@@ -206,7 +205,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some(eng) = &s.engine {
         eng.end_gesture();
     }
-    restore(s, |doc, registry| doc.abandon_gesture(registry));
+    restore(s, |doc, eng| doc.abandon_gesture(eng));
     take_step(s, dir);
     true
 }
@@ -227,17 +226,17 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn take_step(s: &mut State, dir: Dir) {
-    restore(s, |doc, registry| doc.take_history_step(dir, registry));
+    restore(s, |doc, eng| doc.take_history_step(dir, eng));
 }
 
-fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Registry) -> bool) {
+fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
     let open = s.doc.pending().map(|p| p.id()).or(s.selected);
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool.clone()));
     let pending = s.doc.pending().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
     let Some(eng) = s.engine.clone() else { return };
-    if !change(&mut s.doc, eng.registry()) {
+    if !change(&mut s.doc, &eng) {
         return;
     }
     value_entry::close(s);

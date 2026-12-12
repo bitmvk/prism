@@ -566,6 +566,32 @@ impl RecordEdit<'_> {
         self.rec.blobs.merge(blobs);
     }
 
+    pub fn keep_bakes_that_still_hold(
+        &mut self,
+        baked_in: &EditRecord,
+        host: &crate::host::HostData,
+        kept_across_restores: impl Fn(InstanceId) -> bool,
+    ) {
+        let mut kept = false;
+        self.rec.walk_mut(|inst, _| {
+            let Some(baked) = baked_in.find(inst.id()).filter(|b| kept_across_restores(b.id())) else {
+                return ControlFlow::<()>::Continue(());
+            };
+            let holds = baked.bake_read.as_ref().is_some_and(|read| read.still_hold_for(&inst.params, host));
+            if holds && baked.bake_read != inst.bake_read {
+                for (key, value) in baked.params.iter().filter(|(_, v)| matches!(v, crate::params::ParamValue::Blob(_))) {
+                    inst.params.set(key, value.clone());
+                }
+                inst.bake_read = baked.bake_read.clone();
+                kept = true;
+            }
+            ControlFlow::Continue(())
+        });
+        if kept {
+            self.rec.blobs.merge(&baked_in.blobs);
+        }
+    }
+
     pub fn find_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
         self.rec.find_mut(id)
     }

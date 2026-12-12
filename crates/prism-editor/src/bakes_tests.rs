@@ -551,3 +551,41 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
     assert_eq!(blob(&rt, id, "subject"), Some(mask));
 }
 
+
+fn set_gain(rt: &mut Rt, id: InstanceId, g: f32, progress: Progress) {
+    rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params.set("gain", g));
+}
+
+#[test]
+fn a_bake_landing_mid_drag_survives_undoing_the_drag() {
+    let (def, fx) = rust_tool(AUTO, Some(BakeMode::Auto));
+    let mut rt = with_tools(vec![def]);
+    let (baking, dragged) = (add(&mut rt, AUTO), add(&mut rt, AUTO));
+    bakes_land(&mut rt);
+    fx.hold.store(true, Ordering::SeqCst);
+    set_amount(&mut rt, baking, 0.5, Progress::Completed);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.bakes.running.contains_key(&baking), "the new amount bakes");
+
+    rt.state.drag_moved.insert("test-drag".into());
+    set_gain(&mut rt, dragged, 0.2, Progress::GestureStep);
+    fx.hold.store(false, Ordering::SeqCst);
+    settle(&mut rt, "the bake lands mid-drag", |s| !s.bakes.running.contains_key(&baking));
+    assert_eq!(baked(&rt, baking), Some(0.5));
+    assert!(rt.state.doc.gesture_running(), "a bake landing does not end the drag");
+    set_gain(&mut rt, dragged, 0.3, Progress::GestureStep);
+    rt.state.drag_moved.clear();
+    set_gain(&mut rt, dragged, 0.3, Progress::Completed);
+
+    undo(&mut rt);
+    let gain = rt.state.find_instance(dragged).unwrap().params.at_as::<f32>(param_path!("gain"));
+    assert_eq!(gain, Some(0.0), "undo takes back the drag");
+    assert_eq!(baked(&rt, baking), Some(0.5), "the bake still holds for the restored amount");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.bakes.running.is_empty(), "nothing bakes again");
+}
+
+fn undo(rt: &mut Rt) {
+    tap(rt, "undo");
+    settled(rt);
+}
