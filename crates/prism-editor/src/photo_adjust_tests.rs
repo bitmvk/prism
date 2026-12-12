@@ -205,7 +205,7 @@ fn undo_mid_drag_puts_the_value_back() {
     rt.frame(1.0 / 60.0);
     rt.pointer_move(cx + w * 0.3, cy);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.photo_adjust.active());
+    assert!(crate::photo_adjust::active(&rt.state));
     rt.update(|s, tx| history::step(s, Dir::Undo, tx));
     for _ in 0..6 {
         rt.frame(1.0 / 60.0);
@@ -213,7 +213,7 @@ fn undo_mid_drag_puts_the_value_back() {
     rt.pointer_up(cx + w * 0.3, cy);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert!(!rt.state.photo_adjust.active());
+    assert!(!crate::photo_adjust::active(&rt.state));
     assert_eq!(value(&rt, &tone("exposure")), 0.0, "the drag was cancelled, then the step before it undone");
     assert_eq!(undo_steps(&rt), 0);
     assert_eq!(rt.state.session.doc.history().len(Dir::Redo), 1);
@@ -233,14 +233,14 @@ fn a_second_finger_is_ignored_while_adjusting() {
     rt.frame(1.0 / 60.0);
     rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL_PT + w * 0.1, cy, 0.04);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.photo_adjust.active());
+    assert!(crate::photo_adjust::active(&rt.state));
 
     rt.touch(2, TouchPhase::Started, cx - 60.0, cy + 40.0, 0.06);
     rt.frame(1.0 / 60.0);
     rt.touch(2, TouchPhase::Moved, cx - 140.0, cy + 90.0, 0.08);
     rt.touch(1, TouchPhase::Moved, cx + AXIS_TRAVEL_PT + w * 0.2, cy, 0.09);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.photo_adjust.active(), "still adjusting");
+    assert!(crate::photo_adjust::active(&rt.state), "still adjusting");
     let exposure = value(&rt, &tone("exposure"));
     assert!(
         (exposure - 2.0).abs() < 0.05,

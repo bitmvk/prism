@@ -1908,7 +1908,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     );
     let aspect = rt.state.preview_aspect();
     assert_eq!(
-        rt.state.session.drags.photo.and_then(crate::photo_gesture::PhotoGesture::pans_from),
+        rt.state.session.drags.photo.as_ref().and_then(crate::photo_gesture::PhotoGesture::pans_from),
         Some(rt.state.zoom().clamped_pan(aspect)),
         "zoom {}, anim {:?}",
         rt.state.zoom().zoom,

@@ -171,7 +171,7 @@ pub(crate) fn gesture_live(s: &State) -> bool {
         || s.curve_drag.is_some()
         || s.canvas_drag.is_some()
         || s.session.drags.stack.is_some()
-        || s.photo_adjust.active()
+        || crate::photo_adjust::active(s)
         || masks::gesture_live(s)
 }
 
@@ -194,7 +194,7 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
     if gesture_live(s) {
         masks::cancel_gesture(s);
         s.session.drags.stack = None;
-        s.photo_adjust.clear();
+        crate::photo_adjust::clear(s);
         tx.cancel_pointer();
         s.session.doc.history_mut().waiting = Some((dir, CANCELLED_GESTURE_POLLS));
         tx.wake_after(Duration::ZERO);

@@ -28,7 +28,7 @@ pub fn set_layout(s: &mut State, layout: Layout) {
     s.panel_swipe = None;
     s.axis_lock.clear();
     s.panel_fling.stop();
-    s.photo_adjust.clear();
+    crate::photo_adjust::clear(s);
 }
 
 pub fn layout(s: &State) -> Layout {

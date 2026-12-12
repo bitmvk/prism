@@ -1,4 +1,5 @@
 use crate::document::{Progress};
+use crate::photo_gesture::PhotoGesture;
 use crate::settings::PhotoDrag;
 use crate::{
     PanelView, Field, State, child, guides_tab_open, crop_view, current_scalar, eyedropper,
@@ -15,7 +16,7 @@ const PICK_ROWS: usize = 9;
 pub(crate) const AXIS_TRAVEL_PT: f32 = 20.0;
 const PICK_DOMINANCE: f32 = 1.5;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct Slider {
     path: Field,
     label: String,
@@ -29,8 +30,8 @@ enum Axis {
     Value,
 }
 
-#[derive(Clone, Debug)]
-struct Gesture {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AdjustDrag {
     id: InstanceId,
     sliders: Vec<Slider>,
     start_slider: usize,
@@ -42,22 +43,40 @@ struct Gesture {
 
 #[derive(Default)]
 pub(crate) struct PhotoAdjust {
-    gesture: Option<Gesture>,
     pick: Option<(InstanceId, String)>,
 }
 
-impl PhotoAdjust {
-    pub(crate) fn active(&self) -> bool {
-        self.gesture.is_some()
-    }
+pub(crate) fn active(s: &State) -> bool {
+    adjust_drag(s).is_some()
+}
 
-    pub(crate) fn clear(&mut self) {
-        self.gesture = None;
+fn adjust_drag(s: &State) -> Option<&AdjustDrag> {
+    match &s.session.drags.photo {
+        Some(PhotoGesture::Adjust(g)) => Some(g),
+        _ => None,
     }
+}
 
-    pub(crate) fn reset(&mut self) {
-        *self = Self::default();
+fn take_the_adjust_drag(s: &mut State) -> Option<AdjustDrag> {
+    match s.session.drags.photo.take() {
+        Some(PhotoGesture::Adjust(g)) => {
+            s.session.drags.photo = Some(PhotoGesture::Tap { pans_from: None });
+            Some(g)
+        }
+        other => {
+            s.session.drags.photo = other;
+            None
+        }
     }
+}
+
+pub(crate) fn clear(s: &mut State) {
+    take_the_adjust_drag(s);
+}
+
+pub(crate) fn reset(s: &mut State) {
+    clear(s);
+    s.photo_adjust = PhotoAdjust::default();
 }
 
 fn collect(specs: &[ParamSpec], base: Option<&ParamPath>, out: &mut Vec<Slider>) {
@@ -117,7 +136,7 @@ pub(crate) fn start(s: &mut State) -> bool {
         .and_then(|(_, p)| sliders.iter().position(|x| x.path.to_string() == *p))
         .unwrap_or(0);
     let start_value = current_value(s, id, &sliders[picked]);
-    s.photo_adjust.gesture = Some(Gesture {
+    s.session.drags.photo = Some(PhotoGesture::Adjust(AdjustDrag {
         id,
         sliders,
         start_slider: picked,
@@ -125,7 +144,7 @@ pub(crate) fn start(s: &mut State) -> bool {
         axis: None,
         travel_at_axis_decision: [0.0, 0.0],
         start_value,
-    });
+    }));
     true
 }
 
@@ -133,7 +152,7 @@ fn current_value(s: &State, id: InstanceId, slider: &Slider) -> f32 {
     current_scalar(s, id, &slider.path).unwrap_or(slider.range.0)
 }
 
-fn value_at(g: &Gesture, dx: f32, width: f32) -> f32 {
+fn value_at(g: &AdjustDrag, dx: f32, width: f32) -> f32 {
     let (lo, hi) = g.sliders[g.active].range;
     (g.start_value + dx / width.max(1.0) * (hi - lo)).clamp(lo, hi)
 }
@@ -147,7 +166,7 @@ fn forward_dx(d: &Drag) -> f32 {
 }
 
 pub(crate) fn drag(s: &mut State, d: &Drag, tx: &mut Tx) {
-    let Some(mut g) = s.photo_adjust.gesture.take() else {
+    let Some(mut g) = take_the_adjust_drag(s) else {
         return;
     };
     let dx = forward_dx(d);
@@ -192,7 +211,7 @@ pub(crate) fn drag(s: &mut State, d: &Drag, tx: &mut Tx) {
                     }
                 }
             }
-            s.photo_adjust.gesture = Some(g);
+            s.session.drags.photo = Some(PhotoGesture::Adjust(g));
         }
         Phase::Up => {
             tx.instant();
@@ -207,12 +226,12 @@ pub(crate) fn drag(s: &mut State, d: &Drag, tx: &mut Tx) {
 }
 
 pub(crate) fn end(s: &mut State) {
-    if let Some(g) = s.photo_adjust.gesture.take() {
+    if let Some(g) = take_the_adjust_drag(s) {
         finish(s, g, None);
     }
 }
 
-fn finish(s: &mut State, g: Gesture, value: Option<f32>) {
+fn finish(s: &mut State, g: AdjustDrag, value: Option<f32>) {
     let slider = &g.sliders[g.active];
     s.photo_adjust.pick = Some((g.id, slider.path.to_string()));
     if g.axis == Some(Axis::Value) {
@@ -222,7 +241,7 @@ fn finish(s: &mut State, g: Gesture, value: Option<f32>) {
 }
 
 pub(crate) fn overlay(s: &State) -> Option<El> {
-    let g = s.photo_adjust.gesture.as_ref()?;
+    let g = adjust_drag(s)?;
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let value_text = |i: usize| {

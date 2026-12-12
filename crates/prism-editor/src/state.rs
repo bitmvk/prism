@@ -279,7 +279,7 @@ impl State {
         self.panel_fling.stop();
         self.slider_taps.forget();
         self.matrix_taps.forget();
-        self.photo_adjust.clear();
+        crate::photo_adjust::clear(self);
         crate::history::gesture_settled(self);
     }
 
@@ -334,7 +334,7 @@ impl State {
 
     pub(crate) fn close_the_panels_and_the_selection(&mut self) {
         value_entry::close(self);
-        self.photo_adjust.reset();
+        crate::photo_adjust::reset(self);
         rename::close(self);
         self.masks.reset();
         eyedropper::disarm(self);

@@ -1611,7 +1611,7 @@ fn the_desktop_layout_swaps_the_phone_chrome_for_side_panels_and_pointer_control
         rt.pointer_move(cx + 20.0 * i as f32, cy);
         rt.frame(1.0 / 60.0);
     }
-    assert!(!rt.state.photo_adjust.active(), "no adjustment");
+    assert!(!crate::photo_adjust::active(&rt.state), "no adjustment");
     rt.pointer_up(cx + 120.0, cy);
     settled(&mut rt);
     assert_eq!(rt.state.session.doc.rec().unwrap().stack(), stack, "nothing written");
@@ -1683,9 +1683,9 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
         rt.pointer_move(cx + 20.0 * i as f32, cy);
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.photo_adjust.active(), "the phone adjusts");
+    assert!(crate::photo_adjust::active(&rt.state), "the phone adjusts");
     set(&mut rt, Layout::Desktop);
-    assert!(!rt.state.photo_adjust.active(), "let go");
+    assert!(!crate::photo_adjust::active(&rt.state), "let go");
     let stack = rt.state.session.doc.rec().unwrap().stack().to_vec();
     for i in 4..=6 {
         rt.pointer_move(cx + 20.0 * i as f32, cy);

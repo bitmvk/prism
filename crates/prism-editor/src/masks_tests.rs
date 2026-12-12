@@ -1335,7 +1335,7 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     drag(&mut rt, p, (p.0 + 60.0, p.1));
     settled(&mut rt);
     assert_eq!(strokes(&rt.state).len(), 2);
-    assert!(!rt.state.photo_adjust.active());
+    assert!(!crate::photo_adjust::active(&rt.state));
 
     let radial = add_layer_of(&mut rt, "builtin.mask.radial");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(radial));

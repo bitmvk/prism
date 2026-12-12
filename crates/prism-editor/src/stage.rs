@@ -483,13 +483,13 @@ impl State {
 
     fn forget_the_photo_tap(&mut self) {
         self.session.taps.forget();
-        self.session.drags.photo = self.session.drags.photo.map(PhotoGesture::without_its_double_tap);
+        self.session.drags.photo = self.session.drags.photo.take().map(PhotoGesture::without_its_double_tap);
     }
 
     pub(crate) fn zoom(&self) -> ZoomView {
         let mut geometry = self.geometry;
         geometry.crop_pan = matches!(crop_view(self), Some(CropView::Crop(_)));
-        geometry.free_pan = self.session.drags.photo.is_some_and(PhotoGesture::frees_the_pan)
+        geometry.free_pan = self.session.drags.photo.as_ref().is_some_and(PhotoGesture::frees_the_pan)
             || self.session.view.animation().is_some_and(|a| a.free);
         ZoomView::of(geometry, self.session.view.transform())
     }
@@ -774,7 +774,7 @@ impl State {
         self.clear_photo_tap();
         self.end_original_hold();
         self.end_view_gesture();
-        self.session.drags.photo = self.session.drags.photo.map(PhotoGesture::without_its_pan);
+        self.session.drags.photo = self.session.drags.photo.take().map(PhotoGesture::without_its_pan);
         if !self.zoom().is_zoomed() {
             self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             return;
@@ -803,7 +803,7 @@ impl State {
         self.session.taps.forget();
         self.end_view_gesture();
         self.end_original_hold();
-        self.session.drags.photo = self.session.drags.photo.map(PhotoGesture::without_its_pan);
+        self.session.drags.photo = self.session.drags.photo.take().map(PhotoGesture::without_its_pan);
         if self.zoom().double_tap_returns_to_fit() {
             self.animate_reset_zoom(tx);
             return;
@@ -948,12 +948,13 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
         }
         Phase::Move => {
-            if let Some(pressed @ PhotoGesture::DoubleTapZoom(_)) = s.session.drags.photo {
+            if let Some(PhotoGesture::DoubleTapZoom(pressed)) = s.session.drags.photo {
                 if tx.drag_repeat() {
                     tx.live_only();
                     return;
                 }
-                let zooming = pressed.moved([d.dx, d.dy]);
+                let pressed = PhotoGesture::DoubleTapZoom(pressed);
+                let zooming = pressed.becomes_once_moved([d.dx, d.dy]).unwrap_or(pressed);
                 let PhotoGesture::DoubleTapZoom(dtd @ DoubleTapDrag { zooms: true, .. }) = zooming else {
                     tx.live_only();
                     return;
@@ -986,7 +987,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
-            if s.photo_adjust.active() {
+            if photo_adjust::active(s) {
                 if tx.drag_repeat() {
                     tx.live_only();
                 } else {
@@ -996,12 +997,12 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
             if tx.drag_repeat() {
                 let the_hold_is_armed = s.session.original.armed() && !s.session.original.holding();
-                if let Some(pressed @ PhotoGesture::Tap { .. }) = s.session.drags.photo
-                    && pressed.held_still([d.dx, d.dy], the_hold_is_armed) == PhotoGesture::HoldOriginal
+                if let Some(pressed @ PhotoGesture::Tap { .. }) = &s.session.drags.photo
+                    && pressed.becomes_once_held_still([d.dx, d.dy], the_hold_is_armed) == Some(PhotoGesture::HoldOriginal)
                 {
                     s.session.original.disarm();
                     s.session.taps.forget_the_last_tap();
-                    s.session.drags.photo = Some(pressed.without_its_pan());
+                    s.session.drags.photo = Some(PhotoGesture::Tap { pans_from: None });
                     s.start_original_hold();
                     if s.session.original.holding() {
                         s.session.drags.photo = Some(PhotoGesture::HoldOriginal);
@@ -1016,23 +1017,27 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 tx.live_only();
                 return;
             }
-            if left_the_slop([d.dx, d.dy]) && !matches!(s.session.drags.photo, Some(PhotoGesture::Pan { .. })) && photo_adjust::start(s)
+            if s.session.drags.photo.as_ref().map_or(left_the_slop([d.dx, d.dy]), |g| g.may_start_an_adjust([d.dx, d.dy])) && photo_adjust::start(s)
             {
                 s.cancel_original_speculation();
                 s.session.taps.forget_the_last_tap();
-                s.session.drags.photo = s.session.drags.photo.map(PhotoGesture::without_its_pan);
                 tx.instant();
                 photo_adjust::drag(s, d, tx);
                 return;
             }
-            let pressed = s.session.drags.photo;
+            let pans_from = s.session.drags.photo.as_ref().and_then(PhotoGesture::pans_from);
             if left_the_slop([d.dx, d.dy]) {
                 s.session.taps.forget_the_last_tap();
-                if pressed.and_then(PhotoGesture::pans_from).is_none() {
+                if pans_from.is_none() {
                     s.cancel_original_speculation();
                 }
             }
-            let Some(PhotoGesture::Pan { from: start }) = pressed.map(|g| g.moved([d.dx, d.dy])) else {
+            let panning = match &s.session.drags.photo {
+                Some(pan @ PhotoGesture::Pan { .. }) => Some(pan.clone()),
+                Some(pressed) => pressed.becomes_once_moved([d.dx, d.dy]),
+                None => None,
+            };
+            let Some(PhotoGesture::Pan { from: start }) = panning else {
                 tx.live_only();
                 return;
             };
@@ -1069,9 +1074,10 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 s.start_double_tap_zoom(dtd.anchor, aspect, tx);
                 return;
             }
-            if s.photo_adjust.active() {
+            if photo_adjust::active(s) {
                 s.session.original.disarm();
                 photo_adjust::drag(s, d, tx);
+                s.session.drags.photo = None;
                 return;
             }
             if s.session.original.holding() {
@@ -1083,7 +1089,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
             s.cancel_original_speculation();
             let released = s.session.drags.photo.take();
-            let start = released.and_then(PhotoGesture::pans_from);
+            let start = released.as_ref().and_then(PhotoGesture::pans_from);
             let moved = matches!(released, Some(PhotoGesture::Pan { .. }));
             let was_gesture = s.session.view.gesture_running();
             s.end_view_gesture();
@@ -1372,7 +1378,7 @@ pub(crate) fn photo_stage(
                     s.session.taps.forget_the_last_tap();
                 }
             });
-        if !s.photo_adjust.active() {
+        if !photo_adjust::active(s) {
             p = p
                 .on_magnify(move |s: &mut State, e: MagnifyEvent, tx| {
                     if e.wheel && !s.phone() {
