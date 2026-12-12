@@ -864,7 +864,9 @@ impl Library {
         }
         self.photos.splice(0..0, added);
         self.held.hold(ids.clone(), then);
-        self.meta_to_read.extend(ids.iter().copied());
+        for &id in ids.iter().rev() {
+            self.meta_to_read.push_front(id);
+        }
         self.reindex();
         self.photos_changed();
         self.save();
@@ -1475,6 +1477,16 @@ mod tests {
         let mut again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert_eq!(again.take_meta_to_read(8).len(), 2, "a launch reads every photo's metadata");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_import_has_its_metadata_read_before_the_photos_already_queued() {
+        let mut lib = Library::load(None, &crate::jobs::AppWake::default());
+        lib.import(&[pair("old1"), pair("old2")], 0, OncePlaced::Nothing);
+        assert_eq!(lib.take_meta_to_read(1).len(), 1);
+        lib.import(&[pair("new1"), pair("new2")], 0, OncePlaced::Nothing);
+        let order: Vec<String> = lib.take_meta_to_read(8).into_iter().map(|(_, uri)| uri).collect();
+        assert_eq!(order, ["new1", "new2", "old2"], "the import first, in its order");
     }
 
     #[test]
