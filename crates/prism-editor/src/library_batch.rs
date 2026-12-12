@@ -429,8 +429,7 @@ mod tests {
             record().source().clone(),
             None,
             vec![masked(2, {
-                let f = instance(3, "bitmap").with_saved_params(|p| p.set("bitmap", ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into())))));
-                f
+                instance(3, "bitmap").with_saved_params(|p| p.set("bitmap", ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into())))))
             })],
         );
         assert!(Copied::of(&registry(), &only).is_none(), "nothing left once pixel data is out: nothing to copy");

@@ -441,7 +441,7 @@ pub(crate) fn row_flag(
     inst: &prism_core::edit::Instance,
 ) -> Option<RowFlag> {
     let rec = s.session.doc.rec()?;
-    let base = || match inst.name().as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+    let base = || match inst.name().map(str::trim).filter(|n| !n.is_empty()) {
         Some(own) => own.to_string(),
         None => ts::tool_name(s, &inst.tool().0),
     };

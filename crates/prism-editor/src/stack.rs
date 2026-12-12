@@ -37,7 +37,7 @@ pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
 pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
     let entries = s.session.doc.rec()?.entries_at(place(s));
     entries.iter().rev().find_map(|e| match e {
-        StackEntry::Tool(i) if &i.tool() == &tool => Some(i.id()),
+        StackEntry::Tool(i) if i.tool() == tool => Some(i.id()),
         _ => None,
     })
 }
@@ -53,7 +53,7 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
     };
     let own = topmost(s, tool).or_else(|| {
         let pending = s.session.doc.pending()?;
-        (&pending.tool() == &tool).then_some(pending.id())
+        (pending.tool() == tool).then_some(pending.id())
     });
     if own.is_some() && own == open {
         s.clear_pending();
@@ -191,7 +191,7 @@ pub(crate) fn tool_instances<'a>(entries: &'a [StackEntry], tool: &ToolId) -> Ve
         .iter()
         .enumerate()
         .filter_map(|(i, e)| match e {
-            StackEntry::Tool(inst) if &inst.tool() == &tool => Some((i + 1, inst)),
+            StackEntry::Tool(inst) if inst.tool() == tool => Some((i + 1, inst)),
             _ => None,
         })
         .collect()
@@ -211,7 +211,6 @@ pub(crate) fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -
 pub(crate) fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     match inst
         .name()
-        .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
     {

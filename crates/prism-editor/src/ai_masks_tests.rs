@@ -109,7 +109,7 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     let id = add_ai(&mut rt, "background");
     let l = mask_layer(&rt);
     assert!(l.invert, "Background is the inverted subject");
-    assert_eq!(l.source.name().as_deref(), Some("Background"));
+    assert_eq!(l.source.name(), Some("Background"));
     assert_eq!(ai_mask::model_of(l.source.params()), MODEL_ID);
     assert!(
         rt.state.bakes.running.is_empty() && rt.state.ai.run.is_none(),
@@ -182,10 +182,10 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
         "no dialog asks which model"
     );
     assert_eq!(steps(&rt), before + 1, "the layer is made at once");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params()), OTHER_ID);
+    assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
 
     add_ai(&mut rt, "background");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params()), OTHER_ID);
+    assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
     assert_eq!(steps(&rt), before + 2);
 
     crate::masks::add_layer(
@@ -194,8 +194,8 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
         prism_core::edit::Combine::Add,
     );
     settled(&mut rt);
-    assert_eq!(ai_mask::model_of(&layer(&rt).params()), OTHER_ID);
-    assert_eq!(mask_layer(&rt).source.name().as_deref(), Some("Subject"));
+    assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
+    assert_eq!(mask_layer(&rt).source.name(), Some("Subject"));
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn without_a_model_the_layer_says_to_download_one() {
     let mut rt = opened();
     with_store(&mut rt, "none", true);
     let id = add_ai(&mut rt, "subject");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params()), "");
+    assert_eq!(ai_mask::model_of(layer(&rt).params()), "");
     assert!(rt.state.bakes.running.is_empty());
     assert!(status_note(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
@@ -223,7 +223,7 @@ fn the_settings_dialog_changes_quality() {
     assert_eq!(rt.state.settings.ai_refine, Refine::TwoPass);
     tap(&mut rt, "ai-quality-2");
     assert_eq!(
-        ModelQuality::of(&layer(&rt).params()),
+        ModelQuality::of(layer(&rt).params()),
         ModelQuality::Best,
         "the quality is the layer's"
     );
@@ -328,14 +328,14 @@ fn the_model_dropdown_switches_the_layers_model() {
     with_store(&mut rt, "dropdown", false);
     install(&mut rt.state, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params()), MODEL_ID);
+    assert_eq!(ai_mask::model_of(layer(&rt).params()), MODEL_ID);
     let dropdown = format!("ai-model-dropdown-{}", id.number());
     tap(&mut rt, &dropdown);
     assert_eq!(rt.state.ai.popup, Some(Popup::Models(id)));
     assert!(rt.find("ai-models-menu").is_some());
     assert!(rt.find(&format!("ai-model-option-{MODEL_ID}")).is_some());
     tap(&mut rt, &format!("ai-model-option-{OTHER_ID}"));
-    assert_eq!(ai_mask::model_of(&layer(&rt).params()), OTHER_ID);
+    assert_eq!(ai_mask::model_of(layer(&rt).params()), OTHER_ID);
     assert_eq!(rt.state.ai.popup, None, "choosing closes the list");
     assert!(
         rt.state.bakes.running.is_empty(),
@@ -366,7 +366,7 @@ fn the_model_menu_makes_default_and_opens_infer_on() {
     assert_eq!(rt.state.settings.default_model.as_deref(), Some(OTHER_ID));
     assert_eq!(rt.state.ai.popup, None);
     assert_eq!(
-        ai_mask::model_of(&layer(&rt).params()),
+        ai_mask::model_of(layer(&rt).params()),
         MODEL_ID,
         "the layer keeps its own model"
     );

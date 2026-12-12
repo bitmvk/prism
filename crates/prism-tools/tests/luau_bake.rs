@@ -205,7 +205,7 @@ fn a_bake_that_ran_the_fallback_model_goes_stale_once_the_chosen_model_is_instal
     let runner = Arc::new(Installable::default());
     runner.subject.lock().unwrap().push("test.fallback".into());
     let (eng, id, rec) = baked_with(&runner, "test.chosen");
-    let read = rec.find(id).unwrap().bake_read().clone().unwrap();
+    let read = rec.find(id).unwrap().bake_read().unwrap();
     assert!(still_current(&eng, &rec, id));
     runner.subject.lock().unwrap().push("test.chosen".into());
     hand_the_installed_models_to(&eng, &runner, "test.chosen");

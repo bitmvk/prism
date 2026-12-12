@@ -1255,7 +1255,7 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
         serde_json::from_slice(&std::fs::read(SidecarStore::path_for(&img.image().id)).unwrap()).unwrap();
     assert_eq!(saved["format_version"], prism_core::edit::FORMAT_VERSION);
     let (_reopened_source, reopened) = eng.open(&src, &SidecarStore).unwrap();
-    assert_eq!(reopened.find(tone).unwrap().name().as_deref(), Some("Warm"));
+    assert_eq!(reopened.find(tone).unwrap().name(), Some("Warm"));
     assert_eq!(reopened, opened);
 }
 

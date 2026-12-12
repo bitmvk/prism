@@ -378,7 +378,7 @@ fn part(
     };
     let icon_id = AI_LAYER_TYPES
         .iter()
-        .find(|ty| l.source.name().as_deref() == Some(ty.name))
+        .find(|ty| l.source.name() == Some(ty.name))
         .map_or(l.source.tool().0.clone(), |ty| ty.icon.to_string());
     let (glyph, how) = match l.combine {
         Combine::Add => ("+", "Adds"),

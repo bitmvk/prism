@@ -77,7 +77,7 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
         Rename {
             id,
             is_mask: false,
-            custom_at_open: own_name(inst.name().as_deref()),
+            custom_at_open: own_name(inst.name()),
             default_placeholder: default_instance_name(eng, rec, inst),
             opened_at_clock: now,
             inline: None,

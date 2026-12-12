@@ -88,7 +88,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     assert!(json.contains("\"name\":\"Warm look\""), "{json}");
     let saved = prism_core::edit::SavedRecord::from_json(json.as_bytes()).unwrap();
     let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
-    assert_eq!(back.find(id).unwrap().name().as_deref(), Some("Warm look"));
+    assert_eq!(back.find(id).unwrap().name(), Some("Warm look"));
 
     rt.update(|s, tx| history::step(s, Dir::Undo, tx));
     assert_eq!(name_of(&rt, id), None, "undo takes the name back");

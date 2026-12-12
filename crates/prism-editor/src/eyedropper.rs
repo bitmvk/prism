@@ -440,7 +440,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     };
     let (working, is_raw) = (rec.working(), rec.raw().is_some());
     match s.find_instance(id) {
-        Some(i) if i.tool() == &*tool => {
+        Some(i) if i.tool() == tool => {
             if !i.enabled() {
                 s.show_toast("This is turned off", ToastKind::Info);
                 return;
