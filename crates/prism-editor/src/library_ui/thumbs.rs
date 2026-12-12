@@ -499,8 +499,7 @@ impl Thumbs {
 
     fn owed_unasked(&mut self, clock: f64) -> Vec<ThumbKey> {
         let entries = self.entries.get_mut();
-        let owed = lock(&self.on_screen).iter().filter(|k| entries.get(k).is_some_and(|e| e.owes_a_load_unasked(clock))).cloned().collect();
-        owed
+        lock(&self.on_screen).iter().filter(|k| entries.get(k).is_some_and(|e| e.owes_a_load_unasked(clock))).cloned().collect()
     }
 
     fn preview_job(&mut self, clock: f64, job: &impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>) -> Option<(JobKey, Job<Loaded>)> {
