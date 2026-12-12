@@ -10,6 +10,7 @@ pub(crate) enum PhotoGesture {
     Pan { from: [f32; 2] },
     CropPinch,
     Pinch,
+    Wheel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,7 +40,7 @@ impl PhotoGesture {
     }
 
     fn moves_only_the_view(&self) -> bool {
-        matches!(self, Self::CropPinch | Self::Pinch)
+        matches!(self, Self::CropPinch | Self::Pinch | Self::Wheel)
     }
 
     pub(crate) fn pressed(pan_when_zoomed: Option<[f32; 2]>) -> Self {
@@ -73,7 +74,7 @@ impl PhotoGesture {
         match *self {
             Self::Tap { pans_from } => pans_from,
             Self::Pan { from } => Some(from),
-            Self::DoubleTapZoom(_) | Self::HoldOriginal | Self::Adjust(_) | Self::CropPinch | Self::Pinch => None,
+            Self::DoubleTapZoom(_) | Self::HoldOriginal | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel => None,
         }
     }
 
@@ -98,7 +99,7 @@ impl PhotoGesture {
     pub(crate) fn without_its_pan(self) -> Self {
         match self {
             Self::Tap { .. } | Self::Pan { .. } | Self::DoubleTapZoom(_) => Self::Tap { pans_from: None },
-            other @ (Self::HoldOriginal | Self::Adjust(_) | Self::CropPinch | Self::Pinch) => other,
+            other @ (Self::HoldOriginal | Self::Adjust(_) | Self::CropPinch | Self::Pinch | Self::Wheel) => other,
         }
     }
 }

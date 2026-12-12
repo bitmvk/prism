@@ -82,3 +82,11 @@ fn a_pinch_takes_the_gesture_only_from_another_view_gesture_and_ends_only_itself
     assert_eq!(PhotoGesture::a_view_gesture_ends(Some(PhotoGesture::Pinch), &PhotoGesture::Pinch), None);
     assert_eq!(PhotoGesture::a_view_gesture_ends(Some(panning.clone()), &PhotoGesture::Pinch), Some(panning));
 }
+
+#[test]
+fn a_two_finger_touch_moves_the_slot_between_its_pinch_and_its_wheel() {
+    let pinching = PhotoGesture::a_view_gesture_steps(None, PhotoGesture::Pinch);
+    let wheeling = PhotoGesture::a_view_gesture_steps(pinching, PhotoGesture::Wheel);
+    assert_eq!(wheeling, Some(PhotoGesture::Wheel), "the pan of the same fingers takes the slot");
+    assert_eq!(PhotoGesture::a_view_gesture_ends(wheeling, &PhotoGesture::Pinch), Some(PhotoGesture::Wheel));
+}

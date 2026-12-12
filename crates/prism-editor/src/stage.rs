@@ -1231,6 +1231,10 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
         photo_adjust::end(s);
         s.forget_the_photo_tap();
         s.end_original_hold();
+        s.session.drags.photo = match e.phase {
+            GesturePhase::Ended => PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::Wheel),
+            GesturePhase::Began | GesturePhase::Moved => PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Wheel),
+        };
         match e.phase {
             GesturePhase::Ended => {
                 s.end_view_gesture();
@@ -1288,6 +1292,10 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
     let how = match (e.phase, unphased) {
         (GesturePhase::Ended, _) | (_, true) => How::ComesToRestAndRenders,
         (GesturePhase::Began | GesturePhase::Moved, false) => How::GestureStep,
+    };
+    s.session.drags.photo = match how {
+        How::GestureStep => PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Wheel),
+        _ => PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::Wheel),
     };
     if how == How::GestureStep {
         s.begin_zoom_gesture();
