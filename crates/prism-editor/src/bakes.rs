@@ -548,4 +548,4 @@ const BUTTON_H: f32 = 48.0;
 
 #[cfg(test)]
 #[path = "bakes_tests.rs"]
-mod tests;
+pub(crate) mod tests;

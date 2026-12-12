@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 const W: u32 = 640;
 const H: u32 = 480;
+const THRESHOLD_MODEL: &str = "test.threshold";
 
 fn inside(x: f32, y: f32) -> bool {
     (x - 300.0).powi(2) + (y - 250.0).powi(2) < 150.0f32.powi(2)
@@ -43,7 +44,7 @@ fn add_subject(
     f: impl FnOnce(&mut prism_core::Params),
 ) -> (InstanceId, InstanceId) {
     let src = inst(eng, rec, SUBJECT, |p| {
-        p.set("model", ParamValue::Text("test.threshold".into()));
+        p.set("model", ParamValue::Text(THRESHOLD_MODEL.into()));
         f(p);
     });
     let src_id = src.id();
@@ -274,6 +275,10 @@ impl MaskRunner for Shrinking {
         Some(MODEL_INPUT)
     }
 
+    fn subject_models(&self) -> Vec<String> {
+        vec![THRESHOLD_MODEL.into()]
+    }
+
     fn run(
         &self,
         _: &str,
@@ -317,7 +322,7 @@ fn two_pass_reruns_the_model_on_the_subject_crop() {
     let one_pass = |second_pass: bool| {
         let (eng, mut rec, _) = setup(&format!("ai-two-pass-{second_pass}"));
         let runner = Arc::new(Shrinking(Mutex::default()));
-        eng.set_ml(Some(std::sync::Arc::new(MaskModels { runner: runner.clone(), settings: stages(second_pass, false) })));
+        eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()).with_settings(stages(second_pass, false)))));
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
         let blob = rec.blobs().iter().next().unwrap().1;
@@ -365,6 +370,10 @@ impl WithMatting {
 impl MaskRunner for WithMatting {
     fn input_size(&self, _: &str, _: Quality) -> Option<u32> {
         Some(self.input)
+    }
+
+    fn subject_models(&self) -> Vec<String> {
+        vec![THRESHOLD_MODEL.into()]
     }
 
     fn run(
@@ -428,7 +437,7 @@ fn bake_matting(
     let (w, h) = (1200u32, 800u32);
     let eng = engine();
     let settings = MlSettings { matting_model: matting_model.map(String::from), ..stages(second_pass, true) };
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels { runner, settings })));
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))));
     let scene = |x: u32, y: u32| {
         let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();
         [if d < 300.0 { 0.5 } else { 0.03 }; 3]
@@ -534,7 +543,7 @@ fn a_subject_bake_reads_the_stage_settings_and_the_matting_model_only_when_it_ma
     let read = |settings: MlSettings| {
         let (eng, mut rec, _) = setup("ai-reads");
         let runner = Arc::new(Threshold(Mutex::default()));
-        eng.set_ml(Some(std::sync::Arc::new(MaskModels { runner, settings })));
+        eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))));
         let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
         let baked = eng.bake(&rec, src, Arc::default()).unwrap();
         baked.host.settings().collect::<Vec<_>>()

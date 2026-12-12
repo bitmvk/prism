@@ -54,9 +54,17 @@ impl MlRun {
     const A_HOST_THAT_CAN_NO_LONGER_RUN_THE_REQUEST_KEEPS_THE_BAKE: bool = true;
 
     pub fn still_holds_for(&self, host: &HostData) -> bool {
-        match host.ml().map(|ml| ml.choose(&self.request, self.input)) {
-            Some(Ok(now)) => now == self.chose,
-            Some(Err(_)) | None => Self::A_HOST_THAT_CAN_NO_LONGER_RUN_THE_REQUEST_KEEPS_THE_BAKE,
+        let Some(ml) = host.ml() else {
+            return Self::A_HOST_THAT_CAN_NO_LONGER_RUN_THE_REQUEST_KEEPS_THE_BAKE;
+        };
+        let installed = ml.models(MlKind::Subject);
+        let its_model_was_removed_while_others_remain = !installed.is_empty() && !installed.contains(&self.chose.model);
+        if its_model_was_removed_while_others_remain {
+            return false;
+        }
+        match ml.choose(&self.request, self.input) {
+            Ok(now) => now == self.chose,
+            Err(_) => Self::A_HOST_THAT_CAN_NO_LONGER_RUN_THE_REQUEST_KEEPS_THE_BAKE,
         }
     }
 }

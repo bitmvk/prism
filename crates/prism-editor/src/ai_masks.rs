@@ -52,6 +52,7 @@ impl Popup {
 pub(crate) struct AiMasks {
     pub(crate) store: Option<Arc<ModelStore>>,
     installed: Vec<Installed>,
+    models: Option<MaskModels>,
     catalog_req: Latest<Result<Catalog, String>>,
     pub(crate) catalog: CatalogState,
     downloads: Jobs<String>,
@@ -67,6 +68,7 @@ impl AiMasks {
         let store = app_dir.map(|d| Arc::new(ModelStore::new(d.join(MODELS_DIR))));
         let installed = store.as_ref().map(|s| s.installed()).unwrap_or_default();
         Self {
+            models: store.clone().map(|store| MaskModels::new(store)),
             store,
             installed,
             catalog_req: Latest::default(),
@@ -98,12 +100,6 @@ impl AiMasks {
 
     fn installed_model(&self, id: &str) -> Option<&Installed> {
         self.installed.iter().find(|m| m.manifest.id == id)
-    }
-
-    fn refresh(&mut self) {
-        self.installed = (self.store.as_ref())
-            .map(|s| s.installed())
-            .unwrap_or_default();
     }
 
     pub(crate) fn download_progress(&self, id: &str) -> Option<Option<f32>> {
@@ -203,7 +199,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.ai.catalog = match r {
             Ok(c) => {
                 if s.ai.store.as_ref().is_some_and(|st| st.adopt(&c.models)) {
-                    s.ai.refresh();
+                    replace_the_installed_models(s);
                 }
                 CatalogState::Loaded(c)
             }
@@ -222,7 +218,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 ToastKind::Error,
             ),
         }
-        s.ai.refresh();
+        replace_the_installed_models(s);
         changed = true;
     }
     if !s.ai.cancels.is_empty() {
@@ -286,7 +282,7 @@ fn remove_model(s: &mut State, id: &str) {
     {
         s.show_toast(format!("Couldn't remove the model: {e}"), ToastKind::Error);
     }
-    s.ai.refresh();
+    replace_the_installed_models(s);
 }
 
 fn megabytes(bytes: u64) -> String {
@@ -634,17 +630,22 @@ fn ml_settings(s: &State) -> MlSettings {
     }
 }
 
-pub(crate) fn give_the_engine_the_mask_models(s: &State) {
-    if let (Some(eng), Some(store)) = (&s.engine, s.ai.store.clone()) {
-        let models = MaskModels { runner: store, settings: ml_settings(s) };
-        eng.set_ml(Some(std::sync::Arc::new(models)));
+pub(crate) fn replace_the_installed_models(s: &mut State) {
+    s.ai.installed = (s.ai.store.as_ref()).map(|store| store.installed()).unwrap_or_default();
+    s.ai.models = s.ai.store.clone().map(|store| MaskModels::new(store));
+    give_the_engine_the_installed_models(s);
+}
+
+fn give_the_engine_the_installed_models(s: &State) {
+    if let (Some(eng), Some(models)) = (&s.engine, &s.ai.models) {
+        eng.set_ml(Some(std::sync::Arc::new(models.clone().with_settings(ml_settings(s)))));
     }
 }
 
 fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::Settings)) {
     change(&mut s.settings);
     crate::settings::save(s);
-    give_the_engine_the_mask_models(s);
+    give_the_engine_the_installed_models(s);
 }
 
 fn matting_files(s: &State) -> Vec<&Installed> {

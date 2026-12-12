@@ -92,7 +92,7 @@ fn bake_amount(f: &Fixture, cx: &BakeCtx) -> Result<Vec<(String, Blob)>, String>
 const AUTO: &str = "test.bake_auto";
 const MANUAL: &str = "test.bake_manual";
 
-fn with_tools(defs: Vec<ToolDef>) -> Rt {
+pub(crate) fn with_tools(defs: Vec<ToolDef>) -> Rt {
     let mut rt = opened();
     rt.state.engine = Some(engine_with(defs));
     let was = rt.state.open_gen.load(Ordering::SeqCst);
@@ -104,7 +104,7 @@ fn with_tools(defs: Vec<ToolDef>) -> Rt {
     rt
 }
 
-fn add(rt: &mut Rt, tool: &str) -> InstanceId {
+pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
     let eng = rt.state.engine.clone().unwrap();
     let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
     let mut id = None;
@@ -124,7 +124,7 @@ fn amount(rt: &Rt, id: InstanceId) -> f32 {
     rt.state.find_instance(id).unwrap().params.at_as::<f32>(param_path!("amount")).unwrap()
 }
 
-fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
+pub(crate) fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
     let rec = rt.state.doc.rec()?;
     match rec.find(id)?.params.at(&prism_core::ParamPath::key(key))? {
         ParamValue::Blob(Some(r)) => rec.blobs().get(r).cloned(),
@@ -145,7 +145,7 @@ fn bakes_land(rt: &mut Rt) {
     settled(rt);
 }
 
-fn frames(rt: &mut Rt, secs: f64) {
+pub(crate) fn frames(rt: &mut Rt, secs: f64) {
     for _ in 0..(secs * 60.0).ceil() as usize {
         rt.frame(1.0 / 60.0);
     }
@@ -167,7 +167,7 @@ fn shows(rt: &Rt, key: &str) -> bool {
     element(rt, key).is_some()
 }
 
-fn open_panel(rt: &mut Rt, tool: &str) {
+pub(crate) fn open_panel(rt: &mut Rt, tool: &str) {
     crate::open_tool(&mut rt.state, &ToolId::new(tool));
     settled(rt);
 }
@@ -429,10 +429,10 @@ impl MaskRunner for NoModels {
     }
 }
 
-const VIGNETTE: &str = "example.subject_vignette";
-const VIGNETTE_MANUAL: &str = "example.subject_vignette_manual";
+pub(crate) const VIGNETTE: &str = "example.subject_vignette";
+pub(crate) const VIGNETTE_MANUAL: &str = "example.subject_vignette_manual";
 
-fn vignette(manual: bool) -> ToolDef {
+pub(crate) fn vignette(manual: bool) -> ToolDef {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../prism-tools/tests/fixtures/subject-vignette");
     let read = |n: &str| std::fs::read(dir.join(n)).ok();

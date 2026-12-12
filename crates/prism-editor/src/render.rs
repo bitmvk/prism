@@ -1147,7 +1147,7 @@ impl State {
             self.hook_failures.borrow_mut().forget_tools_redefined(before.registry(), eng.registry());
         }
         self.engine = Some(eng);
-        crate::ai_masks::give_the_engine_the_mask_models(self);
+        crate::ai_masks::replace_the_installed_models(self);
         crate::tool_sources::install_those_awaiting_the_device(self);
         crate::gpu_loss::reopen(self);
         if let Some(scene) = self.scene_pending.take() {

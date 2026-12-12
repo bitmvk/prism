@@ -89,22 +89,43 @@ pub fn matting_for<'a>(
         })
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct InstalledModels {
+    subject: Vec<String>,
+    matting: Vec<MattingModel>,
+}
+
+impl InstalledModels {
+    fn listed_by(runner: &dyn MaskRunner) -> Self {
+        Self { subject: runner.subject_models(), matting: runner.matting_models() }
+    }
+}
+
 #[derive(Clone)]
 pub struct MaskModels {
-    pub runner: Arc<dyn MaskRunner>,
+    runner: Arc<dyn MaskRunner>,
+    installed: InstalledModels,
     pub settings: MlSettings,
 }
 
 impl MaskModels {
     pub fn new(runner: Arc<dyn MaskRunner>) -> Self {
-        Self { runner, settings: MlSettings::default() }
+        let installed = InstalledModels::listed_by(&*runner);
+        Self { runner, installed, settings: MlSettings::default() }
+    }
+
+    pub fn with_settings(self, settings: MlSettings) -> Self {
+        Self { settings, ..self }
     }
 
     fn subject_model(&self, asked: Option<&str>) -> Result<String, String> {
+        let installed = &self.installed.subject;
         if let Some(id) = asked {
-            return Ok(id.to_string());
+            return match installed.iter().any(|m| m == id) {
+                true => Ok(id.to_string()),
+                false => Err(format!("subject model `{id}` is not installed")),
+            };
         }
-        let installed = self.runner.subject_models();
         let chosen = self.settings.subject_model.as_ref().filter(|id| installed.contains(id));
         (chosen.or(installed.first()).cloned()).ok_or_else(|| "no subject model installed".into())
     }
@@ -113,8 +134,8 @@ impl MaskModels {
 impl Ml for MaskModels {
     fn models(&self, kind: MlKind) -> Vec<String> {
         match kind {
-            MlKind::Subject => self.runner.subject_models(),
-            MlKind::Matting => (self.runner.matting_models().into_iter()).map(|m| m.id).collect(),
+            MlKind::Subject => self.installed.subject.clone(),
+            MlKind::Matting => (self.installed.matting.iter()).map(|m| m.id.clone()).collect(),
         }
     }
 
@@ -126,7 +147,7 @@ impl Ml for MaskModels {
         let model = self.subject_model(request.model.as_deref())?;
         let matting = match &request.matting {
             None => MattingChoice::NotAsked,
-            Some(stage) => match matting_for(&self.runner.matting_models(), stage.preferred.as_deref(), input) {
+            Some(stage) => match matting_for(&self.installed.matting, stage.preferred.as_deref(), input) {
                 Some(fits) => MattingChoice::Runs(fits.id.clone()),
                 None => MattingChoice::Skipped(format!("no installed matting model fits a {}×{} input", input.w, input.h)),
             },
@@ -152,8 +173,7 @@ impl Ml for MaskModels {
         let mask = if request.second_pass { two_pass(image, run)? } else { run(image)? };
         match &chosen.matting {
             MattingChoice::Runs(id) => {
-                let models = self.runner.matting_models();
-                let matting = (models.iter().find(|m| &m.id == id))
+                let matting = (self.installed.matting.iter().find(|m| &m.id == id))
                     .ok_or_else(|| format!("matting model `{id}` is not installed"))?;
                 refine_edges(image, working, mask, &*self.runner, matting)
             }
@@ -165,7 +185,7 @@ impl Ml for MaskModels {
         let model = self.subject_model(request.model.as_deref()).ok()?;
         let size = self.runner.input_size(&model, request.quality.into())?;
         let coarse = if request.second_pass { size * TWO_PASS_INPUT } else { size };
-        let matting_runs = request.matting.is_some() && !self.runner.matting_models().is_empty();
+        let matting_runs = request.matting.is_some() && !self.installed.matting.is_empty();
         Some(if matting_runs { coarse.max(size * MATTING_INPUT) } else { coarse })
     }
 }

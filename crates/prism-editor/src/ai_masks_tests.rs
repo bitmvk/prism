@@ -11,33 +11,39 @@ const MODEL_ID: &str = "test.brightness";
 
 const OTHER_ID: &str = "test.other";
 
-fn install(ai: &mut AiMasks, id: &str, name: &str) {
-    let m: Manifest = serde_json::from_str(&format!(
+fn subject_manifest(id: &str, name: &str) -> Manifest {
+    serde_json::from_str(&format!(
         r#"{{"id":"{id}","name":"{name}","kind":"subject",
             "input":{{"sizes":[32,64]}},"output":{{"activation":"sigmoid"}}}}"#
     ))
-    .unwrap();
+    .unwrap()
+}
+
+fn put_in_store(store: &ModelStore, m: &Manifest) {
     let mut src = MODEL;
-    let store = ai.store.clone().unwrap();
     let none = AtomicBool::new(false);
     store
-        .install_from(&m, SHA, &mut src, MODEL.len() as u64, &|_, _| {}, &none)
+        .install_from(m, SHA, &mut src, MODEL.len() as u64, &|_, _| {}, &none)
         .unwrap();
-    ai.refresh();
+}
+
+fn install(s: &mut State, id: &str, name: &str) {
+    put_in_store(s.ai.store.as_ref().unwrap(), &subject_manifest(id, name));
+    replace_the_installed_models(s);
 }
 
 fn with_store(rt: &mut Rt, name: &str, empty: bool) {
     let dir = std::env::temp_dir().join(format!("prism-ai-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut ai = AiMasks::new(Some(&dir));
-    if !empty {
-        install(&mut ai, MODEL_ID, "Brightness");
-    }
     if let Some(w) = rt.state.waker.clone() {
         ai.set_waker(w);
     }
     rt.state.ai = ai;
-    give_the_engine_the_mask_models(&rt.state);
+    if !empty {
+        install(&mut rt.state, MODEL_ID, "Brightness");
+    }
+    replace_the_installed_models(&mut rt.state);
 }
 
 fn manifest_of(rt: &Rt, id: &str) -> Manifest {
@@ -160,7 +166,7 @@ fn cancel_stops_the_run() {
 fn a_new_ai_layer_takes_the_default_model_without_asking() {
     let mut rt = opened();
     with_store(&mut rt, "no-dialog", false);
-    install(&mut rt.state.ai, OTHER_ID, "Other");
+    install(&mut rt.state, OTHER_ID, "Other");
     set_default(&mut rt.state, OTHER_ID);
     crate::masks::tests::enter_mode(&mut rt);
     let before = steps(&rt);
@@ -320,7 +326,7 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
 fn the_model_dropdown_switches_the_layers_model() {
     let mut rt = opened();
     with_store(&mut rt, "dropdown", false);
-    install(&mut rt.state.ai, OTHER_ID, "Other");
+    install(&mut rt.state, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
     assert_eq!(ai_mask::model_of(&layer(&rt).params), MODEL_ID);
     let dropdown = format!("ai-model-dropdown-{}", id.number());
@@ -347,7 +353,7 @@ fn the_model_dropdown_switches_the_layers_model() {
 fn the_model_menu_makes_default_and_opens_infer_on() {
     let mut rt = opened();
     with_store(&mut rt, "more", false);
-    install(&mut rt.state.ai, OTHER_ID, "Other");
+    install(&mut rt.state, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
     let more = |rt: &mut Rt| {
         tap(rt, &format!("ai-model-dropdown-{}", id.number()));
@@ -646,4 +652,97 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
     rt.frame(1.0);
     assert_eq!(rt.state.settings.ai_matting.as_deref(), Some("fba"));
     assert_eq!(engine_ml_settings(&rt).matting_model.as_deref(), Some("fba"));
+}
+
+fn freshness_of(rt: &Rt, id: InstanceId) -> crate::bakes::Freshness {
+    let s = &rt.state;
+    let eng = s.engine.as_ref().unwrap();
+    let inst = s.find_instance(id).unwrap();
+    s.bakes.freshness(eng.registry().tool(&inst.tool).unwrap(), inst, &eng.host_data())
+}
+
+#[test]
+fn a_downloaded_model_that_an_auto_bake_would_now_choose_makes_the_bake_due_without_an_edit() {
+    use crate::bakes::tests as bakes;
+    let mut rt = bakes::with_tools(vec![bakes::vignette(false)]);
+    with_store(&mut rt, "model-arrives", false);
+    let id = bakes::add(&mut rt, bakes::VIGNETTE);
+    bakes::frames(&mut rt, 2.0 * crate::bakes::AUTO_BAKE_HOLD_STILL_SECS);
+    bakes_land(&mut rt);
+    assert!(bakes::blob(&rt, id, "subject").is_some(), "baked with the one model installed");
+    const CHOSEN_FIRST_BY_NAME: &str = "test.aardvark";
+    let (store, arriving) = (rt.state.ai.store.clone().unwrap(), subject_manifest(CHOSEN_FIRST_BY_NAME, "Aardvark"));
+    rt.state.ai.downloads.push_back(
+        CHOSEN_FIRST_BY_NAME.into(),
+        Box::new(move || {
+            put_in_store(&store, &arriving);
+            Ok(CHOSEN_FIRST_BY_NAME.to_string())
+        }),
+    );
+    settle(&mut rt, "the bake asked again", |s| s.bakes.running.contains_key(&id) || s.bakes.failed(id).is_some());
+}
+
+#[test]
+fn removing_the_subject_model_a_mask_was_made_with_makes_the_mask_stale() {
+    let mut rt = opened();
+    with_store(&mut rt, "removed-model", false);
+    install(&mut rt.state, OTHER_ID, "Other");
+    let id = add_ai(&mut rt, "subject");
+    tap(&mut rt, &format!("ai-make-{}", id.number()));
+    bakes_land(&mut rt);
+    assert!(baked(&rt));
+    assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Current);
+    remove_model(&mut rt.state, MODEL_ID);
+    assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Stale, "its model is gone while another remains");
+}
+
+struct ListsCounted {
+    store: Arc<ModelStore>,
+    lists: std::sync::atomic::AtomicUsize,
+}
+
+impl ai_mask::MaskRunner for ListsCounted {
+    fn input_size(&self, model: &str, quality: ModelQuality) -> Option<u32> {
+        self.store.input_size(model, quality)
+    }
+
+    fn run(
+        &self,
+        model: &str,
+        quality: ModelQuality,
+        image: &prism_core::tool::CpuImage,
+        working: &prism_core::color::WorkingSpace,
+    ) -> Result<ai_mask::MlMask, String> {
+        ai_mask::MaskRunner::run(&*self.store, model, quality, image, working)
+    }
+
+    fn subject_models(&self) -> Vec<String> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
+        ai_mask::MaskRunner::subject_models(&*self.store)
+    }
+
+    fn matting_models(&self) -> Vec<ai_mask::MattingModel> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
+        ai_mask::MaskRunner::matting_models(&*self.store)
+    }
+}
+
+#[test]
+fn building_a_bake_panel_reads_no_model_directory() {
+    use crate::bakes::tests as bakes;
+    let mut rt = bakes::with_tools(vec![bakes::vignette(true)]);
+    with_store(&mut rt, "panel-reads-no-disk", false);
+    let id = bakes::add(&mut rt, bakes::VIGNETTE_MANUAL);
+    bakes::open_panel(&mut rt, bakes::VIGNETTE_MANUAL);
+    tap(&mut rt, &format!("bake-{}", id.number()));
+    bakes_land(&mut rt);
+    let counted = Arc::new(ListsCounted { store: rt.state.ai.store.clone().unwrap(), lists: Default::default() });
+    let models = MaskModels::new(counted.clone()).with_settings(ml_settings(&rt.state));
+    rt.state.engine.as_ref().unwrap().set_ml(Some(Arc::new(models)));
+    let listed_for_the_snapshot = counted.lists.load(Ordering::SeqCst);
+    rt.state.apply(crate::Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params.set("amount", 10.0f32));
+    settled(&mut rt);
+    assert!(rt.find(&format!("bake-status-{}", id.number())).is_some(), "the panel shows the bake's status");
+    assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Current);
+    assert_eq!(counted.lists.load(Ordering::SeqCst), listed_for_the_snapshot, "view builds read the snapshot, not the store");
 }
