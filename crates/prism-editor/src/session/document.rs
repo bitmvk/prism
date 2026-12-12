@@ -84,6 +84,7 @@ impl ContentVersion {
 pub(crate) struct DrawnVersion(u64);
 
 impl DrawnVersion {
+    #[cfg(test)]
     pub(crate) fn next() -> Self {
         Self(next_version())
     }
