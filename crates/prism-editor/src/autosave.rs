@@ -2,7 +2,6 @@ use crate::document::ContentVersion;
 use std::time::Duration;
 
 const GESTURE_REST_BEFORE_SAVING_SECS: f64 = 0.8;
-pub(crate) const RETRY_A_FAILED_SAVE_AFTER_SECS: f64 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum SaveDue {
@@ -16,18 +15,6 @@ pub(crate) struct Autosave {
     saved: ContentVersion,
     queued: ContentVersion,
     last_change: (ContentVersion, f64),
-    failed: Option<FailedSave>,
-}
-
-struct FailedSave {
-    why: String,
-    retry_at: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum FailureCause {
-    New,
-    AlreadyReported,
 }
 
 impl Autosave {
@@ -36,7 +23,6 @@ impl Autosave {
             saved: version,
             queued: version,
             last_change: (version, clock),
-            failed: None,
         };
     }
 
@@ -47,19 +33,6 @@ impl Autosave {
 
     pub(crate) fn landed_in_the_order_queued(&mut self, version: ContentVersion) {
         self.saved = version;
-        self.failed = None;
-    }
-
-    pub(crate) fn could_not_write(&mut self, version: ContentVersion, why: String, clock: f64) -> FailureCause {
-        if self.queued == version {
-            self.queued = self.saved;
-        }
-        let cause = match self.failed.as_ref().is_some_and(|f| f.why == why) {
-            true => FailureCause::AlreadyReported,
-            false => FailureCause::New,
-        };
-        self.failed = Some(FailedSave { why, retry_at: clock + RETRY_A_FAILED_SAVE_AFTER_SECS });
-        cause
     }
 
     pub(crate) fn take_unsaved(&mut self, version: ContentVersion, again: bool) -> bool {
@@ -74,11 +47,6 @@ impl Autosave {
     pub(crate) fn due(&mut self, version: ContentVersion, in_gesture: bool, clock: f64) -> SaveDue {
         if version == self.queued {
             return SaveDue::Never;
-        }
-        if let Some(failed) = &self.failed
-            && clock < failed.retry_at
-        {
-            return SaveDue::After(Duration::from_secs_f64(failed.retry_at - clock));
         }
         if !in_gesture {
             return SaveDue::Now;

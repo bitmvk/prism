@@ -1,8 +1,8 @@
-use crate::autosave::{Autosave, FailureCause, SaveDue};
+use crate::autosave::{Autosave, SaveDue};
 use crate::document::ContentVersion;
 use crate::bento::{self, Band, Layout};
 use crate::jobs::{Job, Jobs};
-use crate::library::{self, Library, Photo, THUMB_BUCKETS, Written};
+use crate::library::{self, FailureCause, Library, Photo, THUMB_BUCKETS, Written};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::{
@@ -2108,6 +2108,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     changed |= land_checks(s, clock, tx);
     changed |= land_writes(s, clock);
+    if let Some(wait) = s.lib.library.retry_records_not_on_disk(clock) {
+        tx.wake_after(wait);
+    }
     if !s.phone() {
         changed |= desk::poll(s);
     }
@@ -2246,18 +2249,17 @@ fn land_writes(s: &mut State, clock: f64) -> bool {
     let mut changed = false;
     for (_, r) in s.lib.library.take_written() {
         match r {
-            Ok(Written::Record { photo, rev }) => {
-                if s.lib.editing == Some(photo) {
-                    s.lib.autosave.landed_in_the_order_queued(rev);
+            Ok(Written::Record { queued_by }) => {
+                s.lib.library.record_write_landed();
+                if let Some(by) = queued_by
+                    && s.lib.editing == Some(by.photo)
+                {
+                    s.lib.autosave.landed_in_the_order_queued(by.rev);
                 }
             }
-            Ok(Written::RecordWriteFailed { photo, rev, why }) => {
+            Ok(Written::RecordWriteFailed { why }) => {
                 let message = format!("Edits not saved: {why}");
-                let cause = match s.lib.editing == Some(photo) {
-                    true => s.lib.autosave.could_not_write(rev, why, clock),
-                    false => FailureCause::New,
-                };
-                if cause == FailureCause::New {
+                if s.lib.library.record_write_failed(why, clock) == FailureCause::New {
                     s.show_toast(message, ToastKind::Error);
                 }
                 changed = true;

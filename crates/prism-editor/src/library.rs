@@ -1,3 +1,4 @@
+use std::time::Duration;
 use crate::document::ContentVersion;
 use crate::jobs::Jobs;
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
@@ -67,8 +68,8 @@ struct LibraryFile {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Written {
     Library,
-    Record { photo: u64, rev: ContentVersion },
-    RecordWriteFailed { photo: u64, rev: ContentVersion, why: String },
+    Record { queued_by: Option<SessionSave> },
+    RecordWriteFailed { why: String },
     RecordOfARemovedPhotoSkipped,
     Cleanup,
     Upright,
@@ -80,9 +81,29 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+pub(crate) const RETRY_A_FAILED_SAVE_AFTER_SECS: f64 = 5.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SessionSave {
+    pub(crate) photo: u64,
+    pub(crate) rev: ContentVersion,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum FailureCause {
+    New,
+    AlreadyReported,
+}
+
+struct FailedWrite {
+    why: String,
+    retry_at: Option<f64>,
+}
+
 struct QueuedSave {
     seq: u64,
     rec: Arc<EditRecord>,
+    queued_by: Option<SessionSave>,
 }
 
 struct HeldSave<S: std::borrow::Borrow<LibraryStore>> {
@@ -92,8 +113,8 @@ struct HeldSave<S: std::borrow::Borrow<LibraryStore>> {
 }
 
 impl<S: std::borrow::Borrow<LibraryStore>> HeldSave<S> {
-    fn of(store: S, key: &SourceId, rec: &Arc<EditRecord>) -> Self {
-        let seq = store.borrow().hold(key, rec);
+    fn of(store: S, key: &SourceId, rec: &Arc<EditRecord>, queued_by: Option<SessionSave>) -> Self {
+        let seq = store.borrow().hold(key, rec, queued_by);
         Self { store, source: key.0.clone(), seq }
     }
 
@@ -117,16 +138,26 @@ impl LibraryStore {
         }
     }
 
-    fn hold(&self, key: &SourceId, rec: &Arc<EditRecord>) -> u64 {
+    fn hold(&self, key: &SourceId, rec: &Arc<EditRecord>, queued_by: Option<SessionSave>) -> u64 {
         let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
         lock(&self.not_on_disk_yet).insert(
             key.0.clone(),
             QueuedSave {
                 seq,
                 rec: Arc::clone(rec),
+                queued_by,
             },
         );
         seq
+    }
+
+    fn held(&self) -> Vec<(SourceId, Arc<EditRecord>, Option<SessionSave>)> {
+        let held = lock(&self.not_on_disk_yet);
+        held.iter().map(|(key, q)| (SourceId(key.clone()), Arc::clone(&q.rec), q.queued_by)).collect()
+    }
+
+    fn holds_any(&self) -> bool {
+        !lock(&self.not_on_disk_yet).is_empty()
     }
 
     fn release(&self, source: &str, seq: u64) {
@@ -168,7 +199,7 @@ impl EditStore for LibraryStore {
     }
 
     fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        let held = HeldSave::of(self, id, &Arc::new(rec.clone()));
+        let held = HeldSave::of(self, id, &Arc::new(rec.clone()), None);
         self.write(id, rec).map_err(std::io::Error::other)?;
         held.release_once_written_or_its_photo_removed();
         Ok(())
@@ -367,6 +398,7 @@ pub(crate) struct Library {
     live: Arc<Mutex<ThumbGenerationById>>,
     thumbs_written: Arc<AtomicUsize>,
     writer: Jobs<Written>,
+    failed_write: Option<FailedWrite>,
     upright: Arc<AtomicBool>,
     warning: Option<String>,
 }
@@ -454,6 +486,7 @@ impl Library {
             live: Arc::new(Mutex::new(HashMap::new())),
             thumbs_written: Arc::new(AtomicUsize::new(0)),
             writer: Jobs::new("prism-library-writer", ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED),
+            failed_write: None,
             upright: Arc::new(AtomicBool::new(true)),
             warning,
         };
@@ -714,24 +747,60 @@ impl Library {
 
     pub(crate) fn save_record(&self, photo: u64, rec: &Arc<EditRecord>, rev: ContentVersion) {
         let key = self.record_key(photo, rec);
-        let held = HeldSave::of(self.store.clone(), &key, rec);
+        self.queue_record_write(key, rec, Some(SessionSave { photo, rev }));
+    }
+
+    fn queue_record_write(&self, key: SourceId, rec: &Arc<EditRecord>, queued_by: Option<SessionSave>) {
+        let held = HeldSave::of(self.store.clone(), &key, rec, queued_by);
         let (live, rec) = (self.live.clone(), Arc::clone(rec));
         self.writer.push_back(
             format!("rec:{}", key.0),
             Box::new(move || {
                 let live = lock(&live);
-                if !live.contains_key(&photo) {
+                if queued_by.is_some_and(|by| !live.contains_key(&by.photo)) {
                     held.release_once_written_or_its_photo_removed();
                     return Ok(Written::RecordOfARemovedPhotoSkipped);
                 }
                 if let Err(why) = held.store.write(&key, &rec) {
-                    return Ok(Written::RecordWriteFailed { photo, rev, why });
+                    return Ok(Written::RecordWriteFailed { why });
                 }
                 drop(live);
                 held.release_once_written_or_its_photo_removed();
-                Ok(Written::Record { photo, rev })
+                Ok(Written::Record { queued_by })
             }),
         );
+    }
+
+    pub(crate) fn record_write_failed(&mut self, why: String, clock: f64) -> FailureCause {
+        let cause = match self.failed_write.as_ref().is_some_and(|f| f.why == why) {
+            true => FailureCause::AlreadyReported,
+            false => FailureCause::New,
+        };
+        self.failed_write = Some(FailedWrite { why, retry_at: Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS) });
+        cause
+    }
+
+    pub(crate) fn record_write_landed(&mut self) {
+        if !self.store.holds_any() {
+            self.failed_write = None;
+        }
+    }
+
+    pub(crate) fn retry_records_not_on_disk(&mut self, clock: f64) -> Option<Duration> {
+        let failed = self.failed_write.as_mut()?;
+        let retry_at = failed.retry_at?;
+        if clock < retry_at {
+            return Some(Duration::from_secs_f64(retry_at - clock));
+        }
+        failed.retry_at = None;
+        self.write_held_records_again();
+        None
+    }
+
+    fn write_held_records_again(&self) {
+        for (key, rec, queued_by) in self.store.held() {
+            self.queue_record_write(key, &rec, queued_by);
+        }
     }
 
     pub(crate) fn take_written(&self) -> Vec<(String, Result<Written, String>)> {
@@ -1282,7 +1351,7 @@ mod tests {
         lib.save_record(1, &Arc::new(rec.clone()), rev);
         let done = lib.flush();
         assert!(
-            done.iter().any(|(_, r)| matches!(r, Ok(Written::RecordWriteFailed { photo: 1, rev: failed, .. }) if *failed == rev)),
+            done.iter().any(|(_, r)| matches!(r, Ok(Written::RecordWriteFailed { .. }))),
             "the failed write is reported: {done:?}"
         );
         assert!(lib.store.not_on_disk_yet.lock().unwrap().contains_key(&rec.source().id.0), "a failed write keeps its record");
@@ -1318,7 +1387,7 @@ mod tests {
         let revs: Vec<ContentVersion> = done
             .iter()
             .filter_map(|(_, r)| match r {
-                Ok(Written::Record { rev, .. }) => Some(*rev),
+                Ok(Written::Record { queued_by: Some(by) }) => Some(by.rev),
                 _ => None,
             })
             .collect();
