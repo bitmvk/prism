@@ -3105,7 +3105,7 @@ fn hide_and_delete_apply_at_once_with_whatever_is_pending() {
     let g = guides_of(&rt, id);
     assert_eq!(g.len(), 2, "the pending guide is applied with the hide");
     assert!(!g[0].enabled && g[1].enabled);
-    assert!(rt.state.guides_pending.is_none());
+    assert!(rt.state.session.guides.edits.pending().is_none());
     assert!(rt.find(&done_key(id)).is_none());
 
     sketch_guide_from(&mut rt, id, 0.4, 0.42);
@@ -3114,7 +3114,7 @@ fn hide_and_delete_apply_at_once_with_whatever_is_pending() {
     settle(&mut rt, "deleted", idle);
     let g = guides_of(&rt, id);
     assert_eq!(g.len(), 2, "delete applies the pending guide too");
-    assert!(rt.state.guides_pending.is_none());
+    assert!(rt.state.session.guides.edits.pending().is_none());
 }
 
 fn enum_spec(key: &str, options: &[&str]) -> ParamSpec {

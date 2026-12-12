@@ -2483,14 +2483,14 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
                 }],
             );
         });
-        assert!(rt.state.guides_pending.is_some());
+        assert!(rt.state.session.guides.edits.pending().is_some());
         if gpu_lost {
             rt.update(|s, _| s.engine_lost());
         } else {
             rt.window_focus(false);
         }
         settle(&mut rt, "saved", idle);
-        assert!(rt.state.guides_pending.is_none());
+        assert!(rt.state.session.guides.edits.pending().is_none());
         let lines = prism_tools::builtin("builtin.geometry").def().line_guides().expect("geometry has guides").lines.clone();
         let guides = saved(&rt, photo)
             .and_then(|rec| {

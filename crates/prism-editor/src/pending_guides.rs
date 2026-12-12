@@ -17,47 +17,68 @@ pub(crate) struct LeaveDialog {
     remember: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct GuideEdits {
+    pending: Option<Pending>,
+    leave: Option<LeaveDialog>,
+}
+
+impl GuideEdits {
+    pub(crate) fn pending(&self) -> Option<&Pending> {
+        self.pending.as_ref()
+    }
+
+    pub(crate) fn take_pending(&mut self) -> Option<Pending> {
+        self.pending.take()
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.pending = None;
+        self.leave = None;
+    }
+}
+
 pub(crate) fn shown(s: &State, inst: &Instance) -> Vec<Guide> {
-    match &s.guides_pending {
+    match &s.session.guides.edits.pending {
         Some(p) if p.instance == inst.id() => p.guides.clone(),
         _ => instance_guides(s, inst),
     }
 }
 
 pub(crate) fn pending(s: &State, id: InstanceId) -> bool {
-    s.guides_pending.as_ref().is_some_and(|p| p.instance == id)
+    s.session.guides.edits.pending.as_ref().is_some_and(|p| p.instance == id)
 }
 
 pub(crate) fn stage(s: &mut State, id: InstanceId, guides: Vec<Guide>) {
     let applied = s.find_instance(id).map(|i| instance_guides(s, i));
-    s.guides_pending = (applied.as_ref() != Some(&guides)).then_some(Pending {
+    s.session.guides.edits.pending = (applied.as_ref() != Some(&guides)).then_some(Pending {
         instance: id,
         guides,
     });
 }
 
 pub(crate) fn apply(s: &mut State, id: InstanceId, guides: &[Guide]) {
-    s.guides_pending = None;
+    s.session.guides.edits.pending = None;
     if s.find_instance(id).is_some_and(|i| instance_guides(s, i) != guides) {
         crate::write_guides(s, id, guides, Progress::Completed);
     }
 }
 
 pub(crate) fn apply_pending(s: &mut State) {
-    if let Some(p) = s.guides_pending.take() {
+    if let Some(p) = s.session.guides.edits.pending.take() {
         apply(s, p.instance, &p.guides);
     }
 }
 
 pub(crate) fn discard(s: &mut State) -> bool {
-    s.guides_pending.take().is_some()
+    s.session.guides.edits.pending.take().is_some()
 }
 
 pub(crate) fn defer_until_settled(s: &mut State, then: impl Fn(&mut State) + 'static) -> bool {
-    if s.guides_leave.is_some() {
+    if s.session.guides.edits.leave.is_some() {
         return true;
     }
-    if !s.guided_open.is_some_and(|id| pending(s, id)) {
+    if !s.session.guides.open_instance().is_some_and(|id| pending(s, id)) {
         return false;
     }
     match s.settings.unapplied_guides {
@@ -66,7 +87,7 @@ pub(crate) fn defer_until_settled(s: &mut State, then: impl Fn(&mut State) + 'st
             discard(s);
         }
         UnappliedGuides::Ask => {
-            s.guides_leave = Some(LeaveDialog {
+            s.session.guides.edits.leave = Some(LeaveDialog {
                 after_answer: Rc::new(then),
                 remember: false,
             });
@@ -85,7 +106,7 @@ pub(crate) fn after_settled(s: &mut State, f: impl Fn(&mut State) + 'static) {
 }
 
 fn answer(s: &mut State, apply_them: bool) {
-    let Some(d) = s.guides_leave.take() else {
+    let Some(d) = s.session.guides.edits.leave.take() else {
         return;
     };
     if d.remember {
@@ -105,19 +126,19 @@ fn answer(s: &mut State, apply_them: bool) {
 }
 
 pub(crate) fn cancel_dialog(s: &mut State) -> bool {
-    s.guides_leave.take().is_some()
+    s.session.guides.edits.leave.take().is_some()
 }
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
-    let Some(id) = s.guides_pending.as_ref().map(|p| p.instance) else {
+    let Some(id) = s.session.guides.edits.pending.as_ref().map(|p| p.instance) else {
         return crate::needs::Needs::NOTHING;
     };
-    crate::needs::Needs::rebuild_if(s.guides_leave.is_none() && s.guided_open != Some(id) && settle(s))
+    crate::needs::Needs::rebuild_if(s.session.guides.edits.leave.is_none() && s.session.guides.open_instance() != Some(id) && settle(s))
 }
 
 pub(crate) fn settle(s: &mut State) -> bool {
-    s.guides_leave = None;
-    let Some(id) = s.guides_pending.as_ref().map(|p| p.instance) else {
+    s.session.guides.edits.leave = None;
+    let Some(id) = s.session.guides.edits.pending.as_ref().map(|p| p.instance) else {
         return false;
     };
     if s.find_instance(id).is_none() || s.settings.unapplied_guides == UnappliedGuides::Discard {
@@ -135,7 +156,7 @@ pub(crate) fn on_window_focus(s: &mut State, focused: bool, _: &mut Tx) {
 }
 
 pub(crate) fn footer_height(s: &State, id: InstanceId) -> f32 {
-    if s.guided_open == Some(id) && pending(s, id) {
+    if s.session.guides.open_instance() == Some(id) && pending(s, id) {
         DONE_H + crate::PANEL_PAD_B
     } else {
         0.0
@@ -172,7 +193,7 @@ pub(crate) fn done_button(s: &State, id: InstanceId) -> Option<El> {
 }
 
 pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
-    let d = s.guides_leave.as_ref()?;
+    let d = s.session.guides.edits.leave.as_ref()?;
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let title = "Apply your guides?";
@@ -208,7 +229,7 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                 .a11y_hidden(),
         )
         .on_press(|s: &mut State| {
-            if let Some(d) = &mut s.guides_leave {
+            if let Some(d) = &mut s.session.guides.edits.leave {
                 d.remember = !d.remember;
             }
         });

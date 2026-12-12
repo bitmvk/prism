@@ -20,6 +20,73 @@ pub(crate) enum GuideTarget {
     Endpoint(usize, usize),
 }
 
+#[derive(Default)]
+pub(crate) struct Guides {
+    open: Option<InstanceId>,
+    armed: bool,
+    selected: Option<usize>,
+    flash_until_secs: f64,
+    selected_len: usize,
+    drag: Option<GuideDrag>,
+    photo_drag: Option<InstanceId>,
+    pub(crate) edits: pending_guides::GuideEdits,
+}
+
+impl Guides {
+    pub(crate) fn open_instance(&self) -> Option<InstanceId> {
+        self.open
+    }
+
+    pub(crate) fn armed(&self) -> bool {
+        self.armed
+    }
+
+    pub(crate) fn disarm(&mut self) -> bool {
+        std::mem::take(&mut self.armed)
+    }
+
+    pub(crate) fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flash_until_secs(&self) -> f64 {
+        self.flash_until_secs
+    }
+
+    pub(crate) fn drag(&self) -> Option<&GuideDrag> {
+        self.drag.as_ref()
+    }
+
+    pub(crate) fn cancel_drag(&mut self) -> Option<GuideDrag> {
+        self.drag.take()
+    }
+
+    pub(crate) fn reopen(&mut self, id: InstanceId, selected: Option<usize>) {
+        self.open = Some(id);
+        self.selected = selected;
+    }
+
+    fn open(&mut self, id: InstanceId) {
+        self.close();
+        self.open = Some(id);
+    }
+
+    fn close(&mut self) -> bool {
+        let was_open = self.open.take().is_some();
+        self.armed = false;
+        self.selected = None;
+        self.flash_until_secs = 0.0;
+        self.drag = None;
+        was_open
+    }
+
+    pub(crate) fn end_drags(&mut self) {
+        self.close();
+        self.photo_drag = None;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct GuideDrag {
     pub(crate) instance: InstanceId,
@@ -33,29 +100,17 @@ pub(crate) struct GuideDrag {
 }
 
 pub(crate) fn open_guided(s: &mut State, id: InstanceId) {
-    s.guided_open = Some(id);
-    s.guide_armed = false;
-    s.guide_selected = None;
-    s.guide_flash_until_secs = 0.0;
-    s.guide_drag = None;
+    s.session.guides.open(id);
     s.instance_menu = false;
     s.clear_photo_tap();
 }
 
 pub(crate) fn leave_guided(s: &mut State) -> bool {
-    if s.guided_open.is_none() {
-        return false;
-    }
-    s.guided_open = None;
-    s.guide_armed = false;
-    s.guide_selected = None;
-    s.guide_flash_until_secs = 0.0;
-    s.guide_drag = None;
-    true
+    s.session.guides.close()
 }
 
 pub(crate) fn back_from_guided(s: &mut State) -> bool {
-    if s.guided_open.is_none() {
+    if s.session.guides.open.is_none() {
         return false;
     }
     pending_guides::after_settled(s, |s| {
@@ -65,8 +120,8 @@ pub(crate) fn back_from_guided(s: &mut State) -> bool {
 }
 
 pub(crate) fn select_guide(s: &mut State, id: InstanceId, index: Option<usize>) {
-    s.guide_selected = index;
-    s.guide_selected_len = s
+    s.session.guides.selected = index;
+    s.session.guides.selected_len = s
         .find_instance(id)
         .map_or(0, |i| pending_guides::shown(s, i).len());
 }
@@ -106,7 +161,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         );
     let at_most = guides_at_most(s, inst);
     let full = guides.len() >= at_most;
-    let drawing = s.guide_armed && !full;
+    let drawing = s.session.guides.armed && !full;
     let add = row()
         .key(format!("guide-add-{}", id.number()))
         .w_full()
@@ -178,10 +233,10 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         );
         let select = move |s: &mut State| {
             select_guide(s, id, Some(i));
-            s.guide_flash_until_secs = s.clock + GUIDE_FLASH_SECS;
+            s.session.guides.flash_until_secs = s.clock + GUIDE_FLASH_SECS;
         };
         list = list.child(
-            entry_row(format!("guide-row-{i}"), s.guide_selected == Some(i))
+            entry_row(format!("guide-row-{i}"), s.session.guides.selected == Some(i))
                 .child(
                     entry_name(name.clone(), guide.enabled)
                         .key(format!("guide-name-{i}"))
@@ -222,7 +277,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
                             };
                             if i < guides.len() {
                                 guides.remove(i);
-                                let selected = match s.guide_selected {
+                                let selected = match s.session.guides.selected {
                                     Some(sel) if sel == i => None,
                                     Some(sel) if sel > i => Some(sel - 1),
                                     other => other,
@@ -246,7 +301,7 @@ pub(crate) fn add_guide(s: &mut State, id: InstanceId) {
     let room = s
         .find_instance(id)
         .is_some_and(|i| pending_guides::shown(s, i).len() < guides_at_most(s, i));
-    s.guide_armed = !s.guide_armed && room;
+    s.session.guides.armed = !s.session.guides.armed && room;
     s.clear_photo_tap();
 }
 
@@ -488,17 +543,17 @@ pub(crate) fn guide_canvas(
     let aspect = lay.aspect;
     let guides = pending_guides::shown(s, inst);
     let at_most = guides_at_most(s, inst);
-    let armed = s.guided_open == Some(id);
+    let armed = s.session.guides.open == Some(id);
     if guides.is_empty() && !armed {
         return None;
     }
-    let selected = s.guide_selected.filter(|_| armed);
-    let flash = ((s.guide_flash_until_secs - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
+    let selected = s.session.guides.selected.filter(|_| armed);
+    let flash = ((s.session.guides.flash_until_secs - s.clock) / GUIDE_FLASH_SECS).clamp(0.0, 1.0) as f32;
     if !(def.callbacks.defines(Hook::Forward) && def.callbacks.defines(Hook::Inverse)) {
         return None;
     }
     let def = s.engine.as_ref()?.registry().tool_arc(&def.id)?;
-    let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);
+    let drag = s.session.guides.drag.as_ref().filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
         Some(cd) => (cd.guides.clone(), cd.params_at_down.clone()),
         None => (guides.clone(), inst.params().clone()),
@@ -604,8 +659,8 @@ pub(crate) fn guide_canvas(
             let img = s.zoom().image_rect(d.w, d.h, aspect);
             match d.phase {
                 Phase::Down => {
-                    s.guide_drag = None;
-                    s.guide_photo_drag = None;
+                    s.session.guides.drag = None;
+                    s.session.guides.photo_drag = None;
                     let Some(inst) = s.find_instance(id) else {
                         return;
                     };
@@ -631,7 +686,7 @@ pub(crate) fn guide_canvas(
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
                         select_guide(s, id, Some(index));
-                        s.guide_drag = Some(GuideDrag {
+                        s.session.guides.drag = Some(GuideDrag {
                             instance: id,
                             target: GuideTarget::Endpoint(index, endpoint),
                             guides: committed,
@@ -644,17 +699,17 @@ pub(crate) fn guide_canvas(
                         return;
                     }
                     let Some(out) = screen_to_output(d.x, d.y, img, out_frame) else {
-                        s.guide_photo_drag = Some(id);
+                        s.session.guides.photo_drag = Some(id);
                         crate::handle_photo_drag(s, d, aspect, tx);
                         return;
                     };
                     let Some(at) = inverse_at(s, &params, out) else {
                         return;
                     };
-                    if s.guided_open == Some(id) && s.guide_armed && committed.len() < at_most {
+                    if s.session.guides.open == Some(id) && s.session.guides.armed && committed.len() < at_most {
                         s.clear_photo_tap();
                         s.cancel_original_speculation();
-                        s.guide_drag = Some(GuideDrag {
+                        s.session.guides.drag = Some(GuideDrag {
                             instance: id,
                             target: GuideTarget::New,
                             guides: committed,
@@ -666,19 +721,19 @@ pub(crate) fn guide_canvas(
                         });
                         return;
                     }
-                    s.guide_photo_drag = Some(id);
+                    s.session.guides.photo_drag = Some(id);
                     crate::handle_photo_drag(s, d, aspect, tx);
                 }
                 Phase::Move => {
-                    if s.guide_photo_drag == Some(id) {
+                    if s.session.guides.photo_drag == Some(id) {
                         crate::handle_photo_drag(s, d, aspect, tx);
                         return;
                     }
-                    let Some(mut cd) = s.guide_drag.clone() else {
+                    let Some(mut cd) = s.session.guides.drag.clone() else {
                         return;
                     };
                     if cd.instance != id {
-                        s.guide_drag = None;
+                        s.session.guides.drag = None;
                         return;
                     }
                     let Some(out) = screen_to_output(d.x, d.y, cd.img_rect, cd.out_frame) else {
@@ -709,7 +764,7 @@ pub(crate) fn guide_canvas(
                                     return;
                                 }
                                 if cd.guides.len() >= at_most {
-                                    s.guide_drag = None;
+                                    s.session.guides.drag = None;
                                     return;
                                 }
                                 cd.guides.push(Guide {
@@ -723,15 +778,15 @@ pub(crate) fn guide_canvas(
                             }
                         }
                     }
-                    s.guide_drag = Some(cd);
+                    s.session.guides.drag = Some(cd);
                 }
                 Phase::Up => {
-                    if s.guide_photo_drag == Some(id) {
+                    if s.session.guides.photo_drag == Some(id) {
                         crate::handle_photo_drag(s, d, aspect, tx);
-                        s.guide_photo_drag = None;
+                        s.session.guides.photo_drag = None;
                         return;
                     }
-                    let Some(mut cd) = s.guide_drag.take() else {
+                    let Some(mut cd) = s.session.guides.drag.take() else {
                         return;
                     };
                     if cd.instance != id || d.cancelled() {
@@ -763,7 +818,7 @@ pub(crate) fn guide_canvas(
                     }
                     if matches!(cd.target, GuideTarget::New) && cd.past_touch_slop {
                         select_guide(s, id, cd.guides.len().checked_sub(1));
-                        s.guide_armed = false;
+                        s.session.guides.armed = false;
                     }
                 }
             }
@@ -774,19 +829,19 @@ pub(crate) fn guide_canvas(
 
 pub(crate) fn poll_guide_selection(s: &mut State, clock: f64) -> Needs {
     let mut needs = Needs::NOTHING;
-    if s.guide_selected.is_some()
-        && s.guided_open
+    if s.session.guides.selected.is_some()
+        && s.session.guides.open
             .and_then(|id| s.find_instance(id))
-            .is_none_or(|i| pending_guides::shown(s, i).len() != s.guide_selected_len)
+            .is_none_or(|i| pending_guides::shown(s, i).len() != s.session.guides.selected_len)
     {
-        s.guide_selected = None;
-        s.guide_flash_until_secs = 0.0;
+        s.session.guides.selected = None;
+        s.session.guides.flash_until_secs = 0.0;
         needs = Needs::REBUILD;
     }
-    if s.guide_flash_until_secs > 0.0 {
-        let flashing = clock < s.guide_flash_until_secs;
+    if s.session.guides.flash_until_secs > 0.0 {
+        let flashing = clock < s.session.guides.flash_until_secs;
         if !flashing {
-            s.guide_flash_until_secs = 0.0;
+            s.session.guides.flash_until_secs = 0.0;
         }
         needs = Needs::REBUILD.and(Needs::redraw_if(flashing));
     }

@@ -1956,7 +1956,7 @@ fn settle_the_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
 }
 
 fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
-    if s.geometry_drag.is_none() || history::gesture_live(s) || s.guide_drag.is_some() {
+    if s.geometry_drag.is_none() || history::gesture_live(s) || s.session.guides.drag().is_some() {
         return Needs::NOTHING;
     }
     s.render(Quality::Final);

@@ -89,7 +89,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     );
 
     open_guided_panel(&mut rt, id);
-    assert_eq!(rt.state.guided_open, Some(id), "Guided panel open");
+    assert_eq!(rt.state.session.guides.open_instance(), Some(id), "Guided panel open");
     assert!(
         rt.find(&format!("guide-canvas-{}", id.number())).is_some(),
         "the guide input layer mounts while armed"
@@ -345,7 +345,7 @@ fn guided_upright_armed_blocks_the_tap_toggle() {
     assert_eq!(guide_count(&rt, id), 1);
     tap(&mut rt, &format!("guided-back-{}", id.number()));
     rt.frame(0.0);
-    assert_eq!(rt.state.guided_open, None);
+    assert_eq!(rt.state.session.guides.open_instance(), None);
     assert!(
         can_toggle_chrome(&rt.state),
         "existing guides alone do not block the tap toggle"
@@ -359,7 +359,7 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
     tap(&mut rt, &format!("guide-add-{}", id.number()));
-    assert!(rt.state.guide_armed);
+    assert!(rt.state.session.guides.armed());
     let (px, py) = rt.find("preview").expect("preview");
 
     rt.touch(1, TouchPhase::Started, px - 30.0, py, 0.0);
@@ -381,7 +381,7 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
         "a pinch must not leave a guide behind"
     );
     assert!(
-        rt.state.guide_armed,
+        rt.state.session.guides.armed(),
         "Add guide stays armed through a pinch"
     );
 }
@@ -412,7 +412,7 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     );
 
     open_guided_panel(&mut rt, id);
-    assert_eq!(rt.state.guided_open, Some(id));
+    assert_eq!(rt.state.session.guides.open_instance(), Some(id));
     assert!(rt.find(&format!("guided-back-{}", id.number())).is_some());
     assert!(
         rt.find(&format!("guides-open-{}", id.number())).is_none(),
@@ -422,13 +422,13 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     assert!((add[2] - panel[2]).abs() < 0.5, "Add guide is full width");
 
     tap(&mut rt, &format!("guide-add-{}", id.number()));
-    assert!(rt.state.guide_armed, "Add guide arms drawing");
+    assert!(rt.state.session.guides.armed(), "Add guide arms drawing");
     assert!(
         guides_of(&rt, id).is_empty(),
         "no guide is dropped on the photo"
     );
     tap(&mut rt, &format!("guide-add-{}", id.number()));
-    assert!(!rt.state.guide_armed, "a second press disarms");
+    assert!(!rt.state.session.guides.armed(), "a second press disarms");
     let r = element_rect(&rt, &format!("guide-canvas-{}", id.number()));
     rt.frame(1.0);
     rt.pointer_down(r[0] + r[2] * 0.5, r[1] + r[3] * 0.2);
@@ -438,9 +438,9 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     assert!(guides_of(&rt, id).is_empty(), "drawing needs Add guide");
 
     draw_guide(&mut rt, id, 0);
-    assert!(!rt.state.guide_armed, "drawing a guide disarms Add guide");
+    assert!(!rt.state.session.guides.armed(), "drawing a guide disarms Add guide");
     assert_eq!(guides_of(&rt, id).len(), 1);
-    assert_eq!(rt.state.guide_selected, Some(0));
+    assert_eq!(rt.state.session.guides.selected(), Some(0));
     assert_eq!(
         rt.state
             .find_instance(id)
@@ -451,15 +451,15 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     );
     rt.frame(1.0);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.guide_flash_until_secs, 0.0, "the flash ends");
+    assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0, "the flash ends");
     let alone = solved(&rt, id);
 
     draw_guide_from(&mut rt, id, 0.8, 0.76);
     assert_eq!(guides_of(&rt, id).len(), 2);
-    assert_eq!(rt.state.guide_selected, Some(1));
+    assert_eq!(rt.state.session.guides.selected(), Some(1));
     tap(&mut rt, "guide-name-0");
-    assert_eq!(rt.state.guide_selected, Some(0));
-    assert!(rt.state.guide_flash_until_secs > rt.state.clock);
+    assert_eq!(rt.state.session.guides.selected(), Some(0));
+    assert!(rt.state.session.guides.flash_until_secs() > rt.state.clock);
     rt.frame(1.0);
 
     let with_both = solved(&rt, id);
@@ -484,14 +484,14 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
     rt.frame(0.0);
     assert_eq!(guides_of(&rt, id).len(), 1);
     assert_eq!(
-        rt.state.guide_selected,
+        rt.state.session.guides.selected(),
         Some(0),
         "the selection follows its guide"
     );
 
     tap(&mut rt, &format!("guided-back-{}", id.number()));
     rt.frame(0.0);
-    assert_eq!(rt.state.guided_open, None);
+    assert_eq!(rt.state.session.guides.open_instance(), None);
     assert!(rt.find(&format!("guides-open-{}", id.number())).is_some());
 }
 
@@ -525,40 +525,40 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     let id = open_geometry_tab(&mut rt);
     open_guided_panel(&mut rt, id);
     draw_guide(&mut rt, id, 0);
-    assert_eq!(rt.state.guide_selected, Some(0));
+    assert_eq!(rt.state.session.guides.selected(), Some(0));
     tap(&mut rt, "undo");
     settle(&mut rt, "undo add", idle);
     assert_eq!(guide_count(&rt, id), 0);
-    assert_eq!(rt.state.guide_selected, None, "undo cleared the selection");
-    assert_eq!(rt.state.guide_flash_until_secs, 0.0);
+    assert_eq!(rt.state.session.guides.selected(), None, "undo cleared the selection");
+    assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0);
 
     draw_guide(&mut rt, id, 0);
-    assert!(rt.state.guide_selected.is_some());
+    assert!(rt.state.session.guides.selected().is_some());
     tap(&mut rt, &format!("guide-add-{}", id.number()));
-    assert!(rt.state.guide_armed);
+    assert!(rt.state.session.guides.armed());
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(0.0);
-    assert!(!rt.state.guide_armed, "Back disarmed Add guide");
+    assert!(!rt.state.session.guides.armed(), "Back disarmed Add guide");
     assert_eq!(
-        rt.state.guided_open,
+        rt.state.session.guides.open_instance(),
         Some(id),
         "and stayed in the Guided panel"
     );
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(0.0);
-    assert_eq!(rt.state.guided_open, None, "Back left the Guided panel");
-    assert_eq!(rt.state.guide_selected, None);
-    assert_eq!(rt.state.guide_flash_until_secs, 0.0);
+    assert_eq!(rt.state.session.guides.open_instance(), None, "Back left the Guided panel");
+    assert_eq!(rt.state.session.guides.selected(), None);
+    assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0);
     assert!(rt.find(&format!("guides-open-{}", id.number())).is_some());
 
     open_guided_panel(&mut rt, id);
     tap(&mut rt, "guide-name-0");
-    assert_eq!(rt.state.guide_selected, Some(0));
+    assert_eq!(rt.state.session.guides.selected(), Some(0));
     rt.update(|s, _| close_panels(s));
     rt.frame(0.0);
-    assert_eq!(rt.state.guided_open, None, "closing left the Guided panel");
-    assert_eq!(rt.state.guide_selected, None);
-    assert_eq!(rt.state.guide_flash_until_secs, 0.0);
+    assert_eq!(rt.state.session.guides.open_instance(), None, "closing left the Guided panel");
+    assert_eq!(rt.state.session.guides.selected(), None);
+    assert_eq!(rt.state.session.guides.flash_until_secs(), 0.0);
 }
 
 #[test]
@@ -569,12 +569,12 @@ fn add_guide_hint_at_four_guides_after_redo() {
     for n in 0..GUIDE_MAX {
         draw_guide(&mut rt, id, n);
     }
-    assert!(!rt.state.guide_armed, "each guide puts Add guide away");
+    assert!(!rt.state.session.guides.armed(), "each guide puts Add guide away");
     tap(&mut rt, "undo");
     settle(&mut rt, "undo", idle);
     assert_eq!(guide_count(&rt, id), GUIDE_MAX - 1);
     tap(&mut rt, &format!("guide-add-{}", id.number()));
-    assert!(rt.state.guide_armed);
+    assert!(rt.state.session.guides.armed());
     tap(&mut rt, "redo");
     settle(&mut rt, "redo", idle);
     rt.frame(0.0);
@@ -726,10 +726,10 @@ fn add_guide_arms_one_guide_per_tap() {
     };
     for n in 0..2 {
         tap(&mut rt, &add);
-        assert!(rt.state.guide_armed, "tap {n} arms drawing");
+        assert!(rt.state.session.guides.armed(), "tap {n} arms drawing");
         drag(&mut rt, 0.2 + 0.3 * n as f32);
         assert_eq!(guide_count(&rt, id), n + 1, "one guide per tap");
-        assert!(!rt.state.guide_armed, "guide {n} puts drawing away");
+        assert!(!rt.state.session.guides.armed(), "guide {n} puts drawing away");
         drag(&mut rt, 0.35 + 0.3 * n as f32);
         assert_eq!(guide_count(&rt, id), n + 1, "drawing needs another tap");
     }
@@ -869,7 +869,7 @@ fn undo_drops_unapplied_guides() {
     assert!(redo_disabled(&rt), "Redo waits while guides are unapplied");
     tap(&mut rt, "undo");
     settle(&mut rt, "undo", idle);
-    assert!(rt.state.guides_pending.is_none());
+    assert!(rt.state.session.guides.edits.pending().is_none());
     assert_eq!(guides_of(&rt, id), applied, "the applied guide stays");
     assert_eq!(shown_guides(&rt, id), applied);
 }
@@ -896,14 +896,14 @@ fn leaving_with_unapplied_guides_asks() {
         leave(&mut rt, id, how);
         rt.frame(0.0);
         assert!(rt.find("guides-leave-dialog").is_some(), "{how:?} asks");
-        assert_eq!(rt.state.guided_open, Some(id), "{how:?}: still in the panel");
+        assert_eq!(rt.state.session.guides.open_instance(), Some(id), "{how:?}: still in the panel");
         assert!(!rt.state.export_form.is_open(), "{how:?}: nothing else opened");
         tap(&mut rt, "guides-leave-cancel");
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
         }
         assert!(rt.find("guides-leave-dialog").is_none());
-        assert_eq!(rt.state.guided_open, Some(id), "{how:?}: Cancel stays");
+        assert_eq!(rt.state.session.guides.open_instance(), Some(id), "{how:?}: Cancel stays");
         assert_eq!(shown_guides(&rt, id).len(), 2, "{how:?}: still pending");
         if matches!(how, Leave::Swipe) {
             let shell = element_rect(&rt, "panel-shell");
@@ -915,7 +915,7 @@ fn leaving_with_unapplied_guides_asks() {
         tap(&mut rt, "guides-leave-discard");
         settle(&mut rt, "discarded", |s| idle(s) || s.session.doc.rec().is_none());
         assert!(left(&rt.state, how), "{how:?}: Discard leaves");
-        assert!(rt.state.guides_pending.is_none());
+        assert!(rt.state.session.guides.edits.pending().is_none());
         if !matches!(how, Leave::Library) {
             assert_eq!(guides_of(&rt, id), applied, "{how:?}: back to the last Done");
         }
@@ -965,7 +965,7 @@ fn remember_my_choice_sets_the_setting() {
         settle(&mut rt, "left", idle);
         rt.frame(0.0);
         assert!(rt.find("guides-leave-dialog").is_none(), "{want:?}: no dialog");
-        assert!(rt.state.guided_open.is_none());
+        assert!(rt.state.session.guides.open_instance().is_none());
         let after = guide_count(&rt, id);
         match want {
             settings::UnappliedGuides::Apply => assert_eq!(after, before + 1),
@@ -993,7 +993,7 @@ fn unapplied_guides_setting_decides_leaving() {
             continue;
         }
         settle(&mut rt, "left", idle);
-        assert!(rt.state.guided_open.is_none());
+        assert!(rt.state.session.guides.open_instance().is_none());
         let applied = want == settings::UnappliedGuides::Apply;
         assert_eq!(guide_count(&rt, id), usize::from(applied), "{want:?}");
     }
@@ -1013,7 +1013,7 @@ fn a_photo_tap_keeps_the_guided_panel_and_its_guides() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(rt.state.guided_open, Some(id));
+    assert_eq!(rt.state.session.guides.open_instance(), Some(id));
     assert!(rt.find("guides-leave-dialog").is_none());
     assert_eq!(shown_guides(&rt, id).len(), 1, "still pending");
 }
@@ -1037,7 +1037,7 @@ fn another_edit_applies_unapplied_guides_first() {
     };
     assert_eq!(constrain(&rt), Some(false));
     assert_eq!(guide_count(&rt, id), 1, "the guide was applied first");
-    assert!(rt.state.guides_pending.is_none());
+    assert!(rt.state.session.guides.edits.pending().is_none());
     tap(&mut rt, "undo");
     settle(&mut rt, "undo constrain", idle);
     assert_eq!((constrain(&rt), guide_count(&rt, id)), (Some(true), 1));
@@ -1058,11 +1058,11 @@ fn undo_during_a_guide_drag_keeps_the_guides_dropped() {
     rt.pointer_down(h[0], h[1]);
     rt.pointer_move(h[0] + 10.0, h[1] + 30.0);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.guide_drag.is_some());
+    assert!(rt.state.session.guides.drag().is_some());
     rt.update(|s, tx| history::step(s, history::Dir::Undo, tx));
     rt.pointer_up(h[0] + 10.0, h[1] + 30.0);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.guides_pending.is_none(), "the release staged nothing");
+    assert!(rt.state.session.guides.edits.pending().is_none(), "the release staged nothing");
     assert!(shown_guides(&rt, id).is_empty());
 }
 
@@ -1095,7 +1095,7 @@ fn a_drag_off_the_guides_adjusts_the_sliders() {
     draw_guide(&mut rt, id, 0);
     settle(&mut rt, "guide applied", idle);
     assert_eq!(guide_count(&rt, id), 1);
-    assert!(!rt.state.guide_armed, "drawing disarms Add guide");
+    assert!(!rt.state.session.guides.armed(), "drawing disarms Add guide");
     let before = rt.state.find_instance(id).unwrap().params().clone();
 
     let r = element_rect(&rt, &format!("guide-canvas-{}", id.number()));

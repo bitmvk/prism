@@ -794,7 +794,7 @@ pub(crate) fn tool_panel(
     let Some(def) = eng.registry().tool(inst.tool()) else {
         return PanelParts::body(col());
     };
-    if s.guided_open == Some(id) && guides_tab_open(s, id, def) {
+    if s.session.guides.open_instance() == Some(id) && guides_tab_open(s, id, def) {
         return guided_panel(s, inst);
     }
     let ctl = Ctl {

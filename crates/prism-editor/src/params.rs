@@ -168,7 +168,7 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
 }
 
 fn commit_pending_guides(s: &mut State) {
-    if let Some(p) = s.guides_pending.take() {
+    if let Some(p) = s.session.guides.edits.take_pending() {
         pending_guides::apply(s, p.instance, &p.guides);
     }
 }

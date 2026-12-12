@@ -92,8 +92,8 @@ fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
     let def = s.engine.as_ref()?.registry().tool(inst.tool())?;
     let specs = visible_specs(s, id, def);
     let drawing_guide = guides_tab_open(s, id, def)
-        && s.guided_open == Some(id)
-        && s.guide_armed;
+        && s.session.guides.open_instance() == Some(id)
+        && s.session.guides.armed();
     if !def.gesture || has_canvas_targets(specs) || drawing_guide {
         return None;
     }

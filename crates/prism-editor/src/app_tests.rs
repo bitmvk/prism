@@ -796,7 +796,7 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
 pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
     tap(rt, &format!("guides-open-{}", id.number()));
     settle(rt, "guided panel", |s| {
-        idle(s) && s.guided_open == Some(id) && s.base_crop_view == crop_view(s)
+        idle(s) && s.session.guides.open_instance() == Some(id) && s.base_crop_view == crop_view(s)
     });
     rt.frame(0.0);
 }
@@ -812,7 +812,7 @@ fn draw_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) {
 }
 
 fn sketch_guide_from(rt: &mut Runtime<State>, id: InstanceId, x0: f32, x1: f32) {
-    if rt.state.guided_open == Some(id) && !rt.state.guide_armed {
+    if rt.state.session.guides.open_instance() == Some(id) && !rt.state.session.guides.armed() {
         tap(rt, &format!("guide-add-{}", id.number()));
     }
     rt.frame(0.0);
@@ -981,7 +981,7 @@ fn left(s: &State, how: Leave) -> bool {
     match how {
         Leave::Export => s.export_form.is_open(),
         Leave::Library => s.lib.screen == library_ui::Screen::Library,
-        _ => s.guided_open.is_none(),
+        _ => s.session.guides.open_instance().is_none(),
     }
 }
 

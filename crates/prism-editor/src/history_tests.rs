@@ -266,14 +266,14 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     settled(&mut rt);
     tap(&mut rt, &format!("guides-open-{}", geometry.number()));
     settled(&mut rt);
-    assert_eq!(rt.state.guided_open, Some(geometry), "the Guided panel opened");
+    assert_eq!(rt.state.session.guides.open_instance(), Some(geometry), "the Guided panel opened");
     undo(&mut rt);
     assert_eq!(
         rt.state.session.doc.pending().map(|p| p.id()),
         Some(geometry),
         "the pending Geometry keeps its id"
     );
-    assert_eq!(rt.state.guided_open, Some(geometry), "the Guided panel stays open");
+    assert_eq!(rt.state.session.guides.open_instance(), Some(geometry), "the Guided panel stays open");
     assert!(rt.find("guided-title").is_some(), "the Guided panel is shown");
 }
 

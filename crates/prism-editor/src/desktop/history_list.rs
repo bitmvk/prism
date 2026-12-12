@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn list(s: &State) -> El {
     let t = tok::theme(true);
     let (done, undone) = history::labels(s);
-    let jumps = !history::gesture_live(s) && !s.session.doc.history().in_gesture() && s.guides_pending.is_none();
+    let jumps = !history::gesture_live(s) && !s.session.doc.history().in_gesture() && s.session.guides.edits.pending().is_none();
     let current = done.len();
     let item = |key: String, label: String, at: usize, step: Option<(Dir, usize)>| {
         let is_current = at == current;

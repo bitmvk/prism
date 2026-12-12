@@ -111,15 +111,6 @@ pub struct State {
     pub(crate) wheel_drag: Option<WheelVal>,
     pub(crate) curve_drag: Option<Curve>,
     pub(crate) canvas_drag: Option<CanvasDrag>,
-    pub(crate) guided_open: Option<InstanceId>,
-    pub(crate) guide_armed: bool,
-    pub(crate) guide_selected: Option<usize>,
-    pub(crate) guide_flash_until_secs: f64,
-    pub(crate) guide_selected_len: usize,
-    pub(crate) guide_drag: Option<GuideDrag>,
-    pub(crate) guides_pending: Option<pending_guides::Pending>,
-    pub(crate) guides_leave: Option<pending_guides::LeaveDialog>,
-    pub(crate) guide_photo_drag: Option<InstanceId>,
     pub(crate) drag_moved: HashSet<String>,
     pub(crate) axis_lock: HashMap<String, widgets::AxisLock>,
     pub(crate) panel_fling: widgets::PanelFling,
@@ -291,15 +282,6 @@ impl State {
             wheel_drag: None,
             curve_drag: None,
             canvas_drag: None,
-            guided_open: None,
-            guide_armed: false,
-            guide_selected: None,
-            guide_flash_until_secs: 0.0,
-            guide_selected_len: 0,
-            guide_drag: None,
-            guides_pending: None,
-            guides_leave: None,
-            guide_photo_drag: None,
             drag_moved: HashSet::new(),
             axis_lock: HashMap::new(),
             panel_fling: widgets::PanelFling::default(),
@@ -348,12 +330,7 @@ impl State {
         self.canvas_drag = None;
         self.session.view.crop.draft = None;
         self.session.view.crop.draft_orphaned_secs = None;
-        self.guided_open = None;
-        self.guide_armed = false;
-        self.guide_selected = None;
-        self.guide_flash_until_secs = 0.0;
-        self.guide_drag = None;
-        self.guide_photo_drag = None;
+        self.session.guides.end_drags();
         self.drag_moved.clear();
         self.axis_lock.clear();
         self.panel_fling.stop();
@@ -418,8 +395,7 @@ impl State {
         self.close_other_panels();
         self.stack_drag = None;
         self.end_drags();
-        self.guides_pending = None;
-        self.guides_leave = None;
+        self.session.guides.edits.forget();
         self.clear_photo_tap();
         self.set_view(crate::session::view::ViewTransform::FIT, crate::session::view::How::Settled);
         self.session.view.pan_drag = Default::default();

@@ -99,6 +99,7 @@ pub(crate) struct Session {
     pub(crate) published: crate::readback::Published,
     pub(crate) view: view::View,
     pub(crate) original: original::Original,
+    pub(crate) guides: crate::guided::Guides,
 }
 
 impl Session {
@@ -111,6 +112,7 @@ impl Session {
             published: Default::default(),
             view: Default::default(),
             original: Default::default(),
+            guides: Default::default(),
         }
     }
 
@@ -187,7 +189,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default() }, o.contexts_not_followed)
+        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default() }, o.contexts_not_followed)
     }
 }
 

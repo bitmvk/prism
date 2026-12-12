@@ -178,10 +178,10 @@ pub(crate) fn gesture_settled(s: &mut State) {
 }
 
 pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
-    if s.guide_drag.take().is_some() {
+    if s.session.guides.cancel_drag().is_some() {
         tx.cancel_pointer();
     }
-    if s.guides_pending.is_some() {
+    if s.session.guides.edits.pending().is_some() {
         if dir == Dir::Undo {
             crate::pending_guides::discard(s);
         }
@@ -241,7 +241,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Eng
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool().clone()));
     let pending = s.session.doc.pending().map(|p| p.id());
     let selected = s.selected;
-    let guided = (s.guided_open, s.guide_selected);
+    let guided = (s.session.guides.open_instance(), s.session.guides.selected());
     let Some(eng) = s.engine.clone() else { return };
     if !change(&mut s.session, &eng) {
         return;
@@ -270,8 +270,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Eng
         && s.session.doc.pending().map(|p| p.id()).or(s.selected) == Some(id)
         && s.find_instance(id).is_some()
     {
-        s.guided_open = Some(id);
-        s.guide_selected = selected;
+        s.session.guides.reopen(id, selected);
     }
     s.render_document();
 }
@@ -287,7 +286,7 @@ fn take_the_tool_a_stand_in_was_standing_for(s: &mut State, pending: Option<Inst
 }
 
 pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
-    let pending = s.guides_pending.is_some();
+    let pending = s.session.guides.edits.pending().is_some();
     match dir {
         Dir::Undo => !s.session.doc.history().steps(dir).is_empty() || pending,
         Dir::Redo => !s.session.doc.history().steps(dir).is_empty() && !pending,
@@ -295,7 +294,7 @@ pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
 }
 
 pub(crate) fn jump(s: &mut State, dir: Dir, steps: usize, tx: &mut Tx) {
-    if gesture_live(s) || s.session.doc.history().in_gesture || s.guides_pending.is_some() {
+    if gesture_live(s) || s.session.doc.history().in_gesture || s.session.guides.edits.pending().is_some() {
         return;
     }
     take_steps(s, dir, steps);
@@ -305,7 +304,7 @@ pub(crate) fn jump(s: &mut State, dir: Dir, steps: usize, tx: &mut Tx) {
 pub(crate) fn labels(s: &State) -> (Vec<String>, Vec<String>) {
     let h = s.session.doc.history();
     let mut done: Vec<String> = h.undo.iter().filter_map(|st| st.label.clone()).collect();
-    if s.guides_pending.is_some() {
+    if s.session.guides.edits.pending().is_some() {
         done.push("Guides".into());
     }
     let undone = h

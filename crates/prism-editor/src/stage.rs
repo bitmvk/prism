@@ -1139,7 +1139,7 @@ pub(crate) fn tap_closes_panel(s: &State) -> bool {
     s.phone()
         && !s.chrome_hidden
         && !eyedropper::any_armed(s)
-        && s.guided_open.is_none()
+        && s.session.guides.open_instance().is_none()
         && panel_view(s) != PanelView::Hidden
 }
 
@@ -1359,7 +1359,7 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
     }
     let ctx = s.tool_ctx_cached(eng, inst)?;
     if guides_tab_open(s, id, def)
-        && (s.guided_open == Some(id) || !instance_guides(s, inst).is_empty())
+        && (s.session.guides.open_instance() == Some(id) || !instance_guides(s, inst).is_empty())
     {
         return guide_canvas(s, id, def, inst, ctx, lay, hide_visuals);
     }

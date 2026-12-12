@@ -185,7 +185,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             || ai_masks::close_dialog(s)
             || ai_masks::cancel_run(s)
             || eyedropper::disarm(s)
-            || std::mem::take(&mut s.guide_armed)
+            || s.session.guides.disarm()
             || back_from_guided(s)
             || masks::back(s)
             || (desk_editor && desktop::close_on_escape(s)))
