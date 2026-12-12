@@ -3160,12 +3160,12 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.holding_original, "the hold began");
+    assert!(rt.state.session.original.holding(), "the hold began");
     settle(&mut rt, "the held image", |s| {
         s.original_fit_fresh() && idle(s)
     });
     rt.frame(1.0 / 60.0);
-    let o = rt.state.original_fit.as_ref().unwrap();
+    let o = rt.state.session.original.fit().unwrap();
     assert_eq!(o.without, Some((mask, rt.state.session.doc.drawn_version())));
     let held = o.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_eq!(held.len(), hidden.len());
@@ -3188,23 +3188,24 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     assert!(!has(&rt, "mask-overlay"), "no overlay over it");
     rt.pointer_up(p.0, p.1);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     assert_eq!(rt.state.session.doc.rec().cloned(), rec_before, "the record is untouched");
     assert!(mask_of(&rt.state).enabled);
     assert!(
         rt.state
-            .original_fit
-            .as_ref()
+            .session
+            .original
+            .fit()
             .is_none_or(|o| o.without.is_none()),
         "the hold's image serves that hold only"
     );
 
-    let generation = rt.state.original_gen.load(Ordering::SeqCst);
+    let generation = rt.state.session.original.generation();
     rt.frame(1.0);
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
-    assert_eq!(rt.state.original_gen.load(Ordering::SeqCst), generation);
-    assert!(rt.state.original_in_flight.is_none());
+    assert_eq!(rt.state.session.original.generation(), generation);
+    assert!(rt.state.session.original.in_flight().is_none());
     rt.frame(1.0);
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
@@ -3224,8 +3225,9 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     settled(&mut rt);
     assert!(
         rt.state
-            .original_fit
-            .as_ref()
+            .session
+            .original
+            .fit()
             .is_none_or(|o| o.without.is_none()),
         "no mask-off image after leaving"
     );
@@ -3469,7 +3471,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.holding_original, "the hold began");
+    assert!(rt.state.session.original.holding(), "the hold began");
     let held = tiles(&mut rt, TileNamespace::Original);
     assert_eq!(held.len(), hidden.len());
     for (h, w) in held.iter().zip(&hidden) {
@@ -3481,7 +3483,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     }
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
 }
 
 #[test]

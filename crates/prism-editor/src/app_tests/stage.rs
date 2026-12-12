@@ -1022,7 +1022,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, "zoomed hold warmup");
     }
-    assert!(rt.state.holding_original);
+    assert!(rt.state.session.original.holding());
     assert!(rt.find("original-badge").is_some());
     assert!(rt.state.toasts.shown().is_none());
 
@@ -1057,7 +1057,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
 
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     assert!(
         !rt.state
             .tile_cache
@@ -1123,14 +1123,14 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
         assert!(
-            !rt.state.holding_original,
+            !rt.state.session.original.holding(),
             "holding a crop handle must never trigger show-original"
         );
     }
     assert!(rt.find("original-badge").is_none());
     rt.pointer_move(hx + 20.0, hy + 10.0);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     rt.pointer_up(hx + 20.0, hy + 10.0);
     settle(&mut rt, "crop handle drag", idle);
     let Some(ParamValue::Rect(after)) = current_value(&rt.state, id, &rect_path).cloned() else {
@@ -1150,13 +1150,13 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
         assert_photo_visible_this_frame(&rt, "hold on crop background");
     }
     assert!(
-        !rt.state.holding_original,
+        !rt.state.session.original.holding(),
         "a hold in the crop view does nothing"
     );
     assert!(rt.find("original-badge").is_none());
     rt.pointer_up(pcx, pcy);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
 }
 
 #[test]
@@ -1398,7 +1398,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.holding_original);
+    assert!(rt.state.session.original.holding());
     settle(&mut rt, "1600% original hold", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Original)
     });
@@ -1411,7 +1411,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     let jobs_after_hold = crate::test_seam::tile_batches_submitted();
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     assert_eq!(
         crate::test_seam::tile_batches_submitted(),
         jobs_after_hold,
@@ -1665,7 +1665,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
             rt.state.zoom().zoom
         );
         assert!(
-            !rt.state.holding_original,
+            !rt.state.session.original.holding(),
             "round {round}: double-tap must never trigger press-and-hold Original"
         );
         assert!(
@@ -1901,7 +1901,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     assert!(
         !rt.state.zoom().geometry.free_pan,
         "the press ends the free pan: armed {}, anim {:?}, dtd {:?}",
-        rt.state.hold_armed,
+        rt.state.session.original.armed(),
         rt.state.session.view.animation(),
         rt.state.double_tap_drag
     );
@@ -2026,7 +2026,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         rt.pointer_move(anchor[0], anchor[1] + step as f32 * 22.0);
         rt.frame(0.05);
         assert!(
-            !rt.state.holding_original,
+            !rt.state.session.original.holding(),
             "double-tap-drag must never activate Original hold"
         );
     }
@@ -2830,7 +2830,7 @@ fn hold_and_double_tap_in_the_crop_view_do_nothing() {
     rt.pointer_move(x + 1.0, y);
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
-        assert!(!rt.state.holding_original, "a hold shows no original");
+        assert!(!rt.state.session.original.holding(), "a hold shows no original");
     }
     rt.pointer_up(x + 1.0, y);
     settle(&mut rt, "hold", idle);

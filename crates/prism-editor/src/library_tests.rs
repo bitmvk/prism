@@ -4,7 +4,7 @@ use crate::library_ui::{LibraryUi, Screen};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::app_tests::{idle, settle, tap, toast_text};
 use rune::{Env, Runtime};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 type Rt = Runtime<State>;
 

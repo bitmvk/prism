@@ -284,7 +284,7 @@ fn top_bar(s: &State) -> El {
         "ui:compare",
         "Show the original (\\)",
     )
-    .fill(if s.holding_original {
+    .fill(if s.session.original.holding() {
         Color::WHITE.alpha(0.07)
     } else {
         Color::TRANSPARENT
@@ -351,7 +351,7 @@ fn top_bar(s: &State) -> El {
 }
 
 pub(crate) fn toggle_original(s: &mut State) {
-    if s.holding_original {
+    if s.session.original.holding() {
         s.end_original_hold();
     } else {
         s.start_original_hold();
@@ -604,7 +604,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn close_on_escape(s: &mut State) -> bool {
-    if s.holding_original {
+    if s.session.original.holding() {
         s.end_original_hold();
         return true;
     }

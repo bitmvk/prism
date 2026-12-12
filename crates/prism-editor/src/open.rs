@@ -166,8 +166,7 @@ impl State {
         self.tile_worker.cancel();
         self.clear_render_busy();
         self.end_original_hold();
-        self.original_gen.fetch_add(1, Ordering::SeqCst);
-        self.clear_original_busy();
+        self.session.original.supersede();
     }
 
     pub(crate) fn open_result(&mut self, r: Result<Opened, OpenErr>) {
@@ -231,7 +230,7 @@ impl State {
         self.session = crate::session::Session::none(&self.wake);
         self.opening = None;
         self.clear_render_busy();
-        self.clear_original_busy();
+        self.session.original.rendering_stopped();
         self.lib.editing = None;
         export_ui::close(self);
         self.reset_view_state();

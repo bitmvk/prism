@@ -592,7 +592,7 @@ pub(crate) fn full(e: El) -> El {
 pub(crate) fn overlay_shown(s: &State) -> Option<&GpuImage> {
     if let Some(p) = s.masks.preview
         && s.masks.open_mask() == Some(p.mask)
-        && !s.holding_original
+        && !s.session.original.holding()
     {
         return Some(&s.masks.preview_overlay);
     }

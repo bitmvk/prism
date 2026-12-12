@@ -929,7 +929,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
             s.double_tap_drag = None;
             s.end_view_animation();
-            s.hold_armed = true;
+            s.session.original.arm();
             tx.drag_repeat_after(Duration::from_millis(HOLD_ORIGINAL_MS));
             if s.zoom().is_zoomed() {
                 s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
@@ -989,12 +989,12 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             if tx.drag_repeat() {
-                if s.hold_armed
-                    && !s.holding_original
+                if s.session.original.armed()
+                    && !s.session.original.holding()
                     && !s.session.view.pan_drag.moved
                     && d.dx.hypot(d.dy) < RUNE_TOUCH_SLOP_PT
                 {
-                    s.hold_armed = false;
+                    s.session.original.disarm();
                     s.photo_last_tap = None;
                     s.session.view.pan_drag.start_pan = None;
                     s.start_original_hold();
@@ -1004,7 +1004,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 return;
             }
-            if s.holding_original {
+            if s.session.original.holding() {
                 tx.live_only();
                 return;
             }
@@ -1070,11 +1070,11 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             if s.photo_adjust.active() {
-                s.hold_armed = false;
+                s.session.original.disarm();
                 photo_adjust::drag(s, d, tx);
                 return;
             }
-            if s.holding_original {
+            if s.session.original.holding() {
                 s.photo_last_tap = None;
                 s.end_original_hold();
                 s.session.view.pan_drag.start_pan = None;
@@ -1169,7 +1169,7 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
     }
     let was_zoomed = s.zoom().is_zoomed();
     let was_anim = s.session.view.animation().is_some();
-    let was_holding = s.holding_original;
+    let was_holding = s.session.original.holding();
     photo_adjust::end(s);
     s.clear_photo_tap();
     s.end_original_hold();
@@ -1241,7 +1241,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
     if e.touch {
         let was_active = s.session.view.gesture_running();
         let was_anim = s.session.view.animation().is_some();
-        let was_holding = s.holding_original;
+        let was_holding = s.session.original.holding();
         photo_adjust::end(s);
         s.clear_photo_tap();
         s.end_original_hold();
@@ -1294,7 +1294,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
         return false;
     }
     let was_anim = s.session.view.animation().is_some();
-    let was_holding = s.holding_original;
+    let was_holding = s.session.original.holding();
     s.clear_photo_tap();
     s.end_original_hold();
     let unphased =
@@ -1450,7 +1450,7 @@ pub(crate) fn photo_stage(
                 let target_level = pyramid.target_level(displayed_w);
                 let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(target_level, visible_uv);
 
-                let all_orig_ready = s.holding_original
+                let all_orig_ready = s.session.original.holding()
                     && (ty0..=ty1).all(|ty| {
                         (tx0..=tx1).all(|tx| {
                             let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Original, crop: display_crop, frame_px: display_frame, level: target_level }.tile(tx, ty);
@@ -1536,17 +1536,15 @@ pub(crate) fn photo_stage(
             }
         } else {
             let orig_ready = s.original_fit_fresh()
-                && s.original_fit
-                    .as_ref()
-                    .is_some_and(|o| o.pixels.size() != (0, 0));
-            original_pixels_ready = s.holding_original && orig_ready;
-            let fit_pixels = if original_pixels_ready && let Some(orig) = &s.original_fit {
+                && s.session.original.fit().is_some_and(|o| o.pixels.size() != (0, 0));
+            original_pixels_ready = s.session.original.holding() && orig_ready;
+            let fit_pixels = if original_pixels_ready && let Some(orig) = s.session.original.fit() {
                 &orig.pixels
             } else {
                 &s.preview
             };
             let unplaced = original_pixels_ready
-                && s.original_fit.as_ref().is_some_and(|o| o.without.is_none());
+                && s.session.original.fit().is_some_and(|o| o.without.is_none());
             let fit_aspect = match fit_pixels.size() {
                 (w, h) if unplaced && w > 0 && h > 0 => w as f32 / h as f32,
                 _ => aspect,
@@ -1562,7 +1560,7 @@ pub(crate) fn photo_stage(
             );
         }
         let mut canvas_input = None;
-        if let Some((visuals, input)) = canvas(s.holding_original && original_pixels_ready) {
+        if let Some((visuals, input)) = canvas(s.session.original.holding() && original_pixels_ready) {
             scale_layer = scale_layer.child(visuals);
             canvas_input = Some(input);
         }
@@ -1627,7 +1625,7 @@ pub(crate) fn photo_stage(
     };
     let (preview, original_pixels_ready) = preview;
     let mut preview = crate::frame_metrics::measures(preview, Part::Stage, None);
-    if s.has_preview && s.holding_original && !s.chrome_hidden {
+    if s.has_preview && s.session.original.holding() && !s.chrome_hidden {
         let held = if s.hold_without().is_some() {
             "Mask off"
         } else {
@@ -1773,7 +1771,7 @@ pub(crate) fn poll_chrome_toggle(s: &mut State, clock: f64) -> Needs {
         return Needs::NOTHING;
     }
     s.pending_chrome_toggle = None;
-    if !can_toggle_chrome(s) || s.holding_original || s.hold_armed {
+    if !can_toggle_chrome(s) || s.session.original.holding() || s.session.original.armed() {
         return Needs::NOTHING;
     }
     s.chrome_hidden = !s.chrome_hidden;

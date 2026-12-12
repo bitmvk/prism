@@ -192,7 +192,7 @@ pub(crate) fn shown_image(s: &State, mark: u32) -> Option<ShownImage> {
     let whole = [0.0, 0.0, 1.0, 1.0];
     let overlay = || crate::masks::overlay_shown(s).and_then(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow));
     let preview = || shown(&s.preview, whole, None, true, Drawn::Opaque);
-    let original = || s.original_fit.as_ref().and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque));
+    let original = || s.session.original.fit().and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque));
     let tile = || {
         let tile = s.tile_cache.showing(mark)?;
         shown(&tile.pixels, tile.uv, tile.fading_in_since, true, Drawn::Opaque)
@@ -219,7 +219,7 @@ pub(crate) fn preview_fills(s: &State) -> bool {
 
 #[cfg(test)]
 pub(crate) fn original_fit_warped(s: &State) -> bool {
-    let Some(o) = &s.original_fit else { return false };
+    let Some(o) = s.session.original.fit() else { return false };
     o.pixels.mark().and_then(|mark| shown_image(s, mark)).is_some_and(|i| i.warp.is_some())
 }
 

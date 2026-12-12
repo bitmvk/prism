@@ -61,13 +61,6 @@ pub struct State {
     pub(crate) opening: Option<crate::session::Opening>,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
-    pub(crate) original_gen: Arc<AtomicU64>,
-    pub(crate) original_in_flight: Option<u64>,
-    pub(crate) original_fit: Option<CachedOriginalFit>,
-    pub(crate) original_raw: Option<RawBlock>,
-    pub(crate) original_without: Option<(InstanceId, DrawnVersion)>,
-    pub(crate) hold_armed: bool,
-    pub(crate) holding_original: bool,
     pub(crate) clock: f64,
     pub(crate) photo_last_tap: Option<PhotoTap>,
     pub(crate) pending_chrome_toggle: Option<f64>,
@@ -255,13 +248,6 @@ impl State {
             opening: None,
             render_in_flight: None,
             show_render_indicator: false,
-            original_gen: Arc::new(AtomicU64::new(0)),
-            original_in_flight: None,
-            original_fit: None,
-            original_raw: None,
-            original_without: None,
-            hold_armed: false,
-            holding_original: false,
             clock: 0.0,
             photo_last_tap: None,
             pending_chrome_toggle: None,
@@ -447,12 +433,9 @@ impl State {
         self.last_zoom_final_ms = 0;
         self.preview_asks.forget();
         self.last_committed_tile = (DrawnVersion::default(), 0, 0);
-        self.original_fit = None;
-        self.hold_armed = false;
-        self.holding_original = false;
-        self.original_gen.fetch_add(1, Ordering::SeqCst);
+        self.session.original.forget();
+        self.session.original.let_go();
         self.session.jobs.original_rendered.cancel();
-        self.original_in_flight = None;
         self.render_in_flight = None;
         self.show_render_indicator = false;
         self.session.jobs.slow_render.cancel();

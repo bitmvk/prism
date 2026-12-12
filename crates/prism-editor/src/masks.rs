@@ -1113,7 +1113,7 @@ fn overlay_mask(s: &State) -> Option<InstanceId> {
 }
 
 fn overlay_on(s: &State) -> bool {
-    overlay_mask(s).is_some() && !adjusting(s) && !s.holding_original
+    overlay_mask(s).is_some() && !adjusting(s) && !s.session.original.holding()
 }
 
 fn selection(s: &State) -> Option<(Mask, bool)> {
@@ -1506,7 +1506,7 @@ fn pin_keys(s: &mut State) -> &[PinKey] {
 }
 
 fn pins_visible(s: &State) -> bool {
-    s.masks.adjusted().is_some() && !s.chrome_hidden && !s.holding_original && !gesture_live(s)
+    s.masks.adjusted().is_some() && !s.chrome_hidden && !s.session.original.holding() && !gesture_live(s)
 }
 
 fn land_pin(s: &mut State, asked: Option<PinKey>, r: Result<Pin, String>) -> bool {

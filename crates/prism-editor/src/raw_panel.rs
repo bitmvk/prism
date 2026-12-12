@@ -34,12 +34,8 @@ impl State {
         }
         self.vignette_source.replace(None);
         self.lens_warp_available.replace(None);
-        self.original_gen.fetch_add(1, Ordering::SeqCst);
+        self.session.original.forget();
         self.session.jobs.original_rendered.cancel();
-        self.clear_original_busy();
-        self.original_fit = None;
-        self.original_raw = None;
-        self.original_without = None;
         self.preview_asks.forget_the_ask();
         self.session.jobs.curve_histograms.forget_all();
         if self.session.doc.rec().is_some() {

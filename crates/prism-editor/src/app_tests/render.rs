@@ -665,7 +665,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         assert_photo_visible_this_frame(&rt, "during hold-at-fit warmup");
     }
     assert!(
-        rt.state.holding_original,
+        rt.state.session.original.holding(),
         "300ms hold activated original view"
     );
     assert!(
@@ -678,10 +678,10 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     settle_checking(
         &mut rt,
         "original fit lands",
-        |s| s.original_fit.is_some() && s.original_in_flight.is_none(),
+        |s| s.session.original.fit().is_some() && s.session.original.in_flight().is_none(),
         |rt, step| assert_photo_visible_this_frame(rt, &format!("original fit settle {step}")),
     );
-    let orig_fit = rt.state.original_fit.as_ref().unwrap();
+    let orig_fit = rt.state.session.original.fit().unwrap();
     assert_eq!(
         orig_fit.pixels.size(),
         (120, 80),
@@ -699,11 +699,11 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         mean(&orig_bytes),
         mean(&edited_pixels)
     );
-    let orig_gen_after_first = rt.state.original_gen.load(Ordering::SeqCst);
+    let orig_gen_after_first = rt.state.session.original.generation();
 
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     assert!(rt.find("original-badge").is_none());
     assert_photo_visible_this_frame(&rt, "immediately after release at fit");
     assert_eq!(
@@ -724,25 +724,26 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, "second hold-at-fit");
     }
-    assert!(rt.state.holding_original);
+    assert!(rt.state.session.original.holding());
     assert!(!rt.state.session.jobs.original_rendered.is_pending());
-    assert!(rt.state.original_in_flight.is_none());
+    assert!(rt.state.session.original.in_flight().is_none());
     assert_eq!(
-        rt.state.original_gen.load(Ordering::SeqCst),
+        rt.state.session.original.generation(),
         orig_gen_after_first,
         "second fit hold reuses cached original fit without re-rendering"
     );
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
 
     let old_open_gen = rt.state.session.id();
     open_via(&mut rt, "other.png", photo_png());
     settle(&mut rt, "new photo opens", |s| s.has_preview && idle(s));
     let new_orig_fit = rt
         .state
-        .original_fit
-        .as_ref()
+        .session
+        .original
+        .fit()
         .expect("new photo pre-renders its own original fit in the background");
     assert_ne!(
         new_orig_fit.session_id, old_open_gen,
@@ -825,11 +826,10 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
         "the open's proxy and the edit's; none for the original"
     );
     let raw = rt.state.session.doc.rec().unwrap().raw().cloned();
-    assert_eq!(rt.state.original_fit.as_ref().unwrap().raw, raw);
+    assert_eq!(rt.state.session.original.fit().unwrap().raw, raw);
     let direct_develops = eng.debug_stats().direct_develops;
     rt.update(|s, _| {
-        s.original_fit = None;
-        s.original_raw = None;
+        s.session.original.forget();
         s.schedule_original_fit();
     });
     settle(&mut rt, "the original again", |s| idle(s) && s.original_fit_fresh());
@@ -1968,10 +1968,10 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     rt.frame(1.0 / 60.0);
 
     assert!(
-        rt.state.original_fit.is_some(),
+        rt.state.session.original.fit().is_some(),
         "original fit must be pre-rendered right after opening a photo"
     );
-    let orig_gen_before = rt.state.original_gen.load(Ordering::SeqCst);
+    let orig_gen_before = rt.state.session.original.generation();
     let (px, py) = rt.find("preview").expect("preview");
 
     rt.frame(1.0);
@@ -1980,7 +1980,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
     for step in 0..30 {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, &format!("fit hold step {step}"));
-        if rt.state.holding_original {
+        if rt.state.session.original.holding() {
             activated_frame = Some(step);
             assert!(
                 rt.find("original-badge").is_some(),
@@ -1991,11 +1991,11 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
                 "Original pill must NOT be in loading state when pre-rendered fit is ready"
             );
             assert_eq!(
-                rt.state.original_gen.load(Ordering::SeqCst),
+                rt.state.session.original.generation(),
                 orig_gen_before,
                 "holding at fit uses the pre-rendered cache with zero new render"
             );
-            assert!(rt.state.original_in_flight.is_none());
+            assert!(rt.state.session.original.in_flight().is_none());
             break;
         }
     }
@@ -2006,7 +2006,7 @@ fn fit_hold_shows_prerendered_original_on_same_frame_as_pill() {
 
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     assert!(rt.find("original-badge").is_none());
 }
 
@@ -2045,7 +2045,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     rt.pointer_down(px, py);
     rt.frame(1.0 / 60.0);
     assert!(
-        !rt.state.holding_original,
+        !rt.state.session.original.holding(),
         "Original is not displayed yet at 16 ms after press-down"
     );
     assert!(rt.find("original-badge").is_none());
@@ -2060,7 +2060,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
         std::thread::sleep(std::time::Duration::from_millis(16));
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, &format!("zoomed speculative hold step {step}"));
-        if rt.state.holding_original {
+        if rt.state.session.original.holding() {
             assert!(
                 rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
                 "speculative Original visible tiles must already be ready on the hold-threshold frame"
@@ -2086,7 +2086,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
 
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     assert!(rt.find("original-badge").is_none());
 
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
@@ -2095,7 +2095,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     for _ in 0..22 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(rt.state.holding_original);
+    assert!(rt.state.session.original.holding());
     assert!(
         !rt.state.visible_tiles_fresh(tiles::TileNamespace::Original),
         "Original tiles are still waiting for the held render turn"
@@ -2121,7 +2121,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     );
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
 }
 
 #[test]
@@ -2161,12 +2161,12 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     rt.pointer_down(px, py);
     rt.frame(1.0 / 60.0);
     assert!(crate::test_seam::tile_batches_submitted() > jobs_before_pan);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     rt.pointer_move(px + 50.0, py + 20.0);
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
         assert!(
-            !rt.state.holding_original,
+            !rt.state.session.original.holding(),
             "panning must never activate Original"
         );
         assert!(rt.find("original-badge").is_none());
@@ -2190,14 +2190,14 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     rt.touch(10, TouchPhase::Started, px - 30.0, py, 10.0);
     rt.frame(1.0 / 60.0);
     assert!(crate::test_seam::tile_batches_submitted() > jobs_before_pinch);
-    assert!(!rt.state.holding_original);
+    assert!(!rt.state.session.original.holding());
     rt.touch(11, TouchPhase::Started, px + 30.0, py, 10.02);
     rt.touch(10, TouchPhase::Moved, px - 60.0, py, 10.04);
     rt.touch(11, TouchPhase::Moved, px + 60.0, py, 10.05);
     for _ in 0..25 {
         rt.frame(1.0 / 60.0);
         assert!(
-            !rt.state.holding_original,
+            !rt.state.session.original.holding(),
             "pinching must never activate Original"
         );
         assert!(rt.find("original-badge").is_none());

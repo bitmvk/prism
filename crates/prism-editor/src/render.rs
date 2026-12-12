@@ -33,12 +33,6 @@ pub(crate) enum Quality {
     Final,
 }
 
-pub(crate) struct CachedOriginalFit {
-    pub(crate) pixels: GpuImage,
-    pub(crate) session_id: crate::session::SessionId,
-    pub(crate) raw: Option<RawBlock>,
-    pub(crate) without: Option<(InstanceId, DrawnVersion)>,
-}
 
 
 pub(crate) type LastTileRender = (u64, Arc<EditRecord>, Option<CropView>, Quality);
@@ -71,11 +65,11 @@ impl State {
 
     pub(crate) fn any_render_in_flight(&self) -> bool {
         self.render_in_flight.is_some()
-            || (self.holding_original && self.original_in_flight.is_some())
+            || (self.session.original.holding() && self.session.original.in_flight().is_some())
             || self
                 .tile_worker
                 .has_visible_pending_for(tiles::TileNamespace::Edited)
-            || (self.holding_original
+            || (self.session.original.holding()
                 && self
                     .tile_worker
                     .has_visible_pending_for(tiles::TileNamespace::Original))
@@ -398,7 +392,7 @@ impl State {
         }
 
         self.tile_worker.set_jobs(jobs);
-        if (ns == tiles::TileNamespace::Edited || self.holding_original)
+        if (ns == tiles::TileNamespace::Edited || self.session.original.holding())
             && self.tile_worker.has_visible_pending_for(ns)
         {
             let tag = self.preview_asks.current().0;
@@ -577,10 +571,6 @@ impl State {
 
     pub(crate) fn clear_render_busy(&mut self) {
         self.render_in_flight = None;
-    }
-
-    pub(crate) fn clear_original_busy(&mut self) {
-        self.original_in_flight = None;
     }
 
     pub(crate) fn render(&mut self, quality: Quality) {
@@ -809,7 +799,7 @@ impl State {
     pub(crate) fn original_fit_fresh(&self) -> bool {
         let session_id = self.session.id();
         let without = self.hold_without();
-        self.original_fit.as_ref().is_some_and(|o| {
+        self.session.original.fit().is_some_and(|o| {
             o.session_id == session_id
                 && o.without == without
                 && self.session.doc.rec().is_some_and(|r| r.raw() == o.raw.as_ref())
@@ -818,11 +808,9 @@ impl State {
 
     pub(crate) fn schedule_original_fit(&mut self) {
         let Some(rec) = self.session.doc.rec() else { return };
-        let in_flight = self.original_in_flight.is_some() || self.session.jobs.original_rendered.is_pending();
+        let in_flight = self.session.original.in_flight().is_some() || self.session.jobs.original_rendered.is_pending();
         let without = self.hold_without();
-        if self.original_fit_fresh()
-            || (in_flight && self.original_raw.as_ref() == rec.raw() && self.original_without == without)
-        {
+        if self.original_fit_fresh() || (in_flight && self.session.original.is_asked_for(rec.raw(), without)) {
             return;
         }
         let Some(eng) = self.engine.clone() else {
@@ -837,16 +825,13 @@ impl State {
                 (Arc::new(without_mask(&eng, EditRecord::clone(&r), mask)), Shown::Edit)
             }
         };
-        self.original_raw = orig_rec.raw().cloned();
-        self.original_without = without;
-        let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let (generation, gens) = self.session.original.ask(orig_rec.raw().cloned(), without);
         let session_id = self.session.id();
-        let (gens, life) = (self.original_gen.clone(), self.session.life());
+        let life = self.session.life();
         let edit_rev = self.session.doc.drawn_version();
         let binned = self.uses_binned_stage;
         let drag_long_edge = self.drag_long_edge();
-        self.original_in_flight = Some(generation);
-        if self.holding_original {
+        if self.session.original.holding() {
             self.note_render_started(generation);
         }
         self.session.jobs.original_rendered.request(move || {
@@ -887,17 +872,8 @@ impl State {
     }
 
     pub(crate) fn drop_mask_off_original(&mut self) {
-        if self.original_without.take().is_some() {
-            self.original_gen.fetch_add(1, Ordering::SeqCst);
+        if self.session.original.drop_mask_off() {
             self.session.jobs.original_rendered.cancel();
-            self.clear_original_busy();
-        }
-        if self
-            .original_fit
-            .as_ref()
-            .is_some_and(|o| o.without.is_some())
-        {
-            self.original_fit = None;
         }
     }
 
@@ -912,7 +888,7 @@ impl State {
         if !self.has_preview
             || self.session.doc.rec().is_none()
             || !self.zoom().is_zoomed()
-            || self.holding_original
+            || self.session.original.holding()
             || !self.base_is_current(crop_view(self))
             || !self.visible_tiles_fresh(tiles::TileNamespace::Edited)
             || self.visible_tiles_fresh(tiles::TileNamespace::Original)
@@ -923,8 +899,8 @@ impl State {
     }
 
     pub(crate) fn cancel_original_speculation(&mut self) {
-        if self.holding_original {
-            self.hold_armed = false;
+        if self.session.original.holding() {
+            self.session.original.disarm();
         } else {
             self.end_original_hold();
         }
@@ -934,7 +910,7 @@ impl State {
         if !self.has_preview || self.session.doc.rec().is_none() {
             return;
         }
-        self.holding_original = true;
+        self.session.original.hold();
         if self.zoom().is_zoomed() {
             if !self.visible_tiles_fresh(tiles::TileNamespace::Original)
                 && !self
@@ -955,7 +931,7 @@ impl State {
             return;
         }
         self.schedule_original_fit();
-        if let Some(orig_gen) = self.original_in_flight {
+        if let Some(orig_gen) = self.session.original.in_flight() {
             self.note_render_started(orig_gen);
         }
     }
@@ -968,8 +944,7 @@ impl State {
     }
 
     pub(crate) fn end_original_hold_leaving_tile_work(&mut self) -> bool {
-        let was_armed = std::mem::take(&mut self.hold_armed);
-        let was_holding = std::mem::take(&mut self.holding_original);
+        let crate::session::original::LetGo { was_armed, was_holding } = self.session.original.let_go();
         if !was_armed && !was_holding {
             return false;
         }
@@ -1006,7 +981,6 @@ impl State {
         self.exporting.abandon();
         self.engine_epoch += 1;
         self.engine = None;
-        self.original_fit = None;
         crate::gpu_loss::notice(self, blamed);
         if let Some(gpu) = own_gpu() {
             self.start_engine(gpu);
@@ -1464,7 +1438,7 @@ impl State {
                 jobs.rendered.is_pending() || self.render_in_flight.is_some() || self.preview_asks.settle_is_pending(),
             ),
             (InFlight::ProxyUpgrade, jobs.proxy_upgrade.is_pending() || self.uses_binned_stage),
-            (InFlight::Original, jobs.original_rendered.is_pending() || self.original_in_flight.is_some()),
+            (InFlight::Original, jobs.original_rendered.is_pending() || self.session.original.in_flight().is_some()),
             (InFlight::CurveHistograms, jobs.curve_histograms.in_flight()),
             (InFlight::Export, self.exporting.in_flight()),
             (InFlight::Eyedropper, self.eyedropper.in_flight()),
@@ -1598,8 +1572,8 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     let aspect = s.preview_aspect();
                     s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
                     if p.quality != Quality::Quick
-                        && !s.holding_original
-                        && !s.hold_armed
+                        && !s.session.original.holding()
+                        && !s.session.original.armed()
                         && s.geometry_drag.is_none()
                         && (!same_geometry
                             || !s.visible_tiles_fresh(tiles::TileNamespace::Edited))
@@ -1657,7 +1631,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                     }
                     s.last_fit_final_ms = p.stack_ms;
                     s.set_open_stage(OpenStage::Full);
-                    if !s.holding_original
+                    if !s.session.original.holding()
                         && s.hold_without().is_none()
                         && !s.original_fit_fresh()
                     {
@@ -1689,25 +1663,16 @@ fn land_the_original(s: &mut State) -> Needs {
     match r {
         Ok(p) => {
             let current_open = s.session.id();
-            if p.generation == s.original_gen.load(Ordering::SeqCst)
-                && p.session_id == current_open
-                && s.session.doc.rec().is_some()
-                && p.image.size() != (0, 0)
-            {
-                s.original_fit = Some(CachedOriginalFit {
-                    pixels: p.image,
-                    session_id: p.session_id,
-                    raw: s.original_raw.clone(),
-                    without: s.original_without,
-                });
+            if p.session_id == current_open && s.session.doc.rec().is_some() && p.image.size() != (0, 0) {
+                s.session.original.land(p.generation, p.session_id, p.image);
             }
             if !s.session.jobs.original_rendered.is_pending() {
-                s.clear_original_busy();
+                s.session.original.rendering_stopped();
             }
         }
         Err(e) => {
             if !s.session.jobs.original_rendered.is_pending() {
-                s.clear_original_busy();
+                s.session.original.rendering_stopped();
             }
             if s.gpu_lost() {
                 s.engine_lost();
@@ -1737,8 +1702,8 @@ fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
     }
     let aspect = s.preview_aspect();
     s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
-    let stale = !s.holding_original
-        && !s.hold_armed
+    let stale = !s.session.original.holding()
+        && !s.session.original.armed()
         && s.geometry_drag.is_none()
         && !s.session.jobs.rendered.is_pending()
         && !s.tile_worker.is_busy()
@@ -1817,8 +1782,8 @@ fn land_tiles(s: &mut State) -> Needs {
                     continue;
                 }
                 if batch.grid.namespace == tiles::TileNamespace::Original
-                    && !s.holding_original
-                    && !s.hold_armed
+                    && !s.session.original.holding()
+                    && !s.session.original.armed()
                 {
                     continue;
                 }
@@ -1912,7 +1877,7 @@ fn land_tiles(s: &mut State) -> Needs {
     if need_bg_fit_refresh
         && s.geometry_drag.is_none()
         && s.zoom().is_zoomed()
-        && !s.holding_original
+        && !s.session.original.holding()
         && !s.session.jobs.rendered.is_pending()
     {
         s.refresh_fit_in_background();
@@ -1921,7 +1886,7 @@ fn land_tiles(s: &mut State) -> Needs {
         && s.zoom().is_zoomed()
         && !s.tile_worker.is_busy()
         && !s.session.jobs.rendered.is_pending()
-        && !s.holding_original
+        && !s.session.original.holding()
     {
         s.preview_asks.settle_the_current_ask();
     }
@@ -2003,7 +1968,7 @@ pub(crate) fn heal_fit_base(s: &mut State) -> bool {
         || s.session.doc.rec().is_none()
         || s.engine.is_none()
         || s.session.jobs.rendered.is_pending()
-        || s.holding_original
+        || s.session.original.holding()
         || s.fit_heal_rev == Some((s.session.doc.drawn_version(), crop_view(s)))
         || crop_view(s) != s.shown_crop_view
         || s.base_crop_view == crop_view(s)
