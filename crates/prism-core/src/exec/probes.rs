@@ -61,7 +61,7 @@ impl<'a> Exec<'a> {
         for site in self.res.probe_sites(&src, &layout, pass.stop)? {
             let id = site.inst.id();
             let inst = site.inst;
-            let outcome = match self.eng.caches.probe_outcome(&site.site_key, &inst.params, &self.ctx.hold) {
+            let outcome = match self.eng.caches.probe_outcome(&site.site_key, inst.params(), &self.ctx.hold) {
                 Some(outcome) => outcome,
                 None => self.compute_probe(site)?,
             };
@@ -89,7 +89,7 @@ impl<'a> Exec<'a> {
             }
         };
         let computed = site.probe.compute(
-            &site.inst.params,
+            site.inst.params(),
             &ProbeCtx {
                 input,
                 working: self.rec().working(),
@@ -114,7 +114,7 @@ impl<'a> Exec<'a> {
             ProbeOutcome::Failed(failure) => failure.explained_by_its_inputs(),
         };
         if explained {
-            self.eng.caches.remember_probe(site.site_key, &site.inst.params, outcome, &self.ctx.hold);
+            self.eng.caches.remember_probe(site.site_key, site.inst.params(), outcome, &self.ctx.hold);
         }
         Ok(result)
     }
@@ -132,7 +132,7 @@ impl<'a> Exec<'a> {
         let mut h = 0;
         walk_entries(std::slice::from_ref(e), |n, _| {
             if let Node::Instance(i, Role::Tool) = n
-                && let Some(p) = self.pass.plan.probes.get(&i.id)
+                && let Some(p) = self.pass.plan.probes.get(&i.id())
             {
                 h = mix(h, p.hash);
             }

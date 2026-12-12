@@ -89,7 +89,7 @@ fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
         return None;
     };
     let inst = s.find_instance(id)?;
-    let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+    let def = s.engine.as_ref()?.registry().tool(inst.tool())?;
     let specs = visible_specs(s, id, def);
     let drawing_guide = guides_tab_open(s, id, def)
         && s.guided_open == Some(id)

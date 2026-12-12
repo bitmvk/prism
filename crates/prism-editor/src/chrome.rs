@@ -207,7 +207,7 @@ pub(crate) fn option_icon_id(tool: &str, file: &str) -> String {
 }
 
 pub(crate) fn instance_icon_id(def: &ToolDef, inst: &Instance) -> String {
-    match def.icon_file(&inst.params) {
+    match def.icon_file(inst.params()) {
         Some(file) => option_icon_id(&def.id.0, file),
         None => def.id.0.clone(),
     }
@@ -688,7 +688,7 @@ pub(crate) fn content_height(s: &State, view: PanelView) -> f32 {
         && let Some(def) = s
             .engine
             .as_ref()
-            .and_then(|e| e.registry().tool(&inst.tool))
+            .and_then(|e| e.registry().tool(inst.tool()))
     {
         let kinds = shown_kinds(def);
         if wheel_group(&kinds) {
@@ -769,8 +769,8 @@ pub(crate) fn can_toggle_chrome(s: &State) -> bool {
     }
     if let PanelView::Tool(id) = panel_view(s)
         && let (Some(eng), Some(inst)) = (s.engine.as_ref(), s.find_instance(id))
-        && let Some(def) = eng.registry().tool(&inst.tool)
-        && inst.enabled
+        && let Some(def) = eng.registry().tool(inst.tool())
+        && inst.enabled()
         && (has_canvas_targets(visible_specs(s, id, def)) || s.guided_open == Some(id))
     {
         return false;

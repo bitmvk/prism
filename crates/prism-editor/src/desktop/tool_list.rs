@@ -9,7 +9,7 @@ const ACTION_ICON: f32 = 14.0;
 
 fn open_tool(s: &State) -> Option<ToolId> {
     match panel_view(s) {
-        PanelView::Tool(id) => s.find_instance(id).map(|i| i.tool.clone()),
+        PanelView::Tool(id) => s.find_instance(id).map(|i| i.tool().clone()),
         _ => None,
     }
 }
@@ -158,12 +158,12 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     let (Some(eng), Some(rec), Some(inst)) = (&s.engine, s.session.doc.rec(), s.find_instance(id)) else {
         return Vec::new();
     };
-    let Some(def) = eng.registry().tool(&inst.tool) else {
+    let Some(def) = eng.registry().tool(inst.tool()) else {
         return Vec::new();
     };
     let pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     let committed = siblings(rec, place(s), inst).len();
-    let tool_id = inst.tool.clone();
+    let tool_id = inst.tool().clone();
     let action = |key: String, icon_id: &str, help: String| {
         el().key(key)
             .size(ACTION, ACTION)
@@ -187,7 +187,7 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     if committed > 1 {
         out.push(
             action(
-                format!("instance-dropdown-{}", inst.tool.0),
+                format!("instance-dropdown-{}", inst.tool().0),
                 "ui:chevron",
                 format!("Switch between {committed} {}", def.name),
             )
@@ -213,8 +213,8 @@ fn actions(s: &State, id: InstanceId) -> Vec<El> {
     out.push(live(
         action(
             format!("toggle-tool-{}", id.number()),
-            if inst.enabled { "ui:on" } else { "ui:off" },
-            if inst.enabled {
+            if inst.enabled() { "ui:on" } else { "ui:off" },
+            if inst.enabled() {
                 "Hide this tool"
             } else {
                 "Show this tool"

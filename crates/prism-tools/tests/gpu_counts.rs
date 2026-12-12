@@ -95,7 +95,7 @@ fn what_a_slider_step_beside_a_curve_a_lut_and_a_stroke_creates_and_uploads() {
     let (mut rec, slider) = studio_record(&eng, "counts-slider");
     preview(&eng, &rec);
     let before = counts(&eng);
-    rec.edit(eng.registry(), |rec| set_field(&mut rec.find_mut(slider).unwrap().params, "tone", "exposure", 0.2f32));
+    rec.edit(eng.registry(), |rec| set_field(&mut rec.find_mut(slider).unwrap().params_checked_on_drop(eng.registry()), "tone", "exposure", 0.2f32));
     preview(&eng, &rec);
     let want = GpuCounts {
         textures_created: 12,

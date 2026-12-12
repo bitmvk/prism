@@ -77,7 +77,7 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
         Rename {
             id,
             is_mask: false,
-            custom_at_open: own_name(inst.name.as_deref()),
+            custom_at_open: own_name(inst.name().as_deref()),
             default_placeholder: default_instance_name(eng, rec, inst),
             opened_at_clock: now,
             inline: None,
@@ -173,7 +173,7 @@ pub(crate) fn apply(s: &mut State) {
                 m.name = name;
             }
         } else if let Some(inst) = rec.find_mut(id) {
-            inst.name = name;
+            inst.set_name(name);
         }
     });
 }

@@ -236,7 +236,7 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
 
     let mut rec = mosaiced(&eng, "pick", Cfa::bayer("RGGB"));
     assert_eq!(
-        rec.raw().unwrap().demosaic.tool.0,
+        rec.raw().unwrap().demosaic.tool().0,
         "builtin.demosaic.mhc"
     );
     let mhc = render(&eng, &rec);
@@ -257,7 +257,7 @@ fn demosaic_is_selectable_and_matches_the_pattern() {
 
     let mut x = mosaiced(&eng, "xtrans", xtrans);
     assert_eq!(
-        x.raw().unwrap().demosaic.tool.0,
+        x.raw().unwrap().demosaic.tool().0,
         "builtin.demosaic.bilinear"
     );
     assert!(

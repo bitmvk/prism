@@ -117,16 +117,17 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
 }
 
 fn set_amount(rt: &mut Rt, id: InstanceId, a: f32, progress: Progress) {
-    rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params.set("amount", a));
+    let eng = rt.state.engine.clone().unwrap();
+    rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("amount", a));
 }
 
 fn amount(rt: &Rt, id: InstanceId) -> f32 {
-    rt.state.find_instance(id).unwrap().params.at_as::<f32>(param_path!("amount")).unwrap()
+    rt.state.find_instance(id).unwrap().params().at_as::<f32>(param_path!("amount")).unwrap()
 }
 
 pub(crate) fn blob(rt: &Rt, id: InstanceId, key: &str) -> Option<Blob> {
     let rec = rt.state.session.doc.rec()?;
-    match rec.find(id)?.params.at(&prism_core::ParamPath::key(key))? {
+    match rec.find(id)?.params().at(&prism_core::ParamPath::key(key))? {
         ParamValue::Blob(Some(r)) => rec.blobs().get(r).cloned(),
         _ => None,
     }
@@ -349,7 +350,8 @@ fn a_manual_tool_bakes_on_its_button() {
 #[test]
 fn only_params_the_bake_read_make_it_stale() {
     let set = |rt: &mut Rt, id: InstanceId, key: &str, v: f32| {
-        rt.state.apply(Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params.set(key, v));
+        let eng = rt.state.engine.clone().unwrap();
+        rt.state.apply(Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set(key, v));
     };
     let (auto, fx) = rust_tool(AUTO, None);
     let (manual, _) = rust_tool(MANUAL, Some(BakeMode::Manual));
@@ -574,7 +576,8 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
 
 
 fn set_gain(rt: &mut Rt, id: InstanceId, g: f32, progress: Progress) {
-    rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params.set("gain", g));
+    let eng = rt.state.engine.clone().unwrap();
+    rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("gain", g));
 }
 
 #[test]
@@ -599,7 +602,7 @@ fn a_bake_landing_mid_drag_survives_undoing_the_drag() {
     set_gain(&mut rt, dragged, 0.3, Progress::Completed);
 
     undo(&mut rt);
-    let gain = rt.state.find_instance(dragged).unwrap().params.at_as::<f32>(param_path!("gain"));
+    let gain = rt.state.find_instance(dragged).unwrap().params().at_as::<f32>(param_path!("gain"));
     assert_eq!(gain, Some(0.0), "undo takes back the drag");
     assert_eq!(baked(&rt, baking), Some(0.5), "the bake still holds for the restored amount");
     rt.frame(1.0 / 60.0);

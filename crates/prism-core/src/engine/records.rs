@@ -3,7 +3,7 @@ use crate::render::IdentityTools;
 
 fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) -> Vec<Issue> {
     let err = |problem| Issue::Error {
-        at: Some(inst.id),
+        at: Some(inst.id()),
         problem,
     };
     let mut issues = Vec::new();
@@ -25,7 +25,7 @@ fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) 
     let position_of = |tool: &ToolId| {
         slot.entries()
             .iter()
-            .position(|e| matches!(e, StackEntry::Tool(i) if res.runs(i) && &i.tool == tool))
+            .position(|e| matches!(e, StackEntry::Tool(i) if res.runs(i) && i.tool() == tool))
     };
     for a in &d.advisories {
         let (tool, other) = (d.id.clone(), a.other().clone());
@@ -34,7 +34,7 @@ fn stack_tool_issues(res: &Resolved, inst: &Instance, d: &ToolDef, slot: &Slot) 
             (Advisory::After(_), Some(p)) if p > slot.index() => Advice::UsuallyAfter { tool, other },
             _ => continue,
         };
-        issues.push(Issue::Advisory { at: inst.id, advice });
+        issues.push(Issue::Advisory { at: inst.id(), advice });
     }
     issues
 }
@@ -104,7 +104,7 @@ impl Engine {
             return rec.stack().len();
         };
         let rank = |e: &StackEntry| match e {
-            StackEntry::Tool(i) => self.registry.tool(&i.tool).map(|d| d.placement),
+            StackEntry::Tool(i) => self.registry.tool(i.tool()).map(|d| d.placement),
             StackEntry::Masked(_) => Some(crate::tool::Placement::Middle),
         };
         let idx = rec
@@ -120,15 +120,15 @@ impl Engine {
             };
             let must_before = def
                 .advisories
-                .contains(&Advisory::Before(inst.tool.clone()))
+                .contains(&Advisory::Before(inst.tool().clone()))
                 || self
                     .registry
-                    .tool(&inst.tool)
+                    .tool(inst.tool())
                     .is_some_and(|d| d.advisories.contains(&Advisory::After(def.id.clone())));
-            let must_after = def.advisories.contains(&Advisory::After(inst.tool.clone()))
+            let must_after = def.advisories.contains(&Advisory::After(inst.tool().clone()))
                 || self
                     .registry
-                    .tool(&inst.tool)
+                    .tool(inst.tool())
                     .is_some_and(|d| d.advisories.contains(&Advisory::Before(def.id.clone())));
             if must_before {
                 hi = hi.min(i);
@@ -166,7 +166,7 @@ impl Engine {
             if role == Role::Demosaic
                 && let Some(why) = res.cannot_run(inst)
             {
-                let tool = inst.tool.clone();
+                let tool = inst.tool().clone();
                 let problem = match why {
                     Skip::Missing => Problem::UnknownTool(tool),
                     Skip::Newer { saved, .. } => Problem::SavedByNewerTool { tool, saved },
@@ -179,11 +179,11 @@ impl Engine {
                 return ControlFlow::Continue(());
             }
             let d = res.def(inst).expect("an instance that can run has a definition");
-            for (k, v) in inst.params.iter() {
+            for (k, v) in inst.params().iter() {
                 match d.params.iter().find(|p| p.key == k) {
-                    None => issues.push(err(Some(inst.id), Problem::UnknownParam(k.to_string()))),
+                    None => issues.push(err(Some(inst.id()), Problem::UnknownParam(k.to_string()))),
                     Some(p) if !p.kind.accepts(v) => {
-                        issues.push(err(Some(inst.id), Problem::WrongParamType(k.to_string())))
+                        issues.push(err(Some(inst.id()), Problem::WrongParamType(k.to_string())))
                     }
                     _ => {}
                 }
@@ -193,22 +193,22 @@ impl Engine {
                 Role::Demosaic => match (&d.kind, &cfa) {
                     (ToolKind::Demosaic(dm), Some(cfa)) if !dm.supports(cfa) => {
                         let cfa = CfaSize::of(cfa);
-                        issues.push(err(Some(inst.id), Problem::CfaUnsupported { tool: tool(), cfa }))
+                        issues.push(err(Some(inst.id()), Problem::CfaUnsupported { tool: tool(), cfa }))
                     }
                     (ToolKind::Demosaic(_), _) => {}
-                    _ => issues.push(err(Some(inst.id), Problem::NotDemosaic(tool()))),
+                    _ => issues.push(err(Some(inst.id()), Problem::NotDemosaic(tool()))),
                 },
                 Role::RawTool
                     if d.input != InputKind::Mosaic || matches!(d.kind, ToolKind::Demosaic(_)) =>
                 {
-                    issues.push(err(Some(inst.id), Problem::NotRawTool(tool())))
+                    issues.push(err(Some(inst.id()), Problem::NotRawTool(tool())))
                 }
                 Role::RawTool => {}
                 Role::MaskSource if d.output != ToolOutput::Mask || d.input == InputKind::Mask => {
-                    issues.push(err(Some(inst.id), Problem::NotMaskSource(tool())));
+                    issues.push(err(Some(inst.id()), Problem::NotMaskSource(tool())));
                 }
                 Role::MaskModifier if d.input != InputKind::Mask => {
-                    issues.push(err(Some(inst.id), Problem::NotMaskModifier(tool())));
+                    issues.push(err(Some(inst.id()), Problem::NotMaskModifier(tool())));
                 }
                 Role::MaskSource | Role::MaskModifier => {}
                 Role::Tool => {

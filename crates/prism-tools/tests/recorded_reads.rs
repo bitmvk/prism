@@ -87,7 +87,7 @@ fn a_probe_reruns_for_exactly_the_params_it_read_last_time() {
         rec.edit(eng.registry(), |rec| {
             let i = rec.find_mut(last).unwrap();
             for (key, value) in set {
-                i.params.set(key, value.clone());
+                i.params_checked_on_drop(eng.registry()).set(key, value.clone());
             }
         });
         render(&eng, &rec);

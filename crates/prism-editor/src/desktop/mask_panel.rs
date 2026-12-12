@@ -378,8 +378,8 @@ fn part(
     };
     let icon_id = AI_LAYER_TYPES
         .iter()
-        .find(|ty| l.source.name.as_deref() == Some(ty.name))
-        .map_or(l.source.tool.0.clone(), |ty| ty.icon.to_string());
+        .find(|ty| l.source.name().as_deref() == Some(ty.name))
+        .map_or(l.source.tool().0.clone(), |ty| ty.icon.to_string());
     let (glyph, how) = match l.combine {
         Combine::Add => ("+", "Adds"),
         Combine::Subtract => ("−", "Subtracts"),
@@ -410,7 +410,7 @@ fn part(
         .child(
             text(name)
                 .font(ROW_FONT)
-                .color(if l.source.enabled {
+                .color(if l.source.enabled() {
                     t.text
                 } else {
                     t.text_secondary

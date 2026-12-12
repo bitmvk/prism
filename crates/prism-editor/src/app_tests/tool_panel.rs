@@ -229,7 +229,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         let params = points
             .iter()
             .fold(Params::default(), |p, (k, at)| p.with(k, *at));
-        stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)).with_params(params)));
+        stack.push(StackEntry::Tool(Instance::for_test(id, ToolId::new(tool)).with_saved_params(|saved| *saved = params)));
     };
     put(
         a,
@@ -285,7 +285,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         .unwrap()
         .find(b)
         .unwrap()
-        .params
+        .params()
         .at_as::<Pt>(param_path!("p1"));
     assert_eq!(
         b_point,
@@ -304,7 +304,9 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let mut rec = record_with(id, "test.every_kind");
     let point = Pt::new(25.0, 75.0);
     let rect = Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0));
-    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = Params::default()
+    edit_behind_the_apps_back(&mut rec, |rec| {
+        let i = rec.find_mut(id).unwrap();
+        *i = i.with_saved_params(|p| *p = Params::default()
         .with("temperature", V::Float(4000.0))
         .with("float", V::Float(-4.0))
         .with("int", V::Int(8))
@@ -320,6 +322,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
         .with("color", V::Color([0.9, 0.1, 0.1]))
         .with("point", V::Point(point))
         .with("rect", V::Rect(rect)));
+    });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -653,7 +656,7 @@ fn wheel_hue_ramp_is_the_applied_tint() {
             sat: 1.0,
             lum: 0.0,
         };
-        inst.params.set("midtones", wheel);
+        inst.params_checked_on_drop(eng.registry()).set("midtones", wheel);
         rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Tool(inst)]));
         let [_, a, b] = rendered(&rec);
         let applied = (b - base_b).atan2(a - base_a).to_degrees();
@@ -1195,7 +1198,9 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     let id = InstanceId::for_test(1);
     let path = param_path!("range").clone();
     let mut rec = record_with(id, "test.every_kind");
-    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
+    edit_behind_the_apps_back(&mut rec, |rec| {
+        let i = rec.find_mut(id).unwrap();
+        *i = i.with_saved_params(|p| *p = every_kind_tool().default_params().with(
         "range",
         ParamValue::Range(RangeVal {
             lo: 0.2,
@@ -1203,6 +1208,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
             feather: 0.1,
         }),
     ));
+    });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -1244,7 +1250,9 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let id = InstanceId::for_test(1);
     let path = param_path!("range").clone();
     let mut rec = record_with(id, "test.every_kind");
-    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = every_kind_tool().default_params().with(
+    edit_behind_the_apps_back(&mut rec, |rec| {
+        let i = rec.find_mut(id).unwrap();
+        *i = i.with_saved_params(|p| *p = every_kind_tool().default_params().with(
         "range",
         ParamValue::Range(RangeVal {
             lo: 0.2,
@@ -1252,6 +1260,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
             feather: 0.1,
         }),
     ));
+    });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -1382,7 +1391,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             .unwrap()
             .find(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("tone.exposure")),
         Some(0.0)
     );
@@ -1421,7 +1430,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
             ("builtin.presence".to_string(), true)
         ]
     );
-    let params = &rt.state.session.doc.rec().unwrap().find(pid).unwrap().params;
+    let params = rt.state.session.doc.rec().unwrap().find(pid).unwrap().params();
     assert_eq!(params.at_as::<f32>(param_path!("presence.texture")), Some(35.0));
     assert_eq!(params.at_as::<f32>(param_path!("presence.clarity")), Some(20.0));
     assert_eq!(params.at_as::<f32>(param_path!("presence.dehaze")), Some(40.0));
@@ -1432,13 +1441,16 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let id = InstanceId::for_test(1);
     let fp = param_path!("float").clone();
     let mut rec = record_with(id, "test.every_kind");
-    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = Params::default()
+    edit_behind_the_apps_back(&mut rec, |rec| {
+        let i = rec.find_mut(id).unwrap();
+        *i = i.with_saved_params(|p| *p = Params::default()
         .with("float", ParamValue::Float(4.0))
         .with("point", ParamValue::Point(Pt::new(50.0, 50.0)))
         .with(
             "rect",
             ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
         ));
+    });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -1449,7 +1461,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine = Some(eng.clone());
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
@@ -1464,7 +1476,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let thumb_x = fr[0] + 0.7 * (fr[2] - widgets::SLIDER_KNOB_D) + widgets::SLIDER_KNOB_D * 0.5;
     let reset_to_4 = |rt: &mut Runtime<State>| {
         rt.update(|s, _| {
-            edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
+            edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("float", 4.0f32))
         });
         rt.frame(1.0);
     };
@@ -1554,7 +1566,9 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     let wheel = |hue, sat, lum| V::Wheel(WheelVal { hue, sat, lum });
 
     let mut rec = record_with(id, "test.every_kind");
-    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(id).unwrap().params = Params::default()
+    edit_behind_the_apps_back(&mut rec, |rec| {
+        let i = rec.find_mut(id).unwrap();
+        *i = i.with_saved_params(|p| *p = Params::default()
         .with("float", V::Float(4.0))
         .with("range", range(0.35, 0.65, 0.1))
         .with("wheel", wheel(45.0, 0.75, 0.0))
@@ -1563,6 +1577,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
             "rect",
             V::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(40.0, 40.0))),
         ));
+    });
     let spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: every_kind_view,
@@ -1573,7 +1588,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine = Some(eng.clone());
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
@@ -1605,7 +1620,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         "a near-thumb double-tap stepped once and must not reset after the thumb moves: {after_near}"
     );
     rt.update(|s, _| {
-        edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params.set("float", 4.0f32))
+        edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("float", 4.0f32))
     });
     rt.frame(0.0);
     let off_x = fr[0] + fr[2] * 0.15;
@@ -2222,7 +2237,9 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
     let eng = engine_with(vec![custom]);
     let cid = InstanceId::for_test(9);
     let mut rec = record_with(cid, "test.wide_curve_tabs");
-    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(cid).unwrap().params = Params::default()
+    edit_behind_the_apps_back(&mut rec, |rec| {
+        let i = rec.find_mut(cid).unwrap();
+        *i = i.with_saved_params(|p| *p = Params::default()
         .with(
             "long",
             ParamValue::Curve(Curve {
@@ -2230,6 +2247,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
             }),
         )
         .with("short", ParamValue::Curve(Curve::identity())));
+    });
     let app_spec = AppSpec {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
@@ -2312,10 +2330,13 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
             ("enabled".to_string(), ParamValue::Bool(enabled)),
         ]))
     };
-    edit_behind_the_apps_back(&mut rec, |rec| rec.find_mut(cid).unwrap().params = Params::default().with(
+    edit_behind_the_apps_back(&mut rec, |rec| {
+        let i = rec.find_mut(cid).unwrap();
+        *i = i.with_saved_params(|p| *p = Params::default().with(
         "items",
         ParamValue::List(vec![item(0.1, true), item(0.2, false)]),
     ));
+    });
 
     let app_spec = AppSpec {
         init: State::new::<PhoneTest>,
@@ -2798,7 +2819,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<prism_core::params::OptionKey>(param_path!("crop.aspect")),
         Some("4_5".into())
     );
@@ -2811,7 +2832,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<prism_core::params::OptionKey>(param_path!("crop.orientation")),
         Some("portrait".into())
     );
@@ -2820,7 +2841,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
 
     let four_by_five = |orientation: &str| {
         let def = rt.state.cropping_tool(id).unwrap();
-        let mut p = rt.state.find_instance(id).unwrap().params.clone();
+        let mut p = rt.state.find_instance(id).unwrap().params().clone();
         let orientation = prism_core::params::OptionKey::from(orientation);
         def.params.write_computed_value(&mut p, param_path!("crop.orientation"), ParamValue::Enum(orientation)).unwrap();
         let ctx = Ctx::new(1.0, prism_core::Size::new(1, 1), prism_core::Rect::from_size(1.0, 0.625));
@@ -2928,7 +2949,7 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("geometry.scale"))
             .unwrap()
     };
@@ -2946,7 +2967,7 @@ fn constrain_switches_off_before_any_geometry_edit_and_stays_off() {
     rt.pointer_up(cx - 20.0, cy);
     settle(&mut rt, "vertical", idle);
     rt.frame(0.0);
-    let p = &rt.state.find_instance(id).unwrap().params;
+    let p = rt.state.find_instance(id).unwrap().params();
     assert_ne!(p.at_as::<f32>(param_path!("geometry.vertical")), Some(0.0), "Vertical moved");
     assert_eq!(p.at_as::<bool>(param_path!("geometry.constrain")), Some(false));
     assert_eq!(scale(&rt), 100.0);
@@ -3036,7 +3057,7 @@ fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
         .as_ref()
         .unwrap()
         .registry()
-        .tool(&inst.tool)
+        .tool(inst.tool())
         .unwrap();
     let mut out = Vec::new();
     walk(id, &def.params, None, &mut out);
@@ -3154,7 +3175,7 @@ fn a_newer_built_in_geometry_with_an_aspect_its_script_does_not_frame_still_show
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
     reopen_with_aspect(&mut rt, "16_9");
-    assert_eq!(rt.state.find_instance(id).unwrap().params.at(param_path!("crop.aspect")), Some(&ParamValue::Enum("16_9".into())));
+    assert_eq!(rt.state.find_instance(id).unwrap().params().at(param_path!("crop.aspect")), Some(&ParamValue::Enum("16_9".into())));
     assert!(aspect_grid_shown(&rt, id), "the picker draws every option the manifest lists");
     let sixteen_by_nine = format!("{}-8", param_key(id, param_path!("crop.aspect")));
     assert!(rt.find(&sixteen_by_nine).is_some(), "the unframed 16:9 has its cell");
@@ -3214,7 +3235,7 @@ fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_ope
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
     reopen_with_aspect(&mut rt, "21_9");
-    assert_eq!(rt.state.find_instance(id).unwrap().params.at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
+    assert_eq!(rt.state.find_instance(id).unwrap().params().at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
     let (eng, rec) = (rt.state.engine.as_ref().unwrap(), rt.state.session.doc.rec().unwrap());
     assert!(
         eng.validate(rec).iter().any(|issue| matches!(issue, prism_core::Issue::Error { at: Some(at), .. } if *at == id)),

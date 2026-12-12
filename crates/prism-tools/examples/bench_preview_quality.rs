@@ -96,7 +96,7 @@ fn main() {
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
         rec.edit(eng.registry(), |rec| {
             if let Some(prism_core::ParamValue::Struct(crop)) =
-                rec.find_mut(geom).unwrap().params.value_mut("crop")
+                rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()).value_mut("crop")
             {
                 crop.insert(
                     "rect".into(),
@@ -129,7 +129,7 @@ fn main() {
         .stack()
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool == prism_core::ToolId::new("builtin.tone") => Some(i.id()),
+            StackEntry::Tool(i) if *i.tool() == prism_core::ToolId::new("builtin.tone") => Some(i.id()),
             _ => None,
         })
         .expect("tone in the stack");
@@ -138,7 +138,7 @@ fn main() {
     for i in 0..n {
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
         rec.edit(eng.registry(), |rec| {
-            if let Some(prism_core::ParamValue::Struct(tone)) = rec.find_mut(exposure).unwrap().params.value_mut("tone") {
+            if let Some(prism_core::ParamValue::Struct(tone)) = rec.find_mut(exposure).unwrap().params_checked_on_drop(eng.registry()).value_mut("tone") {
                 tone.insert("exposure".into(), prism_core::ParamValue::Float(v));
             }
         });

@@ -177,19 +177,20 @@ fn v1_edits_keep_their_tint_direction() {
         assert_eq!(grey.rec.stack()[0].id(), id, "the graded instance");
         grey.rec.edit_as_an_older_app_saved_it(|rec| {
             let inst = rec.find_mut(id).unwrap();
-            inst.tool_version = 1;
-            inst.params.remove(&prism_core::ParamPath::key("global"));
+            *inst = inst.as_saved_at_version(1, |params| {
+                params.remove(&prism_core::ParamPath::key("global"));
+            });
         });
         grey.rec.rec = reopen(&grey.eng, &grey.rec);
         let StackEntry::Tool(inst) = &grey.rec.stack()[0] else {
             panic!("the graded instance");
         };
-        assert_eq!(inst.tool_version, 3);
+        assert_eq!(inst.tool_version(), 3);
         assert_eq!(
-            inst.params.at_as::<WheelVal>(param_path!("global")),
+            inst.params().at_as::<WheelVal>(param_path!("global")),
             Some(WheelVal::default())
         );
-        let new: WheelVal = inst.params.at_as(&prism_core::ParamPath::key(wheel)).unwrap();
+        let new: WheelVal = inst.params().at_as(&prism_core::ParamPath::key(wheel)).unwrap();
         assert!(
             (0.0..360.0).contains(&new.hue),
             "{old}° became {}°",
@@ -224,35 +225,37 @@ fn v2_edits_upgrade_to_v3_with_default_global() {
     let graded = grey.rec.stack()[0].id();
     grey.rec.edit_as_an_older_app_saved_it(|rec| {
         let inst = rec.find_mut(graded).expect("the graded instance");
-        inst.params.set("midtones", v2_wheel);
-        inst.params.remove(&prism_core::ParamPath::key("global"));
-        inst.tool_version = 2;
+        *inst = inst.as_saved_at_version(2, |params| {
+            params.set("midtones", v2_wheel);
+            params.remove(&prism_core::ParamPath::key("global"));
+        });
     });
     grey.rec.rec = reopen(&grey.eng, &grey.rec);
     let StackEntry::Tool(inst) = &grey.rec.stack()[0] else {
         panic!("the graded instance");
     };
-    assert_eq!(inst.tool_version, 3);
+    assert_eq!(inst.tool_version(), 3);
     assert_eq!(
-        inst.params.at_as::<WheelVal>(param_path!("midtones")),
+        inst.params().at_as::<WheelVal>(param_path!("midtones")),
         Some(v2_wheel),
         "v2 HSV hue must not be re-migrated"
     );
     assert_eq!(
-        inst.params.at_as::<WheelVal>(param_path!("global")),
+        inst.params().at_as::<WheelVal>(param_path!("global")),
         Some(WheelVal::default())
     );
     assert!(grey.eng.validate(&grey.rec).is_empty());
 
     let mut untouched = grey.rec.instance(&def);
-    untouched.tool_version = 2;
-    untouched.params.remove(&prism_core::ParamPath::key("global"));
+    untouched = untouched.as_saved_at_version(2, |params| {
+        params.remove(&prism_core::ParamPath::key("global"));
+    });
     grey.rec.edit_as_an_older_app_saved_it(|rec| rec.set_stack(vec![StackEntry::Tool(untouched)]));
     grey.rec.rec = reopen(&grey.eng, &grey.rec);
     let StackEntry::Tool(inst) = &grey.rec.stack()[0] else {
         panic!("the graded instance");
     };
-    assert_eq!(inst.tool_version, 3);
+    assert_eq!(inst.tool_version(), 3);
     assert!(inst.is_identity(&def).unwrap());
 }
 
@@ -262,39 +265,41 @@ fn upgrading_leaves_wheels_without_a_tint_alone() {
     let mut rec = flat_record(&eng, "grading-untouched", 0.2);
     let def = eng.registry().tool(&ToolId::new(TOOL)).unwrap().clone();
     let mut inst = rec.instance(&def);
-    inst.tool_version = 1;
-    inst.params.remove(&prism_core::ParamPath::key("global"));
+    inst = inst.as_saved_at_version(1, |params| {
+        params.remove(&prism_core::ParamPath::key("global"));
+    });
     let luminance_only = WheelVal {
         hue: 0.0,
         sat: 0.0,
         lum: 0.3,
     };
-    inst.params.set("midtones", luminance_only);
+    inst.params_checked_on_drop(eng.registry()).set("midtones", luminance_only);
     rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     rec.rec = reopen(&eng, &rec);
     let StackEntry::Tool(inst) = &rec.stack()[0] else {
         panic!("the graded instance");
     };
-    assert_eq!(inst.tool_version, 3);
+    assert_eq!(inst.tool_version(), 3);
     assert_eq!(
-        inst.params.at_as::<WheelVal>(param_path!("midtones")),
+        inst.params().at_as::<WheelVal>(param_path!("midtones")),
         Some(luminance_only)
     );
     assert_eq!(
-        inst.params.at_as::<WheelVal>(param_path!("shadows")),
+        inst.params().at_as::<WheelVal>(param_path!("shadows")),
         Some(WheelVal::default())
     );
     assert_eq!(
-        inst.params.at_as::<WheelVal>(param_path!("global")),
+        inst.params().at_as::<WheelVal>(param_path!("global")),
         Some(WheelVal::default())
     );
 
     let graded = inst.id();
     rec.edit_as_an_older_app_saved_it(|rec| {
         let inst = rec.find_mut(graded).unwrap();
-        inst.tool_version = 1;
-        inst.params = def.default_params();
-        inst.params.remove(&prism_core::ParamPath::key("global"));
+        *inst = inst.as_saved_at_version(1, |params| {
+            *params = def.default_params();
+            params.remove(&prism_core::ParamPath::key("global"));
+        });
     });
     rec.rec = reopen(&eng, &rec);
     let StackEntry::Tool(inst) = &rec.stack()[0] else {

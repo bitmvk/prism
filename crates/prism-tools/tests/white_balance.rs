@@ -79,7 +79,7 @@ fn as_shot_and_custom_at_the_as_shot_values_render_the_photo_unchanged() {
         );
 
         set(&eng, &mut rec, id, "mode", mode(CUSTOM));
-        let p = &rec.find(id).unwrap().params;
+        let p = rec.find(id).unwrap().params();
         assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(white.kelvin as f32));
         assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(white.tint as f32));
         assert_eq!(
@@ -116,7 +116,7 @@ fn custom_is_the_same_scene_light_on_every_photo() {
         let id = push(&eng, &mut rec, WB, |_| {});
         set(&eng, &mut rec, id, "temperature", ParamValue::Float(4300.0));
         set(&eng, &mut rec, id, "tint", ParamValue::Float(15.0));
-        rec.find(id).unwrap().params.clone()
+        rec.find(id).unwrap().params().clone()
     };
     assert_eq!(custom.at_as::<prism_core::params::OptionKey>(param_path!("mode")), Some(CUSTOM.into()));
 
@@ -140,7 +140,7 @@ fn custom_is_the_same_scene_light_on_every_photo() {
             spread(before) > 0.05,
             "{name}: the surface starts tinted {before:?}"
         );
-        rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().params = custom.clone());
+        rec.edit(eng.registry(), |rec| *rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()) = custom.clone());
         let out = after(&eng, &rec, id);
         assert!(spread(out) < 2e-3, "{name}: {out:?} is not neutral");
     }
@@ -151,7 +151,7 @@ fn mode_and_values_stay_linked() {
     let eng = engine();
     let mut rec = flat(&eng, "wb-link", [0.3; 3], Some(DAYLIGHT));
     let id = push(&eng, &mut rec, WB, |_| {});
-    let params = |rec: &EditRecord| rec.find(id).unwrap().params.clone();
+    let params = |rec: &EditRecord| rec.find(id).unwrap().params().clone();
 
     set(&eng, &mut rec, id, "temperature", ParamValue::Float(4000.0));
     let p = params(&rec);
@@ -173,13 +173,13 @@ fn mode_and_values_stay_linked() {
     let mut jpeg = flat(&eng, "wb-link-jpeg", [0.3; 3], None);
     let id = push(&eng, &mut jpeg, WB, |_| {});
     set(&eng, &mut jpeg, id, "tint", ParamValue::Float(20.0));
-    let p = jpeg.find(id).unwrap().params.clone();
+    let p = jpeg.find(id).unwrap().params().clone();
     assert_eq!(p.at(param_path!("mode")), Some(&mode(CUSTOM)));
     assert_eq!(p.at_as::<f32>(param_path!("temperature")), Some(6500.0));
     assert_eq!(p.at_as::<f32>(param_path!("tint")), Some(20.0));
     set(&eng, &mut jpeg, id, "mode", mode(AS_SHOT));
     set(&eng, &mut jpeg, id, "mode", mode(CUSTOM));
-    let p = jpeg.find(id).unwrap().params.clone();
+    let p = jpeg.find(id).unwrap().params().clone();
     assert_eq!(
         (p.at_as::<f32>(param_path!("temperature")), p.at_as::<f32>(param_path!("tint"))),
         (Some(6500.0), Some(0.0))
@@ -214,11 +214,9 @@ fn upgraded(
 ) -> (Photo, InstanceId) {
     let def = eng.registry().tool(&ToolId::new(WB)).unwrap().clone();
     let mut rec = flat(eng, name, rgb, as_shot);
-    let mut inst = rec.instance(&def);
-    inst.params = prism_core::Params::default()
-        .with("temperature", v1.0)
-        .with("tint", v1.1);
-    inst.tool_version = 1;
+    let inst = rec.instance(&def).as_saved_at_version(1, |params| {
+        *params = prism_core::Params::default().with("temperature", v1.0).with("tint", v1.1);
+    });
     let id = inst.id();
     rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     rec.rec = reopen(eng, &rec);
@@ -232,7 +230,7 @@ fn v1_records_upgrade_to_custom_with_the_same_render() {
     for (temperature, tint) in [(4600.0f32, 24.0f32), (6500.0, 0.0), (6500.0, -30.0)] {
         let name = format!("wb-v1-{temperature}-{tint}");
         let (rec, id) = upgraded(&eng, &name, rgb, None, (temperature, tint));
-        let p = rec.find(id).unwrap().params.clone();
+        let p = rec.find(id).unwrap().params().clone();
         if (temperature, tint) == (6500.0, 0.0) {
             assert_eq!(p, defaults(&eng));
             continue;
@@ -272,7 +270,7 @@ fn the_as_shot_values_return_to_as_shot_when_the_white_is_not_a_short_decimal() 
     let long_decimal = Cct { kelvin: 5003.46, tint: 3.27 };
     let mut rec = flat(&eng, "wb-long-decimal", [0.3; 3], Some(long_decimal));
     let id = push(&eng, &mut rec, WB, |_| {});
-    let params = |rec: &EditRecord| rec.find(id).unwrap().params.clone();
+    let params = |rec: &EditRecord| rec.find(id).unwrap().params().clone();
     let (as_shot_temperature, as_shot_tint) = (long_decimal.kelvin as f32, long_decimal.tint as f32);
 
     set(&eng, &mut rec, id, "temperature", ParamValue::Float(as_shot_temperature));

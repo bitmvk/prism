@@ -10,9 +10,9 @@ fn nested_bool_params_toggle_on_and_off() {
             .into_iter()
             .collect(),
     );
-    let bands = Instance::for_test(id, ToolId::new("test.bands")).with_params(
-        Params::default().with("bands", ParamValue::List(vec![band])).with("horizontal", ParamValue::Bool(false)),
-    );
+    let bands = Instance::for_test(id, ToolId::new("test.bands")).with_saved_params(|params| {
+        *params = Params::default().with("bands", ParamValue::List(vec![band])).with("horizontal", ParamValue::Bool(false));
+    });
     let rec = EditRecord::assembled_for_test(
         SourceRef {
             id: SourceId("t".into()),
@@ -107,7 +107,7 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     let def = eng.registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();
     let (as_shot_temperature, _) = crate::white_balance::as_shot(def, &ctx);
-    let mode = |rec: &EditRecord| rec.find(id).unwrap().params.at_as::<prism_core::params::OptionKey>(param_path!("mode")).unwrap();
+    let mode = |rec: &EditRecord| rec.find(id).unwrap().params().at_as::<prism_core::params::OptionKey>(param_path!("mode")).unwrap();
     let choose = |rec: &mut EditRecord, path: &ParamPath, v: ParamValue| {
         rec.edit(eng.registry(), |rec| crate::choose_in_record(&eng, rec, id, path, v)).unwrap();
     };

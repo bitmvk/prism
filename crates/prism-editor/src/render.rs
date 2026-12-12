@@ -642,7 +642,7 @@ impl State {
         let above_changes_crop = rec.stack()[at + 1..].iter().any(|e| match e {
             StackEntry::Masked(m) => m.enabled,
             StackEntry::Tool(i) => {
-                i.enabled && eng.registry().output_depends_on_frame(&i.tool).unwrap_or(true)
+                i.enabled() && eng.registry().output_depends_on_frame(i.tool()).unwrap_or(true)
             }
         });
         if above_changes_crop {
@@ -651,7 +651,7 @@ impl State {
         let Some(inst) = rec.find(id) else {
             return false;
         };
-        let Some(def) = eng.registry().tool(&inst.tool) else {
+        let Some(def) = eng.registry().tool(inst.tool()) else {
             return false;
         };
         if def.crop_controls().is_none() {
@@ -665,9 +665,9 @@ impl State {
             return false;
         };
         let (Some(uncropped), Some(crop), Some(shown)) = (
-            def.uncropped(Caller::Gesture, &inst.params).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
-            bounds(&inst.params, &ctx, ctx.frame),
-            def.cropping(Caller::Gesture, &inst.params, &ctx).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
+            def.uncropped(Caller::Gesture, inst.params()).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
+            bounds(inst.params(), &ctx, ctx.frame),
+            def.cropping(Caller::Gesture, inst.params(), &ctx).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
         ) else {
             return false;
         };
@@ -841,9 +841,12 @@ impl State {
             .into_iter()
             .flatten()
             .find_map(|from| only_geometry_differs(eng, from, rec))?;
-        let defaults = eng.registry().tool(&rec.find(id)?.tool)?.default_params();
+        let def = eng.registry().tool(rec.find(id)?.tool())?;
         let mut base = rec.clone();
-        base.edit(eng.registry(), |base| base.find_mut(id).expect("found above").params = defaults);
+        base.edit(eng.registry(), |base| {
+            (base.find_mut(id).expect("found above").set_params(def, def.default_params()))
+                .expect("a tool's defaults pass its own schema check")
+        });
         eng.output_map(Caller::Gesture, &base, rec).ok().flatten()?;
         Some(base)
     }
@@ -1034,10 +1037,10 @@ impl State {
         if let Some(view) = view
             && let Some(eng) = self.engine.as_ref()
             && let Some(inst) = rec.find(view.id())
-            && let Some(def) = eng.registry().tool(&inst.tool)
-            && let Some(p) = self.hook_value(def, view.params(def, &inst.params))
+            && let Some(def) = eng.registry().tool(inst.tool())
+            && let Some(p) = self.hook_value(def, view.params(def, inst.params()))
         {
-            Arc::make_mut(&mut rec).edit(eng.registry(), |rec| rec.find_mut(view.id()).expect("found above").params = p);
+            Arc::make_mut(&mut rec).edit(eng.registry(), |rec| rec.find_mut(view.id()).expect("found above").set_params(def, p)).ok()?;
         }
         Some(rec)
     }
@@ -1395,8 +1398,8 @@ pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) 
 fn disable_all_but_geometry(eng: &Engine, rec: &mut RecordEdit<'_>, entries: &[InstanceId]) {
     for &id in entries {
         if let Some(i) = rec.find_mut(id) {
-            if !eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry()) {
-                i.enabled = false;
+            if !eng.registry().tool(i.tool()).is_some_and(|d| d.is_geometry()) {
+                i.set_enabled(false);
             }
         } else if let Some(m) = rec.find_mask_stack_mut(id) {
             m.enabled = false;
@@ -2073,10 +2076,11 @@ fn only_geometry_differs(eng: &Engine, a: &EditRecord, b: &EditRecord) -> Option
     let (StackEntry::Tool(x), StackEntry::Tool(y)) = diff.next()? else {
         return None;
     };
-    let same_but_params = x.with_params(y.params.clone());
+    let def = eng.registry().tool(y.tool())?;
     (diff.next().is_none()
-        && same_but_params == *y
-        && eng.registry().tool(&y.tool)?.is_geometry())
+        && def.is_geometry()
+        && x.tool() == y.tool()
+        && x.with_params(def, y.params().clone()).is_ok_and(|same_but_params| same_but_params == *y))
     .then_some(y.id())
 }
 

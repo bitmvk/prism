@@ -127,7 +127,7 @@ impl Layout {
                     if !res.noop(inst) {
                         let def = res.def(inst)?;
                         let ctx = self.ctx(def, frame, self.scale);
-                        match def.frame_bounds(caller, &inst.params, &ctx, frame.rect()) {
+                        match def.frame_bounds(caller, inst.params(), &ctx, frame.rect()) {
                             Ok(Some(r)) => frame = FrameExtent::bounded_by(r),
                             Ok(None) => {}
                             Err(failure) => self.failed.push(res.fail_in_plan(inst, failure)),
@@ -174,11 +174,11 @@ impl Layout {
             scales.push((ReachAt::SourceScale, ReadScale::SOURCE));
         }
         for (at, scale) in scales {
-            let reach = def.reach(caller, &inst.params, &self.ctx_of(def, id, scale))?;
+            let reach = def.reach(caller, inst.params(), &self.ctx_of(def, id, scale))?;
             self.planned.reach.insert((id, at), reach);
         }
         if def.is_geometry() {
-            match def.callbacks.inverse_map(caller, &inst.params, &self.ctx_of(def, id, self.scale)) {
+            match def.callbacks.inverse_map(caller, inst.params(), &self.ctx_of(def, id, self.scale)) {
                 HookOutcome::Value(map) => drop(self.planned.inverse.insert(id, map)),
                 HookOutcome::Failed(failure) => return Err(failure),
                 HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
@@ -269,7 +269,7 @@ fn lens_warp_of(caller: Caller, res: &Resolved, src: &SourceImage, raw_tools: us
     };
     for t in raw.tools.iter().take(raw_tools).filter(|t| res.runs(t)) {
         let def = res.def(t)?;
-        match def.callbacks.lens_warp(caller, &t.params) {
+        match def.callbacks.lens_warp(caller, t.params()) {
             HookOutcome::NotDefined => continue,
             HookOutcome::Value(parts) => return Ok(crate::warp::select(w, parts)),
             HookOutcome::Failed(failure) => failed.push(res.fail_in_plan(t, failure)),
@@ -326,9 +326,9 @@ impl Uniforms {
         };
         let bytes = serialize_params(
             &def.params,
-            &inst.params,
-            inst.opacity,
-            inst.blend.code(),
+            inst.params(),
+            inst.opacity(),
+            inst.blend().code(),
             layout.frame_of(inst.id()).pt,
             &mut cx,
         );

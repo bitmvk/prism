@@ -71,7 +71,7 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
     let mut r = row().w_full().gap(4.0).flex_wrap();
     for def in eng.demosaic_tools(&cfa) {
         let id = def.id.clone();
-        let current = raw.demosaic.tool == def.id;
+        let current = raw.demosaic.tool() == &def.id;
         r = r.child(
             pill_button(format!("demosaic-{}", def.id), &def.name, current).on_press(
                 move |s: &mut State| {
@@ -276,8 +276,8 @@ pub(crate) fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
     rec.raw().is_some_and(|r| {
         r.tools
             .iter()
-            .find(|t| t.tool.0 == VIGNETTE_CORRECTION)
-            .is_some_and(|t| t.params.at_as::<bool>(&prism_core::ParamPath::key(key)).unwrap_or(true))
+            .find(|t| t.tool().0 == VIGNETTE_CORRECTION)
+            .is_some_and(|t| t.params().at_as::<bool>(&prism_core::ParamPath::key(key)).unwrap_or(true))
     })
 }
 
@@ -323,12 +323,12 @@ fn switch_lens_correction(
     };
     let on = lens_switch_on(rec, key);
     let Some(raw) = rec.raw() else { return Ok(()) };
-    match raw.tools.iter().find(|t| t.tool == def.id).map(|t| t.id()) {
+    match raw.tools.iter().find(|t| t.tool() == &def.id).map(|t| t.id()) {
         Some(id) => {
             choose_lens_switch(eng, rec, id, key, !on)?;
             let raw = rec.raw_mut().expect("checked above");
             let i = (raw.tools.iter().position(|t| t.id() == id)).expect("set_param keeps the instance");
-            let p = &raw.tools[i].params;
+            let p = raw.tools[i].params();
             if LENS_SWITCHES.iter().enumerate().all(|(i, k)| !shown_on(p, i, k)) {
                 raw.tools.remove(i);
             }
@@ -371,14 +371,14 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
         let raw = rec.raw()?;
         let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
         let a_cropping_tool = eng.registry().tools().find(|t| t.crop_controls().is_some())?;
-        let demosaic_def = eng.registry().tool(&raw.demosaic.tool)?;
+        let demosaic_def = eng.registry().tool(raw.demosaic.tool())?;
         Some([1, 2].map(|on| {
             let mut scratch = EditRecord::new(rec.source().clone());
-            let mut demosaic = scratch.instance(demosaic_def);
-            demosaic.params = raw.demosaic.params.clone();
+            let fresh = scratch.instance(demosaic_def);
+            let demosaic = fresh.with_params(demosaic_def, raw.demosaic.params().clone()).unwrap_or(fresh);
             let mut inst = scratch.instance(def);
             for (i, k) in LENS_SWITCHES.iter().enumerate() {
-                switch(def, &mut inst.params, k, i == on);
+                inst.write_param(def, &ParamPath::key(k), i == on).expect("lens corrections are switched by bool params");
             }
             let id = scratch.edit(eng.registry(), |scratch| {
                 scratch.set_raw(Some(RawBlock { demosaic, tools: vec![inst] }));
@@ -437,7 +437,7 @@ pub(crate) fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> V
 pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
     let raw = rec.raw()?;
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
-    let inst = raw.tools.iter().find(|t| t.tool == def.id);
+    let inst = raw.tools.iter().find(|t| t.tool() == &def.id);
     let on = lens_switch_on(rec, "vignetting");
     let cached = s
         .vignette_source
@@ -453,7 +453,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             }
             let ctx = eng.tool_ctx(Caller::Gesture, rec, raw.demosaic.id()).ok()?;
             let params = match inst {
-                Some(i) => i.params.clone(),
+                Some(i) => i.params().clone(),
                 None => (LENS_SWITCHES.iter()).fold(def.default_params(), |mut p, k| {
                     switch(def, &mut p, k, false);
                     p

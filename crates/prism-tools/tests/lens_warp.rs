@@ -66,7 +66,7 @@ fn with_tool(
 ) -> Photo {
     let def = eng.registry().tool(&ToolId::new(TOOL)).unwrap().clone();
     let mut inst = rec.instance(&def);
-    f(&mut inst.params);
+    f(&mut inst.params_checked_on_drop(eng.registry()));
     rec.edit_as_an_older_app_saved_it(|rec| rec.raw_mut().unwrap().tools.push(inst));
     rec
 }
@@ -215,7 +215,7 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     eng.set_param(Caller::Plan, &mut rec, id, param_path!("geometry.constrain"), on)
         .unwrap();
     let inst = rec.find(id).unwrap();
-    let scale = inst.params.at_as::<f32>(param_path!("geometry.scale")).unwrap();
+    let scale = inst.params().at_as::<f32>(param_path!("geometry.scale")).unwrap();
     assert!(scale > 100.5, "fit scale {scale}");
     let out = render(&eng, &rec);
     let white = out
@@ -233,7 +233,7 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     let scale = rec
         .find(id)
         .unwrap()
-        .params
+        .params()
         .at_as::<f32>(param_path!("geometry.scale"))
         .unwrap();
     assert_eq!(scale, 100.0);
@@ -245,11 +245,12 @@ fn version_one_instances_keep_vignetting_only() {
     let def = eng.registry().tool(&ToolId::new(TOOL)).unwrap().clone();
     let mut rec = record(&eng, "warp-migrate", Some(barrel()));
     let mut inst = rec.instance(&def);
-    inst.tool_version = 1;
-    inst.params = prism_core::Params::default();
+    inst = inst.as_saved_at_version(1, |params| {
+        *params = prism_core::Params::default();
+    });
     rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(inst));
     rec.rec = reopen(&eng, &rec);
-    let p = &rec.raw().unwrap().tools[0].params;
+    let p = rec.raw().unwrap().tools[0].params();
     assert_eq!(p.at_as::<bool>(param_path!("vignetting")), Some(true));
     assert_eq!(p.at_as::<bool>(param_path!("distortion")), Some(false));
     assert_eq!(p.at_as::<bool>(param_path!("chromatic_aberration")), Some(false));
@@ -347,7 +348,7 @@ fn padding_repeats_the_edge_under_a_warp_so_halo_filters_see_no_white() {
     let on = render(&eng, &rec);
     let mut off = rec.clone();
     off.edit(eng.registry(), |off| {
-        let t = &mut off.raw_mut().unwrap().tools[0].params;
+        let t = &mut off.raw_mut().unwrap().tools[0].params_checked_on_drop(eng.registry());
         t.set("distortion", false);
         t.set("chromatic_aberration", false);
     });

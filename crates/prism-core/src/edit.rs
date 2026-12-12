@@ -1,5 +1,5 @@
 use crate::color::{OutputTarget, WorkingSpace};
-use crate::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
+use crate::params::{BlobBinding, BlobRef, ParamError, ParamPath, ParamValue, Params};
 use crate::registry::Registry;
 use crate::tool::{Blob, LoadedBlob, Recorded, SavedBlob, ToolDef, ToolId};
 use serde::{Deserialize, Serialize};
@@ -67,17 +67,17 @@ impl Blend {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Instance {
-    pub(crate) id: InstanceId,
-    pub tool: ToolId,
-    pub tool_version: u32,
-    pub enabled: bool,
-    pub params: Params,
-    pub opacity: f32,
-    pub blend: Blend,
+    id: InstanceId,
+    tool: ToolId,
+    tool_version: u32,
+    enabled: bool,
+    params: Params,
+    opacity: f32,
+    blend: Blend,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
+    name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bake_read: Option<crate::tool::ValuesABakeRead>,
+    bake_read: Option<crate::tool::ValuesABakeRead>,
 }
 
 impl Instance {
@@ -85,8 +85,139 @@ impl Instance {
         self.id
     }
 
-    pub fn with_params(&self, params: Params) -> Self {
+    pub fn tool(&self) -> &ToolId {
+        &self.tool
+    }
+
+    pub fn tool_version(&self) -> u32 {
+        self.tool_version
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn params(&self) -> &Params {
+        &self.params
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    pub fn blend(&self) -> Blend {
+        self.blend
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn bake_read(&self) -> Option<&crate::tool::ValuesABakeRead> {
+        self.bake_read.as_ref()
+    }
+
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    pub fn set_opacity(&mut self, opacity: f32) {
+        assert!(opacity.is_finite(), "an instance's opacity is a finite fraction, not {opacity}");
+        self.opacity = opacity.clamp(0.0, 1.0);
+    }
+
+    pub fn set_blend(&mut self, blend: Blend) {
+        self.blend = blend;
+    }
+
+    pub fn set_name(&mut self, name: Option<String>) {
+        self.name = name;
+    }
+
+    pub fn write_param(&mut self, def: &ToolDef, path: &ParamPath, value: impl Into<ParamValue>) -> Result<(), ParamError> {
+        self.assert_is_an_instance_of(def);
+        def.params.write_computed_value(&mut self.params, path, value.into())
+    }
+
+    pub fn change_params<T, E: From<ParamError>>(
+        &mut self,
+        def: &ToolDef,
+        change: impl FnOnce(&mut Params) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.assert_is_an_instance_of(def);
+        let mut changed = self.params.clone();
+        let out = change(&mut changed)?;
+        def.params.check_all(&changed)?;
+        self.params = changed;
+        Ok(out)
+    }
+
+    pub fn set_params(&mut self, def: &ToolDef, params: Params) -> Result<(), ParamError> {
+        self.assert_is_an_instance_of(def);
+        def.params.check_all(&params)?;
+        self.params = params;
+        Ok(())
+    }
+
+    pub fn with_params(&self, def: &ToolDef, params: Params) -> Result<Self, ParamError> {
+        let mut with = self.clone();
+        with.set_params(def, params)?;
+        Ok(with)
+    }
+
+    pub(crate) fn adopt_migration_to(&mut self, def: &ToolDef, migrated: Params) {
+        self.assert_is_an_instance_of(def);
+        self.params = migrated;
+        self.tool_version = def.version;
+    }
+
+    pub(crate) fn resolve_enum_indices(&mut self, def: &ToolDef) {
+        self.assert_is_an_instance_of(def);
+        def.params.resolve_enum_indices(&mut self.params);
+    }
+
+    pub(crate) fn parts_that_render(&self) -> (&ToolId, u32, &Params, f32, Blend) {
+        let Instance {
+            id: _,
+            tool,
+            tool_version,
+            enabled: _,
+            params,
+            opacity,
+            blend,
+            name: _,
+            bake_read: _,
+        } = self;
+        (tool, *tool_version, params, *opacity, *blend)
+    }
+
+    fn assert_is_an_instance_of(&self, def: &ToolDef) {
+        assert_eq!(self.tool, def.id, "an instance's params are checked against its own tool's schema");
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn params_checked_on_drop<'a>(&'a mut self, registry: &'a Registry) -> ParamsCheckedOnDrop<'a> {
+        let def = registry.tool(&self.tool).unwrap_or_else(|| panic!("a test edits the params of an installed tool, not `{}`", self.tool));
+        let params = self.params.clone();
+        ParamsCheckedOnDrop { inst: self, def, params }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn as_saved_for_tool(&self, tool: ToolId) -> Self {
+        Self { tool, ..self.clone() }
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn with_saved_params(&self, saved: impl FnOnce(&mut Params)) -> Self {
+        self.as_saved_at_version(self.tool_version, saved)
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn as_saved_at_version(&self, tool_version: u32, saved: impl FnOnce(&mut Params)) -> Self {
+        let mut params = self.params.clone();
+        saved(&mut params);
         Self {
+            tool_version,
             params,
             ..self.clone()
         }
@@ -117,6 +248,46 @@ impl Instance {
             Some(def) => def.params.for_each_blob(&self.params, f),
             None => (self.params.values())
                 .for_each(|v| v.for_each_blob_ref(&mut |r| f(r, BlobBinding::UnregisteredTool))),
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+pub struct ParamsCheckedOnDrop<'a> {
+    inst: &'a mut Instance,
+    def: &'a ToolDef,
+    params: Params,
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl std::ops::Deref for ParamsCheckedOnDrop<'_> {
+    type Target = Params;
+
+    fn deref(&self) -> &Params {
+        &self.params
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl std::ops::DerefMut for ParamsCheckedOnDrop<'_> {
+    fn deref_mut(&mut self) -> &mut Params {
+        &mut self.params
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl Drop for ParamsCheckedOnDrop<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let edited = std::mem::take(&mut self.params);
+        let checked = self.inst.change_params(self.def, |params| {
+            *params = edited;
+            Ok::<(), ParamError>(())
+        });
+        if let Err(refused) = checked {
+            panic!("a test's params edit must pass the schema check: {refused}");
         }
     }
 }

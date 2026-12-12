@@ -37,10 +37,10 @@ impl SkipRule<'_> {
     }
 
     fn cannot_run(&self, inst: &Instance, role: Role) -> Option<Skip> {
-        let Some(def) = self.registry.tool(&inst.tool) else {
+        let Some(def) = self.registry.tool(inst.tool()) else {
             return Some(Skip::Missing);
         };
-        let (saved, loaded) = (inst.tool_version, def.version);
+        let (saved, loaded) = (inst.tool_version(), def.version);
         if saved > loaded {
             return Some(Skip::Newer { saved, loaded });
         }
@@ -60,7 +60,7 @@ impl SkipRule<'_> {
             {
                 out.push(Skipped {
                     at: inst.id(),
-                    tool: inst.tool.clone(),
+                    tool: inst.tool().clone(),
                     why,
                 });
             }
@@ -100,9 +100,9 @@ impl<'r> Resolved<'r> {
         let mut identity_failures = HashMap::new();
         rec.walk(|n, _| {
             if let Node::Instance(inst, role) = n {
-                let def = rule.registry.tool_arc(&inst.tool);
+                let def = rule.registry.tool_arc(inst.tool());
                 let cannot_run = rule.cannot_run(inst, role);
-                let enabled = cannot_run.is_none() && (inst.enabled || role == Role::Demosaic);
+                let enabled = cannot_run.is_none() && (inst.enabled() || role == Role::Demosaic);
                 let identity = match (&def, enabled, rule.identity_tools) {
                     (Some(d), true, IdentityTools::Skipped) => inst.is_identity(d),
                     _ => Ok(false),
@@ -110,7 +110,7 @@ impl<'r> Resolved<'r> {
                 let noop = match identity {
                     Ok(identity) => !enabled || identity,
                     Err(failure) => {
-                        let failed = PlanFailure { at: inst.id(), tool: inst.tool.clone(), failure: failure.into() };
+                        let failed = PlanFailure { at: inst.id(), tool: inst.tool().clone(), failure: failure.into() };
                         identity_failures.insert(inst.id(), failed);
                         true
                     }
@@ -149,7 +149,7 @@ impl<'r> Resolved<'r> {
         self.resolved(inst.id())
             .def
             .as_ref()
-            .ok_or_else(|| crate::error::EngineError::UnknownTool(inst.tool.clone()))
+            .ok_or_else(|| crate::error::EngineError::UnknownTool(inst.tool().clone()))
     }
 
     pub(crate) fn runs(&self, inst: &Instance) -> bool {
@@ -161,7 +161,7 @@ impl<'r> Resolved<'r> {
     }
 
     pub(crate) fn fail_in_plan(&self, inst: &Instance, failure: impl Into<crate::error::ToolFailure>) -> PlanFailure {
-        let failed = PlanFailure { at: inst.id(), tool: inst.tool.clone(), failure: failure.into() };
+        let failed = PlanFailure { at: inst.id(), tool: inst.tool().clone(), failure: failure.into() };
         self.failed_in_plan.lock().entry(inst.id()).or_insert_with(|| failed.clone());
         failed
     }
@@ -267,17 +267,7 @@ impl<'r> Resolved<'r> {
     }
 
     fn add_instance(&mut self, i: &Instance) -> u64 {
-        let Instance {
-            id: _,
-            tool,
-            tool_version,
-            enabled: _,
-            params,
-            opacity,
-            blend,
-            name: _,
-            bake_read: _,
-        } = i;
+        let (tool, tool_version, params, opacity, blend) = i.parts_that_render();
         let mut blob_contents = Vec::new();
         for v in params.values() {
             v.for_each_blob_ref(&mut |r| blob_contents.push(self.rec.blobs().content_of(r)));
@@ -467,8 +457,8 @@ mod tests {
     fn an_instance_key_covers_the_content_of_the_blobs_its_params_name() {
         let hand_named = crate::params::BlobRef("hand-named".into());
         let holding = |value: f32| {
-            let mut inst = Instance::for_test(InstanceId(1), ToolId::new("t"));
-            inst.params.set("image", crate::params::ParamValue::Blob(Some(hand_named.clone())));
+            let inst = Instance::for_test(InstanceId(1), ToolId::new("t"))
+                .with_saved_params(|p| p.set("image", crate::params::ParamValue::Blob(Some(hand_named.clone()))));
             let mut rec = record(vec![StackEntry::Tool(inst)]);
             let blob = crate::tool::Blob { width: 1, height: 1, channels: 1, data: crate::tool::BlobData::F32(vec![value]) };
             rec.edit(&registry(), |rec| rec.merge_blobs(&crate::edit::Blobs::from_saved([(hand_named.clone(), blob)].into())));

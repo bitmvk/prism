@@ -682,6 +682,10 @@ impl ParamSchema {
         kind_at(&self.specs, path)
     }
 
+    pub(crate) fn check_all(&self, params: &Params) -> Result<(), ParamError> {
+        params.iter().try_for_each(|(key, value)| self.check(&ParamPath::key(key), value))
+    }
+
     pub(crate) fn check(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
         let kind = kind_at(&self.specs, path).ok_or_else(|| ParamError::UnknownPath(path.to_string()))?;
         check_value(kind, value, &path.to_string())

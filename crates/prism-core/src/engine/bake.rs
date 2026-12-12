@@ -27,7 +27,7 @@ impl Engine {
             let whole_source_at_source_scale = RenderCtx::final_render(self)
                 .layout(Caller::Plan, res, &src, ReadScale::SOURCE)?
                 .ctx(def, source_frame(src.size), ReadScale::SOURCE);
-            let want = match def.callbacks.bake_size(&target.params, &whole_source_at_source_scale) {
+            let want = match def.callbacks.bake_size(target.params(), &whole_source_at_source_scale) {
                 HookOutcome::NotDefined => None,
                 HookOutcome::Value(w) => {
                     let want = w.value.max(1);
@@ -71,7 +71,7 @@ impl Engine {
             input,
             working: rec.working(),
             ctx,
-            params: target.params.clone(),
+            params: target.params().clone(),
             cancel,
         }));
         match baked.value {
@@ -95,7 +95,7 @@ impl Engine {
                 data: BlobData::u8_from(&data),
             });
             let mut source = rec.instance(&def);
-            def.params.write_computed_value(&mut source.params, param_path!("bitmap"), ParamValue::Blob(Some(r)))?;
+            source.write_param(&def, param_path!("bitmap"), ParamValue::Blob(Some(r)))?;
             let ms = rec.find_mask_stack_mut(stack).expect("checked above: the mask stack is in the record");
             ms.mask = Mask {
                 layers: vec![MaskLayer {

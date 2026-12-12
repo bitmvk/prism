@@ -459,7 +459,7 @@ mod tests {
         let (_source, mut rec) = eng.add_source(src_img).unwrap();
         let inst_id = rec.edit(eng.registry(), |rec| {
             let inst = rec.instance(&def);
-            let id = inst.id;
+            let id = inst.id();
             rec.push(crate::edit::Place::Stack, StackEntry::Tool(inst));
             id
         });

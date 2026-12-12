@@ -198,7 +198,7 @@ fn presence_under_a_hidden_tone_matches_the_old_basic() {
         let presence = push(&eng, &mut rec, "builtin.presence", |_| {});
         apply(&eng, &mut rec, tone, presence, edits);
         set(&eng, &mut rec, tone, "tone.exposure", 1.5);
-        rec.edit(eng.registry(), |rec| rec.find_mut(tone).unwrap().enabled = false);
+        rec.edit(eng.registry(), |rec| rec.find_mut(tone).unwrap().set_enabled(false));
         assert_reference(case, edits, &render(&eng, &rec), "under a hidden Tone");
     }
 }
@@ -250,19 +250,19 @@ fn presence_is_added_right_after_tone() {
     let mut rec = scene(&eng, "order");
     for tool in ["builtin.tone", "builtin.tone_curve"] {
         let i = inst(&eng, &mut rec, tool, |_| {});
-        let at = eng.insert_index(&rec, &i.tool);
+        let at = eng.insert_index(&rec, i.tool());
         rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, at, prism_core::edit::StackEntry::Tool(i)));
     }
     for tool in ["builtin.presence", "builtin.white_balance"] {
         let i = inst(&eng, &mut rec, tool, |_| {});
-        let at = eng.insert_index(&rec, &i.tool);
+        let at = eng.insert_index(&rec, i.tool());
         rec.edit(eng.registry(), |rec| rec.insert(prism_core::Place::Stack, at, prism_core::edit::StackEntry::Tool(i)));
     }
     let order: Vec<String> = rec
         .stack()
         .iter()
         .map(|e| match e {
-            prism_core::edit::StackEntry::Tool(i) => i.tool.0.clone(),
+            prism_core::edit::StackEntry::Tool(i) => i.tool().0.clone(),
             prism_core::edit::StackEntry::Masked(_) => "mask".into(),
         })
         .collect();

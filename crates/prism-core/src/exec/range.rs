@@ -123,15 +123,15 @@ impl<'a> Exec<'a> {
         let render = self.render_per_canonical(&canon);
         let analysis_key: Key<RangeMaskKey> = input_key.derive(self.res.instance_key(inst));
         let mask = if let Some(m) =
-            self.range_masks.get(&inst.id).cloned() {
+            self.range_masks.get(&inst.id()).cloned() {
             m
         } else if let Some(m) = self.eng.caches.get(&analysis_key, &self.ctx.hold) {
-            self.range_masks.insert(inst.id, (*m).clone());
+            self.range_masks.insert(inst.id(), (*m).clone());
             (*m).clone()
         } else {
             let input = self.range_input(ms, input_key, frame, scale)?;
             let m = self.range_layer_mask(ms, inst, &input)?;
-            self.range_masks.insert(inst.id, m.clone());
+            self.range_masks.insert(inst.id(), m.clone());
             m
         };
         if render <= scale {

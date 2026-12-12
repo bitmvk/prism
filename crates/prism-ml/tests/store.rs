@@ -243,7 +243,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
         .unwrap();
     let def = eng.registry().tool(&ToolId::new(SUBJECT)).unwrap().clone();
     let mut src = rec.instance(&def);
-    src.params
+    src.params_checked_on_drop(eng.registry())
         .set("model", ParamValue::Text("test.brightness".into()));
     let src_id = src.id();
     let ms = rec.mask_stack(

@@ -51,7 +51,7 @@ pub(crate) fn tool_failed(def: &Tool, failure: HookFailure) -> EngineError {
 }
 
 pub(crate) fn instance_failed(inst: &Instance, failure: impl Into<ToolFailure>) -> EngineError {
-    EngineError::InstanceFailed { at: inst.id(), tool: inst.tool.clone(), failure: failure.into() }
+    EngineError::InstanceFailed { at: inst.id(), tool: inst.tool().clone(), failure: failure.into() }
 }
 
 impl<'a> Exec<'a> {
@@ -71,8 +71,8 @@ impl<'a> Exec<'a> {
             return Ok(r);
         }
         let def = self.res.tool(inst)?;
-        let fin = self.pass.plan.layout.frame_of(inst.id);
-        let fout = self.pass.plan.layout.frames_out[&inst.id];
+        let fin = self.pass.plan.layout.frame_of(inst.id());
+        let fout = self.pass.plan.layout.frames_out[&inst.id()];
         let bound = self.padded_px(fin, self.pass.scale);
         if !def.is_geometry() {
             return Ok(bound);

@@ -253,11 +253,11 @@ fn main() {
         }
         let view = |rec: &EditRecord| -> EditRecord {
             let mut r = rec.clone();
-            let def = eng.registry().tool(&rec.find(geom).unwrap().tool).unwrap();
+            let def = eng.registry().tool(rec.find(geom).unwrap().tool()).unwrap();
             if crop_view
-                && let prism_core::tool::HookOutcome::Value(p) = def.uncropped(Caller::Plan, &rec.find(geom).unwrap().params)
+                && let prism_core::tool::HookOutcome::Value(p) = def.uncropped(Caller::Plan, rec.find(geom).unwrap().params())
             {
-                r.edit(eng.registry(), |r| r.find_mut(geom).unwrap().params = p);
+                r.edit(eng.registry(), |r| *r.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()) = p);
             }
             r
         };

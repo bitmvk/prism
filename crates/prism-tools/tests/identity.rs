@@ -132,7 +132,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
         .tool(&ToolId::new("builtin.sharpen"))
         .unwrap()
         .clone();
-    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen).unwrap().params = def.default_params());
+    rec.edit(eng.registry(), |rec| *rec.find_mut(sharpen).unwrap().params_checked_on_drop(eng.registry()) = def.default_params());
     let (reset, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(
         s.dispatches, 0,
@@ -154,7 +154,7 @@ fn resetting_a_tool_reuses_the_cache_below_it() {
         "reset sharpen must be invisible"
     );
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen).unwrap().params.set("amount", 10.0f32));
+    rec.edit(eng.registry(), |rec| rec.find_mut(sharpen).unwrap().params_checked_on_drop(eng.registry()).set("amount", 10.0f32));
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert!(s.dispatches > 0, "edited tool must rerun: {s:?}");
 }
@@ -179,7 +179,7 @@ fn unchanged_entries_are_not_cached_twice() {
     let disabled = push(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 1.0f32)
     });
-    rec.edit(eng.registry(), |rec| rec.find_mut(disabled).unwrap().enabled = false);
+    rec.edit(eng.registry(), |rec| rec.find_mut(disabled).unwrap().set_enabled(false));
     let untouched = inst(&eng, &mut rec, "builtin.tone", |_| {});
     let ms = masked(&mut rec, "noop", vec![], vec![StackEntry::Tool(untouched)]);
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
@@ -257,7 +257,7 @@ fn noop_ministack_skips_the_mask_and_mix() {
     );
 
     rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(exposure_id).unwrap().params,
+        &mut rec.find_mut(exposure_id).unwrap().params_checked_on_drop(eng.registry()),
         "tone",
         "exposure",
         1.0f32,
@@ -275,16 +275,16 @@ fn opacity_and_blend_keep_an_untouched_tool_running() {
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 0, "flat default must be skipped: {s:?}");
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().opacity = 0.5);
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().set_opacity(0.5));
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1, "partial opacity must run: {s:?}");
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().opacity = 1.0);
-    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().blend = prism_core::Blend::Multiply);
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().set_opacity(1.0));
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().set_blend(prism_core::Blend::Multiply));
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 1, "a non-normal blend must run: {s:?}");
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().blend = prism_core::Blend::Normal);
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().set_blend(prism_core::Blend::Normal));
     let (_, s) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s.pixel_units, 0, "back to defaults is skipped: {s:?}");
 }

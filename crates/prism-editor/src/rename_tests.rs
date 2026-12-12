@@ -15,7 +15,7 @@ fn rec(rt: &Rt) -> &EditRecord {
 }
 
 fn name_of(rt: &Rt, id: InstanceId) -> Option<String> {
-    rec(rt).find(id).and_then(|i| i.name.clone())
+    rec(rt).find(id).and_then(|i| i.name().map(str::to_string))
 }
 
 fn mask_name(rt: &Rt, id: InstanceId) -> Option<String> {
@@ -88,7 +88,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     assert!(json.contains("\"name\":\"Warm look\""), "{json}");
     let saved = prism_core::edit::SavedRecord::from_json(json.as_bytes()).unwrap();
     let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
-    assert_eq!(back.find(id).unwrap().name.as_deref(), Some("Warm look"));
+    assert_eq!(back.find(id).unwrap().name().as_deref(), Some("Warm look"));
 
     rt.update(|s, tx| history::step(s, Dir::Undo, tx));
     assert_eq!(name_of(&rt, id), None, "undo takes the name back");
@@ -198,7 +198,7 @@ fn a_format_1_record_without_names_opens() {
     }
     let saved = prism_core::edit::SavedRecord::from_value(json);
     let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
-    assert!(back.instances().iter().all(|i| i.name.is_none()));
+    assert!(back.instances().iter().all(|i| i.name().is_none()));
     assert_eq!(
         back.find_mask_stack(mask).unwrap().name.as_deref(),
         Some("Sky"),

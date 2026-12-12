@@ -153,7 +153,7 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     tap(&mut rt, "browse-builtin.tone_curve");
     match panel_view(&rt.state) {
         PanelView::Tool(id) => assert_eq!(
-            rt.state.find_instance(id).unwrap().tool.0,
+            rt.state.find_instance(id).unwrap().tool().0,
             "builtin.tone_curve"
         ),
         v => panic!("expected the Tone Curve panel, got {v:?}"),
@@ -1045,7 +1045,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
     let shows_tone = |rt: &Rt| match panel_view(&rt.state) {
-        PanelView::Tool(id) => rt.state.find_instance(id).is_some_and(|i| i.tool.0 == "builtin.tone"),
+        PanelView::Tool(id) => rt.state.find_instance(id).is_some_and(|i| i.tool().0 == "builtin.tone"),
         _ => false,
     };
     assert!(shows_tone(&rt), "Tone opens");
@@ -1095,5 +1095,5 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("a tool opens")
     };
-    assert_eq!(rt.state.find_instance(id).unwrap().tool.0, "builtin.tone");
+    assert_eq!(rt.state.find_instance(id).unwrap().tool().0, "builtin.tone");
 }

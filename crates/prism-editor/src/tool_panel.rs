@@ -171,7 +171,7 @@ impl Ctl<'_> {
         if let Some(tab) = active_tab(self.state, self.id, def)
             && let ParamKind::Struct { fields } = &tab.kind
         {
-            let map = match inst.params.at(&prism_core::ParamPath::key(&tab.key)) {
+            let map = match inst.params().at(&prism_core::ParamPath::key(&tab.key)) {
                 Some(ParamValue::Struct(m)) => m.clone(),
                 _ => Default::default(),
             };
@@ -194,8 +194,8 @@ impl Ctl<'_> {
             return out;
         }
         let shown = self.state.shown_params(self.id);
-        let params = shown.as_deref().unwrap_or(&inst.params);
-        let wb_ctx = white_balance::is_white_balance(&inst.tool)
+        let params = shown.as_deref().unwrap_or(inst.params());
+        let wb_ctx = white_balance::is_white_balance(inst.tool())
             .then(|| self.state.instance_ctx(self.id))
             .flatten();
         let items = def
@@ -378,7 +378,7 @@ impl Ctl<'_> {
                 }
             }
             (K::Enum { options, icons, .. }, V::Enum(chosen)) if !icons.is_empty() => {
-                let tool = self.state.find_instance(id).map(|inst| inst.tool.0.clone());
+                let tool = self.state.find_instance(id).map(|inst| inst.tool().0.clone());
                 let buttons = options
                     .iter()
                     .zip(icons)
@@ -590,7 +590,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
         return None;
     }
     let inst = s.find_instance(open)?;
-    let def = eng.registry().tool(&inst.tool)?;
+    let def = eng.registry().tool(inst.tool())?;
     let mut instances = siblings(rec, place(s), inst);
     if instances.is_empty() {
         return None;
@@ -625,10 +625,10 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
             .checked(is_current)
             .label(format!(
                 "{name}, position {pos} in the {holder}{}",
-                if inst.enabled { "" } else { ", disabled" }
+                if inst.enabled() { "" } else { ", disabled" }
             ))
-            .child(icon(s, &inst.tool.0, 20.0).a11y_hidden())
-            .child(entry_name(name.clone(), inst.enabled).a11y_hidden())
+            .child(icon(s, &inst.tool().0, 20.0).a11y_hidden())
+            .child(entry_name(name.clone(), inst.enabled()).a11y_hidden())
             .child(
                 text(format!("#{pos}"))
                     .font(type_::LABEL)
@@ -688,7 +688,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
     let id = inst.id();
     let is_pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     let is_layer = panel_view(s) == PanelView::Layer(id);
-    let tool_id = inst.tool.clone();
+    let tool_id = inst.tool().clone();
     let committed = s
         .session.doc
         .rec()
@@ -706,7 +706,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         .nowrap();
     let title = if committed > 0 {
         row()
-            .key(format!("instance-dropdown-{}", inst.tool.0))
+            .key(format!("instance-dropdown-{}", inst.tool().0))
             .h(PANEL_HEADER_H)
             .min_w(0.0)
             .shrink()
@@ -772,7 +772,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             panel_button(
                 s,
                 format!("toggle-tool-{}", id.number()),
-                if inst.enabled { "ui:on" } else { "ui:off" },
+                if inst.enabled() { "ui:on" } else { "ui:off" },
                 "Enable or disable",
             )
             .opacity(if is_pending { 0.38 } else { 1.0 })
@@ -791,7 +791,7 @@ pub(crate) fn tool_panel(
     let Some(inst) = s.find_instance(id) else {
         return PanelParts::body(col());
     };
-    let Some(def) = eng.registry().tool(&inst.tool) else {
+    let Some(def) = eng.registry().tool(inst.tool()) else {
         return PanelParts::body(col());
     };
     if s.guided_open == Some(id) && guides_tab_open(s, id, def) {
@@ -806,7 +806,7 @@ pub(crate) fn tool_panel(
         state: s,
     };
     let mut c = col().key(format!("panel-tool-{}", id.number())).w_full();
-    if white_balance::is_white_balance(&inst.tool) {
+    if white_balance::is_white_balance(inst.tool()) {
         c = c.child(white_balance::rows(s, def, id, width));
     }
     c = c.children(crate::bakes::status(s, def, id));
@@ -859,14 +859,14 @@ pub(crate) fn fill_toggle(s: &State, id: InstanceId, path: &ParamPath, label: &s
     (fill_path(s, id).as_ref() == Some(path)).then_some(())?;
     let inst = s.find_instance(id)?;
     let def = s.cropping_tool(id)?;
-    let on = inst.params.at_as::<bool>(path).unwrap_or(false);
+    let on = inst.params().at_as::<bool>(path).unwrap_or(false);
     let blocked = s
         .engine
         .as_ref()
         .zip(s.session.doc.rec())
         .and_then(|(eng, _)| {
             let ctx = s.tool_ctx_cached(eng, inst)?;
-            s.hook_value(def, def.callbacks.fill_blocked(Caller::Gesture, &inst.params, &ctx))
+            s.hook_value(def, def.callbacks.fill_blocked(Caller::Gesture, inst.params(), &ctx))
         })
         .flatten();
     Some(widgets::toggle(id, path, label, on, blocked.is_some(), blocked.as_deref()))
@@ -1049,7 +1049,7 @@ pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows>
         _ => return None,
     };
     let inst = s.find_instance(id)?;
-    let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+    let def = s.engine.as_ref()?.registry().tool(inst.tool())?;
     let kinds = shown_kinds(def);
     if wheel_group(&kinds) || has_curve_group(&kinds) || has_band_group(&kinds) || tabbed(def) {
         return None;
@@ -1124,7 +1124,7 @@ impl State {
             self.session.id(),
             self.session.doc.drawn_version(),
             inst.id(),
-            inst.tool.clone(),
+            inst.tool().clone(),
         );
         if let Some((k, sig)) = &*self.prefix_sig_cache.borrow()
             && *k == key

@@ -48,7 +48,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
 }
 
 fn set_exposure(eng: &Engine, rec: &mut EditRecord, id: InstanceId, v: f32) {
-    rec.edit(eng.registry(), |rec| set_exposure_params(&mut rec.find_mut(id).unwrap().params, v));
+    rec.edit(eng.registry(), |rec| set_exposure_params(&mut rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()), v));
 }
 
 fn set_exposure_params(p: &mut prism_core::Params, v: f32) {
@@ -154,7 +154,7 @@ fn main() {
         .unwrap()
         .clone();
     let mut source = rec.instance(&def);
-    source.params.set(
+    source.params_checked_on_drop(eng.registry()).set(
         "range",
         RangeVal {
             lo: 0.25,
@@ -164,7 +164,7 @@ fn main() {
     );
     let source_id = source.id();
     let mut inside = new_tool(&eng, &mut rec, "builtin.tone");
-    set_exposure_params(&mut inside.params, 1.0);
+    set_exposure_params(&mut inside.params_checked_on_drop(eng.registry()), 1.0);
     let ms = rec.mask_stack(
         "range",
         Mask {
@@ -220,7 +220,7 @@ fn main() {
     });
     stats("after above");
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(source_id).unwrap().params.set(
+    rec.edit(eng.registry(), |rec| rec.find_mut(source_id).unwrap().params_checked_on_drop(eng.registry()).set(
         "range",
         RangeVal {
             lo: 0.2,
@@ -248,7 +248,7 @@ fn main() {
     timed("zoomed preview, unchanged", || {
         eng.render(&rec, &Render::preview(zoom, prism_core::render::NEVER_STALE), Encoded).unwrap()
     });
-    rec.edit(eng.registry(), |rec| rec.find_mut(source_id).unwrap().params.set(
+    rec.edit(eng.registry(), |rec| rec.find_mut(source_id).unwrap().params_checked_on_drop(eng.registry()).set(
         "range",
         RangeVal {
             lo: 0.25,

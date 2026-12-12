@@ -34,7 +34,7 @@ impl ContextsAt {
                     Ok(ctx) => ContextWas::Known(ctx),
                     Err(_) => ContextWas::Unknown,
                 };
-                Some((id, (rec.find(id)?.params.clone(), ctx)))
+                Some((id, (rec.find(id)?.params().clone(), ctx)))
             })
             .collect();
         Self(at)
@@ -58,7 +58,7 @@ pub(crate) struct ParamsOfFollowingTools(HashMap<InstanceId, Params>);
 
 impl ParamsOfFollowingTools {
     fn of(eng: &Engine, rec: &EditRecord) -> Self {
-        Self(following_tools(eng, rec).into_iter().filter_map(|id| Some((id, rec.find(id)?.params.clone()))).collect())
+        Self(following_tools(eng, rec).into_iter().filter_map(|id| Some((id, rec.find(id)?.params().clone()))).collect())
     }
 
     fn edited_since(&self, id: InstanceId, params: &Params) -> bool {
@@ -121,7 +121,7 @@ impl ContextsSeen {
     }
 
     fn follow_from(&self, eng: &Engine, caller: Caller, now: &EditRecord, id: InstanceId) -> Option<FollowFrom> {
-        let params = &now.find(id)?.params;
+        let params = now.find(id)?.params();
         let from = |params: &Params, ctx_before| Some(FollowFrom { params: params.clone(), ctx_before });
         match self {
             Self::Unknown => from(params, None),
@@ -134,7 +134,7 @@ impl ContextsSeen {
             }
             Self::BeforeTheRecordChanged(before) => {
                 let was = before.find(id)?;
-                if was.params != *params || !context_inputs_may_differ(eng, before, now, id) {
+                if was.params() != params || !context_inputs_may_differ(eng, before, now, id) {
                     return None;
                 }
                 from(params, eng.tool_ctx(caller, before, id).ok())
@@ -161,7 +161,7 @@ pub(crate) fn context_inputs_may_differ(eng: &Engine, before: &EditRecord, after
             StackEntry::Tool(i) => Some(i),
             StackEntry::Masked(_) => None,
         });
-        Some(tools.filter(|i| eng.registry().tool(&i.tool).is_some_and(|def| def.changes_frame())).collect())
+        Some(tools.filter(|i| eng.registry().tool(i.tool()).is_some_and(|def| def.changes_frame())).collect())
     }
     before.source() != after.source() || before.raw() != after.raw() || frame_changers_before(eng, before, id) != frame_changers_before(eng, after, id)
 }
@@ -188,8 +188,8 @@ fn following_tools(eng: &Engine, rec: &EditRecord) -> Vec<InstanceId> {
     let mut ids = Vec::new();
     walk_entries(rec.stack(), |n, _| {
         if let Node::Instance(i, Role::Tool) = n
-            && i.enabled
-            && eng.registry().tool(&i.tool).is_some_and(|def| def.callbacks.defines(Hook::OnCtxChange))
+            && i.enabled()
+            && eng.registry().tool(i.tool()).is_some_and(|def| def.callbacks.defines(Hook::OnCtxChange))
         {
             ids.push(i.id());
         }
@@ -221,7 +221,7 @@ pub(crate) fn follow_and_say_what_was_written(
 ) -> Followed {
     let mut out = Followed { not_followed: Vec::new(), written: Vec::new(), edited_by_the_user: Vec::new() };
     for id in following_tools(eng, rec) {
-        if rec.find(id).is_some_and(|i| seen.edited_by_the_user_this_step(id, &i.params)) {
+        if rec.find(id).is_some_and(|i| seen.edited_by_the_user_this_step(id, i.params())) {
             out.edited_by_the_user.push(id);
         }
         let Some(FollowFrom { params, ctx_before }) = seen.follow_from(eng, caller, rec, id) else {
@@ -231,7 +231,7 @@ pub(crate) fn follow_and_say_what_was_written(
             Ok(ctx) => ctx,
             Err(error) => {
                 if let Some(i) = rec.find(id) {
-                    out.not_followed.push(ContextNotFollowed { tool: i.tool.clone(), failure: context_not_worked_out(error) });
+                    out.not_followed.push(ContextNotFollowed { tool: i.tool().clone(), failure: context_not_worked_out(error) });
                 }
                 continue;
             }
@@ -239,7 +239,7 @@ pub(crate) fn follow_and_say_what_was_written(
         let Some(i) = rec.find_mut(id) else {
             continue;
         };
-        let Some(def) = eng.registry().tool(&i.tool) else {
+        let Some(def) = eng.registry().tool(i.tool()) else {
             continue;
         };
         let followed = match ctx_before.as_ref() == Some(&ctx) {
@@ -253,9 +253,14 @@ pub(crate) fn follow_and_say_what_was_written(
                 HookOutcome::NotDefined => continue,
             },
         };
-        if followed != i.params {
-            i.params = followed;
-            out.written.push(id);
+        if followed != *i.params() {
+            match i.set_params(def, followed) {
+                Ok(()) => out.written.push(id),
+                Err(refused) => out.not_followed.push(ContextNotFollowed {
+                    tool: def.id.clone(),
+                    failure: HookFailure::wrote(Hook::OnCtxChange, refused),
+                }),
+            }
         }
     }
     out

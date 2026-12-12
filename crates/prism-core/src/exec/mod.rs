@@ -260,7 +260,7 @@ impl Drop for Exec<'_> {
 }
 
 fn is_pixel_run(def: &Tool, inst: &Instance) -> bool {
-    def.kind.is_pixel_shader() || def.uses_pixel_fast_path(&inst.params)
+    def.kind.is_pixel_shader() || def.uses_pixel_fast_path(inst.params())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

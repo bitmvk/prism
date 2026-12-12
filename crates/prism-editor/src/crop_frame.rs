@@ -12,7 +12,7 @@ use std::time::Duration;
 
 impl State {
     pub(crate) fn cropping_tool(&self, id: InstanceId) -> Option<&ToolDef> {
-        let def = self.engine.as_ref()?.registry().tool(&self.find_instance(id)?.tool)?;
+        let def = self.engine.as_ref()?.registry().tool(self.find_instance(id)?.tool())?;
         def.crop_controls().is_some().then_some(def)
     }
 
@@ -29,7 +29,7 @@ impl State {
         let inst = self.find_instance(id)?;
         let def = self.cropping_tool(id)?;
         let ctx = self.tool_ctx_cached(eng, inst)?;
-        self.hook_defined(def, def.cropping(Caller::Gesture, &inst.params, &ctx))
+        self.hook_defined(def, def.cropping(Caller::Gesture, inst.params(), &ctx))
     }
 
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {
@@ -39,14 +39,12 @@ impl State {
         if view.is_none() && draft.is_none() {
             return Some(Cow::Borrowed(inst));
         }
-        let mut drawn = inst.clone();
-        if let Some(view) = view {
-            drawn.params = view;
-        }
+        let mut drawn = view.unwrap_or_else(|| inst.params().clone());
         if let Some((_, rect)) = draft {
-            write_crop_rect(self, &drawn.tool, &mut drawn.params, rect.clone());
+            write_crop_rect(self, inst.tool(), &mut drawn, rect.clone());
         }
-        Some(Cow::Owned(drawn))
+        let def = self.engine.as_ref()?.registry().tool(inst.tool())?;
+        Some(Cow::Owned(inst.with_params(def, drawn).ok()?))
     }
 }
 
@@ -58,7 +56,7 @@ pub(crate) fn write_crop_rect(s: &State, tool: &ToolId, params: &mut Params, rec
 
 pub(crate) fn shown_value(s: &State, id: InstanceId, path: &ParamPath) -> Option<ParamValue> {
     if rect_path(s, id).as_ref() == Some(path) {
-        return s.drawn_instance(id)?.params.at(path).cloned();
+        return s.drawn_instance(id)?.params().at(path).cloned();
     }
     crate::current_value(s, id, path).cloned()
 }
@@ -114,7 +112,7 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     let Some(ctx) = s.tool_ctx_cached(eng, inst) else {
         return;
     };
-    let Some(writes) = s.hook_value(def, def.cropped(Caller::Gesture, &inst.params, &ctx)) else {
+    let Some(writes) = s.hook_value(def, def.cropped(Caller::Gesture, inst.params(), &ctx)) else {
         return;
     };
     if writes.is_empty() {
@@ -154,10 +152,10 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     let def = s.cropping_tool(id)?;
     let ctx = s.tool_ctx_cached(eng, inst)?;
     let drawn = s.drawn_instance(id)?;
-    let uncropped = s.hook_value(def, def.uncropped(Caller::Gesture, &drawn.params))?;
+    let uncropped = s.hook_value(def, def.uncropped(Caller::Gesture, drawn.params()))?;
     let frame = s.hook_value(def, def.callbacks.bounds(Caller::Gesture, &uncropped, &ctx, ctx.frame))?;
     let rect = s
-        .hook_value(def, def.callbacks.handles(Caller::Gesture, &drawn.params, &ctx))?
+        .hook_value(def, def.callbacks.handles(Caller::Gesture, drawn.params(), &ctx))?
         .into_iter()
         .find_map(|h| match h.shape {
             HandleShape::Rect(r) => Some(r),

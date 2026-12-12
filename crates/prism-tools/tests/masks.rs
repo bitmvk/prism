@@ -187,7 +187,7 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
         same("opacity", &|r| r.find_mask_stack_mut(id).unwrap().opacity = 0.2);
         same("no-op entries", &|r| {
             let first = r.find_mask_stack(id).unwrap().entries()[0].id();
-            r.find_mut(first).expect("the first entry is a tool").enabled = false;
+            r.find_mut(first).expect("the first entry is a tool").set_enabled(false);
         });
     }
     let unknown = rec.clone().alloc_id();
@@ -392,7 +392,7 @@ fn the_first_layer_combines_with_an_empty_mask() {
         );
         edit_stack(&eng, &mut rec, id, |m| m.mask.invert = false);
         let mut off = all(&eng, &mut rec, Combine::Add, 1.0);
-        off.source.enabled = false;
+        off.source.set_enabled(false);
         edit_stack(&eng, &mut rec, id, |m| m.mask.layers.insert(0, off));
         let m = mask(&eng, &rec, id, FULL);
         assert!(
@@ -529,7 +529,7 @@ fn brush_record(eng: &Engine) -> (Photo, InstanceId, InstanceId) {
 fn set_strokes(eng: &Engine, rec: &mut EditRecord, brush: InstanceId, s: &[Stroke]) {
     rec.edit(eng.registry(), |rec| rec.find_mut(brush)
         .unwrap()
-        .params
+        .params_checked_on_drop(eng.registry())
         .set("strokes", s.to_vec()));
 }
 
@@ -539,7 +539,7 @@ fn a_brush_saved_by_v1_opens_and_masks_the_same() {
     let (mut rec, id, brush) = brush_record(&eng);
     set_strokes(&eng, &mut rec, brush, &[wave(0, false), wave(1, true), wave(2, false)]);
     rec.edit(eng.registry(), |rec| {
-        let p = &mut rec.find_mut(brush).unwrap().params;
+        let p = &mut rec.find_mut(brush).unwrap().params_checked_on_drop(eng.registry());
         p.set("mode", ParamValue::Enum("erase".into()));
         p.set("feather", 20.0f32);
     });
@@ -554,8 +554,8 @@ fn a_brush_saved_by_v1_opens_and_masks_the_same() {
     params.insert("hardness".into(), serde_json::json!({ "float": 80.0 }));
     let loaded = eng.admit(prism_core::edit::SavedRecord::from_value(old)).unwrap();
     let upgraded = loaded.find(brush).unwrap();
-    assert_eq!(upgraded.tool_version, 2);
-    assert_eq!(upgraded.params, rec.find(brush).unwrap().params);
+    assert_eq!(upgraded.tool_version(), 2);
+    assert_eq!(upgraded.params(), rec.find(brush).unwrap().params());
     assert_eq!(mask(&eng, &loaded, id, FULL), mask(&eng, &rec, id, FULL));
 }
 
@@ -571,7 +571,7 @@ fn incremental_brush_equals_a_full_rebuild() {
         assert!(d < 1e-6, "{what}: cached differs from rebuilt by {d}");
         if req == FULL {
             let Some(ParamValue::Strokes(strokes)) =
-                rec.find(brush).unwrap().params.at(param_path!("strokes"))
+                rec.find(brush).unwrap().params().at(param_path!("strokes"))
             else {
                 panic!()
             };
@@ -625,7 +625,7 @@ fn incremental_brush_equals_a_full_rebuild() {
     edited.remove(1);
     set_strokes(&eng, &mut rec, brush, &edited);
     check(&rec, FULL, "earlier stroke removed");
-    rec.edit(eng.registry(), |rec| rec.find_mut(brush).unwrap().params.set("size", 0.1f32));
+    rec.edit(eng.registry(), |rec| rec.find_mut(brush).unwrap().params_checked_on_drop(eng.registry()).set("size", 0.1f32));
     assert!(dabs(check(&rec, FULL, "parameter change")) >= 3);
     let first = rec.stack()[0].clone();
     let tone = exposure(&eng, &mut rec);
@@ -799,9 +799,9 @@ impl<'a> Canvas<'a> {
 
     fn handles(&self) -> Vec<Handle> {
         let i = self.rec.find(self.id).unwrap();
-        let def = self.eng.registry().tool(&i.tool).unwrap();
+        let def = self.eng.registry().tool(i.tool()).unwrap();
         let ctx = self.eng.tool_ctx(Caller::Plan, &self.rec, self.id).unwrap();
-        value(def.callbacks.handles(Caller::Plan, &i.params, &ctx))
+        value(def.callbacks.handles(Caller::Plan, i.params(), &ctx))
     }
 
     fn at(&self, id: &str) -> Pt {
@@ -809,12 +809,12 @@ impl<'a> Canvas<'a> {
     }
 
     fn drag(&mut self, id: &str, pos: Pt) {
-        let tool = self.rec.find(self.id).unwrap().tool.clone();
+        let tool = self.rec.find(self.id).unwrap().tool().clone();
         let def: &prism_core::ToolDef = self.eng.registry().tool(&ToolId(tool.0)).unwrap();
         let ctx = self.eng.tool_ctx(Caller::Plan, &self.rec, self.id).unwrap();
         self.rec.edit(self.eng.registry(), |rec| value(def.drag(
             Caller::Plan,
-            &mut rec.find_mut(self.id).unwrap().params,
+            &mut rec.find_mut(self.id).unwrap().params_checked_on_drop(self.eng.registry()),
             &ctx,
             id,
             pos,
@@ -822,11 +822,11 @@ impl<'a> Canvas<'a> {
     }
 
     fn get(&self, key: &str) -> f32 {
-        self.rec.find(self.id).unwrap().params.at_as(&prism_core::ParamPath::key(key)).unwrap()
+        self.rec.find(self.id).unwrap().params().at_as(&prism_core::ParamPath::key(key)).unwrap()
     }
 
     fn pt(&self, key: &str) -> Pt {
-        self.rec.find(self.id).unwrap().params.at_as(&prism_core::ParamPath::key(key)).unwrap()
+        self.rec.find(self.id).unwrap().params().at_as(&prism_core::ParamPath::key(key)).unwrap()
     }
 }
 
@@ -1002,7 +1002,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
     let at = (30 * W + 20) as usize;
     let s = sample_working(&eng, &rec, Stage::Before(id), pick).unwrap();
     let set = |rec: &mut EditRecord, c: [f32; 3]| {
-        rec.edit(eng.registry(), |rec| rec.find_mut(color_id).unwrap().params.set("color", c));
+        rec.edit(eng.registry(), |rec| rec.find_mut(color_id).unwrap().params_checked_on_drop(eng.registry()).set("color", c));
     };
     set(&mut rec, [s[0], s[1], s[2]]);
     let m = mask(&eng, &rec, id, FULL);
@@ -1123,7 +1123,7 @@ fn a_raw_slider_drag_reuses_the_rasterized_brush_strokes() {
     push_masked(&eng, &mut rec, vec![layer(brush, Combine::Add)]);
     let preview = Render::preview(FULL, prism_core::render::NEVER_STALE);
     let (_, cold) = eng.render(&rec, &preview, Encoded).unwrap();
-    rec.edit(eng.registry(), |rec| rec.find_mut(clip_id).unwrap().params.set("threshold", 0.8f32));
+    rec.edit(eng.registry(), |rec| rec.find_mut(clip_id).unwrap().params_checked_on_drop(eng.registry()).set("threshold", 0.8f32));
     let (_, drag) = eng.render(&rec, &preview, Encoded).unwrap();
     assert!(
         drag.dispatches < cold.dispatches,

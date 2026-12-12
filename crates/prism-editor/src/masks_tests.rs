@@ -189,7 +189,7 @@ fn long_press(rt: &mut Rt, key: &str) {
 
 fn strokes(s: &State) -> Vec<Stroke> {
     let id = layer_of(s);
-    s.find_instance(id).unwrap().params.at_as(param_path!("strokes")).unwrap()
+    s.find_instance(id).unwrap().params().at_as(param_path!("strokes")).unwrap()
 }
 
 pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
@@ -245,7 +245,7 @@ pub(crate) fn raise_geometry(rt: &mut Rt) {
     rt.update(|s, _| {
         s.apply(Change::COMPLETED, |rec| {
             let at = rec.stack().iter().position(|e| {
-                matches!(e, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry")
+                matches!(e, StackEntry::Tool(i) if i.tool().0 == "builtin.geometry")
             });
             if let Some(at) = at {
                 let e = rec.remove(Place::Stack, at).unwrap();
@@ -307,7 +307,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     let rec = rt.state.session.doc.rec().unwrap();
     let m = top_masks(rec).last().expect("a mask");
     assert_eq!(m.mask.layers.len(), 1, "made with its first layer");
-    assert_eq!(m.mask.layers[0].source.tool.0, "builtin.mask.brush");
+    assert_eq!(m.mask.layers[0].source.tool().0, "builtin.mask.brush");
     assert_eq!(steps(&rt.state), 1, "as one step");
     assert_eq!(
         rt.state.masks.open_mask(),
@@ -375,7 +375,7 @@ fn the_layer_types_come_from_the_manifests() {
     assert_eq!(crate::tool_label(eng.registry().tool(&ToolId::new("test.spot")).unwrap()), "Spot");
     tap(&mut rt, "mask-type-test.spot");
     settled(&mut rt);
-    assert_eq!(mask_of(&rt.state).mask.layers[0].source.tool.0, "test.spot");
+    assert_eq!(mask_of(&rt.state).mask.layers[0].source.tool().0, "test.spot");
 }
 
 #[test]
@@ -393,7 +393,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
             format!("Mask {}", i + 1)
         );
         assert_eq!(m.mask.layers.len(), 1);
-        assert_eq!(m.mask.layers[0].source.tool.0, *tool);
+        assert_eq!(m.mask.layers[0].source.tool().0, *tool);
         assert_eq!(m.mask.layers[0].combine, Combine::Add);
         assert_eq!(layer_of(s), m.mask.layers[0].source.id());
         assert_eq!(
@@ -407,7 +407,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
     let rec = rt.state.session.doc.rec().unwrap();
     let first = rec.stack().first().unwrap();
     assert!(
-        matches!(first, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"),
+        matches!(first, StackEntry::Tool(i) if i.tool().0 == "builtin.geometry"),
         "each mask went on top of the geometry"
     );
     assert_eq!(top_masks(rec).rev().count(), 5);
@@ -508,7 +508,7 @@ fn layers_reorder_combine_and_keep_the_first_adding() {
     tap(&mut rt, &format!("layer-invert-{}", ids[0].number()));
     assert!(mask_of(&rt.state).mask.layers[1].invert);
     tap(&mut rt, &format!("toggle-{}", ids[0].number()));
-    assert!(!mask_of(&rt.state).mask.layers[1].source.enabled);
+    assert!(!mask_of(&rt.state).mask.layers[1].source.enabled());
     tap(&mut rt, &format!("toggle-{}", ids[0].number()));
     tap(&mut rt, &format!("toggle-{}", ids[1].number()));
     tap(&mut rt, "first-layer-ok");
@@ -791,7 +791,7 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     let from = handle_at(&rt, "center");
     drag(&mut rt, from, (from.0 - 20.0, from.1 + 20.0));
     let inst = rt.state.find_instance(id).unwrap();
-    assert_eq!(inst.params.at_as::<f32>(param_path!("feather")), Some(100.0));
+    assert_eq!(inst.params().at_as::<f32>(param_path!("feather")), Some(100.0));
 
     let pan = rt.state.zoom.pan;
     let p = element_rect(&rt, "preview");
@@ -809,7 +809,7 @@ fn a_drag_places_a_gradient_just_added() {
     drag(&mut rt, a, b);
     settled(&mut rt);
     let id = layer_of(&rt.state);
-    let p = &rt.state.find_instance(id).unwrap().params;
+    let p = rt.state.find_instance(id).unwrap().params();
     let (start, end) = (p.at_as::<Pt>(param_path!("start")).unwrap(), p.at_as::<Pt>(param_path!("end")).unwrap());
     assert!(start.dist(Pt::new(0.1, 0.5)) < 0.01, "{start:?}");
     assert!(end.dist(Pt::new(0.4, 0.5625)) < 0.01, "{end:?}");
@@ -1006,7 +1006,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     let order: Vec<InstanceId> = entries(&rt).iter().map(|e| e.id()).collect();
     assert_eq!(order, [second, id]);
     tap(&mut rt, &format!("toggle-{}", second.number()));
-    assert!(!rt.state.find_instance(second).unwrap().enabled);
+    assert!(!rt.state.find_instance(second).unwrap().enabled());
     tap(&mut rt, &format!("remove-{}", second.number()));
     assert_eq!(entries(&rt).len(), 1);
     settled(&mut rt);
@@ -1059,7 +1059,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     rt.update(|s, _| crate::delete_instance(s, id));
     assert!(entries(&rt).is_empty());
-    assert_eq!(rt.state.session.doc.pending().unwrap().tool.0, "builtin.tone");
+    assert_eq!(rt.state.session.doc.pending().unwrap().tool().0, "builtin.tone");
     done(&mut rt);
     assert!(rt.state.session.doc.pending().is_none());
 }
@@ -1314,7 +1314,7 @@ fn the_stack_enters_the_mode_on_a_mask_or_its_adjustment() {
     assert!(m[1] < rb[1] && rb[1] < ra[1], "{m:?} {rb:?} {ra:?}");
 
     tap(&mut rt, &format!("toggle-{}", a.number()));
-    assert!(!rt.state.find_instance(a).unwrap().enabled);
+    assert!(!rt.state.find_instance(a).unwrap().enabled());
     tap(&mut rt, &format!("toggle-{}", a.number()));
 
     let top = rt
@@ -1458,10 +1458,11 @@ fn radial(eng: &Engine, rec: &mut EditRecord, center: [f32; 2], r: f32) -> MaskL
         .unwrap()
         .clone();
     let mut source = rec.instance(&def);
-    let p = &mut source.params;
+    let mut p = source.params_checked_on_drop(eng.registry());
     p.set("center", ParamValue::Point(Pt::new(center[0], center[1])));
     p.set("radius_x", ParamValue::Float(r));
     p.set("radius_y", ParamValue::Float(r));
+    drop(p);
     MaskLayer {
         source,
         combine: Combine::Add,
@@ -1694,7 +1695,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as(param_path!("center"))
             .unwrap()
     };
@@ -1743,14 +1744,14 @@ fn combines(s: &State) -> Vec<(InstanceId, bool, Combine)> {
         .mask
         .layers
         .iter()
-        .map(|l| (l.source.id(), l.source.enabled, l.combine))
+        .map(|l| (l.source.id(), l.source.enabled(), l.combine))
         .collect()
 }
 
 fn delete_from_dropdown(rt: &mut Rt, id: InstanceId) {
     tap_off_name(rt, &format!("mask-layer-open-{}", id.number()));
     settled(rt);
-    let tool = rt.state.find_instance(id).unwrap().tool.0.clone();
+    let tool = rt.state.find_instance(id).unwrap().tool().0.clone();
     tap(rt, &format!("instance-dropdown-{tool}"));
     settled(rt);
     tap(rt, &format!("instance-delete-{}", id.number()));
@@ -1767,7 +1768,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
 
     tap(&mut rt, &format!("toggle-{}", ids[1].number()));
     assert!(!dialog(&rt));
-    assert!(!mask_of(&rt.state).mask.layers[1].source.enabled);
+    assert!(!mask_of(&rt.state).mask.layers[1].source.enabled());
     tap(&mut rt, &format!("toggle-{}", ids[1].number()));
     let steps_before = steps_before + 2;
     assert_eq!(steps(&rt.state), steps_before);
@@ -1844,7 +1845,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
         settled(&mut rt);
         assert!(!dialog(&rt));
         let m = mask_of(&rt.state);
-        let first_visible = m.mask.layers.iter().find(|l| l.source.enabled).unwrap();
+        let first_visible = m.mask.layers.iter().find(|l| l.source.enabled()).unwrap();
         assert_eq!(first_visible.source.id(), ids[1], "{what}");
         assert_eq!(first_visible.combine, Combine::Add, "{what}: converted");
         assert_eq!(steps(&rt.state), steps_before + 1, "{what}: one step");
@@ -1883,7 +1884,7 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
     tap(&mut rt, "first-layer-dont-show");
     tap(&mut rt, "first-layer-ok");
     settled(&mut rt);
-    assert!(!mask_of(&rt.state).mask.layers[0].source.enabled);
+    assert!(!mask_of(&rt.state).mask.layers[0].source.enabled());
     assert!(rt.state.app_data.hide_first_layer_warning());
     assert!(
         crate::app_data::AppData::load(Some(&dir)).hide_first_layer_warning(),
@@ -1909,7 +1910,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
             let id = s.masks.open_mask().unwrap();
             crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
                 let m = rec.find_mask_stack_mut(id).unwrap();
-                m.mask.layers[0].source.enabled = false;
+                m.mask.layers[0].source.set_enabled(false);
                 for (l, c) in m.mask.layers.iter_mut().zip(combines) {
                     l.combine = c;
                 }
@@ -2580,7 +2581,7 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
         .as_ref()
         .unwrap()
         .registry()
-        .tool(&inst.tool)
+        .tool(inst.tool())
         .unwrap();
     def.params
         .iter()
@@ -2794,7 +2795,7 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     assert_eq!(steps(&rt.state), before + 1);
     assert_eq!(mask_of(&rt.state).mask.modifiers.len(), 1);
     let feather = mask_of(&rt.state).mask.modifiers[0].id();
-    assert!(mask_of(&rt.state).mask.modifiers[0].enabled);
+    assert!(mask_of(&rt.state).mask.modifiers[0].enabled());
     assert_eq!(
         crate::panel_view(&rt.state),
         PanelView::MaskFeather(feather)
@@ -2814,7 +2815,7 @@ fn the_layers_panel_hides_inverts_and_feathers_the_selected_mask() {
     let amount = |rt: &Rt| {
         let rec = rt.state.session.doc.rec().unwrap();
         let f = &rec.find_mask_stack(mask).unwrap().mask.modifiers[0];
-        (f.enabled, f.params.clone())
+        (f.enabled(), f.params().clone())
     };
     let (on, params) = amount(&rt);
     assert!(on);
@@ -2886,7 +2887,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
         rt.update(|s, _| {
             s.apply(Change::COMPLETED, |rec| {
                 if let Some(i) = rec.find_mut(above) {
-                    i.enabled = on;
+                    i.set_enabled(on);
                 }
             });
         });
@@ -3505,7 +3506,8 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
     adjust(&mut rt);
     rt.update(move |s, _| {
         s.apply(Change::COMPLETED, |rec| {
-            rec.find_mut(gone).unwrap().tool = prism_core::tool::ToolId::new("acme.gone");
+            let gone = rec.find_mut(gone).unwrap();
+            *gone = gone.as_saved_for_tool(prism_core::tool::ToolId::new("acme.gone"));
         });
     });
     settled(&mut rt);

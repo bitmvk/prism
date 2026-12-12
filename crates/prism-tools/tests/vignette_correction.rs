@@ -309,7 +309,7 @@ fn a_failed_probe_is_cached_as_a_failure_until_the_record_changes() {
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "the failure is cached under the probe's key");
     assert_eq!(eng.frame_probe_value(&rec, id).unwrap(), None, "a failure is never read as the probe's value");
     assert_eq!(failure_reported(&eng, &rec, id), probe_failure("the estimate broke", prism_core::tool::HookFault::Errored));
-    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap().params.set("chromatic_aberration", false));
+    rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap().params_checked_on_drop(eng.registry()).set("chromatic_aberration", false));
     eng.render(&rec, &full, Encoded).unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2, "a changed record changes the key and so runs the probe again");
 }
@@ -472,7 +472,7 @@ fn the_probe_does_not_rerun_when_distortion_toggles() {
     assert_eq!(read_paths(&read), ["vignetting"]);
     rec.edit(eng.registry(), |rec| {
         let tool = rec.raw_mut().unwrap().tools.iter_mut().find(|t| t.id() == id).unwrap();
-        tool.params.set("distortion", prism_core::ParamValue::Bool(false));
+        tool.params_checked_on_drop(eng.registry()).set("distortion", prism_core::ParamValue::Bool(false));
     });
     assert_eq!(probes(&eng, &rec), 1, "the probe never read `distortion`");
 }

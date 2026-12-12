@@ -13,14 +13,11 @@ fn records(eng: &prism_core::Engine) -> (Photo, Photo) {
     let mut plain = pattern_record(eng, "missing");
     push(eng, &mut plain, "builtin.vignette", |p| p.set("amount", -30.0f32));
     let mut rec = plain.clone();
-    let mut missing = inst(eng, &mut rec, "builtin.vignette", |p| p.set("amount", -50.0f32));
-    missing.tool = ToolId::new("ann.glow");
-    missing.params.set("glow", 3.0f32);
+    let vignette = inst(eng, &mut rec, "builtin.vignette", |p| p.set("amount", -50.0f32));
+    let missing = vignette.as_saved_for_tool(ToolId::new("ann.glow")).as_saved_at_version(vignette.tool_version(), |p| p.set("glow", 3.0f32));
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(missing)));
-    let mut newer = inst(eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
-    newer.tool_version = 99;
-    let mut source = inst(eng, &mut rec, "builtin.mask.radial", |_| {});
-    source.tool = ToolId::new("ann.shape");
+    let newer = inst(eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32)).as_saved_at_version(99, |_| ());
+    let source = inst(eng, &mut rec, "builtin.mask.radial", |_| {}).as_saved_for_tool(ToolId::new("ann.shape"));
     let ms = masked(&mut rec, "m", vec![layer(source, Combine::Add)], vec![StackEntry::Tool(newer)]);
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     (rec, plain)
@@ -59,8 +56,8 @@ fn skipped_instances_survive_a_save_round_trip_untouched() {
     let before = rec.clone();
     let back = reopen(&eng, &rec);
     assert_eq!(back, before.rec);
-    let glow = back.instances().into_iter().find(|i| i.tool.0 == "ann.glow").unwrap();
-    assert_eq!(glow.params.at_as::<f32>(param_path!("glow")), Some(3.0));
+    let glow = back.instances().into_iter().find(|i| i.tool().0 == "ann.glow").unwrap();
+    assert_eq!(glow.params().at_as::<f32>(param_path!("glow")), Some(3.0));
     assert_eq!(eng.skipped(&back).len(), 3);
 }
 
@@ -68,8 +65,7 @@ fn skipped_instances_survive_a_save_round_trip_untouched() {
 fn a_missing_demosaic_is_still_an_error() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "demosaic");
-    let mut demosaic = inst(&eng, &mut rec, "builtin.demosaic.bilinear", |_| {});
-    demosaic.tool = ToolId::new("ann.demosaic");
+    let demosaic = inst(&eng, &mut rec, "builtin.demosaic.bilinear", |_| {}).as_saved_for_tool(ToolId::new("ann.demosaic"));
     rec.edit(eng.registry(), |rec| rec.set_raw(Some(prism_core::edit::RawBlock {
         demosaic,
         tools: vec![],
@@ -107,7 +103,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 40.0f32));
     rec.edit_as_an_older_app_saved_it(|rec| {
         rec.walk_mut(|i, _| {
-            i.tool_version = 1;
+            *i = i.as_saved_at_version(1, |_| ());
             std::ops::ControlFlow::<()>::Continue(())
         });
     });
@@ -115,7 +111,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     rec.rec = reopen(&eng, &rec);
     let insts = rec.instances();
     assert_eq!(*insts[0], *saved.instances()[0], "the failed one stays as saved");
-    assert_eq!((insts[1].tool_version, insts[1].params.at_as::<f32>(param_path!("amount"))), (2, Some(20.0)));
+    assert_eq!((insts[1].tool_version(), insts[1].params().at_as::<f32>(param_path!("amount"))), (2, Some(20.0)));
     let whys: Vec<Skip> = eng.skipped(&rec).iter().map(|s| s.why).collect();
     assert_eq!(whys, [Skip::Unmigrated { saved: 1, loaded: 2 }]);
     let issues = eng.validate(&rec);
@@ -126,7 +122,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
     let again = eng.with_registry(registry_with_grain_v2_that_refuses_strong_grain());
     assert!(again.skipped(&rec).iter().any(|s| matches!(s.why, Skip::Unmigrated { .. })), "a new engine for the same open record keeps skipping it");
     let grain = again.registry().tool(&prism_core::ToolId("builtin.grain".into())).unwrap();
-    match grain.callbacks.migrate(1, saved.instances()[0].params.clone()) {
+    match grain.callbacks.migrate(1, saved.instances()[0].params().clone()) {
         prism_core::tool::HookOutcome::Failed(failure) => assert!(failure.reason.contains("too strong for v2"), "{failure}"),
         other => panic!("the strong grain's migrate must fail, got {other:?}"),
     }
@@ -139,7 +135,7 @@ fn a_failed_migration_travels_with_every_copy_of_the_record() {
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
     rec.edit_as_an_older_app_saved_it(|rec| {
         rec.walk_mut(|i, _| {
-            i.tool_version = 1;
+            *i = i.as_saved_at_version(1, |_| ());
             std::ops::ControlFlow::<()>::Continue(())
         });
     });

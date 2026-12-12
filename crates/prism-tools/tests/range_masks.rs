@@ -246,14 +246,14 @@ fn unrelated_edits_reuse_the_analysis_and_only_the_edited_layer_reruns() {
     assert_eq!(render(&rec), (1, 2), "first render analyzes once");
 
     rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(above).unwrap().params,
+        &mut rec.find_mut(above).unwrap().params_checked_on_drop(eng.registry()),
         "tone",
         "exposure",
         0.7f32,
     ));
     assert_eq!(render(&rec), (1, 2), "edit above");
 
-    rec.edit(eng.registry(), |rec| rec.find_mut(first_id).unwrap().params.set(
+    rec.edit(eng.registry(), |rec| rec.find_mut(first_id).unwrap().params_checked_on_drop(eng.registry()).set(
         "range",
         RangeVal {
             lo: 0.25,
@@ -345,7 +345,7 @@ fn color_range_snaps_to_an_equal_luminance_color_edge() {
         .unwrap();
     rec.edit(eng.registry(), |rec| rec.find_mut(color_id)
         .unwrap()
-        .params
+        .params_checked_on_drop(eng.registry())
         .set("color", [pick[0], pick[1], pick[2]]));
     let (_, _, export) = mask(&eng, &rec, id, FULL);
     let partial = export.iter().filter(|v| **v > 0.02 && **v < 0.98).count();
@@ -497,7 +497,7 @@ fn editing_below_invalidates_the_analysis_and_changes_the_mask() {
     assert_eq!(eng.debug_stats().range_inputs, 1);
 
     rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(below).unwrap().params,
+        &mut rec.find_mut(below).unwrap().params_checked_on_drop(eng.registry()),
         "tone",
         "exposure",
         1.0f32,
@@ -611,7 +611,7 @@ fn at_the_phone_budget_a_drag_above_three_range_layers_rebuilds_no_range_mask_or
     let before = eng.debug_stats();
     assert_eq!((before.range_inputs, before.range_masks), (1, 3));
     for exposure in [0.3f32, 0.4, 0.5] {
-        rec.edit(eng.registry(), |rec| set_field(&mut rec.find_mut(above).unwrap().params, "tone", "exposure", exposure));
+        rec.edit(eng.registry(), |rec| set_field(&mut rec.find_mut(above).unwrap().params_checked_on_drop(eng.registry()), "tone", "exposure", exposure));
         eng.render(&rec, &preview, Encoded).unwrap();
     }
     let after = eng.debug_stats();
@@ -668,7 +668,7 @@ fn freeze_mask_uses_the_tiled_full_resolution_path() {
     eng.freeze_mask(&mut rec, id).unwrap();
     use prism_core::registry::BITMAP_MASK;
     let ms = rec.find_mask_stack(id).unwrap();
-    assert_eq!(ms.mask.layers[0].source.tool.0, BITMAP_MASK);
+    assert_eq!(ms.mask.layers[0].source.tool().0, BITMAP_MASK);
     let after = mask(&eng, &rec, id, FULL).2;
     let d = before
         .iter()
@@ -695,7 +695,7 @@ fn freeze_mask_ignores_geometry_above_the_stack() {
     assert!(w < W && h < H, "cropped");
     eng.freeze_mask(&mut rec, id).unwrap();
     let ms = rec.find_mask_stack(id).unwrap();
-    let bitmap = ms.mask.layers[0].source.params.clone();
+    let bitmap = ms.mask.layers[0].source.params().clone();
     let Some(prism_core::ParamValue::Blob(Some(r))) = bitmap.at(param_path!("bitmap")) else {
         panic!("no bitmap");
     };

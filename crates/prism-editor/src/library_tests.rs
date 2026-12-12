@@ -1273,7 +1273,8 @@ fn a_batch_export_with_missing_tools_asks_first() {
         s.apply(Change::COMPLETED, |rec| {
             if let Some(prism_core::edit::StackEntry::Tool(first)) = rec.stack().first() {
                 let first = first.id();
-                rec.find_mut(first).unwrap().tool = prism_core::tool::ToolId::new("acme.gone");
+                let first = rec.find_mut(first).unwrap();
+                *first = first.as_saved_for_tool(prism_core::tool::ToolId::new("acme.gone"));
             }
         });
     });
@@ -1603,7 +1604,7 @@ fn removing_from_the_library_asks_once_and_keeps_the_files() {
 fn tools(st: &[prism_core::edit::StackEntry]) -> Vec<String> {
     st.iter()
         .filter_map(|e| match e {
-            prism_core::edit::StackEntry::Tool(i) => Some(format!("{:?}{:?}", i.tool, i.params)),
+            prism_core::edit::StackEntry::Tool(i) => Some(format!("{:?}{:?}", i.tool(), i.params())),
             _ => None,
         })
         .collect()
@@ -1839,13 +1840,13 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
     let tone = |rec: &prism_core::edit::EditRecord| {
         rec.stack()
             .iter()
-            .any(|e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool.0 == "builtin.tone"))
+            .any(|e| matches!(e, prism_core::edit::StackEntry::Tool(i) if i.tool().0 == "builtin.tone"))
     };
     let shape: Vec<String> = rec
         .stack()
         .iter()
         .map(|e| match e {
-            prism_core::edit::StackEntry::Tool(i) => i.tool.0.clone(),
+            prism_core::edit::StackEntry::Tool(i) => i.tool().0.clone(),
             prism_core::edit::StackEntry::Masked(m) => {
                 format!("mask({} layers, {} entries)", m.mask.layers.len(), m.entries().len())
             }
@@ -2412,7 +2413,7 @@ fn unapplied_guides_are_settled_before_pause_and_gpu_loss_saves() {
         let guides = saved(&rt, photo)
             .and_then(|rec| {
                 rec.stack().iter().find_map(|e| match e {
-                    prism_core::edit::StackEntry::Tool(i) if i.id() == id => match i.params.at(&lines) {
+                    prism_core::edit::StackEntry::Tool(i) if i.id() == id => match i.params().at(&lines) {
                         Some(prism_core::ParamValue::List(items)) => Some(items.len()),
                         _ => Some(0),
                     },
@@ -2737,7 +2738,7 @@ fn an_edit_made_while_another_photo_opens_is_on_disk_once_that_photo_lands() {
     let on_disk = crate::library::Library::load(Some(&dir)).store().load(&a_source).unwrap().expect("a's record");
     let rec = rt.state.engine.as_ref().unwrap().admit(on_disk).unwrap();
     assert_eq!(
-        rec.find(tool).unwrap().params.at_as::<f32>(param_path!("tone.exposure")),
+        rec.find(tool).unwrap().params().at_as::<f32>(param_path!("tone.exposure")),
         Some(1.0),
         "the edit made on a while c loaded was saved before c replaced it"
     );

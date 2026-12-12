@@ -78,7 +78,7 @@ impl<'r> ProbeWalk<'_, 'r> {
         }
         let ctx = self.layout.ctx_of(def, inst.id(), self.probe_scale);
         let key = Engine::probe_input_key_for_entries(self.src, self.res.run_view(), raw_key, entries_key, self.layout.host_data.generation());
-        let needed = match probe.needed(&inst.params, &ctx) {
+        let needed = match probe.needed(inst.params(), &ctx) {
             HookOutcome::Value(needed) => needed,
             HookOutcome::NotDefined => true,
             HookOutcome::Failed(failure) => {
@@ -176,7 +176,7 @@ impl Engine {
         for src in [Some(full), binned].into_iter().flatten() {
             let layout = ctx.layout(Caller::Plan, &res, &src, ReadScale::SOURCE)?;
             let sites = probe_sites(&res, &src, &layout, Some(Stop::After(inst)), Some(inst))?;
-            let computed = |site: &ProbeSite| match self.caches.probe_outcome(&site.site_key, &site.inst.params, &ctx.hold) {
+            let computed = |site: &ProbeSite| match self.caches.probe_outcome(&site.site_key, site.inst.params(), &ctx.hold) {
                 Some(ProbeOutcome::Computed(value)) => Some(value),
                 _ => None,
             };

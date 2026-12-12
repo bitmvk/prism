@@ -134,7 +134,7 @@ impl LayerChange {
         match self {
             LayerChange::Toggle(id) => {
                 if let Some(l) = layers.iter_mut().find(|l| l.source.id() == id) {
-                    l.source.enabled = !l.source.enabled;
+                    l.source.set_enabled(!l.source.enabled());
                 }
             }
             LayerChange::Delete(id) => layers.retain(|l| l.source.id() != id),
@@ -357,7 +357,7 @@ fn current(s: &State) -> Option<&MaskStack> {
 pub(crate) fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
     let id = s.masks.open_layer()?;
     let (m, l) = layer(s.session.doc.rec()?, id)?;
-    let def = s.engine.as_ref()?.registry().tool(&l.source.tool)?;
+    let def = s.engine.as_ref()?.registry().tool(l.source.tool())?;
     Some((m, l, def))
 }
 
@@ -377,13 +377,13 @@ fn edit_mask_of(s: &mut State, id: InstanceId, progress: Progress, f: impl FnOnc
 }
 
 fn make_first_enabled_layer_add(m: &mut MaskStack) {
-    if let Some(l) = m.mask.layers.iter_mut().find(|l| l.source.enabled) {
+    if let Some(l) = m.mask.layers.iter_mut().find(|l| l.source.enabled()) {
         l.combine = Combine::Add;
     }
 }
 
 fn is_first_enabled_layer(layers: &[MaskLayer], i: usize) -> bool {
-    layers.iter().position(|l| l.source.enabled) == Some(i)
+    layers.iter().position(|l| l.source.enabled()) == Some(i)
 }
 
 fn edit_layer(s: &mut State, id: InstanceId, progress: Progress, f: impl FnOnce(&mut MaskLayer)) {
@@ -418,11 +418,11 @@ fn layer_that_would_turn_add(s: &State, change: LayerChange) -> Option<String> {
         .mask
         .layers
         .iter()
-        .find(|l| l.source.enabled)
+        .find(|l| l.source.enabled())
         .map(|l| l.source.id());
     let mut layers = m.mask.layers.clone();
     change.apply(&mut layers);
-    let after = layers.iter().find(|l| l.source.enabled)?;
+    let after = layers.iter().find(|l| l.source.enabled())?;
     (after.combine != Combine::Add && Some(after.source.id()) != before)
         .then(|| instance_name(eng, rec, &after.source))
 }
@@ -629,7 +629,7 @@ fn delete_layer_now(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn feather_of(m: &MaskStack) -> Option<&Instance> {
-    m.mask.modifiers.iter().find(|i| i.tool.0 == FEATHER_TOOL)
+    m.mask.modifiers.iter().find(|i| i.tool().0 == FEATHER_TOOL)
 }
 
 pub(crate) fn open_feather(s: &mut State, mask: InstanceId) {
@@ -682,9 +682,9 @@ fn toggle_feather(s: &mut State, mask: InstanceId) {
             .mask
             .modifiers
             .iter_mut()
-            .find(|i| i.tool.0 == FEATHER_TOOL)
+            .find(|i| i.tool().0 == FEATHER_TOOL)
         {
-            f.enabled = !f.enabled;
+            f.set_enabled(!f.enabled());
         }
     });
 }
@@ -922,7 +922,7 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
     let init = |eng: &Engine, rec: &mut RecordEdit<'_>, id: InstanceId| {
         if let Some(l) = layer_mut(rec, id) {
             l.invert = ty.invert;
-            l.source.name = Some(ty.name.to_string());
+            l.source.set_name(Some(ty.name.to_string()));
         }
         let model = ParamValue::Text(model);
         chosen = Some((id, choose_in_record(eng, rec, id, param_path!("model"), model)));
@@ -1300,7 +1300,7 @@ const PICK_PREVIEW_LONG_EDGE_PX: f32 = QUICK_LONG_EDGE;
 
 pub(crate) fn preview_mask(s: &State, id: InstanceId) -> Option<InstanceId> {
     let (m, l) = layer(s.session.doc.rec()?, id)?;
-    (l.source.enabled && s.masks.open_mask() == Some(m.id())).then_some(m.id())
+    (l.source.enabled() && s.masks.open_mask() == Some(m.id())).then_some(m.id())
 }
 
 pub(crate) fn overlay_follows(s: &State) -> bool {
@@ -1393,8 +1393,8 @@ enum PinSource<'a> {
 }
 
 fn pin_source<'a>(eng: &Engine, m: &'a MaskStack) -> Option<PinSource<'a>> {
-    let first = m.mask.layers.iter().find(|l| l.source.enabled)?;
-    let def = eng.registry().tool(&first.source.tool)?;
+    let first = m.mask.layers.iter().find(|l| l.source.enabled())?;
+    let def = eng.registry().tool(first.source.tool())?;
     Some(if def.callbacks.defines(Hook::Drag) {
         PinSource::Handles(&first.source)
     } else {
@@ -1436,9 +1436,9 @@ fn centroid(w: u32, coverage: &[f32]) -> Option<[f32; 2]> {
 }
 
 fn reads_pixels(eng: &Engine, m: &MaskStack) -> bool {
-    m.mask.layers.iter().filter(|l| l.source.enabled).any(|l| {
+    m.mask.layers.iter().filter(|l| l.source.enabled()).any(|l| {
         eng.registry()
-            .tool(&l.source.tool)
+            .tool(l.source.tool())
             .is_some_and(|d| !d.callbacks.defines(Hook::Stroke) && !d.callbacks.defines(Hook::Drag))
     })
 }
@@ -1452,7 +1452,7 @@ fn pin_key(eng: &Engine, rec: &EditRecord, m: &MaskStack, session_id: crate::ses
 }
 
 fn mask_content(eng: &Engine, rec: &EditRecord, m: &MaskStack) -> u64 {
-    let is_geometry = |i: &Instance| eng.registry().tool(&i.tool).is_some_and(|d| d.is_geometry());
+    let is_geometry = |i: &Instance| eng.registry().tool(i.tool()).is_some_and(|d| d.is_geometry());
     let geometry: Vec<&Instance> = (rec.stack().iter())
         .filter_map(|e| match e {
             StackEntry::Tool(i) if is_geometry(i) => Some(i),
@@ -1674,7 +1674,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     let stage = [d.w, d.h];
     let at = [d.x, d.y];
     let radius = current_layer(s)
-        .map(|(_, l, _)| brush_radius_pt(&l.source.params, &s.zoom, stage, aspect))
+        .map(|(_, l, _)| brush_radius_pt(l.source.params(), &s.zoom, stage, aspect))
         .unwrap_or(0.0);
     s.masks.cursor.set([at[0] - radius, at[1] - radius]);
     match d.phase {
@@ -1723,7 +1723,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
     let Some(def) = eng.registry().tool_arc(&def.id) else {
         return;
     };
-    if !l.source.enabled {
+    if !l.source.enabled() {
         s.show_toast("This layer is turned off", ToastKind::Info);
         return;
     }
@@ -1731,13 +1731,13 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
         return;
     };
     let img = s.zoom.image_rect(stage[0], stage[1], aspect);
-    let mut scratch = l.source.params.clone();
+    let mut scratch = l.source.params().clone();
     let base = strokes_of(&scratch).len();
     if let Some(key) = strokes_key(&scratch).map(str::to_string) {
         let cleared = StrokeEdit::ReplaceAfter { keep: 0, with: &[] };
         def.params.edit_strokes(&mut scratch, &key, cleared).expect("the key holds this tool's strokes");
     }
-    let radius = brush_radius_pt(&l.source.params, &s.zoom, stage, aspect);
+    let radius = brush_radius_pt(l.source.params(), &s.zoom, stage, aspect);
     if let Some(ParamKind::Float { max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
@@ -1813,11 +1813,10 @@ fn strokes_key(params: &Params) -> Option<&str> {
 
 fn write_strokes(eng: &Engine, rec: &mut RecordEdit<'_>, layer: InstanceId, base: usize, live: &[Stroke]) {
     let Some(inst) = rec.find_mut(layer) else { return };
-    let Some(def) = eng.registry().tool(&inst.tool) else { return };
-    let Some(key) = strokes_key(&inst.params).map(str::to_string) else { return };
+    let Some(def) = eng.registry().tool(inst.tool()) else { return };
+    let Some(key) = strokes_key(inst.params()).map(str::to_string) else { return };
     let edit = StrokeEdit::ReplaceAfter { keep: base, with: live };
-    def.params
-        .edit_strokes(&mut inst.params, &key, edit)
+    inst.change_params(def, |params| def.params.edit_strokes(params, &key, edit))
         .expect("a live stroke is finite: its points come from the stage");
 }
 
@@ -1921,7 +1920,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
     let Some(eng) = s.engine.clone() else {
         return false;
     };
-    if current_layer(s).is_none_or(|(_, l, _)| !l.source.enabled) {
+    if current_layer(s).is_none_or(|(_, l, _)| !l.source.enabled()) {
         return false;
     }
     let Some(map) = layer_mapping(s) else {
@@ -1946,7 +1945,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
     else {
         return false;
     };
-    let start = l.source.params.clone();
+    let start = l.source.params().clone();
     let (id, at) = match hit.map(|i| handles[i].clone()) {
         Some((id, at)) => (Some(id), at),
         None => (None, [d.x, d.y]),
@@ -2026,7 +2025,7 @@ fn move_handle(s: &mut State, by: [f32; 2], progress: Progress) {
     let write = |rec: &mut RecordEdit<'_>| {
         for (key, value) in params.iter() {
             let path = ParamPath::key(key);
-            if chosen.is_ok() && rec.find(layer).and_then(|i| i.params.at(&path)) != Some(value) {
+            if chosen.is_ok() && rec.find(layer).and_then(|i| i.params().at(&path)) != Some(value) {
                 chosen = choose_in_record(&eng, rec, layer, &path, value.clone());
             }
         }
@@ -2043,10 +2042,14 @@ fn cancel_handle(s: &mut State) {
     let Some(h) = s.masks.view.as_mut().and_then(|v| v.handle.take()) else {
         return;
     };
-    if h.moved {
+    if h.moved
+        && let Some(eng) = s.engine.clone()
+    {
         s.apply(Change::COMPLETED, |rec| {
-            if let Some(i) = rec.find_mut(h.layer) {
-                i.params = h.start;
+            if let Some(i) = rec.find_mut(h.layer)
+                && let Some(def) = eng.registry().tool(i.tool())
+            {
+                i.set_params(def, h.start).expect("a handle's start params passed the schema check when they were written");
             }
         });
     }

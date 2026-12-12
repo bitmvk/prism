@@ -26,7 +26,7 @@ fn a_second_and_later_gesture_step_edits_the_record_without_copying_it() {
     let (mut doc, ids) = opened_with(&eng, &["builtin.tone", "builtin.geometry"]);
     let tone = ids[0];
     let step = |doc: &mut Document, opacity: f32| {
-        doc.apply(&eng, Change::recorded(Progress::GestureStep), |rec| rec.find_mut(tone).unwrap().opacity = opacity)
+        doc.apply(&eng, Change::recorded(Progress::GestureStep), |rec| rec.find_mut(tone).unwrap().set_opacity(opacity))
             .expect("an open photo")
     };
     step(&mut doc, 0.1);
@@ -99,10 +99,10 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
         eng.set_ml(Some(Arc::new(models)));
         doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
     };
-    let seen_by_the_follower = |doc: &Document| doc.rec().unwrap().find(follower).unwrap().params.at_as::<f32>(prism_core::param_path!("seen"));
+    let seen_by_the_follower = |doc: &Document| doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen"));
     the_host_changes(doc);
     let followed_first = seen_by_the_follower(doc);
-    doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().opacity = 0.5);
+    doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().set_opacity(0.5));
     the_host_changes(doc);
     let followed_now = seen_by_the_follower(doc);
     assert_ne!(followed_now, followed_first, "the follower followed the second host change");
@@ -145,14 +145,14 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
         let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
         eng.set_ml(Some(Arc::new(prism_tools::ai_mask::MaskModels::new(Arc::new(NoModels)))));
         doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
-        doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().opacity = 0.1 * (step + 1) as f32);
+        doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().set_opacity(0.1 * (step + 1) as f32));
     }
-    let now_seen = doc.rec().unwrap().find(follower).unwrap().params.at_as::<f32>(prism_core::param_path!("seen"));
+    let now_seen = doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen"));
     follows.store(0, Ordering::SeqCst);
     assert!(doc.take_history_steps(Dir::Undo, STEPS, &eng));
     assert_eq!(follows.load(Ordering::SeqCst), 1, "one follow for the whole jump, not one per step");
-    assert_eq!(doc.rec().unwrap().find(tone).unwrap().opacity, 1.0, "the jump lands where it started");
-    assert_eq!(doc.rec().unwrap().find(follower).unwrap().params.at_as::<f32>(prism_core::param_path!("seen")), now_seen, "into the host it is restored into");
+    assert_eq!(doc.rec().unwrap().find(tone).unwrap().opacity(), 1.0, "the jump lands where it started");
+    assert_eq!(doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen")), now_seen, "into the host it is restored into");
     assert_eq!(doc.history().len(Dir::Redo), STEPS, "every step it passed can be redone");
 }
 
@@ -165,7 +165,7 @@ fn a_pending_tool_whose_definition_a_reload_removed_is_dropped() {
     doc.mint_pending(&def, Place::Stack).expect("an open photo");
     let without_it = crate::app_tests::engine_with(Vec::new());
     let dropped = doc.follow_a_tool_reload(&without_it).expect("the pending tool is dropped");
-    assert_eq!(dropped.tool, ToolId::new(GONE));
+    assert_eq!(dropped.tool(), &ToolId::new(GONE));
     assert!(doc.pending().is_none(), "it can no longer be committed");
     let tone = with_it.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone();
     doc.mint_pending(&tone, Place::Stack).expect("an open photo");

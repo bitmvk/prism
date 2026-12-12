@@ -193,7 +193,7 @@ impl<'a> Exec<'a> {
                         }
                         if !pixel {
                             let last = group.last().expect("a geometry group starts with its first tool");
-                            let out_frame = self.pass.plan.layout.frames_out[&last.id];
+                            let out_frame = self.pass.plan.layout.frames_out[&last.id()];
                             let out_region = match (&self.pass.reqs, top) {
                                 (Some(r), true) => r.need_out[last_idx],
                                 _ => img.region(),

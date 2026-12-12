@@ -45,7 +45,7 @@ fn stroke(i: usize, dabs: usize) -> Stroke {
 }
 
 fn edit_strokes<T>(eng: &Engine, rec: &mut EditRecord, id: InstanceId, change: impl FnOnce(&mut Vec<Stroke>) -> T) -> T {
-    rec.edit(eng.registry(), |rec| match rec.find_mut(id).unwrap().params.value_mut("strokes") {
+    rec.edit(eng.registry(), |rec| match rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).value_mut("strokes") {
         Some(ParamValue::Strokes(s)) => change(s),
         _ => unreachable!("the brush has a strokes param"),
     })

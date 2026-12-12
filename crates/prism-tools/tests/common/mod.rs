@@ -115,7 +115,7 @@ pub fn inst(
         .unwrap_or_else(|| panic!("no tool {tool}"))
         .clone();
     let mut i = rec.instance(&def);
-    f(&mut i.params);
+    f(&mut i.params_checked_on_drop(eng.registry()));
     i
 }
 
@@ -126,6 +126,18 @@ pub fn push(
     f: impl FnOnce(&mut Params),
 ) -> InstanceId {
     let i = inst(eng, rec, tool, f);
+    let id = i.id();
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(i)));
+    id
+}
+
+pub fn push_as_saved(
+    eng: &Engine,
+    rec: &mut EditRecord,
+    tool: &str,
+    saved: impl FnOnce(&mut Params),
+) -> InstanceId {
+    let i = inst(eng, rec, tool, |_| {}).with_saved_params(saved);
     let id = i.id();
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(i)));
     id

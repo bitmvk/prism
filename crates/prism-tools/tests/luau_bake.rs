@@ -45,7 +45,7 @@ fn the_example_bakes_the_subject_and_spares_it() {
 
     let log = runner.0.lock().unwrap().clone();
     assert_eq!(log, vec![("test.threshold".to_string(), Quality::Best, Size::new(W, H))], "the chosen model is not installed, so the first installed runs, at full size since bake_size asks 1024 px");
-    let Some(ParamValue::Blob(Some(r))) = rec.find(id).unwrap().params.at(param_path!("subject")).cloned() else {
+    let Some(ParamValue::Blob(Some(r))) = rec.find(id).unwrap().params().at(param_path!("subject")).cloned() else {
         panic!("no subject blob");
     };
     let blob = rec.blobs().get(&r).unwrap();
@@ -74,7 +74,7 @@ fn without_models_the_bake_fails_with_why() {
     let (eng, mut rec, id) = setup("luau-bake-no-models");
     let e = eng.rebake(&mut rec, id).unwrap_err().to_string();
     assert!(e.contains("no subject model installed"), "{e}");
-    assert!(matches!(rec.find(id).unwrap().params.at(param_path!("subject")), Some(ParamValue::Blob(None)) | None));
+    assert!(matches!(rec.find(id).unwrap().params().at(param_path!("subject")), Some(ParamValue::Blob(None)) | None));
 }
 
 struct KeepsInput(Mutex<Option<prism_core::tool::CpuImage>>);
@@ -149,7 +149,7 @@ fn a_bake_whose_render_raises_a_gpu_error_returns_it_and_writes_no_blob() {
     let e = eng.rebake(&mut rec, id).unwrap_err();
     assert!(matches!(e, prism_core::EngineError::Gpu(_)), "{e}");
     assert!(runner.0.lock().unwrap().is_none(), "the model never sees a render that failed");
-    assert!(matches!(rec.find(id).unwrap().params.at(param_path!("subject")), Some(ParamValue::Blob(None)) | None));
+    assert!(matches!(rec.find(id).unwrap().params().at(param_path!("subject")), Some(ParamValue::Blob(None)) | None));
 }
 
 #[derive(Default)]
@@ -197,7 +197,7 @@ fn baked_with(runner: &Arc<Installable>, chosen_model: &str) -> (Engine, prism_c
 
 fn still_current(eng: &Engine, rec: &Photo, id: prism_core::edit::InstanceId) -> bool {
     let inst = rec.find(id).unwrap();
-    inst.bake_read.as_ref().expect("the bake recorded its reads").still_hold_for(&inst.params, &eng.host_data())
+    inst.bake_read().as_ref().expect("the bake recorded its reads").still_hold_for(inst.params(), &eng.host_data())
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn a_bake_that_ran_the_fallback_model_goes_stale_once_the_chosen_model_is_instal
     let runner = Arc::new(Installable::default());
     runner.subject.lock().unwrap().push("test.fallback".into());
     let (eng, id, rec) = baked_with(&runner, "test.chosen");
-    let read = rec.find(id).unwrap().bake_read.clone().unwrap();
+    let read = rec.find(id).unwrap().bake_read().clone().unwrap();
     assert!(still_current(&eng, &rec, id));
     runner.subject.lock().unwrap().push("test.chosen".into());
     hand_the_installed_models_to(&eng, &runner, "test.chosen");

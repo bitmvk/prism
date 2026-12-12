@@ -427,7 +427,7 @@ impl State {
         }
         self.selected = id;
         if let Some(inst) = id.and_then(|id| self.find_instance(id)) {
-            self.last_tool = Some(inst.tool.clone());
+            self.last_tool = Some(inst.tool().clone());
         }
     }
 
@@ -436,7 +436,7 @@ impl State {
         let Some(inst) = self.session.doc.mint_pending(def, place) else {
             return;
         };
-        self.last_tool = Some(inst.tool.clone());
+        self.last_tool = Some(inst.tool().clone());
         self.end_drags();
     }
 
@@ -541,13 +541,13 @@ impl State {
 
     pub(crate) fn shown_params(&self, id: InstanceId) -> Option<Cow<'_, Params>> {
         let inst = self.find_instance(id)?;
-        if !white_balance::is_white_balance(&inst.tool) {
-            return Some(Cow::Borrowed(&inst.params));
+        if !white_balance::is_white_balance(inst.tool()) {
+            return Some(Cow::Borrowed(inst.params()));
         }
-        let def = self.engine.as_ref()?.registry().tool(&inst.tool)?;
+        let def = self.engine.as_ref()?.registry().tool(inst.tool())?;
         Some(match self.instance_ctx(id) {
-            Some(ctx) => Cow::Owned(white_balance::shown(def, &inst.params, &ctx)),
-            None => Cow::Borrowed(&inst.params),
+            Some(ctx) => Cow::Owned(white_balance::shown(def, inst.params(), &ctx)),
+            None => Cow::Borrowed(inst.params()),
         })
     }
 

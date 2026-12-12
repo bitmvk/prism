@@ -62,8 +62,8 @@ fn mask_layer(rt: &Rt) -> prism_core::edit::MaskLayer {
 fn enter_mode_with_subject(rt: &mut Rt) -> InstanceId {
     crate::masks::tests::enter_mode(rt);
     let ty = crate::masks::AI_LAYER_TYPES[0];
-    let init = |_: &prism_core::Engine, rec: &mut prism_core::edit::RecordEdit<'_>, id| {
-        rec.find_mut(id).unwrap().params.set("model", ParamValue::Text(MODEL_ID.into()));
+    let init = |eng: &prism_core::Engine, rec: &mut prism_core::edit::RecordEdit<'_>, id| {
+        rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("model", ParamValue::Text(MODEL_ID.into()));
     };
     let tool = prism_core::ToolId::new(ty.tool);
     let (_, id) = crate::masks::create_mask_with(&mut rt.state, &tool, init).unwrap();
@@ -73,7 +73,7 @@ fn enter_mode_with_subject(rt: &mut Rt) -> InstanceId {
 
 fn baked(rt: &Rt) -> bool {
     matches!(
-        layer(rt).params.at(param_path!("bitmap")),
+        layer(rt).params().at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
     )
 }
@@ -109,8 +109,8 @@ fn background_waits_for_make_mask_then_runs_its_model() {
     let id = add_ai(&mut rt, "background");
     let l = mask_layer(&rt);
     assert!(l.invert, "Background is the inverted subject");
-    assert_eq!(l.source.name.as_deref(), Some("Background"));
-    assert_eq!(ai_mask::model_of(&l.source.params), MODEL_ID);
+    assert_eq!(l.source.name().as_deref(), Some("Background"));
+    assert_eq!(ai_mask::model_of(l.source.params()), MODEL_ID);
     assert!(
         rt.state.bakes.running.is_empty() && rt.state.ai.run.is_none(),
         "nothing runs yet"
@@ -182,10 +182,10 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
         "no dialog asks which model"
     );
     assert_eq!(steps(&rt), before + 1, "the layer is made at once");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params), OTHER_ID);
+    assert_eq!(ai_mask::model_of(&layer(&rt).params()), OTHER_ID);
 
     add_ai(&mut rt, "background");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params), OTHER_ID);
+    assert_eq!(ai_mask::model_of(&layer(&rt).params()), OTHER_ID);
     assert_eq!(steps(&rt), before + 2);
 
     crate::masks::add_layer(
@@ -194,8 +194,8 @@ fn a_new_ai_layer_takes_the_default_model_without_asking() {
         prism_core::edit::Combine::Add,
     );
     settled(&mut rt);
-    assert_eq!(ai_mask::model_of(&layer(&rt).params), OTHER_ID);
-    assert_eq!(mask_layer(&rt).source.name.as_deref(), Some("Subject"));
+    assert_eq!(ai_mask::model_of(&layer(&rt).params()), OTHER_ID);
+    assert_eq!(mask_layer(&rt).source.name().as_deref(), Some("Subject"));
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn without_a_model_the_layer_says_to_download_one() {
     let mut rt = opened();
     with_store(&mut rt, "none", true);
     let id = add_ai(&mut rt, "subject");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params), "");
+    assert_eq!(ai_mask::model_of(&layer(&rt).params()), "");
     assert!(rt.state.bakes.running.is_empty());
     assert!(status_note(&rt.state, id).unwrap().contains("download"));
     assert!(!baked(&rt));
@@ -223,7 +223,7 @@ fn the_settings_dialog_changes_quality() {
     assert_eq!(rt.state.settings.ai_refine, Refine::TwoPass);
     tap(&mut rt, "ai-quality-2");
     assert_eq!(
-        ModelQuality::of(&layer(&rt).params),
+        ModelQuality::of(&layer(&rt).params()),
         ModelQuality::Best,
         "the quality is the layer's"
     );
@@ -328,14 +328,14 @@ fn the_model_dropdown_switches_the_layers_model() {
     with_store(&mut rt, "dropdown", false);
     install(&mut rt.state, OTHER_ID, "Other");
     let id = add_ai(&mut rt, "subject");
-    assert_eq!(ai_mask::model_of(&layer(&rt).params), MODEL_ID);
+    assert_eq!(ai_mask::model_of(&layer(&rt).params()), MODEL_ID);
     let dropdown = format!("ai-model-dropdown-{}", id.number());
     tap(&mut rt, &dropdown);
     assert_eq!(rt.state.ai.popup, Some(Popup::Models(id)));
     assert!(rt.find("ai-models-menu").is_some());
     assert!(rt.find(&format!("ai-model-option-{MODEL_ID}")).is_some());
     tap(&mut rt, &format!("ai-model-option-{OTHER_ID}"));
-    assert_eq!(ai_mask::model_of(&layer(&rt).params), OTHER_ID);
+    assert_eq!(ai_mask::model_of(&layer(&rt).params()), OTHER_ID);
     assert_eq!(rt.state.ai.popup, None, "choosing closes the list");
     assert!(
         rt.state.bakes.running.is_empty(),
@@ -366,7 +366,7 @@ fn the_model_menu_makes_default_and_opens_infer_on() {
     assert_eq!(rt.state.settings.default_model.as_deref(), Some(OTHER_ID));
     assert_eq!(rt.state.ai.popup, None);
     assert_eq!(
-        ai_mask::model_of(&layer(&rt).params),
+        ai_mask::model_of(&layer(&rt).params()),
         MODEL_ID,
         "the layer keeps its own model"
     );
@@ -461,7 +461,7 @@ fn only_the_latest_bake_of_a_layer_is_taken() {
     assert!(!rt.state.bakes.running.contains_key(&id));
     let rec = rt.state.session.doc.rec().unwrap();
     assert!(matches!(
-        rec.find(id).unwrap().params.at(param_path!("bitmap")),
+        rec.find(id).unwrap().params().at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
     ));
     assert_eq!(steps(&rt), before + 1);
@@ -479,17 +479,18 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
     set_default(&mut rt.state, MODEL_ID);
     assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
     let id = enter_mode_with_subject(&mut rt);
+    let eng = rt.state.engine.clone().unwrap();
     rt.state.apply(Change::COMPLETED, |rec| {
         let inst = rec.find_mut(id).unwrap();
-        inst.params.set("model", ParamValue::Text(String::new()));
+        inst.params_checked_on_drop(eng.registry()).set("model", ParamValue::Text(String::new()));
     });
     bake(&mut rt.state, id);
     assert!(rt.state.bakes.running.contains_key(&id), "it runs the default");
     bakes_land(&mut rt);
     let inst = rt.state.find_instance(id).unwrap();
-    assert_eq!(ai_mask::model_of(&inst.params), MODEL_ID);
+    assert_eq!(ai_mask::model_of(inst.params()), MODEL_ID);
     assert!(matches!(
-        inst.params.at(param_path!("bitmap")),
+        inst.params().at(param_path!("bitmap")),
         Some(ParamValue::Blob(Some(_)))
     ));
 }
@@ -570,7 +571,7 @@ fn a_made_mask_goes_stale_when_a_setting_its_bake_read_changes_and_not_otherwise
         let s = &rt.state;
         let eng = s.engine.as_ref().unwrap();
         let inst = s.find_instance(id).unwrap();
-        s.bakes.freshness(eng.registry().tool(&inst.tool).unwrap(), inst, &eng.host_data())
+        s.bakes.freshness(eng.registry().tool(inst.tool()).unwrap(), inst, &eng.host_data())
     };
     assert_eq!(freshness(&rt), crate::bakes::Freshness::Current);
     set_matting(&mut rt.state, "modnet");
@@ -658,7 +659,7 @@ fn freshness_of(rt: &Rt, id: InstanceId) -> crate::bakes::Freshness {
     let s = &rt.state;
     let eng = s.engine.as_ref().unwrap();
     let inst = s.find_instance(id).unwrap();
-    s.bakes.freshness(eng.registry().tool(&inst.tool).unwrap(), inst, &eng.host_data())
+    s.bakes.freshness(eng.registry().tool(inst.tool()).unwrap(), inst, &eng.host_data())
 }
 
 #[test]
@@ -740,7 +741,8 @@ fn building_a_bake_panel_reads_no_model_directory() {
     let models = MaskModels::new(counted.clone()).with_settings(ml_settings(&rt.state));
     rt.state.engine.as_ref().unwrap().set_ml(Some(Arc::new(models)));
     let listed_for_the_snapshot = counted.lists.load(Ordering::SeqCst);
-    rt.state.apply(crate::Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params.set("amount", 10.0f32));
+    let eng = rt.state.engine.clone().unwrap();
+    rt.state.apply(crate::Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("amount", 10.0f32));
     settled(&mut rt);
     assert!(rt.find(&format!("bake-status-{}", id.number())).is_some(), "the panel shows the bake's status");
     assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Current);

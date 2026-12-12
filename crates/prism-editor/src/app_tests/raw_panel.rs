@@ -53,8 +53,8 @@ fn raw_mosaic_offers_demosaic_choice() {
             .as_ref()
             .unwrap()
             .demosaic
-            .tool,
-        bilinear
+            .tool(),
+        &bilinear
     );
     let demosaic = |rt: &Runtime<State>| {
         rt.state
@@ -65,7 +65,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             .as_ref()
             .unwrap()
             .demosaic
-            .tool
+            .tool()
             .clone()
     };
     tap(&mut rt, "undo");
@@ -148,7 +148,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     let vignette = ToolId::new("builtin.raw.vignette");
     let on = |rt: &Runtime<State>| {
         let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
-        raw.tools.iter().filter(|t| t.tool == vignette).count()
+        raw.tools.iter().filter(|t| t.tool() == &vignette).count()
     };
     assert_eq!(
         on(&rt),
@@ -235,7 +235,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
         let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
         raw.tools
             .iter()
-            .filter(|t| t.tool.0 == VIGNETTE_CORRECTION)
+            .filter(|t| t.tool().0 == VIGNETTE_CORRECTION)
             .count()
     };
     assert_eq!(vignette(&rt), 1);
@@ -250,8 +250,8 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
     }
     let switch = |rt: &Runtime<State>, key: &str| {
         let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
-        let t = raw.tools.iter().find(|t| t.tool.0 == VIGNETTE_CORRECTION);
-        t.and_then(|t| t.params.at_as::<bool>(&prism_core::ParamPath::key(key)))
+        let t = raw.tools.iter().find(|t| t.tool().0 == VIGNETTE_CORRECTION);
+        t.and_then(|t| t.params().at_as::<bool>(&prism_core::ParamPath::key(key)))
     };
     for key in ["vignetting", "distortion", "chromatic_aberration"] {
         assert_eq!(switch(&rt, key), Some(true), "{key} starts on");
@@ -317,7 +317,8 @@ fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, Inst
         .clone();
     let mut manual = rec.instance(&geometry);
     let set = |i: &mut prism_core::edit::Instance, k: &str, v: ParamValue| {
-        let Some(ParamValue::Struct(m)) = i.params.value_mut("geometry") else {
+        let mut params = i.params_checked_on_drop(eng.registry());
+        let Some(ParamValue::Struct(m)) = params.value_mut("geometry") else {
             panic!("geometry struct");
         };
         m.insert(k.into(), v);
@@ -367,7 +368,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
             .unwrap()
             .find(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("geometry.scale"))
             .unwrap()
     };
@@ -402,7 +403,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
         let raw = rt.state.session.doc.rec().unwrap().raw().unwrap();
         raw.tools
             .iter()
-            .filter(|t| t.tool.0 == VIGNETTE_CORRECTION)
+            .filter(|t| t.tool().0 == VIGNETTE_CORRECTION)
             .count()
     };
     press(&mut rt, "raw-vignette");
@@ -625,9 +626,9 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     });
     let raw = rec.raw().unwrap();
     let ctx = fresh.tool_ctx(Caller::Plan, &rec, raw.tools[0].id()).unwrap();
-    let def = fresh.registry().tool(&raw.tools[0].tool).unwrap();
+    let def = fresh.registry().tool(raw.tools[0].tool()).unwrap();
     assert_eq!(
-        def.callbacks.status(Caller::Gesture, &raw.tools[0].params, &ctx, None).defined().unwrap().flatten().as_deref(),
+        def.callbacks.status(Caller::Gesture, raw.tools[0].params(), &ctx, None).defined().unwrap().flatten().as_deref(),
         Some("Lens profile: Testmaker TM 50mm f/2 (imported)")
     );
     rt.update(|s, _| s.set_engine(eng.clone()));
@@ -667,13 +668,14 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
     let v5 = |rec: &mut EditRecord, id: InstanceId, fields: &[(&str, ParamValue)]| {
         rec.edit_as_an_older_app_saved_it(|rec| {
         let i = rec.find_mut(id).unwrap();
-        i.tool_version = 5;
-        let Some(ParamValue::Struct(g)) = i.params.value_mut("geometry") else {
-            panic!("geometry struct");
-        };
-        for (k, v) in fields {
-            g.insert(k.to_string(), v.clone());
-        }
+        *i = i.as_saved_at_version(5, |params| {
+            let Some(ParamValue::Struct(g)) = params.value_mut("geometry") else {
+                panic!("geometry struct");
+            };
+            for (k, v) in fields {
+                g.insert(k.to_string(), v.clone());
+            }
+        });
         });
     };
     v5(&mut rec, auto, &[("constrain", ParamValue::Bool(false))]);
@@ -693,23 +695,23 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
         .clone();
     rec.edit(eng.registry(), |rec| {
         let raw = rec.raw_mut().unwrap();
-        if let Some(t) = raw.tools.iter_mut().find(|t| t.tool == lens.id) {
-            t.params.set("distortion", false);
+        if let Some(t) = raw.tools.iter_mut().find(|t| t.tool() == &lens.id) {
+            t.params_checked_on_drop(eng.registry()).set("distortion", false);
         }
     });
     let seen = crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Plan, &rec);
     rec.edit(eng.registry(), |rec| {
-        let has_lens = rec.raw().unwrap().tools.iter().any(|t| t.tool == lens.id);
+        let has_lens = rec.raw().unwrap().tools.iter().any(|t| t.tool() == &lens.id);
         match has_lens {
             true => {
                 let raw = rec.raw_mut().unwrap();
-                let t = raw.tools.iter_mut().find(|t| t.tool == lens.id).unwrap();
-                t.params.set("distortion", true);
+                let t = raw.tools.iter_mut().find(|t| t.tool() == &lens.id).unwrap();
+                t.params_checked_on_drop(eng.registry()).set("distortion", true);
             }
             false => {
                 let mut inst = rec.instance(&lens);
                 for k in LENS_SWITCHES {
-                    inst.params.set(k, k == "distortion");
+                    inst.params_checked_on_drop(eng.registry()).set(k, k == "distortion");
                 }
                 rec.raw_mut().unwrap().tools.push(inst);
             }
@@ -719,7 +721,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
     let scale = |id| {
         rec.find(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("geometry.scale"))
             .unwrap()
     };

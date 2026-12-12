@@ -159,12 +159,12 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .as_ref()
         .zip(s.session.doc.rec())
         .and_then(|(eng, _)| {
-            let def = eng.registry().tool(&inst.tool)?;
+            let def = eng.registry().tool(inst.tool())?;
             let ctx = s.tool_ctx_cached(eng, inst)?;
             Some((def, ctx))
         });
     let shown = |at: Pt| match &map {
-        Some((def, ctx)) => s.hook_value(def, def.callbacks.forward(Caller::Gesture, &inst.params, ctx, at)).unwrap_or(at),
+        Some((def, ctx)) => s.hook_value(def, def.callbacks.forward(Caller::Gesture, inst.params(), ctx, at)).unwrap_or(at),
         None => at,
     };
     for (i, guide) in guides.iter().enumerate() {
@@ -262,7 +262,7 @@ fn label_at(def: &ToolDef, path: &ParamPath) -> Option<String> {
 }
 
 pub(crate) fn line_guides<'a>(s: &'a State, inst: &Instance) -> Option<&'a LineGuides> {
-    s.engine.as_ref()?.registry().tool(&inst.tool)?.line_guides()
+    s.engine.as_ref()?.registry().tool(inst.tool())?.line_guides()
 }
 
 pub(crate) fn guides_at_most(s: &State, inst: &Instance) -> usize {
@@ -280,7 +280,7 @@ pub(crate) fn instance_guides(s: &State, inst: &Instance) -> Vec<Guide> {
     let Some(guides) = line_guides(s, inst) else {
         return Vec::new();
     };
-    let Some(ParamValue::List(items)) = inst.params.at(&guides.lines) else {
+    let Some(ParamValue::List(items)) = inst.params().at(&guides.lines) else {
         return Vec::new();
     };
     let field = |v: &ParamValue, key: &str| match v {
@@ -501,7 +501,7 @@ pub(crate) fn guide_canvas(
     let drag = s.guide_drag.as_ref().filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
         Some(cd) => (cd.guides.clone(), cd.params_at_down.clone()),
-        None => (guides.clone(), inst.params.clone()),
+        None => (guides.clone(), inst.params().clone()),
     };
     let out_frame = s
         .hook_defined(&def, def.callbacks.bounds(Caller::Gesture, &draw_params, &ctx, ctx.frame))?
@@ -609,7 +609,7 @@ pub(crate) fn guide_canvas(
                     let Some(inst) = s.find_instance(id) else {
                         return;
                     };
-                    let params = inst.params.clone();
+                    let params = inst.params().clone();
                     let committed = pending_guides::shown(s, inst);
                     let segments =
                         guide_screen_segments(&committed, out_frame, img, |at| forward_at(s, &params, at));

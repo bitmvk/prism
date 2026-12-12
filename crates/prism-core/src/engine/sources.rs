@@ -118,7 +118,7 @@ impl Engine {
         let mut candidate = rec.clone();
         let at = candidate.edit(&self.registry, |candidate| {
             let inst = candidate.instance(def);
-            let at = inst.id;
+            let at = inst.id();
             candidate.raw_mut().expect("checked above: the record has a raw block").demosaic = inst;
             at
         });

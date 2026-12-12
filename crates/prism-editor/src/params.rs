@@ -114,10 +114,10 @@ pub(crate) fn write_param(
     let (Some(eng), Some(inst)) = (s.engine.clone(), s.find_instance(id)) else {
         return;
     };
-    let Some(def) = eng.registry().tool(&inst.tool) else {
+    let Some(def) = eng.registry().tool(inst.tool()) else {
         return;
     };
-    let Some(current) = inst.params.at(schema) else {
+    let Some(current) = inst.params().at(schema) else {
         return;
     };
     let mut value = current.clone();
@@ -138,7 +138,7 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
     let Some(inst) = s.find_instance(id) else {
         return;
     };
-    let Some(def) = eng.registry().tool(&inst.tool) else {
+    let Some(def) = eng.registry().tool(inst.tool()) else {
         return;
     };
     let place = s.pending_place(id);
@@ -148,7 +148,7 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
     };
     if place.is_some() {
         let committed = s.commit_pending(Change::recorded(progress), |pending| {
-            apply_choices(def, &mut pending.params, &choices, ctx.as_ref())
+            pending.change_params(def, |params| apply_choices(def, params, &choices, ctx.as_ref()))
         });
         if let Some(Err(refused)) = committed {
             report_refused_choice(s, def, &refused);
@@ -159,7 +159,7 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
     let mut chosen = Ok(());
     s.apply(Change::recorded(progress), |rec| {
         if let Some(inst) = rec.find_mut(id) {
-            chosen = apply_choices(def, &mut inst.params, &choices, ctx.as_ref());
+            chosen = inst.change_params(def, |params| apply_choices(def, params, &choices, ctx.as_ref()));
         }
     });
     if let Err(refused) = chosen {
@@ -225,18 +225,18 @@ pub(crate) fn choose_in_record(
     value: ParamValue,
 ) -> Result<(), ChoiceRefused> {
     let inst = rec.find(id).ok_or(ChoiceRefused::UnknownInstance(id))?;
-    let def = eng.registry().tool(&inst.tool).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool.clone()))?;
+    let def = eng.registry().tool(inst.tool()).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool().clone()))?;
     let ctx = match def.callbacks.defines(Hook::OnChange) {
         true => Some(eng.tool_ctx(Caller::Gesture, rec, id).map_err(|_| ChoiceRefused::NoContext)?),
         false => None,
     };
     let inst = rec.find_mut(id).expect("found above");
-    apply_choices(def, &mut inst.params, &[(path.clone(), value)], ctx.as_ref())
+    inst.change_params(def, |params| apply_choices(def, params, &[(path.clone(), value)], ctx.as_ref()))
 }
 
 pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<(), ChoiceRefused>) {
     let Err(refused) = chosen else { return };
-    let tool = (s.engine.clone()).zip(s.find_instance(id)).and_then(|(eng, inst)| eng.registry().tool(&inst.tool).cloned());
+    let tool = (s.engine.clone()).zip(s.find_instance(id)).and_then(|(eng, inst)| eng.registry().tool(inst.tool()).cloned());
     match tool {
         Some(def) => report_refused_choice(s, &def, &refused),
         None => s.show_toast(refused.to_string(), ToastKind::Error),
@@ -262,7 +262,7 @@ pub(crate) fn current_value<'a>(s: &'a State, id: InstanceId, path: &ParamPath) 
     if let Some(v) = crate::crop_frame::draft_value(s, id, path) {
         return Some(v);
     }
-    s.find_instance(id)?.params.at(path)
+    s.find_instance(id)?.params().at(path)
 }
 
 pub(crate) fn param_key(id: InstanceId, path: &impl std::fmt::Display) -> String {
@@ -271,6 +271,6 @@ pub(crate) fn param_key(id: InstanceId, path: &impl std::fmt::Display) -> String
 
 pub(crate) fn current_bool(s: &State, id: InstanceId, path: &ParamPath) -> bool {
     s.find_instance(id)
-        .and_then(|i| i.params.at_as::<bool>(path))
+        .and_then(|i| i.params().at_as::<bool>(path))
         .unwrap_or(false)
 }

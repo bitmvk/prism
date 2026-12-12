@@ -293,7 +293,7 @@ mod tests {
         registry.add_tool(v2).unwrap();
         let mut from = record();
         let at_v1 = allocated(&mut from, "grade");
-        assert_eq!(at_v1.tool_version, 1);
+        assert_eq!(at_v1.tool_version(), 1);
         from.edit_as_an_older_app_saved_it(|from| from.set_stack(vec![StackEntry::Tool(at_v1)]));
         let copied = Copied::of(&registry, &from).unwrap();
         let mut to = record();
@@ -301,7 +301,7 @@ mod tests {
         let [StackEntry::Tool(pasted)] = to.stack() else {
             panic!("one pasted tool, got {:?}", to.stack());
         };
-        assert_eq!(pasted.tool_version, 2);
+        assert_eq!(pasted.tool_version(), 2);
     }
 
     fn record() -> EditRecord {
@@ -371,12 +371,9 @@ mod tests {
         };
         let referring_to = |v: f32| ParamValue::Blob(Some(blob(v).content_ref()));
         let (frozen_bitmap, stamp, lut_data) = (referring_to(1.0), referring_to(2.0), referring_to(3.0));
-        let mut frozen = instance(3, "bitmap");
-        frozen.params.set("bitmap", frozen_bitmap);
-        let mut lut = instance(6, "lut");
-        lut.params.set("lut", lut_data.clone());
-        let mut baked = instance(7, "heal");
-        baked.params.set("stamp", stamp);
+        let frozen = instance(3, "bitmap").with_saved_params(|p| p.set("bitmap", frozen_bitmap));
+        let lut = instance(6, "lut").with_saved_params(|p| p.set("lut", lut_data.clone()));
+        let baked = instance(7, "heal").with_saved_params(|p| p.set("stamp", stamp));
         let masked = |id: u64, source: Instance| {
             StackEntry::Masked(MaskStack::for_test(
                 InstanceId::for_test(id),
@@ -432,8 +429,7 @@ mod tests {
             record().source().clone(),
             None,
             vec![masked(2, {
-                let mut f = instance(3, "bitmap");
-                f.params.set("bitmap", ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into()))));
+                let f = instance(3, "bitmap").with_saved_params(|p| p.set("bitmap", ParamValue::Blob(Some(prism_core::params::BlobRef("unsaved".into())))));
                 f
             })],
         );

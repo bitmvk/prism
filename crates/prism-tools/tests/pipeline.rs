@@ -337,7 +337,7 @@ fn luminance_range_mask_follows_the_image_below_it() {
         "dark image: outside the range"
     );
     rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(exp_below).unwrap().params,
+        &mut rec.find_mut(exp_below).unwrap().params_checked_on_drop(eng.registry()),
         "tone",
         "exposure",
         2.0f32,
@@ -358,7 +358,7 @@ fn brush_strokes_from_the_stroke_callback() {
         p.set("size", 0.05f32);
         p.set("feather", 20.0f32);
     });
-    let def = eng.registry().tool(&src.tool).unwrap().clone();
+    let def = eng.registry().tool(src.tool()).unwrap().clone();
     let ctx =
         prism_core::tool::Ctx::new(1.0, prism_core::Size::new(W, H), Rect::from_size(1.0, 0.75));
     for (phase, x) in [(Phase::Begin, 0.2), (Phase::Move, 0.5), (Phase::End, 0.5)] {
@@ -367,7 +367,7 @@ fn brush_strokes_from_the_stroke_callback() {
             at: Pt::new(x, 0.375),
             pressure: 1.0,
         };
-        value(def.callbacks.stroke(Caller::Plan, &mut src.params, &ctx, ev));
+        value(def.callbacks.stroke(Caller::Plan, &mut src.params_checked_on_drop(eng.registry()), &ctx, ev));
     }
     let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)

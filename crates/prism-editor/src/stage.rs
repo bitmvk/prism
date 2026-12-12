@@ -832,7 +832,7 @@ pub(crate) fn crop_view(s: &State) -> Option<CropView> {
         return None;
     };
     let inst = s.find_instance(id)?;
-    if !inst.enabled {
+    if !inst.enabled() {
         return None;
     }
     let def = s.cropping_tool(id)?;
@@ -1369,9 +1369,9 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
     };
     let (eng, _) = (s.engine.as_ref()?, s.session.doc.rec()?);
     let inst = s.find_instance(id)?;
-    let def = eng.registry().tool(&inst.tool)?;
+    let def = eng.registry().tool(inst.tool())?;
     let specs = visible_specs(s, id, def);
-    if !inst.enabled || s.base_crop_view != crop_view(s) {
+    if !inst.enabled() || s.base_crop_view != crop_view(s) {
         return None;
     }
     let ctx = s.tool_ctx_cached(eng, inst)?;

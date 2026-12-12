@@ -194,17 +194,17 @@ fn refuse_core_id(def: &ToolDef) -> Result<(), RegisterError> {
 
 impl Registry {
     pub fn upgrade_instance(&self, inst: &mut crate::edit::Instance) {
-        let Some(def) = self.tool(&inst.tool) else {
+        let Some(def) = self.tool(inst.tool()) else {
             return;
         };
-        if inst.tool_version < def.version {
+        if inst.tool_version() < def.version {
             use crate::util::ContentHash;
             let attempt = FailedMigration { instance_content: (*inst).content_hash(), definition_content: def.content_key() };
             if self.failed_migrations.lock().contains(&attempt) {
                 return;
             }
-            let params = match def.callbacks.migrate(inst.tool_version, inst.params.clone()) {
-                HookOutcome::NotDefined => inst.params.clone(),
+            let params = match def.callbacks.migrate(inst.tool_version(), inst.params().clone()) {
+                HookOutcome::NotDefined => inst.params().clone(),
                 HookOutcome::Value(params) => params,
                 HookOutcome::Failed(failure) => {
                     if failure.fault.explained_by_its_inputs() {
@@ -213,11 +213,10 @@ impl Registry {
                     return;
                 }
             };
-            inst.params = params;
-            inst.tool_version = def.version;
+            inst.adopt_migration_to(def, params);
         }
-        if inst.tool_version == def.version {
-            def.params.resolve_enum_indices(&mut inst.params);
+        if inst.tool_version() == def.version {
+            inst.resolve_enum_indices(def);
         }
     }
 
@@ -791,7 +790,7 @@ mod tests {
             rec.edit(&reg, |_| ());
         }
         assert_eq!(ran(), 1, "a failure is remembered across edits");
-        rec.edit(&reg, |rec| rec.find_mut(id).unwrap().enabled = false);
+        rec.edit(&reg, |rec| rec.find_mut(id).unwrap().set_enabled(false));
         assert_eq!(ran(), 2, "a changed instance runs its migration again");
         rec.edit(&reg, |_| ());
         assert_eq!(ran(), 2);
@@ -806,7 +805,7 @@ mod tests {
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (reg, mut first, id) = migrating(runs.clone(), crate::tool::HookFault::Errored);
         let mut second = first.clone();
-        second.edit(&reg, |rec| rec.find_mut(id).unwrap().enabled = false);
+        second.edit(&reg, |rec| rec.find_mut(id).unwrap().set_enabled(false));
         let ran = || runs.load(std::sync::atomic::Ordering::SeqCst);
         assert_eq!(ran(), 2, "each record's instance failed once");
         for _ in 0..3 {
@@ -822,7 +821,7 @@ mod tests {
         let (reg, mut rec, id) = migrating(runs.clone(), crate::tool::HookFault::Errored);
         let others = (0..MIGRATION_FAILURES_REMEMBERED as u64 - 1).map(|n| FailedMigration { instance_content: n, definition_content: u64::MAX });
         reg.failed_migrations.lock().extend(others);
-        rec.edit(&reg, |rec| rec.find_mut(id).unwrap().enabled = false);
+        rec.edit(&reg, |rec| rec.find_mut(id).unwrap().set_enabled(false));
         assert_eq!(reg.failed_migrations.lock().len(), 1, "full, so it was cleared before the new failure was kept");
     }
 
@@ -857,8 +856,7 @@ mod tests {
         reg.add_tool(failing_migration_tool(runs, fault, "return {}")).unwrap();
         let mut rec = crate::edit::EditRecord::new(crate::edit::SourceRef { id: crate::edit::SourceId("migrations".into()), content_hash: 0 });
         let def = reg.tool(&ToolId::new("t.migrates")).unwrap().clone();
-        let mut inst = rec.instance(&def);
-        inst.tool_version = 1;
+        let inst = rec.instance(&def).as_saved_at_version(1, |_| ());
         let id = inst.id();
         rec.edit_as_an_older_app_saved_it(|rec| rec.push(crate::edit::Place::Stack, crate::edit::StackEntry::Tool(inst)));
         rec.edit(&reg, |_| ());

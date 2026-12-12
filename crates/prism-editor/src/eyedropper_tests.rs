@@ -215,7 +215,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as(param_path!("color"))
             .unwrap()
     };
@@ -248,7 +248,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as(param_path!("range"))
             .unwrap()
     };
@@ -354,7 +354,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         });
         let id = add_picking(&mut rt, tool);
         settled(&mut rt);
-        let params = rt.state.find_instance(id).unwrap().params.clone();
+        let params = rt.state.find_instance(id).unwrap().params().clone();
         let (before, history) = (masks::overlay_rgba(&rt.state).unwrap(), steps(&rt));
 
         let (from, to) = (on_photo(&rt, [0.2, 0.2]), on_photo(&rt, [0.9, 0.85]));
@@ -369,7 +369,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
             overlay_diff(&preview, &before) > 10.0,
             "{tool}: the preview shows the pick"
         );
-        assert_eq!(rt.state.find_instance(id).unwrap().params, params);
+        assert_eq!(rt.state.find_instance(id).unwrap().params(), &params);
         assert_eq!(
             steps(&rt),
             history,
@@ -402,7 +402,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
                 }
             ),
         );
-        let params = rt.state.find_instance(id).unwrap().params.clone();
+        let params = rt.state.find_instance(id).unwrap().params().clone();
         let outside = {
             let p = element_rect(&rt, "preview");
             (p[0] + 2.0, p[1] + 2.0)
@@ -430,7 +430,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
         rt.frame(1.0 / 60.0);
         settled(&mut rt);
         assert_eq!(masks::preview_rev(&rt.state), None);
-        assert_eq!(rt.state.find_instance(id).unwrap().params, params);
+        assert_eq!(rt.state.find_instance(id).unwrap().params(), &params);
         let now = masks::overlay_rgba(&rt.state).unwrap();
         assert_eq!(now, committed, "back to the mask as it is");
     }
@@ -723,7 +723,7 @@ fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
 }
 
 fn wb_params(rt: &Rt, id: InstanceId) -> prism_core::Params {
-    rt.state.find_instance(id).unwrap().params.clone()
+    rt.state.find_instance(id).unwrap().params().clone()
 }
 
 #[test]

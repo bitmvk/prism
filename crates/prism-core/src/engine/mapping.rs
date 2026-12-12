@@ -57,7 +57,7 @@ impl Engine {
     }
 
     fn forward(caller: Caller, res: &Resolved, i: &Instance, ctx: &Ctx, p: Pt) -> Result<Pt> {
-        res.def(i)?.map_to_output(caller, &i.params, ctx, p).map_err(|failure| instance_failed(i, failure))
+        res.def(i)?.map_to_output(caller, i.params(), ctx, p).map_err(|failure| instance_failed(i, failure))
     }
 
     pub(super) fn source_layout(&self, caller: Caller, res: &Resolved) -> Result<Arc<Layout>> {
@@ -78,7 +78,7 @@ impl Engine {
         }
         let layout = self.source_layout(caller, res)?;
         let after = Self::geometry_after(res, &layout, inst)?;
-        let handles = match def.callbacks.handles(caller, &i.params, &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
+        let handles = match def.callbacks.handles(caller, i.params(), &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
             HookOutcome::Value(h) => h,
             HookOutcome::NotDefined => Vec::new(),
             HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
@@ -104,7 +104,7 @@ impl Engine {
             let after = Self::geometry_after(res, &layout, inst)?;
             let mut p = pos;
             for (g, ctx) in after.iter().rev() {
-                p = res.def(g)?.map_to_input(caller, &g.params, ctx, p).map_err(|failure| instance_failed(g, failure))?;
+                p = res.def(g)?.map_to_input(caller, g.params(), ctx, p).map_err(|failure| instance_failed(g, failure))?;
             }
             Ok(p)
         })
@@ -125,7 +125,7 @@ impl Engine {
             .iter()
             .zip(&to_chain)
             .take_while(|((a, ac), (b, bc))| {
-                a.id() == b.id() && a.params == b.params && ac.frame == bc.frame
+                a.id() == b.id() && a.params() == b.params() && ac.frame == bc.frame
             })
             .count();
         let steps_above_shared_prefix = |res: &Resolved, chain: Vec<(&Instance, Ctx)>| {
@@ -139,7 +139,7 @@ impl Engine {
                     }
                     Ok(Some(MapStep {
                         def: def.clone(),
-                        params: i.params.clone(),
+                        params: i.params().clone(),
                         ctx,
                     }))
                 })

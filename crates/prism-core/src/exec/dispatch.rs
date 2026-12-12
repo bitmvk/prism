@@ -107,7 +107,7 @@ impl<'a> Exec<'a> {
             .chain(binds.g1.iter().copied())
             .collect();
         let workgroups = [grid.w.div_ceil(c.workgroup[0]), grid.h.div_ceil(c.workgroup[1])];
-        self.work.compute(&c, [&g0, &g1, binds.g2], workgroups, tools.iter().map(|i| i.id));
+        self.work.compute(&c, [&g0, &g1, binds.g2], workgroups, tools.iter().map(|i| i.id()));
         self.pass.stats.dispatches += 1;
     }
 
@@ -120,7 +120,7 @@ impl<'a> Exec<'a> {
             for t in crate::wgsl::tool_textures(&def.params) {
                 textures.push(match t {
                     ToolTexture::Blob(key) => {
-                        let r = inst.params.at_as::<Option<BlobRef>>(&ParamPath::key(&key)).flatten();
+                        let r = inst.params().at_as::<Option<BlobRef>>(&ParamPath::key(&key)).flatten();
                         self.eng.blob_view(self.rec(), r.as_ref(), &self.ctx.hold)
                     }
                     ToolTexture::ValueOfEachCode => self.eng.constants.value_of_each_code.clone(),
@@ -190,7 +190,7 @@ impl<'a> Exec<'a> {
         let g1 = Self::g1(&defs, &bufs, &blobs);
         let mut site = self.site_of(input, scale);
         if mosaic && let [only_tool] = tools {
-            site.probe = Some(only_tool.id);
+            site.probe = Some(only_tool.id());
         }
         self.dispatch(
             &unit,
@@ -267,9 +267,9 @@ impl<'a> Exec<'a> {
         let (bufs, blobs) = self.tool_binds(&defs);
         let mut inter: HashMap<String, Img> = HashMap::new();
         let mut site = self.site_of(input, scale);
-        site.probe = Some(inst.id);
+        site.probe = Some(inst.id());
         for pass in &graph.passes {
-            if !def.pass_enabled(pass, &inst.params) {
+            if !def.pass_enabled(pass, inst.params()) {
                 if let Some(fb) = &pass.fallback {
                     let alias = match fb {
                         TexRef::Input => input.img.clone(),
@@ -365,8 +365,8 @@ impl<'a> Exec<'a> {
 
     pub(super) fn run_filter_tool(&mut self, inst: &Instance, input: &FramePixels) -> Result<FramePixels> {
         let result = self.run_graph(inst, input, None, self.pass.scale)?;
-        if inst.opacity == 1.0
-            && inst.blend == crate::edit::Blend::Normal
+        if inst.opacity() == 1.0
+            && inst.blend() == crate::edit::Blend::Normal
             && result.format() == crate::wgsl::WORKING
         {
             return Ok(FramePixels {
@@ -378,8 +378,8 @@ impl<'a> Exec<'a> {
         let site = self.site_of(input, self.pass.scale);
         self.internal(
             FilterBlendParams {
-                opacity: inst.opacity,
-                blend: inst.blend.code(),
+                opacity: inst.opacity(),
+                blend: inst.blend().code(),
             },
             input,
             site,

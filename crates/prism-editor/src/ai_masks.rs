@@ -126,7 +126,7 @@ pub(crate) fn default_model(s: &State) -> String {
 }
 
 fn layer_model(s: &State, inst: &prism_core::edit::Instance) -> String {
-    let own = ai_mask::model_of(&inst.params);
+    let own = ai_mask::model_of(inst.params());
     if s.ai.installed_model(&own).is_some() {
         own
     } else {
@@ -997,7 +997,7 @@ fn settings_card(s: &State, id: InstanceId) -> Option<[El; 2]> {
         .installed_model(&current)
         .is_some_and(|m| m.manifest.has_quality())
     {
-        let quality = ModelQuality::of(&inst.params);
+        let quality = ModelQuality::of(inst.params());
         let buttons = ModelQuality::ALL
             .iter()
             .map(|&q| {

@@ -307,8 +307,8 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
 
     let eng = rt.state.engine.clone().unwrap();
     let mut uncropped = rt.state.session.doc.rec().cloned().unwrap();
-    edit_behind_the_apps_back(&mut uncropped, |rec| rec.find_mut(id).unwrap().params =
-        rt.state.cropping_tool(id).unwrap().uncropped(Caller::Gesture, &rt.state.find_instance(id).unwrap().params).defined().unwrap().unwrap());
+    edit_behind_the_apps_back(&mut uncropped, |rec| *rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()) =
+        rt.state.cropping_tool(id).unwrap().uncropped(Caller::Gesture, rt.state.find_instance(id).unwrap().params()).defined().unwrap().unwrap());
     let want_frame = eng
         .render_size(Caller::Plan, &uncropped, RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
@@ -988,9 +988,9 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         if let StackEntry::Tool(i) = entry {
             let is_geom = eng
                 .registry()
-                .tool(&i.tool)
+                .tool(i.tool())
                 .is_some_and(|d| matches!(d.kind, ToolKind::Geometry(_)));
-            assert_eq!(i.enabled, is_geom, "tool {} enabled={}", i.tool, i.enabled);
+            assert_eq!(i.enabled(), is_geom, "tool {} enabled={}", i.tool(), i.enabled());
         }
     }
 
@@ -2852,11 +2852,11 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
         let (eng, rec) = (s.engine.as_ref().unwrap(), s.session.doc.rec().unwrap());
         let ctx = eng.tool_ctx(Caller::Plan, rec, id).unwrap();
         let p = if drawn {
-            s.drawn_instance(id).unwrap().params.clone()
+            s.drawn_instance(id).unwrap().params().clone()
         } else {
-            s.find_instance(id).unwrap().params.clone()
+            s.find_instance(id).unwrap().params().clone()
         };
-        let def = eng.registry().tool(&s.find_instance(id).unwrap().tool).unwrap();
+        let def = eng.registry().tool(s.find_instance(id).unwrap().tool()).unwrap();
         let out = def.callbacks.bounds(Caller::Gesture, &p, &ctx, ctx.frame).defined().unwrap().unwrap();
         let (w, h) = (out.width(), out.height());
         [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
@@ -2872,7 +2872,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
         "the view's box frames the edit's picture"
     );
     let constrain = |rt: &Runtime<State>| {
-        rt.state.find_instance(id).unwrap().params.at_as::<bool>(param_path!("geometry.constrain")).unwrap()
+        rt.state.find_instance(id).unwrap().params().at_as::<bool>(param_path!("geometry.constrain")).unwrap()
     };
     let (x, y) = rt.find("preview").expect("preview");
     rt.frame(1.0);
@@ -3581,7 +3581,7 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, origin, img) = open_crop(&mut rt, crop);
     let stored = |rt: &Runtime<State>| {
-        rt.state.session.doc.rec().unwrap().find(id).unwrap().params.at(param_path!("crop.rect")).cloned()
+        rt.state.session.doc.rec().unwrap().find(id).unwrap().params().at(param_path!("crop.rect")).cloned()
     };
     let (rev, before) = (rt.state.session.doc.drawn_version(), stored(&rt));
     let done_before = crate::editor::history(&rt.state).done.len();
@@ -3632,7 +3632,7 @@ fn a_second_finger_that_never_pinches_still_commits_the_drag() {
     rt.frame(1.0);
     settle(&mut rt, "committed", |s| idle(s) && s.crop_draft.is_none());
     assert_eq!(done(&rt), before + 1, "one edit");
-    let stored = rt.state.session.doc.rec().unwrap().find(id).unwrap().params.at(param_path!("crop.rect")).cloned();
+    let stored = rt.state.session.doc.rec().unwrap().find(id).unwrap().params().at(param_path!("crop.rect")).cloned();
     assert_eq!(stored, Some(ParamValue::Rect(moved)), "the drag's box was kept");
 }
 
@@ -3714,7 +3714,7 @@ fn crop_upstream_to_a_tall_strip(rt: &mut Runtime<State>, upstream: InstanceId) 
 }
 
 fn scale_of(rt: &Runtime<State>, id: InstanceId) -> f32 {
-    rt.state.find_instance(id).unwrap().params.at_as::<f32>(param_path!("geometry.scale")).unwrap()
+    rt.state.find_instance(id).unwrap().params().at_as::<f32>(param_path!("geometry.scale")).unwrap()
 }
 
 #[test]
@@ -3727,7 +3727,7 @@ fn a_constrained_geometry_refits_when_an_earlier_tool_changes_its_frame() {
     let rec = rt.state.session.doc.rec().unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, rec, tilted).unwrap();
     let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
-    let refit = def.on_ctx_change(Caller::Plan, &rec.find(tilted).unwrap().params, &ctx).defined().unwrap().unwrap();
+    let refit = def.on_ctx_change(Caller::Plan, rec.find(tilted).unwrap().params(), &ctx).defined().unwrap().unwrap();
     let fitted_to_the_strip = refit.at_as::<f32>(param_path!("geometry.scale")).unwrap();
     assert_ne!(fitted_to_the_strip, fitted_to_the_whole_frame, "the strip needs another zoom");
     assert_eq!(scale_of(&rt, tilted), fitted_to_the_strip, "the edit that changed the frame refit the tool after it");
@@ -3739,9 +3739,9 @@ fn a_geometry_whose_context_hook_fails_keeps_its_params_and_the_failure_is_repor
     geometry.callbacks.set_on_ctx_change(Arc::new(|_, _, _| Err("cannot follow this frame".to_string().into())));
     let mut rt = opened_with((390.0, 844.0), vec![geometry]);
     let (upstream, tilted) = tilted_geometry_after_a_crop(&mut rt);
-    let before = rt.state.find_instance(tilted).unwrap().params.clone();
+    let before = rt.state.find_instance(tilted).unwrap().params().clone();
     crop_upstream_to_a_tall_strip(&mut rt, upstream);
-    assert_eq!(rt.state.find_instance(tilted).unwrap().params, before);
+    assert_eq!(rt.state.find_instance(tilted).unwrap().params(), &before);
     let reason = rt.state.hook_failures.borrow().latest_reason(&ToolId::new("builtin.geometry"), prism_core::tool::Hook::OnCtxChange, prism_core::tool::HookFault::Errored).map(str::to_string);
     assert!(reason.is_some_and(|r| r.contains("cannot follow this frame")), "the failure is reported");
 }

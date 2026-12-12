@@ -92,7 +92,7 @@ fn armed(s: &State) -> Option<&Armed> {
         PanelView::Tool(id) | PanelView::Layer(id) => id,
         _ => return None,
     };
-    (a.id == open && s.find_instance(open)?.tool == a.tool).then_some(a)
+    (a.id == open && s.find_instance(open)?.tool() == &a.tool).then_some(a)
 }
 
 fn is_armed(s: &State, id: InstanceId, pick: &Pick) -> bool {
@@ -104,7 +104,7 @@ pub(crate) fn any_armed(s: &State) -> bool {
 }
 
 pub(crate) fn arm(s: &mut State, id: InstanceId, pick: Pick) {
-    let Some(tool) = s.find_instance(id).map(|i| i.tool.clone()) else {
+    let Some(tool) = s.find_instance(id).map(|i| i.tool().clone()) else {
         return;
     };
     s.clear_photo_tap();
@@ -210,7 +210,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         epoch: epochs.load(Ordering::SeqCst),
         session_id: life.id(),
         id,
-        tool: inst.tool.clone(),
+        tool: inst.tool().clone(),
         pick,
     };
     let binned = s.uses_binned_stage;
@@ -440,8 +440,8 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     };
     let (working, is_raw) = (rec.working(), rec.raw().is_some());
     match s.find_instance(id) {
-        Some(i) if i.tool == *tool => {
-            if !i.enabled {
+        Some(i) if i.tool() == &*tool => {
+            if !i.enabled() {
                 s.show_toast("This is turned off", ToastKind::Info);
                 return;
             }
@@ -471,7 +471,7 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
     let (Some(ctx), Some(inst)) = (s.instance_ctx(id), s.find_instance(id)) else {
         return;
     };
-    let Some(picked) = s.hook_value(&def, def.pick(Caller::Gesture, &inst.params, &ctx, xyz.map(|v| v as f32), raw)) else {
+    let Some(picked) = s.hook_value(&def, def.pick(Caller::Gesture, inst.params(), &ctx, xyz.map(|v| v as f32), raw)) else {
         return;
     };
     if let Some(msg) = picked.message {
@@ -568,7 +568,7 @@ impl Ctl<'_> {
     ) -> Option<El> {
         let s = self.state;
         let inst = s.find_instance(self.id)?;
-        let def = s.engine.as_ref()?.registry().tool(&inst.tool)?;
+        let def = s.engine.as_ref()?.registry().tool(inst.tool())?;
         let key = path.to_string();
         let label = format!("Pick {label} from the photo");
         if def.callbacks.defines(prism_core::tool::Hook::Pick) && def.pick.as_ref() == Some(path) {

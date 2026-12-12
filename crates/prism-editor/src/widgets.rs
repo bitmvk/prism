@@ -1680,7 +1680,7 @@ pub(crate) fn band_group(
         })
         .collect();
 
-    let def = state.engine.as_ref().zip(state.find_instance(id)).and_then(|(eng, i)| eng.registry().tool(&i.tool));
+    let def = state.engine.as_ref().zip(state.find_instance(id)).and_then(|(eng, i)| eng.registry().tool(i.tool()));
     let item_default = def.and_then(|d| d.params.list_item_default(parent));
     let field_default = |key: &str| match item_default.as_deref() {
         Some(ParamValue::Struct(defaults)) => defaults.get(key),
@@ -3387,7 +3387,7 @@ pub(crate) fn aspect_picker(
             let inst = state.find_instance(id)?;
             let def = state.cropping_tool(id)?;
             let ctx = state.tool_ctx_cached(eng, inst)?;
-            state.hook_value(def, def.callbacks.framings(Caller::Gesture, &inst.params, &ctx))
+            state.hook_value(def, def.callbacks.framings(Caller::Gesture, inst.params(), &ctx))
         })
         .unwrap_or_default();
     let framing = |key: &OptionKey| framings.get(key.as_str()).copied();

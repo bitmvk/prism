@@ -182,7 +182,7 @@ pub fn scene_photo(s: &mut State) {
     if let PanelView::Tool(id) = panel_view(s)
         && let Some(rec) = s.session.doc.rec_with_pending(eng.registry())
         && let Some(inst) = s.find_instance(id).cloned()
-        && let Some(def) = eng.registry().tool(&inst.tool)
+        && let Some(def) = eng.registry().tool(inst.tool())
         && tool_has_curves(def)
     {
         let is_pending = s.session.doc.is_pending(id);

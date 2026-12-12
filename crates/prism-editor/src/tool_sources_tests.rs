@@ -240,9 +240,7 @@ fn add_instance(rt: &mut Rt, tool: &str) -> prism_core::InstanceId {
     let tool = tool.to_string();
     reopen_edited(rt, move |rec| {
         let id = rec.alloc_id();
-        let mut params = prism_core::Params::default();
-        params.set("amount", 60.0f32);
-        let inst = Instance::for_test(id, ToolId::new(&tool)).with_params(params);
+        let inst = Instance::for_test(id, ToolId::new(&tool)).with_saved_params(|params| params.set("amount", 60.0f32));
         rec.push(prism_core::Place::Stack, StackEntry::Tool(inst));
     });
     rt.state.session.doc.rec().unwrap().stack().last().unwrap().id()
@@ -296,8 +294,9 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     let id = add_instance(&mut rt, "builtin.grain");
     reopen_edited(&mut rt, move |rec| {
         let inst = rec.find_mut(id).unwrap();
-        inst.tool_version = 9;
-        inst.params.set("future", 1.0f32);
+        *inst = inst.as_saved_at_version(9, |params| {
+            params.set("future", 1.0f32);
+        });
     });
     settle(&mut rt, "rendered", crate::app_tests::idle);
     toggle_stack(&mut rt);
@@ -306,7 +305,7 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     let saved = prism_core::edit::SavedRecord::from_json(&serde_json::to_vec(&rec).unwrap()).unwrap();
     let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
     let inst = back.find(id).unwrap();
-    assert_eq!((inst.tool_version, inst.params.at_as::<f32>(param_path!("future"))), (9, Some(1.0)));
+    assert_eq!((inst.tool_version(), inst.params().at_as::<f32>(param_path!("future"))), (9, Some(1.0)));
 }
 
 #[test]

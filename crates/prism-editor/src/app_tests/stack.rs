@@ -54,7 +54,7 @@ fn tapping_icons_adds_selects_and_edits() {
             .unwrap()
             .find(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("tone.exposure")),
         Some(0.0)
     );
@@ -222,7 +222,7 @@ fn instance_dropdown_deletes_and_moves_to_the_nearest_instance() {
     settle(&mut rt, "a deleted", idle);
     assert!(tool_ids(&rt.state, "builtin.tone").is_empty());
     let pending = rt.state.session.doc.pending().expect("a fresh pending Tone");
-    assert_eq!(pending.tool, tone);
+    assert_eq!(pending.tool(), &tone);
     assert!(!rt.state.instance_menu);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(pending.id()));
     rt.frame(0.0);

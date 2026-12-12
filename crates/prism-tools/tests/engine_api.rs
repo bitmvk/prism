@@ -30,7 +30,7 @@ fn validation_rules() {
     let eng = engine();
     let mut rec = pattern_record(&eng, "val");
     push(&eng, &mut rec, "builtin.mask.radial", |_| {});
-    push(&eng, &mut rec, "builtin.tone", |p| p.set("bogus", 1.0f32));
+    push_as_saved(&eng, &mut rec, "builtin.tone", |p| p.set("bogus", 1.0f32));
     assert_eq!(errors(&eng.validate(&rec)), 2, "{:?}", eng.validate(&rec));
 
     let mut rec = pattern_record(&eng, "val");
@@ -74,7 +74,7 @@ fn validation_ignores_tools_that_will_not_run() {
     let issues = eng.validate(&rec);
     assert!(issues.is_empty(), "a skipped geometry is no sibling the vignette must follow: {issues:?}");
 
-    let bad = push(&eng, &mut rec, "builtin.grain", |p| p.set("no_such_param", 1.0f32));
+    let bad = push_as_saved(&eng, &mut rec, "builtin.grain", |p| p.set("no_such_param", 1.0f32));
     assert_eq!(errors(&eng.validate(&rec)), 1, "the unknown param is an error while grain runs");
     eng.set_gpu_skips([(source.clone(), geometry), (source, bad)]);
     assert_eq!(errors(&eng.validate(&rec)), 0, "a GPU-skipped tool is not validated");
@@ -132,7 +132,7 @@ fn raw_mosaic_demosaics_and_runs_mosaic_tools() {
         .unwrap()
         .clone();
     let mut clip = rec.instance(&def);
-    clip.params.set("threshold", 0.5f32);
+    clip.params_checked_on_drop(eng.registry()).set("threshold", 0.5f32);
     rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(clip));
     let s = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
@@ -172,7 +172,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     assert!((ctx.frame.width() / ctx.frame.height() - W as f32 / H as f32).abs() < 1e-5);
 
     let mut clip = rec.instance(&def);
-    clip.params.set("threshold", 0.8f32);
+    clip.params_checked_on_drop(eng.registry()).set("threshold", 0.8f32);
     let clip_id = clip.id();
     rec.edit(eng.registry(), |rec| rec.raw_mut().unwrap().tools.push(clip));
     let ctx = eng.tool_ctx(Caller::Plan, &rec, clip_id).unwrap();
@@ -189,7 +189,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     assert_eq!(
         rec.find(clip_id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("threshold")),
         Some(0.7)
     );
@@ -307,7 +307,7 @@ fn cache_resumes_from_the_deepest_unchanged_entry() {
     let (_, s2) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(s2.cache_hits, 1);
     assert_eq!(s2.dispatches, 0, "fully cached (first: {s1:?})");
-    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params.set("amount", -40.0f32));
+    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params_checked_on_drop(eng.registry()).set("amount", -40.0f32));
     let (_, s3) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     assert_eq!(
         (s3.cache_hits, s3.dispatches),
@@ -398,7 +398,7 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     assert!((map.to_aspect() - W as f32 / H as f32).abs() < 1e-5);
 
     let mut rotated = plain.clone();
-    rotated.edit(eng.registry(), |rotated| set_field(&mut rotated.find_mut(geom).unwrap().params, "crop", "rotate90", prism_core::params::OptionKey::new("90")));
+    rotated.edit(eng.registry(), |rotated| set_field(&mut rotated.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()), "crop", "rotate90", prism_core::params::OptionKey::new("90")));
     let map = eng.output_map(Caller::Plan, &plain, &rotated).unwrap().unwrap();
     assert!(!map.is_identity());
     assert!((map.to_aspect() - H as f32 / W as f32).abs() < 1e-5);
@@ -407,7 +407,7 @@ fn output_map_lines_up_two_records_through_their_geometry() {
 
     let mut cropped = plain.clone();
     cropped.edit(eng.registry(), |cropped| {
-        let p = &mut cropped.find_mut(geom).unwrap().params;
+        let p = &mut cropped.find_mut(geom).unwrap().params_checked_on_drop(eng.registry());
         set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
     });
@@ -473,7 +473,7 @@ fn handles_map_through_geometry_above_and_back() {
         .clone();
     let ctx = eng.tool_ctx(Caller::Plan, &rec, geom_id).unwrap();
     rec.edit(eng.registry(), |rec| {
-        value(def.drag(Caller::Plan, &mut rec.find_mut(geom_id).unwrap().params, &ctx, "br", Pt::new(0.5, 0.5)))
+        value(def.drag(Caller::Plan, &mut rec.find_mut(geom_id).unwrap().params_checked_on_drop(eng.registry()), &ctx, "br", Pt::new(0.5, 0.5)))
     });
     assert_eq!(
         eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),
@@ -585,7 +585,7 @@ fn bake_freezes_until_recomputed_and_freeze_mask_keeps_the_result() {
         panic!()
     };
     assert_eq!(
-        ms.mask.layers[0].source.tool.0,
+        ms.mask.layers[0].source.tool().0,
         prism_core::registry::BITMAP_MASK
     );
     assert!(max_diff(&render(&eng, &rec), &baked) <= 1.0 / 255.0 + 1e-6);
@@ -705,9 +705,10 @@ fn migrate_upgrades_old_params() {
     let eng = prism_core::Engine::new(gpu(), reg);
     let mut rec = pattern_record(&eng, "migrate");
     let mut i = rec.instance(&def);
-    i.tool_version = 1;
-    i.params.remove(&prism_core::ParamPath::key("strength"));
-    i.params.set("amount", 0.7f32);
+    i = i.as_saved_at_version(1, |params| {
+        params.remove(&prism_core::ParamPath::key("strength"));
+        params.set("amount", 0.7f32);
+    });
     let src = layer(i, Combine::Add);
     let ms = masked(&mut rec, "m", vec![src], vec![]);
     rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
@@ -723,7 +724,7 @@ fn migrate_upgrades_old_params() {
     };
     let s = &ms.mask.layers[0].source;
     assert_eq!(
-        (s.tool_version, s.params.at_as::<f32>(param_path!("strength"))),
+        (s.tool_version(), s.params().at_as::<f32>(param_path!("strength"))),
         (2, Some(0.7))
     );
     assert_eq!(errors(&eng.validate(&rec)), 0);
@@ -1210,7 +1211,7 @@ fn renaming_reuses_every_cached_result() {
     });
     let (before, _) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
     for id in [tone, source_id, adjustment_id] {
-        rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().name = Some(format!("Named {}", id.number())));
+        rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().set_name(Some(format!("Named {}", id.number()))));
     }
     rec.edit(eng.registry(), |rec| rec.find_mask_stack_mut(mask_id).unwrap().name = Some("Sky".into()));
     let (after, stats) = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap();
@@ -1248,13 +1249,13 @@ fn a_version_1_record_opens_renames_and_saves_at_the_current_version() {
         opened.find_mask_stack_mut(mask_id).unwrap().name.as_deref(),
         Some("Sky")
     ));
-    opened.edit(eng.registry(), |opened| opened.find_mut(tone).unwrap().name = Some("Warm".into()));
+    opened.edit(eng.registry(), |opened| opened.find_mut(tone).unwrap().set_name(Some("Warm".into())));
     SidecarStore.save(&img.image().id, &opened).unwrap();
     let saved: serde_json::Value =
         serde_json::from_slice(&std::fs::read(SidecarStore::path_for(&img.image().id)).unwrap()).unwrap();
     assert_eq!(saved["format_version"], prism_core::edit::FORMAT_VERSION);
     let (_reopened_source, reopened) = eng.open(&src, &SidecarStore).unwrap();
-    assert_eq!(reopened.find(tone).unwrap().name.as_deref(), Some("Warm"));
+    assert_eq!(reopened.find(tone).unwrap().name().as_deref(), Some("Warm"));
     assert_eq!(reopened, opened);
 }
 
@@ -1280,12 +1281,12 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
 
     let opened = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
     let key = |p: &prism_core::Params, path: &str| p.at_as::<prism_core::params::OptionKey>(&prism_core::ParamPath::parse(path).unwrap());
-    let geometry = &opened.instances()[0].params;
+    let geometry = opened.instances()[0].params();
     assert_eq!(key(geometry, "crop.aspect"), Some("4_5".into()));
     assert_eq!(key(geometry, "crop.rotate90"), Some("0".into()));
-    assert_eq!(key(&opened.instances()[1].params, "mode"), Some("custom".into()));
+    assert_eq!(key(opened.instances()[1].params(), "mode"), Some("custom".into()));
     assert_eq!(
-        opened.find(missing).unwrap().params.at(param_path!("mode")),
+        opened.find(missing).unwrap().params().at(param_path!("mode")),
         Some(&ParamValue::UnresolvedEnumIndex(1)),
         "an index no installed schema can name stays an unresolved index"
     );
@@ -1298,7 +1299,7 @@ fn a_format_3_record_saved_enum_indices_and_opens_with_option_keys_once_their_to
     def.id = ToolId::new("ann.uninstalled");
     installed.add_tool(def).unwrap();
     let reopened = eng.with_registry(installed).admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
-    assert_eq!(key(&reopened.find(missing).unwrap().params, "mode"), Some("custom".into()));
+    assert_eq!(key(reopened.find(missing).unwrap().params(), "mode"), Some("custom".into()));
 }
 
 #[test]
@@ -1332,10 +1333,10 @@ fn an_unresolved_enum_index_passes_through_a_luau_migrate_and_opens_as_its_optio
     let opened = eng.admit(prism_core::edit::SavedRecord::from_value(saved)).unwrap();
     assert!(eng.skipped(&opened).is_empty());
     let migrated = opened.find(saved_id).unwrap();
-    assert_eq!(migrated.tool_version, 2);
-    assert_eq!(migrated.params.at_as::<f32>(param_path!("temperature")), Some(3000.0), "the migrate ran");
+    assert_eq!(migrated.tool_version(), 2);
+    assert_eq!(migrated.params().at_as::<f32>(param_path!("temperature")), Some(3000.0), "the migrate ran");
     assert_eq!(
-        migrated.params.at_as::<prism_core::params::OptionKey>(param_path!("mode")),
+        migrated.params().at_as::<prism_core::params::OptionKey>(param_path!("mode")),
         Some("custom".into()),
         "the index resolved against the migrated schema"
     );

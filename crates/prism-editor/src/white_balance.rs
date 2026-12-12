@@ -55,7 +55,7 @@ pub(crate) fn shown(def: &ToolDef, p: &Params, ctx: &Ctx) -> Params {
 
 pub(crate) fn rows(s: &State, def: &ToolDef, id: InstanceId, width: f32) -> El {
     let (options, _) = modes(def);
-    let mode = s.find_instance(id).and_then(|i| i.params.at_as::<OptionKey>(param_path!("mode")));
+    let mode = s.find_instance(id).and_then(|i| i.params().at_as::<OptionKey>(param_path!("mode")));
     let buttons = options.iter().enumerate().map(|(n, o)| {
         let chosen = mode.as_ref() == Some(&o.key);
         let mut b = crate::segment_button(format!("wb-mode-{}-{n}", id.number()), &o.label, chosen);

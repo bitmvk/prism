@@ -573,7 +573,7 @@ fn unpinned_tool_open(s: &State) -> bool {
         return false;
     };
     s.find_instance(id)
-        .is_some_and(|i| !pins(s).contains(&i.tool.0))
+        .is_some_and(|i| !pins(s).contains(&i.tool().0))
 }
 
 fn tap_all(s: &mut State) {
@@ -597,7 +597,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
     let place = place(s);
     let open = panel_view(s);
     let selected_tool = match open {
-        PanelView::Tool(id) => s.find_instance(id).map(|i| &i.tool),
+        PanelView::Tool(id) => s.find_instance(id).map(|i| i.tool()),
         _ => None,
     };
     let mut bar = row()

@@ -103,7 +103,7 @@ pub(crate) fn on_canvas(
 ) -> Option<(El, El)> {
     let id = inst.id();
     let mut targets = Vec::new();
-    collect_targets(specs, &inst.params, &mut targets);
+    collect_targets(specs, inst.params(), &mut targets);
     if targets.is_empty() {
         return None;
     }
@@ -114,7 +114,7 @@ pub(crate) fn on_canvas(
     };
     let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
     let uncropped = match def.crop_controls() {
-        Some(_) => s.hook_value(def, def.uncropped(Caller::Gesture, &inst.params)),
+        Some(_) => s.hook_value(def, def.uncropped(Caller::Gesture, inst.params())),
         None => None,
     };
     let is_geom_crop =
@@ -124,7 +124,7 @@ pub(crate) fn on_canvas(
         _ => frame,
     };
     if is_geom_crop
-        && let Some(handles) = s.hook_defined(def, def.callbacks.handles(Caller::Gesture, &inst.params, &tool_ctx))?
+        && let Some(handles) = s.hook_defined(def, def.callbacks.handles(Caller::Gesture, inst.params(), &tool_ctx))?
         && let Some(eff_r) = handles
             .into_iter()
             .find_map(|h| match h.shape {
@@ -420,7 +420,7 @@ fn apply_geometry_crop_drag(
         .zip(s.session.doc.rec())
         .and_then(|(eng, rec)| eng.tool_ctx(Caller::Gesture, rec, id).ok());
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
-    let tool = s.find_instance(id)?.tool.clone();
+    let tool = s.find_instance(id)?.tool().clone();
     crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
     s.hook_value(def, def.drag(Caller::Gesture, &mut params, tool_ctx, crop_handle_id(cd.comp), p))?;
     params.at(&def.crop_controls()?.rect).cloned()

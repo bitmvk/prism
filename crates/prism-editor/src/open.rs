@@ -508,7 +508,7 @@ pub(crate) fn add_default_raw_tools(eng: &Engine, rec: &mut RecordEdit<'_>, tool
         let Some(def) = eng.registry().tool(&ToolId::new(tool)) else {
             continue;
         };
-        let missing = rec.raw().is_some_and(|r| r.tools.iter().all(|t| t.tool != def.id));
+        let missing = rec.raw().is_some_and(|r| r.tools.iter().all(|t| t.tool() != &def.id));
         if missing {
             let inst = rec.instance(def);
             rec.raw_mut().expect("checked above: the record has a raw block").tools.push(inst);

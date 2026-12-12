@@ -7,9 +7,9 @@ fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f3
     let eng = rt.state.engine.as_ref().unwrap();
     let rec = rt.state.session.doc.rec().unwrap();
     let inst = rec.find(id).unwrap();
-    let def = eng.registry().tool(&inst.tool).unwrap();
+    let def = eng.registry().tool(inst.tool()).unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, rec, id).unwrap();
-    let params = inst.params.clone();
+    let params = inst.params().clone();
     let crop = def.callbacks.bounds(Caller::Gesture, &params, &ctx, ctx.frame).defined().unwrap().unwrap();
     let out_frame = Rect::from_size(crop.width(), crop.height());
     let preview = element_rect(rt, "preview");
@@ -29,7 +29,7 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
     let (params, ctx, out_frame, img) = guide_mapping(rt, id);
     let eng = rt.state.engine.as_ref().unwrap();
     let inst = rt.state.find_instance(id).unwrap();
-    let def = eng.registry().tool(&inst.tool).unwrap();
+    let def = eng.registry().tool(inst.tool()).unwrap();
     let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
         def.callbacks.forward(Caller::Gesture, &params, &ctx, at).defined().unwrap()
     });
@@ -45,7 +45,7 @@ fn guide_segment_on_photo(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f3
     let (params, ctx, out_frame, img) = guide_mapping(rt, id);
     let eng = rt.state.engine.as_ref().unwrap();
     let inst = rt.state.find_instance(id).unwrap();
-    let def = eng.registry().tool(&inst.tool).unwrap();
+    let def = eng.registry().tool(inst.tool()).unwrap();
     let preview = element_rect(rt, "preview");
     let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
         def.callbacks.forward(Caller::Gesture, &params, &ctx, at).defined().unwrap()
@@ -112,7 +112,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
             ["guide_vertical", "guide_horizontal", "guide_rotate"]
                 .iter()
                 .any(|k| {
-                    i.params
+                    i.params()
                         .at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap())
                         .is_some_and(|v| v != 0.0)
                 })
@@ -126,7 +126,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     assert!(
         rt.state
             .find_instance(id)
-            .and_then(|i| i.params.at_as::<bool>(param_path!("geometry.constrain")))
+            .and_then(|i| i.params().at_as::<bool>(param_path!("geometry.constrain")))
             == Some(true),
         "Constrain crop is on"
     );
@@ -142,7 +142,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     let rec = rt.state.session.doc.rec().cloned().unwrap();
     let def = eng
         .registry()
-        .tool(&rec.find(id).unwrap().tool)
+        .tool(rec.find(id).unwrap().tool())
         .unwrap()
         .clone();
     let expected = clamp_to_frame(
@@ -174,7 +174,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         .state
         .find_instance(id)
         .unwrap()
-        .params
+        .params()
         .at_as::<f32>(param_path!("geometry.guide_rotate"))
         .unwrap();
     rt.update(|s, _| write_guides(s, id, &after, Progress::Completed));
@@ -182,7 +182,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         .state
         .find_instance(id)
         .unwrap()
-        .params
+        .params()
         .at_as::<f32>(param_path!("geometry.guide_rotate"))
         .unwrap();
     assert!(
@@ -210,7 +210,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     assert!(
         rt.state
             .find_instance(id)
-            .is_some_and(|i| i.params.at_as::<f32>(param_path!("geometry.guide_rotate")) == Some(0.0)),
+            .is_some_and(|i| i.params().at_as::<f32>(param_path!("geometry.guide_rotate")) == Some(0.0)),
         "deleting every guide resets the solved offsets"
     );
 }
@@ -232,7 +232,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("geometry.vertical")),
         Some(20.0)
     );
@@ -244,7 +244,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("geometry.vertical")),
         Some(0.0),
         "the first guide takes over the manual correction"
@@ -254,7 +254,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<bool>(param_path!("geometry.constrain")),
         Some(true),
         "Constrain crop stays as it was (on, its default): a guide never changes it"
@@ -267,7 +267,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("geometry.vertical")),
         Some(20.0),
         "undo restores the manual correction zeroed by the first guide"
@@ -276,7 +276,7 @@ fn first_guide_zeroing_and_the_guide_are_one_undo_step() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<bool>(param_path!("geometry.constrain")),
         Some(true),
         "and leaves Constrain crop as it was"
@@ -388,7 +388,7 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
 }
 
 fn solved(rt: &Runtime<State>, id: InstanceId) -> [f32; 3] {
-    let p = &rt.state.find_instance(id).unwrap().params;
+    let p = rt.state.find_instance(id).unwrap().params();
     ["guide_vertical", "guide_horizontal", "guide_rotate"]
         .map(|k| p.at_as::<f32>(&prism_core::ParamPath::parse(&format!("geometry.{k}")).unwrap()).unwrap())
 }
@@ -446,7 +446,7 @@ fn guided_panel_adds_selects_hides_and_deletes_guides() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<bool>(param_path!("geometry.constrain")),
         Some(true)
     );
@@ -597,7 +597,7 @@ fn guided_panel_constrain_crop_toggle() {
     let path = param_path!("geometry.constrain").clone();
     let toggle = param_key(id, &path);
     let get = |rt: &Runtime<State>| {
-        let p = &rt.state.find_instance(id).unwrap().params;
+        let p = rt.state.find_instance(id).unwrap().params();
         (
             p.at_as::<bool>(param_path!("geometry.constrain")).unwrap_or(false),
             p.at_as::<f32>(param_path!("geometry.scale")).unwrap_or(100.0),
@@ -743,7 +743,7 @@ fn input_under(rt: &Runtime<State>, id: InstanceId, at: [f32; 2]) -> Pt {
     let eng = rt.state.engine.clone().unwrap();
     let def = eng
         .registry()
-        .tool(&rt.state.find_instance(id).unwrap().tool)
+        .tool(rt.state.find_instance(id).unwrap().tool())
         .unwrap()
         .clone();
     clamp_to_frame(def.callbacks.inverse(Caller::Gesture, &params, &ctx, out).defined().unwrap().unwrap(), ctx.frame)
@@ -1033,7 +1033,7 @@ fn another_edit_applies_unapplied_guides_first() {
         rt.state
             .find_instance(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<bool>(param_path!("geometry.constrain"))
     };
     assert_eq!(constrain(&rt), Some(false));
@@ -1097,7 +1097,7 @@ fn a_drag_off_the_guides_adjusts_the_sliders() {
     settle(&mut rt, "guide applied", idle);
     assert_eq!(guide_count(&rt, id), 1);
     assert!(!rt.state.guide_armed, "drawing disarms Add guide");
-    let before = rt.state.find_instance(id).unwrap().params.clone();
+    let before = rt.state.find_instance(id).unwrap().params().clone();
 
     let r = element_rect(&rt, &format!("guide-canvas-{}", id.number()));
     let (x, y) = (r[0] + r[2] * 0.6, r[1] + r[3] * 0.5);
@@ -1112,8 +1112,8 @@ fn a_drag_off_the_guides_adjusts_the_sliders() {
     settle(&mut rt, "adjusted", idle);
     assert_eq!(guide_count(&rt, id), 1, "no guide drawn or moved");
     assert_ne!(
-        rt.state.find_instance(id).unwrap().params,
-        before,
+        rt.state.find_instance(id).unwrap().params(),
+        &before,
         "the drag adjusted a slider"
     );
 }
@@ -1122,12 +1122,12 @@ fn a_drag_off_the_guides_adjusts_the_sliders() {
 fn scale_written_as_exactly_100_with_constrain_on_refits_even_mid_drag() {
     let mut rt = opened();
     let id = open_geometry_tab(&mut rt);
-    let scale = |rt: &Runtime<State>| rt.state.find_instance(id).unwrap().params.at_as::<f32>(param_path!("geometry.scale")).unwrap();
+    let scale = |rt: &Runtime<State>| rt.state.find_instance(id).unwrap().params().at_as::<f32>(param_path!("geometry.scale")).unwrap();
     rt.update(|s, _| set_param(s, id, param_path!("geometry.vertical"), 30.0, Progress::Completed));
     let fit = scale(&rt);
     assert!(fit > 100.0, "Constrain crop is on by default and Vertical uncovers the crop: {fit}");
     rt.update(|s, _| set_param(s, id, param_path!("geometry.scale"), 100.0, Progress::GestureStep));
     assert_eq!(scale(&rt), fit, "a drag through exactly 100 refits to the fit");
-    let manual = rt.state.find_instance(id).unwrap().params.at_as::<bool>(param_path!("geometry.scale_manual"));
+    let manual = rt.state.find_instance(id).unwrap().params().at_as::<bool>(param_path!("geometry.scale_manual"));
     assert_eq!(manual, Some(false));
 }

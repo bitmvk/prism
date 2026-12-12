@@ -257,9 +257,9 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
         }
         let demosaic_name = eng
             .registry()
-            .tool(&raw.demosaic.tool)
+            .tool(raw.demosaic.tool())
             .map(|d| d.name.clone())
-            .unwrap_or_else(|| raw.demosaic.tool.0.clone());
+            .unwrap_or_else(|| raw.demosaic.tool().0.clone());
         let raw_row = row()
             .key("entry-raw")
             .w_full()
@@ -321,7 +321,7 @@ pub(crate) fn stack_row(
     let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(eng, rec, entry));
     let delete_label = format!("Delete {name}");
     let (icon_id, enabled, edit_icon, edit_label) = match entry {
-        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled, "ui:raw", "Edit tool"),
+        StackEntry::Tool(inst) => (inst.tool().0.as_str(), inst.enabled(), "ui:raw", "Edit tool"),
         StackEntry::Masked(m) => ("ui:mask", m.enabled, "ui:mask", "Edit mask"),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
@@ -518,7 +518,7 @@ pub(crate) fn moves_between_lists(eng: &Engine, e: &StackEntry) -> bool {
     match e {
         StackEntry::Tool(i) => eng
             .registry()
-            .tool(&i.tool)
+            .tool(i.tool())
             .is_some_and(|d| addable(d) && !d.changes_frame()),
         StackEntry::Masked(_) => false,
     }

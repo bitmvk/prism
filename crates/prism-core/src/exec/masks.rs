@@ -96,9 +96,9 @@ impl<'a> Exec<'a> {
         let data = &self.pass.plan.uniforms.res.data[first..first + count * DAB_LEN];
         let dabs: Arc<[[f32; DAB_LEN]]> = bytemuck::cast_slice(data).into();
 
-        let others: Vec<_> = inst.params.iter().filter(|(k, _)| *k != param).collect();
+        let others: Vec<_> = inst.params().iter().filter(|(k, _)| *k != param).collect();
         let raster_key: Key<MaskLayerKey> = self.pass.inputs.working.key((
-            (inst.id, &inst.tool, def.version, inst.opacity, inst.blend),
+            (inst.id(), inst.tool(), def.version, inst.opacity(), inst.blend()),
             others,
             (input.frame.pt, self.pass.scale.bits(), region),
         ));
@@ -278,7 +278,7 @@ impl<'a> Exec<'a> {
                 (Some(i), Some(r)) => r.need_out[i],
                 _ => mask.region(),
             };
-            mask = self.run_geometry(&above, &mask, self.pass.plan.layout.frames_out[&last.id], region)?;
+            mask = self.run_geometry(&above, &mask, self.pass.plan.layout.frames_out[&last.id()], region)?;
         }
         let out = self.texture(tile.size(),
             wgpu::TextureFormat::R32Float,

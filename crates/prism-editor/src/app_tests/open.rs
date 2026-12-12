@@ -107,7 +107,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
             .unwrap()
             .find(id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("tone.exposure")),
         Some(1.5),
         "the edit value is kept"

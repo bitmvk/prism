@@ -94,9 +94,9 @@ fn vendor_lens_warps_are_plausible_and_switchable() {
         let with = |distortion: bool, ca: bool| {
             let mut r = rec.clone();
             let mut inst = r.instance(&def);
-            inst.params.set("vignetting", false);
-            inst.params.set("distortion", distortion);
-            inst.params.set("chromatic_aberration", ca);
+            inst.params_checked_on_drop(eng.registry()).set("vignetting", false);
+            inst.params_checked_on_drop(eng.registry()).set("distortion", distortion);
+            inst.params_checked_on_drop(eng.registry()).set("chromatic_aberration", ca);
             r.edit(eng.registry(), |r| r.set_raw(Some(RawBlock {
                 demosaic: demosaic.clone(),
                 tools: vec![inst],
@@ -333,9 +333,9 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
         let render = |on: bool| {
             let mut r = rec.clone();
             let mut inst = r.instance(&def);
-            inst.params.set("vignetting", false);
-            inst.params.set("distortion", on);
-            inst.params.set("chromatic_aberration", on);
+            inst.params_checked_on_drop(eng.registry()).set("vignetting", false);
+            inst.params_checked_on_drop(eng.registry()).set("distortion", on);
+            inst.params_checked_on_drop(eng.registry()).set("chromatic_aberration", on);
             r.edit(eng.registry(), |r| r.raw_mut().unwrap().tools.push(inst));
             let scale = 2400.0 / img.size.long_edge() as f32;
             let (px, _) = eng.render(&r, &Render::preview(RenderRequest::full(RenderScale::new(scale)), prism_core::render::NEVER_STALE), Encoded).unwrap();

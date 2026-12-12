@@ -651,7 +651,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     settle(&mut rt, "edited raw", idle);
     rt.frame(1.0 / 60.0);
 
-    assert_eq!(rt.state.session.doc.rec().unwrap().raw().unwrap().demosaic.tool, bilinear);
+    assert_eq!(rt.state.session.doc.rec().unwrap().raw().unwrap().demosaic.tool(), &bilinear);
 
     let rec_before = rt.state.session.doc.rec().cloned();
     let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -782,7 +782,7 @@ fn originals_keep_the_raw_block() {
     let eng = make_engine(prism_core::testing::gpu()).unwrap();
     let (_source, mut rec) = big_raw(&eng, "raw-original-keeps-raw");
     let bilinear = ToolId::new("builtin.demosaic.bilinear");
-    assert_ne!(rec.raw().unwrap().demosaic.tool, bilinear);
+    assert_ne!(rec.raw().unwrap().demosaic.tool(), &bilinear);
     eng.set_demosaic(&mut rec, &bilinear).unwrap();
     for tool in ["builtin.raw.highlight_clip", VIGNETTE_CORRECTION] {
         let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
@@ -2731,7 +2731,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
             .unwrap()
             .find(exp_id)
             .unwrap()
-            .params
+            .params()
             .at_as::<f32>(param_path!("tone.exposure")),
         Some(2.0)
     );
@@ -3126,7 +3126,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .stack()
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool.0 == "builtin.tone" => Some(i.id()),
+            StackEntry::Tool(i) if i.tool().0 == "builtin.tone" => Some(i.id()),
             _ => None,
         })
         .expect("tone id");
@@ -3138,7 +3138,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         .stack()
         .iter()
         .find_map(|e| match e {
-            StackEntry::Tool(i) if i.tool.0 == "builtin.vignette" => Some(i.id()),
+            StackEntry::Tool(i) if i.tool().0 == "builtin.vignette" => Some(i.id()),
             _ => None,
         })
         .expect("vignette id");
@@ -3439,7 +3439,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         .tool(&ToolId::new("builtin.geometry"))
         .unwrap()
         .default_params();
-    assert_eq!(base.find(id).unwrap().params, geometry_default, "rendered at identity");
+    assert_eq!(base.find(id).unwrap().params(), &geometry_default, "rendered at identity");
 
     for step in [2, 0, 3, 4, 5, 6, 7] {
         rt.update(|s, _| set_param(s, id, &rotate, step as f32, Progress::GestureStep));
@@ -3665,7 +3665,7 @@ fn hiding_a_nested_mask_disables_what_follows_it_at_every_enclosing_level() {
     let mut enabled = Vec::new();
     prism_core::edit::walk_entries(hidden.stack(), |e, _| {
         let (id, on) = match e {
-            prism_core::edit::Node::Instance(i, _) => (i.id(), i.enabled),
+            prism_core::edit::Node::Instance(i, _) => (i.id(), i.enabled()),
             prism_core::edit::Node::Mask(m) => (m.id(), m.enabled),
         };
         if on {

@@ -558,10 +558,10 @@ mod saved_record_tests {
         });
         let r = rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
             let r = rec.put_blob(blob.clone());
-            let StackEntry::Tool(mut baked) = tool(rec.alloc_id().number()) else {
+            let StackEntry::Tool(unbaked) = tool(rec.alloc_id().number()) else {
                 unreachable!()
             };
-            baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(r.clone())));
+            let baked = unbaked.with_saved_params(|p| p.set("bitmap", crate::params::ParamValue::Blob(Some(r.clone()))));
             rec.set_stack(vec![StackEntry::Tool(baked)]);
             r
         });
@@ -578,7 +578,7 @@ mod saved_record_tests {
         let new = blob.content_ref();
         assert_eq!(loaded.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&new]);
         assert_eq!(
-            loaded.find(InstanceId(1)).unwrap().params.at(param_path!("bitmap")),
+            loaded.find(InstanceId(1)).unwrap().params().at(param_path!("bitmap")),
             Some(&crate::params::ParamValue::Blob(Some(new)))
         );
     }
@@ -621,10 +621,10 @@ mod saved_record_tests {
         let (used, orphan) = rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
             let used = rec.put_blob(blob(1));
             let orphan = rec.put_blob(blob(2));
-            let StackEntry::Tool(mut baked) = tool(rec.alloc_id().number()) else {
+            let StackEntry::Tool(unbaked) = tool(rec.alloc_id().number()) else {
                 unreachable!()
             };
-            baked.params.set("bitmap", crate::params::ParamValue::Blob(Some(used.clone())));
+            let baked = unbaked.with_saved_params(|p| p.set("bitmap", crate::params::ParamValue::Blob(Some(used.clone()))));
             rec.set_stack(vec![StackEntry::Tool(baked)]);
             (used, orphan)
         });

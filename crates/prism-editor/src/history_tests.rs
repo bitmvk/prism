@@ -190,7 +190,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
         for i in 0..6 {
             let strokes = ParamValue::Strokes(vec![stroke.clone()]);
             doc.apply(&eng, Change::COMPLETED, |rec| {
-                let params = &mut rec.find_mut(brush).unwrap().params;
+                let params = &mut rec.find_mut(brush).unwrap().params_checked_on_drop(eng.registry());
                 params.set("strokes", strokes);
                 params.set("feather", i as f32 * 0.1);
             });
@@ -249,7 +249,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
         .state
         .find_instance(layer)
         .unwrap()
-        .params
+        .params()
         .at_as(param_path!("strokes"))
         .unwrap();
     assert!(strokes.is_empty(), "the stroke is nowhere");
@@ -284,7 +284,7 @@ fn what_is_open_follows_what_is_there() {
     undo(&mut rt);
     assert!(stack(&rt).is_empty());
     let pending = rt.state.session.doc.pending().expect("still open");
-    assert_eq!(pending.tool.0, "builtin.tone");
+    assert_eq!(pending.tool().0, "builtin.tone");
     assert!(pending.id().number() > id.number(), "its id was used");
     redo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id));
@@ -454,7 +454,7 @@ fn tone_one_version_newer() -> (Arc<prism_core::Engine>, u32) {
 }
 
 fn tone_version(rt: &Rt, id: InstanceId) -> u32 {
-    rt.state.find_instance(id).expect("the tone instance").tool_version
+    rt.state.find_instance(id).expect("the tone instance").tool_version()
 }
 
 #[test]
@@ -478,7 +478,7 @@ fn a_tool_reload_while_a_tool_is_pending_upgrades_the_pending_tool() {
     let (updated, version) = tone_one_version_newer();
     land_a_tool_reload(&mut rt, updated);
     let pending = rt.state.session.doc.pending().expect("Tone is still pending");
-    assert_eq!((pending.id(), pending.tool_version), (id, version));
+    assert_eq!((pending.id(), pending.tool_version()), (id, version));
 }
 
 #[test]

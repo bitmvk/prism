@@ -148,7 +148,7 @@ fn request_for_the_open_tool(s: &mut State) {
     let Some(eng) = s.engine.clone() else { return };
     let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else { return };
     let Some(inst) = s.find_instance(id).cloned() else { return };
-    if !eng.registry().tool(&inst.tool).is_some_and(tool_has_curves) {
+    if !eng.registry().tool(inst.tool()).is_some_and(tool_has_curves) {
         return;
     }
     let is_pending = s.session.doc.is_pending(id);

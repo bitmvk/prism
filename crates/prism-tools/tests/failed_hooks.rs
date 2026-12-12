@@ -67,7 +67,7 @@ fn engine_with(def: &ToolDef) -> Engine {
 
 fn set_amount(eng: &Engine, rec: &mut prism_core::EditRecord, amount: f32) {
     let last = rec.stack().last().expect("the tool is the last entry").id();
-    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params.set("amount", ParamValue::Float(amount)));
+    rec.edit(eng.registry(), |rec| rec.find_mut(last).unwrap().params_checked_on_drop(eng.registry()).set("amount", ParamValue::Float(amount)));
 }
 
 #[test]
@@ -347,7 +347,7 @@ fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_ex
     let mut rec = pattern_record(&eng, "geometry-without-a-map");
     let without = render(&eng, &rec);
     let mut inst = rec.instance(&def);
-    set_field(&mut inst.params, "geometry", "rotate", 5.0f32);
+    set_field(&mut inst.params_checked_on_drop(eng.registry()), "geometry", "rotate", 5.0f32);
     let id = inst.id();
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     assert_eq!(max_diff(&render(&eng, &rec), &without), 0.0, "the photo renders as if the tool were not there");
@@ -380,7 +380,7 @@ fn a_handle_drag_over_a_tool_whose_bounds_never_return_waits_one_gesture_ceiling
     let eng = engine_with(&def);
     let mut rec = pattern_record(&eng, "bounds-never-return");
     let mut inst = rec.instance(&def);
-    set_field(&mut inst.params, "geometry", "rotate", 5.0f32);
+    set_field(&mut inst.params_checked_on_drop(eng.registry()), "geometry", "rotate", 5.0f32);
     let id = inst.id();
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     let first_move = Instant::now();
@@ -411,7 +411,7 @@ fn a_point_map_built_for_a_gesture_runs_under_the_caller_of_each_call() {
     let eng = engine_with(&def);
     let mut rec = pattern_record(&eng, "point-map-callers");
     let mut inst = rec.instance(&def);
-    set_field(&mut inst.params, "geometry", "rotate", 5.0f32);
+    set_field(&mut inst.params_checked_on_drop(eng.registry()), "geometry", "rotate", 5.0f32);
     let id = inst.id();
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     let _ = eng.handles(Caller::Gesture, &rec, id);

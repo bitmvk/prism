@@ -241,7 +241,7 @@ pub(super) fn pull_up(rt: &mut Runtime<State>, key: &str, moves: &[f32], rest: f
 pub(super) fn close_panel(rt: &mut Runtime<State>) {
     rt.frame(0.0);
     let s = &rt.state;
-    let tool_of = |id: InstanceId| s.find_instance(id).expect("open instance").tool.0.clone();
+    let tool_of = |id: InstanceId| s.find_instance(id).expect("open instance").tool().0.clone();
     let key = match panel_view(s) {
         PanelView::Hidden => return,
         PanelView::Tool(id) => format!("tool-{}", tool_of(id)),
@@ -427,7 +427,7 @@ fn instances(s: &State) -> Vec<(String, bool)> {
         .stack()
         .iter()
         .filter_map(|e| match e {
-            StackEntry::Tool(i) => Some((i.tool.0.clone(), i.enabled)),
+            StackEntry::Tool(i) => Some((i.tool().0.clone(), i.enabled())),
             _ => None,
         })
         .collect()

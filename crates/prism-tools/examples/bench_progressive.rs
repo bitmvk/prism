@@ -36,7 +36,8 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
 
 fn set_group(eng: &Engine, rec: &mut EditRecord, id: InstanceId, group: &str, key: &str, v: f32) {
     rec.edit(eng.registry(), |rec| {
-        let Some(prism_core::ParamValue::Struct(m)) = rec.find_mut(id).unwrap().params.value_mut(group) else {
+        let mut params = rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry());
+        let Some(prism_core::ParamValue::Struct(m)) = params.value_mut(group) else {
             panic!("missing struct `{group}`");
         };
         m.insert(key.into(), prism_core::ParamValue::Float(v));
@@ -247,11 +248,11 @@ fn main() {
     let sharpen_id = add_tool(&eng, &mut rec, "builtin.sharpen");
     rec.edit(eng.registry(), |rec| rec.find_mut(sharpen_id)
         .unwrap()
-        .params
+        .params_checked_on_drop(eng.registry())
         .set("amount", 90.0f32));
     rec.edit(eng.registry(), |rec| rec.find_mut(sharpen_id)
         .unwrap()
-        .params
+        .params_checked_on_drop(eng.registry())
         .set("radius", 2.0f32));
 
     let quick_scale = (QUICK_LONG / img.size.long_edge() as f32).min(1.0);

@@ -37,7 +37,7 @@ pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
 pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {
     let entries = s.session.doc.rec()?.entries_at(place(s));
     entries.iter().rev().find_map(|e| match e {
-        StackEntry::Tool(i) if &i.tool == tool => Some(i.id()),
+        StackEntry::Tool(i) if &i.tool() == &tool => Some(i.id()),
         _ => None,
     })
 }
@@ -53,7 +53,7 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
     };
     let own = topmost(s, tool).or_else(|| {
         let pending = s.session.doc.pending()?;
-        (&pending.tool == tool).then_some(pending.id())
+        (&pending.tool() == &tool).then_some(pending.id())
     });
     if own.is_some() && own == open {
         s.clear_pending();
@@ -142,7 +142,7 @@ pub(crate) fn toggle_entry(s: &mut State, id: InstanceId) {
     }
     s.apply(Change::COMPLETED, |rec| {
         if let Some(i) = rec.find_mut(id) {
-            i.enabled = !i.enabled;
+            i.set_enabled(!i.enabled());
         } else if let Some(m) = rec.find_mask_stack_mut(id) {
             m.enabled = !m.enabled;
         }
@@ -169,9 +169,9 @@ pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
     let Some(eng) = s.engine.clone() else { return };
     s.apply(Change::COMPLETED, |rec| {
         if let Some(i) = rec.find_mut(id)
-            && let Some(d) = eng.registry().tool(&i.tool)
+            && let Some(d) = eng.registry().tool(i.tool())
         {
-            i.params = d.default_params();
+            i.set_params(d, d.default_params()).expect("a tool's defaults pass its own schema check");
         }
     });
 }
@@ -191,7 +191,7 @@ pub(crate) fn tool_instances<'a>(entries: &'a [StackEntry], tool: &ToolId) -> Ve
         .iter()
         .enumerate()
         .filter_map(|(i, e)| match e {
-            StackEntry::Tool(inst) if &inst.tool == tool => Some((i + 1, inst)),
+            StackEntry::Tool(inst) if &inst.tool() == &tool => Some((i + 1, inst)),
             _ => None,
         })
         .collect()
@@ -201,16 +201,16 @@ pub(crate) fn siblings<'a>(rec: &'a EditRecord, place: Place, inst: &Instance) -
     if let Some((m, _)) = masks::layer(rec, inst.id()) {
         let layers = m.mask.layers.iter().enumerate();
         return layers
-            .filter(|(_, l)| l.source.tool == inst.tool)
+            .filter(|(_, l)| l.source.tool() == inst.tool())
             .map(|(i, l)| (i + 1, &l.source))
             .collect();
     }
-    tool_instances(entries_with(rec, place, inst.id()), &inst.tool)
+    tool_instances(entries_with(rec, place, inst.id()), inst.tool())
 }
 
 pub(crate) fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     match inst
-        .name
+        .name()
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty())
@@ -223,9 +223,9 @@ pub(crate) fn instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> 
 pub(crate) fn default_instance_name(eng: &Engine, rec: &EditRecord, inst: &Instance) -> String {
     let base = eng
         .registry()
-        .tool(&inst.tool)
+        .tool(inst.tool())
         .map(|d| d.name.clone())
-        .unwrap_or_else(|| inst.tool.0.clone());
+        .unwrap_or_else(|| inst.tool().0.clone());
     let siblings = siblings(rec, Place::Stack, inst);
     match siblings.iter().position(|(_, i)| i.id() == inst.id()) {
         Some(n) if siblings.len() > 1 => format!("{base} · {}", n + 1),
@@ -258,7 +258,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
     let StackEntry::Tool(inst) = &entries[from] else {
         return;
     };
-    let tool = inst.tool.clone();
+    let tool = inst.tool().clone();
     let was_open = s.session.doc.pending().is_none() && s.selected == Some(id);
     let nearest = tool_instances(entries, &tool)
         .into_iter()

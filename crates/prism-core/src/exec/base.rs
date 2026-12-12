@@ -43,7 +43,7 @@ pub(super) fn proxy_too_dense(cached: f32, develop: f32) -> bool {
 
 pub(crate) fn proxy_content_key(working_inputs: &WorkingInputs, res: RunView) -> Key<ProxyContentKey> {
     let hash_without_id = |i: &Instance| {
-        (&i.tool, i.tool_version, res.runs(i), &i.params, i.opacity, i.blend).content_hash()
+        (i.tool(), i.tool_version(), res.runs(i), i.params(), i.opacity(), i.blend()).content_hash()
     };
     let raw_ignoring_ids = res.record().raw().map_or(0, |r| {
         r.tools

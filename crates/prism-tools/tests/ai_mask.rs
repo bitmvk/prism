@@ -74,7 +74,7 @@ fn error(m: &[f32]) -> f32 {
 }
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: f32) {
-    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().params.set(key, v));
+    rec.edit(eng.registry(), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set(key, v));
 }
 
 #[test]
@@ -248,7 +248,7 @@ fn upsampling_follows_an_edge_in_colour_alone() {
             hits as f32 / (n * n) as f32
         })
         .collect::<Vec<f32>>();
-    let subject = eng.registry().tool(&rec.find(src).unwrap().tool).unwrap().clone();
+    let subject = eng.registry().tool(rec.find(src).unwrap().tool()).unwrap().clone();
     rec.edit(eng.registry(), |rec| rec.set_baked(
         &subject,
         src,

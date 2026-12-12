@@ -142,7 +142,7 @@ impl History {
 
 fn stroke_bytes(entries: &[StackEntry]) -> usize {
     let of = |i: &Instance| -> usize {
-        i.params
+        i.params()
             .values()
             .map(|v| match v {
                 ParamValue::Strokes(s) => s
@@ -239,7 +239,7 @@ fn take_steps(s: &mut State, dir: Dir, steps: usize) {
 
 fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
     let open = s.session.doc.pending().map(|p| p.id()).or(s.selected);
-    let tool = open.and_then(|id| Some(s.find_instance(id)?.tool.clone()));
+    let tool = open.and_then(|id| Some(s.find_instance(id)?.tool().clone()));
     let pending = s.session.doc.pending().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
@@ -339,7 +339,7 @@ struct Item<'a> {
 impl Item<'_> {
     fn enabled(&self) -> bool {
         self.tool
-            .map(|i| i.enabled)
+            .map(|i| i.enabled())
             .or(self.mask.map(|m| m.enabled))
             == Some(true)
     }
@@ -421,12 +421,12 @@ fn label(eng: &Engine, before: &EditRecord, after: &EditRecord) -> String {
 
 fn instance_label(eng: &Engine, rec: &EditRecord, before: &Instance, after: &Instance) -> String {
     let name = || crate::instance_name(eng, rec, after);
-    if before.name != after.name {
+    if before.name() != after.name() {
         return format!("Rename {}", name());
     }
     eng.registry()
-        .tool(&after.tool)
-        .and_then(|d| changed_label(&d.params, &|k| before.params.at(&prism_core::ParamPath::key(k)), &|k| after.params.at(&prism_core::ParamPath::key(k))))
+        .tool(after.tool())
+        .and_then(|d| changed_label(&d.params, &|k| before.params().at(&prism_core::ParamPath::key(k)), &|k| after.params().at(&prism_core::ParamPath::key(k))))
         .unwrap_or_else(name)
 }
 

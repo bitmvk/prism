@@ -424,7 +424,7 @@ fn the_plus_inside_a_mask_adds_a_part_and_a_part_opens_to_its_settings() {
         .mask
         .layers
         .iter()
-        .map(|l| l.source.tool.0.clone())
+        .map(|l| l.source.tool().0.clone())
         .collect();
     assert_eq!(tools, ["builtin.mask.radial", "builtin.mask.linear"]);
     let first = m.mask.layers[0].source.id();
@@ -508,7 +508,7 @@ fn f2_and_double_click_rename_a_stack_row_in_place() {
     settle(&mut rt, "idle", crate::app_tests::idle);
     let id = rt.state.selected.expect("tone selected");
     let row = format!("desk-entry-{}", id.number());
-    let name = |rt: &Rt| rt.state.find_instance(id).unwrap().name.clone();
+    let name = |rt: &Rt| rt.state.find_instance(id).unwrap().name().map(str::to_string);
 
     press(&mut rt, Key::Function(2), Mods::default());
     assert!(shown(&rt, "rename-inline"));

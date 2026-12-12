@@ -341,7 +341,7 @@ impl Document {
     pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &Engine) -> Option<Instance> {
         self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {});
         let pending = self.pending.as_mut()?;
-        if reloaded.registry().tool(&pending.instance.tool).is_none() {
+        if reloaded.registry().tool(pending.instance.tool()).is_none() {
             return self.drop_pending();
         }
         reloaded.registry().upgrade_instance(&mut pending.instance);
@@ -426,7 +426,7 @@ struct BakeThatLandedOutsideUndo(Vec<prism_core::params::BlobRef>);
 
 impl BakeThatLandedOutsideUndo {
     fn of(inst: &Instance) -> Self {
-        let blobs = inst.params.values().filter_map(|v| match v {
+        let blobs = inst.params().values().filter_map(|v| match v {
             prism_core::ParamValue::Blob(Some(r)) => Some(r.clone()),
             _ => None,
         });
@@ -438,7 +438,7 @@ fn rebaked_instances(before: &EditRecord, after: &EditRecord) -> Vec<InstanceId>
     let mut rebaked = Vec::new();
     after.walk(|node, _| {
         if let Some(inst) = node.instance()
-            && before.find(inst.id()).is_none_or(|was| was.bake_read != inst.bake_read)
+            && before.find(inst.id()).is_none_or(|was| was.bake_read() != inst.bake_read())
         {
             rebaked.push(inst.id());
         }

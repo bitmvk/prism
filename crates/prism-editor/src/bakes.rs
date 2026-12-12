@@ -79,7 +79,7 @@ impl Bakes {
 
     pub(crate) fn freshness(&self, def: &ToolDef, inst: &Instance, host: &HostData) -> Freshness {
         let mut refs: Vec<&BlobRef> = Vec::new();
-        def.params.for_each_blob(&inst.params, &mut |r, binding| {
+        def.params.for_each_blob(inst.params(), &mut |r, binding| {
             if binding == BlobBinding::Data {
                 refs.push(r);
             }
@@ -87,7 +87,7 @@ impl Bakes {
         if refs.is_empty() {
             return Freshness::NotBaked;
         }
-        let stale = (inst.bake_read.as_ref()).is_some_and(|read| !read.still_hold_for(&inst.params, host));
+        let stale = (inst.bake_read().as_ref()).is_some_and(|read| !read.still_hold_for(inst.params(), host));
         if stale {
             Freshness::Stale
         } else {
@@ -110,7 +110,7 @@ pub(crate) enum Freshness {
 }
 
 fn signature(inst: &Instance) -> u64 {
-    ParamReads::Everything.values_in_where(&inst.params, |v| !matches!(v, ParamValue::Blob(_)))
+    ParamReads::Everything.values_in_where(inst.params(), |v| !matches!(v, ParamValue::Blob(_)))
 }
 
 fn timing_key(def: &ToolDef) -> String {
@@ -121,14 +121,14 @@ pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
     let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.session.doc.rec().cloned()) else {
         return None;
     };
-    let def = eng.registry().tool(&rec.find(id)?.tool)?;
+    let def = eng.registry().tool(rec.find(id)?.tool())?;
     rec.edit(eng.registry(), |rec| {
         let inst = rec.find_mut(id).expect("found above");
-        write_asked(def, &mut inst.params, ask.params_to_set.iter().cloned());
+        write_asked(def, inst, ask.params_to_set.iter().cloned());
     });
     let inst = rec.find(id).expect("found above");
     let sig = signature(inst);
-    let params = inst.params.clone();
+    let params = inst.params().clone();
     cancel(s, id);
     s.bakes.errors.remove(&id);
     s.bakes.due.remove(&id);
@@ -186,7 +186,7 @@ fn bake_now(s: &mut State, id: InstanceId) {
     let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
         return;
     };
-    let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(&i.tool)) else {
+    let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(i.tool())) else {
         return;
     };
     let ask = Ask {
@@ -285,10 +285,10 @@ fn land(s: &mut State, b: Landed) {
     let Some(eng) = s.engine.clone() else {
         return;
     };
-    let Some(def) = eng.registry().tool(&inst.tool) else {
+    let Some(def) = eng.registry().tool(inst.tool()) else {
         return;
     };
-    let baked_for_current_params = ValuesABakeRead::of(&baked, &req.params).still_hold_for(&inst.params, &eng.host_data());
+    let baked_for_current_params = ValuesABakeRead::of(&baked, &req.params).still_hold_for(inst.params(), &eng.host_data());
     let stored = if req.ask.own_undo_step {
         let asked = req.ask.params_to_set.clone();
         let mut stored = Ok(false);
@@ -319,11 +319,9 @@ fn fail(s: &mut State, id: InstanceId, req: &Request, message: String) {
     s.bakes.errors.insert(id, Failure { sig: req.sig, message });
 }
 
-fn write_asked(def: &ToolDef, params: &mut Params, asked: impl IntoIterator<Item = (ParamPath, ParamValue)>) {
+fn write_asked(def: &ToolDef, inst: &mut Instance, asked: impl IntoIterator<Item = (ParamPath, ParamValue)>) {
     for (path, value) in asked {
-        def.params
-            .write_computed_value(params, &path, value)
-            .expect("a bake asks only for values of its tool's params");
+        inst.write_param(def, &path, value).expect("a bake asks only for values of its tool's params");
     }
 }
 
@@ -342,7 +340,7 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
     };
     let wanted: Vec<(InstanceId, u64, String)> = (rec.instances().into_iter())
         .filter_map(|inst| {
-            let def = eng.registry().tool(&inst.tool)?;
+            let def = eng.registry().tool(inst.tool())?;
             let stale = def.bake_mode() == Some(BakeMode::Auto)
                 && s.bakes.freshness(def, inst, &host) != Freshness::Current;
             stale.then(|| (inst.id(), signature(inst), timing_key(def)))

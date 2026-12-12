@@ -267,13 +267,13 @@ fn v1_records_get_the_new_curves_on_upgrade() {
     for key in ["master", "red", "green", "blue"] {
         params.set(key, Curve::identity());
     }
-    inst.params = params;
-    inst.tool_version = 1;
+    *inst.params_checked_on_drop(eng.registry()) = params;
+    inst = inst.as_saved_at_version(1, |_| ());
     let id = inst.id();
     rec.edit_as_an_older_app_saved_it(|rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
 
     rec.rec = reopen(&eng, &rec);
-    let p = &rec.find(id).unwrap().params;
+    let p = rec.find(id).unwrap().params();
     assert_eq!(
         p.at_as::<Curve>(param_path!("luminance")).unwrap(),
         Curve::identity(),
@@ -302,8 +302,8 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
     for key in ["master", "red", "green", "blue"] {
         params.set(key, Curve::identity());
     }
-    inst.params = params;
-    inst.tool_version = 1;
+    *inst.params_checked_on_drop(eng.registry()) = params;
+    inst = inst.as_saved_at_version(1, |_| ());
 
     let id = rec.edit(eng.registry(), |rec| {
         let adopted = rec.adopt(StackEntry::Tool(inst));
@@ -312,9 +312,9 @@ fn an_adopted_v1_entry_gets_the_new_curves() {
         id
     });
     let adopted = rec.find(id).unwrap();
-    assert_eq!(adopted.tool_version, def.version, "adopting upgrades the instance");
+    assert_eq!(adopted.tool_version(), def.version, "adopting upgrades the instance");
     assert_eq!(
-        adopted.params.at_as::<Curve>(param_path!("luminance")).unwrap(),
+        adopted.params().at_as::<Curve>(param_path!("luminance")).unwrap(),
         Curve::identity(),
         "the adopted v1 entry gets the identity point curve"
     );

@@ -33,8 +33,8 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
     if let Some(raw) = raw {
         let demosaic = eng
             .registry()
-            .tool(&raw.demosaic.tool)
-            .map_or_else(|| raw.demosaic.tool.0.clone(), |d| d.name.clone());
+            .tool(raw.demosaic.tool())
+            .map_or_else(|| raw.demosaic.tool().0.clone(), |d| d.name.clone());
         c = c.child(
             row()
                 .key("desk-entry-raw")
@@ -88,7 +88,7 @@ fn entry_row(
     let missing = flag.as_ref().is_some_and(crate::tool_sources_ui::RowFlag::skipped);
     let name = flag.map(crate::tool_sources_ui::RowFlag::into_label).unwrap_or_else(|| entry_label(eng, rec, entry));
     let (icon_id, enabled) = match entry {
-        StackEntry::Tool(inst) => (inst.tool.0.as_str(), inst.enabled),
+        StackEntry::Tool(inst) => (inst.tool().0.as_str(), inst.enabled()),
         StackEntry::Masked(m) => ("ui:mask", m.enabled),
     };
     let is_mask = matches!(entry, StackEntry::Masked(_));
@@ -238,7 +238,7 @@ fn open_entry_menu(
     at: PointerPress,
     tx: &mut Tx,
 ) {
-    let enabled = s.find_instance(id).map(|i| i.enabled).or_else(|| {
+    let enabled = s.find_instance(id).map(|i| i.enabled()).or_else(|| {
         let rec = s.session.doc.rec()?;
         rec.find_mask_stack(id).map(|m| m.enabled)
     });

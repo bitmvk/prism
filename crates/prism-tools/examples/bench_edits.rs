@@ -59,9 +59,9 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
 fn reset(eng: &Engine, rec: &mut EditRecord, id: InstanceId) {
     rec.edit(eng.registry(), |rec| {
         if let Some(i) = rec.find_mut(id)
-            && let Some(d) = eng.registry().tool(&i.tool)
+            && let Some(d) = eng.registry().tool(i.tool())
         {
-            i.params = d.default_params();
+            *i.params_checked_on_drop(eng.registry()) = d.default_params();
         }
     });
 }
@@ -156,9 +156,9 @@ fn main() {
         rec.edit(eng.registry(), |rec| {
             let inst = rec.find_mut(*id).unwrap();
             match name.as_str() {
-                "tone" => inst.params.set("contrast", 25.0f32),
-                "presence" => inst.params.set("saturation", 40.0f32),
-                "sharpen" => inst.params.set("amount", 120.0f32),
+                "tone" => inst.params_checked_on_drop(eng.registry()).set("contrast", 25.0f32),
+                "presence" => inst.params_checked_on_drop(eng.registry()).set("saturation", 40.0f32),
+                "sharpen" => inst.params_checked_on_drop(eng.registry()).set("amount", 120.0f32),
                 _ => {}
             }
         });
@@ -180,7 +180,7 @@ fn main() {
         let [x1, y1] = frame.map(|v| v * (1.0 + keep) / 2.0);
         rec.edit(eng.registry(), |rec| {
             if let Some(prism_core::ParamValue::Struct(crop)) =
-                rec.find_mut(geom).unwrap().params.value_mut("crop")
+                rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()).value_mut("crop")
             {
                 crop.insert(
                     "rect".into(),
@@ -221,7 +221,7 @@ fn main() {
     for i in 0..n {
         let iu = i as usize;
         let v = -2.0 + 4.0 * (i as f32 / (n.max(2) - 1) as f32);
-        rec.edit(eng.registry(), |rec| rec.find_mut(exposure).unwrap().params.set("exposure", v));
+        rec.edit(eng.registry(), |rec| rec.find_mut(exposure).unwrap().params_checked_on_drop(eng.registry()).set("exposure", v));
         let _full = eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap();
         let up0 = eng.debug_stats().gpu.uploaded_bytes;
         let t = Instant::now();

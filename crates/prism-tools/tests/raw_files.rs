@@ -77,7 +77,7 @@ fn decodes_and_renders_real_raw_files() {
             t2.elapsed()
         );
         assert!(d < 1e-6, "{path:?}: tiled differs by {d}");
-        let demosaic = &rec.raw().unwrap().demosaic.tool;
+        let demosaic = rec.raw().unwrap().demosaic.tool();
         eprintln!(
             "  demosaic: {demosaic}, cfa {}×{}",
             match &img.image().pixels {

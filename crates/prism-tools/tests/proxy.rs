@@ -249,7 +249,7 @@ fn cropped_50mp_preview_reuses_one_proxy() {
         StackEntry::Masked(_) => unreachable!(),
     };
     rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(exposure).unwrap().params,
+        &mut rec.find_mut(exposure).unwrap().params_checked_on_drop(eng.registry()),
         "tone",
         "exposure",
         0.6f32,
@@ -573,7 +573,7 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
         StackEntry::Masked(_) => unreachable!(),
     };
     rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(exp_id).unwrap().params,
+        &mut rec.find_mut(exp_id).unwrap().params_checked_on_drop(eng.registry()),
         "tone",
         "exposure",
         0.6f32,
@@ -595,7 +595,7 @@ fn binned_quick_develop_matches_full_and_scales_source_pixel_units() {
 fn rebuilt_raw_block_reuses_the_proxy_as_its_key_ignores_instance_ids() {
     let eng = engine();
     let mut rec = mosaiced(&eng, "proxy-raw-ids");
-    let demosaic = rec.raw().unwrap().demosaic.tool.clone();
+    let demosaic = rec.raw().unwrap().demosaic.tool().clone();
     let req = RenderRequest::full(RenderScale::new(0.5));
     eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
     let builds = eng.debug_stats().proxy_builds;
@@ -639,7 +639,7 @@ fn crop_commit_timing_50mp() {
         let [x0, y0] = side.map(|v| v * (1.0 - keep) / 2.0);
         let [x1, y1] = side.map(|v| v * (1.0 + keep) / 2.0);
         rec.edit(eng.registry(), |rec| set_field(
-            &mut rec.find_mut(geom).unwrap().params,
+            &mut rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()),
             "crop",
             "rect",
             Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
@@ -704,11 +704,11 @@ fn proxy_peak_bytes_50mp() {
     let full_rect = rec
         .find(geom)
         .unwrap()
-        .params
+        .params()
         .at_as::<Rect>(param_path!("crop.rect"))
         .unwrap();
     rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(geom).unwrap().params,
+        &mut rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()),
         "crop",
         "rect",
         Rect::new(Pt::new(x0, y0), Pt::new(x1, y1)),
@@ -726,7 +726,7 @@ fn proxy_peak_bytes_50mp() {
     );
     run(&eng, &rec, RenderRequest::full(RenderScale::new(cropped)), &mut peak);
     rec.edit(eng.registry(), |rec| set_field(
-        &mut rec.find_mut(geom).unwrap().params,
+        &mut rec.find_mut(geom).unwrap().params_checked_on_drop(eng.registry()),
         "crop",
         "rect",
         full_rect,

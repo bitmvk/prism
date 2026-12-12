@@ -980,7 +980,7 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
         .unwrap()
         .stack()
         .iter()
-        .find(|e| matches!(e, StackEntry::Tool(i) if i.tool.0 == "builtin.geometry"))
+        .find(|e| matches!(e, StackEntry::Tool(i) if i.tool().0 == "builtin.geometry"))
         .unwrap()
         .id();
     let before = rt.state.session.doc.rec().cloned();
@@ -1147,7 +1147,7 @@ fn a_brush_layer_keeps_its_taps() {
     .mask
     .layers[0]
         .source
-        .params
+        .params()
         .at(param_path!("strokes"))
         .cloned();
     assert!(

@@ -161,7 +161,7 @@ fn first_icon(eng: &Engine, m: &MaskStack) -> String {
     m.mask
         .layers
         .first()
-        .and_then(|l| eng.registry().tool(&l.source.tool))
+        .and_then(|l| eng.registry().tool(l.source.tool()))
         .map_or_else(|| "ui:mask".to_string(), |d| d.id.0.clone())
 }
 
@@ -314,7 +314,7 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
     } else {
         ("ui:off", "Show")
     };
-    let feather = feather_of(m).is_some_and(|f| f.enabled);
+    let feather = feather_of(m).is_some_and(|f| f.enabled());
     row()
         .key("mask-layers-header")
         .w_full()
@@ -399,10 +399,10 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
             .child(
                 row_main(
                     s,
-                    &l.source.tool.0,
+                    &l.source.tool().0,
                     name.clone(),
                     combine_name(l.combine),
-                    l.source.enabled && !missing,
+                    l.source.enabled() && !missing,
                     missing,
                     id,
                 )
@@ -412,7 +412,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
             .child(toggle_button(
                 s,
                 id,
-                l.source.enabled,
+                l.source.enabled(),
                 &format!("Show or hide {name}"),
             ))
             .child(
@@ -520,7 +520,7 @@ fn layer_canvas(
             .on_drag(move |s: &mut State, d: &mut Drag, tx| paint(s, d, aspect, tx))
             .child(brush_circle(s, v, l, lay))
     } else if def.callbacks.defines(Hook::Drag) {
-        if l.source.enabled
+        if l.source.enabled()
             && !showing_original
             && let Some(map) = layer_mapping(s)
             && let Some(eng) = &s.engine
@@ -655,7 +655,7 @@ fn gradient_layer(s: &State, map: Mapping, eng: Arc<Engine>, lay: &StageLayout) 
 }
 
 fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
-    let r = brush_radius_pt(&l.source.params, &lay.baked, lay.size, lay.aspect);
+    let r = brush_radius_pt(l.source.params(), &lay.baked, lay.size, lay.aspect);
     let id = l.source.id();
     let adjusting = [
         Field::from(param_path!("size")),
@@ -671,7 +671,7 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
     if v.stroke.is_none() && !adjusting {
         return host;
     }
-    let p = &l.source.params;
+    let p = l.source.params();
     let dab = adjusting.then(|| {
         (
             1.0 - p.at_as::<f32>(param_path!("feather")).unwrap_or(50.0) / 100.0,
@@ -901,7 +901,7 @@ pub(crate) fn layer_panel(
     }
     for spec in layer_specs(def) {
         let path = ParamPath::key(&spec.key);
-        let value = l.source.params.at(&prism_core::ParamPath::key(&spec.key)).cloned();
+        let value = l.source.params().at(&prism_core::ParamPath::key(&spec.key)).cloned();
         let value = value.unwrap_or_else(|| spec.kind.default_value());
         c = c.child(match (&spec.kind, &value) {
             (
@@ -1091,7 +1091,7 @@ pub(crate) fn feather_panel(
     let (Some(inst), Some(eng)) = (s.find_instance(id), s.engine.as_ref()) else {
         return PanelParts::body(col());
     };
-    let Some(def) = eng.registry().tool(&inst.tool) else {
+    let Some(def) = eng.registry().tool(inst.tool()) else {
         return PanelParts::body(col());
     };
     let t = tok::theme(true);
@@ -1105,7 +1105,7 @@ pub(crate) fn feather_panel(
                 .h(PANEL_HEADER_H)
                 .on_press(feather_back),
         )
-        .child(icon(s, &inst.tool.0, 24.0))
+        .child(icon(s, &inst.tool().0, 24.0))
         .child(
             text(def.name.clone())
                 .font(type_::TITLE)
@@ -1116,7 +1116,7 @@ pub(crate) fn feather_panel(
                 .truncate(),
         )
         .child(
-            feather_switch(inst.enabled)
+            feather_switch(inst.enabled())
                 .h(PANEL_HEADER_H)
                 .on_press(|s: &mut State| {
                     if let Some(mask) = s.masks.open_mask() {
