@@ -190,7 +190,7 @@ pub fn scene_photo(s: &mut State) {
             && let Some(rec) = s.session.doc.rec()
             && let Some(top_id) = rec.stack().last().map(StackEntry::id)
         {
-            s.stack_drag = Some(StackDrag {
+            s.session.drags.stack = Some(StackDrag {
                 row: DragRow::Entry(top_id),
                 from_display: 0,
                 to_display: 1,

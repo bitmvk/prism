@@ -508,7 +508,7 @@ pub(crate) fn close_panels(s: &mut State) {
     s.clear_pending();
     s.close_other_panels();
     s.instance_menu = false;
-    s.stack_drag = None;
+    s.session.drags.stack = None;
 }
 
 pub(crate) fn panel_content_transition(e: El) -> El {

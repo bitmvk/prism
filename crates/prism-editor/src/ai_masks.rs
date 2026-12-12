@@ -919,7 +919,7 @@ fn targets_card(s: &State, model: &str) -> Option<[El; 2]> {
     let list = targets(s, &m.manifest);
     let n = list.len();
     let on_count = list.iter().filter(|t| t.1).count();
-    let drag = s.stack_drag;
+    let drag = s.session.drags.stack;
     let t = tok::theme(true);
     let mut rows = col()
         .key("ai-targets-list")

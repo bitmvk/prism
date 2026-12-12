@@ -197,7 +197,7 @@ fn rename_in_place(s: &mut State, id: InstanceId, tx: &mut Tx) {
 }
 
 fn open_entry(s: &mut State, id: InstanceId, place: Place, is_mask: bool, missing: bool) {
-    s.stack_drag = None;
+    s.session.drags.stack = None;
     if missing {
         crate::tool_sources_ui::open_missing(s, id);
     } else if is_mask {

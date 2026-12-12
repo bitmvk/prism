@@ -253,7 +253,7 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
     {
         return false;
     }
-    let animate = !entering && s.geometry_drag.is_none();
+    let animate = !entering && s.session.drags.geometry.is_none();
     frame_box(s, id, animate, tx)
 }
 

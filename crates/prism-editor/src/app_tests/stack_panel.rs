@@ -35,7 +35,7 @@ fn stack_panel_reorders_hides_and_removes() {
     rt.pointer_move(hx, hy + STACK_ROW_PITCH);
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.stack_drag.map(|d| d.to_display),
+        rt.state.session.drags.stack.map(|d| d.to_display),
         Some(1),
         "tracks target drop slot mid-drag"
     );

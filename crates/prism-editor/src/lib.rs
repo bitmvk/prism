@@ -190,8 +190,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             || masks::back(s)
             || (desk_editor && desktop::close_on_escape(s)))
     {
-        s.pending_chrome_toggle = None;
-        s.photo_last_tap = None;
+        s.session.taps.pending_chrome_toggle = None;
+        s.session.taps.last = None;
         return true;
     }
     library_ui::on_back(s)

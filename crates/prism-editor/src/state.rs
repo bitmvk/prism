@@ -60,10 +60,7 @@ pub struct State {
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
     pub(crate) clock: f64,
-    pub(crate) photo_last_tap: Option<PhotoTap>,
-    pub(crate) pending_chrome_toggle: Option<f64>,
     pub(crate) photo_adjust: photo_adjust::PhotoAdjust,
-    pub(crate) double_tap_drag: Option<DoubleTapDrag>,
     pub(crate) metrics: crate::frame_metrics::FrameMetrics,
     pub(crate) snap_panel_bottom: bool,
     pub(crate) preview: GpuImage,
@@ -85,7 +82,6 @@ pub struct State {
     pub(crate) toasts: chrome::Toasts,
     pub(crate) selected: Option<InstanceId>,
     pub(crate) show_stack: bool,
-    pub(crate) stack_drag: Option<StackDrag>,
     pub(crate) masks: masks::Masks,
     pub(crate) raw_open: bool,
     pub(crate) lens_profiles_open: bool,
@@ -118,7 +114,6 @@ pub struct State {
     pub(crate) instance_menu: bool,
     pub(crate) base_crop_view: Option<CropView>,
     pub(crate) base_rec: Option<Arc<EditRecord>>,
-    pub(crate) geometry_drag: Option<Arc<EditRecord>>,
     pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, EngineEpoch, String)>>,
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
     pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
@@ -230,10 +225,7 @@ impl State {
             render_in_flight: None,
             show_render_indicator: false,
             clock: 0.0,
-            photo_last_tap: None,
-            pending_chrome_toggle: None,
             photo_adjust: photo_adjust::PhotoAdjust::default(),
-            double_tap_drag: None,
             metrics: crate::frame_metrics::FrameMetrics::default(),
             snap_panel_bottom: false,
             preview: GpuImage::new(),
@@ -255,7 +247,6 @@ impl State {
             toasts: chrome::Toasts::default(),
             selected: None,
             show_stack: false,
-            stack_drag: None,
             masks: masks::Masks::new(&wake),
             raw_open: false,
             lens_profiles_open: false,
@@ -281,7 +272,6 @@ impl State {
             instance_menu: false,
             base_crop_view: None,
             base_rec: None,
-            geometry_drag: None,
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
@@ -382,9 +372,7 @@ impl State {
         self.set_selected(None);
         self.clear_pending();
         self.close_other_panels();
-        self.stack_drag = None;
         self.end_drags();
-        self.clear_photo_tap();
         self.tile_worker.cancel();
         self.embedded_session = crate::session::SessionId::default();
         self.open_stage = OpenStage::None;
@@ -399,7 +387,6 @@ impl State {
         self.fit_heal_rev = None;
         self.base_crop_view = None;
         self.base_rec = None;
-        self.geometry_drag = None;
         self.session.view.crop.settle = None;
         self.shown_crop_view = None;
     }

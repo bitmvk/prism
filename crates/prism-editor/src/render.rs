@@ -746,11 +746,11 @@ impl State {
         self.shown_crop_view = next_crop_view;
         let binned = self.uses_binned_stage;
         if quality == Quality::Final {
-            self.geometry_drag = None;
-        } else if self.geometry_drag.as_ref() == Some(&rec) {
+            self.session.drags.geometry = None;
+        } else if self.session.drags.geometry.as_ref() == Some(&rec) {
             return;
         } else if let Some(base) = self.geometry_drag_base(&eng, &rec).map(Arc::new) {
-            if self.geometry_drag.as_ref() != Some(&base) {
+            if self.session.drags.geometry.as_ref() != Some(&base) {
                 let ask = Ask {
                     rec: base.clone(),
                     engine_epoch,
@@ -761,7 +761,7 @@ impl State {
                 };
                 let ticket = self.preview_asks.ask_a_drag_base(ask);
                 self.tile_worker.cancel();
-                self.geometry_drag = Some(base.clone());
+                self.session.drags.geometry = Some(base.clone());
                 let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
                     FitOf::GeometryDragBase(base),
@@ -839,7 +839,7 @@ impl State {
     }
 
     fn geometry_drag_base(&self, eng: &Engine, rec: &EditRecord) -> Option<EditRecord> {
-        let id = [self.geometry_drag.as_ref(), self.base_rec.as_ref()]
+        let id = [self.session.drags.geometry.as_ref(), self.base_rec.as_ref()]
             .into_iter()
             .flatten()
             .find_map(|from| only_geometry_differs(eng, from, rec))?;
@@ -1694,7 +1694,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                     if p.quality != Quality::Quick
                         && !s.session.original.holding()
                         && !s.session.original.armed()
-                        && s.geometry_drag.is_none()
+                        && s.session.drags.geometry.is_none()
                         && (!same_geometry
                             || !s.visible_tiles_fresh(tiles::TileNamespace::Edited))
                     {
@@ -1757,7 +1757,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                     {
                         s.schedule_original_fit();
                     }
-                } else if s.geometry_drag.is_none() {
+                } else if s.session.drags.geometry.is_none() {
                     s.render(Quality::Final);
                 }
             }
@@ -1841,7 +1841,7 @@ fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
     s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
     let stale = !s.session.original.holding()
         && !s.session.original.armed()
-        && s.geometry_drag.is_none()
+        && s.session.drags.geometry.is_none()
         && !s.session.jobs.rendered.is_pending()
         && !s.tile_worker.is_busy()
         && s.base_is_current(crop_view(s))
@@ -2015,7 +2015,7 @@ fn land_tiles(s: &mut State) -> Needs {
         }
     }
     if need_bg_fit_refresh
-        && s.geometry_drag.is_none()
+        && s.session.drags.geometry.is_none()
         && s.zoom().is_zoomed()
         && !s.session.original.holding()
         && !s.session.jobs.rendered.is_pending()
@@ -2096,7 +2096,7 @@ fn settle_the_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
 }
 
 fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
-    if s.geometry_drag.is_none() || history::gesture_live(s) || s.session.guides.drag().is_some() {
+    if s.session.drags.geometry.is_none() || history::gesture_live(s) || s.session.guides.drag().is_some() {
         return Needs::NOTHING;
     }
     s.render(Quality::Final);

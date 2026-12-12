@@ -805,7 +805,7 @@ fn end_gesture(s: &mut State) {
     cancel_handle(s);
     s.end_drags();
     s.instance_menu = false;
-    s.stack_drag = None;
+    s.session.drags.stack = None;
     value_entry::close(s);
     eyedropper::disarm(s);
 }

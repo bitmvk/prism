@@ -367,7 +367,7 @@ pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
         return PanelParts::body(col());
     };
     let t = tok::theme(true);
-    let drag = s.stack_drag;
+    let drag = s.session.drags.stack;
     let n = m.mask.layers.len();
     let mut list = col()
         .key(format!("panel-mask-layers-{}", id.number()))

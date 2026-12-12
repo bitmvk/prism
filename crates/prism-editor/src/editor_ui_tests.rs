@@ -20,7 +20,7 @@ fn photo_state(rt: &Rt) -> (bool, bool, f32, [f32; 2], bool) {
     let s = &rt.state;
     (
         s.session.stage.chrome_hidden,
-        s.pending_chrome_toggle.is_some(),
+        s.session.taps.pending_chrome_toggle.is_some(),
         s.zoom().zoom,
         s.zoom().pan,
         s.session.view.animation().is_some(),
@@ -216,7 +216,7 @@ fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
     assert_eq!(photo_state(&rt), before);
     settled(&mut rt);
     assert!(rt.state.zoom().is_zoomed(), "still zoomed");
-    assert!(!rt.state.session.stage.chrome_hidden && rt.state.pending_chrome_toggle.is_none());
+    assert!(!rt.state.session.stage.chrome_hidden && rt.state.session.taps.pending_chrome_toggle.is_none());
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
 }
 
@@ -330,7 +330,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
 
     tap_at(&mut rt, above);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(!rt.state.session.stage.chrome_hidden && rt.state.pending_chrome_toggle.is_none());
+    assert!(!rt.state.session.stage.chrome_hidden && rt.state.session.taps.pending_chrome_toggle.is_none());
     rt.frame(1.0);
     tap_at(&mut rt, above);
     rt.frame(0.05);
@@ -443,7 +443,7 @@ fn photo_taps_neither_hide_nor_zoom_in_crop_or_guided() {
         for p in [on, off] {
             tap_xy(rt, p);
             assert!(!rt.state.session.stage.chrome_hidden, "{what}: no hide at {p:?}");
-            assert!(rt.state.pending_chrome_toggle.is_none());
+            assert!(rt.state.session.taps.pending_chrome_toggle.is_none());
         }
     };
     let mut rt = opened();
@@ -877,9 +877,9 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
 
     let at = hold_row_at(&mut rt, tone, mask_row[1] + mask_row[3] * 0.8);
     assert!(
-        matches!(rt.state.stack_drag.and_then(|d| d.cross), Some(stack_move::Cross::Into { mask: m, .. }) if m == mask),
+        matches!(rt.state.session.drags.stack.and_then(|d| d.cross), Some(stack_move::Cross::Into { mask: m, .. }) if m == mask),
         "{:?}",
-        rt.state.stack_drag
+        rt.state.session.drags.stack
     );
     let held = element(&rt, &format!("entry-{}", tone.number()));
     assert!(
@@ -917,7 +917,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     let hsl_row = element_rect(&rt, &format!("entry-{}", hsl.number()));
     let at = hold_row_at(&mut rt, tone, hsl_row[1] + hsl_row[3] * 0.8);
     assert_eq!(
-        rt.state.stack_drag.and_then(|d| d.cross),
+        rt.state.session.drags.stack.and_then(|d| d.cross),
         Some(stack_move::Cross::Into { mask, at: 1 })
     );
     rt.pointer_up(at.0, at.1);
@@ -935,11 +935,11 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
     let at = hold_row_at(&mut rt, hsl, mask_row[1] - STACK_ROW_GAP);
     assert!(
         matches!(
-            rt.state.stack_drag.and_then(|d| d.cross),
+            rt.state.session.drags.stack.and_then(|d| d.cross),
             Some(stack_move::Cross::Out { .. })
         ),
         "{:?}",
-        rt.state.stack_drag
+        rt.state.session.drags.stack
     );
     let held = element(&rt, &format!("entry-{}", hsl.number()));
     assert!(
@@ -985,7 +985,7 @@ fn rows_that_cant_go_inside_a_mask_are_refused_there() {
     let mask_row = element_rect(&rt, &format!("entry-{}", mask.number()));
     let at = hold_row_at(&mut rt, geometry, mask_row[1] + mask_row[3] * 0.8);
     assert_eq!(
-        rt.state.stack_drag.and_then(|d| d.cross),
+        rt.state.session.drags.stack.and_then(|d| d.cross),
         Some(stack_move::Cross::Refused { mask })
     );
     let held = element(&rt, &format!("entry-{}", geometry.number()));
@@ -1081,7 +1081,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     rt.pointer_up(on_above.0, on_above.1);
     rt.frame(1.0 / 60.0);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert!(rt.state.pending_chrome_toggle.is_none() && rt.state.photo_last_tap.is_some());
+    assert!(rt.state.session.taps.pending_chrome_toggle.is_none() && rt.state.session.taps.last.is_some());
     rt.frame(0.1);
     rt.pointer_down(on_above.0, on_above.1);
     rt.pointer_up(on_above.0, on_above.1);
@@ -1220,7 +1220,7 @@ fn a_row_dragged_into_a_mask_eases_to_its_indent() {
         let e = element(&rt, &format!("entry-{}", tone.number()));
         if rt
             .state
-            .stack_drag
+            .session.drags.stack
             .is_some_and(|d| matches!(d.cross, Some(stack_move::Cross::Into { .. })))
         {
             xs.push(e.rect[0] - e.target[0]);

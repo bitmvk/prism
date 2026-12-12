@@ -81,7 +81,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
     }
 
     let n = visible.len();
-    let drag = s.stack_drag;
+    let drag = s.session.drags.stack;
     let drag_in = |entries: &[&StackEntry]| drag.filter(|d| entries.iter().any(|e| d.is(e.id())));
     let top_drag = drag_in(&visible);
     let subs: Vec<Vec<&StackEntry>> = visible
@@ -332,7 +332,7 @@ pub(crate) fn stack_row(
     let row_btn =
         |key: &str, ic: &str, label: &str| entry_button(s, format!("{key}-{}", id.number()), ic, label);
     let edit = move |s: &mut State| {
-        s.stack_drag = None;
+        s.session.drags.stack = None;
         if missing {
             crate::tool_sources_ui::open_missing(s, id);
         } else if is_mask {
@@ -442,7 +442,7 @@ pub(crate) fn drag_handle(
         })
         .on_drag(move |s: &mut State, d: &mut Drag, tx| match d.phase {
             Phase::Down => {
-                s.stack_drag = Some(StackDrag {
+                s.session.drags.stack = Some(StackDrag {
                     row,
                     from_display: index,
                     to_display: index,
@@ -453,7 +453,7 @@ pub(crate) fn drag_handle(
             }
             Phase::Move => {
                 tx.animated();
-                s.stack_drag = Some(StackDrag {
+                s.session.drags.stack = Some(StackDrag {
                     row,
                     from_display: index,
                     to_display: drop_slot(&pitches, index, d.dy, max),
@@ -464,7 +464,7 @@ pub(crate) fn drag_handle(
             }
             Phase::Up => {
                 tx.animated();
-                if let Some(active) = s.stack_drag.take()
+                if let Some(active) = s.session.drags.stack.take()
                     && !d.cancelled()
                 {
                     drop(s, active);

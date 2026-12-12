@@ -112,6 +112,21 @@ pub(crate) struct Session {
     pub(crate) rendered: RenderedSoFar,
     pub(crate) tool_ctx: std::cell::RefCell<Option<crate::tool_panel::CachedToolCtx>>,
     pub(crate) stage: crate::stage::OnStage,
+    pub(crate) drags: Drags,
+    pub(crate) taps: Taps,
+}
+
+#[derive(Default)]
+pub(crate) struct Drags {
+    pub(crate) geometry: Option<Arc<prism_core::EditRecord>>,
+    pub(crate) stack: Option<crate::stack_panel::StackDrag>,
+    pub(crate) double_tap: Option<crate::stage::DoubleTapDrag>,
+}
+
+#[derive(Default)]
+pub(crate) struct Taps {
+    pub(crate) last: Option<crate::state::PhotoTap>,
+    pub(crate) pending_chrome_toggle: Option<f64>,
 }
 
 #[derive(Default)]
@@ -137,6 +152,8 @@ impl Session {
             rendered: Default::default(),
             tool_ctx: Default::default(),
             stage: Default::default(),
+            drags: Default::default(),
+            taps: Default::default(),
         }
     }
 
@@ -213,7 +230,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default(), tool_ctx: Default::default(), stage: Default::default() }, o.contexts_not_followed)
+        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default(), tool_ctx: Default::default(), stage: Default::default(), drags: Default::default(), taps: Default::default() }, o.contexts_not_followed)
     }
 }
 

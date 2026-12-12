@@ -153,7 +153,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     for angle in [3.0f32, 7.0, 12.0] {
         rt.update(|s, _| set_param(s, id, &path, angle, Progress::GestureStep));
         settle(&mut rt, "interactive straighten", idle_but(InFlight::CropSettle));
-        assert!(rt.state.geometry_drag.is_some());
+        assert!(rt.state.session.drags.geometry.is_some());
         assert_eq!(
             eng.debug_stats().proxy_builds,
             before,
@@ -3488,7 +3488,7 @@ fn a_geometry_drag_base_is_not_read_back() {
         hold_a_pointer_down(s);
         set_param(s, id, &rotate, 1.0, Progress::GestureStep);
     });
-    assert!(rt.state.geometry_drag.is_some());
+    assert!(rt.state.session.drags.geometry.is_some());
     settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
     assert_eq!(pixels(), pixels_before, "the drag base is not the edit, so its pixels are not published");
     assert_eq!(crate::test_seam::readbacks().len(), readbacks_before, "the drag base is not read back");
@@ -3511,7 +3511,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     });
     let started = generation(&rt.state);
     assert_eq!(started, before + 1, "the drag's start renders");
-    let base = rt.state.geometry_drag.clone().expect("a geometry drag");
+    let base = rt.state.session.drags.geometry.clone().expect("a geometry drag");
     let geometry_default = rt
         .state
         .engine
@@ -3536,7 +3536,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         let_the_pointer_go(s);
         set_param(s, id, &rotate, 8.0, Progress::Completed);
     });
-    assert!(rt.state.geometry_drag.is_none());
+    assert!(rt.state.session.drags.geometry.is_none());
     assert!(generation(&rt.state) > started, "the release renders");
     settle(&mut rt, "release", idle);
     assert_eq!(rt.state.base_rec, rt.state.preview_record());
@@ -3546,12 +3546,12 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         hold_a_pointer_down(s);
         set_param(s, id, &rotate, 9.0, Progress::GestureStep);
     });
-    assert!(rt.state.geometry_drag.is_some());
+    assert!(rt.state.session.drags.geometry.is_some());
     rt.update(|s, _| {
         let_the_pointer_go(s);
     });
     settle(&mut rt, "a drag ended without a Final", |s| {
-        s.geometry_drag.is_none() && idle(s)
+        s.session.drags.geometry.is_none() && idle(s)
     });
     assert_eq!(rt.state.base_rec, rt.state.preview_record());
 }

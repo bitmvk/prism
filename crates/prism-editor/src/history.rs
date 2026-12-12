@@ -170,7 +170,7 @@ pub(crate) fn gesture_live(s: &State) -> bool {
         || s.wheel_drag.is_some()
         || s.curve_drag.is_some()
         || s.canvas_drag.is_some()
-        || s.stack_drag.is_some()
+        || s.session.drags.stack.is_some()
         || s.photo_adjust.active()
         || masks::gesture_live(s)
 }
@@ -193,7 +193,7 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
     }
     if gesture_live(s) {
         masks::cancel_gesture(s);
-        s.stack_drag = None;
+        s.session.drags.stack = None;
         s.photo_adjust.clear();
         tx.cancel_pointer();
         s.session.doc.history_mut().waiting = Some((dir, CANCELLED_GESTURE_POLLS));
@@ -252,7 +252,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Eng
     }
     value_entry::close(s);
     s.instance_menu = false;
-    s.stack_drag = None;
+    s.session.drags.stack = None;
     s.end_drags();
     s.end_original_hold();
     eyedropper::drop_answers(s);

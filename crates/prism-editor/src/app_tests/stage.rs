@@ -1904,7 +1904,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
         "the press ends the free pan: armed {}, anim {:?}, dtd {:?}",
         rt.state.session.original.armed(),
         rt.state.session.view.animation(),
-        rt.state.double_tap_drag
+        rt.state.session.drags.double_tap
     );
     let aspect = rt.state.preview_aspect();
     assert_eq!(
@@ -2477,7 +2477,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     };
 
     tap_photo(&mut rt);
-    assert!(rt.state.pending_chrome_toggle.is_some(), "tap is pending");
+    assert!(rt.state.session.taps.pending_chrome_toggle.is_some(), "tap is pending");
     assert!(!rt.state.session.stage.chrome_hidden, "deferred until the window elapses");
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(rt.state.session.stage.chrome_hidden, "the tap hid the controls");
