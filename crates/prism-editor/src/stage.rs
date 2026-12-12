@@ -8,9 +8,7 @@ pub(crate) const HOLD_ORIGINAL_MS: u64 = 300;
 
 pub(crate) const RUNE_TOUCH_SLOP_PT: f32 = 8.0;
 
-pub(crate) const DOUBLE_TAP_WINDOW_SECS: f64 = 0.42;
-
-pub(crate) const DOUBLE_TAP_SLOP_PT: f32 = 64.0;
+pub(crate) use crate::photo_taps::{DOUBLE_TAP_WINDOW_SECS, PhotoTap};
 
 pub(crate) const DOUBLE_TAP_FIT_TOLERANCE: f32 = 0.01;
 
@@ -491,8 +489,7 @@ impl State {
     }
 
     fn forget_the_photo_tap(&mut self) {
-        self.session.taps.last = None;
-        self.session.taps.pending_chrome_toggle = None;
+        self.session.taps.forget();
         self.session.drags.double_tap = None;
     }
 
@@ -810,8 +807,7 @@ impl State {
     }
 
     pub(crate) fn start_double_tap_zoom(&mut self, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
-        self.session.taps.last = None;
-        self.session.taps.pending_chrome_toggle = None;
+        self.session.taps.forget();
         self.session.drags.double_tap = None;
         self.end_view_gesture();
         self.end_original_hold();
@@ -938,16 +934,10 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     let now = tx.clock().max(s.clock);
     match d.phase {
         Phase::Down => {
-            s.session.taps.pending_chrome_toggle = None;
-            let is_double_tap = s.session.taps.last.is_some_and(|last| {
-                let dt = now - last.at_secs;
-                let p0 = last.stage_pt;
-                (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
-                    && (d.x - p0[0]).hypot(d.y - p0[1]) <= DOUBLE_TAP_SLOP_PT
-                    && (last.closed_panel || on_photo(&s.zoom(), s.zoom().stage_size(), aspect, [d.x, d.y]))
-            });
+            let zoom = s.zoom();
+            let is_double_tap =
+                s.session.taps.pressed_for_a_second_tap(now, [d.x, d.y], || on_photo(&zoom, zoom.stage_size(), aspect, [d.x, d.y]));
             if is_double_tap {
-                s.session.taps.last = None;
                 s.settle_view();
                 s.end_original_hold();
                 s.session.view.pan_drag = PanDrag::default();
@@ -1028,7 +1018,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                     && d.dx.hypot(d.dy) < RUNE_TOUCH_SLOP_PT
                 {
                     s.session.original.disarm();
-                    s.session.taps.last = None;
+                    s.session.taps.forget_the_last_tap();
                     s.session.view.pan_drag.start_pan = None;
                     s.start_original_hold();
                     tx.instant();
@@ -1044,14 +1034,14 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             if d.dx.hypot(d.dy) >= RUNE_TOUCH_SLOP_PT && !s.session.view.pan_drag.moved && photo_adjust::start(s)
             {
                 s.cancel_original_speculation();
-                s.session.taps.last = None;
+                s.session.taps.forget_the_last_tap();
                 s.session.view.pan_drag.start_pan = None;
                 tx.instant();
                 photo_adjust::drag(s, d, tx);
                 return;
             }
             if d.dx.hypot(d.dy) >= RUNE_TOUCH_SLOP_PT {
-                s.session.taps.last = None;
+                s.session.taps.forget_the_last_tap();
                 if s.session.view.pan_drag.start_pan.is_none() {
                     s.cancel_original_speculation();
                 }
@@ -1064,7 +1054,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 tx.live_only();
                 return;
             }
-            s.session.taps.last = None;
+            s.session.taps.forget_the_last_tap();
             s.session.view.pan_drag.moved = true;
             s.begin_zoom_gesture();
             s.change_view(How::GestureStep, |z| z.set_pan([start[0] + d.dx, start[1] + d.dy], aspect));
@@ -1102,7 +1092,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             if s.session.original.holding() {
-                s.session.taps.last = None;
+                s.session.taps.forget_the_last_tap();
                 s.end_original_hold();
                 s.session.view.pan_drag.start_pan = None;
                 s.session.view.pan_drag.moved = false;
@@ -1115,7 +1105,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             let was_gesture = s.session.view.gesture_running();
             s.end_view_gesture();
             if d.cancelled() {
-                s.session.taps.last = None;
+                s.session.taps.forget_the_last_tap();
                 if moved && let Some(start) = start {
                     s.change_view(How::ComesToRestAndRenders, |z| z.set_pan(start, aspect));
                     tx.instant();
@@ -1125,7 +1115,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             if moved {
-                s.session.taps.last = None;
+                s.session.taps.forget_the_last_tap();
                 if let Some(start) = start {
                     s.change_view(How::ComesToRestAndRenders, |z| z.set_pan([start[0] + d.dx, start[1] + d.dy], aspect));
                     tx.instant();
@@ -1136,25 +1126,18 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             let photo = on_photo(&s.zoom(), s.zoom().stage_size(), aspect, [d.start_x, d.start_y]);
             if tap && tap_closes_panel(s) {
                 close_open_panel(s);
-                s.session.taps.pending_chrome_toggle = None;
-                s.session.taps.last = photo.then_some(PhotoTap {
+                s.session.taps.tap_closed_a_panel(photo.then_some(PhotoTap {
                     at_secs: now,
                     stage_pt: [d.start_x, d.start_y],
                     closed_panel: true,
-                });
+                }));
                 tx.animated();
                 return;
             }
-            s.session.taps.last = (tap && photo).then_some(PhotoTap {
-                at_secs: now,
-                stage_pt: [d.start_x, d.start_y],
-                closed_panel: false,
-            });
-            if tap && (photo || s.session.stage.chrome_hidden) && can_toggle_chrome(s) {
-                s.session.taps.pending_chrome_toggle = Some(now);
-                tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));
-            } else {
-                s.session.taps.pending_chrome_toggle = None;
+            let on_the_photo = (tap && photo).then_some(PhotoTap { at_secs: now, stage_pt: [d.start_x, d.start_y], closed_panel: false });
+            let toggles_the_chrome = tap && (photo || s.session.stage.chrome_hidden) && can_toggle_chrome(s);
+            if let Some(due_in) = s.session.taps.released(on_the_photo, toggles_the_chrome.then_some(now)) {
+                tx.wake_after(due_in);
             }
         }
     }
@@ -1401,9 +1384,9 @@ pub(crate) fn photo_stage(
             .frame_motion(stage_motion)
             .on_drag(move |s: &mut State, d: &mut Drag, tx| handle_photo_drag(s, d, aspect, tx))
             .on_any_press(|s: &mut State, _, p: rune::PointerEvent, _: &mut Tx| {
-                s.session.taps.pending_chrome_toggle = None;
+                s.session.taps.cancel_the_chrome_toggle();
                 if p.x < 0.0 || p.y < 0.0 || p.x > p.w || p.y > p.h {
-                    s.session.taps.last = None;
+                    s.session.taps.forget_the_last_tap();
                 }
             });
         if !s.photo_adjust.active() {
@@ -1768,10 +1751,9 @@ pub(crate) fn poll_panel_fling(s: &mut State, clock: f64, tx: &mut Tx) -> Needs 
 }
 
 pub(crate) fn poll_chrome_toggle(s: &mut State, clock: f64) -> Needs {
-    if !s.session.taps.pending_chrome_toggle.is_some_and(|t0| clock - t0 > DOUBLE_TAP_WINDOW_SECS) {
+    if !s.session.taps.take_a_due_chrome_toggle(clock) {
         return Needs::NOTHING;
     }
-    s.session.taps.pending_chrome_toggle = None;
     if !can_toggle_chrome(s) || s.session.original.holding() || s.session.original.armed() {
         return Needs::NOTHING;
     }

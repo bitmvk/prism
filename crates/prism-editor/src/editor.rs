@@ -24,7 +24,7 @@ pub fn set_layout(s: &mut State, layout: Layout) {
     }
     s.layout = layout;
     s.session.stage.chrome_hidden = false;
-    s.session.taps.pending_chrome_toggle = None;
+    s.session.taps.cancel_the_chrome_toggle();
     s.panel_swipe = None;
     s.axis_lock.clear();
     s.panel_fling.stop();

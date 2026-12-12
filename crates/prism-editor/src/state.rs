@@ -28,12 +28,6 @@ pub trait Shell: 'static {
     fn media() -> Arc<dyn media::Media>;
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PhotoTap {
-    pub(crate) at_secs: f64,
-    pub(crate) stage_pt: [f32; 2],
-    pub(crate) closed_panel: bool,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ToolInputKey {

@@ -76,7 +76,7 @@ fn a_horizontal_drag_changes_the_first_slider_in_one_undo_step() {
         "no pan"
     );
     assert!(
-        !rt.state.session.stage.chrome_hidden && rt.state.session.taps.pending_chrome_toggle.is_none(),
+        !rt.state.session.stage.chrome_hidden && !rt.state.session.taps.chrome_toggle_asked(),
         "a drag is not a tap"
     );
 

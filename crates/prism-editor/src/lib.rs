@@ -190,8 +190,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             || masks::back(s)
             || (desk_editor && desktop::close_on_escape(s)))
     {
-        s.session.taps.pending_chrome_toggle = None;
-        s.session.taps.last = None;
+        s.session.taps.forget();
         return true;
     }
     library_ui::on_back(s)
@@ -281,6 +280,7 @@ mod needs;
 mod export;
 mod export_ui;
 mod pending_guides;
+mod photo_taps;
 mod photo_adjust;
 mod rename;
 mod settings;

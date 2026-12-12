@@ -20,7 +20,7 @@ fn photo_state(rt: &Rt) -> (bool, bool, f32, [f32; 2], bool) {
     let s = &rt.state;
     (
         s.session.stage.chrome_hidden,
-        s.session.taps.pending_chrome_toggle.is_some(),
+        s.session.taps.chrome_toggle_asked(),
         s.zoom().zoom,
         s.zoom().pan,
         s.session.view.animation().is_some(),
@@ -216,7 +216,7 @@ fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
     assert_eq!(photo_state(&rt), before);
     settled(&mut rt);
     assert!(rt.state.zoom().is_zoomed(), "still zoomed");
-    assert!(!rt.state.session.stage.chrome_hidden && rt.state.session.taps.pending_chrome_toggle.is_none());
+    assert!(!rt.state.session.stage.chrome_hidden && !rt.state.session.taps.chrome_toggle_asked());
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
 }
 
@@ -330,7 +330,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
 
     tap_at(&mut rt, above);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(!rt.state.session.stage.chrome_hidden && rt.state.session.taps.pending_chrome_toggle.is_none());
+    assert!(!rt.state.session.stage.chrome_hidden && !rt.state.session.taps.chrome_toggle_asked());
     rt.frame(1.0);
     tap_at(&mut rt, above);
     rt.frame(0.05);
@@ -443,7 +443,7 @@ fn photo_taps_neither_hide_nor_zoom_in_crop_or_guided() {
         for p in [on, off] {
             tap_xy(rt, p);
             assert!(!rt.state.session.stage.chrome_hidden, "{what}: no hide at {p:?}");
-            assert!(rt.state.session.taps.pending_chrome_toggle.is_none());
+            assert!(!rt.state.session.taps.chrome_toggle_asked());
         }
     };
     let mut rt = opened();
@@ -1081,7 +1081,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     rt.pointer_up(on_above.0, on_above.1);
     rt.frame(1.0 / 60.0);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert!(rt.state.session.taps.pending_chrome_toggle.is_none() && rt.state.session.taps.last.is_some());
+    assert!(!rt.state.session.taps.chrome_toggle_asked() && rt.state.session.taps.last_tap().is_some());
     rt.frame(0.1);
     rt.pointer_down(on_above.0, on_above.1);
     rt.pointer_up(on_above.0, on_above.1);

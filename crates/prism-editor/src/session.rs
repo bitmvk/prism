@@ -113,7 +113,7 @@ pub(crate) struct Session {
     pub(crate) tool_ctx: std::cell::RefCell<Option<crate::tool_panel::CachedToolCtx>>,
     pub(crate) stage: crate::stage::OnStage,
     pub(crate) drags: Drags,
-    pub(crate) taps: Taps,
+    pub(crate) taps: crate::photo_taps::Taps,
     pub(crate) shown: ShownPreview,
 }
 
@@ -141,11 +141,6 @@ pub(crate) struct Drags {
     pub(crate) double_tap: Option<crate::stage::DoubleTapDrag>,
 }
 
-#[derive(Default)]
-pub(crate) struct Taps {
-    pub(crate) last: Option<crate::state::PhotoTap>,
-    pub(crate) pending_chrome_toggle: Option<f64>,
-}
 
 #[derive(Default)]
 pub(crate) struct RenderedSoFar {

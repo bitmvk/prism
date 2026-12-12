@@ -2500,7 +2500,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     };
 
     tap_photo(&mut rt);
-    assert!(rt.state.session.taps.pending_chrome_toggle.is_some(), "tap is pending");
+    assert!(rt.state.session.taps.chrome_toggle_asked(), "tap is pending");
     assert!(!rt.state.session.stage.chrome_hidden, "deferred until the window elapses");
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(rt.state.session.stage.chrome_hidden, "the tap hid the controls");
