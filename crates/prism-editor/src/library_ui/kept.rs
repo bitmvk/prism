@@ -3,14 +3,49 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-static NEXT_KEPT_VERSION: AtomicU64 = AtomicU64::new(1);
+static NEXT_VERSION: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct KeptVersion(u64);
+pub(crate) struct Version(u64);
+
+pub(crate) struct Versioned<V> {
+    version: Version,
+    value: Rc<V>,
+}
+
+impl<V> Versioned<V> {
+    pub(crate) fn new(value: V) -> Self {
+        Self { version: Version(NEXT_VERSION.fetch_add(1, Ordering::Relaxed)), value: Rc::new(value) }
+    }
+
+    pub(crate) fn version(&self) -> Version {
+        self.version
+    }
+}
+
+impl<V> Clone for Versioned<V> {
+    fn clone(&self) -> Self {
+        Self { version: self.version, value: self.value.clone() }
+    }
+}
+
+impl<V: Default> Default for Versioned<V> {
+    fn default() -> Self {
+        Self::new(V::default())
+    }
+}
+
+impl<V> std::ops::Deref for Versioned<V> {
+    type Target = V;
+
+    fn deref(&self) -> &V {
+        &self.value
+    }
+}
 
 pub(crate) struct Kept<K, V> {
     computing: Seen,
-    slot: RefCell<Option<(K, KeptVersion, Rc<V>)>>,
+    slot: RefCell<Option<(K, Versioned<V>)>>,
 }
 
 impl<K: PartialEq, V> Kept<K, V> {
@@ -18,17 +53,16 @@ impl<K: PartialEq, V> Kept<K, V> {
         Self { computing, slot: RefCell::new(None) }
     }
 
-    pub(crate) fn get(&self, key: K, compute: impl FnOnce() -> V) -> (KeptVersion, Rc<V>) {
-        if let Some((kept, version, value)) = &*self.slot.borrow()
+    pub(crate) fn get(&self, key: K, compute: impl FnOnce() -> V) -> Versioned<V> {
+        if let Some((kept, value)) = &*self.slot.borrow()
             && *kept == key
         {
-            return (*version, value.clone());
+            return value.clone();
         }
         test_seam::note(self.computing);
-        let value = Rc::new(compute());
-        let version = KeptVersion(NEXT_KEPT_VERSION.fetch_add(1, Ordering::Relaxed));
-        *self.slot.borrow_mut() = Some((key, version, value.clone()));
-        (version, value)
+        let value = Versioned::new(compute());
+        *self.slot.borrow_mut() = Some((key, value.clone()));
+        value
     }
 }
 
@@ -41,12 +75,12 @@ mod tests {
         let kept = Kept::new(Seen::LibraryShownComputed);
         let computed = std::cell::Cell::new(0);
         let get = |key: u8| kept.get(key, || { computed.set(computed.get() + 1); key });
-        let (first, _) = get(1);
-        assert_eq!(get(1).0, first);
+        let first = get(1).version();
+        assert_eq!(get(1).version(), first);
         assert_eq!(computed.get(), 1, "the same key is not computed again");
-        let (second, value) = get(2);
-        assert_eq!((*value, computed.get()), (2, 2));
-        assert_ne!(get(1).0, first, "a value computed again is a new version");
-        assert_ne!(second, first);
+        let second = get(2);
+        assert_eq!((*second, computed.get()), (2, 2));
+        assert_ne!(get(1).version(), first, "a value computed again is a new version");
+        assert_ne!(second.version(), first);
     }
 }

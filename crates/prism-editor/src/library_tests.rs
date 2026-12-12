@@ -2799,17 +2799,26 @@ fn walks(what: crate::test_seam::Seen) -> usize {
 }
 
 #[test]
-fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos() {
-    use crate::test_seam::Seen::{DeskCountsComputed, LibraryShownComputed};
+fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos_and_lays_out_nothing() {
+    use crate::test_seam::Seen::{DeskCountsComputed, DeskRowsLaidOut, LibraryShownComputed};
     let mut rt = desk_on(phone());
     let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"].map(std::path::PathBuf::from).to_vec();
     rt.update(move |s, _| crate::library_ui::desk::opened_files(s, &paths));
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
-    let before = (walks(LibraryShownComputed), walks(DeskCountsComputed));
+    let before = (walks(LibraryShownComputed), walks(DeskCountsComputed), walks(DeskRowsLaidOut));
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert_eq!((walks(LibraryShownComputed), walks(DeskCountsComputed)), before, "the view read what was kept");
+    assert_eq!(
+        (walks(LibraryShownComputed), walks(DeskCountsComputed), walks(DeskRowsLaidOut)),
+        before,
+        "the view read what was kept"
+    );
+    rt.set_viewport((1200.0, 900.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(walks(DeskRowsLaidOut) > before.2, "a new width is a new layout");
+    assert_eq!(walks(LibraryShownComputed), before.0, "of the same shown list");
     tap(&mut rt, "desk-lib-chip-raw");
     assert_eq!(walks(LibraryShownComputed), before.0 + 1, "a new filter is one walk");
     assert_eq!(walks(DeskCountsComputed), before.1, "the counts do not depend on the chip");
@@ -2817,20 +2826,24 @@ fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos() {
 }
 
 #[test]
-fn a_second_phone_library_frame_with_nothing_changed_walks_no_photos() {
-    use crate::test_seam::Seen::LibraryShownComputed;
+fn a_second_phone_library_frame_with_nothing_changed_walks_no_photos_and_lays_out_nothing() {
+    use crate::test_seam::Seen::{LibraryShownComputed, PhoneBandsLaidOut};
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:b"]);
     settle(&mut rt, "imported", idle);
     rt.frame(1.0 / 60.0);
-    let before = walks(LibraryShownComputed);
+    let before = (walks(LibraryShownComputed), walks(PhoneBandsLaidOut));
     rt.update(|_, _| {});
     rt.frame(1.0 / 60.0);
-    assert_eq!(walks(LibraryShownComputed), before, "the view read what was kept");
+    assert_eq!((walks(LibraryShownComputed), walks(PhoneBandsLaidOut)), before, "the view read what was kept");
     let a = photo_id(&rt.state, "fake:a");
     rt.update(move |s, _| s.lib.library.remove(a));
     rt.frame(1.0 / 60.0);
-    assert_eq!(walks(LibraryShownComputed), before + 1, "a change to the photos is one walk");
+    assert_eq!(
+        (walks(LibraryShownComputed), walks(PhoneBandsLaidOut)),
+        (before.0 + 1, before.1 + 1),
+        "a change to the photos is one walk and one layout"
+    );
 }
 
 #[test]

@@ -142,6 +142,8 @@ struct DeskCounts {
 
 type CountsKey = (LibraryRevision, Vec<String>, Collection);
 
+type RowsKey = (super::kept::Version, u32, Group);
+
 pub(crate) struct Desk {
     pub(crate) collection: Collection,
     pub(crate) chip: Chip,
@@ -157,6 +159,7 @@ pub(crate) struct Desk {
     meta_asked: HashSet<PhotoId>,
     meta_jobs: Jobs<PhotoId, (PhotoId, Meta)>,
     counts: Kept<CountsKey, DeskCounts>,
+    rows: Kept<RowsKey, Vec<Item>>,
 }
 
 impl Desk {
@@ -180,6 +183,7 @@ impl Desk {
             meta_asked: HashSet::new(),
             meta_jobs: wake.pool("prism-meta", 2),
             counts: Kept::new(crate::test_seam::Seen::DeskCountsComputed),
+            rows: Kept::new(crate::test_seam::Seen::DeskRowsLaidOut),
         }
     }
 }
@@ -561,8 +565,8 @@ pub(super) fn select(lib: &Library, q: &DeskQuery) -> Vec<PhotoId> {
     out.into_iter().map(|p| p.id).collect()
 }
 
-pub(crate) fn shown(s: &State) -> Rc<Vec<PhotoId>> {
-    s.lib.shown(ShownQuery::Desk(query(s))).1
+pub(crate) fn shown(s: &State) -> Versioned<Vec<PhotoId>> {
+    s.lib.shown(ShownQuery::Desk(query(s)))
 }
 
 fn count(lib: &Library, folders: &[String], collection: &Collection) -> DeskCounts {
@@ -602,12 +606,12 @@ fn count(lib: &Library, folders: &[String], collection: &Collection) -> DeskCoun
     counts
 }
 
-fn counts(s: &State) -> Rc<DeskCounts> {
+fn counts(s: &State) -> Versioned<DeskCounts> {
     let lib = &s.lib.library;
     let folders = s.app_data.linked_folders();
     let collection = &s.lib.desk.collection;
     let key = (lib.revision(), folders.to_vec(), collection.clone());
-    s.lib.desk.counts.get(key, || count(lib, folders, collection)).1
+    s.lib.desk.counts.get(key, || count(lib, folders, collection))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1345,29 +1349,16 @@ fn show_in_folder(s: &mut State, id: PhotoId, tx: &mut Tx) {
     }
 }
 
-fn grid(s: &State, shown: &[PhotoId], scale: f32) -> El {
+fn grid(s: &State, shown: &Versioned<Vec<PhotoId>>, scale: f32) -> El {
     let width = rune::memo::layout_size("desk-lib-grid-scroll")
         .map(|sz| sz[0] - 2.0 * GRID_PAD)
         .filter(|w| *w > 1.0)
         .unwrap_or(800.0);
-    let items = Rc::new(items(s, shown, width));
-    let version = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        width.to_bits().hash(&mut h);
-        for it in items.iter() {
-            match it {
-                Item::Day { label, count } => (label, count).hash(&mut h),
-                Item::Row { h: rh, tiles } => {
-                    rh.to_bits().hash(&mut h);
-                    for (id, _, _) in tiles {
-                        id.hash(&mut h);
-                    }
-                }
-            }
-        }
-        h.finish()
-    };
+    let items = s
+        .lib
+        .desk
+        .rows
+        .get((shown.version(), width.to_bits(), s.lib.desk.group), || items(s, shown, width));
     let key_items = items.clone();
     let build_items = items.clone();
     col()
@@ -1408,7 +1399,7 @@ fn grid(s: &State, shown: &[PhotoId], scale: f32) -> El {
                         None => el(),
                     },
                 )
-                .virtual_rows_version(version),
+                .virtual_rows_version(items.version()),
         )
 }
 

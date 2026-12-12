@@ -24,6 +24,8 @@ pub(crate) enum Seen {
     ThumbnailEntryTouched,
     LibraryShownComputed,
     DeskCountsComputed,
+    PhoneBandsLaidOut,
+    DeskRowsLaidOut,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -27,7 +27,7 @@ pub(crate) mod desk;
 mod kept;
 mod thumbs;
 
-pub(crate) use kept::{Kept, KeptVersion};
+pub(crate) use kept::{Kept, Versioned};
 pub(crate) use thumbs::ThumbKey;
 use thumbs::{Loaded, Thumbs};
 
@@ -105,7 +105,7 @@ pub(crate) struct Picker {
     pub(crate) album: Option<String>,
     pub(crate) sheet: Option<PickerSheet>,
     pub(crate) filter: Filter,
-    pub(crate) visible: Vec<usize>,
+    pub(crate) visible: Versioned<Vec<usize>>,
     pub(crate) selected: Vec<String>,
     pub(crate) copied: Vec<(String, String)>,
 }
@@ -146,7 +146,7 @@ impl Picker {
             album: None,
             sheet: None,
             filter: Filter::default(),
-            visible: Vec::new(),
+            visible: Versioned::default(),
             selected: Vec::new(),
             copied: Vec::new(),
         }
@@ -159,13 +159,12 @@ pub(crate) enum ShownQuery {
     Desk(desk::DeskQuery),
 }
 
-#[derive(Default)]
-struct Bento {
-    layout: Layout,
-    key: u64,
-    bands: Rc<Vec<Band>>,
-    ids: Rc<Vec<PhotoId>>,
+struct PhoneBands {
+    bands: Vec<Band>,
+    ids: Vec<PhotoId>,
 }
+
+type PhoneBandsKey = (kept::Version, u32);
 
 #[derive(Default)]
 pub(crate) struct Selection {
@@ -297,7 +296,8 @@ pub(crate) struct LibraryUi {
     aspect_found: Vec<(PhotoId, Option<f32>)>,
     aspect_committed: Option<f64>,
     shown: Kept<(LibraryRevision, ShownQuery), Vec<PhotoId>>,
-    bento: RefCell<Bento>,
+    bento: RefCell<Layout>,
+    phone_bands: Kept<PhoneBandsKey, PhoneBands>,
     access_asked: bool,
     copying: Jobs<String, Vec<(String, String)>>,
     copy_batches: u64,
@@ -341,7 +341,8 @@ impl LibraryUi {
             aspect_reading: Vec::new(),
             toasts_once_placed: Vec::new(),
             shown: Kept::new(crate::test_seam::Seen::LibraryShownComputed),
-            bento: RefCell::new(Bento::default()),
+            bento: RefCell::new(Layout::default()),
+            phone_bands: Kept::new(crate::test_seam::Seen::PhoneBandsLaidOut),
             access_asked: false,
             copying: wake.pool("prism-copy", 1),
             copy_batches: 0,
@@ -466,7 +467,7 @@ impl LibraryUi {
         true
     }
 
-    pub(crate) fn shown(&self, query: ShownQuery) -> (KeptVersion, Rc<Vec<PhotoId>>) {
+    pub(crate) fn shown(&self, query: ShownQuery) -> Versioned<Vec<PhotoId>> {
         let lib = &self.library;
         self.shown.get((lib.revision(), query.clone()), || match &query {
             ShownQuery::EveryPlacedPhoto => lib
@@ -479,34 +480,18 @@ impl LibraryUi {
         })
     }
 
-    fn bento_bands(&self) -> (Rc<Vec<Band>>, Rc<Vec<PhotoId>>) {
-        let b = self.bento.borrow();
-        (b.bands.clone(), b.ids.clone())
-    }
-
-    fn bands(&self, width: f32) -> Rc<Vec<Band>> {
-        let (_, shown) = self.shown(ShownQuery::EveryPlacedPhoto);
-        let photos: Vec<&Photo> = shown.iter().filter_map(|&id| self.library.get(id)).collect();
-        let aspects: Vec<f32> = photos
-            .iter()
-            .map(|p| p.aspect_or_assumed())
-            .collect();
-        let key = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            width.to_bits().hash(&mut h);
-            for (p, a) in photos.iter().zip(&aspects) {
-                (p.id, a.to_bits()).hash(&mut h);
+    fn bands(&self, width: f32) -> Versioned<PhoneBands> {
+        let shown = self.shown(ShownQuery::EveryPlacedPhoto);
+        self.phone_bands.get((shown.version(), width.to_bits()), || {
+            let aspects: Vec<f32> = shown
+                .iter()
+                .map(|&id| self.library.get(id).expect("the shown list is of the library as it is").aspect_or_assumed())
+                .collect();
+            PhoneBands {
+                bands: self.bento.borrow_mut().update(&aspects, width),
+                ids: shown.to_vec(),
             }
-            h.finish()
-        };
-        let mut b = self.bento.borrow_mut();
-        if b.key != key || (b.bands.is_empty() && !photos.is_empty()) {
-            b.bands = Rc::new(b.layout.update(&aspects, width));
-            b.ids = Rc::new(photos.iter().map(|p| p.id).collect());
-            b.key = key;
-        }
-        b.bands.clone()
+        })
     }
 
     fn check_originals(&mut self) {
@@ -559,12 +544,12 @@ impl LibraryUi {
     pub(crate) fn refilter(&mut self) {
         let p = &mut self.picker;
         let Some(items) = &p.items else {
-            p.visible.clear();
+            p.visible = Versioned::default();
             return;
         };
         let now = now_secs();
         let lib = &self.library;
-        p.visible = items
+        p.visible = Versioned::new(items
             .iter()
             .enumerate()
             .filter(|(_, it)| p.album.as_ref().is_none_or(|a| *a == it.album_id))
@@ -572,7 +557,7 @@ impl LibraryUi {
             .filter(|(_, it)| !p.filter.not_imported || !lib.contains_uri(&it.uri))
             .filter(|(_, it)| p.filter.within.secs().is_none_or(|s| it.date >= now - s))
             .map(|(i, _)| i)
-            .collect();
+            .collect());
     }
 
     fn uses_media(&self) -> bool {
@@ -1977,6 +1962,7 @@ fn cell(key: String, cols: usize, px: &Pixels) -> El {
 
 fn grid<S: 'static>(
     key: &str,
+    version: kept::Version,
     count: usize,
     cols: usize,
     bottom: f32,
@@ -2009,7 +1995,8 @@ fn grid<S: 'static>(
                         }
                         r
                     },
-                ),
+                )
+                .virtual_rows_version(version),
         )
 }
 
@@ -2194,6 +2181,7 @@ fn bands_view(s: &State, scale: f32) -> El {
         .filter(|w| *w > 1.0)
         .unwrap_or(INITIAL_LIBRARY_WIDTH);
     let bands = s.lib.bands(width);
+    let (key_bands, build_bands) = (bands.clone(), bands.clone());
     let scroll_y = s.lib.scroll_y.clone();
     col()
         .key("library-scroll")
@@ -2210,36 +2198,30 @@ fn bands_view(s: &State, scale: f32) -> El {
                 .pb(LIBRARY_GRID_ROOM_FOR_ADD_BUTTON)
                 .growth(GrowthSpec::default())
                 .virtual_rows(
-                    bands.len(),
+                    bands.bands.len(),
                     width * 0.6,
-                    move |s: &State, i| {
-                        let (bands, ids) = s.lib.bento_bands();
-                        let Some(b) = bands.get(i) else {
-                            return format!("lib-band-{i}").into();
-                        };
-                        let ids: Vec<String> = b
-                            .tiles
-                            .iter()
-                            .filter_map(|t| ids.get(t.index))
-                            .map(|id| id.to_string())
-                            .collect();
-                        format!("lib-band-{}-{}", ids.join("-"), b.height.round()).into()
+                    move |_: &State, i| {
+                        let band = key_bands.bands.get(i);
+                        match band.and_then(|b| Some((b, key_bands.ids.get(b.tiles.first()?.index)?))) {
+                            Some((b, first)) => format!("lib-band-{first}-{}", b.height.round()).into(),
+                            None => format!("lib-band-{i}").into(),
+                        }
                     },
                     move |s: &State, i| {
-                        let (bands, ids) = s.lib.bento_bands();
-                        let Some(b) = bands.get(i) else {
+                        let Some(b) = build_bands.bands.get(i) else {
                             return el();
                         };
                         let gutter = bento::Limits::default().gutter;
                         let mut band = el().w_full().h(b.height + gutter);
                         for t in &b.tiles {
-                            if let Some(p) = ids.get(t.index).and_then(|id| s.lib.library.get(*id)) {
+                            if let Some(p) = build_bands.ids.get(t.index).and_then(|id| s.lib.library.get(*id)) {
                                 band = band.child(library_cell(s, p, t, scale));
                             }
                         }
                         band
                     },
-                ),
+                )
+                .virtual_rows_version(bands.version()),
         )
 }
 
@@ -2601,6 +2583,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
     } else {
         grid(
             "picker-grid",
+            p.visible.version(),
             p.visible.len(),
             PICKER_COLS,
             GRID_GAP,
