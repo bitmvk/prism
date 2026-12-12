@@ -170,10 +170,6 @@ pub struct State {
     pub(crate) value_entry: value_entry::ValueEntry,
     pub(crate) rename: rename::Renaming,
     pub(crate) instance_menu: bool,
-    pub(crate) wheel_selection: HashMap<(InstanceId, String), usize>,
-    pub(crate) curve_selection: HashMap<(InstanceId, String), usize>,
-    pub(crate) band_selection: HashMap<(InstanceId, String), usize>,
-    pub(crate) tabs: HashMap<InstanceId, usize>,
     pub(crate) base_crop_view: Option<CropView>,
     pub(crate) base_rec: Option<Arc<EditRecord>>,
     pub(crate) geometry_drag: Option<Arc<EditRecord>>,
@@ -366,10 +362,6 @@ impl State {
             value_entry: value_entry::ValueEntry::default(),
             rename: rename::Renaming::default(),
             instance_menu: false,
-            wheel_selection: HashMap::new(),
-            curve_selection: HashMap::new(),
-            band_selection: HashMap::new(),
-            tabs: HashMap::new(),
             base_crop_view: None,
             base_rec: None,
             geometry_drag: None,
@@ -469,11 +461,8 @@ impl State {
 
     pub(crate) fn clear_pending(&mut self) {
         if let Some(inst) = self.session.doc.drop_pending() {
-            self.wheel_selection.retain(|(id, _), _| *id != inst.id());
-            self.curve_selection.retain(|(id, _), _| *id != inst.id());
-            self.band_selection.retain(|(id, _), _| *id != inst.id());
+            self.session.picks.forget(inst.id());
             self.session.jobs.curve_histograms.forget_pending(inst.id());
-            self.tabs.remove(&inst.id());
             self.end_drags();
         }
     }
@@ -526,10 +515,6 @@ impl State {
         self.stage_target = StageTarget::default();
         self.chrome_hidden = false;
         self.stage_anim = None;
-        self.tabs.clear();
-        self.wheel_selection.clear();
-        self.curve_selection.clear();
-        self.band_selection.clear();
         self.base_crop_view = None;
         self.base_rec = None;
         self.geometry_drag = None;

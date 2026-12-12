@@ -8,41 +8,63 @@ pub(crate) type RowsKey = (PanelView, u32, DrawnVersion, u64);
 
 pub(crate) type CachedPrefixSig = ((crate::session::SessionId, DrawnVersion, InstanceId, ToolId), u64);
 
-impl State {
+type PickedIn = HashMap<(InstanceId, String), usize>;
+
+#[derive(Default)]
+pub(crate) struct ToolPicks {
+    wheels: PickedIn,
+    curves: PickedIn,
+    bands: PickedIn,
+    tabs: HashMap<InstanceId, usize>,
+}
+
+fn picked(picks: &PickedIn, id: InstanceId, group: &str, count: usize) -> usize {
+    picks.get(&(id, group.to_string())).copied().unwrap_or(0).min(count.saturating_sub(1))
+}
+
+impl ToolPicks {
     pub(crate) fn wheel_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
-        self.wheel_selection
-            .get(&(id, group.to_string()))
-            .copied()
-            .unwrap_or(0)
-            .min(count.saturating_sub(1))
+        picked(&self.wheels, id, group, count)
     }
 
     pub(crate) fn select_wheel(&mut self, id: InstanceId, group: &str, index: usize) {
-        self.wheel_selection.insert((id, group.to_string()), index);
+        self.wheels.insert((id, group.to_string()), index);
     }
 
     pub(crate) fn curve_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
-        self.curve_selection
-            .get(&(id, group.to_string()))
-            .copied()
-            .unwrap_or(0)
-            .min(count.saturating_sub(1))
+        picked(&self.curves, id, group, count)
     }
 
     pub(crate) fn select_curve(&mut self, id: InstanceId, group: &str, index: usize) {
-        self.curve_selection.insert((id, group.to_string()), index);
+        self.curves.insert((id, group.to_string()), index);
     }
 
     pub(crate) fn band_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
-        self.band_selection
-            .get(&(id, group.to_string()))
-            .copied()
-            .unwrap_or(0)
-            .min(count.saturating_sub(1))
+        picked(&self.bands, id, group, count)
     }
 
     pub(crate) fn select_band(&mut self, id: InstanceId, group: &str, index: usize) {
-        self.band_selection.insert((id, group.to_string()), index);
+        self.bands.insert((id, group.to_string()), index);
+    }
+
+    pub(crate) fn tab(&self, id: InstanceId) -> Option<usize> {
+        self.tabs.get(&id).copied()
+    }
+
+    pub(crate) fn open_tab(&mut self, id: InstanceId, tab: usize) {
+        self.tabs.insert(id, tab);
+    }
+
+    pub(crate) fn forget(&mut self, id: InstanceId) {
+        for picks in [&mut self.wheels, &mut self.curves, &mut self.bands] {
+            picks.retain(|(instance, _), _| *instance != id);
+        }
+        self.tabs.remove(&id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.wheels.is_empty() && self.curves.is_empty() && self.bands.is_empty() && self.tabs.is_empty()
     }
 }
 
@@ -520,7 +542,7 @@ pub(crate) fn active_tab<'a>(s: &State, id: InstanceId, def: &'a ToolDef) -> Opt
         return None;
     }
     let default = def.params.iter().position(|p| !p.hidden).unwrap_or(0);
-    let i = s.tabs.get(&id).copied().unwrap_or(default);
+    let i = s.session.picks.tab(id).unwrap_or(default);
     def.params
         .get(i.min(def.params.len() - 1))
         .filter(|p| !p.hidden)
@@ -800,7 +822,7 @@ pub(crate) fn tool_panel(
                 segment_button(format!("tab-{}-{}", id.number(), spec.key), &spec.label, selected)
                     .on_press(move |s: &mut State| {
                         pending_guides::after_settled(s, move |s| {
-                            s.tabs.insert(id, n);
+                            s.session.picks.open_tab(id, n);
                             leave_guided(s);
                         });
                     })

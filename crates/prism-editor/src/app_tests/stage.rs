@@ -451,13 +451,13 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     rt.frame(0.0);
     let id = rt.state.session.doc.pending().expect("pending geometry").id();
     tap(&mut rt, &format!("tab-{}-geometry", id.number()));
-    assert_eq!(rt.state.tabs.get(&id), Some(&1), "Geometry tab is open");
+    assert_eq!(rt.state.session.picks.tab(id), Some(1), "Geometry tab is open");
 
     close_panel(&mut rt);
     rt.frame(0.0);
     assert!(rt.state.session.doc.pending().is_none());
     assert!(
-        !rt.state.tabs.contains_key(&id),
+        rt.state.session.picks.tab(id).is_none(),
         "closing the unedited pending tool drops its tab choice"
     );
 
@@ -472,7 +472,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     assert_ne!(reopened, id, "a pending tool reserves a fresh id each time it opens");
     let straighten = param_path!("crop.straighten").clone();
     let rotate = param_path!("geometry.rotate").clone();
-    assert_eq!(rt.state.tabs.get(&reopened).copied().unwrap_or(0), 0);
+    assert_eq!(rt.state.session.picks.tab(reopened).unwrap_or(0), 0);
     assert!(rt.find(&param_key(reopened, &straighten)).is_some());
     assert!(
         rt.find(&param_key(reopened, &rotate)).is_none(),
@@ -2910,10 +2910,10 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
         .iter()
         .position(|p| p.key == "geometry")
         .unwrap();
-    let crop_tab = rt.state.tabs.get(&id).copied().unwrap_or(0);
+    let crop_tab = rt.state.session.picks.tab(id).unwrap_or(0);
     let switch_tab = |rt: &mut Runtime<State>, tab: usize| {
         rt.update(|s, _| {
-            s.tabs.insert(id, tab);
+            s.session.picks.open_tab(id, tab);
         });
         settle(rt, "tab", idle);
     };
@@ -3491,7 +3491,7 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
         .position(|p| p.key == "geometry")
         .unwrap();
     rt.update(|s, _| {
-        s.tabs.insert(id, geometry_tab);
+        s.session.picks.open_tab(id, geometry_tab);
         assert_eq!(crop_view(s), None);
         assert!(s.show_rough_crop(id), "the rough crop applies");
         assert_eq!(s.base_crop_view, None);

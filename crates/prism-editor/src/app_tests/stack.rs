@@ -69,7 +69,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     settle(&mut rt, "color grading", idle);
     let first = rt.state.selected.expect("color grading selected");
     assert_eq!(
-        rt.state.wheel_pick(first, "", 3),
+        rt.state.session.picks.wheel_pick(first, "", 3),
         0,
         "first wheel by default"
     );
@@ -79,7 +79,7 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     assert!(rt.find(&format!("p{}-midtones-disc", first.number())).is_none());
 
     tap(&mut rt, &widgets::wheel_swatch_key(first, None, 1));
-    assert_eq!(rt.state.wheel_pick(first, "", 3), 1);
+    assert_eq!(rt.state.session.picks.wheel_pick(first, "", 3), 1);
     rt.frame(0.0);
     assert!(
         rt.find(&format!("p{}-shadows-disc", first.number())).is_none(),
@@ -91,9 +91,9 @@ fn wheel_group_selection_is_remembered_per_tool_instance() {
     settle(&mut rt, "second color grading", idle);
     let second = rt.state.selected.expect("second instance selected");
     assert_ne!(first, second);
-    assert_eq!(rt.state.wheel_pick(second, "", 3), 0);
+    assert_eq!(rt.state.session.picks.wheel_pick(second, "", 3), 0);
     assert_eq!(
-        rt.state.wheel_pick(first, "", 3),
+        rt.state.session.picks.wheel_pick(first, "", 3),
         1,
         "the first instance keeps its selection"
     );

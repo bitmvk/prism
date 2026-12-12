@@ -972,7 +972,7 @@ pub(crate) fn wheel_group(
 ) -> El {
     let t = tok::theme(true);
     let group = group_key(parent);
-    let pick = state.wheel_pick(id, &group, wheels.len());
+    let pick = state.session.picks.wheel_pick(id, &group, wheels.len());
     let mut selector = row().w_full().gap(6.0).center_y().justify_center();
     for (i, entry) in wheels.iter().enumerate() {
         let selected = i == pick;
@@ -1016,7 +1016,7 @@ pub(crate) fn wheel_group(
             .press_scale(0.96)
             .role("button")
             .label(format!("Select the {} wheel", entry.label))
-            .on_press(move |s: &mut State| s.select_wheel(id, &group_key, i))
+            .on_press(move |s: &mut State| s.session.picks.select_wheel(id, &group_key, i))
             .child(disc_el)
             .child(
                 text(entry.label.clone())
@@ -1672,7 +1672,7 @@ pub(crate) fn band_group(
         return col();
     }
     let group = parent.to_string();
-    let pick = state.band_pick(id, &group, n);
+    let pick = state.session.picks.band_pick(id, &group, n);
     let hues: Vec<f32> = (0..n)
         .map(|i| {
             let name = names.get(i).map(String::as_str).unwrap_or("");
@@ -1738,7 +1738,7 @@ pub(crate) fn band_group(
             .press_scale(0.94)
             .role("button")
             .label(format!("Select {name} band"))
-            .on_press(move |s: &mut State| s.select_band(id, &group_key, i))
+            .on_press(move |s: &mut State| s.session.picks.select_band(id, &group_key, i))
             .child(disc_el);
         cell = if n <= 8 {
             cell.grow(1.0).min_w(0.0)
@@ -2057,7 +2057,7 @@ pub(crate) fn curve_group(
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let group = group_key(parent);
-    let pick = state.curve_pick(id, &group, curves.len());
+    let pick = state.session.picks.curve_pick(id, &group, curves.len());
 
     let mut selector = row().w_full().gap(6.0).center_y();
     for (i, entry) in curves.iter().enumerate() {
@@ -2117,7 +2117,7 @@ pub(crate) fn curve_group(
             .press_scale(0.95)
             .role("button")
             .label(format!("Select {} curve", entry.label))
-            .on_press(move |s: &mut State| s.select_curve(id, &group_key, i))
+            .on_press(move |s: &mut State| s.session.picks.select_curve(id, &group_key, i))
             .child(visual);
         if modified {
             tab = tab.child(

@@ -1803,7 +1803,7 @@ fn curve_drag_off_clamps_wraps_periodic_and_deletes_only_interior_points_on_doub
         after_del.points
     );
 
-    rt.update(|s, _| s.select_curve(id, "", 6));
+    rt.update(|s, _| s.session.picks.select_curve(id, "", 6));
     rt.frame(0.0);
     let hh_path = param_path!("hue_hue").clone();
     rt.update(|s, _| {
@@ -1973,7 +1973,7 @@ fn a_press_on_the_curve_line_adds_a_point_and_a_double_tap_restores_a_default_po
     double_tap(&mut rt, at(gr, 0.5, 0.75));
     assert_eq!(curve_of(&rt, &master).points, Curve::identity().points);
 
-    rt.update(|s, _| s.select_curve(id, "", 6));
+    rt.update(|s, _| s.session.picks.select_curve(id, "", 6));
     rt.frame(0.0);
     let hue = param_path!("hue_hue").clone();
     let raised = Curve {
@@ -2019,7 +2019,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         "Red graph shown after tapping R tab"
     );
 
-    rt.update(|s, _| s.select_curve(id, "", 7));
+    rt.update(|s, _| s.session.picks.select_curve(id, "", 7));
     rt.frame(0.0);
     let hs_path = param_path!("hue_sat").clone();
     assert!(

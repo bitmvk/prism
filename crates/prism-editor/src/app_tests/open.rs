@@ -372,15 +372,15 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     let first = rt.state.selected.expect("geometry selected");
     tap(&mut rt, &format!("tab-{}-geometry", first.number()));
     rt.frame(0.0);
-    assert_eq!(rt.state.tabs.get(&first), Some(&1), "Geometry tab is open");
+    assert_eq!(rt.state.session.picks.tab(first), Some(1), "Geometry tab is open");
 
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "second photo", |s| {
         s.session.photo.name == "second.png" && s.has_preview && idle(s)
     });
-    assert!(rt.state.tabs.is_empty(), "per-photo tab state was dropped");
+    assert!(rt.state.session.picks.is_empty(), "per-photo tab state was dropped");
     assert!(rt.state.base_crop_view.is_none());
-    assert!(rt.state.wheel_selection.is_empty());
+    assert!(rt.state.session.picks.is_empty());
 
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added on new photo", idle);

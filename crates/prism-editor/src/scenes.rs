@@ -68,7 +68,7 @@ pub fn scene_photo(s: &mut State) {
                 .ok()
                 .or_else(|| def.params.iter().position(|p| p.key == curve_pick))
                 .unwrap_or(0);
-            s.select_curve(id, "", idx);
+            s.session.picks.select_curve(id, "", idx);
             if let Some(spec) = def.params.get(idx)
                 && matches!(spec.kind, ParamKind::Curve { periodic: true, .. })
             {
@@ -92,7 +92,7 @@ pub fn scene_photo(s: &mut State) {
         add_tool(s, &ToolId::new("builtin.hsl"));
         let id = s.selected.expect("hsl selected");
         let idx = band_pick.parse::<usize>().unwrap_or(1);
-        s.select_band(id, "bands", idx);
+        s.session.picks.select_band(id, "bands", idx);
         set(s, &ParamPath::parse(&format!("bands.{idx}.hue")).unwrap(), ParamValue::Float(18.0));
         set(s, &ParamPath::parse(&format!("bands.{idx}.sat")).unwrap(), ParamValue::Float(32.0));
         set(s, &ParamPath::parse(&format!("bands.{idx}.lum")).unwrap(), ParamValue::Float(-12.0));
@@ -107,7 +107,7 @@ pub fn scene_photo(s: &mut State) {
                 set(s, param_path!("crop.straighten"), ParamValue::Float(12.0));
             }
             "guided" => {
-                s.tabs.insert(id, 1);
+                s.session.picks.open_tab(id, 1);
                 let guides = [
                     Guide {
                         start: Pt::new(0.22, 0.12),
@@ -132,7 +132,7 @@ pub fn scene_photo(s: &mut State) {
             "geometry" => {
                 set(s, param_path!("crop.straighten"), ParamValue::Float(6.0));
                 set(s, param_path!("geometry.vertical"), ParamValue::Float(35.0));
-                s.tabs.insert(id, 1);
+                s.session.picks.open_tab(id, 1);
             }
             _ => {
                 set(s, param_path!("crop.straighten"), ParamValue::Float(6.0));

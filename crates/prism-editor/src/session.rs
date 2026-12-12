@@ -89,6 +89,7 @@ pub(crate) struct Session {
     pub(crate) doc: Document,
     pub(crate) photo: OpenPhoto,
     pub(crate) jobs: SessionJobs,
+    pub(crate) picks: crate::tool_panel::ToolPicks,
 }
 
 impl Session {
@@ -97,6 +98,7 @@ impl Session {
             doc: Document::default(),
             photo: OpenPhoto::default(),
             jobs: SessionJobs::new(waker),
+            picks: Default::default(),
         }
     }
 
@@ -122,7 +124,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs }, o.contexts_not_followed)
+        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default() }, o.contexts_not_followed)
     }
 }
 
