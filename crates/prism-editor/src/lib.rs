@@ -197,10 +197,13 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     library_ui::on_back(s)
 }
 
+const LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE: std::time::Duration = std::time::Duration::from_secs(30);
+
 pub fn app<S: Shell>() -> rune::App<State> {
     rune::App::new(app_spec::<S>())
         .compositor(PhotoCompositor::default())
         .on_popup_menu(desktop::on_popup_menu)
+        .settle_ready(LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE, |s| !s.anything_in_flight())
 }
 
 pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
