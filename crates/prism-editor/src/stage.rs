@@ -2,6 +2,7 @@ use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use super::*;
 use crate::frame_metrics::{FrameMetrics, Measured, Part};
+use crate::needs::Needs;
 use crate::photo_gesture::{DoubleTapDrag, PhotoGesture, left_the_slop};
 use crate::session::view::{How, ViewTransform};
 
@@ -947,106 +948,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 s.session.drags.photo = Some(PhotoGesture::pressed(None));
             }
         }
-        Phase::Move => {
-            if let Some(PhotoGesture::DoubleTapZoom(pressed)) = s.session.drags.photo {
-                if tx.drag_repeat() {
-                    tx.live_only();
-                    return;
-                }
-                let pressed = PhotoGesture::DoubleTapZoom(pressed);
-                let zooming = pressed.becomes_once_moved([d.dx, d.dy]).unwrap_or(pressed);
-                let PhotoGesture::DoubleTapZoom(dtd @ DoubleTapDrag { zooms: true, .. }) = zooming else {
-                    tx.live_only();
-                    return;
-                };
-                let was_zoomed = s.zoom().is_zoomed();
-                s.begin_zoom_gesture();
-                let effective_dy = if d.dy.abs() > RUNE_TOUCH_SLOP_PT {
-                    d.dy - d.dy.signum() * RUNE_TOUCH_SLOP_PT
-                } else {
-                    0.0
-                };
-                let factor = 2.0f32.powf(effective_dy / DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING);
-                s.session.drags.photo = Some(zooming);
-                let base = s.zoom().with_zoom_pan(dtd.start_zoom, dtd.start_pan);
-                let (next_zoom, next_pan) =
-                    base.compute_zoom_at(dtd.start_zoom * factor, dtd.anchor, aspect, s.session.shown.frame_px);
-                if next_zoom <= 1.001 {
-                    let stage = s.zoom().stage_size();
-                    let a = [dtd.anchor[0] - stage[0] * 0.5, dtd.anchor[1] - stage[1] * 0.5];
-                    let k = 1.0 / dtd.start_zoom.max(1e-4);
-                    let pan = [a[0] - (a[0] - dtd.start_pan[0]) * k, a[1] - (a[1] - dtd.start_pan[1]) * k];
-                    s.set_view(ViewTransform { zoom: 1.0, pan }, How::GestureStep);
-                } else {
-                    s.set_view(ViewTransform { zoom: next_zoom, pan: next_pan }, How::GestureStep);
-                }
-                if was_zoomed == s.zoom().is_zoomed() {
-                    tx.live_only();
-                } else {
-                    tx.instant();
-                }
-                return;
-            }
-            if photo_adjust::active(s) {
-                if tx.drag_repeat() {
-                    tx.live_only();
-                } else {
-                    photo_adjust::drag(s, d, tx);
-                }
-                return;
-            }
-            if tx.drag_repeat() {
-                let the_hold_is_armed = s.session.original.armed() && !s.session.original.holding();
-                if let Some(pressed @ PhotoGesture::Tap { .. }) = &s.session.drags.photo
-                    && pressed.becomes_once_held_still([d.dx, d.dy], the_hold_is_armed) == Some(PhotoGesture::HoldOriginal)
-                {
-                    s.session.original.disarm();
-                    s.session.taps.forget_the_last_tap();
-                    s.session.drags.photo = Some(PhotoGesture::Tap { pans_from: None });
-                    s.start_original_hold();
-                    if s.session.original.holding() {
-                        s.session.drags.photo = Some(PhotoGesture::HoldOriginal);
-                    }
-                    tx.instant();
-                } else {
-                    tx.live_only();
-                }
-                return;
-            }
-            if s.session.original.holding() {
-                tx.live_only();
-                return;
-            }
-            if s.session.drags.photo.as_ref().map_or(left_the_slop([d.dx, d.dy]), |g| g.may_start_an_adjust([d.dx, d.dy])) && photo_adjust::start(s)
-            {
-                s.cancel_original_speculation();
-                s.session.taps.forget_the_last_tap();
-                tx.instant();
-                photo_adjust::drag(s, d, tx);
-                return;
-            }
-            let pans_from = s.session.drags.photo.as_ref().and_then(PhotoGesture::pans_from);
-            if left_the_slop([d.dx, d.dy]) {
-                s.session.taps.forget_the_last_tap();
-                if pans_from.is_none() {
-                    s.cancel_original_speculation();
-                }
-            }
-            let panning = match &s.session.drags.photo {
-                Some(pan @ PhotoGesture::Pan { .. }) => Some(pan.clone()),
-                Some(pressed) => pressed.becomes_once_moved([d.dx, d.dy]),
-                None => None,
-            };
-            let Some(PhotoGesture::Pan { from: start }) = panning else {
-                tx.live_only();
-                return;
-            };
-            s.session.taps.forget_the_last_tap();
-            s.session.drags.photo = Some(PhotoGesture::Pan { from: start });
-            s.begin_zoom_gesture();
-            s.change_view(How::GestureStep, |z| z.set_pan([start[0] + d.dx, start[1] + d.dy], aspect));
-            tx.live_only();
-        }
+        Phase::Move => answer_a_view_step(s, tx, |s, tx| photo_drag_moved(s, d, aspect, tx)),
         Phase::Up => {
             if let Some(PhotoGesture::DoubleTapZoom(dtd)) = s.session.drags.photo {
                 s.session.drags.photo = None;
@@ -1076,7 +978,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
             if photo_adjust::active(s) {
                 s.session.original.disarm();
-                photo_adjust::drag(s, d, tx);
+                photo_adjust::released(s, d, tx);
                 s.session.drags.photo = None;
                 return;
             }
@@ -1132,6 +1034,119 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     }
 }
 
+fn photo_drag_moved(s: &mut State, d: &Drag, aspect: f32, tx: &mut Tx) -> Needs {
+    if let Some(PhotoGesture::DoubleTapZoom(pressed)) = s.session.drags.photo {
+        if tx.drag_repeat() {
+            return Needs::NOTHING;
+        }
+        let pressed = PhotoGesture::DoubleTapZoom(pressed);
+        let zooming = pressed.becomes_once_moved([d.dx, d.dy]).unwrap_or(pressed);
+        let PhotoGesture::DoubleTapZoom(dtd @ DoubleTapDrag { zooms: true, .. }) = zooming else {
+            return Needs::NOTHING;
+        };
+        s.begin_zoom_gesture();
+        let effective_dy = if d.dy.abs() > RUNE_TOUCH_SLOP_PT {
+            d.dy - d.dy.signum() * RUNE_TOUCH_SLOP_PT
+        } else {
+            0.0
+        };
+        let factor = 2.0f32.powf(effective_dy / DOUBLE_TAP_ZOOM_PTS_PER_DOUBLING);
+        s.session.drags.photo = Some(zooming);
+        let base = s.zoom().with_zoom_pan(dtd.start_zoom, dtd.start_pan);
+        let (next_zoom, next_pan) =
+            base.compute_zoom_at(dtd.start_zoom * factor, dtd.anchor, aspect, s.session.shown.frame_px);
+        if next_zoom <= 1.001 {
+            let stage = s.zoom().stage_size();
+            let a = [dtd.anchor[0] - stage[0] * 0.5, dtd.anchor[1] - stage[1] * 0.5];
+            let k = 1.0 / dtd.start_zoom.max(1e-4);
+            let pan = [a[0] - (a[0] - dtd.start_pan[0]) * k, a[1] - (a[1] - dtd.start_pan[1]) * k];
+            s.set_view(ViewTransform { zoom: 1.0, pan }, How::GestureStep);
+        } else {
+            s.set_view(ViewTransform { zoom: next_zoom, pan: next_pan }, How::GestureStep);
+        }
+        return Needs::NOTHING;
+    }
+    if photo_adjust::active(s) {
+        return match tx.drag_repeat() {
+            true => Needs::NOTHING,
+            false => photo_adjust::moved(s, d),
+        };
+    }
+    if tx.drag_repeat() {
+        let the_hold_is_armed = s.session.original.armed() && !s.session.original.holding();
+        if let Some(pressed @ PhotoGesture::Tap { .. }) = &s.session.drags.photo
+            && pressed.becomes_once_held_still([d.dx, d.dy], the_hold_is_armed) == Some(PhotoGesture::HoldOriginal)
+        {
+            s.session.original.disarm();
+            s.session.taps.forget_the_last_tap();
+            s.session.drags.photo = Some(PhotoGesture::Tap { pans_from: None });
+            s.start_original_hold();
+            if s.session.original.holding() {
+                s.session.drags.photo = Some(PhotoGesture::HoldOriginal);
+            }
+            return Needs::REBUILD;
+        }
+        return Needs::NOTHING;
+    }
+    if s.session.original.holding() {
+        return Needs::NOTHING;
+    }
+    if s.session.drags.photo.as_ref().map_or(left_the_slop([d.dx, d.dy]), |g| g.may_start_an_adjust([d.dx, d.dy])) && photo_adjust::start(s)
+    {
+        s.cancel_original_speculation();
+        s.session.taps.forget_the_last_tap();
+        photo_adjust::moved(s, d);
+        return Needs::REBUILD;
+    }
+    let pans_from = s.session.drags.photo.as_ref().and_then(PhotoGesture::pans_from);
+    if left_the_slop([d.dx, d.dy]) {
+        s.session.taps.forget_the_last_tap();
+        if pans_from.is_none() {
+            s.cancel_original_speculation();
+        }
+    }
+    let panning = match &s.session.drags.photo {
+        Some(pan @ PhotoGesture::Pan { .. }) => Some(pan.clone()),
+        Some(pressed) => pressed.becomes_once_moved([d.dx, d.dy]),
+        None => None,
+    };
+    let Some(PhotoGesture::Pan { from: start }) = panning else {
+        return Needs::NOTHING;
+    };
+    s.session.taps.forget_the_last_tap();
+    s.session.drags.photo = Some(PhotoGesture::Pan { from: start });
+    s.begin_zoom_gesture();
+    s.change_view(How::GestureStep, |z| z.set_pan([start[0] + d.dx, start[1] + d.dy], aspect));
+    Needs::NOTHING
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WhatTheViewShows {
+    zoomed: bool,
+    animating: bool,
+    holding_the_original: bool,
+}
+
+impl WhatTheViewShows {
+    fn of(s: &State) -> Self {
+        Self {
+            zoomed: s.zoom().is_zoomed(),
+            animating: s.session.view.animation().is_some(),
+            holding_the_original: s.session.original.holding(),
+        }
+    }
+}
+
+fn answer_a_view_step(s: &mut State, tx: &mut Tx, step: impl FnOnce(&mut State, &mut Tx) -> Needs) {
+    let before = WhatTheViewShows::of(s);
+    let rebuilds = step(s, tx).answer(tx);
+    if rebuilds || WhatTheViewShows::of(s) != before {
+        tx.instant();
+    } else {
+        tx.live_only();
+    }
+}
+
 pub(crate) fn tap_closes_panel(s: &State) -> bool {
     s.phone()
         && !s.session.stage.chrome_hidden
@@ -1168,9 +1183,11 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
         };
         return crop_frame::pinch(s, id, e, tx);
     }
-    let was_zoomed = s.zoom().is_zoomed();
-    let was_anim = s.session.view.animation().is_some();
-    let was_holding = s.session.original.holding();
+    answer_a_view_step(s, tx, |s, _| pinch_the_photo(s, e, aspect));
+    true
+}
+
+fn pinch_the_photo(s: &mut State, e: MagnifyEvent, aspect: f32) -> Needs {
     photo_adjust::end(s);
     s.clear_photo_tap();
     s.end_original_hold();
@@ -1186,19 +1203,9 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
     if how == How::GestureStep {
         s.begin_zoom_gesture();
     }
-    if how == How::ComesToRestAndRenders {
-        tx.instant();
-    }
     let frame_px = s.session.shown.frame_px;
     s.change_view(how, |z| z.zoom_at(z.zoom * factor, [e.x, e.y], aspect, frame_px));
-    if how == How::GestureStep {
-        if was_zoomed == s.zoom().is_zoomed() && !was_anim && !was_holding {
-            tx.live_only();
-        } else {
-            tx.instant();
-        }
-    }
-    true
+    Needs::rebuild_if(how == How::ComesToRestAndRenders)
 }
 
 const WHEEL_ZOOM_SPAN: f32 = 200.0;
@@ -1225,66 +1232,50 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
         return true;
     }
     if e.touch {
-        let was_active = s.session.view.gesture_running();
-        let was_anim = s.session.view.animation().is_some();
-        let was_holding = s.session.original.holding();
-        photo_adjust::end(s);
-        s.forget_the_photo_tap();
-        s.end_original_hold();
-        s.session.drags.photo = match e.phase {
-            GesturePhase::Ended => PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::Wheel),
-            GesturePhase::Began | GesturePhase::Moved => PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Wheel),
-        };
-        match e.phase {
-            GesturePhase::Ended => {
-                s.end_view_gesture();
-                if s.zoom().is_zoomed() {
-                    let moved = e.dx != 0.0 || e.dy != 0.0;
-                    if moved {
-                        tx.instant();
-                        s.change_view(How::ComesToRestAndRenders, |z| z.pan_by(e.dx, e.dy, aspect));
-                    } else if was_active || !s.tile_worker.is_busy() {
-                        tx.instant();
-                        s.render_what_the_view_shows();
-                    } else if !was_anim && !was_holding {
-                        tx.live_only();
-                    } else {
-                        tx.instant();
-                    }
-                } else if was_active {
-                    tx.instant();
-                    s.render_what_the_view_shows();
-                } else if !was_anim && !was_holding {
-                    tx.live_only();
-                } else {
-                    tx.instant();
-                }
-            }
-            GesturePhase::Began | GesturePhase::Moved => {
-                if s.zoom().is_zoomed() {
-                    s.begin_zoom_gesture();
-                    if e.dx != 0.0 || e.dy != 0.0 {
-                        s.change_view(How::GestureStep, |z| z.pan_by(e.dx, e.dy, aspect));
-                    }
-                    if !was_anim && !was_holding {
-                        tx.live_only();
-                    } else {
-                        tx.instant();
-                    }
-                } else if !was_anim && !was_holding {
-                    tx.live_only();
-                } else {
-                    tx.instant();
-                }
-            }
-        }
+        answer_a_view_step(s, tx, |s, _| pan_the_photo_with_two_fingers(s, e, aspect));
         return true;
     }
     if !s.zoom().is_zoomed() {
         return false;
     }
-    let was_anim = s.session.view.animation().is_some();
-    let was_holding = s.session.original.holding();
+    answer_a_view_step(s, tx, |s, _| scroll_the_zoomed_photo(s, e, aspect));
+    true
+}
+
+fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: f32) -> Needs {
+    let was_active = s.session.view.gesture_running();
+    photo_adjust::end(s);
+    s.forget_the_photo_tap();
+    s.end_original_hold();
+    let moved = e.dx != 0.0 || e.dy != 0.0;
+    match e.phase {
+        GesturePhase::Ended => {
+            s.session.drags.photo = PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::Wheel);
+            s.end_view_gesture();
+            if s.zoom().is_zoomed() && moved {
+                s.change_view(How::ComesToRestAndRenders, |z| z.pan_by(e.dx, e.dy, aspect));
+                return Needs::REBUILD;
+            }
+            if was_active || (s.zoom().is_zoomed() && !s.tile_worker.is_busy()) {
+                s.render_what_the_view_shows();
+                return Needs::REBUILD;
+            }
+            Needs::NOTHING
+        }
+        GesturePhase::Began | GesturePhase::Moved => {
+            s.session.drags.photo = PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Wheel);
+            if s.zoom().is_zoomed() {
+                s.begin_zoom_gesture();
+                if moved {
+                    s.change_view(How::GestureStep, |z| z.pan_by(e.dx, e.dy, aspect));
+                }
+            }
+            Needs::NOTHING
+        }
+    }
+}
+
+fn scroll_the_zoomed_photo(s: &mut State, e: WheelEvent, aspect: f32) -> Needs {
     s.forget_the_photo_tap();
     s.end_original_hold();
     let unphased =
@@ -1300,9 +1291,6 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
     if how == How::GestureStep {
         s.begin_zoom_gesture();
     }
-    if how == How::ComesToRestAndRenders {
-        tx.instant();
-    }
     match e.dx != 0.0 || e.dy != 0.0 {
         true => s.change_view(how, |z| z.pan_by(e.dx, e.dy, aspect)),
         false if how == How::ComesToRestAndRenders => {
@@ -1311,14 +1299,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
         }
         false => {}
     }
-    if how == How::GestureStep {
-        if !was_anim && !was_holding {
-            tx.live_only();
-        } else {
-            tx.instant();
-        }
-    }
-    true
+    Needs::rebuild_if(how == How::ComesToRestAndRenders)
 }
 
 pub(crate) struct StageLayout {

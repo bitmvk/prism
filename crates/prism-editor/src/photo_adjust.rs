@@ -1,4 +1,5 @@
 use crate::document::{Progress};
+use crate::needs::Needs;
 use crate::photo_gesture::PhotoGesture;
 use crate::settings::PhotoDrag;
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
 use prism_core::edit::InstanceId;
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamUnit};
 use rune::tok::{self, TextStyle, type_};
-use rune::{Color, Direction, Drag, El, Phase, Shadow, Tx, col, el, row, text};
+use rune::{Color, Direction, Drag, El, Shadow, Tx, col, el, row, text};
 
 pub(crate) const PICK_STEP_PT: f32 = 28.0;
 const PICK_ROWS: usize = 9;
@@ -165,64 +166,66 @@ fn forward_dx(d: &Drag) -> f32 {
     }
 }
 
-pub(crate) fn drag(s: &mut State, d: &Drag, tx: &mut Tx) {
+pub(crate) fn moved(s: &mut State, d: &Drag) -> Needs {
     let Some(mut g) = take_the_adjust_drag(s) else {
-        return;
+        return Needs::NOTHING;
     };
     let dx = forward_dx(d);
-    match d.phase {
-        Phase::Down => {}
-        Phase::Move => {
-            if g.axis.is_none() && dx.hypot(d.dy) >= AXIS_TRAVEL_PT {
-                g.axis = Some(if d.dy.abs() > PICK_DOMINANCE * dx.abs() {
-                    Axis::Pick
-                } else {
-                    Axis::Value
-                });
-                g.travel_at_axis_decision = [
-                    dx.clamp(-AXIS_TRAVEL_PT, AXIS_TRAVEL_PT),
-                    d.dy.clamp(-AXIS_TRAVEL_PT, AXIS_TRAVEL_PT),
-                ];
-                tx.instant();
+    let mut needs = Needs::NOTHING;
+    if g.axis.is_none() && dx.hypot(d.dy) >= AXIS_TRAVEL_PT {
+        g.axis = Some(if d.dy.abs() > PICK_DOMINANCE * dx.abs() {
+            Axis::Pick
+        } else {
+            Axis::Value
+        });
+        g.travel_at_axis_decision = [
+            dx.clamp(-AXIS_TRAVEL_PT, AXIS_TRAVEL_PT),
+            d.dy.clamp(-AXIS_TRAVEL_PT, AXIS_TRAVEL_PT),
+        ];
+        needs = Needs::REBUILD;
+    }
+    match g.axis {
+        None => {}
+        Some(Axis::Pick) => {
+            let n = g.sliders.len() as isize;
+            let rows = ((g.travel_at_axis_decision[1] - d.dy) / PICK_STEP_PT).trunc() as isize;
+            let to = (g.start_slider as isize + rows).clamp(0, n - 1) as usize;
+            if to != g.active {
+                g.active = to;
+                g.start_value = current_value(s, g.id, &g.sliders[to]);
+                needs = Needs::REBUILD;
             }
-            match g.axis {
-                None => {}
-                Some(Axis::Pick) => {
-                    let n = g.sliders.len() as isize;
-                    let rows = ((g.travel_at_axis_decision[1] - d.dy) / PICK_STEP_PT).trunc() as isize;
-                    let to = (g.start_slider as isize + rows).clamp(0, n - 1) as usize;
-                    if to != g.active {
-                        g.active = to;
-                        g.start_value = current_value(s, g.id, &g.sliders[to]);
-                        tx.instant();
-                    }
-                }
-                Some(Axis::Value) => {
-                    let next = value_at(&g, dx - g.travel_at_axis_decision[0], d.w);
-                    if (next - current_value(s, g.id, &g.sliders[g.active])).abs() > 1e-6 {
-                        tx.instant();
-                        set_param(
-                            s,
-                            g.id,
-                            &g.sliders[g.active].path,
-                            next,
-                            Progress::GestureStep,
-                        );
-                    }
-                }
-            }
-            s.session.drags.photo = Some(PhotoGesture::Adjust(g));
         }
-        Phase::Up => {
-            tx.instant();
-            let next = if d.cancelled() {
-                None
-            } else {
-                Some(value_at(&g, dx - g.travel_at_axis_decision[0], d.w))
-            };
-            finish(s, g, next);
+        Some(Axis::Value) => {
+            let next = value_at(&g, dx - g.travel_at_axis_decision[0], d.w);
+            if (next - current_value(s, g.id, &g.sliders[g.active])).abs() > 1e-6 {
+                needs = Needs::REBUILD;
+                set_param(
+                    s,
+                    g.id,
+                    &g.sliders[g.active].path,
+                    next,
+                    Progress::GestureStep,
+                );
+            }
         }
     }
+    s.session.drags.photo = Some(PhotoGesture::Adjust(g));
+    needs
+}
+
+pub(crate) fn released(s: &mut State, d: &Drag, tx: &mut Tx) {
+    let Some(g) = take_the_adjust_drag(s) else {
+        return;
+    };
+    tx.instant();
+    let dx = forward_dx(d);
+    let next = if d.cancelled() {
+        None
+    } else {
+        Some(value_at(&g, dx - g.travel_at_axis_decision[0], d.w))
+    };
+    finish(s, g, next);
 }
 
 pub(crate) fn end(s: &mut State) {
