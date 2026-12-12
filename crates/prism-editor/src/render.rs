@@ -96,7 +96,7 @@ impl State {
         crop_view: Option<CropView>,
         frame_px: (u32, u32),
         level: u8,
-    ) -> Vec<tiles::TileSlot> {
+    ) -> Vec<tiles::TileRef> {
         let z = self.effective_tile_zoom();
         if !z.is_zoomed() || frame_px.0 == 0 || frame_px.1 == 0 {
             return Vec::new();
@@ -108,9 +108,9 @@ impl State {
         let mut out = Vec::with_capacity(((tx1 - tx0 + 1) * (ty1 - ty0 + 1)) as usize);
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
-                out.push(tiles::TileSlot {
-                    ns,
-                    crop_view,
+                out.push(tiles::TileRef {
+                    namespace: ns,
+                    crop: crop_view,
                     frame_px,
                     level,
                     tx,
@@ -121,7 +121,7 @@ impl State {
         out
     }
 
-    pub(crate) fn visible_tile_slots(&self, ns: tiles::TileNamespace) -> HashSet<tiles::TileSlot> {
+    pub(crate) fn visible_tile_slots(&self, ns: tiles::TileNamespace) -> HashSet<tiles::TileRef> {
         let mut out = HashSet::new();
         let z = self.effective_tile_zoom();
         if !z.is_zoomed() || self.base_frame_px.0 == 0 || self.base_frame_px.1 == 0 {
@@ -134,23 +134,9 @@ impl State {
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
-                out.insert(tiles::TileSlot {
-                    ns,
-                    crop_view: self.base_crop_view,
-                    frame_px: self.base_frame_px,
-                    level,
-                    tx,
-                    ty,
-                });
+                out.insert(tiles::TileGrid { namespace: ns, crop: self.base_crop_view, frame_px: self.base_frame_px, level: level }.tile(tx, ty));
                 if ns == tiles::TileNamespace::Original {
-                    out.insert(tiles::TileSlot {
-                        ns: tiles::TileNamespace::Edited,
-                        crop_view: self.base_crop_view,
-                        frame_px: self.base_frame_px,
-                        level,
-                        tx,
-                        ty,
-                    });
+                    out.insert(tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.base_crop_view, frame_px: self.base_frame_px, level: level }.tile(tx, ty));
                 }
             }
         }
@@ -162,14 +148,7 @@ impl State {
             let (cx0, cx1, cy0, cy1) = pyramid.visible_tile_range(coarse, uv);
             for ty in cy0..=cy1 {
                 for tx in cx0..=cx1 {
-                    out.insert(tiles::TileSlot {
-                        ns,
-                        crop_view: self.base_crop_view,
-                        frame_px: self.base_frame_px,
-                        level: coarse,
-                        tx,
-                        ty,
-                    });
+                    out.insert(tiles::TileGrid { namespace: ns, crop: self.base_crop_view, frame_px: self.base_frame_px, level: coarse }.tile(tx, ty));
                 }
             }
         }
@@ -188,14 +167,7 @@ impl State {
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
-                let slot = tiles::TileSlot {
-                    ns,
-                    crop_view: self.base_crop_view,
-                    frame_px: self.base_frame_px,
-                    level,
-                    tx,
-                    ty,
-                };
+                let slot = tiles::TileGrid { namespace: ns, crop: self.base_crop_view, frame_px: self.base_frame_px, level: level }.tile(tx, ty);
                 if !self.tile_cache.has_fresh(&slot, self.session.doc.drawn_version()) {
                     return false;
                 }
@@ -217,14 +189,7 @@ impl State {
             let mut uniform = true;
             'check: for ty in ly0..=ly1 {
                 for tx in lx0..=lx1 {
-                    let slot = tiles::TileSlot {
-                        ns: tiles::TileNamespace::Edited,
-                        crop_view: self.base_crop_view,
-                        frame_px: self.base_frame_px,
-                        level: lvl,
-                        tx,
-                        ty,
-                    };
+                    let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.base_crop_view, frame_px: self.base_frame_px, level: lvl }.tile(tx, ty);
                     let Some(tile) = self.tile_cache.get(&slot) else {
                         uniform = false;
                         break 'check;
@@ -305,6 +270,7 @@ impl State {
         let edit_rev = self.session.doc.drawn_version();
         let uses_binned_stage = self.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
+        let life = self.session.life();
 
         let make_batch = |lvl: u8,
                           bx0: u32,
@@ -318,12 +284,9 @@ impl State {
             let develop = RenderScale::new(pyramid.proxy_scale_for(lvl));
             tiles::TileBatchJob {
                 eng: eng.clone(),
-                ns,
-                edit_rev,
+                grid: tiles::TileGrid { namespace: ns, crop: crop_view, frame_px, level: lvl },
+                version: edit_rev,
                 generation,
-                crop_view,
-                frame_px,
-                level: lvl,
                 tx0: bx0,
                 tx1: bx1,
                 ty0: by0,
@@ -333,6 +296,7 @@ impl State {
                 binned: lvl == 0 && uses_binned_stage,
                 rec: rec.clone(),
                 session_id,
+                life: life.clone(),
                 is_visible,
                 is_coarse_pass,
                 quality: q,
@@ -350,9 +314,9 @@ impl State {
                 let mut by1 = 0u32;
                 for ty in ry0..=ry1 {
                     for tx in rx0..=rx1 {
-                        let slot = tiles::TileSlot {
-                            ns,
-                            crop_view,
+                        let slot = tiles::TileRef {
+                            namespace: ns,
+                            crop: crop_view,
                             frame_px,
                             level: lvl,
                             tx,
@@ -432,8 +396,7 @@ impl State {
             }
         }
 
-        self.tile_worker
-            .set_jobs(jobs, self.session.life());
+        self.tile_worker.set_jobs(jobs);
         if (ns == tiles::TileNamespace::Edited || self.holding_original)
             && self.tile_worker.has_visible_pending_for(ns)
         {
@@ -1666,20 +1629,20 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     if batch.session_id != current_open || s.session.doc.rec().is_none() {
                         continue;
                     }
-                    if batch.ns == tiles::TileNamespace::Original
+                    if batch.grid.namespace == tiles::TileNamespace::Original
                         && !s.holding_original
                         && !s.hold_armed
                     {
                         continue;
                     }
-                    if batch.ns == tiles::TileNamespace::Edited {
-                        let tag = (batch.edit_rev, batch.generation, batch.level);
+                    if batch.grid.namespace == tiles::TileNamespace::Edited {
+                        let tag = (batch.version, batch.generation, batch.grid.level);
                         if batch.is_coarse_pass {
-                            let behind = batch.edit_rev < s.session.doc.drawn_version() && !s.deferred_interactive;
+                            let behind = batch.version < s.session.doc.drawn_version() && !s.deferred_interactive;
                             if behind || tag <= s.last_committed_tile {
                                 continue;
                             }
-                        } else if batch.edit_rev < s.last_committed_tile.0
+                        } else if batch.version < s.last_committed_tile.0
                             && batch.generation < s.last_committed_tile.1
                         {
                             continue;
@@ -1692,18 +1655,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         saw_interactive = true;
                     }
                     for tile in batch.tiles {
-                        let slot = tiles::TileSlot {
-                            ns: tile.key.ns,
-                            crop_view: tile.key.crop_view,
-                            frame_px: tile.frame_px,
-                            level: tile.key.level,
-                            tx: tile.key.tx,
-                            ty: tile.key.ty,
-                        };
                         s.tile_cache.stage(
-                            slot,
+                            tile.at.tile,
                             tiles::StagedTile {
-                                edit_rev: tile.key.edit_rev,
+                                edit_rev: tile.at.version,
                                 image: tile.image,
                                 uv: tile.uv,
                                 px_rect: tile.px_rect,
@@ -1711,23 +1666,23 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         );
                     }
                     let vis_slots =
-                        s.visible_tile_list(batch.ns, batch.crop_view, batch.frame_px, batch.level);
-                    if s.tile_cache.visible_set_ready(&vis_slots, batch.edit_rev) {
-                        let protected = s.visible_tile_slots(batch.ns);
+                        s.visible_tile_list(batch.grid.namespace, batch.grid.crop, batch.grid.frame_px, batch.grid.level);
+                    if s.tile_cache.visible_set_ready(&vis_slots, batch.version) {
+                        let protected = s.visible_tile_slots(batch.grid.namespace);
                         let committed = s.tile_cache.commit_level_rev(
-                            batch.ns,
-                            batch.crop_view,
-                            batch.frame_px,
-                            batch.level,
-                            batch.edit_rev,
+                            batch.grid.namespace,
+                            batch.grid.crop,
+                            batch.grid.frame_px,
+                            batch.grid.level,
+                            batch.version,
                             &protected,
                             s.base_crop_view,
                             s.base_frame_px,
                             s.session.doc.drawn_version(),
                         );
-                        if committed > 0 && batch.ns == tiles::TileNamespace::Edited {
+                        if committed > 0 && batch.grid.namespace == tiles::TileNamespace::Edited {
                             if batch.is_visible {
-                                let tag = (batch.edit_rev, batch.generation, batch.level);
+                                let tag = (batch.version, batch.generation, batch.grid.level);
                                 if tag > s.last_committed_tile {
                                     s.last_committed_tile = tag;
                                 }
@@ -1736,22 +1691,22 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                                 }
                             }
                             crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
-                                version: batch.edit_rev,
-                                level: batch.level,
+                                version: batch.version,
+                                level: batch.grid.level,
                                 quality: batch.quality,
                                 coarse: batch.is_coarse_pass,
                             });
                             s.tile_cache.purge_older_edited_revs(
-                                batch.crop_view,
-                                batch.frame_px,
-                                batch.edit_rev,
+                                batch.grid.crop,
+                                batch.grid.frame_px,
+                                batch.version,
                             );
                             if !batch.is_coarse_pass
                                 && batch.quality == Quality::Final
-                                && batch.edit_rev == s.session.doc.drawn_version()
-                                && s.fit_preview_rev < batch.edit_rev
-                                && s.base_crop_view == batch.crop_view
-                                && s.base_frame_px == batch.frame_px
+                                && batch.version == s.session.doc.drawn_version()
+                                && s.fit_preview_rev < batch.version
+                                && s.base_crop_view == batch.grid.crop
+                                && s.base_frame_px == batch.grid.frame_px
                             {
                                 need_bg_fit_refresh = true;
                             }

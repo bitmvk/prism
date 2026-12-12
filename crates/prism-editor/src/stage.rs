@@ -1470,14 +1470,7 @@ pub(crate) fn photo_stage(
                 let all_orig_ready = s.holding_original
                     && (ty0..=ty1).all(|ty| {
                         (tx0..=tx1).all(|tx| {
-                            let slot = tiles::TileSlot {
-                                ns: tiles::TileNamespace::Original,
-                                crop_view: display_crop,
-                                frame_px: display_frame,
-                                level: target_level,
-                                tx,
-                                ty,
-                            };
+                            let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Original, crop: display_crop, frame_px: display_frame, level: target_level }.tile(tx, ty);
                             s.tile_cache.has_fresh(&slot, s.session.doc.drawn_version())
                         })
                     });
@@ -1512,14 +1505,7 @@ pub(crate) fn photo_stage(
                     };
                     for ty in ly0..=ly1 {
                         for tx in lx0..=lx1 {
-                            let slot = tiles::TileSlot {
-                                ns,
-                                crop_view: display_crop,
-                                frame_px: display_frame,
-                                level: lvl,
-                                tx,
-                                ty,
-                            };
+                            let slot = tiles::TileGrid { namespace: ns, crop: display_crop, frame_px: display_frame, level: lvl }.tile(tx, ty);
                             let Some(tile) = s.tile_cache.get(&slot) else {
                                 continue;
                             };

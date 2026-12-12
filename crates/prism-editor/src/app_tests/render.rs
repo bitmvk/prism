@@ -328,15 +328,10 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         let uv = pyramid.tile_uv(level, tx, ty).unwrap();
         let job = tiles::TileJob {
             eng: eng.clone(),
-            key: tiles::TileKey {
-                ns: tiles::TileNamespace::Edited,
-                edit_rev: crate::document::DrawnVersion::next(),
-                crop_view: None,
-                level,
-                tx,
-                ty,
+            at: tiles::VersionedTile {
+                tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (w, h), level }.tile(tx, ty),
+                version: crate::document::DrawnVersion::next(),
             },
-            frame_px: (w, h),
             scale: RenderScale::new(pyramid.level_scale(level)),
             develop: RenderScale::new(pyramid.proxy_scale_for(level)),
             px_rect,
@@ -1030,15 +1025,10 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
 
         let make_job = |x: u32, y: u32| tiles::TileJob {
             eng: eng.clone(),
-            key: tiles::TileKey {
-                ns: tiles::TileNamespace::Edited,
-                edit_rev: crate::document::DrawnVersion::next(),
-                crop_view: None,
-                level,
-                tx: x,
-                ty: y,
+            at: tiles::VersionedTile {
+                tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (w, h), level }.tile(x, y),
+                version: crate::document::DrawnVersion::next(),
             },
-            frame_px: (w, h),
             scale: RenderScale::new(scale),
             develop: RenderScale::new(proxy_scale),
             px_rect: pyramid.tile_px_rect(level, x, y).unwrap(),
@@ -1333,16 +1323,16 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
     let budget = tile_bytes * 4;
     let mut cache = tiles::TileCache::with_budget(budget);
 
-    let make_slot = |tx: u32, ty: u32| tiles::TileSlot {
-        ns: tiles::TileNamespace::Edited,
-        crop_view: None,
+    let make_slot = |tx: u32, ty: u32| tiles::TileRef {
+        namespace: tiles::TileNamespace::Edited,
+        crop: None,
         frame_px: (4000, 3000),
         level: 2,
         tx,
         ty,
     };
 
-    let protected: HashSet<tiles::TileSlot> =
+    let protected: HashSet<tiles::TileRef> =
         [make_slot(0, 0), make_slot(1, 0)].into_iter().collect();
 
     let (older, newer) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
@@ -1447,15 +1437,10 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
                 let uv = pyramid.tile_uv(level, tx, ty).unwrap();
                 let job = tiles::TileJob {
                     eng: eng.clone(),
-                    key: tiles::TileKey {
-                        ns: tiles::TileNamespace::Edited,
-                        edit_rev,
-                        crop_view: None,
-                        level,
-                        tx,
-                        ty,
+                    at: tiles::VersionedTile {
+                        tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (w, h), level }.tile(tx, ty),
+                        version: edit_rev,
                     },
-                    frame_px: (w, h),
                     scale: RenderScale::new(scale),
                     develop: RenderScale::new(proxy_scale),
                     px_rect,
@@ -1476,12 +1461,9 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
         let t = Instant::now();
         let batch_job = tiles::TileBatchJob {
             eng: eng.clone(),
-            ns: tiles::TileNamespace::Edited,
-            edit_rev,
+            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (w, h), level },
+            version: edit_rev,
             generation: 0,
-            crop_view: None,
-            frame_px: (w, h),
-            level,
             tx0,
             tx1,
             ty0,
@@ -1491,6 +1473,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             binned: false,
             rec: rec_arc.clone(),
             session_id: crate::session::SessionId::default(),
+            life: crate::session::Session::none(None).life(),
             is_visible: true,
             is_coarse_pass: false,
             quality: Quality::Final,
@@ -1509,7 +1492,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     for bt in &batched_res.tiles {
         let pt = per_tile_res
             .iter()
-            .find(|r| r.key.tx == bt.key.tx && r.key.ty == bt.key.ty)
+            .find(|r| r.at.tile.tx == bt.at.tile.tx && r.at.tile.ty == bt.at.tile.ty)
             .expect("matching tile");
         assert_eq!(bt.image.size(), pt.image.size());
         let (bw, bh) = bt.image.size();
@@ -1866,7 +1849,7 @@ fn fit_layer_and_tiles_stay_consistent() {
         rt.state
             .tile_cache
             .iter()
-            .filter(|(slot, _)| slot.ns == tiles::TileNamespace::Edited)
+            .filter(|(slot, _)| slot.namespace == tiles::TileNamespace::Edited)
             .all(|(_, tile)| tile.edit_rev == new_rev),
         "older-rev Edited tiles are purged once new rev commits"
     );
@@ -2102,7 +2085,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         !rt.state
             .tile_cache
             .iter()
-            .any(|(slot, _)| slot.ns == tiles::TileNamespace::Original),
+            .any(|(slot, _)| slot.namespace == tiles::TileNamespace::Original),
         "speculative Original tiles cleared when gesture turned into a pan"
     );
 
@@ -2137,7 +2120,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         !rt.state
             .tile_cache
             .iter()
-            .any(|(slot, _)| slot.ns == tiles::TileNamespace::Original),
+            .any(|(slot, _)| slot.namespace == tiles::TileNamespace::Original),
         "speculative Original tiles cleared when gesture turned into a pinch"
     );
 }
@@ -3465,15 +3448,15 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
 fn only_new_tile_coverage_fades_in() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
     let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
-    let slot = tiles::TileSlot {
-        ns: tiles::TileNamespace::Edited,
-        crop_view: None,
+    let slot = tiles::TileRef {
+        namespace: tiles::TileNamespace::Edited,
+        crop: None,
         frame_px: (4000, 3000),
         level: 2,
         tx: 0,
         ty: 0,
     };
-    let put = |cache: &mut tiles::TileCache, slot: tiles::TileSlot, rev| {
+    let put = |cache: &mut tiles::TileCache, slot: tiles::TileRef, rev| {
         cache.insert(
             slot,
             rev,
@@ -3491,11 +3474,11 @@ fn only_new_tile_coverage_fades_in() {
     assert!(cache.get(&slot).unwrap().fades_in_over_fit, "new coverage fades in");
     put(&mut cache, slot, second);
     assert!(!cache.get(&slot).unwrap().fades_in_over_fit, "a replacement swaps in at once");
-    let finer = tiles::TileSlot { level: 3, ..slot };
+    let finer = tiles::TileRef { level: 3, ..slot };
     put(&mut cache, finer, second);
     assert!(!cache.get(&finer).unwrap().fades_in_over_fit, "another level already covers it");
-    let original = tiles::TileSlot {
-        ns: tiles::TileNamespace::Original,
+    let original = tiles::TileRef {
+        namespace: tiles::TileNamespace::Original,
         tx: 5,
         ..slot
     };
@@ -3661,4 +3644,55 @@ fn hiding_a_nested_mask_disables_what_follows_it_at_every_enclosing_level() {
         std::ops::ControlFlow::<()>::Continue(())
     });
     assert_eq!(enabled, vec![id(1), id(2), id(3), id(5), id(9)]);
+}
+
+#[test]
+fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered() {
+    const WAITS_FOR_THE_WORKER: usize = 20_000;
+    let rt = opened();
+    let eng = rt.state.engine.clone().expect("an engine");
+    let rec = rt.state.preview_record().expect("an open photo");
+    let frame_px = rt.state.frame_px;
+    let pyramid = tiles::Pyramid::new(frame_px);
+    let level = pyramid.max_level;
+    let (gx, gy) = pyramid.grid_dims(level);
+    let version = rt.state.session.doc.drawn_version();
+    let job = |session: &crate::session::Session| tiles::TileBatchJob {
+        eng: eng.clone(),
+        grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px, level },
+        version,
+        generation: 0,
+        tx0: 0,
+        tx1: gx - 1,
+        ty0: 0,
+        ty1: gy - 1,
+        scale: RenderScale::new(pyramid.level_scale(level)),
+        develop: RenderScale::new(pyramid.proxy_scale_for(level)),
+        binned: false,
+        rec: rec.clone(),
+        session_id: session.id(),
+        life: session.life(),
+        is_visible: true,
+        is_coarse_pass: false,
+        quality: Quality::Final,
+        live: None,
+    };
+    let worker = tiles::TileWorker::default();
+    let photo_a = crate::session::Session::none(None);
+    worker.set_jobs(vec![job(&photo_a)]);
+    drop(photo_a);
+    let photo_b = crate::session::Session::none(None);
+    worker.set_jobs(vec![job(&photo_b)]);
+    let mut landed = Vec::new();
+    for _ in 0..WAITS_FOR_THE_WORKER {
+        landed.extend(worker.drain_completed());
+        if !worker.is_busy() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(
+        landed.iter().any(|r| matches!(r, Ok(batch) if batch.session_id == photo_b.id())),
+        "photo B's batch is rendered although the worker started under photo A"
+    );
 }

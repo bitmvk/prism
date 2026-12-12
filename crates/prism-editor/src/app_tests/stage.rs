@@ -1068,7 +1068,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         !rt.state
             .tile_cache
             .iter()
-            .any(|(slot, _)| slot.ns == tiles::TileNamespace::Original),
+            .any(|(slot, _)| slot.namespace == tiles::TileNamespace::Original),
         "original zoomed tiles cleared on release"
     );
     assert!(rt.find("original-badge").is_none());

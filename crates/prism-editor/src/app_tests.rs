@@ -235,7 +235,7 @@ pub(super) fn idle_but_held(s: &State) -> bool {
         && s.stage_anim.is_none()
 }
 
-pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileSlot> {
+pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileRef> {
     if !s.zoom.is_zoomed() || s.base_frame_px.0 == 0 || s.base_frame_px.1 == 0 {
         return Vec::new();
     }
@@ -247,9 +247,9 @@ pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<
     let mut out = Vec::new();
     for ty in ty0..=ty1 {
         for tx in tx0..=tx1 {
-            out.push(tiles::TileSlot {
-                ns,
-                crop_view: s.base_crop_view,
+            out.push(tiles::TileRef {
+                namespace: ns,
+                crop: s.base_crop_view,
                 frame_px: s.base_frame_px,
                 level,
                 tx,

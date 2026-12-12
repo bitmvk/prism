@@ -25,23 +25,34 @@ pub(crate) enum TileNamespace {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct TileKey {
-    pub ns: TileNamespace,
-    pub edit_rev: DrawnVersion,
-    pub crop_view: Option<CropView>,
+pub(crate) struct TileRef {
+    pub namespace: TileNamespace,
+    pub crop: Option<CropView>,
+    pub frame_px: (u32, u32),
     pub level: u8,
     pub tx: u32,
     pub ty: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct TileSlot {
-    pub ns: TileNamespace,
-    pub crop_view: Option<CropView>,
+pub(crate) struct TileGrid {
+    pub namespace: TileNamespace,
+    pub crop: Option<CropView>,
     pub frame_px: (u32, u32),
     pub level: u8,
-    pub tx: u32,
-    pub ty: u32,
+}
+
+impl TileGrid {
+    pub(crate) fn tile(self, tx: u32, ty: u32) -> TileRef {
+        let TileGrid { namespace, crop, frame_px, level } = self;
+        TileRef { namespace, crop, frame_px, level, tx, ty }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct VersionedTile {
+    pub tile: TileRef,
+    pub version: DrawnVersion,
 }
 
 pub(crate) struct CachedTile {
@@ -234,8 +245,8 @@ impl Pyramid {
 }
 
 pub(crate) struct TileCache {
-    entries: HashMap<TileSlot, CachedTile>,
-    staged: HashMap<TileSlot, StagedTile>,
+    entries: HashMap<TileRef, CachedTile>,
+    staged: HashMap<TileRef, StagedTile>,
     total_bytes: usize,
     budget_bytes: usize,
     clock: u64,
@@ -280,7 +291,7 @@ impl TileCache {
     }
 
     #[cfg(test)]
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&TileSlot, &CachedTile)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&TileRef, &CachedTile)> {
         self.entries.iter()
     }
 
@@ -292,17 +303,17 @@ impl TileCache {
 
     pub(crate) fn clear_namespace(&mut self, ns: TileNamespace) {
         self.entries.retain(|slot, tile| {
-            if slot.ns == ns {
+            if slot.namespace == ns {
                 self.total_bytes = self.total_bytes.saturating_sub(tile.bytes);
                 false
             } else {
                 true
             }
         });
-        self.staged.retain(|slot, _| slot.ns != ns);
+        self.staged.retain(|slot, _| slot.namespace != ns);
     }
 
-    pub(crate) fn get(&self, slot: &TileSlot) -> Option<&CachedTile> {
+    pub(crate) fn get(&self, slot: &TileRef) -> Option<&CachedTile> {
         self.entries.get(slot)
     }
 
@@ -310,13 +321,13 @@ impl TileCache {
         self.entries.values()
     }
 
-    pub(crate) fn has_fresh(&self, slot: &TileSlot, edit_rev: DrawnVersion) -> bool {
+    pub(crate) fn has_fresh(&self, slot: &TileRef, edit_rev: DrawnVersion) -> bool {
         self.entries
             .get(slot)
             .is_some_and(|t| t.edit_rev == edit_rev && t.pixels.size() != (0, 0))
     }
 
-    pub(crate) fn has_staged_or_committed(&self, slot: &TileSlot, edit_rev: DrawnVersion) -> bool {
+    pub(crate) fn has_staged_or_committed(&self, slot: &TileRef, edit_rev: DrawnVersion) -> bool {
         self.has_fresh(slot, edit_rev)
             || self
                 .staged
@@ -324,14 +335,14 @@ impl TileCache {
                 .is_some_and(|t| t.edit_rev == edit_rev && t.image.size() != (0, 0))
     }
 
-    pub(crate) fn visible_set_ready(&self, visible: &[TileSlot], edit_rev: DrawnVersion) -> bool {
+    pub(crate) fn visible_set_ready(&self, visible: &[TileRef], edit_rev: DrawnVersion) -> bool {
         !visible.is_empty()
             && visible
                 .iter()
                 .all(|slot| self.has_staged_or_committed(slot, edit_rev))
     }
 
-    pub(crate) fn stage(&mut self, slot: TileSlot, tile: StagedTile) {
+    pub(crate) fn stage(&mut self, slot: TileRef, tile: StagedTile) {
         if tile.image.size() == (0, 0) {
             return;
         }
@@ -360,17 +371,17 @@ impl TileCache {
         frame_px: (u32, u32),
         level: u8,
         edit_rev: DrawnVersion,
-        protected: &HashSet<TileSlot>,
+        protected: &HashSet<TileRef>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: DrawnVersion,
     ) -> usize {
-        let ready_slots: Vec<TileSlot> = self
+        let ready_slots: Vec<TileRef> = self
             .staged
             .iter()
             .filter_map(|(slot, tile)| {
-                (slot.ns == ns
-                    && slot.crop_view == crop_view
+                (slot.namespace == ns
+                    && slot.crop == crop_view
                     && slot.frame_px == frame_px
                     && slot.level == level
                     && tile.edit_rev == edit_rev)
@@ -385,8 +396,8 @@ impl TileCache {
             }
         }
         self.staged.retain(|slot, tile| {
-            !(slot.ns == ns
-                && slot.crop_view == crop_view
+            !(slot.namespace == ns
+                && slot.crop == crop_view
                 && slot.frame_px == frame_px
                 && slot.level == level
                 && tile.edit_rev < edit_rev)
@@ -409,8 +420,8 @@ impl TileCache {
         min_rev: DrawnVersion,
     ) {
         self.entries.retain(|slot, tile| {
-            if slot.ns == TileNamespace::Edited
-                && slot.crop_view == crop_view
+            if slot.namespace == TileNamespace::Edited
+                && slot.crop == crop_view
                 && slot.frame_px == frame_px
                 && tile.edit_rev < min_rev
             {
@@ -422,7 +433,7 @@ impl TileCache {
         });
     }
 
-    pub(crate) fn touch(&mut self, slot: &TileSlot) {
+    pub(crate) fn touch(&mut self, slot: &TileRef) {
         self.clock = self.clock.wrapping_add(1);
         let now = self.clock;
         if let Some(t) = self.entries.get_mut(slot) {
@@ -432,7 +443,7 @@ impl TileCache {
 
     fn insert_entry(
         &mut self,
-        slot: TileSlot,
+        slot: TileRef,
         edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
@@ -466,10 +477,10 @@ impl TileCache {
             let overlaps = |a: [f32; 4], b: [f32; 4]| {
                 a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
             };
-            let fades_in_over_fit = slot.ns == TileNamespace::Edited
+            let fades_in_over_fit = slot.namespace == TileNamespace::Edited
                 && !self.entries.iter().any(|(k, t)| {
-                    k.ns == slot.ns
-                        && k.crop_view == slot.crop_view
+                    k.namespace == slot.namespace
+                        && k.crop == slot.crop
                         && k.frame_px == slot.frame_px
                         && overlaps(t.uv, uv)
                 });
@@ -493,12 +504,12 @@ impl TileCache {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn insert(
         &mut self,
-        slot: TileSlot,
+        slot: TileRef,
         edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
         px_rect: [u32; 4],
-        protected: &HashSet<TileSlot>,
+        protected: &HashSet<TileRef>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: DrawnVersion,
@@ -514,7 +525,7 @@ impl TileCache {
 
     fn evict_to_budget(
         &mut self,
-        protected: &HashSet<TileSlot>,
+        protected: &HashSet<TileRef>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: DrawnVersion,
@@ -525,7 +536,7 @@ impl TileCache {
                 .iter()
                 .min_by_key(|&(slot, tile)| {
                     let is_protected = protected.contains(slot);
-                    let is_current = slot.crop_view == active_crop_view
+                    let is_current = slot.crop == active_crop_view
                         && slot.frame_px == active_frame_px
                         && tile.edit_rev == active_edit_rev;
                     let tier = if is_protected {
@@ -557,8 +568,7 @@ enum EvictionTier {
 #[allow(dead_code)]
 pub(crate) struct TileJob {
     pub eng: Arc<Engine>,
-    pub key: TileKey,
-    pub frame_px: (u32, u32),
+    pub at: VersionedTile,
     pub scale: RenderScale,
     pub develop: RenderScale,
     pub px_rect: [u32; 4],
@@ -571,12 +581,9 @@ pub(crate) struct TileJob {
 
 pub(crate) struct TileBatchJob {
     pub eng: Arc<Engine>,
-    pub ns: TileNamespace,
-    pub edit_rev: DrawnVersion,
+    pub grid: TileGrid,
+    pub version: DrawnVersion,
     pub generation: u64,
-    pub crop_view: Option<CropView>,
-    pub frame_px: (u32, u32),
-    pub level: u8,
     pub tx0: u32,
     pub tx1: u32,
     pub ty0: u32,
@@ -586,43 +593,32 @@ pub(crate) struct TileBatchJob {
     pub binned: bool,
     pub rec: Arc<EditRecord>,
     pub session_id: crate::session::SessionId,
+    pub life: crate::session::SessionLife,
     pub is_visible: bool,
     pub is_coarse_pass: bool,
     pub quality: Quality,
     pub live: Option<prism_core::edit::InstanceId>,
 }
 
-type JobKey = (TileNamespace, DrawnVersion, Option<CropView>, (u32, u32), u8, [u32; 4], crate::session::SessionId);
+type JobKey = (TileGrid, DrawnVersion, [u32; 4], crate::session::SessionId);
 
 impl TileBatchJob {
     fn key(&self) -> JobKey {
-        (
-            self.ns,
-            self.edit_rev,
-            self.crop_view,
-            self.frame_px,
-            self.level,
-            [self.tx0, self.tx1, self.ty0, self.ty1],
-            self.session_id,
-        )
+        (self.grid, self.version, [self.tx0, self.tx1, self.ty0, self.ty1], self.session_id)
     }
 }
 
 pub(crate) struct TileResult {
-    pub key: TileKey,
-    pub frame_px: (u32, u32),
+    pub at: VersionedTile,
     pub px_rect: [u32; 4],
     pub uv: [f32; 4],
     pub image: GpuImage,
 }
 
 pub(crate) struct TileBatchResult {
-    pub ns: TileNamespace,
-    pub edit_rev: DrawnVersion,
+    pub grid: TileGrid,
+    pub version: DrawnVersion,
     pub generation: u64,
-    pub crop_view: Option<CropView>,
-    pub frame_px: (u32, u32),
-    pub level: u8,
     pub session_id: crate::session::SessionId,
     pub quality: Quality,
     pub is_visible: bool,
@@ -707,11 +703,7 @@ impl TileWorker {
         g.waker = Some(waker);
     }
 
-    pub(crate) fn set_jobs(
-        &self,
-        mut jobs: Vec<TileBatchJob>,
-        life: crate::session::SessionLife,
-    ) {
+    pub(crate) fn set_jobs(&self, mut jobs: Vec<TileBatchJob>) {
         let spawn = {
             let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             g.bump_all_epochs();
@@ -721,7 +713,7 @@ impl TileWorker {
             jobs.retain(|j| Some(j.key()) != running);
             g.running_kept = jobs.len() < before;
             for j in &jobs {
-                crate::test_seam::note(crate::test_seam::Seen::TileBatchSubmitted { level: j.level });
+                crate::test_seam::note(crate::test_seam::Seen::TileBatchSubmitted { level: j.grid.level });
             }
             g.pending.extend(jobs);
             if !g.pending.is_empty() && !g.running && !g.closed {
@@ -733,7 +725,7 @@ impl TileWorker {
         };
         if spawn {
             let inner = self.inner.clone();
-            crate::test_seam::spawn("prism-tiles", move || run_tile_worker(inner, life)).expect("a thread for the tile worker");
+            crate::test_seam::spawn("prism-tiles", move || run_tile_worker(inner)).expect("a thread for the tile worker");
         }
     }
 
@@ -748,9 +740,9 @@ impl TileWorker {
         let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         g.bump_epoch(ns);
         g.running_kept = false;
-        g.pending.retain(|j| j.ns != ns);
+        g.pending.retain(|j| j.grid.namespace != ns);
         g.completed
-            .retain(|r| !matches!(r, Ok(res) if res.ns == ns));
+            .retain(|r| !matches!(r, Ok(res) if res.grid.namespace == ns));
     }
 
     pub(crate) fn drain_completed(&self) -> Vec<Result<TileBatchResult, String>> {
@@ -769,7 +761,7 @@ impl TileWorker {
 
     pub(crate) fn has_visible_pending_for(&self, ns: TileNamespace) -> bool {
         let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.running_visible_ns == Some(ns) || g.pending.iter().any(|j| j.is_visible && j.ns == ns)
+        g.running_visible_ns == Some(ns) || g.pending.iter().any(|j| j.is_visible && j.grid.namespace == ns)
     }
 
 
@@ -777,10 +769,7 @@ impl TileWorker {
 
 }
 
-fn run_tile_worker(
-    inner: Arc<Mutex<TileQueueInner>>,
-    life: crate::session::SessionLife,
-) {
+fn run_tile_worker(inner: Arc<Mutex<TileQueueInner>>) {
     loop {
         let (job, epoch) = {
             let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
@@ -798,26 +787,26 @@ fn run_tile_worker(
                 g.running_live = false;
                 return;
             };
-            g.running_visible_ns = job.is_visible.then_some(job.ns);
+            g.running_visible_ns = job.is_visible.then_some(job.grid.namespace);
             g.running_job = Some(job.key());
             g.running_kept = false;
             g.running_live = job.is_visible
-                && job.ns == TileNamespace::Edited
+                && job.grid.namespace == TileNamespace::Edited
                 && job.quality <= Quality::Interactive;
-            let epoch = g.epoch_for(job.ns);
+            let epoch = g.epoch_for(job.grid.namespace);
             (job, epoch)
         };
 
-        if life.ended() {
+        if job.life.ended() {
             inner.lock().unwrap_or_else(|p| p.into_inner()).running_job = None;
             continue;
         }
 
-        let job_ns = job.ns;
+        let job_ns = job.grid.namespace;
         let job_is_visible = job.is_visible;
         let res = guard(
             || {
-                if life.ended() {
+                if job.life.ended() {
                     return Ok(None);
                 }
                 {
@@ -890,12 +879,13 @@ pub(crate) fn render_tile_batch_unless(
     job: &TileBatchJob,
     stale: &(dyn Fn() -> bool + Sync),
 ) -> Result<Option<TileBatchResult>, String> {
-    let pyramid = Pyramid::new(job.frame_px);
+    let pyramid = Pyramid::new(job.grid.frame_px);
+    let level = job.grid.level;
     let r0 = pyramid
-        .tile_px_rect(job.level, job.tx0, job.ty0)
+        .tile_px_rect(level, job.tx0, job.ty0)
         .ok_or_else(|| "tile batch: start tile out of bounds".to_string())?;
     let r1 = pyramid
-        .tile_px_rect(job.level, job.tx1, job.ty1)
+        .tile_px_rect(level, job.tx1, job.ty1)
         .ok_or_else(|| "tile batch: end tile out of bounds".to_string())?;
     let ux0 = r0[0];
     let uy0 = r0[1];
@@ -913,7 +903,7 @@ pub(crate) fn render_tile_batch_unless(
         Err(e) => return Err(e.to_string()),
     };
     let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let placed = (job.ns == TileNamespace::Edited).then(|| job.rec.clone());
+    let placed = (job.grid.namespace == TileNamespace::Edited).then(|| job.rec.clone());
     let batch = GpuImage::of(eng.gpu(), tex, placed.clone());
 
     let cols = (job.tx1 - job.tx0 + 1) as usize;
@@ -921,10 +911,10 @@ pub(crate) fn render_tile_batch_unless(
     let mut tiles = Vec::with_capacity(cols * rows);
     for ty in job.ty0..=job.ty1 {
         for tx in job.tx0..=job.tx1 {
-            let Some(px_rect) = pyramid.tile_px_rect(job.level, tx, ty) else {
+            let Some(px_rect) = pyramid.tile_px_rect(level, tx, ty) else {
                 continue;
             };
-            let Some(uv) = pyramid.tile_uv(job.level, tx, ty) else {
+            let Some(uv) = pyramid.tile_uv(level, tx, ty) else {
                 continue;
             };
             let image = if cols == 1 && rows == 1 {
@@ -935,15 +925,7 @@ pub(crate) fn render_tile_batch_unless(
                 batch.crop([ox, oy, ox + tw, oy + th], placed.clone())
             };
             tiles.push(TileResult {
-                key: TileKey {
-                    ns: job.ns,
-                    edit_rev: job.edit_rev,
-                    crop_view: job.crop_view,
-                    level: job.level,
-                    tx,
-                    ty,
-                },
-                frame_px: job.frame_px,
+                at: VersionedTile { tile: job.grid.tile(tx, ty), version: job.version },
                 px_rect,
                 uv,
                 image,
@@ -952,12 +934,9 @@ pub(crate) fn render_tile_batch_unless(
     }
 
     Ok(Some(TileBatchResult {
-        ns: job.ns,
-        edit_rev: job.edit_rev,
+        grid: job.grid,
+        version: job.version,
         generation: job.generation,
-        crop_view: job.crop_view,
-        frame_px: job.frame_px,
-        level: job.level,
         session_id: job.session_id,
         quality: job.quality,
         is_visible: job.is_visible,
@@ -976,14 +955,13 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
         .render(&job.rec, &prism_core::render::Render::preview(req, prism_core::render::NEVER_STALE), Display)
         .map_err(|e| e.to_string())?;
     Ok(TileResult {
-        key: job.key,
-        frame_px: job.frame_px,
+        at: job.at,
         px_rect: job.px_rect,
         uv: job.uv,
         image: GpuImage::of(
             eng.gpu(),
             tex,
-            (job.key.ns == TileNamespace::Edited).then(|| job.rec.clone()),
+            (job.at.tile.namespace == TileNamespace::Edited).then(|| job.rec.clone()),
         ),
     })
 }

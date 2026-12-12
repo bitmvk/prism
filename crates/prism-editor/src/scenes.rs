@@ -236,12 +236,9 @@ pub fn scene_photo(s: &mut State) {
         let protected = s.visible_tile_slots(tiles::TileNamespace::Edited);
         let job = tiles::TileBatchJob {
             eng: eng.clone(),
-            ns: tiles::TileNamespace::Edited,
-            edit_rev: s.session.doc.drawn_version(),
+            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: s.shown_crop_view, frame_px: s.frame_px, level },
+            version: s.session.doc.drawn_version(),
             generation,
-            crop_view: s.shown_crop_view,
-            frame_px: s.frame_px,
-            level,
             tx0,
             tx1,
             ty0,
@@ -251,6 +248,7 @@ pub fn scene_photo(s: &mut State) {
             binned: false,
             rec,
             session_id: s.session.id(),
+            life: s.session.life(),
             is_visible: true,
             is_coarse_pass: false,
             quality: Quality::Final,
@@ -258,16 +256,8 @@ pub fn scene_photo(s: &mut State) {
         };
         if let Ok(batch) = tiles::render_tile_batch(&eng, &job) {
             for tp in batch.tiles {
-                let slot = tiles::TileSlot {
-                    ns: tiles::TileNamespace::Edited,
-                    crop_view: s.shown_crop_view,
-                    frame_px: tp.frame_px,
-                    level,
-                    tx: tp.key.tx,
-                    ty: tp.key.ty,
-                };
                 s.tile_cache.insert(
-                    slot,
+                    tp.at.tile,
                     s.session.doc.drawn_version(),
                     tp.image,
                     tp.uv,
