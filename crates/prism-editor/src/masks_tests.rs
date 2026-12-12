@@ -768,25 +768,32 @@ fn a_brush_step_copies_only_the_stroke_being_drawn_while_renders_hold_snapshots(
 
 #[test]
 fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
-    const MOVES: usize = 20;
+    const STEPS: u64 = 10;
     let mut rt = opened();
     for tool in ["builtin.tone", "builtin.white_balance"] {
         rt.update(|s, _| crate::add_tool(s, &ToolId::new(tool)));
     }
     add(&mut rt, "builtin.mask.brush");
     settled(&mut rt);
-    let mut held_by_renders = Vec::new();
-    let (instances_before, strokes_before) = (paid(Cost::InstanceCopiedOnWrite), paid(Cost::StrokeCopiedOnWrite));
-    paint_across(&mut rt, MOVES, |s| held_by_renders.push(s.session.doc.snapshot()));
-    let (instances, strokes) = (paid(Cost::InstanceCopiedOnWrite) - instances_before, paid(Cost::StrokeCopiedOnWrite) - strokes_before);
-    assert!(strokes > 0, "the brush wrote its stroke");
-    const THE_STEP_THAT_BEGINS_THE_STROKE: u64 = 1;
-    assert_eq!(
-        instances,
-        strokes + THE_STEP_THAT_BEGINS_THE_STROKE,
-        "each brush step copies the brushed layer, and each but the first its live stroke, nothing else"
-    );
-    drop(held_by_renders);
+    let layer = layer_of(&rt.state);
+    let base = strokes(&rt.state).len();
+    let instances_before = paid(Cost::InstanceCopiedOnWrite);
+    for step in 1..=STEPS {
+        rt.update(|s, _| {
+            let held_by_a_render = s.session.doc.snapshot();
+            let eng = s.engine.clone().expect("an engine");
+            let points = (0..step)
+                .map(|k| prism_core::params::StrokePoint { at: Pt::new(0.1 * k as f32, 0.5), pressure: 1.0 })
+                .collect();
+            let live = [prism_core::shared::Shared::new(Stroke { points, radius: 0.01, hardness: 0.5, flow: 1.0, erase: false })];
+            let mut written = Ok(());
+            edit_live(s, |rec| written = write_strokes(&eng, rec, layer, base, &live));
+            written.expect("the brush step is written");
+            drop(held_by_a_render);
+        });
+    }
+    assert_eq!(paid(Cost::InstanceCopiedOnWrite) - instances_before, STEPS, "each brush step copies the brushed layer, nothing else");
+    rt.update(|s, _| crate::history::gesture_settled(s));
 }
 
 fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::ToolDef {
