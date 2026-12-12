@@ -32,3 +32,21 @@ fn a_gesture_without_its_pan_is_a_tap_that_pans_from_nowhere() {
     let panning = PhotoGesture::Pan { from: ZOOMED_PAN };
     assert_eq!(panning.without_its_pan(), PhotoGesture::Tap { pans_from: None });
 }
+
+#[test]
+fn a_second_press_zooms_only_once_it_leaves_the_slop_and_then_keeps_zooming() {
+    let pressed = PhotoGesture::pressed_for_a_second_tap([50.0, 60.0], 1.0, [0.0, 0.0]);
+    let within = RUNE_TOUCH_SLOP_PT * 0.5;
+    assert!(!after(pressed, &[[0.0, within]]).frees_the_pan(), "within the slop the second press is still a tap");
+    let zooming = after(pressed, &[[0.0, RUNE_TOUCH_SLOP_PT], [0.0, 0.0]]);
+    assert!(zooming.frees_the_pan(), "past the slop it zooms, and coming back does not stop it");
+    assert_eq!(zooming.pans_from(), None, "a double-tap zoom never pans from a press");
+}
+
+#[test]
+fn forgetting_the_double_tap_keeps_a_pan() {
+    let panning = PhotoGesture::Pan { from: ZOOMED_PAN };
+    assert_eq!(panning.without_its_double_tap(), panning);
+    let second = PhotoGesture::pressed_for_a_second_tap([0.0, 0.0], 2.0, ZOOMED_PAN);
+    assert_eq!(second.without_its_double_tap(), PhotoGesture::Tap { pans_from: None });
+}

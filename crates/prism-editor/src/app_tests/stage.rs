@@ -1904,7 +1904,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
         "the press ends the free pan: armed {}, anim {:?}, dtd {:?}",
         rt.state.session.original.armed(),
         rt.state.session.view.animation(),
-        rt.state.session.drags.double_tap
+        rt.state.session.drags.photo
     );
     let aspect = rt.state.preview_aspect();
     assert_eq!(
