@@ -1,4 +1,4 @@
-use crate::follow_context::{ContextNotFollowed, ContextsSeen, follow_a_changed_context, follow_and_say_what_was_written};
+use crate::follow_context::{ContextNotFollowed, ContextsAt, ContextsSeen, GestureFollowing, GestureStartContexts, follow_a_changed_context, follow_and_say_what_was_written};
 use crate::history::{Dir, History};
 use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
 use prism_core::tool::Caller;
@@ -68,10 +68,25 @@ impl DrawnVersion {
 }
 
 struct GestureStart {
-    content: Arc<EditRecord>,
+    at: Arc<GestureStartContexts>,
     version: ContentVersion,
     drawn_by_an_overlay: bool,
-    followed: HashSet<InstanceId>,
+    following: GestureFollowing,
+}
+
+impl GestureStart {
+    fn of(eng: &Engine, rec: &Arc<EditRecord>, version: ContentVersion) -> Self {
+        Self {
+            at: Arc::new(GestureStartContexts::of(eng, rec.clone())),
+            version,
+            drawn_by_an_overlay: false,
+            following: GestureFollowing::default(),
+        }
+    }
+
+    fn content(&self) -> &EditRecord {
+        &self.at.record
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -168,10 +183,12 @@ impl Document {
     ) -> Option<T> {
         let rec = self.rec.as_ref()?;
         let in_a_gesture = change.undo == Undo::Recorded && (change.progress != Progress::Completed || self.gesture_start.is_some());
-        let seen = match (&self.gesture_start, in_a_gesture) {
-            (Some(start), true) => ContextsSeen::during_a_gesture_step(eng, start.content.clone(), rec, start.followed.clone()),
-            (None, true) => ContextsSeen::during_a_gesture_step(eng, rec.clone(), rec, HashSet::new()),
-            (_, false) => ContextsSeen::before_the_record_changes(rec),
+        let seen = match in_a_gesture {
+            true => {
+                let start = self.gesture_start.get_or_insert_with(|| GestureStart::of(eng, rec, self.content));
+                ContextsSeen::during_a_gesture_step(eng, start.at.clone(), rec, start.following.clone())
+            }
+            false => ContextsSeen::before_the_record_changes(rec),
         };
         self.apply_since(eng, change, &seen, f)
     }
@@ -187,17 +204,11 @@ impl Document {
             return self.apply_outside_undo(eng, change, seen, f);
         }
         let rec = self.rec.as_mut()?;
-        self.history.before_edit(rec);
+        self.history.before_edit(rec, || ContextsAt::computed_now(eng, Caller::Gesture, rec));
         let before = match change.progress {
             Progress::Completed => Some(rec.clone()),
             progress => {
-                let content = self.content;
-                let start = self.gesture_start.get_or_insert_with(|| GestureStart {
-                    content: rec.clone(),
-                    version: content,
-                    drawn_by_an_overlay: false,
-                    followed: HashSet::new(),
-                });
+                let start = self.gesture_start.get_or_insert_with(|| GestureStart::of(eng, rec, self.content));
                 start.drawn_by_an_overlay |= progress == Progress::GestureStepDrawnByAnOverlay;
                 None
             }
@@ -206,10 +217,10 @@ impl Document {
             let out = f(rec);
             (out, follow_and_say_what_was_written(eng, Caller::Gesture, rec, seen))
         });
-        self.contexts_not_followed.extend(followed.not_followed);
         if let Some(start) = &mut self.gesture_start {
-            start.followed.extend(followed.written);
+            start.following.note(&followed);
         }
+        self.contexts_not_followed.extend(followed.not_followed);
         self.with_pending = OnceCell::new();
         self.gesture_running = change.progress != Progress::Completed;
         if change.progress == Progress::Completed {
@@ -256,7 +267,7 @@ impl Document {
         let Some(rec) = self.rec.as_deref() else { return };
         let changed_by_this = *before_this_change != *rec;
         let (start_version, drawn_by_an_overlay, same_as_start) = match self.gesture_start.take() {
-            Some(start) => (start.version, start.drawn_by_an_overlay, *start.content == *rec),
+            Some(start) => (start.version, start.drawn_by_an_overlay, *start.content() == *rec),
             None => (self.content, false, !changed_by_this),
         };
         self.content = if same_as_start { start_version } else { ContentVersion::next() };
@@ -274,7 +285,7 @@ impl Document {
         let Some(rec) = &self.rec else { return };
         self.history.end_gesture(rec, eng);
         let Some(start) = self.gesture_start.take() else { return };
-        if *start.content == **rec {
+        if *start.content() == **rec {
             self.content = start.version;
         } else if start.drawn_by_an_overlay {
             self.drawn = DrawnVersion::next();
@@ -283,32 +294,34 @@ impl Document {
 
     pub(crate) fn take_history_step(&mut self, dir: Dir, eng: &Engine) -> bool {
         let Some(now) = &self.rec else { return false };
-        let Some(before) = self.history.take(dir, now) else {
+        let Some((before, its_contexts)) = self.history.take(dir, now, || ContextsAt::computed_now(eng, Caller::Gesture, now)) else {
             return false;
         };
-        self.restore(&before, eng);
+        self.restore(&before, its_contexts, eng);
         true
     }
 
     pub(crate) fn abandon_gesture(&mut self, eng: &Engine) -> bool {
-        let Some(before) = self.history.abandon_gesture() else {
+        let Some((before, its_contexts)) = self.history.abandon_gesture() else {
             return false;
         };
-        self.restore(&before, eng);
+        self.restore(&before, its_contexts, eng);
         true
     }
 
-    fn restore(&mut self, to: &EditRecord, eng: &Engine) {
+    fn restore(&mut self, to: &EditRecord, its_contexts: ContextsAt, eng: &Engine) {
         let Some(rec) = &mut self.rec else { return };
         let now = rec.clone();
         let host = eng.host_data();
         let baked_outside_undo = &self.baked_outside_undo;
-        Arc::make_mut(rec).edit(eng.registry(), |rec| {
+        let not_followed = Arc::make_mut(rec).edit(eng.registry(), |rec| {
             rec.set_raw(to.raw().cloned());
             rec.set_stack(to.stack().to_vec());
             rec.merge_blobs(to.blobs());
             rec.keep_bakes_that_still_hold(&now, &host, |id| baked_outside_undo.contains(&id));
+            follow_a_changed_context(eng, Caller::Gesture, rec, &ContextsSeen::Computed(its_contexts))
         });
+        self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
         self.gesture_running = false;
         self.gesture_start = None;

@@ -1,4 +1,5 @@
 use crate::document::{Document};
+use crate::follow_context::ContextsAt;
 use std::sync::Arc;
 use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
 use prism_core::edit::{EditRecord, InstanceId, MaskStack, Node, StackEntry, walk_entries};
@@ -18,13 +19,15 @@ const CANCELLED_GESTURE_POLLS: u8 = 3;
 #[derive(Clone, Debug)]
 struct Step {
     before: Arc<EditRecord>,
+    its_contexts: ContextsAt,
     label: Option<String>,
 }
 
 impl Step {
-    fn of(rec: &Arc<EditRecord>) -> Self {
+    fn of(rec: &Arc<EditRecord>, its_contexts: ContextsAt) -> Self {
         Self {
             before: rec.clone(),
+            its_contexts,
             label: None,
         }
     }
@@ -78,10 +81,10 @@ impl History {
         }
     }
 
-    pub(crate) fn before_edit(&mut self, rec: &Arc<EditRecord>) {
+    pub(crate) fn before_edit(&mut self, rec: &Arc<EditRecord>, its_contexts: impl FnOnce() -> ContextsAt) {
         self.quiet_since = None;
         if !self.in_gesture {
-            self.undo.push(Step::of(rec));
+            self.undo.push(Step::of(rec, its_contexts()));
             self.in_gesture = true;
         }
     }
@@ -111,7 +114,7 @@ impl History {
         }
     }
 
-    pub(crate) fn take(&mut self, dir: Dir, now: &Arc<EditRecord>) -> Option<Arc<EditRecord>> {
+    pub(crate) fn take(&mut self, dir: Dir, now: &Arc<EditRecord>, now_contexts: impl FnOnce() -> ContextsAt) -> Option<(Arc<EditRecord>, ContextsAt)> {
         let (from, to) = match dir {
             Dir::Undo => (&mut self.undo, &mut self.redo),
             Dir::Redo => (&mut self.redo, &mut self.undo),
@@ -119,16 +122,18 @@ impl History {
         let step = from.pop()?;
         to.push(Step {
             before: now.clone(),
+            its_contexts: now_contexts(),
             label: step.label,
         });
-        Some(step.before)
+        Some((step.before, step.its_contexts))
     }
 
-    pub(crate) fn abandon_gesture(&mut self) -> Option<Arc<EditRecord>> {
+    pub(crate) fn abandon_gesture(&mut self) -> Option<(Arc<EditRecord>, ContextsAt)> {
         if !std::mem::take(&mut self.in_gesture) {
             return None;
         }
-        Some(self.undo.pop()?.before)
+        let step = self.undo.pop()?;
+        Some((step.before, step.its_contexts))
     }
 }
 

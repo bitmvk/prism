@@ -27,18 +27,45 @@ fn a_change_after_a_following_tool_does_not_reach_its_context() {
     let (rec, ids) = record_with(&eng, &["builtin.geometry", "builtin.tone"]);
     let (geometry, tone) = (ids[0], ids[1]);
     let slid = edited(&eng, &rec, |rec| rec.find_mut(tone).unwrap().params.set("tone.exposure", 0.5f32));
-    assert!(!context_inputs_may_differ(&rec, &slid, geometry), "a slider on a tool after geometry");
+    assert!(!context_inputs_may_differ(&eng, &rec, &slid, geometry), "a slider on a tool after geometry");
     let own = edited(&eng, &rec, |rec| rec.find_mut(geometry).unwrap().enabled = true);
-    assert!(!context_inputs_may_differ(&rec, &own, geometry), "geometry's own instance");
+    assert!(!context_inputs_may_differ(&eng, &rec, &own, geometry), "geometry's own instance");
 }
 
 #[test]
-fn a_change_before_a_following_tool_may_reach_its_context() {
+fn a_slider_on_a_tool_before_a_following_tool_does_not_reach_its_context() {
     let eng = crate::app_tests::engine_with(Vec::new());
     let (rec, ids) = record_with(&eng, &["builtin.tone", "builtin.geometry"]);
     let (tone, geometry) = (ids[0], ids[1]);
     let slid = edited(&eng, &rec, |rec| rec.find_mut(tone).unwrap().params.set("tone.exposure", 0.5f32));
-    assert!(context_inputs_may_differ(&rec, &slid, geometry));
+    assert!(!context_inputs_may_differ(&eng, &rec, &slid, geometry), "tone leaves the frame as it was");
+}
+
+#[test]
+fn a_change_to_a_frame_changing_tool_before_a_following_tool_may_reach_its_context() {
+    let eng = crate::app_tests::engine_with(Vec::new());
+    let (rec, ids) = record_with(&eng, &["builtin.geometry", "builtin.geometry"]);
+    let (upstream, following) = (ids[0], ids[1]);
+    let rotated = edited(&eng, &rec, |rec| rec.find_mut(upstream).unwrap().params.set("geometry.rotate", 5.0f32));
+    assert!(context_inputs_may_differ(&eng, &rec, &rotated, following));
+}
+
+#[test]
+fn a_stroke_on_a_mask_before_geometry_changes_no_context_input() {
+    use prism_core::edit::{Combine, Mask, MaskLayer};
+    let eng = crate::app_tests::engine_with(Vec::new());
+    let (mut rec, ids) = record_with(&eng, &["builtin.geometry"]);
+    let geometry = ids[0];
+    let brush = eng.registry().tool(&ToolId::new("builtin.mask.brush")).expect("a built-in brush").clone();
+    rec.edit(eng.registry(), |rec| {
+        let layer = MaskLayer { source: rec.instance(&brush), combine: Combine::Add, density: 1.0, invert: false };
+        let masked = rec.mask_stack("brushed", Mask { layers: vec![layer], ..Mask::default() });
+        rec.insert(Place::Stack, 0, StackEntry::Masked(masked));
+    });
+    let brushed = rec.stack()[0].id();
+    let stroked = edited(&eng, &rec, |rec| rec.find_mask_stack_mut(brushed).unwrap().mask.layers[0].density = 0.5);
+    assert_ne!(rec, stroked);
+    assert!(!context_inputs_may_differ(&eng, &rec, &stroked, geometry), "a mask's strokes never move the frame");
 }
 
 fn follower_that_gives_up_on_a_small_frame() -> prism_core::tool::ToolDef {
@@ -97,4 +124,41 @@ fn a_drag_through_a_frame_the_follower_gives_up_on_leaves_it_as_it_started() {
     assert_eq!(constrain(&rt), Some(1.0), "each step follows from the gesture's first params");
     crop(&mut rt, 1.0, crate::Progress::Completed);
     assert_eq!(constrain(&rt), Some(1.0));
+}
+
+#[test]
+fn a_tool_the_user_edits_during_a_drag_upstream_is_not_followed_for_the_rest_of_it() {
+    use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle};
+    use prism_core::geom::{Pt, Rect};
+    let mut rt = opened();
+    rt.state.engine = Some(engine_with(vec![follower_that_gives_up_on_a_small_frame()]));
+    let was = rt.state.open_gen.load(std::sync::atomic::Ordering::SeqCst);
+    open_via(&mut rt, "second.png", photo_png2());
+    settle(&mut rt, "the photo", |s| s.open_gen.load(std::sync::atomic::Ordering::SeqCst) != was && s.doc.rec().is_some() && idle(s));
+    let eng = rt.state.engine.clone().unwrap();
+    let geometry_def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let follower_def = eng.registry().tool(&ToolId::new("t.follows")).unwrap().clone();
+    let mut ids = (None, None);
+    rt.state.apply(crate::Change::COMPLETED, |rec| {
+        let (g, f) = (rec.instance(&geometry_def), rec.instance(&follower_def));
+        ids = (Some(g.id()), Some(f.id()));
+        rec.push(Place::Stack, StackEntry::Tool(g));
+        rec.push(Place::Stack, StackEntry::Tool(f));
+    });
+    let (geometry, follower) = (ids.0.unwrap(), ids.1.unwrap());
+    let constrain = |rt: &crate::masks::tests::Rt| rt.state.find_instance(follower).unwrap().params.at_as::<f32>(prism_core::param_path!("constrain"));
+    let crop = |rt: &mut crate::masks::tests::Rt, to: f32| {
+        let rect = prism_core::params::ParamValue::Rect(Rect::new(Pt::new(0.0, 0.0), Pt::new(to, to)));
+        rt.state.apply(crate::Change::recorded(crate::Progress::GestureStep), |rec| {
+            let params = &mut rec.find_mut(geometry).unwrap().params;
+            geometry_def.params.write_computed_value(params, prism_core::param_path!("crop.rect"), rect).unwrap()
+        });
+    };
+    crop(&mut rt, 0.3);
+    assert_eq!(constrain(&rt), Some(0.0), "followed to a frame it gives up on");
+    rt.state.apply(crate::Change::recorded(crate::Progress::GestureStep), |rec| rec.find_mut(follower).unwrap().params.set("constrain", 0.5f32));
+    crop(&mut rt, 0.25);
+    assert_eq!(constrain(&rt), Some(0.5), "the user's value stays on the next step upstream");
+    crop(&mut rt, 1.0);
+    assert_eq!(constrain(&rt), Some(0.5), "and for the rest of the gesture");
 }
