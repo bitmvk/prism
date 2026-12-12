@@ -13,6 +13,8 @@ pub(crate) enum Seen {
     TileBatchRendered { visible: bool },
     EyedropperPreviewStarted,
     ThreadSpawned(&'static str),
+    TileNamespaceCleared,
+    TileWorkCancelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

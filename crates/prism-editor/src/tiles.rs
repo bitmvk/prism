@@ -244,9 +244,69 @@ impl Pyramid {
     }
 }
 
+struct ByNamespace<T> {
+    edited: HashMap<TileRef, T>,
+    original: HashMap<TileRef, T>,
+}
+
+impl<T> Default for ByNamespace<T> {
+    fn default() -> Self {
+        Self { edited: HashMap::new(), original: HashMap::new() }
+    }
+}
+
+impl<T> ByNamespace<T> {
+    fn of(&self, ns: TileNamespace) -> &HashMap<TileRef, T> {
+        match ns {
+            TileNamespace::Edited => &self.edited,
+            TileNamespace::Original => &self.original,
+        }
+    }
+
+    fn of_mut(&mut self, ns: TileNamespace) -> &mut HashMap<TileRef, T> {
+        match ns {
+            TileNamespace::Edited => &mut self.edited,
+            TileNamespace::Original => &mut self.original,
+        }
+    }
+
+    fn get(&self, slot: &TileRef) -> Option<&T> {
+        self.of(slot.namespace).get(slot)
+    }
+
+    fn get_mut(&mut self, slot: &TileRef) -> Option<&mut T> {
+        self.of_mut(slot.namespace).get_mut(slot)
+    }
+
+    fn insert(&mut self, slot: TileRef, value: T) {
+        self.of_mut(slot.namespace).insert(slot, value);
+    }
+
+    fn remove(&mut self, slot: &TileRef) -> Option<T> {
+        self.of_mut(slot.namespace).remove(slot)
+    }
+
+    fn take_namespace(&mut self, ns: TileNamespace) -> HashMap<TileRef, T> {
+        std::mem::take(self.of_mut(ns))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&TileRef, &T)> {
+        self.edited.iter().chain(self.original.iter())
+    }
+
+    fn len(&self) -> usize {
+        self.edited.len() + self.original.len()
+    }
+
+    fn clear(&mut self) {
+        self.edited.clear();
+        self.original.clear();
+    }
+}
+
 pub(crate) struct TileCache {
-    entries: HashMap<TileRef, CachedTile>,
-    staged: HashMap<TileRef, StagedTile>,
+    entries: ByNamespace<CachedTile>,
+    staged: ByNamespace<StagedTile>,
     total_bytes: usize,
     budget_bytes: usize,
     clock: u64,
@@ -261,8 +321,8 @@ impl Default for TileCache {
 impl TileCache {
     pub(crate) fn with_budget(budget_bytes: usize) -> Self {
         Self {
-            entries: HashMap::new(),
-            staged: HashMap::new(),
+            entries: ByNamespace::default(),
+            staged: ByNamespace::default(),
             total_bytes: 0,
             budget_bytes: budget_bytes.max(TILE_PX as usize * TILE_PX as usize * 4),
             clock: 0,
@@ -302,15 +362,10 @@ impl TileCache {
     }
 
     pub(crate) fn clear_namespace(&mut self, ns: TileNamespace) {
-        self.entries.retain(|slot, tile| {
-            if slot.namespace == ns {
-                self.total_bytes = self.total_bytes.saturating_sub(tile.bytes);
-                false
-            } else {
-                true
-            }
-        });
-        self.staged.retain(|slot, _| slot.namespace != ns);
+        crate::test_seam::note(crate::test_seam::Seen::TileNamespaceCleared);
+        let dropped: usize = self.entries.take_namespace(ns).values().map(|t| t.bytes).sum();
+        self.total_bytes = self.total_bytes.saturating_sub(dropped);
+        self.staged.take_namespace(ns);
     }
 
     pub(crate) fn get(&self, slot: &TileRef) -> Option<&CachedTile> {
@@ -318,7 +373,7 @@ impl TileCache {
     }
 
     pub(crate) fn tiles(&self) -> impl Iterator<Item = &CachedTile> {
-        self.entries.values()
+        self.entries.iter().map(|(_, t)| t)
     }
 
     pub(crate) fn has_fresh(&self, slot: &TileRef, edit_rev: DrawnVersion) -> bool {
@@ -378,6 +433,7 @@ impl TileCache {
     ) -> usize {
         let ready_slots: Vec<TileRef> = self
             .staged
+            .of(ns)
             .iter()
             .filter_map(|(slot, tile)| {
                 (slot.namespace == ns
@@ -395,9 +451,8 @@ impl TileCache {
                 committed += 1;
             }
         }
-        self.staged.retain(|slot, tile| {
-            !(slot.namespace == ns
-                && slot.crop == crop_view
+        self.staged.of_mut(ns).retain(|slot, tile| {
+            !(slot.crop == crop_view
                 && slot.frame_px == frame_px
                 && slot.level == level
                 && tile.edit_rev < edit_rev)
@@ -419,9 +474,8 @@ impl TileCache {
         frame_px: (u32, u32),
         min_rev: DrawnVersion,
     ) {
-        self.entries.retain(|slot, tile| {
-            if slot.namespace == TileNamespace::Edited
-                && slot.crop == crop_view
+        self.entries.of_mut(TileNamespace::Edited).retain(|slot, tile| {
+            if slot.crop == crop_view
                 && slot.frame_px == frame_px
                 && tile.edit_rev < min_rev
             {
@@ -478,9 +532,8 @@ impl TileCache {
                 a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
             };
             let fades_in_over_fit = slot.namespace == TileNamespace::Edited
-                && !self.entries.iter().any(|(k, t)| {
-                    k.namespace == slot.namespace
-                        && k.crop == slot.crop
+                && !self.entries.of(slot.namespace).iter().any(|(k, t)| {
+                    k.crop == slot.crop
                         && k.frame_px == slot.frame_px
                         && overlaps(t.uv, uv)
                 });
@@ -796,6 +849,7 @@ impl TileWorker {
     }
 
     pub(crate) fn cancel(&self) {
+        crate::test_seam::note(crate::test_seam::Seen::TileWorkCancelled);
         let mut g = self.shared.lock();
         g.cancel_all();
         g.pending.clear();
@@ -803,6 +857,7 @@ impl TileWorker {
     }
 
     pub(crate) fn cancel_namespace(&self, ns: TileNamespace) {
+        crate::test_seam::note(crate::test_seam::Seen::TileWorkCancelled);
         self.shared.lock().cancel_namespace(ns);
     }
 

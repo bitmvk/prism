@@ -631,8 +631,8 @@ impl State {
     pub(crate) fn begin_zoom_gesture(&mut self) {
         if !self.zoom_gesture_active {
             self.zoom_gesture_active = true;
+            self.end_original_hold_leaving_tile_work();
             self.tile_worker.cancel();
-            self.sync_render_indicator();
         }
     }
 
@@ -731,7 +731,6 @@ impl State {
         self.pending_chrome_toggle = None;
         self.double_tap_drag = None;
         self.zoom_gesture_active = false;
-        self.cancel_original_speculation();
         self.end_original_hold();
         self.zoom.drag_start_pan = None;
         self.zoom.drag_moved = false;
@@ -884,7 +883,6 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 s.zoom_anim = None;
                 s.sync_free_pan();
                 s.zoom_gesture_active = false;
-                s.cancel_original_speculation();
                 s.end_original_hold();
                 s.zoom.drag_start_pan = None;
                 s.zoom.drag_moved = false;
@@ -926,7 +924,6 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                     dtd.active = true;
                 }
                 let was_zoomed = s.zoom.is_zoomed();
-                let was_ind = s.show_render_indicator;
                 s.begin_zoom_gesture();
                 let effective_dy = if d.dy.abs() > RUNE_TOUCH_SLOP_PT {
                     d.dy - d.dy.signum() * RUNE_TOUCH_SLOP_PT
@@ -954,7 +951,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 }
                 s.sync_zoom_live();
                 s.double_tap_drag = Some(dtd);
-                if was_zoomed == s.zoom.is_zoomed() && was_ind == s.show_render_indicator {
+                if was_zoomed == s.zoom.is_zoomed() {
                     tx.live_only();
                 } else {
                     tx.instant();
@@ -991,7 +988,6 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             }
             if d.dx.hypot(d.dy) >= RUNE_TOUCH_SLOP_PT && !s.zoom.drag_moved && photo_adjust::start(s)
             {
-                s.hold_armed = false;
                 s.cancel_original_speculation();
                 s.photo_last_tap = None;
                 s.zoom.drag_start_pan = None;
@@ -1000,10 +996,10 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             if d.dx.hypot(d.dy) >= RUNE_TOUCH_SLOP_PT {
-                if s.hold_armed {
+                s.photo_last_tap = None;
+                if s.zoom.drag_start_pan.is_none() {
                     s.cancel_original_speculation();
                 }
-                s.photo_last_tap = None;
             }
             let Some(start) = s.zoom.drag_start_pan else {
                 tx.live_only();
@@ -1013,18 +1009,12 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 tx.live_only();
                 return;
             }
-            let was_ind = s.show_render_indicator;
-            s.cancel_original_speculation();
             s.photo_last_tap = None;
             s.zoom.drag_moved = true;
             s.begin_zoom_gesture();
             s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
             s.sync_zoom_live();
-            if was_ind == s.show_render_indicator {
-                tx.live_only();
-            } else {
-                tx.instant();
-            }
+            tx.live_only();
         }
         Phase::Up => {
             if let Some(dtd) = s.double_tap_drag.take() {
@@ -1063,10 +1053,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 photo_adjust::drag(s, d, tx);
                 return;
             }
-            let was_holding = s.holding_original;
-            let was_armed = s.hold_armed;
-            s.hold_armed = false;
-            if was_holding {
+            if s.holding_original {
                 s.photo_last_tap = None;
                 s.end_original_hold();
                 s.zoom.drag_start_pan = None;
@@ -1074,9 +1061,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 tx.instant();
                 return;
             }
-            if was_armed {
-                s.cancel_original_speculation();
-            }
+            s.cancel_original_speculation();
             let start = s.zoom.drag_start_pan.take();
             let moved = std::mem::take(&mut s.zoom.drag_moved);
             let was_gesture = std::mem::take(&mut s.zoom_gesture_active);
@@ -1169,12 +1154,10 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
         return crop_frame::pinch(s, id, e, tx);
     }
     let was_zoomed = s.zoom.is_zoomed();
-    let was_ind = s.show_render_indicator;
     let was_anim = s.zoom_anim.is_some();
     let was_holding = s.holding_original;
     photo_adjust::end(s);
     s.clear_photo_tap();
-    s.cancel_original_speculation();
     s.end_original_hold();
     let factor = (1.0 + e.delta).clamp(0.1, 10.0);
     s.zoom
@@ -1203,7 +1186,6 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
             s.begin_zoom_gesture();
             s.sync_zoom_live();
             if was_zoomed == s.zoom.is_zoomed()
-                && was_ind == s.show_render_indicator
                 && !was_anim
                 && !was_holding
             {
@@ -1241,12 +1223,10 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
     }
     if e.touch {
         let was_active = s.zoom_gesture_active;
-        let was_ind = s.show_render_indicator;
         let was_anim = s.zoom_anim.is_some();
         let was_holding = s.holding_original;
         photo_adjust::end(s);
         s.clear_photo_tap();
-        s.cancel_original_speculation();
         s.end_original_hold();
         match e.phase {
             GesturePhase::Ended => {
@@ -1280,7 +1260,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
                         s.zoom.pan_by(e.dx, e.dy, aspect);
                     }
                     s.sync_zoom_live();
-                    if was_ind == s.show_render_indicator && !was_anim && !was_holding {
+                    if !was_anim && !was_holding {
                         tx.live_only();
                     } else {
                         tx.instant();
@@ -1297,11 +1277,9 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
     if !s.zoom.is_zoomed() {
         return false;
     }
-    let was_ind = s.show_render_indicator;
     let was_anim = s.zoom_anim.is_some();
     let was_holding = s.holding_original;
     s.clear_photo_tap();
-    s.cancel_original_speculation();
     s.end_original_hold();
     if e.dx != 0.0 || e.dy != 0.0 {
         s.zoom.pan_by(e.dx, e.dy, aspect);
@@ -1322,7 +1300,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
             } else {
                 s.begin_zoom_gesture();
                 s.sync_zoom_live();
-                if was_ind == s.show_render_indicator && !was_anim && !was_holding {
+                if !was_anim && !was_holding {
                     tx.live_only();
                 } else {
                     tx.instant();

@@ -402,8 +402,6 @@ impl State {
         {
             let tag = self.generation.load(Ordering::SeqCst);
             self.note_render_started(tag);
-        } else {
-            self.sync_render_indicator();
         }
     }
 
@@ -538,21 +536,20 @@ impl State {
         }
     }
 
-    pub(crate) fn sync_render_indicator(&mut self) {
-        if !self.any_render_in_flight() {
-            self.show_render_indicator = false;
-            self.session.jobs.slow_render.cancel();
+    fn hide_render_indicator_once_idle(&mut self) -> bool {
+        if self.any_render_in_flight() {
+            return false;
         }
+        self.session.jobs.slow_render.cancel();
+        std::mem::take(&mut self.show_render_indicator)
     }
 
     pub(crate) fn clear_render_busy(&mut self) {
         self.render_in_flight = None;
-        self.sync_render_indicator();
     }
 
     pub(crate) fn clear_original_busy(&mut self) {
         self.original_in_flight = None;
-        self.sync_render_indicator();
     }
 
     pub(crate) fn render(&mut self, quality: Quality) {
@@ -934,13 +931,10 @@ impl State {
     }
 
     pub(crate) fn cancel_original_speculation(&mut self) {
-        self.hold_armed = false;
-        if !self.holding_original {
-            self.tile_worker
-                .cancel_namespace(tiles::TileNamespace::Original);
-            self.tile_cache
-                .clear_namespace(tiles::TileNamespace::Original);
-            self.sync_render_indicator();
+        if self.holding_original {
+            self.hold_armed = false;
+        } else {
+            self.end_original_hold();
         }
     }
 
@@ -975,17 +969,24 @@ impl State {
     }
 
     pub(crate) fn end_original_hold(&mut self) {
-        self.hold_armed = false;
-        let was_holding = self.holding_original;
-        self.holding_original = false;
+        if self.end_original_hold_leaving_tile_work() {
+            self.tile_worker
+                .cancel_namespace(tiles::TileNamespace::Original);
+        }
+    }
+
+    pub(crate) fn end_original_hold_leaving_tile_work(&mut self) -> bool {
+        let was_armed = std::mem::take(&mut self.hold_armed);
+        let was_holding = std::mem::take(&mut self.holding_original);
+        if !was_armed && !was_holding {
+            return false;
+        }
         self.tile_cache
             .clear_namespace(tiles::TileNamespace::Original);
-        self.tile_worker
-            .cancel_namespace(tiles::TileNamespace::Original);
         if was_holding {
             self.drop_mask_off_original();
-            self.sync_render_indicator();
         }
+        true
     }
 
     pub(crate) fn preview_record(&self) -> Option<Arc<EditRecord>> {
@@ -1740,7 +1741,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             let generation = s.generation.load(Ordering::SeqCst);
             s.session.jobs.settle.request(generation);
         }
-        s.sync_render_indicator();
     }
     if let Some(r) = s.session.jobs.rendered.take() {
         changed = true;
@@ -1840,7 +1840,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     } else if p.quality == Quality::Interactive && !s.session.jobs.rendered.is_pending() {
                         s.session.jobs.settle.request(p.generation);
                     }
-                    s.sync_render_indicator();
                 } else if !s.session.jobs.rendered.is_pending()
                     && s.render_in_flight.is_some_and(|g| g != current_gen)
                 {
@@ -1989,7 +1988,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= eyedropper::poll(s, tx);
-    changed | masks::poll(s, tx)
+    changed |= masks::poll(s, tx);
+    changed | s.hide_render_indicator_once_idle()
 }
 
 pub(crate) fn heal_fit_base(s: &mut State) -> bool {

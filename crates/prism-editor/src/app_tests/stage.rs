@@ -2306,6 +2306,66 @@ fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
     });
 }
 
+fn tile_clears_and_cancels() -> (usize, usize) {
+    (
+        crate::test_seam::count(crate::test_seam::Seen::TileNamespaceCleared),
+        crate::test_seam::count(crate::test_seam::Seen::TileWorkCancelled),
+    )
+}
+
+#[test]
+fn a_zoomed_pan_cancels_tile_work_once_and_clears_original_tiles_only_when_a_press_armed_a_hold() {
+    let mut rt = big_opened();
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    for _ in 0..2 {
+        rt.pointer_down(px, py);
+        rt.pointer_up(px, py);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt, "100% edited tiles", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    rt.frame(1.0);
+
+    let trackpad = |dx: f32, phase: GesturePhase| {
+        let mut e = WheelEvent::new(dx, 0.0).at(px, py).phase(phase);
+        e.touch = true;
+        e.precise = true;
+        e
+    };
+    let before = tile_clears_and_cancels();
+    rt.wheel_event(trackpad(0.0, GesturePhase::Began));
+    for _ in 0..12 {
+        rt.wheel_event(trackpad(6.0, GesturePhase::Moved));
+        rt.frame(1.0 / 60.0);
+    }
+    let (clears, cancels) = tile_clears_and_cancels();
+    assert_eq!(clears - before.0, 0, "a trackpad pan holds nothing, so it clears no namespace");
+    assert_eq!(cancels - before.1, 1, "a trackpad pan cancels tile work once, when it starts");
+    rt.wheel_event(trackpad(0.0, GesturePhase::Ended));
+    settle(&mut rt, "sharp tiles after the trackpad pan", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+    rt.frame(1.0);
+
+    let before = tile_clears_and_cancels();
+    rt.pointer_down(px, py);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=12 {
+        rt.pointer_move(px + i as f32 * 6.0, py);
+        rt.frame(1.0 / 60.0);
+    }
+    let (clears, cancels) = tile_clears_and_cancels();
+    assert_eq!(clears - before.0, 1, "the press armed a hold whose speculative original tiles go once");
+    assert_eq!(cancels - before.1, 1, "a dragged pan cancels tile work once, when it starts");
+    rt.pointer_up(px + 72.0, py);
+    settle(&mut rt, "sharp tiles after the dragged pan", |s| {
+        idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+    });
+}
+
 #[test]
 fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
     let mut rt = opened();
