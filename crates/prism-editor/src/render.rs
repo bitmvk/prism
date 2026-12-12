@@ -1559,7 +1559,7 @@ const WAITS_ONLY_FOR_THE_USER: fn(&State) -> Option<InFlight> = |_| None;
 
 const A_TOAST_LEAVING_ON_ITS_TIMER_IS_NOT_WORK: fn(&State) -> Option<InFlight> = |_| None;
 
-const WAITS_ONLY_ON_A_RENDER_THE_PREVIEW_OWES: fn(&State) -> Option<InFlight> = |_| None;
+const WAITS_ON_RENDERS_OTHER_OWNERS_OWE: fn(&State) -> Option<InFlight> = |_| None;
 
 const POLLED: &[Polled] = &[
     Polled {
@@ -1630,7 +1630,7 @@ const POLLED: &[Polled] = &[
         poll: |s, _| crate::curve_histograms::poll(s),
         owes: |s| s.session.jobs.curve_histograms.in_flight().then_some(InFlight::CurveHistograms),
     },
-    Polled { poll: |s, p| show_the_render_indicator_once_slow(s, p.clock, p.tx), owes: WAITS_ONLY_ON_A_RENDER_THE_PREVIEW_OWES },
+    Polled { poll: |s, p| show_the_render_indicator_once_slow(s, p.clock, p.tx), owes: WAITS_ON_RENDERS_OTHER_OWNERS_OWE },
     Polled {
         poll: |s, p| settle_the_preview(s, p.clock, p.tx),
         owes: |s| s.preview_asks.settle_is_pending().then_some(InFlight::PreviewSettle),
