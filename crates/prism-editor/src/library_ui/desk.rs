@@ -1,5 +1,5 @@
 use super::*;
-use crate::exif::Shot;
+use crate::library::Meta;
 use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, text_input};
 use std::path::MAIN_SEPARATOR;
 
@@ -114,52 +114,6 @@ impl Sort {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Meta {
-    pub(crate) taken: Option<i64>,
-    pub(crate) modified: i64,
-    pub(crate) bytes: u64,
-    pub(crate) shot: Option<Shot>,
-}
-
-impl Meta {
-    fn when(&self) -> Option<i64> {
-        self.taken.or((self.modified > 0).then_some(self.modified))
-    }
-
-    fn camera(&self) -> Option<String> {
-        let s = self.shot.as_ref()?;
-        match (&s.make, &s.model) {
-            (Some(make), Some(model)) if model.starts_with(make.as_str()) => Some(model.clone()),
-            (Some(make), Some(model)) => Some(format!("{make} {model}")),
-            (None, Some(m)) | (Some(m), None) => Some(m.clone()),
-            (None, None) => None,
-        }
-    }
-
-    fn exposure(&self) -> Option<String> {
-        let s = self.shot.as_ref()?;
-        let mut parts = Vec::new();
-        if let Some((n, d)) = s.exposure {
-            parts.push(if n >= d {
-                format!("{} s", (n as f32 / d as f32 * 10.0).round() / 10.0)
-            } else {
-                format!("1/{} s", (d as f32 / n.max(1) as f32).round())
-            });
-        }
-        if let Some(f) = s.f_number {
-            parts.push(format!("f/{}", (f * 10.0).round() / 10.0));
-        }
-        if let Some(iso) = s.iso {
-            parts.push(format!("ISO {iso}"));
-        }
-        if let Some(mm) = s.focal_mm {
-            parts.push(format!("{} mm", mm.round()));
-        }
-        (!parts.is_empty()).then(|| parts.join(" · "))
-    }
-}
-
 pub(crate) struct Desk {
     pub(crate) collection: Collection,
     pub(crate) chip: Chip,
@@ -172,7 +126,6 @@ pub(crate) struct Desk {
     collapsed: HashSet<String>,
     scans: Jobs<String, Vec<(String, String)>>,
     scanned: bool,
-    meta: HashMap<PhotoId, Meta>,
     meta_asked: HashSet<PhotoId>,
     meta_jobs: Jobs<PhotoId, (PhotoId, Meta)>,
 }
@@ -195,7 +148,6 @@ impl Desk {
             collapsed: HashSet::new(),
             scans: wake.pool("prism-scan", 1),
             scanned: false,
-            meta: HashMap::new(),
             meta_asked: HashSet::new(),
             meta_jobs: wake.pool("prism-meta", 2),
         }
@@ -486,7 +438,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     }
     for (_, r) in s.lib.desk.meta_jobs.take_done() {
         if let Ok((id, m)) = r {
-            s.lib.desk.meta.insert(id, m);
+            s.lib.library.set_meta(id, m);
             changed = true;
         }
     }
@@ -510,7 +462,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
 }
 
 fn meta_of<'a>(s: &'a State, p: &Photo) -> Option<&'a Meta> {
-    s.lib.desk.meta.get(&p.id)
+    s.lib.library.meta(p.id)
 }
 
 fn when_of(s: &State, p: &Photo) -> i64 {

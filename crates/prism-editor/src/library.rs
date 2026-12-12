@@ -61,6 +61,55 @@ impl std::fmt::Display for PhotoId {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Meta {
+    pub(crate) taken: Option<i64>,
+    pub(crate) modified: i64,
+    pub(crate) bytes: u64,
+    pub(crate) shot: Option<crate::exif::Shot>,
+}
+
+impl Meta {
+    pub(crate) fn when(&self) -> Option<i64> {
+        self.taken.or((self.modified > 0).then_some(self.modified))
+    }
+
+    pub(crate) fn camera(&self) -> Option<String> {
+        let s = self.shot.as_ref()?;
+        match (&s.make, &s.model) {
+            (Some(make), Some(model)) if model.starts_with(make.as_str()) => Some(model.clone()),
+            (Some(make), Some(model)) => Some(format!("{make} {model}")),
+            (None, Some(m)) | (Some(m), None) => Some(m.clone()),
+            (None, None) => None,
+        }
+    }
+
+    pub(crate) fn exposure(&self) -> Option<String> {
+        let s = self.shot.as_ref()?;
+        let mut parts = Vec::new();
+        if let Some((n, d)) = s.exposure {
+            parts.push(if n >= d {
+                format!("{} s", (n as f32 / d as f32 * 10.0).round() / 10.0)
+            } else {
+                format!("1/{} s", (d as f32 / n.max(1) as f32).round())
+            });
+        }
+        if let Some(f) = s.f_number {
+            parts.push(format!("f/{}", (f * 10.0).round() / 10.0));
+        }
+        if let Some(iso) = s.iso {
+            parts.push(format!("ISO {iso}"));
+        }
+        if let Some(mm) = s.focal_mm {
+            parts.push(format!("{} mm", mm.round()));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct LibraryRevision(u64);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WriterJob {
     Library,
@@ -426,6 +475,8 @@ pub(crate) struct Library {
     photos: Vec<Photo>,
     by_id: HashMap<PhotoId, usize>,
     by_uri: HashMap<String, PhotoId>,
+    meta: HashMap<PhotoId, Meta>,
+    revision: LibraryRevision,
     store: Arc<LibraryStore>,
     live: Arc<Mutex<ThumbGenerationById>>,
     thumbs_written: Arc<AtomicUsize>,
@@ -516,6 +567,8 @@ impl Library {
             photos,
             by_id: HashMap::new(),
             by_uri: HashMap::new(),
+            meta: HashMap::new(),
+            revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
             live: Arc::new(Mutex::new(HashMap::new())),
             thumbs_written: Arc::new(AtomicUsize::new(0)),
@@ -545,6 +598,26 @@ impl Library {
         for id in self.by_id.keys() {
             live.entry(*id).or_insert(0);
         }
+    }
+
+    pub(crate) fn revision(&self) -> LibraryRevision {
+        self.revision
+    }
+
+    fn photos_changed(&mut self) {
+        self.revision.0 += 1;
+    }
+
+    pub(crate) fn meta(&self, id: PhotoId) -> Option<&Meta> {
+        self.meta.get(&id)
+    }
+
+    pub(crate) fn set_meta(&mut self, id: PhotoId, meta: Meta) {
+        if !self.by_id.contains_key(&id) || self.meta.get(&id) == Some(&meta) {
+            return;
+        }
+        self.meta.insert(id, meta);
+        self.photos_changed();
     }
 
     pub(crate) fn photos(&self) -> &[Photo] {
@@ -640,6 +713,7 @@ impl Library {
         }
         self.photos.splice(0..0, added);
         self.reindex();
+        self.photos_changed();
         self.save();
         ids
     }
@@ -650,6 +724,8 @@ impl Library {
         };
         let photo = self.photos.remove(at);
         self.reindex();
+        self.meta.remove(&id);
+        self.photos_changed();
         let record = photo
             .source
             .filter(|s| !self.photos.iter().any(|p| p.source.as_ref() == Some(s)));
@@ -699,6 +775,7 @@ impl Library {
         for &i in &sharing {
             self.photos[i].edited = false;
         }
+        self.photos_changed();
         self.store.forget(&key);
         if let Some(dir) = self.store.disk.as_ref().map(|d| d.dir.clone()) {
             let path = CatalogStore { dir }.path_for(&SourceId(key.clone()));
@@ -733,6 +810,7 @@ impl Library {
             }
         }
         if changed {
+            self.photos_changed();
             self.save();
         }
     }
@@ -750,6 +828,7 @@ impl Library {
         let key_changed = p.key.as_deref() != Some(&opened.0);
         p.key = Some(opened.0.clone());
         if (p.source.clone(), p.opened_as.clone(), p.edited) != before || key_changed {
+            self.photos_changed();
             self.save();
         }
         last != opened.0
@@ -1160,6 +1239,39 @@ mod tests {
         assert!(again.take_warning().is_none());
         again.flush();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_revision_advances_on_every_change_to_the_photos_and_only_then() {
+        let mut lib = Library::load(None, &crate::jobs::AppWake::default());
+        let mut last = lib.revision();
+        let mut advanced = |lib: &Library, what: &str, expected: bool| {
+            assert_eq!(lib.revision() != last, expected, "{what}");
+            last = lib.revision();
+        };
+        lib.import(&[pair("a"), pair("b")], 0);
+        advanced(&lib, "an import", true);
+        lib.import(&[pair("a")], 0);
+        advanced(&lib, "an import of nothing new", false);
+        lib.set_aspects(&[(PhotoId(1), 1.5)]);
+        advanced(&lib, "an aspect landing", true);
+        lib.set_aspects(&[(PhotoId(1), 1.5)]);
+        advanced(&lib, "the same aspect again", false);
+        let meta = Meta { modified: 5, ..Meta::default() };
+        lib.set_meta(PhotoId(1), meta.clone());
+        advanced(&lib, "metadata read", true);
+        lib.set_meta(PhotoId(1), meta);
+        advanced(&lib, "the same metadata again", false);
+        lib.note_opened(PhotoId(1), &SourceId("photo-a".into()), true);
+        advanced(&lib, "the edited flag", true);
+        lib.note_opened(PhotoId(1), &SourceId("photo-a".into()), true);
+        advanced(&lib, "opened again unchanged", false);
+        lib.reset_edits(PhotoId(1));
+        advanced(&lib, "a reset", true);
+        lib.remove(PhotoId(2));
+        advanced(&lib, "a removal", true);
+        lib.remove(PhotoId(2));
+        advanced(&lib, "removing what is gone", false);
     }
 
     #[test]
