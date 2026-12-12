@@ -49,13 +49,15 @@ impl Popup {
     }
 }
 
+pub(crate) type Download = Result<(), prism_ml::InstallError>;
+
 pub(crate) struct AiMasks {
     pub(crate) store: Option<Arc<ModelStore>>,
     installed: Vec<Installed>,
     models: Option<MaskModels>,
     catalog_req: crate::jobs::Background<Result<Catalog, String>>,
     pub(crate) catalog: CatalogState,
-    downloads: Jobs<String>,
+    downloads: Jobs<Download>,
     progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     cancels: HashMap<String, Arc<AtomicBool>>,
     pub(crate) run: Option<Run>,
@@ -209,10 +211,16 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         s.ai.cancels.remove(&id);
         (s.ai.progress.lock().unwrap_or_else(|p| p.into_inner())).remove(&id);
         match r {
-            Ok(_) => replace_the_installed_models(s),
-            Err(e) if e == prism_ml::MlError::Cancelled.to_string() => {}
-            Err(e) => {
+            Ok(Ok(())) => replace_the_installed_models(s),
+            Ok(Err(e)) if matches!(e.cause(), prism_ml::MlError::Cancelled) => {}
+            Ok(Err(e)) => {
                 s.show_toast(format!("Couldn't download the model: {e}"), ToastKind::Error);
+                if e.removed_the_installed_model() {
+                    replace_the_installed_models(s);
+                }
+            }
+            Err(panicked) => {
+                s.show_toast(format!("Couldn't download the model: {panicked}"), ToastKind::Error);
                 replace_the_installed_models(s);
             }
         }
@@ -257,10 +265,7 @@ fn download(s: &mut State, entry: CatalogEntry) {
                     wake.wake();
                 }
             };
-            store
-                .install(&entry, &report, &cancel)
-                .map(|_| entry.manifest.id.clone())
-                .map_err(|e| e.to_string())
+            Ok(store.install(&entry, &report, &cancel))
         }),
     );
 }

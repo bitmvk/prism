@@ -9,7 +9,7 @@ use prism_core::{
     Combine, DeviceLimits, ParamValue, Primaries, RenderRequest, Size, ToolId,
 };
 use prism_ml::{
-    Accelerator, Catalog, CatalogEntry, Device, Format, Manifest, MlError, ModelStore, RunsOn,
+    Accelerator, Catalog, CatalogEntry, Device, Format, InstallError, Manifest, MlError, ModelStore, RunsOn,
 };
 use prism_tools::ai_mask::{MaskModels, MaskRunner, Quality, SUBJECT};
 use std::sync::Arc;
@@ -34,7 +34,7 @@ fn store(name: &str) -> ModelStore {
     ModelStore::new(dir)
 }
 
-fn install(s: &ModelStore, m: &Manifest, sha: &str) -> Result<(), MlError> {
+fn install(s: &ModelStore, m: &Manifest, sha: &str) -> Result<(), InstallError> {
     let mut src = MODEL;
     s.install_from(
         m,
@@ -51,7 +51,7 @@ fn install_checks_the_sha256_and_remove_deletes() {
     let s = store("install");
     let m = manifest(r#"{"type":"stretch"}"#);
     let bad = "0".repeat(64);
-    assert!(matches!(install(&s, &m, &bad), Err(MlError::Checksum)));
+    assert!(matches!(install(&s, &m, &bad), Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Checksum))));
     assert!(s.installed().is_empty(), "nothing kept from a bad download");
     install(&s, &m, SHA).unwrap();
     let got = s.installed();
@@ -69,7 +69,10 @@ fn a_failed_reinstall_keeps_the_installed_model_and_a_good_one_leaves_only_its_f
     let s = store("reinstall");
     let m = manifest(r#"{"type":"stretch"}"#);
     install(&s, &m, SHA).unwrap();
-    assert!(matches!(install(&s, &m, &"0".repeat(64)), Err(MlError::Checksum)));
+    assert!(matches!(
+        install(&s, &m, &"0".repeat(64)),
+        Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Checksum))
+    ), "a checksum failure says the installed model was not touched");
     assert_eq!(s.installed().len(), 1, "a bad download leaves the installed model in place");
     install(&s, &m, SHA).unwrap();
     assert_eq!(s.installed().len(), 1);
@@ -89,7 +92,7 @@ fn cancelling_stops_the_install() {
         &|_, _| {},
         &AtomicBool::new(true),
     );
-    assert!(matches!(r, Err(MlError::Cancelled)));
+    assert!(matches!(r, Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Cancelled))));
     assert!(s.installed().is_empty());
 }
 
@@ -368,7 +371,7 @@ fn a_download_larger_than_the_free_space_is_refused() {
     let m = manifest(r#"{"type":"stretch"}"#);
     let mut src: &[u8] = MODEL;
     let r = s.install_from(&m, SHA, &mut src, free, &|_, _| {}, &AtomicBool::new(false));
-    assert!(matches!(r, Err(MlError::NoSpace { .. })), "{r:?}");
+    assert!(matches!(r, Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::NoSpace { .. }))), "{r:?}");
     assert!(s.installed().is_empty());
 }
 

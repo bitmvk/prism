@@ -4,7 +4,7 @@ use crate::litert::{self, Accelerator};
 use crate::manifest::{
     Activation, Format, Kind, MATTING_DIST, MATTING_IMAGE, Manifest, Normalize, RunsOn,
 };
-use crate::{MlError, Result};
+use crate::{InstallError, MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
@@ -126,11 +126,12 @@ impl ModelStore {
         entry: &CatalogEntry,
         progress: Progress,
         cancel: &AtomicBool,
-    ) -> Result<()> {
-        entry.manifest.validate()?;
+    ) -> std::result::Result<(), InstallError> {
+        let untouched = InstallError::BeforeTheInstalledModelWasTouched;
+        entry.manifest.validate().map_err(untouched)?;
         let mut resp = ureq::get(&entry.url)
             .call()
-            .map_err(|e| MlError::Http(e.to_string()))?;
+            .map_err(|e| untouched(MlError::Http(e.to_string())))?;
         let total = resp
             .headers()
             .get("content-length")
@@ -155,7 +156,28 @@ impl ModelStore {
         total: u64,
         progress: Progress,
         cancel: &AtomicBool,
-    ) -> Result<()> {
+    ) -> std::result::Result<(), InstallError> {
+        let complete = self
+            .build_the_new_model_folder(manifest, sha256, src, total, progress, cancel)
+            .map_err(InstallError::BeforeTheInstalledModelWasTouched)?;
+        self.drop_session(&manifest.id);
+        let dir = self.folder(&manifest.id);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::rename(&complete, &dir).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&complete);
+            InstallError::AfterTheInstalledModelWasRemoved(e.into())
+        })
+    }
+
+    fn build_the_new_model_folder(
+        &self,
+        manifest: &Manifest,
+        sha256: &str,
+        src: &mut dyn Read,
+        total: u64,
+        progress: Progress,
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf> {
         manifest.validate()?;
         std::fs::create_dir_all(&self.dir)?;
         check_space(&self.dir, total)?;
@@ -198,13 +220,7 @@ impl ModelStore {
             let _ = std::fs::remove_dir_all(&complete);
             return Err(e);
         }
-        self.drop_session(&manifest.id);
-        let dir = self.folder(&manifest.id);
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::rename(&complete, &dir).inspect_err(|_| {
-            let _ = std::fs::remove_dir_all(&complete);
-        })?;
-        Ok(())
+        Ok(complete)
     }
 
     fn build_model_folder(folder: &Path, model_file: &Path, manifest: &Manifest) -> Result<()> {

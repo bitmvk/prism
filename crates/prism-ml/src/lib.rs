@@ -35,6 +35,34 @@ pub enum MlError {
     Runtime(String),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum InstallError {
+    #[error("{0}")]
+    BeforeTheInstalledModelWasTouched(MlError),
+    #[error("{0}")]
+    AfterTheInstalledModelWasRemoved(MlError),
+}
+
+impl InstallError {
+    pub fn cause(&self) -> &MlError {
+        match self {
+            Self::BeforeTheInstalledModelWasTouched(e) | Self::AfterTheInstalledModelWasRemoved(e) => e,
+        }
+    }
+
+    pub fn removed_the_installed_model(&self) -> bool {
+        matches!(self, Self::AfterTheInstalledModelWasRemoved(_))
+    }
+}
+
+impl From<InstallError> for MlError {
+    fn from(e: InstallError) -> Self {
+        match e {
+            InstallError::BeforeTheInstalledModelWasTouched(e) | InstallError::AfterTheInstalledModelWasRemoved(e) => e,
+        }
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 impl From<ort::Error> for MlError {
     fn from(e: ort::Error) -> Self {

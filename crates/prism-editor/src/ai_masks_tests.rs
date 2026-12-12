@@ -2,7 +2,7 @@ use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
 use crate::app_tests::{opened, settle, tap};
-use prism_ml::Manifest;
+use prism_ml::{InstallError, Manifest, MlError};
 use rune::{Key, KeyEvent};
 
 const MODEL: &[u8] = include_bytes!("../../prism-ml/tests/fixtures/brightness.onnx");
@@ -673,7 +673,7 @@ fn a_downloaded_model_that_an_auto_bake_would_now_choose_makes_the_bake_due_with
         CHOSEN_FIRST_BY_NAME.into(),
         Box::new(move || {
             put_in_store(&store, &arriving);
-            Ok(CHOSEN_FIRST_BY_NAME.to_string())
+            Ok(Ok(()))
         }),
     );
     settle(&mut rt, "the bake asked again", |s| s.bakes.running.contains_key(&id) || s.bakes.failed(id).is_some());
@@ -763,7 +763,7 @@ fn a_cancelled_download_or_a_removal_that_changes_nothing_moves_no_epoch_and_ren
     settle(&mut rt, "installed", crate::app_tests::idle);
     let epoch = rt.state.engine.epoch();
     let drawn = rt.state.session.doc.drawn_version();
-    rt.state.ai.downloads.push_back(OTHER_ID.into(), Box::new(|| Err(prism_ml::MlError::Cancelled.to_string())));
+    rt.state.ai.downloads.push_back(OTHER_ID.into(), Box::new(|| Ok(Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Cancelled)))));
     settle(&mut rt, "cancelled download", |s| !s.ai.downloads.busy());
     remove_model(&mut rt.state, OTHER_ID);
     assert_eq!(rt.state.engine.epoch(), epoch, "the engine was given the models it already runs");
@@ -794,6 +794,25 @@ fn a_settings_change_that_picks_the_same_models_leaves_the_engines_host_data_alo
 }
 
 #[test]
+fn a_download_that_fails_its_checksum_moves_no_epoch_and_renders_nothing() {
+    let mut rt = opened();
+    with_store(&mut rt, "bad-checksum", false);
+    settle(&mut rt, "installed", crate::app_tests::idle);
+    let epoch = rt.state.engine.epoch();
+    let drawn = rt.state.session.doc.drawn_version();
+    let generation = host_data_generation(&rt);
+    rt.state.ai.downloads.push_back(
+        MODEL_ID.into(),
+        Box::new(|| Ok(Err(InstallError::BeforeTheInstalledModelWasTouched(MlError::Checksum)))),
+    );
+    settle(&mut rt, "failed download", |s| !s.ai.downloads.busy());
+    assert!(rt.state.ai.installed_model(MODEL_ID).is_some(), "the installed model stays listed");
+    assert_eq!(host_data_generation(&rt), generation, "the engine is not handed its models again");
+    assert_eq!(rt.state.engine.epoch(), epoch);
+    assert_eq!(rt.state.session.doc.drawn_version(), drawn, "nothing is drawn again");
+}
+
+#[test]
 fn an_install_that_fails_after_the_old_model_is_gone_leaves_neither_the_app_nor_the_engine_with_it() {
     let mut rt = opened();
     with_store(&mut rt, "failed-swap", false);
@@ -807,7 +826,9 @@ fn an_install_that_fails_after_the_old_model_is_gone_leaves_neither_the_app_nor_
     assert!(has_it(&rt), "the engine runs the installed model");
     let store = rt.state.ai.store.clone().unwrap();
     store.remove(MODEL_ID).unwrap();
-    rt.state.ai.downloads.push_back(MODEL_ID.into(), Box::new(|| Err("No space left on device".to_string())));
+    rt.state.ai.downloads.push_back(MODEL_ID.into(), Box::new(|| {
+        Ok(Err(InstallError::AfterTheInstalledModelWasRemoved(MlError::Io(std::io::Error::other("No space left on device")))))
+    }));
     settle(&mut rt, "failed download", |s| !s.ai.downloads.busy());
     assert!(rt.state.ai.installed_model(MODEL_ID).is_none(), "the app no longer lists a model whose files are gone");
     assert!(!has_it(&rt), "the engine is handed what the store holds");
