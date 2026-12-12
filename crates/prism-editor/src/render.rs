@@ -1060,6 +1060,7 @@ impl State {
         self.session.rendered.tiles
             .clear_namespace(tiles::TileNamespace::Original);
         if was_holding {
+            self.session.drags.photo = self.session.drags.photo.map(crate::photo_gesture::PhotoGesture::without_its_hold);
             self.drop_mask_off_original();
         }
         true

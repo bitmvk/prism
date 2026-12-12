@@ -4,6 +4,7 @@ use crate::stage::RUNE_TOUCH_SLOP_PT;
 pub(crate) enum PhotoGesture {
     Tap { pans_from: Option<[f32; 2]> },
     DoubleTapZoom(DoubleTapDrag),
+    HoldOriginal,
     Pan { from: [f32; 2] },
 }
 
@@ -36,16 +37,30 @@ impl PhotoGesture {
         }
     }
 
+    pub(crate) fn held_still(self, offset: [f32; 2], the_hold_is_armed: bool) -> Self {
+        match self {
+            Self::Tap { .. } if the_hold_is_armed && !left_the_slop(offset) => Self::HoldOriginal,
+            other => other,
+        }
+    }
+
     pub(crate) fn pans_from(self) -> Option<[f32; 2]> {
         match self {
             Self::Tap { pans_from } => pans_from,
             Self::Pan { from } => Some(from),
-            Self::DoubleTapZoom(_) => None,
+            Self::DoubleTapZoom(_) | Self::HoldOriginal => None,
         }
     }
 
     pub(crate) fn frees_the_pan(self) -> bool {
         matches!(self, Self::DoubleTapZoom(DoubleTapDrag { zooms: true, .. }))
+    }
+
+    pub(crate) fn without_its_hold(self) -> Self {
+        match self {
+            Self::HoldOriginal => Self::Tap { pans_from: None },
+            other => other,
+        }
     }
 
     pub(crate) fn without_its_double_tap(self) -> Self {
@@ -58,6 +73,7 @@ impl PhotoGesture {
     pub(crate) fn without_its_pan(self) -> Self {
         match self {
             Self::Tap { .. } | Self::Pan { .. } | Self::DoubleTapZoom(_) => Self::Tap { pans_from: None },
+            Self::HoldOriginal => Self::HoldOriginal,
         }
     }
 }

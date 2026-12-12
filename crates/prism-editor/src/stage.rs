@@ -995,15 +995,17 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             if tx.drag_repeat() {
-                if s.session.original.armed()
-                    && !s.session.original.holding()
-                    && !matches!(s.session.drags.photo, Some(PhotoGesture::Pan { .. }))
-                    && !left_the_slop([d.dx, d.dy])
+                let the_hold_is_armed = s.session.original.armed() && !s.session.original.holding();
+                if let Some(pressed @ PhotoGesture::Tap { .. }) = s.session.drags.photo
+                    && pressed.held_still([d.dx, d.dy], the_hold_is_armed) == PhotoGesture::HoldOriginal
                 {
                     s.session.original.disarm();
                     s.session.taps.forget_the_last_tap();
-                    s.session.drags.photo = s.session.drags.photo.map(PhotoGesture::without_its_pan);
+                    s.session.drags.photo = Some(pressed.without_its_pan());
                     s.start_original_hold();
+                    if s.session.original.holding() {
+                        s.session.drags.photo = Some(PhotoGesture::HoldOriginal);
+                    }
                     tx.instant();
                 } else {
                     tx.live_only();

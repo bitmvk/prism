@@ -50,3 +50,15 @@ fn forgetting_the_double_tap_keeps_a_pan() {
     let second = PhotoGesture::pressed_for_a_second_tap([0.0, 0.0], 2.0, ZOOMED_PAN);
     assert_eq!(second.without_its_double_tap(), PhotoGesture::Tap { pans_from: None });
 }
+
+#[test]
+fn an_armed_press_held_still_holds_the_original_and_one_that_moved_or_panned_does_not() {
+    let pressed = PhotoGesture::pressed(Some(ZOOMED_PAN));
+    let within = [RUNE_TOUCH_SLOP_PT * 0.5, 0.0];
+    assert_eq!(pressed.held_still(within, true), PhotoGesture::HoldOriginal);
+    assert_eq!(pressed.held_still(within, false), pressed, "a press whose hold was disarmed stays a tap");
+    assert_eq!(pressed.held_still([RUNE_TOUCH_SLOP_PT, 0.0], true), pressed, "out of the slop it is no hold");
+    let panning = pressed.moved([RUNE_TOUCH_SLOP_PT * 2.0, 0.0]);
+    assert_eq!(panning.held_still([0.0, 0.0], true), panning, "a pan that comes back does not hold");
+    assert_eq!(PhotoGesture::HoldOriginal.without_its_hold(), PhotoGesture::Tap { pans_from: None });
+}
