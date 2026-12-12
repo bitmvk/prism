@@ -17,7 +17,6 @@ use prism_core::tool::{
 use prism_core::{Engine, GpuContext, Instance, Registry};
 #[cfg(test)]
 use prism_core::DeviceLimits;
-use prism_core::util::ContentHash;
 use prism_core::ParamError;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
