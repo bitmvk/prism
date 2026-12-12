@@ -2583,6 +2583,21 @@ fn geometry_scale(rt: &Runtime<State>, id: InstanceId) -> f32 {
 }
 
 #[test]
+fn a_crop_tool_whose_cropping_hook_fails_leaves_the_crop_view_and_reports_the_failure() {
+    let mut geometry = builtin_variant("builtin.geometry");
+    geometry.callbacks.set_cropping(Arc::new(|_, _, _| Err("no crop view for these settings".to_string().into())));
+    let mut rt = opened_with((390.0, 844.0), vec![geometry]);
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.expect("geometry selected");
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "the geometry panel is open");
+    assert_eq!(crop_view(&rt.state), None, "the box is not drawn from the stored params at the wrong scale");
+    let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let shown = rt.state.hook_failures.borrow().latest_reason(&def.id, prism_core::tool::Hook::Cropping, prism_core::tool::HookFault::Errored).map(str::to_string);
+    assert!(shown.is_some_and(|r| r.contains("no crop view for these settings")), "the failure is reported");
+}
+
+#[test]
 fn re_entering_the_crop_view_frames_the_box_at_once() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));

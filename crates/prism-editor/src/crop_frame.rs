@@ -17,11 +17,19 @@ impl State {
     }
 
     pub(crate) fn crop_view_params(&self, id: InstanceId) -> Option<Params> {
+        self.cropping_outcome(id).flatten()
+    }
+
+    pub(crate) fn crop_view_can_be_drawn(&self, id: InstanceId) -> bool {
+        self.cropping_outcome(id).is_some()
+    }
+
+    fn cropping_outcome(&self, id: InstanceId) -> Option<Option<Params>> {
         let (eng, _) = (self.engine.as_ref()?, self.doc.rec()?);
         let inst = self.find_instance(id)?;
         let def = self.cropping_tool(id)?;
         let ctx = self.tool_ctx_cached(eng, inst)?;
-        self.hook_value(def, def.cropping(Caller::Gesture, &inst.params, &ctx))
+        self.hook_defined(def, def.cropping(Caller::Gesture, &inst.params, &ctx))
     }
 
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {

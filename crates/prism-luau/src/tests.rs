@@ -596,6 +596,42 @@ fn handles_and_status_run_once_for_the_same_inputs_even_when_they_fail() {
 }
 
 #[test]
+fn the_crop_views_hooks_run_once_for_the_same_inputs_even_when_they_fail() {
+    let def = tool(
+        "t.crop_view_hooks",
+        r#"
+        local cropping_runs, uncropped_runs = 0, 0
+        return {
+          cropping = function(p, ctx)
+            cropping_runs += 1
+            if p.amount > 0.8 then error("too much") end
+            return nil
+          end,
+          uncropped = function(p)
+            uncropped_runs += 1
+            return {}
+          end,
+          reach = function(p, ctx) return { render_px = cropping_runs * 100 + uncropped_runs } end,
+        }
+        "#,
+    )
+    .unwrap();
+    let p = def.default_params();
+    let runs = |p: &Params| render_px(def.callbacks.reach(Caller::Plan, p, &ctx(), "p"));
+    for _ in 0..3 {
+        let _ = value(def.cropping(Caller::Gesture, &p, &ctx()));
+        let _ = value(def.uncropped(Caller::Gesture, &p));
+    }
+    assert_eq!(runs(&p), 101.0, "repeated calls in one frame reuse the outcome");
+    let failing = p.clone().with("amount", 0.9f32);
+    failure(def.cropping(Caller::Gesture, &failing, &ctx()));
+    failure(def.cropping(Caller::Gesture, &failing, &ctx()));
+    assert_eq!(runs(&failing), 201.0, "a failure its inputs explain is reused too");
+    let _ = value(def.uncropped(Caller::Gesture, &p));
+    assert_eq!(runs(&p), 202.0, "inputs that change back run the hook again");
+}
+
+#[test]
 fn a_bad_stroke_result_adds_nothing() {
     let cases = [
         ("1", "expected a stroke, a point or nil, got number"),

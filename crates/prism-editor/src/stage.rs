@@ -838,7 +838,7 @@ pub(crate) fn crop_view(s: &State) -> Option<CropView> {
     let shows_rect = visible_specs(s, id, def)
         .iter()
         .any(|p| !p.hidden && kind_has_rect(&p.kind));
-    shows_rect.then_some(CropView::Crop(id))
+    (shows_rect && s.crop_view_can_be_drawn(id)).then_some(CropView::Crop(id))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

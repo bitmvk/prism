@@ -10,7 +10,7 @@ use mlua::chunk::Compiler;
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value, VmState};
 use prism_core::color::Cct;
 use prism_core::geom::{Rect, Size};
-use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
+use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, ParamWrites, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
     BakeCtx, Baked, Blob, Caller, Ctx, FrameProbe, Handle, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx,
@@ -513,11 +513,23 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             })),
             Hook::Uncropped => cb.set_uncropped(Arc::new(move |caller, p| {
                 s.call(caller, hook, |a, f| {
-                    let r = f.call::<Value>(a.read_only_params(p)?)?;
-                    conv(values::writes_from_lua(a.lua, a.specs, &r, p, hook.name()))
+                    let args = a.read_only_params(p)?;
+                    a.cached_crop_writes(hook, |a| {
+                        let r = f.call::<Value>(args)?;
+                        conv(values::writes_from_lua(a.lua, a.specs, &r, p, hook.name()))
+                    })
                 })
             })),
-            Hook::Cropping | Hook::Cropped | Hook::OnCtxChange => {
+            Hook::Cropping => cb.set_cropping(Arc::new(move |caller, p, ctx| {
+                s.call(caller, hook, |a, f| {
+                    let args = (a.read_only_params(p)?, a.ctx(ctx)?);
+                    a.cached_crop_writes(hook, |a| {
+                        let r = f.call::<Value>(args)?;
+                        conv(values::writes_from_lua(a.lua, a.specs, &r, p, hook.name()))
+                    })
+                })
+            })),
+            Hook::Cropped | Hook::OnCtxChange => {
                 let writes: prism_core::tool::WritesFn = Arc::new(move |caller, p, ctx| {
                     s.call(caller, hook, |a, f| {
                         let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
@@ -525,7 +537,6 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     })
                 });
                 match hook {
-                    Hook::Cropping => cb.set_cropping(writes),
                     Hook::Cropped => cb.set_cropped(writes),
                     _ => cb.set_on_ctx_change(writes),
                 }
@@ -823,6 +834,7 @@ struct Cache {
     point_maps: HashMap<Hook, (InputsSeen, Function)>,
     handles: Option<(InputsSeen, mlua::Result<Vec<Handle>>)>,
     status: Option<(InputsSeen, Option<ProbeValue>, mlua::Result<Option<String>>)>,
+    crop_writes: HashMap<Hook, (InputsSeen, mlua::Result<ParamWrites>)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -928,6 +940,20 @@ impl Args<'_> {
         self.cache.ctx = Some((CtxKey::of(ctx), v.clone()));
         self.cache.inputs.changed();
         Ok(v)
+    }
+
+    fn cached_crop_writes(&mut self, hook: Hook, call: impl FnOnce(&mut Self) -> mlua::Result<ParamWrites>) -> mlua::Result<ParamWrites> {
+        let seen = self.cache.inputs;
+        if let Some((at, outcome)) = self.cache.crop_writes.get(&hook)
+            && *at == seen
+        {
+            return outcome.clone();
+        }
+        let outcome = call(self);
+        if explained_by_its_inputs(&outcome) {
+            self.cache.crop_writes.insert(hook, (seen, outcome.clone()));
+        }
+        outcome
     }
 
     fn point_map(&mut self, hook: Hook, build: &Function, p: &Params, ctx: &Ctx) -> mlua::Result<Function> {
