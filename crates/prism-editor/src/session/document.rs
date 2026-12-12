@@ -49,6 +49,12 @@ fn next_version() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PendingAfterReload {
+    Kept,
+    ItsToolIsGone,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct ContentVersion(u64);
 
@@ -340,15 +346,17 @@ impl Document {
         self.drop_a_pending_tool_without_a_place();
     }
 
-    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &Engine) -> Option<Instance> {
+    pub(in crate::session) fn follow_a_tool_reload(&mut self, reloaded: &Engine) -> PendingAfterReload {
         self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {});
-        let pending = self.pending.as_mut()?;
+        let Some(pending) = self.pending.as_mut() else {
+            return PendingAfterReload::Kept;
+        };
         if reloaded.registry().tool(pending.instance.tool()).is_none() {
-            return self.drop_pending();
+            return PendingAfterReload::ItsToolIsGone;
         }
         reloaded.registry().upgrade_instance(&mut pending.instance);
         self.with_pending = OnceCell::new();
-        None
+        PendingAfterReload::Kept
     }
 
     fn drop_a_pending_tool_without_a_place(&mut self) {
@@ -377,7 +385,7 @@ impl Document {
         self.pending()
     }
 
-    pub(crate) fn drop_pending(&mut self) -> Option<Instance> {
+    pub(in crate::session) fn drop_pending(&mut self) -> Option<Instance> {
         self.with_pending = OnceCell::new();
         self.pending.take().map(|p| p.instance)
     }

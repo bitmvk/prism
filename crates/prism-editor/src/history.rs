@@ -255,7 +255,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
     eyedropper::drop_answers(s);
     masks::restored(s);
     if let Some(id) = take_the_tool_a_stand_in_was_standing_for(s, pending) {
-        s.session.doc.drop_pending();
+        s.session.drop_pending();
         s.promote_pending(id);
     } else if s.session.doc.pending().is_none()
         && let Some(tool) = tool

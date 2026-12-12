@@ -458,9 +458,7 @@ impl State {
     }
 
     pub(crate) fn clear_pending(&mut self) {
-        if let Some(inst) = self.session.doc.drop_pending() {
-            self.session.picks.forget(inst.id());
-            self.session.jobs.curve_histograms.forget_pending(inst.id());
+        if self.session.drop_pending().is_some() {
             self.end_drags();
         }
     }

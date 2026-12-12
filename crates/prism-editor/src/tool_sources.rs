@@ -621,6 +621,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             Ok(eng) => {
                 s.rows_cache.set(None);
                 if let Some(dropped) = s.session.follow_a_tool_reload(&eng) {
+                    s.end_drags();
                     let name = (s.engine.as_ref()).and_then(|was| was.registry().tool(dropped.tool())).map_or(dropped.tool().to_string(), |def| crate::tool_row::tool_label(def).to_string());
                     s.show_toast(format!("{name} is no longer installed, so it was not added"), ToastKind::Info);
                 }

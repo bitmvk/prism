@@ -1,3 +1,5 @@
+pub(crate) mod document;
+
 use crate::document::Document;
 use crate::open::{EmbeddedOut, OpenErr, Opened, ProxyUpgradeOut};
 use crate::render::{PreviewOut, SETTLE_MS, SLOW_RENDER_MS};
@@ -112,7 +114,17 @@ impl Session {
 
     pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &prism_core::Engine) -> Option<prism_core::Instance> {
         self.jobs.curve_histograms.forget_failures();
-        self.doc.follow_a_tool_reload(reloaded)
+        match self.doc.follow_a_tool_reload(reloaded) {
+            document::PendingAfterReload::ItsToolIsGone => self.drop_pending(),
+            document::PendingAfterReload::Kept => None,
+        }
+    }
+
+    pub(crate) fn drop_pending(&mut self) -> Option<prism_core::Instance> {
+        let dropped = self.doc.drop_pending()?;
+        self.picks.forget(dropped.id());
+        self.jobs.curve_histograms.forget_pending(dropped.id());
+        Some(dropped)
     }
 
     pub(crate) fn of_an_open(opening: Opening, o: Opened) -> (Self, Vec<crate::follow_context::ContextNotFollowed>) {
@@ -180,6 +192,23 @@ mod tests {
         let life = opening.life();
         drop(opening);
         assert!(life.ended(), "a superseded or failed open's work sees it is over");
+    }
+
+    #[test]
+    fn a_pending_tool_whose_definition_a_reload_removed_is_dropped_with_its_picks() {
+        const GONE: &str = "t.removed_by_the_reload";
+        let with_it = crate::app_tests::engine_with(vec![crate::app_tests::test_tool(GONE, Vec::new())]);
+        let mut session = Session::none(None);
+        let source = prism_core::edit::SourceRef { id: prism_core::edit::SourceId("session".into()), content_hash: 0 };
+        session.doc.open(prism_core::EditRecord::new(source));
+        let def = with_it.registry().tool(&prism_core::ToolId::new(GONE)).unwrap().clone();
+        let id = session.doc.mint_pending(&def, prism_core::Place::Stack).expect("an open photo").id();
+        session.picks.select_wheel(id, "wheels", 2);
+        let without_it = crate::app_tests::engine_with(Vec::new());
+        let dropped = session.follow_a_tool_reload(&without_it).expect("the pending tool is dropped");
+        assert_eq!(dropped.id(), id);
+        assert!(session.doc.pending().is_none(), "it can no longer be committed");
+        assert_eq!(session.picks.wheel_pick(id, "wheels", 3), 0, "its picks are forgotten");
     }
 
     #[test]

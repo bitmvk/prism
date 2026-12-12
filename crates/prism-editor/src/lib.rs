@@ -270,7 +270,7 @@ mod exif;
 mod jpeg;
 mod eyedropper;
 mod autosave;
-mod document;
+use session::document;
 mod follow_context;
 mod history;
 mod hook_failures;
