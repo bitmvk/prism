@@ -3,7 +3,7 @@ use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, ParamWrites, Stroke, StrokePoint};
 use prism_core::param_path;
 use prism_core::tool::{Ctx, HandleShape, Hook, HookOutcome, HostCapability, Phase, Picked, StrokeEvent};
-use prism_core::host::{MattingStage, Ml, MlKind, MlMask, MlRequest, MlSetting, MlSettingValue, MlSettings};
+use prism_core::host::{MattingChoice, MattingStage, Ml, MlChoice, MlKind, MlMask, MlRequest, MlSetting, MlSettingValue, MlSettings};
 
 const PARAMS: &str = r#"
 [[params]]
@@ -967,9 +967,17 @@ impl Ml for FakeMl {
         &self.settings
     }
 
-    fn run(&self, request: &MlRequest, image: &CpuImage, _: &WorkingSpace) -> Result<MlMask, String> {
-        std::thread::sleep(self.delay);
+    fn choose(&self, request: &MlRequest, _: Size) -> Result<MlChoice, String> {
         self.input_size(request).ok_or("not installed")?;
+        let matting = match &request.matting {
+            None => MattingChoice::NotAsked,
+            Some(stage) => MattingChoice::Runs(stage.preferred.clone().unwrap_or_else(|| "fake.matting".into())),
+        };
+        Ok(MlChoice { model: "fake.subject".into(), matting })
+    }
+
+    fn run(&self, _: &MlChoice, request: &MlRequest, image: &CpuImage, _: &WorkingSpace) -> Result<MlMask, String> {
+        std::thread::sleep(self.delay);
         if request.second_pass || request.matting.is_some() {
             return Ok(MlMask { size: Size::new(3, 1), values: stages_of(request) });
         }
@@ -1021,7 +1029,7 @@ fn ml_runs_the_stages_a_request_names_and_says_its_input_size() {
 }
 
 #[test]
-fn the_ml_settings_a_bake_reads_are_recorded_with_the_values_it_saw() {
+fn the_ml_settings_a_bake_reads_and_the_models_the_host_ran_are_recorded() {
     let settings = MlSettings {
         subject_model: Some("fake.subject".into()),
         second_pass: true,
@@ -1066,7 +1074,12 @@ fn the_ml_settings_a_bake_reads_are_recorded_with_the_values_it_saw() {
     let mut expected = prism_core::tool::HostValuesRead::default();
     expected.note(MlSetting::SecondPass, MlSettingValue::Flag(true));
     expected.note(MlSetting::Matting, MlSettingValue::Flag(false));
-    assert_eq!(baked.host, expected);
+    expected.note_ml_run(prism_core::host::MlRun {
+        request: MlRequest { model: Some("fake.subject".into()), quality: prism_core::host::MlQuality::Best, second_pass: true, matting: None },
+        input: input().size,
+        chose: MlChoice { model: "fake.subject".into(), matting: MattingChoice::NotAsked },
+    });
+    assert_eq!(baked.host, expected, "the settings it read and the model the host ran for its request");
 }
 
 #[test]

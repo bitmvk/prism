@@ -2,7 +2,7 @@ use mlua::{AnyUserData, Lua, Table, UserData, UserDataMethods, UserDataRef, Valu
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::params::{ParamKind, ParamSpec};
-use prism_core::host::{MattingStage, Ml, MlKind, MlMask, MlQuality, MlRequest, MlSetting, MlSettingValue, MlSettings};
+use prism_core::host::{MattingStage, Ml, MlKind, MlMask, MlRun, MlQuality, MlRequest, MlSetting, MlSettingValue, MlSettings};
 use prism_core::tool::HostValuesRead;
 use prism_core::tool::{Blob, BlobData, CpuImage, Ctx};
 use std::sync::Arc;
@@ -225,6 +225,10 @@ pub(crate) struct HostReadLog(Arc<std::sync::Mutex<HostValuesRead>>);
 impl HostReadLog {
     fn note(&self, setting: MlSetting, value: MlSettingValue) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).note(setting, value);
+    }
+
+    fn note_ml_run(&self, run: MlRun) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).note_ml_run(run);
     }
 
     pub(crate) fn reads(&self) -> HostValuesRead {
@@ -470,14 +474,20 @@ fn ml_request(lua: &Lua, opts: Option<Table>, what: &str) -> mlua::Result<MlRequ
 
 fn ml_run(lua: &Lua, (src, opts): (Value, Option<Table>)) -> mlua::Result<(Value, Option<String>)> {
     const WHAT: &str = "prism.ml.run";
-    let ml = ml_state(lua, WHAT)?;
+    let (ml, reads) = ml_and_reads(lua, WHAT)?;
     let working = pixels(lua, WHAT)?;
     let src = image_arg(&src, WHAT, 1)?;
     let request = ml_request(lua, opts, WHAT)?;
     let Some(ml) = ml else {
         return Ok((Value::Nil, Some("no subject model installed".into())));
     };
-    let mask = match ml.run(&request, &src.cpu(WHAT)?, &working) {
+    let image = src.cpu(WHAT)?;
+    let chosen = match ml.choose(&request, image.size) {
+        Ok(chosen) => chosen,
+        Err(e) => return Ok((Value::Nil, Some(e))),
+    };
+    reads.note_ml_run(MlRun { request: request.clone(), input: image.size, chose: chosen.clone() });
+    let mask = match ml.run(&chosen, &request, &image, &working) {
         Ok(mask) => mask,
         Err(e) => return Ok((Value::Nil, Some(e))),
     };

@@ -9,12 +9,14 @@ pub trait Ml: Send + Sync {
 
     fn settings(&self) -> &MlSettings;
 
-    fn run(&self, request: &MlRequest, image: &CpuImage, working: &WorkingSpace) -> Result<MlMask, String>;
+    fn choose(&self, request: &MlRequest, input: Size) -> Result<MlChoice, String>;
+
+    fn run(&self, chosen: &MlChoice, request: &MlRequest, image: &CpuImage, working: &WorkingSpace) -> Result<MlMask, String>;
 
     fn input_size(&self, request: &MlRequest) -> Option<u32>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MlRequest {
     pub model: Option<String>,
     pub quality: MlQuality,
@@ -22,9 +24,41 @@ pub struct MlRequest {
     pub matting: Option<MattingStage>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MattingStage {
     pub preferred: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MlChoice {
+    pub model: String,
+    pub matting: MattingChoice,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MattingChoice {
+    NotAsked,
+    Runs(String),
+    Skipped(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MlRun {
+    pub request: MlRequest,
+    pub input: Size,
+    pub chose: MlChoice,
+}
+
+impl MlRun {
+    const A_HOST_THAT_CAN_NO_LONGER_RUN_THE_REQUEST_KEEPS_THE_BAKE: bool = true;
+
+    pub fn still_holds_for(&self, host: &HostData) -> bool {
+        match host.ml().map(|ml| ml.choose(&self.request, self.input)) {
+            Some(Ok(now)) => now == self.chose,
+            Some(Err(_)) | None => Self::A_HOST_THAT_CAN_NO_LONGER_RUN_THE_REQUEST_KEEPS_THE_BAKE,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,7 +121,8 @@ pub enum MlKind {
     Matting,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MlQuality {
     Fast,
     Balanced,

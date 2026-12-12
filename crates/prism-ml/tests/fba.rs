@@ -231,7 +231,9 @@ fn fba_files_match_the_pytorch_references() {
                 second_pass: false,
                 matting: Some(MattingStage::default()),
             };
-            let alpha = MaskModels::new(Arc::new(runner)).run(&matting_only, img, &ws).unwrap();
+            let models = MaskModels::new(Arc::new(runner));
+            let chosen = models.choose(&matting_only, img.size).unwrap();
+            let alpha = models.run(&chosen, &matting_only, img, &ws).unwrap();
             secs += t.elapsed().as_secs_f64();
             tiles += n;
             assert_eq!(alpha.size, img.size);

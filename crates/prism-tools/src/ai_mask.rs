@@ -1,7 +1,7 @@
 use prism_core::Params;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
-use prism_core::host::{Ml, MlKind, MlQuality, MlRequest, MlSettings};
+use prism_core::host::{MattingChoice, Ml, MlChoice, MlKind, MlQuality, MlRequest, MlSettings};
 pub use prism_core::host::MlMask;
 use crate::matting::{MaskValues, Upsampled};
 use prism_core::tool::CpuImage;
@@ -122,10 +122,22 @@ impl Ml for MaskModels {
         &self.settings
     }
 
-    fn run(&self, request: &MlRequest, image: &CpuImage, working: &WorkingSpace) -> Result<MlMask, String> {
+    fn choose(&self, request: &MlRequest, input: Size) -> Result<MlChoice, String> {
         let model = self.subject_model(request.model.as_deref())?;
+        let matting = match &request.matting {
+            None => MattingChoice::NotAsked,
+            Some(stage) => match matting_for(&self.runner.matting_models(), stage.preferred.as_deref(), input) {
+                Some(fits) => MattingChoice::Runs(fits.id.clone()),
+                None => MattingChoice::Skipped(format!("no installed matting model fits a {}×{} input", input.w, input.h)),
+            },
+        };
+        Ok(MlChoice { model, matting })
+    }
+
+    fn run(&self, chosen: &MlChoice, request: &MlRequest, image: &CpuImage, working: &WorkingSpace) -> Result<MlMask, String> {
+        let model = &chosen.model;
         let run = |image: &CpuImage| -> Result<MlMask, String> {
-            let mask = self.runner.run(&model, request.quality.into(), image, working)?;
+            let mask = self.runner.run(model, request.quality.into(), image, working)?;
             let n = mask.size.w as usize * mask.size.h as usize;
             if mask.values.len() != n || n == 0 {
                 return Err(format!(
@@ -138,9 +150,14 @@ impl Ml for MaskModels {
             Ok(mask)
         };
         let mask = if request.second_pass { two_pass(image, run)? } else { run(image)? };
-        match &request.matting {
-            Some(stage) => refine_edges(image, working, mask, &*self.runner, stage.preferred.as_deref()),
-            None => Ok(mask),
+        match &chosen.matting {
+            MattingChoice::Runs(id) => {
+                let models = self.runner.matting_models();
+                let matting = (models.iter().find(|m| &m.id == id))
+                    .ok_or_else(|| format!("matting model `{id}` is not installed"))?;
+                refine_edges(image, working, mask, &*self.runner, matting)
+            }
+            MattingChoice::NotAsked | MattingChoice::Skipped(_) => Ok(mask),
         }
     }
 
@@ -254,12 +271,8 @@ fn refine_edges(
     working: &WorkingSpace,
     coarse: MlMask,
     runner: &dyn MaskRunner,
-    preferred: Option<&str>,
+    model: &MattingModel,
 ) -> Result<MlMask, String> {
-    let models = runner.matting_models();
-    let Some(model) = matting_for(&models, preferred, input.size) else {
-        return Ok(coarse);
-    };
     let tile = model.tile;
     let size = input.size;
     let upsampled = Upsampled { coarse: MaskValues { values: &coarse.values, size: coarse.size }, size };

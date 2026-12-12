@@ -3,7 +3,7 @@ use crate::params::{
     ParamError, ParamKind, ParamPath, ParamSchema, ParamValue, ParamWrites, Params,
 };
 use serde::{Deserialize, Serialize};
-use crate::host::{HostData, MlSetting, MlSettingValue};
+use crate::host::{HostData, MlRun, MlSetting, MlSettingValue};
 use crate::util::ContentHash;
 use std::hash::{Hash, Hasher};
 use std::collections::{BTreeMap, HashMap};
@@ -437,28 +437,47 @@ impl ParamReads {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostValuesRead(BTreeMap<MlSetting, MlSettingValue>);
+pub struct HostValuesRead {
+    #[serde(flatten)]
+    settings: BTreeMap<MlSetting, MlSettingValue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ml_runs: Vec<MlRun>,
+}
 
 impl HostValuesRead {
     pub fn note(&mut self, setting: MlSetting, value: MlSettingValue) {
-        self.0.insert(setting, value);
+        self.settings.insert(setting, value);
+    }
+
+    pub fn note_ml_run(&mut self, run: MlRun) {
+        if !self.ml_runs.contains(&run) {
+            self.ml_runs.push(run);
+        }
     }
 
     pub fn settings(&self) -> impl Iterator<Item = MlSetting> + '_ {
-        self.0.keys().copied()
+        self.settings.keys().copied()
+    }
+
+    pub fn ml_runs(&self) -> &[MlRun] {
+        &self.ml_runs
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.settings.is_empty() && self.ml_runs.is_empty()
     }
 
     pub fn still_hold_for(&self, host: &HostData) -> bool {
         let now = host.ml_settings();
-        self.0.iter().all(|(&setting, read)| now.value(setting) == *read)
+        let settings_hold = self.settings.iter().all(|(&setting, read)| now.value(setting) == *read);
+        settings_hold && self.ml_runs.iter().all(|run| run.still_holds_for(host))
     }
 
     fn with(mut self, more: HostValuesRead) -> Self {
-        self.0.extend(more.0);
+        self.settings.extend(more.settings);
+        for run in more.ml_runs {
+            self.note_ml_run(run);
+        }
         self
     }
 }
@@ -1590,6 +1609,25 @@ mod tests {
         assert!(matches!(cb.reach(Caller::Plan, &p, &ctx, "pass"), HookOutcome::Value(_)), "a plan never reads the stalled set");
         cb.stalled().end_gesture();
         assert!(matches!(cb.reach(Caller::Gesture, &p, &ctx, "pass"), HookOutcome::Value(_)));
+    }
+
+    #[test]
+    fn host_reads_save_the_settings_flat_beside_the_ml_runs_and_read_back_a_settings_only_save() {
+        use crate::host::{MattingChoice, MlChoice, MlQuality, MlRequest};
+        let mut read = HostValuesRead::default();
+        read.note(MlSetting::Matting, MlSettingValue::Flag(true));
+        let settings_only = serde_json::to_value(&read).unwrap();
+        assert_eq!(settings_only, serde_json::json!({ "matting": true }));
+        read.note_ml_run(MlRun {
+            request: MlRequest { model: None, quality: MlQuality::Best, second_pass: false, matting: None },
+            input: crate::geom::Size::new(4, 3),
+            chose: MlChoice { model: "m".into(), matting: MattingChoice::Skipped("none fits".into()) },
+        });
+        let saved = serde_json::to_value(&read).unwrap();
+        assert_eq!(serde_json::from_value::<HostValuesRead>(saved).unwrap(), read);
+        let mut only_the_setting = HostValuesRead::default();
+        only_the_setting.note(MlSetting::Matting, MlSettingValue::Flag(true));
+        assert_eq!(serde_json::from_value::<HostValuesRead>(settings_only).unwrap(), only_the_setting);
     }
 
     #[test]

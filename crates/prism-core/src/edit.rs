@@ -748,7 +748,17 @@ wgsl = "main.wgsl"
             &self.0
         }
 
-        fn run(&self, _: &MlRequest, _: &crate::tool::CpuImage, _: &crate::color::WorkingSpace) -> Result<MlMask, String> {
+        fn choose(&self, _: &MlRequest, _: crate::geom::Size) -> Result<crate::host::MlChoice, String> {
+            Err("this host only has settings".into())
+        }
+
+        fn run(
+            &self,
+            _: &crate::host::MlChoice,
+            _: &MlRequest,
+            _: &crate::tool::CpuImage,
+            _: &crate::color::WorkingSpace,
+        ) -> Result<MlMask, String> {
             Err("this host only has settings".into())
         }
 
