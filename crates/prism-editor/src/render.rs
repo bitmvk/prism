@@ -1588,6 +1588,7 @@ pub(crate) enum InFlight {
     Engine,
     Open,
     Tiles,
+    FitRefreshACommitAskedFor,
     StaleZoomTiles,
     Preview,
     ProxyUpgrade,
@@ -1656,7 +1657,14 @@ const POLLED: &[Polled] = &[
     },
     Polled { poll: |s, _| poll_the_engine(s), owes: |s| s.startup.in_flight().then_some(InFlight::Engine) },
     Polled { poll: |s, _| poll_the_open(s), owes: |s| s.open_in_flight().then_some(InFlight::Open) },
-    Polled { poll: |s, _| land_tiles(s), owes: |s| s.tile_worker.is_busy().then_some(InFlight::Tiles) },
+    Polled {
+        poll: |s, _| land_tiles(s),
+        owes: |s| match (s.tile_worker.is_busy(), s.session.rendered.a_commit_wants_the_fit_refreshed) {
+            (true, _) => Some(InFlight::Tiles),
+            (false, true) => Some(InFlight::FitRefreshACommitAskedFor),
+            (false, false) => None,
+        },
+    },
     Polled {
         poll: |s, p| poll_the_preview(s, &mut p.stale_zoom_tiles),
         owes: |s| (s.session.jobs.rendered.in_flight() || s.session.shown.render_in_flight.is_some()).then_some(InFlight::Preview),

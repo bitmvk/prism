@@ -4176,6 +4176,40 @@ fn a_staged_but_uncommitted_visible_set_is_not_fresh() {
 }
 
 #[test]
+fn a_view_moved_onto_staged_final_tiles_is_not_idle_until_the_fit_refresh_has_been_asked_for() {
+    let mut rt = zoomed_to_200_and_settled();
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let level = visible[0].level;
+    let frame_px = rt.state.session.shown.base_frame_px;
+    let (gx, gy) = tiles::Pyramid::new(frame_px).grid_dims(level);
+    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.base_crop_view, frame_px, level };
+    rt.update(|s, _| {
+        for ty in 0..gy {
+            for tx in 0..gx {
+                let slot = grid.tile(tx, ty);
+                if !visible.contains(&slot) {
+                    stage_a_final_tile(s, slot);
+                }
+            }
+        }
+        let aspect = s.preview_aspect();
+        s.change_view(crate::session::view::How::SettledWithoutRendering, |z| z.set_pan(StagePt::new(-1e6, -1e6), aspect));
+        s.session.rendered.last_committed_tile = Default::default();
+        s.session.shown.fit_preview_rev = crate::document::DrawnVersion::default();
+        s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
+        assert!(s.session.rendered.a_commit_wants_the_fit_refreshed);
+        assert!(
+            s.in_flight().any(|owner| owner == InFlight::FitRefreshACommitAskedFor),
+            "the asked-for refresh is owed work: {:?}",
+            s.in_flight().collect::<Vec<_>>()
+        );
+        crate::render::land_tiles(s);
+        assert!(!s.session.rendered.a_commit_wants_the_fit_refreshed);
+        assert!(s.in_flight().all(|owner| owner != InFlight::FitRefreshACommitAskedFor));
+    });
+}
+
+#[test]
 fn a_view_moved_onto_staged_final_tiles_asks_for_the_fit_refresh_and_drops_a_later_coarse_batch_of_its_version() {
     let mut rt = zoomed_to_200_and_settled();
     let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
