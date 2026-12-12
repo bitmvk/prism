@@ -904,7 +904,7 @@ pub(crate) fn poll_the_batch(s: &mut State) -> crate::needs::Needs {
 }
 
 pub(crate) fn a_batch_waits_for_the_engine(s: &State) -> bool {
-    s.lib.batch.as_ref().is_some_and(Batch::waits_with_nothing_running)
+    s.lib.batch.as_ref().is_some_and(Batch::waits_for_the_engine)
 }
 
 pub(crate) fn a_view_build_begins(s: &State) {

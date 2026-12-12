@@ -1904,6 +1904,70 @@ fn an_export_that_loses_the_engine_between_two_photos_waits_for_it_and_exports_e
     assert_eq!(media.exports.files.lock().unwrap().len(), 3);
 }
 
+fn select_three_and_export(rt: &mut Rt, media: &FakeMedia) {
+    import(rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(rt, "imported", idle);
+    let ids = ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u));
+    long_press(rt, &ThumbKey::Library(ids[0]).cell_key());
+    for id in &ids[1..] {
+        tap(rt, &ThumbKey::Library(*id).cell_key());
+    }
+    media.hold(&["fake:a"]);
+    tap(rt, "library-export");
+    settle(rt, "the first photo under way", |_| !media.held.lock().unwrap().is_empty());
+}
+
+fn export_three_and_wait_for_a_lost_engine(rt: &mut Rt, media: &FakeMedia) {
+    select_three_and_export(rt, media);
+    rt.state.engine.lose();
+    media.release();
+    settle(rt, "the batch waiting for the engine", |s| {
+        s.in_flight().any(|owner| owner == crate::render::InFlight::BatchWaitsForTheEngine) && !s.lib.in_flight()
+    });
+}
+
+#[test]
+fn a_batch_waiting_for_the_engine_says_so_and_starts_as_the_engine_is_set() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    export_three_and_wait_for_a_lost_engine(&mut rt, &media);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(element(&rt, "library-batch").label.as_deref(), Some("Waiting for the GPU"));
+    let keyed = crate::render::make_engine(crate::render::own_gpu().unwrap()).unwrap();
+    rt.state.set_engine(keyed);
+    assert_eq!(rt.state.lib.batch.as_ref().map(|b| b.jobs_built()), Some(1), "the engine starts the waiting batch at once");
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 3 photos");
+}
+
+#[test]
+fn a_batch_waiting_for_an_engine_that_cannot_start_ends_with_the_photos_not_started_skipped() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    export_three_and_wait_for_a_lost_engine(&mut rt, &media);
+    rt.update(|s, _| s.gpu_arrived(crate::render::own_gpu().unwrap(), false));
+    settle(&mut rt, "ended", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 1 photo, 2 skipped because the GPU is unavailable");
+}
+
+#[test]
+fn a_photo_whose_job_loses_the_engine_goes_back_to_the_batch_and_is_exported_once_the_engine_returns() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    let its_own = prism_core::GpuContext::headless().expect("a GPU of its own to lose");
+    rt.update(|s, _| {
+        s.engine.lose();
+        s.start_engine(its_own);
+    });
+    settle(&mut rt, "its own engine", |s| s.engine.get().is_some() && idle(s));
+    select_three_and_export(&mut rt, &media);
+    rt.state.engine.get().unwrap().gpu().mark_lost();
+    media.release();
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 3 photos", "the photo under way is not counted failed");
+    assert_eq!(media.exports.files.lock().unwrap().len(), 3);
+}
+
 #[test]
 fn stopping_a_batch_leaves_the_photos_not_started() {
     let dir = temp_dir("paste-stop");

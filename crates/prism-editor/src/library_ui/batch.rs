@@ -12,6 +12,22 @@ pub(crate) enum BatchKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotStarted {
     StoppedBeforeItsTurn,
+    TheGpuCannotStart,
+}
+
+impl NotStarted {
+    fn summary(self, n: usize) -> String {
+        match self {
+            Self::StoppedBeforeItsTurn => format!(", {n} skipped"),
+            Self::TheGpuCannotStart => format!(", {n} skipped because the GPU is unavailable"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WithoutTheEngine {
+    Waits,
+    Ends,
 }
 
 pub(crate) struct Batch {
@@ -26,6 +42,7 @@ pub(crate) struct Batch {
     pub(super) copied: Option<Arc<Copied>>,
     pub(super) also_reset: usize,
     pub(super) heic_as_jpeg: bool,
+    pub(super) without_the_engine: WithoutTheEngine,
 }
 
 impl Batch {
@@ -37,7 +54,7 @@ impl Batch {
         self.in_flight < BATCH_JOBS_AT_ONCE
     }
 
-    pub(super) fn waits_with_nothing_running(&self) -> bool {
+    pub(super) fn waits_for_the_engine(&self) -> bool {
         !self.todo.is_empty() && self.in_flight == 0
     }
 
@@ -232,6 +249,7 @@ pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
         copied,
         also_reset: 0,
         heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
+        without_the_engine: WithoutTheEngine::Waits,
     });
     start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
@@ -246,7 +264,7 @@ pub(super) fn start_jobs_while_there_is_room(s: &mut State) -> bool {
 }
 
 pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
-    let ctx = s.engine.cloned().map(|eng| library_batch::Ctx {
+    let ctx = s.engine.cloned().filter(|eng| !eng.is_gpu_lost()).map(|eng| library_batch::Ctx {
         eng,
         raw_tools: s.raw_tools(),
         platform: Some(s.lib.media.clone()),
@@ -282,7 +300,14 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
             let copied = b.copied.clone().expect("a paste batch starts only with edits copied");
             library_batch::paste_job(ctx, id, handle, store, copied)
         }
-        (BatchKind::Export | BatchKind::Paste, None) => return false,
+        (BatchKind::Export | BatchKind::Paste, None) => match b.without_the_engine {
+            WithoutTheEngine::Waits => return false,
+            WithoutTheEngine::Ends => {
+                b.todo.pop_front();
+                b.skipped.push(NotStarted::TheGpuCannotStart);
+                return true;
+            }
+        },
         (BatchKind::Reset, _) => {
             let bucket = lib.thumbs.bucket(&ThumbKey::Library(id));
             let make = original_thumb(
@@ -312,6 +337,18 @@ pub(super) fn made_now(made: Loaded, develop: Option<&Develop>, bucket: u32) -> 
         },
         Loaded::Interim(_) | Loaded::Skipped => Err(busy()),
     }
+}
+
+pub(crate) fn start_the_waiting_batch(s: &mut State) {
+    start_jobs_while_there_is_room(s);
+    finish_batch_if_done(s);
+}
+
+pub(crate) fn end_the_batch_waiting_for_an_engine_that_cannot_start(s: &mut State) {
+    if let Some(b) = s.lib.batch.as_mut() {
+        b.without_the_engine = WithoutTheEngine::Ends;
+    }
+    start_the_waiting_batch(s);
 }
 
 pub(super) fn stop_batch(s: &mut State) {
@@ -358,8 +395,11 @@ pub(super) fn finish_batch_if_done(s: &mut State) {
     if b.heic_as_jpeg && n > 0 {
         msg += " as JPEG (this phone can't write HEIC)";
     }
-    if !b.skipped.is_empty() {
-        msg += &format!(", {} skipped", b.skipped.len());
+    for why in [NotStarted::StoppedBeforeItsTurn, NotStarted::TheGpuCannotStart] {
+        let n = b.skipped.iter().filter(|&&s| s == why).count();
+        if n > 0 {
+            msg += &why.summary(n);
+        }
     }
     if b.warnings > 0 {
         msg += &format!(
@@ -403,6 +443,7 @@ fn land_batch(s: &mut State) -> bool {
         assert!(b.in_flight > 0, "a batch job landed that the batch never started");
         b.in_flight -= 1;
         match r {
+            Ok(Done::TheEngineWasLost) => b.todo.push_front(id),
             Ok(Done::Exported { warning }) => {
                 b.done += 1;
                 b.warnings += usize::from(warning);
@@ -517,6 +558,10 @@ pub(super) fn batch_bar(b: &Batch) -> El {
         BatchKind::Reset => "Resetting edits",
     };
     let at = (b.handled() + 1).min(b.total);
+    let line = match b.waits_for_the_engine() {
+        true => "Waiting for the GPU".to_string(),
+        false => format!("{what} {at} of {}", b.total),
+    };
     let frac = b.handled() as f32 / b.total.max(1) as f32;
     col()
         .key("library-batch")
@@ -528,13 +573,13 @@ pub(super) fn batch_bar(b: &Batch) -> El {
         .border(1.0, t.card_border)
         .paint_order(20)
         .role("status")
-        .label(format!("{what} {at} of {}", b.total))
+        .label(line.clone())
         .child(
             row()
                 .w_full()
                 .center_y()
                 .child(
-                    text(format!("{what} {at} of {}…", b.total))
+                    text(format!("{line}…"))
                         .font(type_::BODY)
                         .color(t.text)
                         .a11y_hidden(),

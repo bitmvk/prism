@@ -111,6 +111,14 @@ pub(crate) enum Done {
         id: crate::library::PhotoId,
         thumb: Result<Thumb, String>,
     },
+    TheEngineWasLost,
+}
+
+fn unless_its_engine_is_lost(eng: Arc<Engine>, job: Job<Done>) -> Job<Done> {
+    Box::new(move || match job() {
+        Err(_) if eng.is_gpu_lost() => Ok(Done::TheEngineWasLost),
+        r => r,
+    })
 }
 
 struct Open {
@@ -161,7 +169,7 @@ pub(crate) fn export_job(
     media: Arc<dyn Media>,
     location: ExportLocation,
 ) -> Job<Done> {
-    Box::new(move || {
+    unless_its_engine_is_lost(ctx.eng.clone(), Box::new(move || {
         let name = export::file_name(export::stem(handle.name()), choice.format.extension());
         let file = with_photo(&ctx, handle, store.as_ref(), |eng, o| {
             export::render_file(eng, &o.rec, o.source_exif.as_deref(), &choice, media.as_ref())
@@ -170,7 +178,7 @@ pub(crate) fn export_job(
         Ok(Done::Exported {
             warning: file.warning.is_some(),
         })
-    })
+    }))
 }
 
 pub(crate) fn paste_job(
@@ -180,7 +188,7 @@ pub(crate) fn paste_job(
     store: Arc<dyn EditStore>,
     copied: Arc<Copied>,
 ) -> Job<Done> {
-    Box::new(move || {
+    unless_its_engine_is_lost(ctx.eng.clone(), Box::new(move || {
         with_photo(&ctx, handle, store.as_ref(), |eng, mut o| {
             copied.paste_into(eng.registry(), &mut o.rec);
             let errors: Vec<String> = eng
@@ -202,7 +210,7 @@ pub(crate) fn paste_job(
                 thumb,
             })
         })
-    })
+    }))
 }
 
 pub(crate) fn unedited_job(

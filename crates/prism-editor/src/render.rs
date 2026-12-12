@@ -1178,10 +1178,15 @@ impl State {
         }
         self.startup.cancel();
         if !supported {
-            self.toast_what_happened("GPU unavailable: Vulkan required", ToastKind::Error);
+            self.engine_cannot_start("Vulkan required");
             return;
         }
         self.start_engine(gpu);
+    }
+
+    fn engine_cannot_start(&mut self, why: impl std::fmt::Display) {
+        self.toast_what_happened(format!("GPU unavailable: {why}"), ToastKind::Error);
+        library_ui::batch::end_the_batch_waiting_for_an_engine_that_cannot_start(self);
     }
 
     pub(crate) fn start_engine(&mut self, gpu: GpuContext) {
@@ -1221,6 +1226,7 @@ impl State {
         crate::tool_sources::install_those_awaiting_the_device(self);
         crate::gpu_loss::reopen(self);
         library_ui::develop_the_waiting_thumbnails(self);
+        library_ui::batch::start_the_waiting_batch(self);
         if let Some(scene) = self.scene_pending.take() {
             scene(self);
         }
@@ -2029,7 +2035,7 @@ fn poll_the_engine(s: &mut State) -> Needs {
     };
     match r {
         Ok(eng) => s.set_engine(eng),
-        Err(e) => s.toast_what_happened(format!("GPU unavailable: {e}"), ToastKind::Error),
+        Err(e) => s.engine_cannot_start(e),
     }
     Needs::REBUILD
 }
