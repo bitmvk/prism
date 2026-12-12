@@ -183,3 +183,15 @@ fn with_no_pending_tool_to_follow<T>(applied: Applied<T>) -> Option<T> {
     assert_eq!(applied.pending, PendingAfterChange::Kept, "these tests mint no pending tool for a change to drop");
     applied.out
 }
+
+#[test]
+fn a_drawn_version_watch_sees_the_document_draw_anew_from_another_thread() {
+    let eng = crate::app_tests::engine_with(Vec::new());
+    let (mut doc, _) = opened_with(&eng, &["builtin.tone"]);
+    let asked = doc.drawn_version();
+    let watch = doc.drawn_version_watch();
+    let seen_on_a_worker = |watch: DrawnVersionWatch| std::thread::spawn(move || watch.moved_past(asked)).join().unwrap();
+    assert!(!seen_on_a_worker(watch.clone()), "the version asked for is still the drawn one");
+    doc.redraw();
+    assert!(seen_on_a_worker(watch), "a redraw moves the drawn version past the one asked for");
+}

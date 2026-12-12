@@ -89,6 +89,29 @@ impl DrawnVersion {
     }
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct DrawnVersionWatch(Arc<AtomicU64>);
+
+impl DrawnVersionWatch {
+    pub(crate) fn moved_past(&self, version: DrawnVersion) -> bool {
+        self.0.load(Ordering::SeqCst) != version.0
+    }
+
+    fn now(&self) -> DrawnVersion {
+        DrawnVersion(self.0.load(Ordering::SeqCst))
+    }
+
+    fn advance(&self) {
+        self.0.store(next_version(), Ordering::SeqCst);
+    }
+
+    fn fresh() -> Self {
+        let watch = Self::default();
+        watch.advance();
+        watch
+    }
+}
+
 struct GestureStart {
     at: Arc<GestureStartContexts>,
     version: ContentVersion,
@@ -133,7 +156,7 @@ pub(crate) struct Document {
     pending: Option<PendingTool>,
     history: History,
     content: ContentVersion,
-    drawn: DrawnVersion,
+    drawn: DrawnVersionWatch,
     gesture_running: bool,
     gesture_start: Option<GestureStart>,
     with_pending: OnceCell<Arc<EditRecord>>,
@@ -146,7 +169,7 @@ impl Document {
         *self = Self {
             rec: Some(Arc::new(rec)),
             content: ContentVersion::next(),
-            drawn: DrawnVersion::next(),
+            drawn: DrawnVersionWatch::fresh(),
             ..Self::default()
         };
     }
@@ -170,11 +193,15 @@ impl Document {
     }
 
     pub(crate) fn drawn_version(&self) -> DrawnVersion {
-        self.drawn
+        self.drawn.now()
+    }
+
+    pub(crate) fn drawn_version_watch(&self) -> DrawnVersionWatch {
+        self.drawn.clone()
     }
 
     pub(crate) fn redraw(&mut self) {
-        self.drawn = DrawnVersion::next();
+        self.drawn.advance();
     }
 
     pub(crate) fn gesture_running(&self) -> bool {
@@ -255,7 +282,7 @@ impl Document {
             (None, Progress::GestureStepDrawnByAnOverlay) => self.content = ContentVersion::next(),
             (None, _) => {
                 self.content = ContentVersion::next();
-                self.drawn = DrawnVersion::next();
+                self.drawn.advance();
             }
         }
         Applied { out: Some(out), pending: self.pending_after_the_record_changed() }
@@ -284,7 +311,7 @@ impl Document {
         }
         if *before != **rec {
             self.content = ContentVersion::next();
-            self.drawn = DrawnVersion::next();
+            self.drawn.advance();
         }
         Applied { out: Some(out), pending: self.pending_after_the_record_changed() }
     }
@@ -298,7 +325,7 @@ impl Document {
         };
         self.content = if same_as_start { start_version } else { ContentVersion::next() };
         if changed_by_this || (drawn_by_an_overlay && !same_as_start) {
-            self.drawn = DrawnVersion::next();
+            self.drawn.advance();
         }
     }
 
@@ -314,7 +341,7 @@ impl Document {
         if *start.content() == **rec {
             self.content = start.version;
         } else if start.drawn_by_an_overlay {
-            self.drawn = DrawnVersion::next();
+            self.drawn.advance();
         }
     }
 
@@ -350,7 +377,7 @@ impl Document {
         self.gesture_running = false;
         self.gesture_start = None;
         self.content = ContentVersion::next();
-        self.drawn = DrawnVersion::next();
+        self.drawn.advance();
         Applied { out: Some(()), pending: self.pending_after_the_record_changed() }
     }
 

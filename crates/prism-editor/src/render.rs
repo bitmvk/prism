@@ -563,15 +563,17 @@ impl State {
         let crop_view = crop_view(self);
         let binned = self.session.shown.uses_binned_stage;
         let life = self.session.life();
+        let drawn_now = self.session.doc.drawn_version_watch();
         self.session.jobs.look_while_zoomed.asked_for = Some((drawn, wanted));
         self.session.jobs.look_while_zoomed.job.request(move || {
             guard(
                 move || {
-                    if life.ended() {
+                    let no_longer_owed = || life.ended() || drawn_now.moved_past(drawn);
+                    if no_longer_owed() {
                         return Ok(crate::readback::Readbacks::default());
                     }
                     let image = match full_pixels {
-                        true => render_the_fit_in_the_background(&eng, &rec, binned, &|| life.ended())?,
+                        true => render_the_fit_in_the_background(&eng, &rec, binned, &no_longer_owed)?,
                         false => {
                             let small = render_preview_with(
                                 &eng,
@@ -582,11 +584,12 @@ impl State {
                                 crop_view,
                                 drawn,
                                 false,
-                                &|| life.ended(),
+                                &no_longer_owed,
                                 None,
                                 crate::readback::LOOK_LONG_EDGE_PX as f32,
                             )?;
-                            Some(small.image)
+                            let abandoned = small.image.size() == (0, 0);
+                            (!abandoned).then_some(small.image)
                         }
                     };
                     let Some(image) = image else {
