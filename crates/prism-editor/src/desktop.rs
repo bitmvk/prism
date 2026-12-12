@@ -606,16 +606,12 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub(crate) fn close_on_escape(s: &mut State) -> bool {
-    if s.session.original.holding() {
-        s.end_original_hold();
-        return true;
+pub(crate) fn end_the_original_its_shortcut_shows(s: &mut State) -> bool {
+    if !s.session.original.holding() {
+        return false;
     }
-    if panel_view(s) != PanelView::Hidden && !s.masks.open() {
-        s.close_panels();
-        return true;
-    }
-    false
+    s.end_original_hold();
+    true
 }
 
 fn zoom_toggle(s: &mut State, tx: &mut Tx) {

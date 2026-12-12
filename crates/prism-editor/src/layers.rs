@@ -119,12 +119,12 @@ const EDITOR_ESCAPES_UNDER_THE_LAYERS_IN_ORDER: &[EscapeUnderTheLayers] = &[
         shells: Shells::Both,
     },
     EscapeUnderTheLayers {
-        end: masks::back,
-        shells: Shells::Both,
+        end: desktop::end_the_original_its_shortcut_shows,
+        shells: Shells::PointerOnly,
     },
     EscapeUnderTheLayers {
-        end: desktop::close_on_escape,
-        shells: Shells::PointerOnly,
+        end: State::step_back_from_the_panels,
+        shells: Shells::Both,
     },
 ];
 

@@ -536,6 +536,21 @@ fn a_slider_number_turns_into_a_field_in_place_that_steps_applies_and_cancels() 
 }
 
 #[test]
+fn escape_ends_the_shown_original_before_it_steps_back_from_the_panels() {
+    let mut rt = desk();
+    open_tone(&mut rt);
+    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
+    press(&mut rt, Key::Text("\\".into()), Mods::default());
+    assert!(rt.state.session.original.holding(), "the shortcut shows the original");
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.session.original.holding());
+    assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "the panel stays");
+    press(&mut rt, Key::Escape, Mods::default());
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden);
+    assert_eq!(rt.state.lib.screen, crate::library_ui::Screen::Editor, "still editing");
+}
+
+#[test]
 fn f2_and_double_click_rename_a_stack_row_in_place() {
     let mut rt = desk();
     rt.update(|s, _| crate::add_tool(s, &crate::ToolId::new("builtin.tone")));

@@ -325,6 +325,17 @@ impl State {
         self.session.drags.stack = None;
     }
 
+    pub(crate) fn step_back_from_the_panels(&mut self) -> bool {
+        if self.masks.open() {
+            return masks::back(self);
+        }
+        if panel_view(self) == PanelView::Hidden {
+            return false;
+        }
+        self.close_panels();
+        true
+    }
+
     pub(crate) fn close_the_panels_beside_the_tool(&mut self) {
         self.panel = EditorPanel::Closed;
         masks::close_panels_of_mode(self);
