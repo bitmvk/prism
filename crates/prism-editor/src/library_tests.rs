@@ -1842,11 +1842,14 @@ fn stopping_a_batch_leaves_the_photos_not_started() {
     settle(&mut rt, "the first photo under way", |_| {
         !media.held.lock().unwrap().is_empty()
     });
+    let batch = rt.state.lib.batch.as_ref().unwrap();
+    assert_eq!(batch.jobs_built(), 1, "the batch builds a job only when there is room for it");
+    assert_eq!(batch.not_started(), 1);
     tap(&mut rt, "library-batch-stop");
     media.release();
     settle(&mut rt, "stopped", |s| s.lib.batch.is_none() && idle(s));
     let msg = toast_text(&rt.state);
-    assert!(msg.contains("skipped"), "{msg}");
+    assert!(msg.contains(", 1 skipped"), "exactly the photo not started is skipped: {msg}");
     assert_eq!(*media.held.lock().unwrap(), ["fake:c"], "only the first photo started");
     assert!(
         rt.state.lib.library.get(c).unwrap().edited,

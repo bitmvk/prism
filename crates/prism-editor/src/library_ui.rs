@@ -43,6 +43,7 @@ const UNKNOWN_ASPECT: f32 = 1.0;
 const PHOTOS_PER_ASPECT_JOB: usize = 64;
 const ASPECT_COMMIT_INTERVAL: Duration = Duration::from_millis(300);
 const BATCH_FAILURES_NAMED: usize = 3;
+const BATCH_JOBS_AT_ONCE: usize = 1;
 const GRID_GAP: f32 = 2.0;
 const LIBRARY_GRID_ROOM_FOR_ADD_BUTTON: f32 = 96.0;
 const ACCESS_RECHECK_INTERVAL: Duration = Duration::from_millis(600);
@@ -244,6 +245,20 @@ impl Batch {
     fn handled(&self) -> usize {
         self.done + self.skipped + self.failed.len()
     }
+
+    fn has_room_for_a_job(&self) -> bool {
+        self.in_flight < BATCH_JOBS_AT_ONCE
+    }
+
+    #[cfg(test)]
+    pub(crate) fn jobs_built(&self) -> usize {
+        self.in_flight
+    }
+
+    #[cfg(test)]
+    pub(crate) fn not_started(&self) -> usize {
+        self.todo.len()
+    }
 }
 
 pub(crate) struct LibraryUi {
@@ -267,7 +282,7 @@ pub(crate) struct LibraryUi {
     pub(crate) confirm: Option<LibraryConfirm>,
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
-    batch_jobs: Jobs<String, Done>,
+    batch_jobs: Jobs<u64, Done>,
     aspect_todo: VecDeque<u64>,
     aspect_asked: HashSet<u64>,
     aspect_jobs: Jobs<String, Vec<(u64, Option<f32>)>>,
@@ -312,7 +327,7 @@ impl LibraryUi {
             confirm: None,
             copied: None,
             batch: None,
-            batch_jobs: wake.pool("prism-batch", 1),
+            batch_jobs: wake.pool("prism-batch", BATCH_JOBS_AT_ONCE),
             aspect_todo: VecDeque::new(),
             aspect_asked: HashSet::new(),
             aspect_jobs: wake.pool("prism-aspects", 1),
@@ -1434,8 +1449,12 @@ fn start_batch(s: &mut State, kind: BatchKind) {
         also_reset: 0,
         heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
     });
-    while next_job(s) {}
+    start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
+}
+
+fn start_jobs_while_there_is_room(s: &mut State) {
+    while s.lib.batch.as_ref().is_some_and(Batch::has_room_for_a_job) && next_job(s) {}
 }
 
 fn next_job(s: &mut State) -> bool {
@@ -1487,7 +1506,7 @@ fn next_job(s: &mut State) -> bool {
         _ => return false,
     };
     b.in_flight += 1;
-    lib.batch_jobs.push_back(format!("batch:{id}"), job);
+    lib.batch_jobs.push_back(id, job);
     true
 }
 
@@ -1505,12 +1524,10 @@ fn made_now(made: Loaded, develop: Option<&Develop>, bucket: u32) -> Result<Thum
 }
 
 fn stop_batch(s: &mut State) {
-    let queued = s.lib.batch_jobs.with_queue(|q| std::mem::take(q).len());
     let Some(b) = s.lib.batch.as_mut() else {
         return;
     };
-    b.in_flight = b.in_flight.saturating_sub(queued);
-    b.skipped += queued + b.todo.len();
+    b.skipped += b.todo.len();
     b.todo.clear();
     finish_batch_if_done(s);
 }
@@ -1583,11 +1600,12 @@ fn land_batch(s: &mut State) -> bool {
     if done.is_empty() {
         return false;
     }
-    for (key, r) in done {
+    for (id, r) in done {
         let Some(b) = s.lib.batch.as_mut() else {
             break;
         };
-        b.in_flight = b.in_flight.saturating_sub(1);
+        assert!(b.in_flight > 0, "a batch job landed that the batch never started");
+        b.in_flight -= 1;
         match r {
             Ok(Done::Exported { warning }) => {
                 b.done += 1;
@@ -1652,16 +1670,14 @@ fn land_batch(s: &mut State) -> bool {
                 }
             }
             Err(e) => {
-                let id: Option<u64> = key.strip_prefix("batch:").and_then(|k| k.parse().ok());
-                let name = id
-                    .and_then(|id| s.lib.library.get(id))
-                    .map_or_else(|| "a photo".to_string(), |p| p.name.clone());
+                let name = s.lib.library.get(id).map_or_else(|| "a photo".to_string(), |p| p.name.clone());
                 if let Some(b) = s.lib.batch.as_mut() {
                     b.failed.push(format!("{name}: {e}"));
                 }
             }
         }
     }
+    start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
     true
 }
