@@ -176,8 +176,22 @@ impl ShownImage {
     }
 }
 
-pub(crate) fn shown_image(s: &State, mark: u32) -> Option<ShownImage> {
-    let fills = s.base_crop_view == crop_view(s);
+pub(crate) struct FrameFacts<'s> {
+    fit_fills_the_crop_view: bool,
+    mask_overlay: Option<&'s GpuImage>,
+}
+
+impl<'s> FrameFacts<'s> {
+    pub(crate) fn of(s: &'s State) -> Self {
+        Self {
+            fit_fills_the_crop_view: s.base_crop_view == crop_view(s),
+            mask_overlay: crate::masks::overlay_shown(s),
+        }
+    }
+}
+
+pub(crate) fn shown_image(s: &State, frame: &FrameFacts, mark: u32) -> Option<ShownImage> {
+    let fills = frame.fit_fills_the_crop_view;
     let shown = |img: &GpuImage, uv: [f32; 4], fading_in_since: Option<Instant>, warps: bool, drawn: Drawn| {
         let sh = img.0.as_ref().filter(|sh| sh.mark == mark)?;
         Some(ShownImage {
@@ -190,7 +204,7 @@ pub(crate) fn shown_image(s: &State, mark: u32) -> Option<ShownImage> {
         })
     };
     let whole = [0.0, 0.0, 1.0, 1.0];
-    let overlay = || crate::masks::overlay_shown(s).and_then(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow));
+    let overlay = || frame.mask_overlay.and_then(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow));
     let preview = || shown(&s.preview, whole, None, true, Drawn::Opaque);
     let original = || s.session.original.fit().and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque));
     let tile = || {
@@ -203,7 +217,7 @@ pub(crate) fn shown_image(s: &State, mark: u32) -> Option<ShownImage> {
 #[cfg(test)]
 pub(crate) fn drawn_over_what_is_below(s: &State, img: &GpuImage) -> bool {
     img.mark()
-        .and_then(|mark| shown_image(s, mark))
+        .and_then(|mark| shown_image(s, &FrameFacts::of(s), mark))
         .is_some_and(|i| i.drawn == Drawn::OverWhatIsBelow && i.warp.is_none())
 }
 
@@ -214,13 +228,13 @@ pub(crate) fn preview_warp(s: &State) -> Option<Arc<Warp>> {
 
 #[cfg(test)]
 pub(crate) fn preview_fills(s: &State) -> bool {
-    s.preview.mark().and_then(|mark| shown_image(s, mark)).is_some_and(|i| i.fills)
+    s.preview.mark().and_then(|mark| shown_image(s, &FrameFacts::of(s), mark)).is_some_and(|i| i.fills)
 }
 
 #[cfg(test)]
 pub(crate) fn original_fit_warped(s: &State) -> bool {
     let Some(o) = s.session.original.fit() else { return false };
-    o.pixels.mark().and_then(|mark| shown_image(s, mark)).is_some_and(|i| i.warp.is_some())
+    o.pixels.mark().and_then(|mark| shown_image(s, &FrameFacts::of(s), mark)).is_some_and(|i| i.warp.is_some())
 }
 
 pub(crate) const WARP_CELLS: usize = 24;
@@ -696,10 +710,11 @@ impl Compositor<State> for PhotoCompositor {
         f.ui.set_fade_stops(f.rt.fade_stops());
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
         let state = &f.rt.state;
+        let frame = FrameFacts::of(state);
         let mut fading_until = None;
         gpu.begin_frame();
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-            let Some(image) = shown_image(state, site.mark) else {
+            let Some(image) = shown_image(state, &frame, site.mark) else {
                 return;
             };
             let opacity = fade_in_opacity(image.fading_in_since, now);

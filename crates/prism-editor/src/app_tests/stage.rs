@@ -1298,9 +1298,10 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
             .find(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting)
             .expect("preview-fit element");
         let fr = fit_el.rect.map(|v| v * s);
+        let frame = crate::gpu_image::FrameFacts::of(&rt.state);
         rt.effect_slots()
             .filter(|slot| {
-                if crate::gpu_image::shown_image(&rt.state, slot.mark).is_none() {
+                if crate::gpu_image::shown_image(&rt.state, &frame, slot.mark).is_none() {
                     return false;
                 }
                 let r = slot.rect;
