@@ -229,7 +229,7 @@ pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
 pub(crate) fn show_clipping(s: &mut State, shadows: bool, highlights: bool) {
     s.scope.show_shadows = shadows;
     s.scope.show_highlights = highlights;
-    s.render_document();
+    s.the_look_consumers_changed();
 }
 
 pub(crate) fn scopes(s: &State) -> Option<Scopes> {
@@ -247,6 +247,13 @@ pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
     let wanted = look_consumers(s).clip;
     let built = built(s)?;
     (wanted.any() && built.built_for.clip == wanted).then(|| built.clip_overlay.clone()).flatten()
+}
+
+#[cfg(test)]
+pub(crate) fn clip_overlay_source_size(s: &State) -> Option<(u32, u32)> {
+    let built = built(s).filter(|b| b.clip_overlay.is_some())?;
+    let (w, h, _) = built.clip_source.rgba();
+    Some((w, h))
 }
 
 pub(crate) fn build_what_the_look_shows(s: &mut State) -> crate::Needs {

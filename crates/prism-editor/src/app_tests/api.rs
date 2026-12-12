@@ -300,17 +300,7 @@ fn a_zoomed_drag_with_the_histogram_shown_publishes_the_look_of_what_lands_on_sc
     rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
     settle(&mut rt, "on the desktop", idle);
     assert!(crate::desktop::scopes::look_consumers(&rt.state).any());
-    rt.update(|s, _| {
-        let aspect = s.preview_aspect();
-        let stage = s.zoom().stage_size();
-        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
-        let mut zoomed = s.zoom();
-        zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px);
-        s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
-        s.render(Quality::Final);
-    });
-    settle(&mut rt, "zoomed in", idle);
-    assert!(rt.state.zoom().is_zoomed());
+    zoom_to_200_percent(&mut rt);
     let zoomed_looks = || crate::test_seam::count(crate::test_seam::Seen::LookOfTheZoomedPhotoPublished);
     let before = zoomed_looks();
     drag_exposure_for(&mut rt, DRAG_FRAMES, |rt, frame| {
@@ -322,6 +312,78 @@ fn a_zoomed_drag_with_the_histogram_shown_publishes_the_look_of_what_lands_on_sc
     let look = rt.state.session.published.look.clone().expect("a published look");
     assert_eq!(look.edit_rev, rt.state.session.doc.drawn_version(), "the look follows the photo while zoomed");
     assert!(look.width.max(look.height) <= crate::readback::LOOK_LONG_EDGE_PX);
+}
+
+fn zoom_to_200_percent(rt: &mut Runtime<State>) {
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom().stage_size();
+        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
+        let mut zoomed = s.zoom();
+        zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px);
+        s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
+        s.render(Quality::Final);
+    });
+    settle(rt, "zoomed in", idle);
+    assert!(rt.state.zoom().is_zoomed());
+}
+
+#[test]
+fn a_settled_zoomed_edit_under_the_clipping_overlay_reads_its_full_fit_pixels_once_and_builds_the_overlay_from_them() {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
+    rt.update(|s, _| crate::desktop::scopes::show_clipping(s, true, true));
+    settle(&mut rt, "the overlay on the desktop", idle);
+    zoom_to_200_percent(&mut rt);
+    let seen = readbacks_of_a_settled_edit(&mut rt);
+    let fit = rt.state.preview.size();
+    let full_size: Vec<_> = seen.iter().filter(|&&size| size == fit).collect();
+    assert_eq!(full_size.len(), 1, "one whole-photo readback at fit scale for the settled version: {seen:?}");
+    let drawn = rt.state.session.doc.drawn_version();
+    let pixels = rt.state.session.published.pixels.clone().expect("the full pixels of the zoomed photo");
+    assert_eq!((pixels.edit_rev, (pixels.width, pixels.height)), (drawn, fit), "the settled version's fit-scale pixels");
+    assert_eq!(
+        crate::desktop::scopes::clip_overlay_source_size(&rt.state),
+        Some(fit),
+        "the overlay over sharp tiles is built from full pixels, not the small look"
+    );
+    let readbacks = crate::test_seam::readbacks().len();
+    for _ in 0..30 {
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    }
+    assert_eq!(crate::test_seam::readbacks().len(), readbacks, "nothing is read back again for the same version");
+}
+
+#[test]
+fn turning_the_clipping_overlay_on_while_zoomed_and_settled_builds_it_from_full_fit_pixels_without_an_edit() {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
+    settle(&mut rt, "on the desktop", idle);
+    zoom_to_200_percent(&mut rt);
+    let _ = readbacks_of_a_settled_edit(&mut rt);
+    let before = crate::test_seam::readbacks().len();
+    let asked = rt.state.preview_asks.current();
+    rt.update(|s, _| crate::desktop::scopes::show_clipping(s, true, true));
+    assert_eq!(rt.state.preview_asks.current(), asked, "a consumer turning on supersedes nothing in flight");
+    settle(&mut rt, "the overlay", idle);
+    let fit = rt.state.preview.size();
+    let seen = crate::test_seam::readbacks()[before..].to_vec();
+    assert_eq!(seen, [fit], "one whole-photo readback at fit scale");
+    assert_eq!(crate::desktop::scopes::clip_overlay_source_size(&rt.state), Some(fit));
+}
+
+#[test]
+fn the_shells_histogram_turned_on_while_zoomed_on_the_phone_gets_the_look_of_the_drawn_version() {
+    let mut rt = crate::app_tests::big_opened();
+    zoom_to_200_percent(&mut rt);
+    assert!(api::photo_histogram(&rt.state).is_none(), "nothing on the phone shows the look yet");
+    let asked = rt.state.preview_asks.current();
+    rt.update(|s, _| api::show_the_photo_histogram(s, true));
+    assert_eq!(rt.state.preview_asks.current(), asked, "a consumer turning on supersedes nothing in flight");
+    settle(&mut rt, "the zoomed photo's histogram", |s| api::photo_histogram(s).is_some() && idle(s));
+    let look = rt.state.session.published.look.clone().unwrap();
+    assert_eq!(look.edit_rev, rt.state.session.doc.drawn_version());
+    assert!(look.width.max(look.height) <= crate::readback::LOOK_LONG_EDGE_PX, "the small look");
 }
 
 #[test]

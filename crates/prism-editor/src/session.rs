@@ -62,7 +62,7 @@ pub(crate) struct SessionJobs {
 
 pub(crate) struct LookWhileZoomed {
     pub(crate) job: Background<Result<crate::readback::Readbacks, String>>,
-    pub(crate) asked_for: Option<crate::document::DrawnVersion>,
+    pub(crate) asked_for: Option<(crate::document::DrawnVersion, crate::readback::ReadbacksWanted)>,
 }
 
 impl SessionJobs {
@@ -152,6 +152,7 @@ pub(crate) struct RenderedSoFar {
     pub(crate) last_fit_final_ms: u64,
     pub(crate) last_zoom_final_ms: u64,
     pub(crate) last_committed_tile: (crate::document::DrawnVersion, u64, u8),
+    pub(crate) last_settled_tiles: crate::document::DrawnVersion,
     pub(crate) last_tile_render: Option<crate::render::LastTileRender>,
     pub(crate) tiles: crate::tiles::TileCache,
 }

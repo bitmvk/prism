@@ -497,13 +497,49 @@ impl State {
         });
     }
 
-    fn ask_the_look_once_zoomed_tiles_land(&mut self) {
-        let shown = crate::desktop::scopes::look_consumers(self);
+    pub(crate) fn the_look_consumers_changed(&mut self) {
+        if !self.zoom().is_zoomed() {
+            self.render_document();
+        }
+    }
+
+    fn what_the_zoomed_view_owes(&self) -> ReadbacksWanted {
+        let consumers = crate::desktop::scopes::preview_consumers(self);
         let drawn = self.session.doc.drawn_version();
-        if !shown.any()
-            || !self.zoom().is_zoomed()
-            || self.session.jobs.look_while_zoomed.asked_for == Some(drawn)
-            || self.session.published.look.as_ref().is_some_and(|l| l.edit_rev == drawn)
+        let rendered = &self.session.rendered;
+        if !self.zoom().is_zoomed() || !(consumers.shown.any() || self.shell_shows_the_histogram) {
+            ReadbacksWanted::Nothing
+        } else if consumers.full_pixels && rendered.last_settled_tiles == drawn {
+            ReadbacksWanted::PixelsAndTheirLook(consumers.shown)
+        } else if rendered.last_committed_tile.0 == drawn {
+            ReadbacksWanted::Look(consumers.shown)
+        } else {
+            ReadbacksWanted::Nothing
+        }
+    }
+
+    fn published_holds(&self, wanted: ReadbacksWanted) -> bool {
+        let drawn = self.session.doc.drawn_version();
+        let published = &self.session.published;
+        match wanted {
+            ReadbacksWanted::Nothing => true,
+            ReadbacksWanted::Look(_) => published.look.as_ref().is_some_and(|l| l.edit_rev == drawn),
+            ReadbacksWanted::PixelsAndTheirLook(_) => published
+                .pixels
+                .as_ref()
+                .is_some_and(|p| p.edit_rev == drawn && p.crop_view == crop_view(self)),
+        }
+    }
+
+    fn ask_the_look_of_the_zoomed_photo(&mut self) {
+        let wanted = self.what_the_zoomed_view_owes();
+        let drawn = self.session.doc.drawn_version();
+        let job = &self.session.jobs.look_while_zoomed;
+        let full_pixels = matches!(wanted, ReadbacksWanted::PixelsAndTheirLook(_));
+        if self.published_holds(wanted)
+            || job.job.in_flight()
+            || job.asked_for.is_some_and(|(v, asked)| v == drawn && asked.reads_at_least(wanted))
+            || (full_pixels && self.session.jobs.rendered.is_pending())
         {
             return;
         }
@@ -511,29 +547,39 @@ impl State {
             return;
         };
         let crop_view = crop_view(self);
+        let binned = self.session.shown.uses_binned_stage;
         let life = self.session.life();
-        self.session.jobs.look_while_zoomed.asked_for = Some(drawn);
+        self.session.jobs.look_while_zoomed.asked_for = Some((drawn, wanted));
         self.session.jobs.look_while_zoomed.job.request(move || {
             guard(
                 move || {
                     if life.ended() {
                         return Ok(crate::readback::Readbacks::default());
                     }
-                    let out = render_preview_with(
-                        &eng,
-                        &rec,
-                        Shown::Edit,
-                        0,
-                        Quality::Interactive,
-                        crop_view,
-                        drawn,
-                        false,
-                        &|| life.ended(),
-                        None,
-                        crate::readback::LOOK_LONG_EDGE_PX as f32,
-                    )?;
+                    let image = match full_pixels {
+                        true => render_the_fit_in_the_background(&eng, &rec, binned, &|| life.ended())?,
+                        false => {
+                            let small = render_preview_with(
+                                &eng,
+                                &rec,
+                                Shown::Edit,
+                                0,
+                                Quality::Interactive,
+                                crop_view,
+                                drawn,
+                                false,
+                                &|| life.ended(),
+                                None,
+                                crate::readback::LOOK_LONG_EDGE_PX as f32,
+                            )?;
+                            Some(small.image)
+                        }
+                    };
+                    let Some(image) = image else {
+                        return Ok(crate::readback::Readbacks::default());
+                    };
                     let worker = crate::readback::OffTheUiThread::on_this_worker();
-                    Ok(crate::readback::Readbacks::of_a_preview(&eng, &out.image, drawn, crop_view, ReadbacksWanted::Look(shown), &worker))
+                    Ok(crate::readback::Readbacks::of_a_preview(&eng, &image, drawn, crop_view, wanted, &worker))
                 },
                 |e| e,
             )
@@ -1238,23 +1284,7 @@ pub(crate) fn render_preview_with(
     live: Option<InstanceId>,
     drag_long_edge: f32,
 ) -> Result<PreviewOut, String> {
-    let whole = RenderRequest::full(RenderScale::SOURCE);
-    let frame = match shown {
-        Shown::Edit => eng.render_size_of(Caller::Plan, rec, whole, Display),
-        Shown::Developed => eng.render_size_of(Caller::Plan, rec, whole, Developed(Display)),
-    }
-    .map_err(|e| e.to_string())?;
-    let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
-    let scale = match quality {
-        Quality::Final => fit_proxy_scale,
-        Quality::Interactive => RenderScale::fitting(drag_long_edge, frame),
-        Quality::Quick => RenderScale::fitting(QUICK_LONG_EDGE, frame),
-    };
-    let mut req = RenderRequest::full(scale).develop_at(fit_proxy_scale);
-    if binned {
-        req = req.binned();
-    }
-
+    let (req, frame_px) = whole_photo_request(eng, rec, shown, quality, binned, drag_long_edge)?;
     let t0 = std::time::Instant::now();
     let render = preview_with(req, live, stale);
     let rendered = match shown {
@@ -1273,7 +1303,7 @@ pub(crate) fn render_preview_with(
     Ok(PreviewOut {
         generation,
         quality,
-        frame_px: (frame.w, frame.h),
+        frame_px,
         crop_view,
         edit_rev,
         rec: Some(Arc::clone(rec)),
@@ -1284,6 +1314,39 @@ pub(crate) fn render_preview_with(
         image: GpuImage::of(eng.gpu(), tex, Some(Arc::clone(rec))),
         readbacks: crate::readback::Readbacks::default(),
     })
+}
+
+fn whole_photo_request(
+    eng: &Engine,
+    rec: &EditRecord,
+    shown: Shown,
+    quality: Quality,
+    binned: bool,
+    drag_long_edge: f32,
+) -> Result<(RenderRequest, (u32, u32)), String> {
+    let whole = RenderRequest::full(RenderScale::SOURCE);
+    let frame = match shown {
+        Shown::Edit => eng.render_size_of(Caller::Plan, rec, whole, Display),
+        Shown::Developed => eng.render_size_of(Caller::Plan, rec, whole, Developed(Display)),
+    }
+    .map_err(|e| e.to_string())?;
+    let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
+    let scale = match quality {
+        Quality::Final => fit_proxy_scale,
+        Quality::Interactive => RenderScale::fitting(drag_long_edge, frame),
+        Quality::Quick => RenderScale::fitting(QUICK_LONG_EDGE, frame),
+    };
+    let req = RenderRequest::full(scale).develop_at(fit_proxy_scale);
+    Ok((if binned { req.binned() } else { req }, (frame.w, frame.h)))
+}
+
+fn render_the_fit_in_the_background(eng: &Engine, rec: &EditRecord, binned: bool, stale: Cancel) -> Result<Option<GpuImage>, String> {
+    let (req, _) = whole_photo_request(eng, rec, Shown::Edit, Quality::Final, binned, PREVIEW_LONG_EDGE)?;
+    match eng.render(rec, &Render::final_render(req).cancel_when(stale), Display) {
+        Ok((tex, _)) => Ok(Some(GpuImage::of(eng.gpu(), tex, None))),
+        Err(prism_core::EngineError::Abandoned) => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub(crate) fn preview_with<'a>(req: RenderRequest, dragged: Option<InstanceId>, stale: Cancel<'a>) -> Render<'a> {
@@ -1529,7 +1592,7 @@ const POLLED: &[Polled] = &[
         in_flight: While(InFlight::ProxyUpgrade, |s| s.session.jobs.proxy_upgrade.in_flight() || s.session.shown.uses_binned_stage),
     },
     Polled {
-        poll: |s, _| land_the_look_of_the_zoomed_photo(s),
+        poll: |s, _| follow_the_look_of_the_zoomed_photo(s),
         in_flight: While(InFlight::LookWhileZoomed, |s| s.session.jobs.look_while_zoomed.job.in_flight()),
     },
     Polled {
@@ -1776,6 +1839,12 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
     Needs::REBUILD
 }
 
+fn follow_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
+    let landed = land_the_look_of_the_zoomed_photo(s);
+    s.ask_the_look_of_the_zoomed_photo();
+    landed
+}
+
 fn land_the_look_of_the_zoomed_photo(s: &mut State) -> Needs {
     match s.session.jobs.look_while_zoomed.job.take() {
         None => Needs::NOTHING,
@@ -1976,6 +2045,7 @@ fn land_tiles(s: &mut State) -> Needs {
                             }
                             if !batch.is_coarse_pass && batch.quality == Quality::Final {
                                 s.session.rendered.last_zoom_final_ms = batch.elapsed_ms;
+                                s.session.rendered.last_settled_tiles = s.session.rendered.last_settled_tiles.max(batch.version);
                             }
                         }
                         crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
@@ -1989,9 +2059,6 @@ fn land_tiles(s: &mut State) -> Needs {
                             batch.grid.frame_px,
                             batch.version,
                         );
-                        if batch.is_visible {
-                            s.ask_the_look_once_zoomed_tiles_land();
-                        }
                         if !batch.is_coarse_pass
                             && batch.quality == Quality::Final
                             && batch.version == s.session.doc.drawn_version()
