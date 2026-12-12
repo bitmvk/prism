@@ -111,7 +111,7 @@ pub(super) fn accent_button(key: &str, label: &str) -> El {
 pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     let t = tok::theme(true);
     let lib = &s.lib;
-    let photos = lib.library.photos();
+    let shown = lib.shown(ShownQuery::EveryPlacedPhoto);
     let mut bar = vec![el().w(12.0), title("Library"), spacer()];
     if lib.selecting {
         bar = vec![
@@ -128,7 +128,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
             text_button("library-select-all", "Select all").on_press(select_all),
         ];
     } else {
-        if !photos.is_empty() && lib.batch.is_none() {
+        if !shown.placed.is_empty() && lib.batch.is_none() {
             bar.push(
                 header_button(s, "library-select", "ui:select", "Select photos", false).on_press(
                     |s: &mut State| {
@@ -153,7 +153,14 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
                 .on_press(crate::settings_ui::open),
         );
     }
-    let body = if photos.is_empty() {
+    let body = if shown.placed.is_empty() && shown.reading > 0 {
+        col()
+            .key("library-empty")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .child(reading_line(shown.reading))
+    } else if shown.placed.is_empty() {
         col()
             .key("library-empty")
             .w_full()
@@ -173,7 +180,11 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
                     .wrap(),
             )
     } else {
-        bands_view(s, scale)
+        col()
+            .w_full()
+            .h_full()
+            .children((shown.reading > 0).then(|| reading_line(shown.reading).px(16.0).py(6.0)))
+            .child(bands_view(s, scale))
     };
     let add = row()
         .key("library-add")
@@ -214,6 +225,14 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     }
     let stack = out_body.child(stack);
     page(area, top_bar(bar), stack).children(confirm_layers(s, area))
+}
+
+fn reading_line(reading: usize) -> El {
+    let t = tok::theme(true);
+    text(format!("Reading {reading} photo{}…", plural(reading)))
+        .key("library-reading")
+        .font(type_::BODY)
+        .color(t.text_secondary)
 }
 
 pub(super) fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
@@ -290,7 +309,8 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
     col()
         .key("library-scroll")
         .w_full()
-        .h_full()
+        .grow(1.0)
+        .min_h(0.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })

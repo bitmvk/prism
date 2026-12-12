@@ -106,6 +106,7 @@ pub(crate) struct DeskQuery {
 struct FolderCount {
     folder: String,
     photos: usize,
+    reading: usize,
     subfolders: Vec<(String, usize)>,
 }
 
@@ -182,7 +183,7 @@ fn under(uri: &str, folder: &str) -> bool {
     uri.starts_with(&folder_prefix(folder))
 }
 
-fn folder_name(folder: &str) -> String {
+pub(super) fn folder_name(folder: &str) -> String {
     Path::new(folder)
         .file_name()
         .map_or_else(|| folder.to_string(), |n| n.to_string_lossy().into_owned())
@@ -199,12 +200,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     for (folder, r) in s.lib.desk.scans.take_done() {
         match r {
             Ok(found) => {
-                let ids = s.lib.add_photos(&found);
-                if !ids.is_empty() {
-                    let n = ids.len();
-                    let toast = format!("Added {n} photo{} from {}", plural(n), folder_name(&folder));
-                    s.lib.toast_once_placed(ids, toast);
-                }
+                s.lib.add_photos(&found, OncePlaced::SayAddedFrom { folder });
             }
             Err(e) => s.toast_what_happened(format!("Can't read {folder}: {e}"), ToastKind::Error),
         }
@@ -276,26 +272,25 @@ fn query(s: &State) -> DeskQuery {
     }
 }
 
-fn placed(lib: &Library) -> impl Iterator<Item = &Photo> {
-    lib.photos().iter().filter(|p| !lib.is_held(p.id))
+fn matches(lib: &Library, q: &DeskQuery, p: &Photo, now: i64) -> bool {
+    in_collection(&q.collection, p, &q.folders, now) && q.chip.keeps(p) && matches_query(lib, p, &q.text)
 }
 
-pub(super) fn select(lib: &Library, q: &DeskQuery) -> Vec<PhotoId> {
+pub(super) fn select(lib: &Library, q: &DeskQuery) -> Shown {
     let now = now_secs();
-    let mut out: Vec<&Photo> = placed(lib)
-        .filter(|p| in_collection(&q.collection, p, &q.folders, now))
-        .filter(|p| q.chip.keeps(p))
-        .filter(|p| matches_query(lib, p, &q.text))
-        .collect();
+    let mut out: Vec<&Photo> = lib.placed().filter(|p| matches(lib, q, p, now)).collect();
     match q.sort {
         Sort::Taken => out.sort_by_cached_key(|p| std::cmp::Reverse((when_of(lib, p), p.id))),
         Sort::Added => out.sort_by_key(|p| std::cmp::Reverse((p.added, p.id))),
         Sort::Name => out.sort_by_cached_key(|p| p.name.to_lowercase()),
     }
-    out.into_iter().map(|p| p.id).collect()
+    Shown {
+        placed: out.into_iter().map(|p| p.id).collect(),
+        reading: lib.held().filter(|p| matches(lib, q, p, now)).count(),
+    }
 }
 
-pub(crate) fn shown(s: &State) -> Versioned<Vec<PhotoId>> {
+pub(crate) fn shown(s: &State) -> Versioned<Shown> {
     s.lib.shown(ShownQuery::Desk(query(s)))
 }
 
@@ -310,7 +305,12 @@ fn count(lib: &Library, folders: &[String], collection: &Collection) -> DeskCoun
     };
     let mut subfolders: Vec<std::collections::BTreeMap<String, usize>> = vec![Default::default(); folders.len()];
     let prefixes: Vec<String> = folders.iter().map(|f| folder_prefix(f)).collect();
-    for p in placed(lib) {
+    for p in lib.held() {
+        for (f, prefix) in counts.folders.iter_mut().zip(&prefixes) {
+            f.reading += usize::from(p.uri.starts_with(prefix.as_str()));
+        }
+    }
+    for p in lib.placed() {
         counts.all += 1;
         counts.edited += usize::from(p.edited);
         counts.recent += usize::from(recent(p, now));
@@ -345,7 +345,7 @@ fn counts(s: &State) -> Versioned<DeskCounts> {
 }
 
 pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
-    let order = shown(s);
+    let order = &shown(s).placed;
     if mods.shift
         && let Some(anchor) = s.lib.desk.anchor
         && let (Some(a), Some(b)) = (
@@ -366,7 +366,8 @@ pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
 }
 
 fn step_focus(s: &mut State, by: isize) {
-    let order = shown(s);
+    let shown = shown(s);
+    let order = &shown.placed;
     if order.is_empty() {
         return;
     }
@@ -393,7 +394,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(c) if c.eq_ignore_ascii_case(&'o') => open_files(s, tx),
         Key::Command(c) if c.eq_ignore_ascii_case(&'f') => tx.focus("desk-lib-search", true),
         Key::Command(c) if c.eq_ignore_ascii_case(&'a') => {
-            let ids = shown(s).to_vec();
+            let ids = shown(s).placed.clone();
             s.lib.selection.set_all(ids);
         }
         Key::Escape if s.lib.desk.preview => s.lib.desk.preview = false,

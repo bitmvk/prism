@@ -110,7 +110,7 @@ pub(super) fn side_row(
     key: String,
     icon_id: &str,
     label: String,
-    count: Option<usize>,
+    count: Option<String>,
     on: bool,
     indent: f32,
 ) -> El {
@@ -144,7 +144,7 @@ pub(super) fn side_row(
                 .a11y_hidden(),
         )
         .children(count.map(|n| {
-            text(n.to_string())
+            text(n)
                 .font(SMALL)
                 .color(t.text_secondary)
                 .a11y_hidden()
@@ -201,7 +201,7 @@ pub(super) fn sidebar(s: &State) -> El {
                 "desk-lib-all".into(),
                 "ui:grid",
                 "All photos".into(),
-                Some(counts.all),
+                Some(counts.all.to_string()),
                 *current == Collection::All,
                 0.0,
             )
@@ -213,7 +213,7 @@ pub(super) fn sidebar(s: &State) -> El {
                 "desk-lib-edited".into(),
                 "ui:edit",
                 "Edited".into(),
-                Some(counts.edited),
+                Some(counts.edited.to_string()),
                 *current == Collection::Edited,
                 0.0,
             )
@@ -225,7 +225,7 @@ pub(super) fn sidebar(s: &State) -> El {
                 "desk-lib-recent".into(),
                 "ui:history",
                 "Recently added".into(),
-                Some(counts.recent),
+                Some(counts.recent.to_string()),
                 *current == Collection::Recent,
                 0.0,
             )
@@ -256,8 +256,11 @@ pub(super) fn sidebar(s: &State) -> El {
                 .wrap(),
         );
     }
-    for FolderCount { folder: f, photos: count, subfolders: subs } in &counts.folders {
-        let count = *count;
+    for FolderCount { folder: f, photos: count, reading, subfolders: subs } in &counts.folders {
+        let count = match reading {
+            0 => count.to_string(),
+            reading => format!("{count} +{reading}"),
+        };
         let open = !s.lib.desk.collapsed.contains(f);
         let folder = f.clone();
         let toggle_key = f.clone();
@@ -318,7 +321,7 @@ pub(super) fn sidebar(s: &State) -> El {
                         format!("desk-lib-folder-{}", folder_name(sub)),
                         "ui:folder",
                         folder_name(sub),
-                        Some(*n),
+                        Some(n.to_string()),
                         *current == Collection::Folder(sub.clone()),
                         16.0,
                     )
@@ -334,7 +337,7 @@ pub(super) fn sidebar(s: &State) -> El {
                 "desk-lib-opened".into(),
                 "ui:image",
                 "Opened files".into(),
-                Some(counts.opened),
+                Some(counts.opened.to_string()),
                 *current == Collection::Opened,
                 0.0,
             )
@@ -679,7 +682,7 @@ pub(super) fn show_in_folder(s: &mut State, id: PhotoId, tx: &mut Tx) {
     }
 }
 
-pub(super) fn grid(s: &State, shown: &Versioned<Vec<PhotoId>>, scale: f32) -> El {
+pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
     let width = rune::memo::layout_size("desk-lib-grid-scroll")
         .map(|sz| sz[0] - 2.0 * GRID_PAD)
         .filter(|w| *w > 1.0)
@@ -688,7 +691,7 @@ pub(super) fn grid(s: &State, shown: &Versioned<Vec<PhotoId>>, scale: f32) -> El
         .lib
         .desk
         .rows
-        .get((shown.version(), width.to_bits(), s.lib.desk.group), || items(s, shown, width));
+        .get((shown.version(), width.to_bits(), s.lib.desk.group), || items(s, &shown.placed, width));
     let key_items = items.clone();
     let build_items = items.clone();
     col()
@@ -980,8 +983,24 @@ pub(super) fn status_bar(s: &State, shown: usize) -> El {
         )
 }
 
-pub(super) fn empty(s: &State) -> El {
+pub(super) fn reading_line(key: &str, reading: usize) -> El {
     let t = tok::theme(true);
+    text(format!("Reading {reading} photo{}…", plural(reading)))
+        .key(key.to_string())
+        .font(SMALL)
+        .color(t.text_secondary)
+}
+
+pub(super) fn empty(s: &State, reading: usize) -> El {
+    let t = tok::theme(true);
+    if reading > 0 {
+        return col()
+            .key("desk-lib-empty")
+            .w_full()
+            .grow(1.0)
+            .center()
+            .child(reading_line("desk-lib-reading", reading));
+    }
     col()
         .key("desk-lib-empty")
         .w_full()
@@ -1022,7 +1041,7 @@ pub(super) fn empty(s: &State) -> El {
                     .on_press(open_files),
                 ),
         )
-        .children((!s.lib.library.photos().is_empty()).then(|| {
+        .children(s.lib.library.placed().next().is_some().then(|| {
             text("Nothing here matches. Try another collection, chip or search.")
                 .font(SMALL)
                 .color(t.text_secondary)
@@ -1066,10 +1085,15 @@ pub(super) fn preview(s: &State) -> Option<[El; 2]> {
 pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
     let t = tok::theme(true);
     let photos = shown(s);
-    let body = if photos.is_empty() {
-        empty(s)
+    let body = if photos.placed.is_empty() {
+        empty(s, photos.reading)
     } else {
-        grid(s, &photos, scale)
+        col()
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .children((photos.reading > 0).then(|| reading_line("desk-lib-reading", photos.reading).px(GRID_PAD).py(4.0)))
+            .child(grid(s, &photos, scale))
     };
     let mut centre = el()
         .key("desk-lib-centre")
@@ -1080,7 +1104,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
             col()
                 .w_full()
                 .h_full()
-                .child(toolbar(s, photos.len()))
+                .child(toolbar(s, photos.placed.len()))
                 .child(body),
         );
     if let Some(b) = &s.lib.batch {
@@ -1105,7 +1129,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
         .pt(area[0])
         .fill(t.bg)
         .child(main)
-        .child(status_bar(s, photos.len()))
+        .child(status_bar(s, photos.placed.len()))
         .children(confirm_layers(s, area));
     if let Some(layers) = preview(s) {
         out = out.children(layers);

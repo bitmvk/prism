@@ -114,7 +114,7 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
             Some((p.to_string_lossy().into_owned(), name))
         })
         .collect();
-    s.lib.add_photos(&found);
+    s.lib.add_photos(&found, OncePlaced::Nothing);
     let ids: Vec<PhotoId> = found
         .iter()
         .filter_map(|(uri, _)| s.lib.library.id_of(uri))
@@ -133,7 +133,7 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
     s.lib = LibraryUi::new(None, s.lib.media.clone(), &s.wake);
     let mut found = Vec::new();
     scan(Path::new(folder), 0, &mut found);
-    let ids = s.lib.add_photos(&found);
+    let ids = s.lib.add_photos(&found, OncePlaced::Nothing);
     let library = &s.lib.library;
     let read: Vec<(PhotoId, Option<f32>)> = ids
         .into_iter()
@@ -144,7 +144,7 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
         s.toast_what_happened(e, ToastKind::Error);
     }
     s.lib.desk.scanned = true;
-    let ids: Vec<PhotoId> = shown(s).iter().take(3).copied().collect();
+    let ids: Vec<PhotoId> = shown(s).placed.iter().take(3).copied().collect();
     s.lib.selection.set_all(ids.iter().copied());
     s.lib.desk.focus = ids.first().copied();
 }

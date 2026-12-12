@@ -139,26 +139,87 @@ pub(crate) struct Photo {
     pub(crate) aspect: Option<f32>,
 }
 
+pub(crate) const PHOTOS_PLACED_TOGETHER: usize = 64;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OncePlaced {
+    Nothing,
+    SayImportedIfNoneSkipped { asked: usize },
+    SayAddedFrom { folder: String },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct PlacedImport {
+    pub(crate) added: Vec<PhotoId>,
+    pub(crate) then: OncePlaced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Placing {
+    Together,
+    PieceByPieceInOrder,
+}
+
+impl Placing {
+    fn of(import: &[PhotoId]) -> Self {
+        if import.len() <= PHOTOS_PLACED_TOGETHER {
+            Self::Together
+        } else {
+            Self::PieceByPieceInOrder
+        }
+    }
+}
+
 #[derive(Default)]
 struct HeldUntilTheirImportIsRead {
     photos: HashSet<PhotoId>,
     imports: Vec<HeldImport>,
+    placed: Vec<PlacedImport>,
 }
 
 struct HeldImport {
-    photos: Vec<PhotoId>,
+    placing: Placing,
+    added: Vec<PhotoId>,
+    still_held: std::collections::VecDeque<PhotoId>,
     unread: HashSet<PhotoId>,
+    then: OncePlaced,
+}
+
+impl HeldImport {
+    fn release_what_is_read(&mut self, photos: &mut HashSet<PhotoId>) -> bool {
+        let released = match self.placing {
+            Placing::Together if self.unread.is_empty() => self.still_held.drain(..).collect(),
+            Placing::Together => Vec::new(),
+            Placing::PieceByPieceInOrder => {
+                let mut out = Vec::new();
+                while let Some(&front) = self.still_held.front()
+                    && !self.unread.contains(&front)
+                {
+                    out.extend(self.still_held.pop_front());
+                }
+                out
+            }
+        };
+        for p in &released {
+            photos.remove(p);
+        }
+        !released.is_empty()
+    }
 }
 
 impl HeldUntilTheirImportIsRead {
-    fn hold(&mut self, import: &[PhotoId]) {
-        if import.is_empty() {
+    fn hold(&mut self, added: Vec<PhotoId>, then: OncePlaced) {
+        if added.is_empty() {
+            self.placed.push(PlacedImport { added, then });
             return;
         }
-        self.photos.extend(import.iter().copied());
+        self.photos.extend(added.iter().copied());
         self.imports.push(HeldImport {
-            photos: import.to_vec(),
-            unread: import.iter().copied().collect(),
+            placing: Placing::of(&added),
+            still_held: added.iter().copied().collect(),
+            unread: added.iter().copied().collect(),
+            added,
+            then,
         });
     }
 
@@ -166,25 +227,24 @@ impl HeldUntilTheirImportIsRead {
         if !self.photos.contains(&id) {
             return false;
         }
-        let photos = &mut self.photos;
-        let before = self.imports.len();
-        self.imports.retain_mut(|import| {
-            import.unread.remove(&id);
-            if !import.unread.is_empty() {
-                return true;
+        let mut released = false;
+        for import in &mut self.imports {
+            if import.unread.remove(&id) {
+                released |= import.release_what_is_read(&mut self.photos);
             }
-            for p in &import.photos {
-                photos.remove(p);
-            }
-            false
-        });
-        self.imports.len() != before
+        }
+        let (done, held): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.imports).into_iter().partition(|import| import.still_held.is_empty());
+        self.imports = held;
+        self.placed
+            .extend(done.into_iter().map(|import| PlacedImport { added: import.added, then: import.then }));
+        released
     }
 
     fn unread(&self) -> impl Iterator<Item = PhotoId> + '_ {
         self.imports
             .iter()
-            .flat_map(|import| import.photos.iter().filter(|p| import.unread.contains(p)))
+            .flat_map(|import| import.added.iter().filter(|p| import.unread.contains(p)))
             .copied()
     }
 }
@@ -697,8 +757,20 @@ impl Library {
         self.photos_changed();
     }
 
-    pub(crate) fn photos(&self) -> &[Photo] {
+    pub(crate) fn photos_placed_or_held(&self) -> &[Photo] {
         &self.photos
+    }
+
+    pub(crate) fn placed(&self) -> impl Iterator<Item = &Photo> {
+        self.photos.iter().filter(|p| !self.is_held(p.id))
+    }
+
+    pub(crate) fn held(&self) -> impl Iterator<Item = &Photo> {
+        self.photos.iter().filter(|p| self.is_held(p.id))
+    }
+
+    pub(crate) fn take_placed_imports(&mut self) -> Vec<PlacedImport> {
+        std::mem::take(&mut self.held.placed)
     }
 
     pub(crate) fn get(&self, id: PhotoId) -> Option<&Photo> {
@@ -762,7 +834,7 @@ impl Library {
             .map(|d| d.join(PICKER_DECODED_THUMBS_DIR).join(format!("{key:016x}.jpg")))
     }
 
-    pub(crate) fn import(&mut self, photos: &[(String, String)], now: i64) -> Vec<PhotoId> {
+    pub(crate) fn import(&mut self, photos: &[(String, String)], now: i64, then: OncePlaced) -> Vec<PhotoId> {
         let mut ids = Vec::new();
         let mut added = Vec::new();
         let mut seen = HashSet::new();
@@ -786,10 +858,11 @@ impl Library {
             });
         }
         if added.is_empty() {
+            self.held.hold(ids.clone(), then);
             return ids;
         }
         self.photos.splice(0..0, added);
-        self.held.hold(&ids);
+        self.held.hold(ids.clone(), then);
         self.meta_to_read.extend(ids.iter().copied());
         self.reindex();
         self.photos_changed();
@@ -1313,15 +1386,15 @@ mod tests {
     }
 
     fn uris(l: &Library) -> Vec<String> {
-        l.photos().iter().map(|p| p.uri.clone()).collect()
+        l.photos_placed_or_held().iter().map(|p| p.uri.clone()).collect()
     }
 
     #[test]
     fn imports_persist_newest_first_and_skip_duplicates() {
         let dir = temp_dir("persist");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        assert_eq!(lib.import(&[pair("a"), pair("b"), pair("a")], 10), [PhotoId(1), PhotoId(2)]);
-        assert_eq!(lib.import(&[pair("c"), pair("a")], 20), [PhotoId(3)]);
+        assert_eq!(lib.import(&[pair("a"), pair("b"), pair("a")], 10, OncePlaced::Nothing), [PhotoId(1), PhotoId(2)]);
+        assert_eq!(lib.import(&[pair("c"), pair("a")], 20, OncePlaced::Nothing), [PhotoId(3)]);
         assert_eq!(uris(&lib), ["c", "a", "b"]);
         assert_eq!(lib.id_of("b"), Some(PhotoId(2)));
         lib.note_opened(PhotoId(1), &SourceId("photo-1".into()), true);
@@ -1331,7 +1404,7 @@ mod tests {
         assert_eq!(uris(&again), ["c", "a", "b"]);
         assert_eq!(again.get(PhotoId(1)).unwrap().source.as_deref(), Some("photo-1"));
         assert!(again.get(PhotoId(1)).unwrap().edited);
-        assert_eq!(again.import(&[pair("d")], 30), [PhotoId(4)], "ids are never reused");
+        assert_eq!(again.import(&[pair("d")], 30, OncePlaced::Nothing), [PhotoId(4)], "ids are never reused");
         assert!(again.take_warning().is_none());
         again.flush();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1341,14 +1414,14 @@ mod tests {
     fn an_imported_photo_is_held_until_its_aspect_is_read_and_a_loaded_one_never_is() {
         let dir = temp_dir("held");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        let ids = lib.import(&[pair("a"), pair("b")], 0);
+        let ids = lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         assert!(ids.iter().all(|&id| lib.is_held(id)), "a new photo waits for its aspect");
         lib.place_with_aspects_read(&[(ids[0], Some(1.5))]);
         assert!(ids.iter().all(|&id| lib.is_held(id)), "an import is placed together");
         assert_eq!(lib.held_with_aspect_unread().collect::<Vec<_>>(), [ids[1]]);
         lib.place_with_aspects_read(&[(ids[1], None)]);
         assert!(!lib.holds_any(), "an unreadable aspect places the photo too");
-        lib.import(&[pair("c")], 0);
+        lib.import(&[pair("c")], 0, OncePlaced::Nothing);
         lib.flush();
         let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert!(!again.holds_any(), "held is not saved: a photo loaded is shown");
@@ -1356,10 +1429,43 @@ mod tests {
     }
 
     #[test]
+    fn a_large_import_is_placed_piece_by_piece_in_its_order_and_a_small_one_together() {
+        let mut lib = Library::load(None, &crate::jobs::AppWake::default());
+        let large: Vec<(String, String)> = (0..=PHOTOS_PLACED_TOGETHER).map(|i| pair(&format!("p{i}"))).collect();
+        let ids = lib.import(&large, 0, OncePlaced::SayAddedFrom { folder: "Trip".into() });
+        let first_piece: Vec<(PhotoId, Option<f32>)> =
+            ids[..PHOTOS_PLACED_TOGETHER].iter().map(|&id| (id, Some(1.5))).collect();
+        lib.place_with_aspects_read(&first_piece[1..]);
+        assert!(ids.iter().all(|&id| lib.is_held(id)), "a piece is placed in the import's order");
+        lib.place_with_aspects_read(&first_piece[..1]);
+        assert_eq!(lib.placed().count(), PHOTOS_PLACED_TOGETHER, "the first piece is placed once it is read");
+        assert!(lib.take_placed_imports().is_empty(), "what waits for the whole import still waits");
+        lib.place_with_aspects_read(&[(ids[PHOTOS_PLACED_TOGETHER], None)]);
+        assert_eq!(
+            lib.take_placed_imports(),
+            [PlacedImport { added: ids, then: OncePlaced::SayAddedFrom { folder: "Trip".into() } }]
+        );
+        let small = lib.import(&[pair("s1"), pair("s2")], 0, OncePlaced::Nothing);
+        lib.place_with_aspects_read(&[(small[1], None)]);
+        assert!(small.iter().all(|&id| lib.is_held(id)), "a small import joins at once, not in pieces");
+    }
+
+    #[test]
+    fn an_import_that_adds_nothing_is_placed_at_once() {
+        let mut lib = Library::load(None, &crate::jobs::AppWake::default());
+        let then = OncePlaced::SayImportedIfNoneSkipped { asked: 1 };
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        lib.place_with_aspects_read(&[(PhotoId(1), None)]);
+        lib.take_placed_imports();
+        assert!(lib.import(&[pair("a")], 0, then.clone()).is_empty());
+        assert_eq!(lib.take_placed_imports(), [PlacedImport { added: Vec::new(), then }]);
+    }
+
+    #[test]
     fn metadata_to_read_is_queued_once_per_photo_as_it_is_added_or_loaded() {
         let dir = temp_dir("meta-queue");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        let ids = lib.import(&[pair("a"), pair("b"), pair("c")], 0);
+        let ids = lib.import(&[pair("a"), pair("b"), pair("c")], 0, OncePlaced::Nothing);
         lib.remove(ids[1]);
         assert_eq!(lib.take_meta_to_read(1), [(ids[0], "a".to_string())]);
         assert_eq!(lib.take_meta_to_read(8), [(ids[2], "c".to_string())], "a removed photo is not read");
@@ -1378,11 +1484,11 @@ mod tests {
             assert_eq!(lib.revision() != last, expected, "{what}");
             last = lib.revision();
         };
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         advanced(&lib, "an import", true);
         lib.place_with_aspects_read(&[(PhotoId(1), None), (PhotoId(2), None)]);
         advanced(&lib, "an import placed though its aspects could not be read", true);
-        lib.import(&[pair("a")], 0);
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         advanced(&lib, "an import of nothing new", false);
         lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
         advanced(&lib, "an aspect landing", true);
@@ -1409,7 +1515,7 @@ mod tests {
     fn remove_forgets_the_entry_thumbnail_and_record() {
         let dir = temp_dir("remove");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a")], 0);
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         let rec = record("photo-a");
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
         lib.note_opened(PhotoId(1), &rec.source().id, false);
@@ -1433,10 +1539,10 @@ mod tests {
 
         lib.remove(PhotoId(1));
         lib.flush();
-        assert!(lib.photos().is_empty());
+        assert!(lib.photos_placed_or_held().is_empty());
         assert!(!thumb.exists());
         assert!(lib.store().load(&rec.source().id).unwrap().is_none());
-        assert!(Library::load(Some(&dir), &crate::jobs::AppWake::default()).photos().is_empty());
+        assert!(Library::load(Some(&dir), &crate::jobs::AppWake::default()).photos_placed_or_held().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1444,7 +1550,7 @@ mod tests {
     fn thumbnails_are_kept_per_bucket_and_made_from_larger_ones() {
         let dir = temp_dir("buckets");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         lib.flush();
         let w = lib.thumb_writer(PhotoId(1));
         let big = crate::media::Thumb {
@@ -1489,7 +1595,7 @@ mod tests {
     fn a_writer_older_than_a_reset_writes_nothing() {
         let dir = temp_dir("stale-writer");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         lib.flush();
         let thumb = |v: u8| crate::media::Thumb {
             width: 512,
@@ -1536,7 +1642,7 @@ mod tests {
 
         let lib_dir = temp_dir("disk-cap-lib");
         let mut lib = Library::load(Some(&lib_dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         lib.flush();
         let t = crate::media::Thumb {
             width: 1024,
@@ -1575,7 +1681,7 @@ mod tests {
     fn writes_for_a_removed_photo_are_dropped_and_strays_swept() {
         let dir = temp_dir("late");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         let writer = lib.thumb_writer(PhotoId(1));
         let rec = record("photo-a");
         lib.note_opened(PhotoId(1), &rec.source().id, true);
@@ -1612,7 +1718,7 @@ mod tests {
     fn a_save_that_could_not_be_written_is_reported_and_keeps_its_record_until_a_write_lands() {
         let dir = temp_dir("unwritable");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a")], 0);
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         let rec = record("photo-a");
         lib.note_opened(PhotoId(1), &rec.source().id, true);
         let edits = dir.join("library").join(EDITS_DIR);
@@ -1642,7 +1748,7 @@ mod tests {
         let eng = crate::app_tests::engine_with(Vec::new());
         let dir = temp_dir("saves");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a")], 0);
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         let mut rec = record("photo-a");
         let mut queued = Vec::new();
         for rev in 1..=20 {
@@ -1687,7 +1793,7 @@ mod tests {
     fn thumbnails_from_before_they_were_upright_are_dropped_once() {
         let dir = temp_dir("upright");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         lib.note_opened(PhotoId(1), &SourceId("photo-a".into()), true);
         let t = crate::media::Thumb {
             width: 2,
@@ -1736,7 +1842,7 @@ mod tests {
     fn thumbnails_smaller_than_their_bucket_are_dropped_once() {
         let dir = temp_dir("sharp");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         lib.note_opened(PhotoId(1), &SourceId("photo-a".into()), true);
         let thumb = |long: u32| crate::media::Thumb {
             width: long,
@@ -1773,7 +1879,7 @@ mod tests {
     fn reset_edits_removes_the_record_and_keeps_the_photo() {
         let dir = temp_dir("reset");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a")], 0);
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         let rec = record("photo-a");
         lib.note_opened(PhotoId(1), &rec.source().id, true);
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
@@ -1798,7 +1904,7 @@ mod tests {
     fn a_reset_resets_every_entry_sharing_the_record() {
         let dir = temp_dir("reset-shared");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         let rec = record("photo-a");
         lib.note_opened(PhotoId(1), &rec.source().id, true);
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
@@ -1809,7 +1915,7 @@ mod tests {
         assert_eq!(reset, [PhotoId(1), PhotoId(2)], "reset through either entry");
         lib.flush();
         assert!(lib.store().load(&rec.source().id).unwrap().is_none());
-        assert!(lib.photos().iter().all(|p| !p.edited));
+        assert!(lib.photos_placed_or_held().iter().all(|p| !p.edited));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1817,7 +1923,7 @@ mod tests {
     fn aspects_are_saved_when_known_and_old_files_load_without_them() {
         let dir = temp_dir("aspects");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
-        lib.import(&[pair("a"), pair("b")], 0);
+        lib.import(&[pair("a"), pair("b")], 0, OncePlaced::Nothing);
         lib.flush();
         let json = std::fs::read_to_string(dir.join(LIBRARY_DIR).join(LIBRARY_FILE)).unwrap();
         assert!(!json.contains("aspect"), "unknown aspects aren't written");
@@ -1844,7 +1950,7 @@ mod tests {
         .unwrap();
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert!(lib.take_warning().is_some());
-        assert!(lib.photos().is_empty());
+        assert!(lib.photos_placed_or_held().is_empty());
         let aside: Vec<String> = std::fs::read_dir(&lib_dir)
             .unwrap()
             .flatten()
@@ -1852,7 +1958,7 @@ mod tests {
             .filter(|n| n.starts_with("library.json.corrupt-"))
             .collect();
         assert_eq!(aside.len(), 1);
-        lib.import(&[pair("a")], 0);
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         lib.flush();
         assert_eq!(uris(&Library::load(Some(&dir), &crate::jobs::AppWake::default())), ["a"]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1867,7 +1973,7 @@ mod tests {
         std::fs::write(lib_dir.join(LIBRARY_FILE), newer).unwrap();
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert!(lib.take_warning().is_some());
-        lib.import(&[pair("a")], 0);
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
         let rec = record("photo-a");
         lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
         lib.flush();

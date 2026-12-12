@@ -3,7 +3,7 @@ use crate::autosave::{Autosave, SaveDue};
 use crate::document::ContentVersion;
 use crate::bento::{self, Band, Layout};
 use crate::jobs::{AppWake, Background, Job, Jobs};
-use crate::library::{self, FailureCause, Library, LibraryRevision, Photo, PhotoId, THUMB_BUCKETS, Written};
+use crate::library::{self, FailureCause, Library, LibraryRevision, OncePlaced, Photo, PhotoId, PlacedImport, THUMB_BUCKETS, Written};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::{
@@ -49,7 +49,7 @@ pub(crate) enum Screen {
     Editor,
 }
 
-const PHOTOS_PER_ASPECT_JOB: usize = 64;
+const PHOTOS_PER_ASPECT_JOB: usize = library::PHOTOS_PLACED_TOGETHER;
 const ASPECT_COMMIT_INTERVAL: Duration = Duration::from_millis(300);
 const ACCESS_RECHECK_INTERVAL: Duration = Duration::from_millis(600);
 const MISSING_RECHECK_FIRST_DELAY_SECS: f64 = 5.0;
@@ -66,6 +66,12 @@ pub(crate) enum LibraryConfirm {
 pub(crate) enum ShownQuery {
     EveryPlacedPhoto,
     Desk(desk::DeskQuery),
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Shown {
+    pub(crate) placed: Vec<PhotoId>,
+    pub(crate) reading: usize,
 }
 
 struct PhoneBands {
@@ -154,10 +160,9 @@ pub(crate) struct LibraryUi {
     aspect_todo: VecDeque<PhotoId>,
     aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
     aspect_reading: Vec<PhotoId>,
-    toasts_once_placed: Vec<(Vec<PhotoId>, String)>,
     aspect_found: Vec<(PhotoId, Option<f32>)>,
     aspect_committed: Option<f64>,
-    shown: Kept<(LibraryRevision, ShownQuery), Vec<PhotoId>>,
+    shown: Kept<(LibraryRevision, ShownQuery), Shown>,
     uses_media: Kept<LibraryRevision, bool>,
     bento: RefCell<Layout>,
     phone_bands: Kept<PhoneBandsKey, PhoneBands>,
@@ -202,7 +207,6 @@ impl LibraryUi {
             aspect_found: Vec::new(),
             aspect_committed: None,
             aspect_reading: Vec::new(),
-            toasts_once_placed: Vec::new(),
             shown: Kept::new(crate::test_seam::Seen::LibraryShownComputed),
             uses_media: Kept::new(crate::test_seam::Seen::LibraryMediaUseComputed),
             bento: RefCell::new(Layout::default()),
@@ -220,7 +224,7 @@ impl LibraryUi {
         ui.check_originals();
         let unknown: Vec<PhotoId> = ui
             .library
-            .photos()
+            .photos_placed_or_held()
             .iter()
             .filter(|p| p.aspect.is_none())
             .map(|p| p.id)
@@ -244,21 +248,8 @@ impl LibraryUi {
         });
     }
 
-    fn add_photos(&mut self, found: &[(String, String)]) -> Vec<PhotoId> {
-        self.library.import(found, now_secs())
-    }
-
-    fn toast_once_placed(&mut self, ids: Vec<PhotoId>, toast: String) {
-        self.toasts_once_placed.push((ids, toast));
-    }
-
-    fn take_toasts_of_placed_photos(&mut self) -> Vec<String> {
-        let library = &self.library;
-        let (placed, waiting) = std::mem::take(&mut self.toasts_once_placed)
-            .into_iter()
-            .partition(|(ids, _)| !ids.iter().any(|&id| library.is_held(id)));
-        self.toasts_once_placed = waiting;
-        placed.into_iter().map(|(_, toast)| toast).collect()
+    fn add_photos(&mut self, found: &[(String, String)], then: OncePlaced) -> Vec<PhotoId> {
+        self.library.import(found, now_secs(), then)
     }
 
     fn read_aspects(&mut self) {
@@ -335,15 +326,13 @@ impl LibraryUi {
         true
     }
 
-    pub(crate) fn shown(&self, query: ShownQuery) -> Versioned<Vec<PhotoId>> {
+    pub(crate) fn shown(&self, query: ShownQuery) -> Versioned<Shown> {
         let lib = &self.library;
         self.shown.get((lib.revision(), query.clone()), || match &query {
-            ShownQuery::EveryPlacedPhoto => lib
-                .photos()
-                .iter()
-                .filter(|p| !lib.is_held(p.id))
-                .map(|p| p.id)
-                .collect(),
+            ShownQuery::EveryPlacedPhoto => Shown {
+                placed: lib.placed().map(|p| p.id).collect(),
+                reading: lib.held().count(),
+            },
             ShownQuery::Desk(q) => desk::select(lib, q),
         })
     }
@@ -352,12 +341,13 @@ impl LibraryUi {
         let shown = self.shown(ShownQuery::EveryPlacedPhoto);
         self.phone_bands.get((shown.version(), width.to_bits()), || {
             let aspects: Vec<f32> = shown
+                .placed
                 .iter()
                 .map(|&id| self.library.get(id).expect("the shown list is of the library as it is").aspect_or_assumed())
                 .collect();
             PhoneBands {
                 bands: self.bento.borrow_mut().update(&aspects, width),
-                ids: shown.to_vec(),
+                ids: shown.placed.clone(),
             }
         })
     }
@@ -365,8 +355,7 @@ impl LibraryUi {
     fn check_originals(&mut self) {
         let photos: Vec<(PhotoId, String)> = self
             .library
-            .photos()
-            .iter()
+            .placed()
             .map(|p| (p.id, p.uri.clone()))
             .collect();
         self.recheck = None;
@@ -430,7 +419,7 @@ impl LibraryUi {
 
     fn uses_media(&self) -> bool {
         let photos = &self.library;
-        *self.uses_media.get(photos.revision(), || photos.photos().iter().any(|p| Library::copy_name(&p.uri).is_none()))
+        *self.uses_media.get(photos.revision(), || photos.placed().any(|p| Library::copy_name(&p.uri).is_none()))
     }
 }
 
@@ -955,19 +944,20 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     if picked.is_empty() {
         return;
     }
-    let ids = s.lib.add_photos(picked);
+    let opens_it = open_one && picked.len() == 1;
+    let then = match opens_it {
+        true => OncePlaced::Nothing,
+        false => OncePlaced::SayImportedIfNoneSkipped { asked: picked.len() },
+    };
+    let ids = s.lib.add_photos(picked, then);
     let skipped = picked.len() - ids.len();
     s.lib.show(Screen::Library);
-    if open_one && picked.len() == 1 {
+    if opens_it {
         if let Some(id) = s.lib.library.id_of(&picked[0].0) {
             s.lib.missing.remove(&id);
             open_photo(s, id);
         }
         return;
-    }
-    if skipped == 0 {
-        let n = ids.len();
-        s.lib.toast_once_placed(ids, format!("Imported {n} photo{}", plural(n)));
     }
     if skipped > 0 {
         s.toast_what_happened(format!("{skipped} already in the library"), ToastKind::Info);
@@ -1007,8 +997,25 @@ fn toggle_selected(s: &mut State, id: PhotoId) {
 }
 
 fn select_all(s: &mut State) {
-    let ids = s.lib.library.photos().iter().map(|p| p.id);
+    let ids: Vec<PhotoId> = s.lib.library.placed().map(|p| p.id).collect();
     s.lib.selection.set_all(ids);
+}
+
+fn carry_out_once_placed(s: &mut State, placed: PlacedImport) {
+    let n = placed.added.len();
+    match placed.then {
+        OncePlaced::Nothing => {}
+        OncePlaced::SayImportedIfNoneSkipped { asked } => {
+            if n == asked {
+                s.toast_what_happened(format!("Imported {n} photo{}", plural(n)), ToastKind::Info);
+            }
+        }
+        OncePlaced::SayAddedFrom { folder } => {
+            if n > 0 {
+                s.toast_what_happened(format!("Added {n} photo{} from {}", plural(n), desk::folder_name(&folder)), ToastKind::Info);
+            }
+        }
+    }
 }
 
 fn stop_selecting(s: &mut State) {
@@ -1152,8 +1159,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     changed |= crate::settings_ui::land_folder_pick(s, tx);
     changed |= s.lib.commit_aspects(clock, tx);
     s.lib.read_aspects();
-    for t in s.lib.take_toasts_of_placed_photos() {
-        s.toast_what_happened(t, ToastKind::Info);
+    for placed in s.lib.library.take_placed_imports() {
+        changed = true;
+        carry_out_once_placed(s, placed);
     }
     crate::needs::Needs::rebuild_if(changed)
 }

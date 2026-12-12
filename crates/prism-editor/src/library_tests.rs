@@ -287,7 +287,7 @@ fn visible_uris(s: &State) -> Vec<String> {
 fn photo_id(s: &State, uri: &str) -> PhotoId {
     s.lib
         .library
-        .photos()
+        .photos_placed_or_held()
         .iter()
         .find(|p| p.uri == uri)
         .unwrap()
@@ -297,7 +297,7 @@ fn photo_id(s: &State, uri: &str) -> PhotoId {
 fn library_uris(s: &State) -> Vec<String> {
     s.lib
         .library
-        .photos()
+        .photos_placed_or_held()
         .iter()
         .map(|p| p.uri.clone())
         .collect()
@@ -376,7 +376,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     tap(&mut rt, "pick-fake:b");
     assert_eq!(rt.state.lib.picker.selected, ["fake:c", "fake:a"]);
     assert!(
-        rt.state.lib.library.photos().is_empty(),
+        rt.state.lib.library.photos_placed_or_held().is_empty(),
         "selecting imports nothing"
     );
     tap(&mut rt, "picker-done");
@@ -390,7 +390,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
         rt.state
             .lib
             .library
-            .photos()
+            .photos_placed_or_held()
             .iter()
             .all(|p| !p.edited && p.source.is_none())
     );
@@ -398,7 +398,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     settle(&mut rt, "thumbnails", idle);
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "thumbnails", idle);
-    let id = rt.state.lib.library.photos()[0].id;
+    let id = rt.state.lib.library.photos_placed_or_held()[0].id;
     assert!(has(&rt, &ThumbKey::Library(id).cell_key()));
     let px = element_pixels(&rt, &ThumbKey::Library(id).cell_key());
     assert_eq!(px, (100, 160), "c.png's own thumbnail");
@@ -644,7 +644,7 @@ fn library_photos_are_selected_and_removed_without_touching_the_originals() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
     tap(&mut rt, "library-select");
     assert!(!has(&rt, "library-add"));
     tap(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
@@ -1213,7 +1213,7 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
         .state
         .lib
         .library
-        .photos()
+        .photos_placed_or_held()
         .iter()
         .map(|p| (p.id, p.name.clone()))
         .collect();
@@ -1238,7 +1238,7 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:b", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
     wait_for(&mut rt, "aspect ratios", |rt| {
         ids.iter().all(|id| aspect(rt, *id).is_some())
     });
@@ -1277,7 +1277,7 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
     long_press(&mut rt, &ThumbKey::Library(ids[1]).cell_key());
     assert!(rt.state.lib.selecting);
     assert_eq!(rt.state.lib.selection.ids(), [ids[1]]);
@@ -1298,7 +1298,7 @@ fn back_in_the_library_closes_the_open_confirmation_before_it_ends_selecting() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt.state.lib.library.photos_placed_or_held().iter().map(|p| p.id).collect();
     long_press(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     tap(&mut rt, "library-reset");
     assert_eq!(rt.state.lib.confirm, Some(LibraryConfirm::Reset));
@@ -2657,7 +2657,7 @@ fn wait_with_toasts(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Vec<
 }
 
 fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
-    let id = rt.state.lib.library.photos().iter().find(|p| p.uri == uri)?.id;
+    let id = rt.state.lib.library.photos_placed_or_held().iter().find(|p| p.uri == uri)?.id;
     let key = ThumbKey::Library(id).cell_key();
     rt.elements()
         .into_iter()
@@ -2666,7 +2666,7 @@ fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
 }
 
 #[test]
-fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
+fn a_large_import_shows_its_first_piece_at_once_and_says_it_was_imported_when_all_is_read() {
     let media = phone();
     let many: Vec<String> = (0..70).map(|i| format!("fake:n{i}")).collect();
     media.items.lock().unwrap().extend(many.iter().enumerate().map(|(i, uri)| {
@@ -2675,30 +2675,23 @@ fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:b"]);
     settle(&mut rt, "imported", idle);
-    let old: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
-    wait_for(&mut rt, "aspect ratios", |rt| old.iter().all(|id| aspect(rt, *id).is_some()));
-    rt.frame(1.0);
-    let before = [tile_of(&rt, "fake:a"), tile_of(&rt, "fake:b")];
-    assert!(before.iter().all(Option::is_some), "{before:?}");
 
     media.hold(&["fake:n65"]);
     pick_and_import(&mut rt, &many);
-    wait_for(&mut rt, "the first job read", |rt| {
-        !media.held.lock().unwrap().is_empty() && aspect(rt, photo_id(&rt.state, "fake:n0")).is_some()
+    let (first_piece, rest) = many.split_at(crate::library::PHOTOS_PLACED_TOGETHER);
+    let held = |rt: &Rt, uris: &[String]| uris.iter().map(|u| rt.state.lib.library.is_held(photo_id(&rt.state, u))).collect::<Vec<_>>();
+    wait_for(&mut rt, "the first piece placed", |rt| {
+        !media.held.lock().unwrap().is_empty() && held(rt, first_piece).iter().all(|h| !h)
     });
     for _ in 0..20 {
         rt.frame(1.0 / 60.0);
-        assert!(
-            many.iter().all(|u| tile_of(&rt, u).is_none()),
-            "nothing of the import shows yet"
-        );
-        assert_eq!([tile_of(&rt, "fake:a"), tile_of(&rt, "fake:b")], before, "still");
+        assert!(held(&rt, rest).iter().all(|h| *h), "the rest waits for its headers");
+        assert!(rest.iter().all(|u| tile_of(&rt, u).is_none()));
     }
     assert!(!toast_text(&rt.state).contains("70"), "{}", toast_text(&rt.state));
 
     media.release();
-    let shown = |rt: &Rt| many.iter().any(|u| tile_of(rt, u).is_some());
-    let toasts = wait_with_toasts(&mut rt, "the import shown", shown);
+    let toasts = wait_with_toasts(&mut rt, "the import placed", |rt| !rt.state.lib.library.holds_any());
     let ids: Vec<PhotoId> = many.iter().map(|u| photo_id(&rt.state, u)).collect();
     assert!(ids.iter().all(|id| aspect(&rt, *id).is_some()), "every shape was read first");
     assert_eq!(toasts.last().map(String::as_str), Some("Imported 70 photos"));
@@ -2773,6 +2766,7 @@ fn desk_on(media: Arc<FakeMedia>) -> Rt {
 
 fn desk_shown(rt: &Rt) -> Vec<String> {
     crate::library_ui::desk::shown(&rt.state)
+        .placed
         .iter()
         .map(|&id| rt.state.lib.library.get(id).unwrap().name.clone())
         .collect()
@@ -2795,7 +2789,7 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
 
     let r = root.clone();
     rt.update(move |s, _| crate::library_ui::desk::scan::link_folder(s, r));
-    settle(&mut rt, "folder read and placed", |s| s.lib.library.photos().len() == 2 && !s.lib.library.holds_any());
+    settle(&mut rt, "folder read and placed", |s| s.lib.library.photos_placed_or_held().len() == 2 && !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
     let mut uris = library_uris(&rt.state);
     uris.sort();
@@ -2843,8 +2837,76 @@ fn a_photo_added_on_the_desk_is_held_out_of_the_grid_until_its_aspect_is_read() 
     assert!(aspect(&rt, a).is_some_and(|x| (x - 1.6).abs() < 0.01));
 }
 
+fn shows_text(rt: &Rt, said: &str) -> bool {
+    rt.elements().into_iter().any(|e| e.text.as_deref() == Some(said) && !e.exiting)
+}
+
+fn numbered_photos(n: usize) -> (Arc<FakeMedia>, Vec<String>) {
+    let uris: Vec<String> = (0..n).map(|i| format!("fake:p{i:03}")).collect();
+    let items = uris.iter().map(|u| (item(u, &format!("{}.png", &u[5..]), "Camera", 0), png(16, 10, 1))).collect();
+    (FakeMedia::with(items), uris)
+}
+
+#[test]
+fn a_large_import_on_the_desk_shows_its_first_piece_when_the_first_job_lands() {
+    let (media, uris) = numbered_photos(crate::library::PHOTOS_PLACED_TOGETHER + 1);
+    let mut rt = desk_on(media.clone());
+    media.hold(&[uris.last().unwrap().as_str()]);
+    let paths: Vec<std::path::PathBuf> = uris.iter().map(std::path::PathBuf::from).collect();
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
+    settle(&mut rt, "the first piece placed", |s| s.lib.library.placed().count() == crate::library::PHOTOS_PLACED_TOGETHER);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(desk_shown_ids(&rt.state).len(), crate::library::PHOTOS_PLACED_TOGETHER, "the first piece is shown");
+    assert_eq!(text_of(&rt, "desk-lib-reading"), "Reading 1 photo…", "the rest is said to be read");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "desk-lib-reading"));
+}
+
+#[test]
+fn the_empty_state_of_a_folder_whose_photos_are_all_held_says_they_are_being_read() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let folder = "fake:Trip".to_string();
+    let uris = [format!("{folder}{sep}a"), format!("{folder}{sep}b")];
+    let media = FakeMedia::with(uris.iter().map(|u| (item(u, "a.png", "Camera", 0), png(16, 10, 1))).collect());
+    let mut rt = desk_on(media.clone());
+    media.hold(&[uris[0].as_str(), uris[1].as_str()]);
+    let found: Vec<(String, String)> = uris.iter().map(|u| (u.clone(), "a.png".into())).collect();
+    rt.update(move |s, _| {
+        s.app_data.set_linked_folders(std::slice::from_ref(&folder)).unwrap();
+        s.lib.desk.collection = crate::library_ui::desk::Collection::Folder(folder);
+        s.lib.library.import(&found, 0, crate::library::OncePlaced::Nothing);
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "desk-lib-empty"));
+    assert_eq!(text_of(&rt, "desk-lib-reading"), "Reading 2 photos…");
+    assert!(!shows_text(&rt, "Nothing here matches. Try another collection, chip or search."));
+    assert!(shows_text(&rt, "0 +2"), "the folder counts what is being read");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "desk-lib-reading") && shows_text(&rt, "2"));
+}
+
+#[test]
+fn a_first_import_on_the_phone_says_its_photos_are_being_read() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    media.hold(&["fake:a"]);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.lib.library.holds_any());
+    assert_eq!(text_of(&rt, "library-reading"), "Reading 2 photos…");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "library-reading"));
+}
+
 fn desk_shown_ids(s: &State) -> Vec<PhotoId> {
-    crate::library_ui::desk::shown(s).to_vec()
+    crate::library_ui::desk::shown(s).placed.clone()
 }
 
 fn walks(what: crate::test_seam::Seen) -> usize {
@@ -2928,7 +2990,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
         .map(std::path::PathBuf::from)
         .collect();
     rt.update(move |s, _| {
-        s.lib.library.import(&[("fake:b".into(), "b.dng".into())], 0);
+        s.lib.library.import(&[("fake:b".into(), "b.dng".into())], 0, crate::library::OncePlaced::Nothing);
         crate::library_ui::desk::scan::opened_files(s, &paths);
     });
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
@@ -2936,7 +2998,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     assert!(has(&rt, "desk-lib-opened"));
     assert!(has(&rt, "desk-lib-selection-bar"));
 
-    let order = crate::library_ui::desk::shown(&rt.state).to_vec();
+    let order = crate::library_ui::desk::shown(&rt.state).placed.clone();
     tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
     assert_eq!(rt.state.lib.selection.ids(), [order[0]], "a click selects one");
     assert!(!has(&rt, "desk-lib-selection-bar"));
