@@ -1204,13 +1204,13 @@ fn toolbar(s: &State, photos: &[&Photo]) -> El {
         )
 }
 
-fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32) -> El {
+fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> El {
     let t = tok::theme(true);
     let id = p.id;
     let px = s
         .lib
         .thumbs
-        .get(&library_thumb_key(id), w.max(h) * s.lib.scale.get());
+        .get(&library_thumb_key(id), w.max(h) * scale);
     let selected = s.lib.selection.contains(id);
     let focused = s.lib.desk.focus == Some(id);
     let missing = s.lib.missing.contains(&id);
@@ -1327,7 +1327,7 @@ fn show_in_folder(s: &mut State, id: u64, tx: &mut Tx) {
     }
 }
 
-fn grid(s: &State, photos: &[&Photo]) -> El {
+fn grid(s: &State, photos: &[&Photo], scale: f32) -> El {
     let width = rune::memo::layout_size("desk-lib-grid-scroll")
         .map(|sz| sz[0] - 2.0 * GRID_PAD)
         .filter(|w| *w > 1.0)
@@ -1381,7 +1381,7 @@ fn grid(s: &State, photos: &[&Photo]) -> El {
                             let mut r = el().w_full().h(h + GAP);
                             for &(id, x, w) in tiles {
                                 if let Some(p) = s.lib.library.get(id) {
-                                    r = r.child(tile(s, p, x, w, *h));
+                                    r = r.child(tile(s, p, x, w, *h, scale));
                                 }
                             }
                             r
@@ -1509,7 +1509,7 @@ fn info_line(label: &str, value: String) -> El {
         )
 }
 
-fn info_panel(s: &State) -> El {
+fn info_panel(s: &State, scale: f32) -> El {
     let t = tok::theme(true);
     let panel = col()
         .key("desk-lib-info")
@@ -1532,7 +1532,7 @@ fn info_panel(s: &State) -> El {
     let px = s
         .lib
         .thumbs
-        .get(&library_thumb_key(id), w * s.lib.scale.get());
+        .get(&library_thumb_key(id), w * scale);
     let meta = meta_of(s, p);
     let mut lines = col().w_full().gap(6.0);
     if let Some(m) = meta {
@@ -1731,13 +1731,13 @@ fn preview(s: &State) -> Option<[El; 2]> {
     ))
 }
 
-pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
+pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
     let t = tok::theme(true);
     let photos = shown(s);
     let body = if photos.is_empty() {
         empty(s)
     } else {
-        grid(s, &photos)
+        grid(s, &photos, scale)
     };
     let mut centre = el()
         .key("desk-lib-centre")
@@ -1768,7 +1768,7 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
         .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
         .child(centre)
         .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
-        .child(info_panel(s));
+        .child(info_panel(s, scale));
     let mut out = col()
         .key("desk-library")
         .w_full()

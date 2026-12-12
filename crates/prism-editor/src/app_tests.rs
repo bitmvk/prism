@@ -261,7 +261,7 @@ pub(super) fn stage_settled(s: &State) -> bool {
     let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.5);
     s.stage_anim.is_none_or(|a| a.held)
         && (t.stage().is_none()
-            || (near(&t.chrome, &chrome_target(s)) && near(&t.covers, &covers_target(s))))
+            || (near(&t.chrome, &chrome_target(s, s.safe_bottom_pt())) && near(&t.covers, &covers_target(s))))
 }
 
 pub(super) fn past_stage_motion(rt: &mut Runtime<State>) {

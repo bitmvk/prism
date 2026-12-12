@@ -76,8 +76,7 @@ pub struct State {
     pub(crate) double_tap_drag: Option<DoubleTapDrag>,
     pub(crate) zoom_anim: Option<ZoomAnim>,
     pub(crate) stage_target: StageTarget,
-    pub(crate) safe_bottom_pt: Cell<f32>,
-    pub(crate) stage_room: Cell<Option<[f32; 2]>>,
+    pub(crate) metrics: crate::frame_metrics::FrameMetrics,
     pub(crate) snap_panel_bottom: bool,
     pub(crate) stage_anim: Option<StageAnim>,
     pub(crate) preview: GpuImage,
@@ -160,7 +159,6 @@ pub struct State {
     pub(crate) preview_asks: crate::preview::Preview,
     pub(crate) engine_epoch: u64,
     pub(crate) icons: HashMap<String, Pixels>,
-    pub(crate) last_layout_window_h: Cell<f32>,
     pub(crate) layout: Layout,
     pub(crate) expanded: HashSet<String>,
     pub(crate) pointer_nudge: Option<widgets::pointer_slider::Nudge>,
@@ -208,6 +206,21 @@ impl State {
 
     pub(crate) fn phone(&self) -> bool {
         self.layout == Layout::Phone
+    }
+
+    pub(crate) fn safe_bottom_pt(&self) -> f32 {
+        match self.layout {
+            Layout::Phone => self.metrics.safe_bottom(),
+            Layout::Desktop => 0.0,
+        }
+    }
+
+    pub(crate) fn stage_room(&self) -> crate::frame_metrics::Measured<[f32; 2]> {
+        self.metrics.stage_room(self.phone())
+    }
+
+    pub(crate) fn metrics_changed(&mut self) {
+        self.sync_stage_target();
     }
 
     #[cfg(test)]
@@ -265,8 +278,7 @@ impl State {
             double_tap_drag: None,
             zoom_anim: None,
             stage_target: StageTarget::default(),
-            safe_bottom_pt: Cell::new(0.0),
-            stage_room: Cell::new(None),
+            metrics: crate::frame_metrics::FrameMetrics::default(),
             snap_panel_bottom: false,
             stage_anim: None,
             preview: GpuImage::new(),
@@ -342,7 +354,6 @@ impl State {
             preview_asks: crate::preview::Preview::default(),
             engine_epoch: 0,
             icons,
-            last_layout_window_h: Cell::new(0.0),
             layout: Layout::Phone,
             expanded: HashSet::new(),
             pointer_nudge: None,

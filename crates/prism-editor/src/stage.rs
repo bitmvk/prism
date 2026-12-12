@@ -1,6 +1,7 @@
 use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use super::*;
+use crate::frame_metrics::{FrameMetrics, Measured, Part};
 
 pub(crate) const HOLD_ORIGINAL_MS: u64 = 300;
 
@@ -22,15 +23,17 @@ pub(crate) const MAX_ZOOM_PIXEL_SCALE: f32 = 32.0;
 
 pub(crate) const FIT_MARGIN: f32 = widgets::HIT_R / 2.0;
 
+pub(crate) const STAGE_BEFORE_THE_FIRST_LAYOUT: [f32; 2] = [370.0, 500.0];
+
 #[derive(Clone, Debug)]
 pub(crate) struct ZoomView {
     pub zoom: f32,
     pub pan: [f32; 2],
     pub(crate) drag_start_pan: Option<[f32; 2]>,
     pub(crate) drag_moved: bool,
-    pub(crate) stage: Cell<[f32; 2]>,
-    pub(crate) dpi_scale: Cell<f32>,
-    pub(crate) covers: Cell<[f32; 4]>,
+    stage: [f32; 2],
+    dpi_scale: f32,
+    covers: [f32; 4],
     pub(crate) crop_pan: Cell<bool>,
     pub(crate) free_pan: Cell<bool>,
 }
@@ -42,9 +45,9 @@ impl Default for ZoomView {
             pan: [0.0, 0.0],
             drag_start_pan: None,
             drag_moved: false,
-            stage: Cell::new([370.0, 500.0]),
-            dpi_scale: Cell::new(1.0),
-            covers: Cell::new([0.0; 4]),
+            stage: STAGE_BEFORE_THE_FIRST_LAYOUT,
+            dpi_scale: FrameMetrics::SCALE_BEFORE_THE_FIRST_LAYOUT,
+            covers: [0.0; 4],
             crop_pan: Cell::new(false),
             free_pan: Cell::new(false),
         }
@@ -67,21 +70,22 @@ impl ZoomView {
         self.drag_moved = false;
     }
 
-    pub(crate) fn sync_layout(&self, stage: [f32; 2], dpi_scale: f32) {
+    pub(crate) fn sync_layout(&mut self, stage: [f32; 2], dpi_scale: f32, covers: [f32; 4]) {
         if stage[0] > 0.0 && stage[1] > 0.0 {
-            self.stage.set(stage);
+            self.stage = stage;
         }
         if dpi_scale.is_finite() && dpi_scale > 0.0 {
-            self.dpi_scale.set(dpi_scale);
+            self.dpi_scale = dpi_scale;
         }
+        self.covers = covers;
     }
 
     pub(crate) fn fit_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
-        fit_in([stage_w, stage_h], self.covers.get(), aspect)
+        fit_in([stage_w, stage_h], self.covers, aspect)
     }
 
     pub(crate) fn covers_in(&self, stage: [f32; 2]) -> [f32; 4] {
-        covers_in(self.covers.get(), stage)
+        covers_in(self.covers, stage)
     }
 
     pub(crate) fn set_crop_pan(&self, on: bool) {
@@ -93,7 +97,7 @@ impl ZoomView {
     }
 
     pub(crate) fn stage_size(&self) -> [f32; 2] {
-        self.stage.get()
+        self.stage
     }
 
     pub(crate) fn clamp_pan(&self, stage: [f32; 2], img_w: f32, img_h: f32, pan: [f32; 2]) -> [f32; 2] {
@@ -140,7 +144,7 @@ impl ZoomView {
         let stage = self.stage_size();
         let aspect = frame_px.0 as f32 / frame_px.1 as f32;
         let fit = self.fit_rect(stage[0], stage[1], aspect);
-        let fit_px = fit[2] * self.dpi_scale.get().max(0.5);
+        let fit_px = fit[2] * self.dpi_scale.max(0.5);
         (fit_px > 0.0).then(|| frame_px.0 as f32 / fit_px)
     }
 
@@ -278,7 +282,7 @@ impl ZoomView {
     pub(crate) fn displayed_width_px(&self, aspect: f32) -> f32 {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage[0], stage[1], aspect);
-        fit[2] * self.zoom * self.dpi_scale.get().max(0.5)
+        fit[2] * self.zoom * self.dpi_scale.max(0.5)
     }
 
     pub(crate) fn fit_long_edge_px(&self, aspect: f32) -> f32 {
@@ -287,7 +291,7 @@ impl ZoomView {
             return 0.0;
         }
         let fit = self.fit_rect(stage[0], stage[1], aspect);
-        (fit[2].max(fit[3]) * self.dpi_scale.get().max(0.5)).max(0.0)
+        (fit[2].max(fit[3]) * self.dpi_scale.max(0.5)).max(0.0)
     }
 
     pub(crate) fn display_percent(&self, frame_px: (u32, u32)) -> u32 {
@@ -422,29 +426,18 @@ fn conform(rect: [f32; 4], aspect: f32) -> [f32; 4] {
     [rect[0] + fit[0], rect[1] + fit[1], fit[2], fit[3]]
 }
 
-pub(crate) fn chrome_target(s: &State) -> [f32; 2] {
+pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> [f32; 2] {
     if !s.phone() {
         return [0.0, 0.0];
     }
     if s.chrome_hidden {
-        return [0.0, s.safe_bottom_pt.get()];
+        return [0.0, safe_bottom];
     }
-    [HEADER_H, desired_panel_height(s) + rows_below_panel(s)]
+    [HEADER_H, desired_panel_height(s) + rows_below_panel(s, safe_bottom)]
 }
 
 pub(crate) fn covers_target(_: &State) -> [f32; 4] {
     [0.0; 4]
-}
-
-pub(crate) fn stage_room(s: &State) -> Option<[f32; 2]> {
-    let [w, h] = rune::memo::layout_size("preview")?;
-    let chrome = match s.layout {
-        Layout::Phone => {
-            rune::memo::layout_size("chrome-top")?[1] + rune::memo::layout_size("chrome-bottom")?[1]
-        }
-        Layout::Desktop => 0.0,
-    };
-    (w > 0.0).then_some([w, h + chrome])
 }
 
 pub(crate) fn same_target(a: &StageTarget, b: &StageTarget) -> bool {
@@ -491,7 +484,7 @@ impl State {
     pub(crate) fn stage_now(&self, now: f64) -> ([f32; 2], [f32; 4], [f32; 6]) {
         let target = self.stage_target;
         let aspect = self.preview_aspect();
-        let stage = target.stage().unwrap_or_else(|| self.zoom.stage.get());
+        let stage = target.stage().unwrap_or_else(|| self.zoom.stage_size());
         let to_fit = fit_in(stage, target.covers, aspect);
         let Some(anim) = self.stage_anim else {
             return (target.chrome, to_fit, [0.0; 6]);
@@ -509,10 +502,10 @@ impl State {
         )
     }
 
-    pub(crate) fn chrome_now(&self) -> [f32; 2] {
-        let safe_moved = (self.safe_bottom_pt.get() - self.stage_target.safe).abs() >= 0.5;
+    pub(crate) fn chrome_now(&self, safe_bottom: f32) -> [f32; 2] {
+        let safe_moved = (safe_bottom - self.stage_target.safe).abs() >= 0.5;
         if self.stage_target.stage().is_none() || safe_moved {
-            return chrome_target(self);
+            return chrome_target(self, safe_bottom);
         }
         self.stage_now(self.clock).0.map(|v| v.max(0.0))
     }
@@ -543,11 +536,20 @@ impl State {
         self.sync_stage_target();
     }
 
-    pub(crate) fn sync_stage_target(&self) {
-        if let Some(stage) = self.stage_target.stage() {
-            self.zoom.stage.set(stage);
+    pub(crate) fn stage_size(&self) -> Measured<[f32; 2]> {
+        match self.stage_target.stage() {
+            Some(stage) => Measured::Measured(stage),
+            None => self.metrics.stage,
         }
-        self.zoom.covers.set(self.stage_target.covers);
+    }
+
+    pub(crate) fn sync_stage_target(&mut self) {
+        let stage = match self.stage_size() {
+            Measured::Measured(stage) => stage,
+            Measured::Unmeasured => self.zoom.stage_size(),
+        };
+        let (scale, covers) = (self.metrics.scale(), self.stage_target.covers);
+        self.zoom.sync_layout(stage, scale, covers);
     }
 
     pub(crate) fn stage_anim_transform(&self) -> (f32, [f32; 2]) {
@@ -864,9 +866,6 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     if !s.has_preview {
         return;
     }
-    if d.w > 0.0 && d.h > 0.0 {
-        s.zoom.stage.set([d.w, d.h]);
-    }
     let now = tx.clock().max(s.clock);
     match d.phase {
         Phase::Down => {
@@ -876,7 +875,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 let p0 = last.stage_pt;
                 (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&dt)
                     && (d.x - p0[0]).hypot(d.y - p0[1]) <= DOUBLE_TAP_SLOP_PT
-                    && (last.closed_panel || on_photo(&s.zoom, drag_stage(s, d), aspect, [d.x, d.y]))
+                    && (last.closed_panel || on_photo(&s.zoom, s.zoom.stage_size(), aspect, [d.x, d.y]))
             });
             if is_double_tap {
                 s.photo_last_tap = None;
@@ -1086,7 +1085,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 return;
             }
             let tap = d.dx.hypot(d.dy) < RUNE_TOUCH_SLOP_PT;
-            let photo = on_photo(&s.zoom, drag_stage(s, d), aspect, [d.start_x, d.start_y]);
+            let photo = on_photo(&s.zoom, s.zoom.stage_size(), aspect, [d.start_x, d.start_y]);
             if tap && tap_closes_panel(s) {
                 close_open_panel(s);
                 s.pending_chrome_toggle = None;
@@ -1131,14 +1130,6 @@ pub(crate) fn close_open_panel(s: &mut State) {
 
 pub(crate) fn overlay_rect([w, h]: [f32; 2], k: f32) -> [f32; 4] {
     [w * (1.0 - k) * 0.5, h * (1.0 - k) * 0.5, w * k, h * k]
-}
-
-pub(crate) fn drag_stage(s: &State, d: &Drag) -> [f32; 2] {
-    if d.w > 0.0 && d.h > 0.0 {
-        [d.w, d.h]
-    } else {
-        s.zoom.stage.get()
-    }
 }
 
 pub(crate) fn on_photo(zoom: &ZoomView, stage: [f32; 2], aspect: f32, p: [f32; 2]) -> bool {
@@ -1317,13 +1308,8 @@ pub(crate) struct StageLayout {
     pub(crate) baked: ZoomView,
 }
 
-pub(crate) fn stage_layout(s: &State, scale: f32) -> StageLayout {
-    let size = s.stage_target.stage().unwrap_or_else(|| {
-        rune::memo::layout_size("preview").unwrap_or_else(|| s.zoom.stage.get())
-    });
-    s.zoom.sync_layout(size, scale);
-    s.stage_room.set(stage_room(s));
-    s.sync_stage_target();
+pub(crate) fn stage_layout(s: &State) -> StageLayout {
+    let size = s.zoom.stage_size();
     s.zoom
         .set_crop_pan(matches!(crop_view(s), Some(CropView::Crop(_))));
     let aspect = s.preview_aspect();
@@ -1620,7 +1606,8 @@ pub(crate) fn photo_stage(
         }
         (c.children(library_ui::stage_photo(s, lay)), false)
     };
-    let (mut preview, original_pixels_ready) = preview;
+    let (preview, original_pixels_ready) = preview;
+    let mut preview = crate::frame_metrics::measures(preview, Part::Stage, None);
     if s.has_preview && s.holding_original && !s.chrome_hidden {
         let held = if s.hold_without().is_some() {
             "Mask off"
@@ -1837,12 +1824,12 @@ pub(crate) fn poll_zoom_animation(s: &mut State, clock: f64, tx: &mut Tx) -> Nee
 pub(crate) fn poll_stage_motion(s: &mut State, clock: f64) -> Needs {
     let held = |s: &State| s.stage_anim.is_some_and(|a| a.held);
     let mut retargeted = false;
-    if let Some(room) = s.stage_room.get() {
+    if let Measured::Measured(room) = s.stage_room() {
         let target = StageTarget {
-            chrome: chrome_target(s),
+            chrome: chrome_target(s, s.safe_bottom_pt()),
             covers: covers_target(s),
             room,
-            safe: s.safe_bottom_pt.get(),
+            safe: s.safe_bottom_pt(),
         };
         if held(s) && s.panel_swipe.is_none() {
             release_panel(s, clock, 0.0, 0.0);

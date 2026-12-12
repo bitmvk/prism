@@ -1070,7 +1070,7 @@ fn above_rail(s: &State, key: &str, card: El, gap: f32) -> [El; 2] {
             Some(0.0),
             Some(8.0),
             Some(0.0),
-            Some(RAIL_H + s.safe_bottom_pt.get() + gap),
+            Some(RAIL_H + s.safe_bottom_pt() + gap),
         )
         .items_center()
         .justify_end()

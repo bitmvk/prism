@@ -50,12 +50,17 @@ fn setup(s: &mut State, waker: Waker) {
 }
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
-    s.lib.scale.set(cx.env().scale.max(0.5));
+    let safe_area = cx.safe_area();
+    frame_metrics::measures(screen(s, cx), Part::Window, Some(safe_area))
+}
+
+fn screen(s: &State, cx: &mut Cx<State>) -> El {
+    let scale = cx.env().scale.max(0.5);
     match s.lib.screen {
         library_ui::Screen::Library if !s.phone() => {
-            return library_ui::desk::view(s, cx.safe_area());
+            return library_ui::desk::view(s, cx.safe_area(), scale);
         }
-        library_ui::Screen::Library => return library_ui::library_view(s, cx.safe_area()),
+        library_ui::Screen::Library => return library_ui::library_view(s, cx.safe_area(), scale),
         library_ui::Screen::Picker => return library_ui::picker_view(s, cx.safe_area()),
         library_ui::Screen::Settings => return settings_ui::view(s, cx.safe_area()),
         library_ui::Screen::Editor if !s.phone() => return desktop::view(s, cx),
@@ -63,13 +68,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     let t = tok::theme(true);
     let k = Kit::neutral(true);
-    let scale = cx.env().scale.max(0.5);
-    if let Some([_, h]) = rune::memo::layout_size("app") {
-        s.last_layout_window_h.set(h);
-    }
-    let [top, right, bottom, left] = cx.safe_area();
-    s.safe_bottom_pt.set(bottom);
-    let lay = stage_layout(s, scale);
+    let safe_area = cx.safe_area();
+    let [top, right, bottom, left] = safe_area;
+    let lay = stage_layout(s);
     let mask_mode = s.masks.open();
     let chrome = !s.chrome_hidden;
     let photo = photo_stage(s, &k, &lay, |showing_original| match mask_mode {
@@ -88,7 +89,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .pr(right)
         .pl(left)
         .fill(t.bg);
-    let [above, below] = s.chrome_now();
+    let [above, below] = s.chrome_now(bottom);
     let header = chrome.then(|| {
         if mask_mode {
             masks::header(s)
@@ -99,16 +100,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }
         .frame_motion(Anim::INSTANT)
     });
-    body = body.child(
-        col()
-            .key("chrome-top")
-            .w_full()
-            .h(above)
-            .justify_end()
-            .clip_soft(0.0)
-            .frame_motion(Anim::INSTANT)
-            .children(header),
-    );
+    let chrome_top = col()
+        .key("chrome-top")
+        .w_full()
+        .h(above)
+        .justify_end()
+        .clip_soft(0.0)
+        .frame_motion(Anim::INSTANT)
+        .children(header);
+    body = body.child(frame_metrics::measures(chrome_top, Part::ChromeTop, Some(safe_area)));
     let row = match (&s.engine, s.session.doc.rec()) {
         _ if !chrome => None,
         (Some(eng), Some(rec)) if mask_mode => {
@@ -122,18 +122,17 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         )),
         _ => None,
     };
-    let under_panel = chrome_target(s)[1] - desired_panel_height(s);
+    let under_panel = chrome_target(s, bottom)[1] - desired_panel_height(s);
     let row = row.unwrap_or_else(|| el().key("safe-bottom").h(bottom));
-    body = body.child(photo).child(
-        col()
-            .key("chrome-bottom")
-            .w_full()
-            .h(below)
-            .clip_soft(0.0)
-            .frame_motion(Anim::INSTANT)
-            .child(panel_shell(s, content, (below - under_panel).max(0.0)))
-            .child(row.frame_motion(Anim::INSTANT)),
-    );
+    let chrome_bottom = col()
+        .key("chrome-bottom")
+        .w_full()
+        .h(below)
+        .clip_soft(0.0)
+        .frame_motion(Anim::INSTANT)
+        .child(panel_shell(s, content, (below - under_panel).max(0.0)))
+        .child(row.frame_motion(Anim::INSTANT));
+    body = body.child(photo).child(frame_metrics::measures(chrome_bottom, Part::ChromeBottom, Some(safe_area)));
     let keyboard = cx.keyboard_inset();
     let keyboard = if keyboard.is_finite() {
         keyboard.max(0.0)
@@ -218,6 +217,8 @@ pub mod editor;
 
 mod chrome;
 mod clock_debounce;
+mod frame_metrics;
+use frame_metrics::Part;
 mod desktop;
 mod gpu_image;
 mod gpu_loss;

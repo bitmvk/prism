@@ -638,7 +638,6 @@ pub(crate) struct LibraryUi {
     pub(crate) picker: Picker,
     thumbs: Thumbs,
     pub(crate) desk: desk::Desk,
-    pub(crate) scale: std::cell::Cell<f32>,
     flight: Option<Flight>,
     scroll_y: Rc<std::cell::Cell<f32>>,
     restore_scroll: Option<f32>,
@@ -686,7 +685,6 @@ impl LibraryUi {
             picker: Picker::new(wake),
             thumbs: Thumbs::new(wake),
             desk: desk::Desk::new(wake),
-            scale: std::cell::Cell::new(1.0),
             flight: None,
             scroll_y: Rc::default(),
             restore_scroll: None,
@@ -2385,7 +2383,7 @@ fn accent_button(key: &str, label: &str) -> El {
     value_entry::dialog_button(crate::Look::Touch, key, label, true)
 }
 
-pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
+pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     let t = tok::theme(true);
     let lib = &s.lib;
     let photos = lib.library.photos();
@@ -2450,7 +2448,7 @@ pub(crate) fn library_view(s: &State, area: [f32; 4]) -> El {
                     .wrap(),
             )
     } else {
-        bands_view(s)
+        bands_view(s, scale)
     };
     let add = row()
         .key("library-add")
@@ -2549,7 +2547,7 @@ fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
     out
 }
 
-fn bands_view(s: &State) -> El {
+fn bands_view(s: &State, scale: f32) -> El {
     let width = rune::memo::layout_size("library-scroll")
         .map(|sz| sz[0])
         .filter(|w| *w > 1.0)
@@ -2586,7 +2584,7 @@ fn bands_view(s: &State) -> El {
                             .collect();
                         format!("lib-band-{}-{}", ids.join("-"), b.height.round()).into()
                     },
-                    |s: &State, i| {
+                    move |s: &State, i| {
                         let (bands, ids) = s.lib.bento_bands();
                         let Some(b) = bands.get(i) else {
                             return el();
@@ -2595,7 +2593,7 @@ fn bands_view(s: &State) -> El {
                         let mut band = el().w_full().h(b.height + gutter);
                         for t in &b.tiles {
                             if let Some(p) = ids.get(t.index).and_then(|id| s.lib.library.get(*id)) {
-                                band = band.child(library_cell(s, p, t));
+                                band = band.child(library_cell(s, p, t, scale));
                             }
                         }
                         band
@@ -2747,16 +2745,16 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-fn tile_px(s: &State, p: &Photo, tile: &bento::Tile) -> f32 {
+fn tile_px(p: &Photo, tile: &bento::Tile, scale: f32) -> f32 {
     let a = p.aspect.unwrap_or(tile.w / tile.h.max(1.0));
     let (w, h) = (tile.w.max(tile.h * a), tile.h.max(tile.w / a));
-    w.max(h) * s.lib.scale.get()
+    w.max(h) * scale
 }
 
-fn library_cell(s: &State, p: &Photo, tile: &bento::Tile) -> El {
+fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32) -> El {
     let t = tok::theme(true);
     let id = p.id;
-    let px = s.lib.thumbs.get(&library_thumb_key(id), tile_px(s, p, tile));
+    let px = s.lib.thumbs.get(&library_thumb_key(id), tile_px(p, tile, scale));
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()

@@ -206,7 +206,7 @@ pub fn scene_photo(s: &mut State) {
     {
         s.set_selected(None);
         s.show_stack = false;
-        s.zoom.sync_layout([370.0, 680.0], 2.0);
+        s.zoom.sync_layout([370.0, 680.0], 2.0, [0.0; 4]);
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(z, [185.0, 340.0], aspect, s.frame_px);
         let pyramid = tiles::Pyramid::new(s.frame_px);

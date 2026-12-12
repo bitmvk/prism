@@ -1,3 +1,4 @@
+use crate::frame_metrics::Measured;
 use crate::{Anim, chrome_target, close_open_panel, col, Color, crop_view, Drag, Easing, el, El, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history, Instance, InstanceId, Kit, library_ui, masks, MotionCurve, panel_rows, pending_guides, Phase, Pixels, place, Place, raw_panel, row, ScrollSpec, Shadow, shown_kinds, stack_panel, StageAnim, StageTarget, State, tabbed, tap_tool, text, TextStyle, tok, ToolDef, tool_panel, tool_row, Transition, Tx, type_, visible_specs, wheel_group};
 
 pub(crate) const PANEL_ANIM_SECS: f64 = 0.22;
@@ -638,8 +639,8 @@ pub(crate) fn panel_height(s: &State, view: PanelView) -> f32 {
         view,
         PanelView::MaskLayers(_) | PanelView::MaskFeather(_) | PanelView::Layer(_)
     );
-    let h = match s.last_layout_window_h.get() {
-        wh if wh > 0.0 && s.phone() => {
+    let h = match s.metrics.window_height() {
+        Measured::Measured(wh) if wh > 0.0 && s.phone() => {
             h.min((wh / 3.0).floor() + if covers { TOOL_ROW_H } else { 0.0 })
         }
         _ => h,
@@ -655,8 +656,7 @@ pub(crate) fn tool_row_shown(s: &State) -> bool {
     !(s.masks.open() && (s.masks.open_mask().is_none() || (masks::covers_tools(s) && !pulling)))
 }
 
-pub(crate) fn rows_below_panel(s: &State) -> f32 {
-    let safe = s.safe_bottom_pt.get();
+pub(crate) fn rows_below_panel(s: &State, safe: f32) -> f32 {
     if s.engine.is_none() || (s.session.doc.rec().is_none() && !s.open_in_flight()) {
         return safe;
     }
@@ -908,7 +908,7 @@ fn open_pulled_panel(s: &mut State) -> bool {
 
 fn hold_opened_panel(s: &mut State, now: f64) -> f32 {
     let (chrome, fit, _) = s.stage_now(now);
-    let open = [chrome[0], chrome_target(s)[1]];
+    let open = [chrome[0], chrome_target(s, s.safe_bottom_pt())[1]];
     let from = StageTarget {
         chrome: open,
         ..s.stage_target
@@ -925,7 +925,7 @@ fn hold_opened_panel(s: &mut State, now: f64) -> f32 {
 
 fn hold_panel(s: &mut State, now: f64) {
     let (chrome, fit, _) = s.stage_now(now);
-    let below = chrome_target(s)[1] - desired_panel_height(s);
+    let below = chrome_target(s, s.safe_bottom_pt())[1] - desired_panel_height(s);
     let span = (chrome[1] - below).max(0.0);
     if let Some(p) = &mut s.panel_swipe {
         p.panel_h_at_start = span;

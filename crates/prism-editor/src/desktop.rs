@@ -130,12 +130,8 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
     let t = tok::theme(true);
     let k = Kit::neutral(true);
     let scale = cx.env().scale.max(0.5);
-    if let Some([_, h]) = rune::memo::layout_size("app") {
-        s.last_layout_window_h.set(h);
-    }
-    s.safe_bottom_pt.set(0.0);
     cx.press_cursor(Cursor::Pointer);
-    let lay = stage_layout(s, scale);
+    let lay = stage_layout(s);
     let mask_mode = s.masks.open();
     let photo = photo_stage(s, &k, &lay, |showing_original| {
         let canvas = match mask_mode {
@@ -620,7 +616,7 @@ pub(crate) fn close_on_escape(s: &mut State) -> bool {
 }
 
 fn zoom_toggle(s: &mut State, tx: &mut Tx) {
-    let stage = s.zoom.stage.get();
+    let stage = s.zoom.stage_size();
     let aspect = s.preview_aspect();
     s.start_double_tap_zoom([stage[0] * 0.5, stage[1] * 0.5], aspect, tx);
 }

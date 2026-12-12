@@ -1506,7 +1506,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     assert_eq!(proxies_after_fit, 1);
 
     let mut zoom = ZoomView::default();
-    zoom.sync_layout([390.0, 680.0], 2.0);
+    zoom.sync_layout([390.0, 680.0], 2.0, [0.0; 4]);
     let aspect = w as f32 / h as f32;
     let z100 = zoom.one_to_one_zoom((w, h));
     zoom.zoom_at(z100, [195.0, 340.0], aspect, (w, h));

@@ -1472,8 +1472,9 @@ fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
 
 #[test]
 fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() {
-    let zoom = ZoomView::default();
-    zoom.covers.set([56.0, 0.0, 0.0, 0.0]);
+    let mut zoom = ZoomView::default();
+    let unmeasured_scale = crate::frame_metrics::FrameMetrics::SCALE_BEFORE_THE_FIRST_LAYOUT;
+    zoom.sync_layout(zoom.stage_size(), unmeasured_scale, [56.0, 0.0, 0.0, 0.0]);
     let stage = [400.0, 400.0];
     let m = FIT_MARGIN;
     let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
@@ -1489,7 +1490,7 @@ fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() 
     z.pan = [0.0, -10_000.0];
     let up = z.image_rect(stage[0], stage[1], 0.5);
     assert!((up[1] + up[3] - 400.0).abs() < 0.01, "bottom at the edge: {up:?}");
-    zoom.covers.set([0.0; 4]);
+    zoom.sync_layout(zoom.stage_size(), unmeasured_scale, [0.0; 4]);
     let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
     let h = 400.0 - 2.0 * m;
     assert_eq!(fit, [200.0 - h * 0.25, m, h * 0.5, h]);
