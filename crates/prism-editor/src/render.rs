@@ -1494,12 +1494,15 @@ struct Polling<'t> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InFlight {
     History,
+    PointerNudge,
     PanelFling,
     Library,
     Bakes,
     AiMasks,
     AiBench,
     ToolSources,
+    ValueEntryTap,
+    ChromeToggle,
     ZoomAnimation,
     StageMotion,
     GuideFlash,
@@ -1520,117 +1523,106 @@ pub(crate) enum InFlight {
     Masks,
 }
 
-enum InFlightWhile {
-    NothingInTheBackground,
-    While(InFlight, fn(&State) -> bool),
-}
-
 struct Polled {
     poll: fn(&mut State, &mut Polling) -> Needs,
-    in_flight: InFlightWhile,
+    owes: fn(&State) -> Option<InFlight>,
 }
 
-use InFlightWhile::{NothingInTheBackground, While};
+const ONLY_REACTS_WITHIN_THE_POLL: fn(&State) -> Option<InFlight> = |_| None;
+
+const WAITS_ONLY_FOR_THE_USER: fn(&State) -> Option<InFlight> = |_| None;
+
+const A_TOAST_LEAVING_ON_ITS_TIMER_IS_NOT_WORK: fn(&State) -> Option<InFlight> = |_| None;
+
+const WAITS_ONLY_ON_A_RENDER_THE_PREVIEW_OWES: fn(&State) -> Option<InFlight> = |_| None;
 
 const POLLED: &[Polled] = &[
     Polled {
         poll: |s, p| history::poll(s, p.tx),
-        in_flight: While(InFlight::History, |s| s.session.doc.history().waits_for_a_cancelled_gesture()),
+        owes: |s| s.session.doc.history().waits_for_a_cancelled_gesture().then_some(InFlight::History),
     },
-    Polled { poll: |s, p| widgets::pointer_slider::settle_nudge(s, p.tx), in_flight: NothingInTheBackground },
     Polled {
-        poll: |s, p| poll_panel_fling(s, p.clock, p.tx),
-        in_flight: While(InFlight::PanelFling, |s| s.panel_fling.running()),
+        poll: |s, p| widgets::pointer_slider::settle_nudge(s, p.tx),
+        owes: |s| s.pointer_nudge.is_some().then_some(InFlight::PointerNudge),
     },
-    Polled { poll: |s, p| library_ui::poll(s, p.clock, p.tx), in_flight: While(InFlight::Library, |s| s.lib.in_flight()) },
-    Polled { poll: |s, p| crate::bakes::poll(s, p.tx), in_flight: While(InFlight::Bakes, |s| s.bakes.in_flight()) },
-    Polled { poll: |s, _| ai_masks::poll(s), in_flight: While(InFlight::AiMasks, |s| s.ai.in_flight()) },
-    Polled { poll: |s, _| crate::ai_bench::poll(s), in_flight: While(InFlight::AiBench, |s| s.ai_bench.in_flight()) },
-    Polled {
-        poll: |s, _| crate::tool_sources::poll(s),
-        in_flight: While(InFlight::ToolSources, |s| s.sources.in_flight()),
-    },
-    Polled { poll: |s, _| pending_guides::poll(s), in_flight: NothingInTheBackground },
+    Polled { poll: |s, p| poll_panel_fling(s, p.clock, p.tx), owes: |s| s.panel_fling.running().then_some(InFlight::PanelFling) },
+    Polled { poll: |s, p| library_ui::poll(s, p.clock, p.tx), owes: |s| s.lib.in_flight().then_some(InFlight::Library) },
+    Polled { poll: |s, p| crate::bakes::poll(s, p.tx), owes: |s| s.bakes.in_flight().then_some(InFlight::Bakes) },
+    Polled { poll: |s, _| ai_masks::poll(s), owes: |s| s.ai.in_flight().then_some(InFlight::AiMasks) },
+    Polled { poll: |s, _| crate::ai_bench::poll(s), owes: |s| s.ai_bench.in_flight().then_some(InFlight::AiBench) },
+    Polled { poll: |s, _| crate::tool_sources::poll(s), owes: |s| s.sources.in_flight().then_some(InFlight::ToolSources) },
+    Polled { poll: |s, _| pending_guides::poll(s), owes: WAITS_ONLY_FOR_THE_USER },
     Polled {
         poll: |s, p| value_entry::open_a_single_tap_whose_window_passed(s, p.clock),
-        in_flight: NothingInTheBackground,
+        owes: |s| s.matrix_taps.waits_out_a_single_tap().then_some(InFlight::ValueEntryTap),
     },
-    Polled { poll: |s, p| poll_chrome_toggle(s, p.clock), in_flight: NothingInTheBackground },
+    Polled {
+        poll: |s, p| poll_chrome_toggle(s, p.clock),
+        owes: |s| s.session.taps.chrome_toggle_asked().then_some(InFlight::ChromeToggle),
+    },
     Polled {
         poll: |s, p| poll_zoom_animation(s, p.clock, p.tx),
-        in_flight: While(InFlight::ZoomAnimation, |s| s.session.view.animation().is_some()),
+        owes: |s| s.session.view.animation().is_some().then_some(InFlight::ZoomAnimation),
     },
-    Polled {
-        poll: |s, p| poll_stage_motion(s, p.clock),
-        in_flight: While(InFlight::StageMotion, |s| s.session.stage.anim.is_some()),
-    },
-    Polled { poll: |s, p| s.toasts.expire(p.clock, p.tx), in_flight: NothingInTheBackground },
-    Polled {
-        poll: |s, p| poll_guide_selection(s, p.clock),
-        in_flight: While(InFlight::GuideFlash, |s| s.session.guides.flashing()),
-    },
-    Polled {
-        poll: |s, p| poll_crop(s, p.clock, p.tx),
-        in_flight: While(InFlight::CropSettle, |s| s.session.view.crop.settle.is_some()),
-    },
-    Polled { poll: |s, _| render_once_the_geometry_drag_ends(s), in_flight: NothingInTheBackground },
+    Polled { poll: |s, p| poll_stage_motion(s, p.clock), owes: |s| s.session.stage.anim.is_some().then_some(InFlight::StageMotion) },
+    Polled { poll: |s, p| s.toasts.expire(p.clock, p.tx), owes: A_TOAST_LEAVING_ON_ITS_TIMER_IS_NOT_WORK },
+    Polled { poll: |s, p| poll_guide_selection(s, p.clock), owes: |s| s.session.guides.flashing().then_some(InFlight::GuideFlash) },
+    Polled { poll: |s, p| poll_crop(s, p.clock, p.tx), owes: |s| s.session.view.crop.settle.is_some().then_some(InFlight::CropSettle) },
+    Polled { poll: |s, _| render_once_the_geometry_drag_ends(s), owes: ONLY_REACTS_WITHIN_THE_POLL },
     Polled {
         poll: |s, p| {
             p.stale_zoom_tiles = notice_stale_zoom_tiles(s);
             Needs::NOTHING
         },
-        in_flight: NothingInTheBackground,
+        owes: ONLY_REACTS_WITHIN_THE_POLL,
     },
-    Polled { poll: |s, _| poll_the_engine(s), in_flight: While(InFlight::Engine, |s| s.startup.in_flight()) },
-    Polled { poll: |s, _| poll_the_open(s), in_flight: While(InFlight::Open, State::open_in_flight) },
-    Polled { poll: |s, _| land_tiles(s), in_flight: While(InFlight::Tiles, |s| s.tile_worker.is_busy()) },
+    Polled { poll: |s, _| poll_the_engine(s), owes: |s| s.startup.in_flight().then_some(InFlight::Engine) },
+    Polled { poll: |s, _| poll_the_open(s), owes: |s| s.open_in_flight().then_some(InFlight::Open) },
+    Polled { poll: |s, _| land_tiles(s), owes: |s| s.tile_worker.is_busy().then_some(InFlight::Tiles) },
     Polled {
         poll: |s, p| poll_the_preview(s, &mut p.stale_zoom_tiles),
-        in_flight: While(InFlight::Preview, |s| s.session.jobs.rendered.in_flight() || s.session.shown.render_in_flight.is_some()),
+        owes: |s| (s.session.jobs.rendered.in_flight() || s.session.shown.render_in_flight.is_some()).then_some(InFlight::Preview),
     },
     Polled {
         poll: |s, _| land_the_proxy_upgrade(s),
-        in_flight: While(InFlight::ProxyUpgrade, |s| s.session.jobs.proxy_upgrade.in_flight() || s.session.shown.uses_binned_stage),
+        owes: |s| (s.session.jobs.proxy_upgrade.in_flight() || s.session.shown.uses_binned_stage).then_some(InFlight::ProxyUpgrade),
     },
     Polled {
         poll: |s, _| follow_the_look_of_the_zoomed_photo(s),
-        in_flight: While(InFlight::LookWhileZoomed, |s| s.session.jobs.look_while_zoomed.job.in_flight()),
+        owes: |s| s.session.jobs.look_while_zoomed.job.in_flight().then_some(InFlight::LookWhileZoomed),
     },
     Polled {
         poll: |s, _| crate::desktop::scopes::build_what_the_look_shows(s),
-        in_flight: While(InFlight::LookBuild, |s| s.session.jobs.look_builds.in_flight()),
+        owes: |s| s.session.jobs.look_builds.in_flight().then_some(InFlight::LookBuild),
     },
     Polled {
         poll: |s, _| land_the_original(s),
-        in_flight: While(InFlight::Original, |s| {
-            s.session.jobs.original_rendered.in_flight() || s.session.original.in_flight().is_some()
-        }),
+        owes: |s| {
+            (s.session.jobs.original_rendered.in_flight() || s.session.original.in_flight().is_some()).then_some(InFlight::Original)
+        },
     },
     Polled {
         poll: |s, _| crate::curve_histograms::poll(s),
-        in_flight: While(InFlight::CurveHistograms, |s| s.session.jobs.curve_histograms.in_flight()),
+        owes: |s| s.session.jobs.curve_histograms.in_flight().then_some(InFlight::CurveHistograms),
     },
-    Polled { poll: |s, p| show_the_render_indicator_once_slow(s, p.clock, p.tx), in_flight: NothingInTheBackground },
+    Polled { poll: |s, p| show_the_render_indicator_once_slow(s, p.clock, p.tx), owes: WAITS_ONLY_ON_A_RENDER_THE_PREVIEW_OWES },
     Polled {
         poll: |s, p| settle_the_preview(s, p.clock, p.tx),
-        in_flight: While(InFlight::PreviewSettle, |s| s.preview_asks.settle_is_pending()),
+        owes: |s| s.preview_asks.settle_is_pending().then_some(InFlight::PreviewSettle),
     },
-    Polled { poll: |s, _| crate::export_ui::poll(s), in_flight: While(InFlight::Export, |s| s.exporting.in_flight()) },
+    Polled { poll: |s, _| crate::export_ui::poll(s), owes: |s| s.exporting.in_flight().then_some(InFlight::Export) },
     Polled {
         poll: |s, p| refresh_stale_zoom_tiles(s, p.stale_zoom_tiles),
-        in_flight: While(InFlight::StaleZoomTiles, zoom_tiles_are_stale),
+        owes: |s| zoom_tiles_are_stale(s).then_some(InFlight::StaleZoomTiles),
     },
-    Polled { poll: |s, p| eyedropper::poll(s, p.tx), in_flight: While(InFlight::Eyedropper, |s| s.eyedropper.in_flight()) },
-    Polled { poll: |s, p| masks::poll(s, p.tx), in_flight: While(InFlight::Masks, |s| s.masks.in_flight()) },
-    Polled { poll: |s, _| s.hide_render_indicator_once_idle(), in_flight: NothingInTheBackground },
+    Polled { poll: |s, p| eyedropper::poll(s, p.tx), owes: |s| s.eyedropper.in_flight().then_some(InFlight::Eyedropper) },
+    Polled { poll: |s, p| masks::poll(s, p.tx), owes: |s| s.masks.in_flight().then_some(InFlight::Masks) },
+    Polled { poll: |s, _| s.hide_render_indicator_once_idle(), owes: ONLY_REACTS_WITHIN_THE_POLL },
 ];
 
 impl State {
     pub(crate) fn in_flight(&self) -> impl Iterator<Item = InFlight> + '_ {
-        POLLED.iter().filter_map(|owner| match owner.in_flight {
-            While(owner, busy) if busy(self) => Some(owner),
-            While(..) | NothingInTheBackground => None,
-        })
+        POLLED.iter().filter_map(|owner| (owner.owes)(self))
     }
 
     pub(crate) fn anything_in_flight(&self) -> bool {

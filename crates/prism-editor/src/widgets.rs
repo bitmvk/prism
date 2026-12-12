@@ -297,6 +297,10 @@ impl MatrixCellTaps {
     pub(crate) fn forget(&mut self) {
         self.single_tap = None;
     }
+
+    pub(crate) fn waits_out_a_single_tap(&self) -> bool {
+        self.single_tap.is_some()
+    }
 }
 
 #[derive(Default)]

@@ -75,7 +75,6 @@ impl Taps {
         due
     }
 
-    #[cfg(test)]
     pub(crate) fn chrome_toggle_asked(&self) -> bool {
         self.chrome_toggle != ChromeToggle::NotAsked
     }
