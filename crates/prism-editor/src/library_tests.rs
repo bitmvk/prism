@@ -481,6 +481,43 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
 }
 
 #[test]
+fn a_save_that_could_not_be_written_is_reported_once_kept_for_a_reopen_and_lands_on_a_later_retry() {
+    let dir = temp_dir("unwritable-edits");
+    let mut rt = app_on(phone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:b"]);
+    open_from_library(&mut rt, "fake:a");
+    let id = rt.state.lib.editing.expect("editing the library photo");
+    let edits = dir.join("library").join("edits");
+    let _ = std::fs::remove_dir_all(&edits);
+    std::fs::write(&edits, b"a file where the edits folder goes").unwrap();
+    let on_disk = |s: &State| {
+        let rec = s.session.doc.rec().unwrap();
+        !s.lib.library.has_edits_not_on_disk(id, rec)
+    };
+
+    edit_exposure(&mut rt, 1.0);
+    settle(&mut rt, "the failed save", |s| toast_text(s).contains("Edits not saved"));
+    rt.state.toasts.dismiss();
+    rt.frame(crate::autosave::RETRY_A_FAILED_SAVE_AFTER_SECS + 1.0);
+    settle(&mut rt, "the retry", quiet);
+    assert_eq!(toast_text(&rt.state), "", "a retry that fails the same way is not reported again");
+    assert!(!on_disk(&rt.state));
+
+    leave_editor(&mut rt);
+    settle(&mut rt, "leaving", quiet);
+    rt.state.toasts.dismiss();
+    open_from_library(&mut rt, "fake:a");
+    assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), 1, "the reopen shows the edits");
+
+    std::fs::remove_file(&edits).unwrap();
+    rt.frame(crate::autosave::RETRY_A_FAILED_SAVE_AFTER_SECS + 1.0);
+    settle(&mut rt, "the save lands", on_disk);
+    let saved = rt.state.lib.library.store_for(id).load(&rt.state.session.doc.rec().unwrap().source().id);
+    assert!(saved.unwrap().is_some(), "the edits are on disk");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_missing_original_is_shown_and_never_opened() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

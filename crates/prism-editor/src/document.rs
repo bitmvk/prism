@@ -45,7 +45,7 @@ impl Change {
 }
 
 fn next_version() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
+    static NEXT: AtomicU64 = AtomicU64::new(ContentVersion::BEFORE_ANY.0 + 1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -53,6 +53,8 @@ fn next_version() -> u64 {
 pub(crate) struct ContentVersion(u64);
 
 impl ContentVersion {
+    pub(crate) const BEFORE_ANY: Self = Self(0);
+
     pub(crate) fn next() -> Self {
         Self(next_version())
     }

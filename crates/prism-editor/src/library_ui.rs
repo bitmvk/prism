@@ -1,4 +1,4 @@
-use crate::autosave::{Autosave, SaveDue};
+use crate::autosave::{Autosave, FailureCause, SaveDue};
 use crate::document::ContentVersion;
 use crate::bento::{self, Band, Layout};
 use crate::jobs::{Job, Jobs};
@@ -1449,6 +1449,11 @@ fn photo_on_stage(s: &State) -> Option<u64> {
 pub(crate) fn opened(s: &mut State, library_photo: Option<u64>) {
     s.lib.editing = library_photo;
     s.lib.autosave.opened(s.session.doc.content_version(), s.clock);
+    if let (Some(id), Some(rec)) = (library_photo, s.session.doc.rec())
+        && s.lib.library.has_edits_not_on_disk(id, rec)
+    {
+        s.lib.autosave.opened_over_edits_not_on_disk();
+    }
     if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
         let edited = !rec.stack().is_empty();
         if s.lib.library.note_opened(id, key, edited) && edited {
@@ -2111,7 +2116,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= land_checks(s, clock, tx);
-    changed |= land_writes(s);
+    changed |= land_writes(s, clock);
     if !s.phone() {
         changed |= desk::poll(s);
     }
@@ -2246,21 +2251,28 @@ fn land_checks(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed
 }
 
-fn land_writes(s: &mut State) -> bool {
+fn land_writes(s: &mut State, clock: f64) -> bool {
     let mut changed = false;
-    for (key, r) in s.lib.library.take_written() {
+    for (_, r) in s.lib.library.take_written() {
         match r {
             Ok(Written::Record { photo, rev }) => {
                 if s.lib.editing == Some(photo) {
                     s.lib.autosave.landed_in_the_order_queued(rev);
                 }
             }
-            Ok(Written::Upright) => changed = true,
-            Ok(_) => {}
-            Err(e) if key.starts_with("rec:") => {
-                s.show_toast(format!("Edits not saved: {e}"), ToastKind::Error);
+            Ok(Written::RecordNotWritten { photo, rev, why }) => {
+                let message = format!("Edits not saved: {why}");
+                let cause = match s.lib.editing == Some(photo) {
+                    true => s.lib.autosave.could_not_write(rev, why, clock),
+                    false => FailureCause::New,
+                };
+                if cause == FailureCause::New {
+                    s.show_toast(message, ToastKind::Error);
+                }
                 changed = true;
             }
+            Ok(Written::Upright) => changed = true,
+            Ok(_) => {}
             Err(e) => {
                 s.show_toast(e, ToastKind::Error);
                 changed = true;
