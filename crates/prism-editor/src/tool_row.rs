@@ -227,14 +227,14 @@ fn move_pin(s: &mut State, from: usize, to: usize) {
 }
 
 pub(crate) fn end_pins_editing(s: &mut State) {
-    s.pins_editing = false;
-    s.pin_landed = false;
-    s.pin_drag = None;
-    s.pin_press_skip = None;
+    s.pins.editing = false;
+    s.pins.landed = false;
+    s.pins.drag = None;
+    s.pins.press_skip = None;
 }
 
 fn editing(s: &State) -> bool {
-    s.pins_editing && panel_view(s) == PanelView::Tools
+    s.pins.editing && panel_view(s) == PanelView::Tools
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -285,8 +285,22 @@ pub(crate) enum Source {
     List,
 }
 
+#[derive(Default)]
+pub(crate) struct Pins {
+    editing: bool,
+    drag: Option<PinDrag>,
+    press_skip: Option<String>,
+    landed: bool,
+}
+
+impl Pins {
+    pub(crate) fn is_editing(&self) -> bool {
+        self.editing
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PinDrag {
+struct PinDrag {
     id: String,
     from: Source,
     over: Over,
@@ -339,14 +353,14 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
     let finger = d.window_point();
     match d.phase {
         Phase::Down => {
-            s.pin_press_skip = None;
-            s.pin_landed = false;
+            s.pins.press_skip = None;
+            s.pins.landed = false;
             let scroll = match from {
                 Source::Row(_) => geom.scroll,
                 Source::List => s.panel_scroll.get().offset,
             };
             let grab_x = d.start_x - (d.w - TOOL_CELL_W) * 0.5;
-            s.pin_drag = Some(PinDrag {
+            s.pins.drag = Some(PinDrag {
                 id: id.to_string(),
                 from,
                 over: Over::Away,
@@ -366,7 +380,7 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
             tx.drag_repeat_after(LIFT_AFTER);
         }
         Phase::Move => {
-            let Some(mut p) = s.pin_drag.clone().filter(|p| p.id == id) else {
+            let Some(mut p) = s.pins.drag.clone().filter(|p| p.id == id) else {
                 return;
             };
             if !tx.drag_repeat() {
@@ -398,7 +412,7 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                     }
                     tx.animated();
                 }
-                s.pin_drag = Some(p);
+                s.pins.drag = Some(p);
                 return;
             }
             let left = p.finger_window_pt[0] - p.grab_in_cell_pt[0];
@@ -426,12 +440,12 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
                 p.edge_tick_due = true;
                 tx.drag_repeat_after(EDGE_TICK);
             }
-            s.pin_drag = Some(p);
+            s.pins.drag = Some(p);
             tx.animated();
         }
         Phase::Up => {
             tx.animated();
-            let Some(p) = s.pin_drag.take().filter(|p| p.id == id) else {
+            let Some(p) = s.pins.drag.take().filter(|p| p.id == id) else {
                 return;
             };
             if d.cancelled() || p.pins_at_press != n {
@@ -440,13 +454,13 @@ fn pin_drag(s: &mut State, d: &mut Drag, tx: &mut Tx, id: &str, from: Source, n:
             if !p.lifted {
                 return;
             }
-            s.pin_press_skip = Some(id.to_string());
-            s.pin_landed = true;
+            s.pins.press_skip = Some(id.to_string());
+            s.pins.landed = true;
             match (from, p.over) {
                 (Source::Row(i), Over::Row(to)) if to != i => move_pin(s, i, to),
                 (Source::Row(_), Over::Panel) => toggle_pin(s, id),
                 (Source::List, Over::Row(to)) => pin_at(s, id, to),
-                _ => s.pin_landed = false,
+                _ => s.pins.landed = false,
             }
         }
     }
@@ -465,7 +479,7 @@ fn draggable(
     from: Source,
     n: usize,
 ) -> El {
-    let lifted = s.pin_drag.as_ref().is_some_and(|p| p.lifted && p.id == id);
+    let lifted = s.pins.drag.as_ref().is_some_and(|p| p.lifted && p.id == id);
     let drag_id = id.to_string();
     let cell = col()
         .key(key)
@@ -500,13 +514,13 @@ fn editable_pin(s: &State, look: El, name: &str, id: &str, index: usize, n: usiz
             move_pin(s, index, index + 1)
         });
     }
-    let shift = s.pin_drag.as_ref().map_or(0.0, |p| p.shift(index));
+    let shift = s.pins.drag.as_ref().map_or(0.0, |p| p.shift(index));
     let beats = if index.is_multiple_of(2) {
         WIGGLE
     } else {
         WIGGLE_MIRRORED
     };
-    let motion: Anim = if s.pin_landed {
+    let motion: Anim = if s.pins.landed {
         Anim::INSTANT
     } else {
         MotionCurve::tween(SHIFT_SECS, Easing::EASE_OUT).into()
@@ -522,7 +536,7 @@ fn editable_pin(s: &State, look: El, name: &str, id: &str, index: usize, n: usiz
 const SHIFT_SECS: f32 = 0.18;
 
 pub(crate) fn drag_ghost(s: &State, eng: &Engine) -> Option<El> {
-    let p = s.pin_drag.as_ref().filter(|p| p.lifted && editing(s))?;
+    let p = s.pins.drag.as_ref().filter(|p| p.lifted && editing(s))?;
     let cell = offered(s, eng).into_iter().find(|c| c.id() == p.id)?;
     let (icon_id, label, name) = cell.look();
     let app = rune::memo::window_layout("app").unwrap_or_default();
@@ -656,7 +670,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         });
     }
     if editing {
-        let widen = s.pin_drag.as_ref().is_some_and(PinDrag::widens_row);
+        let widen = s.pins.drag.as_ref().is_some_and(PinDrag::widens_row);
         if widen {
             bar = bar.child(el().key("pin-gap").size(TOOL_CELL_W, TOOL_CELL_H));
         }
@@ -718,9 +732,9 @@ pub(crate) fn in_use_dot(tool: &str) -> El {
 
 pub(crate) fn tools_panel(s: &State, eng: &Engine) -> PanelParts {
     let t = tok::theme(true);
-    let editing = s.pins_editing;
+    let editing = s.pins.editing;
     let unpinning = s
-        .pin_drag
+        .pins.drag
         .as_ref()
         .is_some_and(|p| p.lifted && matches!((p.from, p.over), (Source::Row(_), Over::Panel)));
     let title = match (editing, unpinning) {
@@ -754,10 +768,10 @@ pub(crate) fn tools_panel(s: &State, eng: &Engine) -> PanelParts {
                 if editing { "Done" } else { "Edit pinned tools" },
             )
             .on_press(|s: &mut State| {
-                if s.pins_editing {
+                if s.pins.editing {
                     end_pins_editing(s);
                 } else {
-                    s.pins_editing = true;
+                    s.pins.editing = true;
                 }
             }),
         );
@@ -908,7 +922,7 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
             n,
         );
         list = list.child(cell.w_full().role("button").on_press(move |s: &mut State| {
-            if s.pin_press_skip.take().as_deref() != Some(pin.as_str()) {
+            if s.pins.press_skip.take().as_deref() != Some(pin.as_str()) {
                 pin_at(s, &pin, n);
             }
         }));

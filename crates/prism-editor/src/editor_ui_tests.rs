@@ -1352,7 +1352,7 @@ fn a_panel_swiped_down_by_its_header_closes() {
     tap(&mut rt, "tool-all");
     settled(&mut rt);
     tap(&mut rt, "pins-edit");
-    assert!(rt.state.pins_editing);
+    assert!(rt.state.pins.is_editing());
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
 }
 

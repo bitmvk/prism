@@ -260,7 +260,7 @@ fn edit_pins(rt: &mut Rt) {
     tap(rt, "tool-all");
     settled(rt);
     tap(rt, "pins-edit");
-    assert!(rt.state.pins_editing);
+    assert!(rt.state.pins.editing);
     scroll_row_home(rt);
 }
 
@@ -278,9 +278,9 @@ fn lift(rt: &mut Rt, key: &str) -> (f32, f32) {
         rt.frame(1.0 / 60.0);
     }
     assert!(
-        rt.state.pin_drag.as_ref().is_some_and(|p| p.lifted),
+        rt.state.pins.drag.as_ref().is_some_and(|p| p.lifted),
         "{key} lifted: {:?}",
-        rt.state.pin_drag
+        rt.state.pins.drag
     );
     let g = ghost(rt).expect("the lifted cell");
     assert!(g.scale > 1.005, "drawn lifted: {g:?}");
@@ -320,7 +320,7 @@ fn glide(rt: &mut Rt, (x, y): (f32, f32), (x1, y1): (f32, f32), steps: usize) {
 }
 
 fn over(rt: &Rt) -> Option<Over> {
-    rt.state.pin_drag.as_ref().map(|p| p.over)
+    rt.state.pins.drag.as_ref().map(|p| p.over)
 }
 
 #[test]
@@ -356,7 +356,7 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
 
     tap(&mut rt, "tool-builtin.hsl");
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
-    assert!(rt.state.pins_editing);
+    assert!(rt.state.pins.editing);
 
     tap(&mut rt, "browse-builtin.grain");
     let mut row = default_row();
@@ -371,13 +371,13 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
 
     tap(&mut rt, "pins-edit");
     calm(&mut rt);
-    assert!(!rt.state.pins_editing);
+    assert!(!rt.state.pins.editing);
     assert!(has(&rt, "tools-tabs"));
     assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
     tap(&mut rt, "pins-edit");
     tap(&mut rt, "tool-all");
     calm(&mut rt);
-    assert!(!rt.state.pins_editing);
+    assert!(!rt.state.pins.editing);
     assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -422,9 +422,9 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     let geometry = row.remove(0);
     row.insert(2, geometry);
     assert_eq!(row_keys(&rt), row);
-    assert!(rt.state.pin_drag.is_none());
+    assert!(rt.state.pins.drag.is_none());
     assert!(ghost(&rt).is_none());
-    assert!(rt.state.pins_editing, "still editing");
+    assert!(rt.state.pins.editing, "still editing");
 
     tap(&mut rt, "pins-edit");
     let pins = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
@@ -522,7 +522,7 @@ fn a_listed_tool_dragged_onto_the_row_is_pinned_where_it_lands() {
     edit_pins(&mut rt);
     let (x, y) = lift(&mut rt, "browse-builtin.grain");
     assert_eq!(
-        rt.state.pin_drag.as_ref().map(|p| p.from),
+        rt.state.pins.drag.as_ref().map(|p| p.from),
         Some(Source::List)
     );
     let hsl = element_rect(&rt, "tool-builtin.tone");
@@ -571,7 +571,7 @@ fn a_quick_drag_on_a_pinned_cell_pans_the_row_instead() {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert!(!rt.state.pin_drag.as_ref().is_some_and(|p| p.lifted));
+    assert!(!rt.state.pins.drag.as_ref().is_some_and(|p| p.lifted));
     rt.pointer_up(x - 120.0, y);
     rt.frame(1.0);
     assert_eq!(row_keys(&rt), default_row(), "nothing moved");
@@ -635,14 +635,14 @@ fn the_edge_scroll_keeps_its_pace_however_often_the_finger_reports() {
         let edge = tools[0] + tools[2] - 10.0;
         rt.pointer_move(edge, y);
         rt.frame(1.0 / 60.0);
-        let start = rt.state.pin_drag.as_ref().unwrap().scroll;
+        let start = rt.state.pins.drag.as_ref().unwrap().scroll;
         for _ in 0..20 {
             for j in 0..jitter {
                 rt.pointer_move(edge - (j % 2) as f32, y);
             }
             rt.frame(1.0 / 60.0);
         }
-        let end = rt.state.pin_drag.as_ref().unwrap().scroll;
+        let end = rt.state.pins.drag.as_ref().unwrap().scroll;
         rt.pointer_up(x, y);
         end - start
     };
@@ -663,14 +663,14 @@ fn closing_the_browser_mid_drag_drops_the_lifted_cell_where_it_was() {
     assert_eq!(over(&rt), Some(Over::Row(2)));
     rt.update(|s, _| crate::close_panels(s));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.pin_drag.is_none() && !rt.state.pins_editing);
+    assert!(rt.state.pins.drag.is_none() && !rt.state.pins.editing);
     assert!(ghost(&rt).is_none());
     rt.pointer_move(x + super::CELL_PITCH * 3.0, y);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(x + super::CELL_PITCH * 3.0, y);
     rt.frame(1.0);
     assert_eq!(row_keys(&rt), default_row(), "nothing moved");
-    assert!(rt.state.pin_drag.is_none());
+    assert!(rt.state.pins.drag.is_none());
 }
 
 #[test]
@@ -687,7 +687,7 @@ fn a_pin_change_under_a_lifted_cell_cancels_its_move() {
     let mut row = default_row();
     row.retain(|k| k != "tool-builtin.grain");
     assert_eq!(row_keys(&rt), row, "only the unpin happened");
-    assert!(rt.state.pin_drag.is_none());
+    assert!(rt.state.pins.drag.is_none());
 }
 
 #[test]
@@ -1005,7 +1005,7 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
 
     let curve = element(&rt, "tool-builtin.tone_curve").rect[0];
     let (x, _) = lift(&mut rt, "tool-builtin.geometry");
-    assert!(!rt.state.pin_landed, "a new lift eases again");
+    assert!(!rt.state.pins.landed, "a new lift eases again");
     assert!(
         (element(&rt, "tool-builtin.tone_curve").rect[0] - curve).abs() < 3.0,
         "not moved yet: {curve}"
@@ -1023,9 +1023,9 @@ fn the_rows_cells_ease_aside_and_stay_put_when_the_cell_lands() {
         path.iter().all(|x| (*x - shut).abs() < 3.0),
         "stays put: {shut} then {path:?}"
     );
-    assert!(rt.state.pin_landed, "done leaves edit mode, and the next one's cells ease from the start");
+    assert!(rt.state.pins.landed, "done leaves edit mode, and the next one's cells ease from the start");
     tap(&mut rt, "pins-edit");
-    assert!(!rt.state.pins_editing && !rt.state.pin_landed);
+    assert!(!rt.state.pins.editing && !rt.state.pins.landed);
 }
 
 fn climb(step: f32, n: usize) -> Vec<f32> {
