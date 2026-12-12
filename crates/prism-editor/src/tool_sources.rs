@@ -99,6 +99,11 @@ pub(crate) struct ToolSources {
 }
 
 impl ToolSources {
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> bool {
+        self.checks.busy() || self.installs.busy() || self.reload.is_pending()
+    }
+
     pub(crate) fn new(app_dir: Option<&Path>, wake: &crate::jobs::AppWake) -> Self {
         let file = app_dir.map(|d| d.join(SOURCES_FILE));
         let kept: Kept = (file.as_ref())

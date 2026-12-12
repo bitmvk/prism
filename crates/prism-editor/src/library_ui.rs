@@ -898,7 +898,7 @@ impl LibraryUi {
     }
 
     #[cfg(test)]
-    pub(crate) fn busy(&self) -> bool {
+    pub(crate) fn in_flight(&self) -> bool {
         self.library.writing()
             || self.missing_check.is_pending()
             || self.copying.busy()
@@ -910,6 +910,7 @@ impl LibraryUi {
             || self.thumbs.jobs.busy()
             || self.thumbs.develops.busy()
             || !self.thumbs.to_develop.is_empty()
+            || self.desk.in_flight()
     }
 
     pub(crate) fn refilter(&mut self) {

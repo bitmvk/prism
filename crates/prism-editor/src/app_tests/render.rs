@@ -152,7 +152,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     });
     for angle in [3.0f32, 7.0, 12.0] {
         rt.update(|s, _| set_param(s, id, &path, angle, Progress::GestureStep));
-        settle(&mut rt, "interactive straighten", idle_but_held);
+        settle(&mut rt, "interactive straighten", idle_but(InFlight::CropSettle));
         assert!(rt.state.geometry_drag.is_some());
         assert_eq!(
             eng.debug_stats().proxy_builds,
@@ -3302,7 +3302,7 @@ fn a_failing_curve_histogram_render_is_requested_once() {
         crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRequested) == 1
     });
     settle(&mut rt, "first histogram answer", |s| {
-        s.session.jobs.curve_histograms.idle()
+        !s.session.jobs.curve_histograms.in_flight()
     });
     for _ in 0..60 {
         frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
@@ -3499,7 +3499,7 @@ fn a_geometry_drag_base_is_not_read_back() {
         set_param(s, id, &rotate, 1.0, Progress::GestureStep);
     });
     assert!(rt.state.geometry_drag.is_some());
-    settle(&mut rt, "drag base", idle_but_held);
+    settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
     assert_eq!(pixels(), pixels_before, "the drag base is not the edit, so its pixels are not published");
     assert_eq!(crate::test_seam::readbacks().len(), readbacks_before, "the drag base is not read back");
 }
@@ -3538,7 +3538,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         assert_eq!(generation(&rt.state), started, "step {step} renders nothing");
         rt.frame(1.0 / 60.0);
     }
-    settle(&mut rt, "drag base", idle_but_held);
+    settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
     assert_eq!(rt.state.base_rec.as_ref(), Some(&base));
     assert!(preview_warp(&rt.state).is_some(), "the base is warped to the drag");
 
@@ -3833,6 +3833,45 @@ fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
     let landed = batches_landed_on(&worker);
     assert!(kept.lock().unwrap().is_none(), "the batch was abandoned and then kept");
     assert!(landed.iter().any(Result::is_ok), "the kept batch is put back on the queue and rendered");
+}
+
+#[test]
+fn every_kind_of_job_wakes_the_app_when_it_lands() {
+    use crate::jobs::AppWake;
+    const LANDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
+    type Running = Box<dyn std::any::Any>;
+    let rt = opened();
+    let photo = crate::session::Session::none(&AppWake::default());
+    let background = |wake: &AppWake| -> Running {
+        let job = wake.background::<u32>();
+        job.request(|| 1);
+        Box::new(job)
+    };
+    let pool = |wake: &AppWake| -> Running {
+        let pool = wake.pool::<u32>("prism-test-pool", 1);
+        pool.push_back("one".into(), Box::new(|| Ok(1)));
+        Box::new(pool)
+    };
+    let tile_batch = |wake: &AppWake| -> Running {
+        let worker = tiles::TileWorker::new(wake);
+        worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+        Box::new(worker)
+    };
+    let kinds: [(&str, &dyn Fn(&AppWake) -> Running); 3] =
+        [("a background job", &background), ("a pool job", &pool), ("a tile batch", &tile_batch)];
+    for (kind, start) in kinds {
+        let woken = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        let wake = AppWake::default();
+        let signal = woken.clone();
+        wake.attach(Arc::new(move || {
+            *signal.0.lock().unwrap() = true;
+            signal.1.notify_all();
+        }));
+        let _running = start(&wake);
+        let (flag, landed) = &*woken;
+        let (woke, _) = landed.wait_timeout_while(flag.lock().unwrap(), LANDS_WITHIN, |woke| !*woke).unwrap();
+        assert!(*woke, "{kind} wakes the app when it lands");
+    }
 }
 
 #[test]

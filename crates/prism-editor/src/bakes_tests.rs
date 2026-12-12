@@ -1,8 +1,8 @@
-use crate::{Change, Progress};
+use crate::{Change, InFlight, Progress};
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, settled};
-use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle, tap, test_tool};
+use crate::app_tests::{engine_with, idle, idle_but, open_via, opened, photo_png2, settle, tap, test_tool};
 use prism_core::ToolId;
 use prism_core::edit::StackEntry;
 use prism_core::params::{ParamKind, ParamSpec, ParamUnit};
@@ -310,7 +310,7 @@ fn a_manual_tool_bakes_on_its_button() {
     let before = steps(&rt);
     fx.hold.store(true, Ordering::SeqCst);
     tap(&mut rt, &format!("bake-{}", id.number()));
-    settled(&mut rt);
+    settle(&mut rt, "the held bake", idle_but(InFlight::Bakes));
     let progress = text_of(&rt, &format!("bake-progress-text-{}", id.number())).unwrap();
     assert_eq!(progress, "Baking · timing this device", "the first run has no estimate");
     assert!(shows(&rt, &format!("bake-cancel-{}", id.number())));
@@ -328,7 +328,7 @@ fn a_manual_tool_bakes_on_its_button() {
 
     fx.hold.store(true, Ordering::SeqCst);
     tap(&mut rt, &format!("bake-{}", id.number()));
-    settled(&mut rt);
+    settle(&mut rt, "the held bake", idle_but(InFlight::Bakes));
     assert!(rt.state.bakes.running[&id].expected_secs.is_some());
     tap(&mut rt, &format!("bake-cancel-{}", id.number()));
     fx.hold.store(false, Ordering::SeqCst);

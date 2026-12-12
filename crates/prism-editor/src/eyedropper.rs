@@ -137,9 +137,11 @@ pub(crate) fn drop_answers(s: &mut State) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn is_busy(s: &State) -> bool {
-    s.eyedropper.req.is_pending() || s.eyedropper.preview_req.is_pending()
+impl Eyedropper {
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> bool {
+        self.req.is_pending() || self.preview_req.is_pending()
+    }
 }
 
 fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {

@@ -78,8 +78,8 @@ impl CurveHistograms {
     }
 
     #[cfg(test)]
-    pub(crate) fn idle(&self) -> bool {
-        !self.job.is_pending() && self.in_flight.is_none()
+    pub(crate) fn in_flight(&self) -> bool {
+        self.job.is_pending() || self.in_flight.is_some()
     }
 }
 

@@ -155,6 +155,11 @@ struct Confirm {
 }
 
 impl Masks {
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> bool {
+        self.overlay_req.is_pending() || self.pin_req.is_pending()
+    }
+
     pub(crate) fn new(wake: &AppWake) -> Self {
         Self {
             view: None,

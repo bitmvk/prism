@@ -217,22 +217,11 @@ pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) 
 }
 
 pub(super) fn idle(s: &State) -> bool {
-    idle_but_held(s) && s.crop_settle.is_none()
+    !s.anything_in_flight()
 }
 
-pub(super) fn idle_but_held(s: &State) -> bool {
-    !s.session.jobs.rendered.is_pending()
-        && s.render_in_flight.is_none()
-        && !s.session.jobs.proxy_upgrade.is_pending()
-        && !s.uses_binned_stage
-        && !s.tile_worker.is_busy()
-        && !s.session.jobs.original_rendered.is_pending()
-        && s.original_in_flight.is_none()
-        && !s.open_in_flight()
-        && !s.exporting.in_flight()
-        && !s.preview_asks.settle_is_pending()
-        && s.zoom_anim.is_none()
-        && s.stage_anim.is_none()
+pub(super) fn idle_but(held: InFlight) -> impl Fn(&State) -> bool {
+    move |s| s.in_flight().all(|owner| owner == held)
 }
 
 pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileRef> {

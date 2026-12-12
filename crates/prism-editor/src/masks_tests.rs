@@ -35,9 +35,6 @@ pub(crate) fn layer_ids(s: &State) -> Vec<InstanceId> {
 pub(crate) fn settled(rt: &mut Rt) {
     let quiet = |s: &State| {
         idle(s)
-            && !s.masks.overlay_req.is_pending()
-            && !s.masks.pin_req.is_pending()
-            && !eyedropper::is_busy(s)
             && (s.masks.shown == wanted_overlay(s) || !overlay_on(s))
     };
     for i in 0..12 {

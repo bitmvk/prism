@@ -68,6 +68,11 @@ impl Bakes {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> bool {
+        self.jobs.busy() || !self.running.is_empty()
+    }
+
     pub(crate) fn failed(&self, id: InstanceId) -> Option<&str> {
         let f = self.errors.get(&id).filter(|_| !self.running.contains_key(&id))?;
         Some(&f.message)

@@ -64,6 +64,11 @@ pub(crate) struct AiMasks {
 }
 
 impl AiMasks {
+    #[cfg(test)]
+    pub(crate) fn in_flight(&self) -> bool {
+        self.catalog_req.is_pending() || self.downloads.busy()
+    }
+
     pub(crate) fn new(app_dir: Option<&std::path::Path>, wake: &crate::jobs::AppWake) -> Self {
         let store = app_dir.map(|d| Arc::new(ModelStore::new(d.join(MODELS_DIR))));
         let installed = store.as_ref().map(|s| s.installed()).unwrap_or_default();

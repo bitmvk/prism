@@ -1409,6 +1409,65 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     ui.and(landed).answer(tx)
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InFlight {
+    Library,
+    Bakes,
+    AiMasks,
+    AiBench,
+    ToolSources,
+    ZoomAnimation,
+    StageMotion,
+    Engine,
+    Open,
+    Tiles,
+    Preview,
+    ProxyUpgrade,
+    Original,
+    CurveHistograms,
+    Export,
+    Eyedropper,
+    Masks,
+    CropSettle,
+}
+
+#[cfg(test)]
+impl State {
+    pub(crate) fn in_flight(&self) -> impl Iterator<Item = InFlight> {
+        let jobs = &self.session.jobs;
+        [
+            (InFlight::Library, self.lib.in_flight()),
+            (InFlight::Bakes, self.bakes.in_flight()),
+            (InFlight::AiMasks, self.ai.in_flight()),
+            (InFlight::AiBench, self.ai_bench.busy()),
+            (InFlight::ToolSources, self.sources.in_flight()),
+            (InFlight::ZoomAnimation, self.zoom_anim.is_some()),
+            (InFlight::StageMotion, self.stage_anim.is_some()),
+            (InFlight::Engine, self.startup.is_pending()),
+            (InFlight::Open, self.open_in_flight()),
+            (InFlight::Tiles, self.tile_worker.is_busy()),
+            (
+                InFlight::Preview,
+                jobs.rendered.is_pending() || self.render_in_flight.is_some() || self.preview_asks.settle_is_pending(),
+            ),
+            (InFlight::ProxyUpgrade, jobs.proxy_upgrade.is_pending() || self.uses_binned_stage),
+            (InFlight::Original, jobs.original_rendered.is_pending() || self.original_in_flight.is_some()),
+            (InFlight::CurveHistograms, jobs.curve_histograms.in_flight()),
+            (InFlight::Export, self.exporting.in_flight()),
+            (InFlight::Eyedropper, self.eyedropper.in_flight()),
+            (InFlight::Masks, self.masks.in_flight()),
+            (InFlight::CropSettle, self.crop_settle.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(owner, busy)| busy.then_some(owner))
+    }
+
+    pub(crate) fn anything_in_flight(&self) -> bool {
+        self.in_flight().next().is_some()
+    }
+}
+
 fn show_the_render_indicator_once_slow(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     if s.session.jobs.slow_render.take_due(clock, tx).is_none() || !s.has_preview || !s.any_render_in_flight() {
         return Needs::NOTHING;
