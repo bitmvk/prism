@@ -744,3 +744,14 @@ fn building_a_bake_panel_reads_no_model_directory() {
     assert_eq!(freshness_of(&rt, id), crate::bakes::Freshness::Current);
     assert_eq!(counted.lists.load(Ordering::SeqCst), listed_for_the_snapshot, "view builds read the snapshot, not the store");
 }
+
+#[test]
+fn a_change_to_the_installed_models_or_their_settings_moves_the_engine_epoch() {
+    let mut rt = opened();
+    let before = rt.state.engine.with_epoch().1;
+    with_store(&mut rt, "epoch", false);
+    let installed = rt.state.engine.with_epoch().1;
+    assert_ne!(installed, before, "installing a model changes what the engine draws");
+    set_default(&mut rt.state, MODEL_ID);
+    assert_ne!(rt.state.engine.with_epoch().1, installed, "a new default model changes what the engine draws");
+}
