@@ -308,6 +308,25 @@ fn a_panel_opening_moves_and_scales_the_photo_on_one_curve() {
 }
 
 #[test]
+fn a_panel_opening_runs_the_view_at_most_once_a_frame_while_the_chrome_reports_its_layout() {
+    let mut rt = opened_at((390.0, 500.0));
+    rt.frame(0.5);
+    let metrics = rt.state.metrics;
+    tap(&mut rt, "tool-builtin.tone");
+    let mut animated = 0;
+    while rt.state.stage_anim.is_some() {
+        let before = rt.present_view_commits();
+        rt.frame(1.0 / 60.0);
+        let commits = rt.present_view_commits() - before;
+        assert!(commits <= 1, "frame {animated}: the layout reports commit with the frame's poll, not again: {commits}");
+        animated += 1;
+        assert!(animated < 120, "the animation finishes");
+    }
+    assert!(animated > 1, "the panel animated");
+    assert_ne!(rt.state.metrics, metrics, "the chrome reported its new layout");
+}
+
+#[test]
 fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
     let mut rt = opened();
     crate::masks::tests::new_mask(&mut rt);
