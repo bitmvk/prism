@@ -166,8 +166,9 @@ impl State {
         self.preview_rev += 1;
     }
 
-    pub(crate) fn publish_readbacks(&mut self, readbacks: crate::readback::Readbacks) {
-        self.session.published.publish(readbacks);
+    pub(crate) fn publish_readbacks(&mut self, readbacks: crate::readback::Readbacks) -> bool {
+        let crop_view_now = crate::stage::crop_view(self);
+        self.session.published.publish(readbacks, crop_view_now)
     }
 
     pub(crate) fn set_preview_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {

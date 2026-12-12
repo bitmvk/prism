@@ -63,6 +63,7 @@ pub(crate) struct PreviewLook {
     pub(crate) height: u32,
     pub(crate) rgba: Vec<u8>,
     pub(crate) histogram: Arc<Histogram>,
+    pub(crate) sampled_from_long_edge: u32,
 }
 
 pub(crate) fn look_stride(width: u32, height: u32) -> u32 {
@@ -83,7 +84,7 @@ impl PreviewLook {
         }
         let sampled = image.sampled_every(eng, look_stride(w, h))?;
         let (width, height, rgba) = sampled.to_rgba(worker)?;
-        Some(Self::of_samples(edit_rev, crop_view, width, height, rgba))
+        Some(Self::of_samples(edit_rev, crop_view, w.max(h), width, height, rgba))
     }
 
     pub(crate) fn sampled_from(pixels: &PreviewPixels) -> Option<Arc<Self>> {
@@ -100,12 +101,33 @@ impl PreviewLook {
                 rgba.extend_from_slice(&[pixels.rgba[i], pixels.rgba[i + 1], pixels.rgba[i + 2], u8::MAX]);
             }
         }
-        Some(Self::of_samples(pixels.edit_rev, pixels.crop_view, width, height, rgba))
+        Some(Self::of_samples(pixels.edit_rev, pixels.crop_view, w.max(h), width, height, rgba))
     }
 
-    fn of_samples(edit_rev: DrawnVersion, crop_view: Option<CropView>, width: u32, height: u32, rgba: Vec<u8>) -> Arc<Self> {
+    fn of_samples(
+        edit_rev: DrawnVersion,
+        crop_view: Option<CropView>,
+        sampled_from_long_edge: u32,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    ) -> Arc<Self> {
         let histogram = Arc::new(histogram_of(width, height, &rgba));
-        Arc::new(Self { edit_rev, crop_view, width, height, rgba, histogram })
+        Arc::new(Self { edit_rev, crop_view, width, height, rgba, histogram, sampled_from_long_edge })
+    }
+
+    fn may_replace(&self, published: Option<&Self>, crop_view_now: Option<CropView>) -> bool {
+        if self.crop_view != crop_view_now {
+            return false;
+        }
+        let Some(published) = published.filter(|p| p.crop_view == crop_view_now) else {
+            return true;
+        };
+        match self.edit_rev.cmp(&published.edit_rev) {
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => self.sampled_from_long_edge >= published.sampled_from_long_edge,
+            std::cmp::Ordering::Greater => true,
+        }
     }
 }
 
@@ -194,7 +216,10 @@ pub(crate) struct Published {
 }
 
 impl Published {
-    pub(crate) fn publish(&mut self, readbacks: Readbacks) {
+    pub(crate) fn publish(&mut self, readbacks: Readbacks, crop_view_now: Option<CropView>) -> bool {
+        if readbacks.look.as_ref().is_some_and(|look| !look.may_replace(self.look.as_deref(), crop_view_now)) {
+            return false;
+        }
         if let Some(look) = readbacks.look {
             crate::test_seam::note(crate::test_seam::Seen::PreviewLookPublished);
             self.look = Some(look);
@@ -206,5 +231,10 @@ impl Published {
         if let Some(built) = readbacks.built {
             self.built = Some(built);
         }
+        true
     }
 }
+
+#[cfg(test)]
+#[path = "readback_tests.rs"]
+mod tests;
