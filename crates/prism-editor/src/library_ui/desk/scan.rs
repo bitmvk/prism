@@ -122,8 +122,9 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
         return;
     }
     let uris = found.iter().map(|(uri, _)| uri.clone()).collect();
-    s.lib.add_photos(&found, OncePlaced::SelectAndFocus { uris });
     s.lib.desk.collection = Collection::Opened;
+    let unless_changed_since = crate::library_ui::SelectionMade::now(&s.lib);
+    s.lib.add_photos(&found, OncePlaced::SelectAndFocus { uris, unless_changed_since });
 }
 
 pub(crate) fn scene(s: &mut State, folder: &str) {

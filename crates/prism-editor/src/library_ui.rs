@@ -105,10 +105,14 @@ struct PhoneBands {
 
 type PhoneBandsKey = (kept::Version, u32);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SelectionVersion(u64);
+
 #[derive(Default)]
 pub(crate) struct Selection {
     order: Vec<PhotoId>,
     set: HashSet<PhotoId>,
+    version: SelectionVersion,
 }
 
 impl Selection {
@@ -128,15 +132,25 @@ impl Selection {
         self.set.contains(&id)
     }
 
+    pub(crate) fn version(&self) -> SelectionVersion {
+        self.version
+    }
+
+    fn changed(&mut self) {
+        self.version.0 += 1;
+    }
+
     fn insert(&mut self, id: PhotoId) {
         if self.set.insert(id) {
             self.order.push(id);
+            self.changed();
         }
     }
 
     fn toggle(&mut self, id: PhotoId) {
         if self.set.remove(&id) {
             self.order.retain(|x| *x != id);
+            self.changed();
         } else {
             self.insert(id);
         }
@@ -152,6 +166,23 @@ impl Selection {
     fn clear(&mut self) {
         self.order.clear();
         self.set.clear();
+        self.changed();
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SelectionMade {
+    selection: SelectionVersion,
+    collection: desk::Collection,
+}
+
+impl SelectionMade {
+    pub(crate) fn now(lib: &LibraryUi) -> Self {
+        Self { selection: lib.selection.version(), collection: lib.desk.collection.clone() }
+    }
+
+    fn still_stands(&self, lib: &LibraryUi) -> bool {
+        lib.screen() == Screen::Library && *self == Self::now(lib)
     }
 }
 
@@ -1089,8 +1120,16 @@ fn carry_out_once_placed(s: &mut State, placed: PlacedImport) {
                 s.toast_what_happened(format!("Added {n} photo{} from {}", plural(n), desk::folder_name(&folder)), ToastKind::Info);
             }
         }
-        OncePlaced::SelectAndFocus { uris } => {
-            let ids: Vec<PhotoId> = uris.iter().filter_map(|uri| s.lib.library.id_of(uri)).collect();
+        OncePlaced::SelectAndFocus { uris, unless_changed_since } => {
+            if !unless_changed_since.still_stands(&s.lib) {
+                return;
+            }
+            let lib = &s.lib.library;
+            let ids: Vec<PhotoId> = uris
+                .iter()
+                .filter_map(|uri| lib.id_of(uri))
+                .filter(|&id| !lib.is_held(id))
+                .collect();
             s.lib.selection.set_all(ids.iter().copied());
             s.lib.desk.focus = ids.first().copied();
         }

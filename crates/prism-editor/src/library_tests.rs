@@ -3078,6 +3078,29 @@ fn files_opened_on_the_desk_are_selected_and_focused_when_they_appear() {
 }
 
 #[test]
+fn opened_files_whose_placement_finishes_after_the_user_selected_another_photo_leave_that_selection_alone() {
+    let media = phone();
+    let mut rt = desk_on(media.clone());
+    let paths = |uris: [&str; 2]| uris.map(std::path::PathBuf::from).to_vec();
+    let first = paths(["fake:c", "fake:d"]);
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &first));
+    settle(&mut rt, "the first files placed", |s| !s.lib.library.holds_any());
+    media.hold(&["fake:a"]);
+    let later = paths(["fake:a", "fake:b"]);
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &later));
+    rt.frame(1.0 / 60.0);
+    let c = photo_id(&rt.state, "fake:c");
+    tap(&mut rt, "desk-lib-all");
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
+    tap(&mut rt, "desk-lib-opened");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lib.selection.ids(), [c], "what the user selected meanwhile stays selected");
+    assert_ne!(rt.state.lib.desk.focus, Some(photo_id(&rt.state, "fake:a")), "nor is the focus moved");
+}
+
+#[test]
 fn the_recent_collection_and_its_count_are_kept_for_the_day_and_change_with_it() {
     use crate::test_seam::Seen::{DeskCountsComputed, LibraryShownComputed};
     const DAY: i64 = 86_400;
