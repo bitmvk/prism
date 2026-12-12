@@ -73,7 +73,7 @@ pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
         s.set_selected(Some(id));
         return;
     }
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let Some(def) = eng.registry().tool(tool) else {
         return;
     };
@@ -82,7 +82,7 @@ pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
 }
 
 pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
     };
@@ -99,7 +99,7 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
 }
 
 pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_idx: usize) -> bool {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return false;
     };
     if let Some(raw) = &rec.raw()
@@ -166,7 +166,7 @@ pub(crate) fn reset_entry(s: &mut State, id: InstanceId) {
     if s.session.doc.pending().is_some_and(|p| p.id() == id) {
         return;
     }
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     s.apply(Change::COMPLETED, |rec| {
         if let Some(i) = rec.find_mut(id)
             && let Some(d) = eng.registry().tool(i.tool())
@@ -282,7 +282,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn move_entry(s: &mut State, id: InstanceId, to: Place, at: usize) -> bool {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return false;
     };
     let Some(entry) = walk_entries(rec.stack(), |n, slot| match n.id() == id {

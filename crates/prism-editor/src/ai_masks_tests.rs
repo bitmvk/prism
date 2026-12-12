@@ -475,7 +475,7 @@ fn the_default_model_is_set_in_settings_and_used_by_layers_without_one() {
     set_default(&mut rt.state, MODEL_ID);
     assert_eq!(rt.state.settings.default_model.as_deref(), Some(MODEL_ID));
     let id = enter_mode_with_subject(&mut rt);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     rt.state.apply(Change::COMPLETED, |rec| {
         let inst = rec.find_mut(id).unwrap();
         inst.params_checked_on_drop(eng.registry()).set("model", ParamValue::Text(String::new()));
@@ -552,7 +552,7 @@ fn matting_without_a_matting_model_makes_the_mask_and_says_so() {
 }
 
 fn engine_ml_settings(rt: &Rt) -> prism_core::host::MlSettings {
-    rt.state.engine.as_ref().expect("an engine").host_data().ml_settings()
+    rt.state.engine.get().expect("an engine").host_data().ml_settings()
 }
 
 #[test]
@@ -565,7 +565,7 @@ fn a_made_mask_goes_stale_when_a_setting_its_bake_read_changes_and_not_otherwise
     assert!(baked(&rt));
     let freshness = |rt: &Rt| {
         let s = &rt.state;
-        let eng = s.engine.as_ref().unwrap();
+        let eng = s.engine.get().unwrap();
         let inst = s.find_instance(id).unwrap();
         s.bakes.freshness(eng.registry().tool(inst.tool()).unwrap(), inst, &eng.host_data())
     };
@@ -653,7 +653,7 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
 
 fn freshness_of(rt: &Rt, id: InstanceId) -> crate::bakes::Freshness {
     let s = &rt.state;
-    let eng = s.engine.as_ref().unwrap();
+    let eng = s.engine.get().unwrap();
     let inst = s.find_instance(id).unwrap();
     s.bakes.freshness(eng.registry().tool(inst.tool()).unwrap(), inst, &eng.host_data())
 }
@@ -735,9 +735,9 @@ fn building_a_bake_panel_reads_no_model_directory() {
     bakes_land(&mut rt);
     let counted = Arc::new(ListsCounted { store: rt.state.ai.store.clone().unwrap(), lists: Default::default() });
     let models = MaskModels::new(counted.clone()).with_settings(ml_settings(&rt.state));
-    rt.state.engine.as_ref().unwrap().set_ml(Some(Arc::new(models)));
+    rt.state.engine.get().unwrap().set_ml(Some(Arc::new(models)));
     let listed_for_the_snapshot = counted.lists.load(Ordering::SeqCst);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     rt.state.apply(crate::Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("amount", 10.0f32));
     settled(&mut rt);
     assert!(rt.find(&format!("bake-status-{}", id.number())).is_some(), "the panel shows the bake's status");

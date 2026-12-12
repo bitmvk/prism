@@ -58,7 +58,7 @@ fn stale_render_answers_never_reach_the_preview() {
 #[test]
 fn interactive_frames_are_smaller_and_reuse_the_proxy() {
     let mut rt = big_opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let before = eng.debug_stats();
     assert!(before.proxy_builds >= 1, "the first preview built a proxy");
     assert!(before.proxy_bytes > 0);
@@ -143,7 +143,7 @@ fn a_geometry_drag_reuses_the_proxy() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let before = eng.debug_stats().proxy_builds;
 
     let path = param_path!("crop.straighten").clone();
@@ -181,7 +181,7 @@ fn a_final_render_after_a_burst_of_interactive_edits_always_lands() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let id = rt.state.selected.expect("exposure selected");
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let before = eng.debug_stats().proxy_builds;
 
     rt.update(|s, _| {
@@ -264,7 +264,7 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
     rt.update(|s, _| {
         s.startup.request(move || Ok(landing));
     });
-    settle(&mut rt, "late startup", |s| s.engine.as_ref().is_some_and(|e| Arc::ptr_eq(e, &late)) && idle(s));
+    settle(&mut rt, "late startup", |s| s.engine.get().is_some_and(|e| Arc::ptr_eq(e, &late)) && idle(s));
     assert!(
         rt.state.toasts.shown().is_none(),
         "no unexpected toast on late startup: {:?}",
@@ -536,7 +536,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     assert!(!rt.state.show_render_indicator);
     assert!(rt.find("render-indicator").is_none());
 
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let (locked_tx, locked_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let blocker = std::thread::spawn(move || {
@@ -590,8 +590,8 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
 
     let cfa = Cfa::bayer("RGGB");
     let data = (0..120 * 80)
@@ -798,8 +798,8 @@ fn originals_keep_the_raw_block() {
 fn the_original_fit_shares_the_edits_preview_proxy() {
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = big_raw(&eng, "raw-original-proxy");
     rt.update(|s, _| {
         s.land_an_open(Opened {
@@ -1182,7 +1182,7 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
         0
     );
 
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     rt.update(|s, _| {
         let z100 = s.zoom().one_to_one_zoom(s.frame_px);
         { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
@@ -1265,7 +1265,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
         bytes.iter().map(|&v| v as f64).sum::<f64>() / bytes.len() as f64
     };
 
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.8, Progress::Completed));
     assert!(rt.state.session.doc.drawn_version() > old_rev);
     let new_rev = rt.state.session.doc.drawn_version();
@@ -1437,7 +1437,7 @@ fn a_tile_fades_in_only_where_no_other_level_of_its_view_covers_it() {
 #[test]
 fn a_tile_batch_copies_its_tiles_in_one_submit() {
     let rt = opened();
-    let eng = rt.state.engine.clone().expect("an engine");
+    let eng = rt.state.engine.cloned().expect("an engine");
     let frame_px = rt.state.frame_px;
     let pyramid = tiles::Pyramid::new(frame_px);
     let level = pyramid.max_level;
@@ -2089,7 +2089,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     assert!(!rt.state.session.original.holding());
     assert!(rt.find("original-badge").is_none());
 
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     rt.frame(1.0);
     rt.pointer_down(px, py);
     for _ in 0..22 {
@@ -2340,7 +2340,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "exposure added", idle);
     let exp_id = rt.state.selected.expect("exposure selected");
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let proxy_builds_before = eng.debug_stats().proxy_builds;
 
     rt.update(|s, _| {
@@ -2693,7 +2693,7 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
     let bytes = synthetic_dng_with_preview(3600, 2400, 6, true);
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "portrait.dng", bytes);
 
     let mut ever_visible = false;
@@ -2733,7 +2733,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     let bytes = synthetic_dng_with_preview(3600, 2400, 1, true);
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, true);
     open_via(&mut rt, "stage2_edit.dng", bytes);
     settle(&mut rt, "stage 2 landed", |s| {
@@ -2813,7 +2813,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     let bytes_no_prev = synthetic_dng_with_preview(3600, 2400, 1, false);
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "no_preview.dng", bytes_no_prev);
     let mut ever_visible = false;
     settle_checking(
@@ -2847,7 +2847,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     let bytes_with_prev = synthetic_dng_with_preview(3600, 2400, 1, true);
     let hash = hash_bytes(&bytes_with_prev);
     let src_id = content_key(&bytes_with_prev);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let mut saved_rec = EditRecord::new(SourceRef {
         id: src_id,
         content_hash: hash,
@@ -2910,8 +2910,8 @@ fn measure_zoom_and_geometry_latency() {
 
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
 
     let (w, h) = (8192u32, 6144u32);
     let data: Vec<f32> = (0..(w as usize * h as usize))
@@ -3310,7 +3310,7 @@ fn rough_crop_declines_with_a_mask_or_frame_tool_above() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
     let (id, _, _) = open_crop(&mut rt, crop);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let vignette = eng
         .registry()
         .tool(&ToolId::new("builtin.vignette"))
@@ -3458,7 +3458,7 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.unwrap();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let before = rt.state.session.doc.rec().cloned().unwrap();
     let mut after = before.clone();
     for (path, v) in [
@@ -3515,7 +3515,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     let geometry_default = rt
         .state
         .engine
-        .as_ref()
+        .get()
         .unwrap()
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -3698,7 +3698,7 @@ fn perf_slider_drag_ui_time() {
                 rt.pointer_move(cx + i as f32 * 3.0, cy);
                 rt.frame(1.0 / 60.0);
                 steps.push(t0.elapsed().as_secs_f64() * 1e3);
-                let gpu = rt.state.engine.as_ref().unwrap().gpu();
+                let gpu = rt.state.engine.get().unwrap().gpu();
                 let t1 = Instant::now();
                 gpu.queue.submit([]);
                 gpu.wait().unwrap();
@@ -3751,7 +3751,7 @@ fn phone_sized_opened() -> Runtime<State> {
     img.write_to(&mut png, image::ImageFormat::Png).unwrap();
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "phone.png", png.into_inner());
     settle(&mut rt, "phone photo", |s| s.has_preview && idle(s));
     rt
@@ -3790,7 +3790,7 @@ fn hiding_a_nested_mask_disables_what_follows_it_at_every_enclosing_level() {
 }
 
 fn a_whole_level_batch(rt: &Runtime<State>, session: &crate::session::Session) -> tiles::TileBatchJob {
-    let eng = rt.state.engine.clone().expect("an engine");
+    let eng = rt.state.engine.cloned().expect("an engine");
     let rec = rt.state.preview_record().expect("an open photo");
     let frame_px = rt.state.frame_px;
     let pyramid = tiles::Pyramid::new(frame_px);

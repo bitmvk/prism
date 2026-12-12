@@ -53,7 +53,7 @@ pub(crate) fn header(s: &State) -> El {
 
 pub(crate) fn rail(s: &State, bottom: f32) -> Option<El> {
     let v = s.masks.view.as_ref()?;
-    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
+    let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     let t = tok::theme(true);
     let names = shown_names(rec, None);
     let name_of = |id: InstanceId| {
@@ -360,7 +360,7 @@ const LAYERS_HEADER_H: f32 = 48.0;
 const ADD_ROW_H: f32 = 48.0;
 
 pub(crate) fn layers_panel(s: &State, id: InstanceId) -> PanelParts {
-    let (Some(eng), Some(rec)) = (s.engine.as_ref(), s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return PanelParts::body(col());
     };
     let Some(m) = current(s).filter(|m| m.id() == id) else {
@@ -523,7 +523,7 @@ fn layer_canvas(
         if l.source.enabled()
             && !showing_original
             && let Some(map) = layer_mapping(s)
-            && let Some(eng) = &s.engine
+            && let Some(eng) = s.engine.get()
         {
             visuals = visuals.child(gradient_layer(s, map, eng.clone(), lay));
         }
@@ -988,7 +988,7 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
 
 pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
     let picker = s.masks.view.as_ref()?.picker?;
-    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
+    let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     let t = tok::theme(true);
     let title = match picker {
         Picker::Create => "New mask".to_string(),
@@ -1088,7 +1088,7 @@ pub(crate) fn feather_panel(
     width: f32,
     scale: f32,
 ) -> PanelParts {
-    let (Some(inst), Some(eng)) = (s.find_instance(id), s.engine.as_ref()) else {
+    let (Some(inst), Some(eng)) = (s.find_instance(id), s.engine.get()) else {
         return PanelParts::body(col());
     };
     let Some(def) = eng.registry().tool(inst.tool()) else {

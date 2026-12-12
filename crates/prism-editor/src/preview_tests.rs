@@ -2,7 +2,7 @@ use super::*;
 
 fn ask(quality: Quality) -> Ask {
     let source = prism_core::edit::SourceRef { id: prism_core::edit::SourceId("preview".into()), content_hash: 0 };
-    Ask { rec: Arc::new(EditRecord::new(source)), crop_view: None, binned: false, quality, readbacks: ReadbacksWanted::Nothing }
+    Ask { rec: Arc::new(EditRecord::new(source)), engine_epoch: EngineEpoch::default(), crop_view: None, binned: false, quality, readbacks: ReadbacksWanted::Nothing }
 }
 
 fn fit(p: &mut Preview, a: Ask) -> Asking {

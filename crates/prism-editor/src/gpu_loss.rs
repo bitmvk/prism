@@ -13,7 +13,7 @@ pub(crate) struct GpuLoss {
 const BUILTIN_ID_PREFIX: &str = "builtin.";
 
 pub(crate) fn blame(s: &mut State) -> Option<String> {
-    let eng = s.engine.as_ref()?;
+    let eng = s.engine.get()?;
     let suspects = third_party_suspects_if_any(eng.gpu_loss_suspects());
     let first = suspects.first()?.clone();
     let name = crate::tool_sources::tool_name(s, &first.tool.0);
@@ -48,11 +48,11 @@ pub(crate) fn retry(s: &mut State, at: InstanceId) {
         return;
     };
     s.gpu_loss.skips.remove(&(source, at));
-    if let Some(eng) = s.engine.clone() {
+    if let Some(eng) = s.engine.cloned() {
         eng.set_gpu_skips(s.gpu_loss.skips.keys().cloned());
     }
+    s.engine.its_output_changed();
     s.sources.missing = None;
-    s.rows_cache.set(None);
     s.render(crate::Quality::Final);
 }
 

@@ -40,11 +40,12 @@ pub(crate) struct ToolInputKey {
     pub(crate) session_id: crate::session::SessionId,
     pub(crate) id: InstanceId,
     pub(crate) prefix_sig: u64,
+    pub(crate) engine_epoch: EngineEpoch,
 }
 
 
 pub struct State {
-    pub(crate) engine: Option<Arc<Engine>>,
+    pub(crate) engine: EngineSlot,
     pub(crate) session: crate::session::Session,
     pub(crate) exporting: export_ui::Exporting,
     pub(crate) export_form: export_ui::ExportForm,
@@ -123,13 +124,12 @@ pub struct State {
     pub(crate) base_rec: Option<Arc<EditRecord>>,
     pub(crate) geometry_drag: Option<Arc<EditRecord>>,
     pub(crate) cached_tool_ctx: RefCell<Option<CachedToolCtx>>,
-    pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, String)>>,
+    pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, EngineEpoch, String)>>,
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
-    pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, [bool; 2])>>,
+    pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
     pub(crate) prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
     pub(crate) shown_crop_view: Option<CropView>,
     pub(crate) preview_asks: crate::preview::Preview,
-    pub(crate) engine_epoch: EngineEpoch,
     pub(crate) icons: HashMap<String, Pixels>,
     pub(crate) layout: Layout,
     pub(crate) shell_shows_the_histogram: bool,
@@ -172,7 +172,7 @@ impl State {
     }
 
     pub(crate) fn set_preview_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
-        if let Some(eng) = &self.engine {
+        if let Some(eng) = self.engine.get() {
             let image = GpuImage::upload(eng.gpu(), w, h, rgba);
             self.set_preview(image);
         }
@@ -220,7 +220,7 @@ impl State {
             gpu_loss: Default::default(),
             ai_bench: crate::ai_bench::Bench::new(app_data.dir(), &wake),
             lib: library_ui::LibraryUi::new(app_data.dir(), media, &wake),
-            engine: None,
+            engine: EngineSlot::default(),
             session: crate::session::Session::none(&wake),
             exporting: crate::export_ui::Exporting::new(&wake),
             export_form: Default::default(),
@@ -298,7 +298,6 @@ impl State {
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
             preview_asks: crate::preview::Preview::default(),
-            engine_epoch: EngineEpoch::default(),
             icons,
             layout: Layout::Phone,
             shell_shows_the_histogram: false,
@@ -430,7 +429,7 @@ impl State {
     }
 
     pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
-        let (eng, _) = (self.engine.as_ref()?, self.session.doc.rec()?);
+        let (eng, _) = (self.engine.get()?, self.session.doc.rec()?);
         let inst = self.find_instance(id)?;
         self.tool_ctx_cached(eng, inst)
     }
@@ -440,7 +439,7 @@ impl State {
         if !white_balance::is_white_balance(inst.tool()) {
             return Some(Cow::Borrowed(inst.params()));
         }
-        let def = self.engine.as_ref()?.registry().tool(inst.tool())?;
+        let def = self.engine.get()?.registry().tool(inst.tool())?;
         Some(match self.instance_ctx(id) {
             Some(ctx) => Cow::Owned(white_balance::shown(def, inst.params(), &ctx)),
             None => Cow::Borrowed(inst.params()),
@@ -448,7 +447,7 @@ impl State {
     }
 
     pub(crate) fn apply<T>(&mut self, change: Change, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
-        let eng = self.engine.clone()?;
+        let eng = self.engine.cloned()?;
         self.matrix_taps.forget();
         let out = self.session.apply(&eng, change, f)?;
         self.report_contexts_not_followed(Vec::new());
@@ -457,7 +456,7 @@ impl State {
     }
 
     pub(crate) fn commit_pending<T>(&mut self, change: Change, set: impl FnOnce(&mut Instance) -> Result<(), T>) -> Option<Result<(), T>> {
-        let eng = self.engine.clone()?;
+        let eng = self.engine.cloned()?;
         let id = self.session.doc.pending()?.id();
         self.matrix_taps.forget();
         let out = self.session.doc.commit_pending(&eng, change, set)?;
@@ -501,7 +500,7 @@ impl State {
             self.show_toast("An export is still running", ToastKind::Info);
             return;
         }
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.session.doc.snapshot()) else {
+        let (Some(eng), Some(rec)) = (self.engine.cloned(), self.session.doc.snapshot()) else {
             return;
         };
         let photo_source = self.session.photo.source.clone();
@@ -532,11 +531,39 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct EngineEpoch(u64);
 
-impl EngineEpoch {
-    pub(crate) fn advance(&mut self) {
-        self.0 += 1;
+#[derive(Default)]
+pub(crate) struct EngineSlot {
+    engine: Option<Arc<Engine>>,
+    epoch: EngineEpoch,
+}
+
+impl EngineSlot {
+    pub(crate) fn get(&self) -> Option<&Arc<Engine>> {
+        self.engine.as_ref()
+    }
+
+    pub(crate) fn cloned(&self) -> Option<Arc<Engine>> {
+        self.engine.clone()
+    }
+
+    pub(crate) fn with_epoch(&self) -> (Option<&Arc<Engine>>, EngineEpoch) {
+        (self.engine.as_ref(), self.epoch)
+    }
+
+    pub(crate) fn put(&mut self, engine: Arc<Engine>) {
+        self.engine = Some(engine);
+        self.its_output_changed();
+    }
+
+    pub(crate) fn lose(&mut self) {
+        self.engine = None;
+        self.its_output_changed();
+    }
+
+    pub(crate) fn its_output_changed(&mut self) {
+        self.epoch.0 += 1;
     }
 }

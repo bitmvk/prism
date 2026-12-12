@@ -64,7 +64,7 @@ fn the_tool_row_follows_its_list() {
         "lut",
     ];
     assert_eq!(tool_row_keys(&rt), row);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let order: Vec<&str> = tool_order(&eng).iter().map(|d| d.id.0.as_str()).collect();
     let tools: Vec<&str> = DEFAULT_PINS
         .into_iter()
@@ -201,7 +201,7 @@ fn toasts_are_live_regions_alert_for_errors_status_for_info() {
 #[test]
 fn tool_row_labels_fit_their_cells() {
     let rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     for def in tool_order(&eng) {
         let cell = element_rect(&rt, &format!("tool-{}", def.id));
         let label = rt

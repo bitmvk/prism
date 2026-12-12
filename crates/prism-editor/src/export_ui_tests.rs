@@ -164,7 +164,7 @@ fn keep_location_is_per_export() {
 #[test]
 fn a_second_export_waits_for_the_first_and_says_so() {
     let mut rt = opened();
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     crate::app_tests::export_now(&mut rt);
     assert!(rt.state.export_running());
     tap(&mut rt, "export");

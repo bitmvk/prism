@@ -25,7 +25,7 @@ fn layer_of(s: &State) -> InstanceId {
 }
 
 fn layer_tool_ids(s: &State) -> Vec<String> {
-    layer_tools(s.engine.as_ref().unwrap()).into_iter().map(|d| d.id.0.clone()).collect()
+    layer_tools(s.engine.get().unwrap()).into_iter().map(|d| d.id.0.clone()).collect()
 }
 
 pub(crate) fn layer_ids(s: &State) -> Vec<InstanceId> {
@@ -191,7 +191,7 @@ fn strokes(s: &State) -> Vec<prism_core::shared::Shared<Stroke>> {
 
 pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
     let s = &rt.state;
-    let handles = mapping_of(s).handles(s.engine.as_ref().unwrap(), photo_rect(rt));
+    let handles = mapping_of(s).handles(s.engine.get().unwrap(), photo_rect(rt));
     let p = handles
         .into_iter()
         .find(|(h, _)| h == id)
@@ -202,7 +202,7 @@ pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
 
 fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
     let s = &rt.state;
-    let eng = s.engine.as_ref().unwrap();
+    let eng = s.engine.get().unwrap();
     let map = Mapping::new(eng, s.session.doc.snapshot().unwrap(), id).unwrap();
     let p = map
         .handles(eng, photo_rect(rt))
@@ -220,7 +220,7 @@ fn centre_of(rt: &Rt, key: &str) -> (f32, f32) {
 
 pub(crate) fn rotate_photo(rt: &mut Rt) {
     rt.update(|s, _| {
-        let eng = s.engine.clone().unwrap();
+        let eng = s.engine.cloned().unwrap();
         crate::add_tool(s, &ToolId::new("builtin.geometry"));
         let id = s.selected.unwrap();
         s.apply(Change::COMPLETED, |rec| {
@@ -363,7 +363,7 @@ fn the_layer_types_come_from_the_manifests() {
             "test.spot",
         ]
     );
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     assert!(eng.registry().tool(&ToolId::new(prism_core::registry::BITMAP_MASK)).is_some());
     enter_mode(&mut rt);
     tap(&mut rt, "mask-new");
@@ -408,7 +408,7 @@ fn every_type_creates_an_add_mask_on_top_with_an_overlay() {
         "each mask went on top of the geometry"
     );
     assert_eq!(top_masks(rec).rev().count(), 5);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     assert!(
         eng.validate(rec)
             .iter()
@@ -778,7 +778,7 @@ fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
     for step in 1..=STEPS {
         rt.update(|s, _| {
             let held_by_a_render = s.session.doc.snapshot();
-            let eng = s.engine.clone().expect("an engine");
+            let eng = s.engine.cloned().expect("an engine");
             let points = (0..step)
                 .map(|k| prism_core::params::StrokePoint { at: Pt::new(0.1 * k as f32, 0.5), pressure: 1.0 })
                 .collect();
@@ -812,7 +812,7 @@ fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::To
 #[test]
 fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back() {
     let mut rt = opened();
-    let open = rt.state.engine.clone().expect("an engine");
+    let open = rt.state.engine.cloned().expect("an engine");
     let mut registry = prism_core::registry::Registry::new(open.registry().limits());
     registry.install(&prism_tools::Builtins).unwrap();
     registry.replace_tool(a_brush_whose_stroke_hook_draws_a_stroke_of_no_size()).unwrap();
@@ -1030,7 +1030,7 @@ fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_ne
         run: std::sync::Arc::new(|_, params| Ok(params)),
     });
     let version = newer.version;
-    let open = rt.state.engine.clone().expect("an engine");
+    let open = rt.state.engine.cloned().expect("an engine");
     let mut registry = prism_core::registry::Registry::new(open.registry().limits());
     registry.install(&prism_tools::Builtins).unwrap();
     registry.replace_tool(newer).unwrap();
@@ -1227,7 +1227,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     let second = rt.state.selected.unwrap();
     assert_eq!(entries(&rt).len(), 2);
     let (eng, rec) = (
-        rt.state.engine.clone().unwrap(),
+        rt.state.engine.cloned().unwrap(),
         rt.state.session.doc.rec().cloned().unwrap(),
     );
     assert_eq!(
@@ -1619,7 +1619,7 @@ fn a_masked_curves_histogram_reads_what_the_mask_sees() {
         s.curve_histogram_for(id).is_some()
     });
     let s = &rt.state;
-    let rec = s.session.doc.rec_with_pending(s.engine.as_ref().unwrap().registry()).unwrap();
+    let rec = s.session.doc.rec_with_pending(s.engine.get().unwrap().registry()).unwrap();
     let before = crate::entries_rendered_before(
         rec,
         s.find_instance(id).unwrap(),
@@ -1656,7 +1656,7 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
     });
     let reference = |rt: &Rt| {
         let s = &rt.state;
-        let eng = s.engine.as_ref().unwrap();
+        let eng = s.engine.get().unwrap();
         let rec = s.session.doc.rec_with_pending(eng.registry()).unwrap();
         let input = prism_core::render::InputInItsFrame(id);
         let long = eng
@@ -1769,7 +1769,7 @@ fn curve_instance(eng: &Engine, rec: &mut EditRecord) -> Instance {
 #[test]
 fn nested_masks_weight_a_histogram_by_their_product() {
     let rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
     let (a, b) = (
@@ -1798,7 +1798,7 @@ fn nested_masks_weight_a_histogram_by_their_product() {
 #[test]
 fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     let rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
     let l = radial(&eng, &mut rec, [0.4, 0.5], 0.3);
@@ -1836,7 +1836,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
 #[test]
 fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_another_frame() {
     let rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
     let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
@@ -1855,7 +1855,7 @@ fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_anothe
 #[test]
 fn a_disabled_mask_still_weights_its_histogram() {
     let rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let curve = curve_instance(&eng, &mut rec);
     let l = radial(&eng, &mut rec, [0.4, 0.5], 0.3);
@@ -1893,12 +1893,12 @@ fn another_photo_leaves_mask_mode() {
 #[test]
 fn exports_include_the_mask() {
     let mut rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let plain = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
     rt.update(|s, _| {
-        let eng = s.engine.clone().unwrap();
+        let eng = s.engine.cloned().unwrap();
         crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         s.apply(Change::COMPLETED, |rec| {
@@ -1946,7 +1946,7 @@ fn a_disabled_gradients_handles_are_not_draggable() {
     };
     let before = center(&rt);
     let r = photo_rect(&rt);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let handles = mapping_of(&rt.state).handles(&eng, r);
     let at = handles.iter().find(|(h, _)| h == "center").unwrap().1;
     drag(&mut rt, (at[0], at[1]), (at[0] + 40.0, at[1] + 10.0));
@@ -1964,7 +1964,7 @@ fn losing_the_engine_leaves_mask_mode_and_its_history() {
     assert!(rt.state.masks.view.is_none());
     assert!(!has(&rt, "eyedropper-input"));
     assert_eq!(steps(&rt.state), 0);
-    settle(&mut rt, "a new engine", |s| s.engine.is_some());
+    settle(&mut rt, "a new engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "other.png", photo_png2());
     settle(&mut rt, "reopened", |s| s.has_preview && idle(s));
     add(&mut rt, "builtin.mask.radial");
@@ -2038,7 +2038,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
         rt.frame(1.0 / 60.0);
         assert!(dialog(&rt), "{what} asks");
         let name = instance_name(
-            rt.state.engine.as_ref().unwrap(),
+            rt.state.engine.get().unwrap(),
             rt.state.session.doc.rec().unwrap(),
             &mask_of(&rt.state).mask.layers[1].source,
         );
@@ -2600,7 +2600,7 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
 #[test]
 fn hiding_a_mask_takes_its_adjustments_off_the_photo() {
     let mut rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let plain = jpeg_export(&eng, rt.state.session.doc.rec().unwrap());
     add(&mut rt, "builtin.mask.radial");
     adjust(&mut rt);
@@ -2823,7 +2823,7 @@ fn layer_sliders(s: &State, id: InstanceId) -> Vec<String> {
     let inst = s.find_instance(id).unwrap();
     let def = s
         .engine
-        .as_ref()
+        .get()
         .unwrap()
         .registry()
         .tool(inst.tool())
@@ -3758,7 +3758,7 @@ fn a_layer_of_a_missing_tool_is_named_and_explains() {
     });
     settled(&mut rt);
     let s = &rt.state;
-    assert_eq!(s.engine.as_ref().unwrap().skipped(s.session.doc.rec().unwrap()).len(), 1);
+    assert_eq!(s.engine.get().unwrap().skipped(s.session.doc.rec().unwrap()).len(), 1);
     open_layers(&mut rt);
     let texts = crate::app_tests::texts(&rt);
     assert!(texts.iter().any(|t| t == "acme.gone (missing)"), "{texts:?}");

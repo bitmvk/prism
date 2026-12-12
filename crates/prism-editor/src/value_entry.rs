@@ -322,7 +322,7 @@ pub(crate) fn check(s: &State, f: &ValueField, input: &str) -> Result<f32, Strin
     let comps = *comps;
     let def = s
         .find_instance(f.id)
-        .and_then(|i| s.engine.as_ref()?.registry().tool(i.tool()).cloned())
+        .and_then(|i| s.engine.get()?.registry().tool(i.tool()).cloned())
         .ok_or_else(|| "This tool is no longer open".to_string())?;
     let mut value = current_value(s, f.id, schema)
         .cloned()

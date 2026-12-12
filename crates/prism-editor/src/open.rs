@@ -128,7 +128,7 @@ impl State {
     }
 
     pub(crate) fn open_photo(&mut self, handle: FileHandle, persistence: Persistence) {
-        let Some(eng) = self.engine.clone() else {
+        let Some(eng) = self.engine.cloned() else {
             return;
         };
         library_ui::save_now(self);

@@ -118,7 +118,7 @@ fn timing_key(def: &ToolDef) -> String {
 }
 
 pub(crate) fn start(s: &mut State, id: InstanceId, ask: Ask) -> Option<u64> {
-    let (Some(eng), Some(mut rec)) = (s.engine.clone(), s.session.doc.rec().cloned()) else {
+    let (Some(eng), Some(mut rec)) = (s.engine.cloned(), s.session.doc.rec().cloned()) else {
         return None;
     };
     let def = eng.registry().tool(rec.find(id)?.tool())?;
@@ -183,7 +183,7 @@ fn bake_now(s: &mut State, id: InstanceId) {
     if s.session.doc.is_pending(id) {
         s.commit_pending(Change::COMPLETED, |_| Ok::<(), ()>(()));
     }
-    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return;
     };
     let Some(def) = rec.find(id).and_then(|i| eng.registry().tool(i.tool())) else {
@@ -282,7 +282,7 @@ fn land(s: &mut State, b: Landed) {
     let Some(inst) = s.session.doc.rec().and_then(|r| r.find(id)) else {
         return;
     };
-    let Some(eng) = s.engine.clone() else {
+    let Some(eng) = s.engine.cloned() else {
         return;
     };
     let Some(def) = eng.registry().tool(inst.tool()) else {
@@ -326,7 +326,7 @@ fn write_asked(def: &ToolDef, inst: &mut Instance, asked: impl IntoIterator<Item
 }
 
 fn schedule(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(eng) = s.engine.clone() else {
+    let Some(eng) = s.engine.cloned() else {
         return false;
     };
     let host = eng.host_data();
@@ -449,7 +449,7 @@ fn status_of(s: &State, def: &ToolDef, id: InstanceId) -> Option<Status> {
             button: Some(Button::Bake(if manual { "Bake" } else { "Bake again" })),
         });
     }
-    let host = s.engine.as_ref().map(|eng| eng.host_data()).unwrap_or_default();
+    let host = s.engine.get().map(|eng| eng.host_data()).unwrap_or_default();
     let note = match (manual, s.bakes.freshness(def, inst, &host)) {
         (true, Freshness::NotBaked) => Some(Note::Text("Not baked yet")),
         (true, Freshness::Stale) => Some(Note::Text("Settings changed since the last bake")),

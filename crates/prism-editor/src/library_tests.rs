@@ -243,7 +243,7 @@ fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> R
         s.lib = LibraryUi::new(dir, media, &s.wake);
     });
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     rt
 }
 
@@ -450,7 +450,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
                 .load(&source)
                 .ok()
                 .flatten()
-                .and_then(|saved| s.engine.as_ref()?.admit(saved).ok())
+                .and_then(|saved| s.engine.get()?.admit(saved).ok())
                 .is_some_and(|r| !r.stack().is_empty())
     });
 
@@ -752,7 +752,7 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
     let source = rt.state.session.doc.rec().unwrap().source().id.clone();
     let saved = |s: &State| {
         let saved = s.lib.library.store().load(&source).ok().flatten();
-        saved.and_then(|saved| s.engine.as_ref()?.admit(saved).ok()) == s.session.doc.rec().cloned()
+        saved.and_then(|saved| s.engine.get()?.admit(saved).ok()) == s.session.doc.rec().cloned()
     };
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
@@ -780,7 +780,7 @@ fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_wa
     let source = rt.state.session.doc.rec().unwrap().source().id.clone();
     let on_disk = |s: &State| {
         let saved = s.lib.library.store().load(&source).ok().flatten();
-        saved.and_then(|saved| s.engine.as_ref()?.admit(saved).ok())
+        saved.and_then(|saved| s.engine.get()?.admit(saved).ok())
     };
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.session.doc.pending().unwrap().id();
@@ -986,7 +986,7 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     crate::app_tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     assert!(rt.state.exporting.in_flight());
@@ -1000,7 +1000,7 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     let files = media.exports.files.lock().unwrap().clone();
     assert_eq!(files.len(), 1);
     assert!(files[0].bytes.starts_with(&[0xFF, 0xD8]));
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     wait_for(&mut rt, "the pixels freed", |_| eng.source_count() == 0);
 }
 
@@ -1016,7 +1016,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     settle(&mut rt, "saved", idle);
     open_from_library(&mut rt, "fake:a");
     assert!(!rt.state.session.doc.rec().unwrap().stack().is_empty());
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     crate::app_tests::export_now(&mut rt);
     rt.frame(1.0 / 60.0);
     leave_editor(&mut rt);
@@ -1258,7 +1258,7 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
             .load(&SourceId(p.source.clone().unwrap()))
             .unwrap()
             .unwrap();
-        let rec = rt.state.engine.as_ref().unwrap().admit(rec).unwrap();
+        let rec = rt.state.engine.get().unwrap().admit(rec).unwrap();
         assert_eq!(tools(rec.stack()), tools(&stack), "{}", p.name);
     }
     assert!(thumb_size(&rt, &format!("l:{c}")).is_some() && before.is_some());
@@ -1339,7 +1339,7 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
         assert_eq!((img.width(), img.height()), size, "{}", f.name);
         assert_eq!(img.color(), image::ColorType::Rgb16);
     }
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     assert_eq!(eng.source_count(), 0, "the batch frees what it decoded");
 }
 
@@ -1600,7 +1600,7 @@ fn a_library_export_waits_for_the_editors() {
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", idle);
     open_from_library(&mut rt, "fake:a");
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     crate::app_tests::export_now(&mut rt);
     leave_editor(&mut rt);
     let c = photo_id(&rt.state, "fake:c");
@@ -1763,7 +1763,7 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
         let linear = Instance::for_test(rec.alloc_id(), prism_core::ToolId("builtin.mask.linear".into()));
         rec.set_stack(vec![StackEntry::Tool(linear)]);
     });
-    rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(rt.state.engine.as_ref().unwrap().registry(), &rec).unwrap()));
+    rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(rt.state.engine.get().unwrap().registry(), &rec).unwrap()));
     long_press(&mut rt, &format!("lib-photo-{a}"));
     tap(&mut rt, &format!("lib-photo-{c}"));
     tap(&mut rt, "library-paste");
@@ -2240,7 +2240,7 @@ fn heic_photos_are_decoded_by_the_platform_for_thumbnails_and_the_editor() {
     let size = rt
         .state
         .engine
-        .as_ref()
+        .get()
         .unwrap()
         .source_size(rt.state.session.doc.rec().unwrap())
         .unwrap();
@@ -2431,7 +2431,7 @@ fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
         (item("fake:h", "h.heic", "Camera", now + 6), big),
     ]);
     let mut rt = app_on(phone.clone(), None);
-    rt.state.engine.as_ref().unwrap().set_max_megapixels(10);
+    rt.state.engine.get().unwrap().set_max_megapixels(10);
     import(&mut rt, &["fake:x", "fake:h", "fake:a"]);
     settle(&mut rt, "imported", idle);
     for uri in ["fake:x", "fake:h"] {
@@ -2450,7 +2450,7 @@ fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
         }
     }
     assert_eq!(phone.platform_opens.load(Ordering::SeqCst), 0);
-    rt.state.engine.as_ref().unwrap().set_max_megapixels(20);
+    rt.state.engine.get().unwrap().set_max_megapixels(20);
     open_from_library(&mut rt, "fake:h");
     assert_eq!(phone.platform_opens.load(Ordering::SeqCst), 1);
 }
@@ -2609,7 +2609,7 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
     settle(&mut rt, "rendered", |s| s.has_preview && idle(s));
     let source = rt.state.session.doc.rec().unwrap().source().id.clone();
     rt.update(|s, _| {
-        s.engine.as_ref().unwrap().debug_hang(vec![prism_core::GpuSuspect {
+        s.engine.get().unwrap().debug_hang(vec![prism_core::GpuSuspect {
             source: source.clone(),
             at,
             tool: prism_core::ToolId::new("builtin.grain"),
@@ -2622,7 +2622,7 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
     });
     let skipped = |rt: &Rt| {
         let s = &rt.state;
-        s.engine.as_ref().unwrap().skipped(s.session.doc.rec().unwrap())
+        s.engine.get().unwrap().skipped(s.session.doc.rec().unwrap())
     };
     assert_eq!(skipped(&rt).iter().map(|k| k.why).collect::<Vec<_>>(), [Skip::GpuLost]);
     assert!(rt.state.session.doc.rec().unwrap().find(at).is_some(), "the instance stays");
@@ -2815,7 +2815,7 @@ fn an_edit_made_while_another_photo_opens_is_on_disk_once_that_photo_lands() {
     settle(&mut rt, "c lands", |s| s.lib.editing == Some(c) && s.has_preview && idle(s));
     rt.state.lib.library.flush();
     let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default()).store().load(&a_source).unwrap().expect("a's record");
-    let rec = rt.state.engine.as_ref().unwrap().admit(on_disk).unwrap();
+    let rec = rt.state.engine.get().unwrap().admit(on_disk).unwrap();
     assert_eq!(
         rec.find(tool).unwrap().params().at_as::<f32>(param_path!("tone.exposure")),
         Some(1.0),

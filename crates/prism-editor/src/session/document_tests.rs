@@ -78,11 +78,11 @@ fn follower_of_the_host() -> prism_core::tool::ToolDef {
 fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_record_undo_left() {
     use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle};
     let mut rt = opened();
-    rt.state.engine = Some(engine_with(vec![follower_of_the_host()]));
+    rt.state.engine.put(engine_with(vec![follower_of_the_host()]));
     let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let (tone_def, follower_def) = (eng.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone(), eng.registry().tool(&ToolId::new(FOLLOWS_THE_HOST)).unwrap().clone());
     let mut ids = (None, None);
     rt.state.apply(Change::COMPLETED, |rec| {
@@ -126,11 +126,11 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
         Ok(prism_core::params::ParamWrites::new().with(prism_core::ParamPath::key("seen"), ctx.host.generation() as f32))
     }));
     let mut rt = opened();
-    rt.state.engine = Some(engine_with(vec![def]));
+    rt.state.engine.put(engine_with(vec![def]));
     let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let (tone_def, follower_def) = (eng.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone(), eng.registry().tool(&ToolId::new(FOLLOWS_THE_HOST)).unwrap().clone());
     let mut ids = (None, None);
     rt.state.apply(Change::COMPLETED, |rec| {

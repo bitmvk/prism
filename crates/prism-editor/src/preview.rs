@@ -1,6 +1,7 @@
 use crate::CropView;
 use crate::clock_debounce::ClockDebounce;
 use crate::readback::ReadbacksWanted;
+use crate::state::EngineEpoch;
 use crate::render::{Quality, SETTLE_MS};
 use prism_core::EditRecord;
 use rune::Tx;
@@ -28,6 +29,7 @@ impl Wanted {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Ask {
     pub(crate) rec: Arc<EditRecord>,
+    pub(crate) engine_epoch: EngineEpoch,
     pub(crate) crop_view: Option<CropView>,
     pub(crate) binned: bool,
     pub(crate) quality: Quality,
@@ -136,7 +138,9 @@ impl Preview {
         let current = self.current();
         let asked_now = self.asked.as_ref().filter(|(t, _)| *t == current).map(|(_, a)| a);
         let same_ask = asked_now.is_some_and(|a| {
-            a.rec == ask.rec && a.crop_view == ask.crop_view && a.binned == ask.binned && a.quality >= ask.quality
+            a.rec == ask.rec
+                && a.engine_epoch == ask.engine_epoch
+                && a.crop_view == ask.crop_view && a.binned == ask.binned && a.quality >= ask.quality
                 && a.readbacks.reads_at_least(ask.readbacks)
         });
         if view_unchanged && !busy.zoomed && (busy.fit_rendering || self.shown.0 == current) && same_ask {

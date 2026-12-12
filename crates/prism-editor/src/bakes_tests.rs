@@ -94,7 +94,7 @@ const MANUAL: &str = "test.bake_manual";
 
 pub(crate) fn with_tools(defs: Vec<ToolDef>) -> Rt {
     let mut rt = opened();
-    rt.state.engine = Some(engine_with(defs));
+    rt.state.engine.put(engine_with(defs));
     let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "the photo", |s| {
@@ -105,7 +105,7 @@ pub(crate) fn with_tools(defs: Vec<ToolDef>) -> Rt {
 }
 
 pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let def = eng.registry().tool(&ToolId::new(tool)).unwrap().clone();
     let mut id = None;
     rt.state.apply(Change::COMPLETED, |rec| {
@@ -117,7 +117,7 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
 }
 
 fn set_amount(rt: &mut Rt, id: InstanceId, a: f32, progress: Progress) {
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("amount", a));
 }
 
@@ -350,7 +350,7 @@ fn a_manual_tool_bakes_on_its_button() {
 #[test]
 fn only_params_the_bake_read_make_it_stale() {
     let set = |rt: &mut Rt, id: InstanceId, key: &str, v: f32| {
-        let eng = rt.state.engine.clone().unwrap();
+        let eng = rt.state.engine.cloned().unwrap();
         rt.state.apply(Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set(key, v));
     };
     let (auto, fx) = rust_tool(AUTO, None);
@@ -460,7 +460,7 @@ pub(crate) fn vignette(manual: bool) -> ToolDef {
 }
 
 fn set_models(rt: &Rt, runner: Arc<dyn MaskRunner>) {
-    let eng = rt.state.engine.as_ref().unwrap();
+    let eng = rt.state.engine.get().unwrap();
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))));
 }
 
@@ -509,7 +509,7 @@ fn undoing_a_bake_made_as_its_own_step_returns_the_bake_that_landed_outside_undo
     let mut rt = with_tools(vec![vignette(true)]);
     let id = add(&mut rt, VIGNETTE_MANUAL);
     let mask = |v: f32| Blob { width: 1, height: 1, channels: 1, data: BlobData::F32(vec![v]) };
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     let bake = |rt: &mut Rt, change: Change, v: f32| {
         rt.state.apply(change, |rec| {
@@ -535,7 +535,7 @@ fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
         channels: 1,
         data: BlobData::F32(vec![v]),
     };
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     for v in [0.25, 0.75] {
         rt.state.apply(Change::COMPLETED, |rec| {
@@ -560,7 +560,7 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
         channels: 1,
         data: BlobData::F32(vec![0.5]),
     };
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
     rt.state.apply(Change::COMPLETED, |rec| {
         rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask.clone())])).unwrap();
@@ -576,7 +576,7 @@ fn deleting_a_baked_tool_drops_its_blob_and_undo_brings_it_back() {
 
 
 fn set_gain(rt: &mut Rt, id: InstanceId, g: f32, progress: Progress) {
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     rt.state.apply(Change::recorded(progress), |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("gain", g));
 }
 

@@ -579,7 +579,7 @@ pub(crate) fn modal_layers(
 const DESK_SCRIM: f32 = 0.3;
 
 pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
-    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return PanelParts::body(col());
     };
     let view = panel_view(s);
@@ -657,7 +657,7 @@ pub(crate) fn tool_row_shown(s: &State) -> bool {
 }
 
 pub(crate) fn rows_below_panel(s: &State, safe: f32) -> f32 {
-    if s.engine.is_none() || (s.session.doc.rec().is_none() && !s.open_in_flight()) {
+    if s.engine.get().is_none() || (s.session.doc.rec().is_none() && !s.open_in_flight()) {
         return safe;
     }
     let tools = if tool_row_shown(s) { TOOL_ROW_H } else { 0.0 };
@@ -688,7 +688,7 @@ pub(crate) fn content_height(s: &State, view: PanelView) -> f32 {
         && let Some(inst) = s.find_instance(id)
         && let Some(def) = s
             .engine
-            .as_ref()
+            .get()
             .and_then(|e| e.registry().tool(inst.tool()))
     {
         let kinds = shown_kinds(def);
@@ -769,7 +769,7 @@ pub(crate) fn can_toggle_chrome(s: &State) -> bool {
         return false;
     }
     if let PanelView::Tool(id) = panel_view(s)
-        && let (Some(eng), Some(inst)) = (s.engine.as_ref(), s.find_instance(id))
+        && let (Some(eng), Some(inst)) = (s.engine.get(), s.find_instance(id))
         && let Some(def) = eng.registry().tool(inst.tool())
         && inst.enabled()
         && (has_canvas_targets(visible_specs(s, id, def)) || s.session.guides.open_instance() == Some(id))

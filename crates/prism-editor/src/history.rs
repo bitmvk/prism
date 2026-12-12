@@ -177,7 +177,7 @@ pub(crate) fn gesture_live(s: &State) -> bool {
 
 pub(crate) fn gesture_settled(s: &mut State) {
     if !gesture_live(s) {
-        s.session.doc.end_gesture(s.engine.as_deref());
+        s.session.doc.end_gesture(s.engine.get().map(|e| &**e));
     }
 }
 
@@ -212,7 +212,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> Needs {
         s.session.doc.history_mut().waiting = Some((dir, polls - 1));
         return Needs::REDRAW;
     }
-    if let Some(eng) = &s.engine {
+    if let Some(eng) = s.engine.get() {
         eng.end_gesture();
     }
     restore(s, |session, eng| session.abandon_gesture(eng));
@@ -246,7 +246,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Eng
     let pending = s.session.doc.pending().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.session.guides.open_instance(), s.session.guides.selected());
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     if !change(&mut s.session, &eng) {
         return;
     }

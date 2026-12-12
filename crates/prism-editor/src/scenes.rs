@@ -4,7 +4,7 @@ pub fn scene_photo(s: &mut State) {
     let Ok(path) = std::env::var("PRISM_SNAP_FILE") else {
         return;
     };
-    let Some(eng) = s.engine.clone() else {
+    let Some(eng) = s.engine.cloned() else {
         s.scene_pending = Some(scene_photo);
         return;
     };

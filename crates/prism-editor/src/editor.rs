@@ -52,7 +52,7 @@ impl From<PanelParts> for Panel {
 }
 
 pub fn tool_panel(s: &State, id: InstanceId, width: f32, scale: f32) -> Option<Panel> {
-    let eng = s.engine.as_ref()?;
+    let eng = s.engine.get()?;
     s.session.doc.rec()?;
     Some(crate::tool_panel(s, eng, id, &Kit::neutral(true), width, scale).into())
 }
@@ -64,17 +64,17 @@ pub fn geometry_panel(s: &State, width: f32, scale: f32) -> Option<Panel> {
 }
 
 pub fn cropping_tool_id(s: &State) -> Option<ToolId> {
-    let eng = s.engine.as_ref()?;
+    let eng = s.engine.get()?;
     eng.registry().tools().find(|t| t.crop_controls().is_some()).map(|t| t.id.clone())
 }
 
 pub fn stack_panel(s: &State) -> Option<Panel> {
-    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
+    let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     Some(crate::stack_panel(s, eng, rec).into())
 }
 
 pub fn raw_panel(s: &State) -> Option<Panel> {
-    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
+    let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     crate::raw_panel(s, eng, rec).map(Panel::from)
 }
 
@@ -107,7 +107,7 @@ pub fn instance(s: &State, id: InstanceId) -> Option<&Instance> {
 }
 
 pub fn instance_name(s: &State, id: InstanceId) -> Option<String> {
-    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
+    let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     Some(crate::instance_name(eng, rec, s.find_instance(id)?))
 }
 

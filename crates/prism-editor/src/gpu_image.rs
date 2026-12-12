@@ -758,16 +758,12 @@ pub(crate) enum Placement {
 
 impl State {
     fn view_geometry(&self) -> std::cell::RefMut<'_, ViewGeometry> {
-        let key = (
-            self.session.id(),
-            self.session.doc.drawn_version(),
-            crate::stage::crop_view(self),
-            self.engine_epoch,
-        );
+        let (eng, engine_epoch) = self.engine.with_epoch();
+        let key = (self.session.id(), self.session.doc.drawn_version(), crate::stage::crop_view(self), engine_epoch);
         let mut g = self.view_geometry.borrow_mut();
         if g.key != Some(key) {
             let record = self.view_record(key.2);
-            let aspect = self.engine.as_ref().zip(record.as_ref()).and_then(|(eng, rec)| {
+            let aspect = eng.zip(record.as_ref()).and_then(|(eng, rec)| {
                 let map = eng.output_map(Caller::Gesture, rec, rec).ok().flatten()?;
                 Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0)
             });
@@ -798,7 +794,7 @@ impl State {
         if let Some((_, p)) = g.placements.iter().find(|(r, _)| Arc::ptr_eq(r, placed)) {
             return p.clone();
         }
-        let p = match (&self.engine, &g.record) {
+        let p = match (self.engine.get(), &g.record) {
             (_, Some(now)) if Arc::ptr_eq(now, placed) || now == placed => Placement::Same,
             (Some(eng), Some(now)) => match eng.output_map(Caller::Gesture, placed, now).ok().flatten() {
                 Some(map) => Warp::new(&map).map_or(Placement::Same, |w| Placement::Warped(Arc::new(w))),

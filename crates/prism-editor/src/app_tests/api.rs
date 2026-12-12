@@ -137,7 +137,7 @@ fn opened_on_the_desktop() -> Runtime<State> {
     let mut rt = runtime_at((390.0, 844.0));
     rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "test.png", photo_png());
     settle(&mut rt, "open + first render", |s| s.has_preview && idle(s));
     rt
@@ -227,7 +227,7 @@ fn a_look_sampled_from_full_pixels_equals_the_look_sampled_on_the_gpu() {
     let (w, h) = (515u32, 300u32);
     assert!(crate::readback::look_stride(w, h) == 3 && w % 3 != 0, "the stride does not divide the width");
     let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i % 241) as u8, (i % 239) as u8, 9]).collect();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let image = crate::gpu_image::GpuImage::upload(eng.gpu(), w, h, &rgba);
     let worker = crate::readback::OffTheUiThread::checked_by_a_test();
     let drawn = rt.state.session.doc.drawn_version();
@@ -376,7 +376,7 @@ fn a_blocking_readback_is_refused_on_the_ui_thread() {
 fn shells_build_panels_and_act_through_the_editor_api() {
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     assert!(api::record(&rt.state).is_none());
     assert!(api::stack_panel(&rt.state).is_none(), "no photo, no panels");
     rt.update(|s, _| api::open_photo(s, FileHandle::from_bytes("a.png", photo_png())));

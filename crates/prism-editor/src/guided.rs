@@ -215,7 +215,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .child(add);
     let map = s
         .engine
-        .as_ref()
+        .get()
         .zip(s.session.doc.rec())
         .and_then(|(eng, _)| {
             let def = eng.registry().tool(inst.tool())?;
@@ -321,7 +321,7 @@ fn label_at(def: &ToolDef, path: &ParamPath) -> Option<String> {
 }
 
 pub(crate) fn line_guides<'a>(s: &'a State, inst: &Instance) -> Option<&'a LineGuides> {
-    s.engine.as_ref()?.registry().tool(inst.tool())?.line_guides()
+    s.engine.get()?.registry().tool(inst.tool())?.line_guides()
 }
 
 pub(crate) fn guides_at_most(s: &State, inst: &Instance) -> usize {
@@ -556,7 +556,7 @@ pub(crate) fn guide_canvas(
     if !(def.callbacks.defines(Hook::Forward) && def.callbacks.defines(Hook::Inverse)) {
         return None;
     }
-    let def = s.engine.as_ref()?.registry().tool_arc(&def.id)?;
+    let def = s.engine.get()?.registry().tool_arc(&def.id)?;
     let drag = s.session.guides.drag.as_ref().filter(|cd| cd.instance == id);
     let (draw_guides, draw_params) = match drag {
         Some(cd) => (cd.guides.clone(), cd.params_at_down.clone()),

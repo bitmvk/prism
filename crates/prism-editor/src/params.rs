@@ -111,7 +111,7 @@ pub(crate) fn write_param(
     edit: impl FnOnce(&mut ParamValue),
 ) {
     commit_pending_guides(s);
-    let (Some(eng), Some(inst)) = (s.engine.clone(), s.find_instance(id)) else {
+    let (Some(eng), Some(inst)) = (s.engine.cloned(), s.find_instance(id)) else {
         return;
     };
     let Some(def) = eng.registry().tool(inst.tool()) else {
@@ -132,7 +132,7 @@ pub(crate) fn write_param(
 
 pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, ParamValue)>, progress: Progress) {
     commit_pending_guides(s);
-    let (Some(eng), Some(_)) = (s.engine.clone(), s.session.doc.rec()) else {
+    let (Some(eng), Some(_)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return;
     };
     let Some(inst) = s.find_instance(id) else {
@@ -238,7 +238,7 @@ pub(crate) fn choose_in_record(
 
 pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<(), ChoiceRefused>) {
     let Err(refused) = chosen else { return };
-    let tool = (s.engine.clone()).zip(s.find_instance(id)).and_then(|(eng, inst)| eng.registry().tool(inst.tool()).cloned());
+    let tool = (s.engine.cloned()).zip(s.find_instance(id)).and_then(|(eng, inst)| eng.registry().tool(inst.tool()).cloned());
     match tool {
         Some(def) => report_refused_choice(s, &def, &refused),
         None => s.show_toast(refused.to_string(), ToastKind::Error),

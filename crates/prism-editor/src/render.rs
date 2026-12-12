@@ -226,7 +226,7 @@ impl State {
     }
 
     pub(crate) fn schedule_tiles(&mut self, ns: tiles::TileNamespace, quality: Quality) {
-        let (Some(eng), Some(view_rec)) = (self.engine.clone(), self.preview_record()) else {
+        let (Some(eng), Some(view_rec)) = (self.engine.cloned(), self.preview_record()) else {
             return;
         };
         let frame_px = self.base_frame_px;
@@ -401,8 +401,14 @@ impl State {
     }
 
     pub(crate) fn ask_a_final_while_zoomed(&mut self, crop_view: Option<CropView>, route: Route) -> Option<Ticket> {
-        let readbacks = self.readbacks_of_the_preview(Quality::Final);
-        let ask = Ask { rec: self.preview_record()?, crop_view, binned: self.uses_binned_stage, quality: Quality::Final, readbacks };
+        let ask = Ask {
+            rec: self.preview_record()?,
+            engine_epoch: self.engine.with_epoch().1,
+            crop_view,
+            binned: self.uses_binned_stage,
+            quality: Quality::Final,
+            readbacks: self.readbacks_of_the_preview(Quality::Final),
+        };
         let busy = Busy {
             zoomed: true,
             fit_rendering: self.session.jobs.rendered.is_pending(),
@@ -451,7 +457,7 @@ impl State {
             FitOf::GeometryDragBase(base) => Some(base),
             FitOf::TheDocument => self.preview_record(),
         };
-        let (Some(eng), Some(rec)) = (self.engine.clone(), rec) else {
+        let (Some(eng), Some(rec)) = (self.engine.cloned(), rec) else {
             return;
         };
         let wanted = self.preview_asks.wanted();
@@ -501,7 +507,7 @@ impl State {
         {
             return;
         }
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
+        let (Some(eng), Some(rec)) = (self.engine.cloned(), self.preview_record()) else {
             return;
         };
         let crop_view = crop_view(self);
@@ -541,7 +547,7 @@ impl State {
         if !self.uses_binned_stage || self.session.jobs.proxy_upgrade.is_pending() {
             return;
         }
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
+        let (Some(eng), Some(rec)) = (self.engine.cloned(), self.preview_record()) else {
             return;
         };
         let session_id = self.session.id();
@@ -630,7 +636,7 @@ impl State {
     }
 
     pub(crate) fn base_shows_other_geometry(&self, rec: Option<&EditRecord>) -> bool {
-        let Some(eng) = self.engine.as_ref() else {
+        let Some(eng) = self.engine.get() else {
             return false;
         };
         self.base_rec
@@ -655,7 +661,7 @@ impl State {
         {
             return false;
         }
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.session.doc.rec()) else {
+        let (Some(eng), Some(rec)) = (self.engine.cloned(), self.session.doc.rec()) else {
             return false;
         };
         let Some(at) = rec
@@ -732,7 +738,8 @@ impl State {
     }
 
     pub(crate) fn render_inner(&mut self, quality: Quality, allow_zoom: bool, progressive: bool) {
-        let (Some(eng), Some(rec)) = (self.engine.clone(), self.preview_record()) else {
+        let (eng, engine_epoch) = self.engine.with_epoch();
+        let (Some(eng), Some(rec)) = (eng.cloned(), self.preview_record()) else {
             return;
         };
         let next_crop_view = crop_view(self);
@@ -746,6 +753,7 @@ impl State {
             if self.geometry_drag.as_ref() != Some(&base) {
                 let ask = Ask {
                     rec: base.clone(),
+                    engine_epoch,
                     crop_view: next_crop_view,
                     binned,
                     quality: Quality::Final,
@@ -797,7 +805,8 @@ impl State {
             && self.open_stage >= OpenStage::Binned
             && self.session.rendered.last_fit_final_ms > PROGRESSIVE_THRESHOLD_MS
             && long_edge > QUICK_LONG_EDGE as u32;
-        let ask = Ask { rec: rec.clone(), crop_view: next_crop_view, binned, quality, readbacks: self.readbacks_of_the_preview(quality) };
+        let readbacks = self.readbacks_of_the_preview(quality);
+        let ask = Ask { rec: rec.clone(), engine_epoch, crop_view: next_crop_view, binned, quality, readbacks };
         let route = || {
             tile_frame = may_use_tiles
                 .then(|| eng.render_size(Caller::Gesture, &rec, RenderRequest::full(RenderScale::SOURCE)).ok())
@@ -867,7 +876,7 @@ impl State {
         if self.original_fit_fresh() || (in_flight && self.session.original.is_asked_for(rec.raw(), without)) {
             return;
         }
-        let Some(eng) = self.engine.clone() else {
+        let Some(eng) = self.engine.cloned() else {
             return;
         };
         let (orig_rec, shown) = match without {
@@ -1013,7 +1022,7 @@ impl State {
     pub(crate) fn view_record(&self, view: Option<CropView>) -> Option<Arc<EditRecord>> {
         let mut rec = self.session.doc.snapshot()?;
         if let Some(view) = view
-            && let Some(eng) = self.engine.as_ref()
+            && let Some(eng) = self.engine.get()
             && let Some(inst) = rec.find(view.id())
             && let Some(def) = eng.registry().tool(inst.tool())
             && let Some(p) = self.hook_value(def, view.params(def, inst.params()))
@@ -1024,7 +1033,7 @@ impl State {
     }
 
     pub(crate) fn gpu_lost(&self) -> bool {
-        self.engine.as_ref().is_some_and(|e| e.is_gpu_lost())
+        self.engine.get().is_some_and(|e| e.is_gpu_lost())
     }
 
     pub(crate) fn engine_lost(&mut self) {
@@ -1033,8 +1042,7 @@ impl State {
         library_ui::save_now(self);
         self.end_session();
         self.exporting.abandon();
-        self.engine_epoch.advance();
-        self.engine = None;
+        self.engine.lose();
         crate::gpu_loss::notice(self, blamed);
         if let Some(gpu) = own_gpu() {
             self.start_engine(gpu);
@@ -1042,7 +1050,7 @@ impl State {
     }
 
     pub(crate) fn gpu_arrived(&mut self, gpu: GpuContext, supported: bool) {
-        if let Some(old) = &self.engine {
+        if let Some(old) = self.engine.get() {
             old.gpu().mark_lost();
             self.engine_lost();
         }
@@ -1082,11 +1090,10 @@ impl State {
                 }
             }
         }
-        if let Some(before) = &self.engine {
+        if let Some(before) = self.engine.get() {
             self.hook_failures.borrow_mut().forget_tools_redefined(before.registry(), eng.registry());
         }
-        self.engine_epoch.advance();
-        self.engine = Some(eng);
+        self.engine.put(eng);
         crate::ai_masks::replace_the_installed_models(self);
         crate::tool_sources::install_those_awaiting_the_device(self);
         crate::gpu_loss::reopen(self);
@@ -1708,7 +1715,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
             }
             if s.gpu_lost() {
                 s.engine_lost();
-            } else if s.engine.is_some() {
+            } else if s.engine.get().is_some() {
                 s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
             }
         }
@@ -1760,7 +1767,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                 s.engine_lost();
             } else {
                 s.uses_binned_stage = false;
-                if s.engine.is_some() {
+                if s.engine.get().is_some() {
                     s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
                 }
             }
@@ -1806,7 +1813,7 @@ fn land_the_original(s: &mut State) -> Needs {
             }
             if s.gpu_lost() {
                 s.engine_lost();
-            } else if s.engine.is_some() {
+            } else if s.engine.get().is_some() {
                 s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
             }
         }
@@ -2001,7 +2008,7 @@ fn land_tiles(s: &mut State) -> Needs {
                 if s.gpu_lost() {
                     s.engine_lost();
                     break;
-                } else if s.engine.is_some() {
+                } else if s.engine.get().is_some() {
                     s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
                 }
             }
@@ -2099,7 +2106,7 @@ fn render_once_the_geometry_drag_ends(s: &mut State) -> Needs {
 pub(crate) fn heal_fit_base(s: &mut State) -> bool {
     if !s.has_preview
         || s.session.doc.rec().is_none()
-        || s.engine.is_none()
+        || s.engine.get().is_none()
         || s.session.jobs.rendered.is_pending()
         || s.session.original.holding()
         || s.fit_heal_rev == Some((s.session.doc.drawn_version(), crop_view(s)))

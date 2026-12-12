@@ -136,7 +136,7 @@ fn chevron(s: &State, open: bool) -> El {
 }
 
 fn type_menu(s: &mut State, anchor: &str, picker: Picker, tx: &mut Tx) {
-    let Some(eng) = s.engine.clone() else {
+    let Some(eng) = s.engine.cloned() else {
         return;
     };
     let mut menu = PopupMenu::new();
@@ -372,7 +372,7 @@ fn part(
 ) -> El {
     let t = tok::theme(true);
     let id = l.source.id();
-    let name = match (&s.engine, s.session.doc.rec()) {
+    let name = match (s.engine.get(), s.session.doc.rec()) {
         (Some(eng), Some(rec)) => instance_name(eng, rec, &l.source),
         _ => String::new(),
     };

@@ -42,7 +42,7 @@ fn setup(s: &mut State, waker: Waker) {
     if !cfg!(test) {
         tool_sources::check_due(s);
     }
-    if s.engine.is_none()
+    if s.engine.get().is_none()
         && let Some(gpu) = own_gpu()
     {
         s.start_engine(gpu);
@@ -109,7 +109,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         .frame_motion(Anim::INSTANT)
         .children(header);
     body = body.child(frame_metrics::measures(chrome_top, Part::ChromeTop, Some(safe_area)));
-    let row = match (&s.engine, s.session.doc.rec()) {
+    let row = match (s.engine.get(), s.session.doc.rec()) {
         _ if !chrome => None,
         (Some(eng), Some(rec)) if mask_mode => {
             let tools = tool_row_shown(s).then(|| tool_bar(s, eng, rec, 0.0));
@@ -140,7 +140,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         0.0
     };
     let avoid = [top, bottom.max(keyboard)];
-    if chrome && let Some(eng) = &s.engine {
+    if chrome && let Some(eng) = s.engine.get() {
         body = body.children(tool_row::drag_ghost(s, eng));
     }
     let layers = [

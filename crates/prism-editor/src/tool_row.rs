@@ -180,7 +180,7 @@ pub(crate) fn toggle_pin(s: &mut State, id: &str) {
 }
 
 fn pin_at(s: &mut State, id: &str, to: usize) {
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let shown = shown_pins(s, &eng);
     let mut p = pins(s);
     p.retain(|x| x != id);
@@ -204,7 +204,7 @@ fn shown_pins(s: &State, eng: &Engine) -> Vec<String> {
 }
 
 fn move_pin(s: &mut State, from: usize, to: usize) {
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let shown = shown_pins(s, &eng);
     if from >= shown.len() {
         return;

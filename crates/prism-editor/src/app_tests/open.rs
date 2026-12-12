@@ -5,10 +5,10 @@ use prism_core::tool::Caller;
 fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "IMG_0001.JPG", photo_png());
     settle(&mut rt, "first photo", |s| s.has_preview && idle(s));
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let first = rt.state.session.doc.rec().unwrap().source().id.clone();
     assert!(
         first.0.starts_with("photo-"),
@@ -119,7 +119,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
         "no re-render happened, so the pixels are unchanged"
     );
     assert_eq!(
-        rt.state.engine.as_ref().unwrap().source_count(),
+        rt.state.engine.get().unwrap().source_count(),
         1,
         "the engine still holds the photo's source"
     );
@@ -154,11 +154,11 @@ fn a_decode_failure_keeps_the_open_photo_and_its_source_until_another_lands() {
     assert_eq!(rt.state.session.id(), kept, "a failed open drops only itself");
     assert!(rt.state.session.doc.rec().is_some());
     assert!(rt.state.has_preview);
-    assert_eq!(rt.state.engine.as_ref().unwrap().source_count(), 1, "the open photo's source is still held");
+    assert_eq!(rt.state.engine.get().unwrap().source_count(), 1, "the open photo's source is still held");
     open_via(&mut rt, "again.png", photo_png());
     settle(&mut rt, "recovered", |s| s.has_preview && idle(s));
     assert_eq!(
-        rt.state.engine.as_ref().unwrap().source_count(),
+        rt.state.engine.get().unwrap().source_count(),
         1,
         "only the new photo's source is held"
     );
@@ -307,7 +307,7 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let frame = eng
         .tool_ctx(Caller::Plan, rt.state.session.doc.rec().unwrap(), id)
         .unwrap()
@@ -345,8 +345,8 @@ fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {
 fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    rt.state.engine.as_ref().unwrap().set_max_megapixels(1);
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    rt.state.engine.get().unwrap().set_max_megapixels(1);
 
     open_via(&mut rt, "huge.dng", synthetic_dng(1200, 1000));
     settle(&mut rt, "proxied raw open", |s| s.has_preview && idle(s));
@@ -357,7 +357,7 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     rt.update(|s, _| remove_entry(s, crop));
     settle(&mut rt, "crop removed", idle);
 
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let rec = rt.state.session.doc.rec().cloned().unwrap();
     let jpeg = jpeg_export(&eng, &rec);
     let decoded = image::load_from_memory(&jpeg).expect("valid JPEG");
@@ -385,7 +385,7 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added on new photo", idle);
     let second = rt.state.selected.expect("geometry selected again");
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let def = eng
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -405,7 +405,7 @@ fn portrait_opened() -> Runtime<State> {
     img.write_to(&mut png, image::ImageFormat::Png).unwrap();
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "portrait.png", png.into_inner());
     settle(&mut rt, "portrait photo", |s| s.has_preview && idle(s));
     rt
@@ -471,7 +471,7 @@ impl rune::FileHandleProvider for HeldPhoto {
 fn the_first_open_shows_opening_instead_of_the_empty_state() {
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     assert!(texts(&rt).iter().any(|t| t == "No photo yet"));
     let (release, held) = std::sync::mpsc::channel::<()>();
     let photo = HeldPhoto { bytes: photo_png(), released: Mutex::new(held) };
@@ -497,7 +497,7 @@ fn an_export_shows_progress_until_its_bytes_land() {
     let mut rt = opened();
     rt.frame(0.0);
     assert!(rt.find("render-indicator").is_none(), "idle: no indicator");
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     export_now(&mut rt);
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);

@@ -634,7 +634,7 @@ pub(crate) fn replace_the_installed_models(s: &mut State) {
 }
 
 fn give_the_engine_the_installed_models(s: &State) {
-    if let (Some(eng), Some(models)) = (&s.engine, &s.ai.models) {
+    if let (Some(eng), Some(models)) = (s.engine.get(), &s.ai.models) {
         eng.set_ml(Some(std::sync::Arc::new(models.clone().with_settings(ml_settings(s)))));
     }
 }
@@ -738,7 +738,7 @@ pub(crate) fn close_dialog(s: &mut State) -> bool {
 }
 
 fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<ModelQuality>) {
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let choices = [
         model.map(|m| (param_path!("model"), ParamValue::Text(m))),
         quality.map(|q| (param_path!("quality"), ParamValue::Enum(q.key().into()))),

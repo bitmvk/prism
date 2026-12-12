@@ -838,7 +838,7 @@ fn a_tool_without_a_category_shows_under_all_only() {
     };
     let mut def = crate::app_tests::test_tool("test.extra", vec![amount]);
     def.category = None;
-    rt.state.engine = Some(crate::app_tests::engine_with(vec![def]));
+    rt.state.engine.put(crate::app_tests::engine_with(vec![def]));
     tap(&mut rt, "tool-all");
     settled(&mut rt);
     assert!(has(&rt, "browse-test.extra"));

@@ -8,8 +8,7 @@ use prism_core::edit::InstanceId;
 use std::collections::HashMap;
 
 struct Cached {
-    session_id: SessionId,
-    prefix_sig: u64,
+    key: ToolInputKey,
     hist: CurveHistogram,
 }
 
@@ -37,16 +36,11 @@ impl CurveHistograms {
     }
 
     pub(crate) fn of(&self, session_id: SessionId, id: InstanceId, is_pending: bool) -> Option<&CurveHistogram> {
-        self.cached.get(&(id, is_pending)).filter(|c| c.session_id == session_id).map(|c| &c.hist)
+        self.cached.get(&(id, is_pending)).filter(|c| c.key.session_id == session_id).map(|c| &c.hist)
     }
 
     pub(crate) fn keep(&mut self, key: ToolInputKey, is_pending: bool, hist: CurveHistogram) {
-        let cached = Cached {
-            session_id: key.session_id,
-            prefix_sig: key.prefix_sig,
-            hist,
-        };
-        self.cached.insert((key.id, is_pending), cached);
+        self.cached.insert((key.id, is_pending), Cached { key, hist });
     }
 
     pub(crate) fn promote_pending(&mut self, id: InstanceId) {
@@ -63,18 +57,13 @@ impl CurveHistograms {
         self.cached.retain(|(instance, _), _| *instance != id);
     }
 
-    pub(crate) fn forget_all(&mut self) {
-        self.forget_failures();
-        self.cached.clear();
-    }
-
     pub(crate) fn forget_failures(&mut self) {
         self.failed = None;
     }
 
     fn fresh(&self, key: &ToolInputKey, is_pending: bool) -> bool {
         (self.cached.get(&(key.id, is_pending)))
-            .is_some_and(|c| c.session_id == key.session_id && c.prefix_sig == key.prefix_sig)
+            .is_some_and(|c| c.key == *key)
     }
 
     pub(crate) fn in_flight(&self) -> bool {
@@ -128,7 +117,8 @@ fn request_for_the_open_tool(s: &mut State) {
     if s.open_in_flight() {
         return;
     }
-    let Some(eng) = s.engine.clone() else { return };
+    let (Some(eng), engine_epoch) = s.engine.with_epoch() else { return };
+    let eng = eng.clone();
     let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else { return };
     let Some(inst) = s.find_instance(id).cloned() else { return };
     if !eng.registry().tool(inst.tool()).is_some_and(tool_has_curves) {
@@ -139,6 +129,7 @@ fn request_for_the_open_tool(s: &mut State) {
         session_id: s.session.id(),
         id,
         prefix_sig: s.open_record_prefix_sig(rec, &inst),
+        engine_epoch,
     };
     let hists = &s.session.jobs.curve_histograms;
     if hists.fresh(&key, is_pending) || hists.in_flight == Some(key) || hists.failed == Some(key) {
@@ -170,7 +161,7 @@ mod tests {
     fn a_tool_reload_lets_a_failed_histogram_be_asked_for_again() {
         let eng = crate::app_tests::engine_with(Vec::new());
         let mut session = Session::none(&crate::jobs::AppWake::default());
-        let key = crate::state::ToolInputKey { session_id: session.id(), id: prism_core::edit::InstanceId::for_test(1), prefix_sig: 0 };
+        let key = crate::state::ToolInputKey { session_id: session.id(), id: prism_core::edit::InstanceId::for_test(1), prefix_sig: 0, engine_epoch: Default::default() };
         session.jobs.curve_histograms.failed = Some(key);
         session.follow_a_tool_reload(&eng);
         assert_eq!(session.jobs.curve_histograms.failed, None, "the reload may have fixed what failed");

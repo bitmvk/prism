@@ -29,7 +29,7 @@ fn nested_bool_params_toggle_on_and_off() {
         gesture: true,
     };
     let bool_kind = ParamKind::Bool { default: false };
-    s.engine = Some(engine_with(vec![test_tool(
+    s.engine.put(engine_with(vec![test_tool(
         "test.bands",
         vec![
             spec(
@@ -102,7 +102,7 @@ fn a_choice_written_into_the_record_runs_the_same_follow_ups_as_a_slider() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.white_balance")));
     settle(&mut rt, "white balance added", idle);
     let id = rt.state.selected.expect("white balance selected");
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let mut rec = rt.state.session.doc.rec().cloned().unwrap();
     let def = eng.registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, &rec, id).unwrap();

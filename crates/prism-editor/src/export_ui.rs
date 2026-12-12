@@ -110,7 +110,7 @@ pub(crate) fn open(s: &mut State, mut choice: ExportChoice, stem: &str) {
 }
 
 pub(crate) fn missing(s: &State) -> usize {
-    match (&s.engine, s.session.doc.rec()) {
+    match (s.engine.get(), s.session.doc.rec()) {
         (Some(eng), Some(rec)) => eng.skipped(rec).len(),
         _ => 0,
     }
@@ -674,7 +674,7 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         Err(e) => {
             if s.gpu_lost() {
                 s.engine_lost();
-            } else if s.engine.is_some() {
+            } else if s.engine.get().is_some() {
                 s.show_toast(format!("Export failed: {e}"), crate::ToastKind::Error);
             }
         }

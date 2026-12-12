@@ -69,7 +69,7 @@ fn app() -> Rt {
     let mut rt = rune::App::new(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     rt
 }
 
@@ -84,7 +84,7 @@ fn no_check_install_or_reload_running(s: &State) -> bool {
 }
 
 fn tool_name_loaded(s: &State, id: &str) -> Option<String> {
-    let eng = s.engine.as_ref()?;
+    let eng = s.engine.get()?;
     Some(eng.registry().tool(&ToolId::new(id))?.name.clone())
 }
 
@@ -260,7 +260,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     });
     let id = add_instance(&mut rt, "ann.glow");
     settle(&mut rt, "rendered", crate::app_tests::idle);
-    assert_eq!(rt.state.engine.as_ref().unwrap().skipped(rt.state.session.doc.rec().unwrap()).len(), 1);
+    assert_eq!(rt.state.engine.get().unwrap().skipped(rt.state.session.doc.rec().unwrap()).len(), 1);
     toggle_stack(&mut rt);
     assert!(texts(&rt).iter().any(|t| t == "Glow (missing)"), "{:?}", texts(&rt));
 
@@ -279,7 +279,7 @@ fn a_missing_tool_is_left_out_named_and_installed_from_its_source() {
     settle(&mut rt, "installed", |s| no_check_install_or_reload_running(s) && tool_name_loaded(s, "ann.glow").is_some());
     settle(&mut rt, "rendered", crate::app_tests::idle);
     let s = &rt.state;
-    assert!(s.engine.as_ref().unwrap().skipped(s.session.doc.rec().unwrap()).is_empty());
+    assert!(s.engine.get().unwrap().skipped(s.session.doc.rec().unwrap()).is_empty());
     rt.update(|s, _| s.sources.missing = None);
     rt.frame(1.0 / 60.0);
     assert!(!texts(&rt).iter().any(|t| t.contains("(missing)")));
@@ -300,7 +300,7 @@ fn a_tool_older_than_the_edit_says_so_and_the_edit_keeps_it() {
     assert!(texts(&rt).iter().any(|t| t == "needs a newer Grain"), "{:?}", texts(&rt));
     let rec = rt.state.session.doc.rec().cloned().unwrap();
     let saved = prism_core::edit::SavedRecord::from_json(&serde_json::to_vec(&rec).unwrap()).unwrap();
-    let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
+    let back = rt.state.engine.get().unwrap().admit(saved).unwrap();
     let inst = back.find(id).unwrap();
     assert_eq!((inst.tool_version(), inst.params().at_as::<f32>(param_path!("future"))), (9, Some(1.0)));
 }
@@ -311,7 +311,8 @@ fn an_install_asked_for_before_the_engine_exists_waits_for_the_devices_limits() 
     with_sources(&mut rt, "await-device", web());
     rt.update(|s, _| check_due(s));
     settle(&mut rt, "checked", no_check_install_or_reload_running);
-    let eng = rt.state.engine.take().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
+    rt.state.engine.lose();
     rt.update(|s, _| install(s, DEFAULT_SOURCE, "builtin.grain"));
     let installed = |s: &State| s.sources.store.as_ref().unwrap().get("builtin", "builtin.grain");
     assert!(installed(&rt.state).is_none(), "nothing is installed before the device's limits are known");

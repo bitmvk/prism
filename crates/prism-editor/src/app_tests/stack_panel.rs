@@ -262,7 +262,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     );
 
     let mosaic_id = {
-        let eng = rt.state.engine.clone().unwrap();
+        let eng = rt.state.engine.cloned().unwrap();
         let def = eng
             .registry()
             .tool(&ToolId::new("builtin.raw.highlight_clip"))
@@ -293,8 +293,8 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = eng
         .add_source(SourceImage::new(
             SourceId("raw-reorder".into()),

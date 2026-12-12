@@ -178,7 +178,7 @@ pub(crate) enum WhyNotFollowed {
 
 impl crate::state::State {
     pub(crate) fn report_contexts_not_followed(&mut self, not_followed: Vec<ContextNotFollowed>) {
-        let Some(eng) = self.engine.clone() else {
+        let Some(eng) = self.engine.cloned() else {
             return;
         };
         for ContextNotFollowed { tool, why } in not_followed.into_iter().chain(self.session.doc.take_contexts_not_followed()) {

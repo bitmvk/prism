@@ -474,7 +474,7 @@ fn scroll_body(key: &str) -> El {
 
 fn left_panel(s: &State) -> El {
     let w = s.sides.width(Side::Left);
-    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return side_column("desk-left", Side::Left, w);
     };
     let stack_title = match place(s) {
@@ -499,7 +499,7 @@ fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
     let content_w = s.sides.content_w(Side::Right);
     let tab = tabs::Tab::of(s);
     let mut body = scroll_body("panel");
-    if s.engine.is_some() && s.session.doc.rec().is_some() {
+    if s.engine.get().is_some() && s.session.doc.rec().is_some() {
         body = match tab {
             tabs::Tab::Export => {
                 body.children(export_ui::sidebar(s).map(|f| f.px(SIDE_PAD).py(8.0)))
@@ -576,7 +576,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Shortcut::Original if editing => toggle_original(s),
         Shortcut::Zoom if s.has_preview => zoom_toggle(s, tx),
         Shortcut::Export if editing => tabs::Tab::Export.go(s),
-        Shortcut::Tab(tab) if editing && s.engine.is_some() => tab.go(s),
+        Shortcut::Tab(tab) if editing && s.engine.get().is_some() => tab.go(s),
         Shortcut::Clipping => {
             let on = !(s.scope.show_shadows || s.scope.show_highlights);
             scopes::show_clipping(s, on, on);

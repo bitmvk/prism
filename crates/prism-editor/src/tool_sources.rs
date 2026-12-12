@@ -284,7 +284,7 @@ pub(crate) fn has_updates(s: &State) -> bool {
 }
 
 pub(crate) fn tool_name(s: &State, id: &str) -> String {
-    let loaded = (s.engine.as_ref())
+    let loaded = (s.engine.get())
         .and_then(|e| e.registry().tool(&prism_core::tool::ToolId::new(id)).map(|d| d.name.clone()));
     loaded
         .or_else(|| s.sources.names.get(id).cloned())
@@ -331,7 +331,7 @@ pub(crate) fn tell_of_a_dropped_pending_tool(s: &mut State, dropped: PendingDrop
     let PendingDropped::ItsToolIsGone(dropped) = dropped else {
         return;
     };
-    let name = (s.engine.as_ref()).and_then(|was| was.registry().tool(dropped.tool())).map_or(dropped.tool().to_string(), |def| crate::tool_row::tool_label(def).to_string());
+    let name = (s.engine.get()).and_then(|was| was.registry().tool(dropped.tool())).map_or(dropped.tool().to_string(), |def| crate::tool_row::tool_label(def).to_string());
     s.show_toast(format!("{name} is no longer installed, so it was not added"), ToastKind::Info);
 }
 
@@ -501,7 +501,7 @@ pub(crate) fn install(s: &mut State, address: &str, id: &str) {
     }
     let (ns, entry) = (ns.to_string(), entry.clone());
     s.sources.installing.insert(id.to_string());
-    let Some(limits) = s.engine.as_ref().map(|eng| eng.registry().limits()) else {
+    let Some(limits) = s.engine.get().map(|eng| eng.registry().limits()) else {
         s.sources.awaiting_device.push((address.to_string(), id.to_string()));
         return;
     };
@@ -558,7 +558,7 @@ pub(crate) fn revert(s: &mut State, address: &str, id: &str) {
 }
 
 pub(crate) fn reload(s: &mut State) {
-    let Some(eng) = s.engine.clone() else {
+    let Some(eng) = s.engine.cloned() else {
         return;
     };
     let set = s.sources.tool_set();
@@ -626,7 +626,6 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         changed = true;
         match r {
             Ok(eng) => {
-                s.rows_cache.set(None);
                 crate::masks::finish_gesture_where_it_is(s);
                 s.end_drags();
                 if let Some(dropped) = s.session.follow_a_tool_reload(&eng) {

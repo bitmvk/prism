@@ -629,6 +629,6 @@ fn the_pending_tools_record_follows_undo() {
     settle(&mut rt, "idle", crate::app_tests::idle);
     assert!(masks_of(&rt).is_empty(), "undo takes back the mask");
     assert!(rt.state.session.doc.pending().is_none(), "its pending tool goes with it");
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     assert_eq!(rt.state.session.doc.rec_with_pending(eng.registry()), rt.state.session.doc.rec());
 }

@@ -6,8 +6,8 @@ fn raw_mosaic_offers_demosaic_choice() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
     let cfa = Cfa::bayer("RGGB");
     let data = (0..96 * 64)
         .map(|i| 0.2 + 0.1 * ((i % 7) as f32 / 7.0))
@@ -94,8 +94,8 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     use prism_core::io::{Cfa, LensInfo, Mosaic, SourceImage, SourcePixels};
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
     let mut img = SourceImage::new(
         SourceId("raw-lens".into()),
         11,
@@ -176,8 +176,8 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = eng
         .add_source(SourceImage::new(
             SourceId("raw-flat".into()),
@@ -228,7 +228,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
 fn vignette_correction_is_on_for_newly_opened_raws() {
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     let vignette = |rt: &Runtime<State>| {
@@ -339,8 +339,8 @@ fn warped_raw(eng: &Engine) -> (prism_core::Source, EditRecord, InstanceId, Inst
 fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens() {
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
     let (source, rec, manual, auto) = warped_raw(&eng);
     rt.update(|s, _| {
         s.land_an_open(Opened {
@@ -523,9 +523,9 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     let dir = crate::masks::tests::temp_app_dir("lens-profiles-ui");
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     rt.update(|s, _| s.app_data = AppData::load(Some(&dir)));
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = testmaker_raw(&eng, "raw-testmaker");
     rt.update(|s, _| {
         s.land_an_open(Opened {
@@ -654,8 +654,8 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
 fn v5_geometry_refits_under_a_lens_warp_as_before() {
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    let eng = rt.state.engine.clone().unwrap();
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    let eng = rt.state.engine.cloned().unwrap();
     let (_source, mut rec, _, auto) = warped_raw(&eng);
     let geometry = eng
         .registry()
@@ -735,8 +735,8 @@ fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
     vignette.callbacks.set_on_change(Arc::new(|_, _, _, _, _| Err("the hook broke".into())));
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    rt.state.engine = Some(engine_with(vec![vignette]));
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    rt.state.engine.put(engine_with(vec![vignette]));
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     let before = rt.state.session.doc.rec().cloned();
@@ -755,8 +755,8 @@ fn a_failed_vignette_probe_shows_its_reason_on_the_vignetting_row() {
     vignette.callbacks.set_frame_probe(prism_core::tool::FrameProbe { needed: None, compute });
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
-    rt.state.engine = Some(engine_with(vec![vignette]));
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
+    rt.state.engine.put(engine_with(vec![vignette]));
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     tap(&mut rt, "tool-raw");
@@ -765,4 +765,15 @@ fn a_failed_vignette_probe_shows_its_reason_on_the_vignetting_row() {
     }
     let shown = texts(&rt);
     assert!(shown.iter().any(|t| t.contains("the estimate broke")), "{shown:?}");
+}
+
+#[test]
+fn a_lens_profile_change_renders_the_photo_again_through_a_new_engine_epoch() {
+    let mut rt = opened();
+    let epoch = rt.state.engine.with_epoch().1;
+    let fits = crate::test_seam::fits_applied().len();
+    rt.update(|s, _| s.lens_profiles_changed());
+    settle(&mut rt, "rendered with the new profiles", idle);
+    assert_ne!(rt.state.engine.with_epoch().1, epoch, "the engine's output changed");
+    assert!(crate::test_seam::fits_applied().len() > fits, "the same record is asked again under the new epoch");
 }

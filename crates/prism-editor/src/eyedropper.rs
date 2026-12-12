@@ -161,7 +161,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
             });
         }
     }
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let Some(a) = &mut s.eyedropper.armed else {
         return;
     };
@@ -196,12 +196,12 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
 }
 
 fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
-    let eng = s.engine.as_ref()?;
+    let eng = s.engine.get()?;
     Mapping::new(eng, s.session.doc.snapshot_with_pending(eng.registry())?, id)
 }
 
 fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
-    let Some(eng) = s.engine.clone() else {
+    let Some(eng) = s.engine.cloned() else {
         return;
     };
     let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else {
@@ -353,7 +353,7 @@ fn preview_key(v: &ParamValue) -> Option<[i32; 3]> {
 }
 
 fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return false;
     };
     let Some(a) = armed(s) else { return false };
@@ -438,7 +438,7 @@ fn picked(current: &ParamValue, working: &WorkingSpace, rgb: [f32; 3]) -> Option
 }
 
 fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3]) {
-    let (Some(rec), Some(eng)) = (s.session.doc.rec(), s.engine.clone()) else {
+    let (Some(rec), Some(eng)) = (s.session.doc.rec(), s.engine.cloned()) else {
         return;
     };
     let (working, is_raw) = (rec.working(), rec.raw().is_some());
@@ -571,7 +571,7 @@ impl Ctl<'_> {
     ) -> Option<El> {
         let s = self.state;
         let inst = s.find_instance(self.id)?;
-        let def = s.engine.as_ref()?.registry().tool(inst.tool())?;
+        let def = s.engine.get()?.registry().tool(inst.tool())?;
         let key = path.to_string();
         let label = format!("Pick {label} from the photo");
         if def.callbacks.defines(prism_core::tool::Hook::Pick) && def.pick.as_ref() == Some(path) {
@@ -639,7 +639,7 @@ pub(crate) fn scene(s: &mut State) {
         return;
     };
     arm(s, id, Pick::Hook);
-    let (Some(eng), Some(map)) = (s.engine.clone(), mapping(s, id)) else {
+    let (Some(eng), Some(map)) = (s.engine.cloned(), mapping(s, id)) else {
         return;
     };
     let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else {

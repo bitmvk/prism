@@ -23,21 +23,18 @@ impl State {
     }
 
     pub(crate) fn lens_profiles_changed(&mut self) {
-        let Some(eng) = self.engine.clone() else {
+        let Some(eng) = self.engine.cloned() else {
             return;
         };
         let seen = self.session.doc.rec().map(|rec| crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, rec));
         self.app_data.apply_lens_profiles(&eng);
+        self.engine.its_output_changed();
         if let Some(seen) = seen {
             self.session.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
             self.report_contexts_not_followed(Vec::new());
         }
-        self.vignette_source.replace(None);
-        self.lens_warp_available.replace(None);
         self.session.original.forget();
         self.session.jobs.original_rendered.cancel();
-        self.preview_asks.forget_the_ask();
-        self.session.jobs.curve_histograms.forget_all();
         if self.session.doc.rec().is_some() {
             self.session.doc.redraw();
             self.render(Quality::Final);
@@ -77,7 +74,7 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
         );
     }
     let vignette = raw_vignette_row(s, eng, rec);
-    let warp = raw_lens_warp_rows(s, eng, rec);
+    let warp = raw_lens_warp_rows(s, rec);
     let header = row()
         .key("raw-header")
         .w_full()
@@ -278,11 +275,11 @@ pub(crate) fn lens_switch_on(rec: &EditRecord, key: &str) -> bool {
 }
 
 pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let available = s
         .session.doc
         .rec()
-        .map(|rec| lens_warp_available(s, &eng, rec))
+        .map(|rec| lens_warp_available(s, rec))
         .unwrap_or_default();
     let Some(def) = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION)).cloned() else {
         return;
@@ -297,7 +294,7 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
 }
 
 pub(crate) fn set_demosaic(s: &mut State, tool: &ToolId) -> bool {
-    let (Some(eng), Some(mut candidate)) = (s.engine.clone(), s.session.doc.rec().cloned()) else {
+    let (Some(eng), Some(mut candidate)) = (s.engine.cloned(), s.session.doc.rec().cloned()) else {
         return false;
     };
     let fits = eng.set_demosaic(&mut candidate, tool).is_ok();
@@ -357,9 +354,13 @@ fn switch(def: &ToolDef, params: &mut Params, key: &str, on: bool) {
         .expect("lens corrections are switched by bool params");
 }
 
-pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
-    if let Some((src, found)) = s.lens_warp_available.borrow().as_ref()
+pub(crate) fn lens_warp_available(s: &State, rec: &EditRecord) -> [bool; 2] {
+    let (Some(eng), epoch) = s.engine.with_epoch() else {
+        return [false; 2];
+    };
+    if let Some((src, at, found)) = s.lens_warp_available.borrow().as_ref()
         && src == rec.source()
+        && *at == epoch
     {
         return *found;
     }
@@ -389,15 +390,15 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
     })()
     .unwrap_or_default();
     s.lens_warp_available
-        .replace(Some((rec.source().clone(), found)));
+        .replace(Some((rec.source().clone(), epoch, found)));
     found
 }
 
-pub(crate) fn raw_lens_warp_rows(s: &State, eng: &Engine, rec: &EditRecord) -> Vec<El> {
+pub(crate) fn raw_lens_warp_rows(s: &State, rec: &EditRecord) -> Vec<El> {
     if rec.raw().is_none() {
         return vec![];
     }
-    let available = lens_warp_available(s, eng, rec);
+    let available = lens_warp_available(s, rec);
     [
         ("raw-distortion", "Distortion", "distortion", available[0]),
         (
@@ -435,12 +436,13 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
     let inst = raw.tools.iter().find(|t| t.tool() == &def.id);
     let on = lens_switch_on(rec, "vignetting");
+    let epoch = s.engine.with_epoch().1;
     let cached = s
         .vignette_source
         .borrow()
         .as_ref()
-        .filter(|(src, _, _)| src == rec.source())
-        .map(|(_, rev, text)| (*rev, text.clone()));
+        .filter(|(src, _, at, _)| src == rec.source() && *at == epoch)
+        .map(|(_, rev, _, text)| (*rev, text.clone()));
     let source = match cached {
         Some((rev, text)) if rev == s.session.doc.drawn_version() => text,
         _ => {
@@ -459,7 +461,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             match s.hook_defined(def, def.callbacks.status(Caller::Gesture, &params, &ctx, probe.as_deref())) {
                 Some(Some(Some(text))) => {
                     s.vignette_source
-                        .replace(Some((rec.source().clone(), s.session.doc.drawn_version(), text.clone())));
+                        .replace(Some((rec.source().clone(), s.session.doc.drawn_version(), epoch, text.clone())));
                     text
                 }
                 Some(_) if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),

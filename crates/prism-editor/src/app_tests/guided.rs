@@ -4,7 +4,7 @@ const GUIDE_MAX: usize = 4;
 use super::*;
 
 fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f32; 4]) {
-    let eng = rt.state.engine.as_ref().unwrap();
+    let eng = rt.state.engine.get().unwrap();
     let rec = rt.state.session.doc.rec().unwrap();
     let inst = rec.find(id).unwrap();
     let def = eng.registry().tool(inst.tool()).unwrap();
@@ -27,7 +27,7 @@ fn handle_centre(rt: &Runtime<State>, key: &str) -> [f32; 2] {
 
 fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 2]) {
     let (params, ctx, out_frame, img) = guide_mapping(rt, id);
-    let eng = rt.state.engine.as_ref().unwrap();
+    let eng = rt.state.engine.get().unwrap();
     let inst = rt.state.find_instance(id).unwrap();
     let def = eng.registry().tool(inst.tool()).unwrap();
     let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
@@ -43,7 +43,7 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
 
 fn guide_segment_on_photo(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 2]) {
     let (params, ctx, out_frame, img) = guide_mapping(rt, id);
-    let eng = rt.state.engine.as_ref().unwrap();
+    let eng = rt.state.engine.get().unwrap();
     let inst = rt.state.find_instance(id).unwrap();
     let def = eng.registry().tool(inst.tool()).unwrap();
     let preview = element_rect(rt, "preview");
@@ -138,7 +138,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
     let target = [a[0] + 16.0, a[1] + 10.0];
     let local = [target[0] - preview[0], target[1] - preview[1]];
     let out = screen_to_output(local[0], local[1], img, out_frame).unwrap();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let rec = rt.state.session.doc.rec().cloned().unwrap();
     let def = eng
         .registry()
@@ -739,7 +739,7 @@ fn input_under(rt: &Runtime<State>, id: InstanceId, at: [f32; 2]) -> Pt {
     let (params, ctx, out_frame, img) = guide_mapping(rt, id);
     let preview = element_rect(rt, "preview");
     let out = screen_to_output(at[0] - preview[0], at[1] - preview[1], img, out_frame).unwrap();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let def = eng
         .registry()
         .tool(rt.state.find_instance(id).unwrap().tool())

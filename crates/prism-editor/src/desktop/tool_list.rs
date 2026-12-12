@@ -23,7 +23,7 @@ fn listed(cell: &Cell) -> bool {
 }
 
 pub(super) fn opens_in_place(s: &State) -> bool {
-    let (Some(eng), Some(tool)) = (&s.engine, open_tool(s)) else {
+    let (Some(eng), Some(tool)) = (s.engine.get(), open_tool(s)) else {
         return false;
     };
     offered(s, eng)
@@ -33,7 +33,7 @@ pub(super) fn opens_in_place(s: &State) -> bool {
 }
 
 pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
-    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return col();
     };
     let place = place(s);
@@ -149,13 +149,13 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
 }
 
 fn title(s: &State, id: InstanceId) -> Option<String> {
-    let (eng, rec, inst) = (s.engine.as_ref()?, s.session.doc.rec()?, s.find_instance(id)?);
+    let (eng, rec, inst) = (s.engine.get()?, s.session.doc.rec()?, s.find_instance(id)?);
     let pending = s.session.doc.pending().is_some_and(|p| p.id() == id);
     (!pending).then(|| instance_name(eng, rec, inst))
 }
 
 fn actions(s: &State, id: InstanceId) -> Vec<El> {
-    let (Some(eng), Some(rec), Some(inst)) = (&s.engine, s.session.doc.rec(), s.find_instance(id)) else {
+    let (Some(eng), Some(rec), Some(inst)) = (s.engine.get(), s.session.doc.rec(), s.find_instance(id)) else {
         return Vec::new();
     };
     let Some(def) = eng.registry().tool(inst.tool()) else {

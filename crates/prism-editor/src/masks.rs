@@ -355,7 +355,7 @@ fn current(s: &State) -> Option<&MaskStack> {
 pub(crate) fn current_layer(s: &State) -> Option<(&MaskStack, &MaskLayer, &ToolDef)> {
     let id = s.masks.open_layer()?;
     let (m, l) = layer(s.session.doc.rec()?, id)?;
-    let def = s.engine.as_ref()?.registry().tool(l.source.tool())?;
+    let def = s.engine.get()?.registry().tool(l.source.tool())?;
     Some((m, l, def))
 }
 
@@ -411,7 +411,7 @@ fn change_layers(s: &mut State, change: LayerChange) {
 }
 
 fn layer_that_would_turn_add(s: &State, change: LayerChange) -> Option<String> {
-    let (eng, rec, m) = (s.engine.as_ref()?, s.session.doc.rec()?, current(s)?);
+    let (eng, rec, m) = (s.engine.get()?, s.session.doc.rec()?, current(s)?);
     let before = m
         .mask
         .layers
@@ -543,7 +543,7 @@ pub(crate) fn create_mask_with(
     tool: &ToolId,
     init: impl FnOnce(&Engine, &mut RecordEdit<'_>, InstanceId),
 ) -> Option<(InstanceId, InstanceId)> {
-    let eng = s.engine.clone()?;
+    let eng = s.engine.cloned()?;
     let def = eng.registry().tool(tool).cloned()?;
     if s.open_in_flight() || s.session.doc.rec().is_none() {
         return None;
@@ -581,7 +581,7 @@ fn add_layer_with(
     combine: Combine,
     init: impl FnOnce(&Engine, &mut RecordEdit<'_>, InstanceId),
 ) {
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let Some(def) = eng.registry().tool(tool).cloned() else {
         return;
     };
@@ -647,7 +647,7 @@ pub(crate) fn open_feather(s: &mut State, mask: InstanceId) {
 }
 
 fn add_feather(s: &mut State, mask: InstanceId) {
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let Some(def) = eng.registry().tool(&ToolId::new(FEATHER_TOOL)).cloned() else {
         return;
     };
@@ -904,7 +904,7 @@ fn pick(s: &mut State, tool: &ToolId) {
             select_mask(s, Some(mask));
             if let Some(def) = s
                 .engine
-                .clone()
+                .cloned()
                 .and_then(|e| e.registry().tool(tool).cloned())
             {
                 layer_added(s, id, &def);
@@ -930,7 +930,7 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
         None => {
             if let Some((mask, id)) = create_mask_with(s, &tool, init) {
                 select_mask(s, Some(mask));
-                if let Some(def) = s.engine.clone().and_then(|e| e.registry().tool(&tool).cloned()) {
+                if let Some(def) = s.engine.cloned().and_then(|e| e.registry().tool(&tool).cloned()) {
                     layer_added(s, id, &def);
                 }
             }
@@ -1237,7 +1237,7 @@ fn content_of(s: &State, mask: InstanceId) -> Option<u64> {
     {
         return Some(c);
     }
-    let (eng, rec) = (s.engine.as_ref()?, s.session.doc.rec()?);
+    let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     let c = mask_content(eng, rec, rec.find_mask_stack(mask)?);
     s.masks.content.set(Some((s.session.doc.drawn_version(), mask, c)));
     Some(c)
@@ -1252,7 +1252,7 @@ fn request_overlay(s: &mut State) {
     let Some(mut key) = wanted_overlay(s) else {
         return;
     };
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let m = &s.masks;
     if !m.shown.is_some_and(|k| k.same(key)) && !overlay_up(s) && !s.session.doc.history().in_gesture() {
         key.long_edge = key.long_edge.min(QUICK_LONG_EDGE as u32);
@@ -1493,7 +1493,7 @@ fn pin_keys(s: &mut State) -> &[PinKey] {
     let live_rev = s.masks.view.as_ref().map_or(0, |v| v.live_rev);
     let of = Some((s.session.doc.drawn_version(), live_rev, session_id));
     if s.masks.pin_keys_of != of {
-        s.masks.pin_keys = match (&s.engine, s.session.doc.rec()) {
+        s.masks.pin_keys = match (s.engine.get(), s.session.doc.rec()) {
             (Some(eng), Some(rec)) => top_masks(rec)
                 .map(|m| pin_key(eng, rec, m, session_id))
                 .collect(),
@@ -1534,7 +1534,7 @@ fn poll_pins(s: &mut State) -> bool {
         return changed;
     }
     let mut keys = pin_keys(s).to_vec();
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.cloned(), s.session.doc.rec()) else {
         return changed;
     };
     let selected = s.masks.open_mask();
@@ -1639,7 +1639,7 @@ impl Mapping {
 
 fn layer_mapping(s: &State) -> Option<Mapping> {
     let (_, l, _) = current_layer(s)?;
-    Mapping::new(s.engine.as_ref()?, s.session.doc.snapshot()?, l.source.id())
+    Mapping::new(s.engine.get()?, s.session.doc.snapshot()?, l.source.id())
 }
 
 fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
@@ -1647,7 +1647,7 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
         s.apply(Change::GESTURE_STEP, f);
         return;
     }
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     if s.session.apply(&eng, Change::recorded(Progress::GestureStepDrawnByAnOverlay), f).is_some()
         && let Some(v) = &mut s.masks.view
     {
@@ -1715,7 +1715,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
 
 fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: f64) {
     end_stroke(s);
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let Some(map) = layer_mapping(s) else { return };
     let Some((_, l, def)) = current_layer(s) else {
         return;
@@ -1775,7 +1775,7 @@ fn stroke_point(
     aspect: f32,
 ) {
     let img = s.zoom().image_rect(stage[0], stage[1], aspect);
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.as_mut()) else {
         return;
     };
@@ -1845,7 +1845,7 @@ fn flush_stroke(s: &mut State) {
     st.dirty = false;
     let (layer, base) = (st.layer, st.strokes_before);
     let live = strokes_of(&st.scratch).to_vec();
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let mut written = Ok(());
     edit_live(s, |rec| written = write_strokes(&eng, rec, layer, base, &live));
     if let Err(refused) = written {
@@ -1873,7 +1873,7 @@ fn end_stroke(s: &mut State) {
         return;
     };
     let live = strokes_of(&st.scratch).to_vec();
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let (mut written, mut put_back) = (Ok(()), Ok(()));
     s.apply(Change::COMPLETED, |rec| {
         written = write_strokes(&eng, rec, st.layer, st.strokes_before, &live);
@@ -1890,7 +1890,7 @@ fn cancel_stroke(s: &mut State) {
         return;
     };
     if st.moved
-        && let Some(eng) = s.engine.clone()
+        && let Some(eng) = s.engine.cloned()
     {
         let mut written = Ok(());
         s.apply(Change::COMPLETED, |rec| written = write_strokes(&eng, rec, st.layer, st.strokes_before, &[]));
@@ -1952,7 +1952,7 @@ fn drag_handles(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
 }
 
 fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
-    let Some(eng) = s.engine.clone() else {
+    let Some(eng) = s.engine.cloned() else {
         return false;
     };
     if current_layer(s).is_none_or(|(_, l, _)| !l.source.enabled()) {
@@ -2028,7 +2028,7 @@ fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Result<P
 }
 
 fn move_handle(s: &mut State, by: [f32; 2], progress: Progress) {
-    let Some(eng) = s.engine.clone() else { return };
+    let Some(eng) = s.engine.cloned() else { return };
     let Some(h) = s.masks.view.as_mut().and_then(|v| v.handle.as_mut()) else {
         return;
     };

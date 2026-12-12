@@ -7,7 +7,7 @@ use super::*;
 #[test]
 fn every_offered_tool_has_an_icon_and_builds_controls() {
     let mut rt = opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let tools: Vec<ToolId> = tool_order(&eng).iter().map(|d| d.id.clone()).collect();
     assert!(tools.len() >= 12, "{tools:?}");
     assert!(tools.contains(&ToolId::new("builtin.white_balance")));
@@ -256,7 +256,7 @@ fn switching_tools_mid_canvas_drag_does_not_panic_or_write_the_new_tool() {
         canvas_tool("test.canvas_b", &["p1"]),
     ]);
     rt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
         s.set_selected(Some(a));
     });
@@ -333,7 +333,7 @@ fn double_tap_defaults_come_from_each_param_kind() {
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
     });
 
@@ -1219,7 +1219,7 @@ fn range_drag_back_to_its_start_does_not_step_on_release() {
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
@@ -1271,7 +1271,7 @@ fn a_swipe_up_on_a_range_bar_leaves_its_value() {
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
@@ -1461,7 +1461,7 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine = Some(eng.clone());
+        s.engine.put(eng.clone());
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
@@ -1588,7 +1588,7 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
     let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine = Some(eng.clone());
+        s.engine.put(eng.clone());
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
@@ -2086,7 +2086,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
-            let eng = s.engine.as_ref().unwrap();
+            let eng = s.engine.get().unwrap();
             tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
@@ -2095,7 +2095,7 @@ fn curves_panel_renders_schema_tabs_hue_strip_and_remembers_selection() {
     };
     let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
     });
     crt.frame(0.0);
@@ -2198,7 +2198,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
-            let eng = s.engine.as_ref().unwrap();
+            let eng = s.engine.get().unwrap();
             tool_panel(s, eng, InstanceId::for_test(10), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
@@ -2207,7 +2207,7 @@ fn hsl_panel_renders_color_swatches_gradient_sliders_and_remembers_band_selectio
     };
     let mut brt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     brt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
     });
     brt.frame(0.0);
@@ -2252,7 +2252,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
-            let eng = s.engine.as_ref().unwrap();
+            let eng = s.engine.get().unwrap();
             tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
@@ -2261,7 +2261,7 @@ fn curve_modified_dot_pins_to_each_tabs_top_right() {
     };
     let mut crt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     crt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
     });
     crt.frame(0.0);
@@ -2342,7 +2342,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
-            let eng = s.engine.as_ref().unwrap();
+            let eng = s.engine.get().unwrap();
             tool_panel(s, eng, InstanceId::for_test(9), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
@@ -2351,7 +2351,7 @@ fn non_float_list_structs_fall_back_to_the_generic_editor() {
     };
     let mut crt = App::new(app_spec).headless_runtime((390.0, 900.0), Env::new(true, 1.0));
     crt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
     });
     crt.frame(0.0);
@@ -2893,7 +2893,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
         init: State::new::<PhoneTest>,
         view: |s: &State, cx: &mut Cx<State>| {
             let k = Kit::neutral(true);
-            let eng = s.engine.as_ref().unwrap();
+            let eng = s.engine.get().unwrap();
             tool_panel(s, eng, InstanceId::for_test(11), &k, 350.0, cx.env().scale).whole()
         },
         setup: None,
@@ -2902,7 +2902,7 @@ fn hidden_params_and_struct_fields_are_not_rendered() {
     };
     let mut rt = App::new(app_spec).headless_runtime((390.0, 600.0), Env::new(true, 1.0));
     rt.update(|s, _| {
-        s.engine = Some(eng);
+        s.engine.put(eng);
         s.session.doc.open(rec);
     });
     rt.frame(0.0);
@@ -3054,7 +3054,7 @@ fn slider_keys(s: &State, id: InstanceId) -> Vec<String> {
     let inst = s.find_instance(id).unwrap();
     let def = s
         .engine
-        .as_ref()
+        .get()
         .unwrap()
         .registry()
         .tool(inst.tool())
@@ -3159,7 +3159,7 @@ fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
 
 fn opened_with_engine(eng: Arc<Engine>) -> Runtime<State> {
     let mut rt = opened();
-    rt.update(|s, _| s.engine = Some(eng));
+    rt.update(|s, _| s.engine.put(eng));
     rt.frame(0.0);
     rt
 }
@@ -3215,7 +3215,7 @@ fn with_strings_replaced(v: &mut serde_json::Value, from: &str, to: &str) {
 }
 
 fn reopen_with_aspect(rt: &mut Runtime<State>, saved_aspect: &str) {
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let mut json = serde_json::to_value(rt.state.session.doc.rec().unwrap()).unwrap();
     with_strings_replaced(&mut json, "original", saved_aspect);
     let rec = eng.admit(prism_core::edit::SavedRecord::from_value(json)).unwrap();
@@ -3236,7 +3236,7 @@ fn a_saved_aspect_key_the_installed_geometry_lacks_is_reported_and_its_panel_ope
     let id = rt.state.selected.expect("geometry selected");
     reopen_with_aspect(&mut rt, "21_9");
     assert_eq!(rt.state.find_instance(id).unwrap().params().at(param_path!("crop.aspect")), Some(&ParamValue::Enum("21_9".into())));
-    let (eng, rec) = (rt.state.engine.as_ref().unwrap(), rt.state.session.doc.rec().unwrap());
+    let (eng, rec) = (rt.state.engine.get().unwrap(), rt.state.session.doc.rec().unwrap());
     assert!(
         eng.validate(rec).iter().any(|issue| matches!(issue, prism_core::Issue::Error { at: Some(at), .. } if *at == id)),
         "validation reports the key the schema lacks"

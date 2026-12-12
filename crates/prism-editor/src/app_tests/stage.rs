@@ -102,7 +102,7 @@ fn slider_single_tap_relative_drag_and_off_thumb_double_tap() {
 fn pinch_zoom_pan_double_tap_and_reset_button() {
     use rune::TouchPhase;
     let mut rt = big_opened();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let initial_proxies = eng.debug_stats().proxy_builds;
     rt.frame(0.0);
     assert!(
@@ -303,7 +303,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
             && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let mut uncropped = rt.state.session.doc.rec().cloned().unwrap();
     edit_behind_the_apps_back(&mut uncropped, |rec| *rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()) =
         rt.state.cropping_tool(id).unwrap().uncropped(Caller::Gesture, rt.state.find_instance(id).unwrap().params()).defined().unwrap().unwrap());
@@ -528,7 +528,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
     let rect_path = param_path!("crop.rect").clone();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let frame = eng
         .tool_ctx(Caller::Plan, rt.state.session.doc.rec().unwrap(), id)
         .unwrap()
@@ -590,7 +590,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
 fn crop_handle_drag_updates_rect_and_output_size() {
     let mut rt = opened();
     let full_w = preview_width(&rt.state);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
@@ -812,7 +812,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     settle(&mut rt, "cropped", idle);
     rt.frame(0.0);
     settle(&mut rt, "crop view render", idle);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let cropped = eng
         .render_size(Caller::Plan, rt.state.session.doc.rec().unwrap(), RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
@@ -976,7 +976,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     close_panel(&mut rt);
     settle(&mut rt, "panel closed", idle);
 
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let zrec = original_zoomed_record(&eng, rt.state.session.doc.rec().unwrap());
     for entry in zrec.stack() {
         if let StackEntry::Tool(i) = entry {
@@ -1464,7 +1464,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.expect("geometry selected");
     let rect_path = param_path!("crop.rect").clone();
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let frame = eng
         .tool_ctx(Caller::Plan, rt.state.session.doc.rec().unwrap(), id)
         .unwrap()
@@ -2101,7 +2101,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         .state
         .zoom()
         .image_rect(ov_rect[2], ov_rect[3], rt.state.preview_aspect());
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let rec = rt.state.session.doc.rec().unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, rec, gid).unwrap();
     let eff = match current_value(&rt.state, gid, &crop_path) {
@@ -2683,7 +2683,7 @@ fn a_crop_tool_whose_cropping_hook_fails_leaves_the_crop_view_and_reports_the_fa
     let id = rt.state.selected.expect("geometry selected");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "the geometry panel is open");
     assert_eq!(crop_view(&rt.state), None, "the box is not drawn from the stored params at the wrong scale");
-    let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let def = rt.state.engine.get().unwrap().registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
     let shown = rt.state.hook_failures.borrow().latest_reason(&def.id, prism_core::tool::Hook::Cropping, prism_core::tool::HookFault::Errored).map(str::to_string);
     assert!(shown.is_some_and(|r| r.contains("no crop view for these settings")), "the failure is reported");
 }
@@ -2796,7 +2796,7 @@ fn a_reloaded_engine_works_out_the_crop_view_and_its_record_again() {
     let runs_before = rt.state.session.view.cropping.hook_runs();
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
     assert_eq!(rt.state.session.view.cropping.hook_runs(), runs_before, "an unchanged crop view is read, not worked out");
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     rt.update(|s, _| s.set_engine(eng.clone()));
     let record_after = rt.state.preview_record().expect("a record in the crop view");
     assert!(!Arc::ptr_eq(&record_before, &record_after), "the record is built again by the reloaded engine's hooks");
@@ -3030,7 +3030,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     assert!(geometry_scale(&rt, id) > 100.5, "Constrain zoomed in for the tilt");
     let picture = |rt: &Runtime<State>, drawn: bool| {
         let s = &rt.state;
-        let (eng, rec) = (s.engine.as_ref().unwrap(), s.session.doc.rec().unwrap());
+        let (eng, rec) = (s.engine.get().unwrap(), s.session.doc.rec().unwrap());
         let ctx = eng.tool_ctx(Caller::Plan, rec, id).unwrap();
         let p = if drawn {
             s.drawn_instance(id).unwrap().params().clone()
@@ -3082,7 +3082,7 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     let geometry_tab = rt
         .state
         .engine
-        .as_ref()
+        .get()
         .unwrap()
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -3660,7 +3660,7 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
     let geometry_tab = rt
         .state
         .engine
-        .as_ref()
+        .get()
         .unwrap()
         .registry()
         .tool(&ToolId::new("builtin.geometry"))
@@ -3725,7 +3725,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     let scale = geometry_scale(&rt, id);
     assert!(scale > 100.0, "Constrain zoomed in for the tilt: {scale}");
 
-    let held = rt.state.engine.as_ref().unwrap().hold_renders();
+    let held = rt.state.engine.get().unwrap().hold_renders();
     let smaller = Rect::new(Pt::new(0.2, 0.05), Pt::new(0.2 + 0.5 * h, 0.05 + 0.5 * h));
     rt.update(|s, _| {
         s.clear_zoom();
@@ -3868,7 +3868,7 @@ fn a_crop_view_with_a_lost_base_render_heals() {
 }
 
 fn tilted_geometry_after_a_crop(rt: &mut Runtime<State>) -> (InstanceId, InstanceId) {
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let geometry = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
     let ids = rt.state.apply(Change::COMPLETED, |rec| {
         let (upstream, tilted) = (rec.instance(&geometry), rec.instance(&geometry));
@@ -3900,7 +3900,7 @@ fn a_constrained_geometry_refits_when_an_earlier_tool_changes_its_frame() {
     let (upstream, tilted) = tilted_geometry_after_a_crop(&mut rt);
     let fitted_to_the_whole_frame = scale_of(&rt, tilted);
     crop_upstream_to_a_tall_strip(&mut rt, upstream);
-    let eng = rt.state.engine.clone().unwrap();
+    let eng = rt.state.engine.cloned().unwrap();
     let rec = rt.state.session.doc.rec().unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, rec, tilted).unwrap();
     let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();

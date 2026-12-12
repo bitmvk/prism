@@ -184,7 +184,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
             flow: 1.0,
             erase: false,
         };
-        let eng = s.engine.clone().expect("an engine");
+        let eng = s.engine.cloned().expect("an engine");
         let mut session = crate::session::Session::none(&crate::jobs::AppWake::default());
         session.doc.open(s.session.doc.rec().expect("an open photo").clone());
         for i in 0..6 {
@@ -466,7 +466,7 @@ fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
     assert_eq!(tone_version(&rt, id), version, "the reload upgrades the open record");
     undo(&mut rt);
     assert_eq!(tone_version(&rt, id), version, "the step undone to was saved before the update");
-    assert!(rt.state.engine.as_ref().unwrap().skipped(rt.state.session.doc.rec().unwrap()).is_empty());
+    assert!(rt.state.engine.get().unwrap().skipped(rt.state.session.doc.rec().unwrap()).is_empty());
 }
 
 #[test]

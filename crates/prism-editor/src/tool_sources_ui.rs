@@ -462,7 +462,7 @@ fn close_missing(s: &mut State) {
 
 pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
     let id = s.sources.missing?;
-    let (eng, inst) = (s.engine.as_ref()?, s.find_instance(id)?);
+    let (eng, inst) = (s.engine.get()?, s.find_instance(id)?);
     let why = eng.skip_of(s.session.doc.rec()?, inst)?;
     let tool = inst.tool().0.clone();
     let name = ts::tool_name(s, &tool);

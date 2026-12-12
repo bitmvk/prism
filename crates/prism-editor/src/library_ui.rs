@@ -1071,7 +1071,7 @@ impl Develop {
         }
         Some(Self {
             ctx: library_batch::Ctx {
-                eng: s.engine.clone()?,
+                eng: s.engine.cloned()?,
                 raw_tools: s.raw_tools(),
                 platform: None,
             },
@@ -1389,7 +1389,7 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
         );
         return;
     }
-    if s.engine.is_none() {
+    if s.engine.get().is_none() {
         s.show_toast(
             "Prism is still starting, try again in a moment",
             ToastKind::Info,
@@ -1595,7 +1595,7 @@ fn copy_edits(s: &mut State) {
     let Some(p) = s.lib.library.get(id) else {
         return;
     };
-    let Some(eng) = s.engine.clone() else {
+    let Some(eng) = s.engine.cloned() else {
         return;
     };
     let name = p.name.clone();
@@ -1676,7 +1676,7 @@ fn ask_export(s: &mut State) {
 }
 
 fn missing_tools(s: &State) -> usize {
-    let Some(eng) = s.engine.as_ref() else {
+    let Some(eng) = s.engine.get() else {
         return 0;
     };
     batch_targets(s)
@@ -1712,7 +1712,7 @@ fn start_batch(s: &mut State, kind: BatchKind) {
     if s.lib.batch.is_some() {
         return;
     }
-    if s.engine.is_none() && kind != BatchKind::Reset {
+    if s.engine.get().is_none() && kind != BatchKind::Reset {
         s.show_toast(
             "Prism is still starting, try again in a moment",
             ToastKind::Info,
@@ -1777,7 +1777,7 @@ fn start_batch(s: &mut State, kind: BatchKind) {
 }
 
 fn next_job(s: &mut State) -> bool {
-    let ctx = s.engine.clone().map(|eng| library_batch::Ctx {
+    let ctx = s.engine.cloned().map(|eng| library_batch::Ctx {
         eng,
         raw_tools: s.raw_tools(),
         platform: Some(s.lib.media.clone()),

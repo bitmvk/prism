@@ -26,7 +26,7 @@ fn steps(rt: &Rt) -> usize {
 fn frame_pos(rt: &Rt, id: InstanceId, uv: [f32; 2]) -> Pt {
     let map = mapping(&rt.state, id).unwrap();
     let (at, r) = (on_photo(rt, uv), photo_rect(rt));
-    map.to_tool(rt.state.engine.as_ref().unwrap(), [at.0, at.1], r)
+    map.to_tool(rt.state.engine.get().unwrap(), [at.0, at.1], r)
         .unwrap()
 }
 
@@ -37,7 +37,7 @@ fn tap_photo(rt: &mut Rt, uv: [f32; 2]) {
 
 fn sample(rt: &Rt, at: Stage, pos: Pt) -> [f32; 3] {
     let s = &rt.state;
-    let (eng, rec) = (s.engine.as_ref().unwrap(), s.session.doc.rec().unwrap());
+    let (eng, rec) = (s.engine.get().unwrap(), s.session.doc.rec().unwrap());
     let whole = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
     let (px, _) = eng.render(rec, &whole, WorkingAt(at)).unwrap();
     let long = eng.source_size(rec).unwrap().long_edge() as f32;
@@ -53,7 +53,7 @@ fn close(a: [f32; 3], b: [f32; 3]) -> bool {
 
 fn expose(rt: &mut Rt, ev: f32) {
     rt.update(|s, _| {
-        let eng = s.engine.clone().unwrap();
+        let eng = s.engine.cloned().unwrap();
         crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         s.apply(Change::COMPLETED, |rec| {
@@ -494,7 +494,7 @@ fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
     open_flat(&mut rt, "highlight", [200, 200, 200]);
     expose(&mut rt, TWO_STOPS_OVER);
     let s = &rt.state;
-    let (eng, rec) = (s.engine.as_ref().unwrap(), s.session.doc.rec().unwrap());
+    let (eng, rec) = (s.engine.get().unwrap(), s.session.doc.rec().unwrap());
     let tone = rec.stack()[0].id();
     let pos = Pt::new(0.5, 0.3);
     let picked = sample_color(eng, rec, prism_core::render::Working, pos, false, prism_core::render::NEVER_STALE).unwrap();
@@ -589,7 +589,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let pos = mapping(&rt.state, id)
         .unwrap()
         .to_tool(
-            rt.state.engine.as_ref().unwrap(),
+            rt.state.engine.get().unwrap(),
             [at.0, at.1],
             photo_rect(&rt),
         )
@@ -603,7 +603,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };
     let working = rt.state.session.doc.rec().unwrap().working();
-    let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
+    let def = rt.state.engine.get().unwrap().registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let xyz = working.to_xyz_d65().apply(input.map(f64::from)).map(|v| v as f32);
     let ctx = rt.state.instance_ctx(id).unwrap();
     let picked = def.pick(Caller::Gesture, &def.default_params(), &ctx, xyz, false).defined().unwrap().unwrap();
@@ -632,7 +632,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let id = rt.state.session.doc.pending().unwrap().id();
     let s = &rt.state;
     let before = entries_rendered_before(
-        s.session.doc.rec_with_pending(s.engine.as_ref().unwrap().registry()).unwrap(),
+        s.session.doc.rec_with_pending(s.engine.get().unwrap().registry()).unwrap(),
         s.find_instance(id).unwrap(),
     );
     assert!(before.iter().all(|e| e.id() != mask));
@@ -695,7 +695,7 @@ fn answers_for_what_is_gone_are_dropped() {
 
 fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
     rt.update(|s, _| {
-        let eng = s.engine.clone().unwrap();
+        let eng = s.engine.cloned().unwrap();
         let rec = s.session.doc.record_behind_the_apps_back();
         let size = eng.source_size(rec).unwrap();
         let source = prism_core::edit::SourceRef { content_hash: rec.source().content_hash ^ as_shot.kelvin.to_bits(), ..rec.source().clone() };

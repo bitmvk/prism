@@ -714,7 +714,7 @@ impl State {
         let next_crop_view = crop_view(self);
         if self.has_preview
             && self.session.doc.rec().is_some()
-            && self.engine.is_some()
+            && self.engine.get().is_some()
             && self.effective_tile_zoom().is_zoomed()
             && self.base_crop_view == next_crop_view
             && self.base_frame_px.0 > 0
@@ -1333,7 +1333,7 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
     let PanelView::Tool(id) = panel_view(s) else {
         return None;
     };
-    let (eng, _) = (s.engine.as_ref()?, s.session.doc.rec()?);
+    let (eng, _) = (s.engine.get()?, s.session.doc.rec()?);
     let inst = s.find_instance(id)?;
     let def = eng.registry().tool(inst.tool())?;
     let specs = visible_specs(s, id, def);

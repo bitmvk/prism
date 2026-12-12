@@ -87,7 +87,7 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     let json = serde_json::to_string(rec(&rt)).unwrap();
     assert!(json.contains("\"name\":\"Warm look\""), "{json}");
     let saved = prism_core::edit::SavedRecord::from_json(json.as_bytes()).unwrap();
-    let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
+    let back = rt.state.engine.get().unwrap().admit(saved).unwrap();
     assert_eq!(back.find(id).unwrap().name(), Some("Warm look"));
 
     rt.update(|s, tx| history::step(s, Dir::Undo, tx));
@@ -197,7 +197,7 @@ fn a_format_1_record_without_names_opens() {
         }
     }
     let saved = prism_core::edit::SavedRecord::from_value(json);
-    let back = rt.state.engine.as_ref().unwrap().admit(saved).unwrap();
+    let back = rt.state.engine.get().unwrap().admit(saved).unwrap();
     assert!(back.instances().iter().all(|i| i.name().is_none()));
     assert_eq!(
         back.find_mask_stack(mask).unwrap().name.as_deref(),
@@ -238,7 +238,7 @@ fn a_mask_layer_renames_from_its_name_and_the_rest_of_the_row_opens_it() {
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(second));
     assert_eq!(
         crate::instance_name(
-            rt.state.engine.as_ref().unwrap(),
+            rt.state.engine.get().unwrap(),
             rec(&rt),
             rec(&rt).find(first).unwrap()
         ),

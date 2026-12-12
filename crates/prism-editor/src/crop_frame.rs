@@ -13,7 +13,7 @@ use crate::session::view::{CroppingInputs, How, ViewTransform};
 
 impl State {
     pub(crate) fn cropping_tool(&self, id: InstanceId) -> Option<&ToolDef> {
-        let def = self.engine.as_ref()?.registry().tool(self.find_instance(id)?.tool())?;
+        let def = self.engine.get()?.registry().tool(self.find_instance(id)?.tool())?;
         def.crop_controls().is_some().then_some(def)
     }
 
@@ -26,13 +26,10 @@ impl State {
     }
 
     fn cropping_outcome(&self, id: InstanceId) -> Option<Option<Params>> {
-        let inputs = CroppingInputs {
-            content: self.session.doc.content_version(),
-            instance: id,
-            engine_epoch: self.engine_epoch,
-        };
+        let (eng, engine_epoch) = self.engine.with_epoch();
+        let inputs = CroppingInputs { content: self.session.doc.content_version(), instance: id, engine_epoch };
         self.session.view.cropping.for_inputs(inputs, || {
-            let (eng, _) = (self.engine.as_ref()?, self.session.doc.rec()?);
+            let (eng, _) = (eng?, self.session.doc.rec()?);
             let inst = self.find_instance(id)?;
             let def = self.cropping_tool(id)?;
             let ctx = self.tool_ctx_cached(eng, inst)?;
@@ -51,13 +48,13 @@ impl State {
         if let Some((_, rect)) = draft {
             write_crop_rect(self, inst.tool(), &mut drawn, rect.clone());
         }
-        let def = self.engine.as_ref()?.registry().tool(inst.tool())?;
+        let def = self.engine.get()?.registry().tool(inst.tool())?;
         Some(Cow::Owned(inst.with_params(def, drawn).ok()?))
     }
 }
 
 pub(crate) fn write_crop_rect(s: &State, tool: &ToolId, params: &mut Params, rect: ParamValue) -> Option<()> {
-    let def = s.engine.as_ref()?.registry().tool(tool)?;
+    let def = s.engine.get()?.registry().tool(tool)?;
     let path = &def.crop_controls()?.rect;
     def.params.write_computed_value(params, path, rect).ok()
 }
@@ -108,7 +105,7 @@ const MIN_CROP_SIDE_OF_FRAME_SHORT_SIDE: f32 = 0.02;
 
 pub(crate) fn leave(s: &mut State, id: InstanceId) {
     commit_crop_draft(s);
-    let (Some(eng), Some(_)) = (s.engine.as_ref(), s.session.doc.rec()) else {
+    let (Some(eng), Some(_)) = (s.engine.get(), s.session.doc.rec()) else {
         return;
     };
     let Some(inst) = s.find_instance(id) else {
@@ -155,7 +152,7 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
 }
 
 fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
-    let (eng, _) = (s.engine.as_ref()?, s.session.doc.rec()?);
+    let (eng, _) = (s.engine.get()?, s.session.doc.rec()?);
     let inst = s.find_instance(id)?;
     let def = s.cropping_tool(id)?;
     let ctx = s.tool_ctx_cached(eng, inst)?;

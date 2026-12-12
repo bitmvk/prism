@@ -5,7 +5,7 @@ use crate::{add_tool, col, Ctx, delete_instance, EditRecord, el, El, Engine, ent
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
-pub(crate) type RowsKey = (PanelView, u32, DrawnVersion, u64);
+pub(crate) type RowsKey = (PanelView, u32, DrawnVersion, u64, crate::state::EngineEpoch);
 
 pub(crate) type CachedPrefixSig = ((crate::session::SessionId, DrawnVersion, InstanceId, ToolId), u64);
 
@@ -578,7 +578,7 @@ pub(crate) fn has_canvas_targets(specs: &[ParamSpec]) -> bool {
 }
 
 pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
-    let (Some(eng), Some(rec)) = (&s.engine, s.session.doc.rec()) else {
+    let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {
         return None;
     };
     let (open, order, holder) = match panel_view(s) {
@@ -693,7 +693,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         .session.doc
         .rec()
         .map_or(0, |rec| siblings(rec, place(s), inst).len());
-    let title_text = match (s.session.doc.rec(), &s.engine) {
+    let title_text = match (s.session.doc.rec(), s.engine.get()) {
         (Some(rec), Some(eng)) if !is_pending => instance_name(eng, rec, inst),
         _ => def.name.clone(),
     };
@@ -862,7 +862,7 @@ pub(crate) fn fill_toggle(s: &State, id: InstanceId, path: &ParamPath, label: &s
     let on = inst.params().at_as::<bool>(path).unwrap_or(false);
     let blocked = s
         .engine
-        .as_ref()
+        .get()
         .zip(s.session.doc.rec())
         .and_then(|(eng, _)| {
             let ctx = s.tool_ctx_cached(eng, inst)?;
@@ -1031,7 +1031,7 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
 }
 
 pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
-    let key = (view, panel_width().to_bits(), s.session.doc.drawn_version(), s.bakes.rev);
+    let key = (view, panel_width().to_bits(), s.session.doc.drawn_version(), s.bakes.rev, s.engine.with_epoch().1);
     if let Some((k, rows)) = s.rows_cache.get()
         && k == key
     {
@@ -1049,7 +1049,7 @@ pub(crate) fn model_rows(s: &State, view: PanelView, width: f32) -> Option<Rows>
         _ => return None,
     };
     let inst = s.find_instance(id)?;
-    let def = s.engine.as_ref()?.registry().tool(inst.tool())?;
+    let def = s.engine.get()?.registry().tool(inst.tool())?;
     let kinds = shown_kinds(def);
     if wheel_group(&kinds) || has_curve_group(&kinds) || has_band_group(&kinds) || tabbed(def) {
         return None;
@@ -1142,6 +1142,7 @@ impl State {
             session_id: self.session.id(),
             id: inst.id(),
             prefix_sig: self.open_record_prefix_sig(rec, inst),
+            engine_epoch: self.engine.with_epoch().1,
         };
         if let Some((cached, ctx)) = &*self.cached_tool_ctx.borrow()
             && *cached == key

@@ -493,9 +493,9 @@ pub(super) fn opened_at(size: (f32, f32)) -> Runtime<State> {
 pub(super) fn opened_with(size: (f32, f32), extra: Vec<ToolDef>) -> Runtime<State> {
     let mut rt = runtime_at(size);
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     if !extra.is_empty() {
-        rt.state.engine = Some(engine_with(extra));
+        rt.state.engine.put(engine_with(extra));
     }
     assert!(
         rt.state.icons.contains_key("builtin.tone"),
@@ -550,7 +550,7 @@ pub(super) fn big_opened() -> Runtime<State> {
     img.write_to(&mut png, image::ImageFormat::Png).unwrap();
     let mut rt = runtime();
     rt.frame(0.0);
-    settle(&mut rt, "engine", |s| s.engine.is_some());
+    settle(&mut rt, "engine", |s| s.engine.get().is_some());
     open_via(&mut rt, "big.png", png.into_inner());
     settle(&mut rt, "big photo", |s| s.has_preview && idle(s));
     assert_eq!(
@@ -603,7 +603,7 @@ pub(crate) fn land_a_tool_reload(rt: &mut Runtime<State>, reloaded: Arc<Engine>)
     let landed = reloaded.clone();
     rt.update(move |s, _| crate::tool_sources::reload_to(s, reloaded));
     settle(rt, "the reload lands through the tools poll", move |s| {
-        s.engine.as_ref().is_some_and(|eng| Arc::ptr_eq(eng, &landed))
+        s.engine.get().is_some_and(|eng| Arc::ptr_eq(eng, &landed))
     });
 }
 
