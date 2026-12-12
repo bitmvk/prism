@@ -107,8 +107,51 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
     let followed_now = seen_by_the_follower(doc);
     assert_ne!(followed_now, followed_first, "the follower followed the second host change");
     let before_undo = doc.rec().unwrap().clone();
-    assert!(doc.take_history_step(Dir::Undo, &eng));
+    assert!(doc.take_history_steps(Dir::Undo, 1, &eng));
     assert_eq!(seen_by_the_follower(doc), followed_now, "the restored record follows the host it is restored into");
-    assert!(doc.take_history_step(Dir::Redo, &eng));
+    assert!(doc.take_history_steps(Dir::Redo, 1, &eng));
     assert_eq!(doc.rec().unwrap(), &before_undo, "redo returns the record undo left");
+}
+
+#[test]
+fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
+    use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const STEPS: usize = 3;
+    let follows = Arc::new(AtomicU32::new(0));
+    let mut def = follower_of_the_host();
+    let counted = follows.clone();
+    def.callbacks.set_on_ctx_change(Arc::new(move |_, _, ctx: &prism_core::tool::Ctx| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok(prism_core::params::ParamWrites::new().with(prism_core::ParamPath::key("seen"), ctx.host.generation() as f32))
+    }));
+    let mut rt = opened();
+    rt.state.engine = Some(engine_with(vec![def]));
+    let was = rt.state.session.id();
+    open_via(&mut rt, "second.png", photo_png2());
+    settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
+    let eng = rt.state.engine.clone().unwrap();
+    let (tone_def, follower_def) = (eng.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone(), eng.registry().tool(&ToolId::new(FOLLOWS_THE_HOST)).unwrap().clone());
+    let mut ids = (None, None);
+    rt.state.apply(Change::COMPLETED, |rec| {
+        let (t, f) = (rec.instance(&tone_def), rec.instance(&follower_def));
+        ids = (Some(t.id()), Some(f.id()));
+        rec.push(Place::Stack, StackEntry::Tool(t));
+        rec.push(Place::Stack, StackEntry::Tool(f));
+    });
+    let (tone, follower) = (ids.0.unwrap(), ids.1.unwrap());
+    let doc = &mut rt.state.session.doc;
+    for step in 0..STEPS {
+        let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
+        eng.set_ml(Some(Arc::new(prism_tools::ai_mask::MaskModels::new(Arc::new(NoModels)))));
+        doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
+        doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().opacity = 0.1 * (step + 1) as f32);
+    }
+    let now_seen = doc.rec().unwrap().find(follower).unwrap().params.at_as::<f32>(prism_core::param_path!("seen"));
+    follows.store(0, Ordering::SeqCst);
+    assert!(doc.take_history_steps(Dir::Undo, STEPS, &eng));
+    assert_eq!(follows.load(Ordering::SeqCst), 1, "one follow for the whole jump, not one per step");
+    assert_eq!(doc.rec().unwrap().find(tone).unwrap().opacity, 1.0, "the jump lands where it started");
+    assert_eq!(doc.rec().unwrap().find(follower).unwrap().params.at_as::<f32>(prism_core::param_path!("seen")), now_seen, "into the host it is restored into");
+    assert_eq!(doc.history().len(Dir::Redo), STEPS, "every step it passed can be redone");
 }

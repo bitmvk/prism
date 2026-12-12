@@ -114,18 +114,21 @@ impl History {
         }
     }
 
-    pub(crate) fn take(&mut self, dir: Dir, now: &Arc<EditRecord>, now_contexts: impl FnOnce() -> ContextsAt) -> Option<(Arc<EditRecord>, ContextsAt)> {
+    pub(crate) fn take(&mut self, dir: Dir, steps: usize, now: &Arc<EditRecord>, now_contexts: impl FnOnce() -> ContextsAt) -> Option<(Arc<EditRecord>, ContextsAt)> {
         let (from, to) = match dir {
             Dir::Undo => (&mut self.undo, &mut self.redo),
             Dir::Redo => (&mut self.redo, &mut self.undo),
         };
-        let step = from.pop()?;
-        to.push(Step {
-            before: now.clone(),
-            its_contexts: now_contexts(),
-            label: step.label,
-        });
-        Some((step.before, step.its_contexts))
+        let steps = steps.min(from.len());
+        if steps == 0 {
+            return None;
+        }
+        let mut at = (now.clone(), now_contexts());
+        for step in from.drain(from.len() - steps..).rev() {
+            let (before, its_contexts) = std::mem::replace(&mut at, (step.before, step.its_contexts));
+            to.push(Step { before, its_contexts, label: step.label });
+        }
+        Some(at)
     }
 
     pub(crate) fn abandon_gesture(&mut self) -> Option<(Arc<EditRecord>, ContextsAt)> {
@@ -194,7 +197,7 @@ pub(crate) fn step(s: &mut State, dir: Dir, tx: &mut Tx) {
         return;
     }
     gesture_settled(s);
-    take_step(s, dir);
+    take_steps(s, dir, 1);
 }
 
 pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
@@ -211,7 +214,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     }
     restore(s, |doc, eng| doc.abandon_gesture(eng));
     s.end_drags();
-    take_step(s, dir);
+    take_steps(s, dir, 1);
     true
 }
 
@@ -230,8 +233,8 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
     true
 }
 
-fn take_step(s: &mut State, dir: Dir) {
-    restore(s, |doc, eng| doc.take_history_step(dir, eng));
+fn take_steps(s: &mut State, dir: Dir, steps: usize) {
+    restore(s, |doc, eng| doc.take_history_steps(dir, steps, eng));
 }
 
 fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
@@ -296,9 +299,7 @@ pub(crate) fn jump(s: &mut State, dir: Dir, steps: usize, tx: &mut Tx) {
     if gesture_live(s) || s.session.doc.history().in_gesture || s.guides_pending.is_some() {
         return;
     }
-    for _ in 0..steps.min(s.session.doc.history().steps(dir).len()) {
-        take_step(s, dir);
-    }
+    take_steps(s, dir, steps);
     tx.instant();
 }
 

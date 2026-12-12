@@ -293,9 +293,9 @@ impl Document {
         }
     }
 
-    pub(crate) fn take_history_step(&mut self, dir: Dir, eng: &Engine) -> bool {
+    pub(crate) fn take_history_steps(&mut self, dir: Dir, steps: usize, eng: &Engine) -> bool {
         let Some(now) = &self.rec else { return false };
-        let Some((before, its_contexts)) = self.history.take(dir, now, || ContextsAt::computed_now(eng, Caller::Gesture, now)) else {
+        let Some((before, its_contexts)) = self.history.take(dir, steps, now, || ContextsAt::computed_now(eng, Caller::Gesture, now)) else {
             return false;
         };
         self.restore(&before, its_contexts, eng);
