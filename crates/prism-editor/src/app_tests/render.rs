@@ -255,11 +255,12 @@ fn a_panicking_worker_surfaces_an_error_instead_of_hanging() {
 fn a_late_startup_engine_does_not_reset_an_open_photo() {
     let mut rt = opened();
     assert_eq!(rt.state.frame_px, (320, 200));
-    let eng = rt.state.engine.clone().unwrap();
+    let late = make_engine(prism_core::testing::gpu()).expect("GPU");
+    let landing = late.clone();
     rt.update(|s, _| {
-        s.startup.request((), move |_| Ok(eng));
+        s.startup.request((), move |_| Ok(landing));
     });
-    settle(&mut rt, "late startup", idle);
+    settle(&mut rt, "late startup", |s| s.engine.as_ref().is_some_and(|e| Arc::ptr_eq(e, &late)) && idle(s));
     assert!(
         rt.state.toasts.shown().is_none(),
         "no unexpected toast on late startup: {:?}",
