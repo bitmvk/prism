@@ -477,3 +477,17 @@ fn two_undos_then_two_redos_with_a_stand_in_show_the_restored_tool() {
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "the restored tool replaces its stand-in");
     assert!(rt.state.doc.pending().is_none());
 }
+
+#[test]
+fn closing_the_tool_mid_drag_then_tapping_makes_two_steps() {
+    let mut rt = opened();
+    let id = tone(&mut rt, 1.0);
+    let before = counts(&rt).0;
+    rt.state.drag_moved.insert("test-drag".into());
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.5, Progress::GestureStep));
+    close_panel(&mut rt);
+    assert!(!rt.state.doc.history().in_gesture(), "closing the tool ends its drag");
+    rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
+    settled(&mut rt);
+    assert_eq!(counts(&rt).0, before + 2);
+}

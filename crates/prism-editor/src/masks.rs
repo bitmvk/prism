@@ -805,7 +805,7 @@ pub(crate) fn select_layer(s: &mut State, id: InstanceId) {
 fn end_gesture(s: &mut State) {
     end_stroke(s);
     cancel_handle(s);
-    s.clear_drags();
+    s.end_drags();
     s.instance_menu = false;
     s.stack_drag = None;
     value_entry::close(s);
@@ -1019,7 +1019,7 @@ fn switch(s: &mut State) {
     eyedropper::disarm(s);
     eyedropper::drop_answers(s);
     close_panels(s);
-    s.clear_drags();
+    s.end_drags();
 }
 
 pub(crate) fn restored(s: &mut State) {

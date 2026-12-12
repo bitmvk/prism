@@ -201,11 +201,11 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::ZERO);
         return false;
     }
-    s.clear_drags();
     if let Some(eng) = &s.engine {
         eng.end_gesture();
     }
     restore(s, |doc, eng| doc.abandon_gesture(eng));
+    s.end_drags();
     take_step(s, dir);
     true
 }
@@ -242,7 +242,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
     value_entry::close(s);
     s.instance_menu = false;
     s.stack_drag = None;
-    s.clear_drags();
+    s.end_drags();
     s.end_original_hold();
     eyedropper::drop_answers(s);
     masks::restored(s);

@@ -466,7 +466,7 @@ impl State {
         s
     }
 
-    pub(crate) fn clear_drags(&mut self) {
+    pub(crate) fn end_drags(&mut self) {
         self.wheel_drag = None;
         self.curve_drag = None;
         self.canvas_drag = None;
@@ -484,11 +484,12 @@ impl State {
         self.slider_thumb_tap = None;
         self.matrix_last_tap = None;
         self.photo_adjust.clear();
+        crate::history::gesture_settled(self);
     }
 
     pub(crate) fn set_selected(&mut self, id: Option<InstanceId>) {
         if self.selected != id {
-            self.clear_drags();
+            self.end_drags();
         }
         self.selected = id;
         if let Some(inst) = id.and_then(|id| self.find_instance(id)) {
@@ -502,7 +503,7 @@ impl State {
             return;
         };
         self.last_tool = Some(inst.tool.clone());
-        self.clear_drags();
+        self.end_drags();
     }
 
     pub(crate) fn promote_pending(&mut self, id: InstanceId) {
@@ -531,7 +532,7 @@ impl State {
             self.band_selection.retain(|(id, _), _| *id != inst.id());
             self.curve_histograms.remove(&(inst.id(), true));
             self.tabs.remove(&inst.id());
-            self.clear_drags();
+            self.end_drags();
         }
     }
 
@@ -547,7 +548,7 @@ impl State {
         self.clear_pending();
         self.close_other_panels();
         self.stack_drag = None;
-        self.clear_drags();
+        self.end_drags();
         self.guides_pending = None;
         self.guides_leave = None;
         self.clear_photo_tap();
