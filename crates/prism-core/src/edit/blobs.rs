@@ -28,18 +28,33 @@ impl Stored {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Blobs(BTreeMap<BlobRef, Stored>);
+#[derive(Clone, Debug, Default)]
+pub struct Blobs(Arc<BTreeMap<BlobRef, Stored>>);
+
+impl PartialEq for Blobs {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
 
 impl Blobs {
     pub(crate) fn from_saved(blobs: BTreeMap<BlobRef, Blob>) -> Self {
-        Self(blobs.into_iter().map(|(r, b)| (r, Stored::of(b))).collect())
+        Self(Arc::new(blobs.into_iter().map(|(r, b)| (r, Stored::of(b))).collect()))
+    }
+
+    fn stored_mut(&mut self) -> &mut BTreeMap<BlobRef, Stored> {
+        if Arc::strong_count(&self.0) > 1 {
+            crate::cost::pay(crate::cost::Cost::BlobsCopiedOnWrite);
+        }
+        Arc::make_mut(&mut self.0)
     }
 
     pub(crate) fn put(&mut self, blob: Blob) -> BlobRef {
         let stored = Stored::of(blob);
         let r = stored.content.0.clone();
-        self.0.insert(r.clone(), stored);
+        if self.0.get(&r) != Some(&stored) {
+            self.stored_mut().insert(r.clone(), stored);
+        }
         r
     }
 
@@ -48,11 +63,17 @@ impl Blobs {
     }
 
     pub(crate) fn merge(&mut self, other: &Blobs) {
-        self.0.extend(other.0.iter().map(|(r, b)| (r.clone(), b.clone())));
+        let missing: Vec<(BlobRef, Stored)> =
+            other.0.iter().filter(|(r, b)| self.0.get(*r) != Some(*b)).map(|(r, b)| (r.clone(), b.clone())).collect();
+        if !missing.is_empty() {
+            self.stored_mut().extend(missing);
+        }
     }
 
     pub(crate) fn retain_referenced(&mut self, referenced: &BTreeSet<BlobRef>) {
-        self.0.retain(|r, _| referenced.contains(r));
+        if self.0.keys().any(|r| !referenced.contains(r)) {
+            self.stored_mut().retain(|r, _| referenced.contains(r));
+        }
     }
 
     pub fn get(&self, r: &BlobRef) -> Option<&Blob> {
@@ -116,7 +137,7 @@ mod tests {
         let name = BlobRef("named-by-hand".into());
         let mut same_key_other_pixels = Blobs::from_saved(BTreeMap::from([(name.clone(), one_value(0.25))]));
         let original = same_key_other_pixels.clone();
-        let stored = same_key_other_pixels.0.get_mut(&name).expect("the blob just saved");
+        let stored = same_key_other_pixels.stored_mut().get_mut(&name).expect("the blob just saved");
         stored.blob = Arc::new(one_value(0.75));
         assert_eq!(same_key_other_pixels, original, "two stores holding one content key are equal whatever the pixels behind it");
         assert_ne!(Blobs::from_saved(BTreeMap::from([(name, one_value(0.75))])), original);
