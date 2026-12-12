@@ -1908,6 +1908,31 @@ fn a_returned_vm_wakes_the_any_vm_waiter_even_when_a_numbered_waiter_waits_too()
 }
 
 #[test]
+fn a_load_that_panics_leaves_its_number_empty_and_wakes_whoever_waits_for_it() {
+    let pool = &Pool::new(pool_vm());
+    let first = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();
+    assert_eq!(first.number, VmNumber(0));
+    let (panic_now, panicking) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let loader = s.spawn(move || {
+            let _ = pool.lease(AnyVm, move || {
+                panicking.recv().unwrap();
+                panic!("the script loader crashed")
+            });
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let waiter = s.spawn(move || pool.lease(VmNumber(1), || unreachable!("a numbered lease never loads")).map(|l| l.number));
+        std::thread::sleep(Duration::from_millis(50));
+        panic_now.send(()).unwrap();
+        assert!(loader.join().is_err(), "the load panicked");
+        assert!(matches!(waiter.join().unwrap(), Err(LeaseRefused::NeverLoaded(VmNumber(1)))), "the waiter woke to an empty number");
+    });
+    let refill = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();
+    assert_eq!(refill.number, VmNumber(1), "a later load fills it");
+    drop(first);
+}
+
+#[test]
 fn a_failed_load_leaves_its_number_empty_while_a_concurrent_load_keeps_its_own() {
     let pool = &Pool::new(pool_vm());
     let first = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();

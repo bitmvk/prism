@@ -867,16 +867,33 @@ impl Pool {
     }
 
     fn load_into(&self, number: VmNumber, load: impl FnOnce() -> Result<Vm, String>) -> Result<VmLease<'_>, LeaseRefused> {
+        let loading = LoadingSlot { pool: self, number, filled: false };
         match load() {
-            Ok(vm) => {
-                self.state().slots[number.0] = Slot::Leased;
-                Ok(VmLease { pool: self, number, vm: Some(vm) })
-            }
-            Err(e) => {
-                self.state().slots[number.0] = Slot::Empty;
-                self.freed.notify_all();
-                Err(LeaseRefused::DidNotLoad(e))
-            }
+            Ok(vm) => Ok(loading.filled_with(vm)),
+            Err(e) => Err(LeaseRefused::DidNotLoad(e)),
+        }
+    }
+}
+
+struct LoadingSlot<'a> {
+    pool: &'a Pool,
+    number: VmNumber,
+    filled: bool,
+}
+
+impl<'a> LoadingSlot<'a> {
+    fn filled_with(mut self, vm: Vm) -> VmLease<'a> {
+        self.pool.state().slots[self.number.0] = Slot::Leased;
+        self.filled = true;
+        VmLease { pool: self.pool, number: self.number, vm: Some(vm) }
+    }
+}
+
+impl Drop for LoadingSlot<'_> {
+    fn drop(&mut self) {
+        if !self.filled {
+            self.pool.state().slots[self.number.0] = Slot::Empty;
+            self.pool.freed.notify_all();
         }
     }
 }
