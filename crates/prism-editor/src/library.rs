@@ -539,6 +539,7 @@ pub(crate) struct Library {
     by_id: HashMap<PhotoId, usize>,
     by_uri: HashMap<String, PhotoId>,
     meta: HashMap<PhotoId, Meta>,
+    meta_to_read: std::collections::VecDeque<PhotoId>,
     held: HeldUntilTheirImportIsRead,
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
@@ -632,6 +633,7 @@ impl Library {
             by_id: HashMap::new(),
             by_uri: HashMap::new(),
             meta: HashMap::new(),
+            meta_to_read: std::collections::VecDeque::new(),
             held: HeldUntilTheirImportIsRead::default(),
             revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
@@ -643,6 +645,7 @@ impl Library {
             warning,
         };
         lib.reindex();
+        lib.meta_to_read = lib.photos.iter().map(|p| p.id).collect();
         lib
     }
 
@@ -675,6 +678,16 @@ impl Library {
 
     pub(crate) fn meta(&self, id: PhotoId) -> Option<&Meta> {
         self.meta.get(&id)
+    }
+
+    pub(crate) fn take_meta_to_read(&mut self, at_most: usize) -> Vec<(PhotoId, String)> {
+        let mut out = Vec::new();
+        while out.len() < at_most
+            && let Some(id) = self.meta_to_read.pop_front()
+        {
+            out.extend(self.get(id).map(|p| (id, p.uri.clone())));
+        }
+        out
     }
 
     pub(crate) fn set_meta(&mut self, id: PhotoId, meta: Meta) {
@@ -778,6 +791,7 @@ impl Library {
         }
         self.photos.splice(0..0, added);
         self.held.hold(&ids);
+        self.meta_to_read.extend(ids.iter().copied());
         self.reindex();
         self.photos_changed();
         self.save();
@@ -1339,6 +1353,21 @@ mod tests {
         lib.flush();
         let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert!(!again.holds_any(), "held is not saved: a photo loaded is shown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn metadata_to_read_is_queued_once_per_photo_as_it_is_added_or_loaded() {
+        let dir = temp_dir("meta-queue");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let ids = lib.import(&[pair("a"), pair("b"), pair("c")], 0);
+        lib.remove(ids[1]);
+        assert_eq!(lib.take_meta_to_read(1), [(ids[0], "a".to_string())]);
+        assert_eq!(lib.take_meta_to_read(8), [(ids[2], "c".to_string())], "a removed photo is not read");
+        assert!(lib.take_meta_to_read(8).is_empty(), "each photo is asked for once");
+        lib.flush();
+        let mut again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        assert_eq!(again.take_meta_to_read(8).len(), 2, "a launch reads every photo's metadata");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

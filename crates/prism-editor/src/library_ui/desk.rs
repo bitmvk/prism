@@ -156,7 +156,6 @@ pub(crate) struct Desk {
     collapsed: HashSet<String>,
     scans: Jobs<String, Vec<(String, String)>>,
     scanned: bool,
-    meta_asked: HashSet<PhotoId>,
     meta_jobs: Jobs<PhotoId, (PhotoId, Meta)>,
     counts: Kept<CountsKey, DeskCounts>,
     rows: Kept<RowsKey, Vec<Item>>,
@@ -180,7 +179,6 @@ impl Desk {
             collapsed: HashSet::new(),
             scans: wake.pool("prism-scan", 1),
             scanned: false,
-            meta_asked: HashSet::new(),
             meta_jobs: wake.pool("prism-meta", 2),
             counts: Kept::new(crate::test_seam::Seen::DeskCountsComputed),
             rows: Kept::new(crate::test_seam::Seen::DeskRowsLaidOut),
@@ -476,17 +474,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             changed = true;
         }
     }
-    let wanted: Vec<(PhotoId, String)> = s
-        .lib
-        .library
-        .photos()
-        .iter()
-        .filter(|p| !s.lib.desk.meta_asked.contains(&p.id))
-        .take(META_BATCH)
-        .map(|p| (p.id, p.uri.clone()))
-        .collect();
-    for (id, uri) in wanted {
-        s.lib.desk.meta_asked.insert(id);
+    for (id, uri) in s.lib.library.take_meta_to_read(META_BATCH) {
         s.lib
             .desk
             .meta_jobs
