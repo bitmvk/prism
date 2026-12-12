@@ -134,13 +134,13 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     let id = rt.state.session.doc.rec().unwrap().stack()[0].id();
     rt.frame(1.0);
     tap(&mut rt, &format!("rename-{}", id.number()));
-    assert!(rt.state.rename.is_some());
+    assert!(rt.state.rename.is_open());
     rt.frame(1.0);
     let card = element_rect(&rt, "rename-dialog");
     rt.pointer_down(card[0] + 6.0, card[1] + card[3] - 6.0);
     rt.pointer_up(card[0] + 6.0, card[1] + card[3] - 6.0);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.rename.is_some(), "the dialog stayed open");
+    assert!(rt.state.rename.is_open(), "the dialog stayed open");
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn every_stack_entry_deletes_from_its_x_and_undo_brings_it_back() {
         settled(&mut rt);
         assert!(!holds(rt.state.session.doc.rec().unwrap().stack(), id), "deleted");
         assert!(
-            rt.state.rename.is_none() && !rt.state.instance_menu,
+            !rt.state.rename.is_open() && !rt.state.instance_menu,
             "no confirmation"
         );
         tap(&mut rt, "undo");

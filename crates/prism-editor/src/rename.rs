@@ -8,8 +8,8 @@ use rune::{Align, El, Key, KeyEvent, Side, TextEdit, Tx, row, text, text_input};
 pub(crate) const MAX_NAME_CHARS: usize = 64;
 
 #[derive(Clone, Debug)]
-pub(crate) struct Rename {
-    pub id: InstanceId,
+struct Rename {
+    id: InstanceId,
     is_mask: bool,
     custom_at_open: Option<String>,
     default_placeholder: String,
@@ -20,10 +20,34 @@ pub(crate) struct Rename {
 pub(crate) const INLINE_KEY: &str = "rename-inline-field";
 const INLINE_H: f32 = 22.0;
 
-#[cfg(test)]
-impl Rename {
-    pub(crate) fn default_name(&self) -> &str {
-        &self.default_placeholder
+#[derive(Default)]
+pub(crate) struct Renaming {
+    open: Option<Rename>,
+    text: TextEdit,
+}
+
+impl Renaming {
+    pub(crate) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    pub(crate) fn of(&self) -> Option<InstanceId> {
+        self.open.as_ref().map(|r| r.id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn default_name(&self) -> Option<&str> {
+        self.open.as_ref().map(|r| r.default_placeholder.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn typed(&self) -> &str {
+        &self.text.text
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_name(&mut self, name: &str) {
+        self.text = TextEdit::new(name);
     }
 }
 
@@ -60,8 +84,7 @@ pub(crate) fn open(s: &mut State, id: InstanceId, now: f64) {
     let mut edit = TextEdit::new(r.custom_at_open.clone().unwrap_or_default());
     edit.anchor = 0;
     edit.focus = edit.text.len();
-    s.rename_text = edit;
-    s.rename = Some(r);
+    s.rename = Renaming { open: Some(r), text: edit };
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,27 +97,27 @@ pub(crate) struct InlineAt {
 pub(crate) fn open_inline(s: &mut State, id: InstanceId, at: InlineAt, tx: &mut Tx) {
     let now = tx.clock().max(s.clock);
     open(s, id, now);
-    if let Some(r) = &mut s.rename {
+    if let Some(r) = &mut s.rename.open {
         r.inline = Some(at);
     }
 }
 
 pub(crate) fn inline_open(s: &State) -> bool {
-    s.rename.as_ref().is_some_and(|r| r.inline.is_some())
+    s.rename.open.as_ref().is_some_and(|r| r.inline.is_some())
 }
 
 pub(crate) fn inline(s: &State, font: TextStyle) -> Option<El> {
-    let r = s.rename.as_ref()?;
+    let r = s.rename.open.as_ref()?;
     let at = r.inline.as_ref()?;
     let t = tok::theme(true);
-    let input = text_input(&s.rename_text, font)
+    let input = text_input(&s.rename.text, font)
         .key(INLINE_KEY)
         .single_line()
         .label("Name")
         .placeholder(r.default_placeholder.clone(), t.text_secondary)
         .color(t.text)
         .w_full()
-        .on_edit(|s: &mut State| &mut s.rename_text)
+        .on_edit(|s: &mut State| &mut s.rename.text)
         .on_submit(|s: &mut State, _| apply(s))
         .on_input_key(|s: &mut State, ev: &KeyEvent, _: &mut Tx| {
             if ev.key != Key::Escape {
@@ -123,14 +146,14 @@ pub(crate) fn inline(s: &State, font: TextStyle) -> Option<El> {
 }
 
 pub(crate) fn close(s: &mut State) {
-    s.rename = None;
-    s.rename_text = TextEdit::default();
+    s.rename = Renaming::default();
 }
 
 pub(crate) fn apply(s: &mut State) {
-    let Some(r) = s.rename.take() else { return };
+    let Some(r) = s.rename.open.take() else { return };
     let typed: String = s
-        .rename_text
+        .rename
+        .text
         .text
         .trim()
         .chars()
@@ -184,17 +207,17 @@ pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool
 }
 
 pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
-    let r = s.rename.as_ref()?;
+    let r = s.rename.open.as_ref()?;
     let t = tok::theme(true);
     let title = if r.is_mask { "Rename mask" } else { "Rename" };
-    let input = text_input(&s.rename_text, TextStyle::new(17.0, 500.0))
+    let input = text_input(&s.rename.text, TextStyle::new(17.0, 500.0))
         .key("rename-field")
         .single_line()
         .label("Name")
         .placeholder(r.default_placeholder.clone(), t.text_secondary)
         .color(t.text)
         .w_full()
-        .on_edit(|s: &mut State| &mut s.rename_text)
+        .on_edit(|s: &mut State| &mut s.rename.text)
         .on_submit(|s: &mut State, _| apply(s));
     let body = vec![
         dialog_field(crate::Look::of(s), input, true),

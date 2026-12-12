@@ -23,7 +23,7 @@ fn mask_name(rt: &Rt, id: InstanceId) -> Option<String> {
 }
 
 fn renaming(rt: &Rt) -> Option<InstanceId> {
-    rt.state.rename.as_ref().map(|r| r.id)
+    rt.state.rename.of()
 }
 
 fn steps(rt: &Rt) -> usize {
@@ -54,9 +54,9 @@ fn rename_to(rt: &mut Rt, name: &str) {
         "the rename dialog is open"
     );
     let name = name.to_string();
-    rt.update(move |s, _| s.rename_text = TextEdit::new(name));
+    rt.update(move |s, _| s.rename.type_name(&name));
     tap(rt, "rename-ok");
-    assert!(rt.state.rename.is_none(), "OK closes the dialog");
+    assert!(!rt.state.rename.is_open(), "OK closes the dialog");
 }
 
 #[test]
@@ -72,8 +72,8 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     );
 
     open_rename(&mut rt, id);
-    assert_eq!(rt.state.rename_text.text, "");
-    assert_eq!(rt.state.rename.as_ref().unwrap().default_name(), "Tone");
+    assert_eq!(rt.state.rename.typed(), "");
+    assert_eq!(rt.state.rename.default_name().unwrap(), "Tone");
     let before = steps(&rt);
     rename_to(&mut rt, "  Warm look ");
     assert_eq!(name_of(&rt, id).as_deref(), Some("Warm look"), "trimmed");
@@ -96,13 +96,13 @@ fn a_stack_tool_renames_from_its_name_and_keeps_it_through_undo_and_save() {
     assert_eq!(name_of(&rt, id).as_deref(), Some("Warm look"), "redo");
 
     open_rename(&mut rt, id);
-    assert_eq!(rt.state.rename_text.text, "Warm look");
+    assert_eq!(rt.state.rename.typed(), "Warm look");
     let before = steps(&rt);
     tap(&mut rt, "rename-ok");
     assert_eq!(steps(&rt), before);
 
     open_rename(&mut rt, id);
-    rt.update(|s, _| s.rename_text = TextEdit::new("Other"));
+    rt.update(|s, _| s.rename.type_name("Other"));
     tap(&mut rt, "rename-cancel");
     assert_eq!(name_of(&rt, id).as_deref(), Some("Warm look"));
     open_rename(&mut rt, id);
@@ -284,10 +284,10 @@ fn a_mask_renames_from_the_stack_and_shows_its_default_when_unnamed() {
     assert_eq!(mask_title(rec(&rt), b), "Mask 2");
     open_rename(&mut rt, a);
     assert_eq!(
-        rt.state.rename_text.text, "",
+        rt.state.rename.typed(), "",
         "an unnamed mask starts empty"
     );
-    assert_eq!(rt.state.rename.as_ref().unwrap().default_name(), "Mask 1");
+    assert_eq!(rt.state.rename.default_name().unwrap(), "Mask 1");
     rename_to(&mut rt, "Sky");
     settled(&mut rt);
     assert_eq!(mask_name(&rt, a).as_deref(), Some("Sky"));

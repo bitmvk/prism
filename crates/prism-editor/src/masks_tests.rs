@@ -58,7 +58,7 @@ pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.rename.is_none(), "{key}: the tap missed the name");
+    assert!(!rt.state.rename.is_open(), "{key}: the tap missed the name");
     crate::app_tests::past_stage_motion(rt);
 }
 
@@ -557,8 +557,8 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     assert!(rt.state.masks.layer_selected(), "the long press didn't toggle Layers");
     tap(&mut rt, "mask-rename");
     assert_eq!(view_of(&rt.state).menu, None);
-    assert_eq!(rt.state.rename.as_ref().map(|r| r.id), Some(original));
-    rt.update(|s, _| s.rename_text = rune::TextEdit::new("Face"));
+    assert_eq!(rt.state.rename.of(), Some(original));
+    rt.update(|s, _| s.rename.type_name("Face"));
     tap(&mut rt, "rename-ok");
     assert_eq!(mask_of(&rt.state).name.as_deref(), Some("Face"));
     assert_eq!(
