@@ -711,8 +711,8 @@ pub(super) fn grid(s: &State, shown: &Versioned<Shown>, scale: f32) -> El {
                     ROW_TARGET_H,
                     move |_: &State, i| match key_items.get(i) {
                         Some(Item::Day { label, .. }) => format!("desk-lib-day-{label}").into(),
-                        Some(Item::Row { tiles, .. }) => match tiles.first() {
-                            Some(first) => format!("desk-lib-row-{}", first.0).into(),
+                        Some(Item::Row { h, tiles }) => match tiles.first() {
+                            Some(first) => row_of_tiles_key("desk-lib-row", first.0, *h).into(),
                             None => format!("desk-lib-item-{i}").into(),
                         },
                         None => format!("desk-lib-item-{i}").into(),

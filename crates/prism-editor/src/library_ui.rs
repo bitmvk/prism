@@ -178,6 +178,10 @@ impl OncePerAspectCommitInterval {
     }
 }
 
+fn row_of_tiles_key(prefix: &str, first: PhotoId, height: f32) -> String {
+    format!("{prefix}-{first}-{}", height.round())
+}
+
 fn aspect_of(w: u32, h: u32) -> f32 {
     w.max(1) as f32 / h.max(1) as f32
 }

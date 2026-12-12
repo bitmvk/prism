@@ -3051,6 +3051,26 @@ fn pieces_placed_together_rewrite_the_library_once_per_aspect_commit_interval() 
 }
 
 #[test]
+fn a_desk_row_is_keyed_by_its_height_so_a_new_width_measures_it_again() {
+    let mut rt = desk_on(phone());
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
+    rt.frame(1.0 / 60.0);
+    let row_keys = |rt: &Rt| -> Vec<String> {
+        rt.elements().into_iter().filter_map(|e| e.key.filter(|k| k.starts_with("desk-lib-row-"))).collect()
+    };
+    let before = row_keys(&rt);
+    assert!(!before.is_empty());
+    rt.set_viewport((900.0, 900.0), 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    let after = row_keys(&rt);
+    assert!(!after.is_empty());
+    assert!(after.iter().all(|k| !before.contains(k)), "{before:?} → {after:?}");
+}
+
+#[test]
 fn whether_the_library_uses_media_is_kept_while_the_access_banner_shows() {
     use crate::test_seam::Seen::LibraryMediaUseComputed;
     let media = phone();

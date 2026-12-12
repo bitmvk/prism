@@ -327,7 +327,7 @@ pub(super) fn bands_view(s: &State, scale: f32) -> El {
                     move |_: &State, i| {
                         let band = key_bands.bands.get(i);
                         match band.and_then(|b| Some((b, key_bands.ids.get(b.tiles.first()?.index)?))) {
-                            Some((b, first)) => format!("lib-band-{first}-{}", b.height.round()).into(),
+                            Some((b, first)) => row_of_tiles_key("lib-band", *first, b.height).into(),
                             None => format!("lib-band-{i}").into(),
                         }
                     },
