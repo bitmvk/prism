@@ -635,6 +635,18 @@ mod saved_record_tests {
     }
 
     #[test]
+    #[should_panic(expected = "an edit drops every blob no instance references")]
+    fn saving_a_record_that_bypassed_the_edit_guard_with_an_orphan_blob_panics() {
+        let mut rec = EditRecord::new(SourceRef {
+            id: SourceId("orphan-saved".into()),
+            content_hash: 0,
+        });
+        let orphan = crate::tool::Blob { width: 1, height: 1, channels: 1, data: crate::tool::BlobData::U8(vec![3]) };
+        rec.edit_as_an_older_app_saved_it(|rec| rec.put_blob(orphan));
+        let _ = serde_json::to_value(&rec);
+    }
+
+    #[test]
     fn a_saved_record_with_unique_ids_below_next_id_loads() {
         assert!(load_saved("good", vec![tool(1), tool(2)], 3).is_ok());
     }

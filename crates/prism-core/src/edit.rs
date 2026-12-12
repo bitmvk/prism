@@ -232,6 +232,10 @@ impl Serialize for EditRecord {
             next_id,
         } = self;
         let referenced = self.referenced_blobs();
+        assert!(
+            blobs.iter().all(|(r, _)| referenced.contains(r)),
+            "an edit drops every blob no instance references, so a record never holds one to save"
+        );
         Saved {
             format_version: FORMAT_VERSION,
             source,
@@ -239,10 +243,7 @@ impl Serialize for EditRecord {
             raw,
             stack,
             output,
-            blobs: (blobs.iter())
-                .filter(|(r, _)| referenced.contains(r))
-                .map(|(r, blob)| (r, SavedBlob(blob)))
-                .collect(),
+            blobs: blobs.iter().map(|(r, blob)| (r, SavedBlob(blob))).collect(),
             next_id: *next_id,
         }
         .serialize(serializer)
