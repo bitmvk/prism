@@ -153,7 +153,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
     let accent = tok::accent(0, true);
     let target = |r: El, id: InstanceId| match cross.map(|(_, c)| c) {
         Some(stack_move::Cross::Into { mask, .. }) if mask == id => r.border(2.0, accent),
-        Some(stack_move::Cross::Refused { mask }) if mask == id => r.border(2.0, ERROR_RED),
+        Some(stack_move::Cross::Refused { mask }) if mask == id => r.border(2.0, DANGER),
         _ => r,
     };
 
@@ -251,7 +251,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                     .h(3.0)
                     .radius(1.5)
                     .paint_order(20)
-                    .fill(ERROR_RED)
+                    .fill(DANGER)
                     .a11y_hidden(),
             );
         }

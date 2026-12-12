@@ -1755,9 +1755,6 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
     } else if let Some(bar) = selection_bar(s) {
         centre = centre.child(bar);
     }
-    if let Some(toast) = crate::toast_host(s) {
-        centre = centre.child(toast);
-    }
     let main = row()
         .key("desk-lib-main")
         .w_full()

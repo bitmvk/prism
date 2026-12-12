@@ -831,7 +831,7 @@ fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back
     let mut count_and_dismiss = |rt: &mut Rt| {
         if rt.state.toasts.shown().is_some() {
             refusals_seen += 1;
-            rt.update(|s, _| s.toasts.dismiss());
+            rt.update(|s, _| s.toasts.dismiss_all());
         }
     };
     for i in 1..=12 {

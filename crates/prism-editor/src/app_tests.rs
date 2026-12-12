@@ -206,7 +206,7 @@ fn runtime_at(size: (f32, f32)) -> Runtime<State> {
 }
 
 pub(super) fn toast_text(s: &State) -> &str {
-    s.toasts.shown().map_or("", |t| t.message.as_str())
+    s.toasts.latest().map_or("", |t| t.message.as_str())
 }
 
 pub(super) fn settle_still(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {

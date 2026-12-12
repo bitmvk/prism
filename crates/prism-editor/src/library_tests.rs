@@ -490,7 +490,7 @@ fn a_save_that_could_not_be_written_is_reported_once_kept_for_a_reopen_and_lands
 
     edit_exposure(&mut rt, 1.0);
     settle(&mut rt, "the failed save", |s| toast_text(s).contains("Edits not saved"));
-    rt.state.toasts.dismiss();
+    rt.state.toasts.dismiss_all();
     rt.frame(crate::library::RETRY_A_FAILED_SAVE_AFTER_SECS + 1.0);
     settle(&mut rt, "the retry", idle);
     assert_eq!(toast_text(&rt.state), "", "a retry that fails the same way is not reported again");
@@ -498,7 +498,7 @@ fn a_save_that_could_not_be_written_is_reported_once_kept_for_a_reopen_and_lands
 
     leave_editor(&mut rt);
     settle(&mut rt, "leaving", idle);
-    rt.state.toasts.dismiss();
+    rt.state.toasts.dismiss_all();
     open_from_library(&mut rt, "fake:a");
     assert_eq!(rt.state.session.doc.rec().unwrap().stack().len(), 1, "the reopen shows the edits");
 
@@ -928,7 +928,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     settle(&mut rt, "saved", idle);
 
     media.rewrite("fake:a", |b| b.extend_from_slice(b"appended metadata"));
-    rt.state.toasts.dismiss();
+    rt.state.toasts.dismiss_all();
     open_from_library(&mut rt, "fake:a");
     let rec = rt.state.session.doc.rec().unwrap();
     assert_ne!(rec.source().id, key, "the record now edits the new bytes");
@@ -946,7 +946,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     let stack = rt.state.session.doc.rec().unwrap().stack().to_vec();
     leave_editor(&mut rt);
     settle(&mut rt, "saved", idle);
-    rt.state.toasts.dismiss();
+    rt.state.toasts.dismiss_all();
     drop(rt);
     let mut rt = app_on(media.clone(), Some(&dir));
     open_from_library(&mut rt, "fake:a");

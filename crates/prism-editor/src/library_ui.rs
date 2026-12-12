@@ -2482,9 +2482,6 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     if !lib.media.access().any() && lib.uses_media() {
         out_body = out_body.child(no_access_banner(s));
     }
-    if let Some(toast) = crate::toast_host(s) {
-        stack = stack.child(toast);
-    }
     let stack = out_body.child(stack);
     page(area, top_bar(bar), stack).children(confirm_layers(s, area))
 }
@@ -3015,10 +3012,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
                     }
                 }),
         );
-    let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);
-    if let Some(toast) = crate::toast_host(s) {
-        stack = stack.child(toast);
-    }
+    let stack = el().w_full().grow(1.0).min_h(0.0).child(body);
     let mut content = col().w_full().grow(1.0).min_h(0.0);
     if access == Access::Partial {
         content = content.child(partial_access_banner());

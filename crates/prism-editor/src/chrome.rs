@@ -111,52 +111,78 @@ pub(crate) enum ToastKind {
 pub(crate) struct Toast {
     pub(crate) message: String,
     pub(crate) kind: ToastKind,
-    expires_at: Option<f64>,
+    timer: ToastTimer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ToastTimer {
+    PausedWith { secs_left: f64 },
+    RunningUntil { clock: f64 },
 }
 
 #[derive(Default)]
 pub(crate) struct Toasts {
-    shown: Option<Toast>,
+    in_turn: std::collections::VecDeque<Toast>,
 }
 
 impl Toasts {
     pub(crate) fn shown(&self) -> Option<&Toast> {
-        self.shown.as_ref()
+        self.in_turn.front()
     }
 
     pub(crate) fn show(&mut self, message: String, kind: ToastKind) {
-        self.shown = Some(Toast { message, kind, expires_at: None });
+        if self.in_turn.iter().any(|t| t.message == message && t.kind == kind) {
+            return;
+        }
+        let timer = ToastTimer::PausedWith { secs_left: TOAST_DURATION_SECS };
+        self.in_turn.push_back(Toast { message, kind, timer });
     }
 
     #[cfg(test)]
-    pub(crate) fn dismiss(&mut self) {
-        self.shown = None;
+    pub(crate) fn dismiss_all(&mut self) {
+        self.in_turn.clear();
     }
 
-    pub(crate) fn expire(&mut self, clock: f64, tx: &mut Tx) -> crate::needs::Needs {
+    #[cfg(test)]
+    pub(crate) fn latest(&self) -> Option<&Toast> {
+        self.in_turn.back()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> Vec<&str> {
+        self.in_turn.iter().skip(1).map(|t| t.message.as_str()).collect()
+    }
+
+    pub(crate) fn expire(&mut self, clock: f64, visible: bool, tx: &mut Tx) -> crate::needs::Needs {
         use crate::needs::Needs;
-        let Some(toast) = &mut self.shown else { return Needs::NOTHING };
-        match toast.expires_at {
-            None => {
-                toast.expires_at = Some(clock + TOAST_DURATION_SECS);
-                tx.wake_after(std::time::Duration::from_secs_f64(TOAST_DURATION_SECS));
-                Needs::NOTHING
-            }
-            Some(at) if clock >= at => {
-                self.shown = None;
-                Needs::REBUILD
-            }
-            Some(at) => {
-                tx.wake_after(std::time::Duration::from_secs_f64((at - clock).max(0.0)));
-                Needs::NOTHING
+        let mut gone = false;
+        while let Some(toast) = self.in_turn.front_mut() {
+            toast.timer = match (toast.timer, visible) {
+                (ToastTimer::PausedWith { secs_left }, true) => ToastTimer::RunningUntil { clock: clock + secs_left },
+                (ToastTimer::RunningUntil { clock: until }, false) => {
+                    ToastTimer::PausedWith { secs_left: (until - clock).max(0.0) }
+                }
+                (timer, _) => timer,
+            };
+            match toast.timer {
+                ToastTimer::RunningUntil { clock: until } if clock >= until => {
+                    self.in_turn.pop_front();
+                    gone = true;
+                }
+                ToastTimer::RunningUntil { clock: until } => {
+                    tx.wake_after(std::time::Duration::from_secs_f64(until - clock));
+                    break;
+                }
+                ToastTimer::PausedWith { .. } => break,
             }
         }
+        Needs::rebuild_if(gone)
     }
 
     #[cfg(test)]
     pub(crate) fn keep_shown(&mut self) {
-        if let Some(toast) = &mut self.shown {
-            toast.expires_at = Some(f64::from(u32::MAX));
+        if let Some(toast) = self.in_turn.front_mut() {
+            toast.timer = ToastTimer::RunningUntil { clock: f64::from(u32::MAX) };
         }
     }
 }
@@ -170,6 +196,10 @@ pub(crate) struct PanelScroll {
 impl State {
     pub(crate) fn show_toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
         self.toasts.show(msg.into(), kind);
+    }
+
+    pub(crate) fn toasts_can_be_seen(&self) -> bool {
+        !(self.lib.screen == crate::library_ui::Screen::Editor && self.session.stage.chrome_hidden)
     }
 }
 
@@ -519,10 +549,10 @@ pub(crate) fn panel_content_transition(e: El) -> El {
     .transition_motion(MotionCurve::tween(0.14, Easing::EASE_OUT), Anim::INSTANT)
 }
 
-pub(crate) const ERROR_RED: Color = Color {
-    r: 0.82,
-    g: 0.10,
-    b: 0.10,
+pub(crate) const DANGER: Color = Color {
+    r: 0.90,
+    g: 0.30,
+    b: 0.28,
     a: 1.0,
 };
 
@@ -1045,18 +1075,20 @@ pub(crate) fn takes_presses(e: El) -> El {
     e.on_background_press(|_: &mut State| {})
 }
 
-pub(crate) fn toast_host(s: &State) -> Option<El> {
+fn top_bar_height(s: &State) -> f32 {
+    match s.phone() {
+        true => HEADER_H,
+        false => crate::desktop::BAR_H,
+    }
+}
+
+pub(crate) fn toast_host(s: &State, safe_top: f32) -> Option<El> {
+    let toast = s.toasts.shown().filter(|_| s.toasts_can_be_seen())?;
     let t = tok::theme(true);
-    let toast = s.toasts.shown()?;
     let accent = tok::accent(0, true);
     let dot_color = match toast.kind {
         ToastKind::Info => accent,
-        ToastKind::Error => Color {
-            r: 0.90,
-            g: 0.30,
-            b: 0.28,
-            a: 1.0,
-        },
+        ToastKind::Error => DANGER,
     };
     let border_color = match toast.kind {
         ToastKind::Info => t.card_border,
@@ -1103,7 +1135,7 @@ pub(crate) fn toast_host(s: &State) -> Option<El> {
     Some(
         row()
             .key("toast-host")
-            .pin(Some(12.0), Some(10.0), Some(12.0), None)
+            .pin(Some(12.0), Some(safe_top + top_bar_height(s) + 10.0), Some(12.0), None)
             .justify_center()
             .paint_order(25)
             .child(pill),

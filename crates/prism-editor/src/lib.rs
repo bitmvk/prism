@@ -51,7 +51,8 @@ fn setup(s: &mut State, waker: Waker) {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let safe_area = cx.safe_area();
-    frame_metrics::measures(screen(s, cx), Part::Window, Some(safe_area))
+    let root = screen(s, cx).children(toast_host(s, safe_area[0]));
+    frame_metrics::measures(root, Part::Window, Some(safe_area))
 }
 
 fn screen(s: &State, cx: &mut Cx<State>) -> El {

@@ -193,6 +193,7 @@ fn toasts_are_live_regions_alert_for_errors_status_for_info() {
     rt.update(|s, _| s.show_toast("Export failed: disk full", ToastKind::Error));
     rt.frame(0.0);
     assert_eq!(role(&rt), "alert");
+    rt.state.toasts.dismiss_all();
     rt.update(|s, _| s.show_toast("Exported out.jpg", ToastKind::Info));
     rt.frame(0.0);
     assert_eq!(role(&rt), "status");

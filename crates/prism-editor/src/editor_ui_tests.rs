@@ -128,7 +128,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     rt.frame(1.0 / 60.0);
     rt.state.toasts.keep_shown();
     tap_background(&mut rt, "toast");
-    rt.state.toasts.dismiss();
+    rt.state.toasts.dismiss_all();
 
     toggle_stack(&mut rt);
     settled(&mut rt);
@@ -1750,4 +1750,69 @@ fn escape_closes_the_tool_menu_the_value_and_rename_dialogs_and_the_missing_tool
     assert_eq!(rt.state.sources.missing, None, "the missing tool dialog closes");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "each Escape closed one layer");
     assert_eq!(rt.state.lib.screen, crate::library_ui::Screen::Editor);
+}
+
+fn shown_toast(rt: &Rt) -> &str {
+    rt.state.toasts.shown().map_or("", |t| t.message.as_str())
+}
+
+fn frames_for(rt: &mut Rt, secs: f64) {
+    let steps = (secs / 0.25).ceil() as usize;
+    for _ in 0..steps {
+        rt.frame(0.25);
+    }
+}
+
+#[test]
+fn a_toast_waits_its_turn_so_an_error_is_not_replaced_by_the_toast_after_it() {
+    let mut rt = opened();
+    rt.update(|s, _| {
+        s.show_toast("Couldn't save the edit", ToastKind::Error);
+        s.show_toast("Exporting…", ToastKind::Info);
+        s.show_toast("Exporting…", ToastKind::Info);
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(shown_toast(&rt), "Couldn't save the edit", "the error stays");
+    assert_eq!(rt.state.toasts.waiting(), ["Exporting…"], "the next toast waits, once");
+    frames_for(&mut rt, crate::TOAST_DURATION_SECS + 0.5);
+    assert_eq!(shown_toast(&rt), "Exporting…", "its turn comes when the error has had its time");
+    frames_for(&mut rt, crate::TOAST_DURATION_SECS + 0.5);
+    assert_eq!(shown_toast(&rt), "");
+}
+
+#[test]
+fn a_toast_raised_while_the_chrome_is_hidden_waits_unseen_until_it_comes_back() {
+    let mut rt = opened();
+    rt.update(|s, _| {
+        s.session.stage.chrome_hidden = true;
+        s.show_toast("Saved", ToastKind::Info);
+    });
+    frames_for(&mut rt, 2.0 * crate::TOAST_DURATION_SECS);
+    assert!(!has(&rt, "toast"), "hidden with the chrome");
+    assert_eq!(shown_toast(&rt), "Saved", "its time does not run unseen");
+    rt.update(|s, _| s.session.stage.chrome_hidden = false);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "toast"), "shown when the chrome comes back");
+    frames_for(&mut rt, crate::TOAST_DURATION_SECS + 0.5);
+    assert!(!has(&rt, "toast"), "and gone after its time on screen");
+}
+
+#[test]
+fn every_screen_shows_a_toast_without_placing_it() {
+    let mut rt = opened();
+    for screen in [
+        crate::library_ui::Screen::Editor,
+        crate::library_ui::Screen::Library,
+        crate::library_ui::Screen::Picker,
+        crate::library_ui::Screen::Settings,
+    ] {
+        rt.update(|s, _| {
+            s.lib.screen = screen;
+            s.show_toast(format!("On {screen:?}"), ToastKind::Info);
+            s.toasts.keep_shown();
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "toast"), "{screen:?} shows the toast");
+        rt.state.toasts.dismiss_all();
+    }
 }

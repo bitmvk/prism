@@ -346,7 +346,7 @@ pub(crate) fn add_choices(s: &State) -> Choices {
             text(e.clone())
                 .key("settings-sources-status")
                 .font(type_::LABEL)
-                .color(crate::value_entry::DANGER)
+                .color(crate::DANGER)
                 .role("alert")
                 .wrap(),
         ),

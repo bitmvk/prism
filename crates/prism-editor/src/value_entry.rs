@@ -1,5 +1,5 @@
 use crate::document::{Progress};
-use crate::{Field, Look, State, current_value, set_at, set_param};
+use crate::{DANGER, Field, Look, State, current_value, set_at, set_param};
 use prism_core::ParamError;
 use prism_core::edit::InstanceId;
 use prism_core::params::ParamUnit;
@@ -11,13 +11,6 @@ use rune::{
 
 const INLINE_W: f32 = 76.0;
 const INLINE_H: f32 = 22.0;
-
-pub(crate) const DANGER: Color = Color {
-    r: 0.90,
-    g: 0.30,
-    b: 0.28,
-    a: 1.0,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Units {

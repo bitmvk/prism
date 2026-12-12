@@ -1634,11 +1634,6 @@ pub(crate) fn photo_stage(
         };
         preview = preview.child(badge);
     }
-    if !s.session.stage.chrome_hidden
-        && let Some(toast) = toast_host(s)
-    {
-        preview = preview.child(toast);
-    }
     preview = preview.children(photo_adjust::overlay(s));
     if s.has_preview
         && !s.session.stage.chrome_hidden

@@ -1643,7 +1643,7 @@ const POLLED: &[Polled] = &[
         owes: |s| s.session.view.animation().is_some().then_some(InFlight::ZoomAnimation),
     },
     Polled { poll: |s, p| poll_stage_motion(s, p.clock), owes: |s| s.session.stage.anim.is_some().then_some(InFlight::StageMotion) },
-    Polled { poll: |s, p| s.toasts.expire(p.clock, p.tx), owes: A_TOAST_LEAVING_ON_ITS_TIMER_IS_NOT_WORK },
+    Polled { poll: |s, p| { let visible = s.toasts_can_be_seen(); s.toasts.expire(p.clock, visible, p.tx) }, owes: A_TOAST_LEAVING_ON_ITS_TIMER_IS_NOT_WORK },
     Polled { poll: |s, p| poll_guide_selection(s, p.clock), owes: |s| s.session.guides.flashing().then_some(InFlight::GuideFlash) },
     Polled { poll: |s, p| poll_crop(s, p.clock, p.tx), owes: |s| s.session.view.crop.settle.is_some().then_some(InFlight::CropSettle) },
     Polled { poll: |s, _| render_once_the_geometry_drag_ends(s), owes: ONLY_REACTS_WITHIN_THE_POLL },

@@ -745,7 +745,7 @@ fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
     settle(&mut rt, "refused", idle);
     assert_eq!(rt.state.session.doc.rec().cloned(), before, "a refused switch leaves the record as it was");
     assert_eq!(rt.state.session.doc.history().len(history::Dir::Undo), 0, "and adds no undo step");
-    let toast = rt.state.toasts.shown().map(|t| t.message.clone()).unwrap_or_default();
+    let toast = rt.state.toasts.latest().map(|t| t.message.clone()).unwrap_or_default();
     assert!(toast.contains("the hook broke"), "the refusal is reported: {toast:?}");
 }
 

@@ -5,7 +5,8 @@ use crate::export::{
 use crate::export_ui::{self, EdgeEntry, amount_key, medium_key, quality_key, space_key};
 use crate::library_ui::{self, Screen};
 use crate::settings::{PhotoDrag, Settings, UnappliedGuides};
-use crate::value_entry::{DANGER, dialog_button, dialog_card};
+use crate::DANGER;
+use crate::value_entry::{dialog_button, dialog_card};
 use crate::{State, ToastKind, header_button, icon, modal_layers};
 use rune::tok::{self, TextStyle, type_};
 use rune::{
@@ -218,10 +219,7 @@ pub(crate) fn view(s: &State, area: [f32; 4]) -> El {
                 .role("heading")
                 .nowrap(),
         );
-    let mut stack = el().w_full().grow(1.0).min_h(0.0).child(body);
-    if let Some(toast) = crate::toast_host(s) {
-        stack = stack.child(toast);
-    }
+    let stack = el().w_full().grow(1.0).min_h(0.0).child(body);
     let mut out = col()
         .w_full()
         .h_full()

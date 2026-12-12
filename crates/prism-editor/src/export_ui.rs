@@ -377,7 +377,7 @@ pub(crate) fn edge_field(s: &State, prefix: &str, entry: EdgeEntry, apply: Apply
         text(e)
             .key(format!("{prefix}-size-error"))
             .font(type_::LABEL)
-            .color(crate::value_entry::DANGER)
+            .color(crate::DANGER)
             .role("alert")
             .wrap()
     });
