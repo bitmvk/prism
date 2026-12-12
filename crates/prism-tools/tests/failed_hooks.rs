@@ -187,6 +187,32 @@ fn dragging_another_tools_slider_through_abandoned_frames_leaves_the_failed_row_
 }
 
 #[test]
+fn a_render_abandoned_at_any_point_settles_nothing_and_only_a_finished_one_clears_the_mark() {
+    let def = halo_fails_above_half();
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "abandoned-anywhere");
+    let inst = rec.instance(&def);
+    let id = inst.id();
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    set_amount(&eng, &mut rec, 0.75);
+    render(&eng, &rec);
+    assert!(eng.remembered_failure(&rec, id).is_some(), "the failing tool's row is marked");
+    set_amount(&eng, &mut rec, 0.25);
+    const MORE_CANCEL_CHECKS_THAN_A_RENDER_MAKES: usize = 10_000;
+    for checks_before_abandoning in 0..MORE_CANCEL_CHECKS_THAN_A_RENDER_MAKES {
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let abandon = || checks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= checks_before_abandoning;
+        let render = prism_core::render::Render::preview(prism_core::RenderRequest::full(prism_core::RenderScale::SOURCE), &abandon);
+        if eng.render(&rec, &render, prism_core::render::Encoded).is_ok() {
+            assert_eq!(eng.remembered_failure(&rec, id), None, "the finished render clears the mark");
+            return;
+        }
+        assert!(eng.remembered_failure(&rec, id).is_some(), "a render abandoned after {checks_before_abandoning} checks settles nothing");
+    }
+    panic!("no render finished within {MORE_CANCEL_CHECKS_THAN_A_RENDER_MAKES} cancel checks");
+}
+
+#[test]
 fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
     let mut def = halo_fails_above_half();
     def.callbacks.set_reach(std::sync::Arc::new(|_, _, ctx, _| match ctx.scale {
