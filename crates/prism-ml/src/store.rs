@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 
 const MANIFEST_FILE: &str = "manifest.json";
 const COMPILER_CACHE: &str = ".litert-cache";
+const DOWNLOAD_SUFFIX: &str = ".part";
+const UNFINISHED_FOLDER_SUFFIX: &str = ".new";
 
 pub(crate) struct MattingOutput {
     pub(crate) shape: Vec<usize>,
@@ -57,8 +59,10 @@ struct Running {
 
 impl ModelStore {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
+        let dir = dir.into();
+        remove_what_an_interrupted_install_left(&dir);
         Self {
-            dir: dir.into(),
+            dir,
             session: Mutex::new(None),
             running: Mutex::default(),
             unsupported: Mutex::default(),
@@ -93,6 +97,14 @@ impl ModelStore {
 
     fn folder(&self, id: &str) -> PathBuf {
         self.dir.join(id)
+    }
+
+    fn download_file(&self, id: &str) -> PathBuf {
+        self.dir.join(format!(".{id}{DOWNLOAD_SUFFIX}"))
+    }
+
+    fn unfinished_folder(&self, id: &str) -> PathBuf {
+        self.dir.join(format!(".{id}{UNFINISHED_FOLDER_SUFFIX}"))
     }
 
     pub fn installed(&self) -> Vec<Installed> {
@@ -181,7 +193,7 @@ impl ModelStore {
         manifest.validate()?;
         std::fs::create_dir_all(&self.dir)?;
         check_space(&self.dir, total)?;
-        let part = self.dir.join(format!(".{}.part", manifest.id));
+        let part = self.download_file(&manifest.id);
         let result = (|| {
             let mut file = std::fs::File::create(&part)?;
             let mut hash = Sha256::new();
@@ -213,7 +225,7 @@ impl ModelStore {
             let _ = std::fs::remove_file(&part);
             return Err(e);
         }
-        let complete = self.dir.join(format!(".{}.new", manifest.id));
+        let complete = self.unfinished_folder(&manifest.id);
         let built = Self::build_model_folder(&complete, &part, manifest);
         let _ = std::fs::remove_file(&part);
         if let Err(e) = built {
@@ -770,6 +782,22 @@ pub(crate) fn sha256_matches(bytes: &[u8], sha: &str) -> bool {
         .map(|b| format!("{b:02x}"))
         .collect();
     got.eq_ignore_ascii_case(sha)
+}
+
+fn remove_what_an_interrupted_install_left(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with('.') {
+            continue;
+        }
+        let path = entry.path();
+        if name.ends_with(UNFINISHED_FOLDER_SUFFIX) {
+            let _ = std::fs::remove_dir_all(path);
+        } else if name.ends_with(DOWNLOAD_SUFFIX) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

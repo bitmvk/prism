@@ -596,3 +596,18 @@ fn a_model_runs_on_the_targets_it_is_given() {
             .is_err()
     );
 }
+
+#[test]
+fn a_store_opened_over_a_leftover_unfinished_folder_or_download_removes_them_and_lists_the_same_models() {
+    let s = store("leftovers");
+    install(&s, &manifest(r#"{"type":"stretch"}"#), SHA).unwrap();
+    let listed = s.installed();
+    let unfinished = s.dir().join(".test.brightness.new");
+    std::fs::create_dir_all(&unfinished).unwrap();
+    std::fs::write(unfinished.join("model.onnx"), MODEL).unwrap();
+    std::fs::write(s.dir().join(".test.other.part"), MODEL).unwrap();
+    let reopened = ModelStore::new(s.dir());
+    let left: Vec<String> = std::fs::read_dir(reopened.dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(left, ["test.brightness"], "no unfinished folder or download is left");
+    assert_eq!(reopened.installed(), listed);
+}
