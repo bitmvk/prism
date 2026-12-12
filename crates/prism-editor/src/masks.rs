@@ -264,6 +264,7 @@ struct LiveStroke {
     def: Arc<ToolDef>,
     ctx: Ctx,
     scratch: Params,
+    start: HeldParams,
     strokes_before: usize,
     began: f64,
     moved: bool,
@@ -1727,6 +1728,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
     };
     let img = s.zoom.image_rect(stage[0], stage[1], aspect);
     let mut scratch = l.source.params().clone();
+    let start = l.source.held_params();
     let base = strokes_of(&scratch).len();
     if let Some(key) = strokes_key(&scratch).map(str::to_string) {
         let cleared = StrokeEdit::ReplaceAfter { keep: 0, with: &[] };
@@ -1747,6 +1749,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
             def,
             ctx,
             scratch,
+            start,
             strokes_before: base,
             began: now,
             moved: false,
@@ -1838,7 +1841,24 @@ fn flush_stroke(s: &mut State) {
     let Some(eng) = s.engine.clone() else { return };
     let mut written = Ok(());
     edit_live(s, |rec| written = write_strokes(&eng, rec, layer, base, &live));
-    report_refusal_of(s, layer, written);
+    if let Err(refused) = written {
+        abandon_stroke(s, refused);
+    }
+}
+
+fn abandon_stroke(s: &mut State, refused: ChoiceRefused) {
+    let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.take()) else {
+        return;
+    };
+    let mut put_back = Ok(());
+    s.apply(Change::COMPLETED, |rec| put_back = put_back_stroke_start(rec, st.layer, st.start));
+    report_refusal_of(s, st.layer, Err(refused));
+    report_refusal_of(s, st.layer, put_back);
+}
+
+fn put_back_stroke_start(rec: &mut RecordEdit<'_>, layer: InstanceId, start: HeldParams) -> Result<(), ChoiceRefused> {
+    let inst = rec.find_mut(layer).ok_or(ChoiceRefused::UnknownInstance(layer))?;
+    inst.put_back(start).map_err(ChoiceRefused::PutBack)
 }
 
 fn end_stroke(s: &mut State) {
@@ -1847,9 +1867,15 @@ fn end_stroke(s: &mut State) {
     };
     let live = strokes_of(&st.scratch).to_vec();
     let Some(eng) = s.engine.clone() else { return };
-    let mut written = Ok(());
-    s.apply(Change::COMPLETED, |rec| written = write_strokes(&eng, rec, st.layer, st.strokes_before, &live));
+    let (mut written, mut put_back) = (Ok(()), Ok(()));
+    s.apply(Change::COMPLETED, |rec| {
+        written = write_strokes(&eng, rec, st.layer, st.strokes_before, &live);
+        if written.is_err() {
+            put_back = put_back_stroke_start(rec, st.layer, st.start);
+        }
+    });
     report_refusal_of(s, st.layer, written);
+    report_refusal_of(s, st.layer, put_back);
 }
 
 fn cancel_stroke(s: &mut State) {

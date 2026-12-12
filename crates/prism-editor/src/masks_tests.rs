@@ -789,6 +789,61 @@ fn a_brush_step_copies_only_the_brushed_layer_while_renders_hold_snapshots() {
     drop(held_by_renders);
 }
 
+fn a_brush_whose_stroke_hook_draws_a_stroke_of_no_size() -> prism_core::tool::ToolDef {
+    let mut brush = crate::app_tests::builtin_variant("builtin.mask.brush");
+    brush.callbacks.set_stroke(std::sync::Arc::new(|_, params, _, ev| {
+        let of_no_size = Stroke {
+            points: vec![prism_core::params::StrokePoint { at: ev.at, pressure: 1.0 }],
+            radius: f32::NAN,
+            hardness: 0.5,
+            flow: 1.0,
+            erase: false,
+        };
+        params.set("strokes", vec![of_no_size]);
+        Ok(())
+    }));
+    brush
+}
+
+#[test]
+fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back() {
+    let mut rt = opened();
+    let open = rt.state.engine.clone().expect("an engine");
+    let mut registry = prism_core::registry::Registry::new(open.registry().limits());
+    registry.install(&prism_tools::Builtins).unwrap();
+    registry.replace_tool(a_brush_whose_stroke_hook_draws_a_stroke_of_no_size()).unwrap();
+    crate::app_tests::land_a_tool_reload(&mut rt, std::sync::Arc::new(open.with_registry(registry)));
+    add(&mut rt, "builtin.mask.brush");
+    settled(&mut rt);
+    let layer = layer_of(&rt.state);
+    let at_start = rt.state.find_instance(layer).unwrap().clone();
+    let steps_before = rt.state.session.doc.history().len(Dir::Undo);
+    let (a, b) = (on_photo(&rt, [0.3, 0.5]), on_photo(&rt, [0.7, 0.5]));
+    rt.pointer_down(a.0, a.1);
+    rt.frame(1.0 / 60.0);
+    let mut refusals_seen = 0;
+    let mut count_and_dismiss = |rt: &mut Rt| {
+        if rt.state.toasts.shown().is_some() {
+            refusals_seen += 1;
+            rt.update(|s, _| s.toasts.dismiss());
+        }
+    };
+    for i in 1..=12 {
+        rt.pointer_move(a.0 + (b.0 - a.0) * i as f32 / 12.0, a.1);
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+        count_and_dismiss(&mut rt);
+    }
+    rt.pointer_up(b.0, b.1);
+    rt.frame(1.0 / 60.0);
+    count_and_dismiss(&mut rt);
+    settled(&mut rt);
+    count_and_dismiss(&mut rt);
+    assert_eq!(refusals_seen, 1, "the refusal is told once and ends the stroke");
+    assert!(!gesture_live(&rt.state), "no stroke is live after the refusal");
+    assert_eq!(rt.state.find_instance(layer), Some(&at_start), "the layer is back at its params from the stroke's start");
+    assert_eq!(rt.state.session.doc.history().len(Dir::Undo), steps_before, "a refused stroke leaves no undo step");
+}
+
 #[test]
 fn a_slider_drag_on_a_brush_layer_copies_none_of_its_strokes() {
     const HELD_STROKES: usize = 200;
