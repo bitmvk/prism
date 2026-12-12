@@ -356,7 +356,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     let id = tone(&mut rt, 1.0);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [180.0, 180.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [180.0, 180.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     undo(&mut rt);

@@ -3681,7 +3681,7 @@ fn perf_slider_drag_ui_time() {
                 rt.update(|s, _| {
                     let aspect = s.preview_aspect();
                     let st = s.zoom().stage_size();
-                    { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [st[0] * 0.5, st[1] * 0.4], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
+                    { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [st[0] * 0.5, st[1] * 0.4], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
                 });
                 settle(&mut rt, "zoomed", idle);
             }

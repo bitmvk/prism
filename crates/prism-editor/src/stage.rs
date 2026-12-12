@@ -479,10 +479,14 @@ pub(crate) struct CanvasDrag {
 
 impl State {
     pub(crate) fn clear_photo_tap(&mut self) {
+        self.forget_the_photo_tap();
+        self.end_view_animation();
+    }
+
+    fn forget_the_photo_tap(&mut self) {
         self.photo_last_tap = None;
         self.pending_chrome_toggle = None;
         self.double_tap_drag = None;
-        self.end_view_animation();
     }
 
     pub(crate) fn zoom(&self) -> ZoomView {
@@ -503,7 +507,7 @@ impl State {
     pub(crate) fn view_how_now(&self) -> How {
         let view = &self.session.view;
         match (view.is_live(), view.animation().is_some()) {
-            (false, _) => How::Settled,
+            (false, _) => How::SettledWithoutRendering,
             (true, true) => How::AnimationFrame,
             (true, false) => How::GestureStep,
         }
@@ -512,16 +516,19 @@ impl State {
     pub(crate) fn set_view(&mut self, transform: ViewTransform, how: How) {
         self.session.view.set(transform, how);
         self.publish_live_transform();
-        if how == How::ComesToRest {
+        if how == How::ComesToRestAndRenders {
             self.render_what_the_view_shows();
         }
     }
 
     pub(crate) fn come_to_rest(&mut self) {
-        self.set_view(self.session.view.transform(), How::ComesToRest);
+        self.set_view(self.session.view.transform(), How::ComesToRestAndRenders);
     }
 
-    fn render_what_the_view_shows(&mut self) {
+    pub(crate) fn render_what_the_view_shows(&mut self) {
+        if self.session.view.animation().is_some() {
+            return;
+        }
         if self.zoom().is_zoomed() {
             self.schedule_zoom_tiles();
         } else {
@@ -536,7 +543,7 @@ impl State {
     }
 
     pub(crate) fn settle_view(&mut self) {
-        self.set_view(self.session.view.transform(), How::Settled);
+        self.set_view(self.session.view.transform(), How::SettledWithoutRendering);
     }
 
     pub(crate) fn end_view_gesture(&mut self) {
@@ -552,8 +559,15 @@ impl State {
     pub(crate) fn animate_view(&mut self, anim: ZoomAnim) {
         self.session.view.animate(anim);
         self.publish_live_transform();
-        if !anim.to_fit {
-            self.schedule_zoom_tiles();
+        match anim.to_fit {
+            true => self.render_the_fit_an_animation_ends_at(),
+            false => self.schedule_zoom_tiles(),
+        }
+    }
+
+    fn render_the_fit_an_animation_ends_at(&mut self) {
+        if self.session.doc.rec().is_some() && (self.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview) {
+            self.render_fit(Quality::Final);
         }
     }
 
@@ -751,11 +765,11 @@ impl State {
         self.clear_photo_tap();
         self.end_original_hold();
         self.tile_worker.cancel();
-        self.set_view(ViewTransform::FIT, How::ComesToRest);
+        self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
     }
 
     pub(crate) fn clear_zoom(&mut self) {
-        self.set_view(ViewTransform::FIT, How::Settled);
+        self.set_view(ViewTransform::FIT, How::SettledWithoutRendering);
         self.tile_worker.cancel();
     }
 
@@ -765,7 +779,7 @@ impl State {
         self.end_view_gesture();
         self.session.view.pan_drag = PanDrag::default();
         if !self.zoom().is_zoomed() {
-            self.set_view(ViewTransform::FIT, How::ComesToRest);
+            self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             return;
         }
         let aspect = self.preview_aspect();
@@ -784,9 +798,6 @@ impl State {
             free: true,
             anchor: None,
         });
-        if self.session.doc.rec().is_some() && (self.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview) {
-            self.render_fit(Quality::Final);
-        }
         tx.wake_after(Duration::ZERO);
         tx.instant();
     }
@@ -811,7 +822,7 @@ impl State {
             .zoom()
             .compute_zoom_at(target, anchor, aspect, self.frame_px);
         if to_zoom <= 1.001 {
-            self.set_view(ViewTransform::FIT, How::ComesToRest);
+            self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             return;
         }
         let now = tx.clock().max(self.clock);
@@ -844,14 +855,11 @@ impl State {
         let from_pan = held.pan;
         if (to_pan[0] - from_pan[0]).hypot(to_pan[1] - from_pan[1]) < 0.5 {
             match (to_fit, was_zoomed) {
-                (true, _) => self.set_view(ViewTransform::FIT, How::ComesToRest),
-                (false, true) => self.set_view(ViewTransform { zoom: held.zoom, pan: to_pan }, How::ComesToRest),
+                (true, _) => self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders),
+                (false, true) => self.set_view(ViewTransform { zoom: held.zoom, pan: to_pan }, How::ComesToRestAndRenders),
                 (false, false) => self.set_view(ViewTransform { zoom: held.zoom, pan: to_pan }, self.view_how_now()),
             }
             return;
-        }
-        if to_fit && was_zoomed {
-            self.render(Quality::Final);
         }
         self.animate_view(ZoomAnim {
             start_clock: now,
@@ -1061,9 +1069,9 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 if d.cancelled() {
                     if dtd.active {
                         if dtd.start_zoom <= 1.001 {
-                            s.set_view(ViewTransform::FIT, How::ComesToRest);
+                            s.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
                         } else {
-                            s.change_view(How::ComesToRest, |z| {
+                            s.change_view(How::ComesToRestAndRenders, |z| {
                                 *z = z.with_zoom_pan(dtd.start_zoom, dtd.start_pan);
                                 z.reclamp(aspect);
                             });
@@ -1102,7 +1110,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             if d.cancelled() {
                 s.photo_last_tap = None;
                 if moved && let Some(start) = start {
-                    s.change_view(How::ComesToRest, |z| z.set_pan(start, aspect));
+                    s.change_view(How::ComesToRestAndRenders, |z| z.set_pan(start, aspect));
                     tx.instant();
                 } else if was_gesture {
                     tx.instant();
@@ -1112,7 +1120,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
             if moved {
                 s.photo_last_tap = None;
                 if let Some(start) = start {
-                    s.change_view(How::ComesToRest, |z| z.set_pan([start[0] + d.dx, start[1] + d.dy], aspect));
+                    s.change_view(How::ComesToRestAndRenders, |z| z.set_pan([start[0] + d.dx, start[1] + d.dy], aspect));
                     tx.instant();
                 }
                 return;
@@ -1185,13 +1193,13 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
     s.end_original_hold();
     let factor = (1.0 + e.delta).clamp(0.1, 10.0);
     let how = match (e.wheel, e.phase) {
-        (true, _) | (false, GesturePhase::Ended) => How::ComesToRest,
+        (true, _) | (false, GesturePhase::Ended) => How::ComesToRestAndRenders,
         (false, GesturePhase::Began | GesturePhase::Moved) => How::GestureStep,
     };
     if how == How::GestureStep {
         s.begin_zoom_gesture();
     }
-    if how == How::ComesToRest {
+    if how == How::ComesToRestAndRenders {
         tx.instant();
     }
     let frame_px = s.frame_px;
@@ -1234,7 +1242,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
         let was_anim = s.session.view.animation().is_some();
         let was_holding = s.session.original.holding();
         photo_adjust::end(s);
-        s.clear_photo_tap();
+        s.forget_the_photo_tap();
         s.end_original_hold();
         match e.phase {
             GesturePhase::Ended => {
@@ -1243,10 +1251,10 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
                     let moved = e.dx != 0.0 || e.dy != 0.0;
                     if moved {
                         tx.instant();
-                        s.change_view(How::ComesToRest, |z| z.pan_by(e.dx, e.dy, aspect));
+                        s.change_view(How::ComesToRestAndRenders, |z| z.pan_by(e.dx, e.dy, aspect));
                     } else if was_active || !s.tile_worker.is_busy() {
                         tx.instant();
-                        s.come_to_rest();
+                        s.render_what_the_view_shows();
                     } else if !was_anim && !was_holding {
                         tx.live_only();
                     } else {
@@ -1254,7 +1262,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
                     }
                 } else if was_active {
                     tx.instant();
-                    s.come_to_rest();
+                    s.render_what_the_view_shows();
                 } else if !was_anim && !was_holding {
                     tx.live_only();
                 } else {
@@ -1286,23 +1294,26 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
     }
     let was_anim = s.session.view.animation().is_some();
     let was_holding = s.session.original.holding();
-    s.clear_photo_tap();
+    s.forget_the_photo_tap();
     s.end_original_hold();
     let unphased =
         e.notch || !e.precise || (e.phase == GesturePhase::Moved && !s.session.view.gesture_running());
     let how = match (e.phase, unphased) {
-        (GesturePhase::Ended, _) | (_, true) => How::ComesToRest,
+        (GesturePhase::Ended, _) | (_, true) => How::ComesToRestAndRenders,
         (GesturePhase::Began | GesturePhase::Moved, false) => How::GestureStep,
     };
     if how == How::GestureStep {
         s.begin_zoom_gesture();
     }
-    if how == How::ComesToRest {
+    if how == How::ComesToRestAndRenders {
         tx.instant();
     }
     match e.dx != 0.0 || e.dy != 0.0 {
         true => s.change_view(how, |z| z.pan_by(e.dx, e.dy, aspect)),
-        false if how == How::ComesToRest => s.come_to_rest(),
+        false if how == How::ComesToRestAndRenders => {
+            s.end_view_gesture();
+            s.render_what_the_view_shows();
+        }
         false => {}
     }
     if how == How::GestureStep {
@@ -1776,7 +1787,7 @@ pub(crate) fn poll_zoom_animation(s: &mut State, clock: f64, tx: &mut Tx) -> Nee
     if u >= 1.0 {
         s.end_view_animation();
         if anim.to_fit {
-            s.set_view(ViewTransform::FIT, How::ComesToRest);
+            s.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
         } else {
             s.change_view(s.view_how_now(), |z| {
                 *z = z.with_zoom_pan(anim.to_zoom, anim.to_pan);

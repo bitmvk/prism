@@ -2309,6 +2309,33 @@ fn tile_clears_and_cancels() -> (usize, usize) {
 }
 
 #[test]
+fn a_touch_wheel_end_without_movement_during_an_animated_reset_still_reaches_fit() {
+    let mut rt = big_opened();
+    rt.frame(1.0 / 60.0);
+    let (px, py) = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    let double_tap = |rt: &mut Runtime<State>| {
+        for _ in 0..2 {
+            rt.pointer_down(px, py);
+            rt.pointer_up(px, py);
+            rt.frame(1.0 / 60.0);
+        }
+    };
+    double_tap(&mut rt);
+    settle(&mut rt, "zoomed in", |s| idle(s) && s.session.view.animation().is_none());
+    assert!(rt.state.zoom().is_zoomed());
+    rt.frame(1.0);
+    double_tap(&mut rt);
+    assert!(rt.state.session.view.animation().is_some_and(|a| a.to_fit), "the reset to fit animates");
+    let mut lifted = WheelEvent::new(0.0, 0.0).at(px, py).phase(GesturePhase::Ended);
+    lifted.touch = true;
+    lifted.precise = true;
+    rt.wheel_event(lifted);
+    settle(&mut rt, "the reset ends", |s| idle(s) && s.session.view.animation().is_none());
+    assert_eq!(rt.state.session.view.transform(), crate::session::view::ViewTransform::FIT, "fingers lifting with no movement do not stop the reset");
+}
+
+#[test]
 fn a_zoomed_pan_cancels_tile_work_once_and_clears_original_tiles_only_when_a_press_armed_a_hold() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
@@ -3737,7 +3764,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
         set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Progress::Completed);
     });
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom = 3.0; s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
+        { let mut by_hand = s.zoom(); by_hand.zoom = 3.0; s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     drop(held);
     settle(&mut rt, "zoomed", idle);

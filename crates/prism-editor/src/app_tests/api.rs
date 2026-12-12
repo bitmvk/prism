@@ -306,7 +306,7 @@ fn a_zoomed_drag_with_the_histogram_shown_publishes_the_look_of_what_lands_on_sc
         let z200 = 2.0 * s.zoom().one_to_one_zoom(s.frame_px);
         let mut zoomed = s.zoom();
         zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
-        s.set_view(zoomed.transform(), crate::session::view::How::Settled);
+        s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed in", idle);

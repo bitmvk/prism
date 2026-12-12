@@ -66,7 +66,7 @@ fn zoom_in(rt: &mut Rt, zoom: f32) {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(zoom, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(zoom, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(rt);
     assert!(rt.state.zoom().is_zoomed());

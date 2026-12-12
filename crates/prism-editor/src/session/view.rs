@@ -18,8 +18,8 @@ impl ViewTransform {
 pub(crate) enum How {
     GestureStep,
     AnimationFrame,
-    Settled,
-    ComesToRest,
+    SettledWithoutRendering,
+    ComesToRestAndRenders,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -120,9 +120,12 @@ impl View {
 
     pub(crate) fn set(&mut self, transform: ViewTransform, how: How) {
         match how {
-            How::GestureStep => self.gesture = true,
+            How::GestureStep => {
+                self.gesture = true;
+                self.anim = None;
+            }
             How::AnimationFrame => assert!(self.anim.is_some(), "an animation frame with no animation running"),
-            How::Settled | How::ComesToRest => {
+            How::SettledWithoutRendering | How::ComesToRestAndRenders => {
                 self.gesture = false;
                 self.anim = None;
             }
@@ -167,7 +170,7 @@ mod tests {
     #[test]
     fn a_settled_transform_is_laid_out_at_once() {
         let mut v = View::default();
-        v.set(ZOOMED, How::Settled);
+        v.set(ZOOMED, How::SettledWithoutRendering);
         assert_eq!((v.transform(), v.laid_out()), (ZOOMED, ZOOMED));
         assert!(!v.is_live());
     }
@@ -199,7 +202,7 @@ mod tests {
         v.animate(anim);
         v.set(ZOOMED, How::AnimationFrame);
         assert_eq!(v.laid_out(), ViewTransform::FIT);
-        v.set(ZOOMED, How::Settled);
+        v.set(ZOOMED, How::SettledWithoutRendering);
         assert!(v.animation().is_none() && !v.is_live());
         assert_eq!(v.laid_out(), ZOOMED);
     }
