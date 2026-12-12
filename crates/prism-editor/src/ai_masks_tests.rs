@@ -156,8 +156,7 @@ fn cancel_stops_the_run() {
     assert!(cancel_run(&mut rt.state));
     assert!(rt.state.ai.run.is_none() && rt.state.bakes.running.is_empty());
     for _ in 0..20 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     assert!(!baked(&rt));
 }

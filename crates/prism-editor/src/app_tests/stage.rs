@@ -3026,8 +3026,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
     let wait = |rt: &mut Runtime<State>, secs: f64| {
         let mut t = 0.0;
         while t < secs {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            frame_and_let_jobs_land(rt, 1.0 / 60.0);
             t += 1.0 / 60.0;
         }
     };
@@ -3114,8 +3113,7 @@ fn a_held_crop_panel_control_holds_the_sharp_tiles() {
     rt.frame(1.0 / 60.0);
     assert!(history::gesture_live(&rt.state), "the Straighten drag is live");
     for _ in 0..((CROP_SETTLE_SECS * 3.0 * 60.0) as usize) {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     assert!(rt.state.crop_settle.is_some(), "still held while the finger is down");
     assert!(

@@ -44,8 +44,7 @@ fn stale_render_answers_never_reach_the_preview() {
         s.generation.fetch_add(1, Ordering::SeqCst);
     });
     for _ in 0..50 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     assert_eq!(
         rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap(),
@@ -123,8 +122,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
         !s.session.jobs.rendered.is_pending()
     });
     for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     assert_eq!(preview_long_edge(&rt.state), 1600, "the final stays");
     assert_eq!(
@@ -264,7 +262,8 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
     settle(&mut rt, "late startup", idle);
     assert!(
         rt.state.toasts.shown().is_none(),
-        "no unexpected toast on late startup"
+        "no unexpected toast on late startup: {:?}",
+        rt.state.toasts.shown()
     );
     assert!(rt.state.session.doc.rec().is_some());
     assert!(rt.state.has_preview);
@@ -3231,8 +3230,7 @@ fn a_failing_curve_histogram_render_is_requested_once() {
         s.session.jobs.curve_histograms.idle()
     });
     for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(2));
+        frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     assert_eq!(
         rt.state.session.jobs.curve_histograms.requests(), 1,

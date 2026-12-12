@@ -480,8 +480,7 @@ fn a_jittery_finger_starts_few_previews() {
     for i in 0..60 {
         let dx = if i % 2 == 0 { 1.0 } else { -1.0 };
         rt.pointer_move(at.0 + dx, at.1);
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     previewed(&mut rt);
     let n = rt.state.eyedropper.previews;

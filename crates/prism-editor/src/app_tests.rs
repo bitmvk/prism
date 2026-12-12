@@ -47,7 +47,126 @@ impl Shell for DesktopTest {
 }
 
 pub(crate) fn phone_app() -> AppSpec<State> {
-    app_spec::<PhoneTest>()
+    AppSpec { setup: Some(setup_woken_for_the_harness), ..app_spec::<PhoneTest>() }
+}
+
+#[derive(Default)]
+struct AppWakes {
+    rung: std::sync::Mutex<u64>,
+    rang: std::sync::Condvar,
+}
+
+impl AppWakes {
+    fn ring(&self) {
+        *self.rung.lock().unwrap() += 1;
+        self.rang.notify_all();
+    }
+
+    fn rung(&self) -> u64 {
+        *self.rung.lock().unwrap()
+    }
+
+    fn wait_past(&self, rung: u64, at_most: std::time::Duration) -> bool {
+        let count = self.rung.lock().unwrap();
+        let (count, _) = self.rang.wait_timeout_while(count, at_most, |count| *count == rung).unwrap();
+        *count != rung
+    }
+}
+
+thread_local! {
+    static THIS_THREADS_APP_WAKES: Arc<AppWakes> = Arc::default();
+}
+
+fn this_threads_app_wakes() -> Arc<AppWakes> {
+    THIS_THREADS_APP_WAKES.with(Arc::clone)
+}
+
+fn setup_woken_for_the_harness(s: &mut State, waker: rune::Waker) {
+    let wakes = this_threads_app_wakes();
+    setup(s, Arc::new(move || {
+        waker();
+        wakes.ring();
+    }));
+}
+
+const SETTLE_GIVES_UP_AFTER_FRAMES: usize = 3000;
+const SETTLE_GIVES_UP_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+const A_FRAME_WAITS_FOR_A_JOB_AT_MOST: std::time::Duration = std::time::Duration::from_millis(10);
+
+pub(crate) fn settle_until(rt: &mut Runtime<State>, what: &str, done: impl Fn(&Runtime<State>) -> bool) {
+    let mut stepper = Stepper::new(1.0 / 60.0);
+    loop {
+        stepper.step(rt);
+        if done(rt) {
+            return;
+        }
+        assert!(!stepper.gave_up(), "timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
+    }
+}
+
+fn settle_frames(rt: &mut Runtime<State>, what: &str, dt: f64, done: impl Fn(&State) -> bool, mut check: impl FnMut(&Runtime<State>, usize)) {
+    let mut stepper = Stepper::new(dt);
+    for step in 0.. {
+        stepper.step(rt);
+        check(rt, step);
+        if done(&rt.state) {
+            return;
+        }
+        assert!(!stepper.gave_up(), "timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
+    }
+}
+
+struct Stepper {
+    wakes: Arc<AppWakes>,
+    dt: f64,
+    next: NextFrame,
+    rung_before_the_last_frame: u64,
+    steps: usize,
+    started: std::time::Instant,
+}
+
+enum NextFrame {
+    AdvancesTheClock,
+    DeliversWhatLanded,
+}
+
+impl Stepper {
+    fn new(dt: f64) -> Self {
+        Self { wakes: this_threads_app_wakes(), dt, next: NextFrame::AdvancesTheClock, rung_before_the_last_frame: 0, steps: 0, started: std::time::Instant::now() }
+    }
+
+    fn step(&mut self, rt: &mut Runtime<State>) {
+        if self.steps > 0 {
+            self.next = wait_for_a_job_unless_the_clock_is_due(rt, &self.wakes, self.rung_before_the_last_frame, self.dt);
+        }
+        self.rung_before_the_last_frame = self.wakes.rung();
+        rt.frame(match self.next {
+            NextFrame::AdvancesTheClock => self.dt,
+            NextFrame::DeliversWhatLanded => 0.0,
+        });
+        self.steps += 1;
+    }
+
+    fn gave_up(&self) -> bool {
+        self.steps >= SETTLE_GIVES_UP_AFTER_FRAMES && self.started.elapsed() >= SETTLE_GIVES_UP_AFTER
+    }
+}
+
+fn wait_for_a_job_unless_the_clock_is_due(rt: &Runtime<State>, wakes: &AppWakes, rung: u64, dt: f64) -> NextFrame {
+    if rt.next_wake().is_some_and(|wake| wake.as_secs_f64() <= dt) {
+        return NextFrame::AdvancesTheClock;
+    }
+    match wakes.wait_past(rung, A_FRAME_WAITS_FOR_A_JOB_AT_MOST) {
+        true => NextFrame::DeliversWhatLanded,
+        false => NextFrame::AdvancesTheClock,
+    }
+}
+
+pub(super) fn frame_and_let_jobs_land(rt: &mut Runtime<State>, dt: f64) {
+    let wakes = this_threads_app_wakes();
+    let rung = wakes.rung();
+    rt.frame(dt);
+    wait_for_a_job_unless_the_clock_is_due(rt, &wakes, rung, dt);
 }
 
 fn photo_png() -> Vec<u8> {
@@ -90,25 +209,11 @@ pub(super) fn toast_text(s: &State) -> &str {
 }
 
 pub(super) fn settle_still(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
-    for _ in 0..3000 {
-        rt.frame(0.0);
-        if done(&rt.state) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
+    settle_frames(rt, what, 0.0, done, |_, _| {});
 }
 
 pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
-    for _ in 0..3000 {
-        rt.frame(1.0 / 60.0);
-        if done(&rt.state) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
+    settle_frames(rt, what, 1.0 / 60.0, done, |_, _| {});
 }
 
 pub(super) fn idle(s: &State) -> bool {
@@ -671,17 +776,9 @@ fn settle_checking(
     rt: &mut Runtime<State>,
     what: &str,
     done: impl Fn(&State) -> bool,
-    mut check: impl FnMut(&Runtime<State>, usize),
+    check: impl FnMut(&Runtime<State>, usize),
 ) {
-    for step in 0..3000 {
-        rt.frame(1.0 / 60.0);
-        check(rt, step);
-        if done(&rt.state) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
+    settle_frames(rt, what, 1.0 / 60.0, done, check);
 }
 
 pub(super) fn texts(rt: &Runtime<State>) -> Vec<String> {

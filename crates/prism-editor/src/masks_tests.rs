@@ -642,8 +642,7 @@ fn the_brush_paints_erases_and_two_fingers_cancel_it() {
     rt.frame(1.0 / 60.0);
     for i in 1..=20 {
         rt.pointer_move(a.0 + (b.0 - a.0) * i as f32 / 20.0, a.1);
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(Duration::from_millis(5));
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     element_rect(&rt, "brush-circle");
     assert!(

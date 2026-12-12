@@ -825,22 +825,14 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     media.set_access(Access::Full);
     settle(&mut rt, "check with errors", quiet);
     for _ in 0..20 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     assert_eq!(rt.state.lib.unknown().len(), 2);
     assert!(rt.state.lib.missing.is_empty());
     assert!(!has(&rt, "library-no-access"));
 
     media.exists_unknown.store(false, Ordering::SeqCst);
-    for _ in 0..3000 {
-        rt.frame(1.0 / 30.0);
-        if rt.state.lib.missing.contains(&a) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(rt.state.lib.missing.contains(&a));
+    wait_for(&mut rt, "a found missing", |rt| rt.state.lib.missing.contains(&a));
     assert!(!rt.state.lib.missing.contains(&c));
 }
 
@@ -1037,14 +1029,7 @@ fn the_app_keeps_its_data_in_the_folder_the_media_source_names() {
 }
 
 fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
-    for _ in 0..3000 {
-        rt.frame(1.0 / 60.0);
-        if done(rt) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("timed out waiting for {what}");
+    crate::app_tests::settle_until(rt, what, done);
 }
 
 fn thumb_size(rt: &Rt, key: &str) -> Option<(u32, u32)> {
@@ -2510,19 +2495,16 @@ fn pick_and_import(rt: &mut Rt, uris: &[String]) {
 }
 
 fn wait_with_toasts(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Vec<String> {
-    let mut toasts: Vec<String> = Vec::new();
-    for _ in 0..3000 {
-        rt.frame(1.0 / 60.0);
+    let toasts: std::cell::RefCell<Vec<String>> = Default::default();
+    crate::app_tests::settle_until(rt, what, |rt| {
         let t = toast_text(&rt.state);
+        let mut toasts = toasts.borrow_mut();
         if !t.is_empty() && toasts.last().map(String::as_str) != Some(t) {
             toasts.push(t.to_string());
         }
-        if done(rt) {
-            return toasts;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    panic!("timed out waiting for {what}");
+        done(rt)
+    });
+    toasts.into_inner()
 }
 
 fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
