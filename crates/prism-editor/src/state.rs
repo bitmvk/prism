@@ -166,13 +166,9 @@ pub struct State {
     pub(crate) last_layout_window_h: Cell<f32>,
     pub(crate) layout: Layout,
     pub(crate) expanded: HashSet<String>,
-    pub(crate) published_pixels: Option<Arc<crate::readback::PreviewPixels>>,
-    pub(crate) published_look: Option<Arc<crate::readback::PreviewLook>>,
     pub(crate) pointer_nudge: Option<widgets::pointer_slider::Nudge>,
     pub(crate) sides: desktop::Sides,
     pub(crate) scope: desktop::scopes::ScopeView,
-    pub(crate) scopes: RefCell<Option<desktop::scopes::Scopes>>,
-    pub(crate) clip_overlay: RefCell<Option<desktop::scopes::ClipOverlay>>,
     pub(crate) popup_request: Option<rune::PopupMenuRequest>,
 }
 
@@ -203,14 +199,7 @@ impl State {
     }
 
     pub(crate) fn publish_readbacks(&mut self, readbacks: crate::readback::Readbacks) {
-        if let Some(look) = readbacks.look {
-            crate::test_seam::note(crate::test_seam::Seen::PreviewLookPublished);
-            self.published_look = Some(look);
-        }
-        if let Some(pixels) = readbacks.pixels {
-            crate::test_seam::note(crate::test_seam::Seen::PreviewPixelsPublished);
-            self.published_pixels = Some(pixels);
-        }
+        self.session.published.publish(readbacks);
     }
 
     pub(crate) fn set_preview_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) {
@@ -361,13 +350,9 @@ impl State {
             last_layout_window_h: Cell::new(0.0),
             layout: Layout::Phone,
             expanded: HashSet::new(),
-            published_pixels: None,
-            published_look: None,
             pointer_nudge: None,
             sides: desktop::Sides::default(),
             scope: desktop::scopes::ScopeView::default(),
-            scopes: RefCell::new(None),
-            clip_overlay: RefCell::new(None),
             popup_request: None,
         };
         if no_storage {
@@ -487,8 +472,6 @@ impl State {
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = DrawnVersion::default();
-        self.published_pixels = None;
-        self.published_look = None;
         self.fit_requested = (0, DrawnVersion::default());
         self.fit_heal_rev = None;
         self.stage_target = StageTarget::default();

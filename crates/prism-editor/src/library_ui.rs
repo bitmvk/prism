@@ -1335,7 +1335,7 @@ fn leave_editor(s: &mut State) {
             let key = library_thumb_key(id);
             let bucket = s.lib.thumbs.bucket(&key);
             let drawn = s.session.doc.drawn_version();
-            let published = s.published_pixels.clone().filter(|p| p.edit_rev == drawn && p.crop_view.is_none());
+            let published = s.session.published.pixels.clone().filter(|p| p.edit_rev == drawn && p.crop_view.is_none());
             if let Some(p) = &published {
                 s.lib.thumbs.show_now(&key, Thumb { width: p.width, height: p.height, rgba: p.rgba.clone() });
             }

@@ -304,3 +304,20 @@ fn each_shell_starts_its_app_in_its_own_layout() {
         assert_eq!(api::layout(&rt.state), Layout::Phone);
     }
 }
+
+#[test]
+fn closing_a_photo_frees_its_published_pixels_everywhere() {
+    let mut rt = opened();
+    rt.update(|s, _| {
+        crate::editor::set_layout(s, crate::state::Layout::Desktop);
+        s.scope.show_highlights = true;
+    });
+    settle(&mut rt, "desktop", idle);
+    let s = &rt.state;
+    assert!(crate::desktop::scopes::scopes(s).is_some() && crate::desktop::scopes::clip_overlay(s).is_some());
+    let look = Arc::downgrade(s.session.published.look.as_ref().expect("a published look"));
+    let pixels = Arc::downgrade(s.session.published.pixels.as_ref().expect("published pixels"));
+    rt.update(|s, _| s.end_session());
+    assert!(look.upgrade().is_none(), "no scope or overlay keeps the closed photo's look");
+    assert!(pixels.upgrade().is_none(), "no scope or overlay keeps the closed photo's pixels");
+}

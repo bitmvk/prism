@@ -146,7 +146,7 @@ pub struct Histogram {
 }
 
 pub fn photo_histogram(s: &State) -> Option<Arc<Histogram>> {
-    let published = s.published_look.as_ref().filter(|_| s.has_preview)?;
+    let published = s.session.published.look.as_ref().filter(|_| s.has_preview)?;
     Some(published.histogram.clone())
 }
 

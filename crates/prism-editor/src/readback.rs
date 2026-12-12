@@ -128,3 +128,23 @@ impl Readbacks {
         }
     }
 }
+
+#[derive(Default)]
+pub(crate) struct Published {
+    pub(crate) look: Option<Arc<PreviewLook>>,
+    pub(crate) pixels: Option<Arc<PreviewPixels>>,
+    pub(crate) scopes: crate::desktop::scopes::Derived,
+}
+
+impl Published {
+    pub(crate) fn publish(&mut self, readbacks: Readbacks) {
+        if let Some(look) = readbacks.look {
+            crate::test_seam::note(crate::test_seam::Seen::PreviewLookPublished);
+            self.look = Some(look);
+        }
+        if let Some(pixels) = readbacks.pixels {
+            crate::test_seam::note(crate::test_seam::Seen::PreviewPixelsPublished);
+            self.pixels = Some(pixels);
+        }
+    }
+}

@@ -4,6 +4,7 @@ use crate::readback::{PreviewLook, PreviewPixels};
 use crate::state::Layout;
 use super::Side;
 use rune::Pixels;
+use std::cell::RefCell;
 use std::sync::Arc;
 
 const SCOPE_ROWS: usize = 128;
@@ -78,6 +79,12 @@ pub(crate) struct Clipping {
     pub(crate) highlights: bool,
 }
 
+#[derive(Default)]
+pub(crate) struct Derived {
+    scopes: RefCell<Option<Scopes>>,
+    clip_overlay: RefCell<Option<ClipOverlay>>,
+}
+
 #[derive(Clone)]
 pub(crate) struct Scopes {
     of: Arc<PreviewLook>,
@@ -99,7 +106,9 @@ impl ClipSource {
     fn of(s: &State) -> Option<Self> {
         let look = published(s)?;
         let pixels = s
-            .published_pixels
+            .session
+            .published
+            .pixels
             .as_ref()
             .filter(|p| p.edit_rev == look.edit_rev && p.crop_view == look.crop_view);
         Some(match pixels {
@@ -125,7 +134,7 @@ impl ClipSource {
 }
 
 #[derive(Clone)]
-pub(crate) struct ClipOverlay {
+struct ClipOverlay {
     of: ClipSource,
     shadows: bool,
     highlights: bool,
@@ -133,7 +142,7 @@ pub(crate) struct ClipOverlay {
 }
 
 fn published(s: &State) -> Option<&Arc<PreviewLook>> {
-    s.published_look.as_ref().filter(|_| s.has_preview)
+    s.session.published.look.as_ref().filter(|_| s.has_preview)
 }
 
 pub(crate) fn look_is_shown(s: &State) -> bool {
@@ -143,11 +152,11 @@ pub(crate) fn look_is_shown(s: &State) -> bool {
 
 pub(crate) fn scopes(s: &State) -> Option<Scopes> {
     let of = published(s)?;
-    if let Some(c) = s.scopes.borrow().as_ref().filter(|c| Arc::ptr_eq(&c.of, of)) {
+    if let Some(c) = s.session.published.scopes.scopes.borrow().as_ref().filter(|c| Arc::ptr_eq(&c.of, of)) {
         return Some(c.clone());
     }
     let built = build(of);
-    *s.scopes.borrow_mut() = Some(built.clone());
+    *s.session.published.scopes.scopes.borrow_mut() = Some(built.clone());
     Some(built)
 }
 
@@ -158,6 +167,9 @@ pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
     }
     let of = ClipSource::of(s)?;
     if let Some(c) = s
+        .session
+        .published
+        .scopes
         .clip_overlay
         .borrow()
         .as_ref()
@@ -169,7 +181,7 @@ pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
     let (sw, sh, small) = downsample(w, h, rgba, OVERLAY_EDGE);
     let pixels = Pixels::new();
     pixels.set(sw, sh, clip_map(&small, v.show_shadows, v.show_highlights));
-    *s.clip_overlay.borrow_mut() = Some(ClipOverlay {
+    *s.session.published.scopes.clip_overlay.borrow_mut() = Some(ClipOverlay {
         of,
         shadows: v.show_shadows,
         highlights: v.show_highlights,

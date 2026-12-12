@@ -99,6 +99,7 @@ pub(crate) struct Session {
     pub(crate) photo: OpenPhoto,
     pub(crate) jobs: SessionJobs,
     pub(crate) picks: crate::tool_panel::ToolPicks,
+    pub(crate) published: crate::readback::Published,
 }
 
 impl Session {
@@ -108,6 +109,7 @@ impl Session {
             photo: OpenPhoto::default(),
             jobs: SessionJobs::new(waker),
             picks: Default::default(),
+            published: Default::default(),
         }
     }
 
@@ -184,7 +186,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default() }, o.contexts_not_followed)
+        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default() }, o.contexts_not_followed)
     }
 }
 
