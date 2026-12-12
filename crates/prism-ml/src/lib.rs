@@ -13,7 +13,7 @@ pub use manifest::{
     Activation, Aspect, Device, Format, InputSpec, Kind, Layout, MATTING_DIST, MATTING_IMAGE,
     Manifest, Normalize, OutputSpec, RunsOn,
 };
-pub use store::{Installed, ModelStore, Progress, free_bytes};
+pub use store::{Installed, ModelStore, Progress, free_bytes, mask_models_in};
 
 #[derive(Debug, thiserror::Error)]
 pub enum MlError {

@@ -8,7 +8,7 @@ use crate::{MlError, Result};
 use prism_core::color::WorkingSpace;
 use prism_core::geom::Size;
 use prism_core::tool::CpuImage;
-use prism_tools::ai_mask::{MaskRunner, MattedTile, MattingModel, MlMask, Quality};
+use prism_tools::ai_mask::{InstalledModels, MaskRunner, MattedTile, MattingModel, MlMask, Quality};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -643,6 +643,17 @@ fn unsqueeze_to_frame_aspect_at_model_resolution(mask: MlMask, frame: Size) -> M
     MlMask { size: to, values }
 }
 
+pub fn mask_models_in(installed: &[Installed]) -> InstalledModels {
+    let runnable = |kind: Kind| (installed.iter()).map(|i| &i.manifest).filter(move |m| m.kind == kind && m.can_run());
+    let mut matting: Vec<&Manifest> = runnable(Kind::Matting).collect();
+    let gpu_files_before_npu_ones = |m: &&Manifest| m.runs_on != RunsOn::Gpu;
+    matting.sort_by_key(gpu_files_before_npu_ones);
+    InstalledModels {
+        subject: runnable(Kind::Subject).map(|m| m.id.clone()).collect(),
+        matting: (matting.into_iter()).map(|m| MattingModel { tile: m.input.sizes[0], id: m.id.clone() }).collect(),
+    }
+}
+
 impl MaskRunner for ModelStore {
     fn input_size(&self, model: &str, quality: Quality) -> Option<u32> {
         Some(self.get(model)?.manifest.size_for(quality))
@@ -666,24 +677,11 @@ impl MaskRunner for ModelStore {
     }
 
     fn subject_models(&self) -> Vec<String> {
-        (self.installed().into_iter())
-            .map(|i| i.manifest)
-            .filter(|m| m.kind == Kind::Subject && m.can_run())
-            .map(|m| m.id)
-            .collect()
+        mask_models_in(&self.installed()).subject
     }
 
     fn matting_models(&self) -> Vec<MattingModel> {
-        let mut models = self.matting_models();
-        models.retain(|m| m.can_run());
-        let gpu_files_before_npu_ones = |m: &Manifest| m.runs_on != RunsOn::Gpu;
-        models.sort_by_key(gpu_files_before_npu_ones);
-        (models.into_iter())
-            .map(|m| MattingModel {
-                tile: m.input.sizes[0],
-                id: m.id,
-            })
-            .collect()
+        mask_models_in(&self.installed()).matting
     }
 
     fn run_matting(

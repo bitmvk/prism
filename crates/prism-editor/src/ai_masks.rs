@@ -632,7 +632,8 @@ fn ml_settings(s: &State) -> MlSettings {
 
 pub(crate) fn replace_the_installed_models(s: &mut State) {
     s.ai.installed = (s.ai.store.as_ref()).map(|store| store.installed()).unwrap_or_default();
-    s.ai.models = s.ai.store.clone().map(|store| MaskModels::new(store));
+    let listed = prism_ml::mask_models_in(&s.ai.installed);
+    s.ai.models = s.ai.store.clone().map(|store| MaskModels::listed(store, listed));
     give_the_engine_the_installed_models(s);
 }
 

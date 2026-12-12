@@ -90,9 +90,9 @@ pub fn matting_for<'a>(
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-struct InstalledModels {
-    subject: Vec<String>,
-    matting: Vec<MattingModel>,
+pub struct InstalledModels {
+    pub subject: Vec<String>,
+    pub matting: Vec<MattingModel>,
 }
 
 impl InstalledModels {
@@ -111,6 +111,10 @@ pub struct MaskModels {
 impl MaskModels {
     pub fn new(runner: Arc<dyn MaskRunner>) -> Self {
         let installed = InstalledModels::listed_by(&*runner);
+        Self::listed(runner, installed)
+    }
+
+    pub fn listed(runner: Arc<dyn MaskRunner>, installed: InstalledModels) -> Self {
         Self { runner, installed, settings: MlSettings::default() }
     }
 

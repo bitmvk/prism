@@ -87,13 +87,6 @@ pub(crate) struct GestureStartContexts {
     pub(crate) contexts: ContextsAt,
 }
 
-impl GestureStartContexts {
-    pub(crate) fn of(eng: &Engine, record: Arc<EditRecord>) -> Self {
-        let contexts = ContextsAt::computed_now(eng, Caller::Gesture, &record);
-        Self { record, contexts }
-    }
-}
-
 pub(crate) enum ContextsSeen {
     Unknown,
     Computed(ContextsAt),

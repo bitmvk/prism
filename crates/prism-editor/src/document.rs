@@ -75,9 +75,9 @@ struct GestureStart {
 }
 
 impl GestureStart {
-    fn of(eng: &Engine, rec: &Arc<EditRecord>, version: ContentVersion) -> Self {
+    fn of(rec: &Arc<EditRecord>, contexts: ContextsAt, version: ContentVersion) -> Self {
         Self {
-            at: Arc::new(GestureStartContexts::of(eng, rec.clone())),
+            at: Arc::new(GestureStartContexts { record: rec.clone(), contexts }),
             version,
             drawn_by_an_overlay: false,
             following: GestureFollowing::default(),
@@ -177,7 +177,7 @@ impl Document {
         let in_a_gesture = change.undo == Undo::Recorded && (change.progress != Progress::Completed || self.gesture_start.is_some());
         let seen = match in_a_gesture {
             true => {
-                let start = self.gesture_start.get_or_insert_with(|| GestureStart::of(eng, rec, self.content));
+                let start = self.gesture_start.get_or_insert_with(|| GestureStart::of(rec, ContextsAt::computed_now(eng, Caller::Gesture, rec), self.content));
                 ContextsSeen::during_a_gesture_step(eng, start.at.clone(), rec, start.following.clone())
             }
             false => ContextsSeen::before_the_record_changes(rec),
@@ -196,11 +196,16 @@ impl Document {
             return self.apply_outside_undo(eng, change, seen, f);
         }
         let rec = self.rec.as_mut()?;
-        self.history.before_edit(rec, || ContextsAt::computed_now(eng, Caller::Gesture, rec));
+        let gesture_start = &self.gesture_start;
+        let contexts_now = || match gesture_start {
+            Some(start) if Arc::ptr_eq(&start.at.record, rec) => start.at.contexts.clone(),
+            _ => ContextsAt::computed_now(eng, Caller::Gesture, rec),
+        };
+        self.history.before_edit(rec, contexts_now);
         let before = match change.progress {
             Progress::Completed => Some(rec.clone()),
             progress => {
-                let start = self.gesture_start.get_or_insert_with(|| GestureStart::of(eng, rec, self.content));
+                let start = self.gesture_start.get_or_insert_with(|| GestureStart::of(rec, ContextsAt::computed_now(eng, Caller::Gesture, rec), self.content));
                 start.drawn_by_an_overlay |= progress == Progress::GestureStepDrawnByAnOverlay;
                 None
             }
