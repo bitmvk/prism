@@ -148,7 +148,7 @@ impl Stepper {
     }
 
     fn gave_up(&self) -> bool {
-        self.steps >= SETTLE_GIVES_UP_AFTER_FRAMES && self.started.elapsed() >= SETTLE_GIVES_UP_AFTER
+        self.steps >= SETTLE_GIVES_UP_AFTER_FRAMES || self.started.elapsed() >= SETTLE_GIVES_UP_AFTER
     }
 }
 

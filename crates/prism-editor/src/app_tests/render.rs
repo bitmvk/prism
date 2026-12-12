@@ -3164,11 +3164,8 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         );
     });
     settle(&mut rt, "curve self edit", idle);
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
     assert_eq!(
-        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered), 1,
+        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRequested), 1,
         "editing the curve itself must not re-render its upstream histogram"
     );
 
@@ -3182,11 +3179,8 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         );
     });
     settle(&mut rt, "downstream vignette edit", idle);
-    for _ in 0..10 {
-        rt.frame(1.0 / 60.0);
-    }
     assert_eq!(
-        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered), 1,
+        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRequested), 1,
         "editing a tool above Tone Curve must not re-render its histogram"
     );
 
