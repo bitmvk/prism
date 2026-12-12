@@ -2,7 +2,7 @@ use crate::autosave::{Autosave, SaveDue};
 use crate::document::ContentVersion;
 use crate::bento::{self, Band, Layout};
 use crate::jobs::{AppWake, Background, Job, Jobs};
-use crate::library::{self, FailureCause, Library, Photo, PhotoId, THUMB_BUCKETS, Written};
+use crate::library::{self, FailureCause, Library, LibraryRevision, Photo, PhotoId, THUMB_BUCKETS, Written};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::{
@@ -24,8 +24,10 @@ use prism_core::io::{EditStore, IoError};
 use std::time::Duration;
 
 pub(crate) mod desk;
+mod kept;
 mod thumbs;
 
+pub(crate) use kept::{Kept, KeptVersion};
 pub(crate) use thumbs::ThumbKey;
 use thumbs::{Loaded, Thumbs};
 
@@ -149,6 +151,12 @@ impl Picker {
             copied: Vec::new(),
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ShownQuery {
+    EveryPlacedPhoto,
+    Desk(desk::DeskQuery),
 }
 
 #[derive(Default)]
@@ -288,6 +296,7 @@ pub(crate) struct LibraryUi {
     toasts_once_placed: Vec<(Vec<PhotoId>, String)>,
     aspect_found: Vec<(PhotoId, Option<f32>)>,
     aspect_committed: Option<f64>,
+    shown: Kept<(LibraryRevision, ShownQuery), Vec<PhotoId>>,
     bento: RefCell<Bento>,
     access_asked: bool,
     copying: Jobs<String, Vec<(String, String)>>,
@@ -331,6 +340,7 @@ impl LibraryUi {
             aspect_committed: None,
             aspect_reading: Vec::new(),
             toasts_once_placed: Vec::new(),
+            shown: Kept::new(crate::test_seam::Seen::LibraryShownComputed),
             bento: RefCell::new(Bento::default()),
             access_asked: false,
             copying: wake.pool("prism-copy", 1),
@@ -456,18 +466,27 @@ impl LibraryUi {
         true
     }
 
+    pub(crate) fn shown(&self, query: ShownQuery) -> (KeptVersion, Rc<Vec<PhotoId>>) {
+        let lib = &self.library;
+        self.shown.get((lib.revision(), query.clone()), || match &query {
+            ShownQuery::EveryPlacedPhoto => lib
+                .photos()
+                .iter()
+                .filter(|p| !lib.is_held(p.id))
+                .map(|p| p.id)
+                .collect(),
+            ShownQuery::Desk(q) => desk::select(lib, q),
+        })
+    }
+
     fn bento_bands(&self) -> (Rc<Vec<Band>>, Rc<Vec<PhotoId>>) {
         let b = self.bento.borrow();
         (b.bands.clone(), b.ids.clone())
     }
 
     fn bands(&self, width: f32) -> Rc<Vec<Band>> {
-        let photos: Vec<&Photo> = self
-            .library
-            .photos()
-            .iter()
-            .filter(|p| !self.library.is_held(p.id))
-            .collect();
+        let (_, shown) = self.shown(ShownQuery::EveryPlacedPhoto);
+        let photos: Vec<&Photo> = shown.iter().filter_map(|&id| self.library.get(id)).collect();
         let aspects: Vec<f32> = photos
             .iter()
             .map(|p| p.aspect_or_assumed())

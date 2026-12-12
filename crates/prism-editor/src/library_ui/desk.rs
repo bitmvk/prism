@@ -114,6 +114,34 @@ impl Sort {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DeskQuery {
+    collection: Collection,
+    chip: Chip,
+    text: String,
+    sort: Sort,
+    folders: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct FolderCount {
+    folder: String,
+    photos: usize,
+    subfolders: Vec<(String, usize)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct DeskCounts {
+    all: usize,
+    edited: usize,
+    recent: usize,
+    folders: Vec<FolderCount>,
+    opened: usize,
+    chips_in_collection: [usize; Chip::ALL.len()],
+}
+
+type CountsKey = (LibraryRevision, Vec<String>, Collection);
+
 pub(crate) struct Desk {
     pub(crate) collection: Collection,
     pub(crate) chip: Chip,
@@ -128,6 +156,7 @@ pub(crate) struct Desk {
     scanned: bool,
     meta_asked: HashSet<PhotoId>,
     meta_jobs: Jobs<PhotoId, (PhotoId, Meta)>,
+    counts: Kept<CountsKey, DeskCounts>,
 }
 
 impl Desk {
@@ -150,6 +179,7 @@ impl Desk {
             scanned: false,
             meta_asked: HashSet::new(),
             meta_jobs: wake.pool("prism-meta", 2),
+            counts: Kept::new(crate::test_seam::Seen::DeskCountsComputed),
         }
     }
 }
@@ -407,7 +437,7 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
         s.toast_what_happened(e, ToastKind::Error);
     }
     s.lib.desk.scanned = true;
-    let ids: Vec<PhotoId> = shown(s).iter().take(3).map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = shown(s).iter().take(3).copied().collect();
     s.lib.selection.set_all(ids.iter().copied());
     s.lib.desk.focus = ids.first().copied();
 }
@@ -465,25 +495,33 @@ fn meta_of<'a>(s: &'a State, p: &Photo) -> Option<&'a Meta> {
     s.lib.library.meta(p.id)
 }
 
-fn when_of(s: &State, p: &Photo) -> i64 {
-    meta_of(s, p).and_then(Meta::when).unwrap_or(p.added)
+fn when_of(lib: &Library, p: &Photo) -> i64 {
+    lib.meta(p.id).and_then(Meta::when).unwrap_or(p.added)
 }
 
-fn in_collection(s: &State, p: &Photo, folders: &[String]) -> bool {
-    match &s.lib.desk.collection {
+fn recent(p: &Photo, now: i64) -> bool {
+    p.added >= now - RECENT_SECS
+}
+
+fn in_linked_folder(p: &Photo, folders: &[String]) -> bool {
+    folders.iter().any(|f| under(&p.uri, f))
+}
+
+fn in_collection(collection: &Collection, p: &Photo, folders: &[String], now: i64) -> bool {
+    match collection {
         Collection::All => true,
         Collection::Edited => p.edited,
-        Collection::Recent => p.added >= now_secs() - RECENT_SECS,
+        Collection::Recent => recent(p, now),
         Collection::Folder(f) => under(&p.uri, f),
-        Collection::Opened => !folders.iter().any(|f| under(&p.uri, f)),
+        Collection::Opened => !in_linked_folder(p, folders),
     }
 }
 
-fn matches_query(s: &State, p: &Photo, q: &str) -> bool {
+fn matches_query(lib: &Library, p: &Photo, q: &str) -> bool {
     if q.is_empty() || p.name.to_lowercase().contains(q) {
         return true;
     }
-    let Some(m) = meta_of(s, p) else {
+    let Some(m) = lib.meta(p.id) else {
         return false;
     };
     let lens = m.shot.as_ref().and_then(|x| x.lens.clone());
@@ -493,25 +531,83 @@ fn matches_query(s: &State, p: &Photo, q: &str) -> bool {
         .any(|v| v.to_lowercase().contains(q))
 }
 
-pub(crate) fn shown(s: &State) -> Vec<&Photo> {
-    let folders = s.app_data.linked_folders();
-    let q = s.lib.desk.query.text.trim().to_lowercase();
-    let mut out: Vec<&Photo> = s
-        .lib
-        .library
-        .photos()
-        .iter()
-        .filter(|p| !s.lib.library.is_held(p.id))
-        .filter(|p| in_collection(s, p, &folders))
-        .filter(|p| s.lib.desk.chip.keeps(p))
-        .filter(|p| matches_query(s, p, &q))
-        .collect();
-    match s.lib.desk.sort {
-        Sort::Taken => out.sort_by_key(|p| std::cmp::Reverse((when_of(s, p), p.id))),
-        Sort::Added => out.sort_by_key(|p| std::cmp::Reverse((p.added, p.id))),
-        Sort::Name => out.sort_by_key(|p| p.name.to_lowercase()),
+fn query(s: &State) -> DeskQuery {
+    let desk = &s.lib.desk;
+    DeskQuery {
+        collection: desk.collection.clone(),
+        chip: desk.chip,
+        text: desk.query.text.trim().to_lowercase(),
+        sort: desk.sort,
+        folders: s.app_data.linked_folders().to_vec(),
     }
-    out
+}
+
+fn placed(lib: &Library) -> impl Iterator<Item = &Photo> {
+    lib.photos().iter().filter(|p| !lib.is_held(p.id))
+}
+
+pub(super) fn select(lib: &Library, q: &DeskQuery) -> Vec<PhotoId> {
+    let now = now_secs();
+    let mut out: Vec<&Photo> = placed(lib)
+        .filter(|p| in_collection(&q.collection, p, &q.folders, now))
+        .filter(|p| q.chip.keeps(p))
+        .filter(|p| matches_query(lib, p, &q.text))
+        .collect();
+    match q.sort {
+        Sort::Taken => out.sort_by_cached_key(|p| std::cmp::Reverse((when_of(lib, p), p.id))),
+        Sort::Added => out.sort_by_key(|p| std::cmp::Reverse((p.added, p.id))),
+        Sort::Name => out.sort_by_cached_key(|p| p.name.to_lowercase()),
+    }
+    out.into_iter().map(|p| p.id).collect()
+}
+
+pub(crate) fn shown(s: &State) -> Rc<Vec<PhotoId>> {
+    s.lib.shown(ShownQuery::Desk(query(s))).1
+}
+
+fn count(lib: &Library, folders: &[String], collection: &Collection) -> DeskCounts {
+    let now = now_secs();
+    let mut counts = DeskCounts {
+        folders: folders
+            .iter()
+            .map(|f| FolderCount { folder: f.clone(), ..FolderCount::default() })
+            .collect(),
+        ..DeskCounts::default()
+    };
+    let mut subfolders: Vec<std::collections::BTreeMap<String, usize>> = vec![Default::default(); folders.len()];
+    let prefixes: Vec<String> = folders.iter().map(|f| folder_prefix(f)).collect();
+    for p in placed(lib) {
+        counts.all += 1;
+        counts.edited += usize::from(p.edited);
+        counts.recent += usize::from(recent(p, now));
+        counts.opened += usize::from(!in_linked_folder(p, folders));
+        for (i, prefix) in prefixes.iter().enumerate() {
+            let Some(rest) = p.uri.strip_prefix(prefix.as_str()) else {
+                continue;
+            };
+            counts.folders[i].photos += 1;
+            if let Some((first, _)) = rest.split_once(MAIN_SEPARATOR) {
+                *subfolders[i].entry(format!("{prefix}{first}")).or_default() += 1;
+            }
+        }
+        if in_collection(collection, p, folders, now) {
+            for (n, chip) in counts.chips_in_collection.iter_mut().zip(Chip::ALL) {
+                *n += usize::from(chip.keeps(p));
+            }
+        }
+    }
+    for (f, subs) in counts.folders.iter_mut().zip(subfolders) {
+        f.subfolders = subs.into_iter().collect();
+    }
+    counts
+}
+
+fn counts(s: &State) -> Rc<DeskCounts> {
+    let lib = &s.lib.library;
+    let folders = s.app_data.linked_folders();
+    let collection = &s.lib.desk.collection;
+    let key = (lib.revision(), folders.to_vec(), collection.clone());
+    s.lib.desk.counts.get(key, || count(lib, folders, collection)).1
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -553,7 +649,9 @@ pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: 
     rows
 }
 
-fn items(s: &State, photos: &[&Photo], width: f32) -> Vec<Item> {
+fn items(s: &State, shown: &[PhotoId], width: f32) -> Vec<Item> {
+    let lib = &s.lib.library;
+    let photos: Vec<&Photo> = shown.iter().filter_map(|&id| lib.get(id)).collect();
     if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
         let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, p.desk_aspect())).collect();
         return justify(&a, width, ROW_TARGET_H, GAP);
@@ -561,9 +659,9 @@ fn items(s: &State, photos: &[&Photo], width: f32) -> Vec<Item> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < photos.len() {
-        let day = when_of(s, photos[i]).div_euclid(86_400);
+        let day = when_of(lib, photos[i]).div_euclid(86_400);
         let mut j = i;
-        while j < photos.len() && when_of(s, photos[j]).div_euclid(86_400) == day {
+        while j < photos.len() && when_of(lib, photos[j]).div_euclid(86_400) == day {
             j += 1;
         }
         out.push(Item::Day {
@@ -578,7 +676,7 @@ fn items(s: &State, photos: &[&Photo], width: f32) -> Vec<Item> {
 }
 
 pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
-    let order: Vec<PhotoId> = shown(s).iter().map(|p| p.id).collect();
+    let order = shown(s);
     if mods.shift
         && let Some(anchor) = s.lib.desk.anchor
         && let (Some(a), Some(b)) = (
@@ -599,7 +697,7 @@ pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
 }
 
 fn step_focus(s: &mut State, by: isize) {
-    let order: Vec<PhotoId> = shown(s).iter().map(|p| p.id).collect();
+    let order = shown(s);
     if order.is_empty() {
         return;
     }
@@ -626,7 +724,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(c) if c.eq_ignore_ascii_case(&'o') => open_files(s, tx),
         Key::Command(c) if c.eq_ignore_ascii_case(&'f') => tx.focus("desk-lib-search", true),
         Key::Command(c) if c.eq_ignore_ascii_case(&'a') => {
-            let ids: Vec<PhotoId> = shown(s).iter().map(|p| p.id).collect();
+            let ids = shown(s).to_vec();
             s.lib.selection.set_all(ids);
         }
         Key::Escape if s.lib.desk.preview => s.lib.desk.preview = false,
@@ -745,23 +843,9 @@ fn open_button(s: &State, key: &str, icon_id: &str, label: &str, chord: &str) ->
         )
 }
 
-fn subfolders(photos: &[Photo], folder: &str) -> Vec<(String, usize)> {
-    let prefix = folder_prefix(folder);
-    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
-    for p in photos {
-        let Some(rest) = p.uri.strip_prefix(&prefix) else {
-            continue;
-        };
-        if let Some((first, _)) = rest.split_once(MAIN_SEPARATOR) {
-            *counts.entry(format!("{prefix}{first}")).or_default() += 1;
-        }
-    }
-    counts.into_iter().collect()
-}
-
 fn sidebar(s: &State) -> El {
     let t = tok::theme(true);
-    let photos = s.lib.library.photos();
+    let counts = counts(s);
     let folders = s.app_data.linked_folders();
     let current = &s.lib.desk.collection;
     let pick = |c: Collection| move |s: &mut State| s.lib.desk.collection = c.clone();
@@ -777,7 +861,7 @@ fn sidebar(s: &State) -> El {
                 "desk-lib-all".into(),
                 "ui:grid",
                 "All photos".into(),
-                Some(photos.len()),
+                Some(counts.all),
                 *current == Collection::All,
                 0.0,
             )
@@ -789,7 +873,7 @@ fn sidebar(s: &State) -> El {
                 "desk-lib-edited".into(),
                 "ui:edit",
                 "Edited".into(),
-                Some(photos.iter().filter(|p| p.edited).count()),
+                Some(counts.edited),
                 *current == Collection::Edited,
                 0.0,
             )
@@ -801,12 +885,7 @@ fn sidebar(s: &State) -> El {
                 "desk-lib-recent".into(),
                 "ui:history",
                 "Recently added".into(),
-                Some(
-                    photos
-                        .iter()
-                        .filter(|p| p.added >= now_secs() - RECENT_SECS)
-                        .count(),
-                ),
+                Some(counts.recent),
                 *current == Collection::Recent,
                 0.0,
             )
@@ -837,10 +916,9 @@ fn sidebar(s: &State) -> El {
                 .wrap(),
         );
     }
-    for f in folders {
+    for FolderCount { folder: f, photos: count, subfolders: subs } in &counts.folders {
+        let count = *count;
         let open = !s.lib.desk.collapsed.contains(f);
-        let count = photos.iter().filter(|p| under(&p.uri, f)).count();
-        let subs = subfolders(photos, f);
         let folder = f.clone();
         let toggle_key = f.clone();
         let mut head = side_row(
@@ -897,30 +975,26 @@ fn sidebar(s: &State) -> El {
                 list = list.child(
                     side_row(
                         s,
-                        format!("desk-lib-folder-{}", folder_name(&sub)),
+                        format!("desk-lib-folder-{}", folder_name(sub)),
                         "ui:folder",
-                        folder_name(&sub),
-                        Some(n),
+                        folder_name(sub),
+                        Some(*n),
                         *current == Collection::Folder(sub.clone()),
                         16.0,
                     )
-                    .on_press(pick(Collection::Folder(sub))),
+                    .on_press(pick(Collection::Folder(sub.clone()))),
                 );
             }
         }
     }
-    let opened: Vec<&Photo> = photos
-        .iter()
-        .filter(|p| !folders.iter().any(|f| under(&p.uri, f)))
-        .collect();
-    if !opened.is_empty() {
+    if counts.opened > 0 {
         list = list.child(section("OPENED FILES")).child(
             side_row(
                 s,
                 "desk-lib-opened".into(),
                 "ui:image",
                 "Opened files".into(),
-                Some(opened.len()),
+                Some(counts.opened),
                 *current == Collection::Opened,
                 0.0,
             )
@@ -1030,7 +1104,7 @@ fn chip(key: String, label: &str, on: bool) -> El {
         )
 }
 
-fn toolbar(s: &State, photos: &[&Photo]) -> El {
+fn toolbar(s: &State, shown: usize) -> El {
     let t = tok::theme(true);
     let search = row()
         .key("desk-lib-search-box")
@@ -1053,21 +1127,13 @@ fn toolbar(s: &State, photos: &[&Photo]) -> El {
                 .grow(1.0)
                 .on_edit(|s: &mut State| &mut s.lib.desk.query),
         );
-    let counts = |c: Chip| {
-        let folders = s.app_data.linked_folders();
-        s.lib
-            .library
-            .photos()
-            .iter()
-            .filter(|p| in_collection(s, p, &folders) && c.keeps(p))
-            .count()
-    };
+    let counts = counts(s);
     let mut chips = row().gap(6.0).center_y();
-    for c in Chip::ALL {
+    for (c, n) in Chip::ALL.into_iter().zip(counts.chips_in_collection) {
         chips = chips.child(
             chip(
                 format!("desk-lib-chip-{}", c.title().to_lowercase()),
-                &format!("{} {}", c.title(), counts(c)),
+                &format!("{} {n}", c.title()),
                 s.lib.desk.chip == c,
             )
             .on_press(move |s: &mut State| s.lib.desk.chip = c),
@@ -1113,7 +1179,7 @@ fn toolbar(s: &State, photos: &[&Photo]) -> El {
                         .truncate(),
                 )
                 .child(
-                    text(format!("{} photo{}", photos.len(), plural(photos.len())))
+                    text(format!("{shown} photo{}", plural(shown)))
                         .font(SMALL)
                         .color(t.text_secondary),
                 )
@@ -1279,12 +1345,12 @@ fn show_in_folder(s: &mut State, id: PhotoId, tx: &mut Tx) {
     }
 }
 
-fn grid(s: &State, photos: &[&Photo], scale: f32) -> El {
+fn grid(s: &State, shown: &[PhotoId], scale: f32) -> El {
     let width = rune::memo::layout_size("desk-lib-grid-scroll")
         .map(|sz| sz[0] - 2.0 * GRID_PAD)
         .filter(|w| *w > 1.0)
         .unwrap_or(800.0);
-    let items = Rc::new(items(s, photos, width));
+    let items = Rc::new(items(s, shown, width));
     let version = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1567,10 +1633,10 @@ fn info_panel(s: &State, scale: f32) -> El {
         )
 }
 
-fn status_bar(s: &State, photos: &[&Photo]) -> El {
+fn status_bar(s: &State, shown: usize) -> El {
     let t = tok::theme(true);
     let n = s.lib.selection.len();
-    let mut left = format!("{} photo{}", photos.len(), plural(photos.len()));
+    let mut left = format!("{shown} photo{}", plural(shown));
     if n > 0 {
         left.push_str(&format!(" · {n} selected"));
     }
@@ -1701,7 +1767,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
             col()
                 .w_full()
                 .h_full()
-                .child(toolbar(s, &photos))
+                .child(toolbar(s, photos.len()))
                 .child(body),
         );
     if let Some(b) = &s.lib.batch {
@@ -1726,7 +1792,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
         .pt(area[0])
         .fill(t.bg)
         .child(main)
-        .child(status_bar(s, &photos))
+        .child(status_bar(s, photos.len()))
         .children(confirm_layers(s, area));
     if let Some(layers) = preview(s) {
         out = out.children(layers);

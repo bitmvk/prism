@@ -2721,7 +2721,7 @@ fn desk_on(media: Arc<FakeMedia>) -> Rt {
 fn desk_shown(rt: &Rt) -> Vec<String> {
     crate::library_ui::desk::shown(&rt.state)
         .iter()
-        .map(|p| p.name.clone())
+        .map(|&id| rt.state.lib.library.get(id).unwrap().name.clone())
         .collect()
 }
 
@@ -2791,7 +2791,46 @@ fn a_photo_added_on_the_desk_is_held_out_of_the_grid_until_its_aspect_is_read() 
 }
 
 fn desk_shown_ids(s: &State) -> Vec<PhotoId> {
-    crate::library_ui::desk::shown(s).iter().map(|p| p.id).collect()
+    crate::library_ui::desk::shown(s).to_vec()
+}
+
+fn walks(what: crate::test_seam::Seen) -> usize {
+    crate::test_seam::count(what)
+}
+
+#[test]
+fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos() {
+    use crate::test_seam::Seen::{DeskCountsComputed, LibraryShownComputed};
+    let mut rt = desk_on(phone());
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    rt.update(move |s, _| crate::library_ui::desk::opened_files(s, &paths));
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
+    rt.frame(1.0 / 60.0);
+    let before = (walks(LibraryShownComputed), walks(DeskCountsComputed));
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!((walks(LibraryShownComputed), walks(DeskCountsComputed)), before, "the view read what was kept");
+    tap(&mut rt, "desk-lib-chip-raw");
+    assert_eq!(walks(LibraryShownComputed), before.0 + 1, "a new filter is one walk");
+    assert_eq!(walks(DeskCountsComputed), before.1, "the counts do not depend on the chip");
+    assert!(desk_shown(&rt).is_empty(), "none of the opened files is raw");
+}
+
+#[test]
+fn a_second_phone_library_frame_with_nothing_changed_walks_no_photos() {
+    use crate::test_seam::Seen::LibraryShownComputed;
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:b"]);
+    settle(&mut rt, "imported", idle);
+    rt.frame(1.0 / 60.0);
+    let before = walks(LibraryShownComputed);
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!(walks(LibraryShownComputed), before, "the view read what was kept");
+    let a = photo_id(&rt.state, "fake:a");
+    rt.update(move |s, _| s.lib.library.remove(a));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(walks(LibraryShownComputed), before + 1, "a change to the photos is one walk");
 }
 
 #[test]
@@ -2810,10 +2849,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     assert!(has(&rt, "desk-lib-opened"));
     assert!(has(&rt, "desk-lib-selection-bar"));
 
-    let order: Vec<PhotoId> = crate::library_ui::desk::shown(&rt.state)
-        .iter()
-        .map(|p| p.id)
-        .collect();
+    let order = crate::library_ui::desk::shown(&rt.state).to_vec();
     tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
     assert_eq!(rt.state.lib.selection.ids(), [order[0]], "a click selects one");
     assert!(!has(&rt, "desk-lib-selection-bar"));

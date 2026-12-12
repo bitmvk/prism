@@ -22,6 +22,8 @@ pub(crate) enum Seen {
     ReadBack { width: u32, height: u32 },
     PhotoBufferMade,
     ThumbnailEntryTouched,
+    LibraryShownComputed,
+    DeskCountsComputed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
