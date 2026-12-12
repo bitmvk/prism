@@ -1011,6 +1011,10 @@ fn leave_editor(s: &mut State) {
     s.end_session();
 }
 
+pub(crate) fn a_view_build_begins(s: &State) {
+    s.lib.thumbs.a_view_build_begins();
+}
+
 pub(crate) fn save_now(s: &mut State) {
     queue_save(s, true);
 }
@@ -2389,7 +2393,7 @@ fn tile_px(p: &Photo, tile: &bento::Tile, scale: f32) -> f32 {
 fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32) -> El {
     let t = tok::theme(true);
     let id = p.id;
-    let px = s.lib.thumbs.get(&ThumbKey::Library(id), tile_px(p, tile, scale));
+    let px = s.lib.thumbs.record_demand(&ThumbKey::Library(id), tile_px(p, tile, scale));
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()
@@ -2659,7 +2663,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
 }
 
 fn pick_cell(s: &State, item: &MediaItem) -> El {
-    let px = s.lib.thumbs.get(&ThumbKey::Media(item.uri.clone()), SMALLEST_BUCKET_ON_SCREEN_PX);
+    let px = s.lib.thumbs.record_demand(&ThumbKey::Media(item.uri.clone()), SMALLEST_BUCKET_ON_SCREEN_PX);
     let order = s.lib.picker.selected.iter().position(|u| *u == item.uri);
     let uri = item.uri.clone();
     let imported = s.lib.library.contains_uri(&item.uri);
@@ -2960,7 +2964,7 @@ fn album_row(
     let t = tok::theme(true);
     let mut thumb = el().size(44.0, 44.0).radius(8.0).fill(t.bg).a11y_hidden();
     if let Some(uri) = cover {
-        thumb = thumb.pixels_fit(&s.lib.thumbs.get(&ThumbKey::Media(uri.to_string()), SMALLEST_BUCKET_ON_SCREEN_PX), SurfaceFit::Fill);
+        thumb = thumb.pixels_fit(&s.lib.thumbs.record_demand(&ThumbKey::Media(uri.to_string()), SMALLEST_BUCKET_ON_SCREEN_PX), SurfaceFit::Fill);
     }
     row()
         .key(key)

@@ -1209,7 +1209,7 @@ fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> El {
     let px = s
         .lib
         .thumbs
-        .get(&ThumbKey::Library(id), w.max(h) * scale);
+        .record_demand(&ThumbKey::Library(id), w.max(h) * scale);
     let selected = s.lib.selection.contains(id);
     let focused = s.lib.desk.focus == Some(id);
     let missing = s.lib.missing.contains(&id);
@@ -1531,7 +1531,7 @@ fn info_panel(s: &State, scale: f32) -> El {
     let px = s
         .lib
         .thumbs
-        .get(&ThumbKey::Library(id), w * scale);
+        .record_demand(&ThumbKey::Library(id), w * scale);
     let meta = meta_of(s, p);
     let mut lines = col().w_full().gap(6.0);
     if let Some(m) = meta {
@@ -1696,7 +1696,7 @@ fn preview(s: &State) -> Option<[El; 2]> {
         return None;
     }
     let p = s.lib.desk.focus.and_then(|id| s.lib.library.get(id))?;
-    let px = s.lib.thumbs.get(&ThumbKey::Library(p.id), 2048.0);
+    let px = s.lib.thumbs.record_demand(&ThumbKey::Library(p.id), 2048.0);
     let card = col()
         .key("desk-lib-preview")
         .w_full()

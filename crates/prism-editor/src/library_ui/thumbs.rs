@@ -12,7 +12,6 @@ const THUMB_MEMORY_CAP_BYTES: usize = 128 << 20;
 const MAX_THUMB_KEYS_REMEMBERED: usize = 4000;
 const MAX_QUEUED_THUMB_JOBS: usize = 240;
 const THUMB_LOADER_THREADS: usize = 3;
-const THUMBS_COUNTED_ON_SCREEN: usize = 64;
 const MAX_THUMB_DEVELOP_TRIES: u32 = 3;
 const THUMB_RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
 const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
@@ -100,6 +99,13 @@ impl Entry {
     }
 }
 
+#[derive(Default)]
+struct Demand {
+    asked: Vec<(ThumbKey, f32)>,
+    since_the_view_build: HashSet<ThumbKey>,
+    changed: bool,
+}
+
 pub(crate) struct Thumbs {
     jobs: Jobs<JobKey, Loaded>,
     develops: Jobs<JobKey, Loaded>,
@@ -107,7 +113,8 @@ pub(crate) struct Thumbs {
     on_screen: Arc<Mutex<HashSet<ThumbKey>>>,
     entries: RefCell<HashMap<ThumbKey, Entry>>,
     next_generation: Cell<u64>,
-    wanted: RefCell<Vec<(ThumbKey, f32)>>,
+    demand: RefCell<Demand>,
+    requeue: Vec<(ThumbKey, f32)>,
     bytes: usize,
     recency: BTreeMap<u64, ThumbKey>,
     next_use: u64,
@@ -122,7 +129,8 @@ impl Thumbs {
             on_screen: Arc::default(),
             entries: RefCell::default(),
             next_generation: Cell::new(0),
-            wanted: RefCell::default(),
+            demand: RefCell::default(),
+            requeue: Vec::new(),
             bytes: 0,
             recency: BTreeMap::new(),
             next_use: 0,
@@ -157,8 +165,19 @@ impl Thumbs {
         Self::entry_mut(self.entries.get_mut(), &self.next_generation, key)
     }
 
-    pub(crate) fn get(&self, key: &ThumbKey, px: f32) -> Pixels {
-        self.wanted.borrow_mut().push((key.clone(), px));
+    pub(crate) fn a_view_build_begins(&self) {
+        let mut demand = self.demand.borrow_mut();
+        demand.changed |= !demand.since_the_view_build.is_empty();
+        demand.since_the_view_build.clear();
+    }
+
+    pub(crate) fn record_demand(&self, key: &ThumbKey, px: f32) -> Pixels {
+        let mut demand = self.demand.borrow_mut();
+        demand.asked.push((key.clone(), px));
+        if demand.since_the_view_build.insert(key.clone()) {
+            demand.changed = true;
+        }
+        drop(demand);
         Self::entry_mut(&mut self.entries.borrow_mut(), &self.next_generation, key).pixels.clone()
     }
 
@@ -209,18 +228,25 @@ impl Thumbs {
         clock: f64,
         job: impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>,
     ) -> Option<Duration> {
-        let wanted = std::mem::take(self.wanted.get_mut());
-        if wanted.is_empty() {
+        let demand = self.demand.get_mut();
+        if std::mem::take(&mut demand.changed) {
+            *lock(&self.on_screen) = demand.since_the_view_build.clone();
+        }
+        let demanded = std::mem::take(&mut demand.asked);
+        let requeued = std::mem::take(&mut self.requeue);
+        if demanded.is_empty() && requeued.is_empty() {
             return None;
         }
-        let mut asked: HashMap<ThumbKey, f32> = HashMap::new();
+        let mut asked: HashMap<ThumbKey, (f32, bool)> = HashMap::new();
         let mut keys: Vec<ThumbKey> = Vec::new();
-        for (key, px) in wanted.into_iter().rev() {
+        let by_the_views = demanded.into_iter().map(|(k, px)| (k, px, true));
+        let again = requeued.into_iter().map(|(k, px)| (k, px, false));
+        for (key, px, demanded) in by_the_views.chain(again).collect::<Vec<_>>().into_iter().rev() {
             let p = asked.entry(key.clone()).or_insert_with(|| {
                 keys.push(key.clone());
-                px
+                (px, demanded)
             });
-            *p = p.max(px);
+            *p = (p.0.max(px), p.1 || demanded);
         }
         keys.reverse();
         let mut retry: Option<Duration> = None;
@@ -228,9 +254,11 @@ impl Thumbs {
         let mut front: Vec<ThumbKey> = Vec::new();
         let mut new: Vec<(JobKey, Job<Loaded>)> = Vec::new();
         for key in keys {
-            let px = asked[&key];
+            let (px, demanded) = asked[&key];
             let bucket = library::thumb_bucket(px);
-            self.touch(&key);
+            if demanded {
+                self.touch(&key);
+            }
             let entry = self.entry(&key);
             entry.wanted_px = Some(px);
             let loaded = entry.held.map(|h| h.bucket);
@@ -261,7 +289,6 @@ impl Thumbs {
                 new.push((JobKey { key, generation, bucket: b }, j));
             }
         }
-        *lock(&self.on_screen) = self.recency.values().rev().take(THUMBS_COUNTED_ON_SCREEN).cloned().collect();
         let dropped = self.jobs.with_queue(|q| {
             let mut moved = Vec::new();
             for key in &front {
@@ -284,7 +311,7 @@ impl Thumbs {
             }
         }
         self.evict();
-        self.wanted.get_mut().extend(waiting_out_a_retry);
+        self.requeue.extend(waiting_out_a_retry);
         retry
     }
 
@@ -336,7 +363,7 @@ impl Thumbs {
             let entry = self.entry(&key);
             if entry.bucket() > loaded {
                 let px = entry.wanted_px.unwrap_or(0.0);
-                self.wanted.get_mut().push((key, px));
+                self.requeue.push((key, px));
             }
         }
         self.evict();
@@ -367,7 +394,7 @@ impl Thumbs {
                 entry.queued = None;
                 let px = entry.wanted_px.unwrap_or(0.0);
                 self.note_failure(&key, "the engine is busy", clock);
-                self.wanted.get_mut().push((key, px));
+                self.requeue.push((key, px));
                 continue;
             };
             let entry = self.entry(&key);
@@ -471,7 +498,8 @@ impl Thumbs {
         self.to_develop.clear();
         lock(&self.on_screen).clear();
         self.entries.get_mut().clear();
-        self.wanted.get_mut().clear();
+        *self.demand.get_mut() = Demand::default();
+        self.requeue.clear();
         self.bytes = 0;
         self.recency.clear();
     }
@@ -512,7 +540,7 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = std::sync::Mutex::new(Some(wait));
-        let _ = t.get(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(0.0, |_, _, _| {
             let wait = wait.lock().unwrap().take()?;
             Some(Box::new(move || {
@@ -535,7 +563,7 @@ mod tests {
     #[test]
     fn a_large_thumbnail_loads_small_first_then_sharp() {
         let mut t = Thumbs::new(&AppWake::default());
-        let px = t.get(&PHOTO, 1500.0);
+        let px = t.record_demand(&PHOTO, 1500.0);
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let job = |asked: &std::sync::Arc<std::sync::Mutex<Vec<u32>>>| {
             let asked = asked.clone();
@@ -558,7 +586,7 @@ mod tests {
             t.loaded_bucket(&PHOTO) == Some(2048)
         });
         assert_eq!(px.with_rgba(|w, _, _| w), Some(2048), "the same image, sharper");
-        let _ = t.get(&PHOTO, 1500.0);
+        let _ = t.record_demand(&PHOTO, 1500.0);
         t.queue_wanted(0.0, job(&asked));
         assert_eq!(*asked.lock().unwrap(), [512, 2048]);
     }
@@ -566,7 +594,7 @@ mod tests {
     #[test]
     fn a_thumbnail_that_failed_is_asked_for_again_once_its_retry_is_due_without_the_view_asking() {
         let mut t = Thumbs::new(&AppWake::default());
-        let _ = t.get(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let failing = |asked: &std::sync::Arc<std::sync::atomic::AtomicU32>| {
             let asked = asked.clone();
@@ -578,7 +606,7 @@ mod tests {
         t.queue_wanted(0.0, failing(&asked));
         land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].failed.is_some());
         let due = THUMB_RETRY_FIRST_DELAY.as_secs_f64();
-        let _ = t.get(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0);
         assert_eq!(t.queue_wanted(0.0, failing(&asked)), Some(THUMB_RETRY_FIRST_DELAY), "it waits out its retry");
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
         t.queue_wanted(due, failing(&asked));
@@ -590,13 +618,13 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let remembered = 1000;
         for id in 0..remembered {
-            let _ = t.get(&ThumbKey::Library(id), 0.0);
+            let _ = t.record_demand(&ThumbKey::Library(id), 0.0);
         }
         t.queue_wanted(0.0, |_, _, _| None);
         let before = crate::test_seam::count(crate::test_seam::Seen::ThumbnailEntryTouched);
         let visible = 6;
         for id in 0..visible {
-            let _ = t.get(&ThumbKey::Library(id), 0.0);
+            let _ = t.record_demand(&ThumbKey::Library(id), 0.0);
         }
         t.queue_wanted(0.0, |_, _, _| None);
         let touched = crate::test_seam::count(crate::test_seam::Seen::ThumbnailEntryTouched) - before;
@@ -606,9 +634,28 @@ mod tests {
     }
 
     #[test]
+    fn on_screen_is_every_key_the_views_asked_for_since_the_latest_build() {
+        let mut t = Thumbs::new(&AppWake::default());
+        t.a_view_build_begins();
+        let many = 100;
+        for id in 0..many {
+            let _ = t.record_demand(&ThumbKey::Library(id), 0.0);
+        }
+        t.queue_wanted(0.0, |_, _, _| None);
+        assert_eq!(lock(&t.on_screen).len(), many as usize, "more than a fixed count are on screen");
+        t.a_view_build_begins();
+        let _ = t.record_demand(&ThumbKey::Library(many), 0.0);
+        t.queue_wanted(0.0, |_, _, _| None);
+        assert_eq!(*lock(&t.on_screen), HashSet::from([ThumbKey::Library(many)]));
+        t.a_view_build_begins();
+        t.queue_wanted(0.0, |_, _, _| None);
+        assert!(lock(&t.on_screen).is_empty(), "a build that shows no thumbnail leaves none on screen");
+    }
+
+    #[test]
     fn a_removed_key_leaves_nothing_behind() {
         let mut t = Thumbs::new(&AppWake::default());
-        let _ = t.get(&PHOTO, 0.0);
+        let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(0.0, |_, _, _| None);
         t.push_front(PHOTO, 512, Box::new(|| Ok(thumb(1))));
         land_until(&mut t, "the thumbnail", |t, _| t.loaded_bucket(&PHOTO).is_some());
