@@ -175,13 +175,13 @@ pub fn scene_photo(s: &mut State) {
         generation,
         Quality::Final,
         s.shown_crop_view,
-        s.doc.version(),
+        s.doc.drawn_version(),
     )
     .expect("render");
     s.set_preview(p.image);
     s.frame_px = p.frame_px;
     s.base_frame_px = p.frame_px;
-    s.fit_preview_rev = s.doc.version();
+    s.fit_preview_rev = s.doc.drawn_version();
     s.base_crop_view = s.shown_crop_view;
     s.base_rec = p.rec;
     s.has_preview = true;
@@ -252,7 +252,7 @@ pub fn scene_photo(s: &mut State) {
         let job = tiles::TileBatchJob {
             eng: eng.clone(),
             ns: tiles::TileNamespace::Edited,
-            edit_rev: s.doc.version(),
+            edit_rev: s.doc.drawn_version(),
             generation,
             crop_view: s.shown_crop_view,
             frame_px: s.frame_px,
@@ -283,14 +283,14 @@ pub fn scene_photo(s: &mut State) {
                 };
                 s.tile_cache.insert(
                     slot,
-                    s.doc.version(),
+                    s.doc.drawn_version(),
                     tp.image,
                     tp.uv,
                     tp.px_rect,
                     &protected,
                     s.base_crop_view,
                     s.base_frame_px,
-                    s.doc.version(),
+                    s.doc.drawn_version(),
                 );
             }
         }

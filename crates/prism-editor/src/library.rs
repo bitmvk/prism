@@ -1,3 +1,4 @@
+use crate::document::ContentVersion;
 use crate::jobs::Jobs;
 use prism_core::edit::{EditRecord, SavedRecord, SourceId};
 use prism_core::io::{CatalogStore, EditStore, IoError};
@@ -65,7 +66,7 @@ struct LibraryFile {
 #[derive(Debug, PartialEq)]
 pub(crate) enum Written {
     Library,
-    Record { photo: u64, rev: u64 },
+    Record { photo: u64, rev: ContentVersion },
     Cleanup,
     Upright,
 }
@@ -683,7 +684,7 @@ impl Library {
             .map_or_else(|| rec.source().id.clone(), SourceId)
     }
 
-    pub(crate) fn save_record(&self, photo: u64, rec: &Arc<EditRecord>, rev: u64) {
+    pub(crate) fn save_record(&self, photo: u64, rec: &Arc<EditRecord>, rev: ContentVersion) {
         let key = self.record_key(photo, rec);
         let seq = self.store.hold(&key, rec);
         let (store, live, rec) = (self.store.clone(), self.live.clone(), Arc::clone(rec));
@@ -1027,7 +1028,7 @@ mod tests {
         let mut lib = Library::load(Some(&dir));
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
-        lib.save_record(1, &Arc::new(rec.clone()), 1);
+        lib.save_record(1, &Arc::new(rec.clone()), ContentVersion::next());
         lib.note_opened(1, &rec.source().id, false);
         let thumb = lib.thumb_path(1, 512).unwrap();
         let t = crate::media::Thumb {
@@ -1202,11 +1203,12 @@ mod tests {
             rgba: vec![9; 4],
         };
         writer.write(&t, 512).unwrap();
-        lib.save_record(1, &Arc::new(rec.clone()), 7);
+        let rev = ContentVersion::next();
+        lib.save_record(1, &Arc::new(rec.clone()), rev);
         let done = lib.flush();
         assert!(done.contains(&(
             format!("rec:{}", rec.source().id.0),
-            Ok(Written::Record { photo: 1, rev: 7 })
+            Ok(Written::Record { photo: 1, rev })
         )));
         assert!(!lib.thumb_path(1, 512).unwrap().exists());
         let edits = CatalogStore {
@@ -1229,23 +1231,26 @@ mod tests {
         let mut lib = Library::load(Some(&dir));
         lib.import(&[pair("a")], 0);
         let mut rec = record("photo-a");
+        let mut queued = Vec::new();
         for rev in 1..=20 {
             rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));
             let source = SourceRef { content_hash: rev, ..rec.source().clone() };
             rec.edit(eng.registry(), |rec| rec.set_source(source));
-            lib.save_record(1, &Arc::new(rec.clone()), rev);
+            let version = ContentVersion::next();
+            queued.push(version);
+            lib.save_record(1, &Arc::new(rec.clone()), version);
             let saved = lib.store().load(&rec.source().id).unwrap().unwrap();
             assert_eq!(eng.admit(saved).unwrap().source().content_hash, rev);
         }
         let done = lib.flush();
-        let revs: Vec<u64> = done
+        let revs: Vec<ContentVersion> = done
             .iter()
             .filter_map(|(_, r)| match r {
                 Ok(Written::Record { rev, .. }) => Some(*rev),
                 _ => None,
             })
             .collect();
-        assert_eq!(revs.last(), Some(&20));
+        assert_eq!(revs.last(), queued.last());
         assert!(
             revs.windows(2).all(|w| w[0] < w[1]),
             "saves land in order: {revs:?}"
@@ -1358,7 +1363,7 @@ mod tests {
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
         lib.note_opened(1, &rec.source().id, true);
-        lib.save_record(1, &Arc::new(rec.clone()), 1);
+        lib.save_record(1, &Arc::new(rec.clone()), ContentVersion::next());
         assert_eq!(lib.reset_edits(1), [1]);
         lib.save();
         lib.flush();
@@ -1383,7 +1388,7 @@ mod tests {
         lib.import(&[pair("a"), pair("b")], 0);
         let rec = record("photo-a");
         lib.note_opened(1, &rec.source().id, true);
-        lib.save_record(1, &Arc::new(rec.clone()), 1);
+        lib.save_record(1, &Arc::new(rec.clone()), ContentVersion::next());
         lib.note_opened(2, &rec.source().id, false);
         lib.flush();
         let mut reset = lib.reset_edits(2);
@@ -1451,7 +1456,7 @@ mod tests {
         assert!(lib.take_warning().is_some());
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
-        lib.save_record(1, &Arc::new(rec.clone()), 1);
+        lib.save_record(1, &Arc::new(rec.clone()), ContentVersion::next());
         lib.flush();
         assert_eq!(
             std::fs::read_to_string(lib_dir.join(LIBRARY_FILE)).unwrap(),

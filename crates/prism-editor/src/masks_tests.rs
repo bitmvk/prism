@@ -925,7 +925,7 @@ fn the_overlay_flashes_after_selecting_a_mask_or_changing_what_it_selects_not_ad
     };
     let out = OverlayOut {
         key: old,
-        edit_rev: 0,
+        edit_rev: crate::document::DrawnVersion::default(),
         img: crate::gpu_image::GpuImage::new(),
     };
     rt.update(|s, _| assert!(!apply_overlay(s, out)));
@@ -1619,7 +1619,7 @@ fn another_photo_leaves_mask_mode() {
     add(&mut rt, "builtin.mask.radial");
     let out = OverlayOut {
         key: old,
-        edit_rev: 0,
+        edit_rev: crate::document::DrawnVersion::default(),
         img: crate::gpu_image::GpuImage::new(),
     };
     rt.update(|s, _| assert!(!apply_overlay(s, out)));
@@ -2897,7 +2897,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
     });
     rt.frame(1.0 / 60.0);
     let o = rt.state.original_fit.as_ref().unwrap();
-    assert_eq!(o.without, Some((mask, rt.state.doc.version())));
+    assert_eq!(o.without, Some((mask, rt.state.doc.drawn_version())));
     let held = o.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
     assert_eq!(held.len(), hidden.len());
     let worst = held

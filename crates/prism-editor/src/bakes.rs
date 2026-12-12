@@ -1,3 +1,4 @@
+use crate::document::DrawnVersion;
 use crate::document::{Change};
 use crate::jobs::Jobs;
 use crate::{State, ToastKind, tok, type_};
@@ -97,7 +98,7 @@ impl Bakes {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Scanned {
-    edit_rev: u64,
+    edit_rev: DrawnVersion,
     host_generation: u64,
 }
 
@@ -297,11 +298,11 @@ fn land(s: &mut State, b: Landed) {
         if !baked_for_current_params {
             return;
         }
-        let before = s.doc.version();
+        let before = s.doc.drawn_version();
         let Some(stored) = s.doc.apply(&eng, Change::OUTSIDE_UNDO, |rec| rec.set_baked(def, id, Vec::new(), baked)) else {
             return;
         };
-        if s.doc.version() != before {
+        if s.doc.drawn_version() != before {
             s.render_document();
         }
         stored
@@ -331,7 +332,7 @@ fn schedule(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let host = eng.host_data();
-    let now = Scanned { edit_rev: s.doc.version(), host_generation: host.generation() };
+    let now = Scanned { edit_rev: s.doc.drawn_version(), host_generation: host.generation() };
     if s.bakes.scanned == Some(now) && s.bakes.due.is_empty() {
         return false;
     }

@@ -46,6 +46,30 @@ fn next_version() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct ContentVersion(u64);
+
+impl ContentVersion {
+    pub(crate) fn next() -> Self {
+        Self(next_version())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct DrawnVersion(u64);
+
+impl DrawnVersion {
+    pub(crate) fn next() -> Self {
+        Self(next_version())
+    }
+}
+
+struct GestureStart {
+    content: Arc<EditRecord>,
+    version: ContentVersion,
+    drawn_by_an_overlay: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PendingTool {
     instance: Instance,
@@ -67,9 +91,10 @@ pub(crate) struct Document {
     rec: Option<Arc<EditRecord>>,
     pending: Option<PendingTool>,
     history: History,
-    version: u64,
+    content: ContentVersion,
+    drawn: DrawnVersion,
     gesture_running: bool,
-    content_at_gesture_start: Option<Arc<EditRecord>>,
+    gesture_start: Option<GestureStart>,
     with_pending: OnceCell<EditRecord>,
     contexts_not_followed: Vec<ContextNotFollowed>,
 }
@@ -78,14 +103,16 @@ impl Document {
     pub(crate) fn open(&mut self, rec: EditRecord) {
         *self = Self {
             rec: Some(Arc::new(rec)),
-            version: next_version(),
+            content: ContentVersion::next(),
+            drawn: DrawnVersion::next(),
             ..Self::default()
         };
     }
 
     pub(crate) fn close(&mut self) {
         *self = Self {
-            version: next_version(),
+            content: ContentVersion::next(),
+            drawn: DrawnVersion::next(),
             ..Self::default()
         };
     }
@@ -104,12 +131,16 @@ impl Document {
         self.rec.clone()
     }
 
-    pub(crate) fn version(&self) -> u64 {
-        self.version
+    pub(crate) fn content_version(&self) -> ContentVersion {
+        self.content
+    }
+
+    pub(crate) fn drawn_version(&self) -> DrawnVersion {
+        self.drawn
     }
 
     pub(crate) fn redraw(&mut self) {
-        self.version = next_version();
+        self.drawn = DrawnVersion::next();
     }
 
     pub(crate) fn gesture_running(&self) -> bool {
@@ -146,9 +177,15 @@ impl Document {
             self.history.before_edit(rec);
         }
         let before = match change.progress {
-            Progress::Completed => Some(self.content_at_gesture_start.take().unwrap_or_else(|| rec.clone())),
-            _ => {
-                self.content_at_gesture_start.get_or_insert_with(|| rec.clone());
+            Progress::Completed => Some(rec.clone()),
+            progress => {
+                let content = self.content;
+                let start = self.gesture_start.get_or_insert_with(|| GestureStart {
+                    content: rec.clone(),
+                    version: content,
+                    drawn_by_an_overlay: false,
+                });
+                start.drawn_by_an_overlay |= progress == Progress::GestureStepDrawnByAnOverlay;
                 None
             }
         };
@@ -162,16 +199,29 @@ impl Document {
         if change.progress == Progress::Completed && change.undo == Undo::Recorded {
             self.history.end_gesture(rec, Some(eng));
         }
-        let changed = match (&before, change.progress) {
-            (_, Progress::GestureStepDrawnByAnOverlay) => false,
-            (Some(before), _) => **before != **rec,
-            (None, _) => true,
-        };
-        if changed {
-            self.version = next_version();
+        match (before, change.progress) {
+            (Some(before), _) => self.complete_gesture(&before),
+            (None, Progress::GestureStepDrawnByAnOverlay) => self.content = ContentVersion::next(),
+            (None, _) => {
+                self.content = ContentVersion::next();
+                self.drawn = DrawnVersion::next();
+            }
         }
         self.drop_a_pending_tool_without_a_place();
         Some(out)
+    }
+
+    fn complete_gesture(&mut self, before_this_change: &EditRecord) {
+        let Some(rec) = self.rec.as_deref() else { return };
+        let changed_by_this = *before_this_change != *rec;
+        let (start_version, drawn_by_an_overlay, same_as_start) = match self.gesture_start.take() {
+            Some(start) => (start.version, start.drawn_by_an_overlay, *start.content == *rec),
+            None => (self.content, false, !changed_by_this),
+        };
+        self.content = if same_as_start { start_version } else { ContentVersion::next() };
+        if changed_by_this || (drawn_by_an_overlay && !same_as_start) {
+            self.drawn = DrawnVersion::next();
+        }
     }
 
     pub(crate) fn take_contexts_not_followed(&mut self) -> Vec<ContextNotFollowed> {
@@ -182,8 +232,11 @@ impl Document {
         self.gesture_running = false;
         let Some(rec) = &self.rec else { return };
         self.history.end_gesture(rec, eng);
-        if self.content_at_gesture_start.take().is_some_and(|start| *start != **rec) {
-            self.version = next_version();
+        let Some(start) = self.gesture_start.take() else { return };
+        if *start.content == **rec {
+            self.content = start.version;
+        } else if start.drawn_by_an_overlay {
+            self.drawn = DrawnVersion::next();
         }
     }
 
@@ -213,8 +266,9 @@ impl Document {
         });
         self.with_pending = OnceCell::new();
         self.gesture_running = false;
-        self.content_at_gesture_start = None;
-        self.version = next_version();
+        self.gesture_start = None;
+        self.content = ContentVersion::next();
+        self.drawn = DrawnVersion::next();
         self.drop_a_pending_tool_without_a_place();
     }
 

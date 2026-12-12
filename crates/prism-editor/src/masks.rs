@@ -1,3 +1,4 @@
+use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use crate::document::{Change, Progress};
 use prism_core::render::{Cancel, Coverage, MaskOverlay, NEVER_STALE, Render};
@@ -102,16 +103,16 @@ pub(crate) struct Masks {
     epoch: Arc<AtomicU64>,
     overlay: GpuImage,
     shown: Option<OverlayKey>,
-    requested: Option<(OverlayKey, u64)>,
+    requested: Option<(OverlayKey, DrawnVersion)>,
     failed: Option<OverlayKey>,
-    content: std::cell::Cell<Option<(u64, InstanceId, u64)>>,
+    content: std::cell::Cell<Option<(DrawnVersion, InstanceId, u64)>>,
     preview: Option<PreviewShown>,
     preview_overlay: GpuImage,
     cursor: Live<[f32; 2]>,
     confirm: Option<Confirm>,
     pins: HashMap<InstanceId, Pin>,
     pin_keys: Vec<PinKey>,
-    pin_keys_of: Option<(u64, u64, u64)>,
+    pin_keys_of: Option<(DrawnVersion, u64, u64)>,
     pin_req: Latest<Result<Pin, String>>,
     pin_asked: Option<PinKey>,
     #[cfg(test)]
@@ -205,7 +206,7 @@ struct View {
     overlay: bool,
     layer_overlay: bool,
     flash: Flash,
-    seen_rev: u64,
+    seen_rev: DrawnVersion,
     seen: Option<(Mask, bool)>,
     menu: Option<InstanceId>,
     stroke: Option<LiveStroke>,
@@ -237,7 +238,7 @@ impl OverlayKey {
 
 struct OverlayOut {
     key: OverlayKey,
-    edit_rev: u64,
+    edit_rev: DrawnVersion,
     img: GpuImage,
 }
 
@@ -257,7 +258,7 @@ struct Pin {
 #[derive(Clone, Copy)]
 struct PreviewShown {
     mask: InstanceId,
-    edit_rev: u64,
+    edit_rev: DrawnVersion,
 }
 
 struct LiveStroke {
@@ -733,7 +734,7 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
             overlay: false,
             layer_overlay: true,
             flash: Flash::Off,
-            seen_rev: s.doc.version(),
+            seen_rev: s.doc.drawn_version(),
             seen: None,
             menu: None,
             stroke: None,
@@ -765,7 +766,7 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
         close_panels(s);
         s.masks.drop_answers();
     }
-    let rev = s.doc.version();
+    let rev = s.doc.drawn_version();
     if let Some(v) = &mut s.masks.view {
         if other {
             v.revealed = None;
@@ -1121,7 +1122,7 @@ fn selection(s: &State) -> Option<(Mask, bool)> {
 }
 
 fn flash(s: &mut State, tx: &mut Tx) -> bool {
-    let (rev, gesture, clock) = (s.doc.version(), s.doc.history().in_gesture(), s.clock);
+    let (rev, gesture, clock) = (s.doc.drawn_version(), s.doc.history().in_gesture(), s.clock);
     let mut changed = false;
     if !gesture && s.masks.view.as_ref().is_some_and(|v| v.seen_rev != rev) {
         let now = selection(s);
@@ -1226,14 +1227,14 @@ fn first_covered_centroid(
 
 fn content_of(s: &State, mask: InstanceId) -> Option<u64> {
     if let Some((rev, id, c)) = s.masks.content.get()
-        && rev == s.doc.version()
+        && rev == s.doc.drawn_version()
         && id == mask
     {
         return Some(c);
     }
     let (eng, rec) = (s.engine.as_ref()?, s.doc.rec()?);
     let c = mask_content(eng, rec, rec.find_mask_stack(mask)?);
-    s.masks.content.set(Some((s.doc.version(), mask, c)));
+    s.masks.content.set(Some((s.doc.drawn_version(), mask, c)));
     Some(c)
 }
 
@@ -1258,7 +1259,7 @@ fn request_overlay(s: &mut State) {
     let (epochs, open_gens) = (s.masks.epoch.clone(), s.open_gen.clone());
     let open_gen = open_gens.load(Ordering::SeqCst);
     let binned = s.uses_binned_stage;
-    let edit_rev = s.doc.version();
+    let edit_rev = s.doc.drawn_version();
     s.masks.requested = Some((key, edit_rev));
     s.masks.overlay_req.request((), move |_| {
         guard(
@@ -1332,11 +1333,11 @@ pub(crate) fn show_preview(s: &mut State, mask: InstanceId, img: GpuImage) {
     s.masks.preview_overlay = img;
     s.masks.preview = Some(PreviewShown {
         mask,
-        edit_rev: s.doc.version(),
+        edit_rev: s.doc.drawn_version(),
     });
 }
 
-pub(crate) fn preview_rev(s: &State) -> Option<u64> {
+pub(crate) fn preview_rev(s: &State) -> Option<DrawnVersion> {
     Some(s.masks.preview?.edit_rev)
 }
 
@@ -1479,7 +1480,7 @@ pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &Ma
 fn pin_keys(s: &mut State) -> &[PinKey] {
     let open_gen = s.open_gen.load(Ordering::SeqCst);
     let live_rev = s.masks.view.as_ref().map_or(0, |v| v.live_rev);
-    let of = Some((s.doc.version(), live_rev, open_gen));
+    let of = Some((s.doc.drawn_version(), live_rev, open_gen));
     if s.masks.pin_keys_of != of {
         s.masks.pin_keys = match (&s.engine, s.doc.rec()) {
             (Some(eng), Some(rec)) => top_masks(rec)
@@ -2233,7 +2234,7 @@ pub(crate) fn scene_overlay(s: &mut State) {
             NEVER_STALE,
         )
     {
-        let edit_rev = s.doc.version();
+        let edit_rev = s.doc.drawn_version();
         apply_overlay(s, OverlayOut { key, edit_rev, img });
     }
     let open_gen = s.open_gen.load(Ordering::SeqCst);

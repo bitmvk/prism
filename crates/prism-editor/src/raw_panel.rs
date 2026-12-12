@@ -447,7 +447,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
         .filter(|(src, _, _)| src == rec.source())
         .map(|(_, rev, text)| (*rev, text.clone()));
     let source = match cached {
-        Some((rev, text)) if rev == s.doc.version() => text,
+        Some((rev, text)) if rev == s.doc.drawn_version() => text,
         _ => {
             if !def.callbacks.defines(Hook::Status) {
                 return None;
@@ -464,7 +464,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             match s.hook_defined(def, def.callbacks.status(Caller::Gesture, &params, &ctx, probe.as_deref())) {
                 Some(Some(Some(text))) => {
                     s.vignette_source
-                        .replace(Some((rec.source().clone(), s.doc.version(), text.clone())));
+                        .replace(Some((rec.source().clone(), s.doc.drawn_version(), text.clone())));
                     text
                 }
                 Some(_) if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),

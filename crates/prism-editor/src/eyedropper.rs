@@ -1,3 +1,4 @@
+use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use crate::document::{Progress};
 use prism_core::render::{Cancel, InputInItsFrame, LinearIn, NEVER_STALE, Pixels, Render, Target};
@@ -69,7 +70,7 @@ struct Job {
 struct PreviewJob {
     epoch: u64,
     open_gen: u64,
-    edit_rev: u64,
+    edit_rev: DrawnVersion,
     mask: InstanceId,
 }
 
@@ -309,7 +310,7 @@ fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {
         let current = sampling
             && job.epoch == s.eyedropper.epoch.load(Ordering::SeqCst)
             && job.open_gen == s.open_gen.load(Ordering::SeqCst)
-            && job.edit_rev == s.doc.version();
+            && job.edit_rev == s.doc.drawn_version();
         match img {
             Ok(img) if current => {
                 masks::show_preview(s, job.mask, img);
@@ -326,7 +327,7 @@ fn poll_preview(s: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
-    if !sampling && !s.eyedropper.req.is_pending() && masks::preview_rev(s) == Some(s.doc.version()) {
+    if !sampling && !s.eyedropper.req.is_pending() && masks::preview_rev(s) == Some(s.doc.drawn_version()) {
         masks::clear_preview(s);
         changed = true;
     }
@@ -391,7 +392,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     let job = PreviewJob {
         epoch: epochs.load(Ordering::SeqCst),
         open_gen: open_gens.load(Ordering::SeqCst),
-        edit_rev: s.doc.version(),
+        edit_rev: s.doc.drawn_version(),
         mask,
     };
     if let Some(sample) = s.eyedropper.armed.as_mut().and_then(|a| a.sample.as_mut()) {

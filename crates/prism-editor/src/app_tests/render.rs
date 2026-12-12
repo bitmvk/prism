@@ -19,7 +19,7 @@ fn stale_render_answers_never_reach_the_preview() {
                 quality: Quality::Final,
                 frame_px: (320, 200),
                 crop_view: None,
-                edit_rev: 0,
+                edit_rev: crate::document::DrawnVersion::default(),
                 rec: None,
                 open_gen: 0,
                 binned: false,
@@ -109,7 +109,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 quality: Quality::Interactive,
                 frame_px: (1800, 900),
                 crop_view: None,
-                edit_rev: 0,
+                edit_rev: crate::document::DrawnVersion::default(),
                 rec: None,
                 open_gen: 0,
                 binned: false,
@@ -313,7 +313,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         .unwrap();
 
     let t0 = Instant::now();
-    let fit = render_preview(&eng, &Arc::new(rec.clone()), 1, Quality::Final, None, 1).unwrap();
+    let fit = render_preview(&eng, &Arc::new(rec.clone()), 1, Quality::Final, None, crate::document::DrawnVersion::next()).unwrap();
     let fit_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(fit.image.size(), (1600, 1067));
     let after_fit = eng.debug_stats();
@@ -330,7 +330,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
             eng: eng.clone(),
             key: tiles::TileKey {
                 ns: tiles::TileNamespace::Edited,
-                edit_rev: 1,
+                edit_rev: crate::document::DrawnVersion::next(),
                 crop_view: None,
                 level,
                 tx,
@@ -356,7 +356,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         "direct pyramid tile strategy never rebuilds the full-frame fit proxy"
     );
     let t_unzoom = Instant::now();
-    let _ = render_preview(&eng, &Arc::new(rec.clone()), 10, Quality::Final, None, 1).unwrap();
+    let _ = render_preview(&eng, &Arc::new(rec.clone()), 10, Quality::Final, None, crate::document::DrawnVersion::next()).unwrap();
     let unzoom_direct_ms = t_unzoom.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(
         eng.debug_stats().proxy_builds,
@@ -380,7 +380,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         "the 0.75 step builds a full-density proxy (density steps); 0.85 and 0.95 reuse it"
     );
     let t_unzoom2 = Instant::now();
-    let _ = render_preview(&eng, &Arc::new(rec.clone()), 20, Quality::Final, None, 1).unwrap();
+    let _ = render_preview(&eng, &Arc::new(rec.clone()), 20, Quality::Final, None, crate::document::DrawnVersion::next()).unwrap();
     let unzoom_rebuild_ms = t_unzoom2.elapsed().as_secs_f64() * 1000.0;
 
     eprintln!(
@@ -1046,7 +1046,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
             eng: eng.clone(),
             key: tiles::TileKey {
                 ns: tiles::TileNamespace::Edited,
-                edit_rev: 1,
+                edit_rev: crate::document::DrawnVersion::next(),
                 crop_view: None,
                 level,
                 tx: x,
@@ -1271,7 +1271,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    let old_rev = rt.state.doc.version();
+    let old_rev = rt.state.doc.drawn_version();
     let fit_rev_before = rt.state.fit_preview_rev;
     let vis_slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!vis_slots.is_empty());
@@ -1289,8 +1289,8 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
 
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.8, Progress::Completed));
-    assert!(rt.state.doc.version() > old_rev);
-    let new_rev = rt.state.doc.version();
+    assert!(rt.state.doc.drawn_version() > old_rev);
+    let new_rev = rt.state.doc.drawn_version();
 
     for step in 0..5 {
         rt.frame(1.0 / 60.0);
@@ -1359,9 +1359,10 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
     let protected: HashSet<tiles::TileSlot> =
         [make_slot(0, 0), make_slot(1, 0)].into_iter().collect();
 
+    let (older, newer) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
     for i in 0..12u32 {
         let slot = make_slot(i, 0);
-        let rev = if i < 6 { 1 } else { 2 };
+        let rev = if i < 6 { older } else { newer };
         cache.insert(
             slot,
             rev,
@@ -1371,7 +1372,7 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
             &protected,
             None,
             (4000, 3000),
-            2,
+            newer,
         );
         assert!(
             cache.total_bytes() <= cache.budget_bytes(),
@@ -1426,7 +1427,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
         .unwrap();
 
     let t_fit = Instant::now();
-    let fit = render_preview(&eng, &Arc::new(rec.clone()), 1, Quality::Final, None, 1).unwrap();
+    let fit = render_preview(&eng, &Arc::new(rec.clone()), 1, Quality::Final, None, crate::document::DrawnVersion::next()).unwrap();
     let fit_ms = t_fit.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(fit.frame_px, (w, h));
     let proxies_after_fit = eng.debug_stats().proxy_builds;
@@ -1452,7 +1453,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let proxy_scale = pyramid.proxy_scale_for(level);
 
     let run_per_tile =
-        |rec_arc: &Arc<EditRecord>, edit_rev: u64| -> (f64, Vec<tiles::TileResult>) {
+        |rec_arc: &Arc<EditRecord>, edit_rev: crate::document::DrawnVersion| -> (f64, Vec<tiles::TileResult>) {
             let t = Instant::now();
             let mut results = Vec::with_capacity(visible.len());
             for &(tx, ty, _) in &visible {
@@ -1485,7 +1486,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             (t.elapsed().as_secs_f64() * 1000.0, results)
         };
 
-    let run_batched = |rec_arc: &Arc<EditRecord>, edit_rev: u64| -> (f64, tiles::TileBatchResult) {
+    let run_batched = |rec_arc: &Arc<EditRecord>, edit_rev: crate::document::DrawnVersion| -> (f64, tiles::TileBatchResult) {
         let t = Instant::now();
         let batch_job = tiles::TileBatchJob {
             eng: eng.clone(),
@@ -1514,8 +1515,8 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     };
 
     let rec_arc = Arc::new(rec.clone());
-    let (per_tile_ms, per_tile_res) = run_per_tile(&rec_arc, 1);
-    let (batched_ms, batched_res) = run_batched(&rec_arc, 1);
+    let (per_tile_ms, per_tile_res) = run_per_tile(&rec_arc, crate::document::DrawnVersion::next());
+    let (batched_ms, batched_res) = run_batched(&rec_arc, crate::document::DrawnVersion::next());
     assert_eq!(batched_res.tiles.len(), visible.len());
     let mut total_px = 0usize;
     let mut max_diff = 0u8;
@@ -1553,8 +1554,8 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     )
     .unwrap();
     let edited_arc = Arc::new(edited_rec);
-    let (edit_per_tile_ms, _) = run_per_tile(&edited_arc, 2);
-    let (edit_batched_ms, edit_batch) = run_batched(&edited_arc, 2);
+    let (edit_per_tile_ms, _) = run_per_tile(&edited_arc, crate::document::DrawnVersion::next());
+    let (edit_batched_ms, edit_batch) = run_batched(&edited_arc, crate::document::DrawnVersion::next());
     assert_eq!(edit_batch.tiles.len(), visible.len());
 
     assert_eq!(
@@ -1601,9 +1602,9 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
         "test needs >= 2 visible tiles to detect mixed revs (got {})",
         vis_slots.len()
     );
-    let old_rev = rt.state.doc.version();
+    let old_rev = rt.state.doc.drawn_version();
 
-    let staged_rev = old_rev + 1;
+    let staged_rev = crate::document::DrawnVersion::next();
     let half = vis_slots.len() / 2;
     let level = vis_slots[0].level;
     let frame_px = rt.state.base_frame_px;
@@ -1681,7 +1682,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     let check_uniform = |rt: &Runtime<State>, ctx: &str| {
         assert_photo_visible_this_frame(rt, ctx);
         let slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
-        let revs: HashSet<u64> = slots
+        let revs: HashSet<crate::document::DrawnVersion> = slots
             .iter()
             .filter_map(|slot| rt.state.tile_cache.get(slot).map(|t| t.edit_rev))
             .collect();
@@ -1707,7 +1708,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
         |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
         |rt, f| check_uniform(rt, &format!("final release frame {f}")),
     );
-    let final_rev = rt.state.doc.version();
+    let final_rev = rt.state.doc.drawn_version();
     for slot in &vis_slots {
         assert_eq!(rt.state.tile_cache.get(slot).unwrap().edit_rev, final_rev);
     }
@@ -1764,7 +1765,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
 
     let calls2 = rt.state.tile_worker.visible_engine_calls();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 0.75, Progress::GestureStep));
-    let rev2 = rt.state.doc.version();
+    let rev2 = rt.state.doc.drawn_version();
     settle(&mut rt, "interactive edit", |s| {
         s.applied_tile_log.iter().any(|&(rev, _, q, _)| rev == rev2 && q == Quality::Interactive)
     });
@@ -1815,7 +1816,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     settle(&mut rt, "100% tiles", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let old_rev = rt.state.doc.version();
+    let old_rev = rt.state.doc.drawn_version();
     assert_eq!(rt.state.fit_preview_rev, old_rev);
     let old_fit_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
 
@@ -1830,7 +1831,7 @@ fn fit_layer_and_tiles_stay_consistent() {
                 quality: Quality::Final,
                 frame_px,
                 crop_view: crop_v,
-                edit_rev: old_rev + 10,
+                edit_rev: crate::document::DrawnVersion::next(),
                 rec: None,
                 open_gen: 0,
                 binned: false,
@@ -1854,7 +1855,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     );
 
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 2.0, Progress::Completed));
-    let new_rev = rt.state.doc.version();
+    let new_rev = rt.state.doc.drawn_version();
     settle_checking(
         &mut rt,
         "zoomed final edit + background fit sync",
@@ -1864,7 +1865,7 @@ fn fit_layer_and_tiles_stay_consistent() {
             if let Some(tile_rev) = rt.state.displayed_edited_tile_rev() {
                 assert!(
                     rt.state.fit_preview_rev <= tile_rev,
-                    "frame {step}: fit_preview_rev ({}) exceeded displayed tile rev ({tile_rev})",
+                    "frame {step}: fit_preview_rev ({:?}) exceeded displayed tile rev ({tile_rev:?})",
                     rt.state.fit_preview_rev
                 );
             }
@@ -2375,7 +2376,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
         rt.state.applied_fit_log
     );
     assert_eq!(
-        rt.state.fit_preview_rev, rt.state.doc.version(),
+        rt.state.fit_preview_rev, rt.state.doc.drawn_version(),
         "a deduped nudge must leave the fit layer marked current"
     );
 }
@@ -2467,7 +2468,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
 
     for stale_gen in [current_gen, current_gen.saturating_sub(1)] {
         rt.update(|s, _| {
-            let rev = s.doc.version();
+            let rev = s.doc.drawn_version();
             s.rendered.request((), move |_| {
                 Ok(PreviewOut {
                     generation: stale_gen,
@@ -2517,7 +2518,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     assert_eq!(
         rt.state
             .best_uniform_edited_level(&pyramid, visible_uv, target_lvl),
-        Some((target_lvl, rt.state.doc.version())),
+        Some((target_lvl, rt.state.doc.drawn_version())),
         "target level stays displayed over any coarser level of the same rev"
     );
 }
@@ -2560,7 +2561,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
             Progress::Completed,
         );
     });
-    let edit_rev_final = rt.state.doc.version();
+    let edit_rev_final = rt.state.doc.drawn_version();
     settle_checking(
         &mut rt,
         "slow zoomed final edit",
@@ -2569,7 +2570,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
             assert_photo_visible_this_frame(rt, &format!("slow zoomed final frame {frame}"));
         },
     );
-    let visible_commits: Vec<(u64, u8, Quality, bool)> = rt
+    let visible_commits: Vec<(crate::document::DrawnVersion, u8, Quality, bool)> = rt
         .state
         .applied_tile_log
         .iter()
@@ -2602,7 +2603,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
             Progress::GestureStep,
         );
     });
-    let edit_rev_inter = rt.state.doc.version();
+    let edit_rev_inter = rt.state.doc.drawn_version();
     settle_checking(
         &mut rt,
         "slow zoomed interactive edit",
@@ -2611,7 +2612,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
             assert_photo_visible_this_frame(rt, &format!("slow zoomed inter frame {frame}"));
         },
     );
-    let inter_commits: Vec<(u64, u8, Quality, bool)> = rt
+    let inter_commits: Vec<(crate::document::DrawnVersion, u8, Quality, bool)> = rt
         .state
         .applied_tile_log
         .iter()
@@ -3512,19 +3513,20 @@ fn only_new_tile_coverage_fades_in() {
             rev,
         );
     };
-    put(&mut cache, slot, 1);
+    let (first, second) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
+    put(&mut cache, slot, first);
     assert!(cache.get(&slot).unwrap().fades_in_over_fit, "new coverage fades in");
-    put(&mut cache, slot, 2);
+    put(&mut cache, slot, second);
     assert!(!cache.get(&slot).unwrap().fades_in_over_fit, "a replacement swaps in at once");
     let finer = tiles::TileSlot { level: 3, ..slot };
-    put(&mut cache, finer, 2);
+    put(&mut cache, finer, second);
     assert!(!cache.get(&finer).unwrap().fades_in_over_fit, "another level already covers it");
     let original = tiles::TileSlot {
         ns: tiles::TileNamespace::Original,
         tx: 5,
         ..slot
     };
-    put(&mut cache, original, 2);
+    put(&mut cache, original, second);
     assert!(!cache.get(&original).unwrap().fades_in_over_fit, "the held original swaps in");
 }
 

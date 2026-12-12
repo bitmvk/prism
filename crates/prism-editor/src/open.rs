@@ -1,3 +1,4 @@
+use crate::document::DrawnVersion;
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -52,7 +53,7 @@ pub(crate) struct EmbeddedOut {
 
 pub(crate) struct ProxyUpgradeOut {
     pub(crate) open_gen: u64,
-    pub(crate) edit_rev: u64,
+    pub(crate) edit_rev: DrawnVersion,
     pub(crate) crop_view: Option<CropView>,
     pub(crate) preview: PreviewOut,
 }

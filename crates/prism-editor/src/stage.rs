@@ -1,3 +1,4 @@
+use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use super::*;
 
@@ -646,7 +647,7 @@ impl State {
             && self.base_frame_px.1 > 0
         {
             self.shown_crop_view = next_crop_view;
-            let refit = (self.rendered.is_pending() && self.fit_preview_rev != self.doc.version())
+            let refit = (self.rendered.is_pending() && self.fit_preview_rev != self.doc.drawn_version())
                 || self.base_shows_other_geometry(self.preview_record().as_deref());
             let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
             self.settle.cancel();
@@ -654,7 +655,7 @@ impl State {
             self.schedule_tiles(tiles::TileNamespace::Edited, quality);
             if refit {
                 let binned = self.uses_binned_stage;
-                let edit_rev = self.doc.version();
+                let edit_rev = self.doc.drawn_version();
                 self.request_fit_render(
                     None,
                     generation,
@@ -718,7 +719,7 @@ impl State {
             anchor: None,
         });
         self.sync_zoom_live();
-        if self.doc.rec().is_some() && (self.fit_preview_rev != self.doc.version() || !self.has_preview) {
+        if self.doc.rec().is_some() && (self.fit_preview_rev != self.doc.drawn_version() || !self.has_preview) {
             self.render_fit(Quality::Final);
         }
         tx.wake_after(Duration::ZERO);
@@ -816,7 +817,7 @@ impl State {
         if self.doc.rec().is_none() {
             return;
         }
-        if self.fit_preview_rev != self.doc.version() || !self.has_preview {
+        if self.fit_preview_rev != self.doc.drawn_version() || !self.has_preview {
             self.render(Quality::Final);
         } else {
             self.generation.fetch_add(1, Ordering::SeqCst);
@@ -1477,12 +1478,12 @@ pub(crate) fn photo_stage(
                                 tx,
                                 ty,
                             };
-                            s.tile_cache.has_fresh(&slot, s.doc.version())
+                            s.tile_cache.has_fresh(&slot, s.doc.drawn_version())
                         })
                     });
                 original_pixels_ready = all_orig_ready;
-                let best_uniform: Option<(u8, tiles::TileNamespace, u64)> = if all_orig_ready {
-                    Some((target_level, tiles::TileNamespace::Original, s.doc.version()))
+                let best_uniform: Option<(u8, tiles::TileNamespace, DrawnVersion)> = if all_orig_ready {
+                    Some((target_level, tiles::TileNamespace::Original, s.doc.drawn_version()))
                 } else {
                     s.best_uniform_edited_level(&pyramid, visible_uv, target_level)
                         .map(|(lvl, rev)| (lvl, tiles::TileNamespace::Edited, rev))
@@ -1491,7 +1492,7 @@ pub(crate) fn photo_stage(
                 let push_level = |parent: El,
                                   lvl: u8,
                                   ns: tiles::TileNamespace,
-                                  only_rev: u64,
+                                  only_rev: DrawnVersion,
                                   include_margin: bool|
                  -> El {
                     let mut p = parent;

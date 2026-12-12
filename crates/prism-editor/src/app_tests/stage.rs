@@ -2820,7 +2820,7 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
     };
     let edits = |rt: &Runtime<State>| {
         (
-            rt.state.doc.version(),
+            rt.state.doc.drawn_version(),
             crate::editor::history(&rt.state).done.len(),
         )
     };
@@ -3567,7 +3567,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     rt.update(|s, _| s.reset_zoom());
     settle(&mut rt, "zoomed out", idle);
     let s = &rt.state;
-    assert_eq!(s.fit_preview_rev, s.doc.version(), "the fit layer is current");
+    assert_eq!(s.fit_preview_rev, s.doc.drawn_version(), "the fit layer is current");
     assert_eq!(s.base_crop_view, Some(CropView::Crop(id)));
     assert!(
         s.base_rec == s.preview_record(),
@@ -3583,7 +3583,7 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     let stored = |rt: &Runtime<State>| {
         rt.state.doc.rec().unwrap().find(id).unwrap().params.at(param_path!("crop.rect")).cloned()
     };
-    let (rev, before) = (rt.state.doc.version(), stored(&rt));
+    let (rev, before) = (rt.state.doc.drawn_version(), stored(&rt));
     let done_before = crate::editor::history(&rt.state).done.len();
     let (x, y) = crop_centre_on_screen(origin, img, crop);
     rt.frame(1.0);
@@ -3595,13 +3595,13 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     let moving = crop_rect_of(&rt, id);
     assert!((moving.min.x - crop.min.x).abs() > 0.01, "the box moved: {moving:?}");
     assert!(rt.state.crop_draft.is_some(), "the gesture holds a draft box");
-    assert_eq!(rt.state.doc.version(), rev, "nothing is edited while the finger is down");
+    assert_eq!(rt.state.doc.drawn_version(), rev, "nothing is edited while the finger is down");
     assert_eq!(stored(&rt), before, "the record keeps its crop while dragging");
     assert!(!rt.state.rendered.is_pending(), "nothing renders while dragging");
     rt.pointer_up(x + 40.0, y);
     settle(&mut rt, "released", idle);
     assert!(rt.state.crop_draft.is_none());
-    assert!(rt.state.doc.version() > rev, "the release edits");
+    assert!(rt.state.doc.drawn_version() > rev, "the release edits");
     assert_eq!(
         crate::editor::history(&rt.state).done.len(),
         done_before + 1,
@@ -3686,7 +3686,7 @@ fn a_crop_view_with_a_lost_base_render_heals() {
     assert!(rt.state.applied_fit_log.len() > landed, "poll re-rendered the fit");
     assert_eq!(
         rt.state.fit_heal_rev,
-        Some((rt.state.doc.version(), Some(CropView::Crop(id))))
+        Some((rt.state.doc.drawn_version(), Some(CropView::Crop(id))))
     );
 }
 

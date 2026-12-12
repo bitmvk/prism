@@ -1,3 +1,5 @@
+use crate::autosave::{Autosave, SaveDue};
+use crate::document::ContentVersion;
 use crate::bento::{self, Band, Layout};
 use crate::jobs::{Job, Jobs};
 use crate::library::{self, Library, Photo, THUMB_BUCKETS, Written};
@@ -52,7 +54,6 @@ const THUMB_RETRY_FIRST_DELAY: Duration = if cfg!(test) {
     Duration::from_secs(1)
 };
 const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
-const DRAG_EDIT_SAVE_DELAY_SECS: f64 = 0.8;
 const ACCESS_RECHECK_INTERVAL: Duration = Duration::from_millis(600);
 const MISSING_RECHECK_FIRST_DELAY_SECS: f64 = 5.0;
 const MISSING_RECHECK_MAX_DELAY_SECS: f64 = 120.0;
@@ -595,9 +596,7 @@ pub(crate) struct LibraryUi {
     pub(crate) picking_folder: bool,
     pub(crate) settings: crate::settings_ui::Nav,
     pending_open: Option<u64>,
-    saved_rev: u64,
-    queued_rev: u64,
-    seen_rev: (u64, f64),
+    autosave: Autosave,
     pub(crate) missing: HashSet<u64>,
     unknown: HashSet<u64>,
     missing_check: Latest<Vec<(u64, Exists)>>,
@@ -648,9 +647,7 @@ impl LibraryUi {
             pending_open: None,
             picking_folder: false,
             settings: Default::default(),
-            saved_rev: 0,
-            queued_rev: 0,
-            seen_rev: (0, 0.0),
+            autosave: Autosave::default(),
             missing: HashSet::new(),
             unknown: HashSet::new(),
             missing_check: Latest::default(),
@@ -1389,11 +1386,10 @@ fn queue_save(s: &mut State, again: bool) {
     let (Some(id), Some(rec)) = (s.lib.editing, s.doc.snapshot()) else {
         return;
     };
-    if s.doc.version() == s.lib.saved_rev || (!again && s.doc.version() == s.lib.queued_rev) {
+    if !s.lib.autosave.take_unsaved(s.doc.content_version(), again) {
         return;
     }
-    s.lib.queued_rev = s.doc.version();
-    s.lib.library.save_record(id, &rec, s.doc.version());
+    s.lib.library.save_record(id, &rec, s.doc.content_version());
 }
 
 pub(crate) fn open_photo(s: &mut State, id: u64) {
@@ -1458,9 +1454,7 @@ pub(crate) fn opened(s: &mut State) {
         Some((id, open_gen)) if open_gen == current => Some(id),
         _ => None,
     };
-    s.lib.saved_rev = s.doc.version();
-    s.lib.queued_rev = s.doc.version();
-    s.lib.seen_rev = (s.doc.version(), s.clock);
+    s.lib.autosave.opened(s.doc.content_version(), s.clock);
     if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.doc.rec(), &s.open_key) {
         let edited = !rec.stack().is_empty();
         if s.lib.library.note_opened(id, key, edited) && edited {
@@ -1962,7 +1956,7 @@ fn land_batch(s: &mut State) -> bool {
             }) => {
                 b.done += 1;
                 s.lib.library.note_opened(id, &key, true);
-                s.lib.library.save_record(id, &Arc::new(*rec), 0);
+                s.lib.library.save_record(id, &Arc::new(*rec), ContentVersion::default());
                 show_thumb(s, id, thumb);
             }
             Ok(Done::Unedited { id, thumb }) => {
@@ -2266,7 +2260,7 @@ fn land_writes(s: &mut State) -> bool {
         match r {
             Ok(Written::Record { photo, rev }) => {
                 if s.lib.editing == Some(photo) {
-                    s.lib.saved_rev = s.lib.saved_rev.max(rev);
+                    s.lib.autosave.landed(rev);
                 }
             }
             Ok(Written::Upright) => changed = true,
@@ -2285,22 +2279,14 @@ fn land_writes(s: &mut State) -> bool {
 }
 
 fn autosave(s: &mut State, clock: f64, tx: &mut Tx) {
-    if s.lib.editing.is_none() || s.doc.rec().is_none() || s.doc.version() == s.lib.queued_rev {
+    if s.lib.editing.is_none() || s.doc.rec().is_none() {
         return;
     }
-    if !s.doc.history().in_gesture() {
-        queue_save(s, false);
-        return;
-    }
-    if s.lib.seen_rev.0 != s.doc.version() {
-        s.lib.seen_rev = (s.doc.version(), clock);
-        tx.wake_after(Duration::from_secs_f64(DRAG_EDIT_SAVE_DELAY_SECS));
-    } else if clock - s.lib.seen_rev.1 >= DRAG_EDIT_SAVE_DELAY_SECS {
-        queue_save(s, false);
-    } else {
-        tx.wake_after(Duration::from_secs_f64(
-            DRAG_EDIT_SAVE_DELAY_SECS - (clock - s.lib.seen_rev.1),
-        ));
+    let in_gesture = s.doc.history().in_gesture();
+    match s.lib.autosave.due(s.doc.content_version(), in_gesture, clock) {
+        SaveDue::Now => queue_save(s, false),
+        SaveDue::After(wait) => tx.wake_after(wait),
+        SaveDue::Never => {}
     }
 }
 

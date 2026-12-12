@@ -274,6 +274,7 @@ mod crop_frame;
 mod exif;
 mod jpeg;
 mod eyedropper;
+mod autosave;
 mod document;
 mod follow_context;
 mod history;

@@ -1,3 +1,4 @@
+use crate::document::DrawnVersion;
 use super::*;
 
 pub(crate) struct ExportOut {
@@ -74,13 +75,13 @@ pub struct State {
     pub(crate) last_fit_final_ms: u64,
     pub(crate) last_zoom_final_ms: u64,
     pub(crate) applied_preview_tag: (u64, Quality),
-    pub(crate) last_committed_tile: (u64, u64, u8),
+    pub(crate) last_committed_tile: (DrawnVersion, u64, u8),
     #[cfg(test)]
     pub(crate) hold_stage3: bool,
     #[cfg(test)]
     pub(crate) applied_fit_log: Vec<(u64, Quality, u32)>,
     #[cfg(test)]
-    pub(crate) applied_tile_log: Vec<(u64, u8, Quality, bool)>,
+    pub(crate) applied_tile_log: Vec<(DrawnVersion, u8, Quality, bool)>,
     #[cfg(test)]
     pub(crate) open_stage_log: Vec<OpenStage>,
     pub(crate) settle: Latest<u64>,
@@ -93,7 +94,7 @@ pub struct State {
     pub(crate) original_in_flight: Option<u64>,
     pub(crate) original_fit: Option<CachedOriginalFit>,
     pub(crate) original_raw: Option<RawBlock>,
-    pub(crate) original_without: Option<(InstanceId, u64)>,
+    pub(crate) original_without: Option<(InstanceId, DrawnVersion)>,
     pub(crate) hold_armed: bool,
     pub(crate) holding_original: bool,
     pub(crate) clock: f64,
@@ -137,9 +138,9 @@ pub struct State {
     pub(crate) tile_worker: tiles::TileWorker,
     pub(crate) frame_px: (u32, u32),
     pub(crate) base_frame_px: (u32, u32),
-    pub(crate) fit_preview_rev: u64,
-    pub(crate) fit_requested: (u64, u64),
-    pub(crate) fit_heal_rev: Option<(u64, Option<CropView>)>,
+    pub(crate) fit_preview_rev: DrawnVersion,
+    pub(crate) fit_requested: (u64, DrawnVersion),
+    pub(crate) fit_heal_rev: Option<(DrawnVersion, Option<CropView>)>,
     pub(crate) rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     pub(crate) toast: Option<Toast>,
     pub(crate) toast_seq: u64,
@@ -204,7 +205,7 @@ pub struct State {
     pub(crate) last_preview_render: Option<LastPreviewRender>,
     pub(crate) last_tile_render: Option<LastTileRender>,
     pub(crate) cached_tool_ctx: RefCell<Option<CachedToolCtx>>,
-    pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, u64, String)>>,
+    pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, String)>>,
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
     pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, [bool; 2])>>,
     pub(crate) prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
@@ -303,7 +304,7 @@ impl State {
             last_fit_final_ms: 0,
             last_zoom_final_ms: 0,
             applied_preview_tag: (0, Quality::Quick),
-            last_committed_tile: (0, 0, 0),
+            last_committed_tile: (DrawnVersion::default(), 0, 0),
             #[cfg(test)]
             hold_stage3: false,
             #[cfg(test)]
@@ -366,8 +367,8 @@ impl State {
             tile_worker: tiles::TileWorker::default(),
             frame_px: (0, 0),
             base_frame_px: (0, 0),
-            fit_preview_rev: 0,
-            fit_requested: (0, 0),
+            fit_preview_rev: DrawnVersion::default(),
+            fit_requested: (0, DrawnVersion::default()),
             fit_heal_rev: None,
             rows_cache: Cell::new(None),
             toast: None,
@@ -564,7 +565,7 @@ impl State {
         self.last_fit_final_ms = 0;
         self.last_zoom_final_ms = 0;
         self.applied_preview_tag = (0, Quality::Quick);
-        self.last_committed_tile = (0, 0, 0);
+        self.last_committed_tile = (DrawnVersion::default(), 0, 0);
         self.original_fit = None;
         self.hold_armed = false;
         self.holding_original = false;
@@ -576,8 +577,8 @@ impl State {
         self.slow_render.cancel();
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
-        self.fit_preview_rev = 0;
-        self.fit_requested = (0, 0);
+        self.fit_preview_rev = DrawnVersion::default();
+        self.fit_requested = (0, DrawnVersion::default());
         self.fit_heal_rev = None;
         self.stage_target = StageTarget::default();
         self.chrome_hidden = false;

@@ -1,11 +1,12 @@
+use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use super::*;
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
 
-pub(crate) type RowsKey = (PanelView, u32, u64, u64);
+pub(crate) type RowsKey = (PanelView, u32, DrawnVersion, u64);
 
-pub(crate) type CachedPrefixSig = ((u64, u64, InstanceId, ToolId), u64);
+pub(crate) type CachedPrefixSig = ((u64, DrawnVersion, InstanceId, ToolId), u64);
 
 impl State {
     pub(crate) fn wheel_pick(&self, id: InstanceId, group: &str, count: usize) -> usize {
@@ -1007,7 +1008,7 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
 }
 
 pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
-    let key = (view, panel_width().to_bits(), s.doc.version(), s.bakes.rev);
+    let key = (view, panel_width().to_bits(), s.doc.drawn_version(), s.bakes.rev);
     if let Some((k, rows)) = s.rows_cache.get()
         && k == key
     {
@@ -1098,7 +1099,7 @@ impl State {
     pub(crate) fn open_record_prefix_sig(&self, rec: &EditRecord, inst: &Instance) -> u64 {
         let key = (
             self.open_gen.load(Ordering::SeqCst),
-            self.doc.version(),
+            self.doc.drawn_version(),
             inst.id(),
             inst.tool.clone(),
         );

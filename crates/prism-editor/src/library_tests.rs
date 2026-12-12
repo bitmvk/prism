@@ -1768,7 +1768,7 @@ fn give_edits(rt: &mut Rt, id: u64, rec: &prism_core::edit::EditRecord) {
     rt.update(move |s, _| {
         let key = SourceId(format!("test-source-{id}"));
         s.lib.library.note_opened(id, &key, true);
-        s.lib.library.save_record(id, &Arc::new(rec.clone()), 1);
+        s.lib.library.save_record(id, &Arc::new(rec.clone()), crate::document::ContentVersion::next());
     });
     settle(rt, "saved", quiet);
 }
@@ -2483,25 +2483,14 @@ fn unreadable_headers_and_failed_reads_still_show_the_photos() {
 
 #[test]
 fn gpu_loss_skips_the_running_tool_until_retry() {
-    use prism_core::edit::{Instance, StackEntry};
     use prism_core::Skip;
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
     let photo = rt.state.lib.editing.expect("editing");
-    let mut at = None;
-    rt.update(|s, _| {
-        let rec = s.doc.record_behind_the_apps_back();
-        let id = rec.alloc_id();
-        let mut params = prism_core::Params::default();
-        params.set("amount", 60.0f32);
-        let grain = Instance::for_test(id, prism_core::ToolId::new("builtin.grain")).with_params(params);
-        crate::app_tests::edit_behind_the_apps_back(rec, |rec| rec.push(Place::Stack, StackEntry::Tool(grain)));
-        s.doc.redraw();
-        s.render(crate::Quality::Final);
-        at = Some(id);
-    });
-    let at = at.unwrap();
+    rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("builtin.grain")));
+    let at = rt.state.selected.expect("the grain tool is open");
+    rt.update(|s, _| crate::set_param(s, at, prism_core::param_path!("amount"), 60.0, Progress::Completed));
     settle(&mut rt, "rendered", |s| s.has_preview && quiet(s));
     let source = rt.state.doc.rec().unwrap().source().id.clone();
     rt.update(|s, _| {
@@ -2669,4 +2658,22 @@ fn an_overlay_handle_drag_is_saved_when_the_photo_closes() {
         drag(rt, from, (from.0 + 30.0, from.1 + 20.0));
         assert_ne!(rt.state.doc.rec().cloned(), before, "the drag moved the center");
     });
+}
+
+#[test]
+fn switching_the_crop_view_redraws_without_queueing_a_save() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    rt.update(|s, _| crate::add_tool(s, &prism_core::ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added and saved", quiet);
+    let geometry = rt.state.selected.expect("the geometry tool is open");
+    let (content, drawn) = (rt.state.doc.content_version(), rt.state.doc.drawn_version());
+    let shown = crate::stage::crop_view(&rt.state);
+    let other_tab = if shown.is_some() { "geometry" } else { "crop" };
+    tap(&mut rt, &format!("tab-{}-{other_tab}", geometry.number()));
+    settle(&mut rt, "crop view", quiet);
+    assert_ne!(crate::stage::crop_view(&rt.state), shown, "the tab switched the crop view");
+    assert_ne!(rt.state.doc.drawn_version(), drawn, "the crop view redraws the photo");
+    assert_eq!(rt.state.doc.content_version(), content, "the record did not change");
 }

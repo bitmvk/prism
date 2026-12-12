@@ -1,3 +1,4 @@
+use crate::document::DrawnVersion;
 use prism_core::render::Display;
 use prism_core::Engine;
 use prism_core::edit::EditRecord;
@@ -27,7 +28,7 @@ pub(crate) enum TileNamespace {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct TileKey {
     pub ns: TileNamespace,
-    pub edit_rev: u64,
+    pub edit_rev: DrawnVersion,
     pub crop_view: Option<CropView>,
     pub level: u8,
     pub tx: u32,
@@ -45,7 +46,7 @@ pub(crate) struct TileSlot {
 }
 
 pub(crate) struct CachedTile {
-    pub edit_rev: u64,
+    pub edit_rev: DrawnVersion,
     pub pixels: GpuImage,
     pub uv: [f32; 4],
     pub frame_px: (u32, u32),
@@ -56,7 +57,7 @@ pub(crate) struct CachedTile {
 }
 
 pub(crate) struct StagedTile {
-    pub edit_rev: u64,
+    pub edit_rev: DrawnVersion,
     pub image: GpuImage,
     pub uv: [f32; 4],
     pub px_rect: [u32; 4],
@@ -261,7 +262,7 @@ impl TileCache {
     #[cfg(test)]
     pub(crate) fn set_budget(&mut self, budget_bytes: usize) {
         self.budget_bytes = budget_bytes.max(1);
-        self.evict_to_budget(&HashSet::new(), None, (0, 0), 0);
+        self.evict_to_budget(&HashSet::new(), None, (0, 0), DrawnVersion::default());
     }
 
     #[cfg(test)]
@@ -310,13 +311,13 @@ impl TileCache {
         self.entries.values()
     }
 
-    pub(crate) fn has_fresh(&self, slot: &TileSlot, edit_rev: u64) -> bool {
+    pub(crate) fn has_fresh(&self, slot: &TileSlot, edit_rev: DrawnVersion) -> bool {
         self.entries
             .get(slot)
             .is_some_and(|t| t.edit_rev == edit_rev && t.pixels.size() != (0, 0))
     }
 
-    pub(crate) fn has_staged_or_committed(&self, slot: &TileSlot, edit_rev: u64) -> bool {
+    pub(crate) fn has_staged_or_committed(&self, slot: &TileSlot, edit_rev: DrawnVersion) -> bool {
         self.has_fresh(slot, edit_rev)
             || self
                 .staged
@@ -324,7 +325,7 @@ impl TileCache {
                 .is_some_and(|t| t.edit_rev == edit_rev && t.image.size() != (0, 0))
     }
 
-    pub(crate) fn visible_set_ready(&self, visible: &[TileSlot], edit_rev: u64) -> bool {
+    pub(crate) fn visible_set_ready(&self, visible: &[TileSlot], edit_rev: DrawnVersion) -> bool {
         !visible.is_empty()
             && visible
                 .iter()
@@ -359,11 +360,11 @@ impl TileCache {
         crop_view: Option<CropView>,
         frame_px: (u32, u32),
         level: u8,
-        edit_rev: u64,
+        edit_rev: DrawnVersion,
         protected: &HashSet<TileSlot>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
-        active_edit_rev: u64,
+        active_edit_rev: DrawnVersion,
     ) -> usize {
         let ready_slots: Vec<TileSlot> = self
             .staged
@@ -406,7 +407,7 @@ impl TileCache {
         &mut self,
         crop_view: Option<CropView>,
         frame_px: (u32, u32),
-        min_rev: u64,
+        min_rev: DrawnVersion,
     ) {
         self.entries.retain(|slot, tile| {
             if slot.ns == TileNamespace::Edited
@@ -433,7 +434,7 @@ impl TileCache {
     fn insert_entry(
         &mut self,
         slot: TileSlot,
-        edit_rev: u64,
+        edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
         px_rect: [u32; 4],
@@ -494,14 +495,14 @@ impl TileCache {
     pub(crate) fn insert(
         &mut self,
         slot: TileSlot,
-        edit_rev: u64,
+        edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
         px_rect: [u32; 4],
         protected: &HashSet<TileSlot>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
-        active_edit_rev: u64,
+        active_edit_rev: DrawnVersion,
     ) {
         self.insert_entry(slot, edit_rev, image, uv, px_rect);
         self.evict_to_budget(
@@ -517,7 +518,7 @@ impl TileCache {
         protected: &HashSet<TileSlot>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
-        active_edit_rev: u64,
+        active_edit_rev: DrawnVersion,
     ) {
         while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
             let victim = self
@@ -572,7 +573,7 @@ pub(crate) struct TileJob {
 pub(crate) struct TileBatchJob {
     pub eng: Arc<Engine>,
     pub ns: TileNamespace,
-    pub edit_rev: u64,
+    pub edit_rev: DrawnVersion,
     pub generation: u64,
     pub crop_view: Option<CropView>,
     pub frame_px: (u32, u32),
@@ -592,7 +593,7 @@ pub(crate) struct TileBatchJob {
     pub live: Option<prism_core::edit::InstanceId>,
 }
 
-type JobKey = (TileNamespace, u64, Option<CropView>, (u32, u32), u8, [u32; 4], u64);
+type JobKey = (TileNamespace, DrawnVersion, Option<CropView>, (u32, u32), u8, [u32; 4], u64);
 
 impl TileBatchJob {
     fn key(&self) -> JobKey {
@@ -618,7 +619,7 @@ pub(crate) struct TileResult {
 
 pub(crate) struct TileBatchResult {
     pub ns: TileNamespace,
-    pub edit_rev: u64,
+    pub edit_rev: DrawnVersion,
     pub generation: u64,
     pub crop_view: Option<CropView>,
     pub frame_px: (u32, u32),

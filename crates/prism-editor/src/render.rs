@@ -1,3 +1,4 @@
+use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use prism_core::render::{Cancel, CoverageInItsFrame, Display, InputInItsFrame, Render};
 use prism_core::RenderScale;
@@ -49,7 +50,7 @@ pub(crate) struct CachedOriginalFit {
     pub(crate) pixels: GpuImage,
     pub(crate) open_gen: u64,
     pub(crate) raw: Option<RawBlock>,
-    pub(crate) without: Option<(InstanceId, u64)>,
+    pub(crate) without: Option<(InstanceId, DrawnVersion)>,
     #[cfg(test)]
     pub(crate) frame_px: (u32, u32),
 }
@@ -221,7 +222,7 @@ impl State {
                     tx,
                     ty,
                 };
-                if !self.tile_cache.has_fresh(&slot, self.doc.version()) {
+                if !self.tile_cache.has_fresh(&slot, self.doc.drawn_version()) {
                     return false;
                 }
             }
@@ -234,11 +235,11 @@ impl State {
         pyramid: &tiles::Pyramid,
         visible_uv: [f32; 4],
         target_level: u8,
-    ) -> Option<(u8, u64)> {
-        let mut best: Option<(u64, u8)> = None;
+    ) -> Option<(u8, DrawnVersion)> {
+        let mut best: Option<(DrawnVersion, u8)> = None;
         for lvl in 0..=target_level {
             let (lx0, lx1, ly0, ly1) = pyramid.visible_tile_range(lvl, visible_uv);
-            let mut common: Option<u64> = None;
+            let mut common: Option<DrawnVersion> = None;
             let mut uniform = true;
             'check: for ty in ly0..=ly1 {
                 for tx in lx0..=lx1 {
@@ -278,7 +279,7 @@ impl State {
         best.map(|(rev, lvl)| (lvl, rev))
     }
 
-    pub(crate) fn displayed_edited_tile_rev(&self) -> Option<u64> {
+    pub(crate) fn displayed_edited_tile_rev(&self) -> Option<DrawnVersion> {
         if !self.zoom.is_zoomed() || self.base_frame_px.0 == 0 || self.base_frame_px.1 == 0 {
             return None;
         }
@@ -327,7 +328,7 @@ impl State {
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         let generation = self.generation.load(Ordering::SeqCst);
-        let edit_rev = self.doc.version();
+        let edit_rev = self.doc.drawn_version();
         let uses_binned_stage = self.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
 
@@ -472,7 +473,7 @@ impl State {
     pub(crate) fn refresh_fit_in_background(&mut self) {
         let next_crop_view = self.base_crop_view;
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let edit_rev = self.doc.version();
+        let edit_rev = self.doc.drawn_version();
         let binned = self.uses_binned_stage;
         self.request_fit_render(
             None,
@@ -492,7 +493,7 @@ impl State {
         generation: u64,
         quality: Quality,
         next_crop_view: Option<CropView>,
-        edit_rev: u64,
+        edit_rev: DrawnVersion,
         binned: bool,
         track_slow: bool,
     ) {
@@ -546,7 +547,7 @@ impl State {
             return;
         };
         let open_gen = self.open_gen.load(Ordering::SeqCst);
-        let edit_rev = self.doc.version();
+        let edit_rev = self.doc.drawn_version();
         let next_crop_view = self.base_crop_view;
         let open_gens = self.open_gen.clone();
         let drag_long_edge = self.drag_long_edge();
@@ -745,7 +746,7 @@ impl State {
                 self.last_preview_render =
                     Some((generation, base.clone(), next_crop_view, binned, Quality::Final));
                 self.geometry_drag = Some(base.clone());
-                let edit_rev = self.doc.version();
+                let edit_rev = self.doc.drawn_version();
                 self.request_fit_render(
                     Some(base),
                     generation,
@@ -776,9 +777,9 @@ impl State {
             )
         {
             if self.applied_preview_tag == (current_gen, Quality::Final) {
-                self.fit_preview_rev = self.doc.version();
+                self.fit_preview_rev = self.doc.drawn_version();
             } else {
-                self.fit_requested = (current_gen, self.doc.version());
+                self.fit_requested = (current_gen, self.doc.drawn_version());
             }
             return;
         }
@@ -832,7 +833,7 @@ impl State {
             return;
         }
         self.tile_worker.cancel();
-        let edit_rev = self.doc.version();
+        let edit_rev = self.doc.drawn_version();
         let long_edge = self.base_frame_px.0.max(self.base_frame_px.1);
         let initial_quality = if quality == Quality::Final
             && progressive
@@ -869,10 +870,10 @@ impl State {
         Some(base)
     }
 
-    pub(crate) fn hold_without(&self) -> Option<(InstanceId, u64)> {
+    pub(crate) fn hold_without(&self) -> Option<(InstanceId, DrawnVersion)> {
         let id = self.masks.open_mask()?;
         self.doc.rec()?.find_mask_stack(id)?;
-        Some((id, self.doc.version()))
+        Some((id, self.doc.drawn_version()))
     }
 
     pub(crate) fn original_fit_fresh(&self) -> bool {
@@ -911,7 +912,7 @@ impl State {
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let open_gen = self.open_gen.load(Ordering::SeqCst);
         let (gens, open_gens) = (self.original_gen.clone(), self.open_gen.clone());
-        let edit_rev = self.doc.version();
+        let edit_rev = self.doc.drawn_version();
         let binned = self.uses_binned_stage;
         let drag_long_edge = self.drag_long_edge();
         self.original_in_flight = Some(generation);
@@ -1214,7 +1215,7 @@ pub(crate) struct PreviewOut {
     pub(crate) quality: Quality,
     pub(crate) frame_px: (u32, u32),
     pub(crate) crop_view: Option<CropView>,
-    pub(crate) edit_rev: u64,
+    pub(crate) edit_rev: DrawnVersion,
     pub(crate) rec: Option<Arc<EditRecord>>,
     pub(crate) open_gen: u64,
     pub(crate) binned: bool,
@@ -1230,7 +1231,7 @@ impl PreviewOut {
             quality,
             frame_px: (0, 0),
             crop_view: None,
-            edit_rev: 0,
+            edit_rev: DrawnVersion::default(),
             rec: None,
             open_gen: 0,
             binned: false,
@@ -1247,7 +1248,7 @@ pub(crate) fn render_preview(
     generation: u64,
     quality: Quality,
     crop_view: Option<CropView>,
-    edit_rev: u64,
+    edit_rev: DrawnVersion,
 ) -> Result<PreviewOut, String> {
     let drag_long_edge = PREVIEW_LONG_EDGE * DRAG_SCREEN_SHARE;
     render_preview_with(
@@ -1262,7 +1263,7 @@ pub(crate) fn render_preview_with(
     generation: u64,
     quality: Quality,
     crop_view: Option<CropView>,
-    edit_rev: u64,
+    edit_rev: DrawnVersion,
     binned: bool,
     stale: &(dyn Fn() -> bool + Sync),
     live: Option<InstanceId>,
@@ -1730,7 +1731,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     if batch.ns == tiles::TileNamespace::Edited {
                         let tag = (batch.edit_rev, batch.generation, batch.level);
                         if batch.is_coarse_pass {
-                            let behind = batch.edit_rev < s.doc.version() && !s.deferred_interactive;
+                            let behind = batch.edit_rev < s.doc.drawn_version() && !s.deferred_interactive;
                             if behind || tag <= s.last_committed_tile {
                                 continue;
                             }
@@ -1778,7 +1779,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             &protected,
                             s.base_crop_view,
                             s.base_frame_px,
-                            s.doc.version(),
+                            s.doc.drawn_version(),
                         );
                         if committed > 0 && batch.ns == tiles::TileNamespace::Edited {
                             if batch.is_visible {
@@ -1804,7 +1805,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             );
                             if !batch.is_coarse_pass
                                 && batch.quality == Quality::Final
-                                && batch.edit_rev == s.doc.version()
+                                && batch.edit_rev == s.doc.drawn_version()
                                 && s.fit_preview_rev < batch.edit_rev
                                 && s.base_crop_view == batch.crop_view
                                 && s.base_frame_px == batch.frame_px
@@ -1972,7 +1973,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 if up.open_gen == current_open && s.doc.rec().is_some() {
                     s.uses_binned_stage = false;
                     let p = up.preview;
-                    if up.edit_rev == s.doc.version()
+                    if up.edit_rev == s.doc.drawn_version()
                         && up.crop_view == crop_view(s)
                         && p.image.size() != (0, 0)
                     {
@@ -2185,13 +2186,13 @@ pub(crate) fn heal_fit_base(s: &mut State) -> bool {
         || s.engine.is_none()
         || s.rendered.is_pending()
         || s.holding_original
-        || s.fit_heal_rev == Some((s.doc.version(), crop_view(s)))
+        || s.fit_heal_rev == Some((s.doc.drawn_version(), crop_view(s)))
         || crop_view(s) != s.shown_crop_view
         || s.base_crop_view == crop_view(s)
     {
         return false;
     }
-    s.fit_heal_rev = Some((s.doc.version(), crop_view(s)));
+    s.fit_heal_rev = Some((s.doc.drawn_version(), crop_view(s)));
     s.render_fit(Quality::Final);
     true
 }
