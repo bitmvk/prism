@@ -94,6 +94,8 @@ pub(crate) enum Stop {
 }
 
 impl Stop {
+    pub(crate) const EVERY_RAW_TOOL: usize = usize::MAX;
+
     pub(crate) fn at(self) -> Option<InstanceId> {
         match self {
             Stop::BeforeStack { .. } => None,
@@ -114,6 +116,7 @@ impl Stop {
 
     pub(crate) fn in_record(self, rec: &EditRecord) -> Self {
         match self {
+            Stop::BeforeStack { raw_tools } => Stop::BeforeStack { raw_tools: raw_tools.min(rec.raw().map_or(0, |raw| raw.tools.len())) },
             Stop::Before(id) => match rec.mask_holding(id) {
                 Some(ms) => Stop::Before(ms.id),
                 None => self,

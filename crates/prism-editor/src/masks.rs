@@ -13,7 +13,7 @@ use crate::{
     value_entry, widgets, choose_in_record, report_refusal_of,
 };
 use prism_core::edit::{
-    Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, RecordEdit, StackEntry, index_holding,
+    Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, RecordEdit, StackEntry,
     index_of_entry, walk_entries,
 };
 use prism_core::util::ContentHash;
@@ -23,7 +23,7 @@ use prism_core::RenderScale;
 use prism_core::geom::{Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamSpec, ParamValue, Stroke, StrokeEdit, ParamUnit};
 use prism_core::tool::{
-    Category, Ctx, Hook, HookFailure, InputKind, StrokeEvent, ToolDef, ToolId, ToolKind, ToolOutput,
+    Category, Ctx, Hook, HookFailure, InputKind, StrokeEvent, ToolDef, ToolId, ToolOutput,
 };
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
@@ -1403,10 +1403,17 @@ fn pin_source<'a>(eng: &Engine, m: &'a MaskStack) -> Option<PinSource<'a>> {
     })
 }
 
+fn frame_in_points(eng: &Engine, rec: &EditRecord) -> Option<Rect> {
+    let long = eng.source_size(rec).ok()?.long_edge().max(1) as f32;
+    let px = eng.render_size(Caller::Gesture, rec, RenderRequest::full(RenderScale::SOURCE)).ok()?;
+    Some(Rect::from_size(px.w as f32 / long, px.h as f32 / long))
+}
+
 fn handles_centre(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<[f32; 2]> {
-    let map = Mapping::new(eng, rec, inst)?;
-    let handles = map.handles(eng, [0.0, 0.0, 1.0, 1.0]);
-    let at = |id: &str| handles.iter().find(|(h, _)| h == id).map(|(_, p)| *p);
+    let frame_pt = frame_in_points(eng, rec)?;
+    let handles = eng.handles(Caller::Gesture, rec, inst.id()).unwrap_or_default();
+    let on_screen = |p: Pt| widgets::image_to_local(p, frame_pt, [0.0, 0.0, 1.0, 1.0]);
+    let at = |id: &str| handles.iter().find(|h| h.id == id).map(|h| on_screen(h.at));
     match (at("center"), at("start"), at("end")) {
         (Some(c), _, _) => Some(c),
         (None, Some(a), Some(b)) => Some([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]),
@@ -1591,64 +1598,16 @@ fn pin_at(s: &State, id: InstanceId) -> Option<[f32; 2]> {
 }
 
 pub(crate) struct Mapping {
-    rec: EditRecord,
+    rec: Arc<EditRecord>,
     id: InstanceId,
     frame_pt: Rect,
 }
 
 impl Mapping {
-    pub(crate) fn new(eng: &Engine, rec: &EditRecord, inst: &Instance) -> Option<Self> {
-        let at = index_holding(rec.stack(), inst.id())?;
-        let mut stand_in = inst.clone();
-        let def = eng.registry().tool(&inst.tool)?;
-        let strokes_keys: Vec<String> = (inst.params.iter())
-            .filter(|(_, v)| matches!(v, ParamValue::Strokes(_)))
-            .map(|(k, _)| k.to_string())
-            .collect();
-        for key in strokes_keys {
-            let cleared = StrokeEdit::ReplaceAfter { keep: 0, with: &[] };
-            def.params.edit_strokes(&mut stand_in.params, &key, cleared).ok()?;
-        }
-        let stand_in = match layer(rec, inst.id()) {
-            Some((m, _)) => {
-                let mut alone = m.clone().with_entries(Vec::new());
-                alone.name = None;
-                alone.enabled = true;
-                alone.opacity = 1.0;
-                alone.mask = Mask {
-                    layers: vec![MaskLayer {
-                        source: stand_in,
-                        combine: Combine::Add,
-                        density: 1.0,
-                        invert: false,
-                    }],
-                    ..Mask::default()
-                };
-                StackEntry::Masked(alone)
-            }
-            None => StackEntry::Tool(stand_in),
-        };
-        let geometry = |entries: &[StackEntry]| -> Vec<StackEntry> {
-            let is_geometry = |e: &&StackEntry| match e {
-                StackEntry::Tool(i) => eng
-                    .registry()
-                    .tool(&i.tool)
-                    .is_some_and(|d| matches!(d.kind, ToolKind::Geometry(_))),
-                StackEntry::Masked(_) => false,
-            };
-            entries.iter().filter(is_geometry).cloned().collect()
-        };
-        let mut stack = geometry(&rec.stack()[..at]);
-        stack.push(stand_in);
-        stack.extend(geometry(&rec.stack()[at..]));
-        let map = rec.with_stack(stack);
-        let long = eng.source_size(&map).ok()?.long_edge().max(1) as f32;
-        let px = eng.render_size(Caller::Gesture, &map, RenderRequest::full(RenderScale::SOURCE)).ok()?;
-        Some(Self {
-            rec: map,
-            id: inst.id(),
-            frame_pt: Rect::from_size(px.w as f32 / long, px.h as f32 / long),
-        })
+    pub(crate) fn new(eng: &Engine, rec: Arc<EditRecord>, id: InstanceId) -> Option<Self> {
+        rec.find(id)?;
+        let frame_pt = frame_in_points(eng, &rec)?;
+        Some(Self { rec, id, frame_pt })
     }
 
     pub(crate) fn to_tool(&self, eng: &Engine, at: [f32; 2], img: [f32; 4]) -> Option<Pt> {
@@ -1678,7 +1637,7 @@ impl Mapping {
 
 fn layer_mapping(s: &State) -> Option<Mapping> {
     let (_, l, _) = current_layer(s)?;
-    Mapping::new(s.engine.as_ref()?, s.doc.rec()?, &l.source)
+    Mapping::new(s.engine.as_ref()?, s.doc.snapshot()?, l.source.id())
 }
 
 fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {

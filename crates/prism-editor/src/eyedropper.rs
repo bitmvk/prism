@@ -191,7 +191,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
 
 fn mapping(s: &State, id: InstanceId) -> Option<Mapping> {
     let eng = s.engine.as_ref()?;
-    Mapping::new(eng, s.doc.rec_with_pending(eng.registry())?, s.find_instance(id)?)
+    Mapping::new(eng, s.doc.snapshot_with_pending(eng.registry())?, id)
 }
 
 fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {

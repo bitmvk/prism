@@ -1,6 +1,6 @@
 use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
-use prism_core::render::{Cancel, CoverageInItsFrame, Display, InputInItsFrame, Render};
+use prism_core::render::{Cancel, CoverageInItsFrame, Developed, Display, InputInItsFrame, Render};
 use prism_core::RenderScale;
 use super::*;
 
@@ -520,6 +520,7 @@ impl State {
                     render_preview_with(
                         &eng,
                         &rec,
+                        Shown::Edit,
                         generation,
                         quality,
                         next_crop_view,
@@ -573,6 +574,7 @@ impl State {
                     let preview = render_preview_with(
                         &eng,
                         &rec,
+                        Shown::Edit,
                         0,
                         Quality::Final,
                         next_crop_view,
@@ -898,15 +900,15 @@ impl State {
         let Some(eng) = self.engine.clone() else {
             return;
         };
-        let orig_rec = Arc::new(match without {
-            None => original_fit_record(rec),
+        let (orig_rec, shown) = match without {
+            None => (self.doc.snapshot().expect("an open photo"), Shown::Developed),
             Some((mask, _)) => {
                 let Some(r) = self.preview_record() else {
                     return;
                 };
-                without_mask(&eng, EditRecord::clone(&r), mask)
+                (Arc::new(without_mask(&eng, EditRecord::clone(&r), mask)), Shown::Edit)
             }
-        });
+        };
         self.original_raw = orig_rec.raw().cloned();
         self.original_without = without;
         let generation = self.original_gen.fetch_add(1, Ordering::SeqCst) + 1;
@@ -935,6 +937,7 @@ impl State {
                     let mut out = render_preview_with(
                         &eng,
                         &orig_rec,
+                        shown,
                         generation,
                         Quality::Final,
                         None,
@@ -1252,14 +1255,21 @@ pub(crate) fn render_preview(
 ) -> Result<PreviewOut, String> {
     let drag_long_edge = PREVIEW_LONG_EDGE * DRAG_SCREEN_SHARE;
     render_preview_with(
-        eng, rec, generation, quality, crop_view, edit_rev, false, &|| false, None, drag_long_edge,
+        eng, rec, Shown::Edit, generation, quality, crop_view, edit_rev, false, &|| false, None, drag_long_edge,
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shown {
+    Edit,
+    Developed,
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_preview_with(
     eng: &Engine,
     rec: &Arc<EditRecord>,
+    shown: Shown,
     generation: u64,
     quality: Quality,
     crop_view: Option<CropView>,
@@ -1269,9 +1279,12 @@ pub(crate) fn render_preview_with(
     live: Option<InstanceId>,
     drag_long_edge: f32,
 ) -> Result<PreviewOut, String> {
-    let frame = eng
-        .render_size(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE))
-        .map_err(|e| e.to_string())?;
+    let whole = RenderRequest::full(RenderScale::SOURCE);
+    let frame = match shown {
+        Shown::Edit => eng.render_size_of(Caller::Plan, rec, whole, Display),
+        Shown::Developed => eng.render_size_of(Caller::Plan, rec, whole, Developed(Display)),
+    }
+    .map_err(|e| e.to_string())?;
     let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
     let scale = match quality {
         Quality::Final => fit_proxy_scale,
@@ -1284,7 +1297,12 @@ pub(crate) fn render_preview_with(
     }
 
     let t0 = std::time::Instant::now();
-    let (tex, stats) = match eng.render(rec, &preview_with(req, live, stale), Display) {
+    let render = preview_with(req, live, stale);
+    let rendered = match shown {
+        Shown::Edit => eng.render(rec, &render, Display),
+        Shown::Developed => eng.render(rec, &render, Developed(Display)),
+    };
+    let (tex, stats) = match rendered {
         Ok(r) => r,
         Err(prism_core::EngineError::Abandoned) => {
             return Ok(PreviewOut::skip(generation, quality));
@@ -1307,8 +1325,6 @@ pub(crate) fn render_preview_with(
         image: GpuImage::of(eng.gpu(), tex, Some(Arc::clone(rec))),
     })
 }
-
-pub(crate) const HIST_SIZE_MISMATCH: &str = "histogram: the masks and the image differ in size";
 
 pub(crate) fn preview_with<'a>(req: RenderRequest, dragged: Option<InstanceId>, stale: Cancel<'a>) -> Render<'a> {
     match dragged {
@@ -1349,9 +1365,7 @@ pub(crate) fn render_curve_histogram(
         let ((size, mask), _) = eng
             .render(rec, &Render::preview(req, stale), CoverageInItsFrame(stack_at(level).id()))
             .map_err(render_failure)?;
-        if (size.w, size.h) != (px.size.w, px.size.h) {
-            return Err(HIST_SIZE_MISMATCH.into());
-        }
+        assert_eq!(size, px.size, "a record holding a frame-changing tool inside a mask is refused, so every mask covers the frame its tools read");
         match &mut weights {
             Some(w) => w.iter_mut().zip(&mask).for_each(|(w, m)| *w *= m),
             None => weights = Some(mask),
@@ -1403,10 +1417,6 @@ pub(crate) fn should_use_binned_stage(eng: &Engine, rec: &EditRecord, size: pris
         PREVIEW_LONG_EDGE as u32
     };
     long.div_ceil(n) >= min_ok
-}
-
-pub(crate) fn original_fit_record(rec: &EditRecord) -> EditRecord {
-    rec.with_stack(Vec::new())
 }
 
 pub(crate) fn without_mask(eng: &Engine, mut rec: EditRecord, mask: InstanceId) -> EditRecord {
@@ -2085,8 +2095,8 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                 s.engine_lost();
                 changed = true;
             }
-            Err(e) => {
-                if key.is_some() && e != HIST_SIZE_MISMATCH {
+            Err(_) => {
+                if key.is_some() {
                     s.curve_hist_failed = key;
                 }
             }

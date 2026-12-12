@@ -651,14 +651,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     settle(&mut rt, "edited raw", idle);
     rt.frame(1.0 / 60.0);
 
-    let orig_rec = original_fit_record(rt.state.doc.rec().unwrap());
-    assert!(orig_rec.stack().is_empty(), "original fit has empty stack");
-    assert_eq!(
-        orig_rec.raw(),
-        rt.state.doc.rec().unwrap().raw(),
-        "original fit keeps the edited raw block"
-    );
-    assert_eq!(orig_rec.raw().unwrap().demosaic.tool, bilinear);
+    assert_eq!(rt.state.doc.rec().unwrap().raw().unwrap().demosaic.tool, bilinear);
 
     let rec_before = rt.state.doc.rec().cloned();
     let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -798,23 +791,7 @@ fn originals_keep_the_raw_block() {
             rec.raw_mut().unwrap().tools.push(inst);
         });
     }
-    assert_eq!(original_fit_record(&rec).raw(), rec.raw());
     assert_eq!(original_zoomed_record(&eng, &rec).raw(), rec.raw());
-}
-
-#[test]
-fn the_original_fit_still_skips_a_raw_tool_left_unmigrated() {
-    let eng = make_engine(prism_core::testing::gpu()).unwrap();
-    let (_source, mut rec) = big_raw(&eng, "raw-original-unmigrated");
-    let def = eng.registry().tool(&ToolId::new("builtin.raw.highlight_clip")).unwrap().clone();
-    let mut older = rec.instance(&def);
-    older.tool_version = def.version - 1;
-    rec.edit_as_an_older_app_saved_it(|rec| rec.raw_mut().unwrap().tools.push(older));
-    let orig = original_fit_record(&rec);
-    let skipped = |r: &EditRecord| eng.skipped(r).iter().map(|s| s.why).collect::<Vec<_>>();
-    let unmigrated = vec![prism_core::Skip::Unmigrated { saved: def.version - 1, loaded: def.version }];
-    assert_eq!(skipped(&rec), unmigrated);
-    assert_eq!(skipped(&orig), unmigrated, "hold-to-compare skips the same tool");
 }
 
 #[test]

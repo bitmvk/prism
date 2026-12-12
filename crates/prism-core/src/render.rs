@@ -216,6 +216,8 @@ pub struct MaskOverlay {
 #[derive(Clone, Copy)]
 pub struct Working;
 #[derive(Clone, Copy)]
+pub struct Developed<T>(pub T);
+#[derive(Clone, Copy)]
 #[cfg(any(test, feature = "test-util"))]
 pub struct WorkingAt(pub Stage);
 
@@ -389,6 +391,20 @@ impl Target for InputInItsFrame {
 
     fn collect(self, run: Run) -> Result<Pixels<LinearIn>> {
         Working.collect(run)
+    }
+}
+
+impl<T: Target> sealed::Sealed for Developed<T> {}
+impl<T: Target> Target for Developed<T> {
+    type Output = T::Output;
+
+    fn stop(&self) -> StopAt {
+        assert!(self.0.stop().0.is_none(), "a developed render collects what a whole render would, only stopped before the stack");
+        StopAt(Some(Stop::BeforeStack { raw_tools: Stop::EVERY_RAW_TOOL }))
+    }
+
+    fn collect(self, run: Run) -> Result<T::Output> {
+        self.0.collect(run)
     }
 }
 

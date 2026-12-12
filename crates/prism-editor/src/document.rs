@@ -114,7 +114,7 @@ pub(crate) struct Document {
     drawn: DrawnVersion,
     gesture_running: bool,
     gesture_start: Option<GestureStart>,
-    with_pending: OnceCell<EditRecord>,
+    with_pending: OnceCell<Arc<EditRecord>>,
     contexts_not_followed: Vec<ContextNotFollowed>,
     baked_outside_undo: HashMap<InstanceId, BakeThatLandedOutsideUndo>,
 }
@@ -399,16 +399,24 @@ impl Document {
     }
 
     pub(crate) fn rec_with_pending(&self, registry: &Registry) -> Option<&EditRecord> {
-        let rec = self.rec.as_deref()?;
+        self.snapshot_with_pending_ref(registry).map(|rec| &**rec)
+    }
+
+    pub(crate) fn snapshot_with_pending(&self, registry: &Registry) -> Option<Arc<EditRecord>> {
+        self.snapshot_with_pending_ref(registry).cloned()
+    }
+
+    fn snapshot_with_pending_ref(&self, registry: &Registry) -> Option<&Arc<EditRecord>> {
+        let rec = self.rec.as_ref()?;
         let Some(PendingTool { instance, place }) = &self.pending else {
             return Some(rec);
         };
         Some(self.with_pending.get_or_init(|| {
-            let mut with = rec.clone();
+            let mut with = EditRecord::clone(rec);
             with.edit(registry, |with| {
                 assert!(with.push(*place, StackEntry::Tool(instance.clone())), "a pending tool's place is in the record")
             });
-            with
+            Arc::new(with)
         }))
     }
 }

@@ -2274,7 +2274,7 @@ fn reading_before_a_tool_returns_its_whole_input_frame_whatever_geometry_follows
         push(&eng, &mut rec, "builtin.geometry", geometry);
         assert_ne!(eng.render_size(Caller::Plan, &rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(), Size::new(W, H), "{name} changes the output size");
         let (before, _) = eng.render(&rec, &analysis, WorkingAt(Stage::Before(tone))).unwrap();
-        let (source, _) = eng.render(&rec.with_stack(Vec::new()), &analysis, Working).unwrap();
+        let (source, _) = eng.render(&rec, &analysis, prism_core::render::Developed(Working)).unwrap();
         assert_eq!(before.size, Size::new(W, H), "{name}: the frame tone reads is the whole source");
         assert_eq!(before.data, source.data, "{name}");
     }
@@ -2293,7 +2293,7 @@ fn a_render_stopped_after_two_adjacent_geometry_tools_equals_the_final_render_of
         set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
         set_field(p, "crop", "rect", Rect::new(Pt::new(0.05, 0.05), Pt::new(0.55, 0.7)));
     });
-    let prefix = rec.with_stack(rec.stack().to_vec());
+    let prefix = rec.clone();
     push(&eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.5f32));
     let render = Render::final_render(RenderRequest::full(RenderScale::SOURCE));
     let (stopped, stats) = eng.render(&rec, &render, WorkingAt(Stage::After(second))).unwrap();

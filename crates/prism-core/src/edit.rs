@@ -340,18 +340,6 @@ impl EditRecord {
         }
     }
 
-    pub fn with_stack(&self, stack: Vec<StackEntry>) -> Self {
-        Self {
-            source: self.source.clone(),
-            working: self.working,
-            raw: self.raw.clone(),
-            stack,
-            output: self.output.clone(),
-            blobs: self.blobs.clone(),
-            next_id: self.next_id,
-        }
-    }
-
     pub fn blobs(&self) -> &Blobs {
         &self.blobs
     }

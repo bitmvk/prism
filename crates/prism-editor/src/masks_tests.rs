@@ -205,8 +205,8 @@ pub(crate) fn handle_at(rt: &Rt, id: &str) -> (f32, f32) {
 
 fn centre_handle(rt: &Rt, id: InstanceId) -> (f32, f32) {
     let s = &rt.state;
-    let (eng, rec) = (s.engine.as_ref().unwrap(), s.doc.rec().unwrap());
-    let map = Mapping::new(eng, rec, rec.find(id).unwrap()).unwrap();
+    let eng = s.engine.as_ref().unwrap();
+    let map = Mapping::new(eng, s.doc.snapshot().unwrap(), id).unwrap();
     let p = map
         .handles(eng, photo_rect(rt))
         .into_iter()
@@ -1585,6 +1585,25 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     let in_its_frame = prism_core::render::CoverageInItsFrame(mask);
     let uncropped = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), in_its_frame).unwrap().0.0;
     assert_ne!((cropped.w, cropped.h), (uncropped.w, uncropped.h));
+}
+
+#[test]
+fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_another_frame() {
+    let rt = opened();
+    let eng = rt.state.engine.clone().unwrap();
+    let mut rec = rt.state.doc.rec().cloned().unwrap();
+    let curve = curve_instance(&eng, &mut rec);
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap().clone();
+    let geometry = rec.instance(&def);
+    let (a, b) = (radial(&eng, &mut rec, [0.35, 0.5], 0.4), radial(&eng, &mut rec, [0.65, 0.5], 0.4));
+    let inner = mask_of_layer(&mut rec, b, vec![StackEntry::Tool(curve.clone())]);
+    let outer = mask_of_layer(&mut rec, a, vec![StackEntry::Tool(geometry), StackEntry::Masked(inner)]);
+    rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(outer)]));
+    let refused = eng.validate(&rec).into_iter().any(|issue| {
+        matches!(issue, prism_core::Issue::Error { problem: prism_core::Problem::ChangesFrameInMask(_), .. })
+    });
+    assert!(refused, "geometry inside a mask is an error in the record");
+    assert!(crate::render_curve_histogram(&eng, &rec, &curve, false, prism_core::render::NEVER_STALE).is_err());
 }
 
 #[test]
