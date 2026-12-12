@@ -159,10 +159,14 @@ pub(crate) struct RenderedSoFar {
 
 impl Session {
     pub(crate) fn none(wake: &AppWake) -> Self {
+        Self::with_fresh_owners(Document::default(), OpenPhoto::default(), SessionJobs::new(wake))
+    }
+
+    fn with_fresh_owners(doc: Document, photo: OpenPhoto, jobs: SessionJobs) -> Self {
         Self {
-            doc: Document::default(),
-            photo: OpenPhoto::default(),
-            jobs: SessionJobs::new(wake),
+            doc,
+            photo,
+            jobs,
             picks: Default::default(),
             published: Default::default(),
             view: Default::default(),
@@ -250,7 +254,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default(), tool_ctx: Default::default(), stage: Default::default(), drags: Default::default(), taps: Default::default(), shown: Default::default() }, o.contexts_not_followed)
+        (Self::with_fresh_owners(doc, photo, opening.next_jobs), o.contexts_not_followed)
     }
 }
 
