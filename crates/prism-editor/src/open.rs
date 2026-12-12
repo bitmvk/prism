@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use crate::document::DrawnVersion;
 use super::*;
 
@@ -377,7 +378,7 @@ pub(crate) fn open_photo_with(
         waker,
     );
     bail_if_superseded(gens, open_gen)?;
-    let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform)
+    let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform, Caller::Gesture)
         .map_err(|e| OpenErr::after_previous_released(e, open_gen))?;
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
@@ -401,6 +402,7 @@ pub(crate) fn open_bytes(
     key: &SourceId,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
+    caller: Caller,
 ) -> Result<(prism_core::Size, prism_core::Source, EditRecord, Vec<crate::follow_context::ContextNotFollowed>), String> {
     let src = MemorySource {
         id: key.clone(),
@@ -454,7 +456,7 @@ pub(crate) fn open_bytes(
         }
     };
     let contexts_not_followed = match rec.source().id != source.id {
-        true => refit_record_to_other_bytes(eng, &mut rec, source, cfa.as_ref(), raw_tools),
+        true => refit_record_to_other_bytes(eng, caller, &mut rec, source, cfa.as_ref(), raw_tools),
         false => Vec::new(),
     };
     if !saved {
@@ -465,6 +467,7 @@ pub(crate) fn open_bytes(
 
 fn refit_record_to_other_bytes(
     eng: &Engine,
+    caller: Caller,
     rec: &mut EditRecord,
     source: SourceRef,
     cfa: Option<&prism_core::io::Cfa>,
@@ -483,7 +486,7 @@ fn refit_record_to_other_bytes(
             Some(_) => {}
             None => rec.set_raw(None),
         }
-        crate::follow_context::follow_a_changed_context(eng, rec, &crate::follow_context::ContextsSeen::Unknown)
+        crate::follow_context::follow_a_changed_context(eng, caller, rec, &crate::follow_context::ContextsSeen::Unknown)
     })
 }
 

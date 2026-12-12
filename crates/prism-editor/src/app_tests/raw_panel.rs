@@ -697,7 +697,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
             t.params.set("distortion", false);
         }
     });
-    let seen = crate::follow_context::ContextsSeen::of(&eng, &rec);
+    let seen = crate::follow_context::ContextsSeen::before_the_host_changes(&eng, &rec);
     rec.edit(eng.registry(), |rec| {
         let has_lens = rec.raw().unwrap().tools.iter().any(|t| t.tool == lens.id);
         match has_lens {
@@ -714,7 +714,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
                 rec.raw_mut().unwrap().tools.push(inst);
             }
         }
-        assert!(crate::follow_context::follow_a_changed_context(&eng, rec, &seen).is_empty(), "every context is followed");
+        assert!(crate::follow_context::follow_a_changed_context(&eng, prism_core::tool::Caller::Gesture, rec, &seen).is_empty(), "every context is followed");
     });
     let scale = |id| {
         rec.find(id)

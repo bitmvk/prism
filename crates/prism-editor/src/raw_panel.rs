@@ -26,7 +26,7 @@ impl State {
         let Some(eng) = self.engine.clone() else {
             return;
         };
-        let seen = self.doc.rec().map(|rec| crate::follow_context::ContextsSeen::of(&eng, rec));
+        let seen = self.doc.rec().map(|rec| crate::follow_context::ContextsSeen::before_the_host_changes(&eng, rec));
         self.app_data.apply_lens_profiles(&eng);
         if let Some(seen) = seen {
             self.doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});

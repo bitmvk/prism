@@ -1,6 +1,7 @@
 use crate::follow_context::{ContextNotFollowed, ContextsSeen, follow_a_changed_context};
 use crate::history::{Dir, History};
 use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
+use prism_core::tool::Caller;
 use prism_core::{Engine, Instance, Registry};
 use std::cell::OnceCell;
 use std::collections::HashSet;
@@ -164,7 +165,7 @@ impl Document {
         change: Change,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Option<T> {
-        let seen = ContextsSeen::of(eng, self.rec.as_deref()?);
+        let seen = ContextsSeen::before_the_record_changes(self.rec.as_ref()?);
         self.apply_since(eng, change, &seen, f)
     }
 
@@ -195,7 +196,7 @@ impl Document {
         };
         let (out, not_followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
-            (out, follow_a_changed_context(eng, rec, seen))
+            (out, follow_a_changed_context(eng, Caller::Gesture, rec, seen))
         });
         self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
@@ -227,7 +228,7 @@ impl Document {
         let before = rec.clone();
         let (out, not_followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
-            (out, follow_a_changed_context(eng, rec, seen))
+            (out, follow_a_changed_context(eng, Caller::Gesture, rec, seen))
         });
         self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
