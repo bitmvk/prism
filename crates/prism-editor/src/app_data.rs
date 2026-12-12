@@ -169,13 +169,13 @@ impl AppData {
         Ok(())
     }
 
-    pub(crate) fn apply_lens_profiles(&self, eng: &Engine) {
+    pub(crate) fn apply_lens_profiles(&self, eng: &Engine, key: &prism_core::engine::HostDataKey) {
         let all: Vec<Db> = self
             .lens_profiles
             .iter()
             .filter_map(|f| f.profiles.as_ref().ok().cloned())
             .collect();
-        lensfun::set_lens_profiles(eng, all);
+        lensfun::set_lens_profiles(eng, key, all);
     }
 }
 

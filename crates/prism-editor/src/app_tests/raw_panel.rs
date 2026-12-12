@@ -501,8 +501,9 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     let k1 = data.lens_profiles()[0].profiles.as_ref().unwrap().lenses[0].entries[0].k_r1_at_calibration_crop_corners[0];
     assert_eq!(k1, -0.4);
     assert!(data.hide_first_layer_warning());
-    let eng = make_engine(prism_core::testing::gpu()).unwrap();
-    data.apply_lens_profiles(&eng);
+    let mut eng = make_engine(prism_core::testing::gpu()).unwrap();
+    let key = eng.key_to_its_host_data();
+    data.apply_lens_profiles(&eng, &key);
 
     data.remove_lens_profile("broken.xml").unwrap();
     data.remove_lens_profile("a.xml").unwrap();
@@ -622,8 +623,9 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     let (_source, rec) = testmaker_raw(&fresh, "raw-testmaker-2");
     rt.update(|s, _| {
         s.app_data = AppData::load(Some(&dir));
-        s.set_engine(fresh.clone());
+        s.set_engine(fresh);
     });
+    let fresh = rt.state.engine.cloned().unwrap();
     let raw = rec.raw().unwrap();
     let ctx = fresh.tool_ctx(Caller::Plan, &rec, raw.tools[0].id()).unwrap();
     let def = fresh.registry().tool(raw.tools[0].tool()).unwrap();
@@ -631,7 +633,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
         def.callbacks.status(Caller::Gesture, raw.tools[0].params(), &ctx, None).defined().unwrap().flatten().as_deref(),
         Some("Lens profile: Testmaker TM 50mm f/2 (imported)")
     );
-    rt.update(|s, _| s.set_engine(eng.clone()));
+    rt.update(|s, _| s.set_engine(eng.with_registry(eng.registry().clone())));
 
     reveal_panel_row(&mut rt, "raw-lens-profiles");
     tap(&mut rt, "raw-lens-profiles");

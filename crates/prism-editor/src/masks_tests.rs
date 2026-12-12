@@ -816,7 +816,7 @@ fn a_refused_stroke_write_ends_the_stroke_with_one_toast_and_puts_the_layer_back
     let mut registry = prism_core::registry::Registry::new(open.registry().limits());
     registry.install(&prism_tools::Builtins).unwrap();
     registry.replace_tool(a_brush_whose_stroke_hook_draws_a_stroke_of_no_size()).unwrap();
-    crate::app_tests::land_a_tool_reload(&mut rt, std::sync::Arc::new(open.with_registry(registry)));
+    crate::app_tests::land_a_tool_reload(&mut rt, open.with_registry(registry));
     add(&mut rt, "builtin.mask.brush");
     settled(&mut rt);
     let layer = layer_of(&rt.state);
@@ -1034,7 +1034,7 @@ fn a_tool_reload_during_a_handle_drag_ends_the_drag_as_one_undo_step_with_the_ne
     let mut registry = prism_core::registry::Registry::new(open.registry().limits());
     registry.install(&prism_tools::Builtins).unwrap();
     registry.replace_tool(newer).unwrap();
-    crate::app_tests::land_a_tool_reload(&mut rt, std::sync::Arc::new(open.with_registry(registry)));
+    crate::app_tests::land_a_tool_reload(&mut rt, open.with_registry(registry));
     assert!(!gesture_live(&rt.state), "the reload ended the handle drag");
     let at_reload = rt.state.find_instance(layer).unwrap().clone();
     assert_eq!(at_reload.tool_version(), version, "the layer is at the new version");

@@ -397,8 +397,8 @@ impl Profile {
     }
 }
 
-pub fn set_lens_profiles(engine: &Engine, user_files: Vec<Db>) {
-    engine.set_lens_profiles(Some(Arc::new(LensProfileSource::over_the_builtin_database(user_files))));
+pub fn set_lens_profiles(engine: &Engine, key: &prism_core::engine::HostDataKey, user_files: Vec<Db>) {
+    engine.set_lens_profiles(Some(Arc::new(LensProfileSource::over_the_builtin_database(user_files))), key);
 }
 
 fn builtin_only() -> &'static LensProfileSource {

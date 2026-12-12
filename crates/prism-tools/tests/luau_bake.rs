@@ -35,11 +35,12 @@ fn setup(name: &str) -> (Engine, Photo, prism_core::edit::InstanceId) {
 
 #[test]
 fn the_example_bakes_the_subject_and_spares_it() {
-    let (eng, mut rec, id) = setup("luau-bake");
+    let (mut eng, mut rec, id) = setup("luau-bake");
     let runner = Arc::new(Threshold(Mutex::default()));
     let mut models = MaskModels::new(runner.clone());
     models.settings.subject_model = Some("gone".into());
-    eng.set_ml(Some(std::sync::Arc::new(models)));
+    let key = eng.key_to_its_host_data();
+    eng.set_ml(Some(std::sync::Arc::new(models)), &key);
     let before = render(&eng, &rec);
     eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("{e}"));
 
@@ -104,7 +105,7 @@ impl prism_tools::ai_mask::MaskRunner for KeepsInput {
 }
 
 fn baked_input(max_tile: Option<u32>) -> (prism_core::tool::CpuImage, u64) {
-    let (eng, mut rec, id) = setup("luau-bake-tiles");
+    let (mut eng, mut rec, id) = setup("luau-bake-tiles");
     if let Some(t) = max_tile {
         assert!(t < W.min(H));
         eng.set_max_tile(t);
@@ -118,7 +119,8 @@ fn baked_input(max_tile: Option<u32>) -> (prism_core::tool::CpuImage, u64) {
         rec.insert(prism_core::Place::Stack, 0, last);
     });
     let runner = Arc::new(KeepsInput(Mutex::default()));
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))));
+    let key = eng.key_to_its_host_data();
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))), &key);
     let tiles_before = eng.debug_stats().tiles_run;
     eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("max tile {max_tile:?}: {e}"));
     let tiles = eng.debug_stats().tiles_run - tiles_before;
@@ -142,9 +144,10 @@ fn a_bake_larger_than_the_tile_limit_sees_the_untiled_input() {
 
 #[test]
 fn a_bake_whose_render_raises_a_gpu_error_returns_it_and_writes_no_blob() {
-    let (eng, mut rec, id) = setup("luau-bake-gpu-error");
+    let (mut eng, mut rec, id) = setup("luau-bake-gpu-error");
     let runner = Arc::new(KeepsInput(Mutex::default()));
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))));
+    let key = eng.key_to_its_host_data();
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))), &key);
     eng.fail_next_run_with_a_gpu_error();
     let e = eng.rebake(&mut rec, id).unwrap_err();
     assert!(matches!(e, prism_core::EngineError::Gpu(_)), "{e}");
@@ -182,15 +185,16 @@ impl prism_tools::ai_mask::MaskRunner for Installable {
     }
 }
 
-fn hand_the_installed_models_to(eng: &Engine, runner: &Arc<Installable>, chosen_model: &str) {
+fn hand_the_installed_models_to(eng: &mut Engine, runner: &Arc<Installable>, chosen_model: &str) {
     let mut models = MaskModels::new(runner.clone());
     models.settings.subject_model = Some(chosen_model.into());
-    eng.set_ml(Some(Arc::new(models)));
+    let key = eng.key_to_its_host_data();
+    eng.set_ml(Some(Arc::new(models)), &key);
 }
 
 fn baked_with(runner: &Arc<Installable>, chosen_model: &str) -> (Engine, prism_core::edit::InstanceId, Photo) {
-    let (eng, mut rec, id) = setup("luau-bake-installs");
-    hand_the_installed_models_to(&eng, runner, chosen_model);
+    let (mut eng, mut rec, id) = setup("luau-bake-installs");
+    hand_the_installed_models_to(&mut eng, runner, chosen_model);
     eng.rebake(&mut rec, id).unwrap_or_else(|e| panic!("{e}"));
     (eng, id, rec)
 }
@@ -204,11 +208,11 @@ fn still_current(eng: &Engine, rec: &Photo, id: prism_core::edit::InstanceId) ->
 fn a_bake_that_ran_the_fallback_model_goes_stale_once_the_chosen_model_is_installed() {
     let runner = Arc::new(Installable::default());
     runner.subject.lock().unwrap().push("test.fallback".into());
-    let (eng, id, rec) = baked_with(&runner, "test.chosen");
+    let (mut eng, id, rec) = baked_with(&runner, "test.chosen");
     let read = rec.find(id).unwrap().bake_read().unwrap();
     assert!(still_current(&eng, &rec, id));
     runner.subject.lock().unwrap().push("test.chosen".into());
-    hand_the_installed_models_to(&eng, &runner, "test.chosen");
+    hand_the_installed_models_to(&mut eng, &runner, "test.chosen");
     assert!(!still_current(&eng, &rec, id), "the host would now run the chosen model, not the fallback the bake ran: {read:?}");
 }
 
@@ -217,9 +221,9 @@ fn a_bake_whose_matting_was_skipped_goes_stale_once_a_fitting_matting_model_is_i
     let runner = Arc::new(Installable::default());
     runner.subject.lock().unwrap().push("test.subject".into());
     runner.matting.lock().unwrap().push(prism_tools::ai_mask::MattingModel { id: "test.too_big".into(), tile: H + 1 });
-    let (eng, id, rec) = baked_with(&runner, "test.subject");
+    let (mut eng, id, rec) = baked_with(&runner, "test.subject");
     assert!(still_current(&eng, &rec, id), "no matting model fits, and none was run");
     runner.matting.lock().unwrap().push(prism_tools::ai_mask::MattingModel { id: "test.fits".into(), tile: H / 2 });
-    hand_the_installed_models_to(&eng, &runner, "test.subject");
+    hand_the_installed_models_to(&mut eng, &runner, "test.subject");
     assert!(!still_current(&eng, &rec, id), "the host would now refine the edges, which the bake skipped");
 }

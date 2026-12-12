@@ -92,13 +92,19 @@ pub(super) fn engine_constants(gpu: &GpuContext) -> EngineConstants {
     }
 }
 
+pub struct HostDataKey(());
+
 impl Engine {
-    pub fn set_ml(&self, ml: Option<Arc<dyn crate::host::Ml>>) {
+    pub fn key_to_its_host_data(&mut self) -> HostDataKey {
+        HostDataKey(())
+    }
+
+    pub fn set_ml(&self, ml: Option<Arc<dyn crate::host::Ml>>, _: &HostDataKey) {
         let mut data = self.host_data.lock();
         *data = data.with_ml(ml);
     }
 
-    pub fn set_lens_profiles(&self, lens_profiles: Option<Arc<dyn crate::host::LensProfiles>>) {
+    pub fn set_lens_profiles(&self, lens_profiles: Option<Arc<dyn crate::host::LensProfiles>>, _: &HostDataKey) {
         let mut data = self.host_data.lock();
         *data = data.with_lens_profiles(lens_profiles);
     }

@@ -1459,11 +1459,11 @@ fn a_wobbly_or_slow_first_thumb_tap_still_double_taps_to_reset() {
         ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine.put(eng.clone());
+        s.engine.put(engine_with(vec![every_kind_tool()]));
         s.session.doc.open(rec);
     });
+    let eng = rt.state.engine.cloned().unwrap();
     rt.frame(0.0);
     let fk = param_key(id, &fp);
     let fr = rt
@@ -1586,11 +1586,11 @@ fn thumb_handle_and_puck_only_double_tap_reset_for_slider_range_and_wheel() {
         ..phone_app()
     };
     let mut rt = App::new(spec).headless_runtime((390.0, 3000.0), Env::new(true, 1.0));
-    let eng = engine_with(vec![every_kind_tool()]);
     rt.update(|s, _| {
-        s.engine.put(eng.clone());
+        s.engine.put(engine_with(vec![every_kind_tool()]));
         s.session.doc.open(rec);
     });
+    let eng = rt.state.engine.cloned().unwrap();
     rt.frame(0.0);
 
     let elem_rect = |rt: &Runtime<State>, k: &str| -> [f32; 4] {
@@ -3157,7 +3157,7 @@ fn geometry_with_an_aspect_this_app_does_not_know() -> ToolDef {
     def
 }
 
-fn opened_with_engine(eng: Arc<Engine>) -> Runtime<State> {
+fn opened_with_engine(eng: Engine) -> Runtime<State> {
     let mut rt = opened();
     rt.update(|s, _| s.engine.put(eng));
     rt.frame(0.0);

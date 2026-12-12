@@ -441,7 +441,7 @@ fn a_control_without_a_gesture_end_steps_after_a_pause() {
     settled(&mut rt);
 }
 
-fn tone_one_version_newer() -> (Arc<prism_core::Engine>, u32) {
+fn tone_one_version_newer() -> (prism_core::Engine, u32) {
     let mut newer = crate::app_tests::builtin_variant("builtin.tone");
     newer.version += 1;
     newer.callbacks.set_migrate(prism_core::tool::Migrations {

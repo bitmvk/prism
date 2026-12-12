@@ -459,9 +459,9 @@ pub(crate) fn vignette(manual: bool) -> ToolDef {
     def
 }
 
-fn set_models(rt: &Rt, runner: Arc<dyn MaskRunner>) {
-    let eng = rt.state.engine.get().unwrap();
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))));
+fn set_models(rt: &mut Rt, runner: Arc<dyn MaskRunner>) {
+    let models = Arc::new(MaskModels::new(runner));
+    rt.state.change_the_engines_host_data(|_, eng, key| eng.set_ml(Some(models), key), |_| {});
 }
 
 #[test]
@@ -469,13 +469,13 @@ fn the_luau_example_bakes_as_an_auto_tool_and_not_again_for_params_it_does_not_r
     let def = vignette(false);
     assert_eq!(def.bake_mode(), Some(BakeMode::Auto));
     let mut rt = with_tools(vec![def]);
-    set_models(&rt, Arc::new(Threshold));
+    set_models(&mut rt, Arc::new(Threshold));
     let id = add(&mut rt, VIGNETTE);
     bakes_land(&mut rt);
     let subject = blob(&rt, id, "subject").expect("the subject was baked");
     assert!(subject.width > 0 && subject.channels == 1, "a mask");
 
-    set_models(&rt, Arc::new(NoModels));
+    set_models(&mut rt, Arc::new(NoModels));
     set_amount(&mut rt, id, 50.0, Progress::Completed);
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     bakes_land(&mut rt);
@@ -494,7 +494,7 @@ fn the_luau_example_bakes_on_its_button_when_manual() {
     let def = vignette(true);
     assert_eq!(def.bake_mode(), Some(BakeMode::Manual));
     let mut rt = with_tools(vec![def]);
-    set_models(&rt, Arc::new(Threshold));
+    set_models(&mut rt, Arc::new(Threshold));
     let id = add(&mut rt, VIGNETTE_MANUAL);
     frames(&mut rt, 2.0 * AUTO_BAKE_HOLD_STILL_SECS);
     assert!(blob(&rt, id, "subject").is_none());

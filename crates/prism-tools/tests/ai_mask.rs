@@ -22,9 +22,10 @@ fn inside(x: f32, y: f32) -> bool {
 }
 
 fn setup(name: &str) -> (Engine, Photo, Arc<Threshold>) {
-    let eng = engine();
+    let mut eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))));
+    let key = eng.key_to_its_host_data();
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()))), &key);
     let scene = |x: u32, y: u32| {
         let v = if inside(x as f32 + 0.5, y as f32 + 0.5) {
             0.5
@@ -224,9 +225,10 @@ fn tiled_mask_equals_untiled() {
 
 #[test]
 fn upsampling_follows_an_edge_in_colour_alone() {
-    let eng = engine();
+    let mut eng = engine();
     let runner = Arc::new(Threshold(Mutex::default()));
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))));
+    let key = eng.key_to_its_host_data();
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner))), &key);
     let k = 0.3 * 0.2126 / 0.7152;
     let scene = |x: u32, y: u32| {
         if inside(x as f32 + 0.5, y as f32 + 0.5) {
@@ -320,9 +322,10 @@ fn stages(second_pass: bool, matting: bool) -> MlSettings {
 #[test]
 fn two_pass_reruns_the_model_on_the_subject_crop() {
     let one_pass = |second_pass: bool| {
-        let (eng, mut rec, _) = setup(&format!("ai-two-pass-{second_pass}"));
+        let (mut eng, mut rec, _) = setup(&format!("ai-two-pass-{second_pass}"));
         let runner = Arc::new(Shrinking(Mutex::default()));
-        eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()).with_settings(stages(second_pass, false)))));
+        let key = eng.key_to_its_host_data();
+        eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner.clone()).with_settings(stages(second_pass, false)))), &key);
         let (ms, src) = add_subject(&eng, &mut rec, false, |_| {});
         eng.rebake(&mut rec, src).unwrap();
         let blob = rec.blobs().iter().next().unwrap().1;
@@ -435,9 +438,10 @@ fn bake_matting(
     matting_model: Option<&str>,
 ) -> (Size, Vec<u8>) {
     let (w, h) = (1200u32, 800u32);
-    let eng = engine();
+    let mut eng = engine();
     let settings = MlSettings { matting_model: matting_model.map(String::from), ..stages(second_pass, true) };
-    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))));
+    let key = eng.key_to_its_host_data();
+    eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))), &key);
     let scene = |x: u32, y: u32| {
         let d = ((x as f32 + 0.5 - 600.0).powi(2) + (y as f32 + 0.5 - 400.0).powi(2)).sqrt();
         [if d < 300.0 { 0.5 } else { 0.03 }; 3]
@@ -541,9 +545,10 @@ fn clearing_a_baked_blob_through_set_param_drops_the_blob() {
 #[test]
 fn a_subject_bake_reads_the_stage_settings_and_the_matting_model_only_when_it_mattes() {
     let read = |settings: MlSettings| {
-        let (eng, mut rec, _) = setup("ai-reads");
+        let (mut eng, mut rec, _) = setup("ai-reads");
         let runner = Arc::new(Threshold(Mutex::default()));
-        eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))));
+        let key = eng.key_to_its_host_data();
+        eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(runner).with_settings(settings))), &key);
         let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
         let baked = eng.bake(&rec, src, Arc::default()).unwrap();
         baked.host.settings().collect::<Vec<_>>()

@@ -382,7 +382,7 @@ fn metadata_corrections_skip_the_probe_develop() {
 #[test]
 fn user_lens_profiles_replace_the_estimate_after_set() {
     use prism_tools::lensfun::{Db, set_lens_profiles};
-    let eng = engine();
+    let mut eng = engine();
     let info = LensInfo {
         camera_make: "Testmaker".into(),
         camera_model: "TC-1".into(),
@@ -416,7 +416,8 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
         </lensdatabase>"#,
         K[0], K[1], K[2]
     );
-    set_lens_profiles(&eng, vec![Db::from_xml(&xml).unwrap()]);
+    let key = eng.key_to_its_host_data();
+    set_lens_profiles(&eng, &key, vec![Db::from_xml(&xml).unwrap()]);
     assert_eq!(
         eng.frame_probe_value(&rec, inst).unwrap(),
         None,
@@ -434,7 +435,7 @@ fn user_lens_profiles_replace_the_estimate_after_set() {
     let value = eng.frame_probe_value(&rec, inst).unwrap().unwrap();
     assert_eq!(value.stat, [K[0], K[1], K[2], 1.0]);
 
-    set_lens_profiles(&eng, Vec::new());
+    set_lens_profiles(&eng, &key, Vec::new());
     render(&eng, &rec);
     assert_eq!(status(&eng), "Estimated");
 }

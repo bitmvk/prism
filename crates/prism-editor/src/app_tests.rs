@@ -599,25 +599,23 @@ pub(crate) fn a_pointer_is_held(s: &State) -> bool {
     s.drag_moved.contains(A_POINTER_HELD_BY_THE_TEST)
 }
 
-pub(crate) fn land_a_tool_reload(rt: &mut Runtime<State>, reloaded: Arc<Engine>) {
-    let landed = reloaded.clone();
+pub(crate) fn land_a_tool_reload(rt: &mut Runtime<State>, reloaded: Engine) {
+    let before_the_reload = rt.state.engine.epoch();
     rt.update(move |s, _| crate::tool_sources::reload_to(s, reloaded));
-    settle(rt, "the reload lands through the tools poll", move |s| {
-        s.engine.get().is_some_and(|eng| Arc::ptr_eq(eng, &landed))
-    });
+    settle(rt, "the reload lands through the tools poll", move |s| s.engine.epoch() != before_the_reload);
 }
 
 pub(crate) fn edit_behind_the_apps_back<T>(rec: &mut EditRecord, change: impl FnOnce(&mut RecordEdit<'_>) -> T) -> T {
     rec.edit(&Registry::new(DeviceLimits::DESKTOP), change)
 }
 
-pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Arc<Engine> {
+pub(crate) fn engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> Engine {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
     for def in extra_or_replacing_builtins {
         reg.replace_tool(def).unwrap();
     }
-    Arc::new(Engine::new(prism_core::testing::gpu(), reg))
+    Engine::new(prism_core::testing::gpu(), reg)
 }
 
 pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {

@@ -13,6 +13,7 @@ mod sample_every;
 use encode::{Encoder, Encoding};
 use uploads::engine_constants;
 pub use encode::display_texture;
+pub use uploads::HostDataKey;
 pub(crate) use encode::{EncodeTarget, Spaces};
 pub(crate) use probes::{ProbeSite, probe_scale_for, probe_sites};
 
@@ -449,7 +450,8 @@ mod tests {
         let mut reg = Registry::new(crate::registry::DeviceLimits::DESKTOP);
         let def = probe_tool();
         reg.add_tool(def.clone()).unwrap();
-        let eng = Engine::new(gpu, reg);
+        let mut eng = Engine::new(gpu, reg);
+        let key = eng.key_to_its_host_data();
 
         let size = Size::new(64, 64);
         let src_img = SourceImage::new(
@@ -469,7 +471,7 @@ mod tests {
         let src = eng.source(&rec).unwrap();
         let res = eng.resolve(&rec);
 
-        eng.set_lens_profiles(k1_for_every_lens(0.25));
+        eng.set_lens_profiles(k1_for_every_lens(0.25), &key);
         let preview = || RenderCtx::new(&eng, crate::lock::TurnClass::Interactive, None);
         let switches = || Switches::of(Purpose::Preview { live: None });
         let at = |scale: f32| ReadView::whole(ReadScale::from_policy(scale));
@@ -482,7 +484,7 @@ mod tests {
                     let base_key_g1 = stale_direct.base_key(&reqs_g1);
                     let proxy_key_g1 = stale_proxy.proxy_key();
 
-                    eng.set_lens_profiles(k1_for_every_lens(0.75));
+                    eng.set_lens_profiles(k1_for_every_lens(0.75), &key);
                     stale_proxy.run(Region::new(0, 0, 32, 32)).unwrap();
                     stale_direct.run(Region::new(0, 0, 64, 64)).unwrap();
                     Ok((g1, reqs_g1, base_key_g1, proxy_key_g1))

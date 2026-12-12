@@ -74,6 +74,11 @@ fn follower_of_the_host() -> prism_core::tool::ToolDef {
     def
 }
 
+fn an_engine_whose_host_data_this_test_changes(rt: &rune::Runtime<crate::State>) -> prism_core::Engine {
+    let slot = rt.state.engine.get().unwrap();
+    slot.with_registry(slot.registry().clone())
+}
+
 #[test]
 fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_record_undo_left() {
     use crate::app_tests::{engine_with, idle, open_via, opened, photo_png2, settle};
@@ -82,7 +87,8 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
     let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
-    let eng = rt.state.engine.cloned().unwrap();
+    let mut eng = an_engine_whose_host_data_this_test_changes(&rt);
+    let key = eng.key_to_its_host_data();
     let (tone_def, follower_def) = (eng.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone(), eng.registry().tool(&ToolId::new(FOLLOWS_THE_HOST)).unwrap().clone());
     let mut ids = (None, None);
     rt.state.apply(Change::COMPLETED, |rec| {
@@ -96,7 +102,7 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
     let the_host_changes = |doc: &mut Document| {
         let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
         let models = prism_tools::ai_mask::MaskModels::new(Arc::new(NoModels));
-        eng.set_ml(Some(Arc::new(models)));
+        eng.set_ml(Some(Arc::new(models)), &key);
         with_no_pending_tool_to_follow(doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {}));
     };
     let seen_by_the_follower = |doc: &Document| doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen"));
@@ -130,7 +136,8 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
     let was = rt.state.session.id();
     open_via(&mut rt, "second.png", photo_png2());
     settle(&mut rt, "the photo", |s| s.session.id() != was && s.session.doc.rec().is_some() && idle(s));
-    let eng = rt.state.engine.cloned().unwrap();
+    let mut eng = an_engine_whose_host_data_this_test_changes(&rt);
+    let key = eng.key_to_its_host_data();
     let (tone_def, follower_def) = (eng.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone(), eng.registry().tool(&ToolId::new(FOLLOWS_THE_HOST)).unwrap().clone());
     let mut ids = (None, None);
     rt.state.apply(Change::COMPLETED, |rec| {
@@ -143,7 +150,7 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
     let doc = &mut rt.state.session.doc;
     for step in 0..STEPS {
         let seen = ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, doc.rec().unwrap());
-        eng.set_ml(Some(Arc::new(prism_tools::ai_mask::MaskModels::new(Arc::new(NoModels)))));
+        eng.set_ml(Some(Arc::new(prism_tools::ai_mask::MaskModels::new(Arc::new(NoModels)))), &key);
         with_no_pending_tool_to_follow(doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {}));
         with_no_pending_tool_to_follow(doc.apply(&eng, Change::COMPLETED, |rec| rec.find_mut(tone).unwrap().set_opacity(0.1 * (step + 1) as f32)));
     }

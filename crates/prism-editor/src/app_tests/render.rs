@@ -260,11 +260,11 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
     let mut rt = opened();
     assert_eq!(rt.state.session.shown.frame_px, (320, 200));
     let late = make_engine(prism_core::testing::gpu()).expect("GPU");
-    let landing = late.clone();
+    let before_the_late_engine = rt.state.engine.epoch();
     rt.update(|s, _| {
-        s.startup.request(move || Ok(landing));
+        s.startup.request(move || Ok(late));
     });
-    settle(&mut rt, "late startup", |s| s.engine.get().is_some_and(|e| Arc::ptr_eq(e, &late)) && idle(s));
+    settle(&mut rt, "late startup", |s| s.engine.epoch() != before_the_late_engine && idle(s));
     assert!(
         rt.state.toasts.shown().is_none(),
         "no unexpected toast on late startup: {:?}",
@@ -296,7 +296,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     use std::time::Instant;
 
-    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
+    let eng = Arc::new(make_engine(prism_core::testing::gpu()).expect("GPU"));
     let (w, h) = (2400u32, 1600u32);
     let data: Vec<f32> = (0..(w * h) as usize)
         .map(|i| 0.15 + 0.5 * ((i % 257) as f32 / 256.0))
@@ -957,7 +957,7 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
 fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 
-    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
+    let eng = Arc::new(make_engine(prism_core::testing::gpu()).expect("GPU"));
     let (w, h) = (2400u32, 1600u32);
     let mut data = vec![0.0f32; (w * h) as usize];
     for y in 0..h {
@@ -1475,7 +1475,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     use std::time::Instant;
 
-    let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
+    let eng = Arc::new(make_engine(prism_core::testing::gpu()).expect("GPU"));
     let (w, h) = (8704u32, 5800u32);
     let mut data = vec![0.0f32; (w * h) as usize];
     for (i, px) in data.iter_mut().enumerate() {

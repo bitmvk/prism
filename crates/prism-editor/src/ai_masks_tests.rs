@@ -735,7 +735,7 @@ fn building_a_bake_panel_reads_no_model_directory() {
     bakes_land(&mut rt);
     let counted = Arc::new(ListsCounted { store: rt.state.ai.store.clone().unwrap(), lists: Default::default() });
     let models = MaskModels::new(counted.clone()).with_settings(ml_settings(&rt.state));
-    rt.state.engine.get().unwrap().set_ml(Some(Arc::new(models)));
+    rt.state.change_the_engines_host_data(|_, eng, key| eng.set_ml(Some(Arc::new(models)), key), |_| {});
     let listed_for_the_snapshot = counted.lists.load(Ordering::SeqCst);
     let eng = rt.state.engine.cloned().unwrap();
     rt.state.apply(crate::Change::COMPLETED, |rec| rec.find_mut(id).unwrap().params_checked_on_drop(eng.registry()).set("amount", 10.0f32));

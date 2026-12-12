@@ -214,7 +214,8 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
     const ROUNDS: usize = 6;
     const TIGHT_BUDGET: u64 = 1 << 20;
     const ROOMY_BUDGET: u64 = 1 << 30;
-    let eng = engine();
+    let mut eng = engine();
+    let key = eng.key_to_its_host_data();
     eng.set_max_tile(64);
     let mut rec = big_record(&eng, "churn-kept");
     push(&eng, &mut rec, "builtin.tone", |p| {
@@ -237,7 +238,7 @@ fn renders_on_many_threads_stay_exact_while_sources_tool_data_and_caches_churn()
                 let other = big_record(&eng, "churn-dropped");
                 eng.render(&other, &request, Rgb8).unwrap();
                 drop(other);
-                prism_tools::lensfun::set_lens_profiles(&eng, Vec::new());
+                prism_tools::lensfun::set_lens_profiles(&eng, &key, Vec::new());
                 eng.set_cache_budget(if round % 2 == 0 { TIGHT_BUDGET } else { ROOMY_BUDGET });
                 eng.clear_caches();
             }

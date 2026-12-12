@@ -2847,7 +2847,7 @@ fn a_reloaded_engine_works_out_the_crop_view_and_its_record_again() {
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
     assert_eq!(rt.state.session.view.cropping.hook_runs(), runs_before, "an unchanged crop view is read, not worked out");
     let eng = rt.state.engine.cloned().unwrap();
-    rt.update(|s, _| s.set_engine(eng.clone()));
+    rt.update(|s, _| s.set_engine(eng.with_registry(eng.registry().clone())));
     let record_after = rt.state.preview_record().expect("a record in the crop view");
     assert!(!Arc::ptr_eq(&record_before, &record_after), "the record is built again by the reloaded engine's hooks");
     assert_eq!(rt.state.session.view.cropping.hook_runs(), runs_before + 1, "the reloaded hook runs once");

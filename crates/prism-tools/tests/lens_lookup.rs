@@ -51,7 +51,8 @@ fn lens_lookup_timings() {
         let t = per_call(200, || drop(std::hint::black_box(source.profile(&info))));
         println!("profile through the memo, {name}: {t:?}/call");
     }
-    let eng = engine();
-    let t = per_call(20, || lensfun::set_lens_profiles(&eng, vec![lensfun::db().clone(), lensfun::db().clone()]));
+    let mut eng = engine();
+    let key = eng.key_to_its_host_data();
+    let t = per_call(20, || lensfun::set_lens_profiles(&eng, &key, vec![lensfun::db().clone(), lensfun::db().clone()]));
     println!("set_lens_profiles, two user files as large as the database (cloned for the call): {t:?}/call");
 }

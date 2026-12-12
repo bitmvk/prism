@@ -317,7 +317,7 @@ fn an_install_asked_for_before_the_engine_exists_waits_for_the_devices_limits() 
     let installed = |s: &State| s.sources.store.as_ref().unwrap().get("builtin", "builtin.grain");
     assert!(installed(&rt.state).is_none(), "nothing is installed before the device's limits are known");
     assert!(rt.state.sources.installing.contains("builtin.grain"), "the install shows as under way");
-    rt.update(|s, _| s.set_engine(eng.clone()));
+    rt.update(|s, _| s.set_engine(eng.with_registry(eng.registry().clone())));
     settle(&mut rt, "installed on the device's limits", |s| {
         no_check_install_or_reload_running(s) && tool_name_loaded(s, "builtin.grain").as_deref() == Some("Grain II")
     });

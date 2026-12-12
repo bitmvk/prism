@@ -95,7 +95,7 @@ pub(crate) struct ToolSources {
     pub(crate) field: TextEdit,
     pub(crate) adding: Option<Adding>,
     pub(crate) missing: Option<prism_core::InstanceId>,
-    reload: crate::jobs::Background<Result<Arc<Engine>, String>>,
+    reload: crate::jobs::Background<Result<Engine, String>>,
 }
 
 impl ToolSources {
@@ -564,14 +564,14 @@ pub(crate) fn reload(s: &mut State) {
     let set = s.sources.tool_set();
     s.sources.reload.request(move || {
         crate::guard(
-            move || Ok(Arc::new(eng.with_registry(set.registry(eng.registry().limits())))),
+            move || Ok(eng.with_registry(set.registry(eng.registry().limits()))),
             |e| e,
         )
     });
 }
 
 #[cfg(test)]
-pub(crate) fn reload_to(s: &mut State, reloaded: Arc<Engine>) {
+pub(crate) fn reload_to(s: &mut State, reloaded: Engine) {
     s.sources.reload.request(move || Ok(reloaded));
 }
 

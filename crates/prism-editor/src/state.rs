@@ -1,3 +1,4 @@
+use prism_core::engine::HostDataKey;
 use crate::document::DrawnVersion;
 use super::*;
 
@@ -43,7 +44,7 @@ pub struct State {
     pub(crate) session: crate::session::Session,
     pub(crate) exporting: export_ui::Exporting,
     pub(crate) export_form: export_ui::ExportForm,
-    pub(crate) startup: crate::jobs::Background<Result<Arc<Engine>, String>>,
+    pub(crate) startup: crate::jobs::Background<Result<Engine, String>>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
     pub(crate) live_edit: Option<InstanceId>,
     pub(crate) wake: crate::jobs::AppWake,
@@ -467,34 +468,40 @@ pub(crate) struct EngineAtEpoch<'a> {
 
 #[derive(Default)]
 pub(crate) struct EngineSlot {
-    engine: Option<Arc<Engine>>,
+    held: Option<HeldEngine>,
     epoch: EngineEpoch,
+}
+
+struct HeldEngine {
+    engine: Arc<Engine>,
+    host_data: HostDataKey,
 }
 
 impl EngineSlot {
     pub(crate) fn get(&self) -> Option<&Arc<Engine>> {
-        self.engine.as_ref()
+        self.held.as_ref().map(|held| &held.engine)
     }
 
     pub(crate) fn cloned(&self) -> Option<Arc<Engine>> {
-        self.engine.clone()
+        self.get().cloned()
     }
 
     pub(crate) fn with_epoch(&self) -> Option<EngineAtEpoch<'_>> {
-        Some(EngineAtEpoch { eng: self.engine.as_ref()?, epoch: self.epoch })
+        Some(EngineAtEpoch { eng: self.get()?, epoch: self.epoch })
     }
 
     pub(crate) fn epoch(&self) -> EngineEpoch {
         self.epoch
     }
 
-    pub(crate) fn put(&mut self, engine: Arc<Engine>) {
-        self.engine = Some(engine);
+    pub(crate) fn put(&mut self, mut engine: Engine) {
+        let host_data = engine.key_to_its_host_data();
+        self.held = Some(HeldEngine { engine: Arc::new(engine), host_data });
         self.its_output_changed();
     }
 
     pub(crate) fn lose(&mut self) {
-        self.engine = None;
+        self.held = None;
         self.its_output_changed();
     }
 
@@ -504,6 +511,14 @@ impl EngineSlot {
 }
 
 impl State {
+    pub(crate) fn change_the_engines_host_data(&mut self, change: impl FnOnce(&Self, &Engine, &HostDataKey), follow: impl FnOnce(&mut Self)) {
+        let Some(held) = &self.engine.held else {
+            return;
+        };
+        change(self, &held.engine, &held.host_data);
+        self.the_engines_output_changed(follow);
+    }
+
     pub(crate) fn the_engines_output_changed(&mut self, follow: impl FnOnce(&mut Self)) {
         self.engine.its_output_changed();
         follow(self);
