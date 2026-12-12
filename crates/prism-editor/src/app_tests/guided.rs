@@ -15,7 +15,7 @@ fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f3
     let preview = element_rect(rt, "preview");
     let img = rt
         .state
-        .zoom
+        .zoom()
         .image_rect(preview[2], preview[3], rt.state.preview_aspect());
     (params, ctx, out_frame, img)
 }
@@ -313,9 +313,8 @@ fn guided_upright_armed_blocks_the_tap_toggle() {
     let id = open_geometry_tab(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        let stage = s.zoom.stage_size();
-        s.zoom
-            .zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        let stage = s.zoom().stage_size();
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
     });
     rt.frame(1.0 / 60.0);
     assert!(
@@ -337,7 +336,7 @@ fn guided_upright_armed_blocks_the_tap_toggle() {
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom.is_zoomed() && !rt.state.chrome_hidden,
+        rt.state.zoom().is_zoomed() && !rt.state.chrome_hidden,
         "a tap while armed must not hide the controls"
     );
     assert_eq!(guide_count(&rt, id), 0, "a tap leaves no guide behind");
@@ -369,9 +368,9 @@ fn guided_upright_armed_still_pinches_with_two_fingers() {
     rt.touch(2, TouchPhase::Moved, px + 80.0, py, 0.03);
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.zoom.zoom > 1.8,
+        rt.state.zoom().zoom > 1.8,
         "two fingers still pinch while guide drawing is armed: {}",
-        rt.state.zoom.zoom
+        rt.state.zoom().zoom
     );
     rt.touch(2, TouchPhase::Ended, px + 80.0, py, 0.04);
     rt.touch(1, TouchPhase::Ended, px - 80.0, py, 0.05);

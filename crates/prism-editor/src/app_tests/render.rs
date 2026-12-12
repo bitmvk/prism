@@ -277,7 +277,7 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
 #[test]
 fn an_roi_is_never_requested_from_a_stale_fit_base() {
     let mut s = State::new::<PhoneTest>();
-    s.zoom.zoom = 2.0;
+    { let mut by_hand = s.zoom(); by_hand.zoom = 2.0; s.set_view(by_hand.transform(), s.view_how_now()); }
     s.frame_px = (400, 600);
     s.base_frame_px = (600, 400);
     assert!(
@@ -450,7 +450,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     rt.touch(3, TouchPhase::Moved, px - 15.0, py, 1.02);
     rt.touch(4, TouchPhase::Moved, px + 15.0, py, 1.03);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.zoom.is_zoomed(), "pinch out returned to fit");
+    assert!(!rt.state.zoom().is_zoomed(), "pinch out returned to fit");
     assert_photo_visible_this_frame(&rt, "immediately after pinch out to fit");
     rt.touch(4, TouchPhase::Ended, px + 15.0, py, 1.04);
     rt.touch(3, TouchPhase::Ended, px - 15.0, py, 1.05);
@@ -470,7 +470,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
         |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
         |rt, step| assert_photo_visible_this_frame(rt, &format!("double-tap 100% settle {step}")),
     );
-    assert!(rt.state.zoom.is_zoomed());
+    assert!(rt.state.zoom().is_zoomed());
 
     rt.frame(1.0);
     for _ in 0..2 {
@@ -482,7 +482,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     settle_checking(&mut rt, "double-tap back to fit anim", idle, |rt, step| {
         assert_photo_visible_this_frame(rt, &format!("double-tap fit anim {step}"))
     });
-    assert!(!rt.state.zoom.is_zoomed());
+    assert!(!rt.state.zoom().is_zoomed());
     let fit_el = rt
         .elements()
         .into_iter()
@@ -503,7 +503,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
         |s| idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited),
         |rt, step| assert_photo_visible_this_frame(rt, &format!("second 100% settle {step}")),
     );
-    assert!(rt.state.zoom.is_zoomed());
+    assert!(rt.state.zoom().is_zoomed());
 
     let (rx, ry) = rt.find("reset-zoom").expect("reset-zoom pill");
     rt.pointer_down(rx, ry);
@@ -513,7 +513,7 @@ fn zoom_unzoom_double_tap_and_reset_never_flash_black() {
     settle_checking(&mut rt, "reset-zoom settle", idle, |rt, step| {
         assert_photo_visible_this_frame(rt, &format!("reset-zoom settle {step}"));
     });
-    assert!(!rt.state.zoom.is_zoomed());
+    assert!(!rt.state.zoom().is_zoomed());
 }
 
 #[test]
@@ -1166,33 +1166,31 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
-    let stage = rt.state.zoom.stage_size();
+    let stage = rt.state.zoom().stage_size();
     let pyramid = tiles::Pyramid::new(rt.state.frame_px);
     assert_eq!(pyramid.max_level, 1);
 
     rt.update(|s, _| {
-        s.zoom
-            .zoom_at(1.2, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.2, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "level 0 tiles", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert_eq!(
-        pyramid.target_level(rt.state.zoom.displayed_width_px(aspect)),
+        pyramid.target_level(rt.state.zoom().displayed_width_px(aspect)),
         0
     );
 
     let held = rt.state.engine.as_ref().unwrap().hold_renders();
     rt.update(|s, _| {
-        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
-        s.zoom
-            .zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        let z100 = s.zoom().one_to_one_zoom(s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        pyramid.target_level(rt.state.zoom.displayed_width_px(aspect)),
+        pyramid.target_level(rt.state.zoom().displayed_width_px(aspect)),
         1
     );
     assert_photo_visible_this_frame(&rt, "waiting for level 1 with level 0 placeholder");
@@ -1505,8 +1503,9 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let proxies_after_fit = eng.debug_stats().proxy_builds;
     assert_eq!(proxies_after_fit, 1);
 
-    let mut zoom = ZoomView::default();
-    zoom.sync_layout([390.0, 680.0], 2.0, [0.0; 4]);
+    let mut geometry = crate::stage::StageGeometry::default();
+    geometry.sync_layout([390.0, 680.0], 2.0, [0.0; 4]);
+    let mut zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let aspect = w as f32 / h as f32;
     let z100 = zoom.one_to_one_zoom((w, h));
     zoom.zoom_at(z100, [195.0, 340.0], aspect, (w, h));
@@ -1788,12 +1787,12 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     rt.frame(1.0 / 60.0);
 
     let aspect = rt.state.preview_aspect();
-    let stage = rt.state.zoom.stage_size();
+    let stage = rt.state.zoom().stage_size();
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
 
     let calls0 = crate::test_seam::visible_tile_batches_rendered();
     rt.update(|s, _| {
-        s.zoom.zoom_at(1.2, centre, aspect, s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.2, centre, aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "level 0 initial", |s| {
@@ -1810,8 +1809,8 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
 
     let calls1 = crate::test_seam::visible_tile_batches_rendered();
     rt.update(|s, _| {
-        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
-        s.zoom.zoom_at(z100, centre, aspect, s.frame_px);
+        let z100 = s.zoom().one_to_one_zoom(s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, centre, aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "level 1 initial", |s| {
@@ -2157,7 +2156,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     });
 
     let jobs_before_pan = crate::test_seam::tile_batches_submitted();
-    let pan_before = rt.state.zoom.pan;
+    let pan_before = rt.state.zoom().pan;
     rt.frame(1.0);
     rt.pointer_down(px, py);
     rt.frame(1.0 / 60.0);
@@ -2176,7 +2175,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     settle(&mut rt, "pan settled", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    assert!((rt.state.zoom.pan[0] - pan_before[0]).abs() > 10.0);
+    assert!((rt.state.zoom().pan[0] - pan_before[0]).abs() > 10.0);
     assert!(
         !rt.state
             .tile_cache
@@ -2186,7 +2185,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     );
 
     let jobs_before_pinch = crate::test_seam::tile_batches_submitted();
-    let zoom_before_pinch = rt.state.zoom.zoom;
+    let zoom_before_pinch = rt.state.zoom().zoom;
     rt.frame(1.0);
     rt.touch(10, TouchPhase::Started, px - 30.0, py, 10.0);
     rt.frame(1.0 / 60.0);
@@ -2209,7 +2208,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!(
-        rt.state.zoom.zoom > zoom_before_pinch,
+        rt.state.zoom().zoom > zoom_before_pinch,
         "pinch zoomed in cleanly"
     );
     assert!(
@@ -2408,7 +2407,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
         )
     });
     settle(&mut rt, "crop set", idle);
-    assert!(!rt.state.zoom.is_zoomed(), "A Free full-frame box keeps the crop view at fit, where previews render whole frames; the nudge below keeps the full width, so the box stays framed at fit");
+    assert!(!rt.state.zoom().is_zoomed(), "A Free full-frame box keeps the crop view at fit, where previews render whole frames; the nudge below keeps the full width, so the box stays framed at fit");
 
     let mut final_gen = 0;
     rt.update(|s, _| {
@@ -2474,11 +2473,10 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
-    let stage = rt.state.zoom.stage_size();
+    let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
-        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
-        s.zoom
-            .zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        let z100 = s.zoom().one_to_one_zoom(s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed settled", |s| {
@@ -2566,19 +2564,18 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     close_panel(&mut rt);
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
-    let stage = rt.state.zoom.stage_size();
+    let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
-        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
-        s.zoom
-            .zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        let z100 = s.zoom().one_to_one_zoom(s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed level 1", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let pyramid = tiles::Pyramid::new(rt.state.base_frame_px);
-    let visible_uv = rt.state.zoom.visible_uv(aspect);
-    let target_lvl = pyramid.target_level(rt.state.zoom.displayed_width_px(aspect));
+    let visible_uv = rt.state.zoom().visible_uv(aspect);
+    let target_lvl = pyramid.target_level(rt.state.zoom().displayed_width_px(aspect));
     assert!(target_lvl >= 1);
     assert_eq!(
         rt.state
@@ -2598,18 +2595,17 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     rt.frame(1.0 / 60.0);
 
     let aspect = rt.state.preview_aspect();
-    let stage = rt.state.zoom.stage_size();
+    let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
-        let z100 = s.zoom.one_to_one_zoom(s.frame_px);
-        s.zoom
-            .zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        let z100 = s.zoom().one_to_one_zoom(s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed settled", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let pyramid = tiles::Pyramid::new(rt.state.base_frame_px);
-    let target_lvl = pyramid.target_level(rt.state.zoom.displayed_width_px(aspect));
+    let target_lvl = pyramid.target_level(rt.state.zoom().displayed_width_px(aspect));
     assert!(
         target_lvl >= 1,
         "must be above level 0 to have a coarser level"
@@ -2982,7 +2978,7 @@ fn measure_zoom_and_geometry_latency() {
         s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let sharp1_ms = end_t0.elapsed().as_secs_f64() * 1000.0;
-    let pct1 = rt.state.zoom.display_percent(rt.state.frame_px);
+    let pct1 = rt.state.zoom().display_percent(rt.state.frame_px);
     settle(&mut rt, "margin idle after pinch1", idle);
 
     let mut pan1_event = Vec::new();
@@ -3031,7 +3027,7 @@ fn measure_zoom_and_geometry_latency() {
         s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let sharp2_ms = p2_end_t0.elapsed().as_secs_f64() * 1000.0;
-    let pct2 = rt.state.zoom.display_percent(rt.state.frame_px);
+    let pct2 = rt.state.zoom().display_percent(rt.state.frame_px);
 
     let (e1m, e1p, e1x) = stats_ms(pinch1_event);
     let (f1m, f1p, f1x) = stats_ms(pinch1_frame);
@@ -3372,14 +3368,14 @@ fn leaving_a_zoomed_crop_view_shows_the_rough_crop() {
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
     let (id, _, _) = open_crop(&mut rt, crop);
     assert!(
-        rt.state.zoom.is_zoomed(),
+        rt.state.zoom().is_zoomed(),
         "the crop view is zoomed on its box"
     );
     assert_eq!(rt.state.preview.size(), (320, 200), "crop view: uncropped");
     rt.update(|s, _| close_panels(s));
     rt.frame(1.0 / 60.0);
     assert_eq!(crop_view(&rt.state), None);
-    assert!(!rt.state.zoom.is_zoomed(), "back to fit");
+    assert!(!rt.state.zoom().is_zoomed(), "back to fit");
     assert_eq!(
         rt.state.preview.size(),
         (160, 128),
@@ -3395,7 +3391,7 @@ fn no_rough_crop_from_a_stale_base() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.2, 0.1), Pt::new(0.7, 0.5));
     let (id, _, _) = open_crop(&mut rt, crop);
-    assert!(rt.state.zoom.is_zoomed());
+    assert!(rt.state.zoom().is_zoomed());
     rt.update(|s, _| {
         set_param_value(
             s,
@@ -3651,8 +3647,8 @@ fn perf_slider_drag_ui_time() {
             if zoomed {
                 rt.update(|s, _| {
                     let aspect = s.preview_aspect();
-                    let st = s.zoom.stage_size();
-                    s.zoom.zoom_at(3.0, [st[0] * 0.5, st[1] * 0.4], aspect, s.frame_px);
+                    let st = s.zoom().stage_size();
+                    { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [st[0] * 0.5, st[1] * 0.4], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
                     s.schedule_zoom_tiles();
                 });
                 settle(&mut rt, "zoomed", idle);
@@ -3683,7 +3679,7 @@ fn perf_slider_drag_ui_time() {
             let t0 = Instant::now();
             let shown_ms = std::cell::Cell::new(None);
             settle(&mut rt, "settled", |s| {
-                let shown = if s.zoom.is_zoomed() {
+                let shown = if s.zoom().is_zoomed() {
                     s.visible_tiles_fresh(tiles::TileNamespace::Edited)
                 } else {
                     !s.session.jobs.rendered.is_pending() && s.render_in_flight.is_none()

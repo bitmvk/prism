@@ -114,7 +114,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     tap(&mut rt, "tool-builtin.white_balance");
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        s.zoom.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.schedule_zoom_tiles();
     });
     settled(&mut rt);
@@ -122,7 +122,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
     let p = element_rect(&rt, "preview");
     let c = (p[0] + p[2] * 0.5, p[1] + p[3] * 0.5);
-    let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
 
     rt.touch(1, TouchPhase::Started, c.0, c.1, 0.0);
     rt.frame(1.0 / 60.0);
@@ -130,7 +130,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     rt.frame(1.0 / 60.0);
     element_rect(&rt, "eyedropper-loupe");
     assert_eq!(
-        (rt.state.zoom.zoom, rt.state.zoom.pan),
+        (rt.state.zoom().zoom, rt.state.zoom().pan),
         (zoom, pan),
         "no pan"
     );
@@ -144,11 +144,11 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     rt.touch(1, TouchPhase::Ended, c.0 - 40.0, c.1, 0.12);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert!(rt.state.zoom.zoom > zoom, "the two fingers zoomed");
+    assert!(rt.state.zoom().zoom > zoom, "the two fingers zoomed");
     assert!(armed(&rt.state).is_some());
     assert!(rt.state.session.doc.pending().is_some() && steps(&rt) == 0);
 
-    let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
     rt.pointer_down(c.0, c.1);
     rt.frame(1.0 / 60.0);
     rt.pointer_move(c.0 + 30.0, c.1 + 10.0);
@@ -160,7 +160,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     rt.pointer_up(c.0 + 30.0, c.1 + 10.0);
     rt.frame(1.0 / 60.0);
     settled(&mut rt);
-    assert_eq!((rt.state.zoom.zoom, rt.state.zoom.pan), (zoom, pan));
+    assert_eq!((rt.state.zoom().zoom, rt.state.zoom().pan), (zoom, pan));
     assert_eq!(
         rt.state.selected,
         Some(id),
@@ -180,9 +180,9 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     settled(&mut rt);
     let p = element_rect(&rt, "preview");
     let outside = (p[0] + 2.0, p[1] + 2.0);
-    assert_eq!(rt.state.zoom.zoom, zoom);
+    assert_eq!(rt.state.zoom().zoom, zoom);
     rt.update(|s, _| {
-        s.zoom.reset();
+        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.finish_unzoom();
     });
     settled(&mut rt);
@@ -231,9 +231,9 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     tap_at(&mut rt, twice);
     tap_at(&mut rt, twice);
     settled(&mut rt);
-    assert!(rt.state.zoom.is_zoomed(), "a double tap zooms");
+    assert!(rt.state.zoom().is_zoomed(), "a double tap zooms");
     rt.update(|s, _| {
-        s.zoom.reset();
+        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.finish_unzoom();
         crate::toggle_entry(s, mask);
     });
@@ -584,7 +584,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     rt.update(|s, _| {
         s.set_selected(Some(id));
         let aspect = s.preview_aspect();
-        s.zoom.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.schedule_zoom_tiles();
     });
     settled(&mut rt);
@@ -623,7 +623,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     assert!((get("tint") - n).abs() < 6.0, "{} {n}", get("tint"));
     assert!(spread(out) < spread(input), "{out:?} {input:?}");
     rt.update(|s, _| {
-        s.zoom.reset();
+        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.finish_unzoom();
         s.set_selected(None);
     });

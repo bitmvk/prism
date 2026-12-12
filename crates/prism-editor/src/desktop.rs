@@ -616,7 +616,7 @@ pub(crate) fn close_on_escape(s: &mut State) -> bool {
 }
 
 fn zoom_toggle(s: &mut State, tx: &mut Tx) {
-    let stage = s.zoom.stage_size();
+    let stage = s.zoom().stage_size();
     let aspect = s.preview_aspect();
     s.start_double_tap_zoom([stage[0] * 0.5, stage[1] * 0.5], aspect, tx);
 }

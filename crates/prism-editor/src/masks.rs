@@ -1678,7 +1678,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     let stage = [d.w, d.h];
     let at = [d.x, d.y];
     let radius = current_layer(s)
-        .map(|(_, l, _)| brush_radius_pt(l.source.params(), &s.zoom, stage, aspect))
+        .map(|(_, l, _)| brush_radius_pt(l.source.params(), &s.zoom(), stage, aspect))
         .unwrap_or(0.0);
     s.masks.cursor.set([at[0] - radius, at[1] - radius]);
     match d.phase {
@@ -1734,7 +1734,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
     let Ok(ctx) = eng.tool_ctx(Caller::Gesture, &map.rec, map.id) else {
         return;
     };
-    let img = s.zoom.image_rect(stage[0], stage[1], aspect);
+    let img = s.zoom().image_rect(stage[0], stage[1], aspect);
     let mut scratch = l.source.params().clone();
     let start = l.source.held_params();
     let base = strokes_of(&scratch).len();
@@ -1742,7 +1742,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: 
         let cleared = StrokeEdit::ReplaceAfter { keep: 0, with: &[] };
         def.params.edit_strokes(&mut scratch, &key, cleared).expect("the key holds this tool's strokes");
     }
-    let radius = brush_radius_pt(l.source.params(), &s.zoom, stage, aspect);
+    let radius = brush_radius_pt(l.source.params(), &s.zoom(), stage, aspect);
     if let Some(ParamKind::Float { max, .. }) =
         def.params.iter().find(|p| p.key == "size").map(|p| &p.kind)
         && let Some(r) = tool_length(&map, &eng, at, radius, img)
@@ -1775,7 +1775,7 @@ fn stroke_point(
     stage: [f32; 2],
     aspect: f32,
 ) {
-    let img = s.zoom.image_rect(stage[0], stage[1], aspect);
+    let img = s.zoom().image_rect(stage[0], stage[1], aspect);
     let Some(eng) = s.engine.clone() else { return };
     let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.as_mut()) else {
         return;
@@ -1962,7 +1962,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
     let Some(map) = layer_mapping(s) else {
         return false;
     };
-    let img = s.zoom.image_rect(d.w, d.h, aspect);
+    let img = s.zoom().image_rect(d.w, d.h, aspect);
     let handles = map.handles(&eng, img);
     let hit = hit_handle(&handles, [d.x, d.y]);
     let place = s

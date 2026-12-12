@@ -1,0 +1,159 @@
+use crate::stage::ZoomAnim;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ViewTransform {
+    pub(crate) zoom: f32,
+    pub(crate) pan: [f32; 2],
+}
+
+impl ViewTransform {
+    pub(crate) const FIT: Self = Self { zoom: 1.0, pan: [0.0, 0.0] };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum How {
+    GestureStep,
+    AnimationFrame,
+    Settled,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PanDrag {
+    pub(crate) start_pan: Option<[f32; 2]>,
+    pub(crate) moved: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct View {
+    transform: ViewTransform,
+    laid_out: ViewTransform,
+    gesture: bool,
+    anim: Option<ZoomAnim>,
+    pub(crate) pan_drag: PanDrag,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            transform: ViewTransform::FIT,
+            laid_out: ViewTransform::FIT,
+            gesture: false,
+            anim: None,
+            pan_drag: PanDrag::default(),
+        }
+    }
+}
+
+impl View {
+    pub(crate) fn transform(&self) -> ViewTransform {
+        self.transform
+    }
+
+    pub(crate) fn laid_out(&self) -> ViewTransform {
+        self.laid_out
+    }
+
+    pub(crate) fn is_live(&self) -> bool {
+        self.gesture || self.anim.is_some()
+    }
+
+    pub(crate) fn gesture_running(&self) -> bool {
+        self.gesture
+    }
+
+    pub(crate) fn animation(&self) -> Option<ZoomAnim> {
+        self.anim
+    }
+
+    pub(crate) fn set(&mut self, transform: ViewTransform, how: How) {
+        match how {
+            How::GestureStep => self.gesture = true,
+            How::AnimationFrame => assert!(self.anim.is_some(), "an animation frame with no animation running"),
+            How::Settled => {
+                self.gesture = false;
+                self.anim = None;
+            }
+        }
+        self.transform = transform;
+        self.lay_out_once_settled();
+    }
+
+    pub(crate) fn begin_gesture(&mut self) -> bool {
+        let began = !self.gesture;
+        self.gesture = true;
+        began
+    }
+
+    pub(crate) fn end_gesture(&mut self) {
+        self.gesture = false;
+        self.lay_out_once_settled();
+    }
+
+    pub(crate) fn animate(&mut self, anim: ZoomAnim) {
+        self.anim = Some(anim);
+    }
+
+    pub(crate) fn end_animation(&mut self) {
+        self.anim = None;
+        self.lay_out_once_settled();
+    }
+
+    fn lay_out_once_settled(&mut self) {
+        if !self.is_live() {
+            self.laid_out = self.transform;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ZOOMED: ViewTransform = ViewTransform { zoom: 3.0, pan: [10.0, -4.0] };
+
+    #[test]
+    fn a_settled_transform_is_laid_out_at_once() {
+        let mut v = View::default();
+        v.set(ZOOMED, How::Settled);
+        assert_eq!((v.transform(), v.laid_out()), (ZOOMED, ZOOMED));
+        assert!(!v.is_live());
+    }
+
+    #[test]
+    fn a_gesture_keeps_the_layout_it_started_from_until_it_ends() {
+        let mut v = View::default();
+        v.set(ZOOMED, How::GestureStep);
+        assert!(v.is_live() && v.gesture_running());
+        assert_eq!(v.laid_out(), ViewTransform::FIT, "the gesture moves the live transform only");
+        v.end_gesture();
+        assert_eq!(v.laid_out(), ZOOMED, "ending it lays the photo out where it stopped");
+    }
+
+    #[test]
+    fn an_animation_is_live_until_it_ends_or_a_settled_transform_replaces_it() {
+        let anim = ZoomAnim {
+            start_clock: 0.0,
+            duration: 1.0,
+            from_zoom: 1.0,
+            to_zoom: 3.0,
+            from_pan: [0.0; 2],
+            to_pan: [0.0; 2],
+            to_fit: false,
+            free: false,
+            anchor: None,
+        };
+        let mut v = View::default();
+        v.animate(anim);
+        v.set(ZOOMED, How::AnimationFrame);
+        assert_eq!(v.laid_out(), ViewTransform::FIT);
+        v.set(ZOOMED, How::Settled);
+        assert!(v.animation().is_none() && !v.is_live());
+        assert_eq!(v.laid_out(), ZOOMED);
+    }
+
+    #[test]
+    #[should_panic(expected = "no animation running")]
+    fn an_animation_frame_needs_an_animation() {
+        View::default().set(ZOOMED, How::AnimationFrame);
+    }
+}

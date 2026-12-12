@@ -74,7 +74,6 @@ pub struct State {
     pub(crate) chrome_hidden: bool,
     pub(crate) photo_adjust: photo_adjust::PhotoAdjust,
     pub(crate) double_tap_drag: Option<DoubleTapDrag>,
-    pub(crate) zoom_anim: Option<ZoomAnim>,
     pub(crate) stage_target: StageTarget,
     pub(crate) metrics: crate::frame_metrics::FrameMetrics,
     pub(crate) snap_panel_bottom: bool,
@@ -82,14 +81,11 @@ pub struct State {
     pub(crate) preview: GpuImage,
     pub(crate) preview_rev: u64,
     pub(crate) has_preview: bool,
-    pub(crate) zoom: ZoomView,
-    pub(crate) zoom_baked: Cell<(f32, [f32; 2])>,
+    pub(crate) geometry: crate::stage::StageGeometry,
     pub(crate) zoom_live_scale: Live<f32>,
     pub(crate) zoom_live_offset: Live<[f32; 2]>,
     pub(crate) handle_live_scale: Live<f32>,
     pub(crate) overlay_live_rect: Live<[f32; 4]>,
-    pub(crate) overlay_stage: Cell<[f32; 2]>,
-    pub(crate) zoom_gesture_active: bool,
     pub(crate) tile_cache: tiles::TileCache,
     pub(crate) view_geometry: RefCell<crate::gpu_image::ViewGeometry>,
     pub(crate) tile_worker: tiles::TileWorker,
@@ -276,7 +272,6 @@ impl State {
             chrome_hidden: false,
             photo_adjust: photo_adjust::PhotoAdjust::default(),
             double_tap_drag: None,
-            zoom_anim: None,
             stage_target: StageTarget::default(),
             metrics: crate::frame_metrics::FrameMetrics::default(),
             snap_panel_bottom: false,
@@ -284,14 +279,11 @@ impl State {
             preview: GpuImage::new(),
             preview_rev: 0,
             has_preview: false,
-            zoom: ZoomView::default(),
-            zoom_baked: Cell::new((1.0, [0.0, 0.0])),
+            geometry: Default::default(),
             zoom_live_scale: Live::new(1.0),
             zoom_live_offset: Live::new([0.0, 0.0]),
             handle_live_scale: Live::new(1.0),
             overlay_live_rect: Live::new([0.0; 4]),
-            overlay_stage: Cell::new([0.0; 2]),
-            zoom_gesture_active: false,
             tile_cache: tiles::TileCache::default(),
             view_geometry: RefCell::default(),
             tile_worker: tiles::TileWorker::new(&wake),
@@ -451,11 +443,8 @@ impl State {
         self.guides_pending = None;
         self.guides_leave = None;
         self.clear_photo_tap();
-        self.zoom.reset();
-        self.zoom_gesture_active = false;
-        self.zoom_baked.set((1.0, [0.0, 0.0]));
-        self.set_live_scale(1.0);
-        self.zoom_live_offset.set([0.0, 0.0]);
+        self.set_view(crate::session::view::ViewTransform::FIT, crate::session::view::How::Settled);
+        self.session.view.pan_drag = Default::default();
         self.tile_cache.clear();
         self.tile_worker.cancel();
         self.session.jobs.proxy_upgrade.cancel();

@@ -48,7 +48,7 @@ fn a_horizontal_drag_changes_the_first_slider_in_one_undo_step() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
-    let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
 
     rt.frame(0.0);
     rt.pointer_down(cx, cy);
@@ -71,7 +71,7 @@ fn a_horizontal_drag_changes_the_first_slider_in_one_undo_step() {
         "the overlay leaves with the finger"
     );
     assert_eq!(
-        (rt.state.zoom.zoom, rt.state.zoom.pan),
+        (rt.state.zoom().zoom, rt.state.zoom().pan),
         (zoom, pan),
         "no pan"
     );
@@ -129,18 +129,17 @@ fn zoomed_drags_adjust_or_pan_by_the_setting() {
     tap(&mut rt, "tool-builtin.tone");
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        let stage = s.zoom.stage_size();
-        s.zoom
-            .zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        let stage = s.zoom().stage_size();
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
     });
     settled(&mut rt);
     let ((cx, cy), w) = stage(&rt);
-    let pan = rt.state.zoom.pan;
+    let pan = rt.state.zoom().pan;
 
     drag_on(&mut rt, (cx, cy), (cx + w * 0.2, cy));
     settled(&mut rt);
     assert!(value(&rt, &tone("exposure")) > 0.5);
-    assert_eq!(rt.state.zoom.pan, pan, "no pan");
+    assert_eq!(rt.state.zoom().pan, pan, "no pan");
 
     rt.update(|s, _| {
         s.lib.screen = crate::library_ui::Screen::Settings;
@@ -156,7 +155,7 @@ fn zoomed_drags_adjust_or_pan_by_the_setting() {
     drag_on(&mut rt, (cx, cy), (cx + w * 0.2, cy));
     settled(&mut rt);
     assert_eq!(value(&rt, &tone("exposure")), before, "no adjustment");
-    assert!(rt.state.zoom.pan[0] > pan[0] + 1.0, "panned");
+    assert!(rt.state.zoom().pan[0] > pan[0] + 1.0, "panned");
 }
 
 #[test]
@@ -226,7 +225,7 @@ fn a_second_finger_is_ignored_while_adjusting() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
     let ((cx, cy), w) = stage(&rt);
-    let (zoom, pan) = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
     rt.frame(0.0);
     rt.touch(1, TouchPhase::Started, cx, cy, 0.0);
     rt.frame(1.0 / 60.0);
@@ -258,7 +257,7 @@ fn a_second_finger_is_ignored_while_adjusting() {
     let exposure = value(&rt, &tone("exposure"));
     assert!((exposure - 3.0).abs() < 0.05, "exposure {exposure}");
     assert_eq!(
-        (rt.state.zoom.zoom, rt.state.zoom.pan),
+        (rt.state.zoom().zoom, rt.state.zoom().pan),
         (zoom, pan),
         "no zoom or pan"
     );

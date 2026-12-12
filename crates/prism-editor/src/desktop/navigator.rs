@@ -24,7 +24,7 @@ impl Preset {
     }
 
     fn zoom(self, s: &State) -> f32 {
-        let one = s.zoom.one_to_one_zoom(s.frame_px);
+        let one = s.zoom().one_to_one_zoom(s.frame_px);
         match self {
             Preset::Fit => 1.0,
             Preset::OneToOne => one,
@@ -34,12 +34,12 @@ impl Preset {
 
     fn apply(self, s: &mut State, tx: &mut Tx) {
         if self == Preset::Fit {
-            if s.zoom.is_zoomed() {
+            if s.zoom().is_zoomed() {
                 s.animate_reset_zoom(tx);
             }
             return;
         }
-        let stage = s.zoom.stage_size();
+        let stage = s.zoom().stage_size();
         let aspect = s.preview_aspect();
         let target = self.zoom(s);
         s.animate_zoom_to(target, [stage[0] * 0.5, stage[1] * 0.5], aspect, tx);
@@ -58,13 +58,13 @@ fn body(s: &State, width: f32) -> El {
     } else {
         (width, width / aspect)
     };
-    let percent = s.zoom.display_percent(s.frame_px);
+    let percent = s.zoom().display_percent(s.frame_px);
     let presets = Preset::ALL.into_iter().fold(
         row().w_full().h(PRESET_H).gap(4.0).center_y().mb(6.0),
         |r, p| {
             let on = match p {
-                Preset::Fit => !s.zoom.is_zoomed(),
-                _ => s.zoom.is_zoomed() && (s.zoom.zoom - p.zoom(s)).abs() < 0.01,
+                Preset::Fit => !s.zoom().is_zoomed(),
+                _ => s.zoom().is_zoomed() && (s.zoom().zoom - p.zoom(s)).abs() < 0.01,
             };
             r.child(
                 el().key(format!("desk-nav-{}", p.title().trim_end_matches('%')))
@@ -111,8 +111,8 @@ fn body(s: &State, width: f32) -> El {
                 .a11y_hidden(),
         );
     }
-    if s.zoom.is_zoomed() {
-        let [u0, v0, u1, v1] = s.zoom.visible_uv(aspect);
+    if s.zoom().is_zoomed() {
+        let [u0, v0, u1, v1] = s.zoom().visible_uv(aspect);
         let (x0, y0, x1, y1) = (u0 * w, v0 * h, u1 * w, v1 * h);
         let shade = Color::BLACK.alpha(0.45);
         frame = frame
@@ -129,7 +129,7 @@ fn body(s: &State, width: f32) -> El {
             );
     }
     let frame = frame.on_drag(move |s: &mut State, d: &mut Drag, tx| {
-        if !s.zoom.is_zoomed() {
+        if !s.zoom().is_zoomed() {
             return;
         }
         let uv = [
@@ -137,8 +137,7 @@ fn body(s: &State, width: f32) -> El {
             (d.y / d.h.max(1.0)).clamp(0.0, 1.0),
         ];
         let aspect = s.preview_aspect();
-        s.zoom.center_on(uv, aspect);
-        s.sync_zoom_live();
+        s.change_view(s.view_how_now(), |z| z.center_on(uv, aspect));
         tx.instant();
         if d.phase == Phase::Up {
             s.schedule_zoom_tiles();

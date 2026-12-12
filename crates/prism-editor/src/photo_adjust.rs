@@ -81,7 +81,7 @@ fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
         || s.masks.layer_selected()
         || eyedropper::any_armed(s)
         || crop_view(s).is_some()
-        || (s.settings.photo_drag == PhotoDrag::AdjustWhenNotZoomed && s.zoom.is_zoomed())
+        || (s.settings.photo_drag == PhotoDrag::AdjustWhenNotZoomed && s.zoom().is_zoomed())
     {
         return None;
     }

@@ -9,6 +9,7 @@ use prism_core::params::ParamPath;
 use prism_core::tool::{HandleShape, ToolDef, ToolId};
 use std::borrow::Cow;
 use std::time::Duration;
+use crate::session::view::{How, ViewTransform};
 
 impl State {
     pub(crate) fn cropping_tool(&self, id: InstanceId) -> Option<&ToolDef> {
@@ -138,7 +139,7 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
     let Some(at) = s.crop_draft_orphaned_secs else {
         return false;
     };
-    if s.zoom_gesture_active || clock < at + CROP_ORPHAN_SECS {
+    if s.session.view.gesture_running() || clock < at + CROP_ORPHAN_SECS {
         tx.wake_after(Duration::from_secs_f64((at + CROP_ORPHAN_SECS - clock).max(0.0)));
         return false;
     }
@@ -178,23 +179,23 @@ fn box_uv(rect: Rect, frame: Rect) -> ([f32; 4], f32) {
 }
 
 fn framed(s: &State, uv: [f32; 4], aspect: f32) -> (f32, [f32; 2]) {
-    let stage = s.zoom.stage_size();
-    let fit = s.zoom.fit_rect(stage[0], stage[1], aspect);
-    let inset = s.zoom.inset_in(stage);
+    let stage = s.zoom().stage_size();
+    let fit = s.zoom().fit_rect(stage[0], stage[1], aspect);
+    let inset = s.zoom().inset_in(stage);
     let (bw, bh) = (fit[2] * (uv[2] - uv[0]), fit[3] * (uv[3] - uv[1]));
     if bw <= 0.0 || bh <= 0.0 {
         return (1.0, [0.0, 0.0]);
     }
     let z = ((stage[0] - 2.0 * inset) / bw)
         .min((stage[1] - 2.0 * inset) / bh)
-        .clamp(1.0, s.zoom.max_zoom(s.frame_px).max(1.0));
+        .clamp(1.0, s.zoom().max_zoom(s.frame_px).max(1.0));
     if z <= 1.001 {
         return (1.0, [0.0, 0.0]);
     }
     let (w, h) = (fit[2] * z, fit[3] * z);
     let centre = [(uv[0] + uv[2]) * 0.5, (uv[1] + uv[3]) * 0.5];
     let pan = [w * (0.5 - centre[0]), h * (0.5 - centre[1])];
-    (z, s.zoom.clamp_pan(stage, w, h, pan))
+    (z, s.zoom().clamp_pan(stage, w, h, pan))
 }
 
 fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool {
@@ -202,21 +203,20 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
         return false;
     };
     let (uv, aspect) = box_uv(rect, frame);
-    s.zoom.set_crop_pan(true);
     let (z, pan) = framed(s, uv, aspect);
-    s.crop_framed = Some((id, uv, s.zoom.stage_size()));
-    let from_pan = s.zoom.clamped_pan(aspect);
-    if (z - s.zoom.zoom).abs() < 1e-4
+    s.crop_framed = Some((id, uv, s.zoom().stage_size()));
+    let from_pan = s.zoom().clamped_pan(aspect);
+    if (z - s.zoom().zoom).abs() < 1e-4
         && (pan[0] - from_pan[0]).abs() < 0.25
         && (pan[1] - from_pan[1]).abs() < 0.25
     {
         return false;
     }
     if animate {
-        s.zoom_anim = Some(ZoomAnim {
+        s.animate_view(ZoomAnim {
             start_clock: tx.clock().max(s.clock),
             duration: ZOOM_ANIM_SECS,
-            from_zoom: s.zoom.zoom,
+            from_zoom: s.zoom().zoom,
             to_zoom: z,
             from_pan,
             to_pan: pan,
@@ -224,19 +224,16 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
             free: false,
             anchor: None,
         });
-        s.sync_zoom_live();
         if z > 1.001 {
             s.schedule_zoom_tiles();
         }
         tx.wake_after(Duration::ZERO);
     } else {
-        if z <= 1.001 {
-            s.zoom.reset();
-        } else {
-            s.zoom.zoom = z;
-            s.zoom.pan = pan;
-        }
-        s.sync_zoom_live();
+        let framed = match z <= 1.001 {
+            true => ViewTransform::FIT,
+            false => ViewTransform { zoom: z, pan },
+        };
+        s.set_view(framed, s.view_how_now());
     }
     tx.instant();
     true
@@ -250,8 +247,8 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
     let entering = !s.crop_framed.is_some_and(|(at, _, _)| at == id);
     if (!entering && (s.base_crop_view != Some(CropView::Crop(id)) || s.stage_anim.is_some()))
         || s.canvas_drag.is_some()
-        || s.zoom_gesture_active
-        || s.zoom_anim.is_some()
+        || s.session.view.gesture_running()
+        || s.session.view.animation().is_some()
     {
         return false;
     }
@@ -266,14 +263,12 @@ pub(crate) fn follow(s: &mut State, id: InstanceId) {
     let (uv, aspect) = box_uv(rect, frame);
     let (z, pan) = framed(s, uv, aspect);
     s.begin_zoom_gesture();
-    if z <= 1.001 {
-        s.zoom.reset();
-    } else {
-        s.zoom.zoom = z;
-        s.zoom.pan = pan;
-    }
-    s.sync_zoom_live();
-    s.crop_framed = Some((id, uv, s.zoom.stage_size()));
+    let framed = match z <= 1.001 {
+        true => ViewTransform::FIT,
+        false => ViewTransform { zoom: z, pan },
+    };
+    s.set_view(framed, How::GestureStep);
+    s.crop_framed = Some((id, uv, s.zoom().stage_size()));
 }
 
 pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
@@ -281,9 +276,9 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
         return;
     };
     let (uv, aspect) = box_uv(rect, frame);
-    let stage = s.zoom.stage_size();
-    let inset = s.zoom.inset_in(stage);
-    let img = s.zoom.image_rect(stage[0], stage[1], aspect);
+    let stage = s.zoom().stage_size();
+    let inset = s.zoom().inset_in(stage);
+    let img = s.zoom().image_rect(stage[0], stage[1], aspect);
     let x = |u: f32| img[0] + u * img[2];
     let y = |v: f32| img[1] + v * img[3];
     let tol = 0.5;
@@ -307,7 +302,7 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
     let Some((r, frame)) = crop_box(s, id) else {
         if ended {
             commit_crop_draft(s);
-            s.zoom_gesture_active = false;
+            s.end_view_gesture();
         }
         return true;
     };
@@ -339,7 +334,7 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
     }
     if ended {
         commit_crop_draft(s);
-        s.zoom_gesture_active = false;
+        s.end_view_gesture();
         frame_after_pinch(s, id, tx);
     } else {
         follow(s, id);
@@ -349,8 +344,8 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
 }
 
 fn pinch_point(s: &State, at: [f32; 2], frame: Rect, r: Rect) -> Option<Pt> {
-    let stage = s.zoom.stage_size();
-    let img = s.zoom.image_rect(stage[0], stage[1], frame.width() / frame.height());
+    let stage = s.zoom().stage_size();
+    let img = s.zoom().image_rect(stage[0], stage[1], frame.width() / frame.height());
     if !(img[2] > 0.0 && img[3] > 0.0 && at[0].is_finite() && at[1].is_finite()) {
         return None;
     }
@@ -361,7 +356,7 @@ fn pinch_point(s: &State, at: [f32; 2], frame: Rect, r: Rect) -> Option<Pt> {
 fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {
     frame_box(s, id, false, tx);
     tx.instant();
-    if s.zoom.is_zoomed() {
+    if s.zoom().is_zoomed() {
         s.schedule_zoom_tiles();
     } else {
         s.finish_unzoom();

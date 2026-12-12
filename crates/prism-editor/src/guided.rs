@@ -601,7 +601,7 @@ pub(crate) fn guide_canvas(
         .w_full()
         .h_full()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-            let img = s.zoom.image_rect(d.w, d.h, aspect);
+            let img = s.zoom().image_rect(d.w, d.h, aspect);
             match d.phase {
                 Phase::Down => {
                     s.guide_drag = None;

@@ -206,14 +206,14 @@ pub fn scene_photo(s: &mut State) {
     {
         s.set_selected(None);
         s.show_stack = false;
-        s.zoom.sync_layout([370.0, 680.0], 2.0, [0.0; 4]);
-        let aspect = s.preview_aspect();
-        s.zoom.zoom_at(z, [185.0, 340.0], aspect, s.frame_px);
+        s.geometry.sync_layout([370.0, 680.0], 2.0, [0.0; 4]);
+        let (aspect, frame_px) = (s.preview_aspect(), s.frame_px);
+        s.change_view(crate::session::view::How::Settled, |zoom| zoom.zoom_at(z, [185.0, 340.0], aspect, frame_px));
         let pyramid = tiles::Pyramid::new(s.frame_px);
-        let level = pyramid.target_level(s.zoom.displayed_width_px(aspect));
+        let level = pyramid.target_level(s.zoom().displayed_width_px(aspect));
         let scale = prism_core::RenderScale::new(pyramid.level_scale(level));
         let develop = prism_core::RenderScale::new(pyramid.proxy_scale_for(level));
-        let visible_uv = s.zoom.visible_uv(aspect);
+        let visible_uv = s.zoom().visible_uv(aspect);
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
         let rec = s.preview_record().unwrap();
         let protected = s.visible_tile_slots(tiles::TileNamespace::Edited);

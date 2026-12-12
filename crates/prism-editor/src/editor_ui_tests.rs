@@ -21,9 +21,9 @@ fn photo_state(rt: &Rt) -> (bool, bool, f32, [f32; 2], bool) {
     (
         s.chrome_hidden,
         s.pending_chrome_toggle.is_some(),
-        s.zoom.zoom,
-        s.zoom.pan,
-        s.zoom_anim.is_some(),
+        s.zoom().zoom,
+        s.zoom().pan,
+        s.session.view.animation().is_some(),
     )
 }
 
@@ -65,13 +65,12 @@ fn tap_background(rt: &mut Rt, key: &str) {
 fn zoom_in(rt: &mut Rt, zoom: f32) {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        let stage = s.zoom.stage_size();
-        s.zoom
-            .zoom_at(zoom, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        let stage = s.zoom().stage_size();
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(zoom, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.schedule_zoom_tiles();
     });
     settled(rt);
-    assert!(rt.state.zoom.is_zoomed());
+    assert!(rt.state.zoom().is_zoomed());
 }
 
 fn row_cells(rt: &Rt) -> Vec<(f32, String)> {
@@ -217,7 +216,7 @@ fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
     rt.frame(1.0 / 60.0);
     assert_eq!(photo_state(&rt), before);
     settled(&mut rt);
-    assert!(rt.state.zoom.is_zoomed(), "still zoomed");
+    assert!(rt.state.zoom().is_zoomed(), "still zoomed");
     assert!(!rt.state.chrome_hidden && rt.state.pending_chrome_toggle.is_none());
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
 }
@@ -318,7 +317,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     rt.frame(1.0);
     let stage = element_rect(&rt, "preview");
     let aspect = rt.state.preview_aspect();
-    let photo = rt.state.zoom.image_rect(stage[2], stage[3], aspect);
+    let photo = rt.state.zoom().image_rect(stage[2], stage[3], aspect);
     assert!(
         photo[1] > 20.0,
         "room above the photo: {photo:?} in {stage:?}"
@@ -339,7 +338,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     tap_at(&mut rt, above);
     settle(&mut rt, "no zoom", idle);
     assert!(
-        !rt.state.zoom.is_zoomed(),
+        !rt.state.zoom().is_zoomed(),
         "a double-tap off the photo doesn't zoom"
     );
     assert!(!rt.state.chrome_hidden);
@@ -353,7 +352,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     );
     settle(&mut rt, "hidden", idle);
     let stage = element_rect(&rt, "preview");
-    let photo = rt.state.zoom.image_rect(stage[2], stage[3], aspect);
+    let photo = rt.state.zoom().image_rect(stage[2], stage[3], aspect);
     rt.frame(1.0);
     tap_at(&mut rt, stage[1] + photo[1] * 0.5);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
@@ -361,14 +360,14 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
         !rt.state.chrome_hidden,
         "a tap off the photo shows them while hidden"
     );
-    assert!(!rt.state.zoom.is_zoomed());
+    assert!(!rt.state.zoom().is_zoomed());
 }
 
 fn photo_rect(rt: &mut Rt) -> ([f32; 4], [f32; 4]) {
     rt.frame(1.0);
     let stage = element_rect(rt, "preview");
     let aspect = rt.state.preview_aspect();
-    let [x, y, w, h] = rt.state.zoom.image_rect(stage[2], stage[3], aspect);
+    let [x, y, w, h] = rt.state.zoom().image_rect(stage[2], stage[3], aspect);
     ([stage[0] + x, stage[1] + y, w, h], stage)
 }
 
@@ -397,7 +396,7 @@ fn on_and_off_the_photo(rt: &mut Rt) -> ((f32, f32), (f32, f32)) {
 }
 
 fn photo_taps_hide_and_show(rt: &mut Rt, what: &str) {
-    let view = (rt.state.zoom.zoom, rt.state.zoom.pan);
+    let view = (rt.state.zoom().zoom, rt.state.zoom().pan);
     let (on, off) = on_and_off_the_photo(rt);
     tap_xy(rt, off);
     assert!(!rt.state.chrome_hidden, "{what}: off the photo, no hide");
@@ -412,7 +411,7 @@ fn photo_taps_hide_and_show(rt: &mut Rt, what: &str) {
     );
     settle(rt, "shown", idle);
     assert_eq!(
-        (rt.state.zoom.zoom, rt.state.zoom.pan),
+        (rt.state.zoom().zoom, rt.state.zoom().pan),
         view,
         "{what}: the view stayed"
     );
@@ -424,7 +423,7 @@ fn photo_taps_follow_the_photo_zoomed_panned_and_rotated() {
     zoom_in(&mut rt, 1.4);
     photo_taps_hide_and_show(&mut rt, "zoomed");
     zoom_in(&mut rt, 2.5);
-    rt.update(|s, _| s.zoom.pan = [80.0, 0.0]);
+    rt.update(|s, _| { let mut by_hand = s.zoom(); by_hand.pan = [80.0, 0.0]; s.set_view(by_hand.transform(), s.view_how_now()); });
     settled(&mut rt);
     photo_taps_hide_and_show(&mut rt, "panned");
 
@@ -472,7 +471,7 @@ fn a_double_tap_needs_both_taps_on_the_photo() {
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "no zoom", idle);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(!rt.state.zoom.is_zoomed(), "no zoom");
+    assert!(!rt.state.zoom().is_zoomed(), "no zoom");
     assert!(!rt.state.chrome_hidden);
 
     rt.frame(1.0);
@@ -486,7 +485,7 @@ fn a_double_tap_needs_both_taps_on_the_photo() {
     }
     rt.pointer_up(off.0, off.1 + 80.0);
     settle(&mut rt, "no drag zoom", idle);
-    assert_eq!(rt.state.zoom.zoom, 1.0, "no drag zoom");
+    assert_eq!(rt.state.zoom().zoom, 1.0, "no drag zoom");
 
     rt.frame(1.0);
     rt.pointer_down(on.0, on.1);
@@ -495,7 +494,7 @@ fn a_double_tap_needs_both_taps_on_the_photo() {
     rt.pointer_down(on.0, on.1);
     rt.pointer_up(on.0, on.1);
     settle(&mut rt, "zoom", idle);
-    assert!(rt.state.zoom.is_zoomed());
+    assert!(rt.state.zoom().is_zoomed());
 }
 
 #[test]
@@ -1073,7 +1072,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     rt.frame(1.0);
     tap_xy(&mut rt, on_above);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert!(!rt.state.chrome_hidden && !rt.state.zoom.is_zoomed());
+    assert!(!rt.state.chrome_hidden && !rt.state.zoom().is_zoomed());
     settled(&mut rt);
 
     tap(&mut rt, "tool-builtin.tone");
@@ -1090,7 +1089,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     settled(&mut rt);
-    assert!(rt.state.zoom.is_zoomed(), "double-tap zoom");
+    assert!(rt.state.zoom().is_zoomed(), "double-tap zoom");
     assert!(!rt.state.chrome_hidden);
     rt.update(|s, _| s.reset_zoom());
     settled(&mut rt);
@@ -1472,9 +1471,10 @@ fn a_slider_drag_tracks_the_finger_from_the_press_once_it_latches() {
 
 #[test]
 fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() {
-    let mut zoom = ZoomView::default();
     let unmeasured_scale = crate::frame_metrics::FrameMetrics::SCALE_BEFORE_THE_FIRST_LAYOUT;
-    zoom.sync_layout(zoom.stage_size(), unmeasured_scale, [56.0, 0.0, 0.0, 0.0]);
+    let mut geometry = crate::stage::StageGeometry::default();
+    geometry.sync_layout(geometry.stage_size(), unmeasured_scale, [56.0, 0.0, 0.0, 0.0]);
+    let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let stage = [400.0, 400.0];
     let m = FIT_MARGIN;
     let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
@@ -1490,7 +1490,8 @@ fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() 
     z.pan = [0.0, -10_000.0];
     let up = z.image_rect(stage[0], stage[1], 0.5);
     assert!((up[1] + up[3] - 400.0).abs() < 0.01, "bottom at the edge: {up:?}");
-    zoom.sync_layout(zoom.stage_size(), unmeasured_scale, [0.0; 4]);
+    geometry.sync_layout(geometry.stage_size(), unmeasured_scale, [0.0; 4]);
+    let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
     let h = 400.0 - 2.0 * m;
     assert_eq!(fit, [200.0 - h * 0.25, m, h * 0.5, h]);

@@ -123,10 +123,9 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     assert!(rt.state.toasts.shown().is_none(), "toast auto-dismisses after ~3 s");
 
     let aspect = rt.state.preview_aspect();
-    let stage = rt.state.zoom.stage_size();
+    let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
-        s.zoom
-            .zoom_at(2.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
     });
     rt.frame(1.0 / 60.0);
     let fit_hit = rt

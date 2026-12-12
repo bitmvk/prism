@@ -168,7 +168,7 @@ pub(crate) fn on_canvas(
         .w_full()
         .h_full()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-            let img = s.zoom.image_rect(d.w, d.h, aspect);
+            let img = s.zoom().image_rect(d.w, d.h, aspect);
             match d.phase {
                 Phase::Down => {
                     let hits = handle_hits(&drag_targets, display_frame, img);
@@ -329,8 +329,8 @@ pub(crate) fn on_canvas(
                     let Some(cd) = s.canvas_drag.take() else {
                         return;
                     };
-                    if is_geom_crop && s.zoom_gesture_active {
-                        s.zoom_gesture_active = false;
+                    if is_geom_crop && s.session.view.gesture_running() {
+                        s.end_view_gesture();
                         tx.instant();
                     }
                     if cd.instance != id {

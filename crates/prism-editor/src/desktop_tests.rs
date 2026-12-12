@@ -246,24 +246,24 @@ fn scrolling_over_the_photo_zooms_and_ctrl_scrolling_moves_it() {
     let (x, y) = photo_centre(&rt);
     rt.wheel_xy(x, y, 0.0, 120.0);
     settled_view(&mut rt);
-    assert!(rt.state.zoom.is_zoomed(), "a scroll zooms in");
+    assert!(rt.state.zoom().is_zoomed(), "a scroll zooms in");
     for _ in 0..5 {
         rt.wheel_xy(x, y, 0.0, 120.0);
     }
     settled_view(&mut rt);
-    let zoom = rt.state.zoom.zoom;
-    let pan = rt.state.zoom.pan;
+    let zoom = rt.state.zoom().zoom;
+    let pan = rt.state.zoom().pan;
 
     rt.magnify_event(rune::MagnifyEvent::new(0.2).at(x, y).wheel(true));
     settled_view(&mut rt);
-    assert_eq!(rt.state.zoom.zoom, zoom, "ctrl+scroll leaves the zoom");
-    assert_ne!(rt.state.zoom.pan, pan, "and moves the photo");
+    assert_eq!(rt.state.zoom().zoom, zoom, "ctrl+scroll leaves the zoom");
+    assert_ne!(rt.state.zoom().pan, pan, "and moves the photo");
 
     rt.wheel_xy(x, y, 0.0, -120.0);
     rt.wheel_xy(x, y, 0.0, -120.0);
     rt.wheel_xy(x, y, 0.0, -120.0);
     settled_view(&mut rt);
-    assert!(rt.state.zoom.zoom < zoom, "scrolling back zooms out");
+    assert!(rt.state.zoom().zoom < zoom, "scrolling back zooms out");
 }
 
 #[test]
@@ -272,9 +272,9 @@ fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
     assert!(!shown(&rt, "desk-nav-viewport"), "no viewport at fit");
     tap(&mut rt, "desk-nav-100");
     settled_view(&mut rt);
-    let one = rt.state.zoom.one_to_one_zoom(rt.state.frame_px);
+    let one = rt.state.zoom().one_to_one_zoom(rt.state.frame_px);
     assert!(
-        (rt.state.zoom.zoom - one).abs() < 0.01,
+        (rt.state.zoom().zoom - one).abs() < 0.01,
         "100% is one to one"
     );
     assert!(shown(&rt, "desk-nav-viewport"));
@@ -286,7 +286,7 @@ fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
     rt.pointer_up(f[0] + 1.0, f[1] + 1.0);
     settled_view(&mut rt);
     let aspect = rt.state.preview_aspect();
-    let [u0, v0, ..] = rt.state.zoom.visible_uv(aspect);
+    let [u0, v0, ..] = rt.state.zoom().visible_uv(aspect);
     assert!(
         u0 < 0.01 && v0 < 0.01,
         "dragged to the top-left corner: {u0} {v0}"
@@ -294,7 +294,7 @@ fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
 
     tap(&mut rt, "desk-nav-Fit");
     settled_view(&mut rt);
-    assert!(!rt.state.zoom.is_zoomed());
+    assert!(!rt.state.zoom().is_zoomed());
 }
 
 #[test]

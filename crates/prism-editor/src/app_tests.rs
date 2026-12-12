@@ -224,13 +224,13 @@ pub(super) fn idle_but(held: InFlight) -> impl Fn(&State) -> bool {
 }
 
 pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileRef> {
-    if !s.zoom.is_zoomed() || s.base_frame_px.0 == 0 || s.base_frame_px.1 == 0 {
+    if !s.zoom().is_zoomed() || s.base_frame_px.0 == 0 || s.base_frame_px.1 == 0 {
         return Vec::new();
     }
     let pyramid = tiles::Pyramid::new(s.base_frame_px);
     let aspect = s.preview_aspect();
-    let uv = s.zoom.visible_uv(aspect);
-    let level = pyramid.target_level(s.zoom.displayed_width_px(aspect));
+    let uv = s.zoom().visible_uv(aspect);
+    let level = pyramid.target_level(s.zoom().displayed_width_px(aspect));
     let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
     let mut out = Vec::new();
     for ty in ty0..=ty1 {
@@ -754,7 +754,7 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
     assert!(
         photo_instances >= 1 && full_opacity_photo,
         "{context}: no full-opacity photo image drawn! photo_instances={photo_instances}, zoom={}, cached_tiles={}",
-        rt.state.zoom.zoom,
+        rt.state.zoom().zoom,
         rt.state.tile_cache.len()
     );
 }
@@ -865,7 +865,7 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32
     let stage = element_rect(rt, "preview");
     let img = rt
         .state
-        .zoom
+        .zoom()
         .image_rect(stage[2], stage[3], rt.state.preview_aspect());
     (id, [stage[0], stage[1]], img)
 }

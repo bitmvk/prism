@@ -146,7 +146,7 @@ impl Eyedropper {
 
 fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     tx.instant();
-    let img = s.zoom.image_rect(d.w, d.h, aspect);
+    let img = s.zoom().image_rect(d.w, d.h, aspect);
     let at = [d.x, d.y];
     if d.phase == Phase::Down {
         s.clear_photo_tap();

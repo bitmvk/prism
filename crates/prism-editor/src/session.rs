@@ -1,4 +1,5 @@
 pub(crate) mod document;
+pub(crate) mod view;
 
 use crate::clock_debounce::ClockDebounce;
 use crate::document::Document;
@@ -95,6 +96,7 @@ pub(crate) struct Session {
     pub(crate) jobs: SessionJobs,
     pub(crate) picks: crate::tool_panel::ToolPicks,
     pub(crate) published: crate::readback::Published,
+    pub(crate) view: view::View,
 }
 
 impl Session {
@@ -105,6 +107,7 @@ impl Session {
             jobs: SessionJobs::new(wake),
             picks: Default::default(),
             published: Default::default(),
+            view: Default::default(),
         }
     }
 
@@ -181,7 +184,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default() }, o.contexts_not_followed)
+        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default() }, o.contexts_not_followed)
     }
 }
 

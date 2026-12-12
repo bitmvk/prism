@@ -60,7 +60,7 @@ impl State {
     }
 
     pub(crate) fn drag_long_edge(&self) -> f32 {
-        let on_screen = self.zoom.fit_long_edge_px(self.preview_aspect());
+        let on_screen = self.zoom().fit_long_edge_px(self.preview_aspect());
         let on_screen = if on_screen > 0.0 { on_screen } else { PREVIEW_LONG_EDGE };
         (on_screen * DRAG_SCREEN_SHARE).clamp(1.0, PREVIEW_LONG_EDGE)
     }
@@ -82,12 +82,12 @@ impl State {
     }
 
     pub(crate) fn effective_tile_zoom(&self) -> ZoomView {
-        if let Some(anim) = self.zoom_anim
+        if let Some(anim) = self.session.view.animation()
             && !anim.to_fit
         {
-            self.zoom.with_zoom_pan(anim.to_zoom, anim.to_pan)
+            self.zoom().with_zoom_pan(anim.to_zoom, anim.to_pan)
         } else {
-            self.zoom.clone()
+            self.zoom()
         }
     }
 
@@ -220,13 +220,13 @@ impl State {
     }
 
     pub(crate) fn displayed_edited_tile_rev(&self) -> Option<DrawnVersion> {
-        if !self.zoom.is_zoomed() || self.base_frame_px.0 == 0 || self.base_frame_px.1 == 0 {
+        if !self.zoom().is_zoomed() || self.base_frame_px.0 == 0 || self.base_frame_px.1 == 0 {
             return None;
         }
         let pyramid = tiles::Pyramid::new(self.base_frame_px);
         let aspect = self.base_frame_px.0 as f32 / self.base_frame_px.1.max(1) as f32;
-        let uv = self.zoom.visible_uv(aspect);
-        let level = pyramid.target_level(self.zoom.displayed_width_px(aspect));
+        let uv = self.zoom().visible_uv(aspect);
+        let level = pyramid.target_level(self.zoom().displayed_width_px(aspect));
         self.best_uniform_edited_level(&pyramid, uv, level)
             .map(|(_, rev)| rev)
     }
@@ -569,7 +569,7 @@ impl State {
     }
 
     fn fit_is_behind_sharper_tiles(&self, p: &PreviewOut) -> bool {
-        self.zoom.is_zoomed()
+        self.zoom().is_zoomed()
             && self.fit_has_the_shown_geometry(p)
             && self.displayed_edited_tile_rev().is_some_and(|shown| p.edit_rev > shown)
             && !self.base_shows_other_geometry(p.rec.as_deref())
@@ -911,7 +911,7 @@ impl State {
     pub(crate) fn speculate_original_tiles(&mut self) {
         if !self.has_preview
             || self.session.doc.rec().is_none()
-            || !self.zoom.is_zoomed()
+            || !self.zoom().is_zoomed()
             || self.holding_original
             || !self.base_is_current(crop_view(self))
             || !self.visible_tiles_fresh(tiles::TileNamespace::Edited)
@@ -935,7 +935,7 @@ impl State {
             return;
         }
         self.holding_original = true;
-        if self.zoom.is_zoomed() {
+        if self.zoom().is_zoomed() {
             if !self.visible_tiles_fresh(tiles::TileNamespace::Original)
                 && !self
                     .tile_worker
@@ -1458,7 +1458,7 @@ impl State {
             (InFlight::AiMasks, self.ai.in_flight()),
             (InFlight::AiBench, self.ai_bench.busy()),
             (InFlight::ToolSources, self.sources.in_flight()),
-            (InFlight::ZoomAnimation, self.zoom_anim.is_some()),
+            (InFlight::ZoomAnimation, self.session.view.animation().is_some()),
             (InFlight::StageMotion, self.stage_anim.is_some()),
             (InFlight::Engine, self.startup.is_pending()),
             (InFlight::Open, self.open_in_flight()),
@@ -1526,7 +1526,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
             };
             let at = AtLanding {
                 fit_rendering: s.session.jobs.rendered.is_pending(),
-                zoomed: s.zoom.is_zoomed() && !s.zoom_anim.is_some_and(|a| a.to_fit),
+                zoomed: s.zoom().is_zoomed() && !s.session.view.animation().is_some_and(|a| a.to_fit),
                 binned_frame: p.binned,
                 binned_stage: s.uses_binned_stage,
             };
@@ -1598,9 +1598,9 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                 {
                     s.schedule_original_fit();
                 }
-                if s.zoom.is_zoomed() && !s.zoom_anim.is_some_and(|a| a.to_fit) {
+                if s.zoom().is_zoomed() && !s.session.view.animation().is_some_and(|a| a.to_fit) {
                     let aspect = s.preview_aspect();
-                    s.zoom.reclamp(aspect);
+                    s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
                     if p.quality != Quality::Quick
                         && !s.holding_original
                         && !s.hold_armed
@@ -1731,16 +1731,16 @@ enum ZoomTiles {
 
 fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
     if !s.has_preview
-        || !s.zoom.is_zoomed()
+        || !s.zoom().is_zoomed()
         || s.crop_settle.is_some()
-        || s.zoom_gesture_active
-        || s.zoom_anim.is_some()
+        || s.session.view.gesture_running()
+        || s.session.view.animation().is_some()
         || s.stage_anim.is_some()
     {
         return ZoomTiles::Refreshing;
     }
     let aspect = s.preview_aspect();
-    s.zoom.reclamp(aspect);
+    s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
     let stale = !s.holding_original
         && !s.hold_armed
         && s.geometry_drag.is_none()
@@ -1915,14 +1915,14 @@ fn land_tiles(s: &mut State) -> Needs {
     }
     if need_bg_fit_refresh
         && s.geometry_drag.is_none()
-        && s.zoom.is_zoomed()
+        && s.zoom().is_zoomed()
         && !s.holding_original
         && !s.session.jobs.rendered.is_pending()
     {
         s.refresh_fit_in_background();
     }
     if saw_interactive
-        && s.zoom.is_zoomed()
+        && s.zoom().is_zoomed()
         && !s.tile_worker.is_busy()
         && !s.session.jobs.rendered.is_pending()
         && !s.holding_original
@@ -1952,7 +1952,7 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
     s.session.doc.redraw();
     let is_crop = |v: Option<CropView>| matches!(v, Some(CropView::Crop(_)));
     if (is_crop(crop_view(s)) || is_crop(s.shown_crop_view))
-        && (s.zoom.is_zoomed() || s.zoom_anim.is_some())
+        && (s.zoom().is_zoomed() || s.session.view.animation().is_some())
     {
         s.clear_zoom();
     }
@@ -1960,7 +1960,7 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
         s.crop_framed = None;
         crop_frame::keep_framed(s, tx);
     }
-    if s.zoom.is_zoomed() {
+    if s.zoom().is_zoomed() {
         s.render_fit(Quality::Final);
     } else {
         let rough = match (crop_view(s), s.shown_crop_view) {
@@ -1983,8 +1983,8 @@ fn settle_the_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
     } else if at.is_finite()
         && clock >= at
         && !history::gesture_live(s)
-        && !s.zoom_gesture_active
-        && s.zoom_anim.is_none()
+        && !s.session.view.gesture_running()
+        && s.session.view.animation().is_none()
     {
         s.crop_settle = None;
         return Needs::REBUILD;
