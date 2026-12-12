@@ -338,12 +338,6 @@ fn unlink_folder(s: &mut State, folder: &str) {
     );
 }
 
-fn add(s: &mut State, found: &[(String, String)]) -> Vec<PhotoId> {
-    let ids = s.lib.library.import(found, now_secs());
-    s.lib.want_aspects(&ids, true);
-    ids
-}
-
 pub(crate) fn open_folder(_: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Open folder".into(),
@@ -383,7 +377,7 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
             Some((p.to_string_lossy().into_owned(), name))
         })
         .collect();
-    add(s, &found);
+    s.lib.add_photos(&found);
     let ids: Vec<PhotoId> = found
         .iter()
         .filter_map(|(uri, _)| s.lib.library.id_of(uri))
@@ -402,7 +396,13 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
     s.lib = LibraryUi::new(None, s.lib.media.clone(), &s.wake);
     let mut found = Vec::new();
     scan(Path::new(folder), 0, &mut found);
-    add(s, &found);
+    let ids = s.lib.add_photos(&found);
+    let library = &s.lib.library;
+    let read: Vec<(PhotoId, Option<f32>)> = ids
+        .into_iter()
+        .filter_map(|id| Some((id, media::header_aspect(&FileHandle::from_path(&library.get(id)?.uri)).ok())))
+        .collect();
+    s.lib.library.place_with_aspects_read(&read);
     if let Err(e) = s.app_data.set_linked_folders(&[folder.to_string()]) {
         s.toast_what_happened(e, ToastKind::Error);
     }
@@ -423,7 +423,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
     for (folder, r) in s.lib.desk.scans.take_done() {
         match r {
             Ok(found) => {
-                let ids = add(s, &found);
+                let ids = s.lib.add_photos(&found);
                 if !ids.is_empty() {
                     let n = ids.len();
                     s.toast_what_happened(
@@ -501,6 +501,7 @@ pub(crate) fn shown(s: &State) -> Vec<&Photo> {
         .library
         .photos()
         .iter()
+        .filter(|p| !s.lib.library.is_held(p.id))
         .filter(|p| in_collection(s, p, &folders))
         .filter(|p| s.lib.desk.chip.keeps(p))
         .filter(|p| matches_query(s, p, &q))
@@ -553,9 +554,8 @@ pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: 
 }
 
 fn items(s: &State, photos: &[&Photo], width: f32) -> Vec<Item> {
-    let aspect = |p: &Photo| p.aspect.unwrap_or(UNKNOWN_ASPECT).clamp(0.3, 4.0);
     if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
-        let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, aspect(p))).collect();
+        let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, p.desk_aspect())).collect();
         return justify(&a, width, ROW_TARGET_H, GAP);
     }
     let mut out = Vec::new();
@@ -570,7 +570,7 @@ fn items(s: &State, photos: &[&Photo], width: f32) -> Vec<Item> {
             label: day_label(day * 86_400),
             count: j - i,
         });
-        let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, aspect(p))).collect();
+        let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, p.desk_aspect())).collect();
         out.extend(justify(&a, width, ROW_TARGET_H, GAP));
         i = j;
     }
@@ -1481,7 +1481,7 @@ fn info_panel(s: &State, scale: f32) -> El {
     };
     let id = p.id;
     let w = INFO_W - 28.0;
-    let aspect = p.aspect.unwrap_or(UNKNOWN_ASPECT).clamp(0.5, 2.5);
+    let aspect = p.desk_aspect();
     let px = s
         .lib
         .thumbs

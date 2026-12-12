@@ -139,6 +139,69 @@ pub(crate) struct Photo {
     pub(crate) aspect: Option<f32>,
 }
 
+#[derive(Default)]
+struct HeldUntilTheirImportIsRead {
+    photos: HashSet<PhotoId>,
+    imports: Vec<HeldImport>,
+}
+
+struct HeldImport {
+    photos: Vec<PhotoId>,
+    unread: HashSet<PhotoId>,
+}
+
+impl HeldUntilTheirImportIsRead {
+    fn hold(&mut self, import: &[PhotoId]) {
+        if import.is_empty() {
+            return;
+        }
+        self.photos.extend(import.iter().copied());
+        self.imports.push(HeldImport {
+            photos: import.to_vec(),
+            unread: import.iter().copied().collect(),
+        });
+    }
+
+    fn read_or_gone(&mut self, id: PhotoId) -> bool {
+        if !self.photos.contains(&id) {
+            return false;
+        }
+        let photos = &mut self.photos;
+        let before = self.imports.len();
+        self.imports.retain_mut(|import| {
+            import.unread.remove(&id);
+            if !import.unread.is_empty() {
+                return true;
+            }
+            for p in &import.photos {
+                photos.remove(p);
+            }
+            false
+        });
+        self.imports.len() != before
+    }
+
+    fn unread(&self) -> impl Iterator<Item = PhotoId> + '_ {
+        self.imports
+            .iter()
+            .flat_map(|import| import.photos.iter().filter(|p| import.unread.contains(p)))
+            .copied()
+    }
+}
+
+const ASPECT_ASSUMED_UNTIL_READ: f32 = 1.0;
+const DESK_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.3..=4.0;
+
+impl Photo {
+    pub(crate) fn aspect_or_assumed(&self) -> f32 {
+        self.aspect.unwrap_or(ASPECT_ASSUMED_UNTIL_READ)
+    }
+
+    pub(crate) fn desk_aspect(&self) -> f32 {
+        self.aspect_or_assumed().clamp(*DESK_ASPECTS_SHOWN.start(), *DESK_ASPECTS_SHOWN.end())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct LibraryFile {
     version: u32,
@@ -476,6 +539,7 @@ pub(crate) struct Library {
     by_id: HashMap<PhotoId, usize>,
     by_uri: HashMap<String, PhotoId>,
     meta: HashMap<PhotoId, Meta>,
+    held: HeldUntilTheirImportIsRead,
     revision: LibraryRevision,
     store: Arc<LibraryStore>,
     live: Arc<Mutex<ThumbGenerationById>>,
@@ -568,6 +632,7 @@ impl Library {
             by_id: HashMap::new(),
             by_uri: HashMap::new(),
             meta: HashMap::new(),
+            held: HeldUntilTheirImportIsRead::default(),
             revision: LibraryRevision::default(),
             store: Arc::new(LibraryStore::new(disk)),
             live: Arc::new(Mutex::new(HashMap::new())),
@@ -712,6 +777,7 @@ impl Library {
             return ids;
         }
         self.photos.splice(0..0, added);
+        self.held.hold(&ids);
         self.reindex();
         self.photos_changed();
         self.save();
@@ -725,6 +791,7 @@ impl Library {
         let photo = self.photos.remove(at);
         self.reindex();
         self.meta.remove(&id);
+        self.held.read_or_gone(id);
         self.photos_changed();
         let record = photo
             .source
@@ -794,23 +861,39 @@ impl Library {
         p.source.as_deref().or(p.key.as_deref())
     }
 
-    pub(crate) fn set_aspects(&mut self, aspects: &[(PhotoId, f32)]) {
-        let mut changed = false;
-        for &(id, a) in aspects {
+    pub(crate) fn is_held(&self, id: PhotoId) -> bool {
+        self.held.photos.contains(&id)
+    }
+
+    pub(crate) fn holds_any(&self) -> bool {
+        !self.held.photos.is_empty()
+    }
+
+    pub(crate) fn held_with_aspect_unread(&self) -> impl Iterator<Item = PhotoId> + '_ {
+        self.held.unread()
+    }
+
+    pub(crate) fn place_with_aspects_read(&mut self, read: &[(PhotoId, Option<f32>)]) {
+        let mut aspects_changed = false;
+        let mut released = false;
+        for &(id, read) in read {
+            released |= self.held.read_or_gone(id);
             let Some(&at) = self.by_id.get(&id) else {
                 continue;
             };
-            if !(a.is_finite() && a > 0.0) {
+            let Some(a) = read.filter(|a| a.is_finite() && *a > 0.0) else {
                 continue;
-            }
+            };
             let p = &mut self.photos[at];
             if p.aspect.is_none_or(|old| (a / old - 1.0).abs() > 0.01) {
                 p.aspect = Some(a);
-                changed = true;
+                aspects_changed = true;
             }
         }
-        if changed {
+        if aspects_changed || released {
             self.photos_changed();
+        }
+        if aspects_changed {
             self.save();
         }
     }
@@ -1242,6 +1325,24 @@ mod tests {
     }
 
     #[test]
+    fn an_imported_photo_is_held_until_its_aspect_is_read_and_a_loaded_one_never_is() {
+        let dir = temp_dir("held");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        let ids = lib.import(&[pair("a"), pair("b")], 0);
+        assert!(ids.iter().all(|&id| lib.is_held(id)), "a new photo waits for its aspect");
+        lib.place_with_aspects_read(&[(ids[0], Some(1.5))]);
+        assert!(ids.iter().all(|&id| lib.is_held(id)), "an import is placed together");
+        assert_eq!(lib.held_with_aspect_unread().collect::<Vec<_>>(), [ids[1]]);
+        lib.place_with_aspects_read(&[(ids[1], None)]);
+        assert!(!lib.holds_any(), "an unreadable aspect places the photo too");
+        lib.import(&[pair("c")], 0);
+        lib.flush();
+        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        assert!(!again.holds_any(), "held is not saved: a photo loaded is shown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_revision_advances_on_every_change_to_the_photos_and_only_then() {
         let mut lib = Library::load(None, &crate::jobs::AppWake::default());
         let mut last = lib.revision();
@@ -1251,11 +1352,13 @@ mod tests {
         };
         lib.import(&[pair("a"), pair("b")], 0);
         advanced(&lib, "an import", true);
+        lib.place_with_aspects_read(&[(PhotoId(1), None), (PhotoId(2), None)]);
+        advanced(&lib, "an import placed though its aspects could not be read", true);
         lib.import(&[pair("a")], 0);
         advanced(&lib, "an import of nothing new", false);
-        lib.set_aspects(&[(PhotoId(1), 1.5)]);
+        lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
         advanced(&lib, "an aspect landing", true);
-        lib.set_aspects(&[(PhotoId(1), 1.5)]);
+        lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5))]);
         advanced(&lib, "the same aspect again", false);
         let meta = Meta { modified: 5, ..Meta::default() };
         lib.set_meta(PhotoId(1), meta.clone());
@@ -1690,9 +1793,9 @@ mod tests {
         lib.flush();
         let json = std::fs::read_to_string(dir.join(LIBRARY_DIR).join(LIBRARY_FILE)).unwrap();
         assert!(!json.contains("aspect"), "unknown aspects aren't written");
-        lib.set_aspects(&[(PhotoId(1), 1.5), (PhotoId(9), 2.0), (PhotoId(2), f32::NAN)]);
+        lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5)), (PhotoId(9), Some(2.0)), (PhotoId(2), Some(f32::NAN))]);
         lib.flush();
-        lib.set_aspects(&[(PhotoId(1), 1.505)]);
+        lib.place_with_aspects_read(&[(PhotoId(1), Some(1.505))]);
         assert!(!lib.writing(), "within 1%: nothing to save");
         let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert_eq!(again.get(PhotoId(1)).unwrap().aspect, Some(1.5));

@@ -2742,7 +2742,7 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
 
     let r = root.clone();
     rt.update(move |s, _| crate::library_ui::desk::link_folder(s, r));
-    settle(&mut rt, "folder read", |s| s.lib.library.photos().len() == 2);
+    settle(&mut rt, "folder read and placed", |s| s.lib.library.photos().len() == 2 && !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
     let mut uris = library_uris(&rt.state);
     uris.sort();
@@ -2766,6 +2766,35 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
 }
 
 #[test]
+fn a_photo_added_on_the_desk_is_held_out_of_the_grid_until_its_aspect_is_read() {
+    let media = phone();
+    let mut rt = desk_on(media.clone());
+    let paths = |uris: [&str; 2]| uris.map(std::path::PathBuf::from).to_vec();
+    let placed = paths(["fake:c", "fake:d"]);
+    rt.update(move |s, _| crate::library_ui::desk::opened_files(s, &placed));
+    settle(&mut rt, "the first photos placed", |s| !s.lib.library.holds_any());
+    media.hold(&["fake:a", "fake:b"]);
+    let held = paths(["fake:a", "fake:b"]);
+    rt.update(move |s, _| crate::library_ui::desk::opened_files(s, &held));
+    rt.frame(1.0 / 60.0);
+    let a = photo_id(&rt.state, "fake:a");
+    assert!(rt.state.lib.library.is_held(a), "its aspect is still being read");
+    assert_eq!(desk_shown_ids(&rt.state).len(), 2, "only the placed photos are shown");
+    assert!(!has(&rt, &ThumbKey::Library(a).cell_key()), "a held photo has no tile");
+    media.release();
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
+    rt.update(|s, _| s.lib.desk.collection = crate::library_ui::desk::Collection::All);
+    rt.frame(1.0 / 60.0);
+    assert!(desk_shown_ids(&rt.state).contains(&a));
+    assert!(has(&rt, &ThumbKey::Library(a).cell_key()), "placed once its aspect is read");
+    assert!(aspect(&rt, a).is_some_and(|x| (x - 1.6).abs() < 0.01));
+}
+
+fn desk_shown_ids(s: &State) -> Vec<PhotoId> {
+    crate::library_ui::desk::shown(s).iter().map(|p| p.id).collect()
+}
+
+#[test]
 fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     let mut rt = desk_on(phone());
     let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c", "fake:d"]
@@ -2776,7 +2805,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
         s.lib.library.import(&[("fake:b".into(), "b.dng".into())], 0);
         crate::library_ui::desk::opened_files(s, &paths);
     });
-    rt.frame(1.0 / 60.0);
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     assert_eq!(rt.state.lib.selection.len(), 4, "the opened files come selected");
     assert!(has(&rt, "desk-lib-opened"));
     assert!(has(&rt, "desk-lib-selection-bar"));

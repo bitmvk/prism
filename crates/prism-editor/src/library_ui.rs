@@ -39,7 +39,6 @@ pub(crate) enum Screen {
 
 const PICKER_COLS: usize = 4;
 const INITIAL_LIBRARY_WIDTH: f32 = 390.0;
-const UNKNOWN_ASPECT: f32 = 1.0;
 const PHOTOS_PER_ASPECT_JOB: usize = 64;
 const ASPECT_COMMIT_INTERVAL: Duration = Duration::from_millis(300);
 const BATCH_FAILURES_NAMED: usize = 3;
@@ -150,12 +149,6 @@ impl Picker {
             copied: Vec::new(),
         }
     }
-}
-
-struct Placing {
-    ids: Vec<PhotoId>,
-    waiting: HashSet<PhotoId>,
-    toast: Option<String>,
 }
 
 #[derive(Default)]
@@ -290,12 +283,10 @@ pub(crate) struct LibraryUi {
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<PhotoId, Done>,
     aspect_todo: VecDeque<PhotoId>,
-    aspect_asked: HashSet<PhotoId>,
     aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
     aspect_reading: Vec<PhotoId>,
-    placing: Vec<Placing>,
-    placed_toasts: Vec<String>,
-    aspect_found: Vec<(PhotoId, f32)>,
+    toasts_once_placed: Vec<(Vec<PhotoId>, String)>,
+    aspect_found: Vec<(PhotoId, Option<f32>)>,
     aspect_committed: Option<f64>,
     bento: RefCell<Bento>,
     access_asked: bool,
@@ -335,13 +326,11 @@ impl LibraryUi {
             batch: None,
             batch_jobs: wake.pool("prism-batch", BATCH_JOBS_AT_ONCE),
             aspect_todo: VecDeque::new(),
-            aspect_asked: HashSet::new(),
             aspect_jobs: wake.pool("prism-aspects", 1),
             aspect_found: Vec::new(),
             aspect_committed: None,
             aspect_reading: Vec::new(),
-            placing: Vec::new(),
-            placed_toasts: Vec::new(),
+            toasts_once_placed: Vec::new(),
             bento: RefCell::new(Bento::default()),
             access_asked: false,
             copying: wake.pool("prism-copy", 1),
@@ -361,7 +350,7 @@ impl LibraryUi {
             .filter(|p| p.aspect.is_none())
             .map(|p| p.id)
             .collect();
-        ui.want_aspects(&unknown, false);
+        ui.aspect_todo = unknown.into();
         ui
     }
 
@@ -376,39 +365,52 @@ impl LibraryUi {
         self.screen = screen;
     }
 
-    fn want_aspects(&mut self, ids: &[PhotoId], first: bool) {
-        let new: Vec<PhotoId> = ids
-            .iter()
-            .copied()
-            .filter(|id| self.aspect_asked.insert(*id))
-            .collect();
-        if first {
-            for id in new.into_iter().rev() {
-                self.aspect_todo.push_front(id);
-            }
-        } else {
-            self.aspect_todo.extend(new);
-        }
+    fn add_photos(&mut self, found: &[(String, String)]) -> Vec<PhotoId> {
+        self.library.import(found, now_secs())
+    }
+
+    fn toast_once_placed(&mut self, ids: Vec<PhotoId>, toast: String) {
+        self.toasts_once_placed.push((ids, toast));
+    }
+
+    fn take_toasts_of_placed_photos(&mut self) -> Vec<String> {
+        let library = &self.library;
+        let (placed, waiting) = std::mem::take(&mut self.toasts_once_placed)
+            .into_iter()
+            .partition(|(ids, _)| !ids.iter().any(|&id| library.is_held(id)));
+        self.toasts_once_placed = waiting;
+        placed.into_iter().map(|(_, toast)| toast).collect()
     }
 
     fn read_aspects(&mut self) {
         let busy = self.thumbs.loading() || self.batch.is_some();
-        if self.aspect_jobs.busy() || (busy && self.placing.is_empty()) {
+        if self.aspect_jobs.busy() || (busy && !self.library.holds_any()) {
             return;
         }
-        let mut files = Vec::new();
-        while files.len() < PHOTOS_PER_ASPECT_JOB
+        let mut ids: Vec<PhotoId> = self
+            .library
+            .held_with_aspect_unread()
+            .take(PHOTOS_PER_ASPECT_JOB)
+            .collect();
+        while ids.len() < PHOTOS_PER_ASPECT_JOB
             && let Some(id) = self.aspect_todo.pop_front()
         {
-            if let Some(p) = self.library.get(id).filter(|p| p.aspect.is_none()) {
+            if self.library.get(id).is_some_and(|p| p.aspect.is_none()) {
+                ids.push(id);
+            }
+        }
+        let files: Vec<(PhotoId, FileHandle)> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let p = self.library.get(id)?;
                 let file = Original {
                     media: self.media.clone(),
                     originals: self.library.originals_dir(),
                     uri: p.uri.clone(),
                 };
-                files.push((id, FileHandle::from_provider(p.name.clone(), file)));
-            }
-        }
+                Some((id, FileHandle::from_provider(p.name.clone(), file)))
+            })
+            .collect();
         if files.is_empty() {
             return;
         }
@@ -424,34 +426,9 @@ impl LibraryUi {
         );
     }
 
-    fn place(&mut self, ids: &[PhotoId], toast: Option<String>) -> Option<String> {
-        let library = &self.library;
-        let waiting: HashSet<PhotoId> = ids
-            .iter()
-            .copied()
-            .filter(|id| library.get(*id).is_some_and(|p| p.aspect.is_none()))
-            .collect();
-        if waiting.is_empty() {
-            return toast;
-        }
-        self.placing.push(Placing {
-            ids: ids.to_vec(),
-            waiting,
-            toast,
-        });
-        None
-    }
-
     fn land_aspects(&mut self, read: Vec<(PhotoId, Option<f32>)>) {
         self.aspect_reading.clear();
-        for (id, aspect) in read {
-            for p in &mut self.placing {
-                p.waiting.remove(&id);
-            }
-            if let Some(a) = aspect {
-                self.aspect_found.push((id, a));
-            }
-        }
+        self.aspect_found.extend(read);
     }
 
     fn fail_aspects(&mut self) {
@@ -459,36 +436,13 @@ impl LibraryUi {
         self.land_aspects(read.into_iter().map(|id| (id, None)).collect());
     }
 
-    fn release_placed(&mut self) -> bool {
-        let library = &self.library;
-        for p in &mut self.placing {
-            p.ids.retain(|id| library.get(*id).is_some());
-            p.waiting
-                .retain(|id| library.get(*id).is_some_and(|p| p.aspect.is_none()));
-        }
-        let before = self.placing.len();
-        let toasts = &mut self.placed_toasts;
-        self.placing.retain_mut(|p| {
-            if !p.waiting.is_empty() {
-                return true;
-            }
-            toasts.extend(p.toast.take());
-            false
-        });
-        self.placing.len() != before
-    }
-
-    fn held(&self) -> HashSet<PhotoId> {
-        self.placing.iter().flat_map(|p| p.ids.iter().copied()).collect()
-    }
-
     fn commit_aspects(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let placed = self.release_placed();
         if self.aspect_found.is_empty() {
-            return placed;
+            return false;
         }
+        let places_a_held_photo = self.aspect_found.iter().any(|&(id, _)| self.library.is_held(id));
         if let Some(at) = self.aspect_committed
-            && !placed
+            && !places_a_held_photo
         {
             let since = Duration::from_secs_f64((clock - at).max(0.0));
             if since < ASPECT_COMMIT_INTERVAL {
@@ -497,7 +451,7 @@ impl LibraryUi {
             }
         }
         self.library
-            .set_aspects(&std::mem::take(&mut self.aspect_found));
+            .place_with_aspects_read(&std::mem::take(&mut self.aspect_found));
         self.aspect_committed = Some(clock);
         true
     }
@@ -508,16 +462,15 @@ impl LibraryUi {
     }
 
     fn bands(&self, width: f32) -> Rc<Vec<Band>> {
-        let held = self.held();
         let photos: Vec<&Photo> = self
             .library
             .photos()
             .iter()
-            .filter(|p| !held.contains(&p.id))
+            .filter(|p| !self.library.is_held(p.id))
             .collect();
         let aspects: Vec<f32> = photos
             .iter()
-            .map(|p| p.aspect.unwrap_or(UNKNOWN_ASPECT))
+            .map(|p| p.aspect_or_assumed())
             .collect();
         let key = {
             use std::hash::{Hash, Hasher};
@@ -577,6 +530,7 @@ impl LibraryUi {
             || self.batch_jobs.busy()
             || self.aspect_jobs.busy()
             || !self.aspect_todo.is_empty()
+            || self.library.holds_any()
             || !self.aspect_found.is_empty()
             || self.picker.loading.in_flight()
             || self.thumbs.in_flight()
@@ -934,7 +888,7 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
     let aspect = match flight {
         _ if s.has_preview => lay.aspect,
         Some(f) => crate::geometry::Aspect::of_ratio(f.aspect),
-        None => crate::geometry::Aspect::of_ratio(s.lib.library.get(id)?.aspect.unwrap_or(UNKNOWN_ASPECT)),
+        None => crate::geometry::Aspect::of_ratio(s.lib.library.get(id)?.aspect_or_assumed()),
     };
     let mut photo = el()
         .key("stage-photo")
@@ -1207,24 +1161,19 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     if picked.is_empty() {
         return;
     }
-    let ids = s.lib.library.import(picked, now_secs());
-    s.lib.want_aspects(&ids, true);
+    let ids = s.lib.add_photos(picked);
     let skipped = picked.len() - ids.len();
     s.lib.show(Screen::Library);
     if open_one && picked.len() == 1 {
-        s.lib.place(&ids, None);
         if let Some(id) = s.lib.library.id_of(&picked[0].0) {
             s.lib.missing.remove(&id);
             open_photo(s, id);
         }
         return;
     }
-    let toast = (skipped == 0).then(|| {
+    if skipped == 0 {
         let n = ids.len();
-        format!("Imported {n} photo{}", plural(n))
-    });
-    if let Some(t) = s.lib.place(&ids, toast) {
-        s.toast_what_happened(t, ToastKind::Info);
+        s.lib.toast_once_placed(ids, format!("Imported {n} photo{}", plural(n)));
     }
     if skipped > 0 {
         s.toast_what_happened(format!("{skipped} already in the library"), ToastKind::Info);
@@ -1850,7 +1799,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     });
     for (key, w, h) in landed {
         if let ThumbKey::Library(id) = key {
-            s.lib.aspect_found.push((id, aspect_of(w, h)));
+            s.lib.aspect_found.push((id, Some(aspect_of(w, h))));
         }
     }
     for (_, r) in s.lib.aspect_jobs.take_done() {
@@ -1861,9 +1810,9 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     }
     changed |= land_batch(s);
     changed |= crate::settings_ui::land_folder_pick(s, tx);
-    s.lib.read_aspects();
     changed |= s.lib.commit_aspects(clock, tx);
-    for t in std::mem::take(&mut s.lib.placed_toasts) {
+    s.lib.read_aspects();
+    for t in s.lib.take_toasts_of_placed_photos() {
         s.toast_what_happened(t, ToastKind::Info);
     }
     crate::needs::Needs::rebuild_if(changed)
