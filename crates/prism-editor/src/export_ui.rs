@@ -26,22 +26,32 @@ impl ExportForm {
     pub(crate) fn is_open(&self) -> bool {
         self.panel.is_some()
     }
+}
 
-    pub(crate) fn edge(&self) -> Option<&TextEdit> {
-        self.edge.as_ref()
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EdgeEntry {
+    ExportPanel,
+    SettingsSizeDialog,
+}
+
+impl EdgeEntry {
+    pub(crate) fn of(self, s: &State) -> Option<&TextEdit> {
+        match self {
+            Self::ExportPanel => s.export_form.edge.as_ref(),
+            Self::SettingsSizeDialog => s.lib.settings.size_edge.as_ref(),
+        }
     }
 
-    pub(crate) fn begin_edge_entry(&mut self, start: impl FnOnce() -> String) {
-        self.edge.get_or_insert_with(|| TextEdit::new(start()));
-    }
-
-    pub(crate) fn end_edge_entry(&mut self) {
-        self.edge = None;
+    pub(crate) fn of_mut(self, s: &mut State) -> &mut Option<TextEdit> {
+        match self {
+            Self::ExportPanel => &mut s.export_form.edge,
+            Self::SettingsSizeDialog => &mut s.lib.settings.size_edge,
+        }
     }
 
     #[cfg(test)]
-    pub(crate) fn type_edge(&mut self, text: &str) {
-        self.edge = Some(TextEdit::new(text));
+    pub(crate) fn type_into(self, s: &mut State, text: &str) {
+        *self.of_mut(s) = Some(TextEdit::new(text));
     }
 }
 
@@ -142,7 +152,7 @@ fn export(s: &mut State) {
         p.warned = true;
         return;
     }
-    commit_edge(s, apply_panel);
+    commit_edge(s, EdgeEntry::ExportPanel, apply_panel);
     let Some(p) = s.export_form.panel.take() else {
         return;
     };
@@ -163,17 +173,16 @@ pub(crate) fn edge_error(text: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn commit_edge(s: &mut State, apply: Apply) {
-    let Some(px) = s
-        .export_form.edge
-        .as_ref()
+pub(crate) fn commit_edge(s: &mut State, entry: EdgeEntry, apply: Apply) {
+    let Some(px) = entry
+        .of(s)
         .filter(|e| edge_error(&e.text).is_none())
         .and_then(|e| e.text.trim().parse::<u32>().ok())
     else {
         return;
     };
     apply(s, &|c| c.size = SizeChoice::LongEdge(px));
-    if let Some(e) = s.export_form.edge.as_mut() {
+    if let Some(e) = entry.of_mut(s) {
         *e = TextEdit::new(px.to_string());
     }
 }
@@ -347,10 +356,10 @@ pub(crate) fn options(s: &State, c: &ExportChoice, heic: bool, prefix: &str, app
     vec![format, quality, depth, size, space, sharpen, location]
 }
 
-pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
+pub(crate) fn edge_field(s: &State, prefix: &str, entry: EdgeEntry, apply: Apply) -> Vec<El> {
     let t = tok::theme(true);
-    let error = s.export_form.edge.as_ref().and_then(|e| edge_error(&e.text));
-    let field = s.export_form.edge.as_ref().map(|edge| {
+    let error = entry.of(s).and_then(|e| edge_error(&e.text));
+    let field = entry.of(s).map(|edge| {
         let valid = error.is_none();
         let input = text_input(edge, TextStyle::new(17.0, 500.0))
             .key(format!("{prefix}-size-field"))
@@ -361,8 +370,8 @@ pub(crate) fn edge_field(s: &State, prefix: &str, apply: Apply) -> Vec<El> {
             .color(t.text)
             .w_full()
             .invalid(!valid)
-            .on_edit(|s: &mut State| s.export_form.edge.get_or_insert_default())
-            .on_submit(move |s: &mut State, _| commit_edge(s, apply));
+            .on_edit(move |s: &mut State| entry.of_mut(s).get_or_insert_default())
+            .on_submit(move |s: &mut State, _| commit_edge(s, entry, apply));
         dialog_field(crate::Look::of(s), input, valid)
     });
     let error = error.map(|e| {
@@ -419,7 +428,7 @@ fn size_control(s: &State, c: &ExportChoice, prefix: &str, apply: Apply) -> El {
         .w_full()
         .gap(6.0)
         .child(segments(buttons, 3))
-        .children(edge_field(s, prefix, apply))
+        .children(edge_field(s, prefix, EdgeEntry::ExportPanel, apply))
 }
 
 fn switch(key: String, on: bool, set: impl Fn(&mut State, bool) + Clone + 'static) -> El {

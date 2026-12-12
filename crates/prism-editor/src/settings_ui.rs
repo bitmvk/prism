@@ -2,7 +2,7 @@ use crate::export::{
     Amount, BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality,
     FileFormat, SharpenChoice, SizeChoice,
 };
-use crate::export_ui::{self, amount_key, medium_key, quality_key, space_key};
+use crate::export_ui::{self, EdgeEntry, amount_key, medium_key, quality_key, space_key};
 use crate::library_ui::{self, Screen};
 use crate::settings::{PhotoDrag, Settings, UnappliedGuides};
 use crate::value_entry::{DANGER, dialog_button, dialog_card};
@@ -86,6 +86,7 @@ const CATEGORIES: &[Category] = &[
 pub(crate) struct Nav {
     pub(crate) page: Option<&'static str>,
     pub(crate) dialog: Option<fn(&State) -> Choices>,
+    pub(crate) size_edge: Option<rune::TextEdit>,
     pub(crate) source: Option<String>,
 }
 
@@ -169,7 +170,7 @@ fn open_dialog(s: &mut State, build: fn(&State) -> Choices) {
 
 fn close_dialog(s: &mut State) {
     s.lib.settings.dialog = None;
-    s.export_form.end_edge_entry();
+    s.lib.settings.size_edge = None;
     s.sources.adding = None;
 }
 
@@ -958,7 +959,7 @@ fn amount_choices(s: &State) -> Choices {
 }
 
 fn size_choices(s: &State) -> Choices {
-    let typing = s.export_form.edge().is_some();
+    let typing = EdgeEntry::SettingsSizeDialog.of(s).is_some();
     let size = s.settings.export_size;
     let mut options = vec![Choice::new(
         "setting-export-size-original".into(),
@@ -980,10 +981,10 @@ fn size_choices(s: &State) -> Choices {
         stays: true,
         pick: Rc::new(move |s, _| {
             let size = s.settings.export_size;
-            s.export_form.begin_edge_entry(|| match size {
+            s.lib.settings.size_edge.get_or_insert_with(|| rune::TextEdit::new(match size {
                 SizeChoice::LongEdge(px) => px.to_string(),
                 SizeChoice::Original => String::new(),
-            });
+            }));
         }),
         ..Choice::new(
             "setting-export-size-custom".into(),
@@ -994,7 +995,7 @@ fn size_choices(s: &State) -> Choices {
     };
     options.push(custom);
     let ok = typing.then(|| {
-        let valid = s.export_form.edge()
+        let valid = EdgeEntry::SettingsSizeDialog.of(s)
             .is_some_and(|e| export_ui::edge_error(&e.text).is_none());
         let ok = dialog_button(crate::Look::of(s), "setting-export-size-ok", "OK", true);
         if valid {
@@ -1008,17 +1009,16 @@ fn size_choices(s: &State) -> Choices {
         message: Some("Long edge in pixels.".into()),
         key: "setting-export-size",
         options,
-        extra: export_ui::edge_field(s, "setting-export", |s, f| {
+        extra: export_ui::edge_field(s, "setting-export", EdgeEntry::SettingsSizeDialog, |s, f| {
             apply_export(s, f);
-            s.lib.settings.dialog = None;
-            s.export_form.end_edge_entry();
+            close_dialog(s);
         }),
         ok,
     }
 }
 
 fn take_edge(s: &mut State) {
-    export_ui::commit_edge(s, apply_export);
+    export_ui::commit_edge(s, EdgeEntry::SettingsSizeDialog, apply_export);
     close_dialog(s);
 }
 
@@ -1149,4 +1149,19 @@ fn about_page(_: &State) -> Vec<El> {
         ]),
         note("Each AI model's licence is listed with it in AI masks."),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_the_size_dialog_ends_only_its_own_entry() {
+        let mut s = State::new::<crate::app_tests::PhoneTest>();
+        EdgeEntry::ExportPanel.type_into(&mut s, "2400");
+        EdgeEntry::SettingsSizeDialog.type_into(&mut s, "3000");
+        close_dialog(&mut s);
+        assert!(EdgeEntry::SettingsSizeDialog.of(&s).is_none());
+        assert_eq!(EdgeEntry::ExportPanel.of(&s).map(|e| e.text.as_str()), Some("2400"), "a size half typed in the export panel stays");
+    }
 }
