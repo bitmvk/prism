@@ -1162,6 +1162,10 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
         return false;
     }
     if let Some(CropView::Crop(id)) = crop_view(s) {
+        s.session.drags.photo = match e.wheel || e.phase == GesturePhase::Ended {
+            true => PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::CropPinch),
+            false => PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::CropPinch),
+        };
         return crop_frame::pinch(s, id, e, tx);
     }
     let was_zoomed = s.zoom().is_zoomed();
@@ -1174,6 +1178,10 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
     let how = match (e.wheel, e.phase) {
         (true, _) | (false, GesturePhase::Ended) => How::ComesToRestAndRenders,
         (false, GesturePhase::Began | GesturePhase::Moved) => How::GestureStep,
+    };
+    s.session.drags.photo = match how {
+        How::GestureStep => PhotoGesture::a_view_gesture_steps(s.session.drags.photo.take(), PhotoGesture::Pinch),
+        _ => PhotoGesture::a_view_gesture_ends(s.session.drags.photo.take(), &PhotoGesture::Pinch),
     };
     if how == How::GestureStep {
         s.begin_zoom_gesture();

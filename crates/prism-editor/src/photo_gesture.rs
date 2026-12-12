@@ -8,6 +8,8 @@ pub(crate) enum PhotoGesture {
     HoldOriginal,
     Adjust(AdjustDrag),
     Pan { from: [f32; 2] },
+    CropPinch,
+    Pinch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +25,23 @@ pub(crate) fn left_the_slop(offset: [f32; 2]) -> bool {
 }
 
 impl PhotoGesture {
+    pub(crate) fn a_view_gesture_steps(current: Option<Self>, stepping: Self) -> Option<Self> {
+        assert!(stepping.moves_only_the_view(), "{stepping:?} is a pointer gesture, which a press starts");
+        match current {
+            None => Some(stepping),
+            Some(view) if view.moves_only_the_view() => Some(stepping),
+            pointer => pointer,
+        }
+    }
+
+    pub(crate) fn a_view_gesture_ends(current: Option<Self>, ending: &Self) -> Option<Self> {
+        current.filter(|live| live != ending)
+    }
+
+    fn moves_only_the_view(&self) -> bool {
+        matches!(self, Self::CropPinch | Self::Pinch)
+    }
+
     pub(crate) fn pressed(pan_when_zoomed: Option<[f32; 2]>) -> Self {
         Self::Tap { pans_from: pan_when_zoomed }
     }
@@ -54,7 +73,7 @@ impl PhotoGesture {
         match *self {
             Self::Tap { pans_from } => pans_from,
             Self::Pan { from } => Some(from),
-            Self::DoubleTapZoom(_) | Self::HoldOriginal | Self::Adjust(_) => None,
+            Self::DoubleTapZoom(_) | Self::HoldOriginal | Self::Adjust(_) | Self::CropPinch | Self::Pinch => None,
         }
     }
 
@@ -79,7 +98,7 @@ impl PhotoGesture {
     pub(crate) fn without_its_pan(self) -> Self {
         match self {
             Self::Tap { .. } | Self::Pan { .. } | Self::DoubleTapZoom(_) => Self::Tap { pans_from: None },
-            other @ (Self::HoldOriginal | Self::Adjust(_)) => other,
+            other @ (Self::HoldOriginal | Self::Adjust(_) | Self::CropPinch | Self::Pinch) => other,
         }
     }
 }

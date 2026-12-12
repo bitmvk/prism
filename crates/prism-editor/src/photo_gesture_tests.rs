@@ -72,3 +72,13 @@ fn only_a_press_that_leaves_the_slop_may_start_an_adjust() {
     assert!(!panning.may_start_an_adjust([RUNE_TOUCH_SLOP_PT * 2.0, 0.0]), "a pan never turns into an adjust");
     assert!(!PhotoGesture::HoldOriginal.may_start_an_adjust([RUNE_TOUCH_SLOP_PT * 2.0, 0.0]));
 }
+
+#[test]
+fn a_pinch_takes_the_gesture_only_from_another_view_gesture_and_ends_only_itself() {
+    let panning = PhotoGesture::Pan { from: ZOOMED_PAN };
+    assert_eq!(PhotoGesture::a_view_gesture_steps(None, PhotoGesture::Pinch), Some(PhotoGesture::Pinch));
+    assert_eq!(PhotoGesture::a_view_gesture_steps(Some(PhotoGesture::CropPinch), PhotoGesture::Pinch), Some(PhotoGesture::Pinch));
+    assert_eq!(PhotoGesture::a_view_gesture_steps(Some(panning.clone()), PhotoGesture::Pinch), Some(panning.clone()), "a pressed pointer keeps its gesture");
+    assert_eq!(PhotoGesture::a_view_gesture_ends(Some(PhotoGesture::Pinch), &PhotoGesture::Pinch), None);
+    assert_eq!(PhotoGesture::a_view_gesture_ends(Some(panning.clone()), &PhotoGesture::Pinch), Some(panning));
+}
