@@ -112,7 +112,6 @@ pub(crate) struct Masks {
     preview: Option<PreviewShown>,
     preview_overlay: GpuImage,
     cursor: Live<[f32; 2]>,
-    confirm: Option<Confirm>,
     pins: HashMap<InstanceId, Pin>,
     pin_keys: Vec<PinKey>,
     pin_keys_of: Option<(DrawnVersion, u64, crate::session::SessionId)>,
@@ -173,7 +172,6 @@ impl Masks {
             preview: None,
             preview_overlay: GpuImage::new(),
             cursor: Live::new([0.0, 0.0]),
-            confirm: None,
             pins: HashMap::new(),
             pin_keys: Vec::new(),
             pin_keys_of: None,
@@ -202,22 +200,34 @@ enum Flash {
     Until(f64),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    None,
+    Layers,
+    Feather,
+}
+
+enum Modal {
+    None,
+    Picker(Picker),
+    Menu(InstanceId),
+    FirstLayerConfirm(Confirm),
+}
+
 struct View {
     mask: Option<InstanceId>,
     selected: Selected,
-    picker: Option<Picker>,
+    panel: Panel,
+    modal: Modal,
     overlay: bool,
     layer_overlay: bool,
     flash: Flash,
     seen_rev: DrawnVersion,
     seen: Option<(Mask, bool)>,
-    menu: Option<InstanceId>,
     stroke: Option<LiveStroke>,
     handle: Option<HandleDrag>,
     place: Option<InstanceId>,
     live_rev: u64,
-    layers: bool,
-    feather: bool,
     revealed: Option<InstanceId>,
 }
 
@@ -317,7 +327,6 @@ impl Masks {
 
     pub(crate) fn reset(&mut self) {
         self.view = None;
-        self.confirm = None;
         self.pins.clear();
         self.pin_keys.clear();
         self.pin_keys_of = None;
@@ -401,11 +410,13 @@ fn change_layers(s: &mut State, change: LayerChange) {
     if !s.app_data.hide_first_layer_warning()
         && let Some(layer) = layer_that_would_turn_add(s, change)
     {
-        s.masks.confirm = Some(Confirm {
-            change,
-            layer,
-            dont_show: false,
-        });
+        if let Some(v) = &mut s.masks.view {
+            v.modal = Modal::FirstLayerConfirm(Confirm {
+                change,
+                layer,
+                dont_show: false,
+            });
+        }
         return;
     }
     apply_change(s, change);
@@ -642,8 +653,7 @@ pub(crate) fn open_feather(s: &mut State, mask: InstanceId) {
     close_panels(s);
     if let Some(v) = &mut s.masks.view {
         v.selected = Selected::Mask;
-        v.layers = true;
-        v.feather = true;
+        v.panel = Panel::Feather;
     }
 }
 
@@ -662,7 +672,7 @@ fn add_feather(s: &mut State, mask: InstanceId) {
 
 fn feather_back(s: &mut State) {
     if let Some(v) = &mut s.masks.view {
-        v.feather = false;
+        v.panel = Panel::Layers;
     }
 }
 
@@ -729,19 +739,17 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
         s.masks.view = Some(View {
             mask: None,
             selected: Selected::Mask,
-            picker: None,
+            panel: Panel::None,
+            modal: Modal::None,
             overlay: false,
             layer_overlay: true,
             flash: Flash::Off,
             seen_rev: s.session.doc.drawn_version(),
             seen: None,
-            menu: None,
             stroke: None,
             handle: None,
             place: None,
             live_rev: 0,
-            layers: false,
-            feather: false,
             revealed: None,
         });
     }
@@ -757,7 +765,11 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
     let Some(v) = &s.masks.view else { return };
     let other = v.mask != mask;
     let from_layer = v.selected != Selected::Mask;
-    let layers = v.layers || v.feather || from_layer;
+    let panel = match v.panel {
+        Panel::Feather if !other && !from_layer => Panel::Feather,
+        Panel::None if !from_layer => Panel::None,
+        _ => Panel::Layers,
+    };
     if other || from_layer {
         end_gesture(s);
     }
@@ -773,9 +785,8 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
         v.mask = mask;
         v.selected = Selected::Mask;
         v.place = None;
-        v.feather &= !other && !from_layer;
-        v.layers = layers;
-        v.picker = None;
+        v.panel = panel;
+        v.close_picker();
         v.flash = if mask.is_some() {
             Flash::Pending
         } else {
@@ -793,9 +804,9 @@ pub(crate) fn select_layer(s: &mut State, id: InstanceId) {
     end_gesture(s);
     if let Some(v) = &mut s.masks.view {
         v.selected = Selected::Layer(id);
-        v.picker = None;
+        v.close_picker();
         v.place = None;
-        v.feather = false;
+        v.leave_feather();
         v.layer_overlay = true;
         v.flash = Flash::Off;
     }
@@ -818,22 +829,22 @@ fn open_picker(s: &mut State, picker: Picker) {
     }
     end_gesture(s);
     if let Some(v) = &mut s.masks.view {
-        v.picker = Some(picker);
+        v.modal = Modal::Picker(picker);
     }
 }
 
 pub(crate) fn close_menu(s: &mut State) -> bool {
-    s.masks
-        .view
-        .as_mut()
-        .is_some_and(|v| v.menu.take().is_some())
+    s.masks.view.as_mut().is_some_and(|v| {
+        let open = v.menu().is_some();
+        if open {
+            v.modal = Modal::None;
+        }
+        open
+    })
 }
 
 pub(crate) fn close_picker(s: &mut State) -> bool {
-    s.masks
-        .view
-        .as_mut()
-        .is_some_and(|v| v.picker.take().is_some())
+    s.masks.view.as_mut().is_some_and(|v| v.take_picker().is_some())
 }
 
 pub(crate) fn close_panels_of_mode(s: &mut State) {
@@ -842,8 +853,7 @@ pub(crate) fn close_panels_of_mode(s: &mut State) {
         cancel_handle(s);
     }
     if let Some(v) = &mut s.masks.view {
-        v.layers = false;
-        v.feather = false;
+        v.panel = Panel::None;
         if v.selected != Selected::Mask {
             v.selected = Selected::Mask;
             v.place = None;
@@ -871,7 +881,7 @@ pub(crate) fn tap_layers(s: &mut State) {
     }
     close_panels(s);
     if let Some(v) = &mut s.masks.view {
-        v.layers = true;
+        v.panel = Panel::Layers;
     }
 }
 
@@ -887,12 +897,12 @@ pub(crate) fn covers_tools(s: &State) -> bool {
 }
 
 pub(crate) fn feather_open(s: &State) -> bool {
-    s.masks.view.as_ref().is_some_and(|v| v.feather)
+    s.masks.view.as_ref().is_some_and(|v| v.panel == Panel::Feather)
 }
 
 pub(crate) fn choose_type(s: &mut State, picker: Picker, key: &str) {
     let Some(v) = &mut s.masks.view else { return };
-    v.picker = Some(picker);
+    v.modal = Modal::Picker(picker);
     match AI_LAYER_TYPES.iter().find(|t| t.key == key) {
         Some(ty) => pick_ai(s, *ty),
         None => pick(s, &ToolId::new(key)),
@@ -900,7 +910,7 @@ pub(crate) fn choose_type(s: &mut State, picker: Picker, key: &str) {
 }
 
 fn pick(s: &mut State, tool: &ToolId) {
-    let Some(picker) = s.masks.view.as_mut().and_then(|v| v.picker.take()) else {
+    let Some(picker) = s.masks.view.as_mut().and_then(View::take_picker) else {
         return;
     };
     close_panels_of_mode(s);
@@ -950,7 +960,7 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
 }
 
 fn pick_ai(s: &mut State, ty: LayerType) {
-    let Some(picker) = s.masks.view.as_mut().and_then(|v| v.picker.take()) else {
+    let Some(picker) = s.masks.view.as_mut().and_then(View::take_picker) else {
         return;
     };
     close_panels_of_mode(s);
@@ -960,11 +970,11 @@ fn pick_ai(s: &mut State, ty: LayerType) {
 }
 
 pub(crate) fn cancel_first_layer_dialog(s: &mut State) -> bool {
-    s.masks.confirm.take().is_some()
+    s.masks.view.as_mut().and_then(View::take_first_layer_confirm).is_some()
 }
 
 fn confirm_first_layer(s: &mut State) {
-    let Some(c) = s.masks.confirm.take() else {
+    let Some(c) = s.masks.view.as_mut().and_then(View::take_first_layer_confirm) else {
         return;
     };
     if c.dont_show
@@ -991,7 +1001,7 @@ pub(crate) fn back(s: &mut State) -> bool {
 
 fn back_to_mask(s: &mut State) -> bool {
     let Some(v) = &s.masks.view else { return false };
-    if v.selected == Selected::Mask && v.feather && v.mask.is_some() {
+    if v.selected == Selected::Mask && v.panel == Panel::Feather && v.mask.is_some() {
         feather_back(s);
         return true;
     }
@@ -1016,7 +1026,6 @@ pub(crate) fn leave(s: &mut State) -> bool {
 }
 
 fn switch(s: &mut State) {
-    s.masks.confirm = None;
     value_entry::close(s);
     s.end_original_hold();
     eyedropper::disarm(s);
@@ -1039,8 +1048,10 @@ pub(crate) fn restored(s: &mut State) {
         select_mask(s, mask);
     }
     let feather = current(s).and_then(feather_of).is_some();
-    if let Some(v) = &mut s.masks.view {
-        v.feather &= feather;
+    if let Some(v) = &mut s.masks.view
+        && !feather
+    {
+        v.leave_feather();
     }
     s.masks.cancel_answers();
 }
@@ -1067,12 +1078,11 @@ pub(crate) fn panel_view(s: &State) -> Option<PanelView> {
             if s.selected.is_some() || s.session.doc.pending().is_some() {
                 return None;
             }
-            if v.feather
-                && let Some(f) = feather_of(m)
-            {
-                return Some(PanelView::MaskFeather(f.id()));
+            match (v.panel, feather_of(m)) {
+                (Panel::Feather, Some(f)) => Some(PanelView::MaskFeather(f.id())),
+                (Panel::None, _) => None,
+                (Panel::Layers | Panel::Feather, _) => Some(PanelView::MaskLayers(m.id())),
             }
-            v.layers.then_some(PanelView::MaskLayers(m.id()))
         }
     }
 }
@@ -1084,10 +1094,57 @@ pub(crate) fn open_layer(s: &mut State, id: InstanceId) {
 fn adjusting(s: &State) -> bool {
     s.masks.adjusted().is_some()
         && s.session.doc.history().in_gesture()
-        && !s.masks.view.as_ref().is_some_and(|v| v.feather)
+        && !feather_open(s)
 }
 
 impl View {
+    fn picker(&self) -> Option<Picker> {
+        match self.modal {
+            Modal::Picker(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn menu(&self) -> Option<InstanceId> {
+        match self.modal {
+            Modal::Menu(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    fn first_layer_confirm(&self) -> Option<&Confirm> {
+        match &self.modal {
+            Modal::FirstLayerConfirm(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    fn take_picker(&mut self) -> Option<Picker> {
+        let picker = self.picker()?;
+        self.modal = Modal::None;
+        Some(picker)
+    }
+
+    fn close_picker(&mut self) {
+        self.take_picker();
+    }
+
+    fn take_first_layer_confirm(&mut self) -> Option<Confirm> {
+        match std::mem::replace(&mut self.modal, Modal::None) {
+            Modal::FirstLayerConfirm(c) => Some(c),
+            other => {
+                self.modal = other;
+                None
+            }
+        }
+    }
+
+    fn leave_feather(&mut self) {
+        if self.panel == Panel::Feather {
+            self.panel = Panel::Layers;
+        }
+    }
+
     fn overlay_pinned(&self) -> bool {
         match self.selected {
             Selected::Mask => self.overlay,
@@ -2217,7 +2274,7 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
         "layers" => select_mask(s, Some(mask)),
         "menu" => {
             select_mask(s, Some(mask));
-            set_menu(s, Some(mask));
+            open_menu(s, mask);
         }
         "list" => {
             if let Some((second, _)) = create_mask(s, &tool("linear")) {

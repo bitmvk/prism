@@ -214,7 +214,7 @@ fn current_item(s: &State, eng: &Engine, m: &MaskStack, name: &str, index: usize
                 .a11y_hidden(),
         )
         .on_press(tap_layers)
-        .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)));
+        .on_secondary_press(move |s: &mut State, _, _| open_menu(s, id));
     row()
         .key(format!("mask-thumb-{}", id.number()))
         .h(THUMB)
@@ -268,7 +268,7 @@ fn thumb(s: &State, eng: &Engine, m: &MaskStack, name: &str) -> El {
         .opacity(if m.enabled { 1.0 } else { 0.5 })
         .child(mask_icon(s, eng, m, 24.0))
         .on_press(move |s: &mut State| press_mask(s, id))
-        .on_secondary_press(move |s: &mut State, _, _| set_menu(s, Some(id)))
+        .on_secondary_press(move |s: &mut State, _, _| open_menu(s, id))
 }
 
 pub(crate) fn bottom_bar(s: &State, row_: Option<El>, bottom: f32) -> El {
@@ -342,7 +342,7 @@ fn layers_header(s: &State, m: &MaskStack) -> El {
         .child(
             entry_button(s, "mask-actions".into(), "ui:more", "Mask actions")
                 .has_popup(HasPopup::Menu)
-                .on_press(move |s: &mut State| set_menu(s, Some(mask))),
+                .on_press(move |s: &mut State| open_menu(s, mask)),
         )
 }
 
@@ -982,7 +982,7 @@ pub(crate) fn layer_rows(s: &State, id: InstanceId, width: f32) -> Option<crate:
 }
 
 pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
-    let picker = s.masks.view.as_ref()?.picker?;
+    let picker = s.masks.view.as_ref()?.picker()?;
     let (eng, rec) = (s.engine.get()?, s.session.doc.rec()?);
     let t = tok::theme(true);
     let title = match picker {
@@ -1131,19 +1131,21 @@ pub(crate) fn feather_panel(
     )
 }
 
-pub(super) fn set_menu(s: &mut State, menu: Option<InstanceId>) {
+pub(super) fn open_menu(s: &mut State, mask: InstanceId) {
     if let Some(v) = &mut s.masks.view {
-        v.menu = menu;
+        v.modal = Modal::Menu(mask);
     }
 }
 
 pub(crate) fn menu(s: &State) -> Option<[El; 2]> {
-    let id = s.masks.view.as_ref()?.menu?;
+    let id = s.masks.view.as_ref()?.menu()?;
     let rec = s.session.doc.rec()?;
     rec.find_mask_stack(id)?;
     let t = tok::theme(true);
     let title = mask_title(rec, id);
-    let close = move |s: &mut State| set_menu(s, None);
+    let close = |s: &mut State| {
+        close_menu(s);
+    };
     let top = rec.stack().iter().any(|e| e.id() == id);
     let mut items = vec![
         menu_item(s, "mask-rename", "ui:edit", "Rename").on_press(move |s: &mut State, tx: &mut Tx| {
@@ -1226,7 +1228,7 @@ pub(crate) fn menu_item(s: &State, key: &str, icon_id: &str, label: &str) -> El 
 }
 
 pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
-    let c = s.masks.confirm.as_ref()?;
+    let c = s.masks.view.as_ref()?.first_layer_confirm()?;
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
     let title = "Layer will act as Add";
@@ -1273,7 +1275,7 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                 .a11y_hidden(),
         )
         .on_press(|s: &mut State| {
-            if let Some(c) = &mut s.masks.confirm {
+            if let Some(View { modal: Modal::FirstLayerConfirm(c), .. }) = &mut s.masks.view {
                 c.dont_show = !c.dont_show;
             }
         });

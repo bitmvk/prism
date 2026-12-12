@@ -73,8 +73,12 @@ pub(crate) fn done(rt: &mut Rt) {
     settled(rt);
 }
 
+fn confirm_of(s: &State) -> Option<&Confirm> {
+    s.masks.view.as_ref()?.first_layer_confirm()
+}
+
 fn picker(s: &State) -> Option<Picker> {
-    s.masks.view.as_ref()?.picker
+    s.masks.view.as_ref()?.picker()
 }
 
 pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
@@ -547,7 +551,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     add(&mut rt, "builtin.mask.radial");
     let original = rt.state.masks.open_mask().unwrap();
     long_press(&mut rt, CURRENT);
-    assert_eq!(view_of(&rt.state).menu, Some(original));
+    assert_eq!(view_of(&rt.state).menu(), Some(original));
     settled(&mut rt);
     let card = element_rect(&rt, "mask-menu");
     let rail = element_rect(&rt, "mask-rail");
@@ -555,7 +559,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     assert!((0.0..=16.0).contains(&gap), "the card sits on the rail: {card:?} {rail:?}");
     assert!(rt.state.masks.layer_selected(), "the long press didn't toggle Layers");
     tap(&mut rt, "mask-rename");
-    assert_eq!(view_of(&rt.state).menu, None);
+    assert_eq!(view_of(&rt.state).menu(), None);
     assert_eq!(rt.state.rename.of(), Some(original));
     rt.update(|s, _| s.rename.type_name("Face"));
     tap(&mut rt, "rename-ok");
@@ -566,14 +570,14 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
         "the selected mask shows the name, and says what it opens"
     );
     long_press(&mut rt, CURRENT);
-    assert_eq!(view_of(&rt.state).menu, Some(original));
+    assert_eq!(view_of(&rt.state).menu(), Some(original));
     escape(&mut rt);
-    assert_eq!(view_of(&rt.state).menu, None);
+    assert_eq!(view_of(&rt.state).menu(), None);
 
     adjust(&mut rt);
     rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
     tap(&mut rt, "mask-actions");
-    assert_eq!(view_of(&rt.state).menu, Some(original));
+    assert_eq!(view_of(&rt.state).menu(), Some(original));
     let menu = rt
         .elements()
         .into_iter()
@@ -594,7 +598,7 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
 
     tap(&mut rt, "mask-duplicate");
     settled(&mut rt);
-    assert_eq!(view_of(&rt.state).menu, None);
+    assert_eq!(view_of(&rt.state).menu(), None);
     let rec = rt.state.session.doc.rec().unwrap();
     assert_ne!(mask_of(&rt.state).id(), original);
     assert_eq!(mask_of(&rt.state).name.as_deref(), Some("Face copy 1"));
@@ -608,9 +612,9 @@ fn a_long_press_or_the_layers_panel_opens_the_actions_rename_duplicate_delete() 
     assert_eq!(n, 6);
 
     long_press(&mut rt, &format!("mask-thumb-{}", original.number()));
-    assert_eq!(view_of(&rt.state).menu, Some(original));
+    assert_eq!(view_of(&rt.state).menu(), Some(original));
     escape(&mut rt);
-    assert_eq!(view_of(&rt.state).menu, None);
+    assert_eq!(view_of(&rt.state).menu(), None);
 
     long_press(&mut rt, CURRENT);
     tap(&mut rt, "mask-delete");
@@ -1496,7 +1500,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     assert_eq!(rt.state.masks.open_mask(), Some(mask));
     tap(&mut rt, "mask-actions");
     escape(&mut rt);
-    assert_eq!(view_of(&rt.state).menu, None);
+    assert_eq!(view_of(&rt.state).menu(), None);
     assert!(layers_open(&rt.state));
     escape(&mut rt);
     assert!(rt.state.masks.open() && !layers_open(&rt.state));
@@ -2110,7 +2114,7 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
     rt.update(|s, _| s.app_data = crate::app_data::AppData::load(Some(&dir)));
     let ids = subtracting_second_layer(&mut rt);
     let before = combines(&rt.state);
-    let checked = |rt: &Rt| rt.state.masks.confirm.as_ref().map(|c| c.dont_show);
+    let checked = |rt: &Rt| confirm_of(&rt.state).map(|c| c.dont_show);
 
     tap(&mut rt, &format!("toggle-{}", ids[0].number()));
     assert_eq!(checked(&rt), Some(false));
@@ -2141,7 +2145,7 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
     tap(&mut rt, "undo");
     settled(&mut rt);
     delete_from_dropdown(&mut rt, ids[0]);
-    assert!(rt.state.masks.confirm.is_none());
+    assert!(confirm_of(&rt.state).is_none());
     assert_eq!(layer_ids(&rt.state), [ids[1]]);
     assert_eq!(mask_of(&rt.state).mask.layers[0].combine, Combine::Add);
     let _ = std::fs::remove_dir_all(&dir);
@@ -2190,7 +2194,7 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "first-layer-dialog"));
     assert_eq!(
-        rt.state.masks.confirm.as_ref().map(|c| c.layer.as_str()),
+        confirm_of(&rt.state).map(|c| c.layer.as_str()),
         Some("Linear Gradient")
     );
     tap(&mut rt, "first-layer-ok");
@@ -2221,11 +2225,11 @@ fn first_layer_warning_tracks_only_new_first_enabled_layer() {
     let mut rt = opened();
     let ids = subtracting_second_layer(&mut rt);
     tap(&mut rt, &format!("toggle-{}", ids[0].number()));
-    assert!(rt.state.masks.confirm.is_some());
+    assert!(confirm_of(&rt.state).is_some());
     rt.update(|s, _| {
         leave(s);
     });
-    assert!(rt.state.masks.confirm.is_none());
+    assert!(confirm_of(&rt.state).is_none());
 }
 
 #[test]
@@ -2591,9 +2595,9 @@ fn the_selected_mask_toggles_layers_and_goes_back_from_a_layer_first() {
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state), "from the feather: back to Layers");
     long_press(&mut rt, CURRENT);
-    assert!(view_of(&rt.state).menu.is_some() && layers_open(&rt.state));
+    assert!(view_of(&rt.state).menu().is_some() && layers_open(&rt.state));
     escape(&mut rt);
-    assert!(view_of(&rt.state).menu.is_none() && layers_open(&rt.state));
+    assert!(view_of(&rt.state).menu().is_none() && layers_open(&rt.state));
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert!(rt.state.masks.open());
@@ -2689,7 +2693,7 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     assert!(layers_open(&rt.state) && lit(&rt), "closed: the tap opens Layers");
 
     long_press(&mut rt, CURRENT);
-    assert_eq!(view_of(&rt.state).menu, Some(first));
+    assert_eq!(view_of(&rt.state).menu(), Some(first));
     assert!(layers_open(&rt.state));
     escape(&mut rt);
     rt.frame(1.0);
@@ -2767,6 +2771,24 @@ fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
 }
 
 #[test]
+fn a_mask_mode_modal_replaces_the_one_open_before_it_and_keeps_the_panel_under_it() {
+    let mut rt = opened_at((390.0, 844.0));
+    let mask = new_mask(&mut rt);
+    adjust(&mut rt);
+    open_layers(&mut rt);
+    rt.update(|s, _| open_menu(s, mask));
+    rt.update(|s, _| open_picker(s, Picker::Join));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(view_of(&rt.state).menu(), None, "the picker replaced the menu");
+    assert_eq!(picker(&rt.state), Some(Picker::Join));
+    assert!(layers_open(&rt.state), "the Layers panel stays under the modal");
+    escape(&mut rt);
+    settled(&mut rt);
+    assert_eq!(picker(&rt.state), None);
+    assert!(layers_open(&rt.state), "Escape closed only the modal");
+}
+
+#[test]
 fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     let mut rt = opened_at((390.0, 844.0));
     let mask = new_mask(&mut rt);
@@ -2778,20 +2800,20 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     };
 
     open_layers(&mut rt);
-    rt.update(|s, _| set_menu(s, Some(mask)));
+    rt.update(|s, _| open_menu(s, mask));
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "mask-menu"));
     back(&mut rt, "menu");
-    assert!(view_of(&rt.state).menu.is_none());
+    assert!(view_of(&rt.state).menu().is_none());
     assert!(layers_open(&rt.state), "the menu only");
     back(&mut rt, "Layers");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 
     tap(&mut rt, "mask-new");
     settled(&mut rt);
-    assert!(view_of(&rt.state).picker.is_some());
+    assert!(view_of(&rt.state).picker().is_some());
     back(&mut rt, "type dialog");
-    assert!(view_of(&rt.state).picker.is_none());
+    assert!(view_of(&rt.state).picker().is_none());
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
 
     tap(&mut rt, "tool-builtin.tone");
@@ -2996,7 +3018,7 @@ fn a_layer_rows_x_deletes_it_and_undo_brings_it_back() {
     tap(&mut rt, &format!("mask-layer-delete-{}", second.number()));
     settled(&mut rt);
     assert_eq!(layer_ids(&rt.state), [first]);
-    assert!(rt.state.masks.confirm.is_none() && view_of(&rt.state).menu.is_none());
+    assert!(confirm_of(&rt.state).is_none() && view_of(&rt.state).menu().is_none());
     assert_eq!(steps(&rt.state), before + 1, "one step");
     tap(&mut rt, "undo");
     settled(&mut rt);
@@ -3361,7 +3383,7 @@ fn feather_after_undo_opens_with_one_tap() {
     tap(&mut rt, "undo");
     settled(&mut rt);
     assert!(mask_of(&rt.state).mask.modifiers.is_empty());
-    assert!(!view_of(&rt.state).feather, "the panel closed with it");
+    assert!(!feather_open(&rt.state), "the panel closed with it");
     tap(&mut rt, "redo");
     settled(&mut rt);
     assert!(
@@ -3411,7 +3433,7 @@ fn a_rows_x_never_asks_and_says_when_a_layer_now_adds() {
     adjust(&mut rt);
     tap(&mut rt, &format!("mask-layer-delete-{}", ids[0].number()));
     settled(&mut rt);
-    assert!(rt.state.masks.confirm.is_none(), "no warning dialog");
+    assert!(confirm_of(&rt.state).is_none(), "no warning dialog");
     assert_eq!(layer_ids(&rt.state), [ids[1]]);
     assert_eq!(mask_of(&rt.state).mask.layers[0].combine, Combine::Add);
     assert!(
@@ -3707,9 +3729,9 @@ fn the_selected_mask_has_no_glyph_or_menu_button_and_a_long_press_opens_its_acti
     assert!(!has(&rt, "mask-current-menu"));
 
     long_press(&mut rt, CURRENT);
-    assert_eq!(view_of(&rt.state).menu, Some(mask));
+    assert_eq!(view_of(&rt.state).menu(), Some(mask));
     escape(&mut rt);
-    assert_eq!(view_of(&rt.state).menu, None);
+    assert_eq!(view_of(&rt.state).menu(), None);
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state));
     tap(&mut rt, CURRENT);
