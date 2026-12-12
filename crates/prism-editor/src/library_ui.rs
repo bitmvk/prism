@@ -115,15 +115,38 @@ pub(crate) struct Picker {
     pub(crate) error: Option<String>,
     asked: bool,
     pub(crate) album: Option<String>,
-    pub(crate) albums_open: bool,
-    pub(crate) filter_open: bool,
+    pub(crate) sheet: Option<PickerSheet>,
     pub(crate) filter: Filter,
     pub(crate) visible: Vec<usize>,
     pub(crate) selected: Vec<String>,
     pub(crate) copied: Vec<(String, String)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LibraryConfirm {
+    Delete,
+    Reset,
+    Paste { edited: usize },
+    Export { missing_tools: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerSheet {
+    Albums,
+    Filter,
+}
+
 impl Picker {
+    fn toggle_sheet(&mut self, sheet: PickerSheet) {
+        self.sheet = (self.sheet != Some(sheet)).then_some(sheet);
+    }
+
+    fn close_albums(&mut self) {
+        if self.sheet == Some(PickerSheet::Albums) {
+            self.sheet = None;
+        }
+    }
+
     fn new(wake: &AppWake) -> Self {
         Self {
             items: None,
@@ -133,8 +156,7 @@ impl Picker {
             error: None,
             asked: false,
             album: None,
-            albums_open: false,
-            filter_open: false,
+            sheet: None,
             filter: Filter::default(),
             visible: Vec::new(),
             selected: Vec::new(),
@@ -616,10 +638,7 @@ pub(crate) struct LibraryUi {
     checked: (Access, u64),
     pub(crate) selecting: bool,
     pub(crate) selection: Selection,
-    pub(crate) confirm_delete: bool,
-    pub(crate) confirm_reset: bool,
-    pub(crate) confirm_paste: Option<usize>,
-    pub(crate) confirm_export: Option<usize>,
+    pub(crate) confirm: Option<LibraryConfirm>,
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
     batch_jobs: Jobs<Done>,
@@ -663,10 +682,7 @@ impl LibraryUi {
             checked,
             selecting: false,
             selection: Selection::default(),
-            confirm_delete: false,
-            confirm_reset: false,
-            confirm_paste: None,
-            confirm_export: None,
+            confirm: None,
             copied: None,
             batch: None,
             batch_jobs: wake.pool("prism-batch", 1),
@@ -1320,8 +1336,7 @@ pub(crate) fn show_library(s: &mut State) {
     }
     s.lib.flight = None;
     s.lib.screen = Screen::Library;
-    s.lib.picker.albums_open = false;
-    s.lib.picker.filter_open = false;
+    s.lib.picker.sheet = None;
     s.lib.picker.copied.clear();
 }
 
@@ -1469,8 +1484,7 @@ pub(crate) fn open_picker(s: &mut State) {
     let p = &mut s.lib.picker;
     p.selected.clear();
     p.copied.clear();
-    p.albums_open = false;
-    p.filter_open = false;
+    p.sheet = None;
     p.asked = false;
     load_items(s);
 }
@@ -1546,7 +1560,7 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
 }
 
 fn delete_selected(s: &mut State) {
-    s.lib.confirm_delete = false;
+    s.lib.confirm = None;
     let n = s.lib.selection.len();
     let ids = s.lib.selection.ids().to_vec();
     for id in ids {
@@ -1656,7 +1670,7 @@ fn ask_paste(s: &mut State) {
         .filter(|&id| s.lib.library.get(id).is_some_and(|p| p.edited))
         .count();
     if edited > 0 {
-        s.lib.confirm_paste = Some(edited);
+        s.lib.confirm = Some(LibraryConfirm::Paste { edited });
     } else {
         start_batch(s, BatchKind::Paste);
     }
@@ -1668,7 +1682,7 @@ fn ask_export(s: &mut State) {
     }
     let missing = missing_tools(s);
     if missing > 0 {
-        s.lib.confirm_export = Some(missing);
+        s.lib.confirm = Some(LibraryConfirm::Export { missing_tools: missing });
     } else {
         start_batch(s, BatchKind::Export);
     }
@@ -1705,9 +1719,7 @@ pub(crate) fn exporting(s: &State) -> bool {
 }
 
 fn start_batch(s: &mut State, kind: BatchKind) {
-    s.lib.confirm_paste = None;
-    s.lib.confirm_reset = false;
-    s.lib.confirm_export = None;
+    s.lib.confirm = None;
     if s.lib.batch.is_some() {
         return;
     }
@@ -2039,27 +2051,15 @@ fn reset_selected(s: &mut State) {
 pub(crate) fn on_back(s: &mut State) -> bool {
     match s.lib.screen {
         Screen::Library => {
-            if s.lib.confirm_delete
-                || s.lib.confirm_reset
-                || s.lib.confirm_paste.is_some()
-                || s.lib.confirm_export.is_some()
-            {
-                s.lib.confirm_delete = false;
-                s.lib.confirm_reset = false;
-                s.lib.confirm_paste = None;
-                s.lib.confirm_export = None;
-            } else if s.lib.selecting {
+            if s.lib.confirm.take().is_none() {
+                if !s.lib.selecting {
+                    return false;
+                }
                 stop_selecting(s);
-            } else {
-                return false;
             }
         }
         Screen::Picker => {
-            let p = &mut s.lib.picker;
-            if p.albums_open || p.filter_open {
-                p.albums_open = false;
-                p.filter_open = false;
-            } else {
+            if s.lib.picker.sheet.take().is_none() {
                 show_library(s);
             }
         }
@@ -2494,54 +2494,61 @@ fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
     let lib = &s.lib;
     let n = lib.selection.len();
     let mut out = Vec::new();
-    if lib.confirm_delete {
-        let card = dialog(
-            "delete-dialog",
-            &format!("Remove {n} photo{} from the library?", plural(n)),
-            "Their edits are removed too. The originals stay on your phone.",
-            "delete-cancel",
-            "delete-ok",
-            "Remove",
-            |s: &mut State| s.lib.confirm_delete = false,
-            delete_selected,
-        );
-        out.extend(modal_layers(crate::Look::of(s), "delete", crate::Scrim::Dialog, card, [area[0], area[2]]));
-    } else if lib.confirm_reset {
-        let card = dialog(
-            "reset-dialog",
-            &format!("Reset the edits of {n} photo{}?", plural(n)),
-            "Their edits are removed. The photos stay in the library.",
-            "reset-cancel",
-            "reset-ok",
-            "Reset",
-            |s: &mut State| s.lib.confirm_reset = false,
-            reset_selected,
-        );
-        out.extend(modal_layers(crate::Look::of(s), "reset", crate::Scrim::Dialog, card, [area[0], area[2]]));
-    } else if let Some(k) = lib.confirm_paste {
-        let card = dialog(
-            "paste-dialog",
-            &format!("Replace edits on {k} photo{}?", plural(k)),
-            "Their edits are replaced by the copied ones.",
-            "paste-cancel",
-            "paste-ok",
-            "Replace",
-            |s: &mut State| s.lib.confirm_paste = None,
-            |s: &mut State| start_batch(s, BatchKind::Paste),
-        );
-        out.extend(modal_layers(crate::Look::of(s), "paste", crate::Scrim::Dialog, card, [area[0], area[2]]));
-    } else if let Some(k) = lib.confirm_export {
-        let card = dialog(
-            "export-missing-dialog",
-            &crate::export_ui::missing_text(k),
-            "The photos export without them.",
-            "export-missing-cancel",
-            "export-missing-ok",
-            "Export anyway",
-            |s: &mut State| s.lib.confirm_export = None,
-            |s: &mut State| start_batch(s, BatchKind::Export),
-        );
-        out.extend(modal_layers(crate::Look::of(s), "export-missing", crate::Scrim::Dialog, card, [area[0], area[2]]));
+    let cancel = |s: &mut State| s.lib.confirm = None;
+    match lib.confirm {
+        None => {}
+        Some(LibraryConfirm::Delete) => {
+            let card = dialog(
+                "delete-dialog",
+                &format!("Remove {n} photo{} from the library?", plural(n)),
+                "Their edits are removed too. The originals stay on your phone.",
+                "delete-cancel",
+                "delete-ok",
+                "Remove",
+                cancel,
+                delete_selected,
+            );
+            out.extend(modal_layers(crate::Look::of(s), "delete", crate::Scrim::Dialog, card, [area[0], area[2]]));
+        }
+        Some(LibraryConfirm::Reset) => {
+            let card = dialog(
+                "reset-dialog",
+                &format!("Reset the edits of {n} photo{}?", plural(n)),
+                "Their edits are removed. The photos stay in the library.",
+                "reset-cancel",
+                "reset-ok",
+                "Reset",
+                cancel,
+                reset_selected,
+            );
+            out.extend(modal_layers(crate::Look::of(s), "reset", crate::Scrim::Dialog, card, [area[0], area[2]]));
+        }
+        Some(LibraryConfirm::Paste { edited: k }) => {
+            let card = dialog(
+                "paste-dialog",
+                &format!("Replace edits on {k} photo{}?", plural(k)),
+                "Their edits are replaced by the copied ones.",
+                "paste-cancel",
+                "paste-ok",
+                "Replace",
+                cancel,
+                |s: &mut State| start_batch(s, BatchKind::Paste),
+            );
+            out.extend(modal_layers(crate::Look::of(s), "paste", crate::Scrim::Dialog, card, [area[0], area[2]]));
+        }
+        Some(LibraryConfirm::Export { missing_tools: k }) => {
+            let card = dialog(
+                "export-missing-dialog",
+                &crate::export_ui::missing_text(k),
+                "The photos export without them.",
+                "export-missing-cancel",
+                "export-missing-ok",
+                "Export anyway",
+                cancel,
+                |s: &mut State| start_batch(s, BatchKind::Export),
+            );
+            out.extend(modal_layers(crate::Look::of(s), "export-missing", crate::Scrim::Dialog, card, [area[0], area[2]]));
+        }
     }
     out
 }
@@ -2678,7 +2685,7 @@ fn action_bar(s: &State) -> El {
         .child(
             action("library-reset", Some("ui:reset"), "Reset", n > 0).on_press(|s: &mut State| {
                 if !s.lib.selection.is_empty() {
-                    s.lib.confirm_reset = true;
+                    s.lib.confirm = Some(LibraryConfirm::Reset);
                 }
             }),
         )
@@ -2686,7 +2693,7 @@ fn action_bar(s: &State) -> El {
             action("library-delete", Some("ui:remove"), "Remove", n > 0).on_press(
                 |s: &mut State| {
                     if !s.lib.selection.is_empty() {
-                        s.lib.confirm_delete = true;
+                        s.lib.confirm = Some(LibraryConfirm::Delete);
                     }
                 },
             ),
@@ -2920,11 +2927,7 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
                 .a11y_hidden(),
         )
         .child(icon(s, "ui:chevron", 18.0).a11y_hidden())
-        .on_press(|s: &mut State| {
-            let p = &mut s.lib.picker;
-            p.albums_open = !p.albums_open;
-            p.filter_open = false;
-        });
+        .on_press(|s: &mut State| s.lib.picker.toggle_sheet(PickerSheet::Albums));
     let bar = top_bar(vec![
         header_button(s, "picker-close", "ui:close", "Close", false).on_press(show_library),
         location,
@@ -2934,13 +2937,9 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
             "picker-filter",
             "ui:filter",
             "Filter",
-            p.filter.is_active() || p.filter_open,
+            p.filter.is_active() || p.sheet == Some(PickerSheet::Filter),
         )
-        .on_press(|s: &mut State| {
-            let p = &mut s.lib.picker;
-            p.filter_open = !p.filter_open;
-            p.albums_open = false;
-        }),
+        .on_press(|s: &mut State| s.lib.picker.toggle_sheet(PickerSheet::Filter)),
     ]);
     let access = s.lib.media.access();
     let body = if !access.any() {
@@ -3022,10 +3021,10 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
         content = content.child(partial_access_banner());
     }
     let mut out = page(area, bar, content.child(stack).child(done));
-    if p.albums_open {
-        out = out.children(sheet(crate::Look::of(s), "albums", albums_sheet(s), area[2]));
-    } else if p.filter_open {
-        out = out.children(sheet(crate::Look::of(s), "filters", filter_sheet(s), area[2]));
+    match p.sheet {
+        Some(PickerSheet::Albums) => out = out.children(sheet(crate::Look::of(s), "albums", albums_sheet(s), area[2])),
+        Some(PickerSheet::Filter) => out = out.children(sheet(crate::Look::of(s), "filters", filter_sheet(s), area[2])),
+        None => {}
     }
     out
 }
@@ -3188,10 +3187,7 @@ fn partial_access_banner() -> El {
 
 fn sheet(look: crate::Look, key: &str, content: El, bottom: f32) -> [El; 2] {
     let t = tok::theme(true);
-    let close = |s: &mut State| {
-        s.lib.picker.albums_open = false;
-        s.lib.picker.filter_open = false;
-    };
+    let close = |s: &mut State| s.lib.picker.sheet = None;
     let scrim = crate::scrim(look, key, crate::Scrim::Sheet).on_press(close);
     let card = col()
         .key(format!("{key}-sheet"))
@@ -3311,7 +3307,7 @@ pub(crate) fn copy_picked(s: &mut State, handles: Vec<FileHandle>) {
 }
 
 fn pick_files(s: &mut State, tx: &mut Tx) {
-    s.lib.picker.albums_open = false;
+    s.lib.picker.close_albums();
     let options = FileDialogOptions {
         title: "Import photos".into(),
         ..Default::default()
@@ -3374,7 +3370,7 @@ fn album_row(
         )
         .on_press(move |s: &mut State| {
             s.lib.picker.album = id.clone();
-            s.lib.picker.albums_open = false;
+            s.lib.picker.close_albums();
             s.lib.refilter();
         })
 }

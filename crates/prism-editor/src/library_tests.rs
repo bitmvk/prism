@@ -1,6 +1,6 @@
 use super::*;
 use crate::library::THUMB_BUCKETS;
-use crate::library_ui::{LibraryUi, Screen};
+use crate::library_ui::{LibraryConfirm, LibraryUi, Screen};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::app_tests::{idle, settle, tap, toast_text};
 use rune::{Env, Runtime};
@@ -342,7 +342,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
         .unwrap();
     assert_eq!((camera.count, camera.cover.as_str()), (2, "fake:a"));
     tap(&mut rt, "album-camera");
-    assert!(!rt.state.lib.picker.albums_open);
+    assert_eq!(rt.state.lib.picker.sheet, None);
     assert_eq!(visible_uris(&rt.state), ["fake:a", "fake:d"]);
     tap(&mut rt, "picker-location");
     tap(&mut rt, "album-all");
@@ -365,7 +365,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     tap(&mut rt, "filter-reset");
     escape(&mut rt);
     assert!(
-        !rt.state.lib.picker.filter_open,
+        rt.state.lib.picker.sheet.is_none(),
         "Back closes the panel first"
     );
     assert_eq!(rt.state.lib.screen, Screen::Picker);
@@ -1229,6 +1229,23 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     escape(&mut rt);
     assert!(!rt.state.lib.selecting && rt.state.lib.selection.is_empty());
     assert!(has(&rt, "library-add"));
+}
+
+#[test]
+fn back_in_the_library_closes_the_open_confirmation_before_it_ends_selecting() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", idle);
+    let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    long_press(&mut rt, &format!("lib-photo-{}", ids[0]));
+    tap(&mut rt, "library-reset");
+    assert_eq!(rt.state.lib.confirm, Some(LibraryConfirm::Reset));
+    assert!(has(&rt, "reset-dialog"));
+    escape(&mut rt);
+    assert_eq!(rt.state.lib.confirm, None);
+    assert!(rt.state.lib.selecting, "the selection stays under the dialog");
+    escape(&mut rt);
+    assert!(!rt.state.lib.selecting);
 }
 
 #[test]

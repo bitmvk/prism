@@ -690,7 +690,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Left | Key::Up if plain => step_focus(s, -1),
         Key::Right | Key::Down if plain => step_focus(s, 1),
-        Key::Delete if plain && !s.lib.selection.is_empty() => s.lib.confirm_delete = true,
+        Key::Delete if plain && !s.lib.selection.is_empty() => s.lib.confirm = Some(LibraryConfirm::Delete),
         _ => return false,
     }
     true
@@ -1304,9 +1304,9 @@ fn photo_menu(s: &mut State, id: u64, at: rune::PointerPress, tx: &mut Tx) {
             Some("show") => show_in_folder(s, id, tx),
             Some("copy") => copy_edits(s),
             Some("paste") => ask_paste(s),
-            Some("reset") => s.lib.confirm_reset = true,
+            Some("reset") => s.lib.confirm = Some(LibraryConfirm::Reset),
             Some("export") => ask_export(s),
-            Some("remove") => s.lib.confirm_delete = true,
+            Some("remove") => s.lib.confirm = Some(LibraryConfirm::Delete),
             _ => {}
         },
     );
@@ -1454,7 +1454,7 @@ fn selection_bar(s: &State) -> Option<El> {
             )
             .child(
                 action("desk-lib-sel-reset", "Reset", true).on_press(|s: &mut State| {
-                    s.lib.confirm_reset = true;
+                    s.lib.confirm = Some(LibraryConfirm::Reset);
                 }),
             )
             .child(
@@ -1462,7 +1462,7 @@ fn selection_bar(s: &State) -> Option<El> {
             )
             .child(
                 action("desk-lib-sel-remove", "Remove", true).on_press(|s: &mut State| {
-                    s.lib.confirm_delete = true;
+                    s.lib.confirm = Some(LibraryConfirm::Delete);
                 }),
             )
             .child(
