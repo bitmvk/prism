@@ -755,3 +755,17 @@ fn a_change_to_the_installed_models_or_their_settings_moves_the_engine_epoch() {
     set_default(&mut rt.state, MODEL_ID);
     assert_ne!(rt.state.engine.epoch(), installed, "a new default model changes what the engine draws");
 }
+
+#[test]
+fn a_cancelled_download_or_a_removal_that_changes_nothing_moves_no_epoch_and_renders_nothing() {
+    let mut rt = opened();
+    with_store(&mut rt, "unchanged", false);
+    settle(&mut rt, "installed", crate::app_tests::idle);
+    let epoch = rt.state.engine.epoch();
+    let drawn = rt.state.session.doc.drawn_version();
+    rt.state.ai.downloads.push_back(OTHER_ID.into(), Box::new(|| Err(prism_ml::MlError::Cancelled.to_string())));
+    settle(&mut rt, "cancelled download", |s| !s.ai.downloads.busy());
+    remove_model(&mut rt.state, OTHER_ID);
+    assert_eq!(rt.state.engine.epoch(), epoch, "the engine was given the models it already runs");
+    assert_eq!(rt.state.session.doc.drawn_version(), drawn, "nothing is drawn again");
+}

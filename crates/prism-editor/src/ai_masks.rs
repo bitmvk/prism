@@ -634,10 +634,23 @@ pub(crate) fn replace_the_installed_models(s: &mut State) {
 }
 
 fn give_the_engine_the_installed_models(s: &mut State) {
-    if let Some(models) = &s.ai.models {
-        let models = std::sync::Arc::new(models.clone().with_settings(ml_settings(s)));
-        s.change_the_engines_host_data(|_, eng, key| eng.set_ml(Some(models), key), |_| {});
+    let Some(models) = &s.ai.models else {
+        return;
+    };
+    let models = std::sync::Arc::new(models.clone().with_settings(ml_settings(s)));
+    if s.engine.get().is_some_and(|eng| the_engine_runs_the_same_models(eng, &*models)) {
+        return;
     }
+    s.change_the_engines_host_data(|_, eng, key| eng.set_ml(Some(models), key), |_| {});
+}
+
+fn the_engine_runs_the_same_models(eng: &prism_core::Engine, models: &dyn prism_core::host::Ml) -> bool {
+    let host_data = eng.host_data();
+    let Some(given) = host_data.ml() else {
+        return false;
+    };
+    given.settings() == models.settings()
+        && prism_core::host::MlKind::ALL.into_iter().all(|kind| given.models(kind) == models.models(kind))
 }
 
 fn change_ml_settings(s: &mut State, change: impl FnOnce(&mut crate::settings::Settings)) {

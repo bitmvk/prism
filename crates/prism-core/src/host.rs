@@ -129,6 +129,10 @@ pub enum MlKind {
     Matting,
 }
 
+impl MlKind {
+    pub const ALL: [MlKind; 2] = [Self::Subject, Self::Matting];
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MlQuality {
