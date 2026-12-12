@@ -2426,6 +2426,60 @@ fn a_constrained_crop_refits_to_a_new_context_and_keeps_a_larger_hand_set_scale(
 }
 
 #[test]
+fn a_constrained_crop_that_no_scale_can_cover_in_a_new_context_zooms_to_the_most_and_lets_constrain_go() {
+    let eng = engine();
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
+    let scale_max = match def.params.kind_at(param_path!("geometry.scale")) {
+        Some(prism_core::params::ParamKind::Float { max, .. }) => *max,
+        other => panic!("geometry.scale: {other:?}"),
+    };
+    let mut p = def.default_params();
+    for (key, v) in [("distortion", -100.0f32), ("vertical", -100.0), ("horizontal", -100.0), ("rotate", -45.0), ("aspect", -100.0), ("offset_x", 100.0), ("offset_y", -100.0)] {
+        set_field(&mut p, "geometry", key, v);
+    }
+    let let_go = value(def.on_ctx_change(Caller::Plan, &p, &ctx));
+    assert_eq!(let_go.at_as::<f32>(param_path!("geometry.scale")), Some(scale_max));
+    assert_eq!(let_go.at_as::<bool>(param_path!("geometry.scale_manual")), Some(false));
+    assert_eq!(let_go.at_as::<bool>(param_path!("geometry.constrain")), Some(false), "a crop no zoom covers is no longer constrained");
+}
+
+#[test]
+fn leaving_the_crop_view_keeps_constrain_for_every_covered_crop_and_lets_it_go_for_every_uncovered_one() {
+    let eng = engine();
+    let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
+    let ctx = Ctx::new(1.0, Size::new(1, 1), Rect::from_size(1.0, 0.75));
+    let let_go = [("geometry.constrain".to_string(), ParamValue::Bool(false))];
+    let wrote = |p: &prism_core::Params| -> Vec<(String, ParamValue)> {
+        value(def.cropped(Caller::Plan, p, &ctx)).iter().map(|(path, v)| (path.to_string(), v.clone())).collect()
+    };
+    type ChangeFromTheDefaults = fn(&mut prism_core::Params);
+    let changes: [(&str, ChangeFromTheDefaults); 4] = [
+        ("a tilt", |p| set_field(p, "geometry", "rotate", 10.0f32)),
+        ("a keystone", |p| set_field(p, "geometry", "vertical", 60.0f32)),
+        ("a sideways keystone and a tilt", |p| {
+            set_field(p, "geometry", "horizontal", -40.0f32);
+            set_field(p, "geometry", "rotate", -5.0f32);
+        }),
+        ("a crop moved to a corner and tilted", |p| {
+            set_field(p, "crop", "aspect", prism_core::params::OptionKey::new("free"));
+            set_field(p, "crop", "rect", Rect::new(Pt::new(0.0, 0.0), Pt::new(0.4, 0.3)));
+            set_field(p, "geometry", "rotate", 20.0f32);
+        }),
+    ];
+    for (what, change) in changes {
+        let mut p = def.default_params();
+        change(&mut p);
+        assert_eq!(wrote(&p), let_go, "{what} at 100% uncovers the crop");
+        let fitted = value(def.on_ctx_change(Caller::Plan, &p, &ctx));
+        assert_eq!(fitted.at_as::<bool>(param_path!("geometry.constrain")), Some(true), "{what} has a covering zoom");
+        assert!(wrote(&fitted).is_empty(), "{what} at its covering zoom keeps constrain");
+        set_field(&mut p, "geometry", "constrain", false);
+        assert!(wrote(&p).is_empty(), "{what} with constrain already off writes nothing");
+    }
+}
+
+#[test]
 fn leaving_the_crop_view_lets_constrain_go_only_when_the_crop_is_uncovered() {
     let eng = engine();
     let def = eng.registry().tool(&ToolId::new("builtin.geometry")).unwrap();
