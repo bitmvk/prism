@@ -399,7 +399,7 @@ mod tests {
             sha256: sha.into(),
             bytes: zip.len() as u64,
             requires: Requires {
-                package: PACKAGE_FORMAT,
+                package: Some(PACKAGE_FORMAT),
                 app: None,
             },
             notes: None,
@@ -534,7 +534,7 @@ mod tests {
         let (zip, e) = packed(&grain_luau(STATUS), 1);
         assert_eq!(verify(&e, &zip).map(drop), Ok(()));
         let mut newer = e.clone();
-        newer.requires.package = PACKAGE_FORMAT + 1;
+        newer.requires.package = Some(PACKAGE_FORMAT + 1);
         assert!(!newer.runs_here());
         let store = Store::new(temp("format-next"));
         let needs_newer = Err(InstallError::ForOtherApp(PackageAge::NeedsNewerApp));

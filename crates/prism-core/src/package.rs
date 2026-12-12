@@ -24,6 +24,8 @@ pub enum PackageError {
     Invalid(String),
     #[error("tool.toml: {age}: the package's format is {}, this app reads format {PACKAGE_FORMAT}", say_format(.found))]
     OtherFormat { found: Option<i64>, age: PackageAge },
+    #[error("tool.toml: `{PACKAGE_FORMAT_KEY}` must be an integer such as {PACKAGE_FORMAT}, not {found}")]
+    FormatNotAnInteger { found: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -48,7 +50,11 @@ fn say_format(found: &Option<i64>) -> String {
 
 fn refuse_other_package_formats(manifest: &str) -> Result<(), PackageError> {
     let table: toml::Table = toml::from_str(manifest)?;
-    let found = table.get(PACKAGE_FORMAT_KEY).and_then(toml::Value::as_integer);
+    let stated = table.get(PACKAGE_FORMAT_KEY);
+    if let Some(value) = stated.filter(|v| !v.is_integer()) {
+        return Err(PackageError::FormatNotAnInteger { found: value.to_string() });
+    }
+    let found = stated.and_then(toml::Value::as_integer);
     match age_of_package_format(found) {
         Some(age) => Err(PackageError::OtherFormat { found, age }),
         None => Ok(()),
@@ -783,6 +789,10 @@ writes = { name = "out", format = "rgba32f" }
         let (newer, said) = age(&format!("{PACKAGE_FORMAT_KEY} = {}\n", PACKAGE_FORMAT + 1));
         assert_eq!(newer, PackageAge::NeedsNewerApp);
         assert!(said.contains("Needs a newer Prism"), "{said}");
+        for not_an_integer in [format!("\"{PACKAGE_FORMAT}\""), format!("{PACKAGE_FORMAT}.0")] {
+            let said = with(&format!("{PACKAGE_FORMAT_KEY} = {not_an_integer}\n")).map(drop).unwrap_err().to_string();
+            assert!(said.contains("must be an integer") && said.contains(&not_an_integer), "{said}");
+        }
     }
 
     #[test]

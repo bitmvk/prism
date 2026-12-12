@@ -26,7 +26,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
         sha256,
         bytes: zip.len() as u64,
         requires: Requires {
-            package: prism_core::package::PACKAGE_FORMAT,
+            package: Some(prism_core::package::PACKAGE_FORMAT),
             app: None,
         },
         notes: None,

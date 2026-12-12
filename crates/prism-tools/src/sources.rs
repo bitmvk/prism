@@ -150,6 +150,7 @@ pub struct Entry {
     pub zip: String,
     pub sha256: String,
     pub bytes: u64,
+    #[serde(default)]
     pub requires: Requires,
     #[serde(default)]
     pub notes: Option<String>,
@@ -159,7 +160,8 @@ pub struct Entry {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Requires {
-    pub package: u32,
+    #[serde(default)]
+    pub package: Option<u32>,
     #[serde(default)]
     pub app: Option<String>,
 }
@@ -225,7 +227,7 @@ impl Entry {
 
     pub fn unfit(&self) -> Option<PackageAge> {
         let app_fits = (self.requires.app.as_deref()).is_none_or(|v| version_at_least(APP_VERSION, v));
-        age_of_package_format(Some(self.requires.package.into()))
+        age_of_package_format(self.requires.package.map(i64::from))
             .or((!app_fits).then_some(PackageAge::NeedsNewerApp))
     }
 }
@@ -377,6 +379,16 @@ mod tests {
         assert!(!parse(&format!(r#"{{"package":{}}}"#, PACKAGE_FORMAT + 1)));
         assert!(parse(&format!(r#"{{"package":{PACKAGE_FORMAT},"luau":1}}"#)), "an index from before the Luau API number left still reads");
         assert!(!parse(&format!(r#"{{"package":{PACKAGE_FORMAT},"app":"999.0.0"}}"#)));
+    }
+
+    #[test]
+    fn an_entry_that_states_no_package_format_is_kept_as_made_for_an_older_prism() {
+        for entry in [entry_json("ann.x", "{}"), entry_json("ann.x", r#"{"app":"0.10.0"}"#).replace(r#","requires":{"app":"0.10.0"}"#, "")] {
+            let json = format!(r#"{{"format":1,"name":"N","namespace":"ann","tools":[{entry}]}}"#);
+            let tools = Index::parse(json.as_bytes()).unwrap().tools;
+            assert_eq!(tools.len(), 1, "the entry is listed: {entry}");
+            assert_eq!(tools[0].unfit(), Some(PackageAge::MadeForOlderApp), "{entry}");
+        }
     }
 
     #[test]
