@@ -19,7 +19,7 @@ pub fn scene_photo(s: &mut State) {
     let opening = s.opening.insert(crate::session::Opening::new(&s.wake, None));
     let o = open_photo_here(&eng, &opening.life(), FileHandle::from_bytes(name, bytes)).expect("open");
     s.land_an_open(o);
-    s.lib.screen = library_ui::Screen::Editor;
+    s.lib.show(library_ui::Screen::Editor);
     let set = |s: &mut State, path: &ParamPath, v: ParamValue| {
         if let Some(id) = s.open_committed_tool() {
             s.session.apply(&eng, Change::OUTSIDE_UNDO, |rec| crate::choose_in_record(&eng, rec, id, path, v)).expect("an open photo").expect("scene value");

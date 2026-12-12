@@ -301,11 +301,11 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.ai.popup, None);
     rt.update(|s, _| {
-        s.lib.screen = crate::library_ui::Screen::Settings;
+        s.lib.show(crate::library_ui::Screen::Settings);
         s.lib.settings.page = Some("ai");
     });
     rt.frame(1.0);
-    assert_eq!(rt.state.lib.screen, crate::library_ui::Screen::Settings);
+    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Settings);
     tap(&mut rt, "settings-ai-refine");
     rt.frame(1.0);
     check(&rt, "settings-ai-refine", Refine::TwoPassMatting);
@@ -632,7 +632,7 @@ fn the_matting_model_list_picks_the_file_bakes_run() {
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
     rt.update(|s, _| {
-        s.lib.screen = crate::library_ui::Screen::Settings;
+        s.lib.show(crate::library_ui::Screen::Settings);
         s.lib.settings.page = Some("ai");
     });
     rt.frame(1.0);

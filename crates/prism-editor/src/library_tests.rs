@@ -273,7 +273,7 @@ fn escape(rt: &mut Rt) {
 
 fn open_picker(rt: &mut Rt) {
     tap(rt, "library-add");
-    assert_eq!(rt.state.lib.screen, Screen::Picker);
+    assert_eq!(rt.state.lib.screen(), Screen::Picker);
     settle(rt, "photos listed", |s| s.lib.picker.items.is_some());
     rt.frame(1.0 / 60.0);
 }
@@ -314,7 +314,7 @@ fn import(rt: &mut Rt, uris: &[&str]) {
 #[test]
 fn the_app_starts_on_an_empty_library_with_add_and_settings() {
     let rt = app_on(phone(), None);
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     assert!(has(&rt, "library-empty"));
     assert!(has(&rt, "library-add"));
     assert!(has(&rt, "library-settings"));
@@ -368,7 +368,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
         rt.state.lib.picker.sheet.is_none(),
         "Back closes the panel first"
     );
-    assert_eq!(rt.state.lib.screen, Screen::Picker);
+    assert_eq!(rt.state.lib.screen(), Screen::Picker);
 
     tap(&mut rt, "pick-fake:c");
     tap(&mut rt, "pick-fake:a");
@@ -380,7 +380,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
         "selecting imports nothing"
     );
     tap(&mut rt, "picker-done");
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     assert_eq!(library_uris(&rt.state), ["fake:c", "fake:a"]);
     assert!(
         rt.state.session.doc.rec().is_none(),
@@ -422,7 +422,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     let mut rt = app_on(media.clone(), Some(&dir));
     import(&mut rt, &["fake:b"]);
     assert_eq!(
-        rt.state.lib.screen,
+        rt.state.lib.screen(),
         Screen::Editor,
         "one photo goes to the editor"
     );
@@ -455,7 +455,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     });
 
     tap(&mut rt, "library");
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     settle(&mut rt, "thumbnail saved", idle);
     assert!(rt.state.lib.library.get(id).unwrap().edited);
     assert!(rt.state.lib.library.has_thumb(id));
@@ -464,12 +464,12 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     let mut rt = app_on(media, Some(&dir));
     assert_eq!(library_uris(&rt.state), ["fake:b"]);
     tap(&mut rt, &ThumbKey::Library(id).cell_key());
-    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
     settle(&mut rt, "reopen", |s| s.has_preview && idle(s));
     let rec = rt.state.session.doc.rec().unwrap();
     assert_eq!(rec.stack().len(), 1, "the saved edit came back");
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -591,7 +591,7 @@ fn a_missing_original_is_shown_and_never_opened() {
     let id = photo_id(&rt.state, "fake:a");
     assert!(rt.state.lib.missing.contains(&id));
     tap(&mut rt, &ThumbKey::Library(id).cell_key());
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     assert!(
         toast_text(&rt.state).contains("missing"),
         "{}",
@@ -610,7 +610,7 @@ fn an_original_gone_since_the_last_check_fails_back_to_the_library() {
     let id = photo_id(&rt.state, "fake:c");
     tap(&mut rt, &ThumbKey::Library(id).cell_key());
     settle(&mut rt, "open fails and c is found gone", |s| {
-        idle(s) && s.lib.screen == Screen::Library && s.lib.missing.contains(&id)
+        idle(s) && s.lib.screen() == Screen::Library && s.lib.missing.contains(&id)
     });
     assert!(toast_text(&rt.state).contains("Could not open"));
 }
@@ -666,7 +666,7 @@ fn settings_change_and_are_kept() {
     let dir = temp_dir("settings");
     let mut rt = app_on(phone(), Some(&dir));
     tap(&mut rt, "library-settings");
-    assert_eq!(rt.state.lib.screen, Screen::Settings);
+    assert_eq!(rt.state.lib.screen(), Screen::Settings);
     tap(&mut rt, "settings-cat-export");
     choose(&mut rt, "setting-export-quality", "maximum");
     assert!(!rt.state.settings.keep_location);
@@ -697,9 +697,9 @@ fn settings_change_and_are_kept() {
         "kept on disk"
     );
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen, Screen::Settings, "Back goes to the list first");
+    assert_eq!(rt.state.lib.screen(), Screen::Settings, "Back goes to the list first");
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -721,7 +721,7 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     assert_eq!(rt.state.lib.editing, Some(a));
     let a_source = crate::library_ui::source_of(&rt.state, a).unwrap();
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     assert!(
         rt.state.session.doc.rec().is_none(),
         "leaving the editor lets go of the photo"
@@ -731,7 +731,7 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     media.remove("fake:c");
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
     settle(&mut rt, "open fails and c is found gone", |s| {
-        idle(s) && s.lib.screen == Screen::Library && s.lib.missing.contains(&c)
+        idle(s) && s.lib.screen() == Screen::Library && s.lib.missing.contains(&c)
     });
     escape(&mut rt);
     settle(&mut rt, "writes", idle);
@@ -889,7 +889,7 @@ fn files_picked_while_photos_are_selected_join_the_import() {
             vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))],
         )
     });
-    settle(&mut rt, "copied", |s| s.lib.screen == Screen::Library && idle(s));
+    settle(&mut rt, "copied", |s| s.lib.screen() == Screen::Library && idle(s));
     let uris = library_uris(&rt.state);
     assert_eq!(uris.len(), 2, "{uris:?}");
     assert!(uris.contains(&"fake:a".to_string()));
@@ -902,7 +902,7 @@ fn open_from_library(rt: &mut Rt, uri: &str) {
     let key = ThumbKey::Library(id).cell_key();
     wait_for(rt, &key, |rt| rt.find(&key).is_some());
     tap(rt, &key);
-    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
     settle(rt, "open", |s| s.has_preview && idle(s));
 }
 
@@ -928,10 +928,10 @@ fn edit_exposure(rt: &mut Rt, x: f32) {
 
 fn leave_editor(rt: &mut Rt) {
     escape(rt);
-    if rt.state.lib.screen == Screen::Editor {
+    if rt.state.lib.screen() == Screen::Editor {
         escape(rt);
     }
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
 }
 
 #[test]
@@ -1012,7 +1012,7 @@ fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.exporting.in_flight());
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     assert!(rt.state.session.doc.rec().is_none());
     drop(held);
     settle(&mut rt, "written", |s| {
@@ -1043,7 +1043,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     leave_editor(&mut rt);
     let c = photo_id(&rt.state, "fake:c");
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     assert_eq!(toast_text(&rt.state), "Finishing export…");
     assert!(!rt.state.open_in_flight());
     drop(held);
@@ -1052,7 +1052,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     });
     let files = crate::app_tests::exports_of(&rt.state);
     assert!(files[0].bytes.starts_with(&[0xFF, 0xD8]));
-    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
     assert!(
         rt.state.session.doc.rec().unwrap().stack().is_empty(),
         "c opens with its own (no) edits"
@@ -1358,7 +1358,7 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     );
     tap(&mut rt, "settings-back");
     tap(&mut rt, "settings-back");
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
     long_press(&mut rt, &ThumbKey::Library(a).cell_key());
     tap(&mut rt, &ThumbKey::Library(c).cell_key());
@@ -1490,7 +1490,7 @@ fn the_size_dialog_takes_a_typed_size_with_ok_and_back_drops_it() {
     rt.update(|s, _| crate::export_ui::EdgeEntry::SettingsSizeDialog.type_into(s, "3000"));
     escape(&mut rt);
     assert!(!has(&rt, "settings-dialog"));
-    assert_eq!(rt.state.lib.screen, Screen::Settings, "Back closed only the dialog");
+    assert_eq!(rt.state.lib.screen(), Screen::Settings, "Back closed only the dialog");
     assert_eq!(rt.state.settings.export_size, SizeChoice::Original);
     assert!(rt.state.lib.settings.size_edge.is_none(), "the field doesn't come back");
 
@@ -1519,7 +1519,7 @@ fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
     assert!(!has(&rt, "settings-cat-raw"), "the page replaces the list on a phone");
     assert_eq!(text_of(&rt, "settings-title"), "RAW");
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen, Screen::Settings);
+    assert_eq!(rt.state.lib.screen(), Screen::Settings);
     assert!(has(&rt, "settings-cat-raw") && !has(&rt, "settings-page-raw"));
     tap(&mut rt, "settings-cat-about");
     assert_eq!(
@@ -1529,7 +1529,7 @@ fn settings_open_a_category_page_and_back_goes_to_the_list_then_the_library() {
     tap(&mut rt, "settings-back");
     assert!(has(&rt, "settings-cat-about"));
     tap(&mut rt, "settings-back");
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     tap(&mut rt, "library-settings");
     assert!(has(&rt, "settings-cat-raw"));
 }
@@ -1618,7 +1618,7 @@ fn a_desktop_layout_shows_the_list_beside_the_page() {
     let page = crate::app_tests::element_rect(&rt, "settings-body");
     assert!(page[0] >= list[0] + list[2] - 0.5, "the page is beside the list");
     escape(&mut rt);
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
 }
 
 #[test]
@@ -2188,7 +2188,7 @@ fn photos_fly_between_their_tile_and_the_stage() {
     let tile = shown_tile(&mut rt, id);
 
     press_still(&mut rt, &tile_key);
-    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
     let start = element(&rt, "stage-photo");
     assert_near(start.rect, tile, "flies from its tile");
     assert!(element(&rt, "header").opacity < 0.5, "the header fades in");
@@ -2211,7 +2211,7 @@ fn photos_fly_between_their_tile_and_the_stage() {
     assert_near(landed, fit, "where it landed: the stage keeps its size as the photo shows");
 
     press_still(&mut rt, "library");
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     let start = element(&rt, &image_key);
     assert_near(start.rect, fit, "flies from the stage");
     rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
@@ -2238,7 +2238,7 @@ fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
     opened_at_fit(&mut rt);
 
     press_still(&mut rt, "library");
-    assert_eq!(rt.state.lib.screen, Screen::Library);
+    assert_eq!(rt.state.lib.screen(), Screen::Library);
     let back = element(&rt, &image_key);
     assert!(!back.flying, "no flight back from the stage");
     assert_near(back.rect, tile, "shows in its tile at the restored scroll");
@@ -2444,7 +2444,7 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
     let id = photo_id(&rt.state, "fake:a");
     tap(&mut rt, &ThumbKey::Library(id).cell_key());
-    assert_eq!(rt.state.lib.screen, Screen::Editor);
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
     go.send(()).unwrap();
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
     assert_eq!(rt.state.lib.editing, Some(id));
@@ -2477,7 +2477,7 @@ fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
         let key = ThumbKey::Library(id).cell_key();
         wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
         tap(&mut rt, &key);
-        settle(&mut rt, "open failed", |s| s.lib.screen == Screen::Library && idle(s));
+        settle(&mut rt, "open failed", |s| s.lib.screen() == Screen::Library && idle(s));
         assert!(rt.state.session.doc.rec().is_none(), "{uri} opened");
         if uri == "fake:h" {
             assert!(
@@ -2771,7 +2771,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
     rt.key(KeyEvent::from(Key::Enter));
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.lib.screen, Screen::Editor, "Enter edits the photo");
+    assert_eq!(rt.state.lib.screen(), Screen::Editor, "Enter edits the photo");
 }
 
 fn closing_saves_what_the_overlay_gesture_drew(gesture: impl FnOnce(&mut Rt)) {

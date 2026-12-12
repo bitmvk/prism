@@ -1749,7 +1749,7 @@ fn escape_closes_the_tool_menu_the_value_and_rename_dialogs_and_the_missing_tool
     escape(&mut rt);
     assert_eq!(rt.state.sources.missing, None, "the missing tool dialog closes");
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "each Escape closed one layer");
-    assert_eq!(rt.state.lib.screen, crate::library_ui::Screen::Editor);
+    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Editor);
 }
 
 fn shown_toast(rt: &Rt) -> &str {
@@ -1861,7 +1861,7 @@ fn every_screen_shows_a_toast_without_placing_it() {
         crate::library_ui::Screen::Settings,
     ] {
         rt.update(|s, _| {
-            s.lib.screen = screen;
+            s.lib.show(screen);
             s.toast_what_happened(format!("On {screen:?}"), ToastKind::Info);
             s.toasts.keep_shown();
         });

@@ -201,7 +201,7 @@ fn runtime_at(size: (f32, f32)) -> Runtime<State> {
     let mut rt = App::new(phone_app())
         .on_popup_menu(desktop::on_popup_menu)
         .headless_runtime(size, Env::new(true, 3.0));
-    rt.state.lib.screen = library_ui::Screen::Editor;
+    rt.state.lib.show(library_ui::Screen::Editor);
     rt
 }
 
@@ -985,7 +985,7 @@ fn leave(rt: &mut Runtime<State>, id: InstanceId, how: Leave) {
 fn left(s: &State, how: Leave) -> bool {
     match how {
         Leave::Export => s.export_form.is_open(),
-        Leave::Library => s.lib.screen == library_ui::Screen::Library,
+        Leave::Library => s.lib.screen() == library_ui::Screen::Library,
         _ => s.session.guides.open_instance().is_none(),
     }
 }

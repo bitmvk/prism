@@ -133,7 +133,7 @@ impl State {
             return;
         };
         library_ui::save_now(self);
-        self.lib.screen = library_ui::Screen::Editor;
+        self.lib.show(library_ui::Screen::Editor);
         let raw_tools = self.raw_tools();
         self.stop_rendering_the_photo_being_replaced();
         let opening = self.opening.insert(crate::session::Opening::new(&self.wake, persistence.library_photo));

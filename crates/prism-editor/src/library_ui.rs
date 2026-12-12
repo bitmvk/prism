@@ -247,7 +247,8 @@ impl Batch {
 }
 
 pub(crate) struct LibraryUi {
-    pub(crate) screen: Screen,
+    screen: Screen,
+    pub(crate) toast_areas: crate::chrome::ToastAreas,
     pub(crate) library: Library,
     pub(crate) media: Arc<dyn Media>,
     pub(crate) editing: Option<u64>,
@@ -292,6 +293,7 @@ impl LibraryUi {
         let checked = (media.access(), media.resumes());
         let mut ui = Self {
             screen: Screen::Library,
+            toast_areas: Default::default(),
             library: Library::load(app_dir, wake),
             media,
             editing: None,
@@ -340,6 +342,17 @@ impl LibraryUi {
             .collect();
         ui.want_aspects(&unknown, false);
         ui
+    }
+
+    pub(crate) fn screen(&self) -> Screen {
+        self.screen
+    }
+
+    pub(crate) fn show(&mut self, screen: Screen) {
+        if screen != self.screen {
+            self.toast_areas = Default::default();
+        }
+        self.screen = screen;
     }
 
     fn want_aspects(&mut self, ids: &[u64], first: bool) {
@@ -930,7 +943,7 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
 
 fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if let Some(y) = s.lib.restore_scroll.take()
-        && s.lib.screen == Screen::Library
+        && s.lib.screen() == Screen::Library
     {
         tx.scroll_to_y("library-scroll", y);
     }
@@ -942,7 +955,7 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let ours = photo_on_stage(s) == Some(f.id);
-    if s.has_preview || !ours || s.lib.screen != Screen::Editor {
+    if s.has_preview || !ours || s.lib.screen() != Screen::Editor {
         s.lib.flight = None;
         return true;
     }
@@ -950,15 +963,15 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 pub(crate) fn show_library(s: &mut State) {
-    if s.lib.screen == Screen::Editor && crate::pending_guides::defer_until_settled(s, show_library) {
+    if s.lib.screen() == Screen::Editor && crate::pending_guides::defer_until_settled(s, show_library) {
         return;
     }
-    if s.lib.screen == Screen::Editor {
+    if s.lib.screen() == Screen::Editor {
         leave_editor(s);
         s.lib.restore_scroll = Some(s.lib.scroll_y.get());
     }
     s.lib.flight = None;
-    s.lib.screen = Screen::Library;
+    s.lib.show(Screen::Library);
     s.lib.picker.sheet = None;
     s.lib.picker.copied.clear();
 }
@@ -1096,14 +1109,14 @@ pub(crate) fn open_failed(s: &mut State, kind: OpenFailure, ours: bool) {
     }
     if s.session.doc.rec().is_none() {
         s.lib.editing = None;
-        if s.lib.screen == Screen::Editor && ours {
-            s.lib.screen = Screen::Library;
+        if s.lib.screen() == Screen::Editor && ours {
+            s.lib.show(Screen::Library);
         }
     }
 }
 
 pub(crate) fn open_picker(s: &mut State) {
-    s.lib.screen = Screen::Picker;
+    s.lib.show(Screen::Picker);
     let p = &mut s.lib.picker;
     p.selected.clear();
     p.copied.clear();
@@ -1161,7 +1174,7 @@ fn import(s: &mut State, picked: &[(String, String)], open_one: bool) {
     let ids = s.lib.library.import(picked, now_secs());
     s.lib.want_aspects(&ids, true);
     let skipped = picked.len() - ids.len();
-    s.lib.screen = Screen::Library;
+    s.lib.show(Screen::Library);
     if open_one && picked.len() == 1 {
         s.lib.place(&ids, None);
         if let Some(id) = s.lib.library.id_of(&picked[0].0) {
@@ -1672,7 +1685,7 @@ fn reset_selected(s: &mut State) {
 }
 
 pub(crate) fn on_back(s: &mut State) -> bool {
-    match s.lib.screen {
+    match s.lib.screen() {
         Screen::Library => {
             if s.lib.confirm.take().is_none() {
                 if !s.lib.selecting {
@@ -1732,7 +1745,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     }
     for (_, r) in s.lib.copying.take_done() {
         match r {
-            Ok(picked) if s.lib.screen == Screen::Picker => {
+            Ok(picked) if s.lib.screen() == Screen::Picker => {
                 s.lib.picker.copied.extend(picked);
                 import_picked(s);
             }
@@ -1741,7 +1754,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         }
         changed = true;
     }
-    if s.lib.screen == Screen::Picker && s.lib.picker.items.is_none() {
+    if s.lib.screen() == Screen::Picker && s.lib.picker.items.is_none() {
         if s.lib.media.access().any() {
             if !s.lib.picker.loading.is_pending() && s.lib.picker.error.is_none() {
                 load_items(s);
@@ -2097,10 +2110,9 @@ pub(crate) fn library_view(s: &State, area: [f32; 4], scale: f32) -> El {
     }
     let mut out_body = col().w_full().grow(1.0).min_h(0.0);
     if access_banner_shown(s) {
-        out_body = out_body.child(crate::frame_metrics::measures(
+        out_body = out_body.child(crate::chrome::measures_toast_area(
             no_access_banner(s),
-            crate::frame_metrics::Part::LibraryAccessBanner,
-            None,
+            crate::chrome::ToastAreaPart::LibraryAccessBanner,
         ));
     }
     let stack = out_body.child(stack);

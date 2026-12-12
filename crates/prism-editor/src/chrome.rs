@@ -1,4 +1,4 @@
-use crate::frame_metrics::Measured;
+use crate::frame_metrics::{Measured, WindowRect};
 use crate::{Anim, chrome_target, close_open_panel, col, Color, crop_view, Drag, Easing, el, El, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history, Instance, InstanceId, Kit, library_ui, masks, MotionCurve, panel_rows, pending_guides, Phase, Pixels, place, Place, raw_panel, row, ScrollSpec, Shadow, shown_kinds, stack_panel, StageAnim, StageTarget, State, tabbed, tap_tool, text, TextStyle, tok, ToolDef, tool_panel, tool_row, Transition, Tx, type_, visible_specs, wheel_group};
 
 pub(crate) const PANEL_ANIM_SECS: f64 = 0.22;
@@ -243,7 +243,7 @@ impl State {
     }
 
     pub(crate) fn toasts_can_be_seen(&self) -> bool {
-        !(self.lib.screen == crate::library_ui::Screen::Editor && self.session.stage.chrome_hidden)
+        !(self.lib.screen() == crate::library_ui::Screen::Editor && self.session.stage.chrome_hidden)
     }
 }
 
@@ -1120,25 +1120,65 @@ fn top_bar_height(s: &State) -> f32 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToastAreaPart {
+    Stage,
+    DeskLibraryCentre,
+    LibraryAccessBanner,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ToastAreas {
+    stage: Measured<WindowRect>,
+    desk_library_centre: Measured<WindowRect>,
+    library_access_banner: Measured<WindowRect>,
+}
+
+impl ToastAreas {
+    fn record(&mut self, part: ToastAreaPart, rect: WindowRect) -> bool {
+        let slot = match part {
+            ToastAreaPart::Stage => &mut self.stage,
+            ToastAreaPart::DeskLibraryCentre => &mut self.desk_library_centre,
+            ToastAreaPart::LibraryAccessBanner => &mut self.library_access_banner,
+        };
+        let changed = *slot != Measured::Measured(rect);
+        *slot = Measured::Measured(rect);
+        changed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stage(&self) -> Measured<WindowRect> {
+        self.stage
+    }
+}
+
+pub(crate) fn measures_toast_area(e: El, part: ToastAreaPart) -> El {
+    e.chain_on_layout_tx(move |s: &mut State, rect, tx| {
+        if !s.lib.toast_areas.record(part, rect) {
+            tx.live_only();
+        }
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ToastArea {
     UnderTheTopBar,
     Below { y: f32 },
-    Within(crate::frame_metrics::WindowRect),
+    Within(WindowRect),
 }
 
 fn toast_area(s: &State) -> ToastArea {
-    use crate::frame_metrics::Measured;
     use crate::library_ui::Screen;
-    let within = |rect: Measured<crate::frame_metrics::WindowRect>| match rect {
+    let areas = &s.lib.toast_areas;
+    let within = |rect: Measured<WindowRect>| match rect {
         Measured::Measured(rect) => ToastArea::Within(rect),
         Measured::Unmeasured => ToastArea::UnderTheTopBar,
     };
-    match (s.lib.screen, s.phone()) {
-        (Screen::Editor, false) => within(s.metrics.stage_rect),
-        (Screen::Library, false) => within(s.metrics.desk_library_centre),
+    match (s.lib.screen(), s.phone()) {
+        (Screen::Editor, false) => within(areas.stage),
+        (Screen::Library, false) => within(areas.desk_library_centre),
         (Screen::Library, true) if crate::library_ui::access_banner_shown(s) => {
-            match s.metrics.library_access_banner {
+            match areas.library_access_banner {
                 Measured::Measured([_, y, _, h]) => ToastArea::Below { y: y + h },
                 Measured::Unmeasured => ToastArea::UnderTheTopBar,
             }
@@ -1153,24 +1193,18 @@ const TOAST_INSET_X: f32 = 12.0;
 const TOAST_INSET_TOP: f32 = 10.0;
 
 fn place_toast_host(s: &State, host: El, safe_top: f32) -> El {
-    use crate::frame_metrics::Measured;
     let under_the_top_bar = safe_top + top_bar_height(s);
+    let inset = |room: f32| Some(room.max(0.0) + TOAST_INSET_X);
     match (toast_area(s), s.metrics.window) {
-        (ToastArea::Within([x, y, w, _]), Measured::Measured([window_w, _])) => host.pin(
-            Some(x + TOAST_INSET_X),
-            Some(y + TOAST_INSET_TOP),
-            Some(window_w - (x + w) + TOAST_INSET_X),
-            None,
-        ),
-        (ToastArea::Below { y }, _) => {
-            host.pin(Some(TOAST_INSET_X), Some(y + TOAST_INSET_TOP), Some(TOAST_INSET_X), None)
+        (ToastArea::Within([x, y, w, _]), Measured::Measured([window_w, _])) => {
+            host.pin(inset(x), Some(y.max(0.0) + TOAST_INSET_TOP), inset(window_w - (x + w)), None)
         }
-        (ToastArea::UnderTheTopBar | ToastArea::Within(_), _) => host.pin(
-            Some(TOAST_INSET_X),
-            Some(under_the_top_bar + TOAST_INSET_TOP),
-            Some(TOAST_INSET_X),
-            None,
-        ),
+        (ToastArea::Below { y }, _) => {
+            host.pin(inset(0.0), Some(y.max(0.0) + TOAST_INSET_TOP), inset(0.0), None)
+        }
+        (ToastArea::UnderTheTopBar | ToastArea::Within(_), _) => {
+            host.pin(inset(0.0), Some(under_the_top_bar + TOAST_INSET_TOP), inset(0.0), None)
+        }
     }
 }
 

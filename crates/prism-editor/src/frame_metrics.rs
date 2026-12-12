@@ -13,8 +13,6 @@ pub(crate) enum Part {
     Stage,
     ChromeTop,
     ChromeBottom,
-    DeskLibraryCentre,
-    LibraryAccessBanner,
 }
 
 pub(crate) type WindowRect = [f32; 4];
@@ -25,9 +23,6 @@ pub(crate) struct FrameMetrics {
     pub(crate) scale: Measured<f32>,
     pub(crate) safe_area: Measured<[f32; 4]>,
     pub(crate) stage: Measured<crate::geometry::StageSize>,
-    pub(crate) stage_rect: Measured<WindowRect>,
-    pub(crate) desk_library_centre: Measured<WindowRect>,
-    pub(crate) library_access_banner: Measured<WindowRect>,
     pub(crate) chrome_top: Measured<f32>,
     pub(crate) chrome_bottom: Measured<f32>,
 }
@@ -40,12 +35,7 @@ impl FrameMetrics {
         let [_, _, w, h] = rect;
         match part {
             Part::Window => self.window = Measured::Measured([w, h]),
-            Part::Stage => {
-                self.stage = Measured::Measured(crate::geometry::StageSize::new(w, h));
-                self.stage_rect = Measured::Measured(rect);
-            }
-            Part::DeskLibraryCentre => self.desk_library_centre = Measured::Measured(rect),
-            Part::LibraryAccessBanner => self.library_access_banner = Measured::Measured(rect),
+            Part::Stage => self.stage = Measured::Measured(crate::geometry::StageSize::new(w, h)),
             Part::ChromeTop => self.chrome_top = Measured::Measured(h),
             Part::ChromeBottom => self.chrome_bottom = Measured::Measured(h),
         }
@@ -101,4 +91,18 @@ pub(crate) fn measures(e: El, part: Part, safe_area: Option<[f32; 4]>) -> El {
             tx.live_only();
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stage_that_moves_without_resizing_changes_no_metrics() {
+        let mut metrics = FrameMetrics::default();
+        let scale = FrameMetrics::SCALE_BEFORE_THE_FIRST_LAYOUT;
+        assert!(metrics.record(Part::Stage, [0.0, 0.0, 800.0, 600.0], scale, None));
+        assert!(!metrics.record(Part::Stage, [240.0, 40.0, 800.0, 600.0], scale, None), "a move syncs nothing");
+        assert!(metrics.record(Part::Stage, [240.0, 40.0, 700.0, 600.0], scale, None));
+    }
 }

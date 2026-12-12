@@ -135,7 +135,7 @@ impl Choice {
 }
 
 pub(crate) fn open(s: &mut State) {
-    s.lib.screen = Screen::Settings;
+    s.lib.show(Screen::Settings);
     s.lib.settings = Nav::default();
     if s.ai.store.is_some()
         && matches!(

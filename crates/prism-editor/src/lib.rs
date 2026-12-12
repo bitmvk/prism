@@ -57,7 +57,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 
 fn screen(s: &State, cx: &mut Cx<State>) -> El {
     let scale = cx.env().scale.max(0.5);
-    match s.lib.screen {
+    match s.lib.screen() {
         library_ui::Screen::Library if !s.phone() => {
             return library_ui::desk::view(s, cx.safe_area(), scale);
         }
@@ -148,12 +148,12 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let desk_editor = !s.phone() && s.lib.screen == library_ui::Screen::Editor;
+    let desk_editor = !s.phone() && s.lib.screen() == library_ui::Screen::Editor;
     if desk_editor && desktop::on_key(s, ev, tx) {
         return true;
     }
     if !s.phone()
-        && s.lib.screen == library_ui::Screen::Library
+        && s.lib.screen() == library_ui::Screen::Library
         && library_ui::desk::on_key(s, ev, tx)
     {
         return true;
@@ -161,7 +161,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
     }
-    if s.lib.screen == library_ui::Screen::Editor && layers::escape_in_the_editor(s, tx) {
+    if s.lib.screen() == library_ui::Screen::Editor && layers::escape_in_the_editor(s, tx) {
         s.session.taps.forget();
         return true;
     }

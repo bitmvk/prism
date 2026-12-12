@@ -1762,11 +1762,7 @@ pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
         .min_h(0.0)
         .child(sidebar(s))
         .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
-        .child(crate::frame_metrics::measures(
-            centre,
-            crate::frame_metrics::Part::DeskLibraryCentre,
-            None,
-        ))
+        .child(crate::chrome::measures_toast_area(centre, crate::chrome::ToastAreaPart::DeskLibraryCentre))
         .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
         .child(info_panel(s, scale));
     let mut out = col()

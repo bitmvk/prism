@@ -82,7 +82,7 @@ fn the_editors_toast_is_centred_on_the_stage_not_the_window() {
     });
     rt.frame(1.0 / 60.0);
     rt.frame(1.0);
-    let crate::frame_metrics::Measured::Measured([x, y, w, _]) = rt.state.metrics.stage_rect else {
+    let crate::frame_metrics::Measured::Measured([x, y, w, _]) = rt.state.lib.toast_areas.stage() else {
         panic!("the stage was measured");
     };
     let toast = crate::app_tests::element_rect(&rt, "toast");
@@ -90,6 +90,29 @@ fn the_editors_toast_is_centred_on_the_stage_not_the_window() {
     assert!((centre - (x + w / 2.0)).abs() < 1.0, "toast {toast:?} on the stage {x} {w}");
     assert!((centre - 720.0).abs() > 1.0, "not on the window's centre");
     assert!(toast[1] >= y, "inside the stage");
+}
+
+#[test]
+fn after_leaving_and_reentering_the_editor_in_a_smaller_window_the_toast_stays_inside_it() {
+    let mut rt = desk();
+    rt.update(|s, _| {
+        s.toast_what_happened("Saved", ToastKind::Info);
+        s.toasts.keep_shown();
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
+    rt.update(|s, _| s.lib.show(crate::library_ui::Screen::Settings));
+    assert_eq!(rt.state.lib.toast_areas.stage(), crate::frame_metrics::Measured::Unmeasured, "leaving forgets the stage's rect");
+    rt.frame(1.0 / 60.0);
+    let narrower = (800.0, 600.0);
+    rt.set_viewport(narrower, 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| s.lib.show(crate::library_ui::Screen::Editor));
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+        let [x, _, w, _] = crate::app_tests::element_rect(&rt, "toast-host");
+        assert!(x >= 0.0 && x + w <= narrower.0, "toast host {x} {w} inside a window {} wide", narrower.0);
+    }
 }
 
 #[test]
@@ -547,7 +570,7 @@ fn escape_ends_the_shown_original_before_it_steps_back_from_the_panels() {
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)), "the panel stays");
     press(&mut rt, Key::Escape, Mods::default());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert_eq!(rt.state.lib.screen, crate::library_ui::Screen::Editor, "still editing");
+    assert_eq!(rt.state.lib.screen(), crate::library_ui::Screen::Editor, "still editing");
 }
 
 #[test]

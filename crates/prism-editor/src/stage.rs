@@ -1587,7 +1587,10 @@ pub(crate) fn photo_stage(
         (c.children(library_ui::stage_photo(s, lay)), false)
     };
     let (preview, original_pixels_ready) = preview;
-    let mut preview = crate::frame_metrics::measures(preview, Part::Stage, None);
+    let mut preview = crate::chrome::measures_toast_area(
+        crate::frame_metrics::measures(preview, Part::Stage, None),
+        crate::chrome::ToastAreaPart::Stage,
+    );
     if s.has_preview && s.session.original.holding() && !s.session.stage.chrome_hidden {
         let held = if s.hold_without().is_some() {
             "Mask off"
