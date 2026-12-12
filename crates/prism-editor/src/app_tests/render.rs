@@ -524,10 +524,10 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
     assert!(!rt.state.show_render_indicator);
     assert!(rt.find("render-indicator").is_none());
 
-    let fast_start = std::time::Instant::now();
+    let fast_start = rt.clock();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle_checking(&mut rt, "fast render", idle, |rt, _| {
-        if fast_start.elapsed() < Duration::from_millis(SLOW_RENDER_MS.saturating_sub(50)) {
+        if rt.clock() - fast_start < Duration::from_millis(SLOW_RENDER_MS).as_secs_f64() {
             assert!(
                 !rt.state.show_render_indicator,
                 "render must not show the slow indicator before SLOW_RENDER_MS"

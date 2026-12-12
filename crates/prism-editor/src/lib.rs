@@ -228,6 +228,7 @@ pub(crate) fn app_spec<S: Shell>() -> AppSpec<State> {
 pub mod editor;
 
 mod chrome;
+mod clock_debounce;
 mod desktop;
 mod gpu_image;
 mod gpu_loss;

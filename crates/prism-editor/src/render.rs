@@ -574,7 +574,7 @@ impl State {
 
     pub(crate) fn note_render_started(&mut self, tag: u64) {
         if !self.show_render_indicator && !self.session.jobs.slow_render.is_pending() {
-            self.session.jobs.slow_render.request(tag, |g| g);
+            self.session.jobs.slow_render.request(tag);
         }
     }
 
@@ -1787,7 +1787,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             && !s.holding_original
         {
             let generation = s.generation.load(Ordering::SeqCst);
-            s.session.jobs.settle.request(generation, |g| g);
+            s.session.jobs.settle.request(generation);
         }
         s.sync_render_indicator();
     }
@@ -1886,7 +1886,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             zoom_refresh = false;
                         }
                     } else if p.quality == Quality::Interactive && !s.session.jobs.rendered.is_pending() {
-                        s.session.jobs.settle.request(p.generation, |g| g);
+                        s.session.jobs.settle.request(p.generation);
                     }
                     s.sync_render_indicator();
                 } else if !s.session.jobs.rendered.is_pending()
@@ -2004,11 +2004,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
     }
     changed |= crate::curve_histograms::poll(s);
-    if s.session.jobs.slow_render.take().is_some() && s.has_preview && s.any_render_in_flight() {
+    if s.session.jobs.slow_render.take_due(clock, tx).is_some() && s.has_preview && s.any_render_in_flight() {
         s.show_render_indicator = true;
         changed = true;
     }
-    if let Some(generation) = s.session.jobs.settle.take() {
+    if let Some(generation) = s.session.jobs.settle.take_due(clock, tx) {
         changed = true;
         if generation == s.generation.load(Ordering::SeqCst) && s.session.doc.rec().is_some() {
             history::gesture_settled(s);
