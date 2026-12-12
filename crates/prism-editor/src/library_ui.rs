@@ -236,6 +236,10 @@ impl LibraryUi {
             self.toast_areas = Default::default();
         }
         self.screen = screen;
+        self.thumbs.follow(match screen {
+            Screen::Editor => thumbs::Showing::APhoto,
+            Screen::Library | Screen::Picker | Screen::Settings => thumbs::Showing::TheLibrary,
+        });
     }
 
     fn add_photos(&mut self, found: &[(String, String)]) -> Vec<PhotoId> {

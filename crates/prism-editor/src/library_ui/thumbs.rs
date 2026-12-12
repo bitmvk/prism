@@ -112,6 +112,12 @@ struct Failed {
     tries: u32,
 }
 
+enum More {
+    Develop(JobKey, Option<Thumb>, DevelopFn),
+    ASharperBucket,
+    ItsRetry(Duration),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Requeued {
     ForASharperBucket,
@@ -171,6 +177,12 @@ struct Preview {
     entry: Entry,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Showing {
+    TheLibrary,
+    APhoto,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
     Grid,
@@ -191,6 +203,7 @@ pub(crate) struct Thumbs {
     bytes: usize,
     recency: BTreeMap<u64, ThumbKey>,
     next_use: u64,
+    showing: Showing,
 }
 
 impl Thumbs {
@@ -209,6 +222,7 @@ impl Thumbs {
             bytes: 0,
             recency: BTreeMap::new(),
             next_use: 0,
+            showing: Showing::TheLibrary,
         }
     }
 }
@@ -336,9 +350,21 @@ impl Thumbs {
         self.retries.values().any(|at| *at <= clock)
     }
 
-    fn retry_after(&mut self, slot: Slot, key: &ThumbKey, wait: Duration, clock: f64, tx: &mut Tx) {
-        self.retries.insert((slot, key.clone()), clock + wait.as_secs_f64());
-        tx.wake_after(wait);
+    fn ask_for_more(&mut self, slot: Slot, key: &ThumbKey, more: More, clock: f64, tx: &mut Tx) {
+        if !self.starts_work() {
+            if let More::Develop(..) = more {
+                self.entry_in(slot, key).queued = None;
+            }
+            return;
+        }
+        match more {
+            More::Develop(job, shown, develop) => self.to_develop.push((job, shown, develop)),
+            More::ASharperBucket => self.requeue.push((slot, key.clone(), Requeued::ForASharperBucket)),
+            More::ItsRetry(wait) => {
+                self.retries.insert((slot, key.clone()), clock + wait.as_secs_f64());
+                tx.wake_after(wait);
+            }
+        }
     }
 
     fn drop_retries_of(&mut self, key: &ThumbKey) {
@@ -351,7 +377,18 @@ impl Thumbs {
         self.requeue.retain(|(slot, ..)| *slot == Slot::Grid);
     }
 
+    pub(crate) fn follow(&mut self, showing: Showing) {
+        self.showing = showing;
+    }
+
+    fn starts_work(&self) -> bool {
+        self.showing == Showing::TheLibrary
+    }
+
     pub(crate) fn queue_wanted(&mut self, job: impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>) {
+        if !self.starts_work() {
+            return;
+        }
         let demand = self.demand.get_mut();
         if std::mem::take(&mut demand.changed) {
             *lock(&self.on_screen) = demand.since_the_view_build.clone();
@@ -496,7 +533,7 @@ impl Thumbs {
                     if let Some(t) = &shown {
                         self.show(slot, &key, t.clone(), BELOW_EVERY_BUCKET, &mut landed);
                     }
-                    self.to_develop.push((job, shown, develop));
+                    self.ask_for_more(slot, &key, More::Develop(job, shown, develop), clock, tx);
                     continue;
                 }
                 Ok(Loaded::Skipped) => {
@@ -518,7 +555,7 @@ impl Thumbs {
             }
             self.show(slot, &key, t, loaded, &mut landed);
             if self.entry_in(slot, &key).bucket() > loaded {
-                self.requeue.push((slot, key, Requeued::ForASharperBucket));
+                self.ask_for_more(slot, &key, More::ASharperBucket, clock, tx);
             }
         }
         self.evict();
@@ -595,7 +632,7 @@ impl Thumbs {
             return;
         }
         let wait = THUMB_RETRY_FIRST_DELAY.saturating_mul(1 << (tries - 1)).min(THUMB_RETRY_MAX);
-        self.retry_after(slot, key, wait, clock, tx);
+        self.ask_for_more(slot, key, More::ItsRetry(wait), clock, tx);
     }
 
     fn evict(&mut self) {
@@ -1032,6 +1069,38 @@ mod tests {
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
         }
+    }
+
+    #[test]
+    fn a_first_pass_landing_while_a_photo_is_open_queues_nothing() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Mutex::new(Some(wait));
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        let job = |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
+            asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let wait = lock(&wait).take();
+            Some(Box::new(move || {
+                if let Some(wait) = wait {
+                    let _ = wait.recv();
+                }
+                Ok(Loaded::Done(Thumb { width: b, height: 1, rgba: vec![0; b as usize * 4] }))
+            }))
+        };
+        let _ = t.record_demand(&PHOTO, 1500.0);
+        t.queue_wanted(job);
+        land_until(&mut t, "the first pass to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
+        t.follow(Showing::APhoto);
+        t.keep_a_budget_while_a_photo_is_open();
+        go.send(()).unwrap();
+        land_until(&mut t, "the first pass", |t, _| t.loaded_bucket(&PHOTO).is_some());
+        t.queue_wanted(job);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "no sharper copy is asked for while the photo is open");
+        assert!(!t.jobs.busy());
+        t.follow(Showing::TheLibrary);
+        let _ = t.record_demand(&PHOTO, 1500.0);
+        t.queue_wanted(job);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "back in the library the tile asks for its sharper copy");
     }
 
     #[test]
