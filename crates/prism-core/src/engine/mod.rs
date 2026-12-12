@@ -8,6 +8,7 @@ mod bake;
 mod params;
 mod encode;
 mod probes;
+mod sample_every;
 
 use encode::{Encoder, Encoding};
 use uploads::engine_constants;
@@ -233,6 +234,7 @@ pub struct Engine {
     max_tile: AtomicU32,
     max_megapixels: AtomicU32,
     encoders: Leaf<HashMap<(Encoding, wgpu::TextureFormat), Arc<Encoder>>>,
+    sample_every: std::sync::OnceLock<sample_every::SampleEvery>,
     zero_tex: Img,
     pub(crate) constants: EngineConstants,
     pub(crate) host_data: Leaf<crate::host::HostData>,
@@ -316,6 +318,7 @@ impl Engine {
             source_bins: AtomicU64::new(0),
             proxy_enabled: AtomicBool::new(true),
             encoders: Leaf::default(),
+            sample_every: std::sync::OnceLock::new(),
             max_tile: AtomicU32::new(max_tile),
             max_megapixels: AtomicU32::new(SourceImage::DEFAULT_MAX_MEGAPIXELS),
             constants,

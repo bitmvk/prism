@@ -1,3 +1,4 @@
+use crate::readback::ReadbacksWanted;
 use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use prism_core::render::{Cancel, CoverageInItsFrame, Developed, Display, InputInItsFrame, Render};
@@ -411,7 +412,7 @@ impl State {
         let edit_rev = self.session.doc.drawn_version();
         let binned = self.uses_binned_stage;
         self.request_fit_render(
-            None,
+            FitOf::TheDocument,
             generation,
             Quality::Final,
             next_crop_view,
@@ -424,7 +425,7 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn request_fit_render(
         &mut self,
-        rec: Option<Arc<EditRecord>>,
+        of: FitOf,
         generation: u64,
         quality: Quality,
         next_crop_view: Option<CropView>,
@@ -432,8 +433,15 @@ impl State {
         binned: bool,
         track_slow: bool,
     ) {
-        let (Some(eng), Some(rec)) = (self.engine.clone(), rec.or_else(|| self.preview_record()))
-        else {
+        let wanted = match &of {
+            FitOf::GeometryDragBase(_) => ReadbacksWanted::Nothing,
+            FitOf::TheDocument => ReadbacksWanted::for_a_shown_preview(quality, crate::desktop::scopes::look_is_shown(self)),
+        };
+        let rec = match of {
+            FitOf::GeometryDragBase(base) => Some(base),
+            FitOf::TheDocument => self.preview_record(),
+        };
+        let (Some(eng), Some(rec)) = (self.engine.clone(), rec) else {
             return;
         };
         let gens = self.generation.clone();
@@ -443,16 +451,14 @@ impl State {
         if track_slow {
             self.note_render_started(generation);
         }
-        self.session.jobs.rendered.request((), move |_| {
+        self.session.jobs.rendered.request((), crate::test_seam::carried(move |_| {
             guard(
                 move || {
-                    if gens.load(Ordering::SeqCst) != generation {
+                    let superseded = || gens.load(Ordering::SeqCst) != generation;
+                    if superseded() {
                         return Ok(PreviewOut::skip(generation, quality));
                     }
-                    if gens.load(Ordering::SeqCst) != generation {
-                        return Ok(PreviewOut::skip(generation, quality));
-                    }
-                    render_preview_with(
+                    let out = render_preview_with(
                         &eng,
                         &rec,
                         Shown::Edit,
@@ -461,15 +467,17 @@ impl State {
                         next_crop_view,
                         edit_rev,
                         binned,
-                        &|| gens.load(Ordering::SeqCst) != generation,
+                        &superseded,
                         live,
                         drag_long_edge,
-                    )
-                    .map(PreviewOut::with_pixels_read_here_if_final)
+                    )?;
+                    crate::test_seam::preview_rendered();
+                    let wanted = if superseded() { ReadbacksWanted::Nothing } else { wanted };
+                    Ok(out.with_readbacks_made_here(&eng, wanted))
                 },
                 |e| e,
             )
-        });
+        }));
     }
 
     pub(crate) fn schedule_full_proxy_upgrade(&mut self) {
@@ -487,17 +495,9 @@ impl State {
         let next_crop_view = self.base_crop_view;
         let life = self.session.life();
         let drag_long_edge = self.drag_long_edge();
-        self.session.jobs.proxy_upgrade.request((), move |_| {
+        self.session.jobs.proxy_upgrade.request((), crate::test_seam::carried(move |_| {
             guard(
                 move || {
-                    if life.ended() {
-                        return Ok(ProxyUpgradeOut {
-                            session_id,
-                            edit_rev,
-                            crop_view: next_crop_view,
-                            preview: PreviewOut::skip(0, Quality::Final),
-                        });
-                    }
                     if life.ended() {
                         return Ok(ProxyUpgradeOut {
                             session_id,
@@ -518,8 +518,9 @@ impl State {
                         &|| life.ended(),
                         None,
                         drag_long_edge,
-                    )?
-                    .with_pixels_read_here_if_final();
+                    )?;
+                    let wanted = if life.ended() { ReadbacksWanted::Nothing } else { ReadbacksWanted::LookAndPixels };
+                    let preview = preview.with_readbacks_made_here(&eng, wanted);
                     Ok(ProxyUpgradeOut {
                         session_id,
                         edit_rev,
@@ -529,7 +530,7 @@ impl State {
                 },
                 |e| e,
             )
-        });
+        }));
     }
 
     pub(crate) fn note_render_started(&mut self, tag: u64) {
@@ -685,7 +686,7 @@ impl State {
                 self.geometry_drag = Some(base.clone());
                 let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
-                    Some(base),
+                    FitOf::GeometryDragBase(base),
                     generation,
                     Quality::Final,
                     next_crop_view,
@@ -785,7 +786,7 @@ impl State {
         };
         self.last_preview_render = Some((generation, rec, next_crop_view, binned, quality));
         self.request_fit_render(
-            None,
+            FitOf::TheDocument,
             generation,
             initial_quality,
             next_crop_view,
@@ -1135,6 +1136,11 @@ pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<Arc<Eng
     Ok(Arc::new(eng))
 }
 
+pub(crate) enum FitOf {
+    TheDocument,
+    GeometryDragBase(Arc<EditRecord>),
+}
+
 pub(crate) struct PreviewOut {
     pub(crate) generation: u64,
     pub(crate) quality: Quality,
@@ -1147,15 +1153,13 @@ pub(crate) struct PreviewOut {
     pub(crate) elapsed_ms: u64,
     pub(crate) stack_ms: u64,
     pub(crate) image: GpuImage,
-    pub(crate) pixels: Option<Arc<crate::readback::PreviewPixels>>,
+    pub(crate) readbacks: crate::readback::Readbacks,
 }
 
 impl PreviewOut {
-    fn with_pixels_read_here_if_final(mut self) -> Self {
-        if self.quality == Quality::Final {
-            let worker = crate::readback::OffTheUiThread::on_this_worker();
-            self.pixels = crate::readback::PreviewPixels::read(&self.image, self.edit_rev, self.crop_view, &worker);
-        }
+    fn with_readbacks_made_here(mut self, eng: &Engine, wanted: ReadbacksWanted) -> Self {
+        let worker = crate::readback::OffTheUiThread::on_this_worker();
+        self.readbacks = crate::readback::Readbacks::of_a_preview(eng, &self.image, self.edit_rev, self.crop_view, wanted, &worker);
         self
     }
 }
@@ -1174,7 +1178,7 @@ impl PreviewOut {
             elapsed_ms: 0,
             stack_ms: 0,
             image: GpuImage::new(),
-            pixels: None,
+            readbacks: crate::readback::Readbacks::default(),
         }
     }
 }
@@ -1257,7 +1261,7 @@ pub(crate) fn render_preview_with(
         elapsed_ms,
         stack_ms,
         image: GpuImage::of(eng.gpu(), tex, Some(Arc::clone(rec))),
-        pixels: None,
+        readbacks: crate::readback::Readbacks::default(),
     })
 }
 
@@ -1283,6 +1287,7 @@ pub(crate) fn render_curve_histogram(
     inst: &Instance,
     binned: bool,
     stale: Cancel,
+    _: &crate::readback::OffTheUiThread,
 ) -> Result<widgets::CurveHistogram, String> {
     let input = InputInItsFrame(inst.id());
     let frame = eng
@@ -1784,7 +1789,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                             s.base_frame_px = p.frame_px;
                         }
                         s.set_preview(p.image);
-                        s.publish_pixels(p.pixels);
+                        s.publish_readbacks(p.readbacks);
                         s.has_preview = true;
                         s.applied_preview_tag = (p.generation, p.quality);
                         crate::test_seam::note(crate::test_seam::Seen::FitApplied {
@@ -1816,7 +1821,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                     }
                     if p.quality == Quality::Quick && !s.session.jobs.rendered.is_pending() {
                         s.request_fit_render(
-                            None,
+                            FitOf::TheDocument,
                             p.generation,
                             Quality::Final,
                             p.crop_view,
@@ -1905,7 +1910,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                                 s.base_frame_px = p.frame_px;
                             }
                             s.set_preview(p.image);
-                            s.publish_pixels(p.pixels);
+                            s.publish_readbacks(p.readbacks);
                             s.has_preview = true;
                             s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
                             s.base_crop_view = p.crop_view;

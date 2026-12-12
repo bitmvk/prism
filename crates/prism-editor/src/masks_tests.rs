@@ -1740,7 +1740,7 @@ fn masked_luma(
     curve: &Instance,
     masks: &[InstanceId],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-    let hist = crate::render_curve_histogram(eng, rec, curve, false, prism_core::render::NEVER_STALE).unwrap();
+    let hist = crate::render_curve_histogram(eng, rec, curve, false, prism_core::render::NEVER_STALE, &crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
     let input = prism_core::render::InputInItsFrame(curve.id());
     let long = eng
         .render_size_of(Caller::Plan, rec, RenderRequest::full(RenderScale::SOURCE), input)
@@ -1856,7 +1856,7 @@ fn a_frame_changing_tool_inside_a_mask_is_refused_so_no_mask_weight_reads_anothe
         matches!(issue, prism_core::Issue::Error { problem: prism_core::Problem::ChangesFrameInMask(_), .. })
     });
     assert!(refused, "geometry inside a mask is an error in the record");
-    assert!(crate::render_curve_histogram(&eng, &rec, &curve, false, prism_core::render::NEVER_STALE).is_err());
+    assert!(crate::render_curve_histogram(&eng, &rec, &curve, false, prism_core::render::NEVER_STALE, &crate::readback::OffTheUiThread::checked_by_a_test()).is_err());
 }
 
 #[test]

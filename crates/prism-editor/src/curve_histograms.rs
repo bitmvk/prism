@@ -154,7 +154,7 @@ fn request_for_the_open_tool(s: &mut State) {
         guard(
             move || {
                 let superseded = || life.ended();
-                let hist = render_curve_histogram(&eng, &rec, &inst, binned, &superseded)?;
+                let hist = render_curve_histogram(&eng, &rec, &inst, binned, &superseded, &crate::readback::OffTheUiThread::on_this_worker())?;
                 Ok(Rendered { key, is_pending, hist })
             },
             |e| e,

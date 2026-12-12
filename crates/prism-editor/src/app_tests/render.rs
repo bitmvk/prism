@@ -27,7 +27,7 @@ fn stale_render_answers_never_reach_the_preview() {
                 stack_ms: 0,
                 image: gpu_image(4, 4, &[255u8, 0, 0, 255].repeat(16)),
 
-                pixels: None,
+                readbacks: crate::readback::Readbacks::default(),
             })
         })
     });
@@ -118,7 +118,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
                 stack_ms: 0,
                 image: gpu_image(4, 4, &[255u8, 0, 0, 255].repeat(16)),
 
-                pixels: None,
+                readbacks: crate::readback::Readbacks::default(),
             })
         })
     });
@@ -1907,7 +1907,7 @@ fn fit_layer_and_tiles_stay_consistent() {
                 stack_ms: 0,
                 image: gpu_image(8, 4, &[255u8, 0, 255, 255].repeat(32)),
 
-                pixels: None,
+                readbacks: crate::readback::Readbacks::default(),
             })
         });
     });
@@ -2551,7 +2551,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                     stack_ms: 5,
                     image: gpu_image(400, 200, &[255u8, 0, 0, 255].repeat(400 * 200)),
 
-                    pixels: None,
+                    readbacks: crate::readback::Readbacks::default(),
                 })
             });
         });
@@ -3483,6 +3483,25 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
     let dropped = warp.mesh(rect, [0.0, 0.0, 1.0, 1.0], false).len();
     assert!(dropped < all, "the tilted corners miss the old image: {dropped} of {all}");
     assert_eq!(warp.mesh(rect, [0.0, 0.0, 1.0, 1.0], true).len(), all, "filled: every cell");
+}
+
+#[test]
+fn a_geometry_drag_base_is_not_read_back() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.unwrap();
+    let rotate = param_path!("geometry.rotate").clone();
+    let pixels = || crate::test_seam::count(crate::test_seam::Seen::PreviewPixelsPublished);
+    let (pixels_before, readbacks_before) = (pixels(), crate::test_seam::readbacks().len());
+    rt.update(|s, _| {
+        hold_a_pointer_down(s);
+        set_param(s, id, &rotate, 1.0, Progress::GestureStep);
+    });
+    assert!(rt.state.geometry_drag.is_some());
+    settle(&mut rt, "drag base", idle_but_held);
+    assert_eq!(pixels(), pixels_before, "the drag base is not the edit, so its pixels are not published");
+    assert_eq!(crate::test_seam::readbacks().len(), readbacks_before, "the drag base is not read back");
 }
 
 #[test]

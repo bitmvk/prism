@@ -167,6 +167,7 @@ pub struct State {
     pub(crate) layout: Layout,
     pub(crate) expanded: HashSet<String>,
     pub(crate) published_pixels: Option<Arc<crate::readback::PreviewPixels>>,
+    pub(crate) published_look: Option<Arc<crate::readback::PreviewLook>>,
     pub(crate) pointer_nudge: Option<widgets::pointer_slider::Nudge>,
     pub(crate) sides: desktop::Sides,
     pub(crate) scope: desktop::scopes::ScopeView,
@@ -201,8 +202,12 @@ impl State {
         self.preview_rev += 1;
     }
 
-    pub(crate) fn publish_pixels(&mut self, pixels: Option<Arc<crate::readback::PreviewPixels>>) {
-        if let Some(pixels) = pixels {
+    pub(crate) fn publish_readbacks(&mut self, readbacks: crate::readback::Readbacks) {
+        if let Some(look) = readbacks.look {
+            crate::test_seam::note(crate::test_seam::Seen::PreviewLookPublished);
+            self.published_look = Some(look);
+        }
+        if let Some(pixels) = readbacks.pixels {
             crate::test_seam::note(crate::test_seam::Seen::PreviewPixelsPublished);
             self.published_pixels = Some(pixels);
         }
@@ -357,6 +362,7 @@ impl State {
             layout: Layout::Phone,
             expanded: HashSet::new(),
             published_pixels: None,
+            published_look: None,
             pointer_nudge: None,
             sides: desktop::Sides::default(),
             scope: desktop::scopes::ScopeView::default(),
@@ -482,6 +488,7 @@ impl State {
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = DrawnVersion::default();
         self.published_pixels = None;
+        self.published_look = None;
         self.fit_requested = (0, DrawnVersion::default());
         self.fit_heal_rev = None;
         self.stage_target = StageTarget::default();

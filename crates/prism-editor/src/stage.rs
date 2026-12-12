@@ -657,7 +657,7 @@ impl State {
                 let binned = self.uses_binned_stage;
                 let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
-                    None,
+                    crate::render::FitOf::TheDocument,
                     generation,
                     Quality::Final,
                     next_crop_view,

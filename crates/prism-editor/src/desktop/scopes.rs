@@ -1,10 +1,11 @@
 use crate::State;
 use crate::editor::Histogram;
-use crate::readback::PreviewPixels;
+use crate::readback::{PreviewLook, PreviewPixels};
+use crate::state::Layout;
+use super::Side;
 use rune::Pixels;
 use std::sync::Arc;
 
-const SMALL_EDGE: u32 = 256;
 const SCOPE_ROWS: usize = 128;
 const VECTOR_SIZE: usize = 128;
 const VECTOR_REACH: f32 = 1.9;
@@ -79,7 +80,7 @@ pub(crate) struct Clipping {
 
 #[derive(Clone)]
 pub(crate) struct Scopes {
-    of: Arc<PreviewPixels>,
+    of: Arc<PreviewLook>,
     pub(crate) hist: Arc<Histogram>,
     pub(crate) clipping: Clipping,
     pub(crate) thumb: Pixels,
@@ -89,15 +90,55 @@ pub(crate) struct Scopes {
 }
 
 #[derive(Clone)]
+enum ClipSource {
+    Look(Arc<PreviewLook>),
+    Pixels(Arc<PreviewPixels>),
+}
+
+impl ClipSource {
+    fn of(s: &State) -> Option<Self> {
+        let look = published(s)?;
+        let pixels = s
+            .published_pixels
+            .as_ref()
+            .filter(|p| p.edit_rev == look.edit_rev && p.crop_view == look.crop_view);
+        Some(match pixels {
+            Some(p) => Self::Pixels(p.clone()),
+            None => Self::Look(look.clone()),
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Look(a), Self::Look(b)) => Arc::ptr_eq(a, b),
+            (Self::Pixels(a), Self::Pixels(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    fn rgba(&self) -> (u32, u32, &[u8]) {
+        match self {
+            Self::Look(l) => (l.width, l.height, &l.rgba),
+            Self::Pixels(p) => (p.width, p.height, &p.rgba),
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct ClipOverlay {
-    of: Arc<PreviewPixels>,
+    of: ClipSource,
     shadows: bool,
     highlights: bool,
     pub(crate) pixels: Pixels,
 }
 
-fn published(s: &State) -> Option<&Arc<PreviewPixels>> {
-    s.published_pixels.as_ref().filter(|_| s.has_preview)
+fn published(s: &State) -> Option<&Arc<PreviewLook>> {
+    s.published_look.as_ref().filter(|_| s.has_preview)
+}
+
+pub(crate) fn look_is_shown(s: &State) -> bool {
+    s.layout == Layout::Desktop
+        && (s.sides.shown(Side::Left) || s.sides.shown(Side::Right) || s.scope.show_shadows || s.scope.show_highlights)
 }
 
 pub(crate) fn scopes(s: &State) -> Option<Scopes> {
@@ -115,20 +156,21 @@ pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
     if !(v.show_shadows || v.show_highlights) {
         return None;
     }
-    let of = published(s)?;
+    let of = ClipSource::of(s)?;
     if let Some(c) = s
         .clip_overlay
         .borrow()
         .as_ref()
-        .filter(|c| Arc::ptr_eq(&c.of, of) && c.shadows == v.show_shadows && c.highlights == v.show_highlights)
+        .filter(|c| c.of.same(&of) && c.shadows == v.show_shadows && c.highlights == v.show_highlights)
     {
         return Some(c.pixels.clone());
     }
-    let (sw, sh, small) = downsample(of.width, of.height, &of.rgba, OVERLAY_EDGE);
+    let (w, h, rgba) = of.rgba();
+    let (sw, sh, small) = downsample(w, h, rgba, OVERLAY_EDGE);
     let pixels = Pixels::new();
     pixels.set(sw, sh, clip_map(&small, v.show_shadows, v.show_highlights));
     *s.clip_overlay.borrow_mut() = Some(ClipOverlay {
-        of: of.clone(),
+        of,
         shadows: v.show_shadows,
         highlights: v.show_highlights,
         pixels: pixels.clone(),
@@ -136,9 +178,9 @@ pub(crate) fn clip_overlay(s: &State) -> Option<Pixels> {
     Some(pixels)
 }
 
-fn build(of: &Arc<PreviewPixels>) -> Scopes {
+fn build(of: &Arc<PreviewLook>) -> Scopes {
     let hist = of.histogram.clone();
-    let (sw, sh, small) = downsample(of.width, of.height, &of.rgba, SMALL_EDGE);
+    let (sw, sh, small) = (of.width, of.height, &of.rgba);
     let image = |iw: usize, ih: usize, data: Vec<u8>| {
         let px = Pixels::new();
         px.set(iw as u32, ih as u32, data);
@@ -146,9 +188,9 @@ fn build(of: &Arc<PreviewPixels>) -> Scopes {
     };
     let thumb = image(sw as usize, sh as usize, small.clone());
     let cols = sw as usize;
-    let wave = image(cols, SCOPE_ROWS, waveform(&small, cols, sh as usize));
-    let parade = image(cols * 3, SCOPE_ROWS, parade(&small, cols, sh as usize));
-    let vector = image(VECTOR_SIZE, VECTOR_SIZE, vectorscope(&small));
+    let wave = image(cols, SCOPE_ROWS, waveform(small, cols, sh as usize));
+    let parade = image(cols * 3, SCOPE_ROWS, parade(small, cols, sh as usize));
+    let vector = image(VECTOR_SIZE, VECTOR_SIZE, vectorscope(small));
     Scopes {
         of: of.clone(),
         clipping: clipping(&hist),

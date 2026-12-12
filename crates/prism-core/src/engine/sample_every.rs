@@ -1,0 +1,168 @@
+use super::Engine;
+use crate::geom::Size;
+
+const WORKGROUP_SIDE: u32 = 8;
+const STRIDE_UNIFORM_BYTES: usize = 16;
+
+pub(crate) struct SampleEvery {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+impl SampleEvery {
+    fn new(device: &wgpu::Device) -> Self {
+        let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty,
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sample every"),
+            entries: &[
+                entry(
+                    0,
+                    wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                ),
+                entry(
+                    1,
+                    wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                ),
+                entry(
+                    2,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                ),
+            ],
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("sample every"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("sample_every.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sample every"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("sample every"),
+            layout: Some(&pipeline_layout),
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self { pipeline, layout }
+    }
+}
+
+fn sampled_size(width: u32, height: u32, stride: u32) -> Size {
+    Size::new(width.div_ceil(stride), height.div_ceil(stride))
+}
+
+impl Engine {
+    pub fn display_sampled_every(&self, display: &wgpu::Texture, stride: u32) -> wgpu::Texture {
+        assert!(stride >= 1, "a stride of {stride} samples no texel");
+        assert_eq!(
+            display.format(),
+            wgpu::TextureFormat::Rgba8Unorm,
+            "only a display texture is sampled, so its codes are copied unchanged"
+        );
+        let size = sampled_size(display.width(), display.height(), stride);
+        let gpu = &self.gpu;
+        let sampled = gpu
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("sampled display"),
+                size: wgpu::Extent3d {
+                    width: size.w.max(1),
+                    height: size.h.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+            .handed_to_the_caller();
+        let pass = self.sample_every.get_or_init(|| SampleEvery::new(&gpu.device));
+        let mut uniform = [0u8; STRIDE_UNIFORM_BYTES];
+        uniform[..4].copy_from_slice(&stride.to_le_bytes());
+        let stride_buffer = crate::gpu::uniform(gpu, &uniform);
+        let group = gpu.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sample every"),
+            layout: &pass.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&display.create_view(&Default::default())),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&sampled.create_view(&Default::default())),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: stride_buffer.as_entire_binding(),
+                },
+            ],
+        });
+        let mut commands = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("sample every") });
+        {
+            let mut compute = commands.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sample every"), timestamp_writes: None });
+            compute.set_pipeline(&pass.pipeline);
+            compute.set_bind_group(0, &group, &[]);
+            compute.dispatch_workgroups(size.w.div_ceil(WORKGROUP_SIDE), size.h.div_ceil(WORKGROUP_SIDE), 1);
+        }
+        gpu.submit([commands.finish()]);
+        sampled
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::registry::{DeviceLimits, Registry};
+
+    #[test]
+    fn sampling_every_third_texel_copies_exactly_those_texels_with_opaque_alpha() {
+        const STRIDE: u32 = 3;
+        let gpu = crate::testing::gpu();
+        let eng = Engine::new(gpu.clone(), Registry::new(DeviceLimits::DESKTOP));
+        let (w, h) = (10u32, 7u32);
+        let code = |x: u32, y: u32| [(x * 20) as u8, (y * 30) as u8, (x + y) as u8, 7u8];
+        let texels: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| code(x, y))).collect();
+        let display = super::super::display_texture(&gpu, Size::new(w, h));
+        gpu.queue.write_texture(
+            display.as_image_copy(),
+            &texels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: None },
+            display.size(),
+        );
+        let sampled = eng.display_sampled_every(&display, STRIDE);
+        let size = sampled_size(w, h, STRIDE);
+        assert_eq!((sampled.width(), sampled.height()), (size.w, size.h));
+        let read = crate::gpu::read_texture_raw(&gpu, &sampled).unwrap();
+        let expected: Vec<u8> = (0..size.h)
+            .flat_map(|y| (0..size.w).flat_map(move |x| {
+                let [r, g, b, _] = code(x * STRIDE, y * STRIDE);
+                [r, g, b, u8::MAX]
+            }))
+            .collect();
+        assert_eq!(read, expected);
+    }
+}

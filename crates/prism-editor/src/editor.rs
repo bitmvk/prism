@@ -146,7 +146,7 @@ pub struct Histogram {
 }
 
 pub fn photo_histogram(s: &State) -> Option<Arc<Histogram>> {
-    let published = s.published_pixels.as_ref().filter(|_| s.has_preview)?;
+    let published = s.published_look.as_ref().filter(|_| s.has_preview)?;
     Some(published.histogram.clone())
 }
 
@@ -157,16 +157,7 @@ pub(crate) fn histogram_of(w: u32, h: u32, rgba: &[u8]) -> Histogram {
         blue: [0; 256],
         luma: [0; 256],
     };
-    let step = (w.max(h) as f32 / crate::HISTOGRAM_LONG_EDGE)
-        .ceil()
-        .max(1.0) as usize;
-    let px = rgba.as_chunks::<4>().0;
-    let samples = (0..h as usize).step_by(step).flat_map(|y| {
-        (0..w as usize)
-            .step_by(step)
-            .map(move |x| y * w as usize + x)
-    });
-    for &[r, g, b, _] in samples.filter_map(|i| px.get(i)) {
+    for &[r, g, b, _] in rgba.as_chunks::<4>().0.iter().take(w as usize * h as usize) {
         hist.red[r as usize] += 1;
         hist.green[g as usize] += 1;
         hist.blue[b as usize] += 1;

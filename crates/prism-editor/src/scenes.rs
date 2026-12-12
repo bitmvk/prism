@@ -176,22 +176,6 @@ pub fn scene_photo(s: &mut State) {
     s.base_crop_view = s.shown_crop_view;
     s.base_rec = p.rec;
     s.has_preview = true;
-    if masks_mode.is_some() {
-        masks::scene_overlay(s);
-    }
-    if let PanelView::Tool(id) = panel_view(s)
-        && let Some(rec) = s.session.doc.rec_with_pending(eng.registry())
-        && let Some(inst) = s.find_instance(id).cloned()
-        && let Some(def) = eng.registry().tool(inst.tool())
-        && tool_has_curves(def)
-    {
-        let is_pending = s.session.doc.is_pending(id);
-        let sig = tool_prefix_sig(rec, &inst);
-        if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, false, prism_core::render::NEVER_STALE) {
-            let key = crate::state::ToolInputKey { session_id: s.session.id(), id, prefix_sig: sig };
-            s.session.jobs.curve_histograms.keep(key, is_pending, hist);
-        }
-    }
     if std::env::var("PRISM_SNAP_INSTANCES").is_ok() {
         add_tool(s, &ToolId::new("builtin.tone"));
         set(s, param_path!("tone.contrast"), ParamValue::Float(18.0));

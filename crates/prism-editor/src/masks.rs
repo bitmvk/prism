@@ -1,7 +1,7 @@
 use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use crate::document::{Change, Progress};
-use prism_core::render::{Cancel, Coverage, MaskOverlay, NEVER_STALE, Render};
+use prism_core::render::{Cancel, Coverage, MaskOverlay, Render};
 use crate::render::{SUPERSEDED, render_failure};
 use crate::gpu_image::GpuImage;
 use crate::{
@@ -1202,7 +1202,14 @@ fn mask_request(eng: &Engine, rec: &EditRecord, long_edge: f32, develop: f32, bi
     Ok(if binned { req.binned() } else { req })
 }
 
-fn coverage_centroid(eng: &Engine, rec: &EditRecord, mask: InstanceId, binned: bool, stale: Cancel) -> Result<Option<[f32; 2]>, String> {
+fn coverage_centroid(
+    eng: &Engine,
+    rec: &EditRecord,
+    mask: InstanceId,
+    binned: bool,
+    stale: Cancel,
+    _: &crate::readback::OffTheUiThread,
+) -> Result<Option<[f32; 2]>, String> {
     first_covered_centroid(PIN_CENTROID_LONG_EDGES_PX, |long_edge| {
         let req = mask_request(eng, rec, long_edge, long_edge, binned)?;
         let ((size, coverage), _) = eng.render(rec, &Render::preview(req, stale), Coverage(mask)).map_err(render_failure)?;
@@ -1580,7 +1587,7 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
                 let superseded = || life.ended();
                 Ok(Pin {
                     key,
-                    at: coverage_centroid(&eng, &rec, key.mask, binned, &superseded)?,
+                    at: coverage_centroid(&eng, &rec, key.mask, binned, &superseded, &crate::readback::OffTheUiThread::on_this_worker())?,
                 })
             },
             |e| e,
@@ -2210,36 +2217,6 @@ pub(crate) fn scene(s: &mut State, mode: &str) {
     }
     if let Some(v) = &mut s.masks.view {
         v.overlay = true;
-    }
-}
-
-pub(crate) fn scene_overlay(s: &mut State) {
-    let (Some(eng), Some(rec)) = (s.engine.clone(), s.session.doc.snapshot()) else {
-        return;
-    };
-    if let Some(key) = wanted_overlay(s)
-        && let Ok(img) = render_overlay(
-            &eng,
-            &rec,
-            key.mask,
-            key.long_edge as f32,
-            PREVIEW_LONG_EDGE,
-            false,
-            NEVER_STALE,
-        )
-    {
-        let edit_rev = s.session.doc.drawn_version();
-        apply_overlay(s, OverlayOut { key, edit_rev, img });
-    }
-    let session_id = s.session.id();
-    for m in top_masks(&rec) {
-        let at = match pin_source(&eng, m) {
-            None => None,
-            Some(PinSource::Handles(inst)) => handles_centre(&eng, &rec, inst),
-            Some(PinSource::Centroid) => coverage_centroid(&eng, &rec, m.id(), false, NEVER_STALE).ok().flatten(),
-        };
-        let key = pin_key(&eng, &rec, m, session_id);
-        s.masks.pins.insert(m.id(), Pin { key, at });
     }
 }
 

@@ -17,6 +17,8 @@ pub(crate) enum Seen {
     TileWorkCancelled,
     CropsSubmitted,
     PreviewPixelsPublished,
+    PreviewLookPublished,
+    ReadBack { width: u32, height: u32 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,6 +36,14 @@ pub(crate) fn held(_: Hold) -> bool {
 
 #[cfg(not(test))]
 pub(crate) fn thumbnail_develop_started() {}
+
+#[cfg(not(test))]
+pub(crate) fn preview_rendered() {}
+
+#[cfg(not(test))]
+pub(crate) fn carried<I, T>(work: impl FnOnce(I) -> T + Send + 'static) -> impl FnOnce(I) -> T + Send + 'static {
+    work
+}
 
 #[cfg(not(test))]
 pub(crate) fn spawn(name: &'static str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
@@ -61,6 +71,7 @@ mod seam {
         seen: Vec<Seen>,
         held: HashSet<Hold>,
         on_thumbnail_develop: Option<DevelopHook>,
+        on_preview_rendered: Option<DevelopHook>,
     }
 
     thread_local! {
@@ -95,6 +106,16 @@ mod seam {
         std::thread::Builder::new().name(name.into()).spawn(work).map(drop)
     }
 
+    pub(crate) fn carried<I, T>(work: impl FnOnce(I) -> T + Send + 'static) -> impl FnOnce(I) -> T + Send + 'static {
+        let seam = THIS_TESTS_SEAM.with(|seam| seam.borrow().clone());
+        move |input| {
+            let workers_own = THIS_TESTS_SEAM.with(|this| std::mem::replace(&mut *this.borrow_mut(), seam));
+            let out = work(input);
+            THIS_TESTS_SEAM.with(|this| *this.borrow_mut() = workers_own);
+            out
+        }
+    }
+
     pub(crate) fn hold(hold: Hold, held: bool) {
         with_seam(|seam| match held {
             true => seam.held.insert(hold),
@@ -102,8 +123,30 @@ mod seam {
         });
     }
 
+    pub(crate) fn preview_rendered() {
+        if let Some(hook) = with_seam(|seam| seam.on_preview_rendered.clone()) {
+            hook();
+        }
+    }
+
+    pub(crate) fn on_preview_rendered(hook: impl Fn() + Send + Sync + 'static) {
+        with_seam(|seam| seam.on_preview_rendered = Some(Arc::new(hook)));
+    }
+
     pub(crate) fn on_thumbnail_develop(hook: impl Fn() + Send + Sync + 'static) {
         with_seam(|seam| seam.on_thumbnail_develop = Some(Arc::new(hook)));
+    }
+
+    pub(crate) fn readbacks() -> Vec<(u32, u32)> {
+        with_seam(|seam| {
+            seam.seen
+                .iter()
+                .filter_map(|s| match *s {
+                    Seen::ReadBack { width, height } => Some((width, height)),
+                    _ => None,
+                })
+                .collect()
+        })
     }
 
     pub(crate) fn count(what: Seen) -> usize {

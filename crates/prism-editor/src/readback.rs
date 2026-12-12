@@ -2,8 +2,12 @@ use crate::document::DrawnVersion;
 use crate::editor::{Histogram, histogram_of};
 use crate::gpu_image::GpuImage;
 use crate::CropView;
+use crate::render::Quality;
+use prism_core::Engine;
 use std::cell::Cell;
 use std::sync::Arc;
+
+pub(crate) const LOOK_LONG_EDGE_PX: u32 = 256;
 
 thread_local! {
     static THIS_IS_THE_UI_THREAD: Cell<bool> = const { Cell::new(false) };
@@ -37,7 +41,6 @@ pub(crate) struct PreviewPixels {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) rgba: Vec<u8>,
-    pub(crate) histogram: Arc<Histogram>,
 }
 
 impl PreviewPixels {
@@ -48,7 +51,80 @@ impl PreviewPixels {
         worker: &OffTheUiThread,
     ) -> Option<Arc<Self>> {
         let (width, height, rgba) = image.to_rgba(worker)?;
+        Some(Arc::new(Self { edit_rev, crop_view, width, height, rgba }))
+    }
+}
+
+pub(crate) struct PreviewLook {
+    pub(crate) edit_rev: DrawnVersion,
+    pub(crate) crop_view: Option<CropView>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) rgba: Vec<u8>,
+    pub(crate) histogram: Arc<Histogram>,
+}
+
+pub(crate) fn look_stride(width: u32, height: u32) -> u32 {
+    width.max(height).div_ceil(LOOK_LONG_EDGE_PX).max(1)
+}
+
+impl PreviewLook {
+    pub(crate) fn read(
+        eng: &Engine,
+        image: &GpuImage,
+        edit_rev: DrawnVersion,
+        crop_view: Option<CropView>,
+        worker: &OffTheUiThread,
+    ) -> Option<Arc<Self>> {
+        let (w, h) = image.size();
+        if w == 0 || h == 0 {
+            return None;
+        }
+        let sampled = image.sampled_every(eng, look_stride(w, h))?;
+        let (width, height, rgba) = sampled.to_rgba(worker)?;
         let histogram = Arc::new(histogram_of(width, height, &rgba));
         Some(Arc::new(Self { edit_rev, crop_view, width, height, rgba, histogram }))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadbacksWanted {
+    Nothing,
+    Look,
+    LookAndPixels,
+}
+
+impl ReadbacksWanted {
+    pub(crate) fn for_a_shown_preview(quality: Quality, look_is_shown: bool) -> Self {
+        match (quality, look_is_shown) {
+            (Quality::Final, _) => Self::LookAndPixels,
+            (_, true) => Self::Look,
+            (_, false) => Self::Nothing,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Readbacks {
+    pub(crate) look: Option<Arc<PreviewLook>>,
+    pub(crate) pixels: Option<Arc<PreviewPixels>>,
+}
+
+impl Readbacks {
+    pub(crate) fn of_a_preview(
+        eng: &Engine,
+        image: &GpuImage,
+        edit_rev: DrawnVersion,
+        crop_view: Option<CropView>,
+        wanted: ReadbacksWanted,
+        worker: &OffTheUiThread,
+    ) -> Self {
+        let look = || PreviewLook::read(eng, image, edit_rev, crop_view, worker);
+        let pixels = || PreviewPixels::read(image, edit_rev, crop_view, worker);
+        match wanted {
+            ReadbacksWanted::Nothing => Self::default(),
+            ReadbacksWanted::Look => Self { look: look(), pixels: None },
+            ReadbacksWanted::LookAndPixels => Self { look: look(), pixels: pixels() },
+        }
     }
 }

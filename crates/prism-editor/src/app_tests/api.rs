@@ -133,30 +133,99 @@ fn the_photo_histogram_counts_the_shown_preview_once_per_preview() {
     assert!(mean(&b) > mean(&a) + 10.0, "{} vs {}", mean(&b), mean(&a));
 }
 
+fn drag_exposure_for(rt: &mut Runtime<State>, frames: u32, mut each_frame: impl FnMut(&mut Runtime<State>, u32)) {
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    let id = rt.state.selected.unwrap();
+    rt.update(|s, _| set_param(s, id, &exposure(), 0.5, Progress::Completed));
+    settle(rt, "the tool is in", idle);
+    hold_a_pointer_down(&mut rt.state);
+    for frame in 1..=frames {
+        rt.update(|s, _| set_param(s, id, &exposure(), 0.5 + 0.1 * frame as f32, Progress::GestureStep));
+        crate::app_tests::frame_and_let_jobs_land(rt, 1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        each_frame(rt, frame);
+    }
+    let_the_pointer_go(&mut rt.state);
+    rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
+    settle(rt, "the drag settled", idle);
+}
+
+fn looks_published() -> usize {
+    crate::test_seam::count(crate::test_seam::Seen::PreviewLookPublished)
+}
+
+fn pixels_published() -> usize {
+    crate::test_seam::count(crate::test_seam::Seen::PreviewPixelsPublished)
+}
+
 #[test]
-fn a_slider_drag_publishes_no_histogram_until_it_settles() {
+fn a_drag_with_the_histogram_shown_publishes_one_per_frame_and_reads_back_only_the_small_reduction() {
     const DRAG_FRAMES: u32 = 8;
+    let mut rt = opened();
+    rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
+    assert!(crate::desktop::scopes::look_is_shown(&rt.state), "the desktop shows the histogram by default");
+    let fits = || crate::test_seam::fits_applied().len();
+    let (mut looks, mut pixels, mut readbacks, mut fitted) = (0, 0, 0, 0);
+    let mut fitted_during_the_drag = 0;
+    let mut last = None;
+    drag_exposure_for(&mut rt, DRAG_FRAMES, |rt, frame| {
+        let seen = crate::test_seam::readbacks();
+        let landed = fits() - fitted;
+        if frame > 1 {
+            fitted_during_the_drag += landed;
+            assert_eq!(looks_published() - looks, landed, "frame {frame}: each preview that landed published its histogram");
+            let now = api::photo_histogram(&rt.state).expect("a histogram during the drag");
+            assert_eq!(!Arc::ptr_eq(&now, last.as_ref().unwrap()), landed > 0, "frame {frame}: the histogram follows the drag");
+            assert_eq!(pixels_published(), pixels, "frame {frame}: no full pixels while the slider moves");
+            for &(w, h) in &seen[readbacks..] {
+                assert!(w.max(h) <= crate::readback::LOOK_LONG_EDGE_PX, "frame {frame} reads back only the small reduction, not {w}×{h}");
+            }
+        }
+        (looks, pixels, readbacks, fitted) = (looks_published(), pixels_published(), seen.len(), fits());
+        last = api::photo_histogram(&rt.state);
+    });
+    assert!(fitted_during_the_drag > 0, "the drag showed previews");
+}
+
+#[test]
+fn a_drag_with_the_histogram_hidden_publishes_none() {
+    const DRAG_FRAMES: u32 = 8;
+    let mut rt = opened();
+    rt.update(|s, _| {
+        crate::editor::set_layout(s, crate::state::Layout::Desktop);
+        s.sides.toggle_all();
+    });
+    assert!(!crate::desktop::scopes::look_is_shown(&rt.state));
+    let mut at_first_frame = None;
+    drag_exposure_for(&mut rt, DRAG_FRAMES, |_, frame| {
+        let now = (looks_published(), crate::test_seam::readbacks().len());
+        match at_first_frame {
+            None => at_first_frame = Some(now),
+            Some(first) => assert_eq!(now, first, "frame {frame}: nothing is read back while nothing shows it"),
+        }
+    });
+    assert!(api::photo_histogram(&rt.state).is_some(), "the settled preview still publishes its histogram");
+}
+
+#[test]
+fn a_final_superseded_while_it_renders_is_not_read_back() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
     let id = rt.state.session.doc.pending().unwrap().id();
-    rt.update(|s, _| set_param(s, id, &exposure(), 0.5, Progress::Completed));
     settle(&mut rt, "the tool is in", idle);
-    let before = api::photo_histogram(&rt.state).expect("a settled preview has a histogram");
-    let published = || crate::test_seam::count(crate::test_seam::Seen::PreviewPixelsPublished);
-    let published_before = published();
-    hold_a_pointer_down(&mut rt.state);
-    for frame in 1..=DRAG_FRAMES {
-        rt.update(|s, _| set_param(s, id, &exposure(), 0.5 + 0.1 * frame as f32, Progress::GestureStep));
-        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
-        let during = api::photo_histogram(&rt.state).expect("the drag keeps the last histogram");
-        assert!(Arc::ptr_eq(&during, &before), "frame {frame}: an interactive preview reuses the last histogram");
-    }
-    assert_eq!(published(), published_before, "no histogram is read while the slider moves");
-    let_the_pointer_go(&mut rt.state);
-    rt.update(|s, _| set_param(s, id, &exposure(), 2.0, Progress::Completed));
-    settle(&mut rt, "the drag settled", idle);
-    assert!(published() > published_before, "the settled preview publishes its histogram");
-    assert!(!Arc::ptr_eq(&api::photo_histogram(&rt.state).unwrap(), &before));
+    let generation = rt.state.generation.clone();
+    let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    crate::test_seam::on_preview_rendered(move || {
+        if once.swap(false, Ordering::SeqCst) {
+            generation.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let readbacks_before = crate::test_seam::readbacks().len();
+    let pixels_before = pixels_published();
+    rt.update(|s, _| set_param(s, id, &exposure(), 1.0, Progress::Completed));
+    settle(&mut rt, "the superseded final landed", |s| !s.session.jobs.rendered.is_pending());
+    assert_eq!(crate::test_seam::readbacks().len(), readbacks_before, "a superseded frame is not read back");
+    assert_eq!(pixels_published(), pixels_before);
 }
 
 #[test]

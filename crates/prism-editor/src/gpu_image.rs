@@ -115,8 +115,14 @@ impl GpuImage {
         Some(f(w, h, &rgba))
     }
 
+    pub(crate) fn sampled_every(&self, eng: &prism_core::Engine, stride: u32) -> Option<Self> {
+        let s = self.0.as_ref()?;
+        Some(Self::of(&s.gpu, eng.display_sampled_every(&s.tex, stride), None))
+    }
+
     pub(crate) fn to_rgba(&self, _: &crate::readback::OffTheUiThread) -> Option<(u32, u32, Vec<u8>)> {
         let s = self.0.as_ref()?;
+        crate::test_seam::note(crate::test_seam::Seen::ReadBack { width: s.tex.width(), height: s.tex.height() });
         let rgba = prism_core::gpu::read_texture_raw(&s.gpu, &s.tex).ok()?;
         Some((s.tex.width(), s.tex.height(), rgba))
     }
