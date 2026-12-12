@@ -65,6 +65,19 @@ fn install_checks_the_sha256_and_remove_deletes() {
 }
 
 #[test]
+fn a_failed_reinstall_keeps_the_installed_model_and_a_good_one_leaves_only_its_folder() {
+    let s = store("reinstall");
+    let m = manifest(r#"{"type":"stretch"}"#);
+    install(&s, &m, SHA).unwrap();
+    assert!(matches!(install(&s, &m, &"0".repeat(64)), Err(MlError::Checksum)));
+    assert_eq!(s.installed().len(), 1, "a bad download leaves the installed model in place");
+    install(&s, &m, SHA).unwrap();
+    assert_eq!(s.installed().len(), 1);
+    let left: Vec<String> = std::fs::read_dir(s.dir()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(left, ["test.brightness"], "no part file or half-built folder is left behind");
+}
+
+#[test]
 fn cancelling_stops_the_install() {
     let s = store("cancel");
     let mut src = MODEL;

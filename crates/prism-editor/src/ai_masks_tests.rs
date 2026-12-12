@@ -792,3 +792,23 @@ fn a_settings_change_that_picks_the_same_models_leaves_the_engines_host_data_alo
     set_refine(&mut rt.state, refine);
     assert_eq!(host_data_generation(&rt), before);
 }
+
+#[test]
+fn an_install_that_fails_after_the_old_model_is_gone_leaves_neither_the_app_nor_the_engine_with_it() {
+    let mut rt = opened();
+    with_store(&mut rt, "failed-swap", false);
+    settle(&mut rt, "installed", crate::app_tests::idle);
+    let has_it = |rt: &Rt| {
+        let eng = rt.state.engine.get().expect("an engine");
+        let host_data = eng.host_data();
+        let ml = host_data.ml().expect("the engine was given the models");
+        prism_core::host::MlKind::ALL.into_iter().any(|kind| ml.models(kind).iter().any(|m| m == MODEL_ID))
+    };
+    assert!(has_it(&rt), "the engine runs the installed model");
+    let store = rt.state.ai.store.clone().unwrap();
+    store.remove(MODEL_ID).unwrap();
+    rt.state.ai.downloads.push_back(MODEL_ID.into(), Box::new(|| Err("No space left on device".to_string())));
+    settle(&mut rt, "failed download", |s| !s.ai.downloads.busy());
+    assert!(rt.state.ai.installed_model(MODEL_ID).is_none(), "the app no longer lists a model whose files are gone");
+    assert!(!has_it(&rt), "the engine is handed what the store holds");
+}

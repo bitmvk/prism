@@ -191,14 +191,29 @@ impl ModelStore {
             let _ = std::fs::remove_file(&part);
             return Err(e);
         }
+        let complete = self.dir.join(format!(".{}.new", manifest.id));
+        let built = Self::build_model_folder(&complete, &part, manifest);
+        let _ = std::fs::remove_file(&part);
+        if let Err(e) = built {
+            let _ = std::fs::remove_dir_all(&complete);
+            return Err(e);
+        }
         self.drop_session(&manifest.id);
         let dir = self.folder(&manifest.id);
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
-        std::fs::rename(&part, dir.join(manifest.format.file_name()))?;
+        std::fs::rename(&complete, &dir).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(&complete);
+        })?;
+        Ok(())
+    }
+
+    fn build_model_folder(folder: &Path, model_file: &Path, manifest: &Manifest) -> Result<()> {
+        let _ = std::fs::remove_dir_all(folder);
+        std::fs::create_dir_all(folder)?;
+        std::fs::rename(model_file, folder.join(manifest.format.file_name()))?;
         let json =
             serde_json::to_vec_pretty(manifest).map_err(|e| MlError::Manifest(e.to_string()))?;
-        std::fs::write(dir.join(MANIFEST_FILE), json)?;
+        std::fs::write(folder.join(MANIFEST_FILE), json)?;
         Ok(())
     }
 

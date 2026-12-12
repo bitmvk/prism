@@ -211,10 +211,10 @@ pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {
         match r {
             Ok(_) => replace_the_installed_models(s),
             Err(e) if e == prism_ml::MlError::Cancelled.to_string() => {}
-            Err(e) => s.show_toast(
-                format!("Couldn't download the model: {e}"),
-                ToastKind::Error,
-            ),
+            Err(e) => {
+                s.show_toast(format!("Couldn't download the model: {e}"), ToastKind::Error);
+                replace_the_installed_models(s);
+            }
         }
         changed = true;
     }
