@@ -1,4 +1,3 @@
-use crate::document::{Document};
 use crate::follow_context::ContextsAt;
 use std::sync::Arc;
 use crate::{State, eyedropper, header_button, masks, open_tool, value_entry};
@@ -212,7 +211,7 @@ pub(crate) fn poll(s: &mut State, tx: &mut Tx) -> bool {
     if let Some(eng) = &s.engine {
         eng.end_gesture();
     }
-    restore(s, |doc, eng| doc.abandon_gesture(eng));
+    restore(s, |session, eng| session.abandon_gesture(eng));
     s.end_drags();
     take_steps(s, dir, 1);
     true
@@ -234,17 +233,17 @@ fn poll_quiet(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn take_steps(s: &mut State, dir: Dir, steps: usize) {
-    restore(s, |doc, eng| doc.take_history_steps(dir, steps, eng));
+    restore(s, |session, eng| session.take_history_steps(dir, steps, eng));
 }
 
-fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Engine) -> bool) {
+fn restore(s: &mut State, change: impl FnOnce(&mut crate::session::Session, &Engine) -> bool) {
     let open = s.session.doc.pending().map(|p| p.id()).or(s.selected);
     let tool = open.and_then(|id| Some(s.find_instance(id)?.tool().clone()));
     let pending = s.session.doc.pending().map(|p| p.id());
     let selected = s.selected;
     let guided = (s.guided_open, s.guide_selected);
     let Some(eng) = s.engine.clone() else { return };
-    if !change(&mut s.session.doc, &eng) {
+    if !change(&mut s.session, &eng) {
         return;
     }
     value_entry::close(s);

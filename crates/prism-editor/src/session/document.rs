@@ -50,8 +50,9 @@ fn next_version() -> u64 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingAfterReload {
+pub(crate) enum PendingAfterChange {
     Kept,
+    ItsPlaceIsGone,
     ItsToolIsGone,
 }
 
@@ -175,12 +176,12 @@ impl Document {
         &mut self.history
     }
 
-    pub(crate) fn apply<T>(
+    pub(in crate::session) fn apply<T>(
         &mut self,
         eng: &Engine,
         change: Change,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
-    ) -> Option<T> {
+    ) -> Option<(T, PendingAfterChange)> {
         let rec = self.rec.as_ref()?;
         let in_a_gesture = change.undo == Undo::Recorded && (change.progress != Progress::Completed || self.gesture_start.is_some());
         let seen = match in_a_gesture {
@@ -193,13 +194,13 @@ impl Document {
         self.apply_since(eng, change, &seen, f)
     }
 
-    pub(crate) fn apply_since<T>(
+    pub(in crate::session) fn apply_since<T>(
         &mut self,
         eng: &Engine,
         change: Change,
         seen: &ContextsSeen,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
-    ) -> Option<T> {
+    ) -> Option<(T, PendingAfterChange)> {
         if change.undo == Undo::NotRecorded {
             return self.apply_outside_undo(eng, change, seen, f);
         }
@@ -244,8 +245,7 @@ impl Document {
                 self.drawn = DrawnVersion::next();
             }
         }
-        self.drop_a_pending_tool_without_a_place();
-        Some(out)
+        Some((out, self.pending_after_the_record_changed()))
     }
 
     fn apply_outside_undo<T>(
@@ -254,7 +254,7 @@ impl Document {
         change: Change,
         seen: &ContextsSeen,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
-    ) -> Option<T> {
+    ) -> Option<(T, PendingAfterChange)> {
         assert_eq!(change.progress, Progress::Completed, "a change outside undo is never a step of a gesture");
         let rec = self.rec.as_mut()?;
         let before = rec.clone();
@@ -273,8 +273,7 @@ impl Document {
             self.content = ContentVersion::next();
             self.drawn = DrawnVersion::next();
         }
-        self.drop_a_pending_tool_without_a_place();
-        Some(out)
+        Some((out, self.pending_after_the_record_changed()))
     }
 
     fn complete_gesture(&mut self, before_this_change: &EditRecord) {
@@ -306,25 +305,19 @@ impl Document {
         }
     }
 
-    pub(crate) fn take_history_steps(&mut self, dir: Dir, steps: usize, eng: &Engine) -> bool {
-        let Some(now) = &self.rec else { return false };
-        let Some((before, its_contexts)) = self.history.take(dir, steps, now, || ContextsAt::computed_now(eng, Caller::Gesture, now)) else {
-            return false;
-        };
-        self.restore(&before, its_contexts, eng);
-        true
+    pub(in crate::session) fn take_history_steps(&mut self, dir: Dir, steps: usize, eng: &Engine) -> Option<PendingAfterChange> {
+        let now = self.rec.as_ref()?;
+        let (before, its_contexts) = self.history.take(dir, steps, now, || ContextsAt::computed_now(eng, Caller::Gesture, now))?;
+        self.restore(&before, its_contexts, eng)
     }
 
-    pub(crate) fn abandon_gesture(&mut self, eng: &Engine) -> bool {
-        let Some((before, its_contexts)) = self.history.abandon_gesture() else {
-            return false;
-        };
-        self.restore(&before, its_contexts, eng);
-        true
+    pub(in crate::session) fn abandon_gesture(&mut self, eng: &Engine) -> Option<PendingAfterChange> {
+        let (before, its_contexts) = self.history.abandon_gesture()?;
+        self.restore(&before, its_contexts, eng)
     }
 
-    fn restore(&mut self, to: &EditRecord, its_contexts: ContextsAt, eng: &Engine) {
-        let Some(rec) = &mut self.rec else { return };
+    fn restore(&mut self, to: &EditRecord, its_contexts: ContextsAt, eng: &Engine) -> Option<PendingAfterChange> {
+        let rec = self.rec.as_mut()?;
         let now = rec.clone();
         let host = eng.host_data();
         let baked_outside_undo = &self.baked_outside_undo;
@@ -343,26 +336,28 @@ impl Document {
         self.gesture_start = None;
         self.content = ContentVersion::next();
         self.drawn = DrawnVersion::next();
-        self.drop_a_pending_tool_without_a_place();
+        Some(self.pending_after_the_record_changed())
     }
 
-    pub(in crate::session) fn follow_a_tool_reload(&mut self, reloaded: &Engine) -> PendingAfterReload {
-        self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {});
+    pub(in crate::session) fn follow_a_tool_reload(&mut self, reloaded: &Engine) -> PendingAfterChange {
+        if let Some(((), PendingAfterChange::ItsPlaceIsGone)) = self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {}) {
+            return PendingAfterChange::ItsPlaceIsGone;
+        }
         let Some(pending) = self.pending.as_mut() else {
-            return PendingAfterReload::Kept;
+            return PendingAfterChange::Kept;
         };
         if reloaded.registry().tool(pending.instance.tool()).is_none() {
-            return PendingAfterReload::ItsToolIsGone;
+            return PendingAfterChange::ItsToolIsGone;
         }
         reloaded.registry().upgrade_instance(&mut pending.instance);
         self.with_pending = OnceCell::new();
-        PendingAfterReload::Kept
+        PendingAfterChange::Kept
     }
 
-    fn drop_a_pending_tool_without_a_place(&mut self) {
-        let Some(rec) = self.rec.as_deref() else { return };
-        if self.pending.as_ref().is_some_and(|p| !rec.has_place(p.place)) {
-            self.drop_pending();
+    fn pending_after_the_record_changed(&self) -> PendingAfterChange {
+        match (&self.pending, self.rec.as_deref()) {
+            (Some(pending), Some(rec)) if !rec.has_place(pending.place) => PendingAfterChange::ItsPlaceIsGone,
+            _ => PendingAfterChange::Kept,
         }
     }
 
@@ -402,9 +397,10 @@ impl Document {
             return Some(Err(refused));
         }
         let PendingTool { instance, place } = pending;
-        self.apply(eng, change, |rec| {
+        let ((), after) = self.apply(eng, change, |rec| {
             assert!(rec.push(place, StackEntry::Tool(instance)), "a pending tool's place is in the record")
         })?;
+        assert_eq!(after, PendingAfterChange::Kept, "a committed pending tool leaves no pending tool behind");
         Some(Ok(()))
     }
 

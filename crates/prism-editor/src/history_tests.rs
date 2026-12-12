@@ -185,19 +185,19 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
             erase: false,
         };
         let eng = s.engine.clone().expect("an engine");
-        let mut doc = crate::document::Document::default();
-        doc.open(s.session.doc.rec().expect("an open photo").clone());
+        let mut session = crate::session::Session::none(None);
+        session.doc.open(s.session.doc.rec().expect("an open photo").clone());
         for i in 0..6 {
             let strokes = ParamValue::Strokes(vec![stroke.clone()]);
-            doc.apply(&eng, Change::COMPLETED, |rec| {
+            session.apply(&eng, Change::COMPLETED, |rec| {
                 let params = &mut rec.find_mut(brush).unwrap().params_checked_on_drop(eng.registry());
                 params.set("strokes", strokes);
                 params.set("feather", i as f32 * 0.1);
             });
         }
-        let kept: usize = doc.history().undo.iter().map(|u| stroke_bytes(u.before.stack())).sum();
+        let kept: usize = session.doc.history().undo.iter().map(|u| stroke_bytes(u.before.stack())).sum();
         assert!(kept <= UNDO_STROKE_BYTES_MAX, "{kept}");
-        assert!(doc.history().undo.len() >= 3);
+        assert!(session.doc.history().undo.len() >= 3);
     });
 }
 

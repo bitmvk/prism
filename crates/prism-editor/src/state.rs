@@ -536,7 +536,7 @@ impl State {
     pub(crate) fn apply<T>(&mut self, change: Change, f: impl FnOnce(&mut RecordEdit<'_>) -> T) -> Option<T> {
         let eng = self.engine.clone()?;
         self.matrix_taps.forget();
-        let out = self.session.doc.apply(&eng, change, f)?;
+        let out = self.session.apply(&eng, change, f)?;
         self.report_contexts_not_followed(Vec::new());
         self.after_document_change();
         Some(out)

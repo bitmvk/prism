@@ -29,7 +29,7 @@ impl State {
         let seen = self.session.doc.rec().map(|rec| crate::follow_context::ContextsSeen::before_the_host_changes(&eng, Caller::Gesture, rec));
         self.app_data.apply_lens_profiles(&eng);
         if let Some(seen) = seen {
-            self.session.doc.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
+            self.session.apply_since(&eng, Change::OUTSIDE_UNDO, &seen, |_| {});
             self.report_contexts_not_followed(Vec::new());
         }
         self.vignette_source.replace(None);

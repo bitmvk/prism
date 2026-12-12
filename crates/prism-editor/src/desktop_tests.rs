@@ -606,13 +606,16 @@ fn open_a_pending_tool_in_a_new_mask(rt: &mut Rt) -> crate::InstanceId {
 }
 
 #[test]
-fn deleting_the_open_mask_from_the_desktop_menu_drops_its_pending_tool() {
+fn deleting_the_open_mask_from_the_desktop_menu_drops_its_pending_tool_with_its_picks() {
     let mut rt = desk();
     let mask = open_a_pending_tool_in_a_new_mask(&mut rt);
+    let pending = rt.state.session.doc.pending().expect("the tool opens pending").id();
+    rt.state.session.picks.select_wheel(pending, "wheels", 2);
     secondary_click(&mut rt, &format!("desk-mask-{}", mask.number()));
     choose(&mut rt, "delete");
     assert!(masks_of(&rt).is_empty());
     assert!(rt.state.session.doc.pending().is_none());
+    assert_eq!(rt.state.session.picks.wheel_pick(pending, "wheels", 3), 0, "its picks are forgotten");
     rt.frame(1.0 / 60.0);
 }
 

@@ -114,9 +114,47 @@ impl Session {
 
     pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &prism_core::Engine) -> Option<prism_core::Instance> {
         self.jobs.curve_histograms.forget_failures();
-        match self.doc.follow_a_tool_reload(reloaded) {
-            document::PendingAfterReload::ItsToolIsGone => self.drop_pending(),
-            document::PendingAfterReload::Kept => None,
+        let after = self.doc.follow_a_tool_reload(reloaded);
+        self.follow_the_pending_tool(after)
+    }
+
+    pub(crate) fn apply<T>(
+        &mut self,
+        eng: &prism_core::Engine,
+        change: document::Change,
+        f: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) -> T,
+    ) -> Option<T> {
+        let (out, after) = self.doc.apply(eng, change, f)?;
+        self.follow_the_pending_tool(after);
+        Some(out)
+    }
+
+    pub(crate) fn apply_since<T>(
+        &mut self,
+        eng: &prism_core::Engine,
+        change: document::Change,
+        seen: &crate::follow_context::ContextsSeen,
+        f: impl FnOnce(&mut prism_core::edit::RecordEdit<'_>) -> T,
+    ) -> Option<T> {
+        let (out, after) = self.doc.apply_since(eng, change, seen, f)?;
+        self.follow_the_pending_tool(after);
+        Some(out)
+    }
+
+    pub(crate) fn take_history_steps(&mut self, dir: crate::history::Dir, steps: usize, eng: &prism_core::Engine) -> bool {
+        let after = self.doc.take_history_steps(dir, steps, eng);
+        after.map(|after| self.follow_the_pending_tool(after)).is_some()
+    }
+
+    pub(crate) fn abandon_gesture(&mut self, eng: &prism_core::Engine) -> bool {
+        let after = self.doc.abandon_gesture(eng);
+        after.map(|after| self.follow_the_pending_tool(after)).is_some()
+    }
+
+    fn follow_the_pending_tool(&mut self, after: document::PendingAfterChange) -> Option<prism_core::Instance> {
+        match after {
+            document::PendingAfterChange::Kept => None,
+            document::PendingAfterChange::ItsPlaceIsGone | document::PendingAfterChange::ItsToolIsGone => self.drop_pending(),
         }
     }
 

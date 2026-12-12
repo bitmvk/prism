@@ -107,9 +107,9 @@ fn an_undo_follows_the_context_it_is_restored_into_and_its_redo_returns_the_reco
     let followed_now = seen_by_the_follower(doc);
     assert_ne!(followed_now, followed_first, "the follower followed the second host change");
     let before_undo = doc.rec().unwrap().clone();
-    assert!(doc.take_history_steps(Dir::Undo, 1, &eng));
+    assert!(doc.take_history_steps(Dir::Undo, 1, &eng).is_some());
     assert_eq!(seen_by_the_follower(doc), followed_now, "the restored record follows the host it is restored into");
-    assert!(doc.take_history_steps(Dir::Redo, 1, &eng));
+    assert!(doc.take_history_steps(Dir::Redo, 1, &eng).is_some());
     assert_eq!(doc.rec().unwrap(), &before_undo, "redo returns the record undo left");
 }
 
@@ -149,7 +149,7 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
     }
     let now_seen = doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen"));
     follows.store(0, Ordering::SeqCst);
-    assert!(doc.take_history_steps(Dir::Undo, STEPS, &eng));
+    assert!(doc.take_history_steps(Dir::Undo, STEPS, &eng).is_some());
     assert_eq!(follows.load(Ordering::SeqCst), 1, "one follow for the whole jump, not one per step");
     assert_eq!(doc.rec().unwrap().find(tone).unwrap().opacity(), 1.0, "the jump lands where it started");
     assert_eq!(doc.rec().unwrap().find(follower).unwrap().params().at_as::<f32>(prism_core::param_path!("seen")), now_seen, "into the host it is restored into");
@@ -164,10 +164,10 @@ fn a_reload_says_whether_the_pending_tool_lost_its_definition() {
     let def = with_it.registry().tool(&ToolId::new(GONE)).unwrap().clone();
     doc.mint_pending(&def, Place::Stack).expect("an open photo");
     let without_it = crate::app_tests::engine_with(Vec::new());
-    assert_eq!(doc.follow_a_tool_reload(&without_it), PendingAfterReload::ItsToolIsGone);
+    assert_eq!(doc.follow_a_tool_reload(&without_it), PendingAfterChange::ItsToolIsGone);
     doc.drop_pending();
     let tone = with_it.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone();
     doc.mint_pending(&tone, Place::Stack).expect("an open photo");
-    assert_eq!(doc.follow_a_tool_reload(&without_it), PendingAfterReload::Kept, "a pending tool the reload still defines stays");
+    assert_eq!(doc.follow_a_tool_reload(&without_it), PendingAfterChange::Kept, "a pending tool the reload still defines stays");
     assert!(doc.pending().is_some());
 }

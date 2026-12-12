@@ -1645,7 +1645,7 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
         return;
     }
     let Some(eng) = s.engine.clone() else { return };
-    if s.session.doc.apply(&eng, Change::recorded(Progress::GestureStepDrawnByAnOverlay), f).is_some()
+    if s.session.apply(&eng, Change::recorded(Progress::GestureStepDrawnByAnOverlay), f).is_some()
         && let Some(v) = &mut s.masks.view
     {
         v.live_rev += 1;

@@ -299,7 +299,7 @@ fn land(s: &mut State, b: Landed) {
             return;
         }
         let before = s.session.doc.drawn_version();
-        let Some(stored) = s.session.doc.apply(&eng, Change::OUTSIDE_UNDO, |rec| rec.set_baked(def, id, Vec::new(), baked)) else {
+        let Some(stored) = s.session.apply(&eng, Change::OUTSIDE_UNDO, |rec| rec.set_baked(def, id, Vec::new(), baked)) else {
             return;
         };
         if s.session.doc.drawn_version() != before {
