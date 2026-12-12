@@ -1394,211 +1394,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         poll_the_engine(s),
         poll_the_open(s),
         land_tiles(s),
+        poll_the_preview(s, &mut stale_zoom_tiles),
+        land_the_proxy_upgrade(s),
+        land_the_original(s),
     ]);
     let mut changed = false;
-    let mut zoom_refresh = stale_zoom_tiles == ZoomTiles::Stale;
-    if let Some(r) = s.session.jobs.rendered.take() {
-        changed = true;
-        match r {
-            Ok(p) => {
-                let current_gen = s.preview_asks.current().0;
-                let landing = Landing {
-                    ticket: Ticket(p.generation),
-                    quality: p.quality,
-                    usable: s.session.doc.rec().is_some() && p.image.size() != (0, 0),
-                };
-                let at = AtLanding {
-                    fit_rendering: s.session.jobs.rendered.is_pending(),
-                    zoomed: s.zoom.is_zoomed() && !s.zoom_anim.is_some_and(|a| a.to_fit),
-                    binned_frame: p.binned,
-                    binned_stage: s.uses_binned_stage,
-                };
-                let behind_tiles = s.fit_is_behind_sharper_tiles(&p);
-                if let Landed::Answer { shown, final_after_quick, upgrade_the_proxy } =
-                    s.preview_asks.landed(landing, at, || behind_tiles)
-                {
-                    let same_geometry = s.fit_has_the_shown_geometry(&p);
-                    let prev_stage = s.open_stage;
-                    let landed_long_edge = { let (w, h) = p.image.size(); w.max(h) };
-                    if shown {
-                        if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
-                            s.frame_px = p.frame_px;
-                            s.base_frame_px = p.frame_px;
-                        }
-                        s.set_preview(p.image);
-                        s.publish_readbacks(p.readbacks);
-                        s.has_preview = true;
-                        crate::test_seam::note(crate::test_seam::Seen::FitApplied {
-                            generation: p.generation,
-                            quality: p.quality,
-                            long_edge: landed_long_edge,
-                        });
-                        if p.quality == Quality::Final {
-                            s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
-                            if s.fit_requested.0 == p.generation {
-                                s.fit_preview_rev = s.fit_preview_rev.max(s.fit_requested.1);
-                            }
-                            if p.binned {
-                                s.set_open_stage(OpenStage::Binned);
-                                if prev_stage == OpenStage::Binned {
-                                    s.last_fit_final_ms = p.elapsed_ms;
-                                }
-                            } else {
-                                s.set_open_stage(OpenStage::Full);
-                                s.last_fit_final_ms = if prev_stage < OpenStage::Full {
-                                    p.stack_ms
-                                } else {
-                                    p.elapsed_ms
-                                };
-                            }
-                        }
-                        s.base_crop_view = p.crop_view;
-                        s.base_rec = p.rec;
-                    }
-                    if final_after_quick {
-                        s.request_fit_render(
-                            FitOf::TheDocument,
-                            landing.ticket,
-                            Quality::Final,
-                            p.crop_view,
-                            p.edit_rev,
-                            s.uses_binned_stage,
-                            false,
-                        );
-                    }
-                    if !s.session.jobs.rendered.is_pending() {
-                        s.render_in_flight = None;
-                    }
-                    if upgrade_the_proxy {
-                        s.schedule_full_proxy_upgrade();
-                    }
-                    if p.quality == Quality::Final
-                        && !s.uses_binned_stage
-                        && s.has_preview
-                        && !s.session.jobs.rendered.is_pending()
-                        && s.hold_without().is_none()
-                        && !s.original_fit_fresh()
-                    {
-                        s.schedule_original_fit();
-                    }
-                    if s.zoom.is_zoomed() && !s.zoom_anim.is_some_and(|a| a.to_fit) {
-                        let aspect = s.preview_aspect();
-                        s.zoom.reclamp(aspect);
-                        if p.quality != Quality::Quick
-                            && !s.holding_original
-                            && !s.hold_armed
-                            && s.geometry_drag.is_none()
-                            && (!same_geometry
-                                || !s.visible_tiles_fresh(tiles::TileNamespace::Edited))
-                        {
-                            s.schedule_tiles(tiles::TileNamespace::Edited, p.quality);
-                            zoom_refresh = false;
-                        }
-                    }
-                } else if !s.session.jobs.rendered.is_pending()
-                    && s.render_in_flight.is_some_and(|g| g != current_gen)
-                {
-                    s.clear_render_busy();
-                }
-            }
-            Err(e) => {
-                s.preview_asks.forget_the_ask();
-                if !s.session.jobs.rendered.is_pending() {
-                    s.clear_render_busy();
-                }
-                if s.gpu_lost() {
-                    s.engine_lost();
-                } else if s.engine.is_some() {
-                    s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
-                }
-            }
-        }
-    }
-    if s.preview_asks.deferred_is_due(s.session.jobs.rendered.is_pending(), s.tile_worker.running_live_edit()) {
-        s.render(Quality::Interactive);
-    }
-    if let Some(r) = s.session.jobs.proxy_upgrade.take() {
-        changed = true;
-        match r {
-            Ok(up) => {
-                let current_open = s.session.id();
-                if up.session_id == current_open && s.session.doc.rec().is_some() {
-                    s.uses_binned_stage = false;
-                    let p = up.preview;
-                    if up.edit_rev == s.session.doc.drawn_version()
-                        && up.crop_view == crop_view(s)
-                        && p.image.size() != (0, 0)
-                    {
-                        if !s.fit_is_behind_sharper_tiles(&p) {
-                            if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
-                                s.frame_px = p.frame_px;
-                                s.base_frame_px = p.frame_px;
-                            }
-                            s.set_preview(p.image);
-                            s.publish_readbacks(p.readbacks);
-                            s.has_preview = true;
-                            s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
-                            s.base_crop_view = p.crop_view;
-                            s.base_rec = p.rec;
-                        }
-                        s.last_fit_final_ms = p.stack_ms;
-                        s.set_open_stage(OpenStage::Full);
-                        if !s.holding_original
-                            && s.hold_without().is_none()
-                            && !s.original_fit_fresh()
-                        {
-                            s.schedule_original_fit();
-                        }
-                    } else if s.geometry_drag.is_none() {
-                        s.render(Quality::Final);
-                    }
-                }
-            }
-            Err(e) => {
-                if s.gpu_lost() {
-                    s.engine_lost();
-                } else {
-                    s.uses_binned_stage = false;
-                    if s.engine.is_some() {
-                        s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(r) = s.session.jobs.original_rendered.take() {
-        changed = true;
-        match r {
-            Ok(p) => {
-                let current_open = s.session.id();
-                if p.generation == s.original_gen.load(Ordering::SeqCst)
-                    && p.session_id == current_open
-                    && s.session.doc.rec().is_some()
-                    && p.image.size() != (0, 0)
-                {
-                    s.original_fit = Some(CachedOriginalFit {
-                        pixels: p.image,
-                        session_id: p.session_id,
-                        raw: s.original_raw.clone(),
-                        without: s.original_without,
-                    });
-                }
-                if !s.session.jobs.original_rendered.is_pending() {
-                    s.clear_original_busy();
-                }
-            }
-            Err(e) => {
-                if !s.session.jobs.original_rendered.is_pending() {
-                    s.clear_original_busy();
-                }
-                if s.gpu_lost() {
-                    s.engine_lost();
-                } else if s.engine.is_some() {
-                    s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
-                }
-            }
-        }
-    }
     changed |= crate::curve_histograms::poll(s).rebuilds();
     if s.session.jobs.slow_render.take_due(clock, tx).is_some() && s.has_preview && s.any_render_in_flight() {
         s.show_render_indicator = true;
@@ -1631,12 +1431,230 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    stale_zoom_tiles = if zoom_refresh { ZoomTiles::Stale } else { ZoomTiles::Refreshing };
     let refreshed = refresh_stale_zoom_tiles(s, stale_zoom_tiles);
     changed |= eyedropper::poll(s, tx).rebuilds();
     changed |= masks::poll(s, tx).rebuilds();
     changed |= s.hide_render_indicator_once_idle();
     ui.and(landed).and(refreshed).and(Needs::rebuild_if(changed)).answer(tx)
+}
+
+fn poll_the_preview(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
+    let landed = land_the_fit(s, stale_zoom_tiles);
+    if s.preview_asks.deferred_is_due(s.session.jobs.rendered.is_pending(), s.tile_worker.running_live_edit()) {
+        s.render(Quality::Interactive);
+    }
+    landed
+}
+
+fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
+    let Some(r) = s.session.jobs.rendered.take() else {
+        return Needs::NOTHING;
+    };
+    match r {
+        Ok(p) => {
+            let current_gen = s.preview_asks.current().0;
+            let landing = Landing {
+                ticket: Ticket(p.generation),
+                quality: p.quality,
+                usable: s.session.doc.rec().is_some() && p.image.size() != (0, 0),
+            };
+            let at = AtLanding {
+                fit_rendering: s.session.jobs.rendered.is_pending(),
+                zoomed: s.zoom.is_zoomed() && !s.zoom_anim.is_some_and(|a| a.to_fit),
+                binned_frame: p.binned,
+                binned_stage: s.uses_binned_stage,
+            };
+            let behind_tiles = s.fit_is_behind_sharper_tiles(&p);
+            if let Landed::Answer { shown, final_after_quick, upgrade_the_proxy } =
+                s.preview_asks.landed(landing, at, || behind_tiles)
+            {
+                let same_geometry = s.fit_has_the_shown_geometry(&p);
+                let prev_stage = s.open_stage;
+                let landed_long_edge = { let (w, h) = p.image.size(); w.max(h) };
+                if shown {
+                    if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
+                        s.frame_px = p.frame_px;
+                        s.base_frame_px = p.frame_px;
+                    }
+                    s.set_preview(p.image);
+                    s.publish_readbacks(p.readbacks);
+                    s.has_preview = true;
+                    crate::test_seam::note(crate::test_seam::Seen::FitApplied {
+                        generation: p.generation,
+                        quality: p.quality,
+                        long_edge: landed_long_edge,
+                    });
+                    if p.quality == Quality::Final {
+                        s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
+                        if s.fit_requested.0 == p.generation {
+                            s.fit_preview_rev = s.fit_preview_rev.max(s.fit_requested.1);
+                        }
+                        if p.binned {
+                            s.set_open_stage(OpenStage::Binned);
+                            if prev_stage == OpenStage::Binned {
+                                s.last_fit_final_ms = p.elapsed_ms;
+                            }
+                        } else {
+                            s.set_open_stage(OpenStage::Full);
+                            s.last_fit_final_ms = if prev_stage < OpenStage::Full {
+                                p.stack_ms
+                            } else {
+                                p.elapsed_ms
+                            };
+                        }
+                    }
+                    s.base_crop_view = p.crop_view;
+                    s.base_rec = p.rec;
+                }
+                if final_after_quick {
+                    s.request_fit_render(
+                        FitOf::TheDocument,
+                        landing.ticket,
+                        Quality::Final,
+                        p.crop_view,
+                        p.edit_rev,
+                        s.uses_binned_stage,
+                        false,
+                    );
+                }
+                if !s.session.jobs.rendered.is_pending() {
+                    s.render_in_flight = None;
+                }
+                if upgrade_the_proxy {
+                    s.schedule_full_proxy_upgrade();
+                }
+                if p.quality == Quality::Final
+                    && !s.uses_binned_stage
+                    && s.has_preview
+                    && !s.session.jobs.rendered.is_pending()
+                    && s.hold_without().is_none()
+                    && !s.original_fit_fresh()
+                {
+                    s.schedule_original_fit();
+                }
+                if s.zoom.is_zoomed() && !s.zoom_anim.is_some_and(|a| a.to_fit) {
+                    let aspect = s.preview_aspect();
+                    s.zoom.reclamp(aspect);
+                    if p.quality != Quality::Quick
+                        && !s.holding_original
+                        && !s.hold_armed
+                        && s.geometry_drag.is_none()
+                        && (!same_geometry
+                            || !s.visible_tiles_fresh(tiles::TileNamespace::Edited))
+                    {
+                        s.schedule_tiles(tiles::TileNamespace::Edited, p.quality);
+                        *stale_zoom_tiles = ZoomTiles::Refreshing;
+                    }
+                }
+            } else if !s.session.jobs.rendered.is_pending()
+                && s.render_in_flight.is_some_and(|g| g != current_gen)
+            {
+                s.clear_render_busy();
+            }
+        }
+        Err(e) => {
+            s.preview_asks.forget_the_ask();
+            if !s.session.jobs.rendered.is_pending() {
+                s.clear_render_busy();
+            }
+            if s.gpu_lost() {
+                s.engine_lost();
+            } else if s.engine.is_some() {
+                s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+            }
+        }
+    }
+    Needs::REBUILD
+}
+
+fn land_the_proxy_upgrade(s: &mut State) -> Needs {
+    let Some(r) = s.session.jobs.proxy_upgrade.take() else {
+        return Needs::NOTHING;
+    };
+    match r {
+        Ok(up) => {
+            let current_open = s.session.id();
+            if up.session_id == current_open && s.session.doc.rec().is_some() {
+                s.uses_binned_stage = false;
+                let p = up.preview;
+                if up.edit_rev == s.session.doc.drawn_version()
+                    && up.crop_view == crop_view(s)
+                    && p.image.size() != (0, 0)
+                {
+                    if !s.fit_is_behind_sharper_tiles(&p) {
+                        if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
+                            s.frame_px = p.frame_px;
+                            s.base_frame_px = p.frame_px;
+                        }
+                        s.set_preview(p.image);
+                        s.publish_readbacks(p.readbacks);
+                        s.has_preview = true;
+                        s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
+                        s.base_crop_view = p.crop_view;
+                        s.base_rec = p.rec;
+                    }
+                    s.last_fit_final_ms = p.stack_ms;
+                    s.set_open_stage(OpenStage::Full);
+                    if !s.holding_original
+                        && s.hold_without().is_none()
+                        && !s.original_fit_fresh()
+                    {
+                        s.schedule_original_fit();
+                    }
+                } else if s.geometry_drag.is_none() {
+                    s.render(Quality::Final);
+                }
+            }
+        }
+        Err(e) => {
+            if s.gpu_lost() {
+                s.engine_lost();
+            } else {
+                s.uses_binned_stage = false;
+                if s.engine.is_some() {
+                    s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+                }
+            }
+        }
+    }
+    Needs::REBUILD
+}
+
+fn land_the_original(s: &mut State) -> Needs {
+    let Some(r) = s.session.jobs.original_rendered.take() else {
+        return Needs::NOTHING;
+    };
+    match r {
+        Ok(p) => {
+            let current_open = s.session.id();
+            if p.generation == s.original_gen.load(Ordering::SeqCst)
+                && p.session_id == current_open
+                && s.session.doc.rec().is_some()
+                && p.image.size() != (0, 0)
+            {
+                s.original_fit = Some(CachedOriginalFit {
+                    pixels: p.image,
+                    session_id: p.session_id,
+                    raw: s.original_raw.clone(),
+                    without: s.original_without,
+                });
+            }
+            if !s.session.jobs.original_rendered.is_pending() {
+                s.clear_original_busy();
+            }
+        }
+        Err(e) => {
+            if !s.session.jobs.original_rendered.is_pending() {
+                s.clear_original_busy();
+            }
+            if s.gpu_lost() {
+                s.engine_lost();
+            } else if s.engine.is_some() {
+                s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+            }
+        }
+    }
+    Needs::REBUILD
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
