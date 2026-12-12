@@ -20,13 +20,17 @@ impl AppWake {
         }
     }
 
-    pub(crate) fn waker(&self) -> Waker {
+    fn waker(&self) -> Waker {
         let app = self.clone();
         Arc::new(move || app.wake())
     }
 
     pub(crate) fn background<T: Send + 'static>(&self) -> Background<T> {
         Background(Latest::new(self.waker()))
+    }
+
+    pub(crate) fn pool<T: Send + 'static>(&self, name: &'static str, threads: usize) -> Jobs<T> {
+        Jobs::new(name, threads, self.clone())
     }
 }
 
@@ -54,7 +58,7 @@ struct Shared<T> {
     queue: Mutex<VecDeque<(String, Job<T>)>>,
     work: Condvar,
     done: Mutex<Vec<(String, Result<T, String>)>>,
-    waker: Mutex<Option<Waker>>,
+    wake: AppWake,
     running: AtomicUsize,
     closed: AtomicBool,
 }
@@ -71,13 +75,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<T: Send + 'static> Jobs<T> {
-    pub(crate) fn new(name: &'static str, threads: usize) -> Self {
+    fn new(name: &'static str, threads: usize, wake: AppWake) -> Self {
         Self {
             shared: Arc::new(Shared {
                 queue: Mutex::new(VecDeque::new()),
                 work: Condvar::new(),
                 done: Mutex::new(Vec::new()),
-                waker: Mutex::new(None),
+                wake,
                 running: AtomicUsize::new(0),
                 closed: AtomicBool::new(false),
             }),
@@ -85,10 +89,6 @@ impl<T: Send + 'static> Jobs<T> {
             threads: threads.max(1),
             spawned: AtomicUsize::new(0),
         }
-    }
-
-    pub(crate) fn set_waker(&self, waker: Waker) {
-        *lock(&self.shared.waker) = Some(waker);
     }
 
     pub(crate) fn push_back(&self, key: String, job: Job<T>) {
@@ -160,9 +160,7 @@ fn run<T>(shared: &Shared<T>) {
         let r = crate::guard(job, |p| p);
         lock(&shared.done).push((key, r));
         shared.running.fetch_sub(1, Ordering::SeqCst);
-        if let Some(w) = lock(&shared.waker).as_ref() {
-            w();
-        }
+        shared.wake.wake();
     }
 }
 
@@ -191,7 +189,7 @@ mod tests {
 
     #[test]
     fn a_queued_job_with_the_same_key_is_replaced_in_place() {
-        let jobs: Jobs<u32> = Jobs::new("test-jobs", 1);
+        let jobs: Jobs<u32> = AppWake::default().pool("test-jobs", 1);
         let gate = Arc::new(Mutex::new(()));
         let held = gate.lock().unwrap();
         let g = gate.clone();
@@ -221,7 +219,7 @@ mod tests {
 
     #[test]
     fn a_panicking_job_answers_with_an_error() {
-        let jobs: Jobs<u32> = Jobs::new("test-jobs", 2);
+        let jobs: Jobs<u32> = AppWake::default().pool("test-jobs", 2);
         jobs.push_back("p".into(), Box::new(|| panic!("boom")));
         let done = wait_idle(&jobs);
         assert_eq!(done.len(), 1);

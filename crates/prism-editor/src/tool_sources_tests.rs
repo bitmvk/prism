@@ -59,9 +59,8 @@ fn fake(web: HashMap<String, Vec<u8>>) -> Fetch {
 
 fn with_sources(rt: &mut Rt, name: &str, web: HashMap<String, Vec<u8>>) -> std::path::PathBuf {
     let dir = temp_app_dir(&format!("sources-{name}"));
-    let mut sources = ToolSources::new(Some(&dir));
+    let mut sources = ToolSources::new(Some(&dir), &rt.state.wake);
     sources.fetch = fake(web);
-    sources.set_waker(rt.state.wake.waker());
     rt.state.sources = sources;
     dir
 }
@@ -181,7 +180,7 @@ fn adding_a_source_shows_its_tools_and_asks_once() {
     });
     assert!(dir.join("tools/ann/ann.glow/1/tool.toml").exists());
 
-    let back = ToolSources::new(Some(&dir));
+    let back = ToolSources::new(Some(&dir), &crate::jobs::AppWake::default());
     assert!(back.source(added).is_some() && back.warned);
     assert_eq!(back.names.get("ann.glow").map(String::as_str), Some("Glow"));
     assert!(back.tool_set().registry(prism_core::DeviceLimits::MOBILE).tool(&ToolId::new("ann.glow")).is_some());

@@ -21,7 +21,7 @@ use prism_core::ParamError;
 use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
-    FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Latest, Live,
+    FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Live,
     MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, Shape, Transition, Tx,
     Waker, WheelEvent, col, el, row, text,
 };
@@ -38,17 +38,7 @@ use tool_row::{tool_bar, tool_label};
 use document::{Change, Progress};
 
 fn setup(s: &mut State, waker: Waker) {
-    s.wake.attach(waker.clone());
-    s.startup.set_waker(waker.clone());
-    s.tile_worker.set_waker(waker.clone());
-    s.masks.set_waker(waker.clone());
-    s.ai.set_waker(waker.clone());
-    s.bakes.set_waker(waker.clone());
-    s.ai_bench.set_waker(waker.clone());
-    s.sources.set_waker(waker.clone());
-    eyedropper::set_waker(s, waker.clone());
-    s.exporting.set_waker(waker.clone());
-    s.lib.set_waker(waker);
+    s.wake.attach(waker);
     if !cfg!(test) {
         tool_sources::check_due(s);
     }

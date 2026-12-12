@@ -1,7 +1,7 @@
 use crate::autosave::{Autosave, SaveDue};
 use crate::document::ContentVersion;
 use crate::bento::{self, Band, Layout};
-use crate::jobs::{Job, Jobs};
+use crate::jobs::{AppWake, Background, Job, Jobs};
 use crate::library::{self, FailureCause, Library, Photo, THUMB_BUCKETS, Written};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
@@ -11,8 +11,8 @@ use crate::{
 };
 use rune::tok::{self, TextStyle, type_};
 use rune::{
-    Color, El, FileDialogOptions, FileHandle, FileHandleProvider, GrowthSpec, Latest, Pixels,
-    ScrollSpec, SurfaceFit, Tx, Waker, col, el, row, text,
+    Color, El, FileDialogOptions, FileHandle, FileHandleProvider, GrowthSpec, Pixels,
+    ScrollSpec, SurfaceFit, Tx, col, el, row, text,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -107,12 +107,11 @@ impl Filter {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Picker {
     pub(crate) items: Option<Vec<MediaItem>>,
     by_uri: HashMap<String, usize>,
     pub(crate) albums: Vec<Album>,
-    loading: Latest<Result<Vec<MediaItem>, String>>,
+    loading: Background<Result<Vec<MediaItem>, String>>,
     pub(crate) error: Option<String>,
     asked: bool,
     pub(crate) album: Option<String>,
@@ -122,6 +121,26 @@ pub(crate) struct Picker {
     pub(crate) visible: Vec<usize>,
     pub(crate) selected: Vec<String>,
     pub(crate) copied: Vec<(String, String)>,
+}
+
+impl Picker {
+    fn new(wake: &AppWake) -> Self {
+        Self {
+            items: None,
+            by_uri: HashMap::new(),
+            albums: Vec::new(),
+            loading: wake.background(),
+            error: None,
+            asked: false,
+            album: None,
+            albums_open: false,
+            filter_open: false,
+            filter: Filter::default(),
+            visible: Vec::new(),
+            selected: Vec::new(),
+            copied: Vec::new(),
+        }
+    }
 }
 
 struct Placing {
@@ -245,11 +264,11 @@ pub(crate) struct Thumbs {
     gens: HashMap<String, u64>,
 }
 
-impl Default for Thumbs {
-    fn default() -> Self {
+impl Thumbs {
+    fn new(wake: &AppWake) -> Self {
         Self {
-            jobs: Jobs::new("prism-thumbs", THUMB_LOADER_THREADS),
-            develops: Jobs::new("prism-develop", 1),
+            jobs: wake.pool("prism-thumbs", THUMB_LOADER_THREADS),
+            develops: wake.pool("prism-develop", 1),
             to_develop: Vec::new(),
             develop_failures: HashMap::new(),
             on_screen: Arc::default(),
@@ -578,11 +597,6 @@ impl Thumbs {
         self.order.clear();
         self.failed.clear();
     }
-
-    fn set_waker(&self, waker: Waker) {
-        self.jobs.set_waker(waker.clone());
-        self.develops.set_waker(waker);
-    }
 }
 
 pub(crate) struct LibraryUi {
@@ -596,7 +610,7 @@ pub(crate) struct LibraryUi {
     autosave: Autosave,
     pub(crate) missing: HashSet<u64>,
     unknown: HashSet<u64>,
-    missing_check: Latest<Vec<(u64, Exists)>>,
+    missing_check: Background<Vec<(u64, Exists)>>,
     recheck: Option<f64>,
     recheck_wait: f64,
     checked: (Access, u64),
@@ -631,11 +645,11 @@ pub(crate) struct LibraryUi {
 }
 
 impl LibraryUi {
-    pub(crate) fn new(app_dir: Option<&Path>, media: Arc<dyn Media>) -> Self {
+    pub(crate) fn new(app_dir: Option<&Path>, media: Arc<dyn Media>, wake: &AppWake) -> Self {
         let checked = (media.access(), media.resumes());
         let mut ui = Self {
             screen: Screen::Library,
-            library: Library::load(app_dir),
+            library: Library::load(app_dir, wake),
             media,
             editing: None,
             pending_open: None,
@@ -644,7 +658,7 @@ impl LibraryUi {
             autosave: Autosave::default(),
             missing: HashSet::new(),
             unknown: HashSet::new(),
-            missing_check: Latest::default(),
+            missing_check: wake.background(),
             recheck: None,
             recheck_wait: MISSING_RECHECK_FIRST_DELAY_SECS,
             checked,
@@ -656,10 +670,10 @@ impl LibraryUi {
             confirm_export: None,
             copied: None,
             batch: None,
-            batch_jobs: Jobs::new("prism-batch", 1),
+            batch_jobs: wake.pool("prism-batch", 1),
             aspect_todo: VecDeque::new(),
             aspect_asked: HashSet::new(),
-            aspect_jobs: Jobs::new("prism-aspects", 1),
+            aspect_jobs: wake.pool("prism-aspects", 1),
             aspect_found: Vec::new(),
             aspect_committed: None,
             aspect_reading: Vec::new(),
@@ -667,11 +681,11 @@ impl LibraryUi {
             placed_toasts: Vec::new(),
             bento: RefCell::new(Bento::default()),
             access_asked: false,
-            copying: Jobs::new("prism-copy", 1),
+            copying: wake.pool("prism-copy", 1),
             copy_batches: 0,
-            picker: Picker::default(),
-            thumbs: Thumbs::default(),
-            desk: desk::Desk::default(),
+            picker: Picker::new(wake),
+            thumbs: Thumbs::new(wake),
+            desk: desk::Desk::new(wake),
             scale: std::cell::Cell::new(1.0),
             flight: None,
             scroll_y: Rc::default(),
@@ -850,17 +864,6 @@ impl LibraryUi {
         b.bands.clone()
     }
 
-    pub(crate) fn set_waker(&self, waker: Waker) {
-        self.library.set_waker(waker.clone());
-        self.missing_check.set_waker(waker.clone());
-        self.copying.set_waker(waker.clone());
-        self.desk.set_waker(waker.clone());
-        self.batch_jobs.set_waker(waker.clone());
-        self.aspect_jobs.set_waker(waker.clone());
-        self.picker.loading.set_waker(waker.clone());
-        self.thumbs.set_waker(waker);
-    }
-
     fn check_originals(&mut self) {
         let photos: Vec<(u64, String)> = self
             .library
@@ -874,7 +877,7 @@ impl LibraryUi {
         }
         let media = self.media.clone();
         let originals = self.library.originals_dir();
-        self.missing_check.request(photos, move |photos| {
+        self.missing_check.request(move || {
             crate::guard(
                 move || {
                     Ok::<_, String>(originals_exist(
@@ -1484,7 +1487,7 @@ fn load_items(s: &mut State) {
     s.lib
         .picker
         .loading
-        .request((), move |_| crate::guard(move || media.items(), |p| p));
+        .request(move || crate::guard(move || media.items(), |p| p));
 }
 
 fn toggle_pick(s: &mut State, uri: &str) {
@@ -3523,7 +3526,7 @@ mod thumbs_tests {
 
     #[test]
     fn a_job_older_than_a_push_front_is_dropped_when_it_lands() {
-        let mut t = Thumbs::default();
+        let mut t = Thumbs::new(&AppWake::default());
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = std::sync::Mutex::new(Some(wait));
         let _ = t.get("l:1", 0.0);
@@ -3548,7 +3551,7 @@ mod thumbs_tests {
 
     #[test]
     fn a_large_thumbnail_loads_small_first_then_sharp() {
-        let mut t = Thumbs::default();
+        let mut t = Thumbs::new(&AppWake::default());
         let px = t.get("l:1", 1500.0);
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let job = |asked: &std::sync::Arc<std::sync::Mutex<Vec<u32>>>| {
@@ -3579,7 +3582,7 @@ mod thumbs_tests {
 
     #[test]
     fn a_thumbnail_that_failed_is_asked_for_again_once_its_retry_is_due_without_the_view_asking() {
-        let mut t = Thumbs::default();
+        let mut t = Thumbs::new(&AppWake::default());
         let _ = t.get("l:1", 0.0);
         let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let failing = |asked: &std::sync::Arc<std::sync::atomic::AtomicU32>| {

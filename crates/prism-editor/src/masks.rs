@@ -1,4 +1,5 @@
 use crate::document::DrawnVersion;
+use crate::jobs::{AppWake, Background};
 use prism_core::tool::Caller;
 use crate::document::{Change, Progress};
 use prism_core::render::{Cancel, Coverage, MaskOverlay, Render};
@@ -29,8 +30,8 @@ use prism_core::tool::{
 use prism_core::{Engine, Instance, Params};
 use rune::tok::{self, type_};
 use rune::{
-    Color, Drag, Edge, El, HasPopup, Latest, Live, Phase, ScrollSpec, Shape, Transition,
-    Tx, Waker, col, el, row, text,
+    Color, Drag, Edge, El, HasPopup, Live, Phase, ScrollSpec, Shape, Transition,
+    Tx, col, el, row, text,
 };
 use rune_kit::Kit;
 use std::collections::HashMap;
@@ -100,7 +101,7 @@ const PIN_CENTROID_LONG_EDGES_PX: [f32; 2] = [128.0, QUICK_LONG_EDGE];
 
 pub(crate) struct Masks {
     view: Option<View>,
-    overlay_req: Latest<Result<OverlayOut, String>>,
+    overlay_req: Background<Result<OverlayOut, String>>,
     epoch: Arc<AtomicU64>,
     overlay: GpuImage,
     shown: Option<OverlayKey>,
@@ -114,7 +115,7 @@ pub(crate) struct Masks {
     pins: HashMap<InstanceId, Pin>,
     pin_keys: Vec<PinKey>,
     pin_keys_of: Option<(DrawnVersion, u64, crate::session::SessionId)>,
-    pin_req: Latest<Result<Pin, String>>,
+    pin_req: Background<Result<Pin, String>>,
     pin_asked: Option<PinKey>,
 }
 
@@ -153,11 +154,11 @@ struct Confirm {
     dont_show: bool,
 }
 
-impl Default for Masks {
-    fn default() -> Self {
+impl Masks {
+    pub(crate) fn new(wake: &AppWake) -> Self {
         Self {
             view: None,
-            overlay_req: Latest::default(),
+            overlay_req: wake.background(),
             epoch: Arc::new(AtomicU64::new(0)),
             overlay: GpuImage::new(),
             shown: None,
@@ -171,7 +172,7 @@ impl Default for Masks {
             pins: HashMap::new(),
             pin_keys: Vec::new(),
             pin_keys_of: None,
-            pin_req: Latest::default(),
+            pin_req: wake.background(),
             pin_asked: None,
         }
     }
@@ -307,11 +308,6 @@ impl Masks {
 
     pub(crate) fn layer_selected(&self) -> bool {
         self.open_layer().is_some()
-    }
-
-    pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.overlay_req.set_waker(waker.clone());
-        self.pin_req.set_waker(waker);
     }
 
     pub(crate) fn reset(&mut self) {
@@ -1265,7 +1261,7 @@ fn request_overlay(s: &mut State) {
     let binned = s.uses_binned_stage;
     let edit_rev = s.session.doc.drawn_version();
     s.masks.requested = Some((key, edit_rev));
-    s.masks.overlay_req.request((), move |_| {
+    s.masks.overlay_req.request(move || {
         guard(
             move || {
                 let stale = || {
@@ -1581,7 +1577,7 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     let life = s.session.life();
     let binned = s.uses_binned_stage;
     s.masks.pin_asked = Some(key);
-    s.masks.pin_req.request((), move |_| {
+    s.masks.pin_req.request(move || {
         guard(
             move || {
                 let superseded = || life.ended();

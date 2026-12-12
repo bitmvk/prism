@@ -240,8 +240,7 @@ fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> R
             s.app_data = app_data::AppData::load(Some(dir));
             s.settings = s.app_data.settings();
         }
-        s.lib = LibraryUi::new(dir, media);
-        s.lib.set_waker(s.wake.waker());
+        s.lib = LibraryUi::new(dir, media, &s.wake);
     });
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
@@ -537,7 +536,7 @@ fn edits_that_could_not_be_written_land_on_a_retry_after_their_photo_is_closed()
     std::fs::remove_file(&edits).unwrap();
     rt.frame(crate::library::RETRY_A_FAILED_SAVE_AFTER_SECS + 1.0);
     settle(&mut rt, "the retry lands", |s| !s.lib.library.has_edits_not_on_disk(id, &rec));
-    let on_disk = crate::library::Library::load(Some(&dir)).store_for(id).load(&rec.source().id).unwrap();
+    let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default()).store_for(id).load(&rec.source().id).unwrap();
     assert!(on_disk.is_some(), "the newest edits are on disk");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2819,7 +2818,7 @@ fn an_edit_made_while_another_photo_opens_is_on_disk_once_that_photo_lands() {
     media.release();
     settle(&mut rt, "c lands", |s| s.lib.editing == Some(c) && s.has_preview && quiet(s));
     rt.state.lib.library.flush();
-    let on_disk = crate::library::Library::load(Some(&dir)).store().load(&a_source).unwrap().expect("a's record");
+    let on_disk = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default()).store().load(&a_source).unwrap().expect("a's record");
     let rec = rt.state.engine.as_ref().unwrap().admit(on_disk).unwrap();
     assert_eq!(
         rec.find(tool).unwrap().params().at_as::<f32>(param_path!("tone.exposure")),

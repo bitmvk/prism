@@ -55,15 +55,14 @@ impl EdgeEntry {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct Exporting {
-    job: rune::Latest<Result<crate::ExportOut, String>>,
+    job: crate::jobs::Background<Result<crate::ExportOut, String>>,
     source: Option<prism_core::edit::SourceId>,
 }
 
 impl Exporting {
-    pub(crate) fn set_waker(&self, waker: rune::Waker) {
-        self.job.set_waker(waker);
+    pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
+        Self { job: wake.background(), source: None }
     }
 
     pub(crate) fn of(&self) -> Option<&prism_core::edit::SourceId> {
@@ -80,7 +79,7 @@ impl Exporting {
         work: impl FnOnce() -> Result<crate::ExportOut, String> + Send + 'static,
     ) {
         self.source = Some(source);
-        self.job.request((), move |_| work());
+        self.job.request(work);
     }
 
     pub(crate) fn take_finished(&mut self) -> Option<Result<crate::ExportOut, String>> {

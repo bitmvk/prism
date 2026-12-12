@@ -35,8 +35,7 @@ fn install(s: &mut State, id: &str, name: &str) {
 fn with_store(rt: &mut Rt, name: &str, empty: bool) {
     let dir = std::env::temp_dir().join(format!("prism-ai-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut ai = AiMasks::new(Some(&dir));
-    ai.set_waker(rt.state.wake.waker());
+    let ai = AiMasks::new(Some(&dir), &rt.state.wake);
     rt.state.ai = ai;
     if !empty {
         install(&mut rt.state, MODEL_ID, "Brightness");
@@ -497,7 +496,7 @@ fn settings_offers_the_performance_test() {
     let mut rt = rune::App::new(crate::app_tests::phone_app())
         .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
     with_store(&mut rt, "bench-ui", true);
-    rt.state.ai_bench = crate::ai_bench::Bench::new(Some(&std::env::temp_dir()));
+    rt.state.ai_bench = crate::ai_bench::Bench::new(Some(&std::env::temp_dir()), &rt.state.wake);
     rt.state.ai.catalog = CatalogState::Loaded(Catalog {
         version: 1,
         models: Vec::new(),

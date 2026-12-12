@@ -262,7 +262,7 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
     let late = make_engine(prism_core::testing::gpu()).expect("GPU");
     let landing = late.clone();
     rt.update(|s, _| {
-        s.startup.request((), move |_| Ok(landing));
+        s.startup.request(move || Ok(landing));
     });
     settle(&mut rt, "late startup", |s| s.engine.as_ref().is_some_and(|e| Arc::ptr_eq(e, &late)) && idle(s));
     assert!(
@@ -3814,7 +3814,7 @@ fn batches_landed_on(worker: &tiles::TileWorker) -> Vec<Result<tiles::TileBatchR
 fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
-    let worker = Arc::new(tiles::TileWorker::default());
+    let worker = Arc::new(tiles::TileWorker::new(&crate::jobs::AppWake::default()));
     let first_start = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let cancel_it = worker.clone();
     crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
@@ -3839,8 +3839,9 @@ fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
 fn the_tile_worker_survives_a_panicking_waker() {
     let rt = opened();
     let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
-    let worker = tiles::TileWorker::default();
-    worker.set_waker(Arc::new(|| panic!("a waker that panics")));
+    let wake = crate::jobs::AppWake::default();
+    wake.attach(Arc::new(|| panic!("a waker that panics")));
+    let worker = tiles::TileWorker::new(&wake);
     worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
     assert!(batches_landed_on(&worker).iter().any(Result::is_ok));
     worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
@@ -3850,7 +3851,7 @@ fn the_tile_worker_survives_a_panicking_waker() {
 #[test]
 fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered() {
     let rt = opened();
-    let worker = tiles::TileWorker::default();
+    let worker = tiles::TileWorker::new(&crate::jobs::AppWake::default());
     let photo_a = crate::session::Session::none(&crate::jobs::AppWake::default());
     worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_a)]);
     drop(photo_a);

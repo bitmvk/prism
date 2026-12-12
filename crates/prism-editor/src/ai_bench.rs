@@ -1,7 +1,7 @@
 use crate::{State, tok, type_};
 use prism_ml::ModelStore;
 use prism_ml::bench::{BENCH_URL, BenchRow, BenchSpec};
-use rune::{El, Waker, col, el, text};
+use rune::{El, col, el, text};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,23 +32,19 @@ pub(crate) struct Bench {
     store: Option<Arc<ModelStore>>,
     shared: Arc<Mutex<Shared>>,
     cancel: Arc<AtomicBool>,
-    waker: Option<Waker>,
+    wake: crate::jobs::AppWake,
     seen: u64,
 }
 
 impl Bench {
-    pub(crate) fn new(app_dir: Option<&std::path::Path>) -> Self {
+    pub(crate) fn new(app_dir: Option<&std::path::Path>, wake: &crate::jobs::AppWake) -> Self {
         Self {
             store: app_dir.map(|d| Arc::new(ModelStore::new(d.join(DIR)))),
             shared: Arc::default(),
             cancel: Arc::default(),
-            waker: None,
+            wake: wake.clone(),
             seen: 0,
         }
-    }
-
-    pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
     }
 
     fn phase(&self) -> Phase {
@@ -85,10 +81,8 @@ fn start(s: &mut State) {
         sh.spec = None;
         sh.rev += 1;
     }
-    let (shared, waker) = (b.shared.clone(), b.waker.clone());
-    let spawned = std::thread::Builder::new()
-        .name("prism-ai-bench".into())
-        .spawn(move || {
+    let (shared, wake) = (b.shared.clone(), b.wake.clone());
+    let spawned = crate::test_seam::spawn("prism-ai-bench", move || {
             let result = crate::guard(
                 || BenchSpec::fetch(BENCH_URL).map_err(|e| e.to_string()),
                 |e| e,
@@ -106,9 +100,7 @@ fn start(s: &mut State) {
             };
             sh.rev += 1;
             drop(sh);
-            if let Some(w) = &waker {
-                w();
-            }
+            wake.wake();
         });
     if let Err(e) = spawned {
         let mut sh = lock(&s.ai_bench.shared);
@@ -134,20 +126,14 @@ fn run_model(s: &mut State, model: &str) {
         sh.rows.clear();
         sh.rev += 1;
     }
-    let (shared, cancel, waker) = (b.shared.clone(), b.cancel.clone(), b.waker.clone());
-    let wake = move || {
-        if let Some(w) = &waker {
-            w();
-        }
-    };
+    let (shared, cancel, app) = (b.shared.clone(), b.cancel.clone(), b.wake.clone());
+    let wake = move || app.wake();
     let set = move |shared: &Mutex<Shared>, phase: Phase| {
         let mut sh = lock(shared);
         sh.phase = phase;
         sh.rev += 1;
     };
-    let spawned = std::thread::Builder::new()
-        .name("prism-ai-bench".into())
-        .spawn(move || {
+    let spawned = crate::test_seam::spawn("prism-ai-bench", move || {
             let result = crate::guard(
                 || -> Result<(), String> {
                     let last = std::sync::atomic::AtomicU64::new(u64::MAX);

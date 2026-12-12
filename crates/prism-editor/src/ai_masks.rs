@@ -11,7 +11,7 @@ pub(crate) use prism_tools::ai_mask::SUBJECT;
 use crate::settings::Refine;
 use prism_core::host::MlSettings;
 use prism_tools::ai_mask::{self, MaskModels, Quality as ModelQuality};
-use rune::{El, Latest, Waker, col, el, row, text};
+use rune::{El, col, el, row, text};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,39 +53,33 @@ pub(crate) struct AiMasks {
     pub(crate) store: Option<Arc<ModelStore>>,
     installed: Vec<Installed>,
     models: Option<MaskModels>,
-    catalog_req: Latest<Result<Catalog, String>>,
+    catalog_req: crate::jobs::Background<Result<Catalog, String>>,
     pub(crate) catalog: CatalogState,
     downloads: Jobs<String>,
     progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     cancels: HashMap<String, Arc<AtomicBool>>,
     pub(crate) run: Option<Run>,
     pub(crate) popup: Option<Popup>,
-    waker: Option<Waker>,
+    wake: crate::jobs::AppWake,
 }
 
 impl AiMasks {
-    pub(crate) fn new(app_dir: Option<&std::path::Path>) -> Self {
+    pub(crate) fn new(app_dir: Option<&std::path::Path>, wake: &crate::jobs::AppWake) -> Self {
         let store = app_dir.map(|d| Arc::new(ModelStore::new(d.join(MODELS_DIR))));
         let installed = store.as_ref().map(|s| s.installed()).unwrap_or_default();
         Self {
             models: store.clone().map(|store| MaskModels::new(store)),
             store,
             installed,
-            catalog_req: Latest::default(),
+            catalog_req: wake.background(),
             catalog: CatalogState::default(),
-            downloads: Jobs::new("prism-model-download", 1),
+            downloads: wake.pool("prism-model-download", 1),
             progress: Arc::default(),
             cancels: HashMap::new(),
             run: None,
             popup: None,
-            waker: None,
+            wake: wake.clone(),
         }
-    }
-
-    pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.catalog_req.set_waker(waker.clone());
-        self.downloads.set_waker(waker.clone());
-        self.waker = Some(waker);
     }
 
     pub(crate) fn subject_models(&self) -> Vec<&Installed> {
@@ -229,7 +223,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
 
 pub(crate) fn load_catalog(s: &mut State) {
     s.ai.catalog = CatalogState::Loading;
-    s.ai.catalog_req.request((), |_| {
+    s.ai.catalog_req.request(|| {
         crate::guard(
             || Catalog::fetch(prism_ml::CATALOG_URL).map_err(|e| e.to_string()),
             |e| e,
@@ -246,7 +240,7 @@ fn download(s: &mut State, entry: CatalogEntry) {
     let cancel = Arc::new(AtomicBool::new(false));
     s.ai.cancels.insert(id.clone(), cancel.clone());
     let progress = s.ai.progress.clone();
-    let waker = s.ai.waker.clone();
+    let wake = s.ai.wake.clone();
     let key = id.clone();
     s.ai.downloads.push_back(
         id.clone(),
@@ -256,10 +250,8 @@ fn download(s: &mut State, entry: CatalogEntry) {
                 (progress.lock().unwrap_or_else(|p| p.into_inner()))
                     .insert(key.clone(), (done, total));
                 let percent_or_mib = (done * 100).checked_div(total).unwrap_or(done >> 20);
-                if last_redrawn_percent.swap(percent_or_mib, Ordering::Relaxed) != percent_or_mib
-                    && let Some(w) = &waker
-                {
-                    w();
+                if last_redrawn_percent.swap(percent_or_mib, Ordering::Relaxed) != percent_or_mib {
+                    wake.wake();
                 }
             };
             store

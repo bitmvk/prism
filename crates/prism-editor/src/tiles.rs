@@ -4,7 +4,6 @@ use prism_core::Engine;
 use prism_core::edit::EditRecord;
 use prism_core::engine::RenderRequest;
 use prism_core::{Region, RenderScale};
-use rune::Waker;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
@@ -708,7 +707,7 @@ struct TileQueue {
     pending: VecDeque<Queued>,
     completed: Vec<Finished>,
     running: Option<RunningBatch>,
-    waker: Option<Waker>,
+    wake: crate::jobs::AppWake,
     closed: bool,
 }
 
@@ -790,8 +789,9 @@ pub(crate) struct TileWorker {
     shared: Arc<TileShared>,
 }
 
-impl Default for TileWorker {
-    fn default() -> Self {
+impl TileWorker {
+    pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
+        let wake = wake.clone();
         let shared = Arc::new(TileShared {
             queue: Mutex::new(TileQueue {
                 epochs: [0, 0],
@@ -799,7 +799,7 @@ impl Default for TileWorker {
                 pending: VecDeque::new(),
                 completed: Vec::new(),
                 running: None,
-                waker: None,
+                wake,
                 closed: false,
             }),
             work: Condvar::new(),
@@ -824,10 +824,6 @@ impl Drop for TileWorker {
 }
 
 impl TileWorker {
-    pub(crate) fn set_waker(&self, waker: Waker) {
-        self.shared.lock().waker = Some(waker);
-    }
-
     pub(crate) fn set_jobs(&self, mut jobs: Vec<TileBatchJob>) {
         let mut g = self.shared.lock();
         g.bump_all_epochs();
@@ -964,12 +960,12 @@ fn run_tile_worker(shared: &TileShared) {
                 let cancellation = g.cancellation_for(ran.namespace);
                 g.completed.push(Finished { namespace: ran.namespace, cancellation, result });
             }
-            (pushed || idle).then(|| g.waker.clone()).flatten()
+            (pushed || idle).then(|| g.wake.clone())
         };
-        if let Some(w) = wake
+        if let Some(app) = wake
             && let Err(panic) = guard(
                 || {
-                    w();
+                    app.wake();
                     Ok(())
                 },
                 |panic| panic,

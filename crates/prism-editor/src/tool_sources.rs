@@ -5,7 +5,7 @@ use prism_core::{DeviceLimits, Engine, Registry};
 use prism_tools::installed::{self, Package, Store};
 use prism_core::package::PackageAge;
 use prism_tools::sources::{Address, BUILTIN_NAMESPACE, DEFAULT_SOURCE, Entry, Index, released_after_this_app};
-use rune::{Latest, TextEdit, Waker};
+use rune::TextEdit;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -95,11 +95,11 @@ pub(crate) struct ToolSources {
     pub(crate) field: TextEdit,
     pub(crate) adding: Option<Adding>,
     pub(crate) missing: Option<prism_core::InstanceId>,
-    reload: Latest<Result<Arc<Engine>, String>>,
+    reload: crate::jobs::Background<Result<Arc<Engine>, String>>,
 }
 
 impl ToolSources {
-    pub(crate) fn new(app_dir: Option<&Path>) -> Self {
+    pub(crate) fn new(app_dir: Option<&Path>, wake: &crate::jobs::AppWake) -> Self {
         let file = app_dir.map(|d| d.join(SOURCES_FILE));
         let kept: Kept = (file.as_ref())
             .and_then(|f| std::fs::read(f).ok())
@@ -125,8 +125,8 @@ impl ToolSources {
             names: kept.names,
             warned: kept.warned,
             fetch: net(),
-            checks: Jobs::new("prism-tool-check", 2),
-            installs: Jobs::new("prism-tool-install", 1),
+            checks: wake.pool("prism-tool-check", 2),
+            installs: wake.pool("prism-tool-install", 1),
             checking: HashSet::new(),
             failed: HashMap::new(),
             installing: HashSet::new(),
@@ -135,14 +135,8 @@ impl ToolSources {
             field: TextEdit::default(),
             adding: None,
             missing: None,
-            reload: Latest::default(),
+            reload: wake.background(),
         }
-    }
-
-    pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.checks.set_waker(waker.clone());
-        self.installs.set_waker(waker.clone());
-        self.reload.set_waker(waker);
     }
 
     fn save(&self) {
@@ -564,7 +558,7 @@ pub(crate) fn reload(s: &mut State) {
         return;
     };
     let set = s.sources.tool_set();
-    s.sources.reload.request((), move |_| {
+    s.sources.reload.request(move || {
         crate::guard(
             move || Ok(Arc::new(eng.with_registry(set.registry(eng.registry().limits())))),
             |e| e,
@@ -574,7 +568,7 @@ pub(crate) fn reload(s: &mut State) {
 
 #[cfg(test)]
 pub(crate) fn reload_to(s: &mut State, reloaded: Arc<Engine>) {
-    s.sources.reload.request((), move |_| Ok(reloaded));
+    s.sources.reload.request(move || Ok(reloaded));
 }
 
 pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {

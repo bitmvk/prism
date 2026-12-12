@@ -404,9 +404,9 @@ pub(crate) struct Library {
 }
 
 impl Library {
-    pub(crate) fn load(app_dir: Option<&Path>) -> Self {
+    pub(crate) fn load(app_dir: Option<&Path>, wake: &crate::jobs::AppWake) -> Self {
         let Some(app_dir) = app_dir else {
-            return Self::new(None, 1, Vec::new(), None);
+            return Self::new(wake, None, 1, Vec::new(), None);
         };
         let dir = app_dir.join(LIBRARY_DIR);
         let path = dir.join(LIBRARY_FILE);
@@ -420,12 +420,12 @@ impl Library {
         };
         match parsed {
             Ok(None) => {
-                let lib = Self::new(Some(dir), 1, Vec::new(), None);
+                let lib = Self::new(wake, Some(dir), 1, Vec::new(), None);
                 lib.clean_old_thumbs();
                 lib
             }
             Ok(Some(f)) if f.version <= LIBRARY_VERSION => {
-                let lib = Self::new(Some(dir), f.next_id, f.photos, None);
+                let lib = Self::new(wake, Some(dir), f.next_id, f.photos, None);
                 lib.clean_old_thumbs();
                 lib.sweep();
                 lib
@@ -436,6 +436,7 @@ impl Library {
                     f.version
                 );
                 Self::new(
+                    wake,
                     None,
                     1,
                     Vec::new(),
@@ -461,12 +462,13 @@ impl Library {
                     ),
                     Err(_) => "Your library couldn't be read, so a new one was started".into(),
                 };
-                Self::new(Some(dir), 1, Vec::new(), Some(warning))
+                Self::new(wake, Some(dir), 1, Vec::new(), Some(warning))
             }
         }
     }
 
     fn new(
+        wake: &crate::jobs::AppWake,
         dir: Option<PathBuf>,
         next_id: u64,
         photos: Vec<Photo>,
@@ -485,17 +487,13 @@ impl Library {
             store: Arc::new(LibraryStore::new(disk)),
             live: Arc::new(Mutex::new(HashMap::new())),
             thumbs_written: Arc::new(AtomicUsize::new(0)),
-            writer: Jobs::new("prism-library-writer", ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED),
+            writer: wake.pool("prism-library-writer", ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED),
             failed_write: None,
             upright: Arc::new(AtomicBool::new(true)),
             warning,
         };
         lib.reindex();
         lib
-    }
-
-    pub(crate) fn set_waker(&self, waker: rune::Waker) {
-        self.writer.set_waker(waker);
     }
 
     pub(crate) fn take_warning(&mut self) -> Option<String> {
@@ -1115,7 +1113,7 @@ mod tests {
     #[test]
     fn imports_persist_newest_first_and_skip_duplicates() {
         let dir = temp_dir("persist");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert_eq!(lib.import(&[pair("a"), pair("b"), pair("a")], 10), [1, 2]);
         assert_eq!(lib.import(&[pair("c"), pair("a")], 20), [3]);
         assert_eq!(uris(&lib), ["c", "a", "b"]);
@@ -1123,7 +1121,7 @@ mod tests {
         lib.note_opened(1, &SourceId("photo-1".into()), true);
         lib.flush();
 
-        let mut again = Library::load(Some(&dir));
+        let mut again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert_eq!(uris(&again), ["c", "a", "b"]);
         assert_eq!(again.get(1).unwrap().source.as_deref(), Some("photo-1"));
         assert!(again.get(1).unwrap().edited);
@@ -1136,7 +1134,7 @@ mod tests {
     #[test]
     fn remove_forgets_the_entry_thumbnail_and_record() {
         let dir = temp_dir("remove");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
         lib.save_record(1, &Arc::new(rec.clone()), ContentVersion::next());
@@ -1164,14 +1162,14 @@ mod tests {
         assert!(lib.photos().is_empty());
         assert!(!thumb.exists());
         assert!(lib.store().load(&rec.source().id).unwrap().is_none());
-        assert!(Library::load(Some(&dir)).photos().is_empty());
+        assert!(Library::load(Some(&dir), &crate::jobs::AppWake::default()).photos().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn thumbnails_are_kept_per_bucket_and_made_from_larger_ones() {
         let dir = temp_dir("buckets");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a"), pair("b")], 0);
         lib.flush();
         let w = lib.thumb_writer(1);
@@ -1203,7 +1201,7 @@ mod tests {
         write_thumb(&thumbs.join("7-1024.jpg"), 1, 1, &[0; 4]).unwrap();
         write_thumb(&thumbs.join("7.jpg"), 1, 1, &[0; 4]).unwrap();
         write_thumb(&thumbs.join("2-512.jpg"), 1, 1, &[0; 4]).unwrap();
-        let again = Library::load(Some(&dir));
+        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         again.flush();
         assert!(!thumbs.join("7-1024.jpg").exists() && !thumbs.join("7.jpg").exists());
         assert!(thumbs.join("2-512.jpg").exists() && thumbs.join("1.jpg").exists());
@@ -1216,7 +1214,7 @@ mod tests {
     #[test]
     fn a_writer_older_than_a_reset_writes_nothing() {
         let dir = temp_dir("stale-writer");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a"), pair("b")], 0);
         lib.flush();
         let thumb = |v: u8| crate::media::Thumb {
@@ -1263,7 +1261,7 @@ mod tests {
         assert!(left("1-512.jpg") && left("2-512.jpg"), "the smallest bucket stays");
 
         let lib_dir = temp_dir("disk-cap-lib");
-        let mut lib = Library::load(Some(&lib_dir));
+        let mut lib = Library::load(Some(&lib_dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a"), pair("b")], 0);
         lib.flush();
         let t = crate::media::Thumb {
@@ -1289,11 +1287,11 @@ mod tests {
         std::fs::create_dir_all(&picks).unwrap();
         std::fs::write(picks.join("old.jpg"), b"x").unwrap();
         let _ = std::fs::remove_file(lib_dir.join(LIBRARY_DIR).join(PICKS_BUCKETED_MARK));
-        Library::load(Some(&lib_dir)).flush();
+        Library::load(Some(&lib_dir), &crate::jobs::AppWake::default()).flush();
         assert!(!picks.join("old.jpg").exists());
         std::fs::create_dir_all(&picks).unwrap();
         std::fs::write(picks.join("new.jpg"), b"x").unwrap();
-        Library::load(Some(&lib_dir)).flush();
+        Library::load(Some(&lib_dir), &crate::jobs::AppWake::default()).flush();
         assert!(picks.join("new.jpg").exists(), "only once");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&lib_dir);
@@ -1302,7 +1300,7 @@ mod tests {
     #[test]
     fn writes_for_a_removed_photo_are_dropped_and_strays_swept() {
         let dir = temp_dir("late");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a"), pair("b")], 0);
         let writer = lib.thumb_writer(1);
         let rec = record("photo-a");
@@ -1329,7 +1327,7 @@ mod tests {
         assert!(edits.load(&rec.source().id).unwrap().is_none());
 
         write_thumb(&lib.thumb_path(1, 512).unwrap(), 1, 1, &[0; 4]).unwrap();
-        let again = Library::load(Some(&dir));
+        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         again.flush();
         assert!(!again.thumb_path(1, 512).unwrap().exists());
         assert_eq!(uris(&again), ["b"]);
@@ -1339,7 +1337,7 @@ mod tests {
     #[test]
     fn a_save_that_could_not_be_written_is_reported_and_keeps_its_record_until_a_write_lands() {
         let dir = temp_dir("unwritable");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
         lib.note_opened(1, &rec.source().id, true);
@@ -1369,7 +1367,7 @@ mod tests {
     fn queued_saves_coalesce_and_loads_see_the_newest() {
         let eng = crate::app_tests::engine_with(Vec::new());
         let dir = temp_dir("saves");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a")], 0);
         let mut rec = record("photo-a");
         let mut queued = Vec::new();
@@ -1414,7 +1412,7 @@ mod tests {
     #[test]
     fn thumbnails_from_before_they_were_upright_are_dropped_once() {
         let dir = temp_dir("upright");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a"), pair("b")], 0);
         lib.note_opened(1, &SourceId("photo-a".into()), true);
         let t = crate::media::Thumb {
@@ -1432,7 +1430,7 @@ mod tests {
         let mark = dir.join(LIBRARY_DIR).join(THUMBS_UPRIGHT_MARK);
         std::fs::remove_file(&mark).unwrap();
 
-        let again = Library::load(Some(&dir));
+        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         again.flush();
         assert!(again.thumbs_ready());
         assert!(
@@ -1448,13 +1446,13 @@ mod tests {
 
         again.thumb_writer(2).write(&t, 512).unwrap();
         std::fs::remove_file(&mark).unwrap();
-        let third = Library::load(Some(&dir));
+        let third = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         third.flush();
         assert!(!third.thumb_path(2, 512).unwrap().exists());
         assert!(mark.exists());
 
         third.thumb_writer(2).write(&t, 512).unwrap();
-        let fourth = Library::load(Some(&dir));
+        let fourth = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         fourth.flush();
         assert!(fourth.thumb_path(2, 512).unwrap().exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1463,7 +1461,7 @@ mod tests {
     #[test]
     fn thumbnails_smaller_than_their_bucket_are_dropped_once() {
         let dir = temp_dir("sharp");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a"), pair("b")], 0);
         lib.note_opened(1, &SourceId("photo-a".into()), true);
         let thumb = |long: u32| crate::media::Thumb {
@@ -1481,7 +1479,7 @@ mod tests {
         let mark = dir.join(LIBRARY_DIR).join(THUMBS_SHARP_MARK);
         std::fs::remove_file(&mark).unwrap();
 
-        let again = Library::load(Some(&dir));
+        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         again.flush();
         assert!(again.thumbs_ready());
         let kept = |id, b| again.thumb_path(id, b).unwrap().exists();
@@ -1491,7 +1489,7 @@ mod tests {
         assert!(mark.exists());
 
         again.thumb_writer(2).write(&thumb(540), 1024).unwrap();
-        let third = Library::load(Some(&dir));
+        let third = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         third.flush();
         assert!(third.thumb_path(2, 1024).unwrap().exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1500,7 +1498,7 @@ mod tests {
     #[test]
     fn reset_edits_removes_the_record_and_keeps_the_photo() {
         let dir = temp_dir("reset");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
         lib.note_opened(1, &rec.source().id, true);
@@ -1509,7 +1507,7 @@ mod tests {
         lib.save();
         lib.flush();
         assert!(lib.store().load(&rec.source().id).unwrap().is_none());
-        let again = Library::load(Some(&dir));
+        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         let p = again.get(1).unwrap();
         assert!(!p.edited);
         assert_eq!(
@@ -1525,7 +1523,7 @@ mod tests {
     #[test]
     fn a_reset_resets_every_entry_sharing_the_record() {
         let dir = temp_dir("reset-shared");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a"), pair("b")], 0);
         let rec = record("photo-a");
         lib.note_opened(1, &rec.source().id, true);
@@ -1544,7 +1542,7 @@ mod tests {
     #[test]
     fn aspects_are_saved_when_known_and_old_files_load_without_them() {
         let dir = temp_dir("aspects");
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         lib.import(&[pair("a"), pair("b")], 0);
         lib.flush();
         let json = std::fs::read_to_string(dir.join(LIBRARY_DIR).join(LIBRARY_FILE)).unwrap();
@@ -1553,7 +1551,7 @@ mod tests {
         lib.flush();
         lib.set_aspects(&[(1, 1.505)]);
         assert!(!lib.writing(), "within 1%: nothing to save");
-        let again = Library::load(Some(&dir));
+        let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert_eq!(again.get(1).unwrap().aspect, Some(1.5));
         assert_eq!(again.get(2).unwrap().aspect, None);
         again.flush();
@@ -1570,7 +1568,7 @@ mod tests {
             b"{\"version\": 1, \"photos\": [",
         )
         .unwrap();
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert!(lib.take_warning().is_some());
         assert!(lib.photos().is_empty());
         let aside: Vec<String> = std::fs::read_dir(&lib_dir)
@@ -1582,7 +1580,7 @@ mod tests {
         assert_eq!(aside.len(), 1);
         lib.import(&[pair("a")], 0);
         lib.flush();
-        assert_eq!(uris(&Library::load(Some(&dir))), ["a"]);
+        assert_eq!(uris(&Library::load(Some(&dir), &crate::jobs::AppWake::default())), ["a"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1593,7 +1591,7 @@ mod tests {
         std::fs::create_dir_all(&lib_dir).unwrap();
         let newer = r#"{"version": 99, "next_id": 5, "photos": []}"#;
         std::fs::write(lib_dir.join(LIBRARY_FILE), newer).unwrap();
-        let mut lib = Library::load(Some(&dir));
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert!(lib.take_warning().is_some());
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");

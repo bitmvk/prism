@@ -176,8 +176,8 @@ pub(crate) struct Desk {
     meta_jobs: Jobs<(u64, Meta)>,
 }
 
-impl Default for Desk {
-    fn default() -> Self {
+impl Desk {
+    pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
         Self {
             collection: Collection::All,
             chip: Chip::All,
@@ -188,19 +188,12 @@ impl Default for Desk {
             anchor: None,
             preview: false,
             collapsed: HashSet::new(),
-            scans: Jobs::new("prism-scan", 1),
+            scans: wake.pool("prism-scan", 1),
             scanned: false,
             meta: HashMap::new(),
             meta_asked: HashSet::new(),
-            meta_jobs: Jobs::new("prism-meta", 2),
+            meta_jobs: wake.pool("prism-meta", 2),
         }
-    }
-}
-
-impl Desk {
-    pub(crate) fn set_waker(&self, waker: rune::Waker) {
-        self.scans.set_waker(waker.clone());
-        self.meta_jobs.set_waker(waker);
     }
 }
 
@@ -449,8 +442,7 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
 
 pub(crate) fn scene(s: &mut State, folder: &str) {
     s.app_data = crate::app_data::AppData::load(None);
-    s.lib = LibraryUi::new(None, s.lib.media.clone());
-    s.lib.set_waker(s.wake.waker());
+    s.lib = LibraryUi::new(None, s.lib.media.clone(), &s.wake);
     let mut found = Vec::new();
     scan(Path::new(folder), 0, &mut found);
     add(s, &found);

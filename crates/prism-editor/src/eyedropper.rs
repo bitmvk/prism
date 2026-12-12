@@ -17,7 +17,8 @@ use prism_core::geom::{Mat3, Pt, Rect};
 use prism_core::params::{ParamKind, ParamPath, ParamValue, RangeVal};
 use prism_core::tool::ToolId;
 use rune::tok;
-use rune::{Color, Drag, El, Latest, Phase, Shape, Transition, Tx, Waker, el};
+use crate::jobs::{AppWake, Background};
+use rune::{Color, Drag, El, Phase, Shape, Transition, Tx, el};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -32,11 +33,10 @@ pub(crate) enum Pick {
     Hook,
 }
 
-#[derive(Default)]
 pub(crate) struct Eyedropper {
     armed: Option<Armed>,
-    req: Latest<(Job, Result<[f32; 3], String>)>,
-    preview_req: Latest<(PreviewJob, Result<GpuImage, String>)>,
+    req: Background<(Job, Result<[f32; 3], String>)>,
+    preview_req: Background<(PreviewJob, Result<GpuImage, String>)>,
     last_preview_start_clock: Option<f64>,
     epoch: Arc<AtomicU64>,
 }
@@ -79,9 +79,16 @@ fn samples(kind: &ParamKind) -> bool {
     }
 }
 
-pub(crate) fn set_waker(s: &mut State, waker: Waker) {
-    s.eyedropper.req.set_waker(waker.clone());
-    s.eyedropper.preview_req.set_waker(waker);
+impl Eyedropper {
+    pub(crate) fn new(wake: &AppWake) -> Self {
+        Self {
+            armed: None,
+            req: wake.background(),
+            preview_req: wake.background(),
+            last_preview_start_clock: None,
+            epoch: Arc::default(),
+        }
+    }
 }
 
 fn armed(s: &State) -> Option<&Armed> {
@@ -212,7 +219,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         pick,
     };
     let binned = s.uses_binned_stage;
-    s.eyedropper.req.request((), move |_| {
+    s.eyedropper.req.request(move || {
         let epoch = job.epoch;
         let rgb = guard(
             move || {
@@ -399,7 +406,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     s.eyedropper.last_preview_start_clock = Some(s.clock);
     crate::test_seam::note(crate::test_seam::Seen::EyedropperPreviewStarted);
     let binned = s.uses_binned_stage;
-    s.eyedropper.preview_req.request((), move |_| {
+    s.eyedropper.preview_req.request(move || {
         let epoch = job.epoch;
         let img = guard(
             move || {

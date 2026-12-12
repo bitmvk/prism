@@ -6,7 +6,7 @@ use prism_core::edit::{Instance, InstanceId};
 use prism_core::params::{BlobBinding, BlobRef, ParamPath, ParamValue, Params};
 use prism_core::host::HostData;
 use prism_core::tool::{BakeMode, Blob, ParamReads, Recorded, ToolDef, ValuesABakeRead};
-use rune::{El, Tx, Waker, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -55,9 +55,9 @@ pub(crate) struct Bakes {
 }
 
 impl Bakes {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
         Self {
-            jobs: Jobs::new("prism-bake", 1),
+            jobs: wake.pool("prism-bake", 1),
             running: HashMap::new(),
             next_seq: 0,
             errors: HashMap::new(),
@@ -66,10 +66,6 @@ impl Bakes {
             scanned: None,
             rev: 0,
         }
-    }
-
-    pub(crate) fn set_waker(&self, waker: Waker) {
-        self.jobs.set_waker(waker);
     }
 
     pub(crate) fn failed(&self, id: InstanceId) -> Option<&str> {
