@@ -6,8 +6,7 @@ use prism_core::{Engine, ParamValue};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-const MANIFEST: &str = r#"
-package = 7
+const MANIFEST_BODY: &str = r#"
 id = "test.reads_a_when_b"
 version = 1
 name = "Reads a when b"
@@ -29,6 +28,11 @@ type = "pixel"
 wgsl = "shader.wgsl"
 "#;
 
+fn manifest() -> &'static str {
+    static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(MANIFEST_BODY));
+    &STATED
+}
+
 const KEEPS_THE_IMAGE: &str = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
 
 const READS_A_ONLY_WHEN_B: &str = r#"
@@ -47,7 +51,7 @@ fn counted(calls: &Arc<AtomicU32>) -> ToolDef {
 }
 
 fn counted_as(id: &str, script: &str, calls: &Arc<AtomicU32>) -> ToolDef {
-    let manifest = MANIFEST.replace("test.reads_a_when_b", id);
+    let manifest = manifest().replace("test.reads_a_when_b", id);
     let files: Vec<(&str, &[u8])> = vec![
         ("tool.toml", manifest.as_bytes()),
         ("icon.svg", b"<svg/>"),

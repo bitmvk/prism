@@ -8,10 +8,10 @@ fn package(kind: &str, extra_params: &str, files: &[(&str, &str)]) -> ToolDef {
 }
 
 fn try_package(output: &str, kind: &str, extra_params: &str, files: &[(&str, &str)]) -> Result<ToolDef, PackageError> {
-    let toml = format!(
-        "package = 7\nid = \"user.kind\"\nversion = 1\nname = \"Kind\"\nicon = \"icon.svg\"\noutput = \"{output}\"\n\n\
+    let toml = prism_core::package::in_this_package_format(&format!(
+        "id = \"user.kind\"\nversion = 1\nname = \"Kind\"\nicon = \"icon.svg\"\noutput = \"{output}\"\n\n\
          [[params]]\nkey = \"strokes\"\nlabel = \"Strokes\"\nkind = \"strokes\"\n{extra_params}\n[kind]\n{kind}"
-    );
+    ));
     let mut all: Vec<(&str, &str)> = vec![("tool.toml", &toml), ("icon.svg", "<svg/>")];
     all.extend_from_slice(files);
     ToolDef::from_files(&|n| all.iter().find(|(f, _)| *f == n).map(|(_, b)| b.as_bytes().to_vec()))

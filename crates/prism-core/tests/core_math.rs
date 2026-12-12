@@ -338,8 +338,7 @@ fn the_identity_manifest_field() {
     use prism_core::tool::ToolDef;
     use prism_core::{DeviceLimits, RegisterError, Registry};
 
-    let pixel = r#"
-package = 7
+    let pixel = prism_core::package::in_this_package_format(r#"
 id = "user.identity"
 version = 1
 name = "Identity"
@@ -357,7 +356,7 @@ wgsl = "shader.wgsl"
 key = "amount"
 label = "Amount"
 kind = { float = { default = 0.1, min = 0.0, max = 1.0, unit = "plain" } }
-"#;
+"#);
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
     let build = |toml: &str| {
         let files: &[(&str, &[u8])] = &[
@@ -374,7 +373,7 @@ kind = { float = { default = 0.1, min = 0.0, max = 1.0, unit = "plain" } }
             .unwrap()
     };
 
-    let def = build(pixel);
+    let def = build(&pixel);
     assert_eq!(def.identity, prism_core::tool::Identity::AtDefaults);
     let defaults = def.default_params();
     assert_eq!(defaults.at_as::<f32>(param_path!("amount")), Some(0.1));
@@ -417,8 +416,7 @@ fn a_shader_naming_a_blob_texture_directly_is_refused_with_the_accessors_to_use(
     use prism_core::tool::ToolDef;
     use prism_core::{DeviceLimits, RegisterError, Registry};
 
-    let toml = r#"
-package = 7
+    let toml = prism_core::package::in_this_package_format(r#"
 id = "user.blob_reader"
 version = 1
 name = "Blob reader"
@@ -432,7 +430,7 @@ wgsl = "shader.wgsl"
 key = "mask"
 label = "Mask"
 kind = "blob"
-"#;
+"#);
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { \
                   return px * textureLoad(blob_mask, vec2i(0, 0), 0).r; }";
     let files: &[(&str, &[u8])] = &[("tool.toml", toml.as_bytes()), ("icon.svg", b"<svg/>"), ("shader.wgsl", shader.as_bytes())];
@@ -452,8 +450,7 @@ kind = "blob"
 fn category_and_gesture_manifest_fields() {
     use prism_core::tool::{Category, ToolDef};
 
-    let manifest = r#"
-package = 7
+    let manifest = prism_core::package::in_this_package_format(r#"
 id = "user.cat"
 version = 1
 name = "Cat"
@@ -477,7 +474,7 @@ key = "b"
 label = "B"
 gesture = false
 kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
-"#;
+"#);
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }";
     let build = |toml: &str| {
         let files: &[(&str, &[u8])] = &[
@@ -488,7 +485,7 @@ kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
         ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec()))
     };
 
-    let def = build(manifest).unwrap();
+    let def = build(&manifest).unwrap();
     assert_eq!(def.category, Some(Category::Effects));
     assert!(
         def.gesture,

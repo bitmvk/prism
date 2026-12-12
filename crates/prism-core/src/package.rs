@@ -12,6 +12,11 @@ pub const PACKAGE_FORMAT: u32 = 7;
 
 const PACKAGE_FORMAT_KEY: &str = "package";
 
+#[cfg(any(test, feature = "test-util"))]
+pub fn in_this_package_format(manifest_body: &str) -> String {
+    format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n{manifest_body}")
+}
+
 pub const LUAU_FILE: &str = "tool.luau";
 
 #[derive(Debug, thiserror::Error)]
@@ -690,8 +695,7 @@ impl ToolDef {
 mod tests {
     use super::*;
 
-    const MANIFEST: &str = r#"
-package = 7
+    const MANIFEST_BODY: &str = r#"
 id = "test.includes"
 version = 1
 name = "Includes"
@@ -710,6 +714,11 @@ wgsl = "main.wgsl"
 writes = { name = "out", format = "rgba32f" }
 "#;
 
+    fn manifest() -> &'static str {
+        static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::package::in_this_package_format(MANIFEST_BODY));
+        &STATED
+    }
+
     fn build(files: &[(&str, &str)]) -> Result<ToolDef, PackageError> {
         ToolDef::from_files(&|name| {
             files
@@ -724,7 +733,7 @@ writes = { name = "out", format = "rgba32f" }
     }
 
     fn with_mode(icon_from: &str, icons: &str) -> String {
-        MANIFEST.replace(
+        manifest().replace(
             "placement = \"middle\"\n",
             &format!("placement = \"middle\"\nicon_from = \"{icon_from}\"\n"),
         ) + &format!(
@@ -774,7 +783,7 @@ writes = { name = "out", format = "rgba32f" }
     #[test]
     fn a_package_of_any_other_format_is_refused_saying_which_app_it_was_made_for() {
         let with = |line: &str| {
-            let manifest = MANIFEST.replace(&format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n"), line);
+            let manifest = manifest().replace(&format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n"), line);
             build(&[("tool.toml", manifest.as_str()), ("icon.svg", "<svg/>"), ("main.wgsl", "fn main() {}\n")])
         };
         assert!(with(&format!("{PACKAGE_FORMAT_KEY} = {PACKAGE_FORMAT}\n")).is_ok());
@@ -798,7 +807,7 @@ writes = { name = "out", format = "rgba32f" }
     #[test]
     fn the_luau_table_goes_with_tool_luau() {
         let with = |table: &str, script: bool| {
-            let manifest = MANIFEST.replace("[kind]", &format!("{table}\n[kind]"));
+            let manifest = manifest().replace("[kind]", &format!("{table}\n[kind]"));
             let mut files = vec![
                 ("tool.toml", manifest.as_str()),
                 ("icon.svg", "<svg/>"),
@@ -823,7 +832,7 @@ writes = { name = "out", format = "rgba32f" }
     #[test]
     fn the_bake_key_names_a_mode() {
         let with = |line: &str| {
-            let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"));
+            let manifest = manifest().replace("[kind]", &format!("{line}\n[kind]"));
             build(&[
                 ("tool.toml", manifest.as_str()),
                 ("icon.svg", "<svg/>"),
@@ -843,7 +852,7 @@ writes = { name = "out", format = "rgba32f" }
     #[test]
     fn a_field_that_may_only_name_a_top_level_param_refuses_a_struct_field() {
         let manifest = |line: &str| {
-            MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
+            manifest().replace("[kind]", &format!("{line}\n[kind]"))
                 + "[[params]]\nkey = \"band\"\nlabel = \"Band\"\n\
                    kind = { struct = { fields = [{ key = \"hue\", label = \"Hue\", \
                    kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" } } }] } }\n"
@@ -864,8 +873,7 @@ writes = { name = "out", format = "rgba32f" }
         assert!(malformed.contains("empty segment"), "{malformed}");
     }
 
-    const CROPPING_MANIFEST: &str = r#"
-package = 7
+    const CROPPING_MANIFEST_BODY: &str = r#"
 id = "test.cropping"
 version = 1
 name = "Cropping"
@@ -902,8 +910,13 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
 ] } } } }
 "#;
 
+    fn cropping_manifest() -> &'static str {
+        static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| crate::package::in_this_package_format(CROPPING_MANIFEST_BODY));
+        &STATED
+    }
+
     fn cropping(crop_and_guides: &str, lines_max: &str) -> Result<ToolDef, PackageError> {
-        let manifest = CROPPING_MANIFEST.replace("CROP_AND_GUIDES", crop_and_guides).replace("LINES_MAX", lines_max);
+        let manifest = cropping_manifest().replace("CROP_AND_GUIDES", crop_and_guides).replace("LINES_MAX", lines_max);
         build(&[("tool.toml", manifest.as_str()), ("icon.svg", "<svg/>"), ("main.wgsl", "fn main() {}\n")])
     }
 
@@ -943,7 +956,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
     #[test]
     fn pick_names_a_param_or_struct_field_and_needs_the_hook() {
         let with = |line: &str| {
-            let manifest = MANIFEST.replace("[kind]", &format!("{line}\n[kind]"))
+            let manifest = manifest().replace("[kind]", &format!("{line}\n[kind]"))
                 + "[[params]]\nkey = \"amount\"\nlabel = \"Amount\"\n\
                    kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" } }\n\
                    [[params]]\nkey = \"band\"\nlabel = \"Band\"\n\
@@ -979,7 +992,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
     #[test]
     fn includes_are_normalised_before_dedup_and_allow_trailing_comments() {
         let files = [
-            ("tool.toml", MANIFEST),
+            ("tool.toml", manifest()),
             ("icon.svg", "<svg/>"),
             (
                 "main.wgsl",
@@ -1009,7 +1022,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
     #[test]
     fn includes_resolve_from_the_package_root() {
         let files = [
-            ("tool.toml", MANIFEST),
+            ("tool.toml", manifest()),
             ("icon.svg", "<svg/>"),
             ("main.wgsl", "#include \"sub/x.wgsl\"\nfn main() {}\n"),
             ("sub/x.wgsl", "#include \"shared/c.wgsl\"\n// X\n"),
@@ -1026,7 +1039,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
     #[test]
     fn includes_may_not_escape_the_package_root() {
         let files = [
-            ("tool.toml", MANIFEST),
+            ("tool.toml", manifest()),
             ("icon.svg", "<svg/>"),
             ("main.wgsl", "#include \"../escape.wgsl\"\nfn main() {}\n"),
         ];
@@ -1045,7 +1058,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
         std::fs::create_dir_all(&pkg).unwrap();
         let outside = base.join("outside.wgsl");
         std::fs::write(&outside, "// outside\n").unwrap();
-        std::fs::write(pkg.join("tool.toml"), MANIFEST).unwrap();
+        std::fs::write(pkg.join("tool.toml"), manifest()).unwrap();
         std::fs::write(pkg.join("icon.svg"), "<svg/>").unwrap();
         std::fs::write(
             pkg.join("main.wgsl"),
@@ -1074,7 +1087,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
 
     #[test]
     fn input_output_and_placement_default_to_a_middle_rgb_image_tool() {
-        let toml = MANIFEST
+        let toml = manifest()
             .replace("input = \"rgb\"\n", "")
             .replace("output = \"image\"\n", "")
             .replace("placement = \"middle\"\n", "");
@@ -1099,28 +1112,30 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
             ];
             build(&files).map(|_| ())
         };
-        let typo = MANIFEST.replace("placement = ", "placment = ");
+        let typo = manifest().replace("placement = ", "placment = ");
         assert!(matches!(load(typo), Err(PackageError::Manifest(_))), "top level");
-        let kind = MANIFEST.replace("type = \"filter\"", "type = \"filter\"\npixel_wsgl = \"x\"");
+        let kind = manifest().replace("type = \"filter\"", "type = \"filter\"\npixel_wsgl = \"x\"");
         assert!(matches!(load(kind), Err(PackageError::Manifest(_))), "[kind]");
-        let pass = MANIFEST.replace("wgsl = \"main.wgsl\"", "wgsl = \"main.wgsl\"\nwhen_ = []");
+        let pass = manifest().replace("wgsl = \"main.wgsl\"", "wgsl = \"main.wgsl\"\nwhen_ = []");
         assert!(matches!(load(pass), Err(PackageError::Manifest(_))), "a pass");
         let param = format!(
-            "{MANIFEST}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\nhiden = true\n\
-             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" }} }}\n"
+            "{}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\nhiden = true\n\
+             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\" }} }}\n",
+            manifest()
         );
         assert!(matches!(load(param), Err(PackageError::Manifest(_))), "a param");
         let kind_field = format!(
-            "{MANIFEST}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\n\
-             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\", unti = \"stops\" }} }}\n"
+            "{}\n[[params]]\nkey = \"a\"\nlabel = \"A\"\n\
+             kind = {{ float = {{ default = 0.0, min = 0.0, max = 1.0, unit = \"plain\", unti = \"stops\" }} }}\n",
+            manifest()
         );
         assert!(matches!(load(kind_field), Err(PackageError::Manifest(_))), "a param kind");
-        let geometry = MANIFEST.replace(
+        let geometry = manifest().replace(
             "type = \"filter\"",
             "type = \"geometry\"\nmap = \"analytic\"\ninverse_wgsl = \"main.wgsl\"",
         );
         assert!(matches!(load(geometry), Err(PackageError::Manifest(_))), "the old geometry `map` grammar is gone");
-        let modifier = MANIFEST.replace("type = \"filter\"", "type = \"mask_modifier\"");
+        let modifier = manifest().replace("type = \"filter\"", "type = \"mask_modifier\"");
         assert!(matches!(load(modifier), Err(PackageError::Manifest(_))), "the old mask_modifier kind is gone");
     }
 
@@ -1128,8 +1143,9 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
     fn enum_options_need_a_key_and_saved_edits_keep_it() {
         let manifest = |options: &str| {
             format!(
-                "{MANIFEST}\n[[params]]\nkey = \"mode\"\nlabel = \"Mode\"\n\
-                 kind = {{ enum = {{ default = \"custom_light\", options = [{options}] }} }}\n"
+                "{}\n[[params]]\nkey = \"mode\"\nlabel = \"Mode\"\n\
+                 kind = {{ enum = {{ default = \"custom_light\", options = [{options}] }} }}\n",
+                manifest()
             )
         };
         let build_with = |toml: &str| {
@@ -1158,7 +1174,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
     #[test]
     fn core_modules_are_included_from_the_app_not_the_package() {
         let files = [
-            ("tool.toml", MANIFEST),
+            ("tool.toml", manifest()),
             ("icon.svg", "<svg/>"),
             (
                 "main.wgsl",
@@ -1174,7 +1190,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
         assert_eq!(count(wgsl, "fn core_to_oklab("), 1, "{wgsl}");
         assert!(!wgsl.contains("the package's own copy"), "{wgsl}");
         let files = [
-            ("tool.toml", MANIFEST),
+            ("tool.toml", manifest()),
             ("icon.svg", "<svg/>"),
             ("main.wgsl", "#include \"core/nope.wgsl\"\nfn main() {}\n"),
         ];
@@ -1185,8 +1201,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
 
     #[test]
     fn param_hidden_parses_and_defaults_false() {
-        let toml = r#"
-package = 7
+        let toml = crate::package::in_this_package_format(r#"
 id = "test.hidden"
 version = 1
 name = "Hidden"
@@ -1223,9 +1238,9 @@ key = "internal"
 label = "Internal"
 hidden = true
 kind = { float = { default = 0.0, min = -10.0, max = 10.0, unit = "plain" } }
-"#;
+"#);
         let files = [
-            ("tool.toml", toml),
+            ("tool.toml", toml.as_str()),
             ("icon.svg", "<svg/>"),
             (
                 "shader.wgsl",

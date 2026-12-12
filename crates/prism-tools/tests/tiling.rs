@@ -275,8 +275,7 @@ fn user_demosaic_package() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("tool.toml"),
-        r#"
-package = 7
+        prism_core::package::in_this_package_format(r#"
 id = "user.demosaic.superpixel"
 version = 1
 name = "Superpixel (half detail)"
@@ -296,7 +295,7 @@ wgsl = "main.wgsl"
 raw = "every_texel"
 reach = { render_px = 1 }
 writes = { name = "out", format = "rgba32f" }
-"#,
+"#),
     )
     .unwrap();
     std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();
@@ -531,9 +530,8 @@ fn a_raw_pass_reaching_along_y_only_tiles_like_the_whole_frame() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("tool.toml"),
-        format!(
+        prism_core::package::in_this_package_format(&format!(
             r#"
-package = 7
 id = "user.demosaic.column_mean"
 version = 1
 name = "Column mean"
@@ -554,7 +552,7 @@ raw = "every_texel"
 reach = {{ render_px = {REACH_Y_PX}, along = "y" }}
 writes = {{ name = "out", format = "rgba32f" }}
 "#
-        ),
+        )),
     )
     .unwrap();
     std::fs::write(dir.join("icon.svg"), "<svg/>").unwrap();

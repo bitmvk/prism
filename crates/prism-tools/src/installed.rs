@@ -579,11 +579,11 @@ mod tests {
     fn the_bake_key_needs_a_bake_hook() {
         use prism_core::tool::BakeMode;
         let grain = |bake: &str, luau: Option<&str>| {
-            let toml = format!(
-                "package = 7\nid = \"t.bake\"\nversion = 1\nname = \"T\"\nicon = \"i.svg\"\n{bake}\n\n\
+            let toml = prism_core::package::in_this_package_format(&format!(
+                "id = \"t.bake\"\nversion = 1\nname = \"T\"\nicon = \"i.svg\"\n{bake}\n\n\
                  [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n\n\
                  [[params]]\nkey = \"m\"\nlabel = \"M\"\nkind = \"blob\"\n"
-            );
+            ));
             let luau = luau.map(str::to_string);
             ToolDef::from_files(&|n| match n {
                 "tool.toml" => Some(toml.clone().into_bytes()),

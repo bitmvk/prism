@@ -5,8 +5,7 @@ use prism_core::edit::StackEntry;
 use prism_core::tool::{Caller, ToolDef};
 use prism_core::{Engine, ParamValue};
 
-const MANIFEST: &str = r#"
-package = 7
+const MANIFEST_BODY: &str = r#"
 id = "test.halo_fails_above_half"
 version = 1
 name = "Halo fails above half"
@@ -29,6 +28,11 @@ reach = { hook = true }
 writes = { name = "out", format = "rgba16f" }
 "#;
 
+fn manifest() -> &'static str {
+    static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(MANIFEST_BODY));
+    &STATED
+}
+
 const HALVES_THE_IMAGE: &str =
     "fn run(ctx: PassCtx, p: Params) -> vec4f { let c = textureLoad(core_input, ctx.px, 0); return vec4f(c.rgb * 0.5, c.a); }";
 
@@ -40,7 +44,7 @@ return {
 "#;
 
 fn halo_fails_above_half() -> ToolDef {
-    tool_from(MANIFEST, HOOKS)
+    tool_from(manifest(), HOOKS)
 }
 
 fn tool_from(manifest: &str, hooks: &str) -> ToolDef {
@@ -244,7 +248,7 @@ fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
 #[test]
 fn a_tool_whose_identity_hook_fails_is_left_out_marked_on_its_row_and_refuses_export() {
     let def = tool_from(
-        &MANIFEST.replace("icon = \"icon.svg\"", "icon = \"icon.svg\"\nidentity = \"hook\""),
+        &manifest().replace("icon = \"icon.svg\"", "icon = \"icon.svg\"\nidentity = \"hook\""),
         &HOOKS.replace("return {", "return {\n  identity = function() error(\"no identity for this tool\") end,"),
     );
     let eng = engine_with(&def);
@@ -317,7 +321,7 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
 
 #[test]
 fn a_raw_tool_besides_the_demosaic_cannot_reach_so_only_the_demosaic_is_read_for_reach_at_source_scale() {
-    let mosaic_filter = MANIFEST.replace("icon = \"icon.svg\"", "icon = \"icon.svg\"\ninput = \"mosaic\"");
+    let mosaic_filter = manifest().replace("icon = \"icon.svg\"", "icon = \"icon.svg\"\ninput = \"mosaic\"");
     let files: Vec<(&str, &[u8])> = vec![
         ("tool.toml", mosaic_filter.as_bytes()),
         ("icon.svg", b"<svg/>"),

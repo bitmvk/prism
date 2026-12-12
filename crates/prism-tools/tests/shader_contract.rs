@@ -245,11 +245,11 @@ fn budget_keeps_builtins() {
 }
 
 fn runaway(budget: Option<u32>) -> ToolDef {
-    let toml = format!(
-        "package = 7\nid = \"test.runaway\"\nversion = 1\nname = \"Runaway\"\nicon = \"icon.svg\"\n{}\
+    let toml = prism_core::package::in_this_package_format(&format!(
+        "id = \"test.runaway\"\nversion = 1\nname = \"Runaway\"\nicon = \"icon.svg\"\n{}\
          [kind]\ntype = \"pixel\"\nwgsl = \"shader.wgsl\"\n",
         budget.map(|b| format!("loop_budget = {b}\n")).unwrap_or_default()
-    );
+    ));
     let shader = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f {\n\
                   \x20   var n = 0.0;\n\
                   \x20   loop { n += 1.0; }\n\
@@ -278,9 +278,9 @@ fn budget_stops_a_runaway_loop_at_the_declared_count() {
 
 #[test]
 fn loop_budget_is_capped() {
-    let toml = "package = 7\nid = \"t.x\"\nversion = 1\nname = \"X\"\nicon = \"i.svg\"\nloop_budget = 70000\n\
-                [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n";
-    let files = [("tool.toml", toml), ("i.svg", "<svg/>"), ("s.wgsl", "")];
+    let toml = prism_core::package::in_this_package_format("id = \"t.x\"\nversion = 1\nname = \"X\"\nicon = \"i.svg\"\nloop_budget = 70000\n\
+                [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n");
+    let files = [("tool.toml", toml.as_str()), ("i.svg", "<svg/>"), ("s.wgsl", "")];
     let e = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, t)| t.as_bytes().to_vec()))
         .unwrap_err();
     assert!(e.to_string().contains("65536"), "{e}");
@@ -288,9 +288,9 @@ fn loop_budget_is_capped() {
 }
 
 fn refusal(shader: &str, extra: &[(&str, &str)]) -> String {
-    let toml = "package = 7\nid = \"test.bad\"\nversion = 1\nname = \"Bad\"\nicon = \"icon.svg\"\n\
-                [kind]\ntype = \"pixel\"\nwgsl = \"shader.wgsl\"\n";
-    let mut files = vec![("tool.toml", toml), ("icon.svg", "<svg/>"), ("shader.wgsl", shader)];
+    let toml = prism_core::package::in_this_package_format("id = \"test.bad\"\nversion = 1\nname = \"Bad\"\nicon = \"icon.svg\"\n\
+                [kind]\ntype = \"pixel\"\nwgsl = \"shader.wgsl\"\n");
+    let mut files = vec![("tool.toml", toml.as_str()), ("icon.svg", "<svg/>"), ("shader.wgsl", shader)];
     files.extend_from_slice(extra);
     let def = match ToolDef::from_files(&|n| {
         files.iter().find(|(f, _)| *f == n).map(|(_, t)| t.as_bytes().to_vec())
@@ -342,9 +342,9 @@ fn shaders_outside_the_contract_are_refused() {
         assert!(e.contains(want), "{shader}\n→ {e}");
     }
     let ok = format!("#include \"core/oklab.wgsl\"\n{APPLY}");
-    let toml = "package = 7\nid = \"test.ok\"\nversion = 1\nname = \"Ok\"\nicon = \"icon.svg\"\n\
-                [kind]\ntype = \"pixel\"\nwgsl = \"shader.wgsl\"\n";
-    let files = [("tool.toml", toml), ("icon.svg", "<svg/>"), ("shader.wgsl", ok.as_str())];
+    let toml = prism_core::package::in_this_package_format("id = \"test.ok\"\nversion = 1\nname = \"Ok\"\nicon = \"icon.svg\"\n\
+                [kind]\ntype = \"pixel\"\nwgsl = \"shader.wgsl\"\n");
+    let files = [("tool.toml", toml.as_str()), ("icon.svg", "<svg/>"), ("shader.wgsl", ok.as_str())];
     let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, t)| t.as_bytes().to_vec()))
         .unwrap();
     Registry::new(DeviceLimits::MOBILE).add_tool(def).unwrap();
@@ -376,13 +376,13 @@ fn raw_filter(pass: &str) -> Result<(), String> {
 
 fn filter_with_form(pass: &str, reads: &str, mask: bool, form: &str) -> Result<(), String> {
     let (input, fmt) = if mask { ("input = \"mask\"\noutput = \"mask\"\n", "r32f") } else { ("", "rgba32f") };
-    let toml = format!(
-        "package = 7\nid = \"test.f\"\nversion = 1\nname = \"F\"\nicon = \"icon.svg\"\n{input}\
+    let toml = prism_core::package::in_this_package_format(&format!(
+        "id = \"test.f\"\nversion = 1\nname = \"F\"\nicon = \"icon.svg\"\n{input}\
          [[params]]\nkey = \"gain\"\nlabel = \"Gain\"\nkind = {{ float = {{ default = 1.0, min = 0.0, max = 2.0, unit = \"plain\" }} }}\n\
          [kind]\ntype = \"filter\"\noutput = \"out\"\n\
          [[kind.passes]]\nname = \"out\"\nwgsl = \"out.wgsl\"\n{form}reads = [{reads}]\n\
          writes = {{ name = \"out\", format = \"{fmt}\" }}\n"
-    );
+    ));
     let files = [("tool.toml", toml.as_str()), ("icon.svg", "<svg/>"), ("out.wgsl", pass)];
     let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, t)| t.as_bytes().to_vec()))
         .map_err(|e| e.to_string())?;

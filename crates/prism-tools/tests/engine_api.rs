@@ -734,8 +734,7 @@ fn filter_tools_read_frame_probe_data() {
     let dir = temp_dir("probe-data");
     std::fs::write(
         dir.join("tool.toml"),
-        r#"
-package = 7
+        prism_core::package::in_this_package_format(r#"
 id = "user.probe_data"
 version = 1
 name = "Probe data"
@@ -753,7 +752,7 @@ name = "out"
 wgsl = "main.wgsl"
 raw = "every_texel"
 writes = { name = "out", format = "rgba32f" }
-"#,
+"#),
     )
     .unwrap();
     std::fs::write(dir.join("icon.png"), [0x89, b'P', b'N', b'G']).unwrap();
@@ -807,8 +806,7 @@ fn user_tool_package_from_a_folder() {
     let dir = temp_dir("pkg");
     std::fs::write(
         dir.join("tool.toml"),
-        r#"
-package = 7
+        prism_core::package::in_this_package_format(r#"
 id = "user.invert"
 version = 1
 name = "Invert"
@@ -820,7 +818,7 @@ placement = "late"
 [kind]
 type = "pixel"
 wgsl = "shader.wgsl"
-"#,
+"#),
     )
     .unwrap();
     std::fs::write(dir.join("icon.png"), [0x89, b'P', b'N', b'G']).unwrap();
@@ -1108,8 +1106,7 @@ fn dither_varies_codes_but_keeps_the_mean() {
 }
 
 fn conditional_fallback_tool() -> ToolDef {
-    let manifest = r#"
-package = 7
+    let manifest = prism_core::package::in_this_package_format(r#"
 id = "test.conditional"
 version = 1
 name = "Conditional"
@@ -1153,7 +1150,7 @@ wgsl = "main.wgsl"
 raw = "every_texel"
 reads = ["b"]
 writes = { name = "out", format = "rgba32f" }
-"#;
+"#);
     let shader = "@compute @workgroup_size(8, 8)\n\
 fn main(@builtin(global_invocation_id) id: vec3u) {\n\
     let p = vec2i(id.xy);\n\
@@ -1374,8 +1371,7 @@ fn a_reload_keeps_the_compiled_pipelines_of_unchanged_tools() {
 
 #[test]
 fn a_swapped_registry_drops_the_pipelines_of_tools_no_live_registry_holds() {
-    let manifest = r#"
-package = 7
+    let manifest = prism_core::package::in_this_package_format(r#"
 id = "test.halves"
 version = 1
 name = "Halves"
@@ -1389,7 +1385,7 @@ output = "out"
 name = "out"
 wgsl = "out.wgsl"
 writes = { name = "out", format = "rgba16f" }
-"#;
+"#);
     let shader = "fn run(ctx: PassCtx, p: Params) -> vec4f { let c = textureLoad(core_input, ctx.px, 0); return vec4f(c.rgb * 0.5, c.a); }";
     let files: Vec<(&str, &[u8])> = vec![("tool.toml", manifest.as_bytes()), ("icon.svg", b"<svg/>"), ("out.wgsl", shader.as_bytes())];
     let def = ToolDef::from_files(&|n| files.iter().find(|(f, _)| *f == n).map(|(_, b)| b.to_vec())).unwrap();
@@ -1414,8 +1410,7 @@ writes = { name = "out", format = "rgba16f" }
 
 #[test]
 fn a_raw_pass_outside_the_catalogue_that_claims_every_texel_gets_a_zeroed_output() {
-    let manifest = r#"
-package = 7
+    let manifest = prism_core::package::in_this_package_format(r#"
 id = "test.writes_left_half"
 version = 1
 name = "Writes the left half"
@@ -1430,7 +1425,7 @@ name = "out"
 wgsl = "out.wgsl"
 raw = "every_texel"
 writes = { name = "out", format = "rgba16f" }
-"#;
+"#);
     let shader = "@compute @workgroup_size(8, 8)\nfn main(@builtin(global_invocation_id) id: vec3u) {\n\
                   let dims = textureDimensions(core_out);\n\
                   if (id.x >= dims.x / 2u || id.y >= dims.y) { return; }\n\

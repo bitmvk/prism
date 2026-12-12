@@ -87,8 +87,7 @@ fn hook_calls() {
     println!("presence halo ×4 threads: {t_halo4:?}/call (wall time / calls)");
 }
 
-const BAKE_TOML: &str = r#"
-package = 7
+const BAKE_TOML_BODY: &str = r#"
 id = "bench.bake"
 version = 1
 name = "Bench"
@@ -101,6 +100,11 @@ key = "mask"
 label = "Mask"
 kind = "blob"
 "#;
+
+fn bake_toml() -> &'static str {
+    static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(BAKE_TOML_BODY));
+    &STATED
+}
 
 const BAKE_LUAU: &str = r#"
 return { bake = function(input, p, ctx)
@@ -124,7 +128,7 @@ end }
 #[ignore = "prints timings: cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture"]
 fn bake_loop_1mp() {
     let mut def = ToolDef::from_files(&|n| match n {
-        "tool.toml" => Some(BAKE_TOML.as_bytes().to_vec()),
+        "tool.toml" => Some(bake_toml().as_bytes().to_vec()),
         "i.svg" | "s.wgsl" => Some(Vec::new()),
         "tool.luau" => Some(BAKE_LUAU.as_bytes().to_vec()),
         _ => None,

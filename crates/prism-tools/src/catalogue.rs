@@ -36,3 +36,23 @@ impl Package {
         Ok(Packed { def, zip, sha256 })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prism_core::package::PACKAGE_FORMAT;
+
+    #[test]
+    fn every_built_in_manifest_states_the_current_package_format() {
+        for package in PACKAGES {
+            let manifest = std::str::from_utf8(package.file("tool.toml").expect("a built-in has a tool.toml")).unwrap();
+            let stated = manifest.parse::<toml::Table>().unwrap().get("package").and_then(toml::Value::as_integer);
+            assert_eq!(
+                stated,
+                Some(PACKAGE_FORMAT.into()),
+                "tools/{}/tool.toml: PACKAGE_FORMAT is {PACKAGE_FORMAT}; bump `package` in every built-in tool.toml to it",
+                package.dir
+            );
+        }
+    }
+}

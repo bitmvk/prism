@@ -111,10 +111,10 @@ fn unattached(id: &str, luau: &str) -> Result<ToolDef, String> {
 }
 
 fn unattached_with(id: &str, luau: &str, params: &str) -> Result<ToolDef, String> {
-    let toml = format!(
-        "package = 7\nid = \"{id}\"\nversion = 2\nname = \"Test\"\nicon = \"i.svg\"\n\n\
+    let toml = prism_core::package::in_this_package_format(&format!(
+        "id = \"{id}\"\nversion = 2\nname = \"Test\"\nicon = \"i.svg\"\n\n\
          [kind]\ntype = \"pixel\"\nwgsl = \"s.wgsl\"\n{params}"
-    );
+    ));
     let luau = luau.to_string();
     let def = ToolDef::from_files(&|n| match n {
         "tool.toml" => Some(toml.clone().into_bytes()),

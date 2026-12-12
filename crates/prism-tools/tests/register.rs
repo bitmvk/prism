@@ -1,8 +1,7 @@
 use prism_core::tool::ToolDef;
 use prism_core::{DeviceLimits, Registry};
 
-const MANIFEST: &str = r#"
-package = 7
+const MANIFEST_BODY: &str = r#"
 id = "test.conditional"
 version = 1
 name = "Conditional"
@@ -22,6 +21,11 @@ label = "B"
 kind = { float = { default = 0.0, min = 0.0, max = 1.0, unit = "plain" } }
 "#;
 
+fn manifest() -> &'static str {
+    static STATED: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| prism_core::package::in_this_package_format(MANIFEST_BODY));
+    &STATED
+}
+
 const SHADER: &str = "@compute @workgroup_size(8, 8)\n\
 fn main(@builtin(global_invocation_id) id: vec3u) {\n\
     let p = vec2i(id.xy);\n\
@@ -30,7 +34,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {\n\
 
 fn build(passes: &str) -> ToolDef {
     let passes = passes.replace("wgsl = \"main.wgsl\"", "wgsl = \"main.wgsl\"\nraw = \"every_texel\"");
-    let toml = format!("{MANIFEST}\n[kind]\ntype = \"filter\"\noutput = \"out\"\n{passes}");
+    let toml = format!("{}\n[kind]\ntype = \"filter\"\noutput = \"out\"\n{passes}", manifest());
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("tool.toml", toml.into_bytes()),
         ("icon.svg", b"<svg/>".to_vec()),

@@ -640,8 +640,7 @@ mod blob_tests {
     }
 
     fn baking_tool() -> ToolDef {
-        let manifest = r#"
-package = 7
+        let manifest = crate::package::in_this_package_format(r#"
 id = "t"
 version = 1
 name = "Baked"
@@ -661,7 +660,7 @@ kind = { float = { default = 0.5, min = 0.0, max = 1.0, unit = "plain" } }
 [kind]
 type = "pixel"
 wgsl = "main.wgsl"
-"#;
+"#);
         ToolDef::from_files(&|name| match name {
             "tool.toml" => Some(manifest.as_bytes().to_vec()),
             "icon.svg" => Some(b"<svg/>".to_vec()),
