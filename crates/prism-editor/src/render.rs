@@ -793,10 +793,11 @@ impl State {
         let binned = self.session.shown.uses_binned_stage;
         if quality == Quality::Final {
             self.session.drags.geometry = None;
-        } else if self.session.drags.geometry.as_ref() == Some(&rec) {
+        } else if self.session.drags.geometry.as_ref().is_some_and(|base| base.engine_epoch == engine_epoch && base.rec == rec) {
             return;
         } else if let Some(base) = self.geometry_drag_base(&eng, &rec).map(Arc::new) {
-            if self.session.drags.geometry.as_ref() != Some(&base) {
+            let drag_base = crate::session::GeometryDragBase { rec: base.clone(), engine_epoch };
+            if self.session.drags.geometry.as_ref() != Some(&drag_base) {
                 let ask = Ask {
                     rec: base.clone(),
                     engine_epoch,
@@ -807,7 +808,7 @@ impl State {
                 };
                 let ticket = self.preview_asks.ask_a_drag_base(ask);
                 self.tile_worker.cancel();
-                self.session.drags.geometry = Some(base.clone());
+                self.session.drags.geometry = Some(drag_base);
                 let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
                     FitOf::GeometryDragBase(base),
@@ -885,7 +886,7 @@ impl State {
     }
 
     fn geometry_drag_base(&self, eng: &Engine, rec: &EditRecord) -> Option<EditRecord> {
-        let id = [self.session.drags.geometry.as_ref(), self.session.shown.base_rec.as_ref()]
+        let id = [self.session.drags.geometry.as_ref().map(|base| &base.rec), self.session.shown.base_rec.as_ref()]
             .into_iter()
             .flatten()
             .find_map(|from| only_geometry_differs(eng, from, rec))?;

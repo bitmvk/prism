@@ -3511,7 +3511,7 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
     });
     let started = generation(&rt.state);
     assert_eq!(started, before + 1, "the drag's start renders");
-    let base = rt.state.session.drags.geometry.clone().expect("a geometry drag");
+    let base = rt.state.session.drags.geometry.clone().expect("a geometry drag").rec;
     let geometry_default = rt
         .state
         .engine
@@ -3554,6 +3554,30 @@ fn a_geometry_drag_renders_once_and_its_release_renders_the_edit() {
         s.session.drags.geometry.is_none() && idle(s)
     });
     assert_eq!(rt.state.session.shown.base_rec, rt.state.preview_record());
+}
+
+#[test]
+fn a_change_of_the_engines_output_mid_geometry_drag_renders_the_drag_base_again_and_keeps_the_drag() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
+    settle(&mut rt, "geometry added", idle);
+    let id = rt.state.selected.unwrap();
+    let rotate = param_path!("geometry.rotate").clone();
+    let generation = |s: &State| s.preview_asks.current().0;
+    rt.update(|s, _| {
+        hold_a_pointer_down(s);
+        set_param(s, id, &rotate, 1.0, Progress::GestureStep);
+    });
+    settle(&mut rt, "drag base", idle_but(InFlight::CropSettle));
+    let base = rt.state.session.drags.geometry.clone().expect("a geometry drag");
+    let asked = generation(&rt.state);
+
+    rt.update(|s, _| s.the_engines_output_changed(|_| {}));
+    let rebased = rt.state.session.drags.geometry.clone().expect("the drag keeps its base");
+    assert_eq!(rebased.rec, base.rec, "the drag base is the same record");
+    assert_ne!(rebased.engine_epoch, base.engine_epoch, "the drag base is asked at the new engine epoch");
+    assert_eq!(generation(&rt.state), asked + 1, "only the drag base renders again");
+    assert!(rt.state.session.doc.gesture_running(), "the drag is still live");
 }
 
 #[test]

@@ -524,7 +524,7 @@ impl State {
         follow(self);
         if self.session.doc.rec().is_some() {
             self.session.doc.redraw();
-            self.render(crate::render::Quality::Final);
+            self.render_document();
         }
     }
 }

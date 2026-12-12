@@ -134,9 +134,15 @@ pub(crate) struct ShownPreview {
     pub(crate) show_render_indicator: bool,
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct GeometryDragBase {
+    pub(crate) rec: Arc<prism_core::EditRecord>,
+    pub(crate) engine_epoch: crate::state::EngineEpoch,
+}
+
 #[derive(Default)]
 pub(crate) struct Drags {
-    pub(crate) geometry: Option<Arc<prism_core::EditRecord>>,
+    pub(crate) geometry: Option<GeometryDragBase>,
     pub(crate) stack: Option<crate::stack_panel::StackDrag>,
     pub(crate) photo: Option<crate::photo_gesture::PhotoGesture>,
 }
