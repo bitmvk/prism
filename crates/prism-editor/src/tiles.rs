@@ -966,8 +966,10 @@ fn run_tile_worker(shared: &TileShared) {
             }
             (pushed || idle).then(|| g.waker.clone()).flatten()
         };
-        if let Some(w) = wake {
-            w();
+        if let Some(w) = wake
+            && let Err(panic) = guard(|| Ok(w()), |panic| panic)
+        {
+            eprintln!("prism: the tile worker's waker panicked: {panic}");
         }
     }
 }

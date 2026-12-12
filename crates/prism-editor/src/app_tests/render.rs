@@ -3836,6 +3836,18 @@ fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
 }
 
 #[test]
+fn the_tile_worker_survives_a_panicking_waker() {
+    let rt = opened();
+    let photo = crate::session::Session::none(None);
+    let worker = tiles::TileWorker::default();
+    worker.set_waker(Arc::new(|| panic!("a waker that panics")));
+    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    assert!(batches_landed_on(&worker).iter().any(Result::is_ok));
+    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    assert!(batches_landed_on(&worker).iter().any(Result::is_ok), "the worker still renders after its waker panicked");
+}
+
+#[test]
 fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered() {
     let rt = opened();
     let worker = tiles::TileWorker::default();
