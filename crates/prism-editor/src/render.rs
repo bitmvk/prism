@@ -1389,184 +1389,14 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         poll_crop(s, clock, tx),
         render_once_the_geometry_drag_ends(s),
     ]);
+    let mut stale_zoom_tiles = notice_stale_zoom_tiles(s);
+    let landed = Needs::all([
+        poll_the_engine(s),
+        poll_the_open(s),
+        land_tiles(s),
+    ]);
     let mut changed = false;
-    let mut zoom_refresh = false;
-    if s.has_preview
-        && s.zoom.is_zoomed()
-        && s.crop_settle.is_none()
-        && !s.zoom_gesture_active
-        && s.zoom_anim.is_none()
-        && s.stage_anim.is_none()
-    {
-        let aspect = s.preview_aspect();
-        s.zoom.reclamp(aspect);
-        if !s.holding_original
-            && !s.hold_armed
-            && s.geometry_drag.is_none()
-            && !s.session.jobs.rendered.is_pending()
-            && !s.tile_worker.is_busy()
-            && s.base_is_current(crop_view(s))
-            && !s.visible_tiles_fresh(tiles::TileNamespace::Edited)
-        {
-            zoom_refresh = true;
-        }
-    }
-    if s.gpu_lost() {
-        changed = true;
-        s.engine_lost();
-    }
-    if let Some(r) = s.startup.take() {
-        changed = true;
-        match r {
-            Ok(eng) => s.set_engine(eng),
-            Err(e) => s.show_toast(format!("GPU unavailable: {e}"), ToastKind::Error),
-        }
-    }
-    let embedded = (s.opening.as_ref()).and_then(|o| o.embedded.lock().unwrap_or_else(|p| p.into_inner()).take());
-    if let Some(emb) = embedded {
-        let current_open = s.opening.as_ref().map(|o| o.id());
-        if Some(emb.session_id) == current_open
-            && s.open_stage == OpenStage::None
-            && emb.w > 0
-            && emb.h > 0
-            && !emb.rgba.is_empty()
-        {
-            changed = true;
-            s.set_preview_rgba(emb.w, emb.h, &emb.rgba);
-            s.has_preview = true;
-            s.frame_px = (emb.w, emb.h);
-            s.base_frame_px = (emb.w, emb.h);
-            s.embedded_session = emb.session_id;
-            s.set_open_stage(OpenStage::Embedded);
-        }
-    }
-    if let Some(r) = s.opening.as_mut().and_then(|o| o.opened.take()) {
-        changed = true;
-        s.open_result(r);
-    }
-    let tile_results = s.tile_worker.drain_completed();
-    if !tile_results.is_empty() {
-        changed = true;
-        let current_open = s.session.id();
-        let mut saw_interactive = false;
-        let mut need_bg_fit_refresh = false;
-        for res in tile_results {
-            match res {
-                Ok(batch) => {
-                    if batch.session_id != current_open || s.session.doc.rec().is_none() {
-                        continue;
-                    }
-                    if batch.grid.namespace == tiles::TileNamespace::Original
-                        && !s.holding_original
-                        && !s.hold_armed
-                    {
-                        continue;
-                    }
-                    if batch.grid.namespace == tiles::TileNamespace::Edited {
-                        let tag = (batch.version, batch.generation, batch.grid.level);
-                        if batch.is_coarse_pass {
-                            let behind = batch.version < s.session.doc.drawn_version() && !s.preview_asks.has_deferred();
-                            if behind || tag <= s.last_committed_tile {
-                                continue;
-                            }
-                        } else if batch.version < s.last_committed_tile.0
-                            && batch.generation < s.last_committed_tile.1
-                        {
-                            continue;
-                        }
-                    }
-                    if batch.quality == Quality::Interactive
-                        && batch.is_visible
-                        && !batch.is_coarse_pass
-                    {
-                        saw_interactive = true;
-                    }
-                    for tile in batch.tiles {
-                        s.tile_cache.stage(
-                            tile.at.tile,
-                            tiles::StagedTile {
-                                edit_rev: tile.at.version,
-                                image: tile.image,
-                                uv: tile.uv,
-                                px_rect: tile.px_rect,
-                            },
-                        );
-                    }
-                    let vis_slots =
-                        s.visible_tile_list(batch.grid.namespace, batch.grid.crop, batch.grid.frame_px, batch.grid.level);
-                    if s.tile_cache.visible_set_ready(&vis_slots, batch.version) {
-                        let protected = s.visible_tile_slots(batch.grid.namespace);
-                        let committed = s.tile_cache.commit_level_rev(
-                            batch.grid.namespace,
-                            batch.grid.crop,
-                            batch.grid.frame_px,
-                            batch.grid.level,
-                            batch.version,
-                            &protected,
-                            s.base_crop_view,
-                            s.base_frame_px,
-                            s.session.doc.drawn_version(),
-                        );
-                        if committed > 0 && batch.grid.namespace == tiles::TileNamespace::Edited {
-                            if batch.is_visible {
-                                let tag = (batch.version, batch.generation, batch.grid.level);
-                                if tag > s.last_committed_tile {
-                                    s.last_committed_tile = tag;
-                                }
-                                if !batch.is_coarse_pass && batch.quality == Quality::Final {
-                                    s.last_zoom_final_ms = batch.elapsed_ms;
-                                }
-                            }
-                            crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
-                                version: batch.version,
-                                level: batch.grid.level,
-                                quality: batch.quality,
-                                coarse: batch.is_coarse_pass,
-                            });
-                            s.tile_cache.purge_older_edited_revs(
-                                batch.grid.crop,
-                                batch.grid.frame_px,
-                                batch.version,
-                            );
-                            if !batch.is_coarse_pass
-                                && batch.quality == Quality::Final
-                                && batch.version == s.session.doc.drawn_version()
-                                && s.fit_preview_rev < batch.version
-                                && s.base_crop_view == batch.grid.crop
-                                && s.base_frame_px == batch.grid.frame_px
-                            {
-                                need_bg_fit_refresh = true;
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    if s.gpu_lost() {
-                        s.engine_lost();
-                        break;
-                    } else if s.engine.is_some() {
-                        s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
-                    }
-                }
-            }
-        }
-        if need_bg_fit_refresh
-            && s.geometry_drag.is_none()
-            && s.zoom.is_zoomed()
-            && !s.holding_original
-            && !s.session.jobs.rendered.is_pending()
-        {
-            s.refresh_fit_in_background();
-        }
-        if saw_interactive
-            && s.zoom.is_zoomed()
-            && !s.tile_worker.is_busy()
-            && !s.session.jobs.rendered.is_pending()
-            && !s.holding_original
-        {
-            s.preview_asks.settle_the_current_ask();
-        }
-    }
+    let mut zoom_refresh = stale_zoom_tiles == ZoomTiles::Stale;
     if let Some(r) = s.session.jobs.rendered.take() {
         changed = true;
         match r {
@@ -1801,14 +1631,222 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if zoom_refresh && !s.session.jobs.rendered.is_pending() && !s.tile_worker.is_busy() {
-        s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
-        changed = true;
-    }
+    stale_zoom_tiles = if zoom_refresh { ZoomTiles::Stale } else { ZoomTiles::Refreshing };
+    let refreshed = refresh_stale_zoom_tiles(s, stale_zoom_tiles);
     changed |= eyedropper::poll(s, tx).rebuilds();
     changed |= masks::poll(s, tx).rebuilds();
     changed |= s.hide_render_indicator_once_idle();
-    ui.and(Needs::rebuild_if(changed)).answer(tx)
+    ui.and(landed).and(refreshed).and(Needs::rebuild_if(changed)).answer(tx)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ZoomTiles {
+    Stale,
+    Refreshing,
+}
+
+fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
+    if !s.has_preview
+        || !s.zoom.is_zoomed()
+        || s.crop_settle.is_some()
+        || s.zoom_gesture_active
+        || s.zoom_anim.is_some()
+        || s.stage_anim.is_some()
+    {
+        return ZoomTiles::Refreshing;
+    }
+    let aspect = s.preview_aspect();
+    s.zoom.reclamp(aspect);
+    let stale = !s.holding_original
+        && !s.hold_armed
+        && s.geometry_drag.is_none()
+        && !s.session.jobs.rendered.is_pending()
+        && !s.tile_worker.is_busy()
+        && s.base_is_current(crop_view(s))
+        && !s.visible_tiles_fresh(tiles::TileNamespace::Edited);
+    if stale { ZoomTiles::Stale } else { ZoomTiles::Refreshing }
+}
+
+fn refresh_stale_zoom_tiles(s: &mut State, seen: ZoomTiles) -> Needs {
+    if seen == ZoomTiles::Refreshing || s.session.jobs.rendered.is_pending() || s.tile_worker.is_busy() {
+        return Needs::NOTHING;
+    }
+    s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
+    Needs::REBUILD
+}
+
+fn poll_the_engine(s: &mut State) -> Needs {
+    let lost = s.gpu_lost();
+    if lost {
+        s.engine_lost();
+    }
+    let Some(r) = s.startup.take() else {
+        return Needs::rebuild_if(lost);
+    };
+    match r {
+        Ok(eng) => s.set_engine(eng),
+        Err(e) => s.show_toast(format!("GPU unavailable: {e}"), ToastKind::Error),
+    }
+    Needs::REBUILD
+}
+
+fn poll_the_open(s: &mut State) -> Needs {
+    let embedded = show_the_embedded_preview(s);
+    let Some(r) = s.opening.as_mut().and_then(|o| o.opened.take()) else {
+        return embedded;
+    };
+    s.open_result(r);
+    Needs::REBUILD
+}
+
+fn show_the_embedded_preview(s: &mut State) -> Needs {
+    let embedded = (s.opening.as_ref()).and_then(|o| o.embedded.lock().unwrap_or_else(|p| p.into_inner()).take());
+    let Some(emb) = embedded else {
+        return Needs::NOTHING;
+    };
+    let current_open = s.opening.as_ref().map(|o| o.id());
+    if Some(emb.session_id) != current_open
+        || s.open_stage != OpenStage::None
+        || emb.w == 0
+        || emb.h == 0
+        || emb.rgba.is_empty()
+    {
+        return Needs::NOTHING;
+    }
+    s.set_preview_rgba(emb.w, emb.h, &emb.rgba);
+    s.has_preview = true;
+    s.frame_px = (emb.w, emb.h);
+    s.base_frame_px = (emb.w, emb.h);
+    s.embedded_session = emb.session_id;
+    s.set_open_stage(OpenStage::Embedded);
+    Needs::REBUILD
+}
+
+fn land_tiles(s: &mut State) -> Needs {
+    let tile_results = s.tile_worker.drain_completed();
+    if tile_results.is_empty() {
+        return Needs::NOTHING;
+    }
+    let current_open = s.session.id();
+    let mut saw_interactive = false;
+    let mut need_bg_fit_refresh = false;
+    for res in tile_results {
+        match res {
+            Ok(batch) => {
+                if batch.session_id != current_open || s.session.doc.rec().is_none() {
+                    continue;
+                }
+                if batch.grid.namespace == tiles::TileNamespace::Original
+                    && !s.holding_original
+                    && !s.hold_armed
+                {
+                    continue;
+                }
+                if batch.grid.namespace == tiles::TileNamespace::Edited {
+                    let tag = (batch.version, batch.generation, batch.grid.level);
+                    if batch.is_coarse_pass {
+                        let behind = batch.version < s.session.doc.drawn_version() && !s.preview_asks.has_deferred();
+                        if behind || tag <= s.last_committed_tile {
+                            continue;
+                        }
+                    } else if batch.version < s.last_committed_tile.0
+                        && batch.generation < s.last_committed_tile.1
+                    {
+                        continue;
+                    }
+                }
+                if batch.quality == Quality::Interactive
+                    && batch.is_visible
+                    && !batch.is_coarse_pass
+                {
+                    saw_interactive = true;
+                }
+                for tile in batch.tiles {
+                    s.tile_cache.stage(
+                        tile.at.tile,
+                        tiles::StagedTile {
+                            edit_rev: tile.at.version,
+                            image: tile.image,
+                            uv: tile.uv,
+                            px_rect: tile.px_rect,
+                        },
+                    );
+                }
+                let vis_slots =
+                    s.visible_tile_list(batch.grid.namespace, batch.grid.crop, batch.grid.frame_px, batch.grid.level);
+                if s.tile_cache.visible_set_ready(&vis_slots, batch.version) {
+                    let protected = s.visible_tile_slots(batch.grid.namespace);
+                    let committed = s.tile_cache.commit_level_rev(
+                        batch.grid.namespace,
+                        batch.grid.crop,
+                        batch.grid.frame_px,
+                        batch.grid.level,
+                        batch.version,
+                        &protected,
+                        s.base_crop_view,
+                        s.base_frame_px,
+                        s.session.doc.drawn_version(),
+                    );
+                    if committed > 0 && batch.grid.namespace == tiles::TileNamespace::Edited {
+                        if batch.is_visible {
+                            let tag = (batch.version, batch.generation, batch.grid.level);
+                            if tag > s.last_committed_tile {
+                                s.last_committed_tile = tag;
+                            }
+                            if !batch.is_coarse_pass && batch.quality == Quality::Final {
+                                s.last_zoom_final_ms = batch.elapsed_ms;
+                            }
+                        }
+                        crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
+                            version: batch.version,
+                            level: batch.grid.level,
+                            quality: batch.quality,
+                            coarse: batch.is_coarse_pass,
+                        });
+                        s.tile_cache.purge_older_edited_revs(
+                            batch.grid.crop,
+                            batch.grid.frame_px,
+                            batch.version,
+                        );
+                        if !batch.is_coarse_pass
+                            && batch.quality == Quality::Final
+                            && batch.version == s.session.doc.drawn_version()
+                            && s.fit_preview_rev < batch.version
+                            && s.base_crop_view == batch.grid.crop
+                            && s.base_frame_px == batch.grid.frame_px
+                        {
+                            need_bg_fit_refresh = true;
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if s.gpu_lost() {
+                    s.engine_lost();
+                    break;
+                } else if s.engine.is_some() {
+                    s.show_toast(format!("Render failed: {e}"), ToastKind::Error);
+                }
+            }
+        }
+    }
+    if need_bg_fit_refresh
+        && s.geometry_drag.is_none()
+        && s.zoom.is_zoomed()
+        && !s.holding_original
+        && !s.session.jobs.rendered.is_pending()
+    {
+        s.refresh_fit_in_background();
+    }
+    if saw_interactive
+        && s.zoom.is_zoomed()
+        && !s.tile_worker.is_busy()
+        && !s.session.jobs.rendered.is_pending()
+        && !s.holding_original
+    {
+        s.preview_asks.settle_the_current_ask();
+    }
+    Needs::REBUILD
 }
 
 fn poll_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
