@@ -202,10 +202,8 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 let ids = s.lib.add_photos(&found);
                 if !ids.is_empty() {
                     let n = ids.len();
-                    s.toast_what_happened(
-                        format!("Added {n} photo{} from {}", plural(n), folder_name(&folder)),
-                        ToastKind::Info,
-                    );
+                    let toast = format!("Added {n} photo{} from {}", plural(n), folder_name(&folder));
+                    s.lib.toast_once_placed(ids, toast);
                 }
             }
             Err(e) => s.toast_what_happened(format!("Can't read {folder}: {e}"), ToastKind::Error),
