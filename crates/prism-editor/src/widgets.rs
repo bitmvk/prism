@@ -3418,17 +3418,13 @@ pub(crate) fn aspect_picker(
     let t = tok::theme(true);
     let accent = tok::accent(0, true);
 
-    let framings = state
-        .engine
-        .get()
-        .zip(state.session.doc.rec())
-        .and_then(|(eng, _)| {
-            let inst = state.find_instance(id)?;
-            let def = state.cropping_tool(id)?;
-            let ctx = state.tool_ctx_cached(eng, inst)?;
-            state.hook_value(def, def.callbacks.framings(Caller::Gesture, inst.params(), &ctx))
-        })
-        .unwrap_or_default();
+    let framings_of_the_tool = || {
+        let inst = state.find_instance(id)?;
+        let def = state.cropping_tool(id)?;
+        let ctx = state.tool_ctx_cached(inst)?;
+        state.hook_value(def, def.callbacks.framings(Caller::Gesture, inst.params(), &ctx))
+    };
+    let framings = framings_of_the_tool().unwrap_or_default();
     let framing = |key: &OptionKey| framings.get(key.as_str()).copied();
 
     let orient_buttons = orientations

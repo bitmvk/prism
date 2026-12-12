@@ -748,10 +748,10 @@ fn building_a_bake_panel_reads_no_model_directory() {
 #[test]
 fn a_change_to_the_installed_models_or_their_settings_moves_the_engine_epoch() {
     let mut rt = opened();
-    let before = rt.state.engine.with_epoch().1;
+    let before = rt.state.engine.epoch();
     with_store(&mut rt, "epoch", false);
-    let installed = rt.state.engine.with_epoch().1;
+    let installed = rt.state.engine.epoch();
     assert_ne!(installed, before, "installing a model changes what the engine draws");
     set_default(&mut rt.state, MODEL_ID);
-    assert_ne!(rt.state.engine.with_epoch().1, installed, "a new default model changes what the engine draws");
+    assert_ne!(rt.state.engine.epoch(), installed, "a new default model changes what the engine draws");
 }

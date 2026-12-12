@@ -743,7 +743,7 @@ impl Compositor<State> for PhotoCompositor {
 
 #[derive(Default)]
 pub(crate) struct ViewGeometry {
-    key: Option<(crate::session::SessionId, crate::document::DrawnVersion, Option<crate::stage::CropView>, crate::state::EngineEpoch)>,
+    key: Option<(crate::session::SessionId, crate::document::DrawnVersion, Option<crate::stage::CropView>, Option<crate::state::EngineEpoch>)>,
     record: Option<Arc<EditRecord>>,
     aspect: Option<f32>,
     placements: Vec<(Arc<EditRecord>, Placement)>,
@@ -758,8 +758,9 @@ pub(crate) enum Placement {
 
 impl State {
     fn view_geometry(&self) -> std::cell::RefMut<'_, ViewGeometry> {
-        let (eng, engine_epoch) = self.engine.with_epoch();
-        let key = (self.session.id(), self.session.doc.drawn_version(), crate::stage::crop_view(self), engine_epoch);
+        let at = self.engine.with_epoch();
+        let key = (self.session.id(), self.session.doc.drawn_version(), crate::stage::crop_view(self), at.map(|at| at.epoch));
+        let eng = at.map(|at| at.eng);
         let mut g = self.view_geometry.borrow_mut();
         if g.key != Some(key) {
             let record = self.view_record(key.2);

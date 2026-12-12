@@ -861,13 +861,8 @@ pub(crate) fn fill_toggle(s: &State, id: InstanceId, path: &ParamPath, label: &s
     let def = s.cropping_tool(id)?;
     let on = inst.params().at_as::<bool>(path).unwrap_or(false);
     let blocked = s
-        .engine
-        .get()
-        .zip(s.session.doc.rec())
-        .and_then(|(eng, _)| {
-            let ctx = s.tool_ctx_cached(eng, inst)?;
-            s.hook_value(def, def.callbacks.fill_blocked(Caller::Gesture, inst.params(), &ctx))
-        })
+        .tool_ctx_cached(inst)
+        .and_then(|ctx| s.hook_value(def, def.callbacks.fill_blocked(Caller::Gesture, inst.params(), &ctx)))
         .flatten();
     Some(widgets::toggle(id, path, label, on, blocked.is_some(), blocked.as_deref()))
 }
@@ -1031,7 +1026,7 @@ pub(crate) fn control_rows(kind: &ParamKind, width: f32) -> Option<Rows> {
 }
 
 pub(crate) fn panel_rows(s: &State, view: PanelView) -> Option<Rows> {
-    let key = (view, panel_width().to_bits(), s.session.doc.drawn_version(), s.bakes.rev, s.engine.with_epoch().1);
+    let key = (view, panel_width().to_bits(), s.session.doc.drawn_version(), s.bakes.rev, s.engine.epoch());
     if let Some((k, rows)) = s.rows_cache.get()
         && k == key
     {
@@ -1136,13 +1131,14 @@ impl State {
         sig
     }
 
-    pub(crate) fn tool_ctx_cached(&self, eng: &Engine, inst: &Instance) -> Option<Ctx> {
+    pub(crate) fn tool_ctx_cached(&self, inst: &Instance) -> Option<Ctx> {
+        let crate::state::EngineAtEpoch { eng, epoch } = self.engine.with_epoch()?;
         let rec = self.session.doc.rec_with_pending(eng.registry())?;
         let key = crate::state::ToolInputKey {
             session_id: self.session.id(),
             id: inst.id(),
             prefix_sig: self.open_record_prefix_sig(rec, inst),
-            engine_epoch: self.engine.with_epoch().1,
+            engine_epoch: epoch,
         };
         if let Some((cached, ctx)) = &*self.session.tool_ctx.borrow()
             && *cached == key

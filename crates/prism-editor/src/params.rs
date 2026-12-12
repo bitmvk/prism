@@ -143,7 +143,7 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
     };
     let place = s.pending_place(id);
     let ctx = match def.callbacks.defines(Hook::OnChange) {
-        true => s.tool_ctx_cached(&eng, inst),
+        true => s.tool_ctx_cached(inst),
         false => None,
     };
     if place.is_some() {

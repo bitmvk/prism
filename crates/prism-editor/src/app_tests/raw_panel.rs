@@ -770,10 +770,10 @@ fn a_failed_vignette_probe_shows_its_reason_on_the_vignetting_row() {
 #[test]
 fn a_lens_profile_change_renders_the_photo_again_through_a_new_engine_epoch() {
     let mut rt = opened();
-    let epoch = rt.state.engine.with_epoch().1;
+    let epoch = rt.state.engine.epoch();
     let fits = crate::test_seam::fits_applied().len();
     rt.update(|s, _| s.lens_profiles_changed());
     settle(&mut rt, "rendered with the new profiles", idle);
-    assert_ne!(rt.state.engine.with_epoch().1, epoch, "the engine's output changed");
+    assert_ne!(rt.state.engine.epoch(), epoch, "the engine's output changed");
     assert!(crate::test_seam::fits_applied().len() > fits, "the same record is asked again under the new epoch");
 }

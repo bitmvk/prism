@@ -403,7 +403,7 @@ impl State {
     pub(crate) fn ask_a_final_while_zoomed(&mut self, crop_view: Option<CropView>, route: Route) -> Option<Ticket> {
         let ask = Ask {
             rec: self.preview_record()?,
-            engine_epoch: self.engine.with_epoch().1,
+            engine_epoch: self.engine.epoch(),
             crop_view,
             binned: self.session.shown.uses_binned_stage,
             quality: Quality::Final,
@@ -784,10 +784,10 @@ impl State {
     }
 
     pub(crate) fn render_inner(&mut self, quality: Quality, allow_zoom: bool, progressive: bool) {
-        let (eng, engine_epoch) = self.engine.with_epoch();
-        let (Some(eng), Some(rec)) = (eng.cloned(), self.preview_record()) else {
+        let (Some(crate::state::EngineAtEpoch { eng, epoch: engine_epoch }), Some(rec)) = (self.engine.with_epoch(), self.preview_record()) else {
             return;
         };
+        let eng = eng.clone();
         let next_crop_view = crop_view(self);
         self.session.shown.shown_crop_view = next_crop_view;
         let binned = self.session.shown.uses_binned_stage;

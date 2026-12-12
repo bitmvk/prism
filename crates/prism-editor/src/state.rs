@@ -361,9 +361,8 @@ impl State {
     }
 
     pub(crate) fn instance_ctx(&self, id: InstanceId) -> Option<Ctx> {
-        let (eng, _) = (self.engine.get()?, self.session.doc.rec()?);
         let inst = self.find_instance(id)?;
-        self.tool_ctx_cached(eng, inst)
+        self.tool_ctx_cached(inst)
     }
 
     pub(crate) fn shown_params(&self, id: InstanceId) -> Option<Cow<'_, Params>> {
@@ -466,6 +465,12 @@ impl State {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) struct EngineEpoch(u64);
 
+#[derive(Clone, Copy)]
+pub(crate) struct EngineAtEpoch<'a> {
+    pub(crate) eng: &'a Arc<Engine>,
+    pub(crate) epoch: EngineEpoch,
+}
+
 #[derive(Default)]
 pub(crate) struct EngineSlot {
     engine: Option<Arc<Engine>>,
@@ -481,8 +486,12 @@ impl EngineSlot {
         self.engine.clone()
     }
 
-    pub(crate) fn with_epoch(&self) -> (Option<&Arc<Engine>>, EngineEpoch) {
-        (self.engine.as_ref(), self.epoch)
+    pub(crate) fn with_epoch(&self) -> Option<EngineAtEpoch<'_>> {
+        Some(EngineAtEpoch { eng: self.engine.as_ref()?, epoch: self.epoch })
+    }
+
+    pub(crate) fn epoch(&self) -> EngineEpoch {
+        self.epoch
     }
 
     pub(crate) fn put(&mut self, engine: Arc<Engine>) {

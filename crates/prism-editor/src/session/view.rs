@@ -40,7 +40,7 @@ pub(crate) struct CropFraming {
 pub(crate) struct CroppingInputs {
     pub(crate) content: ContentVersion,
     pub(crate) instance: InstanceId,
-    pub(crate) engine_epoch: crate::state::EngineEpoch,
+    pub(crate) engine_epoch: Option<crate::state::EngineEpoch>,
 }
 
 pub(crate) type CroppingOutcome = Option<Option<Params>>;

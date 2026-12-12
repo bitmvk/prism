@@ -219,7 +219,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
         .zip(s.session.doc.rec())
         .and_then(|(eng, _)| {
             let def = eng.registry().tool(inst.tool())?;
-            let ctx = s.tool_ctx_cached(eng, inst)?;
+            let ctx = s.tool_ctx_cached(inst)?;
             Some((def, ctx))
         });
     let shown = |at: Pt| match &map {

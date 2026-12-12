@@ -117,7 +117,7 @@ fn request_for_the_open_tool(s: &mut State) {
     if s.open_in_flight() {
         return;
     }
-    let (Some(eng), engine_epoch) = s.engine.with_epoch() else { return };
+    let Some(crate::state::EngineAtEpoch { eng, epoch: engine_epoch }) = s.engine.with_epoch() else { return };
     let eng = eng.clone();
     let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else { return };
     let Some(inst) = s.find_instance(id).cloned() else { return };

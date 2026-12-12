@@ -73,7 +73,7 @@ pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<Pan
             ),
         );
     }
-    let vignette = raw_vignette_row(s, eng, rec);
+    let vignette = raw_vignette_row(s, rec);
     let warp = raw_lens_warp_rows(s, rec);
     let header = row()
         .key("raw-header")
@@ -355,7 +355,7 @@ fn switch(def: &ToolDef, params: &mut Params, key: &str, on: bool) {
 }
 
 pub(crate) fn lens_warp_available(s: &State, rec: &EditRecord) -> [bool; 2] {
-    let (Some(eng), epoch) = s.engine.with_epoch() else {
+    let Some(crate::state::EngineAtEpoch { eng, epoch }) = s.engine.with_epoch() else {
         return [false; 2];
     };
     if let Some((src, at, found)) = s.lens_warp_available.borrow().as_ref()
@@ -431,12 +431,12 @@ pub(crate) fn raw_lens_warp_rows(s: &State, rec: &EditRecord) -> Vec<El> {
     .collect()
 }
 
-pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Option<El> {
+pub(crate) fn raw_vignette_row(s: &State, rec: &EditRecord) -> Option<El> {
+    let crate::state::EngineAtEpoch { eng, epoch } = s.engine.with_epoch()?;
     let raw = rec.raw()?;
     let def = eng.registry().tool(&ToolId::new(VIGNETTE_CORRECTION))?;
     let inst = raw.tools.iter().find(|t| t.tool() == &def.id);
     let on = lens_switch_on(rec, "vignetting");
-    let epoch = s.engine.with_epoch().1;
     let cached = s
         .vignette_source
         .borrow()

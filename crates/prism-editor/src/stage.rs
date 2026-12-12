@@ -1358,7 +1358,7 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
     if !inst.enabled() || s.session.shown.base_crop_view != crop_view(s) {
         return None;
     }
-    let ctx = s.tool_ctx_cached(eng, inst)?;
+    let ctx = s.tool_ctx_cached(inst)?;
     if guides_tab_open(s, id, def)
         && (s.session.guides.open_instance() == Some(id) || !instance_guides(s, inst).is_empty())
     {

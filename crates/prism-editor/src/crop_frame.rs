@@ -26,13 +26,13 @@ impl State {
     }
 
     fn cropping_outcome(&self, id: InstanceId) -> Option<Option<Params>> {
-        let (eng, engine_epoch) = self.engine.with_epoch();
+        let engine_epoch = self.engine.with_epoch().map(|at| at.epoch);
         let inputs = CroppingInputs { content: self.session.doc.content_version(), instance: id, engine_epoch };
         self.session.view.cropping.for_inputs(inputs, || {
-            let (eng, _) = (eng?, self.session.doc.rec()?);
+            self.session.doc.rec()?;
             let inst = self.find_instance(id)?;
             let def = self.cropping_tool(id)?;
-            let ctx = self.tool_ctx_cached(eng, inst)?;
+            let ctx = self.tool_ctx_cached(inst)?;
             self.hook_defined(def, def.cropping(Caller::Gesture, inst.params(), &ctx))
         })
     }
@@ -105,16 +105,13 @@ const MIN_CROP_SIDE_OF_FRAME_SHORT_SIDE: f32 = 0.02;
 
 pub(crate) fn leave(s: &mut State, id: InstanceId) {
     commit_crop_draft(s);
-    let (Some(eng), Some(_)) = (s.engine.get(), s.session.doc.rec()) else {
-        return;
-    };
     let Some(inst) = s.find_instance(id) else {
         return;
     };
     let Some(def) = s.cropping_tool(id) else {
         return;
     };
-    let Some(ctx) = s.tool_ctx_cached(eng, inst) else {
+    let Some(ctx) = s.tool_ctx_cached(inst) else {
         return;
     };
     let Some(writes) = s.hook_value(def, def.cropped(Caller::Gesture, inst.params(), &ctx)) else {
@@ -152,10 +149,9 @@ pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> b
 }
 
 fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
-    let (eng, _) = (s.engine.get()?, s.session.doc.rec()?);
     let inst = s.find_instance(id)?;
     let def = s.cropping_tool(id)?;
-    let ctx = s.tool_ctx_cached(eng, inst)?;
+    let ctx = s.tool_ctx_cached(inst)?;
     let drawn = s.drawn_instance(id)?;
     let uncropped = s.hook_value(def, def.uncropped(Caller::Gesture, drawn.params()))?;
     let frame = s.hook_value(def, def.callbacks.bounds(Caller::Gesture, &uncropped, &ctx, ctx.frame))?;
