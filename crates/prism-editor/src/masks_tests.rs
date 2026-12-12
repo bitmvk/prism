@@ -1,3 +1,4 @@
+use crate::geometry::StagePt;
 use prism_core::tool::Caller;
 use crate::{Change, Progress};
 use prism_core::RenderScale;
@@ -150,7 +151,7 @@ fn mapping_of(s: &State) -> Mapping {
 
 pub(crate) fn photo_rect(rt: &Rt) -> [f32; 4] {
     let [x, y, w, h] = element_rect(rt, "preview");
-    let img = rt.state.zoom().image_rect(w, h, rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(w, h), rt.state.preview_aspect());
     [x + img[0], y + img[1], img[2], img[3]]
 }
 
@@ -892,7 +893,7 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     raise_geometry(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [150.0, 160.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, StagePt::new(150.0, 160.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let p = element_rect(&rt, "preview");
@@ -901,7 +902,7 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     settled(&mut rt);
     let dab = strokes(&rt.state)[0].points[0].at;
     let s = &rt.state;
-    let img = s.zoom().image_rect(p[2], p[3], s.preview_aspect());
+    let img = s.zoom().image_rect(crate::geometry::StageSize::new(p[2], p[3]), s.preview_aspect());
     let uv = [(at[0] - img[0]) / img[2], (at[1] - img[1]) / img[3]];
     let alpha = |u: f32, v: f32| {
         s.masks
@@ -933,7 +934,7 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     rt.update(|s, _| {
         s.masks.view.as_mut().unwrap().place = None;
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.6, [180.0, 180.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.6, StagePt::new(180.0, 180.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let before_steps = steps(&rt.state);
@@ -1270,7 +1271,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     rt.state.settings.photo_drag = crate::settings::PhotoDrag::AdjustWhenNotZoomed;
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [180.0, 180.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, StagePt::new(180.0, 180.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let pan = rt.state.zoom().pan;
@@ -1473,7 +1474,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [100.0, 100.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, StagePt::new(100.0, 100.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let zoom = (rt.state.zoom().zoom, rt.state.zoom().pan);
@@ -1487,7 +1488,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     done(&mut rt);
     assert!(!rt.state.masks.open());
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    assert_eq!((rt.state.zoom().zoom, rt.state.zoom().pan[0]), (zoom.0, zoom.1[0]), "the same zoom and sideways pan; vertically the photo re-centres in the stage the rail no longer shortens");
+    assert_eq!((rt.state.zoom().zoom, rt.state.zoom().pan.x), (zoom.0, zoom.1.x), "the same zoom and sideways pan; vertically the photo re-centres in the stage the rail no longer shortens");
     element_rect(&rt, "library");
 
     enter_mode(&mut rt);
@@ -3434,7 +3435,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     settled(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [195.0, 300.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, StagePt::new(195.0, 300.0), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     let tiles = |rt: &mut Rt, ns: TileNamespace| {
         settle(rt, "tiles", |s| idle(s) && s.visible_tiles_fresh(ns));

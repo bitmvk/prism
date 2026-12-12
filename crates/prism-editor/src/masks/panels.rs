@@ -545,7 +545,7 @@ fn pins(s: &State, lay: &StageLayout) -> El {
     if !pins_visible(s) {
         return host;
     }
-    let img = lay.baked.image_rect(lay.size[0], lay.size[1], lay.aspect);
+    let img = lay.baked.image_rect(lay.size, lay.aspect);
     let selected = s.masks.open_mask();
     let names = shown_names(rec, None);
     for m in top_masks(rec) {
@@ -612,7 +612,7 @@ fn overlay_layer(s: &State, lay: &StageLayout) -> El {
     let Some(px) = overlay_shown(s) else {
         return host;
     };
-    let [x, y, w, h] = lay.baked.image_rect(lay.size[0], lay.size[1], lay.aspect);
+    let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect);
     host.child(
         px.paint_over(
             el().key("mask-overlay")
@@ -698,7 +698,7 @@ fn brush_circle(s: &State, v: &View, l: &MaskLayer, lay: &StageLayout) -> El {
         .transition(Transition::none())
         .a11y_hidden();
     host.child(if adjusting {
-        circle.offset(lay.size[0] * 0.5 - r, lay.size[1] * 0.5 - r)
+        circle.offset(lay.size.width * 0.5 - r, lay.size.height * 0.5 - r)
     } else {
         circle.live_offset(&s.masks.cursor)
     })

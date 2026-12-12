@@ -1,3 +1,4 @@
+use crate::geometry::StagePt;
 use prism_core::tool::Caller;
 use crate::document::{Progress};
 use crate::{
@@ -178,24 +179,24 @@ fn box_uv(rect: Rect, frame: Rect) -> ([f32; 4], crate::geometry::Aspect) {
     )
 }
 
-fn framed(s: &State, uv: [f32; 4], aspect: crate::geometry::Aspect) -> (f32, [f32; 2]) {
+fn framed(s: &State, uv: [f32; 4], aspect: crate::geometry::Aspect) -> (f32, StagePt) {
     let stage = s.zoom().stage_size();
-    let fit = s.zoom().fit_rect(stage[0], stage[1], aspect);
+    let fit = s.zoom().fit_rect(stage, aspect);
     let inset = s.zoom().inset_in(stage);
     let (bw, bh) = (fit[2] * (uv[2] - uv[0]), fit[3] * (uv[3] - uv[1]));
     if bw <= 0.0 || bh <= 0.0 {
-        return (1.0, [0.0, 0.0]);
+        return (1.0, StagePt::ORIGIN);
     }
-    let z = ((stage[0] - 2.0 * inset) / bw)
-        .min((stage[1] - 2.0 * inset) / bh)
+    let z = ((stage.width - 2.0 * inset) / bw)
+        .min((stage.height - 2.0 * inset) / bh)
         .clamp(1.0, s.zoom().max_zoom(s.session.shown.frame_px).max(1.0));
     if z <= 1.001 {
-        return (1.0, [0.0, 0.0]);
+        return (1.0, StagePt::ORIGIN);
     }
     let (w, h) = (fit[2] * z, fit[3] * z);
     let centre = [(uv[0] + uv[2]) * 0.5, (uv[1] + uv[3]) * 0.5];
-    let pan = [w * (0.5 - centre[0]), h * (0.5 - centre[1])];
-    (z, s.zoom().clamp_pan(stage, w, h, pan))
+    let pan = StagePt::new(w * (0.5 - centre[0]), h * (0.5 - centre[1]));
+    (z, s.zoom().clamp_pan(stage, crate::geometry::StageSize::new(w, h), pan))
 }
 
 fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool {
@@ -207,8 +208,8 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
     s.session.view.crop.framed = Some((id, uv, s.zoom().stage_size()));
     let from_pan = s.zoom().clamped_pan(aspect);
     if (z - s.zoom().zoom).abs() < 1e-4
-        && (pan[0] - from_pan[0]).abs() < 0.25
-        && (pan[1] - from_pan[1]).abs() < 0.25
+        && (pan.x - from_pan.x).abs() < 0.25
+        && (pan.y - from_pan.y).abs() < 0.25
     {
         return false;
     }
@@ -275,14 +276,14 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     let (uv, aspect) = box_uv(rect, frame);
     let stage = s.zoom().stage_size();
     let inset = s.zoom().inset_in(stage);
-    let img = s.zoom().image_rect(stage[0], stage[1], aspect);
+    let img = s.zoom().image_rect(stage, aspect);
     let x = |u: f32| img[0] + u * img[2];
     let y = |v: f32| img[1] + v * img[3];
     let tol = 0.5;
     let fits = x(uv[0]) >= inset - tol
         && y(uv[1]) >= inset - tol
-        && x(uv[2]) <= stage[0] - inset + tol
-        && y(uv[3]) <= stage[1] - inset + tol;
+        && x(uv[2]) <= stage.width - inset + tol
+        && y(uv[3]) <= stage.height - inset + tol;
     if !fits {
         follow(s, id);
     }
@@ -342,7 +343,7 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
 
 fn pinch_point(s: &State, at: [f32; 2], frame: Rect, r: Rect) -> Option<Pt> {
     let stage = s.zoom().stage_size();
-    let img = s.zoom().image_rect(stage[0], stage[1], crate::geometry::Aspect::width_per_height(frame.width(), frame.height()));
+    let img = s.zoom().image_rect(stage, crate::geometry::Aspect::width_per_height(frame.width(), frame.height()));
     if !(img[2] > 0.0 && img[3] > 0.0 && at[0].is_finite() && at[1].is_finite()) {
         return None;
     }
@@ -357,7 +358,7 @@ fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {
 }
 
 #[cfg(test)]
-pub(crate) fn framed_for(s: &State, id: InstanceId) -> Option<(f32, [f32; 2])> {
+pub(crate) fn framed_for(s: &State, id: InstanceId) -> Option<(f32, StagePt)> {
     let (rect, frame) = crop_box(s, id)?;
     let (uv, aspect) = box_uv(rect, frame);
     Some(framed(s, uv, aspect))

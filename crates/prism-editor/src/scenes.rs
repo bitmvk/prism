@@ -1,3 +1,5 @@
+use crate::geometry::StageSize;
+use crate::geometry::StagePt;
 use super::*;
 
 pub fn scene_photo(s: &mut State) {
@@ -206,9 +208,9 @@ pub fn scene_photo(s: &mut State) {
     {
         s.set_selected(None);
         s.show_stack = false;
-        s.geometry.sync_layout([370.0, 680.0], 2.0, [0.0; 4]);
+        s.geometry.sync_layout(StageSize::new(370.0, 680.0), 2.0, [0.0; 4]);
         let (aspect, frame_px) = (s.preview_aspect(), s.session.shown.frame_px);
-        s.change_view(crate::session::view::How::SettledWithoutRendering, |zoom| zoom.zoom_at(z, [185.0, 340.0], aspect, frame_px));
+        s.change_view(crate::session::view::How::SettledWithoutRendering, |zoom| zoom.zoom_at(z, StagePt::new(185.0, 340.0), aspect, frame_px));
         let pyramid = tiles::Pyramid::new(s.session.shown.frame_px);
         let level = pyramid.target_level(s.zoom().displayed_width_px(aspect));
         let scale = prism_core::RenderScale::new(pyramid.level_scale(level));

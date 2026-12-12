@@ -580,7 +580,7 @@ pub(crate) fn guide_canvas(
             .into_iter()
             .flatten()
             .flat_map(|(a, b)| [a, b])
-            .filter(|p| handle_on_stage(*p, lay.size))
+            .filter(|p| handle_on_stage(*p, lay.size.to_array()))
             .collect()
     };
     let guide_lines = widgets::photo_lines(
@@ -660,7 +660,7 @@ pub(crate) fn guide_canvas(
         .w_full()
         .h_full()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-            let img = s.zoom().image_rect(d.w, d.h, aspect);
+            let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
             match d.phase {
                 Phase::Down => {
                     s.session.guides.drag = None;

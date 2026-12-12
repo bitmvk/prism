@@ -1,3 +1,5 @@
+use crate::geometry::StageSize;
+use crate::geometry::StagePt;
 use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
@@ -1171,7 +1173,7 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
     assert_eq!(pyramid.max_level, 1);
 
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.2, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.2, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "level 0 tiles", |s| {
@@ -1185,7 +1187,7 @@ fn pyramid_shows_coarser_level_placeholders_while_finer_level_loads() {
     let held = rt.state.engine.get().unwrap().hold_renders();
     rt.update(|s, _| {
         let z100 = s.zoom().one_to_one_zoom(s.session.shown.frame_px);
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     rt.frame(1.0 / 60.0);
@@ -1499,11 +1501,11 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     assert_eq!(proxies_after_fit, 1);
 
     let mut geometry = crate::stage::StageGeometry::default();
-    geometry.sync_layout([390.0, 680.0], 2.0, [0.0; 4]);
+    geometry.sync_layout(StageSize::new(390.0, 680.0), 2.0, [0.0; 4]);
     let mut zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let aspect = crate::geometry::Aspect::of_frame((w, h));
     let z100 = zoom.one_to_one_zoom((w, h));
-    zoom.zoom_at(z100, [195.0, 340.0], aspect, (w, h));
+    zoom.zoom_at(z100, StagePt::new(195.0, 340.0), aspect, (w, h));
     let visible_uv = zoom.visible_uv(aspect);
     let pyramid = tiles::Pyramid::new((w, h));
     let level = pyramid.target_level(zoom.displayed_width_px(aspect));
@@ -1780,11 +1782,11 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
 
     let aspect = rt.state.preview_aspect();
     let stage = rt.state.zoom().stage_size();
-    let centre = [stage[0] * 0.5, stage[1] * 0.5];
+    let centre = [stage.width * 0.5, stage.height * 0.5];
 
     let calls0 = crate::test_seam::visible_tile_batches_rendered();
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.2, centre, aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.2, StagePt::of_array(centre), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "level 0 initial", |s| {
@@ -1802,7 +1804,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     let calls1 = crate::test_seam::visible_tile_batches_rendered();
     rt.update(|s, _| {
         let z100 = s.zoom().one_to_one_zoom(s.session.shown.frame_px);
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, centre, aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, StagePt::of_array(centre), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "level 1 initial", |s| {
@@ -2167,7 +2169,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     settle(&mut rt, "pan settled", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    assert!((rt.state.zoom().pan[0] - pan_before[0]).abs() > 10.0);
+    assert!((rt.state.zoom().pan.x - pan_before.x).abs() > 10.0);
     assert!(
         !rt.state
             .session.rendered.tiles
@@ -2468,7 +2470,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
         let z100 = s.zoom().one_to_one_zoom(s.session.shown.frame_px);
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed settled", |s| {
@@ -2559,7 +2561,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
         let z100 = s.zoom().one_to_one_zoom(s.session.shown.frame_px);
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed level 1", |s| {
@@ -2590,7 +2592,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
         let z100 = s.zoom().one_to_one_zoom(s.session.shown.frame_px);
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed settled", |s| {
@@ -3725,7 +3727,7 @@ fn perf_slider_drag_ui_time() {
                 rt.update(|s, _| {
                     let aspect = s.preview_aspect();
                     let st = s.zoom().stage_size();
-                    { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [st[0] * 0.5, st[1] * 0.4], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+                    { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, StagePt::new(st.width * 0.5, st.height * 0.4), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
                 });
                 settle(&mut rt, "zoomed", idle);
             }
@@ -4013,7 +4015,7 @@ fn visible_tiles_that_were_given_up_are_not_stale_work_in_flight() {
         let stage = s.zoom().stage_size();
         let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
         let mut zoomed = s.zoom();
-        zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px);
+        zoomed.zoom_at(z200, stage.centre(), aspect, s.session.shown.frame_px);
         s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
         s.render(Quality::Final);
     });

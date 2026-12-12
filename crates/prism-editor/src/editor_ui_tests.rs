@@ -1,3 +1,5 @@
+use crate::geometry::StageSize;
+use crate::geometry::StagePt;
 use super::*;
 use crate::masks::tests::{Rt, settled};
 use crate::app_tests::{element_rect, idle, opened, opened_at, settle, tap, toggle_stack};
@@ -22,7 +24,7 @@ fn photo_state(rt: &Rt) -> (bool, bool, f32, [f32; 2], bool) {
         s.session.stage.chrome_hidden,
         s.session.taps.chrome_toggle_asked(),
         s.zoom().zoom,
-        s.zoom().pan,
+        s.zoom().pan.to_array(),
         s.session.view.animation().is_some(),
     )
 }
@@ -66,7 +68,7 @@ fn zoom_in(rt: &mut Rt, zoom: f32) {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(zoom, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(zoom, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(rt);
     assert!(rt.state.zoom().is_zoomed());
@@ -305,7 +307,7 @@ fn on_photo_is_the_drawn_photo() {
     let m = FIT_MARGIN;
     let (w, h) = (400.0 - 2.0 * m, (400.0 - 2.0 * m) * 0.5);
     let (top, bottom) = (200.0 - h * 0.5, 200.0 + h * 0.5);
-    let at = |x, y| on_photo(&zoom, [400.0, 400.0], crate::geometry::Aspect::of_ratio(2.0), [x, y]);
+    let at = |x, y| on_photo(&zoom, crate::geometry::StageSize::new(400.0, 400.0), crate::geometry::Aspect::of_ratio(2.0), crate::geometry::StagePt::new(x, y));
     assert!(at(200.0, 200.0) && at(m + 1.0, top + 1.0) && at(m + w - 1.0, bottom - 1.0));
     assert!(!at(200.0, top - 1.0) && !at(200.0, bottom + 1.0) && !at(m - 1.0, 200.0));
 }
@@ -316,7 +318,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     rt.frame(1.0);
     let stage = element_rect(&rt, "preview");
     let aspect = rt.state.preview_aspect();
-    let photo = rt.state.zoom().image_rect(stage[2], stage[3], aspect);
+    let photo = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), aspect);
     assert!(
         photo[1] > 20.0,
         "room above the photo: {photo:?} in {stage:?}"
@@ -351,7 +353,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     );
     settle(&mut rt, "hidden", idle);
     let stage = element_rect(&rt, "preview");
-    let photo = rt.state.zoom().image_rect(stage[2], stage[3], aspect);
+    let photo = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), aspect);
     rt.frame(1.0);
     tap_at(&mut rt, stage[1] + photo[1] * 0.5);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
@@ -366,7 +368,7 @@ fn photo_rect(rt: &mut Rt) -> ([f32; 4], [f32; 4]) {
     rt.frame(1.0);
     let stage = element_rect(rt, "preview");
     let aspect = rt.state.preview_aspect();
-    let [x, y, w, h] = rt.state.zoom().image_rect(stage[2], stage[3], aspect);
+    let [x, y, w, h] = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), aspect);
     ([stage[0] + x, stage[1] + y, w, h], stage)
 }
 
@@ -422,7 +424,7 @@ fn photo_taps_follow_the_photo_zoomed_panned_and_rotated() {
     zoom_in(&mut rt, 1.4);
     photo_taps_hide_and_show(&mut rt, "zoomed");
     zoom_in(&mut rt, 2.5);
-    rt.update(|s, _| { let mut by_hand = s.zoom(); by_hand.pan = [80.0, 0.0]; s.set_view(by_hand.transform(), s.view_how_now()); });
+    rt.update(|s, _| { let mut by_hand = s.zoom(); by_hand.pan = StagePt::new(80.0, 0.0); s.set_view(by_hand.transform(), s.view_how_now()); });
     settled(&mut rt);
     photo_taps_hide_and_show(&mut rt, "panned");
 
@@ -1486,22 +1488,22 @@ fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() 
     let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let stage = [400.0, 400.0];
     let m = FIT_MARGIN;
-    let fit = zoom.fit_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5));
+    let fit = zoom.fit_rect(StageSize::of_array(stage), crate::geometry::Aspect::of_ratio(0.5));
     assert!(
         (fit[1] - 56.0 - m).abs() < 0.01 && (fit[3] - (344.0 - 2.0 * m)).abs() < 0.01,
         "{fit:?}"
     );
-    assert_eq!(zoom.image_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5)), fit, "fit is that rect");
-    let mut z = zoom.with_zoom_pan(3.0, [0.0, 0.0]);
-    z.pan = [0.0, 10_000.0];
-    let down = z.image_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5));
+    assert_eq!(zoom.image_rect(StageSize::of_array(stage), crate::geometry::Aspect::of_ratio(0.5)), fit, "fit is that rect");
+    let mut z = zoom.with_zoom_pan(3.0, StagePt::ORIGIN);
+    z.pan = StagePt::new(0.0, 10_000.0);
+    let down = z.image_rect(StageSize::of_array(stage), crate::geometry::Aspect::of_ratio(0.5));
     assert!((down[1] - 56.0).abs() < 0.01, "top at the bar: {down:?}");
-    z.pan = [0.0, -10_000.0];
-    let up = z.image_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5));
+    z.pan = StagePt::new(0.0, -10_000.0);
+    let up = z.image_rect(StageSize::of_array(stage), crate::geometry::Aspect::of_ratio(0.5));
     assert!((up[1] + up[3] - 400.0).abs() < 0.01, "bottom at the edge: {up:?}");
     geometry.sync_layout(geometry.stage_size(), unmeasured_scale, [0.0; 4]);
     let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
-    let fit = zoom.fit_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5));
+    let fit = zoom.fit_rect(StageSize::of_array(stage), crate::geometry::Aspect::of_ratio(0.5));
     let h = 400.0 - 2.0 * m;
     assert_eq!(fit, [200.0 - h * 0.25, m, h * 0.5, h]);
 }

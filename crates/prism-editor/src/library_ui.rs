@@ -1273,9 +1273,8 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
         photo = photo.pixels_fit(&f.image, SurfaceFit::Fill);
     }
     let z = &lay.baked;
-    let [w, h] = lay.size;
     if z.is_zoomed() {
-        let [x, y, w, h] = z.image_rect(w, h, aspect);
+        let [x, y, w, h] = z.image_rect(lay.size, aspect);
         return Some(photo.absolute(x, y).size(w, h));
     }
     let inset = z.inset_in(lay.size);

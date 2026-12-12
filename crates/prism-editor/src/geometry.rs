@@ -47,3 +47,101 @@ impl Aspect {
         [x + (w - fw) * 0.5, y + (h - fh) * 0.5, fw, fh]
     }
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StagePt {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+impl StagePt {
+    pub(crate) const ORIGIN: Self = Self { x: 0.0, y: 0.0 };
+
+    pub(crate) const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+
+    pub(crate) fn of_array([x, y]: [f32; 2]) -> Self {
+        Self { x, y }
+    }
+
+    pub(crate) fn to_array(self) -> [f32; 2] {
+        [self.x, self.y]
+    }
+
+    pub(crate) fn length(self) -> f32 {
+        self.x.hypot(self.y)
+    }
+}
+
+impl std::ops::Add for StagePt {
+    type Output = Self;
+
+    fn add(self, by: Self) -> Self {
+        Self { x: self.x + by.x, y: self.y + by.y }
+    }
+}
+
+impl std::ops::Sub for StagePt {
+    type Output = Self;
+
+    fn sub(self, by: Self) -> Self {
+        Self { x: self.x - by.x, y: self.y - by.y }
+    }
+}
+
+impl std::ops::Mul<f32> for StagePt {
+    type Output = Self;
+
+    fn mul(self, by: f32) -> Self {
+        Self { x: self.x * by, y: self.y * by }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct StageSize {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+}
+
+impl StageSize {
+    pub(crate) const fn new(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
+    pub(crate) fn of_array([width, height]: [f32; 2]) -> Self {
+        Self { width, height }
+    }
+
+    pub(crate) fn to_array(self) -> [f32; 2] {
+        [self.width, self.height]
+    }
+
+    pub(crate) fn centre(self) -> StagePt {
+        StagePt::new(self.width * 0.5, self.height * 0.5)
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.width <= 0.0 || self.height <= 0.0
+    }
+}
+
+impl StagePt {
+    pub(crate) fn at_drag(d: &rune::Drag) -> Self {
+        Self { x: d.x, y: d.y }
+    }
+
+    pub(crate) fn start_of_drag(d: &rune::Drag) -> Self {
+        Self { x: d.start_x, y: d.start_y }
+    }
+
+    pub(crate) fn travel_of_drag(d: &rune::Drag) -> Self {
+        Self { x: d.dx, y: d.dy }
+    }
+}
+
+impl StageSize {
+    pub(crate) fn of_dragged(d: &rune::Drag) -> Self {
+        Self { width: d.w, height: d.h }
+    }
+}

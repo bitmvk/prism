@@ -2095,7 +2095,7 @@ fn stage_fit_rect(rt: &Rt, aspect: crate::geometry::Aspect) -> [f32; 4] {
     let [x, y, w, h] = rect_of(rt, "preview");
     let target = rt.state.session.stage.target;
     let stage = target.stage().expect("the stage's target, once laid out");
-    assert_near([0.0, 0.0, stage[0], stage[1]], [0.0, 0.0, w, h], "the stage at its target");
+    assert_near([0.0, 0.0, stage.width, stage.height], [0.0, 0.0, w, h], "the stage at its target");
     let [fx, fy, fw, fh] = target.fit(aspect).unwrap();
     [x + fx, y + fy, fw, fh]
 }

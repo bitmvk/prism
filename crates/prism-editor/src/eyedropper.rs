@@ -1,3 +1,4 @@
+use crate::geometry::StagePt;
 use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use crate::document::{Progress};
@@ -50,7 +51,7 @@ struct Armed {
 
 struct Sample {
     map: Mapping,
-    at_stage_pt: [f32; 2],
+    at_stage_pt: StagePt,
     frame_pos: Option<Pt>,
     rgb: Option<[f32; 3]>,
     dirty: bool,
@@ -145,8 +146,8 @@ impl Eyedropper {
 
 fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
     tx.instant();
-    let img = s.zoom().image_rect(d.w, d.h, aspect);
-    let at = [d.x, d.y];
+    let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
+    let at = StagePt::at_drag(d);
     if d.phase == Phase::Down {
         s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
         let map = armed(s).map(|a| a.id).and_then(|id| mapping(s, id));
@@ -167,7 +168,7 @@ fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut T
     };
     let Some(sample) = &mut a.sample else { return };
     let inside =
-        (img[0]..=img[0] + img[2]).contains(&at[0]) && (img[1]..=img[1] + img[3]).contains(&at[1]);
+        (img[0]..=img[0] + img[2]).contains(&at.x) && (img[1]..=img[1] + img[3]).contains(&at.y);
     sample.at_stage_pt = at;
     sample.frame_pos = sample.map.to_tool(&eng, at, img).filter(|_| inside);
     sample.dirty = true;
@@ -612,7 +613,7 @@ fn loupe(sample: &Sample, working: &WorkingSpace) -> El {
             a: 1.0,
         }
     });
-    let [x, y] = sample.at_stage_pt;
+    let StagePt { x, y } = sample.at_stage_pt;
     let up = y > LOUPE_OFFSET_FROM_FINGER_PT + LOUPE_RADIUS_PT;
     full(el().key("eyedropper-loupe"))
         .shape_with(move |_, _| {
@@ -650,7 +651,7 @@ pub(crate) fn scene(s: &mut State) {
     if let Some(a) = &mut s.eyedropper.armed {
         a.sample = Some(Sample {
             map,
-            at_stage_pt: [185.0, 270.0],
+            at_stage_pt: StagePt::new(185.0, 270.0),
             frame_pos: Some(pos),
             rgb,
             dirty: false,

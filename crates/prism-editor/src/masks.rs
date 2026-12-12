@@ -1,3 +1,4 @@
+use crate::geometry::{StagePt, StageSize};
 use crate::document::DrawnVersion;
 use crate::jobs::{AppWake, Background};
 use prism_core::tool::Caller;
@@ -274,7 +275,7 @@ struct LiveStroke {
     began: f64,
     moved: bool,
     dirty: bool,
-    last_stage_pt: [f32; 2],
+    last_stage_pt: StagePt,
 }
 
 struct HandleDrag {
@@ -284,7 +285,7 @@ struct HandleDrag {
     def: Arc<ToolDef>,
     ctx: Ctx,
     start: HeldParams,
-    press_screen_pt: [f32; 2],
+    press_screen_pt: StagePt,
     img: [f32; 4],
     moved: bool,
 }
@@ -1612,13 +1613,13 @@ impl Mapping {
         Some(Self { rec, id, frame_pt })
     }
 
-    pub(crate) fn to_tool(&self, eng: &Engine, at: [f32; 2], img: [f32; 4]) -> Option<Pt> {
+    pub(crate) fn to_tool(&self, eng: &Engine, at: StagePt, img: [f32; 4]) -> Option<Pt> {
         if img[2] <= 0.0 || img[3] <= 0.0 {
             return None;
         }
         let p = Pt::new(
-            (at[0] - img[0]) / img[2] * self.frame_pt.width(),
-            (at[1] - img[1]) / img[3] * self.frame_pt.height(),
+            (at.x - img[0]) / img[2] * self.frame_pt.width(),
+            (at.y - img[1]) / img[3] * self.frame_pt.height(),
         );
         let p = eng.screen_to_tool(Caller::Gesture, &self.rec, self.id, p).ok()?;
         (p.x.is_finite() && p.y.is_finite()).then_some(p)
@@ -1655,31 +1656,31 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
     }
 }
 
-fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: [f32; 2], aspect: crate::geometry::Aspect) -> f32 {
-    let fit = zoom.fit_rect(stage[0], stage[1], aspect);
+fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: StageSize, aspect: crate::geometry::Aspect) -> f32 {
+    let fit = zoom.fit_rect(stage, aspect);
     params.at_as::<f32>(param_path!("size")).unwrap_or(0.0) * fit[2].max(fit[3])
 }
 
 fn tool_length(
     map: &Mapping,
     eng: &Engine,
-    at: [f32; 2],
+    at: StagePt,
     radius: f32,
     img: [f32; 4],
 ) -> Option<f32> {
     let p = map.to_tool(eng, at, img)?;
-    let x = map.to_tool(eng, [at[0] + radius, at[1]], img)?;
-    let y = map.to_tool(eng, [at[0], at[1] + radius], img)?;
+    let x = map.to_tool(eng, StagePt::new(at.x + radius, at.y), img)?;
+    let y = map.to_tool(eng, StagePt::new(at.x, at.y + radius), img)?;
     Some((p.dist(x) * p.dist(y)).sqrt())
 }
 
 fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
-    let stage = [d.w, d.h];
-    let at = [d.x, d.y];
+    let stage = StageSize::of_dragged(d);
+    let at = StagePt::at_drag(d);
     let radius = current_layer(s)
         .map(|(_, l, _)| brush_radius_pt(l.source.params(), &s.zoom(), stage, aspect))
         .unwrap_or(0.0);
-    s.masks.cursor.set([at[0] - radius, at[1] - radius]);
+    s.masks.cursor.set([at.x - radius, at.y - radius]);
     match d.phase {
         Phase::Down => {
             s.end_photo_gesture(crate::photo_gesture::PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
@@ -1713,7 +1714,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut 
     }
 }
 
-fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: crate::geometry::Aspect, now: f64) {
+fn begin_stroke(s: &mut State, at: StagePt, stage: StageSize, aspect: crate::geometry::Aspect, now: f64) {
     end_stroke(s);
     let Some(eng) = s.engine.cloned() else { return };
     let Some(map) = layer_mapping(s) else { return };
@@ -1733,7 +1734,7 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: crate::geo
     let Ok(ctx) = eng.tool_ctx(Caller::Gesture, &map.rec, map.id) else {
         return;
     };
-    let img = s.zoom().image_rect(stage[0], stage[1], aspect);
+    let img = s.zoom().image_rect(stage, aspect);
     let mut scratch = l.source.params().clone();
     let start = l.source.held_params();
     let base = strokes_of(&scratch).len();
@@ -1770,16 +1771,16 @@ fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: crate::geo
 fn stroke_point(
     s: &mut State,
     phase: prism_core::tool::Phase,
-    at: [f32; 2],
-    stage: [f32; 2],
+    at: StagePt,
+    stage: StageSize,
     aspect: crate::geometry::Aspect,
 ) {
-    let img = s.zoom().image_rect(stage[0], stage[1], aspect);
+    let img = s.zoom().image_rect(stage, aspect);
     let Some(eng) = s.engine.cloned() else { return };
     let Some(st) = s.masks.view.as_mut().and_then(|v| v.stroke.as_mut()) else {
         return;
     };
-    let gap = (at[0] - st.last_stage_pt[0]).hypot(at[1] - st.last_stage_pt[1]);
+    let gap = (at - st.last_stage_pt).length();
     if phase == prism_core::tool::Phase::Move && gap < STROKE_POINT_GAP_PT {
         return;
     }
@@ -1934,14 +1935,14 @@ fn drag_handles(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx
         _ if d.data < 0.0 => crate::handle_photo_drag(s, d, aspect, tx),
         Phase::Move => {
             tx.instant();
-            move_handle(s, [d.dx, d.dy], Progress::GestureStep);
+            move_handle(s, StagePt::travel_of_drag(d), Progress::GestureStep);
         }
         Phase::Up => {
             if d.cancelled() {
                 cancel_handle(s);
                 return;
             }
-            move_handle(s, [d.dx, d.dy], Progress::Completed);
+            move_handle(s, StagePt::travel_of_drag(d), Progress::Completed);
             if let Some(v) = &mut s.masks.view
                 && v.handle.take().is_some_and(|h| h.moved)
             {
@@ -1961,7 +1962,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     let Some(map) = layer_mapping(s) else {
         return false;
     };
-    let img = s.zoom().image_rect(d.w, d.h, aspect);
+    let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
     let handles = map.handles(&eng, img);
     let hit = hit_handle(&handles, [d.x, d.y]);
     let place = s
@@ -1994,7 +1995,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
             def,
             ctx,
             start,
-            press_screen_pt: at,
+            press_screen_pt: StagePt::of_array(at),
             img,
             moved: false,
         });
@@ -2002,10 +2003,10 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> boo
     true
 }
 
-fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Result<Params, HookFailure>> {
+fn dragged_params(h: &HandleDrag, eng: &Engine, by: StagePt) -> Option<Result<Params, HookFailure>> {
     let to = h
         .map
-        .to_tool(eng, [h.press_screen_pt[0] + by[0], h.press_screen_pt[1] + by[1]], h.img)?;
+        .to_tool(eng, h.press_screen_pt + by, h.img)?;
     let drag = |p: &mut Params, id: &str, at: Pt| h.def.drag(Caller::Gesture, p, &h.ctx, id, at).defined().map(drop);
     let mut p = h.start.params().clone();
     if let Some(id) = &h.id {
@@ -2027,7 +2028,7 @@ fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Result<P
     Some(Ok(p))
 }
 
-fn move_handle(s: &mut State, by: [f32; 2], progress: Progress) {
+fn move_handle(s: &mut State, by: StagePt, progress: Progress) {
     let Some(eng) = s.engine.cloned() else { return };
     let Some(h) = s.masks.view.as_mut().and_then(|v| v.handle.as_mut()) else {
         return;
@@ -2037,7 +2038,7 @@ fn move_handle(s: &mut State, by: [f32; 2], progress: Progress) {
     } else {
         RUNE_TOUCH_SLOP_PT
     };
-    if !h.moved && by[0].hypot(by[1]) < slop {
+    if !h.moved && by.x.hypot(by.y) < slop {
         return;
     }
     h.moved = true;

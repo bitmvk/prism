@@ -1,3 +1,4 @@
+use crate::geometry::StagePt;
 use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::param_path;
@@ -5,10 +6,10 @@ use super::*;
 
 fn max_pan(s: &State) -> [f32; 2] {
     let stage = s.zoom().stage_size();
-    let fit = s.zoom().fit_rect(stage[0], stage[1], s.preview_aspect());
+    let fit = s.zoom().fit_rect(stage, s.preview_aspect());
     [
-        ((fit[2] * s.zoom().zoom - stage[0]) * 0.5).max(0.0),
-        ((fit[3] * s.zoom().zoom - stage[1]) * 0.5).max(0.0),
+        ((fit[2] * s.zoom().zoom - stage.width) * 0.5).max(0.0),
+        ((fit[3] * s.zoom().zoom - stage.height) * 0.5).max(0.0),
     ]
 }
 
@@ -166,7 +167,7 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!(
-        (rt.state.zoom().pan[0] - pan_before[0]).abs() > 10.0,
+        (rt.state.zoom().pan.x - pan_before.x).abs() > 10.0,
         "one-finger drag panned horizontally: {:?} -> {:?}",
         pan_before,
         rt.state.zoom().pan
@@ -222,7 +223,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed geometry", |s| {
@@ -251,7 +252,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     }
     let max = max_pan(&rt.state);
     assert!(
-        rt.state.zoom().pan[0] <= max[0] + 1e-3 && rt.state.zoom().pan[1] <= max[1] + 1e-3,
+        rt.state.zoom().pan.x <= max[0] + 1e-3 && rt.state.zoom().pan.y <= max[1] + 1e-3,
         "pan re-clamped for the new aspect: {:?} within {max:?}",
         rt.state.zoom().pan
     );
@@ -287,7 +288,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed crop", |s| {
@@ -347,7 +348,7 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed geometry", |s| {
@@ -360,7 +361,7 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
         assert!(s.session.jobs.rendered.is_pending(), "fit refresh started immediately");
         assert_eq!(s.session.shown.frame_px, before, "frame_px waits for the new fit base");
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.pan_by(20.0, 10.0, aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.pan_by(crate::geometry::StagePt::new(20.0, 10.0), aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "base refreshed for the rotated frame", |s| {
@@ -390,7 +391,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed", |s| {
@@ -400,7 +401,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     rt.update(|s, _| {
         tap_tool(s, &ToolId::new("builtin.geometry"));
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.pan_by(25.0, 10.0, aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.pan_by(crate::geometry::StagePt::new(25.0, 10.0), aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render_fit(Quality::Final);
         s.render(Quality::Final);
     });
@@ -486,8 +487,8 @@ fn pan_stays_clamped_when_the_panel_toggles() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(6.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
-        { let mut by_hand = s.zoom(); by_hand.pan_by(0.0, 1e6, aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(6.0, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.pan_by(crate::geometry::StagePt::new(0.0, 1e6), aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed to the bottom", |s| {
@@ -495,7 +496,7 @@ fn pan_stays_clamped_when_the_panel_toggles() {
     });
     let open_max = max_pan(&rt.state);
     assert!(
-        open_max[1] > 1.0 && (rt.state.zoom().pan[1] - open_max[1]).abs() < 1e-3,
+        open_max[1] > 1.0 && (rt.state.zoom().pan.y - open_max[1]).abs() < 1e-3,
         "pan reached the open-panel bottom limit: {:?} / {open_max:?}",
         rt.state.zoom().pan
     );
@@ -506,7 +507,7 @@ fn pan_stays_clamped_when_the_panel_toggles() {
     }
     let closed_stage = rt.state.zoom().stage_size();
     assert!(
-        closed_stage[1] > open_stage[1] + 1.0,
+        closed_stage.height > open_stage.height + 1.0,
         "closing the panel grew the stage: {open_stage:?} -> {closed_stage:?}"
     );
     let closed_max = max_pan(&rt.state);
@@ -515,7 +516,7 @@ fn pan_stays_clamped_when_the_panel_toggles() {
         "the closed stage has a lower allowed pan: {open_max:?} -> {closed_max:?}"
     );
     assert!(
-        (rt.state.zoom().pan[1] - closed_max[1]).abs() < 1e-3,
+        (rt.state.zoom().pan.y - closed_max[1]).abs() < 1e-3,
         "pan re-clamped after the panel closed: {:?} / {closed_max:?}",
         rt.state.zoom().pan
     );
@@ -553,17 +554,17 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
-        { let mut by_hand = s.zoom(); by_hand.pan_by(20.0, -10.0, aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, stage.centre(), aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.pan_by(crate::geometry::StagePt::new(20.0, -10.0), aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed geometry", idle);
     rt.frame(0.0);
 
     let (pcx, pcy) = rt.find("preview").expect("preview centre");
-    let [ow, oh] = rt.state.zoom().stage_size();
+    let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
-    let img = rt.state.zoom().image_rect(ow, oh, aspect);
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), aspect);
     let handle_local = widgets::image_to_local(start_rect.min, frame, img);
     let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
 
@@ -604,9 +605,9 @@ fn crop_handle_drag_updates_rect_and_output_size() {
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
     let (pcx, pcy) = rt.find("preview").expect("preview centre");
-    let [ow, oh] = rt.state.zoom().stage_size();
+    let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
-    let img = rt.state.zoom().image_rect(ow, oh, rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
 
     let br = widgets::image_to_local(frame.max, frame, img);
     let (hx, hy) = (ox + br[0] - 2.0, oy + br[1] - 2.0);
@@ -660,7 +661,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     rt.frame(0.0);
 
     let eff_tl = Pt::new((1.0 - frame.height()) * 0.5, 0.0);
-    let img2 = rt.state.zoom().image_rect(ow, oh, rt.state.preview_aspect());
+    let img2 = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
     let tl = widgets::image_to_local(eff_tl, frame, img2);
     let (tx, ty) = (ox + tl[0], oy + tl[1]);
     rt.frame(1.0);
@@ -699,7 +700,7 @@ fn crop_handle_drag_updates_rect_and_output_size() {
     rt.frame(0.0);
 
     let pre_rot = Rect::new(Pt::new(0.0, 0.0), Pt::new(200.0 / 320.0, 1.0));
-    let img3 = rt.state.zoom().image_rect(ow, oh, rt.state.preview_aspect());
+    let img3 = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
     let br3 = widgets::image_to_local(pre_rot.max, pre_rot, img3);
     let (bx, by) = (ox + br3[0] - 2.0, oy + br3[1] - 2.0);
     rt.frame(1.0);
@@ -826,9 +827,9 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     assert_eq!(rt.state.session.shown.frame_px, (320, 200));
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
     let (pcx, pcy) = rt.find("preview").expect("preview");
-    let [ow, oh] = rt.state.zoom().stage_size();
+    let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
-    let img = rt.state.zoom().image_rect(ow, oh, rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
 
     let tl = widgets::image_to_local(crop.min, frame, img);
     let (hx, hy) = (ox + tl[0], oy + tl[1]);
@@ -1112,9 +1113,9 @@ fn press_and_hold_on_crop_handle_is_a_drag_not_a_hold() {
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
     let (pcx, pcy) = rt.find("preview").expect("preview");
-    let [ow, oh] = rt.state.zoom().stage_size();
+    let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
-    let img = rt.state.zoom().image_rect(ow, oh, rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), rt.state.preview_aspect());
     let tl = widgets::image_to_local(crop.min, frame, img);
     let (hx, hy) = (ox + tl[0], oy + tl[1]);
 
@@ -1166,11 +1167,11 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
     let aspect = rt.state.preview_aspect();
     let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
-    let centre = [stage[0] * 0.5, stage[1] * 0.5];
+    let centre = [stage.width * 0.5, stage.height * 0.5];
 
     rt.update(|s, _| {
         let z1600 = s.zoom().one_to_one_zoom(frame_px) * 16.0;
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(z1600, centre, aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z1600, StagePt::of_array(centre), aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     rt.frame(1.0 / 60.0);
@@ -1196,7 +1197,7 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
         rt.frame(1.0 / 60.0);
     }
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(1e6, centre, aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(1e6, StagePt::of_array(centre), aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "3200% tiles", idle);
@@ -1219,11 +1220,11 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
     );
 
     for [dx, dy] in [[1e7, 1e7], [-1e7, -1e7], [1e7, -1e7], [-1e7, 1e7]] {
-        rt.update(|s, _| { let mut by_hand = s.zoom(); by_hand.pan_by(dx, dy, aspect); s.set_view(by_hand.transform(), s.view_how_now()); });
+        rt.update(|s, _| { let mut by_hand = s.zoom(); by_hand.pan_by(crate::geometry::StagePt::new(dx, dy), aspect); s.set_view(by_hand.transform(), s.view_how_now()); });
         let max = max_pan(&rt.state);
         assert!(
-            rt.state.zoom().pan[0].abs() <= max[0] + 1e-2
-                && rt.state.zoom().pan[1].abs() <= max[1] + 1e-2,
+            rt.state.zoom().pan.x.abs() <= max[0] + 1e-2
+                && rt.state.zoom().pan.y.abs() <= max[1] + 1e-2,
             "pan clamped at 3200%: {:?} within {max:?}",
             rt.state.zoom().pan
         );
@@ -1282,7 +1283,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     let aspect = rt.state.preview_aspect();
     let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
-    let centre = [stage[0] * 0.5, stage[1] * 0.5];
+    let centre = [stage.width * 0.5, stage.height * 0.5];
     let pyramid = tiles::Pyramid::new(frame_px);
 
     let tile_nearest_flags = |rt: &Runtime<State>| -> Vec<bool> {
@@ -1322,7 +1323,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     };
 
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.2, centre, aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.2, StagePt::of_array(centre), aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "level 0 tiles", |s| {
@@ -1341,7 +1342,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
 
     rt.update(|s, _| {
         let z100 = s.zoom().one_to_one_zoom(frame_px);
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, centre, aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z100, StagePt::of_array(centre), aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "100% tiles", |s| {
@@ -1357,7 +1358,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     for mult in [4.0f32, 16.0, 32.0] {
         rt.update(|s, _| {
             let z = s.zoom().one_to_one_zoom(frame_px) * mult;
-            { let mut by_hand = s.zoom(); by_hand.zoom_at(z, centre, aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+            { let mut by_hand = s.zoom(); by_hand.zoom_at(z, StagePt::of_array(centre), aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
             s.render(Quality::Interactive);
             s.render(Quality::Final);
         });
@@ -1379,8 +1380,8 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
 
     rt.update(|s, _| {
         let z1600 = s.zoom().one_to_one_zoom(frame_px) * 16.0;
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(z1600, centre, aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
-        { let mut by_hand = s.zoom(); by_hand.pan_by(1e6, 1e6, aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(z1600, StagePt::of_array(centre), aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.pan_by(crate::geometry::StagePt::new(1e6, 1e6), aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "1600% far corner pan", |s| {
@@ -1429,11 +1430,11 @@ fn high_zoom_draws_no_pixel_grid() {
     let aspect = rt.state.preview_aspect();
     let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
-    let centre = [stage[0] * 0.5, stage[1] * 0.5];
+    let centre = [stage.width * 0.5, stage.height * 0.5];
     for mult in [6.0f32, 16.0, 32.0] {
         rt.update(|s, _| {
             let z = s.zoom().one_to_one_zoom(frame_px) * mult;
-            { let mut by_hand = s.zoom(); by_hand.zoom_at(z, centre, aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+            { let mut by_hand = s.zoom(); by_hand.zoom_at(z, StagePt::of_array(centre), aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
             s.render(Quality::Final);
         });
         settle(&mut rt, "zoom settle", idle);
@@ -1475,9 +1476,9 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
     let z1600 = rt.state.zoom().one_to_one_zoom(frame_px) * 16.0;
-    let fit = rt.state.zoom().fit_rect(stage[0], stage[1], aspect);
-    let inset = (stage[0] - fit[2]) * 0.5;
-    let w = (stage[0] - 2.0 * inset) / (fit[2] * z1600) * frame.width();
+    let fit = rt.state.zoom().fit_rect(stage, aspect);
+    let inset = (stage.width - fit[2]) * 0.5;
+    let w = (stage.width - 2.0 * inset) / (fit[2] * z1600) * frame.width();
     let h = w * 0.4;
     let c = frame.center();
     let start_rect = Rect::new(
@@ -1506,9 +1507,9 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     assert!((1590..=1610).contains(&pct), "framed at {pct}%");
 
     let (pcx, pcy) = rt.find("preview").expect("preview");
-    let [ow, oh] = rt.state.zoom().stage_size();
+    let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
     let (ox, oy) = (pcx - ow * 0.5, pcy - oh * 0.5);
-    let img = rt.state.zoom().image_rect(ow, oh, aspect);
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(ow, oh), aspect);
     let handle_local = widgets::image_to_local(start_rect.min, frame, img);
     let (hx, hy) = (ox + handle_local[0], oy + handle_local[1]);
 
@@ -1576,7 +1577,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
         let (ox, oy) = offsets[round % offsets.len()];
         let (dx2, dy2) = drifts[round % drifts.len()];
 
-        let x1 = (pcx + ox).clamp(pcx - stage[0] * 0.4, pcx + stage[0] * 0.4);
+        let x1 = (pcx + ox).clamp(pcx - stage.width * 0.4, pcx + stage.width * 0.4);
         let y1 = pcy + oy * 0.5;
         let x2 = x1 + dx2;
         let y2 = y1 + dy2;
@@ -1591,7 +1592,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
             let aspect = rt.state.preview_aspect();
             rt.update(|s, _| {
                 let mut by_hand = s.zoom();
-                by_hand.zoom_at(1.005, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px);
+                by_hand.zoom_at(1.005, stage.centre(), aspect, s.session.shown.frame_px);
                 s.set_view(by_hand.transform(), s.view_how_now());
             });
             rt.frame(1.0 / 60.0);
@@ -1709,7 +1710,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
     let (expected_z, expected_pan) =
         rt.state
             .zoom()
-            .compute_zoom_at(expected_100, anchor_local, aspect, rt.state.session.shown.frame_px);
+            .compute_zoom_at(expected_100, StagePt::of_array(anchor_local), aspect, rt.state.session.shown.frame_px);
 
     rt.frame(1.0);
     rt.pointer_down(anchor[0], anchor[1]);
@@ -1748,8 +1749,8 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!((rt.state.zoom().zoom - expected_z).abs() < 1e-3);
-    assert!((rt.state.zoom().pan[0] - expected_pan[0]).abs() < 1e-2);
-    assert!((rt.state.zoom().pan[1] - expected_pan[1]).abs() < 1e-2);
+    assert!((rt.state.zoom().pan.x - expected_pan.x).abs() < 1e-2);
+    assert!((rt.state.zoom().pan.y - expected_pan.y).abs() < 1e-2);
 
     rt.frame(1.0);
     for _ in 0..2 {
@@ -1768,7 +1769,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
     );
     settle(&mut rt, "double-tap back to fit", idle);
     assert!(!rt.state.zoom().is_zoomed());
-    assert_eq!(rt.state.zoom().pan, [0.0, 0.0]);
+    assert_eq!(rt.state.zoom().pan, StagePt::ORIGIN);
 
     rt.frame(1.0);
     for _ in 0..2 {
@@ -1835,19 +1836,19 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
     let aspect = rt.state.preview_aspect();
     let laid_out = rt.state.session.view.laid_out();
     let baked = rt.state.zoom().with_zoom_pan(laid_out.zoom, laid_out.pan);
-    let br = baked.image_rect(stage[0], stage[1], aspect);
+    let br = baked.image_rect(stage, aspect);
     let k = rt.state.zoom_live_scale.get();
     let off = rt.state.zoom_live_offset.get();
     let mapped = [
-        stage[0] * 0.5 + (br[0] + br[2] * 0.5 - stage[0] * 0.5) * k + off[0],
-        stage[1] * 0.5 + (br[1] + br[3] * 0.5 - stage[1] * 0.5) * k + off[1],
+        stage.width * 0.5 + (br[0] + br[2] * 0.5 - stage.width * 0.5) * k + off[0],
+        stage.height * 0.5 + (br[1] + br[3] * 0.5 - stage.height * 0.5) * k + off[1],
     ];
     let want = rt.state.zoom().clamped_pan(aspect);
     assert!(
-        (mapped[0] - (stage[0] * 0.5 + want[0])).abs() < 0.05
-            && (mapped[1] - (stage[1] * 0.5 + want[1])).abs() < 0.05,
+        (mapped[0] - (stage.width * 0.5 + want.x)).abs() < 0.05
+            && (mapped[1] - (stage.height * 0.5 + want.y)).abs() < 0.05,
         "live transform does not match the re-baked baseline: {mapped:?} vs {:?}",
-        [stage[0] * 0.5 + want[0], stage[1] * 0.5 + want[1]]
+        [stage.width * 0.5 + want.x, stage.height * 0.5 + want.y]
     );
     settle(&mut rt, "aspect-change animation", idle);
 }
@@ -1860,7 +1861,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     let (px, py) = rt.find("preview").expect("preview");
     let anchor = [px + 40.0, py - 50.0];
     let under = |rt: &Runtime<State>| {
-        let img = rt.state.zoom().image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         [
             (anchor[0] - stage[0] - img[0]) / img[2],
             (anchor[1] - stage[1] - img[1]) / img[3],
@@ -1887,7 +1888,7 @@ fn double_tap_drag_zooms_about_the_tap_point() {
             );
         }
     }
-    let img = rt.state.zoom().image_rect(stage[2], stage[3], rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     assert!(img[3] > stage[3] * 1.2, "zoomed past the stage's height: {img:?}");
     assert!(img[1] > 0.0, "the photo's top edge left the stage's top: {img:?}");
 
@@ -1917,12 +1918,12 @@ fn double_tap_drag_zooms_about_the_tap_point() {
     rt.pointer_up(px, py);
     settle(&mut rt, "eased in bounds", idle);
     assert!(!rt.state.zoom().geometry.free_pan);
-    let img = rt.state.zoom().image_rect(stage[2], stage[3], rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     assert!(img[1] <= 1e-3, "the top edge is back up: {img:?}");
     let aspect = rt.state.preview_aspect();
     let p = rt.state.zoom().pan;
     let c = rt.state.zoom().clamped_pan(aspect);
-    assert!((p[0] - c[0]).abs() < 0.5 && (p[1] - c[1]).abs() < 0.5, "in bounds: {p:?} vs {c:?}");
+    assert!((p.x - c.x).abs() < 0.5 && (p.y - c.y).abs() < 0.5, "in bounds: {p:?} vs {c:?}");
 }
 
 #[test]
@@ -1933,7 +1934,7 @@ fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
     let (px, py) = rt.find("preview").expect("preview");
     let anchor = [px + 40.0, py - 50.0];
     let under = |rt: &Runtime<State>| {
-        let img = rt.state.zoom().image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         [
             (anchor[0] - stage[0] - img[0]) / img[2],
             (anchor[1] - stage[1] - img[1]) / img[3],
@@ -1966,7 +1967,7 @@ fn a_double_tap_zooms_about_the_tap_point_without_stopping_at_an_edge() {
     assert!(rt.state.zoom().is_zoomed() && !rt.state.zoom().geometry.free_pan);
     let aspect = rt.state.preview_aspect();
     let (p, c) = (rt.state.zoom().pan, rt.state.zoom().clamped_pan(aspect));
-    assert!((p[0] - c[0]).abs() < 0.5 && (p[1] - c[1]).abs() < 0.5, "in bounds: {p:?} vs {c:?}");
+    assert!((p.x - c.x).abs() < 0.5 && (p.y - c.y).abs() < 0.5, "in bounds: {p:?} vs {c:?}");
 }
 
 #[test]
@@ -1997,7 +1998,7 @@ fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
     let fit = rt.state.zoom().fit_pan();
     let p = rt.state.zoom().pan;
     assert!(
-        (p[0] - fit[0]).hypot(p[1] - fit[1]) > 5.0,
+        (p.x - fit.x).hypot(p.y - fit.y) > 5.0,
         "held off-centre while the finger is down: {p:?} vs {fit:?}"
     );
     rt.pointer_up(at[0], at[1] - 600.0);
@@ -2006,7 +2007,7 @@ fn a_double_tap_drag_back_to_fit_centres_the_photo_only_after_the_release() {
     assert!(anim.free && anim.to_fit, "{anim:?}");
     settle(&mut rt, "centred", |s| s.session.view.animation().is_none() && idle(s));
     assert!(!rt.state.zoom().is_zoomed() && !rt.state.zoom().geometry.free_pan);
-    assert_eq!(rt.state.zoom().pan, [0.0, 0.0]);
+    assert_eq!(rt.state.zoom().pan, StagePt::ORIGIN);
 }
 
 #[test]
@@ -2100,7 +2101,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     let img = rt
         .state
         .zoom()
-        .image_rect(ov_rect[2], ov_rect[3], rt.state.preview_aspect());
+        .image_rect(crate::geometry::StageSize::new(ov_rect[2], ov_rect[3]), rt.state.preview_aspect());
     let eng = rt.state.engine.cloned().unwrap();
     let rec = rt.state.session.doc.rec().unwrap();
     let ctx = eng.tool_ctx(Caller::Plan, rec, gid).unwrap();
@@ -2533,7 +2534,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     settle(&mut rt, "pan", idle);
     assert!(rt.state.session.stage.chrome_hidden, "a pan is not a toggle");
     let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
-    assert!(pan[0] < -1.0, "panned left: {pan:?}");
+    assert!(pan.x < -1.0, "panned left: {pan:?}");
 
     tap_photo(&mut rt);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
@@ -2544,7 +2545,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     }
     assert_eq!(rt.state.zoom().zoom, zoom, "zoom kept");
     assert!(
-        (rt.state.zoom().pan[0] - pan[0]).abs() < 1e-3,
+        (rt.state.zoom().pan.x - pan.x).abs() < 1e-3,
         "horizontal pan kept: {:?} vs {pan:?}",
         rt.state.zoom().pan
     );
@@ -2556,7 +2557,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         rt.update(|s, _| {
             let aspect = s.preview_aspect();
             let stage = s.zoom().stage_size();
-            { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+            { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         });
         rt.frame(1.0 / 60.0);
     };
@@ -2641,7 +2642,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
         let img = rt
             .state
             .zoom()
-            .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+            .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         let r = FIT_MARGIN - 0.01;
         for [x, y] in [
             [img[0], img[1]],
@@ -2665,7 +2666,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
         let img = rt
             .state
             .zoom()
-            .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+            .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         assert!(
             (img[0] - FIT_MARGIN).abs() < 0.5 || (img[1] - FIT_MARGIN).abs() < 0.5,
             "{size:?}: the same margin outside the crop view: {img:?}"
@@ -2706,8 +2707,8 @@ fn assert_framed(rt: &Runtime<State>, id: InstanceId, what: &str) {
     let zoom = rt.state.zoom();
     assert!(
         (zoom.zoom - z).abs() < 1e-3
-            && (zoom.pan[0] - pan[0]).abs() < 0.5
-            && (zoom.pan[1] - pan[1]).abs() < 0.5,
+            && (zoom.pan.x - pan.x).abs() < 0.5
+            && (zoom.pan.y - pan.y).abs() < 0.5,
         "{what}: view {} {:?}, framed {z} {pan:?}",
         zoom.zoom,
         zoom.pan
@@ -2894,7 +2895,7 @@ fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     let img = rt
         .state
         .zoom()
-        .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     let tl = widgets::image_to_local(r.min, frame, img);
     let br = widgets::image_to_local(r.max, frame, img);
     let below = (br[1] + stage[3]) * 0.5;
@@ -2994,10 +2995,10 @@ fn a_crop_view_pinch_zooms_about_the_fingers() {
     let (id, _, _) = open_crop(&mut rt, crop);
     let stage = element_rect(&rt, "preview");
     let under = |rt: &Runtime<State>, x: f32, y: f32| {
-        let img = rt.state.zoom().image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
         widgets::local_to_image(x - stage[0], y - stage[1], test_frame(), img)
     };
-    let img = rt.state.zoom().image_rect(stage[2], stage[3], rt.state.preview_aspect());
+    let img = rt.state.zoom().image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     let at = widgets::image_to_local(Pt::new(0.35, 0.2), test_frame(), img);
     let (x, y) = (stage[0] + at[0], stage[1] + at[1]);
     let f = under(&rt, x, y);
@@ -3121,8 +3122,8 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
     );
     assert!(
         (rt.state.zoom().zoom - view.0).abs() < 1e-3
-            && (rt.state.zoom().pan[0] - view.1[0]).abs() < 0.5
-            && (rt.state.zoom().pan[1] - view.1[1]).abs() < 0.5,
+            && (rt.state.zoom().pan.x - view.1.x).abs() < 0.5
+            && (rt.state.zoom().pan.y - view.1.y).abs() < 0.5,
         "nor the view: {view:?} -> {:?}",
         (rt.state.zoom().zoom, rt.state.zoom().pan)
     );
@@ -3448,7 +3449,7 @@ fn crop_point_on_screen(rt: &Runtime<State>, pt: Pt) -> [f32; 2] {
     let img = rt
         .state
         .zoom()
-        .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     let l = widgets::image_to_local(pt, test_frame(), img);
     [stage[0] + l[0], stage[1] + l[1]]
 }
@@ -4023,7 +4024,7 @@ fn a_photo_gesture_ends_when_the_preview_it_acts_on_goes_away() {
     rt.pointer_down(at.0, at.1);
     rt.frame(1.0 / 60.0);
     rt.update(|s, _| {
-        let zooming = PhotoGesture::pressed_for_a_second_tap([at.0, at.1], 1.0, [0.0, 0.0]).becomes_once_moved([0.0, 100.0]);
+        let zooming = PhotoGesture::pressed_for_a_second_tap(crate::geometry::StagePt::new(at.0, at.1), 1.0, crate::geometry::StagePt::ORIGIN).becomes_once_moved(StagePt::new(0.0, 100.0));
         assert!(zooming.as_ref().is_some_and(PhotoGesture::frees_the_pan));
         s.session.drags.photo = zooming;
         s.stop_showing_the_preview();

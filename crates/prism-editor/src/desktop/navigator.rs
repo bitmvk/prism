@@ -42,7 +42,7 @@ impl Preset {
         let stage = s.zoom().stage_size();
         let aspect = s.preview_aspect();
         let target = self.zoom(s);
-        s.animate_zoom_to(target, [stage[0] * 0.5, stage[1] * 0.5], aspect, tx);
+        s.animate_zoom_to(target, stage.centre(), aspect, tx);
     }
 }
 

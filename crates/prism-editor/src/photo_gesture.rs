@@ -1,12 +1,13 @@
 use crate::photo_adjust::AdjustDrag;
+use crate::geometry::StagePt;
 use crate::stage::RUNE_TOUCH_SLOP_PT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PhotoGesture {
-    Tap { pans_from: Option<[f32; 2]> },
+    Tap { pans_from: Option<StagePt> },
     DoubleTapZoom(DoubleTapDrag),
     Adjust(AdjustDrag),
-    Pan { from: [f32; 2] },
+    Pan { from: StagePt },
     CropPinch,
     Pinch,
     Wheel,
@@ -22,14 +23,14 @@ pub(crate) enum PhotoGestureEnd {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DoubleTapDrag {
-    pub(crate) anchor: [f32; 2],
+    pub(crate) anchor: StagePt,
     pub(crate) start_zoom: f32,
-    pub(crate) start_pan: [f32; 2],
+    pub(crate) start_pan: StagePt,
     pub(crate) zooms: bool,
 }
 
-pub(crate) fn left_the_slop(offset: [f32; 2]) -> bool {
-    offset[0].hypot(offset[1]) >= RUNE_TOUCH_SLOP_PT
+pub(crate) fn left_the_slop(offset: StagePt) -> bool {
+    offset.length() >= RUNE_TOUCH_SLOP_PT
 }
 
 impl PhotoGesture {
@@ -57,15 +58,15 @@ impl PhotoGesture {
         matches!(self, Self::CropPinch | Self::Pinch | Self::Wheel)
     }
 
-    pub(crate) fn pressed(pan_when_zoomed: Option<[f32; 2]>) -> Self {
+    pub(crate) fn pressed(pan_when_zoomed: Option<StagePt>) -> Self {
         Self::Tap { pans_from: pan_when_zoomed }
     }
 
-    pub(crate) fn pressed_for_a_second_tap(anchor: [f32; 2], start_zoom: f32, start_pan: [f32; 2]) -> Self {
+    pub(crate) fn pressed_for_a_second_tap(anchor: StagePt, start_zoom: f32, start_pan: StagePt) -> Self {
         Self::DoubleTapZoom(DoubleTapDrag { anchor, start_zoom, start_pan, zooms: false })
     }
 
-    pub(crate) fn becomes_once_moved(&self, offset: [f32; 2]) -> Option<Self> {
+    pub(crate) fn becomes_once_moved(&self, offset: StagePt) -> Option<Self> {
         match *self {
             Self::Tap { pans_from: Some(from) } if left_the_slop(offset) => Some(Self::Pan { from }),
             Self::DoubleTapZoom(drag) if !drag.zooms && left_the_slop(offset) => Some(Self::DoubleTapZoom(DoubleTapDrag { zooms: true, ..drag })),
@@ -73,15 +74,15 @@ impl PhotoGesture {
         }
     }
 
-    pub(crate) fn becomes_a_hold_once_held_still(&self, offset: [f32; 2], the_hold_is_armed: bool) -> bool {
+    pub(crate) fn becomes_a_hold_once_held_still(&self, offset: StagePt, the_hold_is_armed: bool) -> bool {
         matches!(self, Self::Tap { .. }) && the_hold_is_armed && !left_the_slop(offset)
     }
 
-    pub(crate) fn may_start_an_adjust(&self, offset: [f32; 2]) -> bool {
+    pub(crate) fn may_start_an_adjust(&self, offset: StagePt) -> bool {
         matches!(self, Self::Tap { .. }) && left_the_slop(offset)
     }
 
-    pub(crate) fn pans_from(&self) -> Option<[f32; 2]> {
+    pub(crate) fn pans_from(&self) -> Option<StagePt> {
         match *self {
             Self::Tap { pans_from } => pans_from,
             Self::Pan { from } => Some(from),

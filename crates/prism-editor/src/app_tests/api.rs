@@ -320,7 +320,7 @@ fn zoom_to_200_percent(rt: &mut Runtime<State>) {
         let stage = s.zoom().stage_size();
         let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
         let mut zoomed = s.zoom();
-        zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px);
+        zoomed.zoom_at(z200, stage.centre(), aspect, s.session.shown.frame_px);
         s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
         s.render(Quality::Final);
     });

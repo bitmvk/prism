@@ -20,7 +20,7 @@ pub(crate) struct FrameMetrics {
     pub(crate) window: Measured<[f32; 2]>,
     pub(crate) scale: Measured<f32>,
     pub(crate) safe_area: Measured<[f32; 4]>,
-    pub(crate) stage: Measured<[f32; 2]>,
+    pub(crate) stage: Measured<crate::geometry::StageSize>,
     pub(crate) chrome_top: Measured<f32>,
     pub(crate) chrome_bottom: Measured<f32>,
 }
@@ -32,7 +32,7 @@ impl FrameMetrics {
         let before = *self;
         match part {
             Part::Window => self.window = Measured::Measured([w, h]),
-            Part::Stage => self.stage = Measured::Measured([w, h]),
+            Part::Stage => self.stage = Measured::Measured(crate::geometry::StageSize::new(w, h)),
             Part::ChromeTop => self.chrome_top = Measured::Measured(h),
             Part::ChromeBottom => self.chrome_bottom = Measured::Measured(h),
         }
@@ -64,8 +64,8 @@ impl FrameMetrics {
         }
     }
 
-    pub(crate) fn stage_room(&self, with_chrome: bool) -> Measured<[f32; 2]> {
-        let Measured::Measured([w, h]) = self.stage else {
+    pub(crate) fn stage_room(&self, with_chrome: bool) -> Measured<crate::geometry::StageSize> {
+        let Measured::Measured(crate::geometry::StageSize { width: w, height: h }) = self.stage else {
             return Measured::Unmeasured;
         };
         let chrome = match (with_chrome, self.chrome_top, self.chrome_bottom) {
@@ -74,7 +74,7 @@ impl FrameMetrics {
             (true, ..) => return Measured::Unmeasured,
         };
         match w > 0.0 {
-            true => Measured::Measured([w, h + chrome]),
+            true => Measured::Measured(crate::geometry::StageSize::new(w, h + chrome)),
             false => Measured::Unmeasured,
         }
     }

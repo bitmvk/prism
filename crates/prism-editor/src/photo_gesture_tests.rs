@@ -1,9 +1,10 @@
+use crate::geometry::StagePt;
 use super::*;
 
-const ZOOMED_PAN: [f32; 2] = [12.0, -4.0];
+const ZOOMED_PAN: crate::geometry::StagePt = crate::geometry::StagePt::new(12.0, -4.0);
 
 fn after(start: PhotoGesture, offsets: &[[f32; 2]]) -> PhotoGesture {
-    offsets.iter().fold(start, |gesture, &offset| gesture.becomes_once_moved(offset).unwrap_or(gesture))
+    offsets.iter().fold(start, |gesture, &offset| gesture.becomes_once_moved(StagePt::of_array(offset)).unwrap_or(gesture))
 }
 
 #[test]
@@ -30,7 +31,7 @@ fn a_press_on_the_photo_at_fit_never_pans() {
 const A_PRESS_THAT_PANS_FROM_NOWHERE: PhotoGesture = PhotoGesture::Tap { pans_from: None };
 
 fn second_press() -> PhotoGesture {
-    PhotoGesture::pressed_for_a_second_tap([0.0, 0.0], 2.0, ZOOMED_PAN)
+    PhotoGesture::pressed_for_a_second_tap(crate::geometry::StagePt::ORIGIN, 2.0, ZOOMED_PAN)
 }
 
 #[test]
@@ -53,7 +54,7 @@ fn ending_all_of_a_photo_gesture_leaves_nothing() {
 
 #[test]
 fn a_second_press_zooms_only_once_it_leaves_the_slop_and_then_keeps_zooming() {
-    let pressed = PhotoGesture::pressed_for_a_second_tap([50.0, 60.0], 1.0, [0.0, 0.0]);
+    let pressed = PhotoGesture::pressed_for_a_second_tap(crate::geometry::StagePt::new(50.0, 60.0), 1.0, crate::geometry::StagePt::ORIGIN);
     let within = RUNE_TOUCH_SLOP_PT * 0.5;
     assert!(!after(pressed.clone(), &[[0.0, within]]).frees_the_pan(), "within the slop the second press is still a tap");
     let zooming = after(pressed, &[[0.0, RUNE_TOUCH_SLOP_PT], [0.0, 0.0]]);
@@ -77,20 +78,20 @@ fn ending_its_double_tap_keeps_a_pan_and_a_press() {
 fn an_armed_press_held_still_holds_the_original_and_one_that_moved_or_panned_does_not() {
     let pressed = PhotoGesture::pressed(Some(ZOOMED_PAN));
     let within = [RUNE_TOUCH_SLOP_PT * 0.5, 0.0];
-    assert!(pressed.becomes_a_hold_once_held_still(within, true));
-    assert!(!pressed.becomes_a_hold_once_held_still(within, false), "a press whose hold was disarmed stays a tap");
-    assert!(!pressed.becomes_a_hold_once_held_still([RUNE_TOUCH_SLOP_PT, 0.0], true), "out of the slop it is no hold");
+    assert!(pressed.becomes_a_hold_once_held_still(StagePt::of_array(within), true));
+    assert!(!pressed.becomes_a_hold_once_held_still(StagePt::of_array(within), false), "a press whose hold was disarmed stays a tap");
+    assert!(!pressed.becomes_a_hold_once_held_still(StagePt::new(RUNE_TOUCH_SLOP_PT, 0.0), true), "out of the slop it is no hold");
     let panning = after(pressed, &[[RUNE_TOUCH_SLOP_PT * 2.0, 0.0]]);
-    assert!(!panning.becomes_a_hold_once_held_still([0.0, 0.0], true), "a pan that comes back does not hold");
+    assert!(!panning.becomes_a_hold_once_held_still(StagePt::ORIGIN, true), "a pan that comes back does not hold");
 }
 
 #[test]
 fn only_a_press_that_leaves_the_slop_may_start_an_adjust() {
     let pressed = PhotoGesture::pressed(None);
-    assert!(!pressed.may_start_an_adjust([RUNE_TOUCH_SLOP_PT * 0.5, 0.0]));
-    assert!(pressed.may_start_an_adjust([RUNE_TOUCH_SLOP_PT, 0.0]));
+    assert!(!pressed.may_start_an_adjust(StagePt::new(RUNE_TOUCH_SLOP_PT * 0.5, 0.0)));
+    assert!(pressed.may_start_an_adjust(StagePt::new(RUNE_TOUCH_SLOP_PT, 0.0)));
     let panning = after(PhotoGesture::pressed(Some(ZOOMED_PAN)), &[[RUNE_TOUCH_SLOP_PT * 2.0, 0.0]]);
-    assert!(!panning.may_start_an_adjust([RUNE_TOUCH_SLOP_PT * 2.0, 0.0]), "a pan never turns into an adjust");
+    assert!(!panning.may_start_an_adjust(StagePt::new(RUNE_TOUCH_SLOP_PT * 2.0, 0.0)), "a pan never turns into an adjust");
 }
 
 #[test]
@@ -115,6 +116,6 @@ fn a_two_finger_touch_moves_the_slot_between_its_pinch_and_its_wheel() {
 fn only_an_adjust_edits_the_photo_so_only_it_keeps_an_undo_step_open() {
     let pressed = PhotoGesture::pressed(Some(ZOOMED_PAN));
     let panning = after(pressed.clone(), &[[RUNE_TOUCH_SLOP_PT * 2.0, 0.0]]);
-    let view_only = [pressed, panning, PhotoGesture::pressed_for_a_second_tap([0.0, 0.0], 1.0, ZOOMED_PAN), PhotoGesture::CropPinch, PhotoGesture::Pinch, PhotoGesture::Wheel];
+    let view_only = [pressed, panning, PhotoGesture::pressed_for_a_second_tap(crate::geometry::StagePt::ORIGIN, 1.0, ZOOMED_PAN), PhotoGesture::CropPinch, PhotoGesture::Pinch, PhotoGesture::Wheel];
     assert!(view_only.iter().all(|g| !g.edits_the_photo()), "moving the view or holding the original edits nothing");
 }

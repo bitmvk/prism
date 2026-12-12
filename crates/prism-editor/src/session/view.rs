@@ -1,3 +1,4 @@
+use crate::geometry::StagePt;
 use crate::stage::ZoomAnim;
 use prism_core::edit::InstanceId;
 use crate::session::document::ContentVersion;
@@ -7,11 +8,11 @@ use std::cell::RefCell;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ViewTransform {
     pub(crate) zoom: f32,
-    pub(crate) pan: [f32; 2],
+    pub(crate) pan: StagePt,
 }
 
 impl ViewTransform {
-    pub(crate) const FIT: Self = Self { zoom: 1.0, pan: [0.0, 0.0] };
+    pub(crate) const FIT: Self = Self { zoom: 1.0, pan: StagePt::ORIGIN };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +31,7 @@ pub(crate) enum GestureStepped {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CropFraming {
-    pub(crate) framed: Option<(InstanceId, [f32; 4], [f32; 2])>,
+    pub(crate) framed: Option<(InstanceId, [f32; 4], crate::geometry::StageSize)>,
     pub(crate) settle: Option<f64>,
     pub(crate) draft: Option<(InstanceId, ParamValue)>,
     pub(crate) draft_orphaned_secs: Option<f64>,
@@ -171,7 +172,7 @@ impl View {
 mod tests {
     use super::*;
 
-    const ZOOMED: ViewTransform = ViewTransform { zoom: 3.0, pan: [10.0, -4.0] };
+    const ZOOMED: ViewTransform = ViewTransform { zoom: 3.0, pan: StagePt::new(10.0, -4.0) };
 
     #[test]
     fn a_settled_transform_is_laid_out_at_once() {
@@ -198,8 +199,8 @@ mod tests {
             duration: 1.0,
             from_zoom: 1.0,
             to_zoom: 3.0,
-            from_pan: [0.0; 2],
-            to_pan: [0.0; 2],
+            from_pan: StagePt::ORIGIN,
+            to_pan: StagePt::ORIGIN,
             to_fit: false,
             free: false,
             anchor: None,

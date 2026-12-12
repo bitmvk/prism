@@ -870,7 +870,7 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32
     let img = rt
         .state
         .zoom()
-        .image_rect(stage[2], stage[3], rt.state.preview_aspect());
+        .image_rect(crate::geometry::StageSize::new(stage[2], stage[3]), rt.state.preview_aspect());
     (id, [stage[0], stage[1]], img)
 }
 

@@ -213,7 +213,7 @@ fn with_clipping(
     let Some(px) = scopes::clip_overlay(s).filter(|_| !showing_original) else {
         return canvas;
     };
-    let [x, y, w, h] = lay.baked.image_rect(lay.size[0], lay.size[1], lay.aspect);
+    let [x, y, w, h] = lay.baked.image_rect(lay.size, lay.aspect);
     let overlay = el()
         .key("desk-clip-overlay")
         .absolute(x, y)
@@ -618,7 +618,7 @@ pub(crate) fn close_on_escape(s: &mut State) -> bool {
 fn zoom_toggle(s: &mut State, tx: &mut Tx) {
     let stage = s.zoom().stage_size();
     let aspect = s.preview_aspect();
-    s.start_double_tap_zoom([stage[0] * 0.5, stage[1] * 0.5], aspect, tx);
+    s.start_double_tap_zoom(stage.centre(), aspect, tx);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

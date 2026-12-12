@@ -161,7 +161,7 @@ impl State {
         }
     }
 
-    pub(crate) fn stage_room(&self) -> crate::frame_metrics::Measured<[f32; 2]> {
+    pub(crate) fn stage_room(&self) -> crate::frame_metrics::Measured<crate::geometry::StageSize> {
         self.metrics.stage_room(self.phone())
     }
 

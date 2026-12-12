@@ -1,3 +1,4 @@
+use crate::geometry::StagePt;
 use std::time::Duration;
 
 pub(crate) const DOUBLE_TAP_WINDOW_SECS: f64 = 0.42;
@@ -9,7 +10,7 @@ const A_DUE_TOGGLE_WAKES_AFTER_THE_WINDOW_BY_SECS: f64 = 0.02;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PhotoTap {
     pub(crate) at_secs: f64,
-    pub(crate) stage_pt: [f32; 2],
+    pub(crate) stage_pt: StagePt,
     pub(crate) closed_panel: bool,
 }
 
@@ -39,11 +40,11 @@ impl Taps {
         self.chrome_toggle = ChromeToggle::NotAsked;
     }
 
-    pub(crate) fn pressed_for_a_second_tap(&mut self, now: f64, at: [f32; 2], on_photo: impl FnOnce() -> bool) -> bool {
+    pub(crate) fn pressed_for_a_second_tap(&mut self, now: f64, at: StagePt, on_photo: impl FnOnce() -> bool) -> bool {
         self.cancel_the_chrome_toggle();
         let second = self.last.is_some_and(|last| {
             (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - last.at_secs))
-                && (at[0] - last.stage_pt[0]).hypot(at[1] - last.stage_pt[1]) <= DOUBLE_TAP_SLOP_PT
+                && (at - last.stage_pt).length() <= DOUBLE_TAP_SLOP_PT
                 && (last.closed_panel || on_photo())
         });
         if second {

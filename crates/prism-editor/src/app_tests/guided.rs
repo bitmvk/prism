@@ -16,7 +16,7 @@ fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f3
     let img = rt
         .state
         .zoom()
-        .image_rect(preview[2], preview[3], rt.state.preview_aspect());
+        .image_rect(crate::geometry::StageSize::new(preview[2], preview[3]), rt.state.preview_aspect());
     (params, ctx, out_frame, img)
 }
 
@@ -314,7 +314,7 @@ fn guided_upright_armed_blocks_the_tap_toggle() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, stage.centre(), aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
     });
     rt.frame(1.0 / 60.0);
     assert!(

@@ -164,7 +164,7 @@ pub(crate) fn on_canvas(
         .w_full()
         .h_full()
         .on_drag(move |s: &mut State, d: &mut Drag, tx| {
-            let img = s.zoom().image_rect(d.w, d.h, aspect);
+            let img = s.zoom().image_rect(crate::geometry::StageSize::of_dragged(d), aspect);
             match d.phase {
                 Phase::Down => {
                     let hits = handle_hits(&drag_targets, display_frame, img);
