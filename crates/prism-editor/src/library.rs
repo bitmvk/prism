@@ -962,7 +962,7 @@ impl Library {
         self.held.unread()
     }
 
-    pub(crate) fn place_with_aspects_read(&mut self, read: &[(PhotoId, Option<f32>)]) {
+    pub(crate) fn place_with_aspects_read(&mut self, read: &[(PhotoId, Option<f32>)]) -> bool {
         let mut aspects_changed = false;
         let mut released = false;
         for &(id, read) in read {
@@ -982,9 +982,7 @@ impl Library {
         if aspects_changed || released {
             self.photos_changed();
         }
-        if aspects_changed {
-            self.save();
-        }
+        aspects_changed
     }
 
     pub(crate) fn note_opened(&mut self, id: PhotoId, opened: &SourceId, edited: bool) -> bool {
@@ -1106,6 +1104,7 @@ impl Library {
         let Some(dir) = &self.dir else {
             return;
         };
+        crate::test_seam::note(crate::test_seam::Seen::LibrarySaveQueued);
         let file = LibraryFile {
             version: LIBRARY_VERSION,
             next_id: self.next_id,
@@ -1940,10 +1939,11 @@ mod tests {
         lib.flush();
         let json = std::fs::read_to_string(dir.join(LIBRARY_DIR).join(LIBRARY_FILE)).unwrap();
         assert!(!json.contains("aspect"), "unknown aspects aren't written");
-        lib.place_with_aspects_read(&[(PhotoId(1), Some(1.5)), (PhotoId(9), Some(2.0)), (PhotoId(2), Some(f32::NAN))]);
+        let read = [(PhotoId(1), Some(1.5)), (PhotoId(9), Some(2.0)), (PhotoId(2), Some(f32::NAN))];
+        assert!(lib.place_with_aspects_read(&read), "a new aspect is to be saved");
+        lib.save();
         lib.flush();
-        lib.place_with_aspects_read(&[(PhotoId(1), Some(1.505))]);
-        assert!(!lib.writing(), "within 1%: nothing to save");
+        assert!(!lib.place_with_aspects_read(&[(PhotoId(1), Some(1.505))]), "within 1%: nothing to save");
         let again = Library::load(Some(&dir), &crate::jobs::AppWake::default());
         assert_eq!(again.get(PhotoId(1)).unwrap().aspect, Some(1.5));
         assert_eq!(again.get(PhotoId(2)).unwrap().aspect, None);

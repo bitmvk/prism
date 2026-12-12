@@ -27,6 +27,7 @@ pub(crate) enum Seen {
     PhoneBandsLaidOut,
     DeskRowsLaidOut,
     LibraryMediaUseComputed,
+    LibrarySaveQueued,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

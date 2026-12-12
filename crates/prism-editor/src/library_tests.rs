@@ -3026,6 +3026,31 @@ fn a_metadata_change_that_does_not_move_a_photo_re_justifies_nothing() {
 }
 
 #[test]
+fn pieces_placed_together_rewrite_the_library_once_per_aspect_commit_interval() {
+    use crate::test_seam::Seen::LibrarySaveQueued;
+    let dir = temp_dir("aspect-saves");
+    let (media, uris) = numbered_photos(2 * crate::library::PHOTOS_PLACED_TOGETHER + 1);
+    let mut rt = app_on(media.clone(), Some(&dir));
+    media.hold(&[uris[0].as_str()]);
+    pick_and_import(&mut rt, &uris);
+    let before = walks(LibrarySaveQueued);
+    media.release();
+    for _ in 0..3000 {
+        if !rt.state.lib.library.holds_any() {
+            break;
+        }
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 0.0);
+    }
+    assert!(!rt.state.lib.library.holds_any(), "every piece placed while the clock stood still");
+    assert_eq!(walks(LibrarySaveQueued), before + 1, "three pieces, one rewrite");
+    settle(&mut rt, "the rest saved", idle);
+    assert_eq!(walks(LibrarySaveQueued), before + 2, "the aspects read since are saved once the interval passes");
+    rt.state.lib.library.flush();
+    let again = crate::library::Library::load(Some(&dir), &crate::jobs::AppWake::default());
+    assert!(again.photos_placed_or_held().iter().all(|p| p.aspect.is_some()), "every aspect reached the disk");
+}
+
+#[test]
 fn whether_the_library_uses_media_is_kept_while_the_access_banner_shows() {
     use crate::test_seam::Seen::LibraryMediaUseComputed;
     let media = phone();

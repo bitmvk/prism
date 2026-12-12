@@ -155,6 +155,29 @@ impl Selection {
     }
 }
 
+#[derive(Default)]
+struct OncePerAspectCommitInterval {
+    last: Option<f64>,
+}
+
+impl OncePerAspectCommitInterval {
+    fn is_due(&self, clock: f64, tx: &mut Tx) -> bool {
+        let Some(at) = self.last else {
+            return true;
+        };
+        let since = Duration::from_secs_f64((clock - at).max(0.0));
+        if since < ASPECT_COMMIT_INTERVAL {
+            tx.wake_after(ASPECT_COMMIT_INTERVAL - since);
+            return false;
+        }
+        true
+    }
+
+    fn took_its_turn(&mut self, clock: f64) {
+        self.last = Some(clock);
+    }
+}
+
 fn aspect_of(w: u32, h: u32) -> f32 {
     w.max(1) as f32 / h.max(1) as f32
 }
@@ -185,7 +208,9 @@ pub(crate) struct LibraryUi {
     aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
     aspect_reading: Vec<PhotoId>,
     aspect_found: Vec<(PhotoId, Option<f32>)>,
-    aspect_committed: Option<f64>,
+    aspect_commits: OncePerAspectCommitInterval,
+    aspect_saves: OncePerAspectCommitInterval,
+    aspects_unsaved: bool,
     shown: Kept<(LibraryRevision, DayNumber, ShownQuery), Shown>,
     uses_media: Kept<LibraryRevision, bool>,
     bento: RefCell<Layout>,
@@ -229,7 +254,9 @@ impl LibraryUi {
             aspect_todo: VecDeque::new(),
             aspect_jobs: wake.pool("prism-aspects", 1),
             aspect_found: Vec::new(),
-            aspect_committed: None,
+            aspect_commits: OncePerAspectCommitInterval::default(),
+            aspect_saves: OncePerAspectCommitInterval::default(),
+            aspects_unsaved: false,
             aspect_reading: Vec::new(),
             shown: Kept::new(crate::test_seam::Seen::LibraryShownComputed),
             uses_media: Kept::new(crate::test_seam::Seen::LibraryMediaUseComputed),
@@ -331,22 +358,27 @@ impl LibraryUi {
     }
 
     fn commit_aspects(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let committed = self.place_found_aspects(clock, tx);
+        if self.aspects_unsaved && self.aspect_saves.is_due(clock, tx) {
+            self.aspect_saves.took_its_turn(clock);
+            self.aspects_unsaved = false;
+            self.library.save();
+        }
+        committed
+    }
+
+    fn place_found_aspects(&mut self, clock: f64, tx: &mut Tx) -> bool {
         if self.aspect_found.is_empty() {
             return false;
         }
         let places_a_held_photo = self.aspect_found.iter().any(|&(id, _)| self.library.is_held(id));
-        if let Some(at) = self.aspect_committed
-            && !places_a_held_photo
-        {
-            let since = Duration::from_secs_f64((clock - at).max(0.0));
-            if since < ASPECT_COMMIT_INTERVAL {
-                tx.wake_after(ASPECT_COMMIT_INTERVAL - since);
-                return false;
-            }
+        if !places_a_held_photo && !self.aspect_commits.is_due(clock, tx) {
+            return false;
         }
-        self.library
+        self.aspect_commits.took_its_turn(clock);
+        self.aspects_unsaved |= self
+            .library
             .place_with_aspects_read(&std::mem::take(&mut self.aspect_found));
-        self.aspect_committed = Some(clock);
         true
     }
 
@@ -414,6 +446,7 @@ impl LibraryUi {
             || !self.aspect_todo.is_empty()
             || self.library.holds_any()
             || !self.aspect_found.is_empty()
+            || self.aspects_unsaved
             || self.picker.loading.in_flight()
             || self.thumbs.in_flight()
             || self.desk.in_flight()
