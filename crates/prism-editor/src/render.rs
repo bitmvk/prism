@@ -339,7 +339,7 @@ impl State {
             && !unsettled
             && !dragging
             && level > 0
-            && self.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
+            && self.session.rendered.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS
             && target_missing.is_some()
         {
             let coarse = tiles::Pyramid::coarse_level(level);
@@ -762,7 +762,7 @@ impl State {
         let current = self.preview_asks.current();
         if view_unchanged
             && zoomed
-            && self.last_tile_render.as_ref().is_some_and(|(prev_gen, prev_rec, prev_cv, prev_q)| {
+            && self.session.rendered.last_tile_render.as_ref().is_some_and(|(prev_gen, prev_rec, prev_cv, prev_q)| {
                 *prev_gen == current.0 && prev_rec == &rec && *prev_cv == next_crop_view && *prev_q >= quality
             })
         {
@@ -784,7 +784,7 @@ impl State {
         let slow_final = progressive
             && self.has_preview
             && self.open_stage >= OpenStage::Binned
-            && self.last_fit_final_ms > PROGRESSIVE_THRESHOLD_MS
+            && self.session.rendered.last_fit_final_ms > PROGRESSIVE_THRESHOLD_MS
             && long_edge > QUICK_LONG_EDGE as u32;
         let ask = Ask { rec: rec.clone(), crop_view: next_crop_view, binned, quality };
         let route = || {
@@ -807,7 +807,7 @@ impl State {
                 let frame = tile_frame.expect("the tile route has a frame");
                 self.frame_px = (frame.w, frame.h);
                 self.render_in_flight = None;
-                self.last_tile_render = Some((ticket.0, rec, next_crop_view, quality));
+                self.session.rendered.last_tile_render = Some((ticket.0, rec, next_crop_view, quality));
                 self.schedule_tiles(tiles::TileNamespace::Edited, quality);
             }
             Asking::Fit { ticket, first } => {
@@ -1630,11 +1630,11 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                         if p.binned {
                             s.set_open_stage(OpenStage::Binned);
                             if prev_stage == OpenStage::Binned {
-                                s.last_fit_final_ms = p.elapsed_ms;
+                                s.session.rendered.last_fit_final_ms = p.elapsed_ms;
                             }
                         } else {
                             s.set_open_stage(OpenStage::Full);
-                            s.last_fit_final_ms = if prev_stage < OpenStage::Full {
+                            s.session.rendered.last_fit_final_ms = if prev_stage < OpenStage::Full {
                                 p.stack_ms
                             } else {
                                 p.elapsed_ms
@@ -1731,7 +1731,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                         s.base_crop_view = p.crop_view;
                         s.base_rec = p.rec;
                     }
-                    s.last_fit_final_ms = p.stack_ms;
+                    s.session.rendered.last_fit_final_ms = p.stack_ms;
                     s.set_open_stage(OpenStage::Full);
                     if !s.session.original.holding()
                         && s.hold_without().is_none()
@@ -1907,11 +1907,11 @@ fn land_tiles(s: &mut State) -> Needs {
                     let tag = (batch.version, batch.generation, batch.grid.level);
                     if batch.is_coarse_pass {
                         let behind = batch.version < s.session.doc.drawn_version() && !s.preview_asks.has_deferred();
-                        if behind || tag <= s.last_committed_tile {
+                        if behind || tag <= s.session.rendered.last_committed_tile {
                             continue;
                         }
-                    } else if batch.version < s.last_committed_tile.0
-                        && batch.generation < s.last_committed_tile.1
+                    } else if batch.version < s.session.rendered.last_committed_tile.0
+                        && batch.generation < s.session.rendered.last_committed_tile.1
                     {
                         continue;
                     }
@@ -1950,11 +1950,11 @@ fn land_tiles(s: &mut State) -> Needs {
                     if committed > 0 && batch.grid.namespace == tiles::TileNamespace::Edited {
                         if batch.is_visible {
                             let tag = (batch.version, batch.generation, batch.grid.level);
-                            if tag > s.last_committed_tile {
-                                s.last_committed_tile = tag;
+                            if tag > s.session.rendered.last_committed_tile {
+                                s.session.rendered.last_committed_tile = tag;
                             }
                             if !batch.is_coarse_pass && batch.quality == Quality::Final {
-                                s.last_zoom_final_ms = batch.elapsed_ms;
+                                s.session.rendered.last_zoom_final_ms = batch.elapsed_ms;
                             }
                         }
                         crate::test_seam::note(crate::test_seam::Seen::TilesApplied {

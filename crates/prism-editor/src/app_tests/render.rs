@@ -1840,7 +1840,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    let expected3 = if rt.state.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS {
+    let expected3 = if rt.state.session.rendered.last_zoom_final_ms > PROGRESSIVE_THRESHOLD_MS {
         2
     } else {
         1
@@ -2344,7 +2344,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
     let proxy_builds_before = eng.debug_stats().proxy_builds;
 
     rt.update(|s, _| {
-        s.last_fit_final_ms = PROGRESSIVE_THRESHOLD_MS + 120;
+        s.session.rendered.last_fit_final_ms = PROGRESSIVE_THRESHOLD_MS + 120;
         crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::FitApplied { .. }));
         set_param(
             s,
@@ -2452,7 +2452,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let exp_id = rt.state.selected.expect("exposure selected");
 
     rt.update(|s, _| {
-        s.last_fit_final_ms = 20;
+        s.session.rendered.last_fit_final_ms = 20;
         crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::FitApplied { .. }));
         set_param(
             s,
@@ -2483,7 +2483,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     rt.update(|s, _| {
-        s.last_zoom_final_ms = 20;
+        s.session.rendered.last_zoom_final_ms = 20;
         crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::TilesApplied { .. }));
         set_param(
             s,
@@ -2513,7 +2513,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     let exp_id = rt.state.selected.expect("exposure selected");
 
     rt.update(|s, _| {
-        s.last_fit_final_ms = 15;
+        s.session.rendered.last_fit_final_ms = 15;
         set_param(
             s,
             exp_id,
@@ -2612,7 +2612,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     );
 
     rt.update(|s, _| {
-        s.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
+        s.session.rendered.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
         crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::TilesApplied { .. }));
         set_param(
             s,
@@ -2652,7 +2652,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     );
 
     rt.update(|s, _| {
-        s.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
+        s.session.rendered.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
         crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::TilesApplied { .. }));
         set_param(
             s,

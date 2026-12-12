@@ -55,9 +55,6 @@ pub struct State {
     pub(crate) embedded_session: crate::session::SessionId,
     pub(crate) open_stage: OpenStage,
     pub(crate) uses_binned_stage: bool,
-    pub(crate) last_fit_final_ms: u64,
-    pub(crate) last_zoom_final_ms: u64,
-    pub(crate) last_committed_tile: (DrawnVersion, u64, u8),
     pub(crate) opening: Option<crate::session::Opening>,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
@@ -125,7 +122,6 @@ pub struct State {
     pub(crate) base_crop_view: Option<CropView>,
     pub(crate) base_rec: Option<Arc<EditRecord>>,
     pub(crate) geometry_drag: Option<Arc<EditRecord>>,
-    pub(crate) last_tile_render: Option<LastTileRender>,
     pub(crate) cached_tool_ctx: RefCell<Option<CachedToolCtx>>,
     pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, String)>>,
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
@@ -233,9 +229,6 @@ impl State {
             embedded_session: crate::session::SessionId::default(),
             open_stage: OpenStage::None,
             uses_binned_stage: false,
-            last_fit_final_ms: 0,
-            last_zoom_final_ms: 0,
-            last_committed_tile: (DrawnVersion::default(), 0, 0),
             opening: None,
             render_in_flight: None,
             show_render_indicator: false,
@@ -296,7 +289,6 @@ impl State {
             base_crop_view: None,
             base_rec: None,
             geometry_drag: None,
-            last_tile_render: None,
             cached_tool_ctx: RefCell::new(None),
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
@@ -406,10 +398,7 @@ impl State {
         self.embedded_session = crate::session::SessionId::default();
         self.open_stage = OpenStage::None;
         self.uses_binned_stage = false;
-        self.last_fit_final_ms = 0;
-        self.last_zoom_final_ms = 0;
         self.preview_asks.forget();
-        self.last_committed_tile = (DrawnVersion::default(), 0, 0);
         self.render_in_flight = None;
         self.show_render_indicator = false;
         self.frame_px = (0, 0);
@@ -423,7 +412,6 @@ impl State {
         self.base_crop_view = None;
         self.base_rec = None;
         self.geometry_drag = None;
-        self.last_tile_render = None;
         self.session.view.crop.settle = None;
         self.cached_tool_ctx.replace(None);
         self.shown_crop_view = None;
