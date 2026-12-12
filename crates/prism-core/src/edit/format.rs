@@ -9,13 +9,14 @@ type Migration = fn(&mut Value, &Registry) -> Result<(), String>;
 
 pub const FIRST_FORMAT_VERSION: u32 = 1;
 
-const MIGRATIONS: [Migration; 6] = [
+const MIGRATIONS: [Migration; 7] = [
     fields_added_with_serde_defaults,
     fields_added_with_serde_defaults,
     enums_saved_by_option_key,
     luts_saved_as_blobs,
     blobs_keyed_by_a_fixed_hash,
     bakes_saved_with_the_values_they_read,
+    flat_bake_reads_from_dev_builds_nested_under_params,
 ];
 
 pub const FORMAT_VERSION: u32 = FIRST_FORMAT_VERSION + MIGRATIONS.len() as u32;
@@ -139,6 +140,22 @@ fn bakes_saved_with_the_values_they_read(json: &mut Value, _: &Registry) -> Resu
         if blobs.iter().any(|(_, v)| saved_blob(v).is_some_and(|r| !r.is_null())) {
             let read: serde_json::Map<String, Value> = values.into_iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             inst["bake_read"] = serde_json::json!({ "params": read });
+        }
+    });
+    Ok(())
+}
+
+const BAKE_READ_SECTIONS: [&str; 2] = ["params", "host"];
+
+fn flat_bake_reads_from_dev_builds_nested_under_params(json: &mut Value, _: &Registry) -> Result<(), String> {
+    for_each_saved_instance(json, &mut |inst| {
+        let Some(read) = inst.get_mut("bake_read").and_then(Value::as_object_mut) else {
+            return;
+        };
+        let already_nested = read.contains_key(BAKE_READ_SECTIONS[0]) && read.keys().all(|k| BAKE_READ_SECTIONS.contains(&k.as_str()));
+        if !already_nested {
+            let flat = std::mem::take(read);
+            read.insert(BAKE_READ_SECTIONS[0].into(), Value::Object(flat));
         }
     });
     Ok(())
@@ -330,6 +347,22 @@ mod tests {
         bakes_saved_with_the_values_they_read(&mut json, &Registry::new(DeviceLimits::DESKTOP)).unwrap();
         assert_eq!(json["stack"][0]["Tool"]["bake_read"], serde_json::json!({ "params": { "amount": { "float": 0.5 } } }));
         assert!(json["stack"][1]["Tool"].get("bake_read").is_none(), "an instance never baked read nothing");
+    }
+
+    #[test]
+    fn a_format_7_flat_bake_read_from_a_dev_build_opens_nested_under_params() {
+        let nested = serde_json::json!({ "params": { "amount": { "float": 0.5 } }, "host": { "subject_model": "isnet" } });
+        let mut json = serde_json::json!({ "stack": [
+            { "Tool": { "params": {}, "bake_read": { "amount": { "float": 0.5 }, "gone": null } } },
+            { "Tool": { "params": {}, "bake_read": nested.clone() } },
+            { "Tool": { "params": {}, "bake_read": {} } },
+            { "Tool": { "params": {} } },
+        ] });
+        flat_bake_reads_from_dev_builds_nested_under_params(&mut json, &Registry::new(DeviceLimits::DESKTOP)).unwrap();
+        assert_eq!(json["stack"][0]["Tool"]["bake_read"], serde_json::json!({ "params": { "amount": { "float": 0.5 }, "gone": null } }));
+        assert_eq!(json["stack"][1]["Tool"]["bake_read"], nested, "a nested read is kept as it is");
+        assert_eq!(json["stack"][2]["Tool"]["bake_read"], serde_json::json!({ "params": {} }), "a bake that read nothing read no params");
+        assert!(json["stack"][3]["Tool"].get("bake_read").is_none());
     }
 
     #[test]
