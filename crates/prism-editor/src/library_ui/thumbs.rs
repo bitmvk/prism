@@ -430,9 +430,9 @@ impl Thumbs {
             }
             dropped
         });
-        for k in dropped {
-            if let Some(e) = self.entries.get_mut().get_mut(&k.key) {
-                e.queued = None;
+        for job in dropped {
+            if let Some(slot) = self.slot_of(&job) {
+                self.entry_in(slot, &job.key).queued = None;
             }
         }
         self.evict();
@@ -1007,6 +1007,31 @@ mod tests {
         t.queue_develops(Some(Develop::for_a_test()));
         land_until(&mut t, "the develop", |t, _| t.loaded_bucket(&PHOTO).is_some_and(|b| b > BELOW_EVERY_BUCKET));
         assert_eq!(decoded.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_job_dropped_from_a_full_queue_unqueues_only_the_slot_it_belongs_to() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let go = occupy_every_loader(&mut t);
+        let never = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> { Some(Box::new(|| Ok(Loaded::Skipped))) };
+        t.a_view_build_begins();
+        let _ = t.record_preview_demand(&PHOTO, 2048.0);
+        t.queue_wanted(never);
+        t.a_view_build_begins();
+        let _ = t.record_preview_demand(&PHOTO, 2048.0);
+        let _ = t.record_demand(&PHOTO, 300.0);
+        for id in 1000..1000 + MAX_QUEUED_THUMB_JOBS as u64 {
+            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 300.0);
+        }
+        t.queue_wanted(never);
+        let queued = |t: &Thumbs, slot: Slot| t.jobs.with_queue(|q| q.iter().any(|(k, _)| k.key == PHOTO && k.slot == slot));
+        assert!(!queued(&t, Slot::Preview), "the preview's job was dropped");
+        assert!(queued(&t, Slot::Grid), "the tile's job is still queued");
+        assert!(t.preview.borrow().as_ref().unwrap().entry.queued.is_none(), "the preview will be asked for again");
+        assert!(t.entries.borrow()[&PHOTO].queued.is_some(), "the tile is not asked for twice");
+        for _ in 0..THUMB_LOADER_THREADS {
+            go.send(()).unwrap();
+        }
     }
 
     #[test]
