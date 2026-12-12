@@ -1681,6 +1681,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
                 edit_rev: staged_rev,
                 image: gpu_image(tw, th, &vec![240u8; (tw * th * 4) as usize]),
                 uv: cur.uv,
+                from_a_final_pass: true,
             },
         );
     }
@@ -1709,6 +1710,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
                 edit_rev: staged_rev,
                 image: gpu_image(tw, th, &vec![240u8; (tw * th * 4) as usize]),
                 uv: cur.uv,
+                from_a_final_pass: true,
             },
         );
     }
@@ -1718,15 +1720,9 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
             .visible_set_settled(&vis_slots, staged_rev, rt.state.engine.epoch())
     );
     let on_screen = tiles::OnScreen { drawn: staged_rev, ..rt.state.on_screen_tiles(tiles::TileNamespace::Edited) };
-    let committed = rt.state.session.rendered.tiles.commit_level_rev(
-        tiles::TileNamespace::Edited,
-        crop_v,
-        frame_px,
-        level,
-        staged_rev,
-        &on_screen,
-    );
-    assert_eq!(committed, vis_slots.len());
+    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: crop_v, frame_px, level };
+    let committed = rt.state.session.rendered.tiles.commit_level_rev(grid, staged_rev, &on_screen);
+    assert_eq!(committed.tiles, vis_slots.len());
     rt.frame(1.0 / 60.0);
     assert_photo_visible_this_frame(&rt, "after atomic commit of staged rev");
     for slot in &vis_slots {
@@ -3988,7 +3984,11 @@ fn the_crop_view_record_is_built_once_per_drawn_version_and_crop_view() {
 }
 
 fn failed_batch(version: crate::document::DrawnVersion, tiles: Vec<tiles::TileRef>, cause: &str) -> tiles::FailedTileBatch {
-    tiles::FailedTileBatch { version, tiles, cause: cause.into() }
+    let grid = tiles.first().map_or(
+        tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::EMPTY, level: 0 },
+        |t| tiles::TileGrid { namespace: t.namespace, crop: t.crop, frame_px: t.frame_px, level: t.level },
+    );
+    tiles::FailedTileBatch { grid, version, tiles, cause: cause.into() }
 }
 
 #[test]
@@ -4067,4 +4067,110 @@ fn a_given_up_tile_leaves_the_rest_of_its_level_to_commit_and_settle() {
     for slot in &given_up {
         assert!(s.session.rendered.tiles.get(slot).is_none(), "the given-up slot {slot:?} draws no tile");
     }
+}
+
+fn zoomed_to_200_and_settled() -> Runtime<State> {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom().stage_size();
+        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
+        let mut zoomed = s.zoom();
+        zoomed.zoom_at(z200, stage.centre(), aspect, s.session.shown.frame_px);
+        s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed in", idle);
+    rt
+}
+
+fn stage_a_final_tile(s: &mut State, slot: tiles::TileRef) {
+    let pyramid = tiles::Pyramid::new(slot.frame_px);
+    let uv = pyramid.tile_uv(slot.level, slot.tx, slot.ty).expect("the slot is on its level");
+    let edit_rev = s.session.doc.drawn_version();
+    s.session.rendered.tiles.stage(
+        slot,
+        tiles::StagedTile { edit_rev, image: gpu_image(4, 4, &[200u8; 64]), uv, from_a_final_pass: true },
+    );
+}
+
+#[test]
+fn staged_neighbours_of_a_batch_that_fails_commit_and_settle_their_level() {
+    let mut rt = zoomed_to_200_and_settled();
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let last_column = visible.iter().map(|t| t.tx).max().expect("visible tiles");
+    let (failing, staged): (Vec<tiles::TileRef>, Vec<tiles::TileRef>) = visible.iter().partition(|t| t.tx == last_column);
+    assert!(!staged.is_empty(), "the test needs two visible columns");
+    rt.update(|s, _| {
+        s.session.rendered.tiles.clear_namespace(tiles::TileNamespace::Edited);
+        s.session.rendered.last_settled_tiles = crate::document::DrawnVersion::default();
+        for slot in &staged {
+            stage_a_final_tile(s, *slot);
+        }
+        let drawn = s.session.doc.drawn_version();
+        s.tile_worker.finish_as_the_worker_would(Err(failed_batch(drawn, failing.clone(), "out of memory")));
+        crate::render::land_tiles(s);
+        assert_eq!(s.session.rendered.last_settled_tiles, drawn, "the failed batch's level settles");
+        for slot in &staged {
+            assert!(s.session.rendered.tiles.has_fresh(slot, drawn), "the staged slot {slot:?} is committed");
+        }
+        assert!(s.visible_tiles_fresh(tiles::TileNamespace::Edited), "committed and given-up slots are fresh");
+    });
+}
+
+#[test]
+fn a_view_moved_onto_staged_tiles_commits_and_draws_them() {
+    let mut rt = zoomed_to_200_and_settled();
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let level = visible[0].level;
+    let frame_px = rt.state.session.shown.base_frame_px;
+    let (gx, gy) = tiles::Pyramid::new(frame_px).grid_dims(level);
+    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.base_crop_view, frame_px, level };
+    rt.update(|s, _| {
+        for ty in 0..gy {
+            for tx in 0..gx {
+                let slot = grid.tile(tx, ty);
+                if !visible.contains(&slot) {
+                    stage_a_final_tile(s, slot);
+                }
+            }
+        }
+        assert!(!s.tile_worker.is_busy(), "nothing is in flight");
+        let aspect = s.preview_aspect();
+        let far_corner = StagePt::new(-1e6, -1e6);
+        s.change_view(crate::session::view::How::SettledWithoutRendering, |z| z.set_pan(far_corner, aspect));
+    });
+    let moved_onto = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    assert!(moved_onto.iter().any(|t| !visible.contains(t)), "the view moved onto staged tiles");
+    rt.update(|s, _| {
+        s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
+        let drawn = s.session.doc.drawn_version();
+        for slot in &moved_onto {
+            assert!(s.session.rendered.tiles.has_fresh(slot, drawn), "the slot {slot:?} the view moved onto is committed");
+        }
+        assert!(s.visible_tiles_fresh(tiles::TileNamespace::Edited));
+    });
+    rt.frame(1.0 / 60.0);
+    let pyramid = tiles::Pyramid::new(frame_px);
+    let uv = rt.state.zoom().visible_uv(rt.state.preview_aspect());
+    assert_eq!(
+        rt.state.best_uniform_edited_level(&pyramid, uv, level),
+        Some((level, rt.state.session.doc.drawn_version())),
+        "the committed level is the one drawn"
+    );
+}
+
+#[test]
+fn a_staged_but_uncommitted_visible_set_is_not_fresh() {
+    let mut rt = zoomed_to_200_and_settled();
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    rt.update(|s, _| {
+        s.session.rendered.tiles.clear_namespace(tiles::TileNamespace::Edited);
+        for slot in &visible {
+            stage_a_final_tile(s, *slot);
+        }
+        let drawn = s.session.doc.drawn_version();
+        assert!(s.session.rendered.visible_set_settled(&visible, drawn, s.engine.epoch()), "the staged set may commit");
+        assert!(!s.visible_tiles_fresh(tiles::TileNamespace::Edited), "what is drawn is not yet that set");
+    });
 }

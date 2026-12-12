@@ -177,7 +177,7 @@ impl State {
             for tx in tx0..=tx1 {
                 let slot = tiles::TileGrid { namespace: ns, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty);
                 let drawn = self.session.doc.drawn_version();
-                if !self.session.rendered.slot_is_settled(&slot, drawn, self.engine.epoch()) {
+                if !self.session.rendered.slot_is_fresh(&slot, drawn, self.engine.epoch()) {
                     return false;
                 }
             }
@@ -242,6 +242,22 @@ impl State {
             .map(|(_, rev)| rev)
     }
 
+    pub(crate) fn commit_a_settled_level(&mut self, grid: tiles::TileGrid, version: DrawnVersion) -> usize {
+        let visible = self.visible_tile_list(grid.namespace, grid.crop, grid.frame_px, grid.level);
+        if !self.session.rendered.visible_set_settled(&visible, version, self.engine.epoch()) {
+            return 0;
+        }
+        let on_screen = self.on_screen_tiles(grid.namespace);
+        let committed = self.session.rendered.tiles.commit_level_rev(grid, version, &on_screen);
+        if committed.tiles > 0 && grid.namespace == tiles::TileNamespace::Edited {
+            if committed.any_from_a_final_pass {
+                self.session.rendered.last_settled_tiles = self.session.rendered.last_settled_tiles.max(version);
+            }
+            self.session.rendered.tiles.purge_older_edited_revs(grid.crop, grid.frame_px, version);
+        }
+        committed.tiles
+    }
+
     pub(crate) fn schedule_tiles(&mut self, ns: tiles::TileNamespace, quality: Quality) {
         let (Some(eng), Some(view_rec)) = (self.engine.cloned(), self.preview_record()) else {
             return;
@@ -280,6 +296,7 @@ impl State {
         let session_id = self.session.id();
         let generation = self.preview_asks.current().0;
         let edit_rev = self.session.doc.drawn_version();
+        self.commit_a_settled_level(tiles::TileGrid { namespace: ns, crop: crop_view, frame_px, level }, edit_rev);
         let engine_epoch = self.engine.epoch();
         let uses_binned_stage = self.session.shown.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
@@ -2002,7 +2019,7 @@ fn show_the_embedded_preview(s: &mut State) -> Needs {
     Needs::REBUILD
 }
 
-fn land_tiles(s: &mut State) -> Needs {
+pub(crate) fn land_tiles(s: &mut State) -> Needs {
     let tile_results = s.tile_worker.drain_completed();
     if tile_results.is_empty() {
         return Needs::NOTHING;
@@ -2041,6 +2058,7 @@ fn land_tiles(s: &mut State) -> Needs {
                 {
                     saw_interactive = true;
                 }
+                let from_a_final_pass = !batch.is_coarse_pass && batch.quality == Quality::Final;
                 for tile in batch.tiles {
                     s.session.rendered.tiles.stage(
                         tile.at.tile,
@@ -2048,52 +2066,34 @@ fn land_tiles(s: &mut State) -> Needs {
                             edit_rev: tile.at.version,
                             image: tile.image,
                             uv: tile.uv,
+                            from_a_final_pass,
                         },
                     );
                 }
-                let vis_slots =
-                    s.visible_tile_list(batch.grid.namespace, batch.grid.crop, batch.grid.frame_px, batch.grid.level);
-                if s.session.rendered.visible_set_settled(&vis_slots, batch.version, s.engine.epoch()) {
-                    let on_screen = s.on_screen_tiles(batch.grid.namespace);
-                    let committed = s.session.rendered.tiles.commit_level_rev(
-                        batch.grid.namespace,
-                        batch.grid.crop,
-                        batch.grid.frame_px,
-                        batch.grid.level,
-                        batch.version,
-                        &on_screen,
-                    );
-                    if committed > 0 && batch.grid.namespace == tiles::TileNamespace::Edited {
-                        if batch.is_visible {
-                            let tag = (batch.version, batch.generation, batch.grid.level);
-                            if tag > s.session.rendered.last_committed_tile {
-                                s.session.rendered.last_committed_tile = tag;
-                            }
-                            if !batch.is_coarse_pass && batch.quality == Quality::Final {
-                                s.session.rendered.last_zoom_final_ms = batch.elapsed_ms;
-                                s.session.rendered.last_settled_tiles = s.session.rendered.last_settled_tiles.max(batch.version);
-                            }
+                let committed = s.commit_a_settled_level(batch.grid, batch.version);
+                if committed > 0 && batch.grid.namespace == tiles::TileNamespace::Edited {
+                    if batch.is_visible {
+                        let tag = (batch.version, batch.generation, batch.grid.level);
+                        if tag > s.session.rendered.last_committed_tile {
+                            s.session.rendered.last_committed_tile = tag;
                         }
-                        crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
-                            version: batch.version,
-                            level: batch.grid.level,
-                            quality: batch.quality,
-                            coarse: batch.is_coarse_pass,
-                        });
-                        s.session.rendered.tiles.purge_older_edited_revs(
-                            batch.grid.crop,
-                            batch.grid.frame_px,
-                            batch.version,
-                        );
-                        if !batch.is_coarse_pass
-                            && batch.quality == Quality::Final
-                            && batch.version == s.session.doc.drawn_version()
-                            && s.session.shown.fit_preview_rev < batch.version
-                            && s.session.shown.base_crop_view == batch.grid.crop
-                            && s.session.shown.base_frame_px == batch.grid.frame_px
-                        {
-                            need_bg_fit_refresh = true;
+                        if from_a_final_pass {
+                            s.session.rendered.last_zoom_final_ms = batch.elapsed_ms;
                         }
+                    }
+                    crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
+                        version: batch.version,
+                        level: batch.grid.level,
+                        quality: batch.quality,
+                        coarse: batch.is_coarse_pass,
+                    });
+                    if from_a_final_pass
+                        && batch.version == s.session.doc.drawn_version()
+                        && s.session.shown.fit_preview_rev < batch.version
+                        && s.session.shown.base_crop_view == batch.grid.crop
+                        && s.session.shown.base_frame_px == batch.grid.frame_px
+                    {
+                        need_bg_fit_refresh = true;
                     }
                 }
             }
@@ -2103,10 +2103,12 @@ fn land_tiles(s: &mut State) -> Needs {
                     break;
                 } else if s.engine.get().is_some() {
                     let cause = format!("Render failed: {}", failed.cause);
+                    let (grid, version) = (failed.grid, failed.version);
                     let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
                     if s.session.rendered.given_up_tiles.give_up(failed, drawn, epoch) == tiles::TellTheCause::FirstTime {
                         s.show_toast(cause, ToastKind::Error);
                     }
+                    s.commit_a_settled_level(grid, version);
                 }
             }
         }

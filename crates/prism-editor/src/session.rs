@@ -160,12 +160,16 @@ pub(crate) struct RenderedSoFar {
 }
 
 impl RenderedSoFar {
-    pub(crate) fn slot_is_settled(&self, slot: &crate::tiles::TileRef, version: crate::document::DrawnVersion, epoch: crate::state::EngineEpoch) -> bool {
+    pub(crate) fn slot_may_commit(&self, slot: &crate::tiles::TileRef, version: crate::document::DrawnVersion, epoch: crate::state::EngineEpoch) -> bool {
         self.tiles.has_staged_or_committed(slot, version) || self.given_up_tiles.has_given_up(slot, version, epoch)
     }
 
+    pub(crate) fn slot_is_fresh(&self, slot: &crate::tiles::TileRef, version: crate::document::DrawnVersion, epoch: crate::state::EngineEpoch) -> bool {
+        self.tiles.has_fresh(slot, version) || self.given_up_tiles.has_given_up(slot, version, epoch)
+    }
+
     pub(crate) fn visible_set_settled(&self, visible: &[crate::tiles::TileRef], version: crate::document::DrawnVersion, epoch: crate::state::EngineEpoch) -> bool {
-        !visible.is_empty() && visible.iter().all(|slot| self.slot_is_settled(slot, version, epoch))
+        !visible.is_empty() && visible.iter().all(|slot| self.slot_may_commit(slot, version, epoch))
     }
 }
 

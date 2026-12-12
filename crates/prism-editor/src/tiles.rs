@@ -97,6 +97,13 @@ pub(crate) struct StagedTile {
     pub edit_rev: DrawnVersion,
     pub image: GpuImage,
     pub uv: crate::geometry::UvRect,
+    pub from_a_final_pass: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CommittedLevel {
+    pub tiles: usize,
+    pub any_from_a_final_pass: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -495,16 +502,8 @@ impl TileCache {
         self.staged.insert(slot, tile);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn commit_level_rev(
-        &mut self,
-        ns: TileNamespace,
-        crop_view: Option<CropView>,
-        frame_px: crate::geometry::ImageSize,
-        level: u8,
-        edit_rev: DrawnVersion,
-        on_screen: &OnScreen,
-    ) -> usize {
+    pub(crate) fn commit_level_rev(&mut self, grid: TileGrid, edit_rev: DrawnVersion, on_screen: &OnScreen) -> CommittedLevel {
+        let TileGrid { namespace: ns, crop: crop_view, frame_px, level } = grid;
         let ready_slots: Vec<TileRef> = self
             .staged
             .of(ns)
@@ -518,12 +517,13 @@ impl TileCache {
                     .then_some(*slot)
             })
             .collect();
-        let mut committed = 0usize;
+        let mut committed = CommittedLevel::default();
         for slot in ready_slots {
             if let Some(tile) = self.staged.remove(&slot) {
                 let shown = on_screen.shows(&slot, tile.uv);
+                committed.any_from_a_final_pass |= tile.from_a_final_pass;
                 self.insert_entry(slot, tile.edit_rev, tile.image, tile.uv, shown);
-                committed += 1;
+                committed.tiles += 1;
             }
         }
         self.staged.of_mut(ns).retain(|slot, tile| {
@@ -532,7 +532,7 @@ impl TileCache {
                 && slot.level == level
                 && tile.edit_rev < edit_rev)
         });
-        if committed > 0 {
+        if committed.tiles > 0 {
             self.evict_to_budget(on_screen);
         }
         committed
@@ -692,7 +692,7 @@ type JobKey = (TileGrid, DrawnVersion, [u32; 4], crate::session::SessionId);
 impl TileBatchJob {
     fn failed(&self, cause: String) -> FailedTileBatch {
         let tiles = (self.ty0..=self.ty1).flat_map(|ty| (self.tx0..=self.tx1).map(move |tx| self.grid.tile(tx, ty))).collect();
-        FailedTileBatch { version: self.version, tiles, cause }
+        FailedTileBatch { grid: self.grid, version: self.version, tiles, cause }
     }
 
     fn key(&self) -> JobKey {
@@ -732,6 +732,7 @@ struct Finished {
 }
 
 pub(crate) struct FailedTileBatch {
+    pub grid: TileGrid,
     pub version: DrawnVersion,
     pub tiles: Vec<TileRef>,
     pub cause: String,
@@ -932,6 +933,17 @@ impl TileWorker {
     pub(crate) fn cancel_namespace(&self, ns: TileNamespace) {
         crate::test_seam::note(crate::test_seam::Seen::TileWorkCancelled);
         self.shared.lock().cancel_namespace(ns);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn finish_as_the_worker_would(&self, result: Result<TileBatchResult, FailedTileBatch>) {
+        let mut g = self.shared.lock();
+        let namespace = match &result {
+            Ok(batch) => batch.grid.namespace,
+            Err(failed) => failed.grid.namespace,
+        };
+        let cancellation = g.cancellation_for(namespace);
+        g.completed.push(Finished { namespace, cancellation, result });
     }
 
     pub(crate) fn drain_completed(&self) -> Vec<Result<TileBatchResult, FailedTileBatch>> {
