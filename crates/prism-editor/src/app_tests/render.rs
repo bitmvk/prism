@@ -1421,7 +1421,7 @@ fn a_tile_fades_in_only_where_no_other_level_of_its_view_covers_it() {
             version,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             uv,
-            &HashSet::new(),
+            &HashSet::from([tile]),
             None,
             frame_px,
             version,
@@ -3574,7 +3574,7 @@ fn a_new_tile_fades_in_from_the_first_frame_that_draws_it() {
         version,
         gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
         [0.0, 0.0, 0.1, 0.1],
-        &HashSet::new(),
+        &HashSet::from([slot]),
         None,
         (4000, 3000),
         version,
@@ -3587,6 +3587,26 @@ fn a_new_tile_fades_in_from_the_first_frame_that_draws_it() {
     let later = first_drawn + std::time::Duration::from_millis(50);
     assert_eq!(arrival.fade_start_drawn_at(later), Some(first_drawn), "later frames keep the first one's start");
     assert_eq!(arrival.fade_started(), Some(first_drawn));
+}
+
+#[test]
+fn a_tile_committed_off_screen_swaps_in_when_panned_into_view() {
+    let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
+    let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
+    let slot = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (4000, 3000), level: 2, tx: 0, ty: 0 };
+    let elsewhere = tiles::TileRef { tx: 3, ..slot };
+    let version = crate::document::DrawnVersion::next();
+    cache.insert(
+        slot,
+        version,
+        gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
+        [0.0, 0.0, 0.1, 0.1],
+        &HashSet::from([elsewhere]),
+        None,
+        (4000, 3000),
+        version,
+    );
+    assert!(!cache.get(&slot).unwrap().arrival.fades_in(), "a prefetched tile is already there when it comes into view");
 }
 
 #[test]
@@ -3607,7 +3627,7 @@ fn only_new_tile_coverage_fades_in() {
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             [0.0, 0.0, 0.1, 0.1],
-            &HashSet::new(),
+            &HashSet::from([slot]),
             None,
             (4000, 3000),
             rev,

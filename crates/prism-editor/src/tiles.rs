@@ -508,7 +508,7 @@ impl TileCache {
         frame_px: (u32, u32),
         level: u8,
         edit_rev: DrawnVersion,
-        protected: &HashSet<TileRef>,
+        on_screen: &HashSet<TileRef>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: DrawnVersion,
@@ -529,7 +529,7 @@ impl TileCache {
         let mut committed = 0usize;
         for slot in ready_slots {
             if let Some(tile) = self.staged.remove(&slot) {
-                self.insert_entry(slot, tile.edit_rev, tile.image, tile.uv);
+                self.insert_entry(slot, tile.edit_rev, tile.image, tile.uv, on_screen.contains(&slot));
                 committed += 1;
             }
         }
@@ -541,7 +541,7 @@ impl TileCache {
         });
         if committed > 0 {
             self.evict_to_budget(
-                protected,
+                on_screen,
                 active_crop_view,
                 active_frame_px,
                 active_edit_rev,
@@ -581,6 +581,7 @@ impl TileCache {
         edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
+        on_screen: bool,
     ) {
         let (w, h) = image.size();
         if w == 0 || h == 0 {
@@ -595,7 +596,7 @@ impl TileCache {
                 self.total_bytes = self.total_bytes.saturating_sub(existing.bytes);
                 Arrival::SwapsIn
             }
-            None if slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv) => {
+            None if on_screen && slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv) => {
                 Arrival::FadesInFromItsFirstDrawnFrame(std::cell::OnceCell::new())
             }
             None => Arrival::SwapsIn,
@@ -633,14 +634,14 @@ impl TileCache {
         edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
-        protected: &HashSet<TileRef>,
+        on_screen: &HashSet<TileRef>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: DrawnVersion,
     ) {
-        self.insert_entry(slot, edit_rev, image, uv);
+        self.insert_entry(slot, edit_rev, image, uv, on_screen.contains(&slot));
         self.evict_to_budget(
-            protected,
+            on_screen,
             active_crop_view,
             active_frame_px,
             active_edit_rev,
