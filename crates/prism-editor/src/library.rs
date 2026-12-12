@@ -190,15 +190,14 @@ impl HeldUntilTheirImportIsRead {
 }
 
 const ASPECT_ASSUMED_UNTIL_READ: f32 = 1.0;
-const DESK_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.3..=4.0;
 
 impl Photo {
     pub(crate) fn aspect_or_assumed(&self) -> f32 {
         self.aspect.unwrap_or(ASPECT_ASSUMED_UNTIL_READ)
     }
 
-    pub(crate) fn desk_aspect(&self) -> f32 {
-        self.aspect_or_assumed().clamp(*DESK_ASPECTS_SHOWN.start(), *DESK_ASPECTS_SHOWN.end())
+    pub(crate) fn aspect_within(&self, shown: &std::ops::RangeInclusive<f32>) -> f32 {
+        self.aspect_or_assumed().clamp(*shown.start(), *shown.end())
     }
 }
 

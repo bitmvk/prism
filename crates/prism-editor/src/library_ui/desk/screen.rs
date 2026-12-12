@@ -10,6 +10,13 @@ pub(super) const ROW_TARGET_H: f32 = 170.0;
 pub(super) const GAP: f32 = 4.0;
 pub(super) const DAY_H: f32 = 36.0;
 pub(super) const GRID_PAD: f32 = 14.0;
+pub(super) const GRID_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.3..=4.0;
+pub(super) const INFO_PREVIEW_ASPECTS_SHOWN: std::ops::RangeInclusive<f32> = 0.5..=2.5;
+pub(super) const INFO_PREVIEW_W: f32 = INFO_W - 28.0;
+
+pub(super) fn info_preview_box(p: &Photo) -> (f32, f32) {
+    (INFO_PREVIEW_W, INFO_PREVIEW_W / p.aspect_within(&INFO_PREVIEW_ASPECTS_SHOWN))
+}
 pub(super) const DESK_PREVIEW_PX: f32 = 2048.0;
 pub(super) const FONT: TextStyle = TextStyle::new(12.5, 400.0);
 pub(super) const FONT_STRONG: TextStyle = TextStyle::new(12.5, 600.0);
@@ -58,7 +65,7 @@ pub(super) fn items(s: &State, shown: &[PhotoId], width: f32) -> Vec<Item> {
     let lib = &s.lib.library;
     let photos: Vec<&Photo> = shown.iter().filter_map(|&id| lib.get(id)).collect();
     if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
-        let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, p.desk_aspect())).collect();
+        let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN))).collect();
         return justify(&a, width, ROW_TARGET_H, GAP);
     }
     let mut out = Vec::new();
@@ -73,7 +80,7 @@ pub(super) fn items(s: &State, shown: &[PhotoId], width: f32) -> Vec<Item> {
             label: day_label(day * 86_400),
             count: j - i,
         });
-        let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, p.desk_aspect())).collect();
+        let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN))).collect();
         out.extend(justify(&a, width, ROW_TARGET_H, GAP));
         i = j;
     }
@@ -860,8 +867,7 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
         );
     };
     let id = p.id;
-    let w = INFO_W - 28.0;
-    let aspect = p.desk_aspect();
+    let (w, h) = info_preview_box(p);
     let image = s
         .lib
         .thumbs
@@ -907,7 +913,7 @@ pub(super) fn info_panel(s: &State, scale: f32) -> El {
     panel
         .child(thumb_in(
             s,
-            el().key("desk-lib-info-preview").w(w).h(w / aspect).radius(4.0).fill(t.bg),
+            el().key("desk-lib-info-preview").w(w).h(h).radius(4.0).fill(t.bg),
             &image,
             SurfaceFit::Fit,
         ))
