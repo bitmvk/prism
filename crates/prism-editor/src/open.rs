@@ -109,9 +109,8 @@ impl State {
     pub(crate) fn set_open_stage(&mut self, stage: OpenStage) {
         if self.open_stage != stage {
             self.open_stage = stage;
-            #[cfg(test)]
             if stage != OpenStage::None {
-                self.open_stage_log.push(stage);
+                crate::test_seam::note(crate::test_seam::Seen::OpenStage(stage));
             }
         }
     }

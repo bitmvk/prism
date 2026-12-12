@@ -2260,9 +2260,9 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     let mut rt = app_on(phone, Some(&dir));
     let develops = Arc::new(AtomicU64::new(0));
     let counted = develops.clone();
-    rt.state.lib.develop_started = Some(Arc::new(move || {
+    crate::test_seam::on_thumbnail_develop(move || {
         counted.fetch_add(1, Ordering::SeqCst);
-    }));
+    });
     open_picker(&mut rt);
     wait_for(&mut rt, "the picker's thumbnails", |rt| {
         thumb_size(rt, "m:fake:a").is_some()
@@ -2374,14 +2374,14 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     let started = Mutex::new(started);
     let develops = Arc::new(AtomicU64::new(0));
     let counted = develops.clone();
-    rt.state.lib.develop_started = Some(Arc::new(move || {
+    crate::test_seam::on_thumbnail_develop(move || {
         counted.fetch_add(1, Ordering::SeqCst);
         let _ = started.lock().unwrap().send(());
         let _ = wait
             .lock()
             .unwrap()
             .recv_timeout(std::time::Duration::from_secs(20));
-    }));
+    });
     import(&mut rt, &["fake:x0", "fake:x1", "fake:x2", "fake:x3", "fake:a"]);
     wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
     let id = photo_id(&rt.state, "fake:a");

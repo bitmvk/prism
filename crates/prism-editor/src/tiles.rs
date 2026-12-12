@@ -642,14 +642,6 @@ struct TileQueueInner {
     running_live: bool,
     waker: Option<Waker>,
     closed: bool,
-    #[cfg(test)]
-    jobs_submitted: u64,
-    #[cfg(test)]
-    engine_calls: u64,
-    #[cfg(test)]
-    visible_engine_calls: u64,
-    #[cfg(test)]
-    max_level_submitted: Option<u8>,
 }
 
 impl TileQueueInner {
@@ -693,14 +685,6 @@ impl Default for TileWorker {
                 running_live: false,
                 waker: None,
                 closed: false,
-                #[cfg(test)]
-                jobs_submitted: 0,
-                #[cfg(test)]
-                engine_calls: 0,
-                #[cfg(test)]
-                visible_engine_calls: 0,
-                #[cfg(test)]
-                max_level_submitted: None,
             })),
         }
     }
@@ -736,13 +720,8 @@ impl TileWorker {
             let before = jobs.len();
             jobs.retain(|j| Some(j.key()) != running);
             g.running_kept = jobs.len() < before;
-            #[cfg(test)]
-            {
-                g.jobs_submitted = g.jobs_submitted.saturating_add(jobs.len() as u64);
-                for j in &jobs {
-                    g.max_level_submitted =
-                        Some(g.max_level_submitted.map_or(j.level, |m| m.max(j.level)));
-                }
+            for j in &jobs {
+                crate::test_seam::note(crate::test_seam::Seen::TileBatchSubmitted { level: j.level });
             }
             g.pending.extend(jobs);
             if !g.pending.is_empty() && !g.running && !g.closed {
@@ -754,9 +733,7 @@ impl TileWorker {
         };
         if spawn {
             let inner = self.inner.clone();
-            std::thread::spawn(move || {
-                run_tile_worker(inner, life);
-            });
+            crate::test_seam::spawn("prism-tiles", move || run_tile_worker(inner, life)).expect("a thread for the tile worker");
         }
     }
 
@@ -795,29 +772,9 @@ impl TileWorker {
         g.running_visible_ns == Some(ns) || g.pending.iter().any(|j| j.is_visible && j.ns == ns)
     }
 
-    #[cfg(test)]
-    pub(crate) fn jobs_submitted(&self) -> u64 {
-        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.jobs_submitted
-    }
 
-    #[cfg(test)]
-    pub(crate) fn engine_calls(&self) -> u64 {
-        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.engine_calls
-    }
 
-    #[cfg(test)]
-    pub(crate) fn visible_engine_calls(&self) -> u64 {
-        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.visible_engine_calls
-    }
 
-    #[cfg(test)]
-    pub(crate) fn max_level_submitted(&self) -> Option<u8> {
-        let g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        g.max_level_submitted
-    }
 }
 
 fn run_tile_worker(
@@ -876,15 +833,7 @@ fn run_tile_worker(
                 let Some(out) = render_tile_batch_unless(&job.eng, &job, &stale)? else {
                     return Ok(None);
                 };
-                #[cfg(test)]
-                {
-                    let mut g = inner.lock().unwrap_or_else(|p| p.into_inner());
-                    g.engine_calls = g.engine_calls.saturating_add(1);
-                    if job_is_visible {
-                        g.visible_engine_calls = g.visible_engine_calls.saturating_add(1);
-                    }
-                }
-                let _ = job_is_visible;
+                crate::test_seam::note(crate::test_seam::Seen::TileBatchRendered { visible: job_is_visible });
                 Ok(Some(out))
             },
             |panic| panic,

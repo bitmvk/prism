@@ -25,10 +25,6 @@ pub(crate) struct CurveHistograms {
     in_flight: Option<ToolInputKey>,
     failed: Option<ToolInputKey>,
     cached: HashMap<(InstanceId, bool), Cached>,
-    #[cfg(test)]
-    requests: usize,
-    #[cfg(test)]
-    renders: usize,
 }
 
 impl CurveHistograms {
@@ -81,16 +77,6 @@ impl CurveHistograms {
     }
 
     #[cfg(test)]
-    pub(crate) fn requests(&self) -> usize {
-        self.requests
-    }
-
-    #[cfg(test)]
-    pub(crate) fn renders(&self) -> usize {
-        self.renders
-    }
-
-    #[cfg(test)]
     pub(crate) fn idle(&self) -> bool {
         !self.job.is_pending() && self.in_flight.is_none()
     }
@@ -120,10 +106,7 @@ fn land(s: &mut State) -> bool {
         Ok(out) if s.session.doc.rec().is_some() => {
             let hists = &mut s.session.jobs.curve_histograms;
             hists.keep(out.key, out.is_pending, out.hist);
-            #[cfg(test)]
-            {
-                hists.renders += 1;
-            }
+            crate::test_seam::note(crate::test_seam::Seen::CurveHistogramRendered);
             true
         }
         Ok(_) => false,
@@ -165,10 +148,7 @@ fn request_for_the_open_tool(s: &mut State) {
     let life: SessionLife = s.session.life();
     let binned = s.uses_binned_stage;
     let hists = &mut s.session.jobs.curve_histograms;
-    #[cfg(test)]
-    {
-        hists.requests += 1;
-    }
+    crate::test_seam::note(crate::test_seam::Seen::CurveHistogramRequested);
     hists.in_flight = Some(key);
     hists.job.request((), move |_| {
         guard(

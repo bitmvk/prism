@@ -36,8 +36,6 @@ pub(crate) struct CachedOriginalFit {
     pub(crate) session_id: crate::session::SessionId,
     pub(crate) raw: Option<RawBlock>,
     pub(crate) without: Option<(InstanceId, DrawnVersion)>,
-    #[cfg(test)]
-    pub(crate) frame_px: (u32, u32),
 }
 
 pub(crate) type LastPreviewRender = (u64, Arc<EditRecord>, Option<CropView>, bool, Quality);
@@ -513,8 +511,7 @@ impl State {
     }
 
     pub(crate) fn schedule_full_proxy_upgrade(&mut self) {
-        #[cfg(test)]
-        if self.hold_stage3 {
+        if crate::test_seam::held(crate::test_seam::Hold::TheFullProxyUpgrade) {
             return;
         }
         if !self.uses_binned_stage || self.session.jobs.proxy_upgrade.is_pending() {
@@ -1738,13 +1735,12 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                                     s.last_zoom_final_ms = batch.elapsed_ms;
                                 }
                             }
-                            #[cfg(test)]
-                            s.applied_tile_log.push((
-                                batch.edit_rev,
-                                batch.level,
-                                batch.quality,
-                                batch.is_coarse_pass,
-                            ));
+                            crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
+                                version: batch.edit_rev,
+                                level: batch.level,
+                                quality: batch.quality,
+                                coarse: batch.is_coarse_pass,
+                            });
                             s.tile_cache.purge_older_edited_revs(
                                 batch.crop_view,
                                 batch.frame_px,
@@ -1820,10 +1816,11 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         s.set_preview(p.image);
                         s.has_preview = true;
                         s.applied_preview_tag = (p.generation, p.quality);
-                        #[cfg(test)]
-                        s.applied_fit_log
-                            .push((p.generation, p.quality, landed_long_edge));
-                        let _ = landed_long_edge;
+                        crate::test_seam::note(crate::test_seam::Seen::FitApplied {
+                            generation: p.generation,
+                            quality: p.quality,
+                            long_edge: landed_long_edge,
+                        });
                         if p.quality == Quality::Final {
                             s.fit_preview_rev = s.fit_preview_rev.max(p.edit_rev);
                             if s.fit_requested.0 == p.generation {
@@ -1983,8 +1980,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
                         session_id: p.session_id,
                         raw: s.original_raw.clone(),
                         without: s.original_without,
-                        #[cfg(test)]
-                        frame_px: p.frame_px,
                     });
                 }
                 if !s.session.jobs.original_rendered.is_pending() {

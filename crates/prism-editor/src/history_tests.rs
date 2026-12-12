@@ -374,14 +374,14 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
         s.curve_histogram_for(curve).is_some() && idle(s)
     });
     rt.update(|s, _| set_param(s, id, &exposure(), 3.0, Progress::Completed));
-    let renders = rt.state.session.jobs.curve_histograms.renders();
+    let renders = crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered);
     settle(&mut rt, "newer", |s| {
-        s.session.jobs.curve_histograms.renders() > renders && idle(s)
+        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered) > renders && idle(s)
     });
-    let renders = rt.state.session.jobs.curve_histograms.renders();
+    let renders = crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered);
     rt.update(|s, tx| step(s, Dir::Undo, tx));
     settle(&mut rt, "restored", |s| {
-        s.session.jobs.curve_histograms.renders() > renders && idle(s)
+        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered) > renders && idle(s)
     });
 }
 

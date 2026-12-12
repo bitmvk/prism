@@ -90,9 +90,7 @@ impl<T: Send + 'static> Jobs<T> {
 
     fn spawn(&self) {
         let shared = self.shared.clone();
-        let spawned = std::thread::Builder::new()
-            .name(self.name.into())
-            .spawn(move || run(&shared));
+        let spawned = crate::test_seam::spawn(self.name, move || run(&shared));
         if spawned.is_ok() {
             self.spawned.fetch_add(1, Ordering::SeqCst);
         }

@@ -683,7 +683,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     );
     let orig_fit = rt.state.original_fit.as_ref().unwrap();
     assert_eq!(
-        orig_fit.frame_px,
+        orig_fit.pixels.size(),
         (120, 80),
         "fit original undoes rotation/geometry back to unrotated frame"
     );
@@ -749,7 +749,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         "cached original fit belongs to the newly opened photo"
     );
     assert_eq!(
-        new_orig_fit.frame_px,
+        new_orig_fit.pixels.size(),
         (320, 200),
         "cached original fit reflects the new 320x200 photo, not the previous 120x80 RAW"
     );
@@ -1713,7 +1713,7 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     let stage = rt.state.zoom.stage_size();
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
 
-    let calls0 = rt.state.tile_worker.visible_engine_calls();
+    let calls0 = crate::test_seam::visible_tile_batches_rendered();
     rt.update(|s, _| {
         s.zoom.zoom_at(1.2, centre, aspect, s.frame_px);
         s.render(Quality::Final);
@@ -1724,13 +1724,13 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     let vis_l0 = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(vis_l0.len() >= 2, "level 0 covers multiple tiles");
     assert_eq!(
-        rt.state.tile_worker.visible_engine_calls() - calls0,
+        crate::test_seam::visible_tile_batches_rendered() - calls0,
         1,
         "level 0 visible set ({} tiles) must render in exactly 1 engine call",
         vis_l0.len()
     );
 
-    let calls1 = rt.state.tile_worker.visible_engine_calls();
+    let calls1 = crate::test_seam::visible_tile_batches_rendered();
     rt.update(|s, _| {
         let z100 = s.zoom.one_to_one_zoom(s.frame_px);
         s.zoom.zoom_at(z100, centre, aspect, s.frame_px);
@@ -1742,20 +1742,20 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     let vis_l1 = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(vis_l1.len() >= 2, "level 1 covers multiple tiles");
     assert_eq!(
-        rt.state.tile_worker.visible_engine_calls() - calls1,
+        crate::test_seam::visible_tile_batches_rendered() - calls1,
         1,
         "level 1 visible set ({} tiles) must render in exactly 1 engine call",
         vis_l1.len()
     );
 
-    let calls2 = rt.state.tile_worker.visible_engine_calls();
+    let calls2 = crate::test_seam::visible_tile_batches_rendered();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 0.75, Progress::GestureStep));
     let rev2 = rt.state.session.doc.drawn_version();
-    settle(&mut rt, "interactive edit", |s| {
-        s.applied_tile_log.iter().any(|&(rev, _, q, _)| rev == rev2 && q == Quality::Interactive)
+    settle(&mut rt, "interactive edit", |_| {
+        crate::test_seam::tiles_applied().iter().any(|&(rev, _, q, _)| rev == rev2 && q == Quality::Interactive)
     });
     assert_eq!(
-        rt.state.tile_worker.visible_engine_calls() - calls2,
+        crate::test_seam::visible_tile_batches_rendered() - calls2,
         1,
         "interactive edit visible set must render in exactly 1 engine call"
     );
@@ -1768,17 +1768,17 @@ fn visible_set_is_rendered_with_one_engine_call_per_level_per_rev() {
     } else {
         1
     };
-    let calls3 = rt.state.tile_worker.visible_engine_calls();
+    let calls3 = crate::test_seam::visible_tile_batches_rendered();
     rt.update(|s, _| set_param(s, exp_id, &exp_path, 1.5, Progress::Completed));
     settle(&mut rt, "final edit", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert_eq!(
-        rt.state.tile_worker.visible_engine_calls() - calls3,
+        crate::test_seam::visible_tile_batches_rendered() - calls3,
         expected3,
         "final edit visible set must render in exactly 1 engine call per level"
     );
-    assert!(rt.state.tile_worker.engine_calls() >= rt.state.tile_worker.visible_engine_calls());
+    assert!(crate::test_seam::tile_batches_rendered() >= crate::test_seam::visible_tile_batches_rendered());
 }
 
 #[test]
@@ -1960,8 +1960,8 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    let jobs_before = rt.state.tile_worker.jobs_submitted();
-    let vis_calls_before = rt.state.tile_worker.visible_engine_calls();
+    let jobs_before = crate::test_seam::tile_batches_submitted();
+    let vis_calls_before = crate::test_seam::visible_tile_batches_rendered();
     rt.frame(1.0);
     rt.pointer_down(px, py);
     rt.frame(1.0 / 60.0);
@@ -1971,7 +1971,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
     );
     assert!(rt.find("original-badge").is_none());
     assert_eq!(
-        rt.state.tile_worker.jobs_submitted() - jobs_before,
+        crate::test_seam::tile_batches_submitted() - jobs_before,
         1,
         "press-down while zoomed must immediately queue 1 batched speculative Original ROI job"
     );
@@ -1992,7 +1992,7 @@ fn zoomed_speculative_original_starts_on_press_down_and_ready_by_hold_threshold(
                 "pill must be in ready state (not loading) when speculative tiles landed in time"
             );
             assert_eq!(
-                rt.state.tile_worker.visible_engine_calls() - vis_calls_before,
+                crate::test_seam::visible_tile_batches_rendered() - vis_calls_before,
                 1,
                 "zoomed Original visible set renders in 1 batched engine call"
             );
@@ -2076,12 +2076,12 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
-    let jobs_before_pan = rt.state.tile_worker.jobs_submitted();
+    let jobs_before_pan = crate::test_seam::tile_batches_submitted();
     let pan_before = rt.state.zoom.pan;
     rt.frame(1.0);
     rt.pointer_down(px, py);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.tile_worker.jobs_submitted() > jobs_before_pan);
+    assert!(crate::test_seam::tile_batches_submitted() > jobs_before_pan);
     assert!(!rt.state.holding_original);
     rt.pointer_move(px + 50.0, py + 20.0);
     for _ in 0..25 {
@@ -2105,12 +2105,12 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
         "speculative Original tiles cleared when gesture turned into a pan"
     );
 
-    let jobs_before_pinch = rt.state.tile_worker.jobs_submitted();
+    let jobs_before_pinch = crate::test_seam::tile_batches_submitted();
     let zoom_before_pinch = rt.state.zoom.zoom;
     rt.frame(1.0);
     rt.touch(10, TouchPhase::Started, px - 30.0, py, 10.0);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.tile_worker.jobs_submitted() > jobs_before_pinch);
+    assert!(crate::test_seam::tile_batches_submitted() > jobs_before_pinch);
     assert!(!rt.state.holding_original);
     rt.touch(11, TouchPhase::Started, px + 30.0, py, 10.02);
     rt.touch(10, TouchPhase::Moved, px - 60.0, py, 10.04);
@@ -2266,7 +2266,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
 
     rt.update(|s, _| {
         s.last_fit_final_ms = PROGRESSIVE_THRESHOLD_MS + 120;
-        s.applied_fit_log.clear();
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::FitApplied { .. }));
         set_param(
             s,
             exp_id,
@@ -2289,7 +2289,7 @@ fn slow_fit_edit_renders_quick_low_res_then_final_in_order() {
         "400 px quick frame must be shown before Final"
     );
     assert_eq!(
-        rt.state.applied_fit_log,
+        crate::test_seam::fits_applied(),
         vec![
             (expected_gen, Quality::Quick, QUICK_LONG_EDGE as u32),
             (expected_gen, Quality::Final, PREVIEW_LONG_EDGE as u32),
@@ -2333,7 +2333,7 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
     let mut final_gen = 0;
     rt.update(|s, _| {
         s.last_preview_render = None;
-        s.applied_fit_log.clear();
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::FitApplied { .. }));
         s.render(Quality::Final);
         final_gen = s.generation.load(Ordering::SeqCst);
         set_param_value(
@@ -2351,14 +2351,13 @@ fn crop_nudge_during_an_in_flight_final_keeps_the_final() {
     });
     settle(&mut rt, "final after crop nudge", idle);
     assert!(
-        rt.state
-            .applied_fit_log
+        crate::test_seam::fits_applied()
             .iter()
             .any(|&(generation, quality, _)| {
                 generation == final_gen && quality == Quality::Final
             }),
         "in-flight Final was cancelled instead of landing: {:?}",
-        rt.state.applied_fit_log
+        crate::test_seam::fits_applied()
     );
     assert_eq!(
         rt.state.fit_preview_rev, rt.state.session.doc.drawn_version(),
@@ -2375,7 +2374,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
 
     rt.update(|s, _| {
         s.last_fit_final_ms = 20;
-        s.applied_fit_log.clear();
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::FitApplied { .. }));
         set_param(
             s,
             exp_id,
@@ -2387,7 +2386,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     let expected_gen = rt.state.generation.load(Ordering::SeqCst);
     settle(&mut rt, "fast fit edit", idle);
     assert_eq!(
-        rt.state.applied_fit_log,
+        crate::test_seam::fits_applied(),
         vec![(expected_gen, Quality::Final, PREVIEW_LONG_EDGE as u32)],
         "fast fit photo must skip the 400 px quick pass"
     );
@@ -2407,7 +2406,7 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
     });
     rt.update(|s, _| {
         s.last_zoom_final_ms = 20;
-        s.applied_tile_log.clear();
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::TilesApplied { .. }));
         set_param(
             s,
             exp_id,
@@ -2420,12 +2419,11 @@ fn fast_photo_skips_quick_low_res_pass_at_fit_and_zoom() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!(
-        !rt.state
-            .applied_tile_log
+        !crate::test_seam::tiles_applied()
             .iter()
             .any(|&(_, _, _, coarse)| coarse),
         "fast zoomed photo must skip the coarser-level quick pass: {:?}",
-        rt.state.applied_tile_log
+        crate::test_seam::tiles_applied()
     );
 }
 
@@ -2537,7 +2535,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
 
     rt.update(|s, _| {
         s.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
-        s.applied_tile_log.clear();
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::TilesApplied { .. }));
         set_param(
             s,
             exp_id,
@@ -2555,9 +2553,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
             assert_photo_visible_this_frame(rt, &format!("slow zoomed final frame {frame}"));
         },
     );
-    let visible_commits: Vec<(crate::document::DrawnVersion, u8, Quality, bool)> = rt
-        .state
-        .applied_tile_log
+    let visible_commits: Vec<(crate::document::DrawnVersion, u8, Quality, bool)> = crate::test_seam::tiles_applied()
         .iter()
         .copied()
         .filter(|&(rev, _, _, _)| rev == edit_rev_final)
@@ -2579,7 +2575,7 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
 
     rt.update(|s, _| {
         s.last_zoom_final_ms = PROGRESSIVE_THRESHOLD_MS + 150;
-        s.applied_tile_log.clear();
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::TilesApplied { .. }));
         set_param(
             s,
             exp_id,
@@ -2592,14 +2588,12 @@ fn slow_zoomed_edit_renders_coarser_level_then_target_level_atomically() {
     settle_checking(
         &mut rt,
         "slow zoomed interactive edit",
-        |s| s.applied_tile_log.iter().any(|&(rev, ..)| rev == edit_rev_inter),
+        |_| crate::test_seam::tiles_applied().iter().any(|&(rev, ..)| rev == edit_rev_inter),
         |rt, frame| {
             assert_photo_visible_this_frame(rt, &format!("slow zoomed inter frame {frame}"));
         },
     );
-    let inter_commits: Vec<(crate::document::DrawnVersion, u8, Quality, bool)> = rt
-        .state
-        .applied_tile_log
+    let inter_commits: Vec<(crate::document::DrawnVersion, u8, Quality, bool)> = crate::test_seam::tiles_applied()
         .iter()
         .copied()
         .filter(|&(rev, _, _, _)| rev == edit_rev_inter)
@@ -2648,7 +2642,7 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
     );
     assert!(ever_visible);
     assert_eq!(
-        rt.state.open_stage_log,
+        crate::test_seam::open_stages(),
         vec![OpenStage::Embedded, OpenStage::Binned, OpenStage::Full],
         "open must progress Embedded -> Binned -> Full in order"
     );
@@ -2662,7 +2656,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());
-    rt.update(|s, _| s.hold_stage3 = true);
+    crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, true);
     open_via(&mut rt, "stage2_edit.dng", bytes);
     settle(&mut rt, "stage 2 landed", |s| {
         s.open_stage == OpenStage::Binned
@@ -2706,7 +2700,7 @@ fn edits_made_during_stage_2_apply_and_survive_stage_3_swap() {
     );
 
     rt.update(|s, _| {
-        s.hold_stage3 = false;
+        crate::test_seam::hold(crate::test_seam::Hold::TheFullProxyUpgrade, false);
         s.schedule_full_proxy_upgrade();
     });
     settle_checking(
@@ -2758,7 +2752,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
         },
     );
     assert_eq!(
-        rt.state.open_stage_log,
+        crate::test_seam::open_stages(),
         vec![OpenStage::Binned, OpenStage::Full],
         "RAW without embedded preview must skip Stage 1 cleanly"
     );
@@ -2802,7 +2796,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     .unwrap();
 
     rt.update(|s, _| {
-        s.open_stage_log.clear();
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::OpenStage(_)));
         s.open_photo(
             FileHandle::from_bytes("saved_edits.dng", bytes_with_prev),
             crate::Persistence::kept_by(Arc::new(SavedStore(saved_rec))),
@@ -2824,7 +2818,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
         "a saved record keeps its raw block: no default raw tools are added"
     );
     assert_eq!(
-        rt.state.open_stage_log,
+        crate::test_seam::open_stages(),
         vec![OpenStage::Binned, OpenStage::Full],
         "photo with saved edits must skip unedited Stage-1 embedded JPEG"
     );
@@ -3114,7 +3108,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         s.set_selected(curve);
     });
     settle(&mut rt, "curve histogram computed", |s| {
-        idle(s) && s.session.jobs.curve_histograms.renders() == 1
+        idle(s) && crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered) == 1
     });
     let curve_id = rt.state.selected.expect("tone curve selected");
     let tone_id = rt
@@ -3173,7 +3167,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.session.jobs.curve_histograms.renders(), 1,
+        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered), 1,
         "editing the curve itself must not re-render its upstream histogram"
     );
 
@@ -3191,7 +3185,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.session.jobs.curve_histograms.renders(), 1,
+        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered), 1,
         "editing a tool above Tone Curve must not re-render its histogram"
     );
 
@@ -3205,7 +3199,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         );
     });
     settle(&mut rt, "upstream tone edit refreshes histogram", |s| {
-        idle(s) && s.session.jobs.curve_histograms.renders() == 2
+        idle(s) && crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered) == 2
     });
     let hist_after = rt
         .state
@@ -3223,8 +3217,8 @@ fn a_failing_curve_histogram_render_is_requested_once() {
     let mut rt = opened();
     rt.state.session.photo.source = None;
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
-    settle(&mut rt, "first histogram request", |s| {
-        s.session.jobs.curve_histograms.requests() == 1
+    settle(&mut rt, "first histogram request", |_| {
+        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRequested) == 1
     });
     settle(&mut rt, "first histogram answer", |s| {
         s.session.jobs.curve_histograms.idle()
@@ -3233,10 +3227,10 @@ fn a_failing_curve_histogram_render_is_requested_once() {
         frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.session.jobs.curve_histograms.requests(), 1,
+        crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRequested), 1,
         "a failed prefix render is not retried while nothing below the curve changed"
     );
-    assert_eq!(rt.state.session.jobs.curve_histograms.renders(), 0, "no histogram landed");
+    assert_eq!(crate::test_seam::count(crate::test_seam::Seen::CurveHistogramRendered), 0, "no histogram landed");
 }
 
 #[test]
@@ -3575,7 +3569,7 @@ fn perf_slider_drag_ui_time() {
             let mut steps = Vec::new();
             let mut queue = Vec::new();
             let gen0 = rt.state.generation.load(Ordering::SeqCst);
-            let jobs0 = rt.state.tile_worker.jobs_submitted();
+            let jobs0 = crate::test_seam::tile_batches_submitted();
             rt.pointer_down(cx, cy);
             rt.frame(1.0 / 60.0);
             for i in 1..=30 {
@@ -3591,7 +3585,7 @@ fn perf_slider_drag_ui_time() {
                 std::thread::sleep(std::time::Duration::from_millis(16));
             }
             let gens = rt.state.generation.load(Ordering::SeqCst) - gen0;
-            let jobs = rt.state.tile_worker.jobs_submitted() - jobs0;
+            let jobs = crate::test_seam::tile_batches_submitted() - jobs0;
             rt.pointer_up(cx + 90.0, cy);
             let t0 = Instant::now();
             let shown_ms = std::cell::Cell::new(None);

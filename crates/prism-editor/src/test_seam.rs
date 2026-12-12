@@ -1,0 +1,169 @@
+use crate::open::OpenStage;
+use crate::render::Quality;
+use crate::session::document::DrawnVersion;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Seen {
+    FitApplied { generation: u64, quality: Quality, long_edge: u32 },
+    TilesApplied { version: DrawnVersion, level: u8, quality: Quality, coarse: bool },
+    OpenStage(OpenStage),
+    CurveHistogramRequested,
+    CurveHistogramRendered,
+    TileBatchSubmitted { level: u8 },
+    TileBatchRendered { visible: bool },
+    EyedropperPreviewStarted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Hold {
+    TheFullProxyUpgrade,
+}
+
+#[cfg(not(test))]
+pub(crate) fn note(_: Seen) {}
+
+#[cfg(not(test))]
+pub(crate) fn held(_: Hold) -> bool {
+    false
+}
+
+#[cfg(not(test))]
+pub(crate) fn thumbnail_develop_started() {}
+
+#[cfg(not(test))]
+pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name.into()).spawn(work).map(drop)
+}
+
+#[cfg(test)]
+pub(crate) use seam::*;
+
+#[cfg(test)]
+mod seam {
+    use super::{Hold, Seen};
+    use crate::open::OpenStage;
+    use crate::render::Quality;
+    use crate::session::document::DrawnVersion;
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    type DevelopHook = Arc<dyn Fn() + Send + Sync>;
+
+    #[derive(Default)]
+    struct Seam {
+        seen: Vec<Seen>,
+        held: HashSet<Hold>,
+        on_thumbnail_develop: Option<DevelopHook>,
+    }
+
+    thread_local! {
+        static THIS_TESTS_SEAM: RefCell<Arc<Mutex<Seam>>> = RefCell::default();
+    }
+
+    fn with_seam<T>(f: impl FnOnce(&mut Seam) -> T) -> T {
+        THIS_TESTS_SEAM.with(|seam| f(&mut seam.borrow().lock().unwrap()))
+    }
+
+    pub(crate) fn note(seen: Seen) {
+        with_seam(|seam| seam.seen.push(seen));
+    }
+
+    pub(crate) fn held(hold: Hold) -> bool {
+        with_seam(|seam| seam.held.contains(&hold))
+    }
+
+    pub(crate) fn thumbnail_develop_started() {
+        if let Some(hook) = with_seam(|seam| seam.on_thumbnail_develop.clone()) {
+            hook();
+        }
+    }
+
+    pub(crate) fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+        let seam = THIS_TESTS_SEAM.with(|seam| seam.borrow().clone());
+        let work = move || {
+            THIS_TESTS_SEAM.with(|this| *this.borrow_mut() = seam);
+            work();
+        };
+        std::thread::Builder::new().name(name.into()).spawn(work).map(drop)
+    }
+
+    pub(crate) fn hold(hold: Hold, held: bool) {
+        with_seam(|seam| match held {
+            true => seam.held.insert(hold),
+            false => seam.held.remove(&hold),
+        });
+    }
+
+    pub(crate) fn on_thumbnail_develop(hook: impl Fn() + Send + Sync + 'static) {
+        with_seam(|seam| seam.on_thumbnail_develop = Some(Arc::new(hook)));
+    }
+
+    pub(crate) fn count(what: Seen) -> usize {
+        with_seam(|seam| seam.seen.iter().filter(|s| **s == what).count())
+    }
+
+    pub(crate) fn fits_applied() -> Vec<(u64, Quality, u32)> {
+        with_seam(|seam| {
+            seam.seen
+                .iter()
+                .filter_map(|s| match *s {
+                    Seen::FitApplied { generation, quality, long_edge } => Some((generation, quality, long_edge)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn tiles_applied() -> Vec<(DrawnVersion, u8, Quality, bool)> {
+        with_seam(|seam| {
+            seam.seen
+                .iter()
+                .filter_map(|s| match *s {
+                    Seen::TilesApplied { version, level, quality, coarse } => Some((version, level, quality, coarse)),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn open_stages() -> Vec<OpenStage> {
+        with_seam(|seam| {
+            seam.seen
+                .iter()
+                .filter_map(|s| match *s {
+                    Seen::OpenStage(stage) => Some(stage),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    pub(crate) fn tile_batches_submitted() -> u64 {
+        with_seam(|seam| seam.seen.iter().filter(|s| matches!(s, Seen::TileBatchSubmitted { .. })).count() as u64)
+    }
+
+    pub(crate) fn highest_tile_level_submitted() -> Option<u8> {
+        with_seam(|seam| {
+            seam.seen
+                .iter()
+                .filter_map(|s| match *s {
+                    Seen::TileBatchSubmitted { level } => Some(level),
+                    _ => None,
+                })
+                .max()
+        })
+    }
+
+    pub(crate) fn tile_batches_rendered() -> u64 {
+        with_seam(|seam| seam.seen.iter().filter(|s| matches!(s, Seen::TileBatchRendered { .. })).count() as u64)
+    }
+
+    pub(crate) fn visible_tile_batches_rendered() -> u64 {
+        count(Seen::TileBatchRendered { visible: true }) as u64
+    }
+
+    pub(crate) fn forget(what: impl Fn(&Seen) -> bool) {
+        with_seam(|seam| seam.seen.retain(|s| !what(s)));
+    }
+}

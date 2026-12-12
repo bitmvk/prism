@@ -628,8 +628,6 @@ pub(crate) struct LibraryUi {
     flight: Option<Flight>,
     scroll_y: Rc<std::cell::Cell<f32>>,
     restore_scroll: Option<f32>,
-    #[cfg(test)]
-    pub(crate) develop_started: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl LibraryUi {
@@ -678,8 +676,6 @@ impl LibraryUi {
             flight: None,
             scroll_y: Rc::default(),
             restore_scroll: None,
-            #[cfg(test)]
-            develop_started: None,
         };
         ui.check_originals();
         let unknown: Vec<u64> = ui
@@ -1065,8 +1061,6 @@ impl EditStore for AsShot {
 pub(crate) struct Develop {
     ctx: library_batch::Ctx,
     life: crate::session::SessionLife,
-    #[cfg(test)]
-    started: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Develop {
@@ -1081,8 +1075,6 @@ impl Develop {
                 platform: None,
             },
             life: s.session.life(),
-            #[cfg(test)]
-            started: s.lib.develop_started.clone(),
         })
     }
 
@@ -1094,9 +1086,8 @@ impl Develop {
     ) -> Result<Option<Thumb>, String> {
         library_batch::develop_thumb(&self.ctx, file, store, long_edge, || {
             let free = !self.life.ended();
-            #[cfg(test)]
-            if free && let Some(started) = &self.started {
-                started();
+            if free {
+                crate::test_seam::thumbnail_develop_started();
             }
             free
         })

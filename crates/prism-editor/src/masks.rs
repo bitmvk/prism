@@ -115,8 +115,6 @@ pub(crate) struct Masks {
     pin_keys_of: Option<(DrawnVersion, u64, crate::session::SessionId)>,
     pin_req: Latest<Result<Pin, String>>,
     pin_asked: Option<PinKey>,
-    #[cfg(test)]
-    pin_log: Vec<InstanceId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,8 +172,6 @@ impl Default for Masks {
             pin_keys_of: None,
             pin_req: Latest::default(),
             pin_asked: None,
-            #[cfg(test)]
-            pin_log: Vec::new(),
         }
     }
 }
@@ -1576,8 +1572,6 @@ fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     let life = s.session.life();
     let binned = s.uses_binned_stage;
     s.masks.pin_asked = Some(key);
-    #[cfg(test)]
-    s.masks.pin_log.push(key.mask);
     s.masks.pin_req.request((), move |_| {
         guard(
             move || {

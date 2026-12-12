@@ -61,14 +61,6 @@ pub struct State {
     pub(crate) last_zoom_final_ms: u64,
     pub(crate) applied_preview_tag: (u64, Quality),
     pub(crate) last_committed_tile: (DrawnVersion, u64, u8),
-    #[cfg(test)]
-    pub(crate) hold_stage3: bool,
-    #[cfg(test)]
-    pub(crate) applied_fit_log: Vec<(u64, Quality, u32)>,
-    #[cfg(test)]
-    pub(crate) applied_tile_log: Vec<(DrawnVersion, u8, Quality, bool)>,
-    #[cfg(test)]
-    pub(crate) open_stage_log: Vec<OpenStage>,
     pub(crate) opening: Option<crate::session::Opening>,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
@@ -258,14 +250,6 @@ impl State {
             last_zoom_final_ms: 0,
             applied_preview_tag: (0, Quality::Quick),
             last_committed_tile: (DrawnVersion::default(), 0, 0),
-            #[cfg(test)]
-            hold_stage3: false,
-            #[cfg(test)]
-            applied_fit_log: Vec::new(),
-            #[cfg(test)]
-            applied_tile_log: Vec::new(),
-            #[cfg(test)]
-            open_stage_log: Vec::new(),
             opening: None,
             render_in_flight: None,
             show_render_indicator: false,

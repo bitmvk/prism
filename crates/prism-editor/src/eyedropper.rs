@@ -38,8 +38,6 @@ pub(crate) struct Eyedropper {
     req: Latest<(Job, Result<[f32; 3], String>)>,
     preview_req: Latest<(PreviewJob, Result<GpuImage, String>)>,
     last_preview_start_clock: Option<f64>,
-    #[cfg(test)]
-    pub(crate) previews: usize,
     epoch: Arc<AtomicU64>,
 }
 
@@ -399,10 +397,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
         sample.previewed = key;
     }
     s.eyedropper.last_preview_start_clock = Some(s.clock);
-    #[cfg(test)]
-    {
-        s.eyedropper.previews += 1;
-    }
+    crate::test_seam::note(crate::test_seam::Seen::EyedropperPreviewStarted);
     let binned = s.uses_binned_stage;
     s.eyedropper.preview_req.request((), move |_| {
         let epoch = job.epoch;

@@ -289,6 +289,7 @@ mod rename;
 mod settings;
 mod settings_ui;
 mod stack_move;
+mod test_seam;
 mod tiles;
 mod tool_row;
 mod tool_sources;

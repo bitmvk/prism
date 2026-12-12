@@ -483,7 +483,7 @@ fn a_jittery_finger_starts_few_previews() {
         crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
     previewed(&mut rt);
-    let n = rt.state.eyedropper.previews;
+    let n = crate::test_seam::count(crate::test_seam::Seen::EyedropperPreviewStarted);
     assert!((1..=12).contains(&n), "{n} previews");
     rt.pointer_up(at.0, at.1);
     rt.frame(1.0 / 60.0);

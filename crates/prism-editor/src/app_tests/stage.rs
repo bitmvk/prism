@@ -1353,10 +1353,10 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     settle(&mut rt, "100% tiles", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let jobs_at_100 = rt.state.tile_worker.jobs_submitted();
+    let jobs_at_100 = crate::test_seam::tile_batches_submitted();
     assert!(jobs_at_100 > 0);
     assert_eq!(
-        rt.state.tile_worker.max_level_submitted(),
+        crate::test_seam::highest_tile_level_submitted(),
         Some(pyramid.max_level)
     );
 
@@ -1369,7 +1369,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         });
         rt.frame(1.0 / 60.0);
         assert_eq!(
-            rt.state.tile_worker.jobs_submitted(),
+            crate::test_seam::tile_batches_submitted(),
             jobs_at_100,
             "zooming to {}% must render NOTHING new",
             (mult * 100.0) as u32
@@ -1393,13 +1393,13 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert_eq!(
-        rt.state.tile_worker.max_level_submitted(),
+        crate::test_seam::highest_tile_level_submitted(),
         Some(pyramid.max_level),
         "tile requests must never exceed level 1:1"
     );
 
     let (px, py) = rt.find("preview").expect("preview");
-    let jobs_before_hold = rt.state.tile_worker.jobs_submitted();
+    let jobs_before_hold = crate::test_seam::tile_batches_submitted();
     rt.frame(1.0);
     rt.pointer_down(px, py);
     for _ in 0..25 {
@@ -1409,18 +1409,18 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     settle(&mut rt, "1600% original hold", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Original)
     });
-    assert!(rt.state.tile_worker.jobs_submitted() > jobs_before_hold);
+    assert!(crate::test_seam::tile_batches_submitted() > jobs_before_hold);
     assert_eq!(
-        rt.state.tile_worker.max_level_submitted(),
+        crate::test_seam::highest_tile_level_submitted(),
         Some(pyramid.max_level),
         "original tiles at 1600% stay at level 1:1"
     );
-    let jobs_after_hold = rt.state.tile_worker.jobs_submitted();
+    let jobs_after_hold = crate::test_seam::tile_batches_submitted();
     rt.pointer_up(px, py);
     rt.frame(1.0 / 60.0);
     assert!(!rt.state.holding_original);
     assert_eq!(
-        rt.state.tile_worker.jobs_submitted(),
+        crate::test_seam::tile_batches_submitted(),
         jobs_after_hold,
         "releasing hold at 1600% swaps straight back with zero new renders"
     );
@@ -1728,7 +1728,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
         "double-tap starts smooth zoom animation"
     );
     let gen_after_start = rt.state.generation.load(Ordering::SeqCst);
-    let jobs_after_start = rt.state.tile_worker.jobs_submitted();
+    let jobs_after_start = crate::test_seam::tile_batches_submitted();
 
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
@@ -1744,7 +1744,7 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
         "no per-frame render requests during zoom-in animation"
     );
     assert_eq!(
-        rt.state.tile_worker.jobs_submitted(),
+        crate::test_seam::tile_batches_submitted(),
         jobs_after_start,
         "tiles scheduled once for target view, never per animation frame"
     );
@@ -2027,7 +2027,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
     rt.frame(0.1);
     rt.pointer_down(anchor[0], anchor[1]);
     let gen0 = rt.state.generation.load(Ordering::SeqCst);
-    let jobs0 = rt.state.tile_worker.jobs_submitted();
+    let jobs0 = crate::test_seam::tile_batches_submitted();
     for step in 1..=10 {
         rt.pointer_move(anchor[0], anchor[1] + step as f32 * 22.0);
         rt.frame(0.05);
@@ -2047,7 +2047,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         "zero mid-gesture renders during double-tap-drag"
     );
     assert_eq!(
-        rt.state.tile_worker.jobs_submitted(),
+        crate::test_seam::tile_batches_submitted(),
         jobs0,
         "zero mid-gesture tile jobs during double-tap-drag"
     );
@@ -2065,7 +2065,7 @@ fn double_tap_and_drag_zooms_continuously_and_does_not_conflict_with_other_gestu
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     assert!(
-        rt.state.tile_worker.jobs_submitted() > jobs0,
+        crate::test_seam::tile_batches_submitted() > jobs0,
         "release scheduled sharp tiles"
     );
     assert!(
@@ -2143,7 +2143,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
     let (px, py) = rt.find("preview").expect("preview");
 
     let gen0 = rt.state.generation.load(Ordering::SeqCst);
-    let jobs0 = rt.state.tile_worker.jobs_submitted();
+    let jobs0 = crate::test_seam::tile_batches_submitted();
     let live_before = rt.live_only_events();
     let mut t = 1.0f64;
     rt.touch(1, TouchPhase::Started, px - 25.0, py, t);
@@ -2161,7 +2161,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
         "pinch move events must not trigger engine renders"
     );
     assert_eq!(
-        rt.state.tile_worker.jobs_submitted(),
+        crate::test_seam::tile_batches_submitted(),
         jobs0,
         "pinch move events must not schedule tile jobs"
     );
@@ -2178,7 +2178,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
     rt.touch(1, TouchPhase::Ended, px - 150.0, py, t + 0.012);
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.tile_worker.jobs_submitted() > jobs0,
+        crate::test_seam::tile_batches_submitted() > jobs0,
         "pinch end immediately schedules sharp tiles"
     );
     settle(&mut rt, "sharp tiles after pinch", |s| {
@@ -2189,7 +2189,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
     rt.pointer_down(px, py);
     rt.frame(1.0 / 60.0);
     let gen_pan = rt.state.generation.load(Ordering::SeqCst);
-    let jobs_pan = rt.state.tile_worker.jobs_submitted();
+    let jobs_pan = crate::test_seam::tile_batches_submitted();
     let live_pan = rt.live_only_events();
     for i in 1..=15 {
         rt.pointer_move(px + i as f32 * 6.0, py + i as f32 * 3.0);
@@ -2201,7 +2201,7 @@ fn zoom_pinch_and_pan_coalesce_with_zero_mid_gesture_engine_renders_or_tile_sche
         "pan move events must not trigger engine renders"
     );
     assert_eq!(
-        rt.state.tile_worker.jobs_submitted(),
+        crate::test_seam::tile_batches_submitted(),
         jobs_pan,
         "pan move events must not schedule tile jobs"
     );
@@ -2227,7 +2227,7 @@ fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
     let (px, py) = rt.find("preview").expect("preview");
     let at = [px + 60.0, py + 40.0];
 
-    let jobs0 = rt.state.tile_worker.jobs_submitted();
+    let jobs0 = crate::test_seam::tile_batches_submitted();
     rt.magnify_event(MagnifyEvent::new(0.5).at(at[0], at[1]).wheel(true));
     rt.frame(1.0 / 60.0);
     assert!(rt.state.zoom.is_zoomed(), "ctrl+wheel zoomed in");
@@ -2236,7 +2236,7 @@ fn unphased_ctrl_wheel_and_notched_wheel_zoom_end_and_schedule_sharp_tiles() {
         "ctrl+wheel must not leave an open-ended zoom gesture"
     );
     assert!(
-        rt.state.tile_worker.jobs_submitted() > jobs0,
+        crate::test_seam::tile_batches_submitted() > jobs0,
         "ctrl+wheel zoom schedules sharp tiles immediately"
     );
     settle(&mut rt, "sharp tiles after ctrl+wheel", |s| {
@@ -3079,7 +3079,7 @@ fn settling_crop_tiles_do_not_restart_the_sharp_render() {
     rt.pointer_move(cx + 30.0, cy + 10.0);
     rt.frame(1.0 / 60.0);
     rt.pointer_up(cx + 30.0, cy + 10.0);
-    let log_from = rt.state.applied_tile_log.len();
+    let log_from = crate::test_seam::tiles_applied().len();
     settle_checking(&mut rt, "settled", idle, |rt, step| {
         assert!(
             !rt.state.session.jobs.settle.is_pending(),
@@ -3087,7 +3087,7 @@ fn settling_crop_tiles_do_not_restart_the_sharp_render() {
         );
     });
     assert!(rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited));
-    let log = &rt.state.applied_tile_log[log_from..];
+    let log = &crate::test_seam::tiles_applied()[log_from..];
     assert!(
         log.iter().any(|(_, _, _, coarse)| *coarse),
         "coarse tiles showed while settling: {log:?}"
@@ -3677,11 +3677,11 @@ fn a_crop_view_with_a_lost_base_render_heals() {
         s.fit_heal_rev = None;
     });
     assert!(!rt.state.session.jobs.rendered.is_pending());
-    let landed = rt.state.applied_fit_log.len();
+    let landed = crate::test_seam::fits_applied().len();
     settle(&mut rt, "healed", |s| {
         idle(s) && s.base_crop_view == Some(CropView::Crop(id))
     });
-    assert!(rt.state.applied_fit_log.len() > landed, "poll re-rendered the fit");
+    assert!(crate::test_seam::fits_applied().len() > landed, "poll re-rendered the fit");
     assert_eq!(
         rt.state.fit_heal_rev,
         Some((rt.state.session.doc.drawn_version(), Some(CropView::Crop(id))))
