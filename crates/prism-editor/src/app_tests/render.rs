@@ -3833,6 +3833,7 @@ fn every_kind_of_job_wakes_the_app_when_it_lands() {
     use crate::jobs::AppWake;
     const LANDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
     type Running = Box<dyn std::any::Any>;
+    type StartsAJob<'a> = &'a dyn Fn(&AppWake) -> Running;
     let rt = opened();
     let photo = crate::session::Session::none(&AppWake::default());
     let background = |wake: &AppWake| -> Running {
@@ -3850,7 +3851,7 @@ fn every_kind_of_job_wakes_the_app_when_it_lands() {
         worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
         Box::new(worker)
     };
-    let kinds: [(&str, &dyn Fn(&AppWake) -> Running); 3] =
+    let kinds: [(&str, StartsAJob); 3] =
         [("a background job", &background), ("a pool job", &pool), ("a tile batch", &tile_batch)];
     for (kind, start) in kinds {
         let woken = Arc::new((Mutex::new(false), std::sync::Condvar::new()));

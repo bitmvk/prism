@@ -508,6 +508,16 @@ pub(crate) fn dialog_card(
         .child(row().w_full().gap(8.0).justify_end().children(buttons))
 }
 
+pub(crate) fn open_a_single_tap_whose_window_passed(s: &mut State, clock: f64) -> crate::needs::Needs {
+    match s.matrix_taps.take_a_single_tap_whose_window_passed(clock) {
+        Some(field) => {
+            open(s, field, clock);
+            crate::needs::Needs::REBUILD
+        }
+        None => crate::needs::Needs::NOTHING,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -538,15 +548,5 @@ mod tests {
         assert_eq!(keyboard_for(&field((-100.0, 100.0), true)), InputMode::Text);
         assert_eq!(keyboard_for(&field((0.0, 1.0), false)), InputMode::Decimal);
         assert_eq!(keyboard_for(&field((0.0, 100.0), true)), InputMode::Numeric);
-    }
-}
-
-pub(crate) fn open_a_single_tap_whose_window_passed(s: &mut State, clock: f64) -> crate::needs::Needs {
-    match s.matrix_taps.take_a_single_tap_whose_window_passed(clock) {
-        Some(field) => {
-            open(s, field, clock);
-            crate::needs::Needs::REBUILD
-        }
-        None => crate::needs::Needs::NOTHING,
     }
 }
