@@ -20,6 +20,7 @@ const THUMBS_UPRIGHT_MARK: &str = "thumbs-upright";
 const THUMBS_SHARP_MARK: &str = "thumbs-sharp";
 const PICKS_BUCKETED_MARK: &str = "picks-bucketed";
 const THUMB_DISK_CAP_BYTES: u64 = 500 << 20;
+const ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED: usize = 1;
 const THUMB_WRITES_PER_DISK_CHECK: usize = 64;
 const MAX_PICKER_THUMBS_CACHED: usize = 4000;
 const COPY_SCHEME: &str = "copy:";
@@ -429,7 +430,7 @@ impl Library {
             store: Arc::new(LibraryStore::new(disk)),
             live: Arc::new(Mutex::new(HashMap::new())),
             thumbs_written: Arc::new(AtomicUsize::new(0)),
-            writer: Jobs::new("prism-library-writer", 1),
+            writer: Jobs::new("prism-library-writer", ONE_WRITER_LANDS_RECORDS_IN_THE_ORDER_QUEUED),
             upright: Arc::new(AtomicBool::new(true)),
             warning,
         };
@@ -709,6 +710,16 @@ impl Library {
     #[cfg(test)]
     pub(crate) fn writing(&self) -> bool {
         self.writer.busy()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_the_writer_until_dropped(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        self.writer.push_back("held by a test".into(), Box::new(move || {
+            let _ = held.recv();
+            Ok(Written::Upright)
+        }));
+        release
     }
 
     pub(crate) fn save(&self) {

@@ -2260,7 +2260,7 @@ fn land_writes(s: &mut State) -> bool {
         match r {
             Ok(Written::Record { photo, rev }) => {
                 if s.lib.editing == Some(photo) {
-                    s.lib.autosave.landed(rev);
+                    s.lib.autosave.landed_in_the_order_queued(rev);
                 }
             }
             Ok(Written::Upright) => changed = true,

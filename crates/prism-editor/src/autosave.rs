@@ -26,12 +26,13 @@ impl Autosave {
         };
     }
 
-    pub(crate) fn landed(&mut self, version: ContentVersion) {
-        self.saved = self.saved.max(version);
+    pub(crate) fn landed_in_the_order_queued(&mut self, version: ContentVersion) {
+        self.saved = version;
     }
 
     pub(crate) fn take_unsaved(&mut self, version: ContentVersion, again: bool) -> bool {
-        if version == self.saved || (!again && version == self.queued) {
+        let no_other_version_on_its_way = self.queued == self.saved;
+        if (version == self.saved && no_other_version_on_its_way) || (!again && version == self.queued) {
             return false;
         }
         self.queued = version;

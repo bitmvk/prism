@@ -676,6 +676,41 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
 }
 
 #[test]
+fn a_drag_back_to_the_saved_edit_is_saved_again_over_a_rest_save_still_on_its_way() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a"]);
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    let source = rt.state.doc.rec().unwrap().source().id.clone();
+    let on_disk = |s: &State| {
+        let saved = s.lib.library.store().load(&source).ok().flatten();
+        saved.and_then(|saved| s.engine.as_ref()?.admit(saved).ok())
+    };
+    tap(&mut rt, "tool-builtin.tone");
+    let tool = rt.state.doc.pending().unwrap().id();
+    rt.update(|s, _| set_param(s, tool, param_path!("tone.exposure"), 0.2, Progress::Completed));
+    settle(&mut rt, "the finished edit saved", quiet);
+    let finished = rt.state.doc.rec().cloned();
+    assert_eq!(on_disk(&rt.state), finished);
+
+    let path = param_path!("tone.exposure").clone();
+    let rest_save_on_its_way = rt.state.lib.library.hold_the_writer_until_dropped();
+    rt.state.drag_moved.insert("a slider held down".into());
+    rt.update(|s, _| set_param(s, tool, &path, 0.7, Progress::GestureStep));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        set_param(s, tool, &path, 0.2, Progress::GestureStep);
+        set_param(s, tool, &path, 0.2, Progress::Completed);
+        s.drag_moved.clear();
+    });
+    rt.update(|s, _| crate::library_ui::show_library(s));
+    drop(rest_save_on_its_way);
+    settle(&mut rt, "the writes landed", quiet);
+    assert_eq!(on_disk(&rt.state), finished, "the record on disk is the one the photo closed with, not the mid-drag rest save");
+}
+
+#[test]
 fn a_thumbnail_that_fails_for_now_is_tried_again() {
     let media = phone();
     media.thumb_failures.store(2, Ordering::SeqCst);
