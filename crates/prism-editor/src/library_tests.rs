@@ -2543,6 +2543,37 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
 }
 
 #[test]
+fn a_photo_opened_through_the_editor_develops_no_raw_while_it_is_open() {
+    let phone = phone();
+    for i in 0..4 {
+        phone.items.lock().unwrap().push((
+            item(&format!("fake:x{i}"), &format!("x{i}.dng"), "Raw", now_secs() + 5 + i),
+            unreadable_raw(),
+        ));
+    }
+    let mut rt = app_on(phone, None);
+    let (started, first) = std::sync::mpsc::channel::<()>();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    let started = Mutex::new(started);
+    let develops = Arc::new(AtomicU64::new(0));
+    let counted = develops.clone();
+    crate::test_seam::on(crate::test_seam::At::ThumbnailDevelopStarted, move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        let _ = started.lock().unwrap().send(());
+        let _ = wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(20));
+    });
+    import(&mut rt, &["fake:x0", "fake:x1", "fake:x2", "fake:x3"]);
+    wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
+    rt.update(|s, _| crate::editor::open_photo(s, FileHandle::from_bytes("a.png", png(64, 48, 90))));
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
+    go.send(()).unwrap();
+    settle(&mut rt, "open", |s| s.has_preview && idle(s));
+    assert!(!rt.state.lib.in_flight(), "the store owes nothing once the running develop lands");
+    assert_eq!(develops.load(Ordering::SeqCst), 1, "only the develop under way ran");
+}
+
+#[test]
 fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
     let phone = phone();
     let ispe = [

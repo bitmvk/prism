@@ -970,7 +970,6 @@ pub(crate) fn open_photo(s: &mut State, id: PhotoId) {
         },
     );
     let persistence = crate::Persistence::in_the_library(&s.lib.library, id);
-    s.open_photo(handle, persistence);
     s.lib.flight = s.lib.thumbs.shown(&ThumbKey::Library(id)).map(|image| {
         let (w, h) = image.size();
         Flight {
@@ -980,7 +979,7 @@ pub(crate) fn open_photo(s: &mut State, id: PhotoId) {
             lands: s.clock + f64::from(FLIGHT_SECS),
         }
     });
-    s.lib.thumbs.keep_a_budget_while_a_photo_is_open();
+    s.open_photo(handle, persistence);
 }
 
 fn photo_on_stage(s: &State) -> Option<PhotoId> {

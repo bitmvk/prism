@@ -380,7 +380,11 @@ impl Thumbs {
     }
 
     pub(crate) fn follow(&mut self, showing: Showing) {
+        let pauses = showing == Showing::APhoto && self.showing != Showing::APhoto;
         self.showing = showing;
+        if pauses {
+            self.pause();
+        }
     }
 
     fn starts_work(&self) -> bool {
@@ -591,7 +595,7 @@ impl Thumbs {
     }
 
     pub(crate) fn queue_develops(&mut self, develop: Option<Develop>) {
-        let Some(d) = develop else {
+        let Some(d) = develop.filter(|_| self.starts_work()) else {
             return;
         };
         for (job, shown, f) in std::mem::take(&mut self.to_develop) {
@@ -723,7 +727,8 @@ impl Thumbs {
     }
 
     pub(crate) fn in_flight(&self) -> bool {
-        self.jobs.busy() || self.develops.busy() || !self.to_develop.is_empty()
+        let owes_a_develop = self.starts_work() && !self.to_develop.is_empty();
+        self.jobs.busy() || self.develops.busy() || owes_a_develop
     }
 
     #[cfg(test)]
@@ -741,7 +746,7 @@ impl Thumbs {
         self.entries.borrow().get(key).map(|e| e.pixels.clone())
     }
 
-    pub(crate) fn keep_a_budget_while_a_photo_is_open(&mut self) {
+    fn pause(&mut self) {
         self.jobs.with_queue(|q| q.retain(|(k, _)| !Cancel::Loads.cancels(k)));
         self.develops.clear();
         self.to_develop.clear();
@@ -1236,7 +1241,6 @@ mod tests {
         t.queue_wanted(0.0, job);
         land_until(&mut t, "the first pass to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
         t.follow(Showing::APhoto);
-        t.keep_a_budget_while_a_photo_is_open();
         go.send(()).unwrap();
         land_until(&mut t, "the first pass", |t, _| t.loaded_bucket(&PHOTO).is_some());
         t.queue_wanted(0.0, job);
@@ -1290,7 +1294,7 @@ mod tests {
             t.push_front(key.clone(), 512, Box::new(move || Ok(Thumb { width: 1, height: 1, rgba: vec![0; big] })));
             land_until(&mut t, "the thumbnail", |t, _| t.loaded_bucket(&key).is_some());
         }
-        t.keep_a_budget_while_a_photo_is_open();
+        t.follow(Showing::APhoto);
         assert!(t.bytes <= THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN);
         let kept: Vec<PhotoId> = ids.filter(|id| t.loaded_bucket(&ThumbKey::Library(*id)).is_some()).collect();
         assert_eq!(kept, [4, 5, 6, 7].map(PhotoId::numbered), "the most recently used are kept");
