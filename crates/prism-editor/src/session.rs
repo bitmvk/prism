@@ -110,6 +110,7 @@ pub(crate) struct Session {
     pub(crate) original: original::Original,
     pub(crate) guides: crate::guided::Guides,
     pub(crate) rendered: RenderedSoFar,
+    pub(crate) tool_ctx: std::cell::RefCell<Option<crate::tool_panel::CachedToolCtx>>,
 }
 
 #[derive(Default)]
@@ -118,6 +119,7 @@ pub(crate) struct RenderedSoFar {
     pub(crate) last_zoom_final_ms: u64,
     pub(crate) last_committed_tile: (crate::document::DrawnVersion, u64, u8),
     pub(crate) last_tile_render: Option<crate::render::LastTileRender>,
+    pub(crate) tiles: crate::tiles::TileCache,
 }
 
 impl Session {
@@ -132,6 +134,7 @@ impl Session {
             original: Default::default(),
             guides: Default::default(),
             rendered: Default::default(),
+            tool_ctx: Default::default(),
         }
     }
 
@@ -208,7 +211,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default() }, o.contexts_not_followed)
+        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default(), tool_ctx: Default::default() }, o.contexts_not_followed)
     }
 }
 

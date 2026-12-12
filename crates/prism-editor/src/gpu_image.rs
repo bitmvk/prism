@@ -208,7 +208,7 @@ pub(crate) fn shown_image<'s>(s: &'s State, frame: &FrameFacts, mark: u32) -> Op
     let preview = || shown(&s.preview, whole, None, true, Drawn::Opaque);
     let original = || s.session.original.fit().and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque));
     let tile = || {
-        let tile = s.tile_cache.showing(mark)?;
+        let tile = s.session.rendered.tiles.showing(mark)?;
         shown(&tile.pixels, tile.uv, Some(&tile.arrival), true, Drawn::Opaque)
     };
     overlay().or_else(preview).or_else(original).or_else(tile)

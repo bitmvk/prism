@@ -77,7 +77,6 @@ pub struct State {
     pub(crate) zoom_live_offset: Live<[f32; 2]>,
     pub(crate) handle_live_scale: Live<f32>,
     pub(crate) overlay_live_rect: Live<[f32; 4]>,
-    pub(crate) tile_cache: tiles::TileCache,
     pub(crate) view_geometry: RefCell<crate::gpu_image::ViewGeometry>,
     pub(crate) tile_worker: tiles::TileWorker,
     pub(crate) frame_px: (u32, u32),
@@ -123,7 +122,6 @@ pub struct State {
     pub(crate) base_crop_view: Option<CropView>,
     pub(crate) base_rec: Option<Arc<EditRecord>>,
     pub(crate) geometry_drag: Option<Arc<EditRecord>>,
-    pub(crate) cached_tool_ctx: RefCell<Option<CachedToolCtx>>,
     pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, EngineEpoch, String)>>,
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
     pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
@@ -252,7 +250,6 @@ impl State {
             zoom_live_offset: Live::new([0.0, 0.0]),
             handle_live_scale: Live::new(1.0),
             overlay_live_rect: Live::new([0.0; 4]),
-            tile_cache: tiles::TileCache::default(),
             view_geometry: RefCell::default(),
             tile_worker: tiles::TileWorker::new(&wake),
             frame_px: (0, 0),
@@ -291,7 +288,6 @@ impl State {
             base_crop_view: None,
             base_rec: None,
             geometry_drag: None,
-            cached_tool_ctx: RefCell::new(None),
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
@@ -395,7 +391,6 @@ impl State {
         self.stack_drag = None;
         self.end_drags();
         self.clear_photo_tap();
-        self.tile_cache.clear();
         self.tile_worker.cancel();
         self.embedded_session = crate::session::SessionId::default();
         self.open_stage = OpenStage::None;
@@ -415,7 +410,6 @@ impl State {
         self.base_rec = None;
         self.geometry_drag = None;
         self.session.view.crop.settle = None;
-        self.cached_tool_ctx.replace(None);
         self.shown_crop_view = None;
     }
 

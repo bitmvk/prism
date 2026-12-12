@@ -785,7 +785,7 @@ impl State {
         let aspect = self.preview_aspect();
         let now = tx.clock().max(self.clock);
         self.tile_worker.cancel();
-        self.tile_cache
+        self.session.rendered.tiles
             .clear_namespace(tiles::TileNamespace::Original);
         self.animate_view(ZoomAnim {
             start_clock: now,
@@ -876,7 +876,7 @@ impl State {
 
     fn finish_unzoom(&mut self) {
         self.tile_worker.cancel();
-        self.tile_cache
+        self.session.rendered.tiles
             .clear_namespace(tiles::TileNamespace::Original);
         if self.session.doc.rec().is_none() {
             return;
@@ -1448,7 +1448,7 @@ pub(crate) fn photo_stage(
                     && (ty0..=ty1).all(|ty| {
                         (tx0..=tx1).all(|tx| {
                             let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Original, crop: display_crop, frame_px: display_frame, level: target_level }.tile(tx, ty);
-                            s.tile_cache.has_fresh(&slot, s.session.doc.drawn_version())
+                            s.session.rendered.tiles.has_fresh(&slot, s.session.doc.drawn_version())
                         })
                     });
                 original_pixels_ready = all_orig_ready;
@@ -1483,7 +1483,7 @@ pub(crate) fn photo_stage(
                     for ty in ly0..=ly1 {
                         for tx in lx0..=lx1 {
                             let slot = tiles::TileGrid { namespace: ns, crop: display_crop, frame_px: display_frame, level: lvl }.tile(tx, ty);
-                            let Some(tile) = s.tile_cache.get(&slot) else {
+                            let Some(tile) = s.session.rendered.tiles.get(&slot) else {
                                 continue;
                             };
                             if tile.edit_rev != only_rev || tile.pixels.size() == (0, 0) {

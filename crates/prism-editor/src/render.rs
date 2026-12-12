@@ -163,7 +163,7 @@ impl State {
         for ty in ty0..=ty1 {
             for tx in tx0..=tx1 {
                 let slot = tiles::TileGrid { namespace: ns, crop: self.base_crop_view, frame_px: self.base_frame_px, level }.tile(tx, ty);
-                if !self.tile_cache.has_fresh(&slot, self.session.doc.drawn_version()) {
+                if !self.session.rendered.tiles.has_fresh(&slot, self.session.doc.drawn_version()) {
                     return false;
                 }
             }
@@ -185,7 +185,7 @@ impl State {
             'check: for ty in ly0..=ly1 {
                 for tx in lx0..=lx1 {
                     let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.base_crop_view, frame_px: self.base_frame_px, level: lvl }.tile(tx, ty);
-                    let Some(tile) = self.tile_cache.get(&slot) else {
+                    let Some(tile) = self.session.rendered.tiles.get(&slot) else {
                         uniform = false;
                         break 'check;
                     };
@@ -317,11 +317,11 @@ impl State {
                             tx,
                             ty,
                         };
-                        if self.tile_cache.has_fresh(&slot, edit_rev) {
-                            self.tile_cache.touch(&slot);
+                        if self.session.rendered.tiles.has_fresh(&slot, edit_rev) {
+                            self.session.rendered.tiles.touch(&slot);
                             continue;
                         }
-                        if self.tile_cache.has_staged_or_committed(&slot, edit_rev) {
+                        if self.session.rendered.tiles.has_staged_or_committed(&slot, edit_rev) {
                             continue;
                         }
                         bx0 = bx0.min(tx);
@@ -1011,7 +1011,7 @@ impl State {
         if !was_armed && !was_holding {
             return false;
         }
-        self.tile_cache
+        self.session.rendered.tiles
             .clear_namespace(tiles::TileNamespace::Original);
         if was_holding {
             self.drop_mask_off_original();
@@ -1944,7 +1944,7 @@ fn land_tiles(s: &mut State) -> Needs {
                     saw_interactive = true;
                 }
                 for tile in batch.tiles {
-                    s.tile_cache.stage(
+                    s.session.rendered.tiles.stage(
                         tile.at.tile,
                         tiles::StagedTile {
                             edit_rev: tile.at.version,
@@ -1955,9 +1955,9 @@ fn land_tiles(s: &mut State) -> Needs {
                 }
                 let vis_slots =
                     s.visible_tile_list(batch.grid.namespace, batch.grid.crop, batch.grid.frame_px, batch.grid.level);
-                if s.tile_cache.visible_set_ready(&vis_slots, batch.version) {
+                if s.session.rendered.tiles.visible_set_ready(&vis_slots, batch.version) {
                     let protected = s.visible_tile_slots(batch.grid.namespace);
-                    let committed = s.tile_cache.commit_level_rev(
+                    let committed = s.session.rendered.tiles.commit_level_rev(
                         batch.grid.namespace,
                         batch.grid.crop,
                         batch.grid.frame_px,
@@ -1984,7 +1984,7 @@ fn land_tiles(s: &mut State) -> Needs {
                             quality: batch.quality,
                             coarse: batch.is_coarse_pass,
                         });
-                        s.tile_cache.purge_older_edited_revs(
+                        s.session.rendered.tiles.purge_older_edited_revs(
                             batch.grid.crop,
                             batch.grid.frame_px,
                             batch.version,

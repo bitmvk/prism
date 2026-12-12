@@ -1144,13 +1144,13 @@ impl State {
             prefix_sig: self.open_record_prefix_sig(rec, inst),
             engine_epoch: self.engine.with_epoch().1,
         };
-        if let Some((cached, ctx)) = &*self.cached_tool_ctx.borrow()
+        if let Some((cached, ctx)) = &*self.session.tool_ctx.borrow()
             && *cached == key
         {
             return Some(ctx.clone());
         }
         let ctx = tool_ctx_for(eng, rec, inst)?;
-        self.cached_tool_ctx.replace(Some((key, ctx.clone())));
+        self.session.tool_ctx.replace(Some((key, ctx.clone())));
         Some(ctx)
     }
 }

@@ -688,7 +688,7 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         pw > 0 && ph > 0,
         "{context}: preview Pixels is empty ({pw}x{ph})"
     );
-    for (slot, tile) in rt.state.tile_cache.iter() {
+    for (slot, tile) in rt.state.session.rendered.tiles.iter() {
         let (tw, th) = tile.pixels.size();
         assert!(
             tw > 0 && th > 0,
@@ -757,7 +757,7 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         photo_instances >= 1 && full_opacity_photo,
         "{context}: no full-opacity photo image drawn! photo_instances={photo_instances}, zoom={}, cached_tiles={}",
         rt.state.zoom().zoom,
-        rt.state.tile_cache.len()
+        rt.state.session.rendered.tiles.len()
     );
 }
 

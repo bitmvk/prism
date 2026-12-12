@@ -321,11 +321,6 @@ impl<T> ByNamespace<T> {
     fn len(&self) -> usize {
         self.edited.len() + self.original.len()
     }
-
-    fn clear(&mut self) {
-        self.edited.clear();
-        self.original.clear();
-    }
 }
 
 #[derive(Default)]
@@ -395,11 +390,6 @@ impl CachedTiles {
             t.last_used = now;
         }
     }
-
-    fn clear(&mut self) {
-        self.by_slot.clear();
-        self.by_mark.clear();
-    }
 }
 
 pub(crate) struct TileCache {
@@ -451,12 +441,6 @@ impl TileCache {
     #[cfg(test)]
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&TileRef, &CachedTile)> {
         self.entries.iter()
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-        self.staged.clear();
-        self.total_bytes = 0;
     }
 
     pub(crate) fn clear_namespace(&mut self, ns: TileNamespace) {

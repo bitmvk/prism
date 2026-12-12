@@ -3443,7 +3443,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
         slots
             .iter()
             .map(|slot| {
-                let t = rt.state.tile_cache.get(slot).unwrap();
+                let t = rt.state.session.rendered.tiles.get(slot).unwrap();
                 t.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap()
             })
             .collect::<Vec<_>>()

@@ -1256,7 +1256,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
     let old_mean: f64 = {
         let bytes = rt
             .state
-            .tile_cache
+            .session.rendered.tiles
             .get(&vis_slots[0])
             .unwrap()
             .pixels
@@ -1275,7 +1275,7 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
         assert_photo_visible_this_frame(&rt, &format!("zoomed edit blocked frame {step}"));
         let els = rt.elements();
         for slot in &vis_slots {
-            let cached = rt.state.tile_cache.get(slot).expect("old tile retained");
+            let cached = rt.state.session.rendered.tiles.get(slot).expect("old tile retained");
             assert_eq!(cached.edit_rev, old_rev, "old tile stays until new lands");
             let key = format!("tile-{}-{}-{}", slot.level, slot.tx, slot.ty);
             assert!(
@@ -1299,13 +1299,13 @@ fn pyramid_edits_while_zoomed_keep_old_tiles_until_new_ones_land() {
         |rt, step| assert_photo_visible_this_frame(rt, &format!("zoomed edit settle {step}")),
     );
     for slot in &vis_slots {
-        let cached = rt.state.tile_cache.get(slot).expect("updated tile");
+        let cached = rt.state.session.rendered.tiles.get(slot).expect("updated tile");
         assert_eq!(cached.edit_rev, new_rev);
     }
     let new_mean: f64 = {
         let bytes = rt
             .state
-            .tile_cache
+            .session.rendered.tiles
             .get(&vis_slots[0])
             .unwrap()
             .pixels
@@ -1674,9 +1674,9 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     let frame_px = rt.state.base_frame_px;
     let crop_v = rt.state.base_crop_view;
     for slot in &vis_slots[..half] {
-        let cur = rt.state.tile_cache.get(slot).unwrap();
+        let cur = rt.state.session.rendered.tiles.get(slot).unwrap();
         let (tw, th) = cur.pixels.size();
-        rt.state.tile_cache.stage(
+        rt.state.session.rendered.tiles.stage(
             *slot,
             tiles::StagedTile {
                 edit_rev: staged_rev,
@@ -1687,7 +1687,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     }
     assert!(
         !rt.state
-            .tile_cache
+            .session.rendered.tiles
             .visible_set_ready(&vis_slots, staged_rev),
         "partial staged set must not be marked ready"
     );
@@ -1695,16 +1695,16 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     assert_photo_visible_this_frame(&rt, "partial staged rev must keep old rev uniformly");
     for slot in &vis_slots {
         assert_eq!(
-            rt.state.tile_cache.get(slot).unwrap().edit_rev,
+            rt.state.session.rendered.tiles.get(slot).unwrap().edit_rev,
             old_rev,
             "visible slot {slot:?} must remain at old_rev while new rev is incomplete"
         );
     }
 
     for slot in &vis_slots[half..] {
-        let cur = rt.state.tile_cache.get(slot).unwrap();
+        let cur = rt.state.session.rendered.tiles.get(slot).unwrap();
         let (tw, th) = cur.pixels.size();
-        rt.state.tile_cache.stage(
+        rt.state.session.rendered.tiles.stage(
             *slot,
             tiles::StagedTile {
                 edit_rev: staged_rev,
@@ -1715,11 +1715,11 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     }
     assert!(
         rt.state
-            .tile_cache
+            .session.rendered.tiles
             .visible_set_ready(&vis_slots, staged_rev)
     );
     let protected = rt.state.visible_tile_slots(tiles::TileNamespace::Edited);
-    let committed = rt.state.tile_cache.commit_level_rev(
+    let committed = rt.state.session.rendered.tiles.commit_level_rev(
         tiles::TileNamespace::Edited,
         crop_v,
         frame_px,
@@ -1735,7 +1735,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     assert_photo_visible_this_frame(&rt, "after atomic commit of staged rev");
     for slot in &vis_slots {
         assert_eq!(
-            rt.state.tile_cache.get(slot).unwrap().edit_rev,
+            rt.state.session.rendered.tiles.get(slot).unwrap().edit_rev,
             staged_rev,
             "all visible slots swapped together in one frame"
         );
@@ -1746,7 +1746,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
         let slots = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
         let revs: HashSet<crate::document::DrawnVersion> = slots
             .iter()
-            .filter_map(|slot| rt.state.tile_cache.get(slot).map(|t| t.edit_rev))
+            .filter_map(|slot| rt.state.session.rendered.tiles.get(slot).map(|t| t.edit_rev))
             .collect();
         assert!(
             revs.len() <= 1,
@@ -1772,7 +1772,7 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     );
     let final_rev = rt.state.session.doc.drawn_version();
     for slot in &vis_slots {
-        assert_eq!(rt.state.tile_cache.get(slot).unwrap().edit_rev, final_rev);
+        assert_eq!(rt.state.session.rendered.tiles.get(slot).unwrap().edit_rev, final_rev);
     }
 }
 
@@ -1942,7 +1942,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     assert_eq!(rt.state.displayed_edited_tile_rev(), Some(new_rev));
     assert!(
         rt.state
-            .tile_cache
+            .session.rendered.tiles
             .iter()
             .filter(|(slot, _)| slot.namespace == tiles::TileNamespace::Edited)
             .all(|(_, tile)| tile.edit_rev == new_rev),
@@ -2178,7 +2178,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     assert!((rt.state.zoom().pan[0] - pan_before[0]).abs() > 10.0);
     assert!(
         !rt.state
-            .tile_cache
+            .session.rendered.tiles
             .iter()
             .any(|(slot, _)| slot.namespace == tiles::TileNamespace::Original),
         "speculative Original tiles cleared when gesture turned into a pan"
@@ -2213,7 +2213,7 @@ fn pan_and_pinch_cancel_speculative_original_without_showing_original() {
     );
     assert!(
         !rt.state
-            .tile_cache
+            .session.rendered.tiles
             .iter()
             .any(|(slot, _)| slot.namespace == tiles::TileNamespace::Original),
         "speculative Original tiles cleared when gesture turned into a pinch"

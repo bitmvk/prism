@@ -239,7 +239,7 @@ pub fn scene_photo(s: &mut State) {
         };
         if let Ok(batch) = tiles::render_tile_batch(&eng, &job) {
             for tp in batch.tiles {
-                s.tile_cache.insert(
+                s.session.rendered.tiles.insert(
                     tp.at.tile,
                     s.session.doc.drawn_version(),
                     tp.image,

@@ -140,11 +140,11 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
     assert!(!vis_before.is_empty(), "visible pyramid tiles rendered");
     let min_u_before = vis_before
         .iter()
-        .map(|slot| rt.state.tile_cache.get(slot).unwrap().uv[0])
+        .map(|slot| rt.state.session.rendered.tiles.get(slot).unwrap().uv[0])
         .fold(f32::INFINITY, f32::min);
     let max_u_before = vis_before
         .iter()
-        .map(|slot| rt.state.tile_cache.get(slot).unwrap().uv[2])
+        .map(|slot| rt.state.session.rendered.tiles.get(slot).unwrap().uv[2])
         .fold(0.0f32, f32::max);
     assert!(
         (max_u_before - min_u_before) < 0.85,
@@ -246,7 +246,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!vis.is_empty());
     for slot in &vis {
-        assert!(rt.state.tile_cache.get(slot).is_some(), "fresh rotated tile");
+        assert!(rt.state.session.rendered.tiles.get(slot).is_some(), "fresh rotated tile");
         assert_eq!(slot.frame_px, rt.state.frame_px);
     }
     let max = max_pan(&rt.state);
@@ -332,7 +332,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!vis.is_empty());
     for slot in &vis {
-        assert!(rt.state.tile_cache.get(slot).is_some(), "uncropped tile");
+        assert!(rt.state.session.rendered.tiles.get(slot).is_some(), "uncropped tile");
         assert_eq!(slot.frame_px, rt.state.frame_px);
     }
 }
@@ -1007,7 +1007,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
         .iter()
         .map(|slot| {
             rt.state
-                .tile_cache
+                .session.rendered.tiles
                 .get(slot)
                 .unwrap()
                 .pixels
@@ -1040,7 +1040,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     );
     let mean = |v: &[u8]| v.iter().map(|&x| x as f64).sum::<f64>() / v.len() as f64;
     for (i, slot) in orig_slots.iter().enumerate() {
-        let orig_tile = rt.state.tile_cache.get(slot).unwrap();
+        let orig_tile = rt.state.session.rendered.tiles.get(slot).unwrap();
         assert_eq!(
             slot.frame_px, rt.state.frame_px,
             "zoomed original keeps the geometry frame"
@@ -1060,7 +1060,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     assert!(!rt.state.session.original.holding());
     assert!(
         !rt.state
-            .tile_cache
+            .session.rendered.tiles
             .iter()
             .any(|(slot, _)| slot.namespace == tiles::TileNamespace::Original),
         "original zoomed tiles cleared on release"
@@ -1077,7 +1077,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     for (i, slot) in edited_slots.iter().enumerate() {
         assert_eq!(
             rt.state
-                .tile_cache
+                .session.rendered.tiles
                 .get(slot)
                 .unwrap()
                 .pixels
