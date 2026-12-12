@@ -503,6 +503,27 @@ fn the_luau_example_bakes_on_its_button_when_manual() {
 }
 
 #[test]
+fn undoing_a_bake_made_as_its_own_step_returns_the_bake_that_landed_outside_undo_before_it() {
+    let mut rt = with_tools(vec![vignette(true)]);
+    let id = add(&mut rt, VIGNETTE_MANUAL);
+    let mask = |v: f32| Blob { width: 1, height: 1, channels: 1, data: BlobData::F32(vec![v]) };
+    let eng = rt.state.engine.clone().unwrap();
+    let def = eng.registry().tool(&ToolId::new(VIGNETTE_MANUAL)).unwrap().clone();
+    let bake = |rt: &mut Rt, change: Change, v: f32| {
+        rt.state.apply(change, |rec| {
+            rec.set_baked(&def, id, Vec::new(), Recorded::reading_everything(vec![("subject".into(), mask(v))])).unwrap();
+        });
+        settled(rt);
+    };
+    bake(&mut rt, Change::OUTSIDE_UNDO, 0.25);
+    bake(&mut rt, Change::COMPLETED, 0.75);
+    assert_eq!(blob(&rt, id, "subject").as_ref(), Some(&mask(0.75)));
+    tap(&mut rt, "undo");
+    settled(&mut rt);
+    assert_eq!(blob(&rt, id, "subject").as_ref(), Some(&mask(0.25)), "undoing Make mask returns the bake before it");
+}
+
+#[test]
 fn undo_restores_the_bake_that_a_rebake_dropped_from_the_record() {
     let mut rt = with_tools(vec![vignette(true)]);
     let id = add(&mut rt, VIGNETTE_MANUAL);

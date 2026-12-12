@@ -570,11 +570,11 @@ impl RecordEdit<'_> {
         &mut self,
         baked_in: &EditRecord,
         host: &crate::host::HostData,
-        kept_across_restores: impl Fn(InstanceId) -> bool,
+        kept_across_restores: impl Fn(&Instance) -> bool,
     ) {
         let mut kept = false;
         self.rec.walk_mut(|inst, _| {
-            let Some(baked) = baked_in.find(inst.id()).filter(|b| kept_across_restores(b.id())) else {
+            let Some(baked) = baked_in.find(inst.id()).filter(|b| kept_across_restores(b)) else {
                 return ControlFlow::<()>::Continue(());
             };
             let holds = baked.bake_read.as_ref().is_some_and(|read| read.still_hold_for(&inst.params, host));

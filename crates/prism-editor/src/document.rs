@@ -4,7 +4,7 @@ use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
 use prism_core::tool::Caller;
 use prism_core::{Engine, Instance, Registry};
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -116,7 +116,7 @@ pub(crate) struct Document {
     gesture_start: Option<GestureStart>,
     with_pending: OnceCell<EditRecord>,
     contexts_not_followed: Vec<ContextNotFollowed>,
-    baked_outside_undo: HashSet<InstanceId>,
+    baked_outside_undo: HashMap<InstanceId, BakeThatLandedOutsideUndo>,
 }
 
 impl Document {
@@ -221,6 +221,11 @@ impl Document {
             start.following.note(&followed);
         }
         self.contexts_not_followed.extend(followed.not_followed);
+        if let Some(before) = &before {
+            for id in rebaked_instances(before, rec) {
+                self.baked_outside_undo.remove(&id);
+            }
+        }
         self.with_pending = OnceCell::new();
         self.gesture_running = change.progress != Progress::Completed;
         if change.progress == Progress::Completed {
@@ -254,7 +259,11 @@ impl Document {
         });
         self.contexts_not_followed.extend(not_followed);
         self.with_pending = OnceCell::new();
-        self.baked_outside_undo.extend(rebaked_instances(&before, rec));
+        for id in rebaked_instances(&before, rec) {
+            if let Some(inst) = rec.find(id) {
+                self.baked_outside_undo.insert(id, BakeThatLandedOutsideUndo::of(inst));
+            }
+        }
         if *before != **rec {
             self.content = ContentVersion::next();
             self.drawn = DrawnVersion::next();
@@ -318,7 +327,9 @@ impl Document {
             rec.set_raw(to.raw().cloned());
             rec.set_stack(to.stack().to_vec());
             rec.merge_blobs(to.blobs());
-            rec.keep_bakes_that_still_hold(&now, &host, |id| baked_outside_undo.contains(&id));
+            rec.keep_bakes_that_still_hold(&now, &host, |baked| {
+                baked_outside_undo.get(&baked.id()).is_some_and(|landed| *landed == BakeThatLandedOutsideUndo::of(baked))
+            });
             follow_a_changed_context(eng, Caller::Gesture, rec, &ContextsSeen::Computed(its_contexts))
         });
         self.contexts_not_followed.extend(not_followed);
@@ -391,6 +402,19 @@ impl Document {
             });
             with
         }))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct BakeThatLandedOutsideUndo(Vec<prism_core::params::BlobRef>);
+
+impl BakeThatLandedOutsideUndo {
+    fn of(inst: &Instance) -> Self {
+        let blobs = inst.params.values().filter_map(|v| match v {
+            prism_core::ParamValue::Blob(Some(r)) => Some(r.clone()),
+            _ => None,
+        });
+        Self(blobs.collect())
     }
 }
 
