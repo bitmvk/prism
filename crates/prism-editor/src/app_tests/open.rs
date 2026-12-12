@@ -8,7 +8,7 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     open_via(&mut rt, "IMG_0001.JPG", photo_png());
     settle(&mut rt, "first photo", |s| s.has_preview && idle(s));
     let eng = rt.state.engine.clone().unwrap();
-    let first = rt.state.doc.rec().unwrap().source.id.clone();
+    let first = rt.state.doc.rec().unwrap().source().id.clone();
     assert!(
         first.0.starts_with("photo-"),
         "ids are content-hashed: {first:?}"
@@ -19,7 +19,7 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     settle(&mut rt, "second photo", |s| {
         idle(s) && s.preview.with_rgba(|w, h, _| (w, h)) == Some((240, 160))
     });
-    let second = rt.state.doc.rec().unwrap().source.id.clone();
+    let second = rt.state.doc.rec().unwrap().source().id.clone();
     assert_ne!(first, second, "identity follows content, not the name");
     assert_eq!(eng.source_count(), 1, "the first photo was released");
     assert_eq!(rt.state.name, "IMG_0001.JPG", "the display name is kept");
@@ -197,7 +197,7 @@ fn a_superseded_open_never_wipes_the_newer_photos_source() {
 fn a_superseded_open_result_is_ignored() {
     let mut rt = opened();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
-    let kept = rt.state.doc.rec().unwrap().source.id.clone();
+    let kept = rt.state.doc.rec().unwrap().source().id.clone();
     let stale_gen = rt.state.open_gen.load(Ordering::SeqCst);
 
     rt.update(|s, _| {
@@ -224,7 +224,7 @@ fn a_superseded_open_result_is_ignored() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.doc.rec().unwrap().source.id,
+        rt.state.doc.rec().unwrap().source().id,
         kept,
         "the active record is kept"
     );

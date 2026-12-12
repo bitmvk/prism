@@ -69,7 +69,7 @@ impl Engine {
         };
         let baked = pollster::block_on(bake(BakeCtx {
             input,
-            working: rec.working,
+            working: rec.working(),
             ctx,
             params: target.params.clone(),
             cancel,

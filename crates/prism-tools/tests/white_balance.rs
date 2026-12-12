@@ -242,7 +242,7 @@ fn v1_records_upgrade_to_custom_with_the_same_render() {
         let lr = p.at_as::<f32>(param_path!("tint")).unwrap();
         assert!((lr - tint * -0.3).abs() < 1e-5, "{tint} → {lr}");
 
-        let want = v1_render(rec.working, rgb, temperature, tint);
+        let want = v1_render(rec.working(), rgb, temperature, tint);
         let got = after(&eng, &rec, id);
         for c in 0..3 {
             assert!(
@@ -258,7 +258,7 @@ fn v1_raw_records_shift_on_upgrade() {
     let eng = engine();
     let rgb = [0.42f32, 0.3, 0.18];
     let (rec, id) = upgraded(&eng, "wb-v1-raw", rgb, Some(DAYLIGHT), (4600.0, 24.0));
-    let want = v1_render(rec.working, rgb, 4600.0, 24.0);
+    let want = v1_render(rec.working(), rgb, 4600.0, 24.0);
     let got = after(&eng, &rec, id);
     let d = (0..3)
         .map(|c| (f64::from(got[c]) - want[c]).abs())

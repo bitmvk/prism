@@ -19,12 +19,12 @@ const FULL: RenderRequest = RenderRequest::full(RenderScale::SOURCE);
 
 fn gray(eng: &Engine, name: &str, size: Size, v: f32) -> Photo {
     let mut rec = add_photo(eng, flat_source(name, size, [v; 3]));
-    rec.output = OutputTarget {
+    rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
         space: ColorSpace::builtin("linear-srgb").unwrap(),
         bit_depth: BitDepth::F16,
         dither: false,
         peak_nits: None,
-    };
+    }));
     rec
 }
 
@@ -199,7 +199,7 @@ fn render_mask_ignores_enabled_entries_and_opacity() {
 
 fn engine_with(rec: &EditRecord) -> (Engine, Photo) {
     let eng = engine();
-    let name = rec.source.id.0.clone();
+    let name = rec.source().id.0.clone();
     let photo = gray(&eng, &name, Size::new(256, 192), 0.25);
     (eng, photo)
 }
@@ -1014,7 +1014,7 @@ fn probing_before_the_stack_gives_the_color_the_range_masks_see() {
         assert_eq!(mask(&eng, &rec, id, FULL)[at], 0.0, "{other:?}");
     }
 
-    let y = rec.working.to_xyz().0[1];
+    let y = rec.working().to_xyz().0[1];
     let lum: f64 = (0..3).map(|c| y[c] * s[c] as f64).sum();
     let l = {
         let l = lum.clamp(0.0, 1.0) as f32;

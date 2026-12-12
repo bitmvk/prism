@@ -362,7 +362,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     let Some(current) = current_value(s, a.id, path) else {
         return false;
     };
-    let Some(value) = picked(current, &rec.working, rgb) else {
+    let Some(value) = picked(current, &rec.working(), rgb) else {
         return false;
     };
     let key = preview_key(&value);
@@ -437,7 +437,7 @@ fn apply(s: &mut State, id: InstanceId, tool: &ToolId, pick: &Pick, rgb: [f32; 3
     let (Some(rec), Some(eng)) = (s.doc.rec(), s.engine.clone()) else {
         return;
     };
-    let (working, is_raw) = (rec.working, rec.raw().is_some());
+    let (working, is_raw) = (rec.working(), rec.raw().is_some());
     match s.find_instance(id) {
         Some(i) if i.tool == *tool => {
             if !i.enabled {
@@ -590,7 +590,7 @@ pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
     if let (Some(sample), Some(rec)) = (&a.sample, s.doc.rec())
         && sample.frame_pos.is_some()
     {
-        input = input.child(loupe(sample, &rec.working));
+        input = input.child(loupe(sample, &rec.working()));
     }
     Some(input)
 }

@@ -1086,7 +1086,7 @@ pub(crate) fn tool_prefix_sig(rec: &EditRecord, inst: &Instance) -> u64 {
         })
         .collect();
     (
-        &rec.source.id,
+        &rec.source().id,
         &rec.raw(),
         entries_rendered_before(rec, inst),
         enclosing_masks,

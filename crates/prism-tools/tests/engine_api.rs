@@ -69,7 +69,7 @@ fn validation_ignores_tools_that_will_not_run() {
     let mut rec = pattern_record(&eng, "val-skipped");
     push(&eng, &mut rec, "builtin.vignette", |p| p.set("amount", -20.0f32));
     let geometry = push(&eng, &mut rec, "builtin.geometry", |_| {});
-    let source = rec.source.id.clone();
+    let source = rec.source().id.clone();
     eng.set_gpu_skips([(source.clone(), geometry)]);
     let issues = eng.validate(&rec);
     assert!(issues.is_empty(), "a skipped geometry is no sibling the vignette must follow: {issues:?}");
@@ -1058,17 +1058,17 @@ fn output_targets_match_the_cpu_reference() {
     ];
     for (name, peak) in targets {
         let mut rec = flat_record(&eng, "targets", 0.3);
-        rec.output = OutputTarget {
+        rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
             space: ColorSpace::builtin(name).unwrap(),
             bit_depth: BitDepth::F16,
             dither: false,
             peak_nits: peak,
-        };
+        }));
         let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
             .unwrap();
-        let working = prism_core::color::rgb_matrix(&Primaries::REC709, &rec.working.primaries)
+        let working = prism_core::color::rgb_matrix(&Primaries::REC709, &rec.working().primaries)
             .apply([0.3; 3]);
-        let want = rec.output.encode_pixel(&rec.working, working);
+        let want = rec.output().encode_pixel(&rec.working(), working);
         for c in 0..3 {
             assert!(
                 (got[c] as f64 - want[c]).abs() < 2e-3,
@@ -1078,12 +1078,12 @@ fn output_targets_match_the_cpu_reference() {
     }
     let mut rec = flat_record(&eng, "targets", 0.3);
     let table: Vec<f32> = (0..256).map(|i| (i as f32 / 255.0).powf(2.0)).collect();
-    rec.output = OutputTarget {
+    rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
         space: ColorSpace::new("table", Primaries::REC709, TransferFn::Table(TransferTable::new(table).unwrap())),
         bit_depth: BitDepth::F16,
         dither: false,
         peak_nits: None,
-    };
+    }));
     let got = sample_encoded(&eng, &rec, Pt::new(0.5, 0.3))
         .unwrap();
     assert!((got[0] - 0.3f32.sqrt()).abs() < 3e-3, "{got:?}");
@@ -1093,7 +1093,8 @@ fn output_targets_match_the_cpu_reference() {
 fn dither_varies_codes_but_keeps_the_mean() {
     let eng = engine();
     let mut rec = flat_record(&eng, "dither", 0.18);
-    rec.output.dither = true;
+    let dithered = prism_core::OutputTarget { dither: true, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(dithered));
     let out = render(&eng, &rec);
     let codes: Vec<f32> = out.data.iter().map(|p| (p[0] * 255.0).round()).collect();
     let mean = codes.iter().sum::<f32>() / codes.len() as f32;

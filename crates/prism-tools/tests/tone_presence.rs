@@ -79,7 +79,8 @@ fn scene_at(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
         eng,
         rgba_texels_source(name, Size::new(w, h), data)
     );
-    rec.output.bit_depth = BitDepth::F16;
+    let output = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
     rec
 }
 

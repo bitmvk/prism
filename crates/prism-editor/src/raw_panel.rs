@@ -364,7 +364,7 @@ fn switch(def: &ToolDef, params: &mut Params, key: &str, on: bool) {
 
 pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> [bool; 2] {
     if let Some((src, found)) = s.lens_warp_available.borrow().as_ref()
-        && *src == rec.source
+        && src == rec.source()
     {
         return *found;
     }
@@ -374,7 +374,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
         let a_cropping_tool = eng.registry().tools().find(|t| t.crop_controls().is_some())?;
         let demosaic_def = eng.registry().tool(&raw.demosaic.tool)?;
         Some([1, 2].map(|on| {
-            let mut scratch = EditRecord::new(rec.source.clone());
+            let mut scratch = EditRecord::new(rec.source().clone());
             let mut demosaic = scratch.instance(demosaic_def);
             demosaic.params = raw.demosaic.params.clone();
             let mut inst = scratch.instance(def);
@@ -394,7 +394,7 @@ pub(crate) fn lens_warp_available(s: &State, eng: &Engine, rec: &EditRecord) -> 
     })()
     .unwrap_or_default();
     s.lens_warp_available
-        .replace(Some((rec.source.clone(), found)));
+        .replace(Some((rec.source().clone(), found)));
     found
 }
 
@@ -444,7 +444,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
         .vignette_source
         .borrow()
         .as_ref()
-        .filter(|(src, _, _)| *src == rec.source)
+        .filter(|(src, _, _)| src == rec.source())
         .map(|(_, rev, text)| (*rev, text.clone()));
     let source = match cached {
         Some((rev, text)) if rev == s.doc.version() => text,
@@ -464,7 +464,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
             match s.hook_defined(def, def.callbacks.status(Caller::Gesture, &params, &ctx, probe.as_deref())) {
                 Some(Some(Some(text))) => {
                     s.vignette_source
-                        .replace(Some((rec.source.clone(), s.doc.version(), text.clone())));
+                        .replace(Some((rec.source().clone(), s.doc.version(), text.clone())));
                     text
                 }
                 Some(_) if probe.is_none() => cached.map_or_else(|| "…".to_string(), |(_, text)| text),

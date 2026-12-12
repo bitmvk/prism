@@ -651,7 +651,7 @@ mod saved_record_tests {
             id: SourceId("save-twice".into()),
             content_hash: 0,
         });
-        let mut rec = EditRecord::assembled_for_test(rec.source.clone(), None, vec![tool(1), tool(1)]);
+        let mut rec = EditRecord::assembled_for_test(rec.source().clone(), None, vec![tool(1), tool(1)]);
         rec.next_id = 3;
         let err = serde_json::to_vec(&rec).unwrap_err();
         assert!(err.to_string().contains("instance id 1 is used twice"), "{err}");

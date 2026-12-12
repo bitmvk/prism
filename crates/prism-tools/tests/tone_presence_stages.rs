@@ -76,7 +76,8 @@ fn rich_scene(eng: &Engine, name: &str, w: u32, h: u32) -> Photo {
         eng,
         rgba_texels_source(name, Size::new(w, h), data)
     );
-    rec.output.bit_depth = BitDepth::F16;
+    let f16 = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(f16));
     rec
 }
 
@@ -95,7 +96,8 @@ fn raw_scene(eng: &Engine, name: &str) -> Photo {
         eng,
         with_camera_white_balance(mosaic_texels_source(name, Size::new(W, H), cfa, data), [1.6, 1.0, 1.4])
     );
-    rec.output.bit_depth = BitDepth::F16;
+    let f16 = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(f16));
     rec
 }
 
@@ -640,7 +642,8 @@ fn dehaze_reduces_haze_and_negative_dehaze_adds_it() {
         &eng,
         rgba_texels_source(name, Size::new(w, h), data.clone())
     );
-        rec.output.bit_depth = BitDepth::F16;
+        let f16 = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(f16));
         rec
     };
 
@@ -702,7 +705,8 @@ fn texture_changes_mid_frequencies_more_than_high_or_low() {
         &eng,
         rgba_texels_source(&name, Size::new(w, h), data)
     );
-        rec.output.bit_depth = BitDepth::F16;
+        let f16 = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |rec| rec.set_output(f16));
         let before = render(&eng, &rec);
         let id = push(&eng, &mut rec, "builtin.presence", |_| {});
         set_path(&eng, &mut rec, id, "presence.texture", texture);

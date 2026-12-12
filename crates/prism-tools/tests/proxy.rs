@@ -60,7 +60,8 @@ fn preview_proxy_matches_direct_develop_within_f16() {
         "U8 output differs by more than a code: {worst}"
     );
 
-    rec.output.bit_depth = prism_core::BitDepth::F16;
+    let output = prism_core::OutputTarget { bit_depth: prism_core::BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
     let (with_proxy, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
     eng.set_proxy_enabled(false);
     let (direct, _) = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Encoded).unwrap();
@@ -131,7 +132,7 @@ fn sixteen_bit_output_of_an_8_bit_record_survives_a_readback_split_across_tiles(
         let eng = engine();
         eng.set_max_tile(max_tile);
         let rec = tiling_record(&eng, "readback-sixteen");
-        assert_eq!(rec.output.bit_depth, BitDepth::U8);
+        assert_eq!(rec.output().bit_depth, BitDepth::U8);
         let ((size, data), stats) = eng.render(&rec, &Render::final_render(req), Rgb16).unwrap();
         assert_eq!(max_tile == SPLITTING_TILE, stats.tiles > 1, "{stats:?}");
         (size, data)
@@ -376,7 +377,8 @@ fn grating(eng: &Engine, name: &str, f: f32) -> Photo {
         eng,
         rgba_texels_source(name, Size::new(GW, GH), data)
     );
-    rec.output.bit_depth = BitDepth::F16;
+    let output = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
     rec
 }
 

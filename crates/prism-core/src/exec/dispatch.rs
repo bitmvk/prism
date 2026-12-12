@@ -31,7 +31,7 @@ pub(super) struct Site {
 
 impl<'a> Exec<'a> {
     fn globals(&self, site: Site, input_origin: [i32; 2], grid: Size) -> Vec<u8> {
-        let to = self.rec().working.to_xyz();
+        let to = self.rec().working().to_xyz();
         let from = to.inverse().unwrap();
         const FULL_FRAME_DIAGONAL_MM: f32 = 43.266_615;
         let focal_per_sensor_diagonal = self

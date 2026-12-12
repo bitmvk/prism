@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(ids.len(), 5, "every pasted node is in the target");
         assert!(ids.iter().all(|id| !targets_own.contains(id)), "no pasted id reuses one of the target's");
         assert_eq!(to.check_ids(), Ok(()), "unique and below the target's next id");
-        assert_eq!(to.source.id.0, "photo-a", "the target keeps its source");
+        assert_eq!(to.source().id.0, "photo-a", "the target keeps its source");
         assert_eq!(to.stack().len(), 2, "the old stack is replaced");
     }
 
@@ -399,7 +399,7 @@ mod tests {
             StackEntry::Tool(lut),
             StackEntry::Tool(baked),
         ];
-        let mut from = EditRecord::assembled_for_test(record().source, None, stack);
+        let mut from = EditRecord::assembled_for_test(record().source().clone(), None, stack);
         from.edit(&registry(), |from| {
             for v in [1.0, 2.0, 3.0] {
                 from.put_blob(blob(v));
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(LeftOut::default().message(), None);
 
         let only = EditRecord::assembled_for_test(
-            record().source,
+            record().source().clone(),
             None,
             vec![masked(2, {
                 let mut f = instance(3, "bitmap");

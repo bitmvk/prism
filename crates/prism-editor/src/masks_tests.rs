@@ -1425,8 +1425,8 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
         assert_eq!(m.len(), px.data.len());
         let whole = vec![1.0; m.len()];
         (
-            weighted_luma(&px.data, &m, &rec.working),
-            weighted_luma(&px.data, &whole, &rec.working),
+            weighted_luma(&px.data, &m, &rec.working()),
+            weighted_luma(&px.data, &whole, &rec.working()),
         )
     };
     let hist = rt.state.curve_histogram_for(id).unwrap().luma.clone();
@@ -1506,8 +1506,8 @@ fn masked_luma(
     let whole = vec![1.0; w.len()];
     (
         hist.luma,
-        weighted_luma(&px.data, &w, &rec.working),
-        weighted_luma(&px.data, &whole, &rec.working),
+        weighted_luma(&px.data, &w, &rec.working()),
+        weighted_luma(&px.data, &whole, &rec.working()),
     )
 }
 

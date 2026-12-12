@@ -64,10 +64,10 @@ impl Grey {
     fn new(name: &str) -> Self {
         let eng = engine();
         let mut rec = flat_record(&eng, name, 0.2);
-        rec.output = OutputTarget {
+        rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
             bit_depth: BitDepth::U16,
             ..OutputTarget::default()
-        };
+        }));
         let base = Self::lab(&eng, &rec);
         Self { eng, rec, base }
     }
@@ -131,10 +131,10 @@ fn global_wheel_applies_equally_across_all_tones() {
     for (name, level) in [("dark", 0.04f32), ("mid", 0.2), ("bright", 0.65)] {
         let eng = engine();
         let mut rec = flat_record(&eng, &format!("grading-global-{name}"), level);
-        rec.output = OutputTarget {
+        rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
             bit_depth: BitDepth::U16,
             ..OutputTarget::default()
-        };
+        }));
         let base = Grey::lab(&eng, &rec);
         for balance in [-80.0f32, 0.0, 80.0] {
             rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));

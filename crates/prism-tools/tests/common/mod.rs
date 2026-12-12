@@ -90,12 +90,12 @@ pub fn pattern_record_with_lens(
     let mut img = rgb_source(name, Size::new(W, H), pattern_linear);
     img.lens = lens.map(std::sync::Arc::new);
     let mut rec = add_photo(eng, img);
-    rec.output = OutputTarget {
+    rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
         space: ColorSpace::builtin("srgb").unwrap(),
         bit_depth: BitDepth::U8,
         dither: false,
         peak_nits: None,
-    };
+    }));
     rec
 }
 

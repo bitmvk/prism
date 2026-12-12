@@ -140,8 +140,8 @@ impl Engine {
 
     pub(crate) fn opened(&self, rec: &EditRecord) -> Result<Arc<crate::source::Opened>> {
         self.sources
-            .get(&rec.source.id.0)
-            .ok_or_else(|| EngineError::UnknownSource(rec.source.id.clone()))
+            .get(&rec.source().id.0)
+            .ok_or_else(|| EngineError::UnknownSource(rec.source().id.clone()))
     }
 
     fn binned_source(&self, opened: &crate::source::Opened) -> Option<Arc<SourceImage>> {

@@ -2197,10 +2197,10 @@ pub(crate) fn heal_fit_base(s: &mut State) -> bool {
 }
 
 fn only_geometry_differs(eng: &Engine, a: &EditRecord, b: &EditRecord) -> Option<InstanceId> {
-    if a.source != b.source
+    if a.source() != b.source()
         || a.raw() != b.raw()
-        || a.working != b.working
-        || a.output != b.output
+        || a.working() != b.working()
+        || a.output() != b.output()
         || a.stack().len() != b.stack().len()
     {
         return None;

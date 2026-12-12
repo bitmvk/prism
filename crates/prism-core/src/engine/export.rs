@@ -77,7 +77,7 @@ impl Engine {
         let mut img = ExportImage {
             size,
             pixels,
-            space: rec.output.space.clone(),
+            space: rec.output().space.clone(),
         };
         if let Some(s) = sharpening {
             img.sharpen(s);

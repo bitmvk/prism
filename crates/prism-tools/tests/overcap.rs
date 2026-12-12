@@ -203,12 +203,12 @@ fn a_binned_source_keeps_the_sensor_color() {
             let tag = format!("oc-color-{name}-{cap}");
             let (eng, mut rec) = open_dng(&tag, cap, bytes.clone());
             assert_eq!(eng.source_size(&rec).unwrap(), size, "{tag}");
-            rec.output = OutputTarget {
+            rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
                 space: ColorSpace::builtin("srgb").unwrap(),
                 bit_depth: BitDepth::U8,
                 dither: false,
                 peak_nits: None,
-            };
+            }));
             let out = eng.render(&rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap().0;
             for y in 8..out.size.h - 8 {
                 for x in 8..out.size.w - 8 {
@@ -330,7 +330,8 @@ fn halos_scale_with_the_source_bin() {
             set_field(p, "presence", "clarity", 60.0f32)
         });
     }
-    binned.output.bit_depth = BitDepth::F16;
+    let output = prism_core::OutputTarget { bit_depth: BitDepth::F16, ..binned.output().clone() };
+    binned.edit(binned_eng.registry(), |r| r.set_output(output));
 
     let whole = binned_eng
         .render(&binned, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded)

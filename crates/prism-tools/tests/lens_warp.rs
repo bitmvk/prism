@@ -50,12 +50,12 @@ fn record_of(
     let mut img = mosaic_source(name, Size::new(w_px, h_px), Cfa::bayer("RGGB"), sensor);
     img.lens_warp = w.map(Arc::new);
     let mut rec = add_photo(eng, img);
-    rec.output = OutputTarget {
+    rec.edit(eng.registry(), |rec| rec.set_output(OutputTarget {
         space: ColorSpace::builtin("linear-srgb").unwrap(),
         bit_depth: BitDepth::F16,
         dither: false,
         peak_nits: None,
-    };
+    }));
     rec
 }
 

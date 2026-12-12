@@ -111,7 +111,7 @@ impl Engine {
     }
 
     pub fn output_map(&self, from: &EditRecord, to: &EditRecord) -> Result<Option<OutputMap>> {
-        if from.source != to.source {
+        if from.source() != to.source() {
             return Ok(None);
         }
         let (from, to) = (self.resolve(from), self.resolve(to));

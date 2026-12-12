@@ -199,11 +199,11 @@ impl StackEntry {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditRecord {
-    pub source: SourceRef,
-    pub working: WorkingSpace,
+    source: SourceRef,
+    working: WorkingSpace,
     raw: Option<RawBlock>,
     stack: Vec<StackEntry>,
-    pub output: OutputTarget,
+    output: OutputTarget,
     blobs: Blobs,
     pub(crate) next_id: u64,
 }
@@ -250,6 +250,18 @@ impl Serialize for EditRecord {
 }
 
 impl EditRecord {
+    pub fn source(&self) -> &SourceRef {
+        &self.source
+    }
+
+    pub fn working(&self) -> WorkingSpace {
+        self.working
+    }
+
+    pub fn output(&self) -> &OutputTarget {
+        &self.output
+    }
+
     fn from_current_format(json: serde_json::Value) -> Result<Self, serde_json::Error> {
         #[derive(Deserialize)]
         struct Current {
@@ -503,6 +515,18 @@ impl std::ops::Deref for RecordEdit<'_> {
 }
 
 impl RecordEdit<'_> {
+    pub fn set_source(&mut self, source: SourceRef) {
+        self.rec.source = source;
+    }
+
+    pub fn set_working(&mut self, working: WorkingSpace) {
+        self.rec.working = working;
+    }
+
+    pub fn set_output(&mut self, output: OutputTarget) {
+        self.rec.output = output;
+    }
+
     pub fn alloc_id(&mut self) -> InstanceId {
         self.rec.alloc_id()
     }

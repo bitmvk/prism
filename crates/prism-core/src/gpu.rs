@@ -1357,7 +1357,7 @@ impl<'a> Recording<'a> {
         let raw = rec.raw().into_iter().flat_map(|r| r.tools.iter().chain([&r.demosaic]));
         let inst = raw.chain(rec.find(id)).find(|i| i.id == id)?;
         Some(GpuSuspect {
-            source: rec.source.id.clone(),
+            source: rec.source().id.clone(),
             at: inst.id,
             tool: inst.tool.clone(),
         })

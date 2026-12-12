@@ -269,8 +269,10 @@ fn budget_stops_a_runaway_loop_at_the_declared_count() {
     reg.add_tool(runaway(Some(250))).unwrap();
     let eng = Engine::new(gpu(), reg);
     let mut rec = flat_record(&eng, "runaway", 0.5);
-    rec.output.space = prism_core::ColorSpace::builtin("linear-srgb").unwrap();
-    rec.output.bit_depth = prism_core::BitDepth::F16;
+    let output = prism_core::OutputTarget { space: prism_core::ColorSpace::builtin("linear-srgb").unwrap(), ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
+    let output = prism_core::OutputTarget { bit_depth: prism_core::BitDepth::F16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
     push(&eng, &mut rec, "test.runaway", |_| {});
     let v = px(&render(&eng, &rec), 3, 3);
     assert!(v[..3].iter().all(|c| (c - 0.25).abs() < 1e-3), "{v:?}");

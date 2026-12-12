@@ -16,8 +16,10 @@ fn toned_gradient(eng: &Engine, name: &str, depth: BitDepth, dither: bool) -> Ph
     };
     let mut rec = add_photo(eng, rgb_source(name, SIDE, past_white));
     push(eng, &mut rec, "builtin.tone", |p| set_field(p, "tone", "exposure", 0.3f32));
-    rec.output.bit_depth = depth;
-    rec.output.dither = dither;
+    let output = prism_core::OutputTarget { bit_depth: depth, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
+    let output = prism_core::OutputTarget { dither, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
     rec
 }
 
@@ -62,10 +64,12 @@ fn a_pixel_that_is_not_a_number_writes_code_zero() {
     let eng = engine();
     let mut rec = add_photo(&eng, flat_source("int-nan", NAN_SIDE, [f32::NAN; 3]));
     let full = Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE);
-    rec.output.bit_depth = BitDepth::U8;
+    let output = prism_core::OutputTarget { bit_depth: BitDepth::U8, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
     let ((_, eight), _) = eng.render(&rec, &full, Rgb8).unwrap();
     assert!(eight.iter().all(|&c| c == 0), "8-bit: {:?}", &eight[..6]);
-    rec.output.bit_depth = BitDepth::U16;
+    let output = prism_core::OutputTarget { bit_depth: BitDepth::U16, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
     let ((_, sixteen), _) = eng.render(&rec, &full, Rgb16).unwrap();
     assert!(sixteen.iter().all(|&c| c == 0), "16-bit: {:?}", &sixteen[..6]);
 }

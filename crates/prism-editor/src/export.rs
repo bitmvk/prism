@@ -348,7 +348,8 @@ pub(crate) fn render_file(
     media: &dyn Media,
 ) -> Result<Rendered, String> {
     let mut out = rec.clone();
-    out.output.space = choice.effective_space().core().color_space();
+    let output = prism_core::OutputTarget { space: choice.effective_space().core().color_space(), ..out.output().clone() };
+    out.edit(eng.registry(), |out| out.set_output(output));
     let encoder = choice.core_format().map_or(ExportEncoder::Platform8Bit, ExportEncoder::Format);
     let mut img = eng
         .export_image(&out, encoder, choice.size.core(), choice.sharpen.core())

@@ -92,7 +92,7 @@ impl<'a> Exec<'a> {
             &site.inst.params,
             &ProbeCtx {
                 input,
-                working: self.rec().working,
+                working: self.rec().working(),
                 ctx: site.ctx,
             },
         );

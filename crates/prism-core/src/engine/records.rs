@@ -45,7 +45,7 @@ impl Engine {
     }
 
     pub(crate) fn resolve_with<'r>(&self, rec: &'r EditRecord, identity_tools: IdentityTools) -> Resolved<'r> {
-        let gpu_lost = self.gpu_skips_of(&rec.source.id);
+        let gpu_lost = self.gpu_skips_of(&rec.source().id);
         let rule = SkipRule { identity_tools, ..self.skip_rule(&gpu_lost) };
         Resolved::new(rec, &rule)
     }
@@ -67,7 +67,7 @@ impl Engine {
         );
         rec.walk(|n, _| {
             if let Node::Instance(inst, _) = n {
-                let at = (rec.source.id.clone(), inst.id());
+                let at = (rec.source().id.clone(), inst.id());
                 match failed.iter().find(|f| f.at == inst.id()) {
                     Some(f) => self.caches.tool_failures.remember(at, f.tool.clone(), f.failure.clone()),
                     None if res.runs(inst) => self.caches.tool_failures.forget(&at),
@@ -84,12 +84,12 @@ impl Engine {
 
     pub fn skip_of(&self, rec: &EditRecord, inst: &Instance) -> Option<Skip> {
         let role = rec.role_of(inst.id()).unwrap_or(Role::Tool);
-        let gpu_lost = self.gpu_skips_of(&rec.source.id);
+        let gpu_lost = self.gpu_skips_of(&rec.source().id);
         self.skip_rule(&gpu_lost).skip_of(inst, role)
     }
 
     pub fn skipped(&self, rec: &EditRecord) -> Vec<Skipped> {
-        let gpu_lost = self.gpu_skips_of(&rec.source.id);
+        let gpu_lost = self.gpu_skips_of(&rec.source().id);
         self.skip_rule(&gpu_lost).skipped(rec)
     }
 
@@ -143,12 +143,12 @@ impl Engine {
     pub fn validate(&self, rec: &EditRecord) -> Vec<Issue> {
         let src = self.source(rec).ok();
         let mut issues = self.validate_with(&self.resolve(rec), src.as_deref());
-        issues.extend(self.caches.tool_failures.of(&rec.source.id, |at| rec.find(at).is_some()));
+        issues.extend(self.caches.tool_failures.of(&rec.source().id, |at| rec.find(at).is_some()));
         issues
     }
 
     pub fn remembered_failure(&self, rec: &EditRecord, inst: InstanceId) -> Option<ToolFailure> {
-        self.caches.tool_failures.at(&(rec.source.id.clone(), inst))
+        self.caches.tool_failures.at(&(rec.source().id.clone(), inst))
     }
 
     pub(super) fn validate_with(&self, res: &Resolved, src: Option<&SourceImage>) -> Vec<Issue> {

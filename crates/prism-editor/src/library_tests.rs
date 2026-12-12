@@ -436,7 +436,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
     let id = rt.state.lib.editing.expect("editing the library photo");
     let source = crate::library_ui::source_of(&rt.state, id).expect("record noted");
-    assert_eq!(source, rt.state.doc.rec().unwrap().source.id);
+    assert_eq!(source, rt.state.doc.rec().unwrap().source().id);
 
     tap(&mut rt, "tool-builtin.tone");
     let tool = rt.state.doc.pending().unwrap().id();
@@ -652,7 +652,7 @@ fn a_finished_edit_is_saved_at_once_and_a_drag_once_it_rests() {
     let mut rt = app_on(media, None);
     import(&mut rt, &["fake:a"]);
     settle(&mut rt, "open", |s| s.has_preview && quiet(s));
-    let source = rt.state.doc.rec().unwrap().source.id.clone();
+    let source = rt.state.doc.rec().unwrap().source().id.clone();
     let saved = |s: &State| {
         let saved = s.lib.library.store().load(&source).ok().flatten();
         saved.and_then(|saved| s.engine.as_ref()?.admit(saved).ok()) == s.doc.rec().cloned()
@@ -807,7 +807,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     rt.state.toast = None;
     open_from_library(&mut rt, "fake:a");
     let rec = rt.state.doc.rec().unwrap();
-    assert_ne!(rec.source.id, key, "the record now edits the new bytes");
+    assert_ne!(rec.source().id, key, "the record now edits the new bytes");
     assert_eq!(rec.stack(), stack, "the entry's edits came back");
     assert_eq!(
         toast_text(&rt.state),
@@ -2503,7 +2503,7 @@ fn gpu_loss_skips_the_running_tool_until_retry() {
     });
     let at = at.unwrap();
     settle(&mut rt, "rendered", |s| s.has_preview && quiet(s));
-    let source = rt.state.doc.rec().unwrap().source.id.clone();
+    let source = rt.state.doc.rec().unwrap().source().id.clone();
     rt.update(|s, _| {
         s.engine.as_ref().unwrap().debug_hang(vec![prism_core::GpuSuspect {
             source: source.clone(),

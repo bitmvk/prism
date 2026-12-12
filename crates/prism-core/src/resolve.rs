@@ -232,7 +232,7 @@ impl<'r> Resolved<'r> {
     }
 
     pub(crate) fn working_key(&self) -> u64 {
-        self.rec.working.content_hash()
+        self.rec.working().content_hash()
     }
 
     pub(crate) fn raw_tool_count(&self) -> usize {

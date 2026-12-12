@@ -452,7 +452,7 @@ pub(crate) fn open_bytes(
             (size, handle, source, None, rec)
         }
     };
-    let contexts_not_followed = match rec.source.id != source.id {
+    let contexts_not_followed = match rec.source().id != source.id {
         true => refit_record_to_other_bytes(eng, &mut rec, source, cfa.as_ref(), raw_tools),
         false => Vec::new(),
     };
@@ -469,8 +469,8 @@ fn refit_record_to_other_bytes(
     cfa: Option<&prism_core::io::Cfa>,
     raw_tools: &[&str],
 ) -> Vec<crate::follow_context::ContextNotFollowed> {
-    rec.source = source;
     rec.edit(eng.registry(), |rec| {
+        rec.set_source(source);
         match cfa {
             Some(cfa) if rec.raw().is_none() => {
                 if let Some(def) = eng.demosaic_tools(cfa).first().copied() {

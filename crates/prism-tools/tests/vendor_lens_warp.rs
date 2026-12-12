@@ -327,7 +327,8 @@ fn lens_corrections_line_up_with_the_cameras_jpeg() {
         };
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let mut rec = add_photo(&eng, img.clone());
-        rec.output.space = prism_core::ColorSpace::builtin("srgb").unwrap();
+        let output = prism_core::OutputTarget { space: prism_core::ColorSpace::builtin("srgb").unwrap(), ..rec.output().clone() };
+        rec.edit(eng.registry(), |r| r.set_output(output));
         let render = |on: bool| {
             let mut r = rec.clone();
             let mut inst = r.instance(&def);

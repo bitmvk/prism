@@ -680,7 +680,7 @@ impl Library {
     fn record_key(&self, photo: u64, rec: &EditRecord) -> SourceId {
         self.get(photo)
             .and_then(|p| p.source.clone())
-            .map_or_else(|| rec.source.id.clone(), SourceId)
+            .map_or_else(|| rec.source().id.clone(), SourceId)
     }
 
     pub(crate) fn save_record(&self, photo: u64, rec: &Arc<EditRecord>, rev: u64) {
@@ -1028,7 +1028,7 @@ mod tests {
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
         lib.save_record(1, &Arc::new(rec.clone()), 1);
-        lib.note_opened(1, &rec.source.id, false);
+        lib.note_opened(1, &rec.source().id, false);
         let thumb = lib.thumb_path(1, 512).unwrap();
         let t = crate::media::Thumb {
             width: 2,
@@ -1042,7 +1042,7 @@ mod tests {
             CatalogStore {
                 dir: dir.join("library/edits")
             }
-            .load(&rec.source.id)
+            .load(&rec.source().id)
             .unwrap()
             .is_some()
         );
@@ -1051,7 +1051,7 @@ mod tests {
         lib.flush();
         assert!(lib.photos().is_empty());
         assert!(!thumb.exists());
-        assert!(lib.store().load(&rec.source.id).unwrap().is_none());
+        assert!(lib.store().load(&rec.source().id).unwrap().is_none());
         assert!(Library::load(Some(&dir)).photos().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1194,7 +1194,7 @@ mod tests {
         lib.import(&[pair("a"), pair("b")], 0);
         let writer = lib.thumb_writer(1);
         let rec = record("photo-a");
-        lib.note_opened(1, &rec.source.id, true);
+        lib.note_opened(1, &rec.source().id, true);
         lib.remove(1);
         let t = crate::media::Thumb {
             width: 1,
@@ -1205,14 +1205,14 @@ mod tests {
         lib.save_record(1, &Arc::new(rec.clone()), 7);
         let done = lib.flush();
         assert!(done.contains(&(
-            format!("rec:{}", rec.source.id.0),
+            format!("rec:{}", rec.source().id.0),
             Ok(Written::Record { photo: 1, rev: 7 })
         )));
         assert!(!lib.thumb_path(1, 512).unwrap().exists());
         let edits = CatalogStore {
             dir: dir.join("library/edits"),
         };
-        assert!(edits.load(&rec.source.id).unwrap().is_none());
+        assert!(edits.load(&rec.source().id).unwrap().is_none());
 
         write_thumb(&lib.thumb_path(1, 512).unwrap(), 1, 1, &[0; 4]).unwrap();
         let again = Library::load(Some(&dir));
@@ -1231,10 +1231,11 @@ mod tests {
         let mut rec = record("photo-a");
         for rev in 1..=20 {
             rec.edit(eng.registry(), |rec| rec.set_stack(Vec::new()));
-            rec.source.content_hash = rev;
+            let source = SourceRef { content_hash: rev, ..rec.source().clone() };
+            rec.edit(eng.registry(), |rec| rec.set_source(source));
             lib.save_record(1, &Arc::new(rec.clone()), rev);
-            let saved = lib.store().load(&rec.source.id).unwrap().unwrap();
-            assert_eq!(eng.admit(saved).unwrap().source.content_hash, rev);
+            let saved = lib.store().load(&rec.source().id).unwrap().unwrap();
+            assert_eq!(eng.admit(saved).unwrap().source().content_hash, rev);
         }
         let done = lib.flush();
         let revs: Vec<u64> = done
@@ -1252,8 +1253,8 @@ mod tests {
         let disk = CatalogStore {
             dir: dir.join("library/edits"),
         };
-        let saved = disk.load(&rec.source.id).unwrap().unwrap();
-        assert_eq!(eng.admit(saved).unwrap().source.content_hash, 20);
+        let saved = disk.load(&rec.source().id).unwrap().unwrap();
+        assert_eq!(eng.admit(saved).unwrap().source().content_hash, 20);
         assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty());
         let leftovers: Vec<_> = std::fs::read_dir(dir.join("library/edits"))
             .unwrap()
@@ -1356,12 +1357,12 @@ mod tests {
         let mut lib = Library::load(Some(&dir));
         lib.import(&[pair("a")], 0);
         let rec = record("photo-a");
-        lib.note_opened(1, &rec.source.id, true);
+        lib.note_opened(1, &rec.source().id, true);
         lib.save_record(1, &Arc::new(rec.clone()), 1);
         assert_eq!(lib.reset_edits(1), [1]);
         lib.save();
         lib.flush();
-        assert!(lib.store().load(&rec.source.id).unwrap().is_none());
+        assert!(lib.store().load(&rec.source().id).unwrap().is_none());
         let again = Library::load(Some(&dir));
         let p = again.get(1).unwrap();
         assert!(!p.edited);
@@ -1381,15 +1382,15 @@ mod tests {
         let mut lib = Library::load(Some(&dir));
         lib.import(&[pair("a"), pair("b")], 0);
         let rec = record("photo-a");
-        lib.note_opened(1, &rec.source.id, true);
+        lib.note_opened(1, &rec.source().id, true);
         lib.save_record(1, &Arc::new(rec.clone()), 1);
-        lib.note_opened(2, &rec.source.id, false);
+        lib.note_opened(2, &rec.source().id, false);
         lib.flush();
         let mut reset = lib.reset_edits(2);
         reset.sort();
         assert_eq!(reset, [1, 2], "reset through either entry");
         lib.flush();
-        assert!(lib.store().load(&rec.source.id).unwrap().is_none());
+        assert!(lib.store().load(&rec.source().id).unwrap().is_none());
         assert!(lib.photos().iter().all(|p| !p.edited));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1457,7 +1458,7 @@ mod tests {
             newer
         );
         assert!(!lib_dir.join(EDITS_DIR).exists());
-        assert!(lib.store().load(&rec.source.id).unwrap().is_some());
+        assert!(lib.store().load(&rec.source().id).unwrap().is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

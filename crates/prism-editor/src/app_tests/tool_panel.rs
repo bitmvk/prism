@@ -630,10 +630,10 @@ fn wheel_hue_ramp_is_the_applied_tint() {
             prism_core::io::SourcePixels::Rgb(vec![[0.2, 0.2, 0.2, 1.0]; 16 * 16]),
         ))
         .unwrap();
-    rec.output = prism_core::OutputTarget {
+    rec.edit(eng.registry(), |rec| rec.set_output(prism_core::OutputTarget {
         bit_depth: prism_core::BitDepth::U16,
         ..Default::default()
-    };
+    }));
     let rendered = |rec: &EditRecord| {
         let pixels = eng.render(rec, &Render::preview(RenderRequest::full(RenderScale::SOURCE), prism_core::render::NEVER_STALE), Encoded).unwrap().0;
         let [r, g, b, _] = pixels.data[0];

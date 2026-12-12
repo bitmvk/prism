@@ -259,8 +259,8 @@ impl Target for Display {
             region: out,
         };
         let spaces = Spaces {
-            working: &rec.working,
-            output: &rec.output,
+            working: &rec.working(),
+            output: rec.output(),
         };
         eng.render_tiles_from(ex, out, |work, frame_px, rect, hold| {
             eng.encode(work, frame_px, rect, &into, spaces, hold);
@@ -281,8 +281,8 @@ impl Target for Encoded {
     }
 
     fn collect(self, run: Run) -> Result<Pixels<EncodedIn>> {
-        let space = EncodedIn(run.rec.output.space.clone());
-        let depth = run.rec.output.bit_depth;
+        let space = EncodedIn(run.rec.output().space.clone());
+        let depth = run.rec.output().bit_depth;
         let (size, data) = run.encoded(depth, wgpu::TextureFormat::Rgba32Float, bytemuck::pod_read_unaligned)?;
         Ok(Pixels { size, data, space })
     }
@@ -401,7 +401,7 @@ impl Target for Working {
     }
 
     fn collect(self, run: Run) -> Result<Pixels<LinearIn>> {
-        let space = LinearIn(run.rec.working);
+        let space = LinearIn(run.rec.working());
         let (size, data) = run.tiles_unencoded(|p| p)?;
         Ok(Pixels { size, data, space })
     }
@@ -445,14 +445,14 @@ impl Run<'_, '_> {
         let Run { eng, ex, rec, out } = self;
         let target = OutputTarget {
             bit_depth: quantized_to,
-            ..rec.output.clone()
+            ..rec.output().clone()
         };
         let mut stitch = Stitcher::new(out);
         let mut tile = TileTarget::new(tile_format);
         eng.render_tiles_from(ex, out, |work, frame_px, rect, hold| {
             let tex = tile.fitting(eng.gpu(), rect.size());
             let spaces = Spaces {
-                working: &rec.working,
+                working: &rec.working(),
                 output: &target,
             };
             eng.encode_tile(work, spaces, frame_px, rect, &tex, hold);
@@ -524,7 +524,7 @@ impl Engine {
         });
         let failed = res.plan_failures();
         if !failed.iter().all(|f| f.failure.explained_by_its_inputs()) {
-            self.caches.forget_renders_of_source(&rec.source.id.0);
+            self.caches.forget_renders_of_source(&rec.source().id.0);
         }
         if let (Some(plan), Ok(_)) = (&plan, &rendered) {
             self.settle_failures_of_plan(plan, &res);

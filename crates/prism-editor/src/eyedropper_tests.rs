@@ -256,7 +256,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     tap_at(&mut rt, at);
     settled(&mut rt);
     let r = range(&rt);
-    let mid = tone(&rt.state.doc.rec().unwrap().working, want);
+    let mid = tone(&rt.state.doc.rec().unwrap().working(), want);
     assert!(((r.lo + r.hi) * 0.5 - mid).abs() < 0.03, "{r:?} {mid}");
     for mid in [0.0, 1.0, 0.5] {
         let r = centred(r, mid);
@@ -323,7 +323,7 @@ fn preview_is_newest(s: &State) -> bool {
     let (Some(rgb), Some(current)) = (x.rgb, current_value(s, a.id, path)) else {
         return false;
     };
-    let working = s.doc.rec().unwrap().working;
+    let working = s.doc.rec().unwrap().working();
     !x.dirty && x.previewed == picked(current, &working, rgb).and_then(|v| preview_key(&v))
 }
 
@@ -607,7 +607,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let spread = |c: [f32; 3]| {
         c.iter().copied().fold(0.0, f32::max) / c.iter().copied().fold(f32::MAX, f32::min)
     };
-    let working = rt.state.doc.rec().unwrap().working;
+    let working = rt.state.doc.rec().unwrap().working();
     let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let xyz = working.to_xyz_d65().apply(input.map(f64::from)).map(|v| v as f32);
     let ctx = rt.state.instance_ctx(id).unwrap();
@@ -704,10 +704,11 @@ fn with_as_shot(rt: &mut Rt, as_shot: Cct) {
         let eng = s.engine.clone().unwrap();
         let rec = s.doc.record_behind_the_apps_back();
         let size = eng.source_size(rec).unwrap();
-        rec.source.content_hash ^= as_shot.kelvin.to_bits();
+        let source = prism_core::edit::SourceRef { content_hash: rec.source().content_hash ^ as_shot.kelvin.to_bits(), ..rec.source().clone() };
+        rec.edit(eng.registry(), |rec| rec.set_source(source));
         let mut img = prism_core::io::SourceImage::new(
-            rec.source.id.clone(),
-            rec.source.content_hash,
+            rec.source().id.clone(),
+            rec.source().content_hash,
             size,
             Primaries::REC709,
             prism_core::io::SourcePixels::Rgb(vec![

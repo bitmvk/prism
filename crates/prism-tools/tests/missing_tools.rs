@@ -152,7 +152,7 @@ fn a_failed_migration_travels_with_every_copy_of_the_record() {
     assert!(unmigrated(&rec.clone()), "cloned");
     assert!(unmigrated(&rec.with_stack(rec.stack().to_vec())), "restacked");
     assert!(unmigrated(&reopen(&eng, &rec)), "saved and loaded again");
-    let mut pasted = EditRecord::new(rec.source.clone());
+    let mut pasted = EditRecord::new(rec.source().clone());
     pasted.edit(eng.registry(), |pasted| pasted.paste_stack(rec.stack(), rec.blobs()));
     assert!(unmigrated(&pasted), "adopted into another record");
 }

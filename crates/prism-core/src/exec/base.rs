@@ -106,7 +106,7 @@ impl<'a> Exec<'a> {
             origin: sreg.origin(),
         };
         let matrix = match &src.pixels {
-            SourcePixels::Rgb(_) => rgb_matrix(&src.primaries, &self.rec().working.primaries),
+            SourcePixels::Rgb(_) => rgb_matrix(&src.primaries, &self.rec().working().primaries),
             SourcePixels::Mosaic(m) => {
                 let raw = self.rec().raw().expect("validation pairs a mosaic source with a raw block");
                 let res = self.res;
@@ -128,8 +128,8 @@ impl<'a> Exec<'a> {
                 linear = FramePixels { img: wb, ..linear };
                 let rgb = self.run_graph(&raw.demosaic, &linear, None, ReadScale::SOURCE)?;
                 linear = FramePixels { img: rgb, ..linear };
-                let xyz_to_working = self.rec().working.to_xyz().inverse().unwrap();
-                let adapt = bradford(Chromaticity::D65, self.rec().working.primaries.white());
+                let xyz_to_working = self.rec().working().to_xyz().inverse().unwrap();
+                let adapt = bradford(Chromaticity::D65, self.rec().working().primaries.white());
                 xyz_to_working.mul(&adapt).mul(&m.cam_to_xyz)
             }
         };

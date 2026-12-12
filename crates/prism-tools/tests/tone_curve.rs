@@ -13,9 +13,9 @@ fn color_record(eng: &Engine, name: &str, rgb: [f32; 3]) -> Photo {
         eng,
         rgba_texels_source(name, Size::new(W, H), data)
     );
-    rec.working = prism_core::WorkingSpace {
+    rec.edit(eng.registry(), |rec| rec.set_working(prism_core::WorkingSpace {
         primaries: Primaries::REC709,
-    };
+    }));
     rec
 }
 

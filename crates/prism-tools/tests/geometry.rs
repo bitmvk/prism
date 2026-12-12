@@ -588,7 +588,8 @@ fn vignette_after_straighten_is_centered_and_axis_aligned_on_output_frame() {
     let eng = engine();
     let (sw, sh) = (256u32, 192u32);
     let mut rec = add_photo(&eng, flat_source("vig-after-straighten", Size::new(sw, sh), [0.5; 3]));
-    rec.output.dither = false;
+    let output = prism_core::OutputTarget { dither: false, ..rec.output().clone() };
+    rec.edit(eng.registry(), |r| r.set_output(output));
 
     let g_idx = eng.insert_index(&rec, &ToolId::new("builtin.geometry"));
     let g = inst(&eng, &mut rec, "builtin.geometry", |_| {});

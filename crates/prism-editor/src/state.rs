@@ -690,7 +690,7 @@ impl State {
         let media = self.lib.media.clone();
         let location = self.settings.export_location.clone();
         let name = export::file_name(stem, choice.format.extension());
-        self.export_source = Some(rec.source.id.clone());
+        self.export_source = Some(rec.source().id.clone());
         self.show_toast("Exporting…", ToastKind::Info);
         self.exported.request((), move |_| {
             guard(
