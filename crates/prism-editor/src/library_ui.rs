@@ -1011,6 +1011,17 @@ fn leave_editor(s: &mut State) {
     s.end_session();
 }
 
+pub(crate) fn retry_failed_thumbnails(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Needs {
+    if let Some(wait) = s.lib.thumbs.queue_due_retries(clock) {
+        tx.wake_after(wait);
+    }
+    crate::needs::Needs::NOTHING
+}
+
+pub(crate) fn a_thumbnail_retry_is_due(s: &State) -> bool {
+    s.lib.thumbs.a_retry_is_due(s.clock)
+}
+
 pub(crate) fn a_view_build_begins(s: &State) {
     s.lib.thumbs.a_view_build_begins();
 }
@@ -1778,7 +1789,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     s.lib.thumbs.queue_develops(clock, develop);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
     let ready = lib.thumbs_ready();
-    let retry = s.lib.thumbs.queue_wanted(clock, |key, bucket, need| {
+    s.lib.thumbs.queue_wanted(|key, bucket, need| {
         if !ready {
             return None;
         }
@@ -1811,9 +1822,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
             )),
         }
     });
-    if let Some(wait) = retry {
-        tx.wake_after(wait);
-    }
     for (key, w, h) in landed {
         if let ThumbKey::Library(id) = key {
             s.lib.aspect_found.push((id, aspect_of(w, h)));

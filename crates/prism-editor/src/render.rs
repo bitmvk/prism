@@ -1574,6 +1574,7 @@ pub(crate) enum InFlight {
     History,
     PointerNudge,
     PanelFling,
+    ThumbnailRetry,
     Library,
     Bakes,
     AiMasks,
@@ -1625,6 +1626,10 @@ const POLLED: &[Polled] = &[
         owes: |s| s.pointer_nudge.is_some().then_some(InFlight::PointerNudge),
     },
     Polled { poll: |s, p| poll_panel_fling(s, p.clock, p.tx), owes: |s| s.panel_fling.running().then_some(InFlight::PanelFling) },
+    Polled {
+        poll: |s, p| library_ui::retry_failed_thumbnails(s, p.clock, p.tx),
+        owes: |s| library_ui::a_thumbnail_retry_is_due(s).then_some(InFlight::ThumbnailRetry),
+    },
     Polled { poll: |s, p| library_ui::poll(s, p.clock, p.tx), owes: |s| s.lib.in_flight().then_some(InFlight::Library) },
     Polled { poll: |s, p| crate::bakes::poll(s, p.tx), owes: |s| s.bakes.in_flight().then_some(InFlight::Bakes) },
     Polled { poll: |s, _| ai_masks::poll(s), owes: |s| s.ai.in_flight().then_some(InFlight::AiMasks) },
