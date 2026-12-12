@@ -1473,7 +1473,7 @@ impl State {
             (InFlight::Export, self.exporting.in_flight()),
             (InFlight::Eyedropper, self.eyedropper.in_flight()),
             (InFlight::Masks, self.masks.in_flight()),
-            (InFlight::CropSettle, self.crop_settle.is_some()),
+            (InFlight::CropSettle, self.session.view.crop.settle.is_some()),
         ]
         .into_iter()
         .filter_map(|(owner, busy)| busy.then_some(owner))
@@ -1732,7 +1732,7 @@ enum ZoomTiles {
 fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
     if !s.has_preview
         || !s.zoom().is_zoomed()
-        || s.crop_settle.is_some()
+        || s.session.view.crop.settle.is_some()
         || s.session.view.gesture_running()
         || s.session.view.animation().is_some()
         || s.stage_anim.is_some()
@@ -1957,7 +1957,7 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
         s.clear_zoom();
     }
     if matches!(crop_view(s), Some(CropView::Crop(_))) {
-        s.crop_framed = None;
+        s.session.view.crop.framed = None;
         crop_frame::keep_framed(s, tx);
     }
     if s.zoom().is_zoomed() {
@@ -1975,18 +1975,18 @@ fn follow_a_changed_crop_view(s: &mut State, tx: &mut Tx) -> Needs {
 }
 
 fn settle_the_crop(s: &mut State, clock: f64, tx: &mut Tx) -> Needs {
-    let Some(at) = s.crop_settle else {
+    let Some(at) = s.session.view.crop.settle else {
         return Needs::NOTHING;
     };
     if !matches!(crop_view(s), Some(CropView::Crop(_))) {
-        s.crop_settle = None;
+        s.session.view.crop.settle = None;
     } else if at.is_finite()
         && clock >= at
         && !history::gesture_live(s)
         && !s.session.view.gesture_running()
         && s.session.view.animation().is_none()
     {
-        s.crop_settle = None;
+        s.session.view.crop.settle = None;
         return Needs::REBUILD;
     } else if at.is_finite() {
         tx.wake_after(Duration::from_secs_f64((at - clock).max(0.0)));

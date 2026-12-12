@@ -268,7 +268,7 @@ pub(crate) fn on_canvas(
                     };
                     if cd.instance != id {
                         s.canvas_drag = None;
-                        s.crop_draft = None;
+                        s.session.view.crop.draft = None;
                         return;
                     }
                     let Some(target) = drag_targets.get(cd.target) else {
@@ -341,11 +341,11 @@ pub(crate) fn on_canvas(
                         return;
                     };
                     let moved = shown_value(s, id, &target.path).as_ref() != Some(&cd.start_val);
-                    if d.cancelled() && is_geom_crop && s.crop_draft.is_some() {
+                    if d.cancelled() && is_geom_crop && s.session.view.crop.draft.is_some() {
                         crate::crop_frame::orphan_crop_draft(s, tx.clock().max(s.clock));
                         return;
                     }
-                    let draft = s.crop_draft.take().map(|(_, rect)| rect);
+                    let draft = s.session.view.crop.draft.take().map(|(_, rect)| rect);
                     if d.cancelled() {
                         if moved
                             && let Some(now) =

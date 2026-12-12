@@ -650,21 +650,21 @@ impl State {
     }
 
     pub(crate) fn crop_unsettled(&self) -> bool {
-        self.crop_settle.is_some() && matches!(crop_view(self), Some(CropView::Crop(_)))
+        self.session.view.crop.settle.is_some() && matches!(crop_view(self), Some(CropView::Crop(_)))
     }
 
     pub(crate) fn hold_crop_tiles(&mut self) {
         if matches!(crop_view(self), Some(CropView::Crop(_))) {
-            if self.crop_settle != Some(f64::INFINITY) {
+            if self.session.view.crop.settle != Some(f64::INFINITY) {
                 self.tile_worker.cancel();
             }
-            self.crop_settle = Some(f64::INFINITY);
+            self.session.view.crop.settle = Some(f64::INFINITY);
         }
     }
 
     pub(crate) fn release_crop_tiles(&mut self) {
         if matches!(crop_view(self), Some(CropView::Crop(_))) {
-            self.crop_settle = Some(self.clock + CROP_SETTLE_SECS);
+            self.session.view.crop.settle = Some(self.clock + CROP_SETTLE_SECS);
         }
     }
 

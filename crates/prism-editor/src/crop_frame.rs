@@ -36,7 +36,7 @@ impl State {
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {
         let inst = self.find_instance(id)?;
         let view = self.crop_view_params(id);
-        let draft = self.crop_draft.as_ref().filter(|(d, _)| *d == id);
+        let draft = self.session.view.crop.draft.as_ref().filter(|(d, _)| *d == id);
         if view.is_none() && draft.is_none() {
             return Some(Cow::Borrowed(inst));
         }
@@ -63,17 +63,17 @@ pub(crate) fn shown_value(s: &State, id: InstanceId, path: &ParamPath) -> Option
 }
 
 pub(crate) fn draft_value<'a>(s: &'a State, id: InstanceId, path: &ParamPath) -> Option<&'a ParamValue> {
-    let (d, rect) = s.crop_draft.as_ref()?;
+    let (d, rect) = s.session.view.crop.draft.as_ref()?;
     (*d == id && rect_path(s, id).as_ref() == Some(path)).then_some(rect)
 }
 
 pub(crate) fn set_crop_draft(s: &mut State, id: InstanceId, rect: ParamValue) {
-    s.crop_draft = Some((id, rect));
+    s.session.view.crop.draft = Some((id, rect));
 }
 
 pub(crate) fn commit_crop_draft(s: &mut State) -> bool {
-    s.crop_draft_orphaned_secs = None;
-    let Some((id, rect)) = s.crop_draft.take() else {
+    s.session.view.crop.draft_orphaned_secs = None;
+    let Some((id, rect)) = s.session.view.crop.draft.take() else {
         return false;
     };
     let Some(path) = rect_path(s, id) else {
@@ -130,13 +130,13 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
 pub(crate) const CROP_ORPHAN_SECS: f64 = 0.3;
 
 pub(crate) fn orphan_crop_draft(s: &mut State, clock: f64) {
-    if s.crop_draft.is_some() {
-        s.crop_draft_orphaned_secs = Some(clock);
+    if s.session.view.crop.draft.is_some() {
+        s.session.view.crop.draft_orphaned_secs = Some(clock);
     }
 }
 
 pub(crate) fn commit_orphaned_draft(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
-    let Some(at) = s.crop_draft_orphaned_secs else {
+    let Some(at) = s.session.view.crop.draft_orphaned_secs else {
         return false;
     };
     if s.session.view.gesture_running() || clock < at + CROP_ORPHAN_SECS {
@@ -204,7 +204,7 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
     };
     let (uv, aspect) = box_uv(rect, frame);
     let (z, pan) = framed(s, uv, aspect);
-    s.crop_framed = Some((id, uv, s.zoom().stage_size()));
+    s.session.view.crop.framed = Some((id, uv, s.zoom().stage_size()));
     let from_pan = s.zoom().clamped_pan(aspect);
     if (z - s.zoom().zoom).abs() < 1e-4
         && (pan[0] - from_pan[0]).abs() < 0.25
@@ -241,10 +241,10 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
 
 pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
     let Some(CropView::Crop(id)) = crop_view(s) else {
-        s.crop_framed = None;
+        s.session.view.crop.framed = None;
         return false;
     };
-    let entering = !s.crop_framed.is_some_and(|(at, _, _)| at == id);
+    let entering = !s.session.view.crop.framed.is_some_and(|(at, _, _)| at == id);
     if (!entering && (s.base_crop_view != Some(CropView::Crop(id)) || s.stage_anim.is_some()))
         || s.canvas_drag.is_some()
         || s.session.view.gesture_running()
@@ -268,7 +268,7 @@ pub(crate) fn follow(s: &mut State, id: InstanceId) {
         false => ViewTransform { zoom: z, pan },
     };
     s.set_view(framed, How::GestureStep);
-    s.crop_framed = Some((id, uv, s.zoom().stage_size()));
+    s.session.view.crop.framed = Some((id, uv, s.zoom().stage_size()));
 }
 
 pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
@@ -297,7 +297,7 @@ fn rect_path(s: &State, id: InstanceId) -> Option<ParamPath> {
 
 pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx) -> bool {
     s.canvas_drag = None;
-    s.crop_draft_orphaned_secs = None;
+    s.session.view.crop.draft_orphaned_secs = None;
     let ended = e.wheel || matches!(e.phase, GesturePhase::Ended);
     let Some((r, frame)) = crop_box(s, id) else {
         if ended {

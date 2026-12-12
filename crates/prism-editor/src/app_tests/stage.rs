@@ -3157,11 +3157,11 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
     rt.pointer_down(cx, cy);
     rt.pointer_move(cx + 30.0, cy + 10.0);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.crop_settle, Some(f64::INFINITY), "held while touching");
+    assert_eq!(rt.state.session.view.crop.settle, Some(f64::INFINITY), "held while touching");
     rt.pointer_up(cx + 30.0, cy + 10.0);
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.state.crop_settle.is_some_and(f64::is_finite),
+        rt.state.session.view.crop.settle.is_some_and(f64::is_finite),
         "settling after the release"
     );
     wait(&mut rt, CROP_SETTLE_SECS * 0.6);
@@ -3173,7 +3173,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
     let (cx, cy) = crop_centre_on_screen(origin, img, crop_rect_of(&rt, id));
     rt.pointer_down(cx, cy);
     rt.frame(1.0 / 60.0);
-    assert_eq!(rt.state.crop_settle, Some(f64::INFINITY), "a touch holds again");
+    assert_eq!(rt.state.session.view.crop.settle, Some(f64::INFINITY), "a touch holds again");
     wait(&mut rt, CROP_SETTLE_SECS * 3.0);
     assert!(
         !rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited),
@@ -3237,7 +3237,7 @@ fn a_held_crop_panel_control_holds_the_sharp_tiles() {
     for _ in 0..((CROP_SETTLE_SECS * 3.0 * 60.0) as usize) {
         frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
     }
-    assert!(rt.state.crop_settle.is_some(), "still held while the finger is down");
+    assert!(rt.state.session.view.crop.settle.is_some(), "still held while the finger is down");
     assert!(
         !rt.state.visible_tiles_fresh(tiles::TileNamespace::Edited),
         "no sharp tiles while the control is held"
@@ -3713,13 +3713,13 @@ fn a_crop_gesture_edits_the_record_once_on_release() {
     }
     let moving = crop_rect_of(&rt, id);
     assert!((moving.min.x - crop.min.x).abs() > 0.01, "the box moved: {moving:?}");
-    assert!(rt.state.crop_draft.is_some(), "the gesture holds a draft box");
+    assert!(rt.state.session.view.crop.draft.is_some(), "the gesture holds a draft box");
     assert_eq!(rt.state.session.doc.drawn_version(), rev, "nothing is edited while the finger is down");
     assert_eq!(stored(&rt), before, "the record keeps its crop while dragging");
     assert!(!rt.state.session.jobs.rendered.is_pending(), "nothing renders while dragging");
     rt.pointer_up(x + 40.0, y);
     settle(&mut rt, "released", idle);
-    assert!(rt.state.crop_draft.is_none());
+    assert!(rt.state.session.view.crop.draft.is_none());
     assert!(rt.state.session.doc.drawn_version() > rev, "the release edits");
     assert_eq!(
         crate::editor::history(&rt.state).done.len(),
@@ -3749,7 +3749,7 @@ fn a_second_finger_that_never_pinches_still_commits_the_drag() {
     rt.touch(1, TouchPhase::Ended, x + 30.0, y + 10.0, 0.10);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0);
-    settle(&mut rt, "committed", |s| idle(s) && s.crop_draft.is_none());
+    settle(&mut rt, "committed", |s| idle(s) && s.session.view.crop.draft.is_none());
     assert_eq!(done(&rt), before + 1, "one edit");
     let stored = rt.state.session.doc.rec().unwrap().find(id).unwrap().params().at(param_path!("crop.rect")).cloned();
     assert_eq!(stored, Some(ParamValue::Rect(moved)), "the drag's box was kept");

@@ -148,10 +148,6 @@ pub struct State {
     pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, [bool; 2])>>,
     pub(crate) prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
     pub(crate) shown_crop_view: Option<CropView>,
-    pub(crate) crop_framed: Option<(InstanceId, [f32; 4], [f32; 2])>,
-    pub(crate) crop_settle: Option<f64>,
-    pub(crate) crop_draft: Option<(InstanceId, ParamValue)>,
-    pub(crate) crop_draft_orphaned_secs: Option<f64>,
     pub(crate) preview_asks: crate::preview::Preview,
     pub(crate) engine_epoch: u64,
     pub(crate) icons: HashMap<String, Pixels>,
@@ -339,10 +335,6 @@ impl State {
             lens_warp_available: RefCell::new(None),
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
-            crop_framed: None,
-            crop_settle: None,
-            crop_draft: None,
-            crop_draft_orphaned_secs: None,
             preview_asks: crate::preview::Preview::default(),
             engine_epoch: 0,
             icons,
@@ -368,8 +360,8 @@ impl State {
         self.wheel_drag = None;
         self.curve_drag = None;
         self.canvas_drag = None;
-        self.crop_draft = None;
-        self.crop_draft_orphaned_secs = None;
+        self.session.view.crop.draft = None;
+        self.session.view.crop.draft_orphaned_secs = None;
         self.guided_open = None;
         self.guide_armed = false;
         self.guide_selected = None;
@@ -476,8 +468,8 @@ impl State {
         self.base_rec = None;
         self.geometry_drag = None;
         self.last_tile_render = None;
-        self.crop_framed = None;
-        self.crop_settle = None;
+        self.session.view.crop.framed = None;
+        self.session.view.crop.settle = None;
         self.cached_tool_ctx.replace(None);
         self.shown_crop_view = None;
     }
@@ -536,9 +528,9 @@ impl State {
         }
         if matches!(crop_view(self), Some(CropView::Crop(_)))
             && self.effective_tile_zoom().is_zoomed()
-            && self.crop_settle != Some(f64::INFINITY)
+            && self.session.view.crop.settle != Some(f64::INFINITY)
         {
-            self.crop_settle = Some(self.clock + CROP_SETTLE_SECS);
+            self.session.view.crop.settle = Some(self.clock + CROP_SETTLE_SECS);
         }
         self.render_document();
     }

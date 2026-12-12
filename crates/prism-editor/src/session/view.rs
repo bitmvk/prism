@@ -1,4 +1,6 @@
 use crate::stage::ZoomAnim;
+use prism_core::edit::InstanceId;
+use prism_core::params::ParamValue;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ViewTransform {
@@ -23,6 +25,14 @@ pub(crate) struct PanDrag {
     pub(crate) moved: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CropFraming {
+    pub(crate) framed: Option<(InstanceId, [f32; 4], [f32; 2])>,
+    pub(crate) settle: Option<f64>,
+    pub(crate) draft: Option<(InstanceId, ParamValue)>,
+    pub(crate) draft_orphaned_secs: Option<f64>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct View {
     transform: ViewTransform,
@@ -30,6 +40,7 @@ pub(crate) struct View {
     gesture: bool,
     anim: Option<ZoomAnim>,
     pub(crate) pan_drag: PanDrag,
+    pub(crate) crop: CropFraming,
 }
 
 impl Default for View {
@@ -40,6 +51,7 @@ impl Default for View {
             gesture: false,
             anim: None,
             pan_drag: PanDrag::default(),
+            crop: CropFraming::default(),
         }
     }
 }
