@@ -67,26 +67,36 @@ impl GpuImage {
     }
 
     pub(crate) fn crop(&self, rect: [u32; 4], placed: Option<Arc<EditRecord>>) -> Self {
+        self.crop_all(&[rect], placed).pop().unwrap_or_else(Self::new)
+    }
+
+    pub(crate) fn crop_all(&self, rects: &[[u32; 4]], placed: Option<Arc<EditRecord>>) -> Vec<Self> {
         let Some(s) = &self.0 else {
-            return Self::new();
+            return rects.iter().map(|_| Self::new()).collect();
         };
-        let [x0, y0, x1, y1] = rect;
-        let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-        if w == 0 || h == 0 || x1 > s.tex.width() || y1 > s.tex.height() {
-            return Self::new();
-        }
-        let tex = display_texture(&s.gpu, Size::new(w, h));
         let mut enc = s.gpu.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
-                ..s.tex.as_image_copy()
-            },
-            tex.as_image_copy(),
-            tex.size(),
-        );
+        let crops = rects
+            .iter()
+            .map(|&[x0, y0, x1, y1]| {
+                let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+                if w == 0 || h == 0 || x1 > s.tex.width() || y1 > s.tex.height() {
+                    return Self::new();
+                }
+                let tex = display_texture(&s.gpu, Size::new(w, h));
+                enc.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        origin: wgpu::Origin3d { x: x0, y: y0, z: 0 },
+                        ..s.tex.as_image_copy()
+                    },
+                    tex.as_image_copy(),
+                    tex.size(),
+                );
+                Self::of(&s.gpu, tex, placed.clone())
+            })
+            .collect();
+        crate::test_seam::note(crate::test_seam::Seen::CropsSubmitted);
         s.gpu.queue.submit([enc.finish()]);
-        Self::of(&s.gpu, tex, placed)
+        crops
     }
 
     pub(crate) fn size(&self) -> (u32, u32) {

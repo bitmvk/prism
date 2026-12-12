@@ -15,6 +15,7 @@ pub(crate) enum Seen {
     ThreadSpawned(&'static str),
     TileNamespaceCleared,
     TileWorkCancelled,
+    CropsSubmitted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

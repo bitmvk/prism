@@ -528,15 +528,7 @@ impl TileCache {
             existing.fades_in_over_fit = false;
         } else {
             let pixels = image;
-            let overlaps = |a: [f32; 4], b: [f32; 4]| {
-                a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
-            };
-            let fades_in_over_fit = slot.namespace == TileNamespace::Edited
-                && !self.entries.of(slot.namespace).iter().any(|(k, t)| {
-                    k.crop == slot.crop
-                        && k.frame_px == slot.frame_px
-                        && overlaps(t.uv, uv)
-                });
+            let fades_in_over_fit = slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv);
             self.total_bytes = self.total_bytes.saturating_add(bytes);
             self.entries.insert(
                 slot,
@@ -552,6 +544,18 @@ impl TileCache {
                 },
             );
         }
+    }
+
+    fn another_level_covers(&self, slot: &TileRef, uv: [f32; 4]) -> bool {
+        let overlaps = |a: [f32; 4], b: [f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+        let pyramid = Pyramid::new(slot.frame_px);
+        let grid = |level| TileGrid { namespace: slot.namespace, crop: slot.crop, frame_px: slot.frame_px, level };
+        (0..=pyramid.max_level).filter(|&level| level != slot.level).any(|level| {
+            let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
+            (ty0..=ty1).any(|ty| {
+                (tx0..=tx1).any(|tx| self.entries.get(&grid(level).tile(tx, ty)).is_some_and(|t| overlaps(t.uv, uv)))
+            })
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -583,26 +587,23 @@ impl TileCache {
         active_frame_px: (u32, u32),
         active_edit_rev: DrawnVersion,
     ) {
+        if self.total_bytes <= self.budget_bytes {
+            return;
+        }
+        let tier_of = |slot: &TileRef, tile: &CachedTile| {
+            if protected.contains(slot) {
+                EvictionTier::Protected
+            } else if slot.crop == active_crop_view && slot.frame_px == active_frame_px && tile.edit_rev == active_edit_rev {
+                EvictionTier::CurrentUnprotected
+            } else {
+                EvictionTier::StaleUnprotected
+            }
+        };
+        let mut eviction_order: Vec<(EvictionTier, u64, TileRef)> =
+            self.entries.iter().map(|(slot, tile)| (tier_of(slot, tile), tile.last_used, *slot)).collect();
+        eviction_order.sort_unstable_by_key(|&(tier, last_used, _)| std::cmp::Reverse((tier, last_used)));
         while self.total_bytes > self.budget_bytes && self.entries.len() > 1 {
-            let victim = self
-                .entries
-                .iter()
-                .min_by_key(|&(slot, tile)| {
-                    let is_protected = protected.contains(slot);
-                    let is_current = slot.crop == active_crop_view
-                        && slot.frame_px == active_frame_px
-                        && tile.edit_rev == active_edit_rev;
-                    let tier = if is_protected {
-                        EvictionTier::Protected
-                    } else if is_current {
-                        EvictionTier::CurrentUnprotected
-                    } else {
-                        EvictionTier::StaleUnprotected
-                    };
-                    (tier, tile.last_used)
-                })
-                .map(|(k, _)| *k);
-            let Some(victim) = victim else { break };
+            let Some((_, _, victim)) = eviction_order.pop() else { break };
             if let Some(removed) = self.entries.remove(&victim) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
             }
@@ -1002,32 +1003,35 @@ pub(crate) fn render_tile_batch_unless(
     let placed = (job.grid.namespace == TileNamespace::Edited).then(|| job.rec.clone());
     let batch = GpuImage::of(eng.gpu(), tex, placed.clone());
 
-    let cols = (job.tx1 - job.tx0 + 1) as usize;
-    let rows = (job.ty1 - job.ty0 + 1) as usize;
-    let mut tiles = Vec::with_capacity(cols * rows);
+    let mut placements = Vec::new();
     for ty in job.ty0..=job.ty1 {
         for tx in job.tx0..=job.tx1 {
-            let Some(px_rect) = pyramid.tile_px_rect(level, tx, ty) else {
-                continue;
-            };
-            let Some(uv) = pyramid.tile_uv(level, tx, ty) else {
-                continue;
-            };
-            let image = if cols == 1 && rows == 1 {
-                batch.clone()
-            } else {
-                let [px_x, px_y, tw, th] = px_rect;
-                let (ox, oy) = (px_x - ux0, px_y - uy0);
-                batch.crop([ox, oy, ox + tw, oy + th], placed.clone())
-            };
-            tiles.push(TileResult {
-                at: VersionedTile { tile: job.grid.tile(tx, ty), version: job.version },
-                px_rect,
-                uv,
-                image,
-            });
+            if let (Some(px_rect), Some(uv)) = (pyramid.tile_px_rect(level, tx, ty), pyramid.tile_uv(level, tx, ty)) {
+                placements.push((tx, ty, px_rect, uv));
+            }
         }
     }
+    let images = match placements.as_slice() {
+        [_] if job.tx0 == job.tx1 && job.ty0 == job.ty1 => vec![batch],
+        _ => {
+            let in_batch = |[px_x, px_y, tw, th]: [u32; 4]| {
+                let (ox, oy) = (px_x - ux0, px_y - uy0);
+                [ox, oy, ox + tw, oy + th]
+            };
+            let rects: Vec<[u32; 4]> = placements.iter().map(|&(_, _, px_rect, _)| in_batch(px_rect)).collect();
+            batch.crop_all(&rects, placed)
+        }
+    };
+    let tiles = placements
+        .into_iter()
+        .zip(images)
+        .map(|((tx, ty, px_rect, uv), image)| TileResult {
+            at: VersionedTile { tile: job.grid.tile(tx, ty), version: job.version },
+            px_rect,
+            uv,
+            image,
+        })
+        .collect();
 
     Ok(Some(TileBatchResult {
         grid: job.grid,

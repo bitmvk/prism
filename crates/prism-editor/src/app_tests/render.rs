@@ -1377,6 +1377,101 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
 }
 
 #[test]
+fn eviction_takes_stale_tiles_oldest_first_then_current_ones_oldest_first() {
+    let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
+    let mut cache = tiles::TileCache::with_budget(tile_bytes * 4);
+    let slot = |tx: u32| tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (4000, 3000), level: 2, tx, ty: 0 };
+    let (stale, current) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
+    let kept = |cache: &tiles::TileCache| (0..8).filter(|&tx| cache.get(&slot(tx)).is_some()).collect::<Vec<u32>>();
+    let mut put = |tx: u32, rev| {
+        cache.insert(
+            slot(tx),
+            rev,
+            gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
+            [0.0, 0.0, 0.1, 0.1],
+            [tx * tiles::TILE_PX, 0, tiles::TILE_PX, tiles::TILE_PX],
+            &HashSet::new(),
+            None,
+            (4000, 3000),
+            current,
+        );
+        kept(&cache)
+    };
+    for (tx, rev) in [(0, current), (1, stale), (2, current), (3, stale)] {
+        put(tx, rev);
+    }
+    assert_eq!(put(4, current), [0, 2, 3, 4], "the oldest stale tile goes first");
+    assert_eq!(put(5, current), [0, 2, 4, 5], "then the next stale one");
+    assert_eq!(put(6, current), [2, 4, 5, 6], "with none stale, the oldest current tile goes");
+}
+
+#[test]
+fn a_tile_fades_in_only_where_no_other_level_of_its_view_covers_it() {
+    let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
+    let mut cache = tiles::TileCache::with_budget(tile_bytes * 64);
+    let frame_px = (4000, 3000);
+    let pyramid = tiles::Pyramid::new(frame_px);
+    let coarse = pyramid.max_level - 1;
+    let grid = |level| tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px, level };
+    let version = crate::document::DrawnVersion::next();
+    let put = |cache: &mut tiles::TileCache, tile: tiles::TileRef| {
+        let uv = pyramid.tile_uv(tile.level, tile.tx, tile.ty).expect("a tile of the pyramid");
+        cache.insert(
+            tile,
+            version,
+            gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
+            uv,
+            pyramid.tile_px_rect(tile.level, tile.tx, tile.ty).unwrap(),
+            &HashSet::new(),
+            None,
+            frame_px,
+            version,
+        );
+        cache.get(&tile).unwrap().fades_in_over_fit
+    };
+    assert!(put(&mut cache, grid(coarse).tile(0, 0)), "the first coverage fades in");
+    assert!(!put(&mut cache, grid(pyramid.max_level).tile(0, 0)), "a finer tile under a coarse one swaps in");
+    let (gx, _) = pyramid.grid_dims(pyramid.max_level);
+    assert!(put(&mut cache, grid(pyramid.max_level).tile(gx - 1, 0)), "a finer tile where nothing is cached fades in");
+}
+
+#[test]
+fn a_tile_batch_copies_its_tiles_in_one_submit() {
+    let rt = opened();
+    let eng = rt.state.engine.clone().expect("an engine");
+    let frame_px = rt.state.frame_px;
+    let pyramid = tiles::Pyramid::new(frame_px);
+    let level = pyramid.max_level;
+    let (gx, gy) = pyramid.grid_dims(level);
+    assert!(gx * gy > 1, "the batch holds several tiles");
+    let session = crate::session::Session::none(None);
+    let job = tiles::TileBatchJob {
+        eng: eng.clone(),
+        grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px, level },
+        version: rt.state.session.doc.drawn_version(),
+        generation: 0,
+        tx0: 0,
+        tx1: gx - 1,
+        ty0: 0,
+        ty1: gy - 1,
+        scale: RenderScale::new(pyramid.level_scale(level)),
+        develop: RenderScale::new(pyramid.proxy_scale_for(level)),
+        binned: false,
+        rec: rt.state.preview_record().expect("an open photo"),
+        session_id: session.id(),
+        life: session.life(),
+        is_visible: true,
+        is_coarse_pass: false,
+        quality: Quality::Final,
+        live: None,
+    };
+    let submits = crate::test_seam::count(crate::test_seam::Seen::CropsSubmitted);
+    let batch = tiles::render_tile_batch(&eng, &job).expect("the batch renders");
+    assert_eq!(batch.tiles.len(), (gx * gy) as usize);
+    assert_eq!(crate::test_seam::count(crate::test_seam::Seen::CropsSubmitted) - submits, 1, "one submit copies every tile of the batch");
+}
+
+#[test]
 fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
     use std::time::Instant;
