@@ -507,7 +507,9 @@ impl State {
         let consumers = crate::desktop::scopes::preview_consumers(self);
         let drawn = self.session.doc.drawn_version();
         let rendered = &self.session.rendered;
-        if !self.zoom().is_zoomed() || !(consumers.shown.any() || self.shell_shows_the_histogram) {
+        let desktop_panels_follow_the_drag = consumers.shown.any();
+        let the_shells_histogram_is_owed = self.shell_shows_the_histogram && rendered.last_settled_tiles == drawn;
+        if !self.zoom().is_zoomed() || !(desktop_panels_follow_the_drag || the_shells_histogram_is_owed) {
             ReadbacksWanted::Nothing
         } else if consumers.full_pixels && rendered.last_settled_tiles == drawn {
             ReadbacksWanted::PixelsAndTheirLook(consumers.shown)

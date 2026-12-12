@@ -387,6 +387,31 @@ fn the_shells_histogram_turned_on_while_zoomed_on_the_phone_gets_the_look_of_the
 }
 
 #[test]
+fn a_zoomed_drag_on_the_phone_renders_the_shells_histogram_only_once_its_final_tiles_are_on_screen() {
+    const DRAG_FRAMES: u32 = 8;
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| api::show_the_photo_histogram(s, true));
+    zoom_to_200_percent(&mut rt);
+    let the_drawn_versions_tiles_are_on_screen = |s: &State| s.session.rendered.last_committed_tile.0 == s.session.doc.drawn_version();
+    drag_exposure_for(&mut rt, DRAG_FRAMES, |rt, frame| {
+        if frame < DRAG_FRAMES {
+            return;
+        }
+        settle(rt, "the held drag's first tiles", the_drawn_versions_tiles_are_on_screen);
+        let s = &rt.state;
+        let drawn = s.session.doc.drawn_version();
+        let asked_of_the_drawn_version = s.session.jobs.look_while_zoomed.asked_for.is_some_and(|(v, _)| v == drawn);
+        assert_eq!(
+            asked_of_the_drawn_version,
+            s.session.rendered.last_settled_tiles == drawn,
+            "the look is asked of the drawn version exactly when its Final tiles are on screen"
+        );
+    });
+    let look = rt.state.session.published.look.clone().expect("a published look");
+    assert_eq!(look.edit_rev, rt.state.session.doc.drawn_version(), "the settled version's look is shown");
+}
+
+#[test]
 fn clearing_a_gpu_skip_while_zoomed_renders_the_tiles_again() {
     let mut rt = crate::app_tests::big_opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
