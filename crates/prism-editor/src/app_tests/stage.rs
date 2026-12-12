@@ -3687,7 +3687,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     rt.update(|s, _| {
         s.zoom.zoom = 3.0;
         s.sync_zoom_live();
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     drop(held);
     settle(&mut rt, "zoomed", idle);

@@ -3660,7 +3660,7 @@ fn perf_slider_drag_ui_time() {
                     let aspect = s.preview_aspect();
                     let st = s.zoom.stage_size();
                     s.zoom.zoom_at(3.0, [st[0] * 0.5, st[1] * 0.4], aspect, s.frame_px);
-                    s.schedule_zoom_tiles(Quality::Final);
+                    s.schedule_zoom_tiles();
                 });
                 settle(&mut rt, "zoomed", idle);
             }

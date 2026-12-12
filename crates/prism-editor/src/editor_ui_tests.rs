@@ -68,7 +68,7 @@ fn zoom_in(rt: &mut Rt, zoom: f32) {
         let stage = s.zoom.stage_size();
         s.zoom
             .zoom_at(zoom, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     settled(rt);
     assert!(rt.state.zoom.is_zoomed());

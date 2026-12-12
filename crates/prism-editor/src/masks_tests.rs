@@ -1,5 +1,5 @@
 use prism_core::tool::Caller;
-use crate::{Change, Progress, Quality};
+use crate::{Change, Progress};
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
 use super::*;
@@ -893,7 +893,7 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(2.5, [150.0, 160.0], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     settled(&mut rt);
     let p = element_rect(&rt, "preview");
@@ -935,7 +935,7 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
         s.masks.view.as_mut().unwrap().place = None;
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(1.6, [180.0, 180.0], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     settled(&mut rt);
     let before_steps = steps(&rt.state);
@@ -1273,7 +1273,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(3.0, [180.0, 180.0], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     settled(&mut rt);
     let pan = rt.state.zoom.pan;
@@ -1477,7 +1477,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(2.0, [100.0, 100.0], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     settled(&mut rt);
     let zoom = (rt.state.zoom.zoom, rt.state.zoom.pan);
@@ -3437,7 +3437,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(2.0, [195.0, 300.0], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     let tiles = |rt: &mut Rt, ns: TileNamespace| {
         settle(rt, "tiles", |s| idle(s) && s.visible_tiles_fresh(ns));

@@ -1,4 +1,4 @@
-use crate::{Change, Progress, Quality};
+use crate::{Change, Progress};
 use super::*;
 use prism_core::ParamPath;
 use crate::masks::tests::{
@@ -357,7 +357,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(3.0, [180.0, 180.0], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     settled(&mut rt);
     undo(&mut rt);

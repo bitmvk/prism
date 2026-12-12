@@ -1,5 +1,5 @@
 use prism_core::tool::Caller;
-use crate::{Change, Progress, Quality};
+use crate::{Change, Progress};
 use super::*;
 use crate::history::Dir;
 use crate::masks::tests::{Rt, add, add_picking, adjust, on_photo, photo_rect, rotate_photo, settled, tap_at};
@@ -115,7 +115,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
@@ -585,7 +585,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
         s.set_selected(Some(id));
         let aspect = s.preview_aspect();
         s.zoom.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px);
-        s.schedule_zoom_tiles(Quality::Final);
+        s.schedule_zoom_tiles();
     });
     settled(&mut rt);
     let p = element_rect(&rt, "preview");

@@ -406,9 +406,24 @@ impl State {
         }
     }
 
+    pub(crate) fn ask_a_final_while_zoomed(&mut self, crop_view: Option<CropView>, route: Route) -> Option<Ticket> {
+        let ask = Ask { rec: self.preview_record()?, crop_view, binned: self.uses_binned_stage, quality: Quality::Final };
+        let busy = Busy {
+            zoomed: true,
+            fit_rendering: self.session.jobs.rendered.is_pending(),
+            live_tiles_rendering: self.tile_worker.running_live_edit(),
+        };
+        match self.preview_asks.ask(ask, false, busy, || route) {
+            Asking::Fit { ticket, .. } | Asking::Tiles { ticket } => Some(ticket),
+            asking => unreachable!("a final ask for a changed view is neither already asked nor deferred: {asking:?}"),
+        }
+    }
+
     pub(crate) fn refresh_fit_in_background(&mut self) {
         let next_crop_view = self.base_crop_view;
-        let ticket = self.preview_asks.supersede();
+        let Some(ticket) = self.ask_a_final_while_zoomed(next_crop_view, Route::Fit { slow_final: false }) else {
+            return;
+        };
         let edit_rev = self.session.doc.drawn_version();
         let binned = self.uses_binned_stage;
         self.request_fit_render(

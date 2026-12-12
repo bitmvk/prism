@@ -141,7 +141,7 @@ fn body(s: &State, width: f32) -> El {
         s.sync_zoom_live();
         tx.instant();
         if d.phase == Phase::Up {
-            s.schedule_zoom_tiles(Quality::Final);
+            s.schedule_zoom_tiles();
         }
     });
     col()

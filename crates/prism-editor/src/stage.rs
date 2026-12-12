@@ -636,7 +636,7 @@ impl State {
         }
     }
 
-    pub(crate) fn schedule_zoom_tiles(&mut self, quality: Quality) {
+    pub(crate) fn schedule_zoom_tiles(&mut self) {
         let next_crop_view = crop_view(self);
         if self.has_preview
             && self.session.doc.rec().is_some()
@@ -649,9 +649,11 @@ impl State {
             self.shown_crop_view = next_crop_view;
             let refit = (self.session.jobs.rendered.is_pending() && self.fit_preview_rev != self.session.doc.drawn_version())
                 || self.base_shows_other_geometry(self.preview_record().as_deref());
-            let ticket = self.preview_asks.supersede();
+            let Some(ticket) = self.ask_a_final_while_zoomed(next_crop_view, crate::preview::Route::Tiles) else {
+                return;
+            };
             self.render_in_flight = None;
-            self.schedule_tiles(tiles::TileNamespace::Edited, quality);
+            self.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
             if refit {
                 let binned = self.uses_binned_stage;
                 let edit_rev = self.session.doc.drawn_version();
@@ -666,7 +668,7 @@ impl State {
                 );
             }
         } else {
-            self.render(quality);
+            self.render(Quality::Final);
         }
     }
 
@@ -769,7 +771,7 @@ impl State {
             anchor: Some(anchor),
         });
         self.sync_zoom_live();
-        self.schedule_zoom_tiles(Quality::Final);
+        self.schedule_zoom_tiles();
         tx.wake_after(Duration::ZERO);
         tx.instant();
     }
@@ -1027,7 +1029,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                             s.zoom.zoom = dtd.start_zoom;
                             s.zoom.pan = dtd.start_pan;
                             s.zoom.reclamp(aspect);
-                            s.schedule_zoom_tiles(Quality::Final);
+                            s.schedule_zoom_tiles();
                         }
                         tx.instant();
                     }
@@ -1037,7 +1039,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                     let zoomed = s.zoom.is_zoomed();
                     s.settle_free_pan(aspect, tx.clock().max(s.clock));
                     if zoomed {
-                        s.schedule_zoom_tiles(Quality::Final);
+                        s.schedule_zoom_tiles();
                     }
                     tx.wake_after(Duration::ZERO);
                     tx.instant();
@@ -1068,7 +1070,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 if moved && let Some(start) = start {
                     s.zoom.set_pan(start, aspect);
                     tx.instant();
-                    s.schedule_zoom_tiles(Quality::Final);
+                    s.schedule_zoom_tiles();
                 } else if was_gesture {
                     tx.instant();
                 }
@@ -1079,7 +1081,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 if let Some(start) = start {
                     s.zoom.set_pan([start[0] + d.dx, start[1] + d.dy], aspect);
                     tx.instant();
-                    s.schedule_zoom_tiles(Quality::Final);
+                    s.schedule_zoom_tiles();
                 }
                 return;
             }
@@ -1164,7 +1166,7 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
         s.zoom_gesture_active = false;
         tx.instant();
         if s.zoom.is_zoomed() {
-            s.schedule_zoom_tiles(Quality::Final);
+            s.schedule_zoom_tiles();
         } else {
             s.finish_unzoom();
         }
@@ -1175,7 +1177,7 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
             s.zoom_gesture_active = false;
             tx.instant();
             if s.zoom.is_zoomed() {
-                s.schedule_zoom_tiles(Quality::Final);
+                s.schedule_zoom_tiles();
             } else {
                 s.finish_unzoom();
             }
@@ -1236,7 +1238,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
                     }
                     if was_active || moved || !s.tile_worker.is_busy() {
                         tx.instant();
-                        s.schedule_zoom_tiles(Quality::Final);
+                        s.schedule_zoom_tiles();
                     } else if !was_anim && !was_holding {
                         tx.live_only();
                     } else {
@@ -1288,13 +1290,13 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
         GesturePhase::Ended => {
             s.zoom_gesture_active = false;
             tx.instant();
-            s.schedule_zoom_tiles(Quality::Final);
+            s.schedule_zoom_tiles();
         }
         GesturePhase::Began | GesturePhase::Moved => {
             if unphased {
                 s.zoom_gesture_active = false;
                 tx.instant();
-                s.schedule_zoom_tiles(Quality::Final);
+                s.schedule_zoom_tiles();
             } else {
                 s.begin_zoom_gesture();
                 s.sync_zoom_live();
