@@ -196,7 +196,6 @@ impl Preview {
         self.settle.request(current);
     }
 
-    #[cfg(test)]
     pub(crate) fn settle_is_pending(&self) -> bool {
         self.settle.is_pending()
     }

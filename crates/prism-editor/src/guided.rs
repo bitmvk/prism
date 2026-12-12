@@ -49,6 +49,10 @@ impl Guides {
         self.selected
     }
 
+    pub(crate) fn flashing(&self) -> bool {
+        self.flash_until_secs > 0.0
+    }
+
     #[cfg(test)]
     pub(crate) fn flash_until_secs(&self) -> f64 {
         self.flash_until_secs

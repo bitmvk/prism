@@ -895,7 +895,6 @@ impl LibraryUi {
         &self.unknown
     }
 
-    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.library.writing()
             || self.missing_check.in_flight()

@@ -177,7 +177,6 @@ pub(crate) struct Desk {
 }
 
 impl Desk {
-    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.scans.busy() || self.meta_jobs.busy()
     }

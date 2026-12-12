@@ -155,7 +155,6 @@ struct Confirm {
 }
 
 impl Masks {
-    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.overlay_req.in_flight() || self.pin_req.in_flight()
     }

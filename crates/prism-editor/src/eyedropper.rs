@@ -138,7 +138,6 @@ pub(crate) fn drop_answers(s: &mut State) {
 }
 
 impl Eyedropper {
-    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.req.in_flight() || self.preview_req.in_flight()
     }

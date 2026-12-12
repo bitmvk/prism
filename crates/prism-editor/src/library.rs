@@ -805,7 +805,6 @@ impl Library {
         self.writer.take_done()
     }
 
-    #[cfg(test)]
     pub(crate) fn writing(&self) -> bool {
         self.writer.busy()
     }

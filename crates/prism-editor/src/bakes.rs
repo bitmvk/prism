@@ -68,7 +68,6 @@ impl Bakes {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.jobs.busy() || !self.running.is_empty()
     }

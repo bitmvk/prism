@@ -99,7 +99,6 @@ pub(crate) struct ToolSources {
 }
 
 impl ToolSources {
-    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.checks.busy() || self.installs.busy() || self.reload.in_flight()
     }

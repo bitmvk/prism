@@ -1403,6 +1403,16 @@ fn a_fling_stops_once_its_panel_changes_or_closes() {
 }
 
 #[test]
+fn a_running_panel_fling_is_in_flight_until_it_stops() {
+    let mut rt = opened_at((390.0, 600.0));
+    fling_tone_up(&mut rt);
+    assert!(rt.state.panel_fling.running());
+    assert!(rt.state.in_flight().any(|owner| owner == crate::InFlight::PanelFling));
+    settle(&mut rt, "the fling stops", idle);
+    assert!(!rt.state.panel_fling.running());
+}
+
+#[test]
 fn a_swipe_up_on_a_slider_flings_the_panel_on() {
     use rune::TouchPhase;
     let mut rt = opened_at((390.0, 600.0));

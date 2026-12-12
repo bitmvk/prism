@@ -77,7 +77,6 @@ impl CurveHistograms {
             .is_some_and(|c| c.session_id == key.session_id && c.prefix_sig == key.prefix_sig)
     }
 
-    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.job.in_flight() || self.in_flight.is_some()
     }

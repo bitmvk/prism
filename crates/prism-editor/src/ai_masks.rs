@@ -64,7 +64,6 @@ pub(crate) struct AiMasks {
 }
 
 impl AiMasks {
-    #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.catalog_req.in_flight() || self.downloads.busy()
     }

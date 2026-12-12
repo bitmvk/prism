@@ -58,6 +58,10 @@ impl History {
         self.in_gesture
     }
 
+    pub(crate) fn waits_for_a_cancelled_gesture(&self) -> bool {
+        self.waiting.is_some()
+    }
+
     pub(crate) fn remember_pending_stand_in(&mut self, pending: InstanceId, selected: InstanceId) {
         self.pending_stand_in = Some((pending, selected));
     }
