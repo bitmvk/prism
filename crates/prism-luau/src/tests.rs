@@ -542,7 +542,7 @@ fn a_planned_point_map_keeps_mapping_for_its_own_params_after_other_calls_change
     let moved = p.clone().with("amount", -0.5f32);
     assert_eq!(value(cb.inverse(Caller::Gesture, &moved, &ctx(), Pt::new(0.0, 0.0))), Pt::new(-0.5, 0.0));
     let before_the_tile = builds();
-    assert_eq!(planned(&[Pt::new(0.0, 0.0)]).unwrap(), vec![Pt::new(0.5, 0.0)], "the planned map still maps for the params it was planned with");
+    assert_eq!(planned(Caller::Plan, &[Pt::new(0.0, 0.0)]).unwrap(), vec![Pt::new(0.5, 0.0)], "the planned map still maps for the params it was planned with");
     assert_eq!(builds(), before_the_tile, "and it never rebuilds the map, whatever the VM saw since");
 }
 
@@ -563,7 +563,7 @@ fn a_planned_point_map_that_reads_its_params_when_called_reads_its_own_params_af
     let HookOutcome::Value(planned) = cb.inverse_map(Caller::Plan, &p, &ctx()) else { panic!("the map is planned") };
     let moved = p.clone().with("amount", -0.5f32);
     assert_eq!(value(cb.inverse(Caller::Gesture, &moved, &ctx(), Pt::new(0.0, 0.0))), Pt::new(-0.5, 0.0));
-    assert_eq!(planned(&[Pt::new(0.0, 0.0)]).unwrap(), vec![Pt::new(0.5, 0.0)], "the planned map reads the params it was planned with");
+    assert_eq!(planned(Caller::Plan, &[Pt::new(0.0, 0.0)]).unwrap(), vec![Pt::new(0.5, 0.0)], "the planned map reads the params it was planned with");
 }
 
 #[test]

@@ -356,8 +356,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                         a.point_map(hook, build, p, ctx)
                     })?;
                     let s = s.clone();
-                    let planned: prism_core::tool::PointMap = Arc::new(move |points| {
-                        let (_, mapped) = s.with_vm_numbered(built_in, caller, HOOK_STEPS, |_, _, _| {
+                    let planned: prism_core::tool::PointMap = Arc::new(move |point_caller, points| {
+                        let (_, mapped) = s.with_vm_numbered(built_in, point_caller, HOOK_STEPS, |_, _, _| {
                             (points.iter())
                                 .map(|&pt| conv(pt_from_lua(&point_map.call::<Value>(pt_to_lua(pt))?, hook.name())))
                                 .collect()

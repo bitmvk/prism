@@ -80,7 +80,7 @@ impl<'a> Exec<'a> {
         let k = self.pass.scale.render_px_per_pt(self.pass.long_edge);
         let limit = 64.0 * (bound.w.max(bound.h) as f32).max(1.0);
         let inverse_map = self.pass.plan.layout.planned().inverse(inst.id());
-        let Some([x0, y0, x1, y1]) = mapped_bounds(|points: &[Pt]| inverse_map(points), r, fout, k, limit) else {
+        let Some([x0, y0, x1, y1]) = mapped_bounds(|points: &[Pt]| inverse_map(super::RENDER_CALLER, points), r, fout, k, limit) else {
             return Ok(bound);
         };
         let cx = |v: f32| v.clamp(bound.x as f32, bound.x1() as f32);

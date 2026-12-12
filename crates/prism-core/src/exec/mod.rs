@@ -229,6 +229,8 @@ pub(crate) struct Pass {
     develop_inputs: DevelopInputs,
 }
 
+const RENDER_CALLER: Caller = Caller::Plan;
+
 pub(crate) struct Exec<'a> {
     pub ctx: &'a RenderCtx<'a>,
     pub eng: &'a Engine,
@@ -313,7 +315,7 @@ impl Pass {
             Some(Stop::BeforeStack { raw_tools }) => raw_tools,
             _ => res.raw_tool_count(),
         };
-        let layout = ctx.layout_at(Caller::Plan, res, &src, LayoutAt { scale: view.scale, raw_tools })?;
+        let layout = ctx.layout_at(RENDER_CALLER, res, &src, LayoutAt { scale: view.scale, raw_tools })?;
         let uniforms = ctx.uniforms(res, &layout)?;
         let plan = Plan {
             layout,

@@ -392,3 +392,32 @@ fn a_handle_drag_over_a_tool_whose_bounds_never_return_waits_one_gesture_ceiling
     let _ = eng.screen_to_tool(Caller::Gesture, &rec, id, prism_core::Pt::new(0.5, 0.5));
     assert_eq!(gesture_calls.load(Ordering::SeqCst), 1, "the next move does not ask the stalled hook again");
 }
+
+#[test]
+fn a_point_map_built_for_a_gesture_runs_under_the_caller_of_each_call() {
+    use std::sync::{Arc, Mutex};
+    let callers_of_points = Arc::new(Mutex::new(Vec::new()));
+    let mut def = common::builtin_variant("builtin.geometry");
+    def.id = prism_core::ToolId::new("test.geometry_that_notes_its_callers");
+    let noted = callers_of_points.clone();
+    def.callbacks.set_inverse(Arc::new(move |_, _, _| {
+        let noted = noted.clone();
+        let identity: prism_core::tool::PointMap = Arc::new(move |caller, points: &[prism_core::Pt]| {
+            noted.lock().unwrap().push(caller);
+            Ok(points.to_vec())
+        });
+        Ok(identity)
+    }));
+    let eng = engine_with(&def);
+    let mut rec = pattern_record(&eng, "point-map-callers");
+    let mut inst = rec.instance(&def);
+    set_field(&mut inst.params, "geometry", "rotate", 5.0f32);
+    let id = inst.id();
+    rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
+    let _ = eng.handles(Caller::Gesture, &rec, id);
+    callers_of_points.lock().unwrap().clear();
+    render(&eng, &rec);
+    let callers = callers_of_points.lock().unwrap().clone();
+    assert!(!callers.is_empty(), "the render maps its region through the tool");
+    assert!(callers.iter().all(|c| *c == Caller::Plan), "a render's points run under the plan, whoever built the layout: {callers:?}");
+}
