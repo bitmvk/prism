@@ -2,7 +2,7 @@ use super::*;
 use crate::library::{PhotoId, THUMB_BUCKETS};
 use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
-use crate::app_tests::{idle, settle, tap, toast_text};
+use crate::app_tests::{idle, settle, settle_still, tap, toast_text};
 use rune::{Env, Runtime};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
@@ -834,6 +834,30 @@ fn a_thumbnail_that_fails_for_now_is_tried_again() {
             .is_some_and(|(w, _)| w > 0)
     });
     assert_eq!(media.thumb_failures.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn the_last_thumbnail_job_failing_wakes_the_app_when_its_retry_is_due() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    open_picker(&mut rt);
+    settle(&mut rt, "the picker's thumbnails", idle);
+    media.thumb_failures.store(1, Ordering::SeqCst);
+    for uri in ["fake:a", "fake:c"] {
+        tap(&mut rt, &ThumbKey::Media(uri.into()).cell_key());
+    }
+    tap(&mut rt, "picker-done");
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    settle_still(&mut rt, "the failure", |s| s.lib_thumb_waits_for_its_retry(a) || s.lib_thumb_waits_for_its_retry(c));
+    let failed_by = rt.state.clock;
+    while !rt.state.lib.in_flight() {
+        let wake = rt.next_wake().expect("the retry wakes the app");
+        rt.frame(wake.as_secs_f64());
+    }
+    let waited = rt.state.clock - failed_by;
+    assert!(waited <= crate::library_ui::THUMB_RETRY_FIRST_DELAY.as_secs_f64(), "asked for again after {waited} s, not at the retry");
+    let shown = |s: &State, id: PhotoId| s.lib_thumb(id).and_then(|px| px.with_rgba(|w, _, _| w)).is_some_and(|w| w > 0);
+    settle(&mut rt, "both thumbnails", |s| shown(s, a) && shown(s, c));
 }
 
 #[test]

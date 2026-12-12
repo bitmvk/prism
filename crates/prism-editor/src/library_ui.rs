@@ -37,6 +37,8 @@ use screen::*;
 
 pub(crate) use kept::{Kept, Versioned};
 pub(crate) use thumbs::ThumbKey;
+#[cfg(test)]
+pub(crate) use thumbs::THUMB_RETRY_FIRST_DELAY;
 use thumbs::{Loaded, Thumbs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1068,12 +1070,12 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     }
     autosave(s, clock, tx);
     changed |= poll_flight(s, clock, tx);
-    let (any, landed) = s.lib.thumbs.land(clock);
+    let (any, landed) = s.lib.thumbs.land(clock, tx);
     changed |= any;
     let media = s.lib.media.clone();
     let originals = s.lib.library.originals_dir();
     let develop = Develop::of(s);
-    s.lib.thumbs.queue_develops(clock, develop);
+    s.lib.thumbs.queue_develops(clock, develop, tx);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
     let ready = lib.thumbs_ready();
     s.lib.thumbs.queue_wanted(|key, bucket, need| {
@@ -1231,6 +1233,10 @@ impl State {
 
     pub(crate) fn lib_thumb(&self, id: PhotoId) -> Option<Pixels> {
         self.lib.thumbs.pixels_of(&ThumbKey::Library(id))
+    }
+
+    pub(crate) fn lib_thumb_waits_for_its_retry(&self, id: PhotoId) -> bool {
+        self.lib.thumbs.waits_for_its_retry(&ThumbKey::Library(id))
     }
 }
 

@@ -2,7 +2,7 @@ use super::Develop;
 use crate::jobs::{AppWake, Job, Jobs};
 use crate::library::{self, PhotoId, THUMB_BUCKETS};
 use crate::media::Thumb;
-use rune::Pixels;
+use rune::{Pixels, Tx};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -13,7 +13,7 @@ const MAX_THUMB_KEYS_REMEMBERED: usize = 4000;
 const MAX_QUEUED_THUMB_JOBS: usize = 240;
 const THUMB_LOADER_THREADS: usize = 3;
 const MAX_THUMB_DEVELOP_TRIES: u32 = 3;
-const THUMB_RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
+pub(crate) const THUMB_RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
 const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
 const MAX_THUMB_RETRIES: u32 = 5;
 const WAIT_FOR_A_BUSY_ENGINE: Duration = THUMB_RETRY_FIRST_DELAY;
@@ -311,8 +311,9 @@ impl Thumbs {
         self.retries.values().any(|at| *at <= clock)
     }
 
-    fn retry_after(&mut self, key: &ThumbKey, wait: Duration, clock: f64) {
+    fn retry_after(&mut self, key: &ThumbKey, wait: Duration, clock: f64, tx: &mut Tx) {
         self.retries.insert(key.clone(), clock + wait.as_secs_f64());
+        tx.wake_after(wait);
     }
 
     pub(crate) fn queue_wanted(&mut self, job: impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>) {
@@ -442,7 +443,7 @@ impl Thumbs {
         }
     }
 
-    pub(crate) fn land(&mut self, clock: f64) -> (bool, Vec<(ThumbKey, u32, u32)>) {
+    pub(crate) fn land(&mut self, clock: f64, tx: &mut Tx) -> (bool, Vec<(ThumbKey, u32, u32)>) {
         let mut done: Vec<(JobKey, Result<Loaded, String>, bool)> =
             self.jobs.take_done().into_iter().map(|(k, r)| (k, r, false)).collect();
         done.extend(self.develops.take_done().into_iter().map(|(k, r)| (k, r, true)));
@@ -473,13 +474,13 @@ impl Thumbs {
                 }
                 Err(e) => {
                     entry.queued = None;
-                    self.note_failure(slot, &key, &e, clock);
+                    self.note_failure(slot, &key, &e, clock, tx);
                     continue;
                 }
             };
             entry.queued = None;
             if loaded == BELOW_EVERY_BUCKET {
-                self.note_failure(slot, &key, "its raw can't be developed yet", clock);
+                self.note_failure(slot, &key, "its raw can't be developed yet", clock, tx);
             } else {
                 entry.failed = None;
                 if slot == Slot::Grid {
@@ -516,7 +517,7 @@ impl Thumbs {
         }
     }
 
-    pub(crate) fn queue_develops(&mut self, clock: f64, develop: Option<Develop>) {
+    pub(crate) fn queue_develops(&mut self, clock: f64, develop: Option<Develop>, tx: &mut Tx) {
         for (job, shown, f) in std::mem::take(&mut self.to_develop) {
             let Some(slot) = self.slot_of(&job) else {
                 continue;
@@ -526,7 +527,7 @@ impl Thumbs {
                 let entry = self.entry_in(slot, &key);
                 entry.queued = None;
                 match slot {
-                    Slot::Grid => self.retry_after(&key, WAIT_FOR_A_BUSY_ENGINE, clock),
+                    Slot::Grid => self.retry_after(&key, WAIT_FOR_A_BUSY_ENGINE, clock, tx),
                     Slot::Preview => entry.failed = Some(Failed { tries: 1 }),
                 }
                 continue;
@@ -558,7 +559,7 @@ impl Thumbs {
         }
     }
 
-    fn note_failure(&mut self, slot: Slot, key: &ThumbKey, e: &str, clock: f64) {
+    fn note_failure(&mut self, slot: Slot, key: &ThumbKey, e: &str, clock: f64, tx: &mut Tx) {
         let entry = self.entry_in(slot, key);
         let tries = entry.failed.map_or(0, |f| f.tries) + 1;
         entry.failed = Some(Failed { tries });
@@ -573,7 +574,7 @@ impl Thumbs {
             return;
         }
         let wait = THUMB_RETRY_FIRST_DELAY.saturating_mul(1 << (tries - 1)).min(THUMB_RETRY_MAX);
-        self.retry_after(key, wait, clock);
+        self.retry_after(key, wait, clock, tx);
     }
 
     fn evict(&mut self) {
@@ -656,6 +657,11 @@ impl Thumbs {
     }
 
     #[cfg(test)]
+    pub(crate) fn waits_for_its_retry(&self, key: &ThumbKey) -> bool {
+        self.retries.contains_key(key)
+    }
+
+    #[cfg(test)]
     pub(crate) fn pixels_of(&self, key: &ThumbKey) -> Option<Pixels> {
         self.entries.borrow().get(key).map(|e| e.pixels.clone())
     }
@@ -699,7 +705,7 @@ mod tests {
 
     fn land_until(t: &mut Thumbs, what: &str, done: impl Fn(&Thumbs, bool) -> bool) {
         for _ in 0..2000 {
-            let (any, _) = t.land(0.0);
+            let (any, _) = t.land(0.0, &mut Tx::default());
             if done(t, any) {
                 return;
             }
@@ -904,7 +910,7 @@ mod tests {
         };
         t.queue_wanted(sized);
         for _ in 0..2000 {
-            t.land(0.0);
+            t.land(0.0, &mut Tx::default());
             t.queue_wanted(sized);
             if preview.with_rgba(|w, _, _| w) == Some(2048) && t.loaded_bucket(&PHOTO).is_some() {
                 break;
