@@ -90,3 +90,11 @@ fn a_two_finger_touch_moves_the_slot_between_its_pinch_and_its_wheel() {
     assert_eq!(wheeling, Some(PhotoGesture::Wheel), "the pan of the same fingers takes the slot");
     assert_eq!(PhotoGesture::a_view_gesture_ends(wheeling, &PhotoGesture::Pinch), Some(PhotoGesture::Wheel));
 }
+
+#[test]
+fn only_an_adjust_edits_the_photo_so_only_it_keeps_an_undo_step_open() {
+    let pressed = PhotoGesture::pressed(Some(ZOOMED_PAN));
+    let panning = after(pressed.clone(), &[[RUNE_TOUCH_SLOP_PT * 2.0, 0.0]]);
+    let view_only = [pressed, panning, PhotoGesture::HoldOriginal, PhotoGesture::pressed_for_a_second_tap([0.0, 0.0], 1.0, ZOOMED_PAN), PhotoGesture::CropPinch, PhotoGesture::Pinch, PhotoGesture::Wheel];
+    assert!(view_only.iter().all(|g| !g.edits_the_photo()), "moving the view or holding the original edits nothing");
+}

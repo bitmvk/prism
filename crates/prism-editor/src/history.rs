@@ -171,7 +171,7 @@ pub(crate) fn gesture_live(s: &State) -> bool {
         || s.curve_drag.is_some()
         || s.canvas_drag.is_some()
         || s.session.drags.stack.is_some()
-        || crate::photo_adjust::active(s)
+        || s.session.drags.photo.as_ref().is_some_and(crate::photo_gesture::PhotoGesture::edits_the_photo)
         || masks::gesture_live(s)
 }
 

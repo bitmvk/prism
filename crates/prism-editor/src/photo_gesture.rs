@@ -39,6 +39,13 @@ impl PhotoGesture {
         current.filter(|live| live != ending)
     }
 
+    pub(crate) fn edits_the_photo(&self) -> bool {
+        match self {
+            Self::Adjust(_) => true,
+            Self::Tap { .. } | Self::DoubleTapZoom(_) | Self::HoldOriginal | Self::Pan { .. } | Self::CropPinch | Self::Pinch | Self::Wheel => false,
+        }
+    }
+
     fn moves_only_the_view(&self) -> bool {
         matches!(self, Self::CropPinch | Self::Pinch | Self::Wheel)
     }
