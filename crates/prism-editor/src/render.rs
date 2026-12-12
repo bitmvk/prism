@@ -1576,6 +1576,7 @@ pub(crate) enum InFlight {
     PanelFling,
     ThumbnailRetry,
     Library,
+    BatchWaitsForTheEngine,
     Bakes,
     AiMasks,
     AiBench,
@@ -1631,6 +1632,10 @@ const POLLED: &[Polled] = &[
         owes: |s| library_ui::a_thumbnail_retry_is_due(s).then_some(InFlight::ThumbnailRetry),
     },
     Polled { poll: |s, p| library_ui::poll(s, p.clock, p.tx), owes: |s| s.lib.in_flight().then_some(InFlight::Library) },
+    Polled {
+        poll: |s, _| library_ui::poll_the_batch(s),
+        owes: |s| library_ui::a_batch_waits_for_the_engine(s).then_some(InFlight::BatchWaitsForTheEngine),
+    },
     Polled { poll: |s, p| crate::bakes::poll(s, p.tx), owes: |s| s.bakes.in_flight().then_some(InFlight::Bakes) },
     Polled { poll: |s, _| ai_masks::poll(s), owes: |s| s.ai.in_flight().then_some(InFlight::AiMasks) },
     Polled { poll: |s, _| crate::ai_bench::poll(s), owes: |s| s.ai_bench.in_flight().then_some(InFlight::AiBench) },

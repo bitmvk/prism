@@ -815,6 +815,14 @@ pub(crate) fn a_thumbnail_retry_is_due(s: &State) -> bool {
     s.lib.thumbs.a_retry_is_due(s.clock)
 }
 
+pub(crate) fn poll_the_batch(s: &mut State) -> crate::needs::Needs {
+    crate::needs::Needs::rebuild_if(poll_batch(s))
+}
+
+pub(crate) fn a_batch_waits_for_the_engine(s: &State) -> bool {
+    s.lib.batch.as_ref().is_some_and(Batch::waits_with_nothing_running)
+}
+
 pub(crate) fn a_view_build_begins(s: &State) {
     s.lib.thumbs.a_view_build_begins();
 }
@@ -1122,7 +1130,6 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
             Err(_) => s.lib.fail_aspects(),
         }
     }
-    changed |= land_batch(s);
     changed |= crate::settings_ui::land_folder_pick(s, tx);
     changed |= s.lib.commit_aspects(clock, tx);
     s.lib.read_aspects();

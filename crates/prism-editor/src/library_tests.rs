@@ -1855,24 +1855,29 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
 }
 
 #[test]
-fn a_photo_the_batch_cannot_start_is_counted_as_skipped() {
-    let dir = temp_dir("paste-engine-gone");
+fn an_export_that_loses_the_engine_between_two_photos_waits_for_it_and_exports_every_photo() {
     let media = phone();
-    let mut rt = app_on(media.clone(), Some(&dir));
-    let [a, c, d] = edited_library_on(&mut rt);
-    copy_and_select(&mut rt, a, &[c, d]);
-    media.hold(&["fake:c", "fake:d"]);
-    tap(&mut rt, "library-paste");
-    settle(&mut rt, "the first photo under way", |_| {
-        !media.held.lock().unwrap().is_empty()
-    });
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", idle);
+    let ids = ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u));
+    long_press(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
+    for id in &ids[1..] {
+        tap(&mut rt, &ThumbKey::Library(*id).cell_key());
+    }
+    media.hold(&["fake:a"]);
+    tap(&mut rt, "library-export");
+    settle(&mut rt, "the first photo under way", |_| !media.held.lock().unwrap().is_empty());
     rt.state.engine.lose();
     media.release();
-    settle(&mut rt, "finished", |s| s.lib.batch.is_none());
-    let msg = toast_text(&rt.state);
-    assert!(msg.contains("Pasted edits onto 1 photo, 1 skipped"), "the photo with no engine to paste is skipped, not dropped: {msg}");
-    assert!(!rt.state.lib.library.get(d).unwrap().edited, "{msg}");
-    let _ = std::fs::remove_dir_all(&dir);
+    settle(&mut rt, "the batch waiting for the engine", |s| {
+        s.in_flight().any(|owner| owner == crate::render::InFlight::BatchWaitsForTheEngine) && !s.lib.in_flight()
+    });
+    assert_eq!(rt.state.lib.batch.as_ref().map(|b| b.not_started()), Some(2), "no photo leaves the batch while it waits");
+    rt.update(|s, _| s.start_engine(crate::render::own_gpu().unwrap()));
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none() && idle(s));
+    assert_eq!(toast_text(&rt.state), "Exported 3 photos", "every selected photo is done, none skipped or failed");
+    assert_eq!(media.exports.files.lock().unwrap().len(), 3);
 }
 
 #[test]

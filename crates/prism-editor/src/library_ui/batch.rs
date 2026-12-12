@@ -12,7 +12,6 @@ pub(crate) enum BatchKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NotStarted {
     StoppedBeforeItsTurn,
-    EngineGone,
 }
 
 pub(crate) struct Batch {
@@ -36,6 +35,10 @@ impl Batch {
 
     pub(super) fn has_room_for_a_job(&self) -> bool {
         self.in_flight < BATCH_JOBS_AT_ONCE
+    }
+
+    pub(super) fn waits_with_nothing_running(&self) -> bool {
+        !self.todo.is_empty() && self.in_flight == 0
     }
 
     #[cfg(test)]
@@ -235,11 +238,15 @@ pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
     finish_batch_if_done(s);
 }
 
-pub(super) fn start_jobs_while_there_is_room(s: &mut State) {
-    while s.lib.batch.as_ref().is_some_and(Batch::has_room_for_a_job) && start_or_skip_the_next_photo(s) {}
+pub(super) fn start_jobs_while_there_is_room(s: &mut State) -> bool {
+    let mut moved_on = false;
+    while s.lib.batch.as_ref().is_some_and(Batch::has_room_for_a_job) && start_or_count_the_next_photo(s) {
+        moved_on = true;
+    }
+    moved_on
 }
 
-pub(super) fn start_or_skip_the_next_photo(s: &mut State) -> bool {
+pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
     let ctx = s.engine.cloned().map(|eng| library_batch::Ctx {
         eng,
         raw_tools: s.raw_tools(),
@@ -251,10 +258,11 @@ pub(super) fn start_or_skip_the_next_photo(s: &mut State) -> bool {
     let Some(b) = lib.batch.as_mut() else {
         return false;
     };
-    let Some(id) = b.todo.pop_front() else {
+    let Some(&id) = b.todo.front() else {
         return false;
     };
     let Some(p) = lib.library.get(id) else {
+        b.todo.pop_front();
         b.failed.push("a photo was removed".into());
         return true;
     };
@@ -275,10 +283,7 @@ pub(super) fn start_or_skip_the_next_photo(s: &mut State) -> bool {
             let copied = b.copied.clone().expect("a paste batch starts only with edits copied");
             library_batch::paste_job(ctx, id, handle, store, copied)
         }
-        (BatchKind::Export | BatchKind::Paste, None) => {
-            b.skipped.push(NotStarted::EngineGone);
-            return true;
-        }
+        (BatchKind::Export | BatchKind::Paste, None) => return false,
         (BatchKind::Reset, _) => {
             let bucket = lib.thumbs.bucket(&ThumbKey::Library(id));
             let make = original_thumb(
@@ -291,6 +296,7 @@ pub(super) fn start_or_skip_the_next_photo(s: &mut State) -> bool {
             library_batch::unedited_job(id, move || made_now(make()?, develop.as_ref(), bucket))
         }
     };
+    b.todo.pop_front();
     b.in_flight += 1;
     lib.batch_jobs.push_back(id, job);
     true
@@ -381,11 +387,16 @@ pub(super) fn finish_batch_if_done(s: &mut State) {
     }
 }
 
-pub(super) fn land_batch(s: &mut State) -> bool {
+pub(super) fn poll_batch(s: &mut State) -> bool {
+    let landed = land_batch(s);
+    let moved_on = start_jobs_while_there_is_room(s);
+    finish_batch_if_done(s);
+    landed || moved_on
+}
+
+fn land_batch(s: &mut State) -> bool {
     let done = s.lib.batch_jobs.take_done();
-    if done.is_empty() {
-        return false;
-    }
+    let landed = !done.is_empty();
     for (id, r) in done {
         let Some(b) = s.lib.batch.as_mut() else {
             break;
@@ -463,9 +474,7 @@ pub(super) fn land_batch(s: &mut State) -> bool {
             }
         }
     }
-    start_jobs_while_there_is_room(s);
-    finish_batch_if_done(s);
-    true
+    landed
 }
 
 pub(super) fn drop_thumb(s: &mut State, id: PhotoId, e: String) {
