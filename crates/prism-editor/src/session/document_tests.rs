@@ -26,8 +26,9 @@ fn a_second_and_later_gesture_step_edits_the_record_without_copying_it() {
     let (mut doc, ids) = opened_with(&eng, &["builtin.tone", "builtin.geometry"]);
     let tone = ids[0];
     let step = |doc: &mut Document, opacity: f32| {
-        doc.apply(&eng, Change::recorded(Progress::GestureStep), |rec| rec.find_mut(tone).unwrap().set_opacity(opacity))
-            .expect("an open photo")
+        let ((), _no_pending_tool_in_this_test) = doc
+            .apply(&eng, Change::recorded(Progress::GestureStep), |rec| rec.find_mut(tone).unwrap().set_opacity(opacity))
+            .expect("an open photo");
     };
     step(&mut doc, 0.1);
     for opacity in [0.2, 0.3, 0.4] {
