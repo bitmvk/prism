@@ -227,13 +227,13 @@ impl State {
 
     pub(crate) fn end_session(&mut self) {
         self.preview_asks.supersede();
+        self.clear_the_screen_around_the_session();
         self.replace_session(crate::session::Session::none(&self.wake));
         self.opening = None;
         self.clear_render_busy();
         self.session.original.rendering_stopped();
         self.lib.editing = None;
         export_ui::close(self);
-        self.clear_the_screen_around_the_session();
         self.has_preview = false;
         self.preview = GpuImage::new();
     }

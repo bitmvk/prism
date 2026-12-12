@@ -327,6 +327,17 @@ fn a_panel_opening_runs_the_view_at_most_once_a_frame_while_the_chrome_reports_i
 }
 
 #[test]
+fn closing_a_photo_while_the_stage_moves_leaves_no_live_transform_behind() {
+    let mut rt = opened_at((390.0, 500.0));
+    rt.frame(0.5);
+    tap(&mut rt, "tool-builtin.tone");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.stage_anim.is_some(), "the stage is moving");
+    rt.update(|s, _| s.end_session());
+    assert_eq!((rt.state.zoom_live_scale.get(), rt.state.zoom_live_offset.get()), (1.0, [0.0, 0.0]));
+}
+
+#[test]
 fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
     let mut rt = opened();
     crate::masks::tests::new_mask(&mut rt);
