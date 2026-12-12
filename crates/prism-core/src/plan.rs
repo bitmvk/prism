@@ -192,7 +192,12 @@ impl Layout {
             return Ok(());
         };
         match self.failed.iter().find(|f| f.at == raw.demosaic.id()) {
-            Some(f) => Err(crate::error::EngineError::InstanceFailed { at: f.at, tool: f.tool.clone(), failure: f.failure.clone() }),
+            Some(f) => Err(crate::error::EngineError::DemosaicFailed {
+                at: f.at,
+                tool: f.tool.clone(),
+                label: res.def(&raw.demosaic).map_or_else(|_| f.tool.to_string(), |def| def.name.clone()),
+                failure: f.failure.clone(),
+            }),
             None => Ok(()),
         }
     }

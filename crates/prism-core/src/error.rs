@@ -41,6 +41,8 @@ pub enum EngineError {
     Tool { tool: ToolId, failure: ToolFailure },
     #[error("`{tool}` {failure}")]
     InstanceFailed { at: InstanceId, tool: ToolId, failure: ToolFailure },
+    #[error("{label} {failure}")]
+    DemosaicFailed { at: InstanceId, tool: ToolId, label: String, failure: ToolFailure },
     #[error("render abandoned: no longer wanted")]
     Abandoned,
     #[error("not exported, a tool failed: {0}")]

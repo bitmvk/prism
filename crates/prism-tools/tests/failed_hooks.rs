@@ -303,7 +303,10 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
     let id = demosaic.id();
     rec.edit(eng.registry(), |rec| rec.raw_mut().expect("a mosaic photo is developed").demosaic = demosaic);
     let failed = |r: prism_core::Result<()>| match r {
-        Err(prism_core::EngineError::InstanceFailed { at, failure, .. }) => at == id && failure.to_string().contains("no reach at source scale"),
+        Err(e @ prism_core::EngineError::DemosaicFailed { at, .. }) => {
+            let said = e.to_string();
+            at == id && said.contains("no reach at source scale") && said.starts_with(&def.name) && !said.contains(&def.id.0)
+        }
         _ => false,
     };
     let preview = eng.render(&rec, &quarter_preview(), prism_core::render::Encoded).map(drop);
