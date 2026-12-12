@@ -501,11 +501,10 @@ pub(crate) fn tap_stack(s: &mut State) {
         return;
     }
     if panel_view(s) == PanelView::Stack {
-        close_panels(s);
+        s.close_panels();
         return;
     }
-    close_panels(s);
-    s.show_stack = true;
+    s.open_panel(EditorPanel::Stack);
 }
 
 pub(crate) fn bottom_row(key: &str, content: El, bottom: f32) -> El {
@@ -531,14 +530,6 @@ pub(crate) fn tap_masks(s: &mut State) {
         return;
     }
     masks::enter(s, None);
-}
-
-pub(crate) fn close_panels(s: &mut State) {
-    s.set_selected(None);
-    s.clear_pending();
-    s.close_other_panels();
-    s.instance_menu = false;
-    s.session.drags.stack = None;
 }
 
 pub(crate) fn panel_content_transition(e: El) -> El {
@@ -767,6 +758,14 @@ pub(crate) fn desired_panel_height(s: &State) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EditorPanel {
+    Closed,
+    Stack,
+    Tools,
+    Raw { lens_profiles: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelView {
     Hidden,
     Tool(InstanceId),
@@ -779,30 +778,25 @@ pub(crate) enum PanelView {
 }
 
 pub(crate) fn panel_view(s: &State) -> PanelView {
-    if let Some(v) = masks::panel_view(s) {
-        return v;
+    masks::panel_view(s, editor_panel_view(s))
+}
+
+fn editor_panel_view(s: &State) -> PanelView {
+    let Some(rec) = s.session.doc.rec() else {
+        return PanelView::Hidden;
+    };
+    let tool = match (s.session.doc.pending(), s.selected) {
+        (Some(p), _) => Some(p.id()),
+        (None, Some(id)) => rec.find(id).map(|_| id),
+        (None, None) => None,
+    };
+    match (s.panel(), tool) {
+        (EditorPanel::Stack, _) => PanelView::Stack,
+        (EditorPanel::Tools, _) => PanelView::Tools,
+        (EditorPanel::Closed | EditorPanel::Raw { .. }, Some(id)) => PanelView::Tool(id),
+        (EditorPanel::Raw { .. }, None) if rec.raw().is_some() => PanelView::Raw,
+        (EditorPanel::Closed | EditorPanel::Raw { .. }, None) => PanelView::Hidden,
     }
-    let rec = s.session.doc.rec();
-    if s.show_stack && rec.is_some() {
-        return PanelView::Stack;
-    }
-    if s.tools_open && rec.is_some() {
-        return PanelView::Tools;
-    }
-    if let Some(p) = s.session.doc.pending()
-        && rec.is_some()
-    {
-        return PanelView::Tool(p.id());
-    }
-    if let Some(id) = s.selected
-        && rec.is_some_and(|r| r.find(id).is_some())
-    {
-        return PanelView::Tool(id);
-    }
-    if s.raw_open && rec.is_some_and(|r| r.raw().is_some()) {
-        return PanelView::Raw;
-    }
-    PanelView::Hidden
 }
 
 pub(crate) fn can_toggle_chrome(s: &State) -> bool {

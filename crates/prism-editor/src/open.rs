@@ -208,7 +208,7 @@ impl State {
         let emb_frame_px = self.session.shown.frame_px;
         let use_binned_stage = o.use_binned_stage;
         let session_id = o.session_id;
-        self.close_the_panels_and_the_selection();
+        self.close_what_belongs_to_the_photo_being_left();
         let (session, not_followed) = crate::session::Session::of_an_open(opening, o);
         self.replace_session(session);
         self.report_contexts_not_followed(not_followed);
@@ -228,7 +228,7 @@ impl State {
 
     pub(crate) fn end_session(&mut self) {
         self.preview_asks.supersede();
-        self.close_the_panels_and_the_selection();
+        self.close_what_belongs_to_the_photo_being_left();
         self.replace_session(crate::session::Session::none(&self.wake));
         self.opening = None;
         self.clear_render_busy();

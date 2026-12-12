@@ -74,6 +74,19 @@ fn a_side_panel_resizes_only_within_its_bounds() {
 }
 
 #[test]
+fn a_side_toggled_while_all_are_hidden_is_the_only_one_shown() {
+    let mut sides = Sides::default();
+    sides.toggle_all();
+    assert!(!sides.shown(Side::Left) && !sides.shown(Side::Right));
+    sides.toggle(Side::Right);
+    assert!(!sides.shown(Side::Left) && sides.shown(Side::Right));
+    sides.toggle(Side::Right);
+    sides.toggle_all();
+    sides.toggle_all();
+    assert!(!sides.shown(Side::Left) && !sides.shown(Side::Right), "hiding all and back keeps both closed");
+}
+
+#[test]
 fn tab_hides_both_panels_and_brings_back_the_ones_that_were_open() {
     let mut rt = desk();
     press(&mut rt, Key::Function(7), Mods::default());

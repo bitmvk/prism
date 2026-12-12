@@ -61,7 +61,7 @@ pub(crate) fn tap_tool(s: &mut State, tool: &ToolId) {
         return;
     }
     open_tool(s, tool);
-    s.close_other_panels();
+    s.close_the_panels_beside_the_tool();
 }
 
 pub(crate) fn open_tool(s: &mut State, tool: &ToolId) {
@@ -95,7 +95,7 @@ pub(crate) fn add_tool(s: &mut State, tool: &ToolId) {
         rec.push(place, StackEntry::Tool(inst));
     });
     s.set_selected(new_id);
-    s.close_other_panels();
+    s.close_the_panels_beside_the_tool();
 }
 
 pub(crate) fn reorder_entry(s: &mut State, place: Place, id: InstanceId, target_idx: usize) -> bool {
@@ -242,7 +242,7 @@ pub(crate) fn switch_instance(s: &mut State, id: InstanceId) {
     }
     s.clear_pending();
     s.set_selected(Some(id));
-    s.close_other_panels();
+    s.close_the_panels_beside_the_tool();
 }
 
 pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
@@ -275,7 +275,7 @@ pub(crate) fn delete_instance(s: &mut State, id: InstanceId) {
             }
             None => {
                 open_tool(s, &tool);
-                s.close_other_panels();
+                s.close_the_panels_beside_the_tool();
             }
         }
     }

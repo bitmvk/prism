@@ -14,7 +14,7 @@ fn stack_panel_reorders_hides_and_removes() {
         ["builtin.tone", "builtin.vignette"]
     );
     toggle_stack(&mut rt);
-    assert!(rt.state.show_stack);
+    assert_eq!(rt.state.panel(), EditorPanel::Stack);
     rt.frame(0.0);
     let exposure = rt.state.session.doc.rec().unwrap().stack()[0].id();
     let vignette = rt.state.session.doc.rec().unwrap().stack()[1].id();
@@ -60,7 +60,7 @@ fn stack_panel_reorders_hides_and_removes() {
         rt.state.toasts.shown()
     );
     close_panel(&mut rt);
-    assert!(!rt.state.show_stack);
+    assert_ne!(rt.state.panel(), EditorPanel::Stack);
 }
 
 #[test]
@@ -230,7 +230,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
         "stack rows no longer have reset buttons"
     );
     tap(&mut rt, &format!("stack-edit-{}", exp_id.number()));
-    assert!(!rt.state.show_stack);
+    assert_ne!(rt.state.panel(), EditorPanel::Stack);
     assert_eq!(rt.state.selected, Some(exp_id));
     assert_eq!(instances(&rt.state).len(), 3);
     toggle_stack(&mut rt);

@@ -158,7 +158,7 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
         ),
         v => panic!("expected the Tone Curve panel, got {v:?}"),
     }
-    assert!(!rt.state.tools_open);
+    assert_ne!(rt.state.panel(), crate::EditorPanel::Tools);
 
     tap(&mut rt, "tool-all");
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
@@ -661,7 +661,7 @@ fn closing_the_browser_mid_drag_drops_the_lifted_cell_where_it_was() {
     let (x, y) = lift(&mut rt, "tool-builtin.geometry");
     glide(&mut rt, (x, y), (x + super::CELL_PITCH * 2.0, y), 8);
     assert_eq!(over(&rt), Some(Over::Row(2)));
-    rt.update(|s, _| crate::close_panels(s));
+    rt.update(|s, _| s.close_panels());
     rt.frame(1.0 / 60.0);
     assert!(rt.state.pins.drag.is_none() && !rt.state.pins.editing);
     assert!(ghost(&rt).is_none());

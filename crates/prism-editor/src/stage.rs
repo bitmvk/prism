@@ -1154,7 +1154,7 @@ pub(crate) fn close_open_panel(s: &mut State) {
         return;
     }
     leave_guided(s);
-    close_panels(s);
+    s.close_panels();
 }
 
 pub(crate) fn overlay_rect(StageSize { width: w, height: h }: StageSize, k: f32) -> StageRect {

@@ -66,10 +66,8 @@ pub struct State {
     pub(crate) rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     pub(crate) toasts: chrome::Toasts,
     pub(crate) selected: Option<InstanceId>,
-    pub(crate) show_stack: bool,
+    panel: EditorPanel,
     pub(crate) masks: masks::Masks,
-    pub(crate) raw_open: bool,
-    pub(crate) lens_profiles_open: bool,
     pub(crate) app_data: app_data::AppData,
     pub(crate) settings: settings::Settings,
     pub(crate) ai: crate::ai_masks::AiMasks,
@@ -78,7 +76,6 @@ pub struct State {
     pub(crate) gpu_loss: crate::gpu_loss::GpuLoss,
     pub(crate) ai_bench: crate::ai_bench::Bench,
     pub(crate) lib: library_ui::LibraryUi,
-    pub(crate) tools_open: bool,
     pub(crate) tools_tab: Option<Category>,
     pub(crate) pins: tool_row::Pins,
     pub(crate) row_geom: Cell<tool_row::RowGeom>,
@@ -218,12 +215,9 @@ impl State {
             rows_cache: Cell::new(None),
             toasts: chrome::Toasts::default(),
             selected: None,
-            show_stack: false,
+            panel: EditorPanel::Closed,
             masks: masks::Masks::new(&wake),
-            raw_open: false,
-            lens_profiles_open: false,
             app_data,
-            tools_open: false,
             tools_tab: None,
             pins: tool_row::Pins::default(),
             row_geom: Cell::new(tool_row::RowGeom::default()),
@@ -308,11 +302,32 @@ impl State {
         self.session.jobs.curve_histograms.promote_pending(id);
     }
 
-    pub(crate) fn close_other_panels(&mut self) {
-        self.show_stack = false;
-        self.raw_open = false;
+    pub(crate) fn panel(&self) -> EditorPanel {
+        self.panel
+    }
+
+    pub(crate) fn open_panel(&mut self, panel: EditorPanel) {
+        self.close_panels();
+        self.panel = panel;
+    }
+
+    pub(crate) fn show_lens_profiles(&mut self, shown: bool) {
+        if let EditorPanel::Raw { lens_profiles } = &mut self.panel {
+            *lens_profiles = shown;
+        }
+    }
+
+    pub(crate) fn close_panels(&mut self) {
+        self.set_selected(None);
+        self.clear_pending();
+        self.close_the_panels_beside_the_tool();
+        self.instance_menu = false;
+        self.session.drags.stack = None;
+    }
+
+    pub(crate) fn close_the_panels_beside_the_tool(&mut self) {
+        self.panel = EditorPanel::Closed;
         masks::close_panels_of_mode(self);
-        self.tools_open = false;
         tool_row::end_pins_editing(self);
     }
 
@@ -333,7 +348,7 @@ impl State {
         self.publish_live_transform();
     }
 
-    pub(crate) fn close_the_panels_and_the_selection(&mut self) {
+    pub(crate) fn close_what_belongs_to_the_photo_being_left(&mut self) {
         value_entry::close(self);
         crate::photo_adjust::reset(self);
         rename::close(self);
@@ -343,7 +358,7 @@ impl State {
         self.instance_menu = false;
         self.set_selected(None);
         self.clear_pending();
-        self.close_other_panels();
+        self.close_the_panels_beside_the_tool();
         self.end_drags();
     }
 

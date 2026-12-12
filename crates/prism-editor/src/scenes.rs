@@ -187,7 +187,7 @@ pub fn scene_photo(s: &mut State) {
         if std::env::var("PRISM_SNAP_COLOR_GRADING").is_err() {
             add_tool(s, &ToolId::new("builtin.color_grading"));
         }
-        s.show_stack = true;
+        s.open_panel(crate::EditorPanel::Stack);
         if std::env::var("PRISM_SNAP_STACK_DRAG").is_ok()
             && let Some(rec) = s.session.doc.rec()
             && let Some(top_id) = rec.stack().last().map(StackEntry::id)
@@ -206,8 +206,7 @@ pub fn scene_photo(s: &mut State) {
         && let Ok(z) = zstr.parse::<f32>()
         && z > 1.0
     {
-        s.set_selected(None);
-        s.show_stack = false;
+        s.close_panels();
         s.geometry.sync_layout(StageSize::new(370.0, 680.0), 2.0, crate::geometry::StageInsets::NONE);
         let (aspect, frame_px) = (s.preview_aspect(), s.session.shown.frame_px);
         s.change_view(crate::session::view::How::SettledWithoutRendering, |zoom| zoom.zoom_at(z, StagePt::new(185.0, 340.0), aspect, frame_px));

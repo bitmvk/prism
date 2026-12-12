@@ -21,10 +21,18 @@ impl Tab {
             Tab::Export
         } else if s.masks.open() {
             Tab::Masks
-        } else if tool_list::geometry_open(s) {
-            Tab::Geometry
         } else {
-            Tab::Edit
+            match panel_view(s) {
+                PanelView::Tool(id) if tool_list::crops(s, id) => Tab::Geometry,
+                PanelView::Hidden
+                | PanelView::Tool(_)
+                | PanelView::Stack
+                | PanelView::Raw
+                | PanelView::Layer(_)
+                | PanelView::MaskFeather(_)
+                | PanelView::MaskLayers(_)
+                | PanelView::Tools => Tab::Edit,
+            }
         }
     }
 
@@ -76,18 +84,18 @@ impl Tab {
             Tab::Masks => {
                 masks::leave(s);
             }
-            Tab::Geometry => close_panels(s),
+            Tab::Geometry => s.close_panels(),
             Tab::Edit => {}
         }
         match self {
             Tab::Geometry => {
-                close_panels(s);
+                s.close_panels();
                 if let Some(tool) = crate::editor::cropping_tool_id(s) {
                     open_cell(s, &tool.0);
                 }
             }
             Tab::Masks => {
-                close_panels(s);
+                s.close_panels();
                 masks::enter(s, None);
             }
             Tab::Export => s.open_export_panel(),

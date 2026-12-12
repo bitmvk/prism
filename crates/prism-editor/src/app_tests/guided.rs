@@ -557,7 +557,7 @@ fn guided_selection_clears_on_undo_back_and_tab_change() {
     open_guided_panel(&mut rt, id);
     tap(&mut rt, "guide-name-0");
     assert_eq!(rt.state.session.guides.selected(), Some(0));
-    rt.update(|s, _| close_panels(s));
+    rt.update(|s, _| s.close_panels());
     rt.frame(0.0);
     assert_eq!(rt.state.session.guides.open_instance(), None, "closing left the Guided panel");
     assert_eq!(rt.state.session.guides.selected(), None);

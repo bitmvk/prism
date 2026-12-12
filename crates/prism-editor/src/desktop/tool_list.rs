@@ -14,22 +14,23 @@ fn open_tool(s: &State) -> Option<ToolId> {
     }
 }
 
-pub(super) fn geometry_open(s: &State) -> bool {
-    open_tool(s).is_some_and(|t| crate::editor::cropping_tool_id(s) == Some(t))
+pub(super) fn crops(s: &State, id: InstanceId) -> bool {
+    s.find_instance(id)
+        .is_some_and(|i| crate::editor::cropping_tool_id(s).as_ref() == Some(i.tool()))
 }
 
 fn listed(cell: &Cell) -> bool {
     matches!(cell, Cell::Tool(def) if def.crop_controls().is_none())
 }
 
-pub(super) fn opens_in_place(s: &State) -> bool {
-    let (Some(eng), Some(tool)) = (s.engine.get(), open_tool(s)) else {
+pub(super) fn opens_in_place(s: &State, id: InstanceId) -> bool {
+    let (Some(eng), Some(inst)) = (s.engine.get(), s.find_instance(id)) else {
         return false;
     };
     offered(s, eng)
         .iter()
         .filter(|c| listed(c))
-        .any(|c| matches!(c, Cell::Tool(def) if def.id == tool))
+        .any(|c| matches!(c, Cell::Tool(def) if &def.id == inst.tool()))
 }
 
 pub(super) fn list(s: &State, k: &Kit, width: f32, scale: f32) -> El {
@@ -122,7 +123,7 @@ fn tool(s: &State, k: &Kit, cell: &Cell, open: bool, used: bool, width: f32, sca
         .children(open_id.into_iter().flat_map(|i| actions(s, i)))
         .on_press(move |s: &mut State| {
             if open {
-                close_panels(s);
+                s.close_panels();
             } else {
                 open_cell(s, &press_id);
             }

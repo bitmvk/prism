@@ -3364,7 +3364,7 @@ fn leaving_a_zoomed_crop_view_shows_the_rough_crop() {
         "the crop view is zoomed on its box"
     );
     assert_eq!(rt.state.preview.size(), (320, 200), "crop view: uncropped");
-    rt.update(|s, _| close_panels(s));
+    rt.update(|s, _| s.close_panels());
     rt.frame(1.0 / 60.0);
     assert_eq!(crop_view(&rt.state), None);
     assert!(!rt.state.zoom().is_zoomed(), "back to fit");
@@ -3393,7 +3393,7 @@ fn no_rough_crop_from_a_stale_base() {
             Progress::Completed,
         );
         assert!(!s.show_rough_crop(id), "the base predates the Straighten");
-        close_panels(s);
+        s.close_panels();
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(crop_view(&rt.state), None);

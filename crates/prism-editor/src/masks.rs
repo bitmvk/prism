@@ -9,7 +9,7 @@ use crate::gpu_image::GpuImage;
 use crate::{
     Ctl, HEADER_H, PANEL_HEADER_H, RUNE_TOUCH_SLOP_PT, PREVIEW_LONG_EDGE,
     PanelParts, PanelView, Place, QUICK_LONG_EDGE, STACK_ROW_GAP, STACK_ROW_H, Field,
-    StageLayout, State, ToastKind, close_panels, entry_button, entry_row, eyedropper,
+    StageLayout, State, ToastKind, entry_button, entry_row, eyedropper,
     guard, header_button, history, icon, instance_header, instance_name, reorder_handle,
     reorder_row, segment_button, segmented_control, tool_label,
     value_entry, widgets, choose_in_record, report_refusal_of,
@@ -650,7 +650,7 @@ pub(crate) fn open_feather(s: &mut State, mask: InstanceId) {
         add_feather(s, mask);
     }
     end_gesture(s);
-    close_panels(s);
+    s.close_panels();
     if let Some(v) = &mut s.masks.view {
         v.selected = Selected::Mask;
         v.panel = Panel::Feather;
@@ -774,7 +774,7 @@ pub(crate) fn select_mask(s: &mut State, mask: Option<InstanceId>) {
         end_gesture(s);
     }
     if other {
-        close_panels(s);
+        s.close_panels();
         s.masks.drop_answers();
     }
     let rev = s.session.doc.drawn_version();
@@ -879,7 +879,7 @@ pub(crate) fn tap_layers(s: &mut State) {
     if layers_open(s) {
         return close_panels_of_mode(s);
     }
-    close_panels(s);
+    s.close_panels();
     if let Some(v) = &mut s.masks.view {
         v.panel = Panel::Layers;
     }
@@ -993,7 +993,7 @@ pub(crate) fn back(s: &mut State) -> bool {
         return true;
     }
     if crate::panel_view(s) != PanelView::Hidden {
-        close_panels(s);
+        s.close_panels();
         return true;
     }
     leave(s)
@@ -1030,7 +1030,7 @@ fn switch(s: &mut State) {
     s.end_original_hold();
     eyedropper::disarm(s);
     eyedropper::drop_answers(s);
-    close_panels(s);
+    s.close_panels();
     s.end_drags();
 }
 
@@ -1066,22 +1066,24 @@ pub(crate) fn cancel_gesture(s: &mut State) {
     cancel_handle(s);
 }
 
-pub(crate) fn panel_view(s: &State) -> Option<PanelView> {
-    let v = s.masks.view.as_ref()?;
+pub(crate) fn panel_view(s: &State, editors: PanelView) -> PanelView {
+    let Some(v) = s.masks.view.as_ref() else {
+        return editors;
+    };
     match v.selected {
-        Selected::Layer(id) if s.find_instance(id).is_some() => Some(PanelView::Layer(id)),
-        Selected::Layer(_) => Some(PanelView::Hidden),
+        Selected::Layer(id) if s.find_instance(id).is_some() => PanelView::Layer(id),
+        Selected::Layer(_) => PanelView::Hidden,
         Selected::Mask => {
             let Some(m) = current(s) else {
-                return Some(PanelView::Hidden);
+                return PanelView::Hidden;
             };
             if s.selected.is_some() || s.session.doc.pending().is_some() {
-                return None;
+                return editors;
             }
             match (v.panel, feather_of(m)) {
-                (Panel::Feather, Some(f)) => Some(PanelView::MaskFeather(f.id())),
-                (Panel::None, _) => None,
-                (Panel::Layers | Panel::Feather, _) => Some(PanelView::MaskLayers(m.id())),
+                (Panel::Feather, Some(f)) => PanelView::MaskFeather(f.id()),
+                (Panel::None, _) => editors,
+                (Panel::Layers | Panel::Feather, _) => PanelView::MaskLayers(m.id()),
             }
         }
     }

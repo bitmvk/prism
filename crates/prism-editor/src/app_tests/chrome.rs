@@ -391,7 +391,7 @@ fn a_panel_closed_while_opening_carries_on_before_turning_back() {
         rt.frame(1.0 / 60.0);
         hs.push(shell_h(&rt));
     }
-    rt.update(|s, _| close_panels(s));
+    rt.update(|s, _| s.close_panels());
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
         hs.push(shell_h(&rt));
@@ -532,6 +532,6 @@ fn the_photo_keeps_one_margin_from_every_edge() {
     close_panel(&mut rt);
     crate::masks::tests::new_mask(&mut rt);
     crate::masks::tests::adjust(&mut rt);
-    rt.update(|s, _| close_panels(s));
+    rt.update(|s, _| s.close_panels());
     check(&mut rt, "mask mode");
 }

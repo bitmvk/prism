@@ -2066,7 +2066,7 @@ pub(crate) fn on_back(s: &mut State) -> bool {
         Screen::Settings => crate::settings_ui::back(s),
         Screen::Editor => {
             if crate::panel_view(s) != crate::PanelView::Hidden {
-                crate::close_panels(s);
+                s.close_panels();
             } else {
                 show_library(s);
             }

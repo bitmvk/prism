@@ -43,17 +43,17 @@ pub(crate) fn tap_raw(s: &mut State) {
         return;
     }
     if s.session.doc.rec().is_some_and(|r| r.raw().is_some()) {
-        let open = panel_view(s) != PanelView::Raw;
-        close_panels(s);
-        s.raw_open = open;
-        s.lens_profiles_open = false;
+        match panel_view(s) {
+            PanelView::Raw => s.close_panels(),
+            _ => s.open_panel(EditorPanel::Raw { lens_profiles: false }),
+        }
     }
 }
 
 pub(crate) fn raw_panel(s: &State, eng: &Engine, rec: &EditRecord) -> Option<PanelParts> {
     let t = tok::theme(true);
     let raw = rec.raw()?;
-    if s.lens_profiles_open {
+    if s.panel() == (EditorPanel::Raw { lens_profiles: true }) {
         return Some(lens_profiles_view(s));
     }
     let cfa = eng.source_cfa(rec)?;
@@ -136,7 +136,7 @@ pub(crate) fn lens_profiles_row(s: &State) -> El {
                         .truncate(),
                 ),
         )
-        .on_press(|s: &mut State| s.lens_profiles_open = true)
+        .on_press(|s: &mut State| s.show_lens_profiles(true))
 }
 
 pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
@@ -186,7 +186,7 @@ pub(crate) fn lens_profiles_view(s: &State) -> PanelParts {
                 "ui:back",
                 "Back to RAW settings",
             )
-            .on_press(|s: &mut State| s.lens_profiles_open = false),
+            .on_press(|s: &mut State| s.show_lens_profiles(false)),
         )
         .child(
             text("Lens profiles")

@@ -96,7 +96,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.vignette")));
     settle(&mut rt, "vignette", idle);
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     zoom_in(&mut rt, 2.0);
     assert!(can_toggle_chrome(&rt.state));
     tap_background(&mut rt, "header");
@@ -122,7 +122,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     settled(&mut rt);
     tap_background(&mut rt, "panel-shell");
 
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     settled(&mut rt);
     rt.update(|s, _| s.show_toast("Saved", ToastKind::Info));
     rt.frame(1.0 / 60.0);
@@ -149,7 +149,7 @@ fn a_tap_on_the_mask_rail_or_layers_panel_never_reaches_the_photo() {
     let mut rt = opened();
     crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     crate::masks::tests::adjust(&mut rt);
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     settled(&mut rt);
     zoom_in(&mut rt, 3.0);
     assert!(
@@ -433,7 +433,7 @@ fn photo_taps_follow_the_photo_zoomed_panned_and_rotated() {
     let id = crate::app_tests::open_geometry_tab(&mut rt);
     let rotate90 = param_path!("crop.rotate90").clone();
     rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Progress::Completed));
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     settled(&mut rt);
     assert!(rt.state.preview_aspect() < crate::geometry::Aspect::of_ratio(1.0), "rotated to portrait");
     photo_taps_hide_and_show(&mut rt, "rotated");
@@ -819,7 +819,7 @@ fn a_second_finger_on_another_control_leaves_the_first_fingers_scroll_alone() {
 fn stack_with_a_mask(rt: &mut Rt) -> (InstanceId, InstanceId, InstanceId) {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(rt, "tone", idle);
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     let mask = crate::masks::tests::new_mask(rt);
     crate::masks::tests::adjust(rt);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.hsl")));
@@ -969,7 +969,7 @@ fn an_adjustment_dragged_onto_a_mask_goes_inside_it_and_out_again() {
 fn rows_that_cant_go_inside_a_mask_are_refused_there() {
     let mut rt = opened();
     let (_, mask, _) = stack_with_a_mask(&mut rt);
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry", idle);
     toggle_stack(&mut rt);
@@ -1188,7 +1188,7 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
     let mut rt = opened();
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
     settle(&mut rt, "tone", idle);
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     let main_tone = rt.state.session.doc.rec().unwrap().stack()[0].id();
     let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
@@ -1514,7 +1514,7 @@ fn in_mask_mode_the_photo_at_fit_eases_when_the_bar_comes_and_goes() {
     let mut rt = opened();
     crate::masks::tests::new_mask(&mut rt);
     crate::masks::tests::adjust(&mut rt);
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     settled(&mut rt);
     let top = |rt: &Rt| {
         let sc = rt.window_scale();
@@ -1547,7 +1547,7 @@ fn in_mask_mode_the_photo_fits_between_the_header_and_the_tool_row() {
     let mut rt = opened();
     crate::masks::tests::new_mask(&mut rt);
     crate::masks::tests::adjust(&mut rt);
-    close_panels(&mut rt.state);
+    rt.state.close_panels();
     settled(&mut rt);
     let header = element_rect(&rt, "mask-header");
     let row = element_rect(&rt, "tool-row");

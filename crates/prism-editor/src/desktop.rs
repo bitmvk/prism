@@ -59,13 +59,17 @@ pub(crate) enum Side {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SidesShown {
+    Open { left: bool, right: bool },
+    AllHidden { left: bool, right: bool },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sides {
     left_w: f32,
     right_w: f32,
-    left_open: bool,
-    right_open: bool,
-    all_hidden: bool,
+    shown: SidesShown,
 }
 
 impl Default for Sides {
@@ -73,9 +77,10 @@ impl Default for Sides {
         Self {
             left_w: LEFT_W,
             right_w: RIGHT_W,
-            left_open: true,
-            right_open: true,
-            all_hidden: false,
+            shown: SidesShown::Open {
+                left: true,
+                right: true,
+            },
         }
     }
 }
@@ -89,11 +94,11 @@ impl Sides {
     }
 
     pub(crate) fn shown(&self, side: Side) -> bool {
-        !self.all_hidden
-            && match side {
-                Side::Left => self.left_open,
-                Side::Right => self.right_open,
-            }
+        match (self.shown, side) {
+            (SidesShown::Open { left, .. }, Side::Left) => left,
+            (SidesShown::Open { right, .. }, Side::Right) => right,
+            (SidesShown::AllHidden { .. }, _) => false,
+        }
     }
 
     pub(crate) fn resize(&mut self, side: Side, w: f32) {
@@ -105,20 +110,23 @@ impl Sides {
     }
 
     pub(crate) fn toggle(&mut self, side: Side) {
-        if self.all_hidden {
-            self.all_hidden = false;
-            self.left_open = side == Side::Left;
-            self.right_open = side == Side::Right;
-            return;
-        }
-        match side {
-            Side::Left => self.left_open = !self.left_open,
-            Side::Right => self.right_open = !self.right_open,
-        }
+        self.shown = match self.shown {
+            SidesShown::AllHidden { .. } => SidesShown::Open {
+                left: side == Side::Left,
+                right: side == Side::Right,
+            },
+            SidesShown::Open { left, right } => SidesShown::Open {
+                left: left != (side == Side::Left),
+                right: right != (side == Side::Right),
+            },
+        };
     }
 
     pub(crate) fn toggle_all(&mut self) {
-        self.all_hidden = !self.all_hidden;
+        self.shown = match self.shown {
+            SidesShown::Open { left, right } => SidesShown::AllHidden { left, right },
+            SidesShown::AllHidden { left, right } => SidesShown::Open { left, right },
+        };
     }
 
     fn content_w(&self, side: Side) -> f32 {
@@ -498,11 +506,7 @@ fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
             tabs::Tab::Geometry => body.child(open_panel(s, k, content_w, scale)),
             tabs::Tab::Masks => body.child(mask_panel::view(s, k, content_w, scale)),
             tabs::Tab::Edit => {
-                let view = panel_view(s);
-                let on_top = !matches!(
-                    view,
-                    PanelView::Hidden | PanelView::Stack | PanelView::Tools
-                ) && !tool_list::opens_in_place(s);
+                let on_top = shown_above_the_tool_list(s, panel_view(s));
                 body.children(on_top.then(|| open_panel(s, k, content_w, scale)))
                     .child(tool_list::list(s, k, content_w, scale))
             }
@@ -518,6 +522,14 @@ fn right_panel(s: &State, k: &Kit, scale: f32) -> El {
                 .a11y_hidden(),
         )
         .child(body.scroll(ScrollSpec::default()))
+}
+
+fn shown_above_the_tool_list(s: &State, view: PanelView) -> bool {
+    match view {
+        PanelView::Hidden | PanelView::Stack | PanelView::Tools => false,
+        PanelView::Tool(id) => !tool_list::opens_in_place(s, id),
+        PanelView::Raw | PanelView::Layer(_) | PanelView::MaskFeather(_) | PanelView::MaskLayers(_) => true,
+    }
 }
 
 fn open_panel(s: &State, k: &Kit, width: f32, scale: f32) -> El {
@@ -600,7 +612,7 @@ pub(crate) fn close_on_escape(s: &mut State) -> bool {
         return true;
     }
     if panel_view(s) != PanelView::Hidden && !s.masks.open() {
-        close_panels(s);
+        s.close_panels();
         return true;
     }
     false

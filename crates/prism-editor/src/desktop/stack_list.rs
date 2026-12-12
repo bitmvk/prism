@@ -44,7 +44,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                 .gap(6.0)
                 .center_y()
                 .radius(5.0)
-                .fill(if s.raw_open {
+                .fill(if matches!(s.panel(), EditorPanel::Raw { .. }) {
                     selected_fill()
                 } else {
                     Color::TRANSPARENT
@@ -62,9 +62,7 @@ pub(super) fn list(s: &State, eng: &Engine, rec: &EditRecord) -> El {
                         .truncate(),
                 )
                 .on_press(|s: &mut State| {
-                    close_panels(s);
-                    s.raw_open = true;
-                    s.lens_profiles_open = false;
+                    s.open_panel(EditorPanel::Raw { lens_profiles: false });
                 }),
         );
     }

@@ -351,7 +351,7 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
         }
     };
     if rt.find(&key).is_none() {
-        rt.update(|s, _| close_panels(s));
+        rt.update(|s, _| s.close_panels());
         rt.frame(1.0 / 60.0);
         return;
     }

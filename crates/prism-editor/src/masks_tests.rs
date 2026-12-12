@@ -3147,7 +3147,7 @@ fn holding_the_photo_in_mask_mode_turns_the_mask_and_what_is_above_off() {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Progress::Completed);
-        crate::close_panels(s);
+        s.close_panels();
     });
     settled(&mut rt);
     let preview = |rt: &Rt| rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -3453,7 +3453,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
         crate::add_tool(s, &ToolId::new("builtin.tone"));
         let id = s.selected.unwrap();
         crate::set_param(s, id, &exposure(), 2.0, Progress::Completed);
-        crate::close_panels(s);
+        s.close_panels();
     });
     settled(&mut rt);
     rt.update(|s, _| {
@@ -3563,7 +3563,7 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
         assert!(!layers_open(&rt.state), "{cell}");
         tap(&mut rt, CURRENT);
         assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
-        assert!(!rt.state.show_stack && !rt.state.tools_open, "{cell}");
+        assert_eq!(rt.state.panel(), crate::EditorPanel::Closed, "{cell}");
     }
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);

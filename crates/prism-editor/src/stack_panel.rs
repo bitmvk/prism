@@ -286,9 +286,7 @@ pub(crate) fn stack_panel(s: &State, eng: &Engine, rec: &EditRecord) -> PanelPar
                     .opacity(0.7),
             )
             .on_press(|s: &mut State| {
-                close_panels(s);
-                s.raw_open = true;
-                s.lens_profiles_open = false;
+                s.open_panel(EditorPanel::Raw { lens_profiles: false });
             });
         list = list.child(raw_row);
     }

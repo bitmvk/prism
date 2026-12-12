@@ -1,6 +1,6 @@
 use crate::{
     PANEL_HEADER_H, PanelParts, PanelView, Place, STACK_ROW_GAP, State, TOOL_CELL_H, TOOL_CELL_W,
-    TOOL_ICON, TOOL_ROW_H, addable, close_panels, panel_button, panel_view, place, pulls_up,
+    TOOL_ICON, TOOL_ROW_H, addable, panel_button, panel_view, place, pulls_up,
     tap_masks, stack_cell, tap_raw, tap_tool, tool_cell, tool_instances,
 };
 use prism_core::Engine;
@@ -580,9 +580,10 @@ fn tap_all(s: &mut State) {
     if crate::pending_guides::defer_until_settled(s, tap_all) {
         return;
     }
-    let open = !s.tools_open && !unpinned_tool_open(s);
-    close_panels(s);
-    s.tools_open = open;
+    match s.panel() != crate::EditorPanel::Tools && !unpinned_tool_open(s) {
+        true => s.open_panel(crate::EditorPanel::Tools),
+        false => s.close_panels(),
+    }
 }
 
 pub(crate) fn open_cell(s: &mut State, id: &str) {
@@ -683,7 +684,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         "ui:grid",
         "All",
         "All tools",
-        s.tools_open || unpinned_tool_open(s),
+        s.panel() == crate::EditorPanel::Tools || unpinned_tool_open(s),
     )
     .on_press(tap_all);
     let cells = row()

@@ -267,7 +267,8 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     s.selected = Some(id);
     assert_eq!(panel_view(&s), PanelView::Tool(id));
 
-    s.show_stack = true;
+    s.open_panel(EditorPanel::Stack);
+    s.selected = Some(id);
     assert_eq!(
         panel_view(&s),
         PanelView::Stack,
@@ -276,7 +277,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
 
     s.selected = None;
     assert_eq!(panel_view(&s), PanelView::Stack);
-    s.show_stack = false;
+    s.close_panels();
     assert_eq!(panel_view(&s), PanelView::Hidden);
 
     s.selected = Some(InstanceId::for_test(99));
@@ -287,7 +288,7 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
     );
     s.selected = None;
 
-    s.raw_open = true;
+    s.open_panel(EditorPanel::Raw { lens_profiles: false });
     assert_eq!(panel_view(&s), PanelView::Hidden);
     let rec = s.session.doc.record_behind_the_apps_back();
     rec.edit(&Registry::new(DeviceLimits::DESKTOP), |rec| {
@@ -301,6 +302,22 @@ fn panel_opens_only_for_a_tool_stack_or_raw_settings() {
         PanelView::Tool(id),
         "selecting a tool closes RAW"
     );
+}
+
+#[test]
+fn opening_a_panel_closes_the_open_tool_and_the_panel_open_before_it() {
+    let id = InstanceId::for_test(7);
+    let mut s = State::new::<PhoneTest>();
+    s.session.doc.open(record_with(id, "builtin.tone"));
+    s.selected = Some(id);
+    s.open_panel(EditorPanel::Tools);
+    assert_eq!(s.selected, None, "the tool closed");
+    assert_eq!(panel_view(&s), PanelView::Tools);
+    s.open_panel(EditorPanel::Stack);
+    assert_eq!(s.panel(), EditorPanel::Stack, "Tools closed");
+    s.close_panels();
+    assert_eq!(s.panel(), EditorPanel::Closed);
+    assert_eq!(panel_view(&s), PanelView::Hidden);
 }
 
 fn crop_to_half(rt: &mut Runtime<State>) -> InstanceId {

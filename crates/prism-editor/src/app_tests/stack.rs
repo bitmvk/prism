@@ -180,7 +180,7 @@ fn plus_commits_a_new_instance_and_the_dropdown_switches_instances() {
     rt.frame(0.5);
     tap(&mut rt, &format!("stack-edit-{}", id1.number()));
     rt.frame(0.5);
-    assert!(!rt.state.show_stack);
+    assert_ne!(rt.state.panel(), EditorPanel::Stack);
     assert_eq!(
         rt.state.selected,
         Some(id1),
