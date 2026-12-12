@@ -207,9 +207,9 @@ impl State {
         let emb_frame_px = self.frame_px;
         let use_binned_stage = o.use_binned_stage;
         let session_id = o.session_id;
-        self.reset_view_state();
+        self.clear_the_screen_around_the_session();
         let (session, not_followed) = crate::session::Session::of_an_open(opening, o);
-        self.session = session;
+        self.replace_session(session);
         self.report_contexts_not_followed(not_followed);
         if embedded_preview_on_screen {
             self.has_preview = true;
@@ -227,13 +227,13 @@ impl State {
 
     pub(crate) fn end_session(&mut self) {
         self.preview_asks.supersede();
-        self.session = crate::session::Session::none(&self.wake);
+        self.replace_session(crate::session::Session::none(&self.wake));
         self.opening = None;
         self.clear_render_busy();
         self.session.original.rendering_stopped();
         self.lib.editing = None;
         export_ui::close(self);
-        self.reset_view_state();
+        self.clear_the_screen_around_the_session();
         self.has_preview = false;
         self.preview = GpuImage::new();
     }

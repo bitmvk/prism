@@ -31,11 +31,6 @@ impl GuideEdits {
     pub(crate) fn take_pending(&mut self) -> Option<Pending> {
         self.pending.take()
     }
-
-    pub(crate) fn forget(&mut self) {
-        self.pending = None;
-        self.leave = None;
-    }
 }
 
 pub(crate) fn shown(s: &State, inst: &Instance) -> Vec<Guide> {

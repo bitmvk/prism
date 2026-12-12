@@ -382,7 +382,12 @@ impl State {
         }
     }
 
-    pub(crate) fn reset_view_state(&mut self) {
+    pub(crate) fn replace_session(&mut self, session: crate::session::Session) {
+        self.session = session;
+        self.publish_live_transform();
+    }
+
+    pub(crate) fn clear_the_screen_around_the_session(&mut self) {
         value_entry::close(self);
         self.photo_adjust.reset();
         rename::close(self);
@@ -395,13 +400,9 @@ impl State {
         self.close_other_panels();
         self.stack_drag = None;
         self.end_drags();
-        self.session.guides.edits.forget();
         self.clear_photo_tap();
-        self.set_view(crate::session::view::ViewTransform::FIT, crate::session::view::How::Settled);
-        self.session.view.pan_drag = Default::default();
         self.tile_cache.clear();
         self.tile_worker.cancel();
-        self.session.jobs.proxy_upgrade.cancel();
         self.embedded_session = crate::session::SessionId::default();
         self.open_stage = OpenStage::None;
         self.uses_binned_stage = false;
@@ -409,12 +410,8 @@ impl State {
         self.last_zoom_final_ms = 0;
         self.preview_asks.forget();
         self.last_committed_tile = (DrawnVersion::default(), 0, 0);
-        self.session.original.forget();
-        self.session.original.let_go();
-        self.session.jobs.original_rendered.cancel();
         self.render_in_flight = None;
         self.show_render_indicator = false;
-        self.session.jobs.slow_render.cancel();
         self.frame_px = (0, 0);
         self.base_frame_px = (0, 0);
         self.fit_preview_rev = DrawnVersion::default();
@@ -427,7 +424,6 @@ impl State {
         self.base_rec = None;
         self.geometry_drag = None;
         self.last_tile_render = None;
-        self.session.view.crop.framed = None;
         self.session.view.crop.settle = None;
         self.cached_tool_ctx.replace(None);
         self.shown_crop_view = None;
