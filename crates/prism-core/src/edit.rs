@@ -5,7 +5,7 @@ use crate::tool::{Blob, LoadedBlob, Recorded, SavedBlob, ToolDef, ToolId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use crate::shared::Shared;
 
 mod blobs;
 mod format;
@@ -66,15 +66,9 @@ impl Blend {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct Instance(Arc<InstanceFields>);
-
-impl PartialEq for Instance {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
-    }
-}
+pub struct Instance(Shared<InstanceFields>);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct InstanceFields {
@@ -223,10 +217,7 @@ impl Instance {
     }
 
     fn fields_mut(&mut self) -> &mut InstanceFields {
-        if Arc::strong_count(&self.0) > 1 {
-            crate::cost::pay(crate::cost::Cost::InstanceCopiedOnWrite);
-        }
-        Arc::make_mut(&mut self.0)
+        self.0.make_mut(crate::cost::Cost::InstanceCopiedOnWrite)
     }
 
     pub(crate) fn id_mut(&mut self) -> &mut InstanceId {
@@ -246,7 +237,7 @@ impl Instance {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn as_saved_for_tool(&self, tool: ToolId) -> Self {
-        Self(Arc::new(InstanceFields { tool, ..InstanceFields::clone(&self.0) }))
+        Self(Shared::new(InstanceFields { tool, ..InstanceFields::clone(&self.0) }))
     }
 
     #[cfg(any(test, feature = "test-util"))]
@@ -258,7 +249,7 @@ impl Instance {
     pub fn as_saved_at_version(&self, tool_version: u32, saved: impl FnOnce(&mut Params)) -> Self {
         let mut params = self.0.params.clone();
         saved(&mut params);
-        Self(Arc::new(InstanceFields {
+        Self(Shared::new(InstanceFields {
             tool_version,
             params,
             ..InstanceFields::clone(&self.0)
@@ -267,7 +258,7 @@ impl Instance {
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn for_test(id: InstanceId, tool: ToolId) -> Self {
-        Self(Arc::new(InstanceFields {
+        Self(Shared::new(InstanceFields {
             id,
             tool,
             tool_version: 1,
@@ -603,7 +594,7 @@ impl EditRecord {
     }
 
     pub fn instance(&mut self, def: &ToolDef) -> Instance {
-        Instance(Arc::new(InstanceFields {
+        Instance(Shared::new(InstanceFields {
             id: self.alloc_id(),
             tool: def.id.clone(),
             tool_version: def.version,
@@ -1178,6 +1169,21 @@ wgsl = "main.wgsl"
         let mut another_held = inst.params().clone();
         another_held.set("amount", 8.0f32);
         assert!(matches!(inst.set_params(&def, another_held), Err(ParamError::OutOfRange { .. })), "a new out-of-range value is a change");
+    }
+
+    #[test]
+    fn comparing_two_snapshots_of_a_layer_compares_only_the_strokes_they_do_not_share() {
+        const STROKES: usize = 200;
+        let def = tool_with_two_amounts_and_strokes();
+        let mut fresh = Instance::for_test(InstanceId(1), def.id.clone());
+        fresh.set_params(&def, def.default_params()).expect("defaults pass the schema");
+        let before = fresh.with_saved_params(|p| p.set("strokes", (0..STROKES).map(|i| stroke(i as f32)).collect::<Vec<_>>()));
+        let mut after = before.clone();
+        let point = StrokePoint { at: Pt::new(0.6, 0.0), pressure: 1.0 };
+        after.change_params(&def, |p| def.params.edit_strokes(p, "strokes", StrokeEdit::AddPoint(point))).unwrap();
+        let compared = paid_by_this_thread(Cost::StrokeContentCompared);
+        assert_ne!(before, after);
+        assert_eq!(paid_by_this_thread(Cost::StrokeContentCompared) - compared, 1, "only the last stroke differs in pointer, so only it is compared");
     }
 
     #[test]

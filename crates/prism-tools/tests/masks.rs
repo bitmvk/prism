@@ -497,7 +497,7 @@ fn wave(i: usize, erase: bool) -> Stroke {
     }
 }
 
-fn fold(strokes: &[std::sync::Arc<Stroke>], pos: Pt) -> f32 {
+fn fold(strokes: &[prism_core::shared::Shared<Stroke>], pos: Pt) -> f32 {
     let mut c = 0.0f32;
     for d in prism_core::wgsl::stroke_dabs(strokes.iter().map(|s| &**s)).as_chunks::<6>().0 {
         let t = pos.dist(Pt::new(d[0], d[1])) / d[2].max(1e-6);

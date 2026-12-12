@@ -1,6 +1,7 @@
 use crate::params::BlobRef;
 use crate::tool::Blob;
 use std::collections::{BTreeMap, BTreeSet};
+use crate::shared::Shared;
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize)]
@@ -28,25 +29,16 @@ impl Stored {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Blobs(Arc<BTreeMap<BlobRef, Stored>>);
-
-impl PartialEq for Blobs {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
-    }
-}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Blobs(Shared<BTreeMap<BlobRef, Stored>>);
 
 impl Blobs {
     pub(crate) fn from_saved(blobs: BTreeMap<BlobRef, Blob>) -> Self {
-        Self(Arc::new(blobs.into_iter().map(|(r, b)| (r, Stored::of(b))).collect()))
+        Self(Shared::new(blobs.into_iter().map(|(r, b)| (r, Stored::of(b))).collect()))
     }
 
     fn stored_mut(&mut self) -> &mut BTreeMap<BlobRef, Stored> {
-        if Arc::strong_count(&self.0) > 1 {
-            crate::cost::pay(crate::cost::Cost::BlobsCopiedOnWrite);
-        }
-        Arc::make_mut(&mut self.0)
+        self.0.make_mut(crate::cost::Cost::BlobsCopiedOnWrite)
     }
 
     pub(crate) fn put(&mut self, blob: Blob) -> BlobRef {

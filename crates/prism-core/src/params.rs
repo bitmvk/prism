@@ -2,7 +2,7 @@ use crate::cost::{Cost, pay};
 use crate::geom::{Mat3, Pt, Rect};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::shared::Shared;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,13 +208,21 @@ pub struct StrokePoint {
     pub pressure: f32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Stroke {
     pub points: Vec<StrokePoint>,
     pub radius: f32,
     pub hardness: f32,
     pub flow: f32,
     pub erase: bool,
+}
+
+impl PartialEq for Stroke {
+    fn eq(&self, other: &Self) -> bool {
+        pay(Cost::StrokeContentCompared);
+        let Stroke { points, radius, hardness, flow, erase } = self;
+        (points, radius, hardness, flow, erase) == (&other.points, &other.radius, &other.hardness, &other.flow, &other.erase)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -400,7 +408,7 @@ pub enum ParamValue {
     Matrix3(Mat3),
     Point(Pt),
     Rect(Rect),
-    Strokes(Vec<Arc<Stroke>>),
+    Strokes(Vec<Shared<Stroke>>),
     Blob(Option<BlobRef>),
     Text(String),
     Struct(BTreeMap<String, ParamValue>),
@@ -471,7 +479,7 @@ impl ParamKind {
 pub enum StrokeEdit<'a> {
     Begin(Stroke),
     AddPoint(StrokePoint),
-    ReplaceAfter { keep: usize, with: &'a [Arc<Stroke>] },
+    ReplaceAfter { keep: usize, with: &'a [Shared<Stroke>] },
 }
 
 fn point_is_finite(p: &StrokePoint) -> bool {
@@ -483,30 +491,16 @@ fn stroke_is_finite(s: &Stroke) -> bool {
     s.radius.is_finite() && s.hardness.is_finite() && s.flow.is_finite() && s.points.iter().all(point_is_finite)
 }
 
-fn stroke_mut(stroke: &mut Arc<Stroke>) -> &mut Stroke {
-    if Arc::strong_count(stroke) > 1 {
-        pay(Cost::StrokeCopiedOnWrite);
-    }
-    Arc::make_mut(stroke)
+fn stroke_mut(stroke: &mut Shared<Stroke>) -> &mut Stroke {
+    stroke.make_mut(Cost::StrokeCopiedOnWrite)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Params(SharedValues);
 
-#[derive(Debug, Default)]
-struct SharedValues(Arc<BTreeMap<String, ParamValue>>);
-
-impl PartialEq for SharedValues {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
-    }
-}
-
-impl Clone for SharedValues {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SharedValues(Shared<BTreeMap<String, ParamValue>>);
 
 impl std::ops::Deref for SharedValues {
     type Target = BTreeMap<String, ParamValue>;
@@ -518,28 +512,13 @@ impl std::ops::Deref for SharedValues {
 
 impl std::ops::DerefMut for SharedValues {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        if Arc::strong_count(&self.0) > 1 {
-            pay(Cost::ParamsCopiedOnWrite);
-        }
-        Arc::make_mut(&mut self.0)
-    }
-}
-
-impl Serialize for SharedValues {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
-    }
-}
-
-impl<'de> Deserialize<'de> for SharedValues {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        BTreeMap::deserialize(d).map(|values| Self(Arc::new(values)))
+        self.0.make_mut(Cost::ParamsCopiedOnWrite)
     }
 }
 
 impl FromIterator<(String, ParamValue)> for SharedValues {
     fn from_iter<I: IntoIterator<Item = (String, ParamValue)>>(iter: I) -> Self {
-        Self(Arc::new(iter.into_iter().collect()))
+        Self(Shared::new(iter.into_iter().collect()))
     }
 }
 
@@ -652,7 +631,7 @@ impl ParamSchema {
             return Err(ParamError::WrongKind { path: key.into() });
         };
         match edit {
-            StrokeEdit::Begin(stroke) => strokes.push(Arc::new(stroke)),
+            StrokeEdit::Begin(stroke) => strokes.push(Shared::new(stroke)),
             StrokeEdit::AddPoint(point) => {
                 if let Some(last) = strokes.last_mut() {
                     stroke_mut(last).points.push(point);
@@ -695,7 +674,7 @@ impl ParamSchema {
     }
 
     pub(crate) fn check_changed(&self, before: &Params, after: &Params) -> Result<(), ParamError> {
-        if Arc::ptr_eq(&before.0.0, &after.0.0) {
+        if Shared::same(&before.0.0, &after.0.0) {
             return Ok(());
         }
         after.iter().try_for_each(|(key, value)| {
@@ -926,11 +905,11 @@ param_conv!(ColorRamp, Gradient => Gradient);
 param_conv!(Mat3, Matrix3 => Matrix3);
 param_conv!(Pt, Point => Point);
 param_conv!(Rect, Rect => Rect);
-param_conv!(Vec<Arc<Stroke>>, Strokes => Strokes);
+param_conv!(Vec<Shared<Stroke>>, Strokes => Strokes);
 
 impl From<Vec<Stroke>> for ParamValue {
     fn from(strokes: Vec<Stroke>) -> Self {
-        ParamValue::Strokes(strokes.into_iter().map(Arc::new).collect())
+        ParamValue::Strokes(strokes.into_iter().map(Shared::new).collect())
     }
 }
 param_conv!(Option<BlobRef>, Blob => Blob);
@@ -1153,7 +1132,7 @@ fn check_changed_value(kind: &ParamKind, held: &ParamValue, changed: &ParamValue
             }
         }),
         (K::Strokes, V::Strokes(held), V::Strokes(changed)) => {
-            let is_new_or_changed = |(i, stroke): &(usize, &Arc<Stroke>)| held.get(*i).is_none_or(|h| !Arc::ptr_eq(h, stroke));
+            let is_new_or_changed = |(i, stroke): &(usize, &Shared<Stroke>)| held.get(*i).is_none_or(|h| !Shared::same(h, stroke));
             match changed.iter().enumerate().filter(is_new_or_changed).all(|(_, stroke)| stroke_is_finite(stroke)) {
                 true => Ok(()),
                 false => Err(ParamError::NotFinite { path: path.into() }),
@@ -1333,7 +1312,7 @@ mod tests {
             Err(ParamError::WrongKind { .. })
         ));
         assert_eq!(p, before, "a refused stroke edit changes nothing");
-        let kept = [Arc::new(stroke(3.0))];
+        let kept = [Shared::new(stroke(3.0))];
         schema.edit_strokes(&mut p, "strokes", StrokeEdit::ReplaceAfter { keep: 0, with: &kept }).unwrap();
         assert_eq!(strokes(&p), kept);
     }

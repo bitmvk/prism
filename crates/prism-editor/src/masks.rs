@@ -1792,7 +1792,7 @@ fn stroke_point(
     }
 }
 
-fn strokes_of(params: &Params) -> &[Arc<Stroke>] {
+fn strokes_of(params: &Params) -> &[prism_core::shared::Shared<Stroke>] {
     params
         .values()
         .find_map(|v| match v {
@@ -1811,7 +1811,7 @@ fn write_strokes(
     rec: &mut RecordEdit<'_>,
     layer: InstanceId,
     base: usize,
-    live: &[Arc<Stroke>],
+    live: &[prism_core::shared::Shared<Stroke>],
 ) -> Result<(), ChoiceRefused> {
     let inst = rec.find_mut(layer).ok_or(ChoiceRefused::UnknownInstance(layer))?;
     let def = eng.registry().tool(inst.tool()).ok_or_else(|| ChoiceRefused::UnknownTool(inst.tool().clone()))?;

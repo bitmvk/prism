@@ -245,7 +245,7 @@ fn undo_during_a_live_drag_cancels_it_first() {
     );
     assert_eq!(layer_ids(&rt.state).len(), 1, "its mask stays");
     redo(&mut rt);
-    let strokes: Vec<std::sync::Arc<prism_core::params::Stroke>> = rt
+    let strokes: Vec<prism_core::shared::Shared<prism_core::params::Stroke>> = rt
         .state
         .find_instance(layer)
         .unwrap()

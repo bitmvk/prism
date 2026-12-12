@@ -474,7 +474,7 @@ fn geometry_handles_and_strokes_convert() {
     for (phase, x) in [(Phase::Begin, 0.7), (Phase::Move, 0.2), (Phase::End, 0.3), (Phase::Begin, 0.4)] {
         value(cb.stroke(Caller::Plan, &mut q, &ctx(), ev(phase, x)));
     }
-    let strokes = q.at_as::<Vec<std::sync::Arc<prism_core::params::Stroke>>>(param_path!("strokes")).unwrap();
+    let strokes = q.at_as::<Vec<prism_core::shared::Shared<prism_core::params::Stroke>>>(param_path!("strokes")).unwrap();
     let amount = p.at_as::<f32>(param_path!("amount")).unwrap();
     let point = |x: f32, y: f32, pressure: f32| prism_core::params::StrokePoint { at: Pt::new(x, y), pressure };
     assert_eq!(strokes.len(), 2);

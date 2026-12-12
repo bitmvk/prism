@@ -190,7 +190,7 @@ fn dragging_a_radial_gradients_handle_sets_the_value_whose_handle_lands_nearest_
 }
 
 fn strokes_of(p: &Params) -> Vec<Stroke> {
-    let shared: Vec<std::sync::Arc<Stroke>> = p.at_as(&prism_core::ParamPath::key("strokes")).unwrap_or_default();
+    let shared: Vec<prism_core::shared::Shared<Stroke>> = p.at_as(&prism_core::ParamPath::key("strokes")).unwrap_or_default();
     shared.iter().map(|s| Stroke::clone(s)).collect()
 }
 

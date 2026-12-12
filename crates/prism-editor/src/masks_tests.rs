@@ -187,7 +187,7 @@ fn long_press(rt: &mut Rt, key: &str) {
     rt.frame(1.0 / 60.0);
 }
 
-fn strokes(s: &State) -> Vec<std::sync::Arc<Stroke>> {
+fn strokes(s: &State) -> Vec<prism_core::shared::Shared<Stroke>> {
     let id = layer_of(s);
     s.find_instance(id).unwrap().params().at_as(param_path!("strokes")).unwrap()
 }

@@ -28,7 +28,7 @@ struct ShaderContent {
 
 #[derive(Clone, Debug)]
 pub(crate) struct ShaderUnitId {
-    content: Arc<ShaderContent>,
+    content: crate::shared::Shared<ShaderContent>,
     content_hash: u64,
 }
 
@@ -37,7 +37,7 @@ impl ShaderUnitId {
         use std::hash::{BuildHasher, BuildHasherDefault};
         let content_hash =
             BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(&content);
-        ShaderUnitId { content: Arc::new(content), content_hash }
+        ShaderUnitId { content: crate::shared::Shared::new(content), content_hash }
     }
 
     pub(crate) fn content_hash(&self) -> u64 {
@@ -58,7 +58,7 @@ impl ShaderUnitId {
 impl PartialEq for ShaderUnitId {
     fn eq(&self, other: &Self) -> bool {
         self.content_hash == other.content_hash
-            && (Arc::ptr_eq(&self.content, &other.content) || self.content == other.content)
+            && self.content == other.content
     }
 }
 
