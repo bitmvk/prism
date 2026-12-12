@@ -2287,7 +2287,7 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     let mut rt = app_on(phone, Some(&dir));
     let develops = Arc::new(AtomicU64::new(0));
     let counted = develops.clone();
-    crate::test_seam::on_thumbnail_develop(move || {
+    crate::test_seam::on(crate::test_seam::At::ThumbnailDevelopStarted, move || {
         counted.fetch_add(1, Ordering::SeqCst);
     });
     open_picker(&mut rt);
@@ -2401,7 +2401,7 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     let started = Mutex::new(started);
     let develops = Arc::new(AtomicU64::new(0));
     let counted = develops.clone();
-    crate::test_seam::on_thumbnail_develop(move || {
+    crate::test_seam::on(crate::test_seam::At::ThumbnailDevelopStarted, move || {
         counted.fetch_add(1, Ordering::SeqCst);
         let _ = started.lock().unwrap().send(());
         let _ = wait

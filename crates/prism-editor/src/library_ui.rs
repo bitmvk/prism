@@ -1087,7 +1087,7 @@ impl Develop {
         library_batch::develop_thumb(&self.ctx, file, store, long_edge, || {
             let free = !self.life.ended();
             if free {
-                crate::test_seam::thumbnail_develop_started();
+                crate::test_seam::reached(crate::test_seam::At::ThumbnailDevelopStarted);
             }
             free
         })

@@ -22,6 +22,14 @@ pub(crate) enum Seen {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum At {
+    ThumbnailDevelopStarted,
+    PreviewRendered,
+    TileBatchStarted,
+    TileBatchAbandoned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Hold {
     TheFullProxyUpgrade,
 }
@@ -35,10 +43,7 @@ pub(crate) fn held(_: Hold) -> bool {
 }
 
 #[cfg(not(test))]
-pub(crate) fn thumbnail_develop_started() {}
-
-#[cfg(not(test))]
-pub(crate) fn preview_rendered() {}
+pub(crate) fn reached(_: At) {}
 
 #[cfg(not(test))]
 pub(crate) fn carried<I, T>(work: impl FnOnce(I) -> T + Send + 'static) -> impl FnOnce(I) -> T + Send + 'static {
@@ -56,22 +61,21 @@ pub(crate) use seam::*;
 
 #[cfg(test)]
 mod seam {
-    use super::{Hold, Seen};
+    use super::{At, Hold, Seen};
     use crate::open::OpenStage;
     use crate::render::Quality;
     use crate::session::document::DrawnVersion;
     use std::cell::RefCell;
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::sync::{Arc, Mutex};
 
-    type DevelopHook = Arc<dyn Fn() + Send + Sync>;
+    type Hook = Arc<dyn Fn() + Send + Sync>;
 
     #[derive(Default)]
     struct Seam {
         seen: Vec<Seen>,
         held: HashSet<Hold>,
-        on_thumbnail_develop: Option<DevelopHook>,
-        on_preview_rendered: Option<DevelopHook>,
+        hooks: HashMap<At, Hook>,
     }
 
     thread_local! {
@@ -90,8 +94,8 @@ mod seam {
         with_seam(|seam| seam.held.contains(&hold))
     }
 
-    pub(crate) fn thumbnail_develop_started() {
-        if let Some(hook) = with_seam(|seam| seam.on_thumbnail_develop.clone()) {
+    pub(crate) fn reached(at: At) {
+        if let Some(hook) = with_seam(|seam| seam.hooks.get(&at).cloned()) {
             hook();
         }
     }
@@ -123,18 +127,8 @@ mod seam {
         });
     }
 
-    pub(crate) fn preview_rendered() {
-        if let Some(hook) = with_seam(|seam| seam.on_preview_rendered.clone()) {
-            hook();
-        }
-    }
-
-    pub(crate) fn on_preview_rendered(hook: impl Fn() + Send + Sync + 'static) {
-        with_seam(|seam| seam.on_preview_rendered = Some(Arc::new(hook)));
-    }
-
-    pub(crate) fn on_thumbnail_develop(hook: impl Fn() + Send + Sync + 'static) {
-        with_seam(|seam| seam.on_thumbnail_develop = Some(Arc::new(hook)));
+    pub(crate) fn on(at: At, hook: impl Fn() + Send + Sync + 'static) {
+        with_seam(|seam| seam.hooks.insert(at, Arc::new(hook)));
     }
 
     pub(crate) fn readbacks() -> Vec<(u32, u32)> {

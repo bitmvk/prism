@@ -471,7 +471,7 @@ impl State {
                         live,
                         drag_long_edge,
                     )?;
-                    crate::test_seam::preview_rendered();
+                    crate::test_seam::reached(crate::test_seam::At::PreviewRendered);
                     let wanted = if superseded() { ReadbacksWanted::Nothing } else { wanted };
                     Ok(out.with_readbacks_made_here(&eng, wanted))
                 },

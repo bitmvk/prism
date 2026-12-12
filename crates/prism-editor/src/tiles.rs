@@ -920,6 +920,7 @@ fn run_tile_worker(shared: &TileShared) {
         };
 
         let job_is_visible = job.is_visible;
+        crate::test_seam::reached(crate::test_seam::At::TileBatchStarted);
         let res = guard(
             || {
                 let stale = || job.life.ended() || !shared.lock().running_is_current();
@@ -935,6 +936,10 @@ fn run_tile_worker(shared: &TileShared) {
             |panic| panic,
         );
 
+        let abandoned = matches!(res, Ok(None));
+        if abandoned {
+            crate::test_seam::reached(crate::test_seam::At::TileBatchAbandoned);
+        }
         let wake = {
             let mut g = shared.lock();
             let Some(ran) = g.running.take() else {
@@ -944,6 +949,10 @@ fn run_tile_worker(shared: &TileShared) {
                 return;
             }
             let current = g.is_current(ran.namespace, ran.epoch);
+            if abandoned && current && !job.life.ended() {
+                g.pending.push_front(Queued { epoch: ran.epoch, job });
+                continue;
+            }
             let landed = match res {
                 Ok(Some(batch)) if current => Some(Ok(batch)),
                 Err(e) if current => Some(Err(e)),

@@ -3768,21 +3768,17 @@ fn hiding_a_nested_mask_disables_what_follows_it_at_every_enclosing_level() {
     assert_eq!(enabled, vec![id(1), id(2), id(3), id(5), id(9)]);
 }
 
-#[test]
-fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered() {
-    const WAITS_FOR_THE_WORKER: usize = 20_000;
-    let rt = opened();
+fn a_whole_level_batch(rt: &Runtime<State>, session: &crate::session::Session) -> tiles::TileBatchJob {
     let eng = rt.state.engine.clone().expect("an engine");
     let rec = rt.state.preview_record().expect("an open photo");
     let frame_px = rt.state.frame_px;
     let pyramid = tiles::Pyramid::new(frame_px);
     let level = pyramid.max_level;
     let (gx, gy) = pyramid.grid_dims(level);
-    let version = rt.state.session.doc.drawn_version();
-    let job = |session: &crate::session::Session| tiles::TileBatchJob {
-        eng: eng.clone(),
+    tiles::TileBatchJob {
+        eng,
         grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px, level },
-        version,
+        version: rt.state.session.doc.drawn_version(),
         generation: 0,
         tx0: 0,
         tx1: gx - 1,
@@ -3791,20 +3787,18 @@ fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered
         scale: RenderScale::new(pyramid.level_scale(level)),
         develop: RenderScale::new(pyramid.proxy_scale_for(level)),
         binned: false,
-        rec: rec.clone(),
+        rec,
         session_id: session.id(),
         life: session.life(),
         is_visible: true,
         is_coarse_pass: false,
         quality: Quality::Final,
         live: None,
-    };
-    let worker = tiles::TileWorker::default();
-    let photo_a = crate::session::Session::none(None);
-    worker.set_jobs(vec![job(&photo_a)]);
-    drop(photo_a);
-    let photo_b = crate::session::Session::none(None);
-    worker.set_jobs(vec![job(&photo_b)]);
+    }
+}
+
+fn batches_landed_on(worker: &tiles::TileWorker) -> Vec<Result<tiles::TileBatchResult, String>> {
+    const WAITS_FOR_THE_WORKER: usize = 20_000;
     let mut landed = Vec::new();
     for _ in 0..WAITS_FOR_THE_WORKER {
         landed.extend(worker.drain_completed());
@@ -3813,6 +3807,44 @@ fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+    landed
+}
+
+#[test]
+fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
+    let rt = opened();
+    let photo = crate::session::Session::none(None);
+    let worker = Arc::new(tiles::TileWorker::default());
+    let first_start = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let cancel_it = worker.clone();
+    crate::test_seam::on(crate::test_seam::At::TileBatchStarted, move || {
+        if first_start.swap(false, Ordering::SeqCst) {
+            cancel_it.set_jobs(Vec::new());
+        }
+    });
+    let kept = Arc::new(std::sync::Mutex::new(Some(a_whole_level_batch(&rt, &photo))));
+    let keep_it = (worker.clone(), kept.clone());
+    crate::test_seam::on(crate::test_seam::At::TileBatchAbandoned, move || {
+        if let Some(again) = keep_it.1.lock().unwrap().take() {
+            keep_it.0.set_jobs(vec![again]);
+        }
+    });
+    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
+    let landed = batches_landed_on(&worker);
+    assert!(kept.lock().unwrap().is_none(), "the batch was abandoned and then kept");
+    assert!(landed.iter().any(Result::is_ok), "the kept batch is put back on the queue and rendered");
+}
+
+#[test]
+fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered() {
+    let rt = opened();
+    let worker = tiles::TileWorker::default();
+    let photo_a = crate::session::Session::none(None);
+    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_a)]);
+    drop(photo_a);
+    let photo_b = crate::session::Session::none(None);
+    worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_b)]);
+    let landed = batches_landed_on(&worker);
     assert!(
         landed.iter().any(|r| matches!(r, Ok(batch) if batch.session_id == photo_b.id())),
         "photo B's batch is rendered although the worker started under photo A"

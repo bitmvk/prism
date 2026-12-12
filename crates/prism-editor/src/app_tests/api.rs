@@ -215,7 +215,7 @@ fn a_final_superseded_while_it_renders_is_not_read_back() {
     settle(&mut rt, "the tool is in", idle);
     let generation = rt.state.generation.clone();
     let once = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    crate::test_seam::on_preview_rendered(move || {
+    crate::test_seam::on(crate::test_seam::At::PreviewRendered, move || {
         if once.swap(false, Ordering::SeqCst) {
             generation.fetch_add(1, Ordering::SeqCst);
         }
