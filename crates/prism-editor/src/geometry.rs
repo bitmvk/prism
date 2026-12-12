@@ -12,7 +12,7 @@ impl Aspect {
         Self(width_per_height)
     }
 
-    pub(crate) fn of_frame((width, height): (u32, u32)) -> Self {
+    pub(crate) fn of_frame(ImageSize { width, height }: ImageSize) -> Self {
         Self(width as f32 / height.max(1) as f32)
     }
 
@@ -65,10 +65,6 @@ impl StagePt {
         Self { x, y }
     }
 
-    pub(crate) fn to_array(self) -> [f32; 2] {
-        [self.x, self.y]
-    }
-
     pub(crate) fn length(self) -> f32 {
         self.x.hypot(self.y)
     }
@@ -109,10 +105,6 @@ impl StageSize {
         Self { width, height }
     }
 
-    pub(crate) fn of_array([width, height]: [f32; 2]) -> Self {
-        Self { width, height }
-    }
-
     pub(crate) fn to_array(self) -> [f32; 2] {
         [self.width, self.height]
     }
@@ -143,5 +135,27 @@ impl StagePt {
 impl StageSize {
     pub(crate) fn of_dragged(d: &rune::Drag) -> Self {
         Self { width: d.w, height: d.h }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct ImageSize {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+impl ImageSize {
+    pub(crate) const EMPTY: Self = Self { width: 0, height: 0 };
+
+    pub(crate) const fn new(width: u32, height: u32) -> Self {
+        Self { width, height }
+    }
+
+    pub(crate) fn of_pair((width, height): (u32, u32)) -> Self {
+        Self { width, height }
+    }
+
+    pub(crate) fn is_empty(self) -> bool {
+        self.width == 0 || self.height == 0
     }
 }

@@ -1,3 +1,4 @@
+use crate::geometry::ImageSize;
 use super::*;
 use crate::tool_row::{DEFAULT_PINS, MASKS_CELL, tool_order};
 use prism_core::edit::SourceRef;
@@ -20,7 +21,7 @@ pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
             let image = crate::gpu_image::shown_image(&rt.state, &frame, slot.mark)?;
             let rect = if slot.data[1] > 0.5 {
                 let (w, h) = image.size();
-                crate::geometry::Aspect::of_frame((w, h)).fitted_in(slot.rect)
+                crate::geometry::Aspect::of_frame(ImageSize::new(w, h)).fitted_in(slot.rect)
             } else {
                 slot.rect
             };
@@ -225,7 +226,7 @@ pub(super) fn idle_but(held: InFlight) -> impl Fn(&State) -> bool {
 }
 
 pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileRef> {
-    if !s.zoom().is_zoomed() || s.session.shown.base_frame_px.0 == 0 || s.session.shown.base_frame_px.1 == 0 {
+    if !s.zoom().is_zoomed() || s.session.shown.base_frame_px.is_empty() {
         return Vec::new();
     }
     let pyramid = tiles::Pyramid::new(s.session.shown.base_frame_px);

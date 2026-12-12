@@ -1,3 +1,4 @@
+use crate::geometry::ImageSize;
 use crate::geometry::StageSize;
 use crate::geometry::StagePt;
 use prism_core::tool::Caller;
@@ -19,7 +20,7 @@ fn stale_render_answers_never_reach_the_preview() {
             Ok(PreviewOut {
                 generation: stale,
                 quality: Quality::Final,
-                frame_px: (320, 200),
+                frame_px: ImageSize::new(320, 200),
                 crop_view: None,
                 edit_rev: crate::document::DrawnVersion::default(),
                 rec: None,
@@ -110,7 +111,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
             Ok(PreviewOut {
                 generation: interactive_gen,
                 quality: Quality::Interactive,
-                frame_px: (1800, 900),
+                frame_px: ImageSize::new(1800, 900),
                 crop_view: None,
                 edit_rev: crate::document::DrawnVersion::default(),
                 rec: None,
@@ -260,7 +261,7 @@ fn a_panicking_worker_surfaces_an_error_instead_of_hanging() {
 #[test]
 fn a_late_startup_engine_does_not_reset_an_open_photo() {
     let mut rt = opened();
-    assert_eq!(rt.state.session.shown.frame_px, (320, 200));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
     let late = make_engine(prism_core::testing::gpu()).expect("GPU");
     let before_the_late_engine = rt.state.engine.epoch();
     rt.update(|s, _| {
@@ -280,13 +281,13 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
 fn an_roi_is_never_requested_from_a_stale_fit_base() {
     let mut s = State::new::<PhoneTest>();
     { let mut by_hand = s.zoom(); by_hand.zoom = 2.0; s.set_view(by_hand.transform(), s.view_how_now()); }
-    s.session.shown.frame_px = (400, 600);
-    s.session.shown.base_frame_px = (600, 400);
+    s.session.shown.frame_px = ImageSize::new(400, 600);
+    s.session.shown.base_frame_px = ImageSize::new(600, 400);
     assert!(
         !s.base_is_current(None),
         "a base with the old frame cannot anchor an ROI"
     );
-    s.session.shown.base_frame_px = (400, 600);
+    s.session.shown.base_frame_px = ImageSize::new(400, 600);
     assert!(s.base_is_current(None));
     s.session.shown.base_crop_view = Some(CropView::Crop(InstanceId::for_test(1)));
     assert!(!s.base_is_current(None), "a different crop view is stale");
@@ -325,7 +326,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
     let after_fit = eng.debug_stats();
     assert_eq!(after_fit.proxy_builds, 1);
 
-    let pyramid = tiles::Pyramid::new((w, h));
+    let pyramid = tiles::Pyramid::new(ImageSize::new(w, h));
     let level = pyramid.max_level;
     let rec_arc = Arc::new(rec.clone());
     let mut direct_times_ms = Vec::new();
@@ -335,7 +336,7 @@ fn zoom_roi_direct_vs_proxy_rebuild_preserves_fit_proxy() {
         let job = tiles::TileJob {
             eng: eng.clone(),
             at: tiles::VersionedTile {
-                tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (w, h), level }.tile(tx, ty),
+                tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(w, h), level }.tile(tx, ty),
                 version: crate::document::DrawnVersion::next(),
             },
             scale: RenderScale::new(pyramid.level_scale(level)),
@@ -657,7 +658,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
     let rec_before = rt.state.session.doc.rec().cloned();
     let edited_pixels = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let gen_before = rt.state.preview_asks.current().0;
-    assert_eq!(rt.state.session.shown.frame_px, (80, 120), "edited view is rotated 90°");
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(80, 120), "edited view is rotated 90°");
 
     rt.frame(1.0);
     let (px, py) = rt.find("preview").expect("preview");
@@ -864,7 +865,7 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
         (6000, 4000),
         (8704, 5800),
     ] {
-        let p = tiles::Pyramid::new(frame);
+        let p = tiles::Pyramid::new(ImageSize::of_pair(frame));
         let long = frame.0.max(frame.1) as f32;
         let expected_fit = (PREVIEW_LONG_EDGE / long).min(1.0);
         assert!(
@@ -891,7 +892,7 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
                     );
                 }
             }
-            let (lw, lh) = p.level_dims(lvl);
+            let crate::geometry::ImageSize { width: lw, height: lh } = p.level_dims(lvl);
             let (gx, gy) = p.grid_dims(lvl);
             for ty in 0..gy {
                 let mut cur_x = 0u32;
@@ -1021,7 +1022,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         }
     }
 
-    let pyramid = tiles::Pyramid::new((w, h));
+    let pyramid = tiles::Pyramid::new(ImageSize::new(w, h));
     let rec_arc = Arc::new(rec.clone());
 
     for level in [0u8, pyramid.max_level] {
@@ -1032,7 +1033,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let make_job = |x: u32, y: u32| tiles::TileJob {
             eng: eng.clone(),
             at: tiles::VersionedTile {
-                tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (w, h), level }.tile(x, y),
+                tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(w, h), level }.tile(x, y),
                 version: crate::document::DrawnVersion::next(),
             },
             scale: RenderScale::new(scale),
@@ -1330,7 +1331,7 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
     let make_slot = |tx: u32, ty: u32| tiles::TileRef {
         namespace: tiles::TileNamespace::Edited,
         crop: None,
-        frame_px: (4000, 3000),
+        frame_px: ImageSize::new(4000, 3000),
         level: 2,
         tx,
         ty,
@@ -1377,14 +1378,14 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
 }
 
 fn on_screen(protected: HashSet<tiles::TileRef>, drawn: crate::document::DrawnVersion) -> tiles::OnScreen {
-    tiles::OnScreen { protected, crop: None, frame_px: (4000, 3000), drawn, visible_uv: Some([0.0, 0.0, 1.0, 1.0]) }
+    tiles::OnScreen { protected, crop: None, frame_px: ImageSize::new(4000, 3000), drawn, visible_uv: Some([0.0, 0.0, 1.0, 1.0]) }
 }
 
 #[test]
 fn eviction_takes_stale_tiles_oldest_first_then_current_ones_oldest_first() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
     let mut cache = tiles::TileCache::with_budget(tile_bytes * 4);
-    let slot = |tx: u32| tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (4000, 3000), level: 2, tx, ty: 0 };
+    let slot = |tx: u32| tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(4000, 3000), level: 2, tx, ty: 0 };
     let (stale, current) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
     let kept = |cache: &tiles::TileCache| (0..8).filter(|&tx| cache.get(&slot(tx)).is_some()).collect::<Vec<u32>>();
     let mut put = |tx: u32, rev| {
@@ -1409,7 +1410,7 @@ fn eviction_takes_stale_tiles_oldest_first_then_current_ones_oldest_first() {
 fn a_tile_fades_in_only_where_no_other_level_of_its_view_covers_it() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
     let mut cache = tiles::TileCache::with_budget(tile_bytes * 64);
-    let frame_px = (4000, 3000);
+    let frame_px = ImageSize::new(4000, 3000);
     let pyramid = tiles::Pyramid::new(frame_px);
     let coarse = pyramid.max_level - 1;
     let grid = |level| tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px, level };
@@ -1496,18 +1497,18 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let t_fit = Instant::now();
     let fit = render_preview(&eng, &Arc::new(rec.clone()), 1, Quality::Final, None, crate::document::DrawnVersion::next()).unwrap();
     let fit_ms = t_fit.elapsed().as_secs_f64() * 1000.0;
-    assert_eq!(fit.frame_px, (w, h));
+    assert_eq!(fit.frame_px, ImageSize::new(w, h));
     let proxies_after_fit = eng.debug_stats().proxy_builds;
     assert_eq!(proxies_after_fit, 1);
 
     let mut geometry = crate::stage::StageGeometry::default();
     geometry.sync_layout(StageSize::new(390.0, 680.0), 2.0, [0.0; 4]);
     let mut zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
-    let aspect = crate::geometry::Aspect::of_frame((w, h));
-    let z100 = zoom.one_to_one_zoom((w, h));
-    zoom.zoom_at(z100, StagePt::new(195.0, 340.0), aspect, (w, h));
+    let aspect = crate::geometry::Aspect::of_frame(ImageSize::new(w, h));
+    let z100 = zoom.one_to_one_zoom(ImageSize::new(w, h));
+    zoom.zoom_at(z100, StagePt::new(195.0, 340.0), aspect, ImageSize::new(w, h));
     let visible_uv = zoom.visible_uv(aspect);
-    let pyramid = tiles::Pyramid::new((w, h));
+    let pyramid = tiles::Pyramid::new(ImageSize::new(w, h));
     let level = pyramid.target_level(zoom.displayed_width_px(aspect));
     assert_eq!(
         level, pyramid.max_level,
@@ -1530,7 +1531,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
                 let job = tiles::TileJob {
                     eng: eng.clone(),
                     at: tiles::VersionedTile {
-                        tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (w, h), level }.tile(tx, ty),
+                        tile: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(w, h), level }.tile(tx, ty),
                         version: edit_rev,
                     },
                     scale: RenderScale::new(scale),
@@ -1553,7 +1554,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
         let t = Instant::now();
         let batch_job = tiles::TileBatchJob {
             eng: eng.clone(),
-            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (w, h), level },
+            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(w, h), level },
             version: edit_rev,
             generation: 0,
             tx0,
@@ -2528,7 +2529,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
                 Ok(PreviewOut {
                     generation: stale_gen,
                     quality: Quality::Quick,
-                    frame_px: (1800, 900),
+                    frame_px: ImageSize::new(1800, 900),
                     crop_view: None,
                     edit_rev: rev,
                     rec: None,
@@ -2718,7 +2719,7 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
         vec![OpenStage::Embedded, OpenStage::Binned, OpenStage::Full],
         "open must progress Embedded -> Binned -> Full in order"
     );
-    assert_eq!(rt.state.session.shown.frame_px, (2400, 3600));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(2400, 3600));
     assert_eq!(preview_long_edge(&rt.state), PREVIEW_LONG_EDGE as u32);
 }
 
@@ -3429,7 +3430,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
     });
     let s = &rt.state;
     assert!(
-        s.session.shown.frame_px == (320, 200),
+        s.session.shown.frame_px == ImageSize::new(320, 200),
         "the rotated render has not landed yet: {:?}",
         s.session.shown.frame_px
     );
@@ -3441,7 +3442,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
     assert!(close(warp.point(n, n), [1.0, 0.0]), "{:?}", warp.point(n, n));
 
     settle(&mut rt, "rotated render", idle);
-    assert_eq!(rt.state.session.shown.frame_px, (200, 320));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(200, 320));
     assert!(preview_warp(&rt.state).is_none(), "the landed render needs no warp");
 }
 
@@ -3581,7 +3582,7 @@ fn a_new_tile_fades_in_from_the_first_frame_that_draws_it() {
     let slot = tiles::TileRef {
         namespace: tiles::TileNamespace::Edited,
         crop: None,
-        frame_px: (4000, 3000),
+        frame_px: ImageSize::new(4000, 3000),
         level: 2,
         tx: 0,
         ty: 0,
@@ -3608,7 +3609,7 @@ fn a_new_tile_fades_in_from_the_first_frame_that_draws_it() {
 fn a_tile_committed_off_screen_swaps_in_when_panned_into_view() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
     let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
-    let slot = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (4000, 3000), level: 2, tx: 0, ty: 0 };
+    let slot = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(4000, 3000), level: 2, tx: 0, ty: 0 };
     let elsewhere = tiles::TileRef { tx: 3, ..slot };
     let version = crate::document::DrawnVersion::next();
     cache.insert(
@@ -3625,7 +3626,7 @@ fn a_tile_committed_off_screen_swaps_in_when_panned_into_view() {
 fn a_tile_of_a_level_no_visible_slot_names_fades_in_where_its_area_is_on_screen() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
     let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
-    let fallback = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (4000, 3000), level: 1, tx: 0, ty: 0 };
+    let fallback = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(4000, 3000), level: 1, tx: 0, ty: 0 };
     let target_level_slot = tiles::TileRef { level: 3, ..fallback };
     let version = crate::document::DrawnVersion::next();
     cache.insert(
@@ -3645,7 +3646,7 @@ fn only_new_tile_coverage_fades_in() {
     let slot = tiles::TileRef {
         namespace: tiles::TileNamespace::Edited,
         crop: None,
-        frame_px: (4000, 3000),
+        frame_px: ImageSize::new(4000, 3000),
         level: 2,
         tx: 0,
         ty: 0,
@@ -3991,7 +3992,7 @@ fn failed_batch(version: crate::document::DrawnVersion, tiles: Vec<tiles::TileRe
 
 #[test]
 fn a_failed_tile_is_given_up_for_its_drawn_version_and_engine_epoch_and_its_cause_told_once() {
-    let slot = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (4000, 3000), level: 2, tx: 0, ty: 0 };
+    let slot = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(4000, 3000), level: 2, tx: 0, ty: 0 };
     let (drawn, later) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
     let mut engine = crate::state::EngineSlot::default();
     let epoch = engine.epoch();

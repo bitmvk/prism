@@ -1,3 +1,4 @@
+use crate::geometry::ImageSize;
 use crate::preview::{Ask, Asking, AtLanding, Busy, Landed, Landing, Route, Settle, Ticket};
 use crate::readback::ReadbacksWanted;
 use crate::document::DrawnVersion;
@@ -45,11 +46,11 @@ impl State {
     pub(crate) fn preview_aspect(&self) -> crate::geometry::Aspect {
         if let Some(aspect) = self.view_aspect() {
             aspect
-        } else if self.session.shown.frame_px.0 > 0 && self.session.shown.frame_px.1 > 0 {
+        } else if self.session.shown.frame_px.width > 0 && self.session.shown.frame_px.height > 0 {
             crate::geometry::Aspect::of_frame(self.session.shown.frame_px)
         } else {
             let (w, h) = self.preview.size();
-            if w > 0 { crate::geometry::Aspect::of_frame((w, h)) } else { crate::geometry::Aspect::SQUARE }
+            if w > 0 { crate::geometry::Aspect::of_frame(ImageSize::new(w, h)) } else { crate::geometry::Aspect::SQUARE }
         }
     }
 
@@ -89,11 +90,11 @@ impl State {
         &self,
         ns: tiles::TileNamespace,
         crop_view: Option<CropView>,
-        frame_px: (u32, u32),
+        frame_px: crate::geometry::ImageSize,
         level: u8,
     ) -> Vec<tiles::TileRef> {
         let z = self.effective_tile_zoom();
-        if !z.is_zoomed() || frame_px.0 == 0 || frame_px.1 == 0 {
+        if !z.is_zoomed() || frame_px.is_empty() {
             return Vec::new();
         }
         let pyramid = tiles::Pyramid::new(frame_px);
@@ -118,20 +119,20 @@ impl State {
 
     pub(crate) fn on_screen_tiles(&self, ns: tiles::TileNamespace) -> tiles::OnScreen {
         let z = self.effective_tile_zoom();
-        let (w, h) = self.session.shown.base_frame_px;
+        let frame_px = self.session.shown.base_frame_px;
         tiles::OnScreen {
             protected: self.visible_tile_slots(ns),
             crop: self.session.shown.base_crop_view,
-            frame_px: (w, h),
+            frame_px,
             drawn: self.session.doc.drawn_version(),
-            visible_uv: (z.is_zoomed() && w > 0 && h > 0).then(|| z.visible_uv(crate::geometry::Aspect::of_frame((w, h)))),
+            visible_uv: (z.is_zoomed() && !frame_px.is_empty()).then(|| z.visible_uv(crate::geometry::Aspect::of_frame(frame_px))),
         }
     }
 
     fn visible_tile_slots(&self, ns: tiles::TileNamespace) -> HashSet<tiles::TileRef> {
         let mut out = HashSet::new();
         let z = self.effective_tile_zoom();
-        if !z.is_zoomed() || self.session.shown.base_frame_px.0 == 0 || self.session.shown.base_frame_px.1 == 0 {
+        if !z.is_zoomed() || self.session.shown.base_frame_px.is_empty() {
             return out;
         }
         let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
@@ -164,7 +165,7 @@ impl State {
 
     pub(crate) fn visible_tiles_fresh(&self, ns: tiles::TileNamespace) -> bool {
         let z = self.effective_tile_zoom();
-        if !z.is_zoomed() || self.session.shown.base_frame_px.0 == 0 || self.session.shown.base_frame_px.1 == 0 {
+        if !z.is_zoomed() || self.session.shown.base_frame_px.is_empty() {
             return true;
         }
         let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
@@ -230,7 +231,7 @@ impl State {
     }
 
     pub(crate) fn displayed_edited_tile_rev(&self) -> Option<DrawnVersion> {
-        if !self.zoom().is_zoomed() || self.session.shown.base_frame_px.0 == 0 || self.session.shown.base_frame_px.1 == 0 {
+        if !self.zoom().is_zoomed() || self.session.shown.base_frame_px.is_empty() {
             return None;
         }
         let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
@@ -247,7 +248,7 @@ impl State {
         };
         let frame_px = self.session.shown.base_frame_px;
         let z = self.effective_tile_zoom();
-        if !z.is_zoomed() || frame_px.0 == 0 || frame_px.1 == 0 {
+        if !z.is_zoomed() || frame_px.is_empty() {
             return;
         }
         let rec = match ns {
@@ -780,8 +781,8 @@ impl State {
             (share * base as f32 - now as f32).abs() <= 2.0 + now as f32 * 0.01
         };
         if !(pre[0] > 0.0 && pre[1] > 0.0)
-            || !matches(share[0], base.0, frame.w)
-            || !matches(share[1], base.1, frame.h)
+            || !matches(share[0], base.width, frame.w)
+            || !matches(share[1], base.height, frame.h)
         {
             return false;
         }
@@ -800,7 +801,7 @@ impl State {
             return false;
         }
         self.set_preview(cropped);
-        self.session.shown.frame_px = (frame.w, frame.h);
+        self.session.shown.frame_px = ImageSize::new(frame.w, frame.h);
         self.session.shown.base_frame_px = self.session.shown.frame_px;
         self.session.shown.base_crop_view = None;
         self.session.shown.base_rec = None;
@@ -870,7 +871,7 @@ impl State {
             && !self.base_shows_other_geometry(Some(&*rec));
         let base_frame_px = self.session.shown.base_frame_px;
         let mut tile_frame = None;
-        let long_edge = self.session.shown.base_frame_px.0.max(self.session.shown.base_frame_px.1);
+        let long_edge = self.session.shown.base_frame_px.width.max(self.session.shown.base_frame_px.height);
         let slow_final = progressive
             && self.has_preview
             && self.session.shown.open_stage >= OpenStage::Binned
@@ -882,7 +883,7 @@ impl State {
             tile_frame = may_use_tiles
                 .then(|| eng.render_size(Caller::Gesture, &rec, RenderRequest::full(RenderScale::SOURCE)).ok())
                 .flatten()
-                .filter(|frame| base_frame_px == (frame.w, frame.h) && frame.w > 0 && frame.h > 0);
+                .filter(|frame| base_frame_px == ImageSize::new(frame.w, frame.h) && frame.w > 0 && frame.h > 0);
             match tile_frame {
                 Some(_) => Route::Tiles,
                 None => Route::Fit { slow_final },
@@ -896,7 +897,7 @@ impl State {
             Asking::Deferred => {}
             Asking::Tiles { ticket } => {
                 let frame = tile_frame.expect("the tile route has a frame");
-                self.session.shown.frame_px = (frame.w, frame.h);
+                self.session.shown.frame_px = ImageSize::new(frame.w, frame.h);
                 self.session.shown.render_in_flight = None;
                 self.session.rendered.last_tile_render = Some((ticket.0, rec, next_crop_view, quality));
                 self.schedule_tiles(tiles::TileNamespace::Edited, quality);
@@ -1239,7 +1240,7 @@ pub(crate) enum FitOf {
 pub(crate) struct PreviewOut {
     pub(crate) generation: u64,
     pub(crate) quality: Quality,
-    pub(crate) frame_px: (u32, u32),
+    pub(crate) frame_px: crate::geometry::ImageSize,
     pub(crate) crop_view: Option<CropView>,
     pub(crate) edit_rev: DrawnVersion,
     pub(crate) rec: Option<Arc<EditRecord>>,
@@ -1264,7 +1265,7 @@ impl PreviewOut {
         Self {
             generation,
             quality,
-            frame_px: (0, 0),
+            frame_px: ImageSize::EMPTY,
             crop_view: None,
             edit_rev: DrawnVersion::default(),
             rec: None,
@@ -1351,7 +1352,7 @@ fn whole_photo_request(
     quality: Quality,
     binned: bool,
     drag_long_edge: f32,
-) -> Result<(RenderRequest, (u32, u32)), String> {
+) -> Result<(RenderRequest, crate::geometry::ImageSize), String> {
     let whole = RenderRequest::full(RenderScale::SOURCE);
     let frame = match shown {
         Shown::Edit => eng.render_size_of(Caller::Plan, rec, whole, Display),
@@ -1365,7 +1366,7 @@ fn whole_photo_request(
         Quality::Quick => RenderScale::fitting(QUICK_LONG_EDGE, frame),
     };
     let req = RenderRequest::full(scale).develop_at(fit_proxy_scale);
-    Ok((if binned { req.binned() } else { req }, (frame.w, frame.h)))
+    Ok((if binned { req.binned() } else { req }, ImageSize::new(frame.w, frame.h)))
 }
 
 fn render_the_fit_in_the_background(eng: &Engine, rec: &EditRecord, binned: bool, stale: Cancel) -> Result<Option<GpuImage>, String> {
@@ -1712,7 +1713,7 @@ fn land_the_fit(s: &mut State, stale_zoom_tiles: &mut ZoomTiles) -> Needs {
                 let prev_stage = s.session.shown.open_stage;
                 let landed_long_edge = { let (w, h) = p.image.size(); w.max(h) };
                 if shown {
-                    if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
+                    if p.frame_px.width > 0 && p.frame_px.height > 0 {
                         s.session.shown.frame_px = p.frame_px;
                         s.session.shown.base_frame_px = p.frame_px;
                     }
@@ -1822,7 +1823,7 @@ fn land_the_proxy_upgrade(s: &mut State) -> Needs {
                     && p.image.size() != (0, 0)
                 {
                     if !s.fit_is_behind_sharper_tiles(&p) {
-                        if p.frame_px.0 > 0 && p.frame_px.1 > 0 {
+                        if p.frame_px.width > 0 && p.frame_px.height > 0 {
                             s.session.shown.frame_px = p.frame_px;
                             s.session.shown.base_frame_px = p.frame_px;
                         }
@@ -1994,8 +1995,8 @@ fn show_the_embedded_preview(s: &mut State) -> Needs {
     }
     s.set_preview_rgba(emb.w, emb.h, &emb.rgba);
     s.has_preview = true;
-    s.session.shown.frame_px = (emb.w, emb.h);
-    s.session.shown.base_frame_px = (emb.w, emb.h);
+    s.session.shown.frame_px = ImageSize::new(emb.w, emb.h);
+    s.session.shown.base_frame_px = ImageSize::new(emb.w, emb.h);
     s.session.shown.embedded_session = emb.session_id;
     s.set_open_stage(OpenStage::Embedded);
     Needs::REBUILD

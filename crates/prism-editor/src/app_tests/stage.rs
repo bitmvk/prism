@@ -1,3 +1,4 @@
+use crate::geometry::ImageSize;
 use crate::geometry::StagePt;
 use prism_core::tool::Caller;
 use prism_core::RenderScale;
@@ -241,7 +242,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
 
     assert_eq!(
         rt.state.session.shown.frame_px,
-        (before.1, before.0),
+        ImageSize::new(before.height, before.width),
         "rotate 90° swaps the output frame"
     );
     let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
@@ -313,7 +314,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
         .unwrap();
     assert_eq!(
         rt.state.session.shown.frame_px,
-        (want_frame.w, want_frame.h),
+        ImageSize::new(want_frame.w, want_frame.h),
         "the uncropped frame replaced the cropped one"
     );
     assert_ne!(
@@ -366,14 +367,14 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     });
     settle(&mut rt, "base refreshed for the rotated frame", |s| {
         idle(s)
-            && s.session.shown.frame_px == (before.1, before.0)
+            && s.session.shown.frame_px == ImageSize::new(before.height, before.width)
             && s.session.shown.base_frame_px == s.session.shown.frame_px
             && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    assert_eq!(rt.state.session.shown.frame_px, (before.1, before.0));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(before.height, before.width));
     assert_eq!(rt.state.session.shown.base_frame_px, rt.state.session.shown.frame_px);
     let (w, h) = rt.state.preview.with_rgba(|w, h, _| (w, h)).unwrap();
-    let want = before.1 as f32 / before.0 as f32;
+    let want = before.height as f32 / before.width as f32;
     assert!(
         (w as f32 / h as f32 - want).abs() < 0.05,
         "the fit base has the rotated shape: {w}x{h}, want aspect {want}"
@@ -824,7 +825,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     );
 
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)), "crop & Rotate open: the preview is the straightened photo without the crop");
-    assert_eq!(rt.state.session.shown.frame_px, (320, 200));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
     let (pcx, pcy) = rt.find("preview").expect("preview");
     let crate::geometry::StageSize { width: ow, height: oh } = rt.state.zoom().stage_size();
@@ -836,7 +837,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx + 10.0, hy + 6.0);
-    rt.update(|s, _| s.session.shown.frame_px = (200, 320));
+    rt.update(|s, _| s.session.shown.frame_px = ImageSize::new(200, 320));
     rt.pointer_move(hx + 20.0, hy + 12.0);
     rt.pointer_up(hx + 20.0, hy + 12.0);
     settle(&mut rt, "corner drag", idle);
@@ -862,7 +863,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     rt.frame(0.0);
     settle(&mut rt, "geometry tab render", idle);
     assert_eq!(crop_view(&rt.state), None);
-    assert!(rt.state.session.shown.frame_px.0 < 320, "{:?}", rt.state.session.shown.frame_px);
+    assert!(rt.state.session.shown.frame_px.width < 320, "{:?}", rt.state.session.shown.frame_px);
 }
 
 #[test]
@@ -1825,8 +1826,8 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
         rt.frame(1.0 / 60.0);
     }
     rt.update(|s, _| {
-        let (w, h) = s.session.shown.frame_px;
-        s.session.shown.frame_px = (h, w);
+        let crate::geometry::ImageSize { width: w, height: h } = s.session.shown.frame_px;
+        s.session.shown.frame_px = ImageSize::new(h, w);
     });
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
@@ -3725,7 +3726,7 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
         assert_eq!(crop_view(s), None);
         assert!(s.show_rough_crop(id), "the rough crop applies");
         assert_eq!(s.session.shown.base_crop_view, None);
-        assert_eq!(s.session.shown.frame_px, (160, 128));
+        assert_eq!(s.session.shown.frame_px, ImageSize::new(160, 128));
     });
     let (w, h, rough) = rt.state.preview.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
     assert_eq!((w, h), (160, 128), "the crop box's share of the preview");

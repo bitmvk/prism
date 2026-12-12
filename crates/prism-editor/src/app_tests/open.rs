@@ -1,3 +1,4 @@
+use crate::geometry::ImageSize;
 use super::*;
 use prism_core::tool::Caller;
 
@@ -24,7 +25,7 @@ fn same_named_photos_get_distinct_ids_and_release_the_previous_source() {
     assert_ne!(first, second, "identity follows content, not the name");
     assert_eq!(eng.source_count(), 1, "the first photo was released");
     assert_eq!(rt.state.session.photo.name, "IMG_0001.JPG", "the display name is kept");
-    assert_eq!(rt.state.session.shown.frame_px, (240, 160));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(240, 160));
     assert!(rt.find("status").is_none(), "status bar removed");
 }
 
@@ -162,7 +163,7 @@ fn a_decode_failure_keeps_the_open_photo_and_its_source_until_another_lands() {
         1,
         "only the new photo's source is held"
     );
-    assert_eq!(rt.state.session.shown.frame_px, (320, 200));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
 }
 
 #[test]
@@ -231,7 +232,7 @@ fn a_superseded_open_result_is_ignored() {
         before,
         "the preview is unchanged"
     );
-    assert_eq!(rt.state.session.shown.frame_px, (320, 200));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
 
     rt.update(|s, _| {
         let rec = s.session.doc.rec().cloned().unwrap();
@@ -248,7 +249,7 @@ fn a_superseded_open_result_is_ignored() {
     });
     settle(&mut rt, "fresh open lands", idle);
     assert_eq!(rt.state.session.photo.name, "fresh.png");
-    assert_eq!(rt.state.session.shown.frame_px, (320, 200));
+    assert_eq!(rt.state.session.shown.frame_px, ImageSize::new(320, 200));
 }
 
 #[test]

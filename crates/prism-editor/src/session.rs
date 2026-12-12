@@ -119,8 +119,8 @@ pub(crate) struct Session {
 
 #[derive(Default)]
 pub(crate) struct ShownPreview {
-    pub(crate) frame_px: (u32, u32),
-    pub(crate) base_frame_px: (u32, u32),
+    pub(crate) frame_px: crate::geometry::ImageSize,
+    pub(crate) base_frame_px: crate::geometry::ImageSize,
     pub(crate) fit_preview_rev: crate::document::DrawnVersion,
     pub(crate) fit_requested: (u64, crate::document::DrawnVersion),
     pub(crate) fit_heal_rev: Option<(crate::document::DrawnVersion, Option<crate::stage::CropView>)>,

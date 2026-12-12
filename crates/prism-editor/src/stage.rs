@@ -1,3 +1,4 @@
+use crate::geometry::ImageSize;
 use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
 use super::*;
@@ -152,37 +153,37 @@ impl ZoomView {
         ]
     }
 
-    pub(crate) fn natural_one_to_one_zoom(&self, frame_px: (u32, u32)) -> Option<f32> {
-        if frame_px.0 == 0 || frame_px.1 == 0 {
+    pub(crate) fn natural_one_to_one_zoom(&self, frame_px: crate::geometry::ImageSize) -> Option<f32> {
+        if frame_px.is_empty() {
             return None;
         }
         let stage = self.stage_size();
         let aspect = crate::geometry::Aspect::of_frame(frame_px);
         let fit = self.fit_rect(stage, aspect);
         let fit_px = fit[2] * self.geometry.dpi_scale.max(0.5);
-        (fit_px > 0.0).then(|| frame_px.0 as f32 / fit_px)
+        (fit_px > 0.0).then(|| frame_px.width as f32 / fit_px)
     }
 
-    pub(crate) fn one_to_one_zoom(&self, frame_px: (u32, u32)) -> f32 {
+    pub(crate) fn one_to_one_zoom(&self, frame_px: crate::geometry::ImageSize) -> f32 {
         match self.natural_one_to_one_zoom(frame_px) {
             Some(natural) if natural > 1.05 => natural,
             _ => 2.0,
         }
     }
 
-    pub(crate) fn max_zoom(&self, frame_px: (u32, u32)) -> f32 {
+    pub(crate) fn max_zoom(&self, frame_px: crate::geometry::ImageSize) -> f32 {
         match self.natural_one_to_one_zoom(frame_px) {
             Some(natural) => (natural * MAX_ZOOM_PIXEL_SCALE).max(1.0),
             None => MAX_ZOOM_PIXEL_SCALE,
         }
     }
 
-    pub(crate) fn pixel_scale(&self, frame_px: (u32, u32)) -> f32 {
-        if frame_px.0 == 0 || frame_px.1 == 0 {
+    pub(crate) fn pixel_scale(&self, frame_px: crate::geometry::ImageSize) -> f32 {
+        if frame_px.is_empty() {
             return self.zoom;
         }
         let aspect = crate::geometry::Aspect::of_frame(frame_px);
-        self.displayed_width_px(aspect) / frame_px.0 as f32
+        self.displayed_width_px(aspect) / frame_px.width as f32
     }
 
     pub(crate) fn compute_zoom_at(
@@ -190,7 +191,7 @@ impl ZoomView {
         next_zoom: f32,
         at: StagePt,
         aspect: crate::geometry::Aspect,
-        frame_px: (u32, u32),
+        frame_px: crate::geometry::ImageSize,
     ) -> (f32, StagePt) {
         if !next_zoom.is_finite() {
             return (self.zoom, self.pan);
@@ -220,7 +221,7 @@ impl ZoomView {
         next_zoom: f32,
         at: StagePt,
         aspect: crate::geometry::Aspect,
-        frame_px: (u32, u32),
+        frame_px: crate::geometry::ImageSize,
     ) {
         if !next_zoom.is_finite() {
             return;
@@ -302,7 +303,7 @@ impl ZoomView {
         (fit[2].max(fit[3]) * self.geometry.dpi_scale.max(0.5)).max(0.0)
     }
 
-    pub(crate) fn display_percent(&self, frame_px: (u32, u32)) -> u32 {
+    pub(crate) fn display_percent(&self, frame_px: crate::geometry::ImageSize) -> u32 {
         (self.pixel_scale(frame_px) * 100.0).round().max(1.0) as u32
     }
 }
@@ -730,8 +731,8 @@ impl State {
             && self.engine.get().is_some()
             && self.effective_tile_zoom().is_zoomed()
             && self.session.shown.base_crop_view == next_crop_view
-            && self.session.shown.base_frame_px.0 > 0
-            && self.session.shown.base_frame_px.1 > 0
+            && self.session.shown.base_frame_px.width > 0
+            && self.session.shown.base_frame_px.height > 0
         {
             self.session.shown.shown_crop_view = next_crop_view;
             let refit = (self.session.jobs.rendered.is_pending() && self.session.shown.fit_preview_rev != self.session.doc.drawn_version())
@@ -1418,7 +1419,7 @@ pub(crate) fn photo_stage(
             );
             let display_frame = s.session.shown.base_frame_px;
             let display_crop = s.session.shown.base_crop_view;
-            if display_frame.0 > 0 && display_frame.1 > 0 {
+            if display_frame.width > 0 && display_frame.height > 0 {
                 let pyramid = tiles::Pyramid::new(display_frame);
                 let visible_uv = baked_zoom.visible_uv(aspect);
                 let displayed_w = baked_zoom.displayed_width_px(aspect);
@@ -1521,7 +1522,7 @@ pub(crate) fn photo_stage(
             let unplaced = original_pixels_ready
                 && s.session.original.fit().is_some_and(|o| o.without.is_none());
             let fit_aspect = match fit_pixels.size() {
-                (w, h) if unplaced && w > 0 && h > 0 => crate::geometry::Aspect::of_frame((w, h)),
+                (w, h) if unplaced && w > 0 && h > 0 => crate::geometry::Aspect::of_frame(ImageSize::new(w, h)),
                 _ => aspect,
             };
             let [x, y, w, h] = baked_zoom.fit_rect(stage_size, fit_aspect);

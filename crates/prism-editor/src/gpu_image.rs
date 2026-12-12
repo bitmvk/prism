@@ -1,3 +1,4 @@
+use crate::geometry::ImageSize;
 use prism_core::tool::Caller;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -638,7 +639,7 @@ impl Gpu {
                 (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
             None if fit => (
-                crate::geometry::Aspect::of_frame((tex.width(), tex.height())).fitted_in(i.rect),
+                crate::geometry::Aspect::of_frame(ImageSize::of_pair((tex.width(), tex.height()))).fitted_in(i.rect),
                 [0.0, 0.0, 1.0, 1.0],
             ),
             None => (i.rect, [0.0, 0.0, 1.0, 1.0]),

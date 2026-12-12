@@ -1,3 +1,4 @@
+use crate::geometry::ImageSize;
 use crate::document::DrawnVersion;
 use prism_core::render::Display;
 use prism_core::Engine;
@@ -28,7 +29,7 @@ pub(crate) enum TileNamespace {
 pub(crate) struct TileRef {
     pub namespace: TileNamespace,
     pub crop: Option<CropView>,
-    pub frame_px: (u32, u32),
+    pub frame_px: crate::geometry::ImageSize,
     pub level: u8,
     pub tx: u32,
     pub ty: u32,
@@ -38,7 +39,7 @@ pub(crate) struct TileRef {
 pub(crate) struct TileGrid {
     pub namespace: TileNamespace,
     pub crop: Option<CropView>,
-    pub frame_px: (u32, u32),
+    pub frame_px: crate::geometry::ImageSize,
     pub level: u8,
 }
 
@@ -99,7 +100,7 @@ pub(crate) struct StagedTile {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Pyramid {
-    pub frame_px: (u32, u32),
+    pub frame_px: crate::geometry::ImageSize,
     pub fit_scale: f32,
     pub max_level: u8,
 }
@@ -111,8 +112,8 @@ fn scale_over_level0(level: u8) -> f32 {
 }
 
 impl Pyramid {
-    pub(crate) fn new(frame_px: (u32, u32)) -> Self {
-        let long = frame_px.0.max(frame_px.1).max(1) as f32;
+    pub(crate) fn new(frame_px: crate::geometry::ImageSize) -> Self {
+        let long = frame_px.width.max(frame_px.height).max(1) as f32;
         let fit_scale = (PREVIEW_LONG_EDGE / long).min(1.0);
         let mut max_level: u8 = 0;
         while max_level < 16 && fit_scale * scale_over_level0(max_level) < 1.0 - 1e-4 {
@@ -147,7 +148,7 @@ impl Pyramid {
     }
 
     pub(crate) fn target_level(&self, displayed_width_px: f32) -> u8 {
-        let screen_scale = (displayed_width_px / self.frame_px.0.max(1) as f32).min(1.0);
+        let screen_scale = (displayed_width_px / self.frame_px.width.max(1) as f32).min(1.0);
         for lvl in 0..=self.max_level {
             if self.level_scale(lvl) >= screen_scale - 1e-4 {
                 return lvl;
@@ -156,21 +157,21 @@ impl Pyramid {
         self.max_level
     }
 
-    pub(crate) fn level_dims(&self, level: u8) -> (u32, u32) {
+    pub(crate) fn level_dims(&self, level: u8) -> crate::geometry::ImageSize {
         let s = self.level_scale(level);
-        (
-            ((self.frame_px.0 as f32 * s).round() as u32).max(1),
-            ((self.frame_px.1 as f32 * s).round() as u32).max(1),
+        ImageSize::new(
+            ((self.frame_px.width as f32 * s).round() as u32).max(1),
+            ((self.frame_px.height as f32 * s).round() as u32).max(1),
         )
     }
 
     pub(crate) fn grid_dims(&self, level: u8) -> (u32, u32) {
-        let (lw, lh) = self.level_dims(level);
+        let crate::geometry::ImageSize { width: lw, height: lh } = self.level_dims(level);
         (lw.div_ceil(TILE_PX), lh.div_ceil(TILE_PX))
     }
 
     pub(crate) fn tile_px_rect(&self, level: u8, tx: u32, ty: u32) -> Option<[u32; 4]> {
-        let (lw, lh) = self.level_dims(level);
+        let crate::geometry::ImageSize { width: lw, height: lh } = self.level_dims(level);
         let x0 = tx.checked_mul(TILE_PX)?;
         let y0 = ty.checked_mul(TILE_PX)?;
         if x0 >= lw || y0 >= lh {
@@ -182,7 +183,7 @@ impl Pyramid {
     }
 
     pub(crate) fn tile_uv(&self, level: u8, tx: u32, ty: u32) -> Option<[f32; 4]> {
-        let (lw, lh) = self.level_dims(level);
+        let crate::geometry::ImageSize { width: lw, height: lh } = self.level_dims(level);
         let [x0, y0, w, h] = self.tile_px_rect(level, tx, ty)?;
         Some([
             x0 as f32 / lw as f32,
@@ -197,7 +198,7 @@ impl Pyramid {
         level: u8,
         visible_uv: [f32; 4],
     ) -> (u32, u32, u32, u32) {
-        let (lw, lh) = self.level_dims(level);
+        let crate::geometry::ImageSize { width: lw, height: lh } = self.level_dims(level);
         let (gx, gy) = self.grid_dims(level);
         let px0 = ((visible_uv[0].clamp(0.0, 1.0) * lw as f32).floor() as u32).min(lw - 1);
         let py0 = ((visible_uv[1].clamp(0.0, 1.0) * lh as f32).floor() as u32).min(lh - 1);
@@ -263,7 +264,7 @@ impl Pyramid {
     }
 
     pub(crate) fn display_scale(&self, level: u8, displayed_width_px: f32) -> f32 {
-        let (lw, _) = self.level_dims(level);
+        let crate::geometry::ImageSize { width: lw, height: _ } = self.level_dims(level);
         displayed_width_px / lw.max(1) as f32
     }
 }
@@ -498,7 +499,7 @@ impl TileCache {
         &mut self,
         ns: TileNamespace,
         crop_view: Option<CropView>,
-        frame_px: (u32, u32),
+        frame_px: crate::geometry::ImageSize,
         level: u8,
         edit_rev: DrawnVersion,
         on_screen: &OnScreen,
@@ -539,7 +540,7 @@ impl TileCache {
     pub(crate) fn purge_older_edited_revs(
         &mut self,
         crop_view: Option<CropView>,
-        frame_px: (u32, u32),
+        frame_px: crate::geometry::ImageSize,
         min_rev: DrawnVersion,
     ) {
         let total_bytes = &mut self.total_bytes;
@@ -1158,7 +1159,7 @@ fn uv_rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
 pub(crate) struct OnScreen {
     pub(crate) protected: HashSet<TileRef>,
     pub(crate) crop: Option<CropView>,
-    pub(crate) frame_px: (u32, u32),
+    pub(crate) frame_px: crate::geometry::ImageSize,
     pub(crate) drawn: DrawnVersion,
     pub(crate) visible_uv: Option<[f32; 4]>,
 }
@@ -1166,7 +1167,7 @@ pub(crate) struct OnScreen {
 impl OnScreen {
     #[cfg(test)]
     fn nothing() -> Self {
-        Self { protected: HashSet::new(), crop: None, frame_px: (0, 0), drawn: DrawnVersion::default(), visible_uv: None }
+        Self { protected: HashSet::new(), crop: None, frame_px: ImageSize::EMPTY, drawn: DrawnVersion::default(), visible_uv: None }
     }
 
     fn shows(&self, slot: &TileRef, uv: [f32; 4]) -> bool {
