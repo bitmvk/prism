@@ -108,9 +108,9 @@ impl Session {
         self.jobs.life.clone()
     }
 
-    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &prism_core::Engine) {
-        self.doc.follow_a_tool_reload(reloaded);
+    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &prism_core::Engine) -> Option<prism_core::Instance> {
         self.jobs.curve_histograms.forget_failures();
+        self.doc.follow_a_tool_reload(reloaded)
     }
 
     pub(crate) fn of_an_open(opening: Opening, o: Opened) -> (Self, Vec<crate::follow_context::ContextNotFollowed>) {

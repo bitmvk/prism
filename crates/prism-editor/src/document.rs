@@ -338,12 +338,15 @@ impl Document {
         self.drop_a_pending_tool_without_a_place();
     }
 
-    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &Engine) {
+    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &Engine) -> Option<Instance> {
         self.apply(reloaded, Change::OUTSIDE_UNDO, |_| {});
-        if let Some(pending) = &mut self.pending {
-            reloaded.registry().upgrade_instance(&mut pending.instance);
-            self.with_pending = OnceCell::new();
+        let pending = self.pending.as_mut()?;
+        if reloaded.registry().tool(&pending.instance.tool).is_none() {
+            return self.drop_pending();
         }
+        reloaded.registry().upgrade_instance(&mut pending.instance);
+        self.with_pending = OnceCell::new();
+        None
     }
 
     fn drop_a_pending_tool_without_a_place(&mut self) {

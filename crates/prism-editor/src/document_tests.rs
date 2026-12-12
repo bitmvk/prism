@@ -155,3 +155,20 @@ fn an_undo_of_many_steps_follows_once_into_the_record_it_ends_on() {
     assert_eq!(doc.rec().unwrap().find(follower).unwrap().params.at_as::<f32>(prism_core::param_path!("seen")), now_seen, "into the host it is restored into");
     assert_eq!(doc.history().len(Dir::Redo), STEPS, "every step it passed can be redone");
 }
+
+#[test]
+fn a_pending_tool_whose_definition_a_reload_removed_is_dropped() {
+    const GONE: &str = "t.removed_by_the_reload";
+    let with_it = crate::app_tests::engine_with(vec![crate::app_tests::test_tool(GONE, Vec::new())]);
+    let (mut doc, _) = opened_with(&with_it, &["builtin.tone"]);
+    let def = with_it.registry().tool(&ToolId::new(GONE)).unwrap().clone();
+    doc.mint_pending(&def, Place::Stack).expect("an open photo");
+    let without_it = crate::app_tests::engine_with(Vec::new());
+    let dropped = doc.follow_a_tool_reload(&without_it).expect("the pending tool is dropped");
+    assert_eq!(dropped.tool, ToolId::new(GONE));
+    assert!(doc.pending().is_none(), "it can no longer be committed");
+    let tone = with_it.registry().tool(&ToolId::new("builtin.tone")).unwrap().clone();
+    doc.mint_pending(&tone, Place::Stack).expect("an open photo");
+    assert!(doc.follow_a_tool_reload(&without_it).is_none(), "a pending tool the reload still defines stays");
+    assert!(doc.pending().is_some());
+}
