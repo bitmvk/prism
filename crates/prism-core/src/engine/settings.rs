@@ -54,6 +54,7 @@ impl Engine {
             upload_share: self.caches.share(crate::cache::Store::Uploads),
             proxy_bytes: self.caches.bytes(crate::cache::Store::Proxies),
             proxy_builds: self.proxy_builds.load(Ordering::Relaxed),
+            direct_develops: self.direct_develops.load(Ordering::Relaxed),
             probe_inputs: self.probe_inputs.load(Ordering::Relaxed),
             range_inputs: self.range_inputs.load(Ordering::Relaxed),
             tiles_run: self.tiles_run.load(Ordering::Relaxed),

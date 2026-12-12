@@ -793,3 +793,21 @@ fn four_concurrent_first_renders_of_a_large_source_bin_it_once() {
     });
     assert_eq!(eng.debug_stats().source_bins, 1, "one build per source, however many renders ask at once");
 }
+
+#[test]
+fn a_developed_render_is_the_base_of_a_full_render_at_the_same_scale_from_the_same_proxy() {
+    let eng = engine();
+    let mut rec = mosaiced(&eng, "developed-shares-the-base");
+    let mut bare = rec.clone();
+    bare.edit(eng.registry(), |r| r.set_stack(Vec::new()));
+    stack(&eng, &mut rec);
+    let preview = Render::preview(RenderRequest::full(RenderScale::new(0.25)), prism_core::render::NEVER_STALE);
+    eng.render(&rec, &preview, Encoded).unwrap();
+    let (builds, direct) = (eng.debug_stats().proxy_builds, eng.debug_stats().direct_develops);
+    let (developed, _) = eng.render(&rec, &preview, prism_core::render::Developed(Encoded)).unwrap();
+    assert_eq!(eng.debug_stats().proxy_builds, builds, "the developed render reads the full render's proxy");
+    assert_eq!(eng.debug_stats().direct_develops, direct, "and develops nothing from the source");
+    let (base, _) = eng.render(&bare, &preview, Encoded).unwrap();
+    assert_eq!(developed.size, base.size);
+    assert_eq!(developed.data, base.data, "the developed render is the full render's base");
+}

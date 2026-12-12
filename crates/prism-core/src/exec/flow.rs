@@ -29,9 +29,10 @@ impl<'a> Exec<'a> {
             k = self.entry_key(&k, e).then(produced);
             entry_keys.push(k.clone());
         }
-        let caching = Stop::renders_final_frame(self.pass.stop) && self.pass.switches.caching;
+        let caching = Stop::needs_the_whole_developed_base(self.pass.stop, self.rec()) && self.pass.switches.caching;
         let cache_search_end = match self.pass.stop {
             Some(Stop::MaskOf(id)) => index_holding_mask(entries, id).unwrap_or(entries.len()),
+            Some(Stop::BeforeStack { .. }) => 0,
             _ => entries.len(),
         };
         let use_proxy = self.proxy_mode();
@@ -89,6 +90,7 @@ impl<'a> Exec<'a> {
                     let proxy = self.get_or_build_proxy()?;
                     self.base_from_whole(&proxy, self.pass.proxy_scale, base_region)?
                 } else {
+                    self.eng.direct_develops.fetch_add(1, Ordering::Relaxed);
                     self.base(base_region, source_region, self.pass.scale)?
                 };
                 self.pass.stats.base_micros += t.elapsed().as_micros() as u64;

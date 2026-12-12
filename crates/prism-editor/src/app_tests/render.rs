@@ -827,6 +827,15 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     );
     let raw = rt.state.session.doc.rec().unwrap().raw().cloned();
     assert_eq!(rt.state.original_fit.as_ref().unwrap().raw, raw);
+    let direct_develops = eng.debug_stats().direct_develops;
+    rt.update(|s, _| {
+        s.original_fit = None;
+        s.original_raw = None;
+        s.schedule_original_fit();
+    });
+    settle(&mut rt, "the original again", |s| idle(s) && s.original_fit_fresh());
+    assert_eq!(eng.debug_stats().direct_develops, direct_develops, "the original reads the developed base the edit preview left, not the source");
+    assert_eq!(eng.debug_stats().proxy_builds, builds, "and builds no proxy of its own");
 
     tap(&mut rt, "tool-raw");
     for _ in 0..60 {

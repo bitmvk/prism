@@ -132,6 +132,13 @@ impl Stop {
     fn renders_final_frame(stop: Option<Self>) -> bool {
         matches!(stop, None | Some(Stop::MaskOf(_)))
     }
+
+    fn needs_the_whole_developed_base(stop: Option<Self>, rec: &EditRecord) -> bool {
+        match stop {
+            Some(Stop::BeforeStack { raw_tools }) => raw_tools >= rec.raw().map_or(0, |raw| raw.tools.len()),
+            stop => Stop::renders_final_frame(stop),
+        }
+    }
 }
 
 pub(crate) fn reaches_into(stop: Option<Stop>, e: &StackEntry) -> bool {
@@ -331,7 +338,7 @@ impl Pass {
         let inputs = ctx.inputs_of(&src, res);
         let develop_inputs = inputs.working.developed_by(res.raw_key_of_first(raw_tools));
         let mut use_proxy = false;
-        if switches.develops_through_proxy && proxy_scale < 1.0 && Stop::renders_final_frame(stop) && eng.proxy_enabled() {
+        if switches.develops_through_proxy && proxy_scale < 1.0 && Stop::needs_the_whole_developed_base(stop, res.record()) && eng.proxy_enabled() {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
             let slot = (inputs.working.source().id(), is_binned);
