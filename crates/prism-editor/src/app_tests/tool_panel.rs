@@ -799,7 +799,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
         )
     });
     tap(&mut rt, &format!("{}-value", param_key(id, &hue)));
-    let field = rt.state.value_entry.clone().expect("dialog open");
+    let field = rt.state.value_entry.field().cloned().expect("dialog open");
     assert_eq!(field.label, "Hue");
     assert_eq!(field.range, (0.0, 360.0));
     type_value(&mut rt, "200");
@@ -2439,10 +2439,10 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     let cg = rt.state.selected.expect("color grading");
     let sat = Field::from(param_path!("shadows")).comp(1);
     tap(&mut rt, &format!("{}-value", param_key(cg, &sat)));
-    assert_eq!(rt.state.value_text.text, "0");
+    assert_eq!(rt.state.value_entry.typed(), "0");
     type_value(&mut rt, "140");
     assert!(
-        value_entry::check(&rt.state, rt.state.value_entry.as_ref().unwrap(), "140")
+        value_entry::check(&rt.state, rt.state.value_entry.field().unwrap(), "140")
             .is_err_and(|e| e == "Must be between 0 and 100%")
     );
     type_value(&mut rt, "40%");
@@ -2471,14 +2471,14 @@ fn value_dialog_converts_display_units_and_handles_matrix_cells() {
     let cell = format!("{}-1", param_key(cm, &mat));
     tap(&mut rt, &cell);
     assert!(
-        rt.state.value_entry.is_none(),
+        !rt.state.value_entry.is_open(),
         "the dialog waits out the double-tap window"
     );
     rt.frame(0.5);
     rt.frame(1.0 / 60.0);
-    let field = rt.state.value_entry.clone().expect("matrix cell dialog");
+    let field = rt.state.value_entry.field().cloned().expect("matrix cell dialog");
     assert_eq!(field.label, "Red from green");
-    assert_eq!(rt.state.value_text.text, "0");
+    assert_eq!(rt.state.value_entry.typed(), "0");
     type_value(&mut rt, "-0.35");
     tap(&mut rt, "value-entry-ok");
     settle(&mut rt, "typed matrix cell", idle);
@@ -2605,12 +2605,12 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
         assert!((label[3] - widgets::VALUE_HIT_H).abs() < 0.1, "{label:?}");
         for dy in [1.0, label[3] * 0.5, label[3] - 1.0] {
             tap_at(&mut rt, thumb_x, label[1] + dy);
-            let field = rt.state.value_entry.clone().unwrap_or_else(|| {
+            let field = rt.state.value_entry.field().cloned().unwrap_or_else(|| {
                 panic!("{name}: a tap {dy} into its value label opens the dialog")
             });
             assert_eq!(field.label, name);
             assert_eq!(values(&rt), (5.0, 100.0));
-            rt.update(|s, _| s.value_entry = None);
+            rt.update(|s, _| crate::value_entry::close(s));
         }
     }
 
@@ -2622,7 +2622,7 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
             rt.pointer_up(thumb_x, mid + dy);
             rt.frame(1.0 / 60.0);
         }
-        assert!(rt.state.value_entry.is_none());
+        assert!(!rt.state.value_entry.is_open());
         assert_eq!(
             values(&rt),
             (0.0, 100.0),
@@ -2649,7 +2649,7 @@ fn taps_between_adjacent_sliders_reach_the_right_control() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(values(&rt), before);
-    assert!(rt.state.value_entry.is_none());
+    assert!(!rt.state.value_entry.is_open());
 
     for dy in [-22.0, 22.0] {
         rt.update(|s, _| set_param(s, id, &exposure, 0.0, Progress::Completed));

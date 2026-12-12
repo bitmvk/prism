@@ -90,14 +90,46 @@ pub(crate) fn open(s: &mut State, field: ValueField, now: f64) {
     let mut edit = TextEdit::new(field.units.number(v));
     edit.anchor = 0;
     edit.focus = edit.text.len();
-    s.value_text = edit;
-    s.value_entry = Some(field);
-    s.value_entry_opened_secs = now;
-    s.value_entry_inline = None;
+    s.value_entry.text = edit;
+    s.value_entry.field = Some(field);
+    s.value_entry.opened_secs = now;
+    s.value_entry.inline = None;
+}
+
+#[derive(Default)]
+pub(crate) struct ValueEntry {
+    field: Option<ValueField>,
+    inline: Option<Inline>,
+    text: TextEdit,
+    opened_secs: f64,
+}
+
+impl ValueEntry {
+    pub(crate) fn field(&self) -> Option<&ValueField> {
+        self.field.as_ref()
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.field.is_some()
+    }
+
+    pub(crate) fn is_inline(&self) -> bool {
+        self.inline.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn typed(&self) -> &str {
+        &self.text.text
+    }
+
+    #[cfg(test)]
+    pub(crate) fn type_text(&mut self, text: &str) {
+        self.text = TextEdit::new(text);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Inline {
+struct Inline {
     was: f32,
     step: f32,
 }
@@ -105,11 +137,11 @@ pub(crate) struct Inline {
 pub(crate) fn open_inline(s: &mut State, field: ValueField, step: f32, now: f64) {
     let was = crate::current_scalar(s, field.id, &field.path);
     open(s, field, now);
-    s.value_entry_inline = was.map(|was| Inline { was, step });
+    s.value_entry.inline = was.map(|was| Inline { was, step });
 }
 
 fn cancel_inline(s: &mut State) {
-    if let (Some(f), Some(Inline { was, .. })) = (s.value_entry.clone(), s.value_entry_inline)
+    if let (Some(f), Some(Inline { was, .. })) = (s.value_entry.field.clone(), s.value_entry.inline)
         && crate::current_scalar(s, f.id, &f.path) != Some(was)
     {
         set_param(s, f.id, &f.path, was, Progress::Completed);
@@ -120,8 +152,9 @@ fn cancel_inline(s: &mut State) {
 fn apply_or_close(s: &mut State) {
     let valid = s
         .value_entry
+        .field
         .as_ref()
-        .is_some_and(|f| check(s, f, &s.value_text.text).is_ok());
+        .is_some_and(|f| check(s, f, &s.value_entry.text.text).is_ok());
     if valid {
         apply(s);
     } else {
@@ -130,10 +163,10 @@ fn apply_or_close(s: &mut State) {
 }
 
 fn step(s: &mut State, notches: f32) {
-    let (Some(f), Some(inline)) = (s.value_entry.clone(), s.value_entry_inline) else {
+    let (Some(f), Some(inline)) = (s.value_entry.field.clone(), s.value_entry.inline) else {
         return;
     };
-    let Some(now) = check(s, &f, &s.value_text.text)
+    let Some(now) = check(s, &f, &s.value_entry.text.text)
         .ok()
         .or_else(|| crate::current_scalar(s, f.id, &f.path))
     else {
@@ -145,11 +178,11 @@ fn step(s: &mut State, notches: f32) {
     let mut edit = TextEdit::new(f.units.number(shown));
     edit.anchor = 0;
     edit.focus = edit.text.len();
-    s.value_text = edit;
+    s.value_entry.text = edit;
 }
 
 fn inline_key(s: &mut State, ev: &KeyEvent) -> bool {
-    if s.value_entry.is_none() {
+    if s.value_entry.field.is_none() {
         return false;
     }
     let times = if ev.mods.shift { 10.0 } else { 1.0 };
@@ -163,11 +196,11 @@ fn inline_key(s: &mut State, ev: &KeyEvent) -> bool {
 }
 
 pub(crate) fn inline(s: &State) -> Option<El> {
-    let f = s.value_entry.as_ref().filter(|_| s.value_entry_inline.is_some())?;
+    let f = s.value_entry.field.as_ref().filter(|_| s.value_entry.inline.is_some())?;
     let t = tok::theme(true);
-    let result = check(s, f, &s.value_text.text);
+    let result = check(s, f, &s.value_entry.text.text);
     let valid = result.is_ok();
-    let input = text_input(&s.value_text, TextStyle::new(12.5, 500.0))
+    let input = text_input(&s.value_entry.text, TextStyle::new(12.5, 500.0))
         .key("value-entry-field")
         .single_line()
         .input_mode(keyboard_for(f))
@@ -175,7 +208,7 @@ pub(crate) fn inline(s: &State) -> Option<El> {
         .color(t.text)
         .w_full()
         .invalid(!valid)
-        .on_edit(|s: &mut State| &mut s.value_text)
+        .on_edit(|s: &mut State| &mut s.value_entry.text)
         .on_submit(|s: &mut State, _| apply(s))
         .on_input_key(|s: &mut State, ev: &KeyEvent, _: &mut rune::Tx| inline_key(s, ev));
     let anchor = format!("{}-value", crate::param_key(f.id, &f.path));
@@ -211,20 +244,20 @@ pub(crate) fn inline(s: &State) -> Option<El> {
 }
 
 pub(crate) fn close(s: &mut State) {
-    s.value_entry = None;
-    s.value_entry_inline = None;
-    s.value_text = TextEdit::default();
+    s.value_entry.field = None;
+    s.value_entry.inline = None;
+    s.value_entry.text = TextEdit::default();
 }
 
 pub(crate) fn apply(s: &mut State) {
-    let Some(field) = s.value_entry.clone() else {
+    let Some(field) = s.value_entry.field.clone() else {
         return;
     };
-    let Ok(v) = check(s, &field, &s.value_text.text) else {
+    let Ok(v) = check(s, &field, &s.value_entry.text.text) else {
         return;
     };
     let current = crate::current_scalar(s, field.id, &field.path);
-    let text_is_the_unedited_label = current.map(|c| field.units.number(c)).as_deref() == Some(s.value_text.text.trim());
+    let text_is_the_unedited_label = current.map(|c| field.units.number(c)).as_deref() == Some(s.value_entry.text.text.trim());
     if !text_is_the_unedited_label {
         let comps = field.path.component();
         let normalised_by_set_at = (field.path.path())
@@ -349,9 +382,9 @@ pub(crate) fn dialog_field(look: Look, input: El, valid: bool) -> El {
 }
 
 pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
-    let f = s.value_entry.as_ref()?;
+    let f = s.value_entry.field.as_ref()?;
     let t = tok::theme(true);
-    let result = check(s, f, &s.value_text.text);
+    let result = check(s, f, &s.value_entry.text.text);
     let valid = result.is_ok();
     let range = format!(
         "{} to {}{}",
@@ -359,7 +392,7 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         f.units.number(f.range.1),
         f.units.suffix()
     );
-    let input = text_input(&s.value_text, TextStyle::new(17.0, 500.0))
+    let input = text_input(&s.value_entry.text, TextStyle::new(17.0, 500.0))
         .key("value-entry-field")
         .single_line()
         .input_mode(keyboard_for(f))
@@ -367,7 +400,7 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
         .color(t.text)
         .w_full()
         .invalid(!valid)
-        .on_edit(|s: &mut State| &mut s.value_text)
+        .on_edit(|s: &mut State| &mut s.value_entry.text)
         .on_submit(|s: &mut State, _| apply(s));
     let field = dialog_field(crate::Look::of(s), input, valid);
     let error = match &result {
@@ -418,7 +451,7 @@ fn keyboard_for(f: &ValueField) -> InputMode {
 }
 
 fn close_unless_within_opening_double_tap(s: &mut State, now: f64) {
-    if now.max(s.clock) - s.value_entry_opened_secs > crate::DOUBLE_TAP_WINDOW_SECS {
+    if now.max(s.clock) - s.value_entry.opened_secs > crate::DOUBLE_TAP_WINDOW_SECS {
         close(s);
     }
 }

@@ -302,11 +302,11 @@ fn what_is_open_follows_what_is_there() {
             whole: false,
         };
         value_entry::open(s, field, now);
-        assert!(s.value_entry.is_some());
+        assert!(s.value_entry.is_open());
     });
     rt.update(|s, tx| step(s, Dir::Undo, tx));
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.value_entry.is_none() && !rt.state.instance_menu);
+    assert!(!rt.state.value_entry.is_open() && !rt.state.instance_menu);
     redo(&mut rt);
 
     close_panel(&mut rt);

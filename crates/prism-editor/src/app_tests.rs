@@ -694,7 +694,7 @@ pub(super) fn texts(rt: &Runtime<State>) -> Vec<String> {
 
 pub(super) fn type_value(rt: &mut Runtime<State>, input: &str) {
     let input = input.to_string();
-    rt.update(move |s, _| s.value_text = TextEdit::new(input));
+    rt.update(move |s, _| s.value_entry.type_text(&input));
     rt.frame(1.0 / 60.0);
 }
 

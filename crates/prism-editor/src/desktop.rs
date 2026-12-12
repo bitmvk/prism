@@ -177,7 +177,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         ai_masks::popup(s),
         instance_menu(s),
         value_entry::inline(s).map(|e| [e, el().a11y_hidden()]),
-        value_entry::dialog(s, avoid).filter(|_| s.value_entry_inline.is_none()),
+        value_entry::dialog(s, avoid).filter(|_| !s.value_entry.is_inline()),
         rename::inline(s, ROW_FONT).map(|e| [e, el().a11y_hidden()]),
         rename::dialog(s, avoid).filter(|_| !rename::inline_open(s)),
         masks::first_layer_dialog(s),

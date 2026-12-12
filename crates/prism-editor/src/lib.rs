@@ -23,7 +23,7 @@ use rune::tok::{self, TextStyle, type_};
 use rune::{
     Anim, AppSpec, Color, Curve as MotionCurve, Cx, Drag, Easing, El, FileDialogOptions,
     FileHandle, GesturePhase, GrowthSpec, HasPopup, ImageFilter, Key, KeyEvent, Latest, Live,
-    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, Shape, TextEdit, Transition, Tx,
+    MagnifyEvent, Phase, Pixels, ScrollSpec, Shadow, Shape, Transition, Tx,
     Waker, WheelEvent, col, el, row, text,
 };
 use rune_kit::{Kit, Loader};

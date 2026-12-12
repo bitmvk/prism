@@ -870,7 +870,7 @@ fn eyedroppers_are_filled_buttons_beside_the_values_they_set() {
         "filled like a button"
     );
     tap(&mut rt, &temp);
-    assert!(rt.state.value_entry.is_some() && armed(&rt.state).is_none());
+    assert!(rt.state.value_entry.is_open() && armed(&rt.state).is_none());
     tap(&mut rt, "value-entry-cancel");
     rt.frame(1.0);
     let (x, y) = (hit[0] + hit[2] - 2.0, hit[1] + 2.0);

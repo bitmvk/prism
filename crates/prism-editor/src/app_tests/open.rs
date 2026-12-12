@@ -581,9 +581,9 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     rt.frame(0.5);
     let id = rt.state.session.doc.pending().expect("pending Tone").id();
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
-    let field = rt.state.value_entry.clone().expect("dialog open");
+    let field = rt.state.value_entry.field().cloned().expect("dialog open");
     assert_eq!(field.label, "Exposure");
-    assert_eq!(rt.state.value_text.text, "0");
+    assert_eq!(rt.state.value_entry.typed(), "0");
     assert!(rt.find("value-entry-dialog").is_some());
     assert!(rt.find("value-entry-field").is_some());
     let range = rt
@@ -603,20 +603,20 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     assert_eq!(error(&rt).as_deref(), Some("Enter a number"));
     tap(&mut rt, "value-entry-ok");
     assert!(
-        rt.state.value_entry.is_some(),
+        rt.state.value_entry.is_open(),
         "an invalid value keeps the dialog open"
     );
     type_value(&mut rt, "9");
     assert_eq!(error(&rt).as_deref(), Some("Must be between -5 and 5 EV"));
     tap(&mut rt, "value-entry-ok");
-    assert!(rt.state.value_entry.is_some());
+    assert!(rt.state.value_entry.is_open());
     assert!(rt.state.session.doc.pending().is_some(), "nothing was written");
 
     type_value(&mut rt, "+1.5 EV");
     assert_eq!(error(&rt), None);
     tap(&mut rt, "value-entry-ok");
     settle(&mut rt, "typed exposure", idle);
-    assert!(rt.state.value_entry.is_none(), "OK closes the dialog");
+    assert!(!rt.state.value_entry.is_open(), "OK closes the dialog");
     assert!(
         rt.state.session.doc.pending().is_none(),
         "the first change commits the instance"
@@ -627,8 +627,8 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     rt.update(|s, _| set_param(s, id, &exp_path, 1.504, Progress::Completed));
     settle(&mut rt, "fine exposure", idle);
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
-    assert_eq!(rt.state.value_text.text, "1.5");
-    let field = rt.state.value_entry.clone().unwrap();
+    assert_eq!(rt.state.value_entry.typed(), "1.5");
+    let field = rt.state.value_entry.field().cloned().unwrap();
     assert!(value_entry::check(&rt.state, &field, "1.5 abc").is_err());
     assert_eq!(value_entry::check(&rt.state, &field, "1,5"), Ok(1.5));
     let whole = value_entry::ValueField {
@@ -645,10 +645,10 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     settle(&mut rt, "exposure restored", idle);
 
     tap(&mut rt, &format!("{}-value", param_key(id, &exp_path)));
-    assert_eq!(rt.state.value_text.text, "1.5");
+    assert_eq!(rt.state.value_entry.typed(), "1.5");
     type_value(&mut rt, "-2");
     tap(&mut rt, "value-entry-cancel");
-    assert!(rt.state.value_entry.is_none());
+    assert!(!rt.state.value_entry.is_open());
     assert_eq!(current_scalar(&rt.state, id, &exp_path), Some(1.5));
 
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.white_balance")));
@@ -656,7 +656,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     let wb = rt.state.session.doc.pending().expect("pending White Balance").id();
     let temp = param_path!("temperature").clone();
     tap(&mut rt, &format!("{}-value", param_key(wb, &temp)));
-    assert_eq!(rt.state.value_text.text, "6500");
+    assert_eq!(rt.state.value_entry.typed(), "6500");
     type_value(&mut rt, "60000");
     assert_eq!(
         error(&rt).as_deref(),
@@ -665,7 +665,7 @@ fn tapping_a_value_label_opens_a_dialog_that_validates_and_applies() {
     type_value(&mut rt, "4800 K");
     rt.update(|s, _| value_entry::apply(s));
     settle(&mut rt, "typed temperature", idle);
-    assert!(rt.state.value_entry.is_none());
+    assert!(!rt.state.value_entry.is_open());
     assert_eq!(current_scalar(&rt.state, wb, &temp), Some(4800.0));
 }
 
