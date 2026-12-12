@@ -242,20 +242,52 @@ impl State {
             .map(|(_, rev)| rev)
     }
 
-    pub(crate) fn commit_a_settled_level(&mut self, grid: tiles::TileGrid, version: DrawnVersion) -> usize {
+    pub(crate) fn commit_a_settled_level(&mut self, grid: tiles::TileGrid, version: DrawnVersion, by: CommitBy) {
         let visible = self.visible_tile_list(grid.namespace, grid.crop, grid.frame_px, grid.level);
         if !self.session.rendered.visible_set_settled(&visible, version, self.engine.epoch()) {
-            return 0;
+            return;
         }
         let on_screen = self.on_screen_tiles(grid.namespace);
         let committed = self.session.rendered.tiles.commit_level_rev(grid, version, &on_screen);
-        if committed.tiles > 0 && grid.namespace == tiles::TileNamespace::Edited {
-            if committed.any_from_a_final_pass {
-                self.session.rendered.last_settled_tiles = self.session.rendered.last_settled_tiles.max(version);
-            }
-            self.session.rendered.tiles.purge_older_edited_revs(grid.crop, grid.frame_px, version);
+        if committed.tiles == 0 || grid.namespace != tiles::TileNamespace::Edited {
+            return;
         }
-        committed.tiles
+        if committed.any_from_a_final_pass {
+            self.session.rendered.last_settled_tiles = self.session.rendered.last_settled_tiles.max(version);
+        }
+        self.session.rendered.tiles.purge_older_edited_revs(grid.crop, grid.frame_px, version);
+        let pass = match by {
+            CommitBy::ALandedBatch(pass) => pass,
+            CommitBy::TilesStagedEarlier => LandedPass {
+                generation: self.preview_asks.current().0,
+                quality: if committed.any_from_a_final_pass { Quality::Final } else { Quality::Interactive },
+                coarse: false,
+                visible: true,
+                elapsed_ms: None,
+            },
+        };
+        let from_a_final_pass = !pass.coarse && pass.quality == Quality::Final;
+        if pass.visible {
+            let rendered = &mut self.session.rendered;
+            rendered.last_committed_tile = rendered.last_committed_tile.max((version, pass.generation, grid.level));
+            if from_a_final_pass && let Some(ms) = pass.elapsed_ms {
+                rendered.last_zoom_final_ms = ms;
+            }
+        }
+        crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
+            version,
+            level: grid.level,
+            quality: pass.quality,
+            coarse: pass.coarse,
+        });
+        if from_a_final_pass
+            && version == self.session.doc.drawn_version()
+            && self.session.shown.fit_preview_rev < version
+            && self.session.shown.base_crop_view == grid.crop
+            && self.session.shown.base_frame_px == grid.frame_px
+        {
+            self.session.rendered.a_commit_wants_the_fit_refreshed = true;
+        }
     }
 
     pub(crate) fn schedule_tiles(&mut self, ns: tiles::TileNamespace, quality: Quality) {
@@ -296,7 +328,7 @@ impl State {
         let session_id = self.session.id();
         let generation = self.preview_asks.current().0;
         let edit_rev = self.session.doc.drawn_version();
-        self.commit_a_settled_level(tiles::TileGrid { namespace: ns, crop: crop_view, frame_px, level }, edit_rev);
+        self.commit_a_settled_level(tiles::TileGrid { namespace: ns, crop: crop_view, frame_px, level }, edit_rev, CommitBy::TilesStagedEarlier);
         let engine_epoch = self.engine.epoch();
         let uses_binned_stage = self.session.shown.uses_binned_stage;
         let live = self.live_edit.filter(|_| quality == Quality::Interactive);
@@ -2019,14 +2051,40 @@ fn show_the_embedded_preview(s: &mut State) -> Needs {
     Needs::REBUILD
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LandedPass {
+    generation: u64,
+    quality: Quality,
+    coarse: bool,
+    visible: bool,
+    elapsed_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CommitBy {
+    ALandedBatch(LandedPass),
+    TilesStagedEarlier,
+}
+
+fn refresh_the_fit_a_commit_asked_for(s: &mut State) {
+    if std::mem::take(&mut s.session.rendered.a_commit_wants_the_fit_refreshed)
+        && s.session.drags.geometry.is_none()
+        && s.zoom().is_zoomed()
+        && !s.session.original.holding()
+        && !s.session.jobs.rendered.is_pending()
+    {
+        s.refresh_fit_in_background();
+    }
+}
+
 pub(crate) fn land_tiles(s: &mut State) -> Needs {
+    refresh_the_fit_a_commit_asked_for(s);
     let tile_results = s.tile_worker.drain_completed();
     if tile_results.is_empty() {
         return Needs::NOTHING;
     }
     let current_open = s.session.id();
     let mut saw_interactive = false;
-    let mut need_bg_fit_refresh = false;
     for res in tile_results {
         match res {
             Ok(batch) => {
@@ -2070,32 +2128,14 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
                         },
                     );
                 }
-                let committed = s.commit_a_settled_level(batch.grid, batch.version);
-                if committed > 0 && batch.grid.namespace == tiles::TileNamespace::Edited {
-                    if batch.is_visible {
-                        let tag = (batch.version, batch.generation, batch.grid.level);
-                        if tag > s.session.rendered.last_committed_tile {
-                            s.session.rendered.last_committed_tile = tag;
-                        }
-                        if from_a_final_pass {
-                            s.session.rendered.last_zoom_final_ms = batch.elapsed_ms;
-                        }
-                    }
-                    crate::test_seam::note(crate::test_seam::Seen::TilesApplied {
-                        version: batch.version,
-                        level: batch.grid.level,
-                        quality: batch.quality,
-                        coarse: batch.is_coarse_pass,
-                    });
-                    if from_a_final_pass
-                        && batch.version == s.session.doc.drawn_version()
-                        && s.session.shown.fit_preview_rev < batch.version
-                        && s.session.shown.base_crop_view == batch.grid.crop
-                        && s.session.shown.base_frame_px == batch.grid.frame_px
-                    {
-                        need_bg_fit_refresh = true;
-                    }
-                }
+                let pass = LandedPass {
+                    generation: batch.generation,
+                    quality: batch.quality,
+                    coarse: batch.is_coarse_pass,
+                    visible: batch.is_visible,
+                    elapsed_ms: Some(batch.elapsed_ms),
+                };
+                s.commit_a_settled_level(batch.grid, batch.version, CommitBy::ALandedBatch(pass));
             }
             Err(failed) => {
                 if s.gpu_lost() {
@@ -2108,19 +2148,12 @@ pub(crate) fn land_tiles(s: &mut State) -> Needs {
                     if s.session.rendered.given_up_tiles.give_up(failed, drawn, epoch) == tiles::TellTheCause::FirstTime {
                         s.show_toast(cause, ToastKind::Error);
                     }
-                    s.commit_a_settled_level(grid, version);
+                    s.commit_a_settled_level(grid, version, CommitBy::TilesStagedEarlier);
                 }
             }
         }
     }
-    if need_bg_fit_refresh
-        && s.session.drags.geometry.is_none()
-        && s.zoom().is_zoomed()
-        && !s.session.original.holding()
-        && !s.session.jobs.rendered.is_pending()
-    {
-        s.refresh_fit_in_background();
-    }
+    refresh_the_fit_a_commit_asked_for(s);
     if saw_interactive
         && s.zoom().is_zoomed()
         && !s.tile_worker.is_busy()

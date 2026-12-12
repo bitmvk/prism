@@ -4174,3 +4174,56 @@ fn a_staged_but_uncommitted_visible_set_is_not_fresh() {
         assert!(!s.visible_tiles_fresh(tiles::TileNamespace::Edited), "what is drawn is not yet that set");
     });
 }
+
+#[test]
+fn a_view_moved_onto_staged_final_tiles_asks_for_the_fit_refresh_and_drops_a_later_coarse_batch_of_its_version() {
+    let mut rt = zoomed_to_200_and_settled();
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let level = visible[0].level;
+    let frame_px = rt.state.session.shown.base_frame_px;
+    let (gx, gy) = tiles::Pyramid::new(frame_px).grid_dims(level);
+    let grid = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: rt.state.session.shown.base_crop_view, frame_px, level };
+    rt.update(|s, _| {
+        for ty in 0..gy {
+            for tx in 0..gx {
+                let slot = grid.tile(tx, ty);
+                if !visible.contains(&slot) {
+                    stage_a_final_tile(s, slot);
+                }
+            }
+        }
+        let aspect = s.preview_aspect();
+        s.change_view(crate::session::view::How::SettledWithoutRendering, |z| z.set_pan(StagePt::new(-1e6, -1e6), aspect));
+        s.session.rendered.last_committed_tile = Default::default();
+        s.session.shown.fit_preview_rev = crate::document::DrawnVersion::default();
+        s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
+        assert!(s.session.rendered.a_commit_wants_the_fit_refreshed, "the commit asks for the background fit refresh");
+        let drawn = s.session.doc.drawn_version();
+        assert_eq!(s.session.rendered.last_committed_tile.0, drawn, "the commit is the last committed tile");
+        crate::test_seam::forget(|seen| matches!(seen, crate::test_seam::Seen::TilesApplied { .. }));
+        let coarse_tiles = current_visible_tiles(s, tiles::TileNamespace::Edited)
+            .into_iter()
+            .map(|slot| tiles::TileResult {
+                at: tiles::VersionedTile { tile: slot, version: drawn },
+                uv: tiles::Pyramid::new(slot.frame_px).tile_uv(slot.level, slot.tx, slot.ty).expect("the slot is on its level"),
+                image: gpu_image(4, 4, &[90u8; 64]),
+            })
+            .collect();
+        s.tile_worker.finish_as_the_worker_would(Ok(tiles::TileBatchResult {
+            grid,
+            version: drawn,
+            generation: s.preview_asks.current().0,
+            session_id: s.session.id(),
+            quality: Quality::Interactive,
+            is_visible: true,
+            is_coarse_pass: true,
+            elapsed_ms: 1,
+            tiles: coarse_tiles,
+        }));
+        crate::render::land_tiles(s);
+        assert!(
+            crate::test_seam::tiles_applied().iter().all(|&(_, _, _, coarse)| !coarse),
+            "the coarse batch of the committed version is dropped"
+        );
+    });
+}
