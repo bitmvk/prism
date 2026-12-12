@@ -53,17 +53,42 @@ impl std::fmt::Display for ThumbKey {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobKind {
+    LoadsPixels,
+    RewritesTheFile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cancel {
+    Loads,
+    Everything,
+}
+
+impl Cancel {
+    fn cancels(self, kind: JobKind) -> bool {
+        self == Self::Everything || kind == JobKind::LoadsPixels
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct JobKey {
     key: ThumbKey,
+    kind: JobKind,
     generation: u64,
     bucket: u32,
+}
+
+impl JobKey {
+    fn load(key: ThumbKey, generation: u64, bucket: u32) -> Self {
+        Self { key, kind: JobKind::LoadsPixels, generation, bucket }
+    }
 }
 
 struct Entry {
     pixels: Pixels,
     wanted_px: Option<f32>,
-    queued: Option<u32>,
+    queued: Option<JobKind>,
     held: Option<Held>,
     last_used: Option<u64>,
     failed: Option<Failed>,
@@ -249,25 +274,26 @@ impl Thumbs {
         self.recency.insert(used, key.clone());
     }
 
-    fn drop_queued_jobs_of(&mut self, key: &ThumbKey) {
-        self.to_develop.retain(|(k, ..)| k.key != *key);
-        self.develops.with_queue(|q| q.retain(|(k, _)| k.key != *key));
-        self.jobs.with_queue(|q| q.retain(|(k, _)| k.key != *key));
+    fn drop_queued_jobs_of(&mut self, key: &ThumbKey, cancel: Cancel) {
+        let kept = |k: &JobKey| k.key != *key || !cancel.cancels(k.kind);
+        self.to_develop.retain(|(k, ..)| kept(k));
+        self.develops.with_queue(|q| q.retain(|(k, _)| kept(k)));
+        self.jobs.with_queue(|q| q.retain(|(k, _)| kept(k)));
     }
 
     pub(crate) fn push_front(&mut self, key: ThumbKey, bucket: u32, job: Job<Thumb>) {
         let generation = self.new_generation();
         let entry = self.entry(&key);
         entry.generation = generation;
-        entry.queued = Some(bucket);
+        entry.queued = Some(JobKind::RewritesTheFile);
         entry.failed = None;
         entry.develop_failures = 0;
         self.retries.remove(&key);
-        self.drop_queued_jobs_of(&key);
+        self.drop_queued_jobs_of(&key, Cancel::Everything);
         if let Some(p) = self.preview.get_mut().as_mut().filter(|p| p.key == key) {
             p.entry = Entry { pixels: p.entry.pixels.clone(), wanted_px: p.entry.wanted_px, ..Entry::new(next_generation(&self.next_generation)) };
         }
-        let job_key = JobKey { key, generation, bucket };
+        let job_key = JobKey { key, kind: JobKind::RewritesTheFile, generation, bucket };
         self.jobs.with_queue(|q| q.push_front((job_key, Box::new(move || job().map(Loaded::Done)))));
     }
 
@@ -352,9 +378,9 @@ impl Thumbs {
             };
             if let Some(j) = job(&key, b, needed(px, b)) {
                 let entry = self.entry(&key);
-                entry.queued = Some(b);
+                entry.queued = Some(JobKind::LoadsPixels);
                 let generation = entry.generation;
-                new.push((JobKey { key, generation, bucket: b }, j));
+                new.push((JobKey::load(key, generation, b), j));
             }
         }
         let dropped = self.jobs.with_queue(|q| {
@@ -368,8 +394,10 @@ impl Thumbs {
                 q.push_front(j);
             }
             let mut dropped = Vec::new();
-            while q.len() > MAX_QUEUED_THUMB_JOBS {
-                dropped.extend(q.pop_back().map(|(k, _)| k));
+            while q.len() > MAX_QUEUED_THUMB_JOBS
+                && let Some(last_load) = q.iter().rposition(|(k, _)| k.kind == JobKind::LoadsPixels)
+            {
+                dropped.extend(q.remove(last_load).map(|(k, _)| k));
             }
             dropped
         });
@@ -395,8 +423,8 @@ impl Thumbs {
         }
         let b = if loaded.is_none() { THUMB_BUCKETS[0] } else { bucket };
         let j = job(&p.key, b, needed(px, b))?;
-        e.queued = Some(b);
-        Some((JobKey { key: p.key.clone(), generation: e.generation, bucket: b }, j))
+        e.queued = Some(JobKind::LoadsPixels);
+        Some((JobKey::load(p.key.clone(), e.generation, b), j))
     }
 
     fn slot_of(&mut self, job: &JobKey) -> Option<Slot> {
@@ -505,10 +533,10 @@ impl Thumbs {
             };
             let entry = self.entry_in(slot, &key);
             let bucket = entry.bucket();
-            entry.queued = Some(bucket);
+            entry.queued = Some(JobKind::LoadsPixels);
             let last = entry.develop_failures + 1 >= MAX_THUMB_DEVELOP_TRIES;
             let on_screen = self.on_screen.clone();
-            let job = JobKey { key: key.clone(), generation: job.generation, bucket };
+            let job = JobKey::load(key.clone(), job.generation, bucket);
             self.develops.push_back(
                 job,
                 Box::new(move || {
@@ -556,11 +584,31 @@ impl Thumbs {
         while !within_budget(self)
             && let Some((_, key)) = self.recency.pop_first()
         {
-            if let Some(e) = self.entries.get_mut().get_mut(&key) {
-                e.last_used = None;
-            }
-            self.remove(&key);
+            self.forget_the_pixels_of(&key);
         }
+    }
+
+    fn forget_the_pixels_of(&mut self, key: &ThumbKey) {
+        if self.preview.get_mut().as_ref().is_some_and(|p| p.key == *key) {
+            *self.preview.get_mut() = None;
+        }
+        let Some(entry) = self.entries.get_mut().get_mut(key) else {
+            return;
+        };
+        let rewriting = entry.queued == Some(JobKind::RewritesTheFile);
+        if let Some(held) = entry.held.take() {
+            self.bytes -= held.bytes;
+        }
+        if let Some(used) = entry.last_used.take() {
+            self.recency.remove(&used);
+        }
+        if rewriting {
+            entry.pixels.set(0, 0, Vec::new());
+            return;
+        }
+        self.entries.get_mut().remove(key);
+        self.retries.remove(key);
+        self.drop_queued_jobs_of(key, Cancel::Loads);
     }
 
     pub(crate) fn remove(&mut self, key: &ThumbKey) {
@@ -578,7 +626,7 @@ impl Thumbs {
         }
         self.retries.remove(key);
         if entry.queued.is_some() || self.to_develop.iter().any(|(k, ..)| k.key == *key) {
-            self.drop_queued_jobs_of(key);
+            self.drop_queued_jobs_of(key, Cancel::Everything);
         }
     }
 
@@ -613,7 +661,7 @@ impl Thumbs {
     }
 
     pub(crate) fn keep_a_budget_while_a_photo_is_open(&mut self) {
-        self.jobs.clear();
+        self.jobs.with_queue(|q| q.retain(|(k, _)| !Cancel::Loads.cancels(k.kind)));
         self.develops.clear();
         self.to_develop.clear();
         lock(&self.on_screen).clear();
@@ -622,7 +670,7 @@ impl Thumbs {
         self.requeue.clear();
         self.retries.clear();
         for e in self.entries.get_mut().values_mut() {
-            e.queued = None;
+            e.queued = e.queued.filter(|&kind| !Cancel::Loads.cancels(kind));
             e.failed = None;
             e.develop_failures = 0;
         }
@@ -683,6 +731,45 @@ mod tests {
             shown(t, &PHOTO) == Some(200)
         });
         assert!(t.entries.borrow().values().all(|e| e.queued.is_none()));
+    }
+
+    fn occupy_every_loader(t: &mut Thumbs) -> std::sync::mpsc::Sender<()> {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        for id in 100..100 + THUMB_LOADER_THREADS as u64 {
+            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 0.0);
+        }
+        t.queue_wanted(|_, _, _| {
+            let wait = wait.clone();
+            Some(Box::new(move || {
+                let _ = lock(&wait).recv();
+                Ok(Loaded::Skipped)
+            }))
+        });
+        land_until(t, "every loader to be busy", |t, _| t.jobs.with_queue(|q| q.is_empty()));
+        go
+    }
+
+    #[test]
+    fn a_rewrite_whose_entry_is_evicted_before_it_runs_still_rewrites_the_file() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let _ = t.record_demand(&PHOTO, 0.0);
+        t.queue_wanted(|_, _, _| None);
+        let go = occupy_every_loader(&mut t);
+        let rewritten = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let wrote = rewritten.clone();
+        t.push_front(PHOTO, 512, Box::new(move || {
+            wrote.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(thumb(7))
+        }));
+        t.evict_until(|t| t.recency.is_empty());
+        assert!(t.jobs.with_queue(|q| q.iter().any(|(k, _)| k.key == PHOTO)), "eviction keeps the rewrite queued");
+        for _ in 0..THUMB_LOADER_THREADS {
+            go.send(()).unwrap();
+        }
+        land_until(&mut t, "the rewrite", |t, _| shown(t, &PHOTO) == Some(7));
+        assert!(rewritten.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(t.bytes, 4, "the rewritten pixels are counted again");
     }
 
     #[test]
