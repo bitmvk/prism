@@ -305,7 +305,7 @@ fn on_photo_is_the_drawn_photo() {
     let m = FIT_MARGIN;
     let (w, h) = (400.0 - 2.0 * m, (400.0 - 2.0 * m) * 0.5);
     let (top, bottom) = (200.0 - h * 0.5, 200.0 + h * 0.5);
-    let at = |x, y| on_photo(&zoom, [400.0, 400.0], 2.0, [x, y]);
+    let at = |x, y| on_photo(&zoom, [400.0, 400.0], crate::geometry::Aspect::of_ratio(2.0), [x, y]);
     assert!(at(200.0, 200.0) && at(m + 1.0, top + 1.0) && at(m + w - 1.0, bottom - 1.0));
     assert!(!at(200.0, top - 1.0) && !at(200.0, bottom + 1.0) && !at(m - 1.0, 200.0));
 }
@@ -432,7 +432,7 @@ fn photo_taps_follow_the_photo_zoomed_panned_and_rotated() {
     rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Progress::Completed));
     close_panels(&mut rt.state);
     settled(&mut rt);
-    assert!(rt.state.preview_aspect() < 1.0, "rotated to portrait");
+    assert!(rt.state.preview_aspect() < crate::geometry::Aspect::of_ratio(1.0), "rotated to portrait");
     photo_taps_hide_and_show(&mut rt, "rotated");
 }
 
@@ -1486,22 +1486,22 @@ fn a_bar_over_the_photo_moves_its_fit_and_pan_limits_to_the_rest_of_the_stage() 
     let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
     let stage = [400.0, 400.0];
     let m = FIT_MARGIN;
-    let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
+    let fit = zoom.fit_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5));
     assert!(
         (fit[1] - 56.0 - m).abs() < 0.01 && (fit[3] - (344.0 - 2.0 * m)).abs() < 0.01,
         "{fit:?}"
     );
-    assert_eq!(zoom.image_rect(stage[0], stage[1], 0.5), fit, "fit is that rect");
+    assert_eq!(zoom.image_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5)), fit, "fit is that rect");
     let mut z = zoom.with_zoom_pan(3.0, [0.0, 0.0]);
     z.pan = [0.0, 10_000.0];
-    let down = z.image_rect(stage[0], stage[1], 0.5);
+    let down = z.image_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5));
     assert!((down[1] - 56.0).abs() < 0.01, "top at the bar: {down:?}");
     z.pan = [0.0, -10_000.0];
-    let up = z.image_rect(stage[0], stage[1], 0.5);
+    let up = z.image_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5));
     assert!((up[1] + up[3] - 400.0).abs() < 0.01, "bottom at the edge: {up:?}");
     geometry.sync_layout(geometry.stage_size(), unmeasured_scale, [0.0; 4]);
     let zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
-    let fit = zoom.fit_rect(stage[0], stage[1], 0.5);
+    let fit = zoom.fit_rect(stage[0], stage[1], crate::geometry::Aspect::of_ratio(0.5));
     let h = 400.0 - 2.0 * m;
     assert_eq!(fit, [200.0 - h * 0.25, m, h * 0.5, h]);
 }

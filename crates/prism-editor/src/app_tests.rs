@@ -20,7 +20,7 @@ pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
             let image = crate::gpu_image::shown_image(&rt.state, &frame, slot.mark)?;
             let rect = if slot.data[1] > 0.5 {
                 let (w, h) = image.size();
-                crate::gpu_image::fit_rect(slot.rect, w as f32 / h.max(1) as f32)
+                crate::gpu_image::fit_rect(slot.rect, crate::geometry::Aspect::of_frame((w, h)))
             } else {
                 slot.rect
             };

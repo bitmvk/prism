@@ -42,14 +42,14 @@ impl State {
         self.session.shown.base_crop_view == next_crop_view && self.session.shown.base_frame_px == self.session.shown.frame_px
     }
 
-    pub(crate) fn preview_aspect(&self) -> f32 {
+    pub(crate) fn preview_aspect(&self) -> crate::geometry::Aspect {
         if let Some(aspect) = self.view_aspect() {
             aspect
         } else if self.session.shown.frame_px.0 > 0 && self.session.shown.frame_px.1 > 0 {
-            self.session.shown.frame_px.0 as f32 / self.session.shown.frame_px.1 as f32
+            crate::geometry::Aspect::of_frame(self.session.shown.frame_px)
         } else {
             let (w, h) = self.preview.size();
-            if w > 0 { w as f32 / h.max(1) as f32 } else { 1.0 }
+            if w > 0 { crate::geometry::Aspect::of_frame((w, h)) } else { crate::geometry::Aspect::SQUARE }
         }
     }
 
@@ -97,7 +97,7 @@ impl State {
             return Vec::new();
         }
         let pyramid = tiles::Pyramid::new(frame_px);
-        let aspect = frame_px.0 as f32 / frame_px.1.max(1) as f32;
+        let aspect = crate::geometry::Aspect::of_frame(frame_px);
         let uv = z.visible_uv(aspect);
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
         let mut out = Vec::with_capacity(((tx1 - tx0 + 1) * (ty1 - ty0 + 1)) as usize);
@@ -124,7 +124,7 @@ impl State {
             crop: self.session.shown.base_crop_view,
             frame_px: (w, h),
             drawn: self.session.doc.drawn_version(),
-            visible_uv: (z.is_zoomed() && w > 0 && h > 0).then(|| z.visible_uv(w as f32 / h as f32)),
+            visible_uv: (z.is_zoomed() && w > 0 && h > 0).then(|| z.visible_uv(crate::geometry::Aspect::of_frame((w, h)))),
         }
     }
 
@@ -135,7 +135,7 @@ impl State {
             return out;
         }
         let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
-        let aspect = self.session.shown.base_frame_px.0 as f32 / self.session.shown.base_frame_px.1.max(1) as f32;
+        let aspect = crate::geometry::Aspect::of_frame(self.session.shown.base_frame_px);
         let uv = z.visible_uv(aspect);
         let level = pyramid.target_level(z.displayed_width_px(aspect));
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
@@ -168,7 +168,7 @@ impl State {
             return true;
         }
         let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
-        let aspect = self.session.shown.base_frame_px.0 as f32 / self.session.shown.base_frame_px.1.max(1) as f32;
+        let aspect = crate::geometry::Aspect::of_frame(self.session.shown.base_frame_px);
         let uv = z.visible_uv(aspect);
         let level = pyramid.target_level(z.displayed_width_px(aspect));
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
@@ -232,7 +232,7 @@ impl State {
             return None;
         }
         let pyramid = tiles::Pyramid::new(self.session.shown.base_frame_px);
-        let aspect = self.session.shown.base_frame_px.0 as f32 / self.session.shown.base_frame_px.1.max(1) as f32;
+        let aspect = crate::geometry::Aspect::of_frame(self.session.shown.base_frame_px);
         let uv = self.zoom().visible_uv(aspect);
         let level = pyramid.target_level(self.zoom().displayed_width_px(aspect));
         self.best_uniform_edited_level(&pyramid, uv, level)
@@ -260,7 +260,7 @@ impl State {
         };
         let crop_view = self.session.shown.base_crop_view;
         let pyramid = tiles::Pyramid::new(frame_px);
-        let aspect = frame_px.0 as f32 / frame_px.1.max(1) as f32;
+        let aspect = crate::geometry::Aspect::of_frame(frame_px);
         let visible_uv = z.visible_uv(aspect);
         let target = pyramid.target_level(z.displayed_width_px(aspect));
         let unsettled = ns == tiles::TileNamespace::Edited && self.crop_unsettled();

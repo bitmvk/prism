@@ -1260,8 +1260,8 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
     let flight = s.lib.flight.as_ref().filter(|f| f.id == id);
     let aspect = match flight {
         _ if s.has_preview => lay.aspect,
-        Some(f) => f.aspect,
-        None => s.lib.library.get(id)?.aspect.unwrap_or(UNKNOWN_ASPECT),
+        Some(f) => crate::geometry::Aspect::of_ratio(f.aspect),
+        None => crate::geometry::Aspect::of_ratio(s.lib.library.get(id)?.aspect.unwrap_or(UNKNOWN_ASPECT)),
     };
     let mut photo = el()
         .key("stage-photo")
@@ -1286,7 +1286,7 @@ pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
             .center()
             .transition(rune::Transition::none())
             .a11y_hidden()
-            .child(photo.aspect_fit(aspect)),
+            .child(photo.aspect_fit(aspect.ratio())),
     )
 }
 

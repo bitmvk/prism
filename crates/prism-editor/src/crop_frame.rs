@@ -165,7 +165,7 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     (frame.width() > 0.0 && frame.height() > 0.0).then_some((rect, frame))
 }
 
-fn box_uv(rect: Rect, frame: Rect) -> ([f32; 4], f32) {
+fn box_uv(rect: Rect, frame: Rect) -> ([f32; 4], crate::geometry::Aspect) {
     let (w, h) = (frame.width(), frame.height());
     (
         [
@@ -174,11 +174,11 @@ fn box_uv(rect: Rect, frame: Rect) -> ([f32; 4], f32) {
             (rect.max.x - frame.min.x) / w,
             (rect.max.y - frame.min.y) / h,
         ],
-        w / h,
+        crate::geometry::Aspect::width_per_height(w, h),
     )
 }
 
-fn framed(s: &State, uv: [f32; 4], aspect: f32) -> (f32, [f32; 2]) {
+fn framed(s: &State, uv: [f32; 4], aspect: crate::geometry::Aspect) -> (f32, [f32; 2]) {
     let stage = s.zoom().stage_size();
     let fit = s.zoom().fit_rect(stage[0], stage[1], aspect);
     let inset = s.zoom().inset_in(stage);
@@ -342,7 +342,7 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
 
 fn pinch_point(s: &State, at: [f32; 2], frame: Rect, r: Rect) -> Option<Pt> {
     let stage = s.zoom().stage_size();
-    let img = s.zoom().image_rect(stage[0], stage[1], frame.width() / frame.height());
+    let img = s.zoom().image_rect(stage[0], stage[1], crate::geometry::Aspect::width_per_height(frame.width(), frame.height()));
     if !(img[2] > 0.0 && img[3] > 0.0 && at[0].is_finite() && at[1].is_finite()) {
         return None;
     }

@@ -1501,7 +1501,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let mut geometry = crate::stage::StageGeometry::default();
     geometry.sync_layout([390.0, 680.0], 2.0, [0.0; 4]);
     let mut zoom = ZoomView::of(geometry, crate::session::view::ViewTransform::FIT);
-    let aspect = w as f32 / h as f32;
+    let aspect = crate::geometry::Aspect::of_frame((w, h));
     let z100 = zoom.one_to_one_zoom((w, h));
     zoom.zoom_at(z100, [195.0, 340.0], aspect, (w, h));
     let visible_uv = zoom.visible_uv(aspect);
@@ -3413,7 +3413,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let id = rt.state.selected.unwrap();
-    assert!((rt.state.preview_aspect() - 1.6).abs() < 1e-3);
+    assert!((rt.state.preview_aspect().ratio() - 1.6).abs() < 1e-3);
     assert!(preview_warp(&rt.state).is_none(), "nothing moved yet");
 
     rt.update(|s, _| {
@@ -3431,7 +3431,7 @@ fn geometry_edit_warps_the_shown_preview_until_its_render_lands() {
         "the rotated render has not landed yet: {:?}",
         s.session.shown.frame_px
     );
-    assert!((s.preview_aspect() - 0.625).abs() < 1e-3, "{}", s.preview_aspect());
+    assert!((s.preview_aspect().ratio() - 0.625).abs() < 1e-3, "{:?}", s.preview_aspect());
     let warp = preview_warp(s).expect("the old preview is warped");
     let close = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-3 && (a[1] - b[1]).abs() < 1e-3;
     assert!(close(warp.point(0, 0), [0.0, 1.0]), "{:?}", warp.point(0, 0));

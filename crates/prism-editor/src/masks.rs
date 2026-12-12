@@ -1655,7 +1655,7 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
     }
 }
 
-fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: [f32; 2], aspect: f32) -> f32 {
+fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: [f32; 2], aspect: crate::geometry::Aspect) -> f32 {
     let fit = zoom.fit_rect(stage[0], stage[1], aspect);
     params.at_as::<f32>(param_path!("size")).unwrap_or(0.0) * fit[2].max(fit[3])
 }
@@ -1673,7 +1673,7 @@ fn tool_length(
     Some((p.dist(x) * p.dist(y)).sqrt())
 }
 
-fn paint(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
+fn paint(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
     let stage = [d.w, d.h];
     let at = [d.x, d.y];
     let radius = current_layer(s)
@@ -1713,7 +1713,7 @@ fn paint(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     }
 }
 
-fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: f32, now: f64) {
+fn begin_stroke(s: &mut State, at: [f32; 2], stage: [f32; 2], aspect: crate::geometry::Aspect, now: f64) {
     end_stroke(s);
     let Some(eng) = s.engine.cloned() else { return };
     let Some(map) = layer_mapping(s) else { return };
@@ -1772,7 +1772,7 @@ fn stroke_point(
     phase: prism_core::tool::Phase,
     at: [f32; 2],
     stage: [f32; 2],
-    aspect: f32,
+    aspect: crate::geometry::Aspect,
 ) {
     let img = s.zoom().image_rect(stage[0], stage[1], aspect);
     let Some(eng) = s.engine.cloned() else { return };
@@ -1919,7 +1919,7 @@ fn hit_handle(handles: &[(String, [f32; 2])], at: [f32; 2]) -> Option<usize> {
     }
 }
 
-fn drag_handles(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
+fn drag_handles(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
     match d.phase {
         Phase::Down => {
             if !begin_handle(s, d, aspect) {
@@ -1951,7 +1951,7 @@ fn drag_handles(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
     }
 }
 
-fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
+fn begin_handle(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect) -> bool {
     let Some(eng) = s.engine.cloned() else {
         return false;
     };

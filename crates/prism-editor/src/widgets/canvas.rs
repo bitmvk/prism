@@ -97,7 +97,7 @@ pub(crate) fn on_canvas(
     def: &Arc<ToolDef>,
     specs: &[ParamSpec],
     frame: Rect,
-    aspect: f32,
+    aspect: crate::geometry::Aspect,
     lines: &LineLayer,
     hide_visuals: bool,
 ) -> Option<(El, El)> {
@@ -107,11 +107,7 @@ pub(crate) fn on_canvas(
     if targets.is_empty() {
         return None;
     }
-    let aspect = if aspect.is_finite() && aspect > 0.0 {
-        aspect
-    } else {
-        1.0
-    };
+    let aspect = aspect.or_square_unless_usable();
     let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
     let uncropped = match def.crop_controls() {
         Some(_) => s.hook_value(def, def.uncropped(Caller::Gesture, inst.params())),
@@ -643,20 +639,16 @@ fn clamp_rect(r: Rect, frame: Rect) -> Rect {
     )
 }
 
-pub(crate) fn image_fit_rect(w: f32, h: f32, aspect: f32) -> [f32; 4] {
-    let aspect = if aspect.is_finite() && aspect > 0.0 {
-        aspect
-    } else {
-        1.0
-    };
+pub(crate) fn image_fit_rect(w: f32, h: f32, aspect: crate::geometry::Aspect) -> [f32; 4] {
+    let aspect = aspect.or_square_unless_usable();
     if w <= 0.0 || h <= 0.0 {
         return [0.0, 0.0, 0.0, 0.0];
     }
-    if w / h > aspect {
-        let iw = h * aspect;
+    if w / h > aspect.ratio() {
+        let iw = aspect.width_at_height(h);
         [(w - iw) * 0.5, 0.0, iw, h]
     } else {
-        let ih = w / aspect;
+        let ih = aspect.height_at_width(w);
         [0.0, (h - ih) * 0.5, w, ih]
     }
 }

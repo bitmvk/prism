@@ -2091,7 +2091,7 @@ fn assert_near(a: [f32; 4], b: [f32; 4], what: &str) {
     );
 }
 
-fn stage_fit_rect(rt: &Rt, aspect: f32) -> [f32; 4] {
+fn stage_fit_rect(rt: &Rt, aspect: crate::geometry::Aspect) -> [f32; 4] {
     let [x, y, w, h] = rect_of(rt, "preview");
     let target = rt.state.session.stage.target;
     let stage = target.stage().expect("the stage's target, once laid out");

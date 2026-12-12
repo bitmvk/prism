@@ -222,6 +222,7 @@ mod clock_debounce;
 mod frame_metrics;
 use frame_metrics::Part;
 mod desktop;
+mod geometry;
 mod gpu_image;
 mod gpu_loss;
 mod guided;

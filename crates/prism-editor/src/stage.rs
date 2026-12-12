@@ -98,7 +98,7 @@ impl ZoomView {
         self.pan = [0.0, 0.0];
     }
 
-    pub(crate) fn fit_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
+    pub(crate) fn fit_rect(&self, stage_w: f32, stage_h: f32, aspect: crate::geometry::Aspect) -> [f32; 4] {
         fit_in([stage_w, stage_h], self.geometry.covers, aspect)
     }
 
@@ -138,7 +138,7 @@ impl ZoomView {
         ]
     }
 
-    pub(crate) fn image_rect(&self, stage_w: f32, stage_h: f32, aspect: f32) -> [f32; 4] {
+    pub(crate) fn image_rect(&self, stage_w: f32, stage_h: f32, aspect: crate::geometry::Aspect) -> [f32; 4] {
         let fit = self.fit_rect(stage_w, stage_h, aspect);
         let w = fit[2] * self.zoom;
         let h = fit[3] * self.zoom;
@@ -156,7 +156,7 @@ impl ZoomView {
             return None;
         }
         let stage = self.stage_size();
-        let aspect = frame_px.0 as f32 / frame_px.1 as f32;
+        let aspect = crate::geometry::Aspect::of_frame(frame_px);
         let fit = self.fit_rect(stage[0], stage[1], aspect);
         let fit_px = fit[2] * self.geometry.dpi_scale.max(0.5);
         (fit_px > 0.0).then(|| frame_px.0 as f32 / fit_px)
@@ -180,7 +180,7 @@ impl ZoomView {
         if frame_px.0 == 0 || frame_px.1 == 0 {
             return self.zoom;
         }
-        let aspect = frame_px.0 as f32 / frame_px.1 as f32;
+        let aspect = crate::geometry::Aspect::of_frame(frame_px);
         self.displayed_width_px(aspect) / frame_px.0 as f32
     }
 
@@ -188,7 +188,7 @@ impl ZoomView {
         &self,
         next_zoom: f32,
         at: [f32; 2],
-        aspect: f32,
+        aspect: crate::geometry::Aspect,
         frame_px: (u32, u32),
     ) -> (f32, [f32; 2]) {
         if !next_zoom.is_finite() {
@@ -221,7 +221,7 @@ impl ZoomView {
         &mut self,
         next_zoom: f32,
         at: [f32; 2],
-        aspect: f32,
+        aspect: crate::geometry::Aspect,
         frame_px: (u32, u32),
     ) {
         if !next_zoom.is_finite() {
@@ -236,7 +236,7 @@ impl ZoomView {
         self.pan = pan;
     }
 
-    pub(crate) fn set_pan(&mut self, pan: [f32; 2], aspect: f32) {
+    pub(crate) fn set_pan(&mut self, pan: [f32; 2], aspect: crate::geometry::Aspect) {
         if !self.is_zoomed() {
             self.pan = [0.0, 0.0];
             return;
@@ -246,7 +246,7 @@ impl ZoomView {
         self.pan = self.clamp_pan(stage, fit[2] * self.zoom, fit[3] * self.zoom, pan);
     }
 
-    pub(crate) fn clamped_pan(&self, aspect: f32) -> [f32; 2] {
+    pub(crate) fn clamped_pan(&self, aspect: crate::geometry::Aspect) -> [f32; 2] {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage[0], stage[1], aspect);
         let zoom = self.zoom.max(1.0);
@@ -258,26 +258,26 @@ impl ZoomView {
         [(l - r) * 0.5, (t - b) * 0.5]
     }
 
-    pub(crate) fn reclamp(&mut self, aspect: f32) {
+    pub(crate) fn reclamp(&mut self, aspect: crate::geometry::Aspect) {
         if self.is_zoomed() {
             self.pan = self.clamped_pan(aspect);
         }
     }
 
-    pub(crate) fn center_on(&mut self, uv: [f32; 2], aspect: f32) {
+    pub(crate) fn center_on(&mut self, uv: [f32; 2], aspect: crate::geometry::Aspect) {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage[0], stage[1], aspect);
         let (w, h) = (fit[2] * self.zoom, fit[3] * self.zoom);
         self.set_pan([(0.5 - uv[0]) * w, (0.5 - uv[1]) * h], aspect);
     }
 
-    pub(crate) fn pan_by(&mut self, dx: f32, dy: f32, aspect: f32) {
+    pub(crate) fn pan_by(&mut self, dx: f32, dy: f32, aspect: crate::geometry::Aspect) {
         let base = self.clamped_pan(aspect);
         let next = [base[0] + dx, base[1] + dy];
         self.set_pan(next, aspect);
     }
 
-    pub(crate) fn visible_uv(&self, aspect: f32) -> [f32; 4] {
+    pub(crate) fn visible_uv(&self, aspect: crate::geometry::Aspect) -> [f32; 4] {
         let stage = self.stage_size();
         let img = self.image_rect(stage[0], stage[1], aspect);
         if img[2] <= 0.0 || img[3] <= 0.0 {
@@ -290,13 +290,13 @@ impl ZoomView {
         [u0, v0, u1, v1]
     }
 
-    pub(crate) fn displayed_width_px(&self, aspect: f32) -> f32 {
+    pub(crate) fn displayed_width_px(&self, aspect: crate::geometry::Aspect) -> f32 {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage[0], stage[1], aspect);
         fit[2] * self.zoom * self.geometry.dpi_scale.max(0.5)
     }
 
-    pub(crate) fn fit_long_edge_px(&self, aspect: f32) -> f32 {
+    pub(crate) fn fit_long_edge_px(&self, aspect: crate::geometry::Aspect) -> f32 {
         let stage = self.stage_size();
         if stage[0] <= 0.0 || stage[1] <= 0.0 {
             return 0.0;
@@ -338,7 +338,7 @@ pub(crate) fn inset_in(stage: [f32; 2]) -> f32 {
     FIT_MARGIN.min(stage[0] * 0.25).min(stage[1] * 0.25).max(0.0)
 }
 
-pub(crate) fn fit_in(stage: [f32; 2], covers: [f32; 4], aspect: f32) -> [f32; 4] {
+pub(crate) fn fit_in(stage: [f32; 2], covers: [f32; 4], aspect: crate::geometry::Aspect) -> [f32; 4] {
     let inset = inset_in(stage);
     let [t, r, b, l] = covers_in(covers, stage);
     let fit = widgets::image_fit_rect(
@@ -370,7 +370,7 @@ impl StageTarget {
         (w > 0.0 && h > 0.0).then(|| [w, (h - self.chrome[0] - self.chrome[1]).max(1.0)])
     }
 
-    pub(crate) fn fit(&self, aspect: f32) -> Option<[f32; 4]> {
+    pub(crate) fn fit(&self, aspect: crate::geometry::Aspect) -> Option<[f32; 4]> {
         Some(fit_in(self.stage()?, self.covers, aspect))
     }
 }
@@ -439,7 +439,7 @@ fn lerp_n<const N: usize>(a: [f32; N], b: [f32; N], t: f32) -> [f32; N] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
-fn conform(rect: [f32; 4], aspect: f32) -> [f32; 4] {
+fn conform(rect: [f32; 4], aspect: crate::geometry::Aspect) -> [f32; 4] {
     let fit = widgets::image_fit_rect(rect[2], rect[3], aspect);
     [rect[0] + fit[0], rect[1] + fit[1], fit[2], fit[3]]
 }
@@ -807,7 +807,7 @@ impl State {
         tx.instant();
     }
 
-    pub(crate) fn start_double_tap_zoom(&mut self, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
+    pub(crate) fn start_double_tap_zoom(&mut self, anchor: [f32; 2], aspect: crate::geometry::Aspect, tx: &mut Tx) {
         self.end_photo_gesture(PhotoGestureEnd::ItsPanAndDoubleTap);
         self.end_view_gesture();
         self.end_original_hold();
@@ -819,7 +819,7 @@ impl State {
         self.animate_zoom_to(target, anchor, aspect, tx);
     }
 
-    pub(crate) fn animate_zoom_to(&mut self, target: f32, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
+    pub(crate) fn animate_zoom_to(&mut self, target: f32, anchor: [f32; 2], aspect: crate::geometry::Aspect, tx: &mut Tx) {
         let (to_zoom, to_pan) = self
             .zoom()
             .compute_zoom_at(target, anchor, aspect, self.session.shown.frame_px);
@@ -848,7 +848,7 @@ impl State {
         tx.instant();
     }
 
-    fn settle_free_pan(&mut self, aspect: f32, now: f64) {
+    fn settle_free_pan(&mut self, aspect: crate::geometry::Aspect, now: f64) {
         let was_zoomed = self.zoom().is_zoomed();
         let mut held = self.zoom();
         held.geometry.free_pan = false;
@@ -926,7 +926,7 @@ impl CropView {
     }
 }
 
-pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
+pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
     if !s.has_preview {
         if d.phase == Phase::Up {
             s.end_photo_gesture(PhotoGestureEnd::AllOfIt);
@@ -1043,7 +1043,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
     }
 }
 
-fn photo_drag_moved(s: &mut State, d: &Drag, aspect: f32, tx: &mut Tx) -> Needs {
+fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) -> Needs {
     if let Some(PhotoGesture::DoubleTapZoom(pressed)) = s.session.drags.photo {
         if tx.drag_repeat() {
             return Needs::NOTHING;
@@ -1171,12 +1171,12 @@ pub(crate) fn overlay_rect([w, h]: [f32; 2], k: f32) -> [f32; 4] {
     [w * (1.0 - k) * 0.5, h * (1.0 - k) * 0.5, w * k, h * k]
 }
 
-pub(crate) fn on_photo(zoom: &ZoomView, stage: [f32; 2], aspect: f32, p: [f32; 2]) -> bool {
+pub(crate) fn on_photo(zoom: &ZoomView, stage: [f32; 2], aspect: crate::geometry::Aspect, p: [f32; 2]) -> bool {
     let [x, y, w, h] = zoom.image_rect(stage[0], stage[1], aspect);
     (x..=x + w).contains(&p[0]) && (y..=y + h).contains(&p[1])
 }
 
-pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, tx: &mut Tx) -> bool {
+pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: crate::geometry::Aspect, tx: &mut Tx) -> bool {
     if !s.has_preview {
         return false;
     }
@@ -1191,7 +1191,7 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
     true
 }
 
-fn pinch_the_photo(s: &mut State, e: MagnifyEvent, aspect: f32) -> Needs {
+fn pinch_the_photo(s: &mut State, e: MagnifyEvent, aspect: crate::geometry::Aspect) -> Needs {
     photo_adjust::end(s);
     s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTapAndTheViewsAnimation);
     s.end_original_hold();
@@ -1228,7 +1228,7 @@ fn wheel_zoom(e: WheelEvent) -> MagnifyEvent {
         .wheel(!continuous)
 }
 
-pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: &mut Tx) -> bool {
+pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: crate::geometry::Aspect, tx: &mut Tx) -> bool {
     if !s.has_preview {
         return false;
     }
@@ -1246,7 +1246,7 @@ pub(crate) fn handle_photo_wheel(s: &mut State, e: WheelEvent, aspect: f32, tx: 
     true
 }
 
-fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: f32) -> Needs {
+fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: crate::geometry::Aspect) -> Needs {
     let was_active = s.session.view.gesture_running();
     photo_adjust::end(s);
     s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTap);
@@ -1279,7 +1279,7 @@ fn pan_the_photo_with_two_fingers(s: &mut State, e: WheelEvent, aspect: f32) -> 
     }
 }
 
-fn scroll_the_zoomed_photo(s: &mut State, e: WheelEvent, aspect: f32) -> Needs {
+fn scroll_the_zoomed_photo(s: &mut State, e: WheelEvent, aspect: crate::geometry::Aspect) -> Needs {
     s.end_photo_gesture(PhotoGestureEnd::ItsDoubleTap);
     s.end_original_hold();
     let unphased =
@@ -1308,7 +1308,7 @@ fn scroll_the_zoomed_photo(s: &mut State, e: WheelEvent, aspect: f32) -> Needs {
 
 pub(crate) struct StageLayout {
     pub(crate) size: [f32; 2],
-    pub(crate) aspect: f32,
+    pub(crate) aspect: crate::geometry::Aspect,
     pub(crate) baked: ZoomView,
 }
 
@@ -1520,7 +1520,7 @@ pub(crate) fn photo_stage(
             let unplaced = original_pixels_ready
                 && s.session.original.fit().is_some_and(|o| o.without.is_none());
             let fit_aspect = match fit_pixels.size() {
-                (w, h) if unplaced && w > 0 && h > 0 => w as f32 / h as f32,
+                (w, h) if unplaced && w > 0 && h > 0 => crate::geometry::Aspect::of_frame((w, h)),
                 _ => aspect,
             };
             let [x, y, w, h] = baked_zoom.fit_rect(stage_size[0], stage_size[1], fit_aspect);

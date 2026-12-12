@@ -143,7 +143,7 @@ impl Eyedropper {
     }
 }
 
-fn drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &mut Tx) {
+fn drag(s: &mut State, d: &mut Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
     tx.instant();
     let img = s.zoom().image_rect(d.w, d.h, aspect);
     let at = [d.x, d.y];

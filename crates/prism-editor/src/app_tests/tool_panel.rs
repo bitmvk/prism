@@ -164,7 +164,7 @@ fn every_kind_view(s: &State, _: &mut Cx<State>) -> El {
         &std::sync::Arc::new(def.clone()),
         &def.params,
         frame,
-        1.0,
+        crate::geometry::Aspect::of_ratio(1.0),
         &widgets::LineLayer::at_rest([200.0, 200.0], [0.0, 0.0, 200.0, 200.0]),
         false,
     )
@@ -211,7 +211,7 @@ fn canvas_switch_view(s: &State, _: &mut Cx<State>) -> El {
             &std::sync::Arc::new(def.clone()),
             &def.params,
             Rect::new(Pt::new(0.0, 0.0), Pt::new(100.0, 100.0)),
-            1.0,
+            crate::geometry::Aspect::of_ratio(1.0),
             &widgets::LineLayer::at_rest([200.0, 200.0], [0.0, 0.0, 200.0, 200.0]),
             false,
         )
@@ -930,9 +930,9 @@ fn range_and_on_canvas_math_maps_values() {
     assert_eq!(widgets::nearest_range_handle(v, lo_x, track), 0);
     assert_eq!(widgets::nearest_range_handle(v, hi_x, track), 1);
 
-    let img = widgets::image_fit_rect(200.0, 100.0, 2.0);
+    let img = widgets::image_fit_rect(200.0, 100.0, crate::geometry::Aspect::of_ratio(2.0));
     assert_eq!(img, [0.0, 0.0, 200.0, 100.0]);
-    let img = widgets::image_fit_rect(100.0, 200.0, 2.0);
+    let img = widgets::image_fit_rect(100.0, 200.0, crate::geometry::Aspect::of_ratio(2.0));
     assert_eq!(img, [0.0, 75.0, 100.0, 50.0]);
 
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(2.0, 1.0));

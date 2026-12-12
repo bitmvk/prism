@@ -52,11 +52,11 @@ pub(super) fn view(s: &State, width: f32) -> El {
 
 fn body(s: &State, width: f32) -> El {
     let t = tok::theme(true);
-    let aspect = s.preview_aspect().max(0.05);
-    let (w, h) = if width / aspect > MAX_H {
-        (MAX_H * aspect, MAX_H)
+    let aspect = crate::geometry::Aspect::of_ratio(s.preview_aspect().ratio().max(0.05));
+    let (w, h) = if aspect.height_at_width(width) > MAX_H {
+        (aspect.width_at_height(MAX_H), MAX_H)
     } else {
-        (width, width / aspect)
+        (width, aspect.height_at_width(width))
     };
     let percent = s.zoom().display_percent(s.session.shown.frame_px);
     let presets = Preset::ALL.into_iter().fold(

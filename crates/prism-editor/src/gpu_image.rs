@@ -240,7 +240,7 @@ pub(crate) fn original_fit_warped(s: &State) -> bool {
 pub(crate) const WARP_CELLS: usize = 24;
 
 pub(crate) struct Warp {
-    aspect: f32,
+    aspect: crate::geometry::Aspect,
     from: Vec<[f32; 2]>,
 }
 
@@ -256,7 +256,7 @@ impl Warp {
             .collect::<Result<_, _>>()
             .ok()?;
         Some(Self {
-            aspect: map.to_aspect(),
+            aspect: crate::geometry::Aspect::of_ratio(map.to_aspect()),
             from,
         })
     }
@@ -638,7 +638,7 @@ impl Gpu {
                 (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
             None if fit => (
-                fit_rect(i.rect, tex.width() as f32 / tex.height().max(1) as f32),
+                fit_rect(i.rect, crate::geometry::Aspect::of_frame((tex.width(), tex.height()))),
                 [0.0, 0.0, 1.0, 1.0],
             ),
             None => (i.rect, [0.0, 0.0, 1.0, 1.0]),
@@ -680,11 +680,11 @@ impl Gpu {
     }
 }
 
-pub(crate) fn fit_rect([x, y, w, h]: [f32; 4], aspect: f32) -> [f32; 4] {
-    let (fw, fh) = if w / h.max(1e-6) > aspect {
-        (h * aspect, h)
+pub(crate) fn fit_rect([x, y, w, h]: [f32; 4], aspect: crate::geometry::Aspect) -> [f32; 4] {
+    let (fw, fh) = if w / h.max(1e-6) > aspect.ratio() {
+        (aspect.width_at_height(h), h)
     } else {
-        (w, w / aspect.max(1e-6))
+        (w, w / aspect.ratio().max(1e-6))
     };
     [x + (w - fw) / 2.0, y + (h - fh) / 2.0, fw, fh]
 }
@@ -745,7 +745,7 @@ impl Compositor<State> for PhotoCompositor {
 pub(crate) struct ViewGeometry {
     key: Option<(crate::session::SessionId, crate::document::DrawnVersion, Option<crate::stage::CropView>, Option<crate::state::EngineEpoch>)>,
     record: Option<Arc<EditRecord>>,
-    aspect: Option<f32>,
+    aspect: Option<crate::geometry::Aspect>,
     placements: Vec<(Arc<EditRecord>, Placement)>,
 }
 
@@ -766,7 +766,7 @@ impl State {
             let record = self.view_record(key.2);
             let aspect = eng.zip(record.as_ref()).and_then(|(eng, rec)| {
                 let map = eng.output_map(Caller::Gesture, rec, rec).ok().flatten()?;
-                Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0)
+                Some(map.to_aspect()).filter(|a| a.is_finite() && *a > 0.0).map(crate::geometry::Aspect::of_ratio)
             });
             *g = ViewGeometry {
                 key: Some(key),
@@ -778,7 +778,7 @@ impl State {
         g
     }
 
-    pub(crate) fn view_aspect(&self) -> Option<f32> {
+    pub(crate) fn view_aspect(&self) -> Option<crate::geometry::Aspect> {
         let placed = self.preview.0.as_ref()?.placed.clone()?;
         if matches!(self.placement(&placed), Placement::Unknown) {
             return None;
@@ -915,7 +915,7 @@ mod tests {
     fn an_unmoving_warp() -> Arc<Warp> {
         let n = WARP_CELLS;
         let from = (0..=n).flat_map(|j| (0..=n).map(move |i| [i as f32 / n as f32, j as f32 / n as f32])).collect();
-        Arc::new(Warp { aspect: 1.0, from })
+        Arc::new(Warp { aspect: crate::geometry::Aspect::SQUARE, from })
     }
 
     fn photo_buffers_made() -> usize {
