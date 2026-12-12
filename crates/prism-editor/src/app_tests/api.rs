@@ -168,6 +168,18 @@ fn a_settled_preview_on_the_phone_reads_back_nothing() {
 }
 
 #[test]
+fn the_photo_histogram_is_there_on_either_layout_once_the_shell_shows_it() {
+    let mut rt = opened();
+    assert!(api::photo_histogram(&rt.state).is_none(), "nothing on the phone shows the histogram until the shell says so");
+    rt.update(|s, _| api::show_the_photo_histogram(s, true));
+    settle(&mut rt, "the shown photo's histogram", |s| api::photo_histogram(s).is_some() && idle(s));
+    let drawn = rt.state.session.doc.drawn_version();
+    assert_eq!(rt.state.session.published.look.as_ref().unwrap().edit_rev, drawn, "the histogram of the settled preview");
+    let rt = opened_on_the_desktop();
+    assert!(api::photo_histogram(&rt.state).is_some(), "the desktop's own panels show the histogram");
+}
+
+#[test]
 fn a_settled_preview_on_the_desktop_reads_back_its_look_once() {
     let mut rt = opened_on_the_desktop();
     let pixels = pixels_published();

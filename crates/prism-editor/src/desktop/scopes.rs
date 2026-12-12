@@ -219,7 +219,11 @@ fn built(s: &State) -> Option<&BuiltFromTheLook> {
 pub(crate) fn preview_consumers(s: &State) -> PreviewConsumers {
     let desktop = s.layout == Layout::Desktop;
     let shown = look_consumers(s);
-    PreviewConsumers { shown, look_once_settled: desktop, full_pixels: desktop && shown.clip.any() }
+    PreviewConsumers {
+        shown,
+        look_once_settled: desktop || s.shell_shows_the_histogram,
+        full_pixels: desktop && shown.clip.any(),
+    }
 }
 
 pub(crate) fn show_clipping(s: &mut State, shadows: bool, highlights: bool) {

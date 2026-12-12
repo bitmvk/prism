@@ -145,6 +145,11 @@ pub struct Histogram {
     pub luma: [u32; 256],
 }
 
+pub fn show_the_photo_histogram(s: &mut State, shown: bool) {
+    s.shell_shows_the_histogram = shown;
+    s.render_document();
+}
+
 pub fn photo_histogram(s: &State) -> Option<Arc<Histogram>> {
     let published = s.session.published.look.as_ref().filter(|_| s.has_preview)?;
     Some(published.histogram.clone())
