@@ -14,7 +14,7 @@ use meta::*;
 use scan::*;
 use screen::*;
 
-const RECENT_SECS: i64 = 7 * 24 * 3600;
+const RECENT_DAYS: i64 = 7;
 const META_BATCH: usize = 48;
 const RAW_EXTENSIONS: [&str; 12] = [
     "nef", "cr2", "cr3", "arw", "dng", "raf", "orf", "rw2", "pef", "srw", "nrw", "raw",
@@ -120,7 +120,7 @@ struct DeskCounts {
     chips_in_collection: [usize; Chip::ALL.len()],
 }
 
-type CountsKey = (LibraryRevision, Vec<String>, Collection);
+type CountsKey = (LibraryRevision, DayNumber, Vec<String>, Collection);
 
 type RowsKey = (super::kept::Version, u32, Group);
 
@@ -229,19 +229,19 @@ fn when_of(lib: &Library, p: &Photo) -> i64 {
     lib.meta(p.id).and_then(Meta::when).unwrap_or(p.added)
 }
 
-fn recent(p: &Photo, now: i64) -> bool {
-    p.added >= now - RECENT_SECS
+fn recent(p: &Photo, today: DayNumber) -> bool {
+    DayNumber::of(p.added) > today.days_before(RECENT_DAYS)
 }
 
 fn in_linked_folder(p: &Photo, folders: &[String]) -> bool {
     folders.iter().any(|f| under(&p.uri, f))
 }
 
-fn in_collection(collection: &Collection, p: &Photo, folders: &[String], now: i64) -> bool {
+fn in_collection(collection: &Collection, p: &Photo, folders: &[String], today: DayNumber) -> bool {
     match collection {
         Collection::All => true,
         Collection::Edited => p.edited,
-        Collection::Recent => recent(p, now),
+        Collection::Recent => recent(p, today),
         Collection::Folder(f) => under(&p.uri, f),
         Collection::Opened => !in_linked_folder(p, folders),
     }
@@ -272,13 +272,12 @@ fn query(s: &State) -> DeskQuery {
     }
 }
 
-fn matches(lib: &Library, q: &DeskQuery, p: &Photo, now: i64) -> bool {
-    in_collection(&q.collection, p, &q.folders, now) && q.chip.keeps(p) && matches_query(lib, p, &q.text)
+fn matches(lib: &Library, q: &DeskQuery, p: &Photo, today: DayNumber) -> bool {
+    in_collection(&q.collection, p, &q.folders, today) && q.chip.keeps(p) && matches_query(lib, p, &q.text)
 }
 
-pub(super) fn select(lib: &Library, q: &DeskQuery) -> Shown {
-    let now = now_secs();
-    let mut out: Vec<&Photo> = lib.placed().filter(|p| matches(lib, q, p, now)).collect();
+pub(super) fn select(lib: &Library, q: &DeskQuery, today: DayNumber) -> Shown {
+    let mut out: Vec<&Photo> = lib.placed().filter(|p| matches(lib, q, p, today)).collect();
     match q.sort {
         Sort::Taken => out.sort_by_cached_key(|p| std::cmp::Reverse((when_of(lib, p), p.id))),
         Sort::Added => out.sort_by_key(|p| std::cmp::Reverse((p.added, p.id))),
@@ -286,7 +285,7 @@ pub(super) fn select(lib: &Library, q: &DeskQuery) -> Shown {
     }
     Shown {
         placed: out.into_iter().map(|p| p.id).collect(),
-        reading: lib.held().filter(|p| matches(lib, q, p, now)).count(),
+        reading: lib.held().filter(|p| matches(lib, q, p, today)).count(),
     }
 }
 
@@ -294,8 +293,7 @@ pub(crate) fn shown(s: &State) -> Versioned<Shown> {
     s.lib.shown(ShownQuery::Desk(query(s)))
 }
 
-fn count(lib: &Library, folders: &[String], collection: &Collection) -> DeskCounts {
-    let now = now_secs();
+fn count(lib: &Library, folders: &[String], collection: &Collection, today: DayNumber) -> DeskCounts {
     let mut counts = DeskCounts {
         folders: folders
             .iter()
@@ -313,7 +311,7 @@ fn count(lib: &Library, folders: &[String], collection: &Collection) -> DeskCoun
     for p in lib.placed() {
         counts.all += 1;
         counts.edited += usize::from(p.edited);
-        counts.recent += usize::from(recent(p, now));
+        counts.recent += usize::from(recent(p, today));
         counts.opened += usize::from(!in_linked_folder(p, folders));
         for (i, prefix) in prefixes.iter().enumerate() {
             let Some(rest) = p.uri.strip_prefix(prefix.as_str()) else {
@@ -324,7 +322,7 @@ fn count(lib: &Library, folders: &[String], collection: &Collection) -> DeskCoun
                 *subfolders[i].entry(format!("{prefix}{first}")).or_default() += 1;
             }
         }
-        if in_collection(collection, p, folders, now) {
+        if in_collection(collection, p, folders, today) {
             for (n, chip) in counts.chips_in_collection.iter_mut().zip(Chip::ALL) {
                 *n += usize::from(chip.keeps(p));
             }
@@ -340,8 +338,9 @@ fn counts(s: &State) -> Versioned<DeskCounts> {
     let lib = &s.lib.library;
     let folders = s.app_data.linked_folders();
     let collection = &s.lib.desk.collection;
-    let key = (lib.revision(), folders.to_vec(), collection.clone());
-    s.lib.desk.counts.get(key, || count(lib, folders, collection))
+    let today = DayNumber::today();
+    let key = (lib.revision(), today, folders.to_vec(), collection.clone());
+    s.lib.desk.counts.get(key, || count(lib, folders, collection, today))
 }
 
 pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
@@ -461,7 +460,7 @@ mod tests {
     #[test]
     fn exif_times_read_as_local_calendar_days() {
         let secs = exif_secs("2026:03:12 07:42:00").unwrap();
-        assert_eq!(day_label(secs), "12 March 2026");
+        assert_eq!(day_label(DayNumber::of(secs)), "12 March 2026");
         assert_eq!(when_label(secs), "12 Mar 2026, 07:42");
         assert_eq!(exif_secs("0000:00:00 00:00:00"), None);
     }

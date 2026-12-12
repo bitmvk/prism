@@ -1,3 +1,5 @@
+use super::DayNumber;
+
 pub(super) const MONTHS: [&str; 12] = [
     "January",
     "February",
@@ -56,17 +58,18 @@ pub(crate) fn exif_secs(taken: &str) -> Option<i64> {
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || y < 1900 {
         return None;
     }
-    Some(days_from_civil(y, mo, d) * 86_400 + h * 3600 + mi * 60 + s)
+    Some(DayNumber(days_from_civil(y, mo, d)).first_second() + h * 3600 + mi * 60 + s)
 }
 
-pub(super) fn day_label(secs: i64) -> String {
-    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
+pub(super) fn day_label(day: DayNumber) -> String {
+    let (y, m, d) = civil_from_days(day.0);
     format!("{d} {} {y}", MONTHS[(m - 1) as usize])
 }
 
 pub(super) fn when_label(secs: i64) -> String {
-    let (y, m, d) = civil_from_days(secs.div_euclid(86_400));
-    let t = secs.rem_euclid(86_400);
+    let day = DayNumber::of(secs);
+    let (y, m, d) = civil_from_days(day.0);
+    let t = secs - day.first_second();
     format!(
         "{d} {} {y}, {:02}:{:02}",
         &MONTHS[(m - 1) as usize][..3],

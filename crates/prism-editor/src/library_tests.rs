@@ -2940,6 +2940,34 @@ fn files_opened_on_the_desk_are_selected_and_focused_when_they_appear() {
     assert_eq!(rt.state.lib.desk.focus, Some(opened[0]));
 }
 
+#[test]
+fn the_recent_collection_and_its_count_are_kept_for_the_day_and_change_with_it() {
+    use crate::test_seam::Seen::{DeskCountsComputed, LibraryShownComputed};
+    const DAY: i64 = 86_400;
+    let noon = 20_000 * DAY + DAY / 2;
+    crate::test_seam::set_wall_clock_secs(noon);
+    let mut rt = desk_on(phone());
+    let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:c"].map(std::path::PathBuf::from).to_vec();
+    rt.update(move |s, _| {
+        crate::library_ui::desk::scan::opened_files(s, &paths);
+        s.lib.desk.collection = crate::library_ui::desk::Collection::Recent;
+    });
+    settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(desk_shown_ids(&rt.state).len(), 2, "added today is recent");
+    let before = (walks(LibraryShownComputed), walks(DeskCountsComputed));
+    crate::test_seam::set_wall_clock_secs(noon + DAY / 4);
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert_eq!((walks(LibraryShownComputed), walks(DeskCountsComputed)), before, "the same day is kept");
+    crate::test_seam::set_wall_clock_secs(noon + 7 * DAY);
+    rt.update(|_, _| {});
+    rt.frame(1.0 / 60.0);
+    assert!(desk_shown_ids(&rt.state).is_empty(), "a week later it is no longer recent");
+    assert!(walks(DeskCountsComputed) > before.1, "the counts are recomputed for the new day");
+    assert!(has(&rt, "desk-lib-empty"));
+}
+
 fn desk_shown_ids(s: &State) -> Vec<PhotoId> {
     crate::library_ui::desk::shown(s).placed.clone()
 }

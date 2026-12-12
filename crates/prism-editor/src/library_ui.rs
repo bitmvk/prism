@@ -162,7 +162,7 @@ pub(crate) struct LibraryUi {
     aspect_reading: Vec<PhotoId>,
     aspect_found: Vec<(PhotoId, Option<f32>)>,
     aspect_committed: Option<f64>,
-    shown: Kept<(LibraryRevision, ShownQuery), Shown>,
+    shown: Kept<(LibraryRevision, DayNumber, ShownQuery), Shown>,
     uses_media: Kept<LibraryRevision, bool>,
     bento: RefCell<Layout>,
     phone_bands: Kept<PhoneBandsKey, PhoneBands>,
@@ -328,12 +328,13 @@ impl LibraryUi {
 
     pub(crate) fn shown(&self, query: ShownQuery) -> Versioned<Shown> {
         let lib = &self.library;
-        self.shown.get((lib.revision(), query.clone()), || match &query {
+        let today = DayNumber::today();
+        self.shown.get((lib.revision(), today, query.clone()), || match &query {
             ShownQuery::EveryPlacedPhoto => Shown {
                 placed: lib.placed().map(|p| p.id).collect(),
                 reading: lib.held().count(),
             },
-            ShownQuery::Desk(q) => desk::select(lib, q),
+            ShownQuery::Desk(q) => desk::select(lib, q, today),
         })
     }
 
@@ -471,9 +472,30 @@ impl FileHandleProvider for Original {
 }
 
 fn now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    crate::test_seam::wall_clock_secs()
+}
+
+const SECS_PER_DAY: i64 = 86_400;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct DayNumber(i64);
+
+impl DayNumber {
+    fn of(secs: i64) -> Self {
+        Self(secs.div_euclid(SECS_PER_DAY))
+    }
+
+    fn today() -> Self {
+        Self::of(now_secs())
+    }
+
+    fn days_before(self, days: i64) -> Self {
+        Self(self.0 - days)
+    }
+
+    fn first_second(self) -> i64 {
+        self.0 * SECS_PER_DAY
+    }
 }
 
 fn platform_decode(

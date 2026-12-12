@@ -53,6 +53,17 @@ pub(crate) fn held(_: Hold) -> bool {
 #[cfg(not(test))]
 pub(crate) fn reached(_: At) {}
 
+fn system_clock_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+#[cfg(not(test))]
+pub(crate) fn wall_clock_secs() -> i64 {
+    system_clock_secs()
+}
+
 #[cfg(not(test))]
 pub(crate) fn carried<I, T>(work: impl FnOnce(I) -> T + Send + 'static) -> impl FnOnce(I) -> T + Send + 'static {
     work
@@ -84,6 +95,7 @@ mod seam {
         seen: Vec<Seen>,
         held: HashSet<Hold>,
         hooks: HashMap<At, Hook>,
+        wall_clock_secs: Option<i64>,
     }
 
     thread_local! {
@@ -100,6 +112,14 @@ mod seam {
 
     pub(crate) fn held(hold: Hold) -> bool {
         with_seam(|seam| seam.held.contains(&hold))
+    }
+
+    pub(crate) fn wall_clock_secs() -> i64 {
+        with_seam(|seam| seam.wall_clock_secs).unwrap_or_else(super::system_clock_secs)
+    }
+
+    pub(crate) fn set_wall_clock_secs(secs: i64) {
+        with_seam(|seam| seam.wall_clock_secs = Some(secs));
     }
 
     pub(crate) fn reached(at: At) {

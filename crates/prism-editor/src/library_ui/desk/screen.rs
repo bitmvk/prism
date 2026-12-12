@@ -71,13 +71,13 @@ pub(super) fn items(s: &State, shown: &[PhotoId], width: f32) -> Vec<Item> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < photos.len() {
-        let day = when_of(lib, photos[i]).div_euclid(86_400);
+        let day = DayNumber::of(when_of(lib, photos[i]));
         let mut j = i;
-        while j < photos.len() && when_of(lib, photos[j]).div_euclid(86_400) == day {
+        while j < photos.len() && DayNumber::of(when_of(lib, photos[j])) == day {
             j += 1;
         }
         out.push(Item::Day {
-            label: day_label(day * 86_400),
+            label: day_label(day),
             count: j - i,
         });
         let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, p.aspect_within(&GRID_ASPECTS_SHOWN))).collect();
