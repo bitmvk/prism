@@ -1,6 +1,6 @@
 use super::*;
 use crate::library::THUMB_BUCKETS;
-use crate::library_ui::{LibraryConfirm, LibraryUi, Screen};
+use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::app_tests::{idle, settle, tap, toast_text};
 use rune::{Env, Runtime};
@@ -306,7 +306,7 @@ fn library_uris(s: &State) -> Vec<String> {
 fn import(rt: &mut Rt, uris: &[&str]) {
     open_picker(rt);
     for uri in uris {
-        tap(rt, &format!("pick-{uri}"));
+        tap(rt, &ThumbKey::Media(uri.to_string()).cell_key());
     }
     tap(rt, "picker-done");
 }
@@ -326,7 +326,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     let mut rt = app_on(phone(), None);
     open_picker(&mut rt);
     for uri in ["fake:a", "fake:b", "fake:c", "fake:d"] {
-        assert!(has(&rt, &format!("pick-{uri}")), "{uri} listed");
+        assert!(has(&rt, &ThumbKey::Media(uri.to_string()).cell_key()), "{uri} listed");
     }
     assert_eq!(rt.state.lib.picker.albums.len(), 3);
 
@@ -399,8 +399,8 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "thumbnails", idle);
     let id = rt.state.lib.library.photos()[0].id;
-    assert!(has(&rt, &format!("lib-photo-{id}")));
-    let px = element_pixels(&rt, &format!("lib-photo-{id}"));
+    assert!(has(&rt, &ThumbKey::Library(id).cell_key()));
+    let px = element_pixels(&rt, &ThumbKey::Library(id).cell_key());
     assert_eq!(px, (100, 160), "c.png's own thumbnail");
 
     open_picker(&mut rt);
@@ -463,7 +463,7 @@ fn one_photo_opens_in_the_editor_and_its_edits_persist_across_launches() {
 
     let mut rt = app_on(media, Some(&dir));
     assert_eq!(library_uris(&rt.state), ["fake:b"]);
-    tap(&mut rt, &format!("lib-photo-{id}"));
+    tap(&mut rt, &ThumbKey::Library(id).cell_key());
     assert_eq!(rt.state.lib.screen, Screen::Editor);
     settle(&mut rt, "reopen", |s| s.has_preview && idle(s));
     let rec = rt.state.session.doc.rec().unwrap();
@@ -590,7 +590,7 @@ fn a_missing_original_is_shown_and_never_opened() {
     });
     let id = photo_id(&rt.state, "fake:a");
     assert!(rt.state.lib.missing.contains(&id));
-    tap(&mut rt, &format!("lib-photo-{id}"));
+    tap(&mut rt, &ThumbKey::Library(id).cell_key());
     assert_eq!(rt.state.lib.screen, Screen::Library);
     assert!(
         toast_text(&rt.state).contains("missing"),
@@ -608,7 +608,7 @@ fn an_original_gone_since_the_last_check_fails_back_to_the_library() {
     settle(&mut rt, "imported", idle);
     media.remove("fake:c");
     let id = photo_id(&rt.state, "fake:c");
-    tap(&mut rt, &format!("lib-photo-{id}"));
+    tap(&mut rt, &ThumbKey::Library(id).cell_key());
     settle(&mut rt, "open fails and c is found gone", |s| {
         idle(s) && s.lib.screen == Screen::Library && s.lib.missing.contains(&id)
     });
@@ -647,8 +647,8 @@ fn library_photos_are_selected_and_removed_without_touching_the_originals() {
     let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
     tap(&mut rt, "library-select");
     assert!(!has(&rt, "library-add"));
-    tap(&mut rt, &format!("lib-photo-{}", ids[0]));
-    tap(&mut rt, &format!("lib-photo-{}", ids[2]));
+    tap(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
+    tap(&mut rt, &ThumbKey::Library(ids[2]).cell_key());
     assert_eq!(rt.state.session.doc.rec().cloned(), None, "selecting doesn't open");
     tap(&mut rt, "library-delete");
     assert!(has(&rt, "delete-dialog"));
@@ -716,7 +716,7 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     let c_thumb = rt.state.lib.library.thumb_path(c, THUMB_BUCKETS[0]).unwrap();
     let c_before = std::fs::read(&c_thumb).expect("c's thumbnail kept");
 
-    tap(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, &ThumbKey::Library(a).cell_key());
     settle(&mut rt, "open a", |s| s.has_preview && idle(s));
     assert_eq!(rt.state.lib.editing, Some(a));
     let a_source = crate::library_ui::source_of(&rt.state, a).unwrap();
@@ -729,7 +729,7 @@ fn a_failed_open_after_another_photo_leaves_both_untouched() {
     assert_eq!(rt.state.lib.editing, None);
 
     media.remove("fake:c");
-    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
     settle(&mut rt, "open fails and c is found gone", |s| {
         idle(s) && s.lib.screen == Screen::Library && s.lib.missing.contains(&c)
     });
@@ -859,7 +859,7 @@ fn originals_that_cant_be_checked_are_never_shown_missing() {
     assert!(rt.state.lib.missing.is_empty());
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "library-no-access"));
-    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
     assert!(rt.state.session.doc.rec().is_none(), "no access: not opened");
 
     media.exists_unknown.store(true, Ordering::SeqCst);
@@ -899,7 +899,7 @@ fn files_picked_while_photos_are_selected_join_the_import() {
 
 fn open_from_library(rt: &mut Rt, uri: &str) {
     let id = photo_id(&rt.state, uri);
-    let key = format!("lib-photo-{id}");
+    let key = ThumbKey::Library(id).cell_key();
     wait_for(rt, &key, |rt| rt.find(&key).is_some());
     tap(rt, &key);
     assert_eq!(rt.state.lib.screen, Screen::Editor);
@@ -992,7 +992,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     settle(&mut rt, "thumbnail kept", |s| idle(s) && s.lib.library.has_thumb(id));
     assert!(record.is_file());
     tap(&mut rt, "library-select");
-    tap(&mut rt, &format!("lib-photo-{id}"));
+    tap(&mut rt, &ThumbKey::Library(id).cell_key());
     tap(&mut rt, "library-delete");
     tap(&mut rt, "delete-ok");
     settle(&mut rt, "removed", idle);
@@ -1042,7 +1042,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     rt.frame(1.0 / 60.0);
     leave_editor(&mut rt);
     let c = photo_id(&rt.state, "fake:c");
-    tap(&mut rt, &format!("lib-photo-{c}"));
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
     assert_eq!(rt.state.lib.screen, Screen::Library);
     assert_eq!(toast_text(&rt.state), "Finishing export…");
     assert!(!rt.state.open_in_flight());
@@ -1073,7 +1073,7 @@ fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) {
     crate::app_tests::settle_until(rt, what, done);
 }
 
-fn thumb_size(rt: &Rt, key: &str) -> Option<(u32, u32)> {
+fn thumb_size(rt: &Rt, key: &ThumbKey) -> Option<(u32, u32)> {
     rt.state.lib_thumb_key(key)?.with_rgba(|w, h, _| (w, h))
 }
 
@@ -1130,11 +1130,11 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
     let uris: Vec<String> = items.iter().map(|(i, _)| i.uri.clone()).collect();
     wait_for(&mut rt, "picker thumbnails", |rt| {
         uris.iter()
-            .all(|u| thumb_size(rt, &format!("m:{u}")).is_some_and(|s| s.0 > 0))
+            .all(|u| thumb_size(rt, &ThumbKey::Media(u.clone())).is_some_and(|s| s.0 > 0))
     });
     let portrait = |name: &str| name.contains('6') || name.contains('8');
     for (it, _) in &items {
-        let (w, h) = thumb_size(&rt, &format!("m:{}", it.uri)).unwrap();
+        let (w, h) = thumb_size(&rt, &ThumbKey::Media(it.uri.clone())).unwrap();
         if it.kind == MediaKind::Raw {
             assert_eq!(h > w, portrait(&it.name), "picker {}: {w}×{h}", it.name);
         }
@@ -1161,7 +1161,7 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
     for (id, name) in &lib {
         let a = aspect(&rt, *id).unwrap();
         assert_eq!(a < 1.0, portrait(name), "library {name}: aspect {a}");
-        let key = format!("lib-photo-{id}");
+        let key = ThumbKey::Library(*id).cell_key();
         wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
         let r = rect_of(&rt, &key);
         assert!(
@@ -1190,7 +1190,7 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
     ];
     let mut rects = Vec::new();
     for (uri, a) in want {
-        let key = format!("lib-photo-{}", photo_id(&rt.state, uri));
+        let key = ThumbKey::Library(photo_id(&rt.state, uri)).cell_key();
         let r = rect_of(&rt, &key);
         assert!(((r[2] / r[3]) / a - 1.0).abs() < 0.01, "{uri}: {r:?}");
         rects.push(r);
@@ -1216,13 +1216,13 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
     let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
-    long_press(&mut rt, &format!("lib-photo-{}", ids[1]));
+    long_press(&mut rt, &ThumbKey::Library(ids[1]).cell_key());
     assert!(rt.state.lib.selecting);
     assert_eq!(rt.state.lib.selection.ids(), [ids[1]]);
     assert_eq!(rt.state.session.doc.rec().cloned(), None, "a long press doesn't open");
     assert!(has(&rt, "library-actions") && !has(&rt, "library-add"));
-    tap(&mut rt, &format!("lib-photo-{}", ids[0]));
-    tap(&mut rt, &format!("lib-photo-{}", ids[1]));
+    tap(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
+    tap(&mut rt, &ThumbKey::Library(ids[1]).cell_key());
     assert_eq!(rt.state.lib.selection.ids(), [ids[0]]);
     tap(&mut rt, "library-select-all");
     assert_eq!(rt.state.lib.selection.len(), 3);
@@ -1237,7 +1237,7 @@ fn back_in_the_library_closes_the_open_confirmation_before_it_ends_selecting() {
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", idle);
     let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
-    long_press(&mut rt, &format!("lib-photo-{}", ids[0]));
+    long_press(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     tap(&mut rt, "library-reset");
     assert_eq!(rt.state.lib.confirm, Some(LibraryConfirm::Reset));
     assert!(has(&rt, "reset-dialog"));
@@ -1265,17 +1265,17 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
         photo_id(&rt.state, "fake:c"),
         photo_id(&rt.state, "fake:d"),
     );
-    long_press(&mut rt, &format!("lib-photo-{c}"));
+    long_press(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-copy");
     assert!(toast_text(&rt.state).contains("no edits"));
-    tap(&mut rt, &format!("lib-photo-{c}"));
-    tap(&mut rt, &format!("lib-photo-{a}"));
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
+    tap(&mut rt, &ThumbKey::Library(a).cell_key());
     tap(&mut rt, "library-copy");
     assert!(rt.state.lib.copied.is_some());
     assert!(rt.state.lib.selecting && rt.state.lib.selection.is_empty());
-    let before = thumb_size(&rt, &format!("l:{c}"));
-    tap(&mut rt, &format!("lib-photo-{c}"));
-    tap(&mut rt, &format!("lib-photo-{d}"));
+    let before = thumb_size(&rt, &ThumbKey::Library(c));
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
+    tap(&mut rt, &ThumbKey::Library(d).cell_key());
     tap(&mut rt, "library-paste");
     assert!(rt.state.lib.batch.is_some() && !rt.state.lib.selecting);
     assert!(has(&rt, "library-batch"));
@@ -1299,7 +1299,7 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
         let rec = rt.state.engine.get().unwrap().admit(rec).unwrap();
         assert_eq!(tools(rec.stack()), tools(&stack), "{}", p.name);
     }
-    assert!(thumb_size(&rt, &format!("l:{c}")).is_some() && before.is_some());
+    assert!(thumb_size(&rt, &ThumbKey::Library(c)).is_some() && before.is_some());
     rt.state.lib.library.flush();
     assert!(rt.state.lib.library.has_thumb(c));
     open_from_library(&mut rt, "fake:c");
@@ -1307,8 +1307,8 @@ fn edits_are_copied_pasted_and_reset_from_the_library() {
     leave_editor(&mut rt);
     settle(&mut rt, "left", idle);
 
-    long_press(&mut rt, &format!("lib-photo-{c}"));
-    tap(&mut rt, &format!("lib-photo-{d}"));
+    long_press(&mut rt, &ThumbKey::Library(c).cell_key());
+    tap(&mut rt, &ThumbKey::Library(d).cell_key());
     tap(&mut rt, "library-reset");
     assert!(has(&rt, "reset-dialog"));
     assert!(
@@ -1360,8 +1360,8 @@ fn selected_photos_export_with_the_settings_defaults_without_a_dialog() {
     tap(&mut rt, "settings-back");
     assert_eq!(rt.state.lib.screen, Screen::Library);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
-    long_press(&mut rt, &format!("lib-photo-{a}"));
-    tap(&mut rt, &format!("lib-photo-{c}"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-export");
     assert!(has(&rt, "library-batch"));
     settle(&mut rt, "exported", |s| s.lib.batch.is_none() && idle(s));
@@ -1402,8 +1402,8 @@ fn a_batch_export_with_missing_tools_asks_first() {
     leave_editor(&mut rt);
     settle(&mut rt, "saved", idle);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
-    long_press(&mut rt, &format!("lib-photo-{a}"));
-    tap(&mut rt, &format!("lib-photo-{c}"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-export");
     assert!(has(&rt, "export-missing-dialog"));
     assert!(crate::app_tests::texts(&rt).iter().any(|t| t == "1 tool is missing and will be left out."));
@@ -1642,7 +1642,7 @@ fn a_library_export_waits_for_the_editors() {
     crate::app_tests::export_now(&mut rt);
     leave_editor(&mut rt);
     let c = photo_id(&rt.state, "fake:c");
-    long_press(&mut rt, &format!("lib-photo-{c}"));
+    long_press(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-export");
     assert!(rt.state.lib.batch.is_none(), "no batch while the editor's export runs");
     assert_eq!(toast_text(&rt.state), "An export is still running");
@@ -1663,7 +1663,7 @@ fn a_heic_default_exports_as_jpeg_where_the_phone_cant_write_heic() {
     settle(&mut rt, "imported", idle);
     rt.state.settings.export_format = crate::export::FileFormat::Heic;
     let a = photo_id(&rt.state, "fake:a");
-    long_press(&mut rt, &format!("lib-photo-{a}"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
     tap(&mut rt, "library-export");
     settle(&mut rt, "exported", |s| s.lib.batch.is_none() && idle(s));
     assert_eq!(
@@ -1704,7 +1704,7 @@ fn removing_from_the_library_asks_once_and_keeps_the_files() {
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
     let a = photo_id(&rt.state, "fake:a");
-    long_press(&mut rt, &format!("lib-photo-{a}"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
     tap(&mut rt, "library-select-all");
     tap(&mut rt, "library-delete");
     assert!(
@@ -1755,11 +1755,11 @@ fn edited_library_on(rt: &mut Rt) -> [u64; 3] {
 }
 
 fn copy_and_select(rt: &mut Rt, from: u64, to: &[u64]) {
-    long_press(rt, &format!("lib-photo-{from}"));
+    long_press(rt, &ThumbKey::Library(from).cell_key());
     tap(rt, "library-copy");
     assert!(rt.state.lib.copied.is_some(), "{}", toast_text(&rt.state));
     for id in to {
-        tap(rt, &format!("lib-photo-{id}"));
+        tap(rt, &ThumbKey::Library(*id).cell_key());
     }
 }
 
@@ -1802,8 +1802,8 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
         rec.set_stack(vec![StackEntry::Tool(linear)]);
     });
     rt.state.lib.copied = Some(Arc::new(crate::library_batch::Copied::of(rt.state.engine.get().unwrap().registry(), &rec).unwrap()));
-    long_press(&mut rt, &format!("lib-photo-{a}"));
-    tap(&mut rt, &format!("lib-photo-{c}"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-paste");
     settle(&mut rt, "refused", |s| s.lib.batch.is_none() && idle(s));
     let msg = toast_text(&rt.state);
@@ -1864,13 +1864,13 @@ fn a_photo_removed_during_a_batch_is_left_alone() {
 fn reset_makes_the_thumbnail_again_and_skips_photos_without_edits() {
     let dir = temp_dir("reset-batch");
     let (mut rt, [a, c, _]) = edited_library(&dir);
-    long_press(&mut rt, &format!("lib-photo-{c}"));
+    long_press(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-reset");
     tap(&mut rt, "reset-ok");
     settle(&mut rt, "nothing", idle);
     assert_eq!(toast_text(&rt.state), "The selected photos have no edits");
-    long_press(&mut rt, &format!("lib-photo-{a}"));
-    tap(&mut rt, &format!("lib-photo-{c}"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, &ThumbKey::Library(c).cell_key());
     tap(&mut rt, "library-reset");
     tap(&mut rt, "reset-ok");
     settle(&mut rt, "reset", |s| s.lib.batch.is_none() && idle(s));
@@ -1986,8 +1986,8 @@ fn reset_removes_masks_and_tone_from_photos_and_raws() {
         assert!(rt.state.lib.library.get(id).unwrap().edited);
     }
 
-    long_press(&mut rt, &format!("lib-photo-{a}"));
-    tap(&mut rt, &format!("lib-photo-{o}"));
+    long_press(&mut rt, &ThumbKey::Library(a).cell_key());
+    tap(&mut rt, &ThumbKey::Library(o).cell_key());
     tap(&mut rt, "library-reset");
     tap(&mut rt, "reset-ok");
     settle(&mut rt, "reset", |s| s.lib.batch.is_none() && idle(s));
@@ -2025,7 +2025,7 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     assert!(rt.state.lib.library.has_thumb(d));
     media.rewrite("fake:d", |b| *b = b"not a picture".to_vec());
 
-    long_press(&mut rt, &format!("lib-photo-{d}"));
+    long_press(&mut rt, &ThumbKey::Library(d).cell_key());
     tap(&mut rt, "library-reset");
     tap(&mut rt, "reset-ok");
     settle(&mut rt, "reset", |s| s.lib.batch.is_none() && idle(s));
@@ -2039,7 +2039,7 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
 }
 
 fn tile_bucket(rt: &Rt, id: u64, aspect: f32, scale: f32) -> u32 {
-    let [_, _, w, h] = rect_of(rt, &format!("lib-photo-{id}"));
+    let [_, _, w, h] = rect_of(rt, &ThumbKey::Library(id).cell_key());
     let px = w.max(h * aspect).max(h.max(w / aspect)) * scale;
     crate::library::thumb_bucket(px)
 }
@@ -2075,7 +2075,7 @@ fn tiles_are_sharp(system: Option<u32>) {
     settle(&mut rt, "imported", idle);
     let id = photo_id(&rt.state, "fake:big");
     wait_for(&mut rt, "its aspect", |rt| aspect(rt, id).is_some());
-    let key = format!("l:{id}");
+    let key = ThumbKey::Library(id);
     wait_for(&mut rt, "a thumbnail", |rt| thumb_size(rt, &key).is_some());
     let bucket = tile_bucket(&rt, id, 1.5, 4.0);
     assert!(bucket > THUMB_BUCKETS[0], "a large tile: {bucket}");
@@ -2088,7 +2088,7 @@ fn tiles_are_sharp(system: Option<u32>) {
         w == bucket && h.abs_diff(bucket * 2 / 3) <= 1,
         "the image shown from the start, sharpened: {w}×{h}"
     );
-    let [_, _, tw, th] = rect_of(&rt, &format!("lib-photo-{id}"));
+    let [_, _, tw, th] = rect_of(&rt, &ThumbKey::Library(id).cell_key());
     let on_screen = tw.max(th * 1.5).max(th.max(tw / 1.5)) * 4.0;
     assert!(
         w as f32 >= on_screen * crate::library::THUMB_MIN_FRACTION_OF_TILE_PX,
@@ -2163,10 +2163,10 @@ fn flight_library(name: &str) -> (Rt, std::path::PathBuf) {
 }
 
 fn shown_tile(rt: &mut Rt, id: u64) -> [f32; 4] {
-    let tile_key = format!("lib-photo-{id}");
-    rt.update(|_, tx| tx.scroll_center(format!("lib-photo-{id}")));
+    let tile_key = ThumbKey::Library(id).cell_key();
+    rt.update(|_, tx| tx.scroll_center(ThumbKey::Library(id).cell_key()));
     wait_for(rt, "its tile and thumbnail", |rt| {
-        has(rt, &tile_key) && thumb_size(rt, &format!("l:{id}")).is_some()
+        has(rt, &tile_key) && thumb_size(rt, &ThumbKey::Library(id)).is_some()
     });
     frames(rt, 60);
     rect_of(rt, &tile_key)
@@ -2183,7 +2183,7 @@ fn opened_at_fit(rt: &mut Rt) -> [f32; 4] {
 fn photos_fly_between_their_tile_and_the_stage() {
     let (mut rt, dir) = flight_library("flight");
     let id = photo_id(&rt.state, "fake:f0");
-    let tile_key = format!("lib-photo-{id}");
+    let tile_key = ThumbKey::Library(id).cell_key();
     let image_key = format!("lib-image-{id}");
     let tile = shown_tile(&mut rt, id);
 
@@ -2229,7 +2229,7 @@ fn photos_fly_between_their_tile_and_the_stage() {
 fn a_photo_deep_in_the_grid_goes_back_to_its_tile_without_a_flight() {
     let (mut rt, dir) = flight_library("flight-deep");
     let id = photo_id(&rt.state, "fake:f16");
-    let tile_key = format!("lib-photo-{id}");
+    let tile_key = ThumbKey::Library(id).cell_key();
     let image_key = format!("lib-image-{id}");
     let tile = shown_tile(&mut rt, id);
 
@@ -2265,14 +2265,14 @@ fn heic_photos_are_decoded_by_the_platform_for_thumbnails_and_the_editor() {
     let mut rt = app_on(phone, Some(&dir));
     open_picker(&mut rt);
     wait_for(&mut rt, "its picker thumbnail", |rt| {
-        thumb_size(rt, "m:fake:h") == Some((90, 60))
+        thumb_size(rt, &ThumbKey::Media("fake:h".into())) == Some((90, 60))
     });
     escape(&mut rt);
     import(&mut rt, &["fake:h", "fake:a"]);
     settle(&mut rt, "imported", idle);
     let id = photo_id(&rt.state, "fake:h");
     wait_for(&mut rt, "its library thumbnail", |rt| {
-        thumb_size(rt, &format!("l:{id}")) == Some((90, 60))
+        thumb_size(rt, &ThumbKey::Library(id)) == Some((90, 60))
     });
     open_from_library(&mut rt, "fake:h");
     let size = rt
@@ -2323,7 +2323,7 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     });
     open_picker(&mut rt);
     wait_for(&mut rt, "the picker's thumbnails", |rt| {
-        thumb_size(rt, "m:fake:a").is_some()
+        thumb_size(rt, &ThumbKey::Media("fake:a".into())).is_some()
     });
     settle(&mut rt, "the picker's thumbnails", idle);
     assert_eq!(develops.load(Ordering::SeqCst), 0, "the picker developed a raw");
@@ -2335,7 +2335,7 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     settle(&mut rt, "imported", idle);
     let ids: Vec<u64> = uris.iter().map(|u| photo_id(&rt.state, u)).collect();
     let developed = |rt: &Rt, id: u64| {
-        let key = format!("l:{id}");
+        let key = ThumbKey::Library(id);
         rt.state.lib_thumb_bucket(&key).is_some_and(|b| b > 0)
             && thumb_size(rt, &key).is_some_and(|(w, h)| w.max(h) >= THUMB_BUCKETS[0])
     };
@@ -2358,9 +2358,9 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     for &id in &ids {
         give_edits(&mut rt, id, &rec);
     }
-    long_press(&mut rt, &format!("lib-photo-{}", ids[0]));
+    long_press(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     for &id in &ids[1..] {
-        tap(&mut rt, &format!("lib-photo-{id}"));
+        tap(&mut rt, &ThumbKey::Library(id).cell_key());
     }
     tap(&mut rt, "library-reset");
     tap(&mut rt, "reset-ok");
@@ -2402,12 +2402,12 @@ fn a_raw_nothing_can_read_shows_the_system_thumbnail() {
     let mut rt = app_on(phone, None);
     open_picker(&mut rt);
     wait_for(&mut rt, "its picker thumbnail", |rt| {
-        thumb_size(rt, "m:fake:x") == Some((80, 60))
+        thumb_size(rt, &ThumbKey::Media("fake:x".into())) == Some((80, 60))
     });
     escape(&mut rt);
     import(&mut rt, &["fake:x", "fake:a"]);
     let id = photo_id(&rt.state, "fake:x");
-    let key = format!("l:{id}");
+    let key = ThumbKey::Library(id);
     wait_for(&mut rt, "its system thumbnail, for good", |rt| {
         thumb_size(rt, &key) == Some((80, 60))
             && rt.state.lib_thumb_bucket(&key).is_some_and(|b| b > 0)
@@ -2443,7 +2443,7 @@ fn opening_a_photo_waits_for_at_most_one_thumbnail_develop() {
     import(&mut rt, &["fake:x0", "fake:x1", "fake:x2", "fake:x3", "fake:a"]);
     wait_for(&mut rt, "a develop under way", |_| first.try_recv().is_ok());
     let id = photo_id(&rt.state, "fake:a");
-    tap(&mut rt, &format!("lib-photo-{id}"));
+    tap(&mut rt, &ThumbKey::Library(id).cell_key());
     assert_eq!(rt.state.lib.screen, Screen::Editor);
     go.send(()).unwrap();
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
@@ -2474,7 +2474,7 @@ fn only_heif_photos_are_opened_by_the_platform_within_the_size_limit() {
     settle(&mut rt, "imported", idle);
     for uri in ["fake:x", "fake:h"] {
         let id = photo_id(&rt.state, uri);
-        let key = format!("lib-photo-{id}");
+        let key = ThumbKey::Library(id).cell_key();
         wait_for(&mut rt, &key, |rt| rt.find(&key).is_some());
         tap(&mut rt, &key);
         settle(&mut rt, "open failed", |s| s.lib.screen == Screen::Library && idle(s));
@@ -2567,7 +2567,7 @@ fn wait_with_toasts(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Vec<
 
 fn tile_of(rt: &Rt, uri: &str) -> Option<[f32; 4]> {
     let id = rt.state.lib.library.photos().iter().find(|p| p.uri == uri)?.id;
-    let key = format!("lib-photo-{id}");
+    let key = ThumbKey::Library(id).cell_key();
     rt.elements()
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
@@ -2747,16 +2747,16 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
         .iter()
         .map(|p| p.id)
         .collect();
-    tap(&mut rt, &format!("lib-photo-{}", order[0]));
+    tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
     assert_eq!(rt.state.lib.selection.ids(), [order[0]], "a click selects one");
     assert!(!has(&rt, "desk-lib-selection-bar"));
     assert_eq!(text_of(&rt, "desk-lib-info-name"), rt.state.lib.library.get(order[0]).unwrap().name);
 
     holding(&mut rt, rune::Mods { shift: true, ..Default::default() });
-    tap(&mut rt, &format!("lib-photo-{}", order[2]));
+    tap(&mut rt, &ThumbKey::Library(order[2]).cell_key());
     assert_eq!(rt.state.lib.selection.len(), 3, "shift-click selects the range");
     holding(&mut rt, rune::Mods { ctrl: true, ..Default::default() });
-    tap(&mut rt, &format!("lib-photo-{}", order[1]));
+    tap(&mut rt, &ThumbKey::Library(order[1]).cell_key());
     assert_eq!(rt.state.lib.selection.len(), 2, "ctrl-click takes one out");
     holding(&mut rt, rune::Mods::default());
 
@@ -2768,7 +2768,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     assert_eq!(desk_shown(&rt), ["fake:c"], "search ignores case");
     rt.update(|s, _| s.lib.desk.query = rune::TextEdit::default());
 
-    tap(&mut rt, &format!("lib-photo-{}", order[0]));
+    tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());
     rt.key(KeyEvent::from(Key::Enter));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.lib.screen, Screen::Editor, "Enter edits the photo");

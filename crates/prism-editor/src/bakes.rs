@@ -44,7 +44,7 @@ struct Landed {
 }
 
 pub(crate) struct Bakes {
-    jobs: Jobs<Landed>,
+    jobs: Jobs<String, Landed>,
     pub(crate) running: HashMap<InstanceId, Request>,
     next_seq: u64,
     pub(crate) errors: HashMap<InstanceId, Failure>,

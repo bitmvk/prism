@@ -169,11 +169,11 @@ pub(crate) struct Desk {
     anchor: Option<u64>,
     pub(crate) preview: bool,
     collapsed: HashSet<String>,
-    scans: Jobs<Vec<(String, String)>>,
+    scans: Jobs<String, Vec<(String, String)>>,
     scanned: bool,
     meta: HashMap<u64, Meta>,
     meta_asked: HashSet<u64>,
-    meta_jobs: Jobs<(u64, Meta)>,
+    meta_jobs: Jobs<String, (u64, Meta)>,
 }
 
 impl Desk {
@@ -1209,12 +1209,12 @@ fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> El {
     let px = s
         .lib
         .thumbs
-        .get(&library_thumb_key(id), w.max(h) * scale);
+        .get(&ThumbKey::Library(id), w.max(h) * scale);
     let selected = s.lib.selection.contains(id);
     let focused = s.lib.desk.focus == Some(id);
     let missing = s.lib.missing.contains(&id);
     let mut c = el()
-        .key(format!("lib-photo-{id}"))
+        .key(ThumbKey::Library(id).cell_key())
         .pin(Some(x), Some(0.0), None, None)
         .size(w, h)
         .radius(3.0)
@@ -1531,7 +1531,7 @@ fn info_panel(s: &State, scale: f32) -> El {
     let px = s
         .lib
         .thumbs
-        .get(&library_thumb_key(id), w * scale);
+        .get(&ThumbKey::Library(id), w * scale);
     let meta = meta_of(s, p);
     let mut lines = col().w_full().gap(6.0);
     if let Some(m) = meta {
@@ -1696,7 +1696,7 @@ fn preview(s: &State) -> Option<[El; 2]> {
         return None;
     }
     let p = s.lib.desk.focus.and_then(|id| s.lib.library.get(id))?;
-    let px = s.lib.thumbs.get(&library_thumb_key(p.id), 2048.0);
+    let px = s.lib.thumbs.get(&ThumbKey::Library(p.id), 2048.0);
     let card = col()
         .key("desk-lib-preview")
         .w_full()

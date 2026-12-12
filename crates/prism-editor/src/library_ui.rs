@@ -26,6 +26,7 @@ use std::time::Duration;
 pub(crate) mod desk;
 mod thumbs;
 
+pub(crate) use thumbs::ThumbKey;
 use thumbs::{Loaded, Thumbs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,16 +50,7 @@ const MISSING_RECHECK_FIRST_DELAY_SECS: f64 = 5.0;
 const MISSING_RECHECK_MAX_DELAY_SECS: f64 = 120.0;
 const DAY_SECS: i64 = 24 * 60 * 60;
 const SMALLEST_BUCKET_ON_SCREEN_PX: f32 = 0.0;
-const LIBRARY_THUMB_KEY_PREFIX: &str = "l:";
-const MEDIA_THUMB_KEY_PREFIX: &str = "m:";
 
-fn library_thumb_key(id: u64) -> String {
-    format!("{LIBRARY_THUMB_KEY_PREFIX}{id}")
-}
-
-fn media_thumb_key(uri: &str) -> String {
-    format!("{MEDIA_THUMB_KEY_PREFIX}{uri}")
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Within {
@@ -274,10 +266,10 @@ pub(crate) struct LibraryUi {
     pub(crate) confirm: Option<LibraryConfirm>,
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
-    batch_jobs: Jobs<Done>,
+    batch_jobs: Jobs<String, Done>,
     aspect_todo: VecDeque<u64>,
     aspect_asked: HashSet<u64>,
-    aspect_jobs: Jobs<Vec<(u64, Option<f32>)>>,
+    aspect_jobs: Jobs<String, Vec<(u64, Option<f32>)>>,
     aspect_reading: Vec<u64>,
     placing: Vec<Placing>,
     placed_toasts: Vec<String>,
@@ -285,7 +277,7 @@ pub(crate) struct LibraryUi {
     aspect_committed: Option<f64>,
     bento: RefCell<Bento>,
     access_asked: bool,
-    copying: Jobs<Vec<(String, String)>>,
+    copying: Jobs<String, Vec<(String, String)>>,
     copy_batches: u64,
     pub(crate) picker: Picker,
     thumbs: Thumbs,
@@ -978,7 +970,7 @@ fn leave_editor(s: &mut State) {
         s.lib.library.note_opened(id, key, edited);
         if s.has_preview && s.session.shown.base_crop_view.is_none() {
             let writer = s.lib.library.renew_thumbs(id);
-            let key = library_thumb_key(id);
+            let key = ThumbKey::Library(id);
             let bucket = s.lib.thumbs.bucket(&key);
             let drawn = s.session.doc.drawn_version();
             let published = s.session.published.pixels.clone().filter(|p| p.edit_rev == drawn && p.crop_view.is_none());
@@ -1066,7 +1058,7 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
     );
     let persistence = crate::Persistence::in_the_library(&s.lib.library, id);
     s.open_photo(handle, persistence);
-    s.lib.flight = s.lib.thumbs.shown(&library_thumb_key(id)).map(|image| {
+    s.lib.flight = s.lib.thumbs.shown(&ThumbKey::Library(id)).map(|image| {
         let (w, h) = image.size();
         Flight {
             id,
@@ -1198,7 +1190,7 @@ fn delete_selected(s: &mut State) {
         s.lib.library.remove(id);
         s.lib.missing.remove(&id);
         s.lib.unknown.remove(&id);
-        s.lib.thumbs.forget(&library_thumb_key(id));
+        s.lib.thumbs.forget(&ThumbKey::Library(id));
     }
     stop_selecting(s);
     s.toast_what_happened(
@@ -1454,7 +1446,7 @@ fn next_job(s: &mut State) -> bool {
             library_batch::paste_job(ctx, id, handle, store, c.clone())
         }
         (BatchKind::Reset, _, _) => {
-            let bucket = lib.thumbs.bucket(&library_thumb_key(id));
+            let bucket = lib.thumbs.bucket(&ThumbKey::Library(id));
             let make = original_thumb(
                 lib.media.clone(),
                 lib.library.originals_dir(),
@@ -1607,7 +1599,7 @@ fn land_batch(s: &mut State) -> bool {
                 for other in others {
                     let develop = Develop::of(s);
                     if let Some(p) = s.lib.library.get(other) {
-                        let key = library_thumb_key(other);
+                        let key = ThumbKey::Library(other);
                         let bucket = s.lib.thumbs.bucket(&key);
                         let make = original_thumb(
                             s.lib.media.clone(),
@@ -1647,7 +1639,7 @@ fn land_batch(s: &mut State) -> bool {
 }
 
 fn drop_thumb(s: &mut State, id: u64, e: String) {
-    let key = library_thumb_key(id);
+    let key = ThumbKey::Library(id);
     s.lib.thumbs.blank(&key);
     let writer = s.lib.library.renew_thumbs(id);
     let bucket = s.lib.thumbs.bucket(&key);
@@ -1663,7 +1655,7 @@ fn drop_thumb(s: &mut State, id: u64, e: String) {
 
 fn show_thumb(s: &mut State, id: u64, thumb: Thumb) {
     let writer = s.lib.library.renew_thumbs(id);
-    let key = library_thumb_key(id);
+    let key = ThumbKey::Library(id);
     let kept = library::thumb_bucket(thumb.width.max(thumb.height) as f32);
     s.lib.thumbs.push_front(
         key,
@@ -1773,40 +1765,40 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
         if !ready {
             return None;
         }
-        if let Some(uri) = key.strip_prefix(MEDIA_THUMB_KEY_PREFIX) {
-            let item = picker
-                .by_uri
-                .get(uri)
-                .and_then(|&i| picker.items.as_ref()?.get(i));
-            let date = item.map_or(0, |it| it.date);
-            let kind = item.map_or(MediaKind::Other, |it| it.kind);
-            let cache = lib.pick_thumb_path(uri, date, bucket);
-            return Some(pick_thumb_job(
+        match key {
+            ThumbKey::Media(uri) => {
+                let item = picker
+                    .by_uri
+                    .get(uri)
+                    .and_then(|&i| picker.items.as_ref()?.get(i));
+                let date = item.map_or(0, |it| it.date);
+                let kind = item.map_or(MediaKind::Other, |it| it.kind);
+                let cache = lib.pick_thumb_path(uri, date, bucket);
+                Some(pick_thumb_job(
+                    media.clone(),
+                    uri.clone(),
+                    kind,
+                    item.is_some(),
+                    cache,
+                    bucket,
+                    need,
+                ))
+            }
+            &ThumbKey::Library(id) => Some(library_thumb_job(
                 media.clone(),
-                uri.to_string(),
-                kind,
-                item.is_some(),
-                cache,
+                originals.clone(),
+                lib.get(id)?,
+                lib,
                 bucket,
                 need,
-            ));
+            )),
         }
-        let id: u64 = key.strip_prefix(LIBRARY_THUMB_KEY_PREFIX)?.parse().ok()?;
-        let p = lib.get(id)?;
-        Some(library_thumb_job(
-            media.clone(),
-            originals.clone(),
-            p,
-            lib,
-            bucket,
-            need,
-        ))
     });
     if let Some(wait) = retry {
         tx.wake_after(wait);
     }
     for (key, w, h) in landed {
-        if let Some(id) = key.strip_prefix(LIBRARY_THUMB_KEY_PREFIX).and_then(|k| k.parse::<u64>().ok()) {
+        if let ThumbKey::Library(id) = key {
             s.lib.aspect_found.push((id, aspect_of(w, h)));
         }
     }
@@ -2385,11 +2377,11 @@ fn tile_px(p: &Photo, tile: &bento::Tile, scale: f32) -> f32 {
 fn library_cell(s: &State, p: &Photo, tile: &bento::Tile, scale: f32) -> El {
     let t = tok::theme(true);
     let id = p.id;
-    let px = s.lib.thumbs.get(&library_thumb_key(id), tile_px(p, tile, scale));
+    let px = s.lib.thumbs.get(&ThumbKey::Library(id), tile_px(p, tile, scale));
     let missing = s.lib.missing.contains(&id);
     let selected = s.lib.selection.contains(id);
     let mut c = el()
-        .key(format!("lib-photo-{id}"))
+        .key(ThumbKey::Library(id).cell_key())
         .pin(Some(tile.x), Some(tile.y), None, None)
         .size(tile.w, tile.h)
         .role("button")
@@ -2655,11 +2647,11 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
 }
 
 fn pick_cell(s: &State, item: &MediaItem) -> El {
-    let px = s.lib.thumbs.get(&media_thumb_key(&item.uri), SMALLEST_BUCKET_ON_SCREEN_PX);
+    let px = s.lib.thumbs.get(&ThumbKey::Media(item.uri.clone()), SMALLEST_BUCKET_ON_SCREEN_PX);
     let order = s.lib.picker.selected.iter().position(|u| *u == item.uri);
     let uri = item.uri.clone();
     let imported = s.lib.library.contains_uri(&item.uri);
-    let mut c = cell(format!("pick-{}", item.uri), PICKER_COLS, &px)
+    let mut c = cell(ThumbKey::Media(item.uri.clone()).cell_key(), PICKER_COLS, &px)
         .label(item.name.clone())
         .role("checkbox")
         .checked(order.is_some())
@@ -2956,7 +2948,7 @@ fn album_row(
     let t = tok::theme(true);
     let mut thumb = el().size(44.0, 44.0).radius(8.0).fill(t.bg).a11y_hidden();
     if let Some(uri) = cover {
-        thumb = thumb.pixels_fit(&s.lib.thumbs.get(&media_thumb_key(uri), SMALLEST_BUCKET_ON_SCREEN_PX), SurfaceFit::Fill);
+        thumb = thumb.pixels_fit(&s.lib.thumbs.get(&ThumbKey::Media(uri.to_string()), SMALLEST_BUCKET_ON_SCREEN_PX), SurfaceFit::Fill);
     }
     row()
         .key(key)
@@ -3081,16 +3073,16 @@ fn filter_sheet(s: &State) -> El {
 
 #[cfg(test)]
 impl State {
-    pub(crate) fn lib_thumb_bucket(&self, key: &str) -> Option<u32> {
+    pub(crate) fn lib_thumb_bucket(&self, key: &ThumbKey) -> Option<u32> {
         self.lib.thumbs.loaded_bucket(key)
     }
 
-    pub(crate) fn lib_thumb_key(&self, key: &str) -> Option<Pixels> {
+    pub(crate) fn lib_thumb_key(&self, key: &ThumbKey) -> Option<Pixels> {
         self.lib.thumbs.pixels_of(key)
     }
 
     pub(crate) fn lib_thumb(&self, id: u64) -> Option<Pixels> {
-        self.lib.thumbs.pixels_of(&library_thumb_key(id))
+        self.lib.thumbs.pixels_of(&ThumbKey::Library(id))
     }
 }
 

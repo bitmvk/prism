@@ -3914,8 +3914,8 @@ fn every_kind_of_job_wakes_the_app_when_it_lands() {
         Box::new(job)
     };
     let pool = |wake: &AppWake| -> Running {
-        let pool = wake.pool::<u32>("prism-test-pool", 1);
-        pool.push_back("one".into(), Box::new(|| Ok(1)));
+        let pool = wake.pool::<&str, u32>("prism-test-pool", 1);
+        pool.push_back("one", Box::new(|| Ok(1)));
         Box::new(pool)
     };
     let tile_batch = |wake: &AppWake| -> Running {

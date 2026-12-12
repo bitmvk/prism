@@ -397,7 +397,7 @@ pub(crate) struct Library {
     store: Arc<LibraryStore>,
     live: Arc<Mutex<ThumbGenerationById>>,
     thumbs_written: Arc<AtomicUsize>,
-    writer: Jobs<Written>,
+    writer: Jobs<String, Written>,
     failed_write: Option<FailedWrite>,
     upright: Arc<AtomicBool>,
     warning: Option<String>,

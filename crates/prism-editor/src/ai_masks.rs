@@ -57,7 +57,7 @@ pub(crate) struct AiMasks {
     models: Option<MaskModels>,
     catalog_req: crate::jobs::Background<Result<Catalog, String>>,
     pub(crate) catalog: CatalogState,
-    downloads: Jobs<Download>,
+    downloads: Jobs<String, Download>,
     progress: Arc<Mutex<HashMap<String, (u64, u64)>>>,
     cancels: HashMap<String, Arc<AtomicBool>>,
     pub(crate) run: Option<Run>,

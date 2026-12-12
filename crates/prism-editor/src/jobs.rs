@@ -29,7 +29,7 @@ impl AppWake {
         Background { latest: Latest::new(self.waker()), answer_not_taken: AtomicBool::new(false) }
     }
 
-    pub(crate) fn pool<T: Send + 'static>(&self, name: &'static str, threads: usize) -> Jobs<T> {
+    pub(crate) fn pool<K: PartialEq + Send + 'static, T: Send + 'static>(&self, name: &'static str, threads: usize) -> Jobs<K, T> {
         Jobs::new(name, threads, self.clone())
     }
 }
@@ -68,17 +68,17 @@ impl<T: Send + 'static> Background<T> {
     }
 }
 
-struct Shared<T> {
-    queue: Mutex<VecDeque<(String, Job<T>)>>,
+struct Shared<K, T> {
+    queue: Mutex<VecDeque<(K, Job<T>)>>,
     work: Condvar,
-    done: Mutex<Vec<(String, Result<T, String>)>>,
+    done: Mutex<Vec<(K, Result<T, String>)>>,
     wake: AppWake,
     running: AtomicUsize,
     closed: AtomicBool,
 }
 
-pub(crate) struct Jobs<T: Send + 'static> {
-    shared: Arc<Shared<T>>,
+pub(crate) struct Jobs<K: Send + 'static, T: Send + 'static> {
+    shared: Arc<Shared<K, T>>,
     name: &'static str,
     threads: usize,
     spawned: AtomicUsize,
@@ -88,7 +88,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-impl<T: Send + 'static> Jobs<T> {
+impl<K: PartialEq + Send + 'static, T: Send + 'static> Jobs<K, T> {
     fn new(name: &'static str, threads: usize, wake: AppWake) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -105,7 +105,7 @@ impl<T: Send + 'static> Jobs<T> {
         }
     }
 
-    pub(crate) fn push_back(&self, key: String, job: Job<T>) {
+    pub(crate) fn push_back(&self, key: K, job: Job<T>) {
         let mut q = lock(&self.shared.queue);
         match q.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = job,
@@ -115,7 +115,7 @@ impl<T: Send + 'static> Jobs<T> {
         self.wake_worker();
     }
 
-    pub(crate) fn with_queue<R>(&self, f: impl FnOnce(&mut VecDeque<(String, Job<T>)>) -> R) -> R {
+    pub(crate) fn with_queue<R>(&self, f: impl FnOnce(&mut VecDeque<(K, Job<T>)>) -> R) -> R {
         let r = f(&mut lock(&self.shared.queue));
         self.wake_worker();
         r
@@ -125,7 +125,7 @@ impl<T: Send + 'static> Jobs<T> {
         lock(&self.shared.queue).clear();
     }
 
-    pub(crate) fn take_done(&self) -> Vec<(String, Result<T, String>)> {
+    pub(crate) fn take_done(&self) -> Vec<(K, Result<T, String>)> {
         std::mem::take(&mut *lock(&self.shared.done))
     }
 
@@ -156,7 +156,7 @@ impl<T: Send + 'static> Jobs<T> {
     }
 }
 
-fn run<T>(shared: &Shared<T>) {
+fn run<K, T>(shared: &Shared<K, T>) {
     loop {
         let (key, job) = {
             let mut q = lock(&shared.queue);
@@ -178,7 +178,7 @@ fn run<T>(shared: &Shared<T>) {
     }
 }
 
-impl<T: Send + 'static> Drop for Jobs<T> {
+impl<K: Send + 'static, T: Send + 'static> Drop for Jobs<K, T> {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::SeqCst);
         self.shared.work.notify_all();
@@ -189,7 +189,7 @@ impl<T: Send + 'static> Drop for Jobs<T> {
 mod tests {
     use super::*;
 
-    fn wait_idle<T: Send + 'static>(j: &Jobs<T>) -> Vec<(String, Result<T, String>)> {
+    fn wait_idle<T: Send + 'static>(j: &Jobs<String, T>) -> Vec<(String, Result<T, String>)> {
         let mut out = Vec::new();
         for _ in 0..500 {
             out.extend(j.take_done());
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_queued_job_with_the_same_key_is_replaced_in_place() {
-        let jobs: Jobs<u32> = AppWake::default().pool("test-jobs", 1);
+        let jobs: Jobs<String, u32> = AppWake::default().pool("test-jobs", 1);
         let gate = Arc::new(Mutex::new(()));
         let held = gate.lock().unwrap();
         let g = gate.clone();
@@ -233,7 +233,7 @@ mod tests {
 
     #[test]
     fn a_panicking_job_answers_with_an_error() {
-        let jobs: Jobs<u32> = AppWake::default().pool("test-jobs", 2);
+        let jobs: Jobs<String, u32> = AppWake::default().pool("test-jobs", 2);
         jobs.push_back("p".into(), Box::new(|| panic!("boom")));
         let done = wait_idle(&jobs);
         assert_eq!(done.len(), 1);
