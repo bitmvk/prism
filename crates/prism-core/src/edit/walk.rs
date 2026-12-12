@@ -25,7 +25,7 @@ pub enum Node<'a> {
 impl<'a> Node<'a> {
     pub fn id(self) -> InstanceId {
         match self {
-            Node::Instance(i, _) => i.id,
+            Node::Instance(i, _) => i.id(),
             Node::Mask(m) => m.id,
         }
     }
@@ -150,14 +150,14 @@ fn walk_level_mut<'a, B>(
 
 pub(super) fn for_each_id_mut(entry: &mut StackEntry, f: &mut impl FnMut(&mut InstanceId)) {
     match entry {
-        StackEntry::Tool(i) => f(&mut i.id),
+        StackEntry::Tool(i) => f(i.id_mut()),
         StackEntry::Masked(m) => {
             f(&mut m.id);
             for l in &mut m.mask.layers {
-                f(&mut l.source.id);
+                f(l.source.id_mut());
             }
             for x in &mut m.mask.modifiers {
-                f(&mut x.id);
+                f(x.id_mut());
             }
             for e in &mut m.entries {
                 for_each_id_mut(e, f);
@@ -287,14 +287,14 @@ impl EditRecord {
 
     pub fn find(&self, id: InstanceId) -> Option<&Instance> {
         self.walk(|n, _| match n {
-            Node::Instance(i, _) if i.id == id => ControlFlow::Break(i),
+            Node::Instance(i, _) if i.id() == id => ControlFlow::Break(i),
             _ => ControlFlow::Continue(()),
         })
     }
 
     pub(super) fn find_mut(&mut self, id: InstanceId) -> Option<&mut Instance> {
         self.walk_mut(|i, _| {
-            if i.id == id {
+            if i.id() == id {
                 ControlFlow::Break(i)
             } else {
                 ControlFlow::Continue(())
@@ -304,7 +304,7 @@ impl EditRecord {
 
     pub fn role_of(&self, id: InstanceId) -> Option<Role> {
         self.walk(|n, _| match n {
-            Node::Instance(i, role) if i.id == id => ControlFlow::Break(role),
+            Node::Instance(i, role) if i.id() == id => ControlFlow::Break(role),
             _ => ControlFlow::Continue(()),
         })
     }
@@ -318,7 +318,7 @@ impl EditRecord {
 
     pub fn mask_holding(&self, id: InstanceId) -> Option<&MaskStack> {
         walk_entries(&self.stack, |n, slot| match n {
-            Node::Instance(i, role) if i.id == id && role.is_part_of_a_mask() => {
+            Node::Instance(i, role) if i.id() == id && role.is_part_of_a_mask() => {
                 match slot.entry() {
                     StackEntry::Masked(m) => ControlFlow::Break(m),
                     StackEntry::Tool(_) => unreachable!("a mask part lies in its mask stack"),
@@ -403,7 +403,7 @@ mod tests {
         let mut seen = Vec::new();
         rec.walk(|n, _| {
             seen.push(match n {
-                Node::Instance(i, role) => (i.id.0, Some(role)),
+                Node::Instance(i, role) => (i.id().0, Some(role)),
                 Node::Mask(m) => (m.id.0, None),
             });
             ControlFlow::<()>::Continue(())

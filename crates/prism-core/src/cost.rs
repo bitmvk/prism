@@ -2,19 +2,23 @@ use std::cell::Cell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cost {
+    InstanceCopiedOnWrite,
     ParamsCopiedOnWrite,
     StrokeCopiedOnWrite,
     StrokeChecked,
+    BlobsCopiedOnWrite,
 }
 
-const COSTS: usize = 3;
+const COSTS: usize = 5;
 
 impl Cost {
     fn slot(self) -> usize {
         match self {
-            Cost::ParamsCopiedOnWrite => 0,
-            Cost::StrokeCopiedOnWrite => 1,
-            Cost::StrokeChecked => 2,
+            Cost::InstanceCopiedOnWrite => 0,
+            Cost::ParamsCopiedOnWrite => 1,
+            Cost::StrokeCopiedOnWrite => 2,
+            Cost::StrokeChecked => 3,
+            Cost::BlobsCopiedOnWrite => 4,
         }
     }
 }

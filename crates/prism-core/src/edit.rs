@@ -5,6 +5,7 @@ use crate::tool::{Blob, LoadedBlob, Recorded, SavedBlob, ToolDef, ToolId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 mod blobs;
 mod format;
@@ -65,8 +66,18 @@ impl Blend {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Instance(Arc<InstanceFields>);
+
+impl PartialEq for Instance {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Instance {
+struct InstanceFields {
     id: InstanceId,
     tool: ToolId,
     tool_version: u32,
@@ -82,61 +93,61 @@ pub struct Instance {
 
 impl Instance {
     pub fn id(&self) -> InstanceId {
-        self.id
+        self.0.id
     }
 
     pub fn tool(&self) -> &ToolId {
-        &self.tool
+        &self.0.tool
     }
 
     pub fn tool_version(&self) -> u32 {
-        self.tool_version
+        self.0.tool_version
     }
 
     pub fn enabled(&self) -> bool {
-        self.enabled
+        self.0.enabled
     }
 
     pub fn params(&self) -> &Params {
-        &self.params
+        &self.0.params
     }
 
     pub fn opacity(&self) -> f32 {
-        self.opacity
+        self.0.opacity
     }
 
     pub fn blend(&self) -> Blend {
-        self.blend
+        self.0.blend
     }
 
     pub fn name(&self) -> Option<&str> {
-        self.name.as_deref()
+        self.0.name.as_deref()
     }
 
     pub fn bake_read(&self) -> Option<&crate::tool::ValuesABakeRead> {
-        self.bake_read.as_ref()
+        self.0.bake_read.as_ref()
     }
 
     pub fn set_enabled(&mut self, enabled: bool) {
-        self.enabled = enabled;
+        self.fields_mut().enabled = enabled;
     }
 
     pub fn set_opacity(&mut self, opacity: f32) {
         assert!(opacity.is_finite(), "an instance's opacity is a finite fraction, not {opacity}");
-        self.opacity = opacity.clamp(0.0, 1.0);
+        self.fields_mut().opacity = opacity.clamp(0.0, 1.0);
     }
 
     pub fn set_blend(&mut self, blend: Blend) {
-        self.blend = blend;
+        self.fields_mut().blend = blend;
     }
 
     pub fn set_name(&mut self, name: Option<String>) {
-        self.name = name;
+        self.fields_mut().name = name;
     }
 
     pub fn write_param(&mut self, def: &ToolDef, path: &ParamPath, value: impl Into<ParamValue>) -> Result<(), ParamError> {
         self.assert_is_an_instance_of(def);
-        def.params.write_computed_value(&mut self.params, path, value.into())
+        def.params.write_computed_value(&mut self.fields_mut().params, path, value.into())
     }
 
     pub fn change_params<T, E: From<ParamError>>(
@@ -145,17 +156,17 @@ impl Instance {
         change: impl FnOnce(&mut Params) -> Result<T, E>,
     ) -> Result<T, E> {
         self.assert_is_an_instance_of(def);
-        let mut changed = self.params.clone();
+        let mut changed = self.0.params.clone();
         let out = change(&mut changed)?;
-        def.params.check_changed(&self.params, &changed)?;
-        self.params = changed;
+        def.params.check_changed(&self.0.params, &changed)?;
+        self.fields_mut().params = changed;
         Ok(out)
     }
 
     pub fn set_params(&mut self, def: &ToolDef, params: Params) -> Result<(), ParamError> {
         self.assert_is_an_instance_of(def);
-        def.params.check_changed(&self.params, &params)?;
-        self.params = params;
+        def.params.check_changed(&self.0.params, &params)?;
+        self.fields_mut().params = params;
         Ok(())
     }
 
@@ -167,34 +178,35 @@ impl Instance {
 
     pub fn held_params(&self) -> HeldParams {
         HeldParams {
-            id: self.id,
-            tool: self.tool.clone(),
-            params: self.params.clone(),
+            id: self.0.id,
+            tool: self.0.tool.clone(),
+            params: self.0.params.clone(),
         }
     }
 
     pub fn put_back(&mut self, held: HeldParams) {
         assert_eq!(
-            (self.id, &self.tool),
+            (self.0.id, &self.0.tool),
             (held.id, &held.tool),
             "params are put back on the instance and tool that held them"
         );
-        self.params = held.params;
+        self.fields_mut().params = held.params;
     }
 
     pub(crate) fn adopt_migration_to(&mut self, def: &ToolDef, migrated: Params) {
         self.assert_is_an_instance_of(def);
-        self.params = migrated;
-        self.tool_version = def.version;
+        let fields = self.fields_mut();
+        fields.params = migrated;
+        fields.tool_version = def.version;
     }
 
     pub(crate) fn resolve_enum_indices(&mut self, def: &ToolDef) {
         self.assert_is_an_instance_of(def);
-        def.params.resolve_enum_indices(&mut self.params);
+        def.params.resolve_enum_indices(&mut self.fields_mut().params);
     }
 
     pub(crate) fn parts_that_render(&self) -> (&ToolId, u32, &Params, f32, Blend) {
-        let Instance {
+        let InstanceFields {
             id: _,
             tool,
             tool_version,
@@ -204,45 +216,56 @@ impl Instance {
             blend,
             name: _,
             bake_read: _,
-        } = self;
+        } = &*self.0;
         (tool, *tool_version, params, *opacity, *blend)
     }
 
+    fn fields_mut(&mut self) -> &mut InstanceFields {
+        if Arc::strong_count(&self.0) > 1 {
+            crate::cost::pay(crate::cost::Cost::InstanceCopiedOnWrite);
+        }
+        Arc::make_mut(&mut self.0)
+    }
+
+    pub(crate) fn id_mut(&mut self) -> &mut InstanceId {
+        &mut self.fields_mut().id
+    }
+
     fn assert_is_an_instance_of(&self, def: &ToolDef) {
-        assert_eq!(self.tool, def.id, "an instance's params are checked against its own tool's schema");
+        assert_eq!(self.0.tool, def.id, "an instance's params are checked against its own tool's schema");
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn params_checked_on_drop<'a>(&'a mut self, registry: &'a Registry) -> ParamsCheckedOnDrop<'a> {
-        let def = registry.tool(&self.tool).unwrap_or_else(|| panic!("a test edits the params of an installed tool, not `{}`", self.tool));
-        let params = self.params.clone();
+        let def = registry.tool(&self.0.tool).unwrap_or_else(|| panic!("a test edits the params of an installed tool, not `{}`", self.0.tool));
+        let params = self.0.params.clone();
         ParamsCheckedOnDrop { inst: self, def, params }
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn as_saved_for_tool(&self, tool: ToolId) -> Self {
-        Self { tool, ..self.clone() }
+        Self(Arc::new(InstanceFields { tool, ..InstanceFields::clone(&self.0) }))
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn with_saved_params(&self, saved: impl FnOnce(&mut Params)) -> Self {
-        self.as_saved_at_version(self.tool_version, saved)
+        self.as_saved_at_version(self.0.tool_version, saved)
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn as_saved_at_version(&self, tool_version: u32, saved: impl FnOnce(&mut Params)) -> Self {
-        let mut params = self.params.clone();
+        let mut params = self.0.params.clone();
         saved(&mut params);
-        Self {
+        Self(Arc::new(InstanceFields {
             tool_version,
             params,
-            ..self.clone()
-        }
+            ..InstanceFields::clone(&self.0)
+        }))
     }
 
     #[cfg(any(test, feature = "test-util"))]
     pub fn for_test(id: InstanceId, tool: ToolId) -> Self {
-        Self {
+        Self(Arc::new(InstanceFields {
             id,
             tool,
             tool_version: 1,
@@ -252,18 +275,18 @@ impl Instance {
             blend: Blend::Normal,
             name: None,
             bake_read: None,
-        }
+        }))
     }
 
     pub fn is_identity(&self, def: &ToolDef) -> Result<bool, crate::tool::HookFailure> {
-        let full_opacity_normal_blend = self.opacity == 1.0 && self.blend == Blend::Normal;
-        Ok(full_opacity_normal_blend && def.reports_identity(crate::tool::Caller::Plan, &self.params)?)
+        let full_opacity_normal_blend = self.0.opacity == 1.0 && self.0.blend == Blend::Normal;
+        Ok(full_opacity_normal_blend && def.reports_identity(crate::tool::Caller::Plan, &self.0.params)?)
     }
 
     pub fn for_each_blob<'a>(&'a self, registry: &Registry, f: &mut impl FnMut(&'a BlobRef, BlobBinding)) {
-        match registry.tool(&self.tool) {
-            Some(def) => def.params.for_each_blob(&self.params, f),
-            None => (self.params.values())
+        match registry.tool(&self.0.tool) {
+            Some(def) => def.params.for_each_blob(&self.0.params, f),
+            None => (self.0.params.values())
                 .for_each(|v| v.for_each_blob_ref(&mut |r| f(r, BlobBinding::UnregisteredTool))),
         }
     }
@@ -392,7 +415,7 @@ impl MaskStack {
 impl StackEntry {
     pub fn id(&self) -> InstanceId {
         match self {
-            StackEntry::Tool(i) => i.id,
+            StackEntry::Tool(i) => i.id(),
             StackEntry::Masked(m) => m.id,
         }
     }
@@ -578,7 +601,7 @@ impl EditRecord {
     }
 
     pub fn instance(&mut self, def: &ToolDef) -> Instance {
-        Instance {
+        Instance(Arc::new(InstanceFields {
             id: self.alloc_id(),
             tool: def.id.clone(),
             tool_version: def.version,
@@ -588,7 +611,7 @@ impl EditRecord {
             blend: Blend::Normal,
             name: None,
             bake_read: None,
-        }
+        }))
     }
 
     pub fn mask_stack(&mut self, name: &str, mask: Mask) -> MaskStack {
@@ -678,15 +701,16 @@ impl EditRecord {
         let target = self.find_mut(inst).expect("checked above");
         for (path, value) in asked {
             def.params
-                .write_computed_value(&mut target.params, &path, value)
+                .write_computed_value(&mut target.fields_mut().params, &path, value)
                 .expect("each asked value was checked above");
         }
-        target.bake_read = Some(crate::tool::ValuesABakeRead::of(&reads, &target.params));
+        let bake_read = crate::tool::ValuesABakeRead::of(&reads, target.params());
+        target.fields_mut().bake_read = Some(bake_read);
         for (path, value, blob) in written {
             self.blobs.put(blob);
             let target = self.find_mut(inst).expect("checked above");
             def.params
-                .write_computed_value(&mut target.params, &path, value)
+                .write_computed_value(&mut target.fields_mut().params, &path, value)
                 .expect("each baked value was checked above");
         }
         Ok(true)
@@ -766,12 +790,13 @@ impl RecordEdit<'_> {
             let Some(baked) = baked_in.find(inst.id()).filter(|b| kept_across_restores(b)) else {
                 return ControlFlow::<()>::Continue(());
             };
-            let holds = baked.bake_read.as_ref().is_some_and(|read| read.still_hold_for(&inst.params, host));
-            if holds && baked.bake_read != inst.bake_read {
-                for (key, value) in baked.params.iter().filter(|(_, v)| matches!(v, crate::params::ParamValue::Blob(_))) {
-                    inst.params.insert(key, value.clone());
+            let holds = baked.bake_read().is_some_and(|read| read.still_hold_for(inst.params(), host));
+            if holds && baked.bake_read() != inst.bake_read() {
+                let fields = inst.fields_mut();
+                for (key, value) in baked.params().iter().filter(|(_, v)| matches!(v, crate::params::ParamValue::Blob(_))) {
+                    fields.params.insert(key, value.clone());
                 }
-                inst.bake_read = baked.bake_read.clone();
+                fields.bake_read = baked.bake_read().cloned();
                 kept = true;
             }
             ControlFlow::Continue(())
@@ -863,7 +888,7 @@ impl RecordEdit<'_> {
 }
 
 fn collect_blob_refs<'a>(node: Node<'a>, used: &mut BTreeSet<&'a BlobRef>) {
-    for v in node.instance().into_iter().flat_map(|i| i.params.values()) {
+    for v in node.instance().into_iter().flat_map(|i| i.params().values()) {
         v.for_each_blob_ref(&mut |r| {
             used.insert(r);
         });
@@ -939,7 +964,7 @@ wgsl = "main.wgsl"
         let now = mask(0.75).content_ref();
         assert_eq!(rec.blobs().iter().map(|(r, _)| r).collect::<Vec<_>>(), [&now]);
         assert_eq!(
-            rec.find(id).unwrap().params.at(param_path!("bitmap")),
+            rec.find(id).unwrap().params().at(param_path!("bitmap")),
             Some(&ParamValue::Blob(Some(now)))
         );
     }
@@ -957,7 +982,7 @@ wgsl = "main.wgsl"
     }
 
     fn amount_of(rec: &mut EditRecord, id: InstanceId, amount: f32) {
-        rec.edit(&no_tools(), |rec| rec.find_mut(id).unwrap().params.set("amount", amount));
+        rec.edit(&no_tools(), |rec| rec.find_mut(id).unwrap().fields_mut().params.set("amount", amount));
     }
 
     fn reopened(rec: &EditRecord) -> EditRecord {
@@ -976,11 +1001,11 @@ wgsl = "main.wgsl"
         rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap());
         let mut rec = reopened(&rec);
         let inst = rec.find(id).unwrap();
-        let read = inst.bake_read.clone().expect("the bake's reads were saved");
+        let read = inst.bake_read().cloned().expect("the bake's reads were saved");
         let host = HostData::default();
-        assert!(read.still_hold_for(&inst.params, &host));
+        assert!(read.still_hold_for(inst.params(), &host));
         amount_of(&mut rec, id, 0.75);
-        assert!(!read.still_hold_for(&rec.find(id).unwrap().params, &host), "the bake read the amount that changed");
+        assert!(!read.still_hold_for(rec.find(id).unwrap().params(), &host), "the bake read the amount that changed");
     }
 
     struct SettingsOnly(MlSettings);
@@ -1026,13 +1051,13 @@ wgsl = "main.wgsl"
         rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), baked).unwrap());
         let rec = reopened(&rec);
         let inst = rec.find(id).unwrap();
-        let read = inst.bake_read.clone().expect("the bake's reads were saved");
+        let read = inst.bake_read().cloned().expect("the bake's reads were saved");
         let as_baked = MlSettings { second_pass: true, ..MlSettings::default() };
-        assert!(read.still_hold_for(&inst.params, &host_with(as_baked.clone())));
+        assert!(read.still_hold_for(inst.params(), &host_with(as_baked.clone())));
         let other_setting = MlSettings { matting_model: Some("modnet".into()), ..as_baked };
-        assert!(read.still_hold_for(&inst.params, &host_with(other_setting)), "the bake never read the matting model");
+        assert!(read.still_hold_for(inst.params(), &host_with(other_setting)), "the bake never read the matting model");
         assert!(
-            !read.still_hold_for(&inst.params, &host_with(MlSettings::default())),
+            !read.still_hold_for(inst.params(), &host_with(MlSettings::default())),
             "the bake read the second pass setting that changed"
         );
     }
@@ -1045,8 +1070,8 @@ wgsl = "main.wgsl"
         amount_of(&mut rec, id, 0.75);
         rec.edit(&no_tools(), |rec| rec.set_baked(&baking_tool(), id, Vec::new(), Recorded::reading_everything(vec![("bitmap".into(), mask(0.75))])).unwrap());
         let inst = rec.find(id).unwrap();
-        let expected = crate::tool::ValuesABakeRead::of(&Recorded::reading_everything(()), &inst.params);
-        assert_eq!(inst.bake_read.as_ref(), Some(&expected), "one entry per bake, from the latest one");
+        let expected = crate::tool::ValuesABakeRead::of(&Recorded::reading_everything(()), inst.params());
+        assert_eq!(inst.bake_read(), Some(&expected), "one entry per bake, from the latest one");
     }
 
     #[test]
