@@ -68,6 +68,7 @@ struct LibraryFile {
 pub(crate) enum Written {
     Library,
     Record { photo: u64, rev: ContentVersion },
+    RecordOfARemovedPhotoSkipped,
     Cleanup,
     Upright,
 }
@@ -81,6 +82,25 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct QueuedSave {
     seq: u64,
     rec: Arc<EditRecord>,
+}
+
+struct HeldSave<S: std::borrow::Borrow<LibraryStore>> {
+    store: S,
+    source: String,
+    seq: u64,
+}
+
+impl<S: std::borrow::Borrow<LibraryStore>> HeldSave<S> {
+    fn of(store: S, key: &SourceId, rec: &Arc<EditRecord>) -> Self {
+        let seq = store.borrow().hold(key, rec);
+        Self { store, source: key.0.clone(), seq }
+    }
+}
+
+impl<S: std::borrow::Borrow<LibraryStore>> Drop for HeldSave<S> {
+    fn drop(&mut self) {
+        self.store.borrow().release(&self.source, self.seq);
+    }
 }
 
 pub(crate) struct LibraryStore {
@@ -145,9 +165,8 @@ impl EditStore for LibraryStore {
     }
 
     fn save(&self, id: &SourceId, rec: &EditRecord) -> Result<(), IoError> {
-        let seq = self.hold(id, &Arc::new(rec.clone()));
+        let _held = HeldSave::of(self, id, &Arc::new(rec.clone()));
         self.write(id, rec).map_err(std::io::Error::other)?;
-        self.release(&id.0, seq);
         Ok(())
     }
 }
@@ -687,17 +706,18 @@ impl Library {
 
     pub(crate) fn save_record(&self, photo: u64, rec: &Arc<EditRecord>, rev: ContentVersion) {
         let key = self.record_key(photo, rec);
-        let seq = self.store.hold(&key, rec);
-        let (store, live, rec) = (self.store.clone(), self.live.clone(), Arc::clone(rec));
+        let held = HeldSave::of(self.store.clone(), &key, rec);
+        let (live, rec) = (self.live.clone(), Arc::clone(rec));
         self.writer.push_back(
             format!("rec:{}", key.0),
             Box::new(move || {
                 let live = lock(&live);
-                if live.contains_key(&photo) {
-                    store.write(&key, &rec)?;
+                if !live.contains_key(&photo) {
+                    return Ok(Written::RecordOfARemovedPhotoSkipped);
                 }
+                held.store.write(&key, &rec)?;
                 drop(live);
-                store.release(&key.0, seq);
+                drop(held);
                 Ok(Written::Record { photo, rev })
             }),
         );
@@ -1219,8 +1239,9 @@ mod tests {
         let done = lib.flush();
         assert!(done.contains(&(
             format!("rec:{}", rec.source().id.0),
-            Ok(Written::Record { photo: 1, rev })
-        )));
+            Ok(Written::RecordOfARemovedPhotoSkipped)
+        )), "a skipped write is not reported as written: {done:?}");
+        assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty(), "a skipped write releases its record");
         assert!(!lib.thumb_path(1, 512).unwrap().exists());
         let edits = CatalogStore {
             dir: dir.join("library/edits"),
@@ -1232,6 +1253,29 @@ mod tests {
         again.flush();
         assert!(!again.thumb_path(1, 512).unwrap().exists());
         assert_eq!(uris(&again), ["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_that_could_not_be_written_is_reported_and_releases_its_record() {
+        let dir = temp_dir("unwritable");
+        let mut lib = Library::load(Some(&dir));
+        lib.import(&[pair("a")], 0);
+        let rec = record("photo-a");
+        lib.note_opened(1, &rec.source().id, true);
+        let edits = dir.join("library").join(EDITS_DIR);
+        let _ = std::fs::remove_dir_all(&edits);
+        std::fs::create_dir_all(dir.join("library")).unwrap();
+        std::fs::write(&edits, b"a file where the edits folder goes").unwrap();
+        lib.save_record(1, &Arc::new(rec.clone()), ContentVersion::next());
+        let done = lib.flush();
+        assert!(
+            done.iter().any(|(key, r)| *key == format!("rec:{}", rec.source().id.0) && r.is_err()),
+            "the failed write is reported: {done:?}"
+        );
+        assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty(), "a failed write releases its record");
+        assert!(lib.store.save(&rec.source().id, &rec).is_err());
+        assert!(lib.store.not_on_disk_yet.lock().unwrap().is_empty(), "a direct save that failed releases its record too");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
