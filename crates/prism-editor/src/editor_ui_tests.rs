@@ -1704,3 +1704,50 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
     set(&mut rt, Layout::Desktop);
     assert!(rt.state.axis_lock.is_empty());
 }
+
+#[test]
+fn escape_closes_the_tool_menu_the_value_and_rename_dialogs_and_the_missing_tool_dialog() {
+    let mut rt = opened();
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.tone")));
+    settled(&mut rt);
+    let id = rt.state.selected.expect("tone selected");
+    let escape = |rt: &mut Rt| {
+        rt.key(rune::KeyEvent::from(rune::Key::Escape));
+        rt.frame(1.0 / 60.0);
+    };
+
+    rt.update(|s, _| s.instance_menu = true);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "instance-menu-scrim"));
+    escape(&mut rt);
+    assert!(!rt.state.instance_menu, "the tool menu closes");
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "under it, the tool stays open");
+
+    rt.update(|s, _| {
+        let field = value_entry::ValueField {
+            id,
+            path: Field::from(param_path!("tone.exposure")),
+            label: "Exposure".into(),
+            range: (-5.0, 5.0),
+            units: value_entry::Units::of_slider(ParamUnit::Stops, (-5.0, 5.0), 0.0),
+            whole: false,
+        };
+        value_entry::open(s, field, s.clock);
+    });
+    rt.frame(1.0);
+    assert!(has(&rt, "value-entry-dialog"));
+    escape(&mut rt);
+    assert!(!has(&rt, "value-entry-dialog"), "the value dialog closes");
+
+    rt.update(|s, _| crate::rename::open(s, id, s.clock));
+    rt.frame(1.0);
+    assert!(has(&rt, "rename-dialog"));
+    escape(&mut rt);
+    assert_eq!(rt.state.rename.of(), None, "the rename dialog closes");
+
+    rt.update(|s, _| crate::tool_sources_ui::open_missing(s, id));
+    escape(&mut rt);
+    assert_eq!(rt.state.sources.missing, None, "the missing tool dialog closes");
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "each Escape closed one layer");
+    assert_eq!(rt.state.lib.screen, crate::library_ui::Screen::Editor);
+}

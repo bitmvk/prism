@@ -142,7 +142,7 @@ pub(crate) fn open_inline(s: &mut State, field: ValueField, step: f32, now: f64)
     s.value_entry.inline = was.map(|was| Inline { was, step });
 }
 
-fn cancel_inline(s: &mut State) {
+fn revert_and_close(s: &mut State) {
     if let (Some(f), Some(Inline { was, .. })) = (s.value_entry.field.clone(), s.value_entry.inline)
         && crate::current_scalar(s, f.id, &f.path) != Some(was)
     {
@@ -191,13 +191,28 @@ fn inline_key(s: &mut State, ev: &KeyEvent) -> bool {
     match ev.key {
         Key::Up => step(s, times),
         Key::Down => step(s, -times),
-        Key::Escape => cancel_inline(s),
+        Key::Escape => revert_and_close(s),
         _ => return false,
     }
     true
 }
 
-pub(crate) fn inline(s: &State) -> Option<El> {
+pub(crate) fn layer(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
+    match s.value_entry.is_inline() {
+        true => inline(s).map(|e| [e, el().a11y_hidden()]),
+        false => dialog(s, avoid),
+    }
+}
+
+pub(crate) fn cancel(s: &mut State) -> bool {
+    if s.value_entry.field.is_none() {
+        return false;
+    }
+    revert_and_close(s);
+    true
+}
+
+fn inline(s: &State) -> Option<El> {
     let f = s.value_entry.field.as_ref().filter(|_| s.value_entry.inline.is_some())?;
     let t = tok::theme(true);
     let result = check(s, f, &s.value_entry.text.text);
@@ -383,7 +398,7 @@ pub(crate) fn dialog_field(look: Look, input: El, valid: bool) -> El {
         .child(input)
 }
 
-pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
+fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let f = s.value_entry.field.as_ref()?;
     let t = tok::theme(true);
     let result = check(s, f, &s.value_entry.text.text);
@@ -439,7 +454,7 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     .modal_tx(true, |s: &mut State, tx| {
         close_unless_within_opening_double_tap(s, tx.clock())
     });
-    Some(crate::modal_layers(crate::Look::of(s), "value-entry", 0.55, card, avoid))
+    Some(crate::modal_layers(crate::Look::of(s), "value-entry", crate::Scrim::Dialog, card, avoid))
 }
 
 fn keyboard_for(f: &ValueField) -> InputMode {

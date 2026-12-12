@@ -820,7 +820,7 @@ fn card(look: crate::Look, key: &str, title: String, body: El) -> [El; 2] {
                     stick_bottom: false,
                 }),
         );
-    crate::modal_layers(look, key, 0.45, card, [0.0; 2])
+    crate::modal_layers(look, key, crate::Scrim::Sheet, card, [0.0; 2])
 }
 
 fn note(s: &str) -> El {
@@ -1230,7 +1230,7 @@ pub(crate) fn run_dialog(s: &State) -> Option<[El; 2]> {
             },
         ),
     );
-    Some(crate::modal_layers(crate::Look::of(s), "ai-run", 0.55, card, [0.0; 2]))
+    Some(crate::modal_layers(crate::Look::of(s), "ai-run", crate::Scrim::Dialog, card, [0.0; 2]))
 }
 
 #[cfg(test)]

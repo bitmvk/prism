@@ -542,25 +542,46 @@ impl Look {
     }
 }
 
-pub(crate) fn modal_layers(
-    look: Look,
-    key: &str,
-    scrim_alpha: f32,
-    card: El,
-    avoid: [f32; 2],
-) -> [El; 2] {
-    let scrim_alpha = if look.pointer() {
-        scrim_alpha.min(DESK_SCRIM)
-    } else {
-        scrim_alpha
-    };
-    let scrim = el()
-        .key(format!("{key}-scrim"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Scrim {
+    Sheet,
+    Dialog,
+    Viewer,
+}
+
+impl Scrim {
+    const POINTER_MOST: f32 = 0.3;
+
+    fn alpha(self, look: Look) -> f32 {
+        let touch = match self {
+            Scrim::Sheet => 0.45,
+            Scrim::Dialog => 0.55,
+            Scrim::Viewer => 0.85,
+        };
+        match look {
+            Look::Touch => touch,
+            Look::Pointer => touch.min(Self::POINTER_MOST),
+        }
+    }
+}
+
+pub(crate) fn scrim(look: Look, key: &str, strength: Scrim) -> El {
+    el().key(format!("{key}-scrim"))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
-        .fill(Color::BLACK.alpha(scrim_alpha))
-        .a11y_hidden();
+        .fill(Color::BLACK.alpha(strength.alpha(look)))
+        .a11y_hidden()
+}
+
+pub(crate) fn modal_layers(
+    look: Look,
+    key: &str,
+    strength: Scrim,
+    card: El,
+    avoid: [f32; 2],
+) -> [El; 2] {
+    let scrim = scrim(look, key, strength);
     let layer = col()
         .key(format!("{key}-layer"))
         .absolute(0.0, 0.0)
@@ -576,7 +597,6 @@ pub(crate) fn modal_layers(
     [scrim, layer]
 }
 
-const DESK_SCRIM: f32 = 0.3;
 
 pub(crate) fn panel(s: &State, k: &Kit, width: f32, scale: f32) -> PanelParts {
     let (Some(eng), Some(rec)) = (s.engine.get(), s.session.doc.rec()) else {

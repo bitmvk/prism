@@ -104,11 +104,21 @@ pub(crate) fn open_inline(s: &mut State, id: InstanceId, at: InlineAt, tx: &mut 
     }
 }
 
-pub(crate) fn inline_open(s: &State) -> bool {
-    s.rename.open.as_ref().is_some_and(|r| r.inline.is_some())
+pub(crate) fn layer(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
+    let r = s.rename.open.as_ref()?;
+    match &r.inline {
+        Some(_) => inline(s, crate::desktop::ROW_FONT).map(|e| [e, rune::el().a11y_hidden()]),
+        None => dialog(s, avoid),
+    }
 }
 
-pub(crate) fn inline(s: &State, font: TextStyle) -> Option<El> {
+pub(crate) fn cancel(s: &mut State) -> bool {
+    let open = s.rename.open.is_some();
+    close(s);
+    open
+}
+
+fn inline(s: &State, font: TextStyle) -> Option<El> {
     let r = s.rename.open.as_ref()?;
     let at = r.inline.as_ref()?;
     let t = tok::theme(true);
@@ -208,7 +218,7 @@ pub(crate) fn name_button(s: &State, id: InstanceId, name: String, enabled: bool
         })
 }
 
-pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
+fn dialog(s: &State, avoid: crate::layers::Avoid) -> Option<[El; 2]> {
     let r = s.rename.open.as_ref()?;
     let t = tok::theme(true);
     let title = if r.is_mask { "Rename mask" } else { "Rename" };
@@ -243,7 +253,7 @@ pub(crate) fn dialog(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
                 close(s);
             }
         });
-    Some(crate::modal_layers(crate::Look::of(s), "rename", 0.55, card, avoid))
+    Some(crate::modal_layers(crate::Look::of(s), "rename", crate::Scrim::Dialog, card, avoid))
 }
 
 #[cfg(test)]

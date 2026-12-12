@@ -1,0 +1,148 @@
+use super::*;
+
+pub(crate) type Avoid = [f32; 2];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shells {
+    Both,
+    TouchOnly,
+    PointerOnly,
+}
+
+impl Shells {
+    fn include(self, look: Look) -> bool {
+        match self {
+            Shells::Both => true,
+            Shells::TouchOnly => look == Look::Touch,
+            Shells::PointerOnly => look == Look::Pointer,
+        }
+    }
+}
+
+pub(crate) struct Layer {
+    view: fn(&State, Avoid) -> Vec<El>,
+    close: fn(&mut State, &mut Tx) -> bool,
+    shells: Shells,
+}
+
+fn els(layer: Option<[El; 2]>) -> Vec<El> {
+    layer.map_or_else(Vec::new, Vec::from)
+}
+
+const EDITOR_LAYERS_BOTTOM_TO_TOP: &[Layer] = &[
+    Layer {
+        view: |s, _| els(masks::menu(s)),
+        close: |s, _| masks::close_menu(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, _| els(masks::picker_dialog(s)),
+        close: |s, _| masks::close_picker(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, _| els(ai_masks::popup(s)),
+        close: |s, _| ai_masks::close_dialog(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, _| els(instance_menu(s)),
+        close: |s, _| std::mem::take(&mut s.instance_menu),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, avoid| els(value_entry::layer(s, avoid)),
+        close: |s, _| value_entry::cancel(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, avoid| els(rename::layer(s, avoid)),
+        close: |s, _| rename::cancel(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, avoid| els(export_ui::panel(s, avoid)),
+        close: |s, _| export_ui::close(s),
+        shells: Shells::TouchOnly,
+    },
+    Layer {
+        view: |s, _| els(masks::first_layer_dialog(s)),
+        close: |s, _| masks::cancel_first_layer_dialog(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, _| els(pending_guides::dialog(s)),
+        close: |s, _| pending_guides::cancel_dialog(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, _| els(ai_masks::run_dialog(s)),
+        close: |s, _| ai_masks::cancel_run(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, _| els(tool_sources_ui::missing_dialog(s)),
+        close: |s, _| tool_sources_ui::close_missing(s),
+        shells: Shells::Both,
+    },
+    Layer {
+        view: |s, _| desktop::popup_menu(s),
+        close: desktop::dismiss_popup_menu,
+        shells: Shells::PointerOnly,
+    },
+];
+
+struct EscapeUnderTheLayers {
+    end: fn(&mut State) -> bool,
+    shells: Shells,
+}
+
+const EDITOR_ESCAPES_UNDER_THE_LAYERS_IN_ORDER: &[EscapeUnderTheLayers] = &[
+    EscapeUnderTheLayers {
+        end: export_ui::close,
+        shells: Shells::PointerOnly,
+    },
+    EscapeUnderTheLayers {
+        end: |s| std::mem::take(&mut s.session.stage.chrome_hidden),
+        shells: Shells::Both,
+    },
+    EscapeUnderTheLayers {
+        end: eyedropper::disarm,
+        shells: Shells::Both,
+    },
+    EscapeUnderTheLayers {
+        end: |s| s.session.guides.disarm(),
+        shells: Shells::Both,
+    },
+    EscapeUnderTheLayers {
+        end: back_from_guided,
+        shells: Shells::Both,
+    },
+    EscapeUnderTheLayers {
+        end: masks::back,
+        shells: Shells::Both,
+    },
+    EscapeUnderTheLayers {
+        end: desktop::close_on_escape,
+        shells: Shells::PointerOnly,
+    },
+];
+
+fn layers_shown_in(look: Look) -> impl DoubleEndedIterator<Item = &'static Layer> {
+    EDITOR_LAYERS_BOTTOM_TO_TOP
+        .iter()
+        .filter(move |l| l.shells.include(look))
+}
+
+pub(crate) fn editor_layers(s: &State, avoid: Avoid) -> impl Iterator<Item = El> + '_ {
+    layers_shown_in(Look::of(s)).flat_map(move |l| (l.view)(s, avoid))
+}
+
+pub(crate) fn escape_in_the_editor(s: &mut State, tx: &mut Tx) -> bool {
+    let look = Look::of(s);
+    layers_shown_in(look).rev().any(|l| (l.close)(s, tx))
+        || EDITOR_ESCAPES_UNDER_THE_LAYERS_IN_ORDER
+            .iter()
+            .filter(|e| e.shells.include(look))
+            .any(|e| (e.end)(s))
+}

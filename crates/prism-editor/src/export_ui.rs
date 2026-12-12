@@ -5,7 +5,7 @@ use crate::export::{
 use crate::value_entry::{dialog_button, dialog_field};
 use crate::{State, icon, segment_button, segmented_control, takes_presses};
 use rune::tok::{self, TextStyle, type_};
-use rune::{Color, El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
+use rune::{El, InputMode, ScrollSpec, TextEdit, col, el, row, text, text_input};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Panel {
@@ -475,13 +475,7 @@ pub(crate) fn amount_key(a: Amount) -> &'static str {
 pub(crate) fn panel(s: &State, avoid: [f32; 2]) -> Option<[El; 2]> {
     let p = s.export_form.panel.as_ref()?;
     let t = tok::theme(true);
-    let scrim = el()
-        .key("export-scrim")
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(Color::BLACK.alpha(0.45))
-        .a11y_hidden();
+    let scrim = crate::scrim(crate::Look::of(s), "export", crate::Scrim::Sheet);
     let header = row()
         .w_full()
         .h(48.0)

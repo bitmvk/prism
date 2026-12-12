@@ -822,6 +822,13 @@ fn open_picker(s: &mut State, picker: Picker) {
     }
 }
 
+pub(crate) fn close_menu(s: &mut State) -> bool {
+    s.masks
+        .view
+        .as_mut()
+        .is_some_and(|v| v.menu.take().is_some())
+}
+
 pub(crate) fn close_picker(s: &mut State) -> bool {
     s.masks
         .view
@@ -969,11 +976,8 @@ fn confirm_first_layer(s: &mut State) {
 }
 
 pub(crate) fn back(s: &mut State) -> bool {
-    let Some(v) = &mut s.masks.view else {
+    if !s.masks.open() {
         return false;
-    };
-    if v.menu.take().is_some() || std::mem::take(&mut s.instance_menu) {
-        return true;
     }
     if back_to_mask(s) {
         return true;

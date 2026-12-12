@@ -632,3 +632,19 @@ fn the_pending_tools_record_follows_undo() {
     let eng = rt.state.engine.cloned().unwrap();
     assert_eq!(rt.state.session.doc.rec_with_pending(eng.registry()), rt.state.session.doc.rec());
 }
+
+#[test]
+fn letters_typed_into_a_focused_name_field_are_not_tab_shortcuts() {
+    let mut rt = desk();
+    rt.update(|s, _| crate::add_tool(s, &crate::ToolId::new("builtin.tone")));
+    settle(&mut rt, "idle", crate::app_tests::idle);
+    press(&mut rt, Key::Function(2), Mods::default());
+    assert!(shown(&rt, "rename-inline"));
+    let before = tabs::Tab::of(&rt.state);
+    for letter in ["r", "m", "j", "z"] {
+        press(&mut rt, Key::Text(letter.into()), Mods::default());
+    }
+    assert_eq!(tabs::Tab::of(&rt.state), before, "no tab switched");
+    assert!(shown(&rt, "rename-inline"), "the field stays open");
+    assert!(rt.state.rename.typed().ends_with("rmjz"), "the field took the letters: {:?}", rt.state.rename.typed());
+}

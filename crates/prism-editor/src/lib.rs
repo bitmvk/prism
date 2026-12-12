@@ -143,23 +143,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     if chrome && let Some(eng) = s.engine.get() {
         body = body.children(tool_row::drag_ghost(s, eng));
     }
-    let layers = [
-        masks::menu(s),
-        masks::picker_dialog(s),
-        ai_masks::popup(s),
-        instance_menu(s),
-        value_entry::dialog(s, avoid),
-        rename::dialog(s, avoid),
-        export_ui::panel(s, avoid),
-        masks::first_layer_dialog(s),
-        pending_guides::dialog(s),
-        ai_masks::run_dialog(s),
-        tool_sources_ui::missing_dialog(s),
-    ];
-    for layer in layers.into_iter().flatten() {
-        body = body.children(layer);
-    }
-    body
+    body.children(layers::editor_layers(s, avoid))
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -176,20 +160,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key != Key::Escape {
         return false;
     }
-    if s.lib.screen == library_ui::Screen::Editor
-        && (export_ui::close(s)
-            || std::mem::take(&mut s.session.stage.chrome_hidden)
-            || masks::cancel_first_layer_dialog(s)
-            || pending_guides::cancel_dialog(s)
-            || masks::close_picker(s)
-            || ai_masks::close_dialog(s)
-            || ai_masks::cancel_run(s)
-            || eyedropper::disarm(s)
-            || s.session.guides.disarm()
-            || back_from_guided(s)
-            || masks::back(s)
-            || (desk_editor && desktop::close_on_escape(s)))
-    {
+    if s.lib.screen == library_ui::Screen::Editor && layers::escape_in_the_editor(s, tx) {
         s.session.taps.forget();
         return true;
     }
@@ -225,6 +196,7 @@ mod desktop;
 mod geometry;
 mod gpu_image;
 mod gpu_loss;
+mod layers;
 mod guided;
 mod open;
 mod params;

@@ -2504,7 +2504,7 @@ fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
             |s: &mut State| s.lib.confirm_delete = false,
             delete_selected,
         );
-        out.extend(modal_layers(crate::Look::of(s), "delete", 0.55, card, [area[0], area[2]]));
+        out.extend(modal_layers(crate::Look::of(s), "delete", crate::Scrim::Dialog, card, [area[0], area[2]]));
     } else if lib.confirm_reset {
         let card = dialog(
             "reset-dialog",
@@ -2516,7 +2516,7 @@ fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
             |s: &mut State| s.lib.confirm_reset = false,
             reset_selected,
         );
-        out.extend(modal_layers(crate::Look::of(s), "reset", 0.55, card, [area[0], area[2]]));
+        out.extend(modal_layers(crate::Look::of(s), "reset", crate::Scrim::Dialog, card, [area[0], area[2]]));
     } else if let Some(k) = lib.confirm_paste {
         let card = dialog(
             "paste-dialog",
@@ -2528,7 +2528,7 @@ fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
             |s: &mut State| s.lib.confirm_paste = None,
             |s: &mut State| start_batch(s, BatchKind::Paste),
         );
-        out.extend(modal_layers(crate::Look::of(s), "paste", 0.55, card, [area[0], area[2]]));
+        out.extend(modal_layers(crate::Look::of(s), "paste", crate::Scrim::Dialog, card, [area[0], area[2]]));
     } else if let Some(k) = lib.confirm_export {
         let card = dialog(
             "export-missing-dialog",
@@ -2540,7 +2540,7 @@ fn confirm_layers(s: &State, area: [f32; 4]) -> Vec<El> {
             |s: &mut State| s.lib.confirm_export = None,
             |s: &mut State| start_batch(s, BatchKind::Export),
         );
-        out.extend(modal_layers(crate::Look::of(s), "export-missing", 0.55, card, [area[0], area[2]]));
+        out.extend(modal_layers(crate::Look::of(s), "export-missing", crate::Scrim::Dialog, card, [area[0], area[2]]));
     }
     out
 }
@@ -3025,9 +3025,9 @@ pub(crate) fn picker_view(s: &State, area: [f32; 4]) -> El {
     }
     let mut out = page(area, bar, content.child(stack).child(done));
     if p.albums_open {
-        out = out.children(sheet("albums", albums_sheet(s), area[2]));
+        out = out.children(sheet(crate::Look::of(s), "albums", albums_sheet(s), area[2]));
     } else if p.filter_open {
-        out = out.children(sheet("filters", filter_sheet(s), area[2]));
+        out = out.children(sheet(crate::Look::of(s), "filters", filter_sheet(s), area[2]));
     }
     out
 }
@@ -3184,20 +3184,13 @@ fn partial_access_banner() -> El {
         )
 }
 
-fn sheet(key: &str, content: El, bottom: f32) -> [El; 2] {
+fn sheet(look: crate::Look, key: &str, content: El, bottom: f32) -> [El; 2] {
     let t = tok::theme(true);
     let close = |s: &mut State| {
         s.lib.picker.albums_open = false;
         s.lib.picker.filter_open = false;
     };
-    let scrim = el()
-        .key(format!("{key}-scrim"))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(Color::BLACK.alpha(0.45))
-        .on_press(close)
-        .a11y_hidden();
+    let scrim = crate::scrim(look, key, crate::Scrim::Sheet).on_press(close);
     let card = col()
         .key(format!("{key}-sheet"))
         .role("dialog")

@@ -1052,13 +1052,7 @@ pub(crate) fn picker_dialog(s: &State) -> Option<[El; 2]> {
 }
 
 fn above_rail(s: &State, key: &str, card: El, gap: f32) -> [El; 2] {
-    let scrim = el()
-        .key(format!("{key}-scrim"))
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .fill(Color::BLACK.alpha(0.45))
-        .a11y_hidden();
+    let scrim = crate::scrim(crate::Look::of(s), key, crate::Scrim::Sheet);
     let layer = col()
         .key(format!("{key}-layer"))
         .pin(
@@ -1324,5 +1318,5 @@ pub(crate) fn first_layer_dialog(s: &State) -> Option<[El; 2]> {
                         .on_press(confirm_first_layer),
                 ),
         );
-    Some(crate::modal_layers(crate::Look::of(s), "first-layer", 0.55, card, [0.0; 2]))
+    Some(crate::modal_layers(crate::Look::of(s), "first-layer", crate::Scrim::Dialog, card, [0.0; 2]))
 }

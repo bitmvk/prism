@@ -680,7 +680,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
                     stick_bottom: false,
                 }),
         );
-    Some(modal_layers(crate::Look::of(s), "instance-menu", 0.45, card, [0.0; 2]))
+    Some(modal_layers(crate::Look::of(s), "instance-menu", crate::Scrim::Sheet, card, [0.0; 2]))
 }
 
 pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {

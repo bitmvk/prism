@@ -158,7 +158,7 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(right_panel(s, &k, scale));
     }
     let bar = top_bar(s);
-    let mut body = col()
+    let body = col()
         .key("app")
         .on_window_focus(pending_guides::on_window_focus)
         .w_full()
@@ -166,42 +166,33 @@ pub(crate) fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.bg)
         .child(bar)
         .child(main);
-    let avoid = [0.0, 0.0];
-    let layers = [
-        masks::menu(s),
-        masks::picker_dialog(s),
-        ai_masks::popup(s),
-        instance_menu(s),
-        value_entry::inline(s).map(|e| [e, el().a11y_hidden()]),
-        value_entry::dialog(s, avoid).filter(|_| !s.value_entry.is_inline()),
-        rename::inline(s, ROW_FONT).map(|e| [e, el().a11y_hidden()]),
-        rename::dialog(s, avoid).filter(|_| !rename::inline_open(s)),
-        masks::first_layer_dialog(s),
-        pending_guides::dialog(s),
-        ai_masks::run_dialog(s),
-        tool_sources_ui::missing_dialog(s),
-    ];
-    for layer in layers.into_iter().flatten() {
-        body = body.children(layer);
-    }
-    if let Some(req) = &s.popup_request {
-        let mut menu_layer = Vec::new();
-        let _ = rune_kit::Menu::from_popup_menu(
-            "desk-popup",
-            req,
-            |s: &mut State, picked, tx: &mut Tx| {
-                s.popup_request = None;
-                tx.resolve_popup_menu(picked);
-            },
-        )
-        .build(&k, &mut menu_layer);
-        body = body.children(menu_layer);
-    }
-    body
+    body.children(layers::editor_layers(s, NOTHING_TO_AVOID_ON_A_DESKTOP))
 }
+
+const NOTHING_TO_AVOID_ON_A_DESKTOP: layers::Avoid = [0.0, 0.0];
 
 pub(crate) fn on_popup_menu(s: &mut State, req: PopupMenuRequest, _: &mut Tx) {
     s.popup_request = Some(req);
+}
+
+pub(crate) fn popup_menu(s: &State) -> Vec<El> {
+    let mut menu_layer = Vec::new();
+    if let Some(req) = &s.popup_request {
+        rune_kit::Menu::from_popup_menu("desk-popup", req, |s: &mut State, picked, tx: &mut Tx| {
+            s.popup_request = None;
+            tx.resolve_popup_menu(picked);
+        })
+        .build(&Kit::neutral(true), &mut menu_layer);
+    }
+    menu_layer
+}
+
+pub(crate) fn dismiss_popup_menu(s: &mut State, tx: &mut Tx) -> bool {
+    if s.popup_request.take().is_none() {
+        return false;
+    }
+    tx.resolve_popup_menu(None);
+    true
 }
 
 fn with_clipping(

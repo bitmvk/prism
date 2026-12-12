@@ -456,8 +456,8 @@ pub(crate) fn open_missing(s: &mut State, id: prism_core::InstanceId) {
     s.sources.missing = Some(id);
 }
 
-fn close_missing(s: &mut State) {
-    s.sources.missing = None;
+pub(crate) fn close_missing(s: &mut State) -> bool {
+    s.sources.missing.take().is_some()
 }
 
 pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
@@ -486,7 +486,9 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
         ),
     };
     let mut buttons =
-        vec![dialog_button(crate::Look::of(s), "missing-close", "Close", false).on_press(close_missing)];
+        vec![dialog_button(crate::Look::of(s), "missing-close", "Close", false).on_press(|s: &mut State| {
+            close_missing(s);
+        })];
     if why == Skip::GpuLost {
         buttons.push(
             dialog_button(crate::Look::of(s), "missing-retry", "Retry", true)
@@ -494,8 +496,10 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
         );
         let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
         let card = dialog_card(crate::Look::of(s), "missing-dialog", title.clone(), &title, body, buttons)
-            .modal(true, close_missing);
-        return Some(crate::modal_layers(crate::Look::of(s), "missing", 0.55, card, [0.0; 2]));
+            .modal(true, |s: &mut State| {
+                close_missing(s);
+            });
+        return Some(crate::modal_layers(crate::Look::of(s), "missing", crate::Scrim::Dialog, card, [0.0; 2]));
     }
     if let Some(address) = ts::source_listing(s, &tool) {
         let source = s.sources.source(&address).map(Source::name).unwrap_or_default();
@@ -513,6 +517,8 @@ pub(crate) fn missing_dialog(s: &State) -> Option<[El; 2]> {
     }
     let body = vec![text(body).font(type_::BODY).color(t.text_secondary).wrap()];
     let card = dialog_card(crate::Look::of(s), "missing-dialog", title.clone(), &title, body, buttons)
-        .modal(true, close_missing);
-    Some(crate::modal_layers(crate::Look::of(s), "missing", 0.55, card, [0.0; 2]))
+        .modal(true, |s: &mut State| {
+                close_missing(s);
+            });
+    Some(crate::modal_layers(crate::Look::of(s), "missing", crate::Scrim::Dialog, card, [0.0; 2]))
 }

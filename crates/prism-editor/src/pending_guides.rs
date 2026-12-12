@@ -273,5 +273,5 @@ pub(crate) fn dialog(s: &State) -> Option<[El; 2]> {
                         .on_press(|s: &mut State| answer(s, true)),
                 ),
         );
-    Some(modal_layers(crate::Look::of(s), "guides-leave", 0.55, card, [0.0; 2]))
+    Some(modal_layers(crate::Look::of(s), "guides-leave", crate::Scrim::Dialog, card, [0.0; 2]))
 }

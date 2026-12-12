@@ -1724,7 +1724,7 @@ fn preview(s: &State) -> Option<[El; 2]> {
     Some(crate::modal_layers(
         crate::Look::Pointer,
         "desk-lib-preview",
-        0.85,
+        crate::Scrim::Viewer,
         card,
         [0.0; 2],
     ))

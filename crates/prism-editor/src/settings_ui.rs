@@ -370,7 +370,7 @@ fn dialog(c: Choices, avoid: [f32; 2]) -> [El; 2] {
         std::iter::once(cancel).chain(c.ok).collect(),
     )
     .modal(true, close_dialog);
-    modal_layers(crate::Look::Touch, "settings-dialog", 0.55, card, avoid)
+    modal_layers(crate::Look::Touch, "settings-dialog", crate::Scrim::Dialog, card, avoid)
 }
 
 const ROW_TITLE: TextStyle = TextStyle::new(16.0, 500.0);
