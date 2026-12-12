@@ -1,4 +1,5 @@
 use crate::jobs::Jobs;
+use crate::session::PendingDropped;
 use crate::{Quality, State, ToastKind};
 use prism_core::{DeviceLimits, Engine, Registry};
 use prism_tools::installed::{self, Package, Store};
@@ -328,6 +329,14 @@ pub(crate) fn check(s: &mut State, address: &str) {
     }
 }
 
+pub(crate) fn tell_of_a_dropped_pending_tool(s: &mut State, dropped: PendingDropped) {
+    let PendingDropped::ItsToolIsGone(dropped) = dropped else {
+        return;
+    };
+    let name = (s.engine.as_ref()).and_then(|was| was.registry().tool(dropped.tool())).map_or(dropped.tool().to_string(), |def| crate::tool_row::tool_label(def).to_string());
+    s.show_toast(format!("{name} is no longer installed, so it was not added"), ToastKind::Info);
+}
+
 pub(crate) fn check_all(s: &mut State) {
     let on: Vec<String> = (s.sources.sources.iter())
         .filter(|src| src.on)
@@ -622,8 +631,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
                 s.rows_cache.set(None);
                 if let Some(dropped) = s.session.follow_a_tool_reload(&eng) {
                     s.end_drags();
-                    let name = (s.engine.as_ref()).and_then(|was| was.registry().tool(dropped.tool())).map_or(dropped.tool().to_string(), |def| crate::tool_row::tool_label(def).to_string());
-                    s.show_toast(format!("{name} is no longer installed, so it was not added"), ToastKind::Info);
+                    tell_of_a_dropped_pending_tool(s, dropped);
                 }
                 s.set_engine(eng);
                 if s.session.doc.rec().is_some() {

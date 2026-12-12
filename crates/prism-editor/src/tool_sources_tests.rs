@@ -345,3 +345,13 @@ fn a_builtin_installed_before_release_stamps_shows_as_the_builtin_that_runs() {
     assert_eq!(status.have, Have::BuiltIn, "the built-in is what runs");
     assert_eq!(tool_name_loaded(s, "builtin.grain").as_deref(), Some("Grain"));
 }
+
+#[test]
+fn a_pending_tool_dropped_because_its_place_is_gone_is_dropped_without_a_toast() {
+    let mut rt = opened();
+    let tone = |id| Instance::for_test(prism_core::InstanceId::for_test(id), ToolId::new("builtin.tone"));
+    rt.update(|s, _| tell_of_a_dropped_pending_tool(s, PendingDropped::ItsPlaceIsGone));
+    assert_eq!(crate::app_tests::toast_text(&rt.state), "", "a place that is gone drops silently");
+    rt.update(|s, _| tell_of_a_dropped_pending_tool(s, PendingDropped::ItsToolIsGone(tone(900))));
+    assert!(crate::app_tests::toast_text(&rt.state).contains("is no longer installed"), "a tool that is gone says so");
+}

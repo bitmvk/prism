@@ -88,6 +88,12 @@ pub(crate) struct OpenPhoto {
     pub(crate) key: Option<SourceId>,
 }
 
+#[derive(Debug)]
+pub(crate) enum PendingDropped {
+    ItsPlaceIsGone,
+    ItsToolIsGone(prism_core::Instance),
+}
+
 pub(crate) struct Session {
     pub(crate) doc: Document,
     pub(crate) photo: OpenPhoto,
@@ -113,7 +119,7 @@ impl Session {
         self.jobs.life.clone()
     }
 
-    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &prism_core::Engine) -> Option<prism_core::Instance> {
+    pub(crate) fn follow_a_tool_reload(&mut self, reloaded: &prism_core::Engine) -> Option<PendingDropped> {
         self.jobs.curve_histograms.forget_failures();
         let after = self.doc.follow_a_tool_reload(reloaded);
         self.follow_the_pending_tool(after)
@@ -152,10 +158,11 @@ impl Session {
         after.map(|after| self.follow_the_pending_tool(after)).is_some()
     }
 
-    fn follow_the_pending_tool(&mut self, after: document::PendingAfterChange) -> Option<prism_core::Instance> {
+    fn follow_the_pending_tool(&mut self, after: document::PendingAfterChange) -> Option<PendingDropped> {
         match after {
             document::PendingAfterChange::Kept => None,
-            document::PendingAfterChange::ItsPlaceIsGone | document::PendingAfterChange::ItsToolIsGone => self.drop_pending(),
+            document::PendingAfterChange::ItsPlaceIsGone => self.drop_pending().map(|_| PendingDropped::ItsPlaceIsGone),
+            document::PendingAfterChange::ItsToolIsGone => self.drop_pending().map(PendingDropped::ItsToolIsGone),
         }
     }
 
@@ -244,8 +251,8 @@ mod tests {
         let id = session.doc.mint_pending(&def, prism_core::Place::Stack).expect("an open photo").id();
         session.picks.select_wheel(id, "wheels", 2);
         let without_it = crate::app_tests::engine_with(Vec::new());
-        let dropped = session.follow_a_tool_reload(&without_it).expect("the pending tool is dropped");
-        assert_eq!(dropped.id(), id);
+        let dropped = session.follow_a_tool_reload(&without_it);
+        assert!(matches!(dropped, Some(PendingDropped::ItsToolIsGone(ref i)) if i.id() == id), "dropped because its tool is gone: {dropped:?}");
         assert!(session.doc.pending().is_none(), "it can no longer be committed");
         assert_eq!(session.picks.wheel_pick(id, "wheels", 3), 0, "its picks are forgotten");
     }
