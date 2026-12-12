@@ -142,11 +142,11 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
     assert!(!vis_before.is_empty(), "visible pyramid tiles rendered");
     let min_u_before = vis_before
         .iter()
-        .map(|slot| rt.state.session.rendered.tiles.get(slot).unwrap().uv[0])
+        .map(|slot| rt.state.session.rendered.tiles.get(slot).unwrap().uv.u0)
         .fold(f32::INFINITY, f32::min);
     let max_u_before = vis_before
         .iter()
-        .map(|slot| rt.state.session.rendered.tiles.get(slot).unwrap().uv[2])
+        .map(|slot| rt.state.session.rendered.tiles.get(slot).unwrap().uv.u1)
         .fold(0.0f32, f32::max);
     assert!(
         (max_u_before - min_u_before) < 0.85,
@@ -175,7 +175,7 @@ fn pinch_zoom_pan_double_tap_and_reset_button() {
     );
     let uv_after = rt.state.zoom().visible_uv(rt.state.preview_aspect());
     assert!(
-        uv_after[0] < uv_before[0],
+        uv_after.u0 < uv_before.u0,
         "panning right shifted visible UV left: {:?} -> {:?}",
         uv_before,
         uv_after
@@ -1231,12 +1231,12 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
         );
         let uv = rt.state.zoom().visible_uv(aspect);
         assert!(
-            uv[0] >= 0.0
-                && uv[1] >= 0.0
-                && uv[2] <= 1.0
-                && uv[3] <= 1.0
-                && uv[2] >= uv[0]
-                && uv[3] >= uv[1],
+            uv.u0 >= 0.0
+                && uv.v0 >= 0.0
+                && uv.u1 <= 1.0
+                && uv.v1 <= 1.0
+                && uv.u1 >= uv.u0
+                && uv.v1 >= uv.v0,
             "visible_uv stays valid at 3200% corner: {uv:?}"
         );
     }

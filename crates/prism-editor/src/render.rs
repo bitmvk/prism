@@ -188,7 +188,7 @@ impl State {
     pub(crate) fn best_uniform_edited_level(
         &self,
         pyramid: &tiles::Pyramid,
-        visible_uv: [f32; 4],
+        visible_uv: crate::geometry::UvRect,
         target_level: u8,
     ) -> Option<(u8, DrawnVersion)> {
         let mut best: Option<(DrawnVersion, u8)> = None;

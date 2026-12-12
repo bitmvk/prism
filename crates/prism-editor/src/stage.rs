@@ -1,3 +1,4 @@
+use crate::geometry::UvRect;
 use crate::geometry::ImageSize;
 use crate::document::DrawnVersion;
 use prism_core::tool::Caller;
@@ -263,11 +264,11 @@ impl ZoomView {
         }
     }
 
-    pub(crate) fn center_on(&mut self, uv: [f32; 2], aspect: crate::geometry::Aspect) {
+    pub(crate) fn center_on(&mut self, uv: crate::geometry::UvPt, aspect: crate::geometry::Aspect) {
         let stage = self.stage_size();
         let fit = self.fit_rect(stage, aspect);
         let (w, h) = (fit[2] * self.zoom, fit[3] * self.zoom);
-        self.set_pan(StagePt::new((0.5 - uv[0]) * w, (0.5 - uv[1]) * h), aspect);
+        self.set_pan(StagePt::new((0.5 - uv.u) * w, (0.5 - uv.v) * h), aspect);
     }
 
     pub(crate) fn pan_by(&mut self, by: StagePt, aspect: crate::geometry::Aspect) {
@@ -275,17 +276,17 @@ impl ZoomView {
         self.set_pan(base + by, aspect);
     }
 
-    pub(crate) fn visible_uv(&self, aspect: crate::geometry::Aspect) -> [f32; 4] {
+    pub(crate) fn visible_uv(&self, aspect: crate::geometry::Aspect) -> crate::geometry::UvRect {
         let stage = self.stage_size();
         let img = self.image_rect(stage, aspect);
         if img[2] <= 0.0 || img[3] <= 0.0 {
-            return [0.0, 0.0, 1.0, 1.0];
+            return UvRect::WHOLE;
         }
         let u0 = ((0.0 - img[0]) / img[2]).clamp(0.0, 1.0);
         let v0 = ((0.0 - img[1]) / img[3]).clamp(0.0, 1.0);
         let u1 = ((stage.width - img[0]) / img[2]).clamp(u0, 1.0);
         let v1 = ((stage.height - img[1]) / img[3]).clamp(v0, 1.0);
-        [u0, v0, u1, v1]
+        UvRect::new(u0, v0, u1, v1)
     }
 
     pub(crate) fn displayed_width_px(&self, aspect: crate::geometry::Aspect) -> f32 {
@@ -1471,10 +1472,10 @@ pub(crate) fn photo_stage(
                             if tile.edit_rev != only_rev || tile.pixels.size() == (0, 0) {
                                 continue;
                             }
-                            let x0 = ix + tile.uv[0] * iw;
-                            let y0 = iy + tile.uv[1] * ih;
-                            let x1 = ix + tile.uv[2] * iw;
-                            let y1 = iy + tile.uv[3] * ih;
+                            let x0 = ix + tile.uv.u0 * iw;
+                            let y0 = iy + tile.uv.v0 * ih;
+                            let x1 = ix + tile.uv.u1 * iw;
+                            let y1 = iy + tile.uv.v1 * ih;
                             p = p.child(
                                 tile.pixels
                                     .paint(el(), filter)

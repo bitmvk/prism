@@ -1,3 +1,4 @@
+use crate::geometry::UvRect;
 use crate::geometry::ImageSize;
 use crate::geometry::StageSize;
 use crate::geometry::StagePt;
@@ -908,7 +909,7 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
                     assert!(h > 0 && h <= tiles::TILE_PX);
                     if let Some(pu1) = prev_u1 {
                         assert_eq!(
-                            uv[0], pu1,
+                            uv.u0, pu1,
                             "adjacent horizontal tiles share exact f32 U edge"
                         );
                     }
@@ -921,12 +922,12 @@ fn pyramid_grid_alignment_is_exact_power_of_two_with_no_gaps_or_overlaps() {
                             "no vertical gap/overlap at lvl {lvl} ({tx},{ty})"
                         );
                         assert_eq!(
-                            uv[1], above_uv[3],
+                            uv.v0, above_uv.v1,
                             "adjacent vertical tiles share exact f32 V edge"
                         );
                     }
                     cur_x = x0 + w;
-                    prev_u1 = Some(uv[2]);
+                    prev_u1 = Some(uv.u1);
                 }
                 assert_eq!(cur_x, lw, "row {ty} at lvl {lvl} covers full width {lw}");
             }
@@ -1348,7 +1349,7 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
             slot,
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
-            [0.0, 0.0, 0.1, 0.1],
+            UvRect::new(0.0, 0.0, 0.1, 0.1),
             &on_screen(protected.clone(), newer),
         );
         assert!(
@@ -1378,7 +1379,7 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
 }
 
 fn on_screen(protected: HashSet<tiles::TileRef>, drawn: crate::document::DrawnVersion) -> tiles::OnScreen {
-    tiles::OnScreen { protected, crop: None, frame_px: ImageSize::new(4000, 3000), drawn, visible_uv: Some([0.0, 0.0, 1.0, 1.0]) }
+    tiles::OnScreen { protected, crop: None, frame_px: ImageSize::new(4000, 3000), drawn, visible_uv: Some(UvRect::WHOLE) }
 }
 
 #[test]
@@ -1393,7 +1394,7 @@ fn eviction_takes_stale_tiles_oldest_first_then_current_ones_oldest_first() {
             slot(tx),
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
-            [0.0, 0.0, 0.1, 0.1],
+            UvRect::new(0.0, 0.0, 0.1, 0.1),
             &on_screen(HashSet::new(), current),
         );
         kept(&cache)
@@ -3465,9 +3466,9 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
     let map = eng.output_map(Caller::Plan, &before, &after).unwrap().expect("a geometry map");
     let warp = Warp::new(&map).expect("the tilt moves pixels");
     let all = WARP_CELLS * WARP_CELLS * 6;
-    let dropped = warp.mesh_in_its_frame([0.0, 0.0, 1.0, 1.0], false).len();
+    let dropped = warp.mesh_in_its_frame(UvRect::WHOLE, false).len();
     assert!(dropped < all, "the tilted corners miss the old image: {dropped} of {all}");
-    assert_eq!(warp.mesh_in_its_frame([0.0, 0.0, 1.0, 1.0], true).len(), all, "filled: every cell");
+    assert_eq!(warp.mesh_in_its_frame(UvRect::WHOLE, true).len(), all, "filled: every cell");
 }
 
 #[test]
@@ -3592,7 +3593,7 @@ fn a_new_tile_fades_in_from_the_first_frame_that_draws_it() {
         slot,
         version,
         gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
-        [0.0, 0.0, 0.1, 0.1],
+        UvRect::new(0.0, 0.0, 0.1, 0.1),
         &on_screen(HashSet::from([slot]), version),
     );
     let arrival = &cache.get(&slot).unwrap().arrival;
@@ -3616,8 +3617,8 @@ fn a_tile_committed_off_screen_swaps_in_when_panned_into_view() {
         slot,
         version,
         gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
-        [0.0, 0.0, 0.1, 0.1],
-        &tiles::OnScreen { visible_uv: Some([0.5, 0.5, 1.0, 1.0]), ..on_screen(HashSet::from([elsewhere]), version) },
+        UvRect::new(0.0, 0.0, 0.1, 0.1),
+        &tiles::OnScreen { visible_uv: Some(UvRect::new(0.5, 0.5, 1.0, 1.0)), ..on_screen(HashSet::from([elsewhere]), version) },
     );
     assert!(!cache.get(&slot).unwrap().arrival.fades_in(), "a prefetched tile is already there when it comes into view");
 }
@@ -3633,8 +3634,8 @@ fn a_tile_of_a_level_no_visible_slot_names_fades_in_where_its_area_is_on_screen(
         fallback,
         version,
         gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
-        [0.0, 0.0, 0.5, 0.5],
-        &tiles::OnScreen { visible_uv: Some([0.1, 0.1, 0.2, 0.2]), ..on_screen(HashSet::from([target_level_slot]), version) },
+        UvRect::new(0.0, 0.0, 0.5, 0.5),
+        &tiles::OnScreen { visible_uv: Some(UvRect::new(0.1, 0.1, 0.2, 0.2)), ..on_screen(HashSet::from([target_level_slot]), version) },
     );
     assert!(cache.get(&fallback).unwrap().arrival.fades_in(), "a fallback level drawn over the visible area fades in");
 }
@@ -3656,7 +3657,7 @@ fn only_new_tile_coverage_fades_in() {
             slot,
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
-            [0.0, 0.0, 0.1, 0.1],
+            UvRect::new(0.0, 0.0, 0.1, 0.1),
             &on_screen(HashSet::from([slot]), rev),
         );
     };

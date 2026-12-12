@@ -286,7 +286,7 @@ fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
     rt.pointer_up(f[0] + 1.0, f[1] + 1.0);
     settled_view(&mut rt);
     let aspect = rt.state.preview_aspect();
-    let [u0, v0, ..] = rt.state.zoom().visible_uv(aspect);
+    let crate::geometry::UvRect { u0, v0, .. } = rt.state.zoom().visible_uv(aspect);
     assert!(
         u0 < 0.01 && v0 < 0.01,
         "dragged to the top-left corner: {u0} {v0}"

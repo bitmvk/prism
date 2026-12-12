@@ -1,3 +1,4 @@
+use crate::geometry::UvRect;
 use crate::geometry::StagePt;
 use prism_core::tool::Caller;
 use crate::document::{Progress};
@@ -166,24 +167,24 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     (frame.width() > 0.0 && frame.height() > 0.0).then_some((rect, frame))
 }
 
-fn box_uv(rect: Rect, frame: Rect) -> ([f32; 4], crate::geometry::Aspect) {
+fn box_uv(rect: Rect, frame: Rect) -> (UvRect, crate::geometry::Aspect) {
     let (w, h) = (frame.width(), frame.height());
     (
-        [
+        UvRect::new(
             (rect.min.x - frame.min.x) / w,
             (rect.min.y - frame.min.y) / h,
             (rect.max.x - frame.min.x) / w,
             (rect.max.y - frame.min.y) / h,
-        ],
+        ),
         crate::geometry::Aspect::width_per_height(w, h),
     )
 }
 
-fn framed(s: &State, uv: [f32; 4], aspect: crate::geometry::Aspect) -> (f32, StagePt) {
+fn framed(s: &State, uv: crate::geometry::UvRect, aspect: crate::geometry::Aspect) -> (f32, StagePt) {
     let stage = s.zoom().stage_size();
     let fit = s.zoom().fit_rect(stage, aspect);
     let inset = s.zoom().inset_in(stage);
-    let (bw, bh) = (fit[2] * (uv[2] - uv[0]), fit[3] * (uv[3] - uv[1]));
+    let (bw, bh) = (fit[2] * (uv.u1 - uv.u0), fit[3] * (uv.v1 - uv.v0));
     if bw <= 0.0 || bh <= 0.0 {
         return (1.0, StagePt::ORIGIN);
     }
@@ -194,7 +195,7 @@ fn framed(s: &State, uv: [f32; 4], aspect: crate::geometry::Aspect) -> (f32, Sta
         return (1.0, StagePt::ORIGIN);
     }
     let (w, h) = (fit[2] * z, fit[3] * z);
-    let centre = [(uv[0] + uv[2]) * 0.5, (uv[1] + uv[3]) * 0.5];
+    let centre = [(uv.u0 + uv.u1) * 0.5, (uv.v0 + uv.v1) * 0.5];
     let pan = StagePt::new(w * (0.5 - centre[0]), h * (0.5 - centre[1]));
     (z, s.zoom().clamp_pan(stage, crate::geometry::StageSize::new(w, h), pan))
 }
@@ -280,10 +281,10 @@ pub(crate) fn keep_on_stage(s: &mut State, id: InstanceId) {
     let x = |u: f32| img[0] + u * img[2];
     let y = |v: f32| img[1] + v * img[3];
     let tol = 0.5;
-    let fits = x(uv[0]) >= inset - tol
-        && y(uv[1]) >= inset - tol
-        && x(uv[2]) <= stage.width - inset + tol
-        && y(uv[3]) <= stage.height - inset + tol;
+    let fits = x(uv.u0) >= inset - tol
+        && y(uv.v0) >= inset - tol
+        && x(uv.u1) <= stage.width - inset + tol
+        && y(uv.v1) <= stage.height - inset + tol;
     if !fits {
         follow(s, id);
     }

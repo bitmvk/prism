@@ -1,3 +1,4 @@
+use crate::geometry::UvRect;
 use crate::geometry::ImageSize;
 use prism_core::tool::Caller;
 use std::collections::{HashMap, HashSet};
@@ -161,7 +162,7 @@ enum Drawn {
 
 pub(crate) struct ShownImage<'s> {
     tex: wgpu::Texture,
-    uv: [f32; 4],
+    uv: crate::geometry::UvRect,
     warp: Option<Arc<Warp>>,
     arrival: Option<&'s crate::tiles::Arrival>,
     fills: bool,
@@ -193,7 +194,7 @@ impl<'s> FrameFacts<'s> {
 
 pub(crate) fn shown_image<'s>(s: &'s State, frame: &FrameFacts, mark: u32) -> Option<ShownImage<'s>> {
     let fills = frame.fit_fills_the_crop_view;
-    let shown = |img: &GpuImage, uv: [f32; 4], arrival: Option<&'s crate::tiles::Arrival>, warps: bool, drawn: Drawn| {
+    let shown = |img: &GpuImage, uv: crate::geometry::UvRect, arrival: Option<&'s crate::tiles::Arrival>, warps: bool, drawn: Drawn| {
         let sh = img.0.as_ref().filter(|sh| sh.mark == mark)?;
         Some(ShownImage {
             tex: sh.tex.clone(),
@@ -204,7 +205,7 @@ pub(crate) fn shown_image<'s>(s: &'s State, frame: &FrameFacts, mark: u32) -> Op
             drawn,
         })
     };
-    let whole = [0.0, 0.0, 1.0, 1.0];
+    let whole = UvRect::WHOLE;
     let overlay = || frame.mask_overlay.and_then(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow));
     let preview = || shown(&s.preview, whole, None, true, Drawn::Opaque);
     let original = || s.session.original.fit().and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque));
@@ -267,7 +268,7 @@ impl Warp {
         self.from[j * (WARP_CELLS + 1) + i]
     }
 
-    pub(crate) fn mesh_in_its_frame(&self, uv: [f32; 4], fill: bool) -> Vec<[f32; 4]> {
+    pub(crate) fn mesh_in_its_frame(&self, uv: crate::geometry::UvRect, fill: bool) -> Vec<[f32; 4]> {
         let n = WARP_CELLS;
         let at = |i: usize, j: usize| {
             let mut q = self.from[j * (n + 1) + i];
@@ -287,7 +288,7 @@ impl Warp {
                         [hi[0].max(v[2]), hi[1].max(v[3])],
                     )
                 });
-                let misses = hi[0] < uv[0] || lo[0] > uv[2] || hi[1] < uv[1] || lo[1] > uv[3];
+                let misses = hi[0] < uv.u0 || lo[0] > uv.u1 || hi[1] < uv.v0 || lo[1] > uv.v1;
                 if (misses && !fill) || c.iter().any(|v| !v[2].is_finite() || !v[3].is_finite()) {
                     continue;
                 }
@@ -435,7 +436,7 @@ struct Slot {
 
 struct SlotMesh {
     warp: Arc<Warp>,
-    uv: [f32; 4],
+    uv: crate::geometry::UvRect,
     fill: bool,
     vertices: wgpu::Buffer,
     count: u32,
@@ -598,7 +599,7 @@ impl Gpu {
         let fit = site.data[SITE_DATA_FIT] > 0.5;
         let warp = image.warp.as_ref().and_then(|w| {
             let [x, y, sw, sh] = i.rect;
-            let [u0, v0, u1, v1] = image.uv;
+            let UvRect { u0, v0, u1, v1 } = image.uv;
             let frame = if fit {
                 w.aspect.fitted_in(i.rect)
             } else if u1 > u0 && v1 > v0 {
@@ -635,7 +636,7 @@ impl Gpu {
         });
         let (rect, part) = match &mesh {
             Some((_, _, frame)) => {
-                let [u0, v0, u1, v1] = image.uv;
+                let UvRect { u0, v0, u1, v1 } = image.uv;
                 (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
             None if fit => (
@@ -896,7 +897,7 @@ mod tests {
     fn shown(image: &GpuImage, warp: Option<Arc<Warp>>) -> ShownImage<'static> {
         ShownImage {
             tex: image.0.as_ref().expect("an uploaded image").tex.clone(),
-            uv: [0.0, 0.0, 1.0, 1.0],
+            uv: UvRect::WHOLE,
             warp,
             arrival: None,
             fills: false,

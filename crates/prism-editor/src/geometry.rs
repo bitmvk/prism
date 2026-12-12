@@ -159,3 +159,35 @@ impl ImageSize {
         self.width == 0 || self.height == 0
     }
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct UvPt {
+    pub(crate) u: f32,
+    pub(crate) v: f32,
+}
+
+impl UvPt {
+    pub(crate) const fn new(u: f32, v: f32) -> Self {
+        Self { u, v }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct UvRect {
+    pub(crate) u0: f32,
+    pub(crate) v0: f32,
+    pub(crate) u1: f32,
+    pub(crate) v1: f32,
+}
+
+impl UvRect {
+    pub(crate) const WHOLE: Self = Self { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 };
+
+    pub(crate) const fn new(u0: f32, v0: f32, u1: f32, v1: f32) -> Self {
+        Self { u0, v0, u1, v1 }
+    }
+
+    pub(crate) fn overlaps(self, other: Self) -> bool {
+        self.u0 < other.u1 && other.u0 < self.u1 && self.v0 < other.v1 && other.v0 < self.v1
+    }
+}

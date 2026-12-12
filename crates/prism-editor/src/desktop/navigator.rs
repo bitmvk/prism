@@ -1,3 +1,5 @@
+use crate::geometry::UvRect;
+use crate::geometry::UvPt;
 use super::scopes::scopes;
 use super::*;
 
@@ -112,7 +114,7 @@ fn body(s: &State, width: f32) -> El {
         );
     }
     if s.zoom().is_zoomed() {
-        let [u0, v0, u1, v1] = s.zoom().visible_uv(aspect);
+        let UvRect { u0, v0, u1, v1 } = s.zoom().visible_uv(aspect);
         let (x0, y0, x1, y1) = (u0 * w, v0 * h, u1 * w, v1 * h);
         let shade = Color::BLACK.alpha(0.45);
         frame = frame
@@ -132,10 +134,10 @@ fn body(s: &State, width: f32) -> El {
         if !s.zoom().is_zoomed() {
             return;
         }
-        let uv = [
+        let uv = UvPt::new(
             (d.x / d.w.max(1.0)).clamp(0.0, 1.0),
             (d.y / d.h.max(1.0)).clamp(0.0, 1.0),
-        ];
+        );
         let aspect = s.preview_aspect();
         let how = if d.phase == Phase::Up { crate::session::view::How::ComesToRestAndRenders } else { s.view_how_now() };
         s.change_view(how, |z| z.center_on(uv, aspect));

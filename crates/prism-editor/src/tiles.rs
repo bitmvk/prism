@@ -1,3 +1,4 @@
+use crate::geometry::UvRect;
 use crate::geometry::ImageSize;
 use crate::document::DrawnVersion;
 use prism_core::render::Display;
@@ -59,7 +60,7 @@ pub(crate) struct VersionedTile {
 pub(crate) struct CachedTile {
     pub edit_rev: DrawnVersion,
     pub pixels: GpuImage,
-    pub uv: [f32; 4],
+    pub uv: crate::geometry::UvRect,
     pub bytes: usize,
     pub last_used: u64,
     pub arrival: Arrival,
@@ -95,7 +96,7 @@ impl Arrival {
 pub(crate) struct StagedTile {
     pub edit_rev: DrawnVersion,
     pub image: GpuImage,
-    pub uv: [f32; 4],
+    pub uv: crate::geometry::UvRect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -182,30 +183,30 @@ impl Pyramid {
         Some([x0, y0, x1 - x0, y1 - y0])
     }
 
-    pub(crate) fn tile_uv(&self, level: u8, tx: u32, ty: u32) -> Option<[f32; 4]> {
+    pub(crate) fn tile_uv(&self, level: u8, tx: u32, ty: u32) -> Option<crate::geometry::UvRect> {
         let crate::geometry::ImageSize { width: lw, height: lh } = self.level_dims(level);
         let [x0, y0, w, h] = self.tile_px_rect(level, tx, ty)?;
-        Some([
+        Some(UvRect::new(
             x0 as f32 / lw as f32,
             y0 as f32 / lh as f32,
             (x0 + w) as f32 / lw as f32,
             (y0 + h) as f32 / lh as f32,
-        ])
+        ))
     }
 
     pub(crate) fn visible_tile_range(
         &self,
         level: u8,
-        visible_uv: [f32; 4],
+        visible_uv: crate::geometry::UvRect,
     ) -> (u32, u32, u32, u32) {
         let crate::geometry::ImageSize { width: lw, height: lh } = self.level_dims(level);
         let (gx, gy) = self.grid_dims(level);
-        let px0 = ((visible_uv[0].clamp(0.0, 1.0) * lw as f32).floor() as u32).min(lw - 1);
-        let py0 = ((visible_uv[1].clamp(0.0, 1.0) * lh as f32).floor() as u32).min(lh - 1);
-        let px1 = ((visible_uv[2].clamp(0.0, 1.0) * lw as f32).ceil() as u32)
+        let px0 = ((visible_uv.u0.clamp(0.0, 1.0) * lw as f32).floor() as u32).min(lw - 1);
+        let py0 = ((visible_uv.v0.clamp(0.0, 1.0) * lh as f32).floor() as u32).min(lh - 1);
+        let px1 = ((visible_uv.u1.clamp(0.0, 1.0) * lw as f32).ceil() as u32)
             .max(px0 + 1)
             .min(lw);
-        let py1 = ((visible_uv[3].clamp(0.0, 1.0) * lh as f32).ceil() as u32)
+        let py1 = ((visible_uv.v1.clamp(0.0, 1.0) * lh as f32).ceil() as u32)
             .max(py0 + 1)
             .min(lh);
         let tx0 = (px0 / TILE_PX).min(gx - 1);
@@ -219,7 +220,7 @@ impl Pyramid {
     pub(crate) fn prioritized_tiles(
         &self,
         level: u8,
-        visible_uv: [f32; 4],
+        visible_uv: crate::geometry::UvRect,
         margin_ring: u32,
     ) -> Vec<(u32, u32, bool)> {
         let (gx, gy) = self.grid_dims(level);
@@ -567,7 +568,7 @@ impl TileCache {
         slot: TileRef,
         edit_rev: DrawnVersion,
         image: GpuImage,
-        uv: [f32; 4],
+        uv: crate::geometry::UvRect,
         shown: bool,
     ) {
         let (w, h) = image.size();
@@ -602,18 +603,18 @@ impl TileCache {
         );
     }
 
-    fn another_level_covers(&self, slot: &TileRef, uv: [f32; 4]) -> bool {
+    fn another_level_covers(&self, slot: &TileRef, uv: crate::geometry::UvRect) -> bool {
         let pyramid = Pyramid::new(slot.frame_px);
         let grid = |level| TileGrid { namespace: slot.namespace, crop: slot.crop, frame_px: slot.frame_px, level };
         (0..=pyramid.max_level).filter(|&level| level != slot.level).any(|level| {
             let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
             (ty0..=ty1).any(|ty| {
-                (tx0..=tx1).any(|tx| self.entries.get(&grid(level).tile(tx, ty)).is_some_and(|t| uv_rects_overlap(t.uv, uv)))
+                (tx0..=tx1).any(|tx| self.entries.get(&grid(level).tile(tx, ty)).is_some_and(|t| t.uv.overlaps(uv)))
             })
         })
     }
 
-    pub(crate) fn insert(&mut self, slot: TileRef, edit_rev: DrawnVersion, image: GpuImage, uv: [f32; 4], on_screen: &OnScreen) {
+    pub(crate) fn insert(&mut self, slot: TileRef, edit_rev: DrawnVersion, image: GpuImage, uv: crate::geometry::UvRect, on_screen: &OnScreen) {
         self.insert_entry(slot, edit_rev, image, uv, on_screen.shows(&slot, uv));
         self.evict_to_budget(on_screen);
     }
@@ -658,7 +659,7 @@ pub(crate) struct TileJob {
     pub scale: RenderScale,
     pub develop: RenderScale,
     pub px_rect: [u32; 4],
-    pub uv: [f32; 4],
+    pub uv: crate::geometry::UvRect,
     pub rec: Arc<EditRecord>,
     pub session_id: crate::session::SessionId,
     pub is_visible: bool,
@@ -701,7 +702,7 @@ impl TileBatchJob {
 
 pub(crate) struct TileResult {
     pub at: VersionedTile,
-    pub uv: [f32; 4],
+    pub uv: crate::geometry::UvRect,
     pub image: GpuImage,
 }
 
@@ -1152,16 +1153,12 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
     })
 }
 
-fn uv_rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
-    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
-}
-
 pub(crate) struct OnScreen {
     pub(crate) protected: HashSet<TileRef>,
     pub(crate) crop: Option<CropView>,
     pub(crate) frame_px: crate::geometry::ImageSize,
     pub(crate) drawn: DrawnVersion,
-    pub(crate) visible_uv: Option<[f32; 4]>,
+    pub(crate) visible_uv: Option<crate::geometry::UvRect>,
 }
 
 impl OnScreen {
@@ -1170,9 +1167,9 @@ impl OnScreen {
         Self { protected: HashSet::new(), crop: None, frame_px: ImageSize::EMPTY, drawn: DrawnVersion::default(), visible_uv: None }
     }
 
-    fn shows(&self, slot: &TileRef, uv: [f32; 4]) -> bool {
+    fn shows(&self, slot: &TileRef, uv: crate::geometry::UvRect) -> bool {
         slot.crop == self.crop
             && slot.frame_px == self.frame_px
-            && self.visible_uv.is_some_and(|visible| uv_rects_overlap(uv, visible))
+            && self.visible_uv.is_some_and(|visible| uv.overlaps(visible))
     }
 }

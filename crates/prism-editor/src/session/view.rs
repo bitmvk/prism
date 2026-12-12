@@ -31,7 +31,7 @@ pub(crate) enum GestureStepped {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CropFraming {
-    pub(crate) framed: Option<(InstanceId, [f32; 4], crate::geometry::StageSize)>,
+    pub(crate) framed: Option<(InstanceId, crate::geometry::UvRect, crate::geometry::StageSize)>,
     pub(crate) settle: Option<f64>,
     pub(crate) draft: Option<(InstanceId, ParamValue)>,
     pub(crate) draft_orphaned_secs: Option<f64>,
