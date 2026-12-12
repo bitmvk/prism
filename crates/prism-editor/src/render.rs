@@ -979,7 +979,7 @@ impl State {
         library_ui::save_now(self);
         self.end_session();
         self.exporting.abandon();
-        self.engine_epoch += 1;
+        self.engine_epoch.advance();
         self.engine = None;
         crate::gpu_loss::notice(self, blamed);
         if let Some(gpu) = own_gpu() {
@@ -1031,6 +1031,7 @@ impl State {
         if let Some(before) = &self.engine {
             self.hook_failures.borrow_mut().forget_tools_redefined(before.registry(), eng.registry());
         }
+        self.engine_epoch.advance();
         self.engine = Some(eng);
         crate::ai_masks::replace_the_installed_models(self);
         crate::tool_sources::install_those_awaiting_the_device(self);

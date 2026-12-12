@@ -9,7 +9,7 @@ use prism_core::params::ParamPath;
 use prism_core::tool::{HandleShape, ToolDef, ToolId};
 use std::borrow::Cow;
 use std::time::Duration;
-use crate::session::view::{How, ViewTransform};
+use crate::session::view::{CroppingInputs, How, ViewTransform};
 
 impl State {
     pub(crate) fn cropping_tool(&self, id: InstanceId) -> Option<&ToolDef> {
@@ -26,11 +26,18 @@ impl State {
     }
 
     fn cropping_outcome(&self, id: InstanceId) -> Option<Option<Params>> {
-        let (eng, _) = (self.engine.as_ref()?, self.session.doc.rec()?);
-        let inst = self.find_instance(id)?;
-        let def = self.cropping_tool(id)?;
-        let ctx = self.tool_ctx_cached(eng, inst)?;
-        self.hook_defined(def, def.cropping(Caller::Gesture, inst.params(), &ctx))
+        let inputs = CroppingInputs {
+            content: self.session.doc.content_version(),
+            instance: id,
+            engine_epoch: self.engine_epoch,
+        };
+        self.session.view.cropping.for_inputs(inputs, || {
+            let (eng, _) = (self.engine.as_ref()?, self.session.doc.rec()?);
+            let inst = self.find_instance(id)?;
+            let def = self.cropping_tool(id)?;
+            let ctx = self.tool_ctx_cached(eng, inst)?;
+            self.hook_defined(def, def.cropping(Caller::Gesture, inst.params(), &ctx))
+        })
     }
 
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {

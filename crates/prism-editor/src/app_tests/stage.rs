@@ -2746,6 +2746,64 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
 }
 
 #[test]
+fn pinching_in_the_crop_view_runs_the_cropping_hook_only_when_the_crop_changes() {
+    use rune::TouchPhase;
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    open_crop(&mut rt, crop);
+    let (px, py) = rt.find("preview").expect("preview");
+    let runs_before = rt.state.session.view.cropping.hook_runs();
+    let content_before = rt.state.session.doc.content_version();
+    rt.touch(1, TouchPhase::Started, px - 30.0, py, 20.0);
+    rt.touch(2, TouchPhase::Started, px + 30.0, py, 20.01);
+    for step in 1..=8 {
+        let t = 20.01 + step as f64 / 60.0;
+        let spread = 30.0 + 4.0 * step as f32;
+        rt.touch(1, TouchPhase::Moved, px - spread, py + step as f32, t);
+        rt.touch(2, TouchPhase::Moved, px + spread, py + step as f32, t);
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.session.doc.content_version(), content_before, "a pinch leaves the crop as it is");
+    assert_eq!(rt.state.session.view.cropping.hook_runs(), runs_before, "no pinch move runs the cropping hook");
+}
+
+#[test]
+fn a_crop_handle_drag_runs_the_cropping_hook_once_when_it_commits_and_never_while_it_drafts() {
+    let mut rt = opened();
+    let crop = Rect::new(Pt::new(0.4, 0.25), Pt::new(0.6, 0.375));
+    let (id, _, _) = open_crop(&mut rt, crop);
+    let [x, y] = crop_point_on_screen(&rt, crop.min);
+    rt.frame(1.0);
+    let runs_before = rt.state.session.view.cropping.hook_runs();
+    rt.pointer_down(x, y);
+    for step in 1..=4 {
+        let d = -15.0 * step as f32;
+        rt.pointer_move(x + d, y + d * 0.5);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.session.view.cropping.hook_runs(), runs_before, "move {step} drafts the crop");
+    }
+    rt.pointer_up(x - 60.0, y - 30.0);
+    settle(&mut rt, "grown", idle);
+    assert!(crop_rect_of(&rt, id).width() > crop.width() + 0.01, "the drag committed");
+    assert_eq!(rt.state.session.view.cropping.hook_runs(), runs_before + 1, "the commit runs it once");
+}
+
+#[test]
+fn a_reloaded_engine_works_out_the_crop_view_and_its_record_again() {
+    let mut rt = opened();
+    let (id, _, _) = open_crop(&mut rt, Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4)));
+    let record_before = rt.state.preview_record().expect("a record in the crop view");
+    let runs_before = rt.state.session.view.cropping.hook_runs();
+    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
+    assert_eq!(rt.state.session.view.cropping.hook_runs(), runs_before, "an unchanged crop view is read, not worked out");
+    let eng = rt.state.engine.clone().unwrap();
+    rt.update(|s, _| s.set_engine(eng.clone()));
+    let record_after = rt.state.preview_record().expect("a record in the crop view");
+    assert!(!Arc::ptr_eq(&record_before, &record_after), "the record is built again by the reloaded engine's hooks");
+    assert_eq!(rt.state.session.view.cropping.hook_runs(), runs_before + 1, "the reloaded hook runs once");
+}
+
+#[test]
 fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));

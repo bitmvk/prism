@@ -1,6 +1,8 @@
 use crate::stage::ZoomAnim;
 use prism_core::edit::InstanceId;
-use prism_core::params::ParamValue;
+use crate::session::document::ContentVersion;
+use prism_core::params::{ParamValue, Params};
+use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ViewTransform {
@@ -33,6 +35,42 @@ pub(crate) struct CropFraming {
     pub(crate) draft_orphaned_secs: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CroppingInputs {
+    pub(crate) content: ContentVersion,
+    pub(crate) instance: InstanceId,
+    pub(crate) engine_epoch: crate::state::EngineEpoch,
+}
+
+pub(crate) type CroppingOutcome = Option<Option<Params>>;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CroppingOfTheOpenTool {
+    worked_out: RefCell<Option<(CroppingInputs, CroppingOutcome)>>,
+    #[cfg(test)]
+    hook_runs: std::cell::Cell<u32>,
+}
+
+impl CroppingOfTheOpenTool {
+    pub(crate) fn for_inputs(&self, inputs: CroppingInputs, work_out: impl FnOnce() -> CroppingOutcome) -> CroppingOutcome {
+        if let Some((seen, outcome)) = &*self.worked_out.borrow()
+            && *seen == inputs
+        {
+            return outcome.clone();
+        }
+        #[cfg(test)]
+        self.hook_runs.set(self.hook_runs.get() + 1);
+        let outcome = work_out();
+        self.worked_out.replace(Some((inputs, outcome.clone())));
+        outcome
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hook_runs(&self) -> u32 {
+        self.hook_runs.get()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct View {
     transform: ViewTransform,
@@ -41,6 +79,7 @@ pub(crate) struct View {
     anim: Option<ZoomAnim>,
     pub(crate) pan_drag: PanDrag,
     pub(crate) crop: CropFraming,
+    pub(crate) cropping: CroppingOfTheOpenTool,
 }
 
 impl Default for View {
@@ -52,6 +91,7 @@ impl Default for View {
             anim: None,
             pan_drag: PanDrag::default(),
             crop: CropFraming::default(),
+            cropping: CroppingOfTheOpenTool::default(),
         }
     }
 }

@@ -133,7 +133,7 @@ pub struct State {
     pub(crate) prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
     pub(crate) shown_crop_view: Option<CropView>,
     pub(crate) preview_asks: crate::preview::Preview,
-    pub(crate) engine_epoch: u64,
+    pub(crate) engine_epoch: EngineEpoch,
     pub(crate) icons: HashMap<String, Pixels>,
     pub(crate) layout: Layout,
     pub(crate) expanded: HashSet<String>,
@@ -304,7 +304,7 @@ impl State {
             prefix_sig_cache: RefCell::new(None),
             shown_crop_view: None,
             preview_asks: crate::preview::Preview::default(),
-            engine_epoch: 0,
+            engine_epoch: EngineEpoch::default(),
             icons,
             layout: Layout::Phone,
             expanded: HashSet::new(),
@@ -538,5 +538,14 @@ impl State {
 
     pub(crate) fn finishing_export(&self) -> bool {
         self.session.doc.rec().is_none() && self.exporting.of().is_some()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EngineEpoch(u64);
+
+impl EngineEpoch {
+    pub(crate) fn advance(&mut self) {
+        self.0 += 1;
     }
 }
