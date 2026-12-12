@@ -1,4 +1,4 @@
-use crate::follow_context::{ContextNotFollowed, ContextsSeen, follow_a_changed_context};
+use crate::follow_context::{ContextNotFollowed, ContextsSeen, follow_a_changed_context, follow_and_say_what_was_written};
 use crate::history::{Dir, History};
 use prism_core::edit::{EditRecord, InstanceId, Place, RecordEdit, StackEntry};
 use prism_core::tool::Caller;
@@ -71,6 +71,7 @@ struct GestureStart {
     content: Arc<EditRecord>,
     version: ContentVersion,
     drawn_by_an_overlay: bool,
+    followed: HashSet<InstanceId>,
 }
 
 #[derive(Clone, Debug)]
@@ -165,7 +166,21 @@ impl Document {
         change: Change,
         f: impl FnOnce(&mut RecordEdit<'_>) -> T,
     ) -> Option<T> {
-        let seen = ContextsSeen::before_the_record_changes(self.rec.as_ref()?);
+        let rec = self.rec.as_ref()?;
+        let in_a_gesture = change.undo == Undo::Recorded && (change.progress != Progress::Completed || self.gesture_start.is_some());
+        let seen = match (&self.gesture_start, in_a_gesture) {
+            (Some(start), true) => ContextsSeen::DuringAGesture {
+                start: start.content.clone(),
+                this_step: rec.clone(),
+                followed: start.followed.clone(),
+            },
+            (None, true) => ContextsSeen::DuringAGesture {
+                start: rec.clone(),
+                this_step: rec.clone(),
+                followed: HashSet::new(),
+            },
+            (_, false) => ContextsSeen::before_the_record_changes(rec),
+        };
         self.apply_since(eng, change, &seen, f)
     }
 
@@ -189,16 +204,20 @@ impl Document {
                     content: rec.clone(),
                     version: content,
                     drawn_by_an_overlay: false,
+                    followed: HashSet::new(),
                 });
                 start.drawn_by_an_overlay |= progress == Progress::GestureStepDrawnByAnOverlay;
                 None
             }
         };
-        let (out, not_followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
+        let (out, followed) = Arc::make_mut(rec).edit(eng.registry(), |rec| {
             let out = f(rec);
-            (out, follow_a_changed_context(eng, Caller::Gesture, rec, seen))
+            (out, follow_and_say_what_was_written(eng, Caller::Gesture, rec, seen))
         });
-        self.contexts_not_followed.extend(not_followed);
+        self.contexts_not_followed.extend(followed.not_followed);
+        if let Some(start) = &mut self.gesture_start {
+            start.followed.extend(followed.written);
+        }
         self.with_pending = OnceCell::new();
         self.gesture_running = change.progress != Progress::Completed;
         if change.progress == Progress::Completed {

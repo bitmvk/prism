@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -10,6 +10,16 @@ pub(crate) enum ContextsSeen {
     Unknown,
     BeforeTheHostChanged(HashMap<InstanceId, (Params, Ctx)>),
     BeforeTheRecordChanged(Arc<EditRecord>),
+    DuringAGesture {
+        start: Arc<EditRecord>,
+        this_step: Arc<EditRecord>,
+        followed: HashSet<InstanceId>,
+    },
+}
+
+struct FollowFrom {
+    params: Params,
+    ctx_before: Option<Ctx>,
 }
 
 impl ContextsSeen {
@@ -28,20 +38,38 @@ impl ContextsSeen {
         Self::BeforeTheRecordChanged(rec.clone())
     }
 
-    fn ctx_before(&self, eng: &Engine, now: &EditRecord, id: InstanceId) -> Option<Option<Ctx>> {
+    fn follow_from(&self, eng: &Engine, now: &EditRecord, id: InstanceId) -> Option<FollowFrom> {
         let params = &now.find(id)?.params;
+        let from = |params: &Params, ctx_before| Some(FollowFrom { params: params.clone(), ctx_before });
         match self {
-            Self::Unknown => Some(None),
+            Self::Unknown => from(params, None),
             Self::BeforeTheHostChanged(seen) => {
                 let (was_params, was_ctx) = seen.get(&id)?;
-                (was_params == params).then(|| Some(was_ctx.clone()))
+                if was_params != params {
+                    return None;
+                }
+                from(params, Some(was_ctx.clone()))
             }
             Self::BeforeTheRecordChanged(before) => {
                 let was = before.find(id)?;
                 if was.params != *params || !context_inputs_may_differ(before, now, id) {
                     return None;
                 }
-                Some(Some(eng.tool_ctx(before, id).ok()?))
+                from(params, Some(eng.tool_ctx(before, id).ok()?))
+            }
+            Self::DuringAGesture { start, this_step, followed } => {
+                let at_start = &start.find(id)?.params;
+                let edited_this_step = this_step.find(id)?.params != *params;
+                let edited_earlier_in_the_gesture = !followed.contains(&id) && at_start != params;
+                if edited_this_step || edited_earlier_in_the_gesture {
+                    return None;
+                }
+                let ctx_at_start = match (context_inputs_may_differ(start, now, id), at_start == params) {
+                    (true, _) => eng.tool_ctx(start, id).ok()?,
+                    (false, true) => return None,
+                    (false, false) => eng.tool_ctx(now, id).ok()?,
+                };
+                from(at_start, Some(ctx_at_start))
             }
         }
     }
@@ -86,36 +114,57 @@ fn following_tools(eng: &Engine, rec: &EditRecord) -> Vec<InstanceId> {
     ids
 }
 
+pub(crate) struct Followed {
+    pub(crate) not_followed: Vec<ContextNotFollowed>,
+    pub(crate) written: Vec<InstanceId>,
+}
+
 pub(crate) fn follow_a_changed_context(
     eng: &Engine,
     caller: Caller,
     rec: &mut RecordEdit<'_>,
     seen: &ContextsSeen,
 ) -> Vec<ContextNotFollowed> {
-    let mut not_followed = Vec::new();
+    follow_and_say_what_was_written(eng, caller, rec, seen).not_followed
+}
+
+pub(crate) fn follow_and_say_what_was_written(
+    eng: &Engine,
+    caller: Caller,
+    rec: &mut RecordEdit<'_>,
+    seen: &ContextsSeen,
+) -> Followed {
+    let mut out = Followed { not_followed: Vec::new(), written: Vec::new() };
     for id in following_tools(eng, rec) {
-        let Some(ctx_before) = seen.ctx_before(eng, rec, id) else {
+        let Some(FollowFrom { params, ctx_before }) = seen.follow_from(eng, rec, id) else {
             continue;
         };
         let Ok(ctx) = eng.tool_ctx(rec, id) else {
             continue;
         };
-        if ctx_before.as_ref() == Some(&ctx) {
-            continue;
-        }
         let Some(i) = rec.find_mut(id) else {
             continue;
         };
         let Some(def) = eng.registry().tool(&i.tool) else {
             continue;
         };
-        match def.on_ctx_change(caller, &i.params, &ctx) {
-            HookOutcome::Value(followed) => i.params = followed,
-            HookOutcome::Failed(failure) => not_followed.push(ContextNotFollowed { tool: def.id.clone(), failure }),
-            HookOutcome::NotDefined => {}
+        let followed = match ctx_before.as_ref() == Some(&ctx) {
+            true => params,
+            false => match def.on_ctx_change(caller, &params, &ctx) {
+                HookOutcome::Value(followed) => followed,
+                HookOutcome::Failed(failure) => {
+                    out.not_followed.push(ContextNotFollowed { tool: def.id.clone(), failure });
+                    continue;
+                }
+                HookOutcome::NotDefined => continue,
+            },
+        };
+        if followed != i.params {
+            i.params = followed;
+            out.written.push(id);
         }
     }
-    not_followed
+    out
 }
 
 #[cfg(test)]
