@@ -106,12 +106,57 @@ pub(crate) enum ToastKind {
     Error,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Toast {
     pub(crate) message: String,
     pub(crate) kind: ToastKind,
-    pub(crate) expires_at: Option<f64>,
-    pub(crate) seq: u64,
+    expires_at: Option<f64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Toasts {
+    shown: Option<Toast>,
+}
+
+impl Toasts {
+    pub(crate) fn shown(&self) -> Option<&Toast> {
+        self.shown.as_ref()
+    }
+
+    pub(crate) fn show(&mut self, message: String, kind: ToastKind) {
+        self.shown = Some(Toast { message, kind, expires_at: None });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dismiss(&mut self) {
+        self.shown = None;
+    }
+
+    pub(crate) fn expire(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let Some(toast) = &mut self.shown else { return false };
+        match toast.expires_at {
+            None => {
+                toast.expires_at = Some(clock + TOAST_DURATION_SECS);
+                tx.wake_after(std::time::Duration::from_secs_f64(TOAST_DURATION_SECS));
+                false
+            }
+            Some(at) if clock >= at => {
+                self.shown = None;
+                true
+            }
+            Some(at) => {
+                tx.wake_after(std::time::Duration::from_secs_f64((at - clock).max(0.0)));
+                false
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_shown(&mut self) {
+        if let Some(toast) = &mut self.shown {
+            toast.expires_at = Some(f64::from(u32::MAX));
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -122,13 +167,7 @@ pub(crate) struct PanelScroll {
 
 impl State {
     pub(crate) fn show_toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
-        self.toast_seq += 1;
-        self.toast = Some(Toast {
-            message: msg.into(),
-            kind,
-            expires_at: None,
-            seq: self.toast_seq,
-        });
+        self.toasts.show(msg.into(), kind);
     }
 }
 
@@ -987,7 +1026,7 @@ pub(crate) fn takes_presses(e: El) -> El {
 
 pub(crate) fn toast_host(s: &State) -> Option<El> {
     let t = tok::theme(true);
-    let toast = s.toast.as_ref()?;
+    let toast = s.toasts.shown()?;
     let accent = tok::accent(0, true);
     let dot_color = match toast.kind {
         ToastKind::Info => accent,

@@ -294,6 +294,7 @@ pub(crate) struct Pins {
 }
 
 impl Pins {
+    #[cfg(test)]
     pub(crate) fn is_editing(&self) -> bool {
         self.editing
     }

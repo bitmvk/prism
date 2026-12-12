@@ -118,9 +118,9 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     rt.frame(1.0 / 60.0);
     assert!(rt.find("toast").is_some(), "toast appears over photo");
     rt.frame(1.5);
-    assert!(rt.state.toast.is_some(), "toast still visible at 1.5 s");
+    assert!(rt.state.toasts.shown().is_some(), "toast still visible at 1.5 s");
     rt.frame(2.0);
-    assert!(rt.state.toast.is_none(), "toast auto-dismisses after ~3 s");
+    assert!(rt.state.toasts.shown().is_none(), "toast auto-dismisses after ~3 s");
 
     let aspect = rt.state.preview_aspect();
     let stage = rt.state.zoom.stage_size();

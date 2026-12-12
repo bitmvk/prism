@@ -105,10 +105,12 @@ pub(crate) struct ValueEntry {
 }
 
 impl ValueEntry {
+    #[cfg(test)]
     pub(crate) fn field(&self) -> Option<&ValueField> {
         self.field.as_ref()
     }
 
+    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.field.is_some()
     }

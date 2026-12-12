@@ -77,7 +77,7 @@ fn raw_mosaic_offers_demosaic_choice() {
     assert!(
         !toast_text(&rt.state).contains("failed"),
         "{:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
 
     rt.frame(0.0);
@@ -161,7 +161,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     assert!(
         !toast_text(&rt.state).contains("failed"),
         "{:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
     tap(&mut rt, "raw-vignette");
     settle(&mut rt, "uncorrected render", idle);
@@ -742,7 +742,7 @@ fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
     settle(&mut rt, "refused", idle);
     assert_eq!(rt.state.session.doc.rec().cloned(), before, "a refused switch leaves the record as it was");
     assert_eq!(rt.state.session.doc.history().len(history::Dir::Undo), 0, "and adds no undo step");
-    let toast = rt.state.toast.as_ref().map(|t| t.message.clone()).unwrap_or_default();
+    let toast = rt.state.toasts.shown().map(|t| t.message.clone()).unwrap_or_default();
     assert!(toast.contains("the hook broke"), "the refusal is reported: {toast:?}");
 }
 

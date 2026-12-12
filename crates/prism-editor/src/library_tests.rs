@@ -839,7 +839,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     settle(&mut rt, "saved", quiet);
 
     media.rewrite("fake:a", |b| b.extend_from_slice(b"appended metadata"));
-    rt.state.toast = None;
+    rt.state.toasts.dismiss();
     open_from_library(&mut rt, "fake:a");
     let rec = rt.state.session.doc.rec().unwrap();
     assert_ne!(rec.source().id, key, "the record now edits the new bytes");
@@ -857,7 +857,7 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     let stack = rt.state.session.doc.rec().unwrap().stack().to_vec();
     leave_editor(&mut rt);
     settle(&mut rt, "saved", quiet);
-    rt.state.toast = None;
+    rt.state.toasts.dismiss();
     drop(rt);
     let mut rt = app_on(media.clone(), Some(&dir));
     open_from_library(&mut rt, "fake:a");

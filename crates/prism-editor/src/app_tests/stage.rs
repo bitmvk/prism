@@ -875,7 +875,7 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
     use rune::TouchPhase;
     let mut rt = big_opened();
     assert!(rt.find("status").is_none(), "status bar removed");
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.shown().is_none());
 
     let check_clean = |rt: &Runtime<State>, ctx: &str| {
         assert!(
@@ -883,9 +883,9 @@ fn edits_and_zoom_show_no_status_bar_or_spurious_toasts() {
             "{ctx}: status bar must stay absent"
         );
         assert!(
-            rt.state.toast.is_none(),
+            rt.state.toasts.shown().is_none(),
             "{ctx}: unexpected toast {:?}",
-            rt.state.toast
+            rt.state.toasts.shown()
         );
     };
 
@@ -1030,7 +1030,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     }
     assert!(rt.state.holding_original);
     assert!(rt.find("original-badge").is_some());
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.shown().is_none());
 
     settle_checking(
         &mut rt,

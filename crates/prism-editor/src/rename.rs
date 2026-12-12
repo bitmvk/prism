@@ -27,10 +27,12 @@ pub(crate) struct Renaming {
 }
 
 impl Renaming {
+    #[cfg(test)]
     pub(crate) fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
+    #[cfg(test)]
     pub(crate) fn of(&self) -> Option<InstanceId> {
         self.open.as_ref().map(|r| r.id)
     }

@@ -248,7 +248,7 @@ fn a_panicking_worker_surfaces_an_error_instead_of_hanging() {
     assert!(
         toast_text(&rt.state).starts_with("Render failed"),
         "{:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
     assert!(!rt.state.session.jobs.rendered.is_pending(), "the slot settled");
 }
@@ -263,7 +263,7 @@ fn a_late_startup_engine_does_not_reset_an_open_photo() {
     });
     settle(&mut rt, "late startup", idle);
     assert!(
-        rt.state.toast.is_none(),
+        rt.state.toasts.shown().is_none(),
         "no unexpected toast on late startup"
     );
     assert!(rt.state.session.doc.rec().is_some());
@@ -563,7 +563,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
         "indicator stays hidden before SLOW_RENDER_MS"
     );
     assert!(rt.find("render-indicator").is_none());
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.shown().is_none());
 
     settle(&mut rt, "slow render indicator appears", |s| {
         s.show_render_indicator
@@ -574,7 +574,7 @@ fn slow_render_indicator_appears_only_for_slow_renders() {
         "corner indicator appears for slow renders"
     );
     assert!(
-        rt.state.toast.is_none(),
+        rt.state.toasts.shown().is_none(),
         "no spurious toast during slow render"
     );
 
@@ -673,7 +673,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         rt.find("original-badge").is_some(),
         "Original label is visible"
     );
-    assert!(rt.state.toast.is_none());
+    assert!(rt.state.toasts.shown().is_none());
     assert_eq!(rt.state.session.doc.rec().cloned(), rec_before, "edit record not modified");
 
     settle_checking(
@@ -2632,7 +2632,7 @@ fn three_stage_open_order_no_black_frames_and_clean_status() {
         |s| s.open_stage == OpenStage::Full && idle(s),
         |rt, frame| {
             assert!(rt.find("status").is_none(), "no status bar and no spurious toasts during normal 3-stage open");
-            assert!(rt.state.toast.is_none());
+            assert!(rt.state.toasts.shown().is_none());
             if rt.state.has_preview {
                 ever_visible = true;
             }

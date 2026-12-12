@@ -1530,21 +1530,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         s.sync_zoom_live();
         changed = true;
     }
-    if let Some(toast) = &mut s.toast {
-        match toast.expires_at {
-            None => {
-                toast.expires_at = Some(clock + TOAST_DURATION_SECS);
-                tx.wake_after(Duration::from_secs_f64(TOAST_DURATION_SECS));
-            }
-            Some(exp) if clock >= exp => {
-                s.toast = None;
-                changed = true;
-            }
-            Some(exp) => {
-                tx.wake_after(Duration::from_secs_f64((exp - clock).max(0.0)));
-            }
-        }
-    }
+    changed |= s.toasts.expire(clock, tx);
     if s.guide_selected.is_some()
         && s.guided_open
             .and_then(|id| s.find_instance(id))

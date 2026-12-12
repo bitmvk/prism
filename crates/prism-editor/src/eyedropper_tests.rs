@@ -554,7 +554,7 @@ fn white_balance_makes_the_picked_pixel_neutral() {
         let id = rt.state.session.doc.pending().unwrap().id();
         tap(&mut rt, &format!("eyedropper-{}-#pick", id.number()));
         tap_photo(&mut rt, [0.5, 0.5]);
-        settle(&mut rt, "its answer", |s| !is_busy(s) && s.toast.is_some());
+        settle(&mut rt, "its answer", |s| !is_busy(s) && s.toasts.shown().is_some());
         assert!(
             toast_text(&rt.state).contains("to pick"),
             "{}",

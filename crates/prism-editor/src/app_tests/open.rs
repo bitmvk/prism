@@ -95,7 +95,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     assert!(
         toast_text(&rt.state).contains("empty"),
         "{:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
     assert!(rt.state.session.doc.rec().is_some(), "the open photo is kept");
     assert_eq!(rt.state.session.photo.name, "test.png");
@@ -139,7 +139,7 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
     assert!(
         !toast_text(&rt.state).contains("failed"),
         "{:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
 }
 
@@ -351,7 +351,7 @@ fn proxied_overcap_raw_opens_cleanly_and_exports_full_res() {
     open_via(&mut rt, "huge.dng", synthetic_dng(1200, 1000));
     settle(&mut rt, "proxied raw open", |s| s.has_preview && idle(s));
     assert!(rt.find("status").is_none(), "status bar removed");
-    assert!(rt.state.toast.is_none(), "no error toast on proxied open");
+    assert!(rt.state.toasts.shown().is_none(), "no error toast on proxied open");
 
     let crop = crop_to_half(&mut rt);
     rt.update(|s, _| remove_entry(s, crop));

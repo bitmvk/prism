@@ -86,7 +86,7 @@ fn runtime_at(size: (f32, f32)) -> Runtime<State> {
 }
 
 pub(super) fn toast_text(s: &State) -> &str {
-    s.toast.as_ref().map_or("", |t| t.message.as_str())
+    s.toasts.shown().map_or("", |t| t.message.as_str())
 }
 
 pub(super) fn settle_still(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
@@ -97,7 +97,7 @@ pub(super) fn settle_still(rt: &mut Runtime<State>, what: &str, done: impl Fn(&S
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toast);
+    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
 }
 
 pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
@@ -108,7 +108,7 @@ pub(super) fn settle(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) 
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toast);
+    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
 }
 
 pub(super) fn idle(s: &State) -> bool {
@@ -681,7 +681,7 @@ fn settle_checking(
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toast);
+    panic!("timed out waiting for {what}; toast: {:?}", rt.state.toasts.shown());
 }
 
 pub(super) fn texts(rt: &Runtime<State>) -> Vec<String> {

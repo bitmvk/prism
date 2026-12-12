@@ -57,7 +57,7 @@ fn stack_panel_reorders_hides_and_removes() {
     assert!(
         !toast_text(&rt.state).contains("failed"),
         "{:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
     close_panel(&mut rt);
     assert!(!rt.state.show_stack);
@@ -85,7 +85,7 @@ fn reorder_advisories_are_allowed_without_warning_ui() {
         rt.find("warning").is_none(),
         "no advisory warning note on screen"
     );
-    assert!(rt.state.toast.is_none(), "advisory does not raise a toast");
+    assert!(rt.state.toasts.shown().is_none(), "advisory does not raise a toast");
 }
 
 #[test]
@@ -284,7 +284,7 @@ fn stack_drag_reordering_validates_rules_and_renders_once() {
     assert!(
         toast_text(&rt.state).starts_with("Cannot move:"),
         "toast explains refusal: {:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
 }
 
@@ -333,7 +333,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     assert!(
         toast_text(&rt.state).contains("RAW"),
         "short refusal toast mentions RAW: {:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
 
     toggle_stack(&mut rt);
@@ -348,7 +348,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
     assert!(
         toast_text(&rt.state).contains("RAW"),
         "dropping below RAW shows refusal toast: {:?}",
-        rt.state.toast
+        rt.state.toasts.shown()
     );
 }
 

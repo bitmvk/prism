@@ -29,9 +29,9 @@ fn every_offered_tool_has_an_icon_and_builds_controls() {
         rt.update(|s, _| add_tool(s, t));
         settle(&mut rt, "render after adding a tool", idle);
         assert!(
-            rt.state.toast.is_none(),
+            rt.state.toasts.shown().is_none(),
             "{t}: unexpected error toast {:?}",
-            rt.state.toast
+            rt.state.toasts.shown()
         );
         assert!(rt.state.has_preview);
         rt.frame(0.0);
@@ -826,7 +826,7 @@ fn color_grading_wheels_have_a_hue_slider_that_sets_the_wheel_hue() {
     tap(&mut rt, "value-entry-ok");
     settle(&mut rt, "hue 360", idle);
     assert_eq!(wheel(&rt).hue, 0.0);
-    assert!(rt.state.toast.is_none(), "{:?}", rt.state.toast);
+    assert!(rt.state.toasts.shown().is_none(), "{:?}", rt.state.toasts.shown());
     rt.update(|s, _| set_param(s, id, &hue, 360.0, Progress::Completed));
     assert_eq!(wheel(&rt).hue, 0.0, "a drag to the end too");
 

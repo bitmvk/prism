@@ -125,9 +125,9 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     settled(&mut rt);
     rt.update(|s, _| s.show_toast("Saved", ToastKind::Info));
     rt.frame(1.0 / 60.0);
-    rt.state.toast.as_mut().unwrap().expires_at = Some(1.0e6);
+    rt.state.toasts.keep_shown();
     tap_background(&mut rt, "toast");
-    rt.state.toast = None;
+    rt.state.toasts.dismiss();
 
     toggle_stack(&mut rt);
     settled(&mut rt);
