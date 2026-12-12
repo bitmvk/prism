@@ -57,6 +57,13 @@ pub trait Extension {
 pub struct Registry {
     tools: BTreeMap<ToolId, ValidatedTool>,
     limits: DeviceLimits,
+    failed_migrations: Arc<crate::lock::Leaf<std::collections::HashSet<FailedMigration>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct FailedMigration {
+    instance_content: u64,
+    definition_content: u64,
 }
 
 #[derive(Clone)]
@@ -189,10 +196,18 @@ impl Registry {
             return;
         };
         if inst.tool_version < def.version {
+            use crate::util::ContentHash;
+            let attempt = FailedMigration { instance_content: (*inst).content_hash(), definition_content: def.content_key() };
+            if self.failed_migrations.lock().contains(&attempt) {
+                return;
+            }
             let params = match def.callbacks.migrate(inst.tool_version, inst.params.clone()) {
                 HookOutcome::NotDefined => inst.params.clone(),
                 HookOutcome::Value(params) => params,
-                HookOutcome::Failed(_) => return,
+                HookOutcome::Failed(_) => {
+                    self.failed_migrations.lock().insert(attempt);
+                    return;
+                }
             };
             inst.params = params;
             inst.tool_version = def.version;
@@ -213,6 +228,7 @@ impl Registry {
         Self {
             tools: BTreeMap::new(),
             limits,
+            failed_migrations: Default::default(),
         }
     }
 
@@ -752,6 +768,45 @@ mod tests {
             pixel: None,
         });
         def
+    }
+
+    #[test]
+    fn a_failed_migration_runs_again_only_once_the_instance_or_the_definition_changes() {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tool = |script: &str| {
+            let mut def = pixel("t.migrates", ToolOutput::Mask, false);
+            def.version = 2;
+            def.luau = Some(crate::tool::LuauScript { source: script.into(), needs: Vec::new() });
+            let counted = runs.clone();
+            def.callbacks.set_migrate(crate::tool::Migrations {
+                steps_from: [1].into(),
+                run: Arc::new(move |_, _| {
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Err("this migration always fails".to_string().into())
+                }),
+            });
+            def
+        };
+        let mut reg = Registry::new(DeviceLimits::MOBILE);
+        reg.add_tool(tool("return {}")).unwrap();
+        let mut rec = crate::edit::EditRecord::new(crate::edit::SourceRef { id: crate::edit::SourceId("migrations".into()), content_hash: 0 });
+        let def = reg.tool(&ToolId::new("t.migrates")).unwrap().clone();
+        let mut inst = rec.instance(&def);
+        inst.tool_version = 1;
+        let id = inst.id();
+        rec.edit_as_an_older_app_saved_it(|rec| rec.push(crate::edit::Place::Stack, crate::edit::StackEntry::Tool(inst)));
+        let ran = || runs.load(std::sync::atomic::Ordering::SeqCst);
+        for _ in 0..3 {
+            rec.edit(&reg, |_| ());
+        }
+        assert_eq!(ran(), 1, "a failure is remembered across edits");
+        rec.edit(&reg, |rec| rec.find_mut(id).unwrap().enabled = false);
+        assert_eq!(ran(), 2, "a changed instance runs its migration again");
+        rec.edit(&reg, |_| ());
+        assert_eq!(ran(), 2);
+        reg.replace_tool(tool("return { changed = true }")).unwrap();
+        rec.edit(&reg, |_| ());
+        assert_eq!(ran(), 3, "a changed definition runs it again");
     }
 
     fn add_err(def: ToolDef) -> String {
