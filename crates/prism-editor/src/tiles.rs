@@ -472,13 +472,6 @@ impl TileCache {
                 .is_some_and(|t| t.edit_rev == edit_rev && t.image.size() != (0, 0))
     }
 
-    pub(crate) fn visible_set_ready(&self, visible: &[TileRef], edit_rev: DrawnVersion) -> bool {
-        !visible.is_empty()
-            && visible
-                .iter()
-                .all(|slot| self.has_staged_or_committed(slot, edit_rev))
-    }
-
     pub(crate) fn stage(&mut self, slot: TileRef, tile: StagedTile) {
         if tile.image.size() == (0, 0) {
             return;

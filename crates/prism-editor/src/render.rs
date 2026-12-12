@@ -176,8 +176,7 @@ impl State {
             for tx in tx0..=tx1 {
                 let slot = tiles::TileGrid { namespace: ns, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level }.tile(tx, ty);
                 let drawn = self.session.doc.drawn_version();
-                let given_up = self.session.rendered.given_up_tiles.has_given_up(&slot, drawn, self.engine.epoch());
-                if !given_up && !self.session.rendered.tiles.has_fresh(&slot, drawn) {
+                if !self.session.rendered.slot_is_settled(&slot, drawn, self.engine.epoch()) {
                     return false;
                 }
             }
@@ -199,6 +198,9 @@ impl State {
             'check: for ty in ly0..=ly1 {
                 for tx in lx0..=lx1 {
                     let slot = tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: self.session.shown.base_crop_view, frame_px: self.session.shown.base_frame_px, level: lvl }.tile(tx, ty);
+                    if self.session.rendered.given_up_tiles.has_given_up(&slot, self.session.doc.drawn_version(), self.engine.epoch()) {
+                        continue;
+                    }
                     let Some(tile) = self.session.rendered.tiles.get(&slot) else {
                         uniform = false;
                         break 'check;
@@ -2049,7 +2051,7 @@ fn land_tiles(s: &mut State) -> Needs {
                 }
                 let vis_slots =
                     s.visible_tile_list(batch.grid.namespace, batch.grid.crop, batch.grid.frame_px, batch.grid.level);
-                if s.session.rendered.tiles.visible_set_ready(&vis_slots, batch.version) {
+                if s.session.rendered.visible_set_settled(&vis_slots, batch.version, s.engine.epoch()) {
                     let on_screen = s.on_screen_tiles(batch.grid.namespace);
                     let committed = s.session.rendered.tiles.commit_level_rev(
                         batch.grid.namespace,

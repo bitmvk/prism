@@ -1684,8 +1684,8 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     }
     assert!(
         !rt.state
-            .session.rendered.tiles
-            .visible_set_ready(&vis_slots, staged_rev),
+            .session.rendered
+            .visible_set_settled(&vis_slots, staged_rev, rt.state.engine.epoch()),
         "partial staged set must not be marked ready"
     );
     rt.frame(1.0 / 60.0);
@@ -1712,8 +1712,8 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
     }
     assert!(
         rt.state
-            .session.rendered.tiles
-            .visible_set_ready(&vis_slots, staged_rev)
+            .session.rendered
+            .visible_set_settled(&vis_slots, staged_rev, rt.state.engine.epoch())
     );
     let on_screen = tiles::OnScreen { drawn: staged_rev, ..rt.state.on_screen_tiles(tiles::TileNamespace::Edited) };
     let committed = rt.state.session.rendered.tiles.commit_level_rev(
@@ -4028,4 +4028,41 @@ fn visible_tiles_that_were_given_up_are_not_stale_work_in_flight() {
         let _ = s.session.rendered.given_up_tiles.give_up(failed_batch(drawn, visible, "out of memory"), drawn, epoch);
         assert!(!s.in_flight().any(|f| f == InFlight::StaleZoomTiles), "given-up tiles are not asked again for this version");
     });
+}
+
+#[test]
+fn a_given_up_tile_leaves_the_rest_of_its_level_to_commit_and_settle() {
+    let mut rt = crate::app_tests::big_opened();
+    rt.update(|s, _| {
+        let aspect = s.preview_aspect();
+        let stage = s.zoom().stage_size();
+        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
+        let mut zoomed = s.zoom();
+        zoomed.zoom_at(z200, stage.centre(), aspect, s.session.shown.frame_px);
+        s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
+        s.render(Quality::Final);
+    });
+    settle(&mut rt, "zoomed in", idle);
+    let visible = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
+    let last_column = visible.iter().map(|t| t.tx).max().expect("visible tiles");
+    assert!(visible.iter().any(|t| t.tx != last_column), "the test needs two visible columns");
+    let given_up: Vec<tiles::TileRef> = visible.iter().filter(|t| t.tx == last_column).copied().collect();
+    rt.update(|s, _| {
+        s.session.rendered.tiles.clear_namespace(tiles::TileNamespace::Edited);
+        s.session.rendered.last_settled_tiles = crate::document::DrawnVersion::default();
+        let (drawn, epoch) = (s.session.doc.drawn_version(), s.engine.epoch());
+        let _ = s.session.rendered.given_up_tiles.give_up(failed_batch(drawn, given_up.clone(), "out of memory"), drawn, epoch);
+        s.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
+    });
+    settle(&mut rt, "the rest of the level rendered", idle);
+    let s = &rt.state;
+    let drawn = s.session.doc.drawn_version();
+    assert_eq!(s.session.rendered.last_settled_tiles, drawn, "the level settles without its given-up column");
+    let pyramid = tiles::Pyramid::new(s.session.shown.base_frame_px);
+    let uv = s.zoom().visible_uv(s.preview_aspect());
+    let level = visible[0].level;
+    assert_eq!(s.best_uniform_edited_level(&pyramid, uv, level), Some((level, drawn)), "the target level is the one drawn");
+    for slot in &given_up {
+        assert!(s.session.rendered.tiles.get(slot).is_none(), "the given-up slot {slot:?} draws no tile");
+    }
 }
