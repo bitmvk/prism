@@ -3106,7 +3106,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         s.set_selected(curve);
     });
     settle(&mut rt, "curve histogram computed", |s| {
-        idle(s) && s.curve_hist_renders == 1
+        idle(s) && s.session.jobs.curve_histograms.renders() == 1
     });
     let curve_id = rt.state.selected.expect("tone curve selected");
     let tone_id = rt
@@ -3165,7 +3165,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.curve_hist_renders, 1,
+        rt.state.session.jobs.curve_histograms.renders(), 1,
         "editing the curve itself must not re-render its upstream histogram"
     );
 
@@ -3183,7 +3183,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(
-        rt.state.curve_hist_renders, 1,
+        rt.state.session.jobs.curve_histograms.renders(), 1,
         "editing a tool above Tone Curve must not re-render its histogram"
     );
 
@@ -3197,7 +3197,7 @@ fn curve_histogram_matches_synthetic_image_and_refreshes_only_on_upstream_edits(
         );
     });
     settle(&mut rt, "upstream tone edit refreshes histogram", |s| {
-        idle(s) && s.curve_hist_renders == 2
+        idle(s) && s.session.jobs.curve_histograms.renders() == 2
     });
     let hist_after = rt
         .state
@@ -3216,20 +3216,20 @@ fn a_failing_curve_histogram_render_is_requested_once() {
     rt.state.session.photo.source = None;
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone_curve")));
     settle(&mut rt, "first histogram request", |s| {
-        s.curve_hist_requests == 1
+        s.session.jobs.curve_histograms.requests() == 1
     });
     settle(&mut rt, "first histogram answer", |s| {
-        !s.session.jobs.curve_hist_req.is_pending() && s.curve_hist_in_flight.is_none()
+        s.session.jobs.curve_histograms.idle()
     });
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     assert_eq!(
-        rt.state.curve_hist_requests, 1,
+        rt.state.session.jobs.curve_histograms.requests(), 1,
         "a failed prefix render is not retried while nothing below the curve changed"
     );
-    assert_eq!(rt.state.curve_hist_renders, 0, "no histogram landed");
+    assert_eq!(rt.state.session.jobs.curve_histograms.renders(), 0, "no histogram landed");
 }
 
 #[test]

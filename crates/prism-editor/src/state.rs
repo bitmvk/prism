@@ -105,13 +105,6 @@ pub struct State {
     pub(crate) stage_room: Cell<Option<[f32; 2]>>,
     pub(crate) snap_panel_bottom: bool,
     pub(crate) stage_anim: Option<StageAnim>,
-    pub(crate) curve_hist_in_flight: Option<ToolInputKey>,
-    pub(crate) curve_hist_failed: Option<ToolInputKey>,
-    #[cfg(test)]
-    pub(crate) curve_hist_requests: usize,
-    pub(crate) curve_histograms: HashMap<(InstanceId, bool), CachedCurveHist>,
-    #[cfg(test)]
-    pub(crate) curve_hist_renders: usize,
     pub(crate) preview: GpuImage,
     pub(crate) preview_rev: u64,
     pub(crate) has_preview: bool,
@@ -318,13 +311,6 @@ impl State {
             stage_room: Cell::new(None),
             snap_panel_bottom: false,
             stage_anim: None,
-            curve_hist_in_flight: None,
-            curve_hist_failed: None,
-            #[cfg(test)]
-            curve_hist_requests: 0,
-            curve_histograms: HashMap::new(),
-            #[cfg(test)]
-            curve_hist_renders: 0,
             preview: GpuImage::new(),
             preview_rev: 0,
             has_preview: false,
@@ -476,9 +462,7 @@ impl State {
 
     pub(crate) fn promote_pending(&mut self, id: InstanceId) {
         self.selected = Some(id);
-        if let Some(entry) = self.curve_histograms.remove(&(id, true)) {
-            self.curve_histograms.insert((id, false), entry);
-        }
+        self.session.jobs.curve_histograms.promote_pending(id);
     }
 
     pub(crate) fn close_other_panels(&mut self) {
@@ -498,7 +482,7 @@ impl State {
             self.wheel_selection.retain(|(id, _), _| *id != inst.id());
             self.curve_selection.retain(|(id, _), _| *id != inst.id());
             self.band_selection.retain(|(id, _), _| *id != inst.id());
-            self.curve_histograms.remove(&(inst.id(), true));
+            self.session.jobs.curve_histograms.forget_pending(inst.id());
             self.tabs.remove(&inst.id());
             self.end_drags();
         }
@@ -552,10 +536,6 @@ impl State {
         self.stage_target = StageTarget::default();
         self.chrome_hidden = false;
         self.stage_anim = None;
-        self.session.jobs.curve_hist_req.cancel();
-        self.curve_hist_in_flight = None;
-        self.curve_hist_failed = None;
-        self.curve_histograms.clear();
         self.tabs.clear();
         self.wheel_selection.clear();
         self.curve_selection.clear();

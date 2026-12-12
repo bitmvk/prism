@@ -31,21 +31,6 @@ pub(crate) enum Quality {
     Final,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct CachedCurveHist {
-    pub(crate) session_id: crate::session::SessionId,
-    pub(crate) prefix_sig: u64,
-    pub(crate) hist: widgets::CurveHistogram,
-}
-
-pub(crate) struct CurveHistOut {
-    pub(crate) session_id: crate::session::SessionId,
-    pub(crate) id: InstanceId,
-    pub(crate) is_pending: bool,
-    pub(crate) prefix_sig: u64,
-    pub(crate) hist: widgets::CurveHistogram,
-}
-
 pub(crate) struct CachedOriginalFit {
     pub(crate) pixels: GpuImage,
     pub(crate) session_id: crate::session::SessionId,
@@ -60,15 +45,6 @@ pub(crate) type LastPreviewRender = (u64, Arc<EditRecord>, Option<CropView>, boo
 pub(crate) type LastTileRender = (u64, Arc<EditRecord>, Option<CropView>, Quality);
 
 impl State {
-    pub(crate) fn curve_histogram_for(&self, id: InstanceId) -> Option<&widgets::CurveHistogram> {
-        let is_pending = self.session.doc.pending().is_some_and(|p| p.id() == id);
-        let session_id = self.session.id();
-        self.curve_histograms
-            .get(&(id, is_pending))
-            .filter(|c| c.session_id == session_id)
-            .map(|c| &c.hist)
-    }
-
     pub(crate) fn base_is_current(&self, next_crop_view: Option<CropView>) -> bool {
         self.base_crop_view == next_crop_view && self.base_frame_px == self.frame_px
     }
@@ -2046,91 +2022,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             }
         }
     }
-    if let Some(r) = s.session.jobs.curve_hist_req.take() {
-        let key = if s.session.jobs.curve_hist_req.is_pending() {
-            None
-        } else {
-            s.curve_hist_in_flight.take()
-        };
-        match r {
-            Ok(out) => {
-                let current_open = s.session.id();
-                if out.session_id == current_open && s.session.doc.rec().is_some() {
-                    s.curve_histograms.insert(
-                        (out.id, out.is_pending),
-                        CachedCurveHist {
-                            session_id: out.session_id,
-                            prefix_sig: out.prefix_sig,
-                            hist: out.hist,
-                        },
-                    );
-                    #[cfg(test)]
-                    {
-                        s.curve_hist_renders += 1;
-                    }
-                    changed = true;
-                }
-            }
-            Err(_) if s.gpu_lost() => {
-                s.engine_lost();
-                changed = true;
-            }
-            Err(_) => {
-                if key.is_some() {
-                    s.curve_hist_failed = key;
-                }
-            }
-        }
-    }
-    if let PanelView::Tool(id) = panel_view(s)
-        && !s.open_in_flight
-        && let Some(eng) = s.engine.clone()
-        && let Some(rec) = s.session.doc.rec_with_pending(eng.registry())
-        && let Some(inst) = s.find_instance(id).cloned()
-        && let Some(def) = eng.registry().tool(&inst.tool)
-        && tool_has_curves(def)
-    {
-        let is_pending = s.session.doc.is_pending(id);
-        let session_id = s.session.id();
-        let sig = s.open_record_prefix_sig(rec, &inst);
-        let fresh = s
-            .curve_histograms
-            .get(&(id, is_pending))
-            .is_some_and(|c| c.session_id == session_id && c.prefix_sig == sig);
-        let key = Some(crate::state::ToolInputKey {
-            session_id,
-            id,
-            prefix_sig: sig,
-        });
-        let in_flight = s.curve_hist_in_flight == key;
-        let failed = s.curve_hist_failed == key;
-        if !fresh && !in_flight && !failed {
-            #[cfg(test)]
-            {
-                s.curve_hist_requests += 1;
-            }
-            let rec_clone = rec.clone();
-            let life = s.session.life();
-            let binned = s.uses_binned_stage;
-            s.curve_hist_in_flight = key;
-            s.session.jobs.curve_hist_req.request((), move |_| {
-                guard(
-                    move || {
-                        let superseded = || life.ended();
-                        let hist = render_curve_histogram(&eng, &rec_clone, &inst, binned, &superseded)?;
-                        Ok(CurveHistOut {
-                            session_id,
-                            id,
-                            is_pending,
-                            prefix_sig: sig,
-                            hist,
-                        })
-                    },
-                    |e| e,
-                )
-            });
-        }
-    }
+    changed |= crate::curve_histograms::poll(s);
     if s.session.jobs.slow_render.take().is_some() && s.has_preview && s.any_render_in_flight() {
         s.show_render_indicator = true;
         changed = true;

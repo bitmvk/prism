@@ -41,8 +41,7 @@ impl State {
         self.original_raw = None;
         self.original_without = None;
         self.last_preview_render = None;
-        self.curve_hist_failed = None;
-        self.curve_histograms.clear();
+        self.session.jobs.curve_histograms.forget_all();
         if self.session.doc.rec().is_some() {
             self.session.doc.redraw();
             self.render(Quality::Final);

@@ -188,14 +188,8 @@ pub fn scene_photo(s: &mut State) {
         let is_pending = s.session.doc.is_pending(id);
         let sig = tool_prefix_sig(rec, &inst);
         if let Ok(hist) = render_curve_histogram(&eng, rec, &inst, false, prism_core::render::NEVER_STALE) {
-            s.curve_histograms.insert(
-                (id, is_pending),
-                CachedCurveHist {
-                    session_id: s.session.id(),
-                    prefix_sig: sig,
-                    hist,
-                },
-            );
+            let key = crate::state::ToolInputKey { session_id: s.session.id(), id, prefix_sig: sig };
+            s.session.jobs.curve_histograms.keep(key, is_pending, hist);
         }
     }
     if std::env::var("PRISM_SNAP_INSTANCES").is_ok() {

@@ -1,6 +1,6 @@
 use crate::document::Document;
 use crate::open::{EmbeddedOut, OpenErr, Opened, ProxyUpgradeOut};
-use crate::render::{CurveHistOut, PreviewOut, SETTLE_MS, SLOW_RENDER_MS};
+use crate::render::{PreviewOut, SETTLE_MS, SLOW_RENDER_MS};
 use prism_core::edit::SourceId;
 use rune::{Latest, Waker};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -52,7 +52,7 @@ pub(crate) struct SessionJobs {
     pub(crate) settle: Latest<u64>,
     pub(crate) slow_render: Latest<u64>,
     pub(crate) original_rendered: Latest<Result<PreviewOut, String>>,
-    pub(crate) curve_hist_req: Latest<Result<CurveHistOut, String>>,
+    pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
     pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
 }
 
@@ -69,7 +69,7 @@ impl SessionJobs {
             settle: job(waker).debounce(Duration::from_millis(SETTLE_MS)),
             slow_render: job(waker).debounce(Duration::from_millis(SLOW_RENDER_MS)),
             original_rendered: job(waker),
-            curve_hist_req: job(waker),
+            curve_histograms: crate::curve_histograms::CurveHistograms::new(waker),
             embedded: Arc::default(),
         }
     }

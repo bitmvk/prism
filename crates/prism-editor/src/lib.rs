@@ -239,6 +239,7 @@ mod raw_panel;
 mod render;
 mod scenes;
 mod session;
+mod curve_histograms;
 mod stack;
 mod stack_panel;
 mod stage;

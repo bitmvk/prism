@@ -160,8 +160,7 @@ pub(crate) fn remove_entry(s: &mut State, id: InstanceId) {
     s.wheel_selection.retain(|(instance, _), _| *instance != id);
     s.curve_selection.retain(|(instance, _), _| *instance != id);
     s.band_selection.retain(|(instance, _), _| *instance != id);
-    s.curve_histograms
-        .retain(|(instance, _), _| *instance != id);
+    s.session.jobs.curve_histograms.forget(id);
     s.tabs.remove(&id);
     s.apply(Change::COMPLETED, |rec| drop(rec.take(id)));
 }
