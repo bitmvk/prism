@@ -610,3 +610,22 @@ fn undo(rt: &mut Rt) {
     tap(rt, "undo");
     settled(rt);
 }
+
+#[test]
+fn a_bake_in_flight_lands_on_the_open_photo_when_another_photo_fails_to_open() {
+    let (def, fx) = rust_tool(AUTO, None);
+    let mut rt = with_tools(vec![def]);
+    fx.hold.store(true, Ordering::SeqCst);
+    let id = add(&mut rt, AUTO);
+    rt.frame(1.0 / 60.0);
+    let token = rt.state.bakes.running[&id].token.clone();
+    let kept = rt.state.session.id();
+    open_via(&mut rt, "unreadable.png", b"not a photo".to_vec());
+    settle(&mut rt, "the open fails", |s| !s.open_in_flight());
+    assert_eq!(rt.state.session.id(), kept, "the open photo's session is untouched");
+    assert!(!token.load(Ordering::SeqCst), "its bake is not cancelled");
+    fx.hold.store(false, Ordering::SeqCst);
+    bakes_land(&mut rt);
+    assert_eq!(baked(&rt, id), Some(amount(&rt, id)), "the bake lands on the photo it was made for");
+    assert!(rt.state.bakes.errors.is_empty());
+}

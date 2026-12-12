@@ -144,14 +144,17 @@ fn early_open_failures_keep_the_current_photo_and_its_edits() {
 }
 
 #[test]
-fn a_decode_failure_after_the_release_clears_the_released_photo() {
+fn a_decode_failure_keeps_the_open_photo_and_its_source_until_another_lands() {
     let mut rt = opened();
+    let kept = rt.state.session.id();
     open_via(&mut rt, "notes.txt", b"not a photo".to_vec());
     settle(&mut rt, "failed open", |s| {
         toast_text(s).starts_with("Could not open") && idle(s)
     });
-    assert!(rt.state.session.doc.rec().is_none(), "the open released the previous photo's pixels before decoding, so the app shows the empty state rather than a photo that can no longer render");
-    assert!(!rt.state.has_preview);
+    assert_eq!(rt.state.session.id(), kept, "a failed open drops only itself");
+    assert!(rt.state.session.doc.rec().is_some());
+    assert!(rt.state.has_preview);
+    assert_eq!(rt.state.engine.as_ref().unwrap().source_count(), 1, "the open photo's source is still held");
     open_via(&mut rt, "again.png", photo_png());
     settle(&mut rt, "recovered", |s| s.has_preview && idle(s));
     assert_eq!(
@@ -165,12 +168,12 @@ fn a_decode_failure_after_the_release_clears_the_released_photo() {
 #[test]
 fn a_superseded_open_never_wipes_the_newer_photos_source() {
     let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
-    let mut session = crate::session::Session::none(None);
+    let session = crate::session::Session::none(None);
     let superseded = session.life();
     let current = open_photo_here(&eng, &superseded, FileHandle::from_bytes("a.png", photo_png())).expect("open");
     assert_eq!(eng.source_count(), 1);
 
-    session.begin_an_open(None);
+    drop(session);
     let stale = open_photo_here(&eng, &superseded, FileHandle::from_bytes("b.png", photo_png2()));
     assert!(stale.is_err(), "the superseded open bails");
     assert_eq!(
@@ -189,10 +192,9 @@ fn a_superseded_open_result_is_ignored() {
     let mut rt = opened();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let kept = rt.state.session.doc.rec().unwrap().source().id.clone();
-    let stale_gen = rt.state.session.id();
-
+    let stale_gen = rt.state.opening.insert(crate::session::Opening::new(None, None)).id();
     rt.update(|s, _| {
-        s.session.begin_an_open(s.waker.as_ref());
+        s.opening = Some(crate::session::Opening::new(s.waker.as_ref(), None));
     });
     let stale_rec = EditRecord::new(SourceRef {
         id: SourceId("stale".into()),
@@ -210,7 +212,7 @@ fn a_superseded_open_result_is_ignored() {
         contexts_not_followed: Vec::new(),
         }))
     });
-    rt.update(|s, _| s.open_result(Err(OpenErr::after_previous_released("stale", stale_gen))));
+    rt.update(|s, _| s.open_result(Err(OpenErr::in_the_engine("stale", stale_gen))));
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
@@ -237,7 +239,7 @@ fn a_superseded_open_result_is_ignored() {
             source: s.session.photo.source.clone().unwrap(),
             rec,
             name: "fresh.png".into(),
-            session_id: s.session.id(),
+            session_id: s.opening.as_ref().unwrap().id(),
             use_binned_stage: false,
             key: SourceId("test-key".into()),
             source_exif: None,
@@ -478,7 +480,7 @@ fn the_first_open_shows_opening_instead_of_the_empty_state() {
         rt.frame(1.0 / 60.0);
     }
     assert!(
-        rt.state.open_in_flight && rt.state.session.doc.rec().is_none(),
+        rt.state.open_in_flight() && rt.state.session.doc.rec().is_none(),
         "the open is still running"
     );
     let shown = texts(&rt);

@@ -522,7 +522,7 @@ fn new_layer(rec: &mut RecordEdit<'_>, def: &ToolDef, combine: Combine) -> MaskL
 }
 
 pub(crate) fn create_empty_mask(s: &mut State) -> Option<InstanceId> {
-    if s.open_in_flight || s.session.doc.rec().is_none() {
+    if s.open_in_flight() || s.session.doc.rec().is_none() {
         return None;
     }
     let mut added = None;
@@ -547,7 +547,7 @@ pub(crate) fn create_mask_with(
 ) -> Option<(InstanceId, InstanceId)> {
     let eng = s.engine.clone()?;
     let def = eng.registry().tool(tool).cloned()?;
-    if s.open_in_flight || s.session.doc.rec().is_none() {
+    if s.open_in_flight() || s.session.doc.rec().is_none() {
         return None;
     }
     let mut added = None;
@@ -722,7 +722,7 @@ fn duplicate_mask(s: &mut State, id: InstanceId) {
 }
 
 pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
-    if s.open_in_flight || s.session.doc.rec().is_none() {
+    if s.open_in_flight() || s.session.doc.rec().is_none() {
         return;
     }
     if !s.masks.open() {
@@ -1159,7 +1159,7 @@ fn flash(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn wanted_overlay(s: &State) -> Option<OverlayKey> {
-    if !overlay_on(s) || s.open_in_flight || !s.has_preview {
+    if !overlay_on(s) || s.open_in_flight() || !s.has_preview {
         return None;
     }
     let mask = overlay_mask(s)?;

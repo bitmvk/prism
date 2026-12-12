@@ -46,14 +46,12 @@ impl SessionLife {
 
 pub(crate) struct SessionJobs {
     life: SessionLife,
-    pub(crate) opened: Latest<Result<Opened, OpenErr>>,
     pub(crate) rendered: Latest<Result<PreviewOut, String>>,
     pub(crate) proxy_upgrade: Latest<Result<ProxyUpgradeOut, String>>,
     pub(crate) settle: Latest<u64>,
     pub(crate) slow_render: Latest<u64>,
     pub(crate) original_rendered: Latest<Result<PreviewOut, String>>,
     pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
-    pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
 }
 
 impl SessionJobs {
@@ -63,14 +61,12 @@ impl SessionJobs {
         }
         Self {
             life: SessionLife::begin(),
-            opened: job(waker),
             rendered: job(waker),
             proxy_upgrade: job(waker),
             settle: job(waker).debounce(Duration::from_millis(SETTLE_MS)),
             slow_render: job(waker).debounce(Duration::from_millis(SLOW_RENDER_MS)),
             original_rendered: job(waker),
             curve_histograms: crate::curve_histograms::CurveHistograms::new(waker),
-            embedded: Arc::default(),
         }
     }
 }
@@ -112,20 +108,46 @@ impl Session {
         self.jobs.life.clone()
     }
 
-    pub(crate) fn begin_an_open(&mut self, waker: Option<&Waker>) -> SessionLife {
-        self.jobs = SessionJobs::new(waker);
-        self.life()
-    }
-
-    pub(crate) fn adopt(&mut self, o: Opened) -> Vec<crate::follow_context::ContextNotFollowed> {
-        self.photo = OpenPhoto {
+    pub(crate) fn of_an_open(opening: Opening, o: Opened) -> (Self, Vec<crate::follow_context::ContextNotFollowed>) {
+        let photo = OpenPhoto {
             source: Some(o.source),
             name: o.name,
             exif: o.source_exif,
             key: Some(o.key),
         };
-        self.doc.open(o.rec);
-        o.contexts_not_followed
+        let mut doc = Document::default();
+        doc.open(o.rec);
+        (Self { doc, photo, jobs: opening.next_jobs }, o.contexts_not_followed)
+    }
+}
+
+pub(crate) struct Opening {
+    next_jobs: SessionJobs,
+    pub(crate) opened: Latest<Result<Opened, OpenErr>>,
+    pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
+    library_photo: Option<u64>,
+}
+
+impl Opening {
+    pub(crate) fn new(waker: Option<&Waker>, library_photo: Option<u64>) -> Self {
+        Self {
+            next_jobs: SessionJobs::new(waker),
+            opened: waker.map_or_else(Latest::default, |w| Latest::new(w.clone())),
+            embedded: Arc::default(),
+            library_photo,
+        }
+    }
+
+    pub(crate) fn id(&self) -> SessionId {
+        self.next_jobs.life.id()
+    }
+
+    pub(crate) fn life(&self) -> SessionLife {
+        self.next_jobs.life.clone()
+    }
+
+    pub(crate) fn library_photo(&self) -> Option<u64> {
+        self.library_photo
     }
 }
 
@@ -134,14 +156,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn beginning_an_open_ends_the_life_its_previous_jobs_ran_under() {
-        let mut session = Session::none(None);
-        let before = session.life();
-        let after = session.begin_an_open(None);
-        assert!(before.ended(), "work started for the replaced photo sees it is over");
-        assert!(!after.ended());
-        assert_ne!(before.id(), after.id());
-        assert_eq!(session.id(), after.id());
+    fn an_opening_leaves_the_open_session_alive_and_its_life_becomes_the_landed_sessions() {
+        let session = Session::none(None);
+        let opening = Opening::new(None, None);
+        let (before, next) = (session.life(), opening.life());
+        assert!(!before.ended(), "work for the open photo goes on while another opens");
+        assert_ne!(before.id(), next.id());
+        drop(session);
+        assert!(before.ended());
+        assert!(!next.ended());
+    }
+
+    #[test]
+    fn dropping_an_opening_that_never_landed_ends_its_life() {
+        let opening = Opening::new(None, None);
+        let life = opening.life();
+        drop(opening);
+        assert!(life.ended(), "a superseded or failed open's work sees it is over");
     }
 
     #[test]

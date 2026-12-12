@@ -27,7 +27,7 @@ fn raw_mosaic_offers_demosaic_choice() {
         ))
         .unwrap();
     rt.update(|s, _| {
-        s.open_result(Ok(Opened {
+        s.land_an_open(Opened {
             source,
             rec,
             name: "raw".into(),
@@ -36,7 +36,7 @@ fn raw_mosaic_offers_demosaic_choice() {
             key: SourceId("test-key".into()),
             source_exif: None,
         contexts_not_followed: Vec::new(),
-        }))
+        })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
     let bilinear = ToolId::new("builtin.demosaic.bilinear");
@@ -119,7 +119,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
     }));
     let (source, rec) = eng.add_source(img).unwrap();
     rt.update(|s, _| {
-        s.open_result(Ok(Opened {
+        s.land_an_open(Opened {
             source,
             rec,
             name: "raw".into(),
@@ -128,7 +128,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
             key: SourceId("test-key".into()),
             source_exif: None,
         contexts_not_followed: Vec::new(),
-        }))
+        })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
     tap(&mut rt, "tool-raw");
@@ -193,7 +193,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
         ))
         .unwrap();
     rt.update(|s, _| {
-        s.open_result(Ok(Opened {
+        s.land_an_open(Opened {
             source,
             rec,
             name: "raw".into(),
@@ -202,7 +202,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
             key: SourceId("test-key".into()),
             source_exif: None,
         contexts_not_followed: Vec::new(),
-        }))
+        })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
     tap(&mut rt, "tool-raw");
@@ -342,7 +342,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
     let eng = rt.state.engine.clone().unwrap();
     let (source, rec, manual, auto) = warped_raw(&eng);
     rt.update(|s, _| {
-        s.open_result(Ok(Opened {
+        s.land_an_open(Opened {
             source,
             rec,
             name: "warped".into(),
@@ -351,7 +351,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
             key: SourceId("test-key".into()),
             source_exif: None,
         contexts_not_followed: Vec::new(),
-        }))
+        })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
     tap(&mut rt, "tool-raw");
@@ -527,7 +527,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     let eng = rt.state.engine.clone().unwrap();
     let (source, rec) = testmaker_raw(&eng, "raw-testmaker");
     rt.update(|s, _| {
-        s.open_result(Ok(Opened {
+        s.land_an_open(Opened {
             source,
             rec,
             name: "raw".into(),
@@ -536,7 +536,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
             key: SourceId("test-key".into()),
             source_exif: None,
         contexts_not_followed: Vec::new(),
-        }))
+        })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
     let steps = |rt: &Runtime<State>| rt.state.session.doc.history().len(history::Dir::Undo);

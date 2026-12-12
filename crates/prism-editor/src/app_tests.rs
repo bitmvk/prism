@@ -123,8 +123,7 @@ pub(super) fn idle_but_held(s: &State) -> bool {
         && !s.tile_worker.is_busy()
         && !s.session.jobs.original_rendered.is_pending()
         && s.original_in_flight.is_none()
-        && !s.session.jobs.opened.is_pending()
-        && !s.open_in_flight
+        && !s.open_in_flight()
         && !s.exporting.in_flight()
         && !s.session.jobs.settle.is_pending()
         && s.zoom_anim.is_none()

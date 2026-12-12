@@ -311,7 +311,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
         .unwrap();
     let raw_demosaic_id = rec.raw().unwrap().demosaic.id();
     rt.update(|s, _| {
-        s.open_result(Ok(Opened {
+        s.land_an_open(Opened {
             source,
             rec,
             name: "raw.dng".into(),
@@ -320,7 +320,7 @@ fn raw_block_entries_cannot_be_reordered_or_undercut() {
             key: SourceId("test-key".into()),
             source_exif: None,
         contexts_not_followed: Vec::new(),
-        }))
+        })
     });
     settle(&mut rt, "raw preview", |s| s.has_preview && idle(s));
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));

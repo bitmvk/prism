@@ -84,7 +84,6 @@ pub(crate) struct ProxyUpgradeOut {
 pub(crate) struct OpenErr {
     pub(crate) msg: String,
     pub(crate) kind: OpenFailure,
-    pub(crate) previous_photo_released: bool,
     pub(crate) session_id: crate::session::SessionId,
 }
 
@@ -97,26 +96,12 @@ pub(crate) enum OpenFailure {
 }
 
 impl OpenErr {
-    pub(crate) fn before_engine_touched(
-        kind: OpenFailure,
-        msg: impl Into<String>,
-        session_id: crate::session::SessionId,
-    ) -> Self {
-        Self {
-            msg: msg.into(),
-            kind,
-            previous_photo_released: false,
-            session_id,
-        }
+    pub(crate) fn of(kind: OpenFailure, msg: impl Into<String>, session_id: crate::session::SessionId) -> Self {
+        Self { msg: msg.into(), kind, session_id }
     }
 
-    pub(crate) fn after_previous_released(msg: impl Into<String>, session_id: crate::session::SessionId) -> Self {
-        Self {
-            msg: msg.into(),
-            kind: OpenFailure::Engine,
-            previous_photo_released: true,
-            session_id,
-        }
+    pub(crate) fn in_the_engine(msg: impl Into<String>, session_id: crate::session::SessionId) -> Self {
+        Self::of(OpenFailure::Engine, msg, session_id)
     }
 }
 
@@ -151,14 +136,13 @@ impl State {
         self.lib.screen = library_ui::Screen::Editor;
         let raw_tools = self.raw_tools();
         self.stop_rendering_the_photo_being_replaced();
-        let life = self.session.begin_an_open(self.waker.as_ref());
-        self.lib.opening = persistence.library_photo.map(|id| (id, life.id()));
-        self.open_in_flight = true;
-        let (embedded_slot, waker) = (self.session.jobs.embedded.clone(), self.waker.clone());
+        let opening = self.opening.insert(crate::session::Opening::new(self.waker.as_ref(), persistence.library_photo));
+        let life = opening.life();
+        let (embedded_slot, waker) = (opening.embedded.clone(), self.waker.clone());
         let platform = self.lib.media.clone();
         let store = persistence.store;
         let session_id = life.id();
-        self.session.jobs.opened.request(handle, move |h| {
+        opening.opened.request(handle, move |h| {
             guard(
                 move || {
                     open_photo_with(
@@ -172,7 +156,7 @@ impl State {
                         h,
                     )
                 },
-                |panic| OpenErr::after_previous_released(panic, session_id),
+                |panic| OpenErr::in_the_engine(panic, session_id),
             )
         });
     }
@@ -187,20 +171,20 @@ impl State {
     }
 
     pub(crate) fn open_result(&mut self, r: Result<Opened, OpenErr>) {
-        let current = self.session.id();
+        let current = self.opening.as_ref().map(|o| o.id());
         match r {
-            Ok(o) if o.session_id != current => {}
-            Err(e) if e.session_id != current => {}
+            Ok(o) if Some(o.session_id) != current => {}
+            Err(e) if Some(e.session_id) != current => {}
             Ok(o) => self.land_an_open(o),
             Err(e) => {
-                self.open_in_flight = false;
+                let opening = self.opening.take().expect("a result of the open in flight");
                 if self.gpu_lost() {
                     self.engine_lost();
                     return;
                 }
-                let ours = library_ui::take_our_opening(self);
-                if e.previous_photo_released {
-                    self.end_session();
+                let ours = opening.library_photo().is_some();
+                if self.session.doc.rec().is_some() {
+                    self.render(Quality::Final);
                 }
                 self.show_toast(format!("Could not open: {}", e.msg), ToastKind::Error);
                 library_ui::open_failed(self, e.kind, ours);
@@ -209,7 +193,15 @@ impl State {
     }
 
     pub(crate) fn land_an_open(&mut self, o: Opened) {
-        self.open_in_flight = false;
+        let opening = match self.opening.take() {
+            Some(opening) if opening.id() == o.session_id => opening,
+            other => {
+                self.opening = other;
+                crate::session::Opening::new(self.waker.as_ref(), None)
+            }
+        };
+        let library_photo = opening.library_photo();
+        library_ui::save_now(self);
         self.generation.fetch_add(1, Ordering::SeqCst);
         let embedded_preview_on_screen =
             self.open_stage == OpenStage::Embedded && self.embedded_session == o.session_id && self.has_preview;
@@ -217,7 +209,8 @@ impl State {
         let use_binned_stage = o.use_binned_stage;
         let session_id = o.session_id;
         self.reset_view_state();
-        let not_followed = self.session.adopt(o);
+        let (session, not_followed) = crate::session::Session::of_an_open(opening, o);
+        self.session = session;
         self.report_contexts_not_followed(not_followed);
         if embedded_preview_on_screen {
             self.has_preview = true;
@@ -230,13 +223,13 @@ impl State {
         }
         self.uses_binned_stage = use_binned_stage;
         self.render(Quality::Final);
-        library_ui::opened(self);
+        library_ui::opened(self, library_photo);
     }
 
     pub(crate) fn end_session(&mut self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.session = crate::session::Session::none(self.waker.as_ref());
-        self.open_in_flight = false;
+        self.opening = None;
         self.clear_render_busy();
         self.clear_original_busy();
         self.lib.editing = None;
@@ -281,7 +274,7 @@ pub(crate) fn open_photo_here(eng: &Engine, life: &SessionLife, handle: FileHand
 fn bail_if_superseded(life: &SessionLife) -> Result<(), OpenErr> {
     let session_id = life.id();
     if life.ended() {
-        return Err(OpenErr::before_engine_touched(
+        return Err(OpenErr::of(
             OpenFailure::Superseded,
             "superseded",
             session_id,
@@ -336,14 +329,14 @@ pub(crate) fn open_photo_with(
 ) -> Result<Opened, OpenErr> {
     let session_id = life.id();
     let bytes: Arc<Vec<u8>> = Arc::new(handle.read_bytes().map_err(|e| {
-        OpenErr::before_engine_touched(
+        OpenErr::of(
             OpenFailure::Unreadable,
             format!("read failed: {e}"),
             session_id,
         )
     })?);
     if bytes.is_empty() {
-        return Err(OpenErr::before_engine_touched(
+        return Err(OpenErr::of(
             OpenFailure::Empty,
             "the file is empty",
             session_id,
@@ -365,7 +358,7 @@ pub(crate) fn open_photo_with(
     );
     bail_if_superseded(life)?;
     let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform, Caller::Plan)
-        .map_err(|e| OpenErr::after_previous_released(e, session_id))?;
+        .map_err(|e| OpenErr::in_the_engine(e, session_id))?;
     let source_exif = crate::exif::extract(&bytes).map(Arc::from);
     drop(bytes);
     let use_binned_stage = should_use_binned_stage(eng, &rec, size);

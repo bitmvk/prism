@@ -67,7 +67,7 @@ impl State {
     }
 
     pub(crate) fn waiting_on_open_or_export(&self) -> bool {
-        self.open_in_flight || self.exporting.in_flight()
+        self.open_in_flight() || self.exporting.in_flight()
     }
 
     pub(crate) fn any_render_in_flight(&self) -> bool {
@@ -1650,14 +1650,10 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             Err(e) => s.show_toast(format!("GPU unavailable: {e}"), ToastKind::Error),
         }
     }
-    let embedded = s
-        .session.jobs.embedded
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .take();
+    let embedded = (s.opening.as_ref()).and_then(|o| o.embedded.lock().unwrap_or_else(|p| p.into_inner()).take());
     if let Some(emb) = embedded {
-        let current_open = s.session.id();
-        if emb.session_id == current_open
+        let current_open = s.opening.as_ref().map(|o| o.id());
+        if Some(emb.session_id) == current_open
             && s.open_stage == OpenStage::None
             && emb.w > 0
             && emb.h > 0
@@ -1672,7 +1668,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             s.set_open_stage(OpenStage::Embedded);
         }
     }
-    if let Some(r) = s.session.jobs.opened.take() {
+    if let Some(r) = s.opening.as_mut().and_then(|o| o.opened.take()) {
         changed = true;
         s.open_result(r);
     }

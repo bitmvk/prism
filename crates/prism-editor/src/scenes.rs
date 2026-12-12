@@ -14,8 +14,8 @@ pub fn scene_photo(s: &mut State) {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    let life = s.session.begin_an_open(s.waker.as_ref());
-    let o = open_photo_here(&eng, &life, FileHandle::from_bytes(name, bytes)).expect("open");
+    let opening = s.opening.insert(crate::session::Opening::new(s.waker.as_ref(), None));
+    let o = open_photo_here(&eng, &opening.life(), FileHandle::from_bytes(name, bytes)).expect("open");
     s.land_an_open(o);
     s.lib.screen = library_ui::Screen::Editor;
     let set = |s: &mut State, path: &ParamPath, v: ParamValue| {

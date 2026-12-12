@@ -1623,7 +1623,7 @@ pub(crate) fn photo_stage(
         }
         (p, original_pixels_ready)
     } else {
-        let opening = s.open_in_flight || s.session.doc.rec().is_some();
+        let opening = s.open_in_flight() || s.session.doc.rec().is_some();
         let (msg, hint) = if opening {
             ("Opening…", "")
         } else {

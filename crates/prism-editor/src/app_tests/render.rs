@@ -613,7 +613,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
         ))
         .unwrap();
     rt.update(|s, _| {
-        s.open_result(Ok(Opened {
+        s.land_an_open(Opened {
             source: initial_source,
             rec: initial_rec,
             name: "raw.dng".into(),
@@ -622,7 +622,7 @@ fn press_and_hold_at_fit_shows_true_original_and_caches_per_photo() {
             key: SourceId("test-key".into()),
             source_exif: None,
         contexts_not_followed: Vec::new(),
-        }));
+        });
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
 
@@ -802,7 +802,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     let eng = rt.state.engine.clone().unwrap();
     let (source, rec) = big_raw(&eng, "raw-original-proxy");
     rt.update(|s, _| {
-        s.open_result(Ok(Opened {
+        s.land_an_open(Opened {
             source,
             rec,
             name: "raw".into(),
@@ -811,7 +811,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
             key: SourceId("test-key".into()),
             source_exif: None,
         contexts_not_followed: Vec::new(),
-        }))
+        })
     });
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
     rt.update(|s, _| {

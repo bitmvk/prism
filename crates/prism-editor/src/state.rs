@@ -83,7 +83,7 @@ pub struct State {
     pub(crate) applied_tile_log: Vec<(DrawnVersion, u8, Quality, bool)>,
     #[cfg(test)]
     pub(crate) open_stage_log: Vec<OpenStage>,
-    pub(crate) open_in_flight: bool,
+    pub(crate) opening: Option<crate::session::Opening>,
     pub(crate) render_in_flight: Option<u64>,
     pub(crate) show_render_indicator: bool,
     pub(crate) original_gen: Arc<AtomicU64>,
@@ -212,6 +212,10 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn open_in_flight(&self) -> bool {
+        self.opening.is_some()
+    }
+
     pub(crate) fn new<S: Shell>() -> Self {
         let media = if cfg!(test) {
             media::for_tests()
@@ -289,7 +293,7 @@ impl State {
             applied_tile_log: Vec::new(),
             #[cfg(test)]
             open_stage_log: Vec::new(),
-            open_in_flight: false,
+            opening: None,
             render_in_flight: None,
             show_render_indicator: false,
             original_gen: Arc::new(AtomicU64::new(0)),

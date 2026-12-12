@@ -935,7 +935,7 @@ fn a_photo_tapped_while_an_export_finishes_opens_after_it() {
     tap(&mut rt, &format!("lib-photo-{c}"));
     assert_eq!(rt.state.lib.screen, Screen::Library);
     assert_eq!(toast_text(&rt.state), "Finishing export…");
-    assert!(!rt.state.open_in_flight);
+    assert!(!rt.state.open_in_flight());
     drop(held);
     settle(&mut rt, "written and opened", |s| {
         s.lib.editing == Some(c) && s.has_preview && quiet(s)
@@ -2711,4 +2711,35 @@ fn switching_the_crop_view_redraws_without_queueing_a_save() {
     assert_ne!(crate::stage::crop_view(&rt.state), shown, "the tab switched the crop view");
     assert_ne!(rt.state.session.doc.drawn_version(), drawn, "the crop view redraws the photo");
     assert_eq!(rt.state.session.doc.content_version(), content, "the record did not change");
+}
+
+#[test]
+fn an_edit_made_while_another_photo_opens_is_on_disk_once_that_photo_lands() {
+    let dir = temp_dir("edit-during-open");
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    import(&mut rt, &["fake:a", "fake:c"]);
+    settle(&mut rt, "imported", quiet);
+    rt.frame(1.0 / 60.0);
+    open_from_library(&mut rt, "fake:a");
+    edit_exposure(&mut rt, 0.5);
+    settle(&mut rt, "the first edit saved", quiet);
+    let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
+    let a_source = crate::library_ui::source_of(&rt.state, a).unwrap();
+    let tool = rt.state.selected.or(rt.state.session.doc.pending().map(|p| p.id())).unwrap();
+    media.hold(&["fake:c"]);
+    rt.update(|s, _| crate::library_ui::open_photo(s, c));
+    settle(&mut rt, "c's open waits for its original", |_| !media.held.lock().unwrap().is_empty());
+    rt.update(|s, _| set_param(s, tool, param_path!("tone.exposure"), 1.0, Progress::GestureStep));
+    media.release();
+    settle(&mut rt, "c lands", |s| s.lib.editing == Some(c) && s.has_preview && quiet(s));
+    rt.state.lib.library.flush();
+    let on_disk = crate::library::Library::load(Some(&dir)).store().load(&a_source).unwrap().expect("a's record");
+    let rec = rt.state.engine.as_ref().unwrap().admit(on_disk).unwrap();
+    assert_eq!(
+        rec.find(tool).unwrap().params.at_as::<f32>(param_path!("tone.exposure")),
+        Some(1.0),
+        "the edit made on a while c loaded was saved before c replaced it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

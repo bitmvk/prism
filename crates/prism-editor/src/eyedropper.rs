@@ -201,7 +201,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     let Some(rec) = s.session.doc.rec_with_pending(eng.registry()) else {
         return;
     };
-    let Some(inst) = s.find_instance(id).filter(|_| !s.open_in_flight) else {
+    let Some(inst) = s.find_instance(id).filter(|_| !s.open_in_flight()) else {
         return;
     };
     let rec = rec.clone();
@@ -357,7 +357,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     let (Some(rgb), Some(_)) = (sample.rgb, sample.frame_pos) else {
         return false;
     };
-    let Some(mask) = masks::preview_mask(s, a.id).filter(|_| !s.open_in_flight) else {
+    let Some(mask) = masks::preview_mask(s, a.id).filter(|_| !s.open_in_flight()) else {
         return false;
     };
     let Some(current) = current_value(s, a.id, path) else {

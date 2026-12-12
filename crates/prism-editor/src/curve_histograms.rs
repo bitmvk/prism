@@ -138,7 +138,7 @@ fn land(s: &mut State) -> bool {
 
 fn request_for_the_open_tool(s: &mut State) {
     let PanelView::Tool(id) = panel_view(s) else { return };
-    if s.open_in_flight {
+    if s.open_in_flight() {
         return;
     }
     let Some(eng) = s.engine.clone() else { return };

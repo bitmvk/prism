@@ -591,7 +591,6 @@ pub(crate) struct LibraryUi {
     pub(crate) library: Library,
     pub(crate) media: Arc<dyn Media>,
     pub(crate) editing: Option<u64>,
-    pub(crate) opening: Option<(u64, crate::session::SessionId)>,
     pub(crate) picking_folder: bool,
     pub(crate) settings: crate::settings_ui::Nav,
     pending_open: Option<u64>,
@@ -642,7 +641,6 @@ impl LibraryUi {
             library: Library::load(app_dir),
             media,
             editing: None,
-            opening: None,
             pending_open: None,
             picking_folder: false,
             settings: Default::default(),
@@ -1267,7 +1265,7 @@ pub(crate) struct Flight {
 }
 
 pub(crate) fn stage_photo(s: &State, lay: &crate::StageLayout) -> Option<El> {
-    let id = s.lib.editing.or(s.lib.opening.map(|(id, _)| id))?;
+    let id = photo_on_stage(s)?;
     let flight = s.lib.flight.as_ref().filter(|f| f.id == id);
     let aspect = match flight {
         _ if s.has_preview => lay.aspect,
@@ -1314,7 +1312,7 @@ fn poll_flight(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         tx.wake_after(Duration::from_secs_f64(f.lands - clock));
         return false;
     }
-    let ours = s.lib.editing.or(s.lib.opening.map(|(id, _)| id)) == Some(f.id);
+    let ours = photo_on_stage(s) == Some(f.id);
     if s.has_preview || !ours || s.lib.screen != Screen::Editor {
         s.lib.flight = None;
         return true;
@@ -1340,7 +1338,7 @@ pub(crate) fn show_library(s: &mut State) {
 fn leave_editor(s: &mut State) {
     save_now(s);
     if let (Some(id), Some(rec), Some(key), false) =
-        (s.lib.editing, s.session.doc.rec(), &s.session.photo.key, s.open_in_flight)
+        (s.lib.editing, s.session.doc.rec(), &s.session.photo.key, s.open_in_flight())
     {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
@@ -1444,12 +1442,12 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
     s.lib.thumbs.clear();
 }
 
-pub(crate) fn opened(s: &mut State) {
-    let current = s.session.id();
-    s.lib.editing = match s.lib.opening.take() {
-        Some((id, session_id)) if session_id == current => Some(id),
-        _ => None,
-    };
+fn photo_on_stage(s: &State) -> Option<u64> {
+    s.lib.editing.or(s.opening.as_ref().and_then(|o| o.library_photo()))
+}
+
+pub(crate) fn opened(s: &mut State, library_photo: Option<u64>) {
+    s.lib.editing = library_photo;
     s.lib.autosave.opened(s.session.doc.content_version(), s.clock);
     if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
         let edited = !rec.stack().is_empty();
@@ -1457,11 +1455,6 @@ pub(crate) fn opened(s: &mut State) {
             s.show_toast("This photo was changed by another app", ToastKind::Info);
         }
     }
-}
-
-pub(crate) fn take_our_opening(s: &mut State) -> bool {
-    let current = s.session.id();
-    s.lib.opening.take().is_some_and(|(_, g)| g == current)
 }
 
 pub(crate) fn open_failed(s: &mut State, kind: OpenFailure, ours: bool) {

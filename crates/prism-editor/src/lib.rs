@@ -104,7 +104,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     let header = chrome.then(|| {
         if mask_mode {
             masks::header(s)
-        } else if s.session.doc.rec().is_none() && s.open_in_flight {
+        } else if s.session.doc.rec().is_none() && s.open_in_flight() {
             library_ui::chrome_in(header(s), -12.0)
         } else {
             header(s)
@@ -128,7 +128,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             Some(masks::bottom_bar(s, tools, bottom))
         }
         (Some(eng), Some(rec)) => Some(tool_bar(s, eng, rec, bottom)),
-        _ if s.open_in_flight => Some(library_ui::chrome_in(
+        _ if s.open_in_flight() => Some(library_ui::chrome_in(
             bottom_row("tool-row", row().w_full().h(TOOL_ROW_H), bottom),
             12.0,
         )),
