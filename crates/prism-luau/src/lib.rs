@@ -738,7 +738,7 @@ impl Script {
 enum Slot {
     Empty,
     Loading,
-    Idle { thread: ThreadId, vm: Vm, returned: u64 },
+    Idle { thread: ThreadId, vm: Box<Vm>, returned: u64 },
     Leased,
 }
 
@@ -750,7 +750,7 @@ struct PoolState {
 impl PoolState {
     fn lease_idle(&mut self, number: VmNumber) -> Vm {
         match std::mem::replace(&mut self.slots[number.0], Slot::Leased) {
-            Slot::Idle { vm, .. } => vm,
+            Slot::Idle { vm, .. } => *vm,
             _ => unreachable!("a VM is leased only from an idle slot"),
         }
     }
@@ -769,7 +769,7 @@ impl PoolState {
 
     fn give_back(&mut self, number: VmNumber, vm: Vm) {
         self.returns += 1;
-        self.slots[number.0] = Slot::Idle { thread: std::thread::current().id(), vm, returned: self.returns };
+        self.slots[number.0] = Slot::Idle { thread: std::thread::current().id(), vm: Box::new(vm), returned: self.returns };
     }
 
     fn empty(&self) -> Option<VmNumber> {
