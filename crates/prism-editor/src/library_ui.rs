@@ -887,15 +887,11 @@ fn leave_editor(s: &mut State) {
     s.end_session();
 }
 
-pub(crate) fn retry_failed_thumbnails(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Needs {
-    if let Some(wait) = s.lib.thumbs.queue_due_retries(clock) {
-        tx.wake_after(wait);
+pub(crate) fn owes(s: &State) -> Option<crate::render::InFlight> {
+    if s.lib.in_flight() {
+        return Some(crate::render::InFlight::Library);
     }
-    crate::needs::Needs::NOTHING
-}
-
-pub(crate) fn a_thumbnail_retry_is_due(s: &State) -> bool {
-    s.lib.thumbs.a_retry_is_due(s.clock)
+    s.lib.thumbs.a_retry_is_due(s.clock).then_some(crate::render::InFlight::ThumbnailRetry)
 }
 
 pub(crate) fn develop_the_waiting_thumbnails(s: &mut State) {
@@ -1196,7 +1192,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> crate::needs::Need
     develop_the_waiting_thumbnails(s);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
     let ready = lib.thumbs_ready();
-    s.lib.thumbs.queue_wanted(|key, bucket, need| {
+    s.lib.thumbs.queue_wanted(clock, |key, bucket, need| {
         if !ready {
             return None;
         }

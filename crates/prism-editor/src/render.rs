@@ -1628,11 +1628,7 @@ const POLLED: &[Polled] = &[
         owes: |s| s.pointer_nudge.is_some().then_some(InFlight::PointerNudge),
     },
     Polled { poll: |s, p| poll_panel_fling(s, p.clock, p.tx), owes: |s| s.panel_fling.running().then_some(InFlight::PanelFling) },
-    Polled {
-        poll: |s, p| library_ui::retry_failed_thumbnails(s, p.clock, p.tx),
-        owes: |s| library_ui::a_thumbnail_retry_is_due(s).then_some(InFlight::ThumbnailRetry),
-    },
-    Polled { poll: |s, p| library_ui::poll(s, p.clock, p.tx), owes: |s| s.lib.in_flight().then_some(InFlight::Library) },
+    Polled { poll: |s, p| library_ui::poll(s, p.clock, p.tx), owes: library_ui::owes },
     Polled {
         poll: |s, _| library_ui::poll_the_batch(s),
         owes: |s| library_ui::a_batch_waits_for_the_engine(s).then_some(InFlight::BatchWaitsForTheEngine),
