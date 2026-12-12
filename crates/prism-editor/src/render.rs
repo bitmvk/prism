@@ -1507,6 +1507,7 @@ pub(crate) enum InFlight {
     Engine,
     Open,
     Tiles,
+    StaleZoomTiles,
     Preview,
     ProxyUpgrade,
     LookWhileZoomed,
@@ -1617,7 +1618,7 @@ const POLLED: &[Polled] = &[
     Polled { poll: |s, _| crate::export_ui::poll(s), in_flight: While(InFlight::Export, |s| s.exporting.in_flight()) },
     Polled {
         poll: |s, p| refresh_stale_zoom_tiles(s, p.stale_zoom_tiles),
-        in_flight: NothingInTheBackground,
+        in_flight: While(InFlight::StaleZoomTiles, zoom_tiles_are_stale),
     },
     Polled { poll: |s, p| eyedropper::poll(s, p.tx), in_flight: While(InFlight::Eyedropper, |s| s.eyedropper.in_flight()) },
     Polled { poll: |s, p| masks::poll(s, p.tx), in_flight: While(InFlight::Masks, |s| s.masks.in_flight()) },
@@ -1896,26 +1897,33 @@ enum ZoomTiles {
     Refreshing,
 }
 
-fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
-    if !s.has_preview
-        || !s.zoom().is_zoomed()
-        || s.session.view.crop.settle.is_some()
-        || s.session.view.gesture_running()
-        || s.session.view.animation().is_some()
-        || s.session.stage.anim.is_some()
-    {
-        return ZoomTiles::Refreshing;
-    }
-    let aspect = s.preview_aspect();
-    s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
-    let stale = !s.session.original.holding()
+fn the_zoomed_view_is_at_rest(s: &State) -> bool {
+    s.has_preview
+        && s.zoom().is_zoomed()
+        && s.session.view.crop.settle.is_none()
+        && !s.session.view.gesture_running()
+        && s.session.view.animation().is_none()
+        && s.session.stage.anim.is_none()
+}
+
+fn zoom_tiles_are_stale(s: &State) -> bool {
+    the_zoomed_view_is_at_rest(s)
+        && !s.session.original.holding()
         && !s.session.original.armed()
         && s.session.drags.geometry.is_none()
         && !s.session.jobs.rendered.is_pending()
         && !s.tile_worker.is_busy()
         && s.base_is_current(crop_view(s))
-        && !s.visible_tiles_fresh(tiles::TileNamespace::Edited);
-    if stale { ZoomTiles::Stale } else { ZoomTiles::Refreshing }
+        && !s.visible_tiles_fresh(tiles::TileNamespace::Edited)
+}
+
+fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
+    if !the_zoomed_view_is_at_rest(s) {
+        return ZoomTiles::Refreshing;
+    }
+    let aspect = s.preview_aspect();
+    s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
+    if zoom_tiles_are_stale(s) { ZoomTiles::Stale } else { ZoomTiles::Refreshing }
 }
 
 fn refresh_stale_zoom_tiles(s: &mut State, seen: ZoomTiles) -> Needs {
