@@ -224,6 +224,38 @@ fn a_move_before_any_stroke_began_draws_nothing() {
     assert_eq!(strokes_of(&stroked(&def, &p, Phase::Move, Pt::new(0.5, 0.5), 1.0)), vec![]);
 }
 
+#[test]
+fn a_second_begin_without_an_end_starts_a_new_stroke_and_leaves_the_first_as_drawn() {
+    let def = mask_tool("builtin.mask.brush");
+    let first = stroked(&def, &def.default_params(), Phase::Begin, Pt::new(0.1, 0.1), 1.0);
+    let first = stroked(&def, &first, Phase::Move, Pt::new(0.2, 0.2), 1.0);
+    let second = stroked(&def, &first, Phase::Begin, Pt::new(0.8, 0.8), 1.0);
+    let strokes = strokes_of(&second);
+    assert_eq!(strokes.len(), 2);
+    assert_eq!(strokes[0], strokes_of(&first)[0]);
+    assert_eq!(strokes[1].points, vec![StrokePoint { at: Pt::new(0.8, 0.8), pressure: 1.0 }]);
+}
+
+#[test]
+fn a_move_after_an_end_extends_the_last_stroke_because_the_hook_keeps_no_gesture_state() {
+    let def = mask_tool("builtin.mask.brush");
+    let begun = stroked(&def, &def.default_params(), Phase::Begin, Pt::new(0.1, 0.1), 1.0);
+    let ended = stroked(&def, &begun, Phase::End, Pt::new(0.1, 0.1), 1.0);
+    let moved = stroked(&def, &ended, Phase::Move, Pt::new(0.3, 0.3), 1.0);
+    let strokes = strokes_of(&moved);
+    assert_eq!(strokes.len(), 1, "no stroke is started by a move");
+    assert_eq!(strokes[0].points.last(), Some(&StrokePoint { at: Pt::new(0.3, 0.3), pressure: 1.0 }));
+}
+
+#[test]
+fn a_strokes_points_keep_the_pressure_they_were_drawn_with_from_zero_to_one() {
+    let def = mask_tool("builtin.mask.brush");
+    let begun = stroked(&def, &def.default_params(), Phase::Begin, Pt::new(0.1, 0.1), 0.0);
+    let moved = stroked(&def, &begun, Phase::Move, Pt::new(0.2, 0.1), 1.0);
+    let pressures: Vec<f32> = strokes_of(&moved)[0].points.iter().map(|p| p.pressure).collect();
+    assert_eq!(pressures, vec![0.0, 1.0]);
+}
+
 fn migrated(def: &ToolDef, from: u32, p: Params) -> Params {
     value(def.callbacks.migrate(from, p))
 }
