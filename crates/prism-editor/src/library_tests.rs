@@ -518,6 +518,25 @@ fn a_save_that_could_not_be_written_is_reported_once_kept_for_a_reopen_and_lands
 }
 
 #[test]
+fn opening_the_photo_that_is_open_or_opening_starts_no_open() {
+    let mut rt = app_on(phone(), None);
+    import(&mut rt, &["fake:a", "fake:b"]);
+    let id = photo_id(&rt.state, "fake:a");
+    rt.update(|s, _| crate::library_ui::open_photo(s, id));
+    assert!(rt.state.open_in_flight());
+    let opening = rt.state.opening.as_ref().map(|o| o.library_photo());
+    rt.update(|s, _| crate::library_ui::open_photo(s, id));
+    assert_eq!(rt.state.opening.as_ref().map(|o| o.library_photo()), opening, "the open on its way is the one kept");
+    settle(&mut rt, "open", |s| s.has_preview && quiet(s));
+    edit_exposure(&mut rt, 1.0);
+    let edited = rt.state.session.doc.rec().cloned();
+    rt.update(|s, _| crate::library_ui::open_photo(s, id));
+    assert!(!rt.state.open_in_flight(), "the open photo is not opened again");
+    settle(&mut rt, "idle", quiet);
+    assert_eq!(rt.state.session.doc.rec().cloned(), edited, "the edit made since the open stays");
+}
+
+#[test]
 fn a_missing_original_is_shown_and_never_opened() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

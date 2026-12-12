@@ -1391,6 +1391,9 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
     let Some(photo) = s.lib.library.get(id) else {
         return;
     };
+    if photo_on_stage(s) == Some(id) {
+        return;
+    }
     if s.lib.missing.contains(&id) {
         s.show_toast(
             format!("The original of {} is missing", photo.name),
