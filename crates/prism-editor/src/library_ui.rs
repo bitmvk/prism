@@ -2261,7 +2261,7 @@ fn land_writes(s: &mut State, clock: f64) -> bool {
                     s.lib.autosave.landed_in_the_order_queued(rev);
                 }
             }
-            Ok(Written::RecordNotWritten { photo, rev, why }) => {
+            Ok(Written::RecordWriteFailed { photo, rev, why }) => {
                 let message = format!("Edits not saved: {why}");
                 let cause = match s.lib.editing == Some(photo) {
                     true => s.lib.autosave.could_not_write(rev, why, clock),

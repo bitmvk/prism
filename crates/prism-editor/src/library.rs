@@ -68,7 +68,7 @@ struct LibraryFile {
 pub(crate) enum Written {
     Library,
     Record { photo: u64, rev: ContentVersion },
-    RecordNotWritten { photo: u64, rev: ContentVersion, why: String },
+    RecordWriteFailed { photo: u64, rev: ContentVersion, why: String },
     RecordOfARemovedPhotoSkipped,
     Cleanup,
     Upright,
@@ -725,7 +725,7 @@ impl Library {
                     return Ok(Written::RecordOfARemovedPhotoSkipped);
                 }
                 if let Err(why) = held.store.write(&key, &rec) {
-                    return Ok(Written::RecordNotWritten { photo, rev, why });
+                    return Ok(Written::RecordWriteFailed { photo, rev, why });
                 }
                 drop(live);
                 held.release_once_written_or_its_photo_removed();
@@ -1282,7 +1282,7 @@ mod tests {
         lib.save_record(1, &Arc::new(rec.clone()), rev);
         let done = lib.flush();
         assert!(
-            done.iter().any(|(_, r)| matches!(r, Ok(Written::RecordNotWritten { photo: 1, rev: failed, .. }) if *failed == rev)),
+            done.iter().any(|(_, r)| matches!(r, Ok(Written::RecordWriteFailed { photo: 1, rev: failed, .. }) if *failed == rev)),
             "the failed write is reported: {done:?}"
         );
         assert!(lib.store.not_on_disk_yet.lock().unwrap().contains_key(&rec.source().id.0), "a failed write keeps its record");
