@@ -324,7 +324,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     .unwrap();
     let mut reg = registry();
     let id = reg.load_dir(&dir).unwrap();
-    let eng = Engine::new(gpu(), reg).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = mosaiced(&eng, "user-demosaic", Cfa::bayer("BGGR"));
     assert_eq!(eng.demosaic_tools(&Cfa::bayer("BGGR")).len(), 3);
     eng.set_demosaic(&mut rec, &id).unwrap();
@@ -584,7 +584,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {{
     let render_tiled = |max_tile: Option<u32>| {
         let mut reg = registry();
         reg.load_dir(&dir).unwrap();
-        let eng = Engine::new(gpu(), reg).engine;
+        let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
         eng.set_proxy_enabled(false);
         if let Some(t) = max_tile {
             eng.set_max_tile(t);

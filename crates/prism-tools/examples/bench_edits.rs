@@ -84,7 +84,7 @@ fn main() {
     let every = env_u32("BENCH_EVERY", 10).max(1) as usize;
 
     let gpu = GpuContext::headless().expect("a GPU adapter");
-    let eng = Engine::new(gpu, registry()).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu, registry()).engine;
     eng.set_cache_budget(cache_mb << 20);
     eng.set_max_tile(tile);
     eng.set_proxy_enabled(env_bool("BENCH_PROXY", true));

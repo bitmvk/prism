@@ -142,7 +142,7 @@ mod tests {
     fn sampling_every_third_texel_copies_exactly_those_texels_with_opaque_alpha() {
         const STRIDE: u32 = 3;
         let gpu = crate::testing::gpu();
-        let eng = Engine::new(gpu.clone(), Registry::new(DeviceLimits::DESKTOP)).engine;
+        let eng = crate::engine::KeyedEngine::new(gpu.clone(), Registry::new(DeviceLimits::DESKTOP)).engine;
         let (w, h) = (10u32, 7u32);
         let code = |x: u32, y: u32| [(x * 20) as u8, (y * 30) as u8, (x + y) as u8, 7u8];
         let texels: Vec<u8> = (0..h).flat_map(|y| (0..w).flat_map(move |x| code(x, y))).collect();

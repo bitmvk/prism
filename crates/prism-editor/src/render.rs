@@ -1212,7 +1212,7 @@ pub(crate) fn make_engine(gpu: GpuContext) -> Result<prism_core::engine::KeyedEn
 }
 
 pub(crate) fn make_engine_with(gpu: GpuContext, reg: Registry) -> Result<prism_core::engine::KeyedEngine, String> {
-    let keyed = Engine::new(gpu, reg);
+    let keyed = prism_core::engine::KeyedEngine::new(gpu, reg);
     let eng = &keyed.engine;
     eng.set_max_tile(MAX_TILE_SIDE_PX.min(eng.max_tile()));
     #[cfg(target_os = "android")]

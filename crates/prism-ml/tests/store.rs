@@ -6,7 +6,7 @@ use prism_core::io::{SourceImage, SourcePixels};
 use prism_core::registry::Registry;
 use prism_core::tool::CpuImage;
 use prism_core::{
-    Combine, DeviceLimits, Engine, ParamValue, Primaries, RenderRequest, Size, ToolId,
+    Combine, DeviceLimits, ParamValue, Primaries, RenderRequest, Size, ToolId,
 };
 use prism_ml::{
     Accelerator, Catalog, CatalogEntry, Device, Format, Manifest, MlError, ModelStore, RunsOn,
@@ -218,7 +218,7 @@ fn engine_bakes_a_subject_mask_with_the_store() {
     let gpu = prism_core::testing::gpu();
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
-    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = Engine::new(gpu, reg);
+    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = prism_core::engine::KeyedEngine::new(gpu, reg);
     eng.set_ml(Some(std::sync::Arc::new(MaskModels::new(s.clone()))), &key);
     let (w, h) = (200u32, 120u32);
     let data = (0..h)

@@ -5,7 +5,7 @@ use prism_core::param_path;
 use prism_core::edit::{EditRecord, InstanceId, Mask, MaskLayer, SourceId, StackEntry};
 use prism_core::io::{Cfa, Mosaic, SourceImage, SourcePixels};
 use prism_core::{
-    Combine, DeviceLimits, Engine, GpuContext, ParamValue, Primaries, Pt, Rect,
+    Combine, DeviceLimits, GpuContext, ParamValue, Primaries, Pt, Rect,
     Registry, RenderRequest, Size, ToolId,
 };
 use std::time::Instant;
@@ -27,7 +27,7 @@ fn main() {
     );
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
-    let eng = Engine::new(gpu, reg).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu, reg).engine;
     eng.set_max_tile(2048.min(eng.max_tile()));
     if env("BENCH_DESKTOP", 0) == 1 {
         eng.set_cache_budget(prism_core::engine::DESKTOP_CACHE_TOTAL);

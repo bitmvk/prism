@@ -117,6 +117,14 @@ pub struct KeyedEngine {
     pub host_data: HostDataKey,
 }
 
+impl KeyedEngine {
+    pub fn new(gpu: GpuContext, registry: Registry) -> Self {
+        let engine = Engine::without_its_key(gpu, registry);
+        let host_data = HostDataKey::of(&engine);
+        Self { engine, host_data }
+    }
+}
+
 impl Engine {
     pub fn id(&self) -> EngineId {
         self.id

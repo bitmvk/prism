@@ -59,7 +59,7 @@ fn main() {
     println!("adapter: {} ({:?})", info.name, info.device_type);
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.install(&prism_tools::Builtins).unwrap();
-    let eng = Engine::new(gpu, reg).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu, reg).engine;
     let data = (0..W * H)
         .map(|i| {
             [

@@ -23,7 +23,7 @@ fn setup(name: &str) -> (prism_core::engine::KeyedEngine, Photo, prism_core::edi
     assert!(def.callbacks.defines(prism_core::tool::Hook::Bake) && def.callbacks.defines(prism_core::tool::Hook::BakeSize));
     let mut reg = registry();
     reg.add_tool(def).unwrap();
-    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = Engine::new(gpu(), reg);
+    let prism_core::engine::KeyedEngine { engine: eng, host_data: key } = prism_core::engine::KeyedEngine::new(gpu(), reg);
     let disc = |x, y| [if inside(x, y) { 0.5 } else { 0.1 }; 3];
     let mut rec = add_photo(&eng, rgb_source(name, Size::new(W, H), disc));
     let id = push(&eng, &mut rec, ID, |p| {

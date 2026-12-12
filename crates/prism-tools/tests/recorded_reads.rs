@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use prism_core::tool::{FrameProbe, ToolDef};
-use prism_core::{Engine, ParamValue};
+use prism_core::ParamValue;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -79,7 +79,7 @@ fn a_probe_reruns_for_exactly_the_params_it_read_last_time() {
     let def = counted(&calls);
     let mut reg = registry();
     reg.add_tool(def.clone()).unwrap();
-    let eng = Engine::new(gpu(), reg).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "recorded-reads");
     push(&eng, &mut rec, "test.reads_a_when_b", |_| {});
     let mut probes_after = |set: &[(&str, ParamValue)]| {
@@ -109,7 +109,7 @@ fn a_probing_tool_put_where_another_was_runs_its_own_probe() {
     let mut reg = registry();
     reg.add_tool(counted_as("test.first", READS_NOTHING, &first_calls)).unwrap();
     reg.add_tool(counted_as("test.second", READS_NOTHING_EITHER, &second_calls)).unwrap();
-    let eng = Engine::new(gpu(), reg).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "probe-site-owner");
     push(&eng, &mut rec, "test.first", |_| {});
     render(&eng, &rec);
@@ -125,7 +125,7 @@ fn a_new_revision_of_a_tool_runs_its_own_probe() {
     let (old_calls, new_calls) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
     let mut reg = registry();
     reg.add_tool(counted_as("test.revised", READS_NOTHING, &old_calls)).unwrap();
-    let eng = Engine::new(gpu(), reg).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = pattern_record(&eng, "probe-revision");
     push(&eng, &mut rec, "test.revised", |_| {});
     render(&eng, &rec);

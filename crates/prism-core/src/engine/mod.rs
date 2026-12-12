@@ -286,12 +286,6 @@ pub fn parse_cube(text: &str) -> std::result::Result<Blob, String> {
 }
 
 impl Engine {
-    pub fn new(gpu: GpuContext, registry: Registry) -> KeyedEngine {
-        let engine = Self::without_its_key(gpu, registry);
-        let host_data = HostDataKey::of(&engine);
-        KeyedEngine { engine, host_data }
-    }
-
     fn without_its_key(gpu: GpuContext, registry: Registry) -> Self {
         let gpu = gpu.counted_separately();
         let constants = engine_constants(&gpu);
@@ -457,7 +451,7 @@ mod tests {
     #[should_panic(expected = "was used on engine")]
     fn a_host_data_key_of_one_engine_is_refused_by_another() {
         let gpu = crate::testing::gpu();
-        let one = Engine::new(gpu.clone(), Registry::new(crate::registry::DeviceLimits::DESKTOP));
+        let one = KeyedEngine::new(gpu.clone(), Registry::new(crate::registry::DeviceLimits::DESKTOP));
         let copy = one.engine.with_registry(Registry::new(crate::registry::DeviceLimits::DESKTOP));
         copy.engine.set_ml(None, &copy.host_data);
         copy.engine.set_ml(None, &one.host_data);
@@ -469,7 +463,7 @@ mod tests {
         let mut reg = Registry::new(crate::registry::DeviceLimits::DESKTOP);
         let def = probe_tool();
         reg.add_tool(def.clone()).unwrap();
-        let KeyedEngine { engine: eng, host_data: key } = Engine::new(gpu, reg);
+        let KeyedEngine { engine: eng, host_data: key } = KeyedEngine::new(gpu, reg);
 
         let size = Size::new(64, 64);
         let src_img = SourceImage::new(

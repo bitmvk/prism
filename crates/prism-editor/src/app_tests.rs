@@ -619,7 +619,7 @@ pub(crate) fn keyed_engine_with(extra_or_replacing_builtins: Vec<ToolDef>) -> pr
     for def in extra_or_replacing_builtins {
         reg.replace_tool(def).unwrap();
     }
-    Engine::new(prism_core::testing::gpu(), reg)
+    prism_core::engine::KeyedEngine::new(prism_core::testing::gpu(), reg)
 }
 
 pub(crate) fn test_tool(id: &str, params: Vec<ParamSpec>) -> ToolDef {

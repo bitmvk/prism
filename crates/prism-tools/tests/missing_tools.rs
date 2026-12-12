@@ -96,7 +96,7 @@ fn registry_with_grain_v2_that_refuses_strong_grain() -> prism_core::registry::R
 
 #[test]
 fn an_instance_whose_migrate_fails_is_skipped() {
-    let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain()).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain()).engine;
 
     let mut rec = pattern_record(&eng, "migrate-fails");
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
@@ -130,7 +130,7 @@ fn an_instance_whose_migrate_fails_is_skipped() {
 
 #[test]
 fn a_failed_migration_travels_with_every_copy_of_the_record() {
-    let eng = prism_core::Engine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain()).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu(), registry_with_grain_v2_that_refuses_strong_grain()).engine;
     let mut rec = pattern_record(&eng, "migrate-fails-copies");
     push(&eng, &mut rec, "builtin.grain", |p| p.set("amount", 80.0f32));
     rec.edit_as_an_older_app_saved_it(|rec| {

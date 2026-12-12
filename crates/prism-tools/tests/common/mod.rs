@@ -45,7 +45,7 @@ pub fn engine() -> Engine {
 }
 
 pub fn keyed_engine() -> prism_core::engine::KeyedEngine {
-    Engine::new(gpu(), registry())
+    prism_core::engine::KeyedEngine::new(gpu(), registry())
 }
 
 pub fn reopen(eng: &Engine, rec: &EditRecord) -> EditRecord {

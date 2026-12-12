@@ -41,7 +41,7 @@ fn engine_with(extra: Vec<ToolDef>) -> Engine {
     for d in extra {
         reg.add_tool(d).unwrap_or_else(|e| panic!("{e}"));
     }
-    Engine::new(gpu(), reg).engine
+    prism_core::engine::KeyedEngine::new(gpu(), reg).engine
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn runaway(budget: Option<u32>) -> ToolDef {
 fn budget_stops_a_runaway_loop_at_the_declared_count() {
     let mut reg = Registry::new(DeviceLimits::MOBILE);
     reg.add_tool(runaway(Some(250))).unwrap();
-    let eng = Engine::new(gpu(), reg).engine;
+    let eng = prism_core::engine::KeyedEngine::new(gpu(), reg).engine;
     let mut rec = flat_record(&eng, "runaway", 0.5);
     let output = prism_core::OutputTarget { space: prism_core::ColorSpace::builtin("linear-srgb").unwrap(), ..rec.output().clone() };
     rec.edit(eng.registry(), |r| r.set_output(output));

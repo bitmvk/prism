@@ -246,7 +246,7 @@ fn engine_with_probe(name: &str, compute: prism_core::tool::ProbeComputeFn) -> (
     def.callbacks.set_frame_probe(FrameProbe { needed: None, compute });
     let mut reg = common::registry();
     reg.add_tool(def.clone()).unwrap();
-    let eng = Engine::new(common::gpu(), reg).engine;
+    let eng = prism_core::engine::KeyedEngine::new(common::gpu(), reg).engine;
     let mut rec = record(&eng, name, [0.0; 3], |_| {});
     let inst = rec.instance(&def);
     let id = inst.id();
