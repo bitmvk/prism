@@ -260,3 +260,19 @@ fn a_v1_brush_turns_erase_into_a_mode_and_hardness_into_feather() {
     let v2 = defaults.clone().with("mode", ParamValue::Enum("erase".into())).with("feather", 12.0);
     assert_eq!(migrated(&def, 2, v2.clone()), v2, "a v2 brush is left alone");
 }
+
+#[test]
+fn a_v1_brush_keeps_its_strokes_exactly_as_drawn() {
+    let def = mask_tool("builtin.mask.brush");
+    let point = |x: f32, pressure: f32| StrokePoint { at: Pt::new(x, 1.0 - x), pressure };
+    let drawn = vec![
+        Stroke { points: vec![point(0.1, 0.5), point(0.2, 1.0)], radius: 0.04, hardness: 0.8, flow: 0.5, erase: false },
+        Stroke { points: vec![point(0.7, 0.25)], radius: 0.1, hardness: 0.0, flow: 1.0, erase: true },
+    ];
+    let v1 = Params::default()
+        .with("strokes", ParamValue::Strokes(drawn.clone()))
+        .with("erase", ParamValue::Bool(true))
+        .with("hardness", 80.0);
+    let p = migrated(&def, 1, v1);
+    assert_eq!(strokes_of(&p), drawn, "the migration rewrites settings, never the strokes already drawn");
+}
