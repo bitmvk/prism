@@ -7,10 +7,17 @@ use crate::state::State;
 use crate::tool_row::tool_label;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct WhatFailed {
-    tool: ToolId,
-    hook: Hook,
-    fault: HookFault,
+enum WhatFailed {
+    Hook { tool: ToolId, hook: Hook, fault: HookFault },
+    ContextNotWorkedOut { tool: ToolId, fault: HookFault },
+}
+
+impl WhatFailed {
+    fn tool(&self) -> &ToolId {
+        match self {
+            WhatFailed::Hook { tool, .. } | WhatFailed::ContextNotWorkedOut { tool, .. } => tool,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -21,9 +28,19 @@ pub(crate) struct HookFailures {
 
 impl HookFailures {
     pub(crate) fn note(&mut self, def: &ToolDef, failure: &HookFailure) {
-        let what = WhatFailed { tool: def.id.clone(), hook: failure.hook, fault: failure.fault };
-        if self.latest_reason.insert(what, failure.reason.clone()).is_none() {
-            self.unshown.push(format!("{}: {failure}", tool_label(def)));
+        let what = WhatFailed::Hook { tool: def.id.clone(), hook: failure.hook, fault: failure.fault };
+        self.noted(what, failure.reason.clone(), format!("{}: {failure}", tool_label(def)));
+    }
+
+    pub(crate) fn note_context_not_worked_out(&mut self, def: &ToolDef, fault: HookFault, error: String) {
+        let what = WhatFailed::ContextNotWorkedOut { tool: def.id.clone(), fault };
+        let shown = format!("{}: its context could not be worked out: {error}", tool_label(def));
+        self.noted(what, error, shown);
+    }
+
+    fn noted(&mut self, what: WhatFailed, reason: String, shown: String) {
+        if self.latest_reason.insert(what, reason).is_none() {
+            self.unshown.push(shown);
         }
     }
 
@@ -32,7 +49,7 @@ impl HookFailures {
     }
 
     pub(crate) fn forget_tools_redefined(&mut self, before: &Registry, after: &Registry) {
-        self.latest_reason.retain(|what, _| match (before.tool_arc(&what.tool), after.tool_arc(&what.tool)) {
+        self.latest_reason.retain(|what, _| match (before.tool_arc(what.tool()), after.tool_arc(what.tool())) {
             (Some(was), Some(now)) => std::sync::Arc::ptr_eq(&was, &now),
             _ => false,
         });
@@ -40,7 +57,7 @@ impl HookFailures {
 
     #[cfg(test)]
     pub(crate) fn latest_reason(&self, tool: &ToolId, hook: Hook, fault: HookFault) -> Option<&str> {
-        let what = WhatFailed { tool: tool.clone(), hook, fault };
+        let what = WhatFailed::Hook { tool: tool.clone(), hook, fault };
         self.latest_reason.get(&what).map(String::as_str)
     }
 }
@@ -68,6 +85,16 @@ mod tests {
 
     fn failure(hook: Hook, fault: HookFault, reason: &str) -> HookFailure {
         HookFailure { hook, reason: reason.into(), fault }
+    }
+
+    #[test]
+    fn a_context_that_could_not_be_worked_out_does_not_hide_an_on_ctx_change_failure() {
+        let def = crate::app_tests::test_tool("t.following", Vec::new());
+        let mut failures = HookFailures::default();
+        failures.note_context_not_worked_out(&def, HookFault::Errored, "no source".into());
+        failures.note(&def, &failure(Hook::OnCtxChange, HookFault::Errored, "cannot follow this frame"));
+        failures.note_context_not_worked_out(&def, HookFault::Errored, "no source".into());
+        assert_eq!(failures.take_unshown().len(), 2, "each is shown once, neither hides the other");
     }
 
     #[test]

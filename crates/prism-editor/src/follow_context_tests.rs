@@ -182,7 +182,7 @@ fn a_following_tool_whose_context_cannot_be_worked_out_is_reported_as_not_follow
     let not_followed = rec.edit(eng.registry(), |rec| follow_a_changed_context(&eng, Caller::Gesture, rec, &ContextsSeen::Unknown));
     assert_eq!(not_followed.len(), 1, "a source the engine never opened has no context");
     assert_eq!(not_followed[0].tool, ToolId::new("builtin.geometry"));
-    assert_eq!(not_followed[0].failure.hook, Hook::OnCtxChange);
+    assert!(matches!(not_followed[0].why, WhyNotFollowed::ContextNotWorkedOut { .. }));
 }
 
 #[test]

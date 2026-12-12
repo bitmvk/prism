@@ -46,12 +46,12 @@ impl ContextsAt {
     }
 }
 
-fn context_not_worked_out(error: EngineError) -> HookFailure {
+fn context_not_worked_out(error: EngineError) -> WhyNotFollowed {
     let fault = match &error {
         EngineError::Tool { failure: ToolFailure::Hook(failure), .. } | EngineError::InstanceFailed { failure: ToolFailure::Hook(failure), .. } => failure.fault,
         _ => HookFault::Errored,
     };
-    HookFailure { hook: Hook::OnCtxChange, reason: format!("its context could not be worked out: {error}"), fault }
+    WhyNotFollowed::ContextNotWorkedOut { fault, error: error.to_string() }
 }
 
 pub(crate) struct ParamsOfFollowingTools(HashMap<InstanceId, Params>);
@@ -168,7 +168,12 @@ pub(crate) fn context_inputs_may_differ(eng: &Engine, before: &EditRecord, after
 
 pub(crate) struct ContextNotFollowed {
     pub(crate) tool: ToolId,
-    pub(crate) failure: HookFailure,
+    pub(crate) why: WhyNotFollowed,
+}
+
+pub(crate) enum WhyNotFollowed {
+    HookFailed(HookFailure),
+    ContextNotWorkedOut { fault: HookFault, error: String },
 }
 
 impl crate::state::State {
@@ -176,9 +181,12 @@ impl crate::state::State {
         let Some(eng) = self.engine.clone() else {
             return;
         };
-        for ContextNotFollowed { tool, failure } in not_followed.into_iter().chain(self.session.doc.take_contexts_not_followed()) {
-            if let Some(def) = eng.registry().tool(&tool) {
-                self.hook_failures.borrow_mut().note(def, &failure);
+        for ContextNotFollowed { tool, why } in not_followed.into_iter().chain(self.session.doc.take_contexts_not_followed()) {
+            let Some(def) = eng.registry().tool(&tool) else { continue };
+            let mut failures = self.hook_failures.borrow_mut();
+            match why {
+                WhyNotFollowed::HookFailed(failure) => failures.note(def, &failure),
+                WhyNotFollowed::ContextNotWorkedOut { fault, error } => failures.note_context_not_worked_out(def, fault, error),
             }
         }
     }
@@ -231,7 +239,7 @@ pub(crate) fn follow_and_say_what_was_written(
             Ok(ctx) => ctx,
             Err(error) => {
                 if let Some(i) = rec.find(id) {
-                    out.not_followed.push(ContextNotFollowed { tool: i.tool().clone(), failure: context_not_worked_out(error) });
+                    out.not_followed.push(ContextNotFollowed { tool: i.tool().clone(), why: context_not_worked_out(error) });
                 }
                 continue;
             }
@@ -247,7 +255,7 @@ pub(crate) fn follow_and_say_what_was_written(
             false => match def.on_ctx_change(caller, &params, &ctx) {
                 HookOutcome::Value(followed) => followed,
                 HookOutcome::Failed(failure) => {
-                    out.not_followed.push(ContextNotFollowed { tool: def.id.clone(), failure });
+                    out.not_followed.push(ContextNotFollowed { tool: def.id.clone(), why: WhyNotFollowed::HookFailed(failure) });
                     continue;
                 }
                 HookOutcome::NotDefined => continue,
@@ -258,7 +266,7 @@ pub(crate) fn follow_and_say_what_was_written(
                 Ok(()) => out.written.push(id),
                 Err(refused) => out.not_followed.push(ContextNotFollowed {
                     tool: def.id.clone(),
-                    failure: HookFailure::wrote(Hook::OnCtxChange, refused),
+                    why: WhyNotFollowed::HookFailed(HookFailure::wrote(Hook::OnCtxChange, refused)),
                 }),
             }
         }
