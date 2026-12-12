@@ -691,27 +691,13 @@ impl Script {
     }
 
     fn lease(&self, which: impl WhichVm) -> HookResult<VmLease<'_>> {
-        let pool = &self.pool;
-        let mut st = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some(i) = which.idle_one(&st) {
-                let (_, number, vm) = st.idle.swap_remove(i);
-                return Ok(VmLease { pool, number, vm: Some(vm) });
-            }
-            if which.may_make_one() && st.made < MAX_VMS {
-                let number = VmNumber(st.made);
-                st.made += 1;
-                drop(st);
-                return match load(&self.luau, &self.specs, HOOK_LIMITS) {
-                    Ok(vm) => Ok(VmLease { pool, number, vm: Some(vm) }),
-                    Err(e) => {
-                        pool.state.lock().unwrap_or_else(|e| e.into_inner()).made -= 1;
-                        Err(HookError { reason: format!("{}'s Luau did not load: {e}", self.name), fault: HookFault::DidNotLoad })
-                    }
-                };
-            }
-            st = pool.freed.wait(st).unwrap_or_else(|e| e.into_inner());
-        }
+        self.pool.lease(which, || load(&self.luau, &self.specs, HOOK_LIMITS)).map_err(|refused| match refused {
+            LeaseRefused::DidNotLoad(e) => HookError { reason: format!("{}'s Luau did not load: {e}", self.name), fault: HookFault::DidNotLoad },
+            LeaseRefused::NeverLoaded(n) => HookError {
+                reason: format!("{}'s Luau VM {} did not load", self.name, n.0),
+                fault: HookFault::DidNotLoad,
+            },
+        })
     }
 
     fn bake(&self, cx: BakeCtx) -> Baked {
@@ -749,62 +735,148 @@ impl Script {
     }
 }
 
-struct Pool {
-    state: Mutex<PoolState>,
-    freed: Condvar,
+enum Slot {
+    Empty,
+    Loading,
+    Idle { thread: ThreadId, vm: Vm, returned: u64 },
+    Leased,
 }
 
 struct PoolState {
-    idle: Vec<(ThreadId, VmNumber, Vm)>,
-    made: usize,
+    slots: [Slot; MAX_VMS],
+    returns: u64,
+}
+
+impl PoolState {
+    fn lease_idle(&mut self, number: VmNumber) -> Vm {
+        match std::mem::replace(&mut self.slots[number.0], Slot::Leased) {
+            Slot::Idle { vm, .. } => vm,
+            _ => unreachable!("a VM is leased only from an idle slot"),
+        }
+    }
+
+    fn idle_of(&self, thread: ThreadId) -> Option<VmNumber> {
+        self.numbers_where(|slot| matches!(slot, Slot::Idle { thread: t, .. } if *t == thread))
+    }
+
+    fn most_recently_returned(&self) -> Option<VmNumber> {
+        let returned = |n: &usize| match self.slots[*n] {
+            Slot::Idle { returned, .. } => Some(returned),
+            _ => None,
+        };
+        (0..MAX_VMS).filter(|n| returned(n).is_some()).max_by_key(returned).map(VmNumber)
+    }
+
+    fn give_back(&mut self, number: VmNumber, vm: Vm) {
+        self.returns += 1;
+        self.slots[number.0] = Slot::Idle { thread: std::thread::current().id(), vm, returned: self.returns };
+    }
+
+    fn empty(&self) -> Option<VmNumber> {
+        self.numbers_where(|slot| matches!(slot, Slot::Empty))
+    }
+
+    fn numbers_where(&self, mut pick: impl FnMut(&Slot) -> bool) -> Option<VmNumber> {
+        self.slots.iter().position(&mut pick).map(VmNumber)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct VmNumber(usize);
 
-trait WhichVm {
-    fn idle_one(&self, st: &PoolState) -> Option<usize>;
+enum Pick {
+    Lease(VmNumber),
+    Load(VmNumber),
+    Wait,
+    NeverLoaded(VmNumber),
+}
 
-    fn may_make_one(&self) -> bool;
+trait WhichVm {
+    fn pick(&self, st: &PoolState) -> Pick;
 }
 
 struct AnyVm;
 
 impl WhichVm for AnyVm {
-    fn idle_one(&self, st: &PoolState) -> Option<usize> {
-        let me = std::thread::current().id();
-        match st.idle.iter().position(|(t, _, _)| *t == me) {
-            Some(i) => Some(i),
-            None if st.made >= MAX_VMS => st.idle.len().checked_sub(1),
-            None => None,
+    fn pick(&self, st: &PoolState) -> Pick {
+        let mine = st.idle_of(std::thread::current().id());
+        match (mine, st.empty(), st.most_recently_returned()) {
+            (Some(n), _, _) => Pick::Lease(n),
+            (None, Some(n), _) => Pick::Load(n),
+            (None, None, Some(n)) => Pick::Lease(n),
+            (None, None, None) => Pick::Wait,
         }
-    }
-
-    fn may_make_one(&self) -> bool {
-        true
     }
 }
 
 impl WhichVm for VmNumber {
-    fn idle_one(&self, st: &PoolState) -> Option<usize> {
-        assert!(self.0 < st.made, "a pool never drops a VM it made, so a numbered VM is always there to wait for");
-        st.idle.iter().position(|(_, n, _)| n == self)
+    fn pick(&self, st: &PoolState) -> Pick {
+        match st.slots[self.0] {
+            Slot::Idle { .. } => Pick::Lease(*self),
+            Slot::Empty => Pick::NeverLoaded(*self),
+            Slot::Loading | Slot::Leased => Pick::Wait,
+        }
     }
+}
 
-    fn may_make_one(&self) -> bool {
-        false
-    }
+#[derive(Debug)]
+enum LeaseRefused {
+    DidNotLoad(String),
+    NeverLoaded(VmNumber),
+}
+
+struct Pool {
+    state: Mutex<PoolState>,
+    freed: Condvar,
 }
 
 impl Pool {
     fn new(vm: Vm) -> Self {
-        let state = PoolState {
-            idle: vec![(std::thread::current().id(), VmNumber(0), vm)],
-            made: 1,
+        let mut state = PoolState {
+            slots: std::array::from_fn(|_| Slot::Empty),
+            returns: 0,
         };
+        state.give_back(VmNumber(0), vm);
         Self {
             state: Mutex::new(state),
             freed: Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lease(&self, which: impl WhichVm, load: impl FnOnce() -> Result<Vm, String>) -> Result<VmLease<'_>, LeaseRefused> {
+        let mut st = self.state();
+        loop {
+            match which.pick(&st) {
+                Pick::Lease(number) => {
+                    let vm = st.lease_idle(number);
+                    return Ok(VmLease { pool: self, number, vm: Some(vm) });
+                }
+                Pick::Load(number) => {
+                    st.slots[number.0] = Slot::Loading;
+                    drop(st);
+                    return self.load_into(number, load);
+                }
+                Pick::NeverLoaded(number) => return Err(LeaseRefused::NeverLoaded(number)),
+                Pick::Wait => st = self.freed.wait(st).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+    }
+
+    fn load_into(&self, number: VmNumber, load: impl FnOnce() -> Result<Vm, String>) -> Result<VmLease<'_>, LeaseRefused> {
+        match load() {
+            Ok(vm) => {
+                self.state().slots[number.0] = Slot::Leased;
+                Ok(VmLease { pool: self, number, vm: Some(vm) })
+            }
+            Err(e) => {
+                self.state().slots[number.0] = Slot::Empty;
+                self.freed.notify_all();
+                Err(LeaseRefused::DidNotLoad(e))
+            }
         }
     }
 }
@@ -818,10 +890,8 @@ struct VmLease<'a> {
 impl Drop for VmLease<'_> {
     fn drop(&mut self) {
         if let Some(vm) = self.vm.take() {
-            let mut st = self.pool.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.idle.push((std::thread::current().id(), self.number, vm));
-            drop(st);
-            self.pool.freed.notify_one();
+            self.pool.state().give_back(self.number, vm);
+            self.pool.freed.notify_all();
         }
     }
 }

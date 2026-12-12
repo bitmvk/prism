@@ -1856,3 +1856,62 @@ fn the_host_type_declarations_compile_and_name_every_hook() {
         assert!(declarations.contains(&format!("{}: (", hook.name())), "Hooks<P> declares `{}`", hook.name());
     }
 }
+
+fn pool_vm() -> Vm {
+    load_hooks(&tool("t.pool", "return { reach = function() return { render_px = 1 } end }").unwrap()).unwrap()
+}
+
+fn leased_numbers(leases: &[VmLease<'_>]) -> Vec<usize> {
+    leases.iter().map(|l| l.number.0).collect()
+}
+
+#[test]
+fn a_returned_vm_wakes_the_any_vm_waiter_even_when_a_numbered_waiter_waits_too() {
+    let pool = &Pool::new(pool_vm());
+    let mut leases: Vec<VmLease<'_>> = (0..MAX_VMS).map(|_| pool.lease(AnyVm, || Ok(pool_vm())).unwrap()).collect();
+    assert_eq!(leased_numbers(&leases), (0..MAX_VMS).collect::<Vec<_>>());
+    let (ran, any_ran) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        let numbered = s.spawn(move || pool.lease(VmNumber(1), || unreachable!("a numbered lease never loads")).map(|l| l.number));
+        let ran = ran.clone();
+        s.spawn(move || {
+            let lease = pool.lease(AnyVm, || unreachable!("every slot is taken")).unwrap();
+            ran.send(lease.number).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let zero = leases.remove(0);
+        drop(zero);
+        assert_eq!(any_ran.recv_timeout(Duration::from_secs(5)), Ok(VmNumber(0)), "the any-VM waiter ran on VM 0");
+        drop(leases);
+        assert_eq!(numbered.join().unwrap().unwrap(), VmNumber(1));
+    });
+}
+
+#[test]
+fn a_failed_load_leaves_its_number_empty_while_a_concurrent_load_keeps_its_own() {
+    let pool = &Pool::new(pool_vm());
+    let first = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();
+    assert_eq!(first.number, VmNumber(0));
+    let (fail_now, failing) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let failed = s.spawn(move || {
+            pool.lease(AnyVm, move || {
+                failing.recv().unwrap();
+                Err("broken".into())
+            })
+            .map(|l| l.number)
+        });
+        std::thread::sleep(Duration::from_millis(50));
+        let later = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();
+        assert_eq!(later.number, VmNumber(2), "the next load takes the next free number");
+        fail_now.send(()).unwrap();
+        assert!(matches!(failed.join().unwrap(), Err(LeaseRefused::DidNotLoad(_))));
+        drop(later);
+        let pinned = pool.lease(VmNumber(2), || unreachable!("VM 2 is loaded")).unwrap();
+        assert_eq!(pinned.number, VmNumber(2), "VM 2 keeps its number");
+        assert!(matches!(pool.lease(VmNumber(1), || unreachable!()), Err(LeaseRefused::NeverLoaded(VmNumber(1)))));
+        let refill = pool.lease(AnyVm, || Ok(pool_vm())).unwrap();
+        assert_eq!(refill.number, VmNumber(1), "a later load fills the empty number");
+    });
+    drop(first);
+}
