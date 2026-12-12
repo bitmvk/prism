@@ -453,7 +453,7 @@ fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
     tone(&mut rt, 1.0);
     rt.update(|s, _| {
         let eng = s.engine.clone().unwrap();
-        s.doc.record_behind_the_apps_back().upgrade(eng.registry());
+        s.doc.record_behind_the_apps_back().edit(eng.registry(), |_| ());
     });
     undo(&mut rt);
     let rec = rt.state.doc.rec().unwrap();

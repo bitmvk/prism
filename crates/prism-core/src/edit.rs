@@ -347,7 +347,7 @@ impl EditRecord {
         change(&mut RecordEdit { rec: self })
     }
 
-    pub fn upgrade(&mut self, registry: &Registry) {
+    pub(crate) fn upgrade(&mut self, registry: &Registry) {
         self.edit(registry, |_| ());
     }
 
