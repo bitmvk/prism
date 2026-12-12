@@ -949,55 +949,24 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geom
         }
         Phase::Move => answer_a_view_step(s, tx, |s, tx| photo_drag_moved(s, d, aspect, tx)),
         Phase::Up => {
-            if let Some(PhotoGesture::DoubleTapZoom(dtd)) = s.session.drags.photo {
-                s.session.drags.photo = None;
-                s.end_view_gesture();
-                if d.cancelled() {
-                    if dtd.zooms {
-                        if dtd.start_zoom <= 1.001 {
-                            s.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
-                        } else {
-                            s.change_view(How::ComesToRestAndRenders, |z| {
-                                *z = z.with_zoom_pan(dtd.start_zoom, dtd.start_pan);
-                                z.reclamp(aspect);
-                            });
-                        }
-                        tx.instant();
-                    }
-                    return;
-                }
-                if dtd.zooms {
-                    s.settle_free_pan(aspect, tx.clock().max(s.clock));
-                    tx.wake_after(Duration::ZERO);
-                    tx.instant();
-                    return;
-                }
-                s.start_double_tap_zoom(dtd.anchor, aspect, tx);
-                return;
-            }
-            if s.session.drags.photo.as_ref().is_some_and(PhotoGesture::spent) {
-                s.session.drags.photo = None;
-                return;
-            }
-            if photo_adjust::active(s) {
-                s.session.original.disarm();
-                photo_adjust::released(s, d, tx);
-                s.session.drags.photo = None;
-                return;
-            }
+            let released = s.session.drags.photo.take();
+            let was_gesture = s.session.view.gesture_running();
+            s.end_view_gesture();
+            s.cancel_original_speculation();
+            let released = match released {
+                Some(PhotoGesture::DoubleTapZoom(dtd)) => return double_tap_released(s, d, dtd, aspect, tx),
+                Some(PhotoGesture::Adjust(adjusting)) => return photo_adjust::released(s, adjusting, d, tx),
+                Some(PhotoGesture::PressSpent) => return,
+                other => other,
+            };
             if s.session.original.holding() {
                 s.session.taps.forget_the_last_tap();
                 s.end_original_hold();
-                s.session.drags.photo = None;
                 tx.instant();
                 return;
             }
-            s.cancel_original_speculation();
-            let released = s.session.drags.photo.take();
             let start = released.as_ref().and_then(PhotoGesture::pans_from);
             let moved = matches!(released, Some(PhotoGesture::Pan { .. }));
-            let was_gesture = s.session.view.gesture_running();
-            s.end_view_gesture();
             if d.cancelled() {
                 s.session.taps.forget_the_last_tap();
                 if moved && let Some(start) = start {
@@ -1035,6 +1004,30 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: crate::geom
             }
         }
     }
+}
+
+fn double_tap_released(s: &mut State, d: &Drag, dtd: DoubleTapDrag, aspect: crate::geometry::Aspect, tx: &mut Tx) {
+    if d.cancelled() {
+        if dtd.zooms {
+            if dtd.start_zoom <= 1.001 {
+                s.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
+            } else {
+                s.change_view(How::ComesToRestAndRenders, |z| {
+                    *z = z.with_zoom_pan(dtd.start_zoom, dtd.start_pan);
+                    z.reclamp(aspect);
+                });
+            }
+            tx.instant();
+        }
+        return;
+    }
+    if dtd.zooms {
+        s.settle_free_pan(aspect, tx.clock().max(s.clock));
+        tx.wake_after(Duration::ZERO);
+        tx.instant();
+        return;
+    }
+    s.start_double_tap_zoom(dtd.anchor, aspect, tx);
 }
 
 fn photo_drag_moved(s: &mut State, d: &Drag, aspect: crate::geometry::Aspect, tx: &mut Tx) -> Needs {

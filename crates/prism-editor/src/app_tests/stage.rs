@@ -4018,6 +4018,26 @@ fn every_route_that_ends_a_hold_leaves_no_hold_anywhere() {
 }
 
 #[test]
+fn releasing_a_press_spent_by_a_pinch_before_the_pinch_ends_leaves_no_view_gesture_open() {
+    let mut rt = opened();
+    let at = rt.find("preview").expect("preview");
+    rt.frame(1.0);
+    rt.pointer_down(at.0, at.1);
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.session.original.holding(), "the press became a hold");
+    rt.magnify_event(MagnifyEvent::new(0.2).at(at.0, at.1).phase(GesturePhase::Began));
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.session.original.holding(), "the pinch ended the hold");
+    assert!(rt.state.session.drags.photo.as_ref().is_some_and(crate::photo_gesture::PhotoGesture::spent), "the press is spent");
+    assert!(rt.state.session.view.gesture_running(), "the pinch opened a view gesture");
+    rt.pointer_up(at.0, at.1);
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.session.view.gesture_running(), "the release ends the view gesture like any release");
+}
+
+#[test]
 fn a_photo_gesture_ends_when_the_preview_it_acts_on_goes_away() {
     use crate::photo_gesture::PhotoGesture;
     let mut rt = opened();

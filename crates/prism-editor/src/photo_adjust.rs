@@ -214,10 +214,7 @@ pub(crate) fn moved(s: &mut State, d: &Drag) -> Needs {
     needs
 }
 
-pub(crate) fn released(s: &mut State, d: &Drag, tx: &mut Tx) {
-    let Some(g) = take_the_adjust_drag(s) else {
-        return;
-    };
+pub(crate) fn released(s: &mut State, g: AdjustDrag, d: &Drag, tx: &mut Tx) {
     tx.instant();
     let dx = forward_dx(d);
     let next = if d.cancelled() {
