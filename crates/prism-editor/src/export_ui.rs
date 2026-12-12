@@ -70,7 +70,7 @@ impl Exporting {
     }
 
     pub(crate) fn in_flight(&self) -> bool {
-        self.job.is_pending()
+        self.job.in_flight()
     }
 
     pub(crate) fn start(

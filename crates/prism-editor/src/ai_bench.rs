@@ -57,6 +57,10 @@ impl Bench {
             Phase::Loading | Phase::Downloading(..) | Phase::Running
         )
     }
+
+    pub(crate) fn in_flight(&self) -> bool {
+        self.seen != lock(&self.shared).rev || self.busy()
+    }
 }
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {

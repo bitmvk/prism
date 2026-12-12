@@ -898,13 +898,13 @@ impl LibraryUi {
     #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
         self.library.writing()
-            || self.missing_check.is_pending()
+            || self.missing_check.in_flight()
             || self.copying.busy()
             || self.batch_jobs.busy()
             || self.aspect_jobs.busy()
             || !self.aspect_todo.is_empty()
             || !self.aspect_found.is_empty()
-            || self.picker.loading.is_pending()
+            || self.picker.loading.in_flight()
             || self.thumbs.jobs.busy()
             || self.thumbs.develops.busy()
             || !self.thumbs.to_develop.is_empty()

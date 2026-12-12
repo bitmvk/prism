@@ -26,7 +26,7 @@ impl AppWake {
     }
 
     pub(crate) fn background<T: Send + 'static>(&self) -> Background<T> {
-        Background(Latest::new(self.waker()))
+        Background { latest: Latest::new(self.waker()), answer_not_taken: AtomicBool::new(false) }
     }
 
     pub(crate) fn pool<T: Send + 'static>(&self, name: &'static str, threads: usize) -> Jobs<T> {
@@ -34,23 +34,37 @@ impl AppWake {
     }
 }
 
-pub(crate) struct Background<T: Send + 'static>(Latest<T>);
+pub(crate) struct Background<T: Send + 'static> {
+    latest: Latest<T>,
+    answer_not_taken: AtomicBool,
+}
 
 impl<T: Send + 'static> Background<T> {
     pub(crate) fn request(&self, work: impl FnOnce() -> T + Send + 'static) {
-        self.0.request((), crate::test_seam::carried(move |()| work()));
+        self.answer_not_taken.store(true, Ordering::SeqCst);
+        self.latest.request((), crate::test_seam::carried(move |()| work()));
     }
 
     pub(crate) fn take(&self) -> Option<T> {
-        self.0.take()
+        let settled_before_taking = !self.latest.is_pending();
+        let answer = self.latest.take();
+        if answer.is_some() || settled_before_taking {
+            self.answer_not_taken.store(false, Ordering::SeqCst);
+        }
+        answer
     }
 
     pub(crate) fn is_pending(&self) -> bool {
-        self.0.is_pending()
+        self.latest.is_pending()
+    }
+
+    pub(crate) fn in_flight(&self) -> bool {
+        self.latest.is_pending() || self.answer_not_taken.load(Ordering::SeqCst)
     }
 
     pub(crate) fn cancel(&self) {
-        self.0.cancel();
+        self.answer_not_taken.store(false, Ordering::SeqCst);
+        self.latest.cancel();
     }
 }
 
@@ -224,5 +238,44 @@ mod tests {
         let done = wait_idle(&jobs);
         assert_eq!(done.len(), 1);
         assert!(done[0].1.as_ref().unwrap_err().contains("boom"));
+    }
+
+    fn wait_landed<T: Send + 'static>(b: &Background<T>) {
+        for _ in 0..500 {
+            if !b.is_pending() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("the background request never landed");
+    }
+
+    #[test]
+    fn a_background_answer_that_landed_is_in_flight_until_it_is_taken() {
+        let b: Background<u32> = AppWake::default().background();
+        assert!(!b.in_flight());
+        b.request(|| 7);
+        assert!(b.in_flight());
+        wait_landed(&b);
+        assert!(b.in_flight(), "an answer waiting to be taken is still in flight");
+        assert_eq!(b.take(), Some(7));
+        assert!(!b.in_flight());
+    }
+
+    #[test]
+    fn a_cancelled_background_request_is_not_in_flight() {
+        let b: Background<u32> = AppWake::default().background();
+        b.request(|| 7);
+        b.cancel();
+        assert!(!b.in_flight());
+    }
+
+    #[test]
+    fn a_background_request_that_panicked_stops_being_in_flight_once_polled() {
+        let b: Background<u32> = AppWake::default().background();
+        b.request(|| panic!("boom"));
+        wait_landed(&b);
+        assert_eq!(b.take(), None);
+        assert!(!b.in_flight());
     }
 }

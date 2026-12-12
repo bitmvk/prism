@@ -101,7 +101,7 @@ pub(crate) struct ToolSources {
 impl ToolSources {
     #[cfg(test)]
     pub(crate) fn in_flight(&self) -> bool {
-        self.checks.busy() || self.installs.busy() || self.reload.is_pending()
+        self.checks.busy() || self.installs.busy() || self.reload.in_flight()
     }
 
     pub(crate) fn new(app_dir: Option<&Path>, wake: &crate::jobs::AppWake) -> Self {
