@@ -57,7 +57,7 @@ pub trait Extension {
 pub struct Registry {
     tools: BTreeMap<ToolId, ValidatedTool>,
     limits: DeviceLimits,
-    failed_migrations: Arc<crate::lock::Leaf<std::collections::HashSet<FailedMigration>>>,
+    failed_migrations: Arc<crate::lock::Leaf<std::collections::HashMap<crate::edit::InstanceId, FailedMigration>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -198,17 +198,20 @@ impl Registry {
         if inst.tool_version < def.version {
             use crate::util::ContentHash;
             let attempt = FailedMigration { instance_content: (*inst).content_hash(), definition_content: def.content_key() };
-            if self.failed_migrations.lock().contains(&attempt) {
+            if self.failed_migrations.lock().get(&inst.id()) == Some(&attempt) {
                 return;
             }
             let params = match def.callbacks.migrate(inst.tool_version, inst.params.clone()) {
                 HookOutcome::NotDefined => inst.params.clone(),
                 HookOutcome::Value(params) => params,
-                HookOutcome::Failed(_) => {
-                    self.failed_migrations.lock().insert(attempt);
+                HookOutcome::Failed(failure) => {
+                    if failure.fault.explained_by_its_inputs() {
+                        self.failed_migrations.lock().insert(inst.id(), attempt);
+                    }
                     return;
                 }
             };
+            self.failed_migrations.lock().remove(&inst.id());
             inst.params = params;
             inst.tool_version = def.version;
         }
@@ -773,28 +776,7 @@ mod tests {
     #[test]
     fn a_failed_migration_runs_again_only_once_the_instance_or_the_definition_changes() {
         let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let tool = |script: &str| {
-            let mut def = pixel("t.migrates", ToolOutput::Mask, false);
-            def.version = 2;
-            def.luau = Some(crate::tool::LuauScript { source: script.into(), needs: Vec::new() });
-            let counted = runs.clone();
-            def.callbacks.set_migrate(crate::tool::Migrations {
-                steps_from: [1].into(),
-                run: Arc::new(move |_, _| {
-                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    Err("this migration always fails".to_string().into())
-                }),
-            });
-            def
-        };
-        let mut reg = Registry::new(DeviceLimits::MOBILE);
-        reg.add_tool(tool("return {}")).unwrap();
-        let mut rec = crate::edit::EditRecord::new(crate::edit::SourceRef { id: crate::edit::SourceId("migrations".into()), content_hash: 0 });
-        let def = reg.tool(&ToolId::new("t.migrates")).unwrap().clone();
-        let mut inst = rec.instance(&def);
-        inst.tool_version = 1;
-        let id = inst.id();
-        rec.edit_as_an_older_app_saved_it(|rec| rec.push(crate::edit::Place::Stack, crate::edit::StackEntry::Tool(inst)));
+        let (reg, mut rec, id) = migrating(runs.clone(), crate::tool::HookFault::Errored);
         let ran = || runs.load(std::sync::atomic::Ordering::SeqCst);
         for _ in 0..3 {
             rec.edit(&reg, |_| ());
@@ -804,9 +786,50 @@ mod tests {
         assert_eq!(ran(), 2, "a changed instance runs its migration again");
         rec.edit(&reg, |_| ());
         assert_eq!(ran(), 2);
-        reg.replace_tool(tool("return { changed = true }")).unwrap();
+        assert_eq!(reg.failed_migrations.lock().len(), 1, "one memo entry per instance, whatever its contents were");
+        let mut reg = reg;
+        reg.replace_tool(failing_migration_tool(runs.clone(), crate::tool::HookFault::Errored, "return { changed = true }")).unwrap();
         rec.edit(&reg, |_| ());
         assert_eq!(ran(), 3, "a changed definition runs it again");
+    }
+
+    #[test]
+    fn a_migration_that_timed_out_runs_again_on_the_next_edit() {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (reg, mut rec, _) = migrating(runs.clone(), crate::tool::HookFault::TimedOut);
+        rec.edit(&reg, |_| ());
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 2, "a timeout says nothing about the inputs");
+        assert!(reg.failed_migrations.lock().is_empty());
+    }
+
+    fn failing_migration_tool(runs: Arc<std::sync::atomic::AtomicUsize>, fault: crate::tool::HookFault, script: &str) -> ToolDef {
+        let mut def = pixel("t.migrates", ToolOutput::Mask, false);
+        def.version = 2;
+        def.luau = Some(crate::tool::LuauScript { source: script.into(), needs: Vec::new() });
+        def.callbacks.set_migrate(crate::tool::Migrations {
+            steps_from: [1].into(),
+            run: Arc::new(move |_, _| {
+                runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(crate::tool::HookError { reason: "this migration always fails".into(), fault })
+            }),
+        });
+        def
+    }
+
+    fn migrating(
+        runs: Arc<std::sync::atomic::AtomicUsize>,
+        fault: crate::tool::HookFault,
+    ) -> (Registry, crate::edit::EditRecord, crate::edit::InstanceId) {
+        let mut reg = Registry::new(DeviceLimits::MOBILE);
+        reg.add_tool(failing_migration_tool(runs, fault, "return {}")).unwrap();
+        let mut rec = crate::edit::EditRecord::new(crate::edit::SourceRef { id: crate::edit::SourceId("migrations".into()), content_hash: 0 });
+        let def = reg.tool(&ToolId::new("t.migrates")).unwrap().clone();
+        let mut inst = rec.instance(&def);
+        inst.tool_version = 1;
+        let id = inst.id();
+        rec.edit_as_an_older_app_saved_it(|rec| rec.push(crate::edit::Place::Stack, crate::edit::StackEntry::Tool(inst)));
+        rec.edit(&reg, |_| ());
+        (reg, rec, id)
     }
 
     fn add_err(def: ToolDef) -> String {
