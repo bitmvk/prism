@@ -151,7 +151,7 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
             pending.change_params(def, |params| apply_choices(def, params, &choices, ctx.as_ref()))
         });
         if let Some(Err(refused)) = committed {
-            report_refused_choice(s, def, &refused);
+            report_refused_choice(s, def, &refused, progress);
         }
         return;
     }
@@ -163,7 +163,7 @@ pub(crate) fn choose(s: &mut State, id: InstanceId, choices: Vec<(ParamPath, Par
         }
     });
     if let Err(refused) = chosen {
-        report_refused_choice(s, def, &refused);
+        report_refused_choice(s, def, &refused, progress);
     }
 }
 
@@ -236,17 +236,31 @@ pub(crate) fn choose_in_record(
     inst.change_params(def, |params| apply_choices(def, params, &[(path.clone(), value)], ctx.as_ref()))
 }
 
-pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<(), ChoiceRefused>) {
+pub(crate) fn report_refusal_of(s: &mut State, id: InstanceId, chosen: Result<(), ChoiceRefused>, progress: Progress) {
     let Err(refused) = chosen else { return };
     let tool = (s.engine.cloned()).zip(s.find_instance(id)).and_then(|(eng, inst)| eng.registry().tool(inst.tool()).cloned());
-    match tool {
-        Some(def) => report_refused_choice(s, &def, &refused),
-        None => s.toast_what_happened(refused.to_string(), ToastKind::Error),
-    }
+    let message = match tool {
+        Some(def) => refused_choice_message(&def, &refused),
+        None => refused.to_string(),
+    };
+    report_refused(s, message, progress);
 }
 
-pub(crate) fn report_refused_choice(s: &mut State, tool: &ToolDef, refused: &ChoiceRefused) {
-    s.toast_what_happened(format!("{}: {refused}", tool.name), ToastKind::Error);
+pub(crate) fn report_refused_choice(s: &mut State, tool: &ToolDef, refused: &ChoiceRefused, progress: Progress) {
+    report_refused(s, refused_choice_message(tool, refused), progress);
+}
+
+fn refused_choice_message(tool: &ToolDef, refused: &ChoiceRefused) -> String {
+    format!("{}: {refused}", tool.name)
+}
+
+fn report_refused(s: &mut State, message: String, progress: Progress) {
+    match progress {
+        Progress::Completed => s.toast_what_happened(message, ToastKind::Error),
+        Progress::GestureStep | Progress::GestureStepDrawnByAnOverlay => {
+            s.toast_what_happened_unless_shown(message, ToastKind::Error)
+        }
+    }
 }
 
 pub(crate) fn set_param(s: &mut State, id: InstanceId, field: impl Into<Field>, x: f32, progress: Progress) {

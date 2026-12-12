@@ -780,7 +780,7 @@ fn choose(s: &mut State, id: InstanceId, model: Option<String>, quality: Option<
         chosen = (choices.into_iter().flatten())
             .try_for_each(|(path, v)| choose_in_record(&eng, rec, id, path, v));
     });
-    report_refusal_of(s, id, chosen);
+    report_refusal_of(s, id, chosen, crate::Progress::Completed);
 }
 
 pub(crate) fn popup(s: &State) -> Option<[El; 2]> {

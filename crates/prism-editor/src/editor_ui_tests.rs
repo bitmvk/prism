@@ -1835,6 +1835,25 @@ fn raising_the_message_on_screen_again_restarts_its_time() {
 }
 
 #[test]
+fn a_refusal_repeated_by_every_step_of_a_drag_does_not_hold_its_toast_up() {
+    let mut rt = opened();
+    let id = crate::InstanceId::for_test(u64::MAX);
+    let refused_step = |s: &mut State| {
+        crate::report_refusal_of(s, id, Err(crate::ChoiceRefused::NoContext), Progress::GestureStep);
+    };
+    rt.update(|s, _| refused_step(s));
+    let message = shown_toast(&rt).to_string();
+    assert!(!message.is_empty(), "the first step's refusal shows");
+    let mut went = false;
+    for _ in 0..((crate::TOAST_DURATION_SECS + 1.0) / 0.25) as usize {
+        rt.frame(0.25);
+        went |= shown_toast(&rt) != message;
+        rt.update(|s, _| refused_step(s));
+    }
+    assert!(went, "the steps after the first did not restart its time");
+}
+
+#[test]
 fn a_toast_raised_while_the_chrome_is_hidden_waits_unseen_until_it_comes_back() {
     let mut rt = opened();
     rt.update(|s, _| {

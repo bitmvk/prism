@@ -285,7 +285,7 @@ pub(crate) fn toggle_lens_switch(s: &mut State, key: &'static str) {
         Ok(()) => {
             s.apply(Change::COMPLETED, |rec| rec.commit(next));
         }
-        Err(refused) => report_refused_choice(s, &def, &refused),
+        Err(refused) => report_refused_choice(s, &def, &refused, Progress::Completed),
     }
 }
 

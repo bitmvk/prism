@@ -178,6 +178,13 @@ impl Toasts {
         }
     }
 
+    fn raise_unless_shown(&mut self, toast: Toast) {
+        if self.shown().is_some_and(|shown| shown.says_the_same_as(&toast)) {
+            return;
+        }
+        self.raise(toast);
+    }
+
     #[cfg(test)]
     pub(crate) fn dismiss_all(&mut self) {
         self.in_turn.clear();
@@ -236,6 +243,10 @@ pub(crate) struct PanelScroll {
 impl State {
     pub(crate) fn toast_what_happened(&mut self, msg: impl Into<String>, kind: ToastKind) {
         self.toasts.raise(Toast::what_happened(msg.into(), kind));
+    }
+
+    pub(crate) fn toast_what_happened_unless_shown(&mut self, msg: impl Into<String>, kind: ToastKind) {
+        self.toasts.raise_unless_shown(Toast::what_happened(msg.into(), kind));
     }
 
     pub(crate) fn toast_work_going_on(&mut self, msg: impl Into<String>) {

@@ -955,7 +955,7 @@ pub(crate) fn add_ai_layer(s: &mut State, ty: LayerType, join: Option<Combine>, 
         }
     }
     if let Some((id, chosen)) = chosen {
-        report_refusal_of(s, id, chosen);
+        report_refusal_of(s, id, chosen, Progress::Completed);
     }
 }
 
@@ -1933,8 +1933,8 @@ fn abandon_stroke(s: &mut State, refused: ChoiceRefused) {
     };
     let mut put_back = Ok(());
     s.apply(Change::COMPLETED, |rec| put_back = put_back_stroke_start(rec, st.layer, st.start));
-    report_refusal_of(s, st.layer, Err(refused));
-    report_refusal_of(s, st.layer, put_back);
+    report_refusal_of(s, st.layer, Err(refused), Progress::Completed);
+    report_refusal_of(s, st.layer, put_back, Progress::Completed);
 }
 
 fn put_back_stroke_start(rec: &mut RecordEdit<'_>, layer: InstanceId, start: HeldParams) -> Result<(), ChoiceRefused> {
@@ -1955,8 +1955,8 @@ fn end_stroke(s: &mut State) {
             put_back = put_back_stroke_start(rec, st.layer, st.start);
         }
     });
-    report_refusal_of(s, st.layer, written);
-    report_refusal_of(s, st.layer, put_back);
+    report_refusal_of(s, st.layer, written, Progress::Completed);
+    report_refusal_of(s, st.layer, put_back, Progress::Completed);
 }
 
 fn cancel_stroke(s: &mut State) {
@@ -1968,7 +1968,7 @@ fn cancel_stroke(s: &mut State) {
     {
         let mut written = Ok(());
         s.apply(Change::COMPLETED, |rec| written = write_strokes(&eng, rec, st.layer, st.strokes_before, &[]));
-        report_refusal_of(s, st.layer, written);
+        report_refusal_of(s, st.layer, written, Progress::Completed);
     }
 }
 
@@ -2144,7 +2144,7 @@ fn move_handle(s: &mut State, by: StagePt, progress: Progress) {
     } else {
         s.apply(Change::recorded(progress), write);
     }
-    report_refusal_of(s, layer, chosen);
+    report_refusal_of(s, layer, chosen, progress);
 }
 
 fn cancel_handle(s: &mut State) {
@@ -2158,7 +2158,7 @@ fn cancel_handle(s: &mut State) {
                 put_back = i.put_back(h.start).map_err(ChoiceRefused::PutBack);
             }
         });
-        report_refusal_of(s, h.layer, put_back);
+        report_refusal_of(s, h.layer, put_back, Progress::Completed);
     }
 }
 
