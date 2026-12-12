@@ -1,4 +1,4 @@
-use super::*;
+use crate::{Anim, chrome_target, close_open_panel, col, Color, crop_view, Drag, Easing, el, El, eyedropper, has_band_group, has_canvas_targets, has_curve_group, history, Instance, InstanceId, Kit, library_ui, masks, MotionCurve, panel_rows, pending_guides, Phase, Pixels, place, Place, raw_panel, row, ScrollSpec, Shadow, shown_kinds, stack_panel, StageAnim, StageTarget, State, tabbed, tap_tool, text, TextStyle, tok, ToolDef, tool_panel, tool_row, Transition, Tx, type_, visible_specs, wheel_group};
 
 pub(crate) const PANEL_ANIM_SECS: f64 = 0.22;
 
