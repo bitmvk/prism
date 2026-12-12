@@ -580,7 +580,7 @@ impl RecordEdit<'_> {
             let holds = baked.bake_read.as_ref().is_some_and(|read| read.still_hold_for(&inst.params, host));
             if holds && baked.bake_read != inst.bake_read {
                 for (key, value) in baked.params.iter().filter(|(_, v)| matches!(v, crate::params::ParamValue::Blob(_))) {
-                    inst.params.set(key, value.clone());
+                    inst.params.insert(key, value.clone());
                 }
                 inst.bake_read = baked.bake_read.clone();
                 kept = true;

@@ -546,9 +546,12 @@ impl Params {
                 .collect(),
         )
     }
+    pub(crate) fn insert(&mut self, key: &str, v: ParamValue) {
+        self.0.insert(key.to_string(), v);
+    }
     #[cfg(any(test, feature = "test-util"))]
     pub fn set(&mut self, key: &str, v: impl Into<ParamValue>) {
-        self.0.insert(key.to_string(), v.into());
+        self.insert(key, v.into());
     }
     #[cfg(any(test, feature = "test-util"))]
     pub fn with(mut self, key: &str, v: impl Into<ParamValue>) -> Self {
