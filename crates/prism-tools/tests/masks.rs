@@ -786,7 +786,11 @@ struct Canvas<'a> {
 
 impl<'a> Canvas<'a> {
     fn new(eng: &'a Engine, tool: &str, f: impl FnOnce(&mut Params)) -> Self {
-        let mut rec = gray(eng, "handles", Size::new(W, H), 0.25);
+        Self::sized(eng, Size::new(W, H), tool, f)
+    }
+
+    fn sized(eng: &'a Engine, size: Size, tool: &str, f: impl FnOnce(&mut Params)) -> Self {
+        let mut rec = gray(eng, "handles", size, 0.25);
         let source: Instance = inst(eng, &mut rec, tool, f);
         let id = source.id();
         push_masked(eng, &mut rec, vec![layer(source, Combine::Add)]);
@@ -914,6 +918,50 @@ fn radial_handles_sit_on_the_rotated_ellipse_and_drag_it() {
     assert!((c.get("radius_x") - 0.2).abs() < 1e-5);
     c.drag("nothing", Pt::new(0.0, 0.0));
     assert!(near(c.pt("center"), Pt::new(0.7, 0.2)));
+}
+
+fn rendered_mask_at(eng: &Engine, rec: &EditRecord, size: Size) -> impl Fn(Pt) -> f32 {
+    let m = mask(eng, rec, rec.stack()[0].id(), FULL);
+    let long_edge = size.w.max(size.h) as f32;
+    move |p: Pt| {
+        let (x, y) = ((p.x * long_edge) as u32, (p.y * long_edge) as u32);
+        m[(y * size.w + x) as usize]
+    }
+}
+
+#[test]
+fn a_radial_gradients_handles_mark_the_edge_and_the_fade_of_the_mask_it_renders() {
+    const JUST_INSIDE: f32 = 0.97;
+    const JUST_OUTSIDE: f32 = 1.03;
+    let eng = engine();
+    let size = Size::new(512, 384);
+    let center = Pt::new(0.5, 0.37);
+    for (angle, rx, ry, feather, turned_to) in [(0.0f32, 0.2f32, 0.12f32, 40.0f32, 75.0f32), (30.0, 0.15, 0.25, 80.0, -40.0), (117.0, 0.3, 0.1, 60.0, 170.0)] {
+        let mut c = Canvas::sized(&eng, size, "builtin.mask.radial", |p| {
+            p.set("center", center);
+            p.set("radius_x", rx);
+            p.set("radius_y", ry);
+            p.set("angle", angle);
+            p.set("feather", feather);
+        });
+        for turn in [false, true] {
+            if turn {
+                c.drag("rotation", rotate(Pt::new(center.x, center.y - 0.3), turned_to, center));
+            }
+            let value = rendered_mask_at(&eng, &c.rec, size);
+            let at_fraction = |id: &str, of: f32| {
+                let h = c.at(id);
+                Pt::new(center.x + (h.x - center.x) * of, center.y + (h.y - center.y) * of)
+            };
+            let case = format!("angle {}, turned {turn}", c.get("angle"));
+            for id in ["width", "height"] {
+                assert_eq!(value(at_fraction(id, JUST_OUTSIDE)), 0.0, "{case}: past the {id} handle the mask is off");
+                assert!(value(at_fraction(id, JUST_INSIDE)) > 0.0, "{case}: inside the {id} handle the mask is on");
+            }
+            assert_eq!(value(at_fraction("feather", JUST_INSIDE)), 1.0, "{case}: inside the feather handle the mask is full");
+            assert!(value(at_fraction("feather", JUST_OUTSIDE)) < 1.0, "{case}: past the feather handle the mask fades");
+        }
+    }
 }
 
 #[test]

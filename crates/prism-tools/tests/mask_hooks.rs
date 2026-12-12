@@ -156,7 +156,7 @@ fn a_radial_gradients_handles_lie_on_its_axes_at_its_radii() {
 }
 
 #[test]
-fn dragging_a_radial_gradients_handle_sets_the_value_whose_handle_lands_under_the_finger() {
+fn dragging_a_radial_gradients_handle_sets_the_value_whose_handle_lands_nearest_the_finger_along_its_axis() {
     let def = mask_tool("builtin.mask.radial");
     let (radius_min, radius_max) = manifest_range(&def, "radius_x");
     assert_eq!(manifest_range(&def, "radius_y"), (radius_min, radius_max));
@@ -168,8 +168,10 @@ fn dragging_a_radial_gradients_handle_sets_the_value_whose_handle_lands_under_th
         assert_eq!(point(&dragged(&def, &p, "center", to), "center"), to);
         for (id, key) in [("width", "radius_x"), ("height", "radius_y")] {
             let axis = unit_from(c, handle(&def, &p, id).at);
+            let across = Pt::new(-axis.y, axis.x);
             let wanted = rng.uniform(0.0, 3.0);
-            let q = dragged(&def, &p, id, along(c, axis, wanted));
+            let off_the_axis = along(along(c, axis, wanted), across, rng.uniform(-1.0, 1.0));
+            let q = dragged(&def, &p, id, off_the_axis);
             assert_close(float(&q, key), wanted.clamp(radius_min, radius_max), id);
         }
         let toward = rng.pt(-1.0, 2.0);
