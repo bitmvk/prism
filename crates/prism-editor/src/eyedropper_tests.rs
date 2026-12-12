@@ -114,8 +114,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     tap(&mut rt, "tool-builtin.white_balance");
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
-        s.schedule_zoom_tiles();
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
     });
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
@@ -182,8 +181,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     let outside = (p[0] + 2.0, p[1] + 2.0);
     assert_eq!(rt.state.zoom().zoom, zoom);
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), s.view_how_now()); }
-        s.finish_unzoom();
+        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
     });
     settled(&mut rt);
     let before = steps(&rt);
@@ -233,8 +231,7 @@ fn ranges_pick_what_the_mask_sees_even_when_it_is_off() {
     settled(&mut rt);
     assert!(rt.state.zoom().is_zoomed(), "a double tap zooms");
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), s.view_how_now()); }
-        s.finish_unzoom();
+        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
         crate::toggle_entry(s, mask);
     });
     settled(&mut rt);
@@ -584,8 +581,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     rt.update(|s, _| {
         s.set_selected(Some(id));
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
-        s.schedule_zoom_tiles();
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
     });
     settled(&mut rt);
     let p = element_rect(&rt, "preview");
@@ -623,8 +619,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     assert!((get("tint") - n).abs() < 6.0, "{} {n}", get("tint"));
     assert!(spread(out) < spread(input), "{out:?} {input:?}");
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), s.view_how_now()); }
-        s.finish_unzoom();
+        { let mut by_hand = s.zoom(); by_hand.reset(); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
         s.set_selected(None);
     });
     settled(&mut rt);

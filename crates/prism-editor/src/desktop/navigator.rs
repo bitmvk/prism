@@ -137,11 +137,9 @@ fn body(s: &State, width: f32) -> El {
             (d.y / d.h.max(1.0)).clamp(0.0, 1.0),
         ];
         let aspect = s.preview_aspect();
-        s.change_view(s.view_how_now(), |z| z.center_on(uv, aspect));
+        let how = if d.phase == Phase::Up { crate::session::view::How::ComesToRest } else { s.view_how_now() };
+        s.change_view(how, |z| z.center_on(uv, aspect));
         tx.instant();
-        if d.phase == Phase::Up {
-            s.schedule_zoom_tiles();
-        }
     });
     col()
         .key("desk-navigator")

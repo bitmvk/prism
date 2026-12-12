@@ -3737,8 +3737,7 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
         set_param_value(s, id, &path("crop", "rect"), ParamValue::Rect(smaller), Progress::Completed);
     });
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom = 3.0; s.set_view(by_hand.transform(), s.view_how_now()); }
-        s.schedule_zoom_tiles();
+        { let mut by_hand = s.zoom(); by_hand.zoom = 3.0; s.set_view(by_hand.transform(), crate::session::view::How::ComesToRest); }
     });
     drop(held);
     settle(&mut rt, "zoomed", idle);

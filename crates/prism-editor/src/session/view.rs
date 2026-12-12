@@ -19,6 +19,7 @@ pub(crate) enum How {
     GestureStep,
     AnimationFrame,
     Settled,
+    ComesToRest,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -121,7 +122,7 @@ impl View {
         match how {
             How::GestureStep => self.gesture = true,
             How::AnimationFrame => assert!(self.anim.is_some(), "an animation frame with no animation running"),
-            How::Settled => {
+            How::Settled | How::ComesToRest => {
                 self.gesture = false;
                 self.anim = None;
             }

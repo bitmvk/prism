@@ -231,9 +231,6 @@ fn frame_box(s: &mut State, id: InstanceId, animate: bool, tx: &mut Tx) -> bool 
             free: false,
             anchor: None,
         });
-        if z > 1.001 {
-            s.schedule_zoom_tiles();
-        }
         tx.wake_after(Duration::ZERO);
     } else {
         let framed = match z <= 1.001 {
@@ -363,11 +360,7 @@ fn pinch_point(s: &State, at: [f32; 2], frame: Rect, r: Rect) -> Option<Pt> {
 fn frame_after_pinch(s: &mut State, id: InstanceId, tx: &mut Tx) {
     frame_box(s, id, false, tx);
     tx.instant();
-    if s.zoom().is_zoomed() {
-        s.schedule_zoom_tiles();
-    } else {
-        s.finish_unzoom();
-    }
+    s.come_to_rest();
 }
 
 #[cfg(test)]
