@@ -62,13 +62,10 @@ pub struct State {
     pub(crate) clock: f64,
     pub(crate) photo_last_tap: Option<PhotoTap>,
     pub(crate) pending_chrome_toggle: Option<f64>,
-    pub(crate) chrome_hidden: bool,
     pub(crate) photo_adjust: photo_adjust::PhotoAdjust,
     pub(crate) double_tap_drag: Option<DoubleTapDrag>,
-    pub(crate) stage_target: StageTarget,
     pub(crate) metrics: crate::frame_metrics::FrameMetrics,
     pub(crate) snap_panel_bottom: bool,
-    pub(crate) stage_anim: Option<StageAnim>,
     pub(crate) preview: GpuImage,
     pub(crate) preview_rev: u64,
     pub(crate) has_preview: bool,
@@ -235,13 +232,10 @@ impl State {
             clock: 0.0,
             photo_last_tap: None,
             pending_chrome_toggle: None,
-            chrome_hidden: false,
             photo_adjust: photo_adjust::PhotoAdjust::default(),
             double_tap_drag: None,
-            stage_target: StageTarget::default(),
             metrics: crate::frame_metrics::FrameMetrics::default(),
             snap_panel_bottom: false,
-            stage_anim: None,
             preview: GpuImage::new(),
             preview_rev: 0,
             has_preview: false,
@@ -403,9 +397,6 @@ impl State {
         self.fit_preview_rev = DrawnVersion::default();
         self.fit_requested = (0, DrawnVersion::default());
         self.fit_heal_rev = None;
-        self.stage_target = StageTarget::default();
-        self.chrome_hidden = false;
-        self.stage_anim = None;
         self.base_crop_view = None;
         self.base_rec = None;
         self.geometry_drag = None;

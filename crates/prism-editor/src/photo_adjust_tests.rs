@@ -76,7 +76,7 @@ fn a_horizontal_drag_changes_the_first_slider_in_one_undo_step() {
         "no pan"
     );
     assert!(
-        !rt.state.chrome_hidden && rt.state.pending_chrome_toggle.is_none(),
+        !rt.state.session.stage.chrome_hidden && rt.state.pending_chrome_toggle.is_none(),
         "a drag is not a tap"
     );
 
@@ -173,9 +173,9 @@ fn no_adjustment_without_a_slider_panel_or_while_the_photo_takes_input() {
     assert!(!start(&mut rt.state));
 
     close_panel_and_open_tone(&mut rt);
-    rt.state.chrome_hidden = true;
+    rt.state.session.stage.chrome_hidden = true;
     assert!(!start(&mut rt.state));
-    rt.state.chrome_hidden = false;
+    rt.state.session.stage.chrome_hidden = false;
 
     tap(&mut rt, "tool-builtin.white_balance");
     let id = open_id(&rt);

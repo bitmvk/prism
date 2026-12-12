@@ -431,7 +431,7 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
     let mut animated = false;
     for step in 0..30 {
         rt.frame(1.0 / 60.0);
-        animated |= rt.state.stage_anim.is_some();
+        animated |= rt.state.session.stage.anim.is_some();
         let Some(photo) = photo(&rt) else {
             continue;
         };
@@ -446,13 +446,13 @@ fn opening_a_panel_never_clips_the_shrinking_photo() {
             cy0 <= y + 1.0 && cy1 >= y + h - 1.0,
             "frame {step}: clip {cy0}..{cy1} cuts into the photo {y}..{} (stage anim {:?})",
             y + h,
-            rt.state.stage_anim
+            rt.state.session.stage.anim
         );
         checked += 1;
     }
     assert!(animated, "the panel opening animated the stage");
     assert!(checked > 10, "the photo was drawn while the panel opened");
-    assert!(rt.state.stage_anim.is_none(), "the animation settled");
+    assert!(rt.state.session.stage.anim.is_none(), "the animation settled");
 }
 
 struct HeldPhoto {
@@ -692,7 +692,7 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
         let mut animated = false;
         for frame in 0..30 {
             rt.frame(1.0 / 60.0);
-            animated |= rt.state.stage_anim.is_some();
+            animated |= rt.state.session.stage.anim.is_some();
             assert_eq!(
                 element_rect(rt, "tool-row"),
                 row,

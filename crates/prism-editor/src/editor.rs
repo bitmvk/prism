@@ -23,7 +23,7 @@ pub fn set_layout(s: &mut State, layout: Layout) {
         return;
     }
     s.layout = layout;
-    s.chrome_hidden = false;
+    s.session.stage.chrome_hidden = false;
     s.pending_chrome_toggle = None;
     s.panel_swipe = None;
     s.axis_lock.clear();

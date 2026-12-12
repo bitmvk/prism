@@ -72,7 +72,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     let [top, right, bottom, left] = safe_area;
     let lay = stage_layout(s);
     let mask_mode = s.masks.open();
-    let chrome = !s.chrome_hidden;
+    let chrome = !s.session.stage.chrome_hidden;
     let photo = photo_stage(s, &k, &lay, |showing_original| match mask_mode {
         _ if !chrome => None,
         true => masks::canvas(s, &lay, showing_original),
@@ -178,7 +178,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if s.lib.screen == library_ui::Screen::Editor
         && (export_ui::close(s)
-            || std::mem::take(&mut s.chrome_hidden)
+            || std::mem::take(&mut s.session.stage.chrome_hidden)
             || masks::cancel_first_layer_dialog(s)
             || pending_guides::cancel_dialog(s)
             || masks::close_picker(s)

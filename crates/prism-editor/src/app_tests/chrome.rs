@@ -251,7 +251,7 @@ fn switching_tools_moves_the_photo_smoothly() {
     }
     let moved = panel(&rt) - wb_panel;
     assert!(moved.abs() > 10.0, "the panels differ in height: {moved}");
-    assert!(rt.state.stage_anim.is_none(), "the animation finished");
+    assert!(rt.state.session.stage.anim.is_none(), "the animation finished");
     assert!(
         ((start[1] - last[1]) - moved * 0.5).abs() < 1.0,
         "{start:?} -> {last:?} for a {moved} pt taller panel"
@@ -283,7 +283,7 @@ fn a_panel_opening_moves_and_scales_the_photo_on_one_curve() {
         rt.frame(1.0 / 60.0);
         frames.push(drawn_photo(&rt));
     }
-    assert!(rt.state.stage_anim.is_none(), "the animation finished");
+    assert!(rt.state.session.stage.anim.is_none(), "the animation finished");
     let end = *frames.last().unwrap();
     assert!(end[2] < start[2] - 10.0, "the photo shrank: {start:?} -> {end:?}");
     assert!(end[1] < start[1] - 10.0, "and moved: {start:?} -> {end:?}");
@@ -314,7 +314,7 @@ fn a_panel_opening_runs_the_view_at_most_once_a_frame_while_the_chrome_reports_i
     let metrics = rt.state.metrics;
     tap(&mut rt, "tool-builtin.tone");
     let mut animated = 0;
-    while rt.state.stage_anim.is_some() {
+    while rt.state.session.stage.anim.is_some() {
         let before = rt.present_view_commits();
         rt.frame(1.0 / 60.0);
         let commits = rt.present_view_commits() - before;
@@ -332,7 +332,7 @@ fn closing_a_photo_while_the_stage_moves_leaves_no_live_transform_behind() {
     rt.frame(0.5);
     tap(&mut rt, "tool-builtin.tone");
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.stage_anim.is_some(), "the stage is moving");
+    assert!(rt.state.session.stage.anim.is_some(), "the stage is moving");
     rt.update(|s, _| s.end_session());
     assert_eq!((rt.state.zoom_live_scale.get(), rt.state.zoom_live_offset.get()), (1.0, [0.0, 0.0]));
 }
@@ -356,7 +356,7 @@ fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
         assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "the rail rides under the row");
         frames.push((drawn_photo(&rt), row[1]));
     }
-    assert!(rt.state.stage_anim.is_none(), "the animation finished");
+    assert!(rt.state.session.stage.anim.is_none(), "the animation finished");
     let (end, row_end) = *frames.last().unwrap();
     let rail = crate::masks::RAIL_H;
     assert!((row_start - row_end - rail).abs() < 0.5, "the row rose by the rail");
@@ -408,7 +408,7 @@ fn a_panel_closed_while_opening_carries_on_before_turning_back() {
         "no frame jumps: {steps:?}"
     );
     assert_eq!(*hs.last().unwrap(), 0.0, "it closed: {hs:?}");
-    assert!(rt.state.stage_anim.is_none());
+    assert!(rt.state.session.stage.anim.is_none());
 }
 
 fn pull(rt: &mut Runtime<State>, moves: &[f32]) -> (f32, f32, Vec<(f32, [f32; 4])>) {

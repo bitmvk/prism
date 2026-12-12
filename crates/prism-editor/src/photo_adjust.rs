@@ -77,7 +77,7 @@ fn collect(specs: &[ParamSpec], base: Option<&ParamPath>, out: &mut Vec<Slider>)
 }
 
 fn target(s: &State) -> Option<(InstanceId, Vec<Slider>)> {
-    if s.chrome_hidden
+    if s.session.stage.chrome_hidden
         || s.masks.layer_selected()
         || eyedropper::any_armed(s)
         || crop_view(s).is_some()

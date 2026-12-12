@@ -173,7 +173,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
         tap_at(&mut rt, c);
     }
     assert!(
-        rt.state.pending_chrome_toggle.is_none() && !rt.state.chrome_hidden,
+        rt.state.pending_chrome_toggle.is_none() && !rt.state.session.stage.chrome_hidden,
         "picks never hide the controls"
     );
     settled(&mut rt);

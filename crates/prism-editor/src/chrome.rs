@@ -709,7 +709,7 @@ pub(crate) fn content_height(s: &State, view: PanelView) -> f32 {
 }
 
 pub(crate) fn desired_panel_height(s: &State) -> f32 {
-    if s.chrome_hidden {
+    if s.session.stage.chrome_hidden {
         0.0
     } else {
         panel_height(s, panel_view(s))
@@ -821,7 +821,7 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             if s.panel_swipe.is_none() {
                 return;
             }
-            if !s.stage_anim.is_some_and(|a| a.held) {
+            if !s.session.stage.anim.is_some_and(|a| a.held) {
                 hold_panel(s, now);
             }
             let Some(p) = &mut s.panel_swipe else { return };
@@ -831,7 +831,7 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
                 p.clock_and_travel.remove(0);
             }
             let progress = if p.panel_h_at_start > 0.0 { dy / p.panel_h_at_start } else { 0.0 };
-            if let Some(a) = &mut s.stage_anim {
+            if let Some(a) = &mut s.session.stage.anim {
                 a.p0 = progress;
             }
         }
@@ -841,7 +841,7 @@ pub(crate) fn swipe_panel(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             let dy = p.travel(d.dy);
             if p.clock_and_travel.last().is_some_and(|(_, y)| (dy - y).abs() > 0.5) && !d.cancelled() {
                 p.clock_and_travel.push((now, dy));
-                if let Some(a) = s.stage_anim.as_mut().filter(|a| a.held && p.panel_h_at_start > 0.0) {
+                if let Some(a) = s.session.stage.anim.as_mut().filter(|a| a.held && p.panel_h_at_start > 0.0) {
                     a.p0 = dy / p.panel_h_at_start;
                 }
             }
@@ -911,12 +911,12 @@ fn hold_opened_panel(s: &mut State, now: f64) -> f32 {
     let open = [chrome[0], chrome_target(s, s.safe_bottom_pt())[1]];
     let from = StageTarget {
         chrome: open,
-        ..s.stage_target
+        ..s.session.stage.target
     };
     let from_fit = from.fit(s.preview_aspect()).unwrap_or(fit);
-    s.stage_target.chrome = chrome;
+    s.session.stage.target.chrome = chrome;
     s.sync_stage_target();
-    s.stage_anim = Some(StageAnim {
+    s.session.stage.anim = Some(StageAnim {
         held: true,
         ..StageAnim::run(open, from_fit, 1.0, None, now)
     });
@@ -930,20 +930,20 @@ fn hold_panel(s: &mut State, now: f64) {
     if let Some(p) = &mut s.panel_swipe {
         p.panel_h_at_start = span;
     }
-    s.stage_target.chrome = [chrome[0], chrome[1] - span];
+    s.session.stage.target.chrome = [chrome[0], chrome[1] - span];
     s.sync_stage_target();
-    s.stage_anim = Some(StageAnim {
+    s.session.stage.anim = Some(StageAnim {
         held: true,
         ..StageAnim::run(chrome, fit, 0.0, None, now)
     });
 }
 
 pub(crate) fn release_panel(s: &mut State, now: f64, speed: f32, span: f32) -> f32 {
-    let Some(a) = s.stage_anim.filter(|a| a.held) else {
+    let Some(a) = s.session.stage.anim.filter(|a| a.held) else {
         return 0.0;
     };
     let v = if span > 0.0 { speed / span } else { 0.0 };
-    s.stage_anim = Some(StageAnim::run(a.from_chrome, a.from_fit, a.p0, Some(v), now));
+    s.session.stage.anim = Some(StageAnim::run(a.from_chrome, a.from_fit, a.p0, Some(v), now));
     a.p0
 }
 

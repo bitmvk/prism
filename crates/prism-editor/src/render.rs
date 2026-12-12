@@ -1498,7 +1498,7 @@ const POLLED: &[Polled] = &[
     },
     Polled {
         poll: |s, p| poll_stage_motion(s, p.clock),
-        in_flight: While(InFlight::StageMotion, |s| s.stage_anim.is_some()),
+        in_flight: While(InFlight::StageMotion, |s| s.session.stage.anim.is_some()),
     },
     Polled { poll: |s, p| s.toasts.expire(p.clock, p.tx), in_flight: NothingInTheBackground },
     Polled {
@@ -1833,7 +1833,7 @@ fn notice_stale_zoom_tiles(s: &mut State) -> ZoomTiles {
         || s.session.view.crop.settle.is_some()
         || s.session.view.gesture_running()
         || s.session.view.animation().is_some()
-        || s.stage_anim.is_some()
+        || s.session.stage.anim.is_some()
     {
         return ZoomTiles::Refreshing;
     }

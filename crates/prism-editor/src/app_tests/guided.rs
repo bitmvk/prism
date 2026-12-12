@@ -336,7 +336,7 @@ fn guided_upright_armed_blocks_the_tap_toggle() {
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom().is_zoomed() && !rt.state.chrome_hidden,
+        rt.state.zoom().is_zoomed() && !rt.state.session.stage.chrome_hidden,
         "a tap while armed must not hide the controls"
     );
     assert_eq!(guide_count(&rt, id), 0, "a tap leaves no guide behind");

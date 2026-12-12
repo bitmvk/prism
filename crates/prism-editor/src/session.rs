@@ -111,6 +111,7 @@ pub(crate) struct Session {
     pub(crate) guides: crate::guided::Guides,
     pub(crate) rendered: RenderedSoFar,
     pub(crate) tool_ctx: std::cell::RefCell<Option<crate::tool_panel::CachedToolCtx>>,
+    pub(crate) stage: crate::stage::OnStage,
 }
 
 #[derive(Default)]
@@ -135,6 +136,7 @@ impl Session {
             guides: Default::default(),
             rendered: Default::default(),
             tool_ctx: Default::default(),
+            stage: Default::default(),
         }
     }
 
@@ -211,7 +213,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default(), tool_ctx: Default::default() }, o.contexts_not_followed)
+        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default(), tool_ctx: Default::default(), stage: Default::default() }, o.contexts_not_followed)
     }
 }
 

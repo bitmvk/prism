@@ -349,6 +349,13 @@ pub(crate) fn fit_in(stage: [f32; 2], covers: [f32; 4], aspect: f32) -> [f32; 4]
     [fit[0] + inset + l, fit[1] + inset + t, fit[2], fit[3]]
 }
 
+#[derive(Default)]
+pub(crate) struct OnStage {
+    pub(crate) target: StageTarget,
+    pub(crate) anim: Option<StageAnim>,
+    pub(crate) chrome_hidden: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct StageTarget {
     pub(crate) chrome: [f32; 2],
@@ -441,7 +448,7 @@ pub(crate) fn chrome_target(s: &State, safe_bottom: f32) -> [f32; 2] {
     if !s.phone() {
         return [0.0, 0.0];
     }
-    if s.chrome_hidden {
+    if s.session.stage.chrome_hidden {
         return [0.0, safe_bottom];
     }
     [HEADER_H, desired_panel_height(s) + rows_below_panel(s, safe_bottom)]
@@ -572,11 +579,11 @@ impl State {
     }
 
     pub(crate) fn stage_now(&self, now: f64) -> ([f32; 2], [f32; 4], [f32; 6]) {
-        let target = self.stage_target;
+        let target = self.session.stage.target;
         let aspect = self.preview_aspect();
         let stage = target.stage().unwrap_or_else(|| self.zoom().stage_size());
         let to_fit = fit_in(stage, target.covers, aspect);
-        let Some(anim) = self.stage_anim else {
+        let Some(anim) = self.session.stage.anim else {
             return (target.chrome, to_fit, [0.0; 6]);
         };
         let from_fit = conform(anim.from_fit, aspect);
@@ -593,20 +600,20 @@ impl State {
     }
 
     pub(crate) fn chrome_now(&self, safe_bottom: f32) -> [f32; 2] {
-        let safe_moved = (safe_bottom - self.stage_target.safe).abs() >= 0.5;
-        if self.stage_target.stage().is_none() || safe_moved {
+        let safe_moved = (safe_bottom - self.session.stage.target.safe).abs() >= 0.5;
+        if self.session.stage.target.stage().is_none() || safe_moved {
             return chrome_target(self, safe_bottom);
         }
         self.stage_now(self.clock).0.map(|v| v.max(0.0))
     }
 
     pub(crate) fn retarget_stage(&mut self, target: StageTarget, now: f64) {
-        let was = &self.stage_target;
+        let was = &self.session.stage.target;
         let window = (0..2).any(|i| (target.room[i] - was.room[i]).abs() >= 0.5)
             || (target.safe - was.safe).abs() >= 0.5;
         if was.stage().is_none() || window {
-            self.stage_anim = None;
-            self.stage_target = target;
+            self.session.stage.anim = None;
+            self.session.stage.target = target;
             self.sync_stage_target();
             return;
         }
@@ -618,8 +625,8 @@ impl State {
         });
         let dd: f32 = d.iter().map(|d| d * d).sum();
         let vv: f32 = vel.iter().map(|v| v * v).sum();
-        self.stage_target = target;
-        self.stage_anim = (dd > 0.01).then(|| {
+        self.session.stage.target = target;
+        self.session.stage.anim = (dd > 0.01).then(|| {
             let speed = (vv > 1.0).then(|| vel.iter().zip(&d).map(|(v, d)| v * d).sum::<f32>() / dd);
             StageAnim::run(chrome, fit, 0.0, speed, now)
         });
@@ -627,7 +634,7 @@ impl State {
     }
 
     pub(crate) fn stage_size(&self) -> Measured<[f32; 2]> {
-        match self.stage_target.stage() {
+        match self.session.stage.target.stage() {
             Some(stage) => Measured::Measured(stage),
             None => self.metrics.stage,
         }
@@ -638,20 +645,20 @@ impl State {
             Measured::Measured(stage) => stage,
             Measured::Unmeasured => self.zoom().stage_size(),
         };
-        let (scale, covers) = (self.metrics.scale(), self.stage_target.covers);
+        let (scale, covers) = (self.metrics.scale(), self.session.stage.target.covers);
         self.geometry.sync_layout(stage, scale, covers);
         self.publish_live_transform();
     }
 
     pub(crate) fn stage_anim_transform(&self) -> (f32, [f32; 2]) {
-        if self.stage_anim.is_none() {
+        if self.session.stage.anim.is_none() {
             return (1.0, [0.0, 0.0]);
         }
         let aspect = self.preview_aspect();
-        let Some(stage) = self.stage_target.stage() else {
+        let Some(stage) = self.session.stage.target.stage() else {
             return (1.0, [0.0, 0.0]);
         };
-        let to = fit_in(stage, self.stage_target.covers, aspect);
+        let to = fit_in(stage, self.session.stage.target.covers, aspect);
         let (_, cur, _) = self.stage_now(self.clock);
         if to[2] <= 0.0 {
             return (1.0, [0.0, 0.0]);
@@ -1143,7 +1150,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 stage_pt: [d.start_x, d.start_y],
                 closed_panel: false,
             });
-            if tap && (photo || s.chrome_hidden) && can_toggle_chrome(s) {
+            if tap && (photo || s.session.stage.chrome_hidden) && can_toggle_chrome(s) {
                 s.pending_chrome_toggle = Some(now);
                 tx.wake_after(Duration::from_secs_f64(DOUBLE_TAP_WINDOW_SECS + 0.02));
             } else {
@@ -1155,7 +1162,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
 
 pub(crate) fn tap_closes_panel(s: &State) -> bool {
     s.phone()
-        && !s.chrome_hidden
+        && !s.session.stage.chrome_hidden
         && !eyedropper::any_armed(s)
         && s.session.guides.open_instance().is_none()
         && panel_view(s) != PanelView::Hidden
@@ -1619,7 +1626,7 @@ pub(crate) fn photo_stage(
     };
     let (preview, original_pixels_ready) = preview;
     let mut preview = crate::frame_metrics::measures(preview, Part::Stage, None);
-    if s.has_preview && s.session.original.holding() && !s.chrome_hidden {
+    if s.has_preview && s.session.original.holding() && !s.session.stage.chrome_hidden {
         let held = if s.hold_without().is_some() {
             "Mask off"
         } else {
@@ -1665,14 +1672,14 @@ pub(crate) fn photo_stage(
         };
         preview = preview.child(badge);
     }
-    if !s.chrome_hidden
+    if !s.session.stage.chrome_hidden
         && let Some(toast) = toast_host(s)
     {
         preview = preview.child(toast);
     }
     preview = preview.children(photo_adjust::overlay(s));
     if s.has_preview
-        && !s.chrome_hidden
+        && !s.session.stage.chrome_hidden
         && (s.show_render_indicator || s.waiting_on_open_or_export())
     {
         let indicator = takes_presses(el())
@@ -1688,7 +1695,7 @@ pub(crate) fn photo_stage(
         preview = preview.child(indicator);
     }
     if s.has_preview
-        && !s.chrome_hidden
+        && !s.session.stage.chrome_hidden
         && !matches!(crop_view(s), Some(CropView::Crop(_)))
         && (s.zoom().is_zoomed() || s.session.view.animation().is_some_and(|a| !a.to_fit))
         && !s.session.view.animation().is_some_and(|a| a.to_fit)
@@ -1768,7 +1775,7 @@ pub(crate) fn poll_chrome_toggle(s: &mut State, clock: f64) -> Needs {
     if !can_toggle_chrome(s) || s.session.original.holding() || s.session.original.armed() {
         return Needs::NOTHING;
     }
-    s.chrome_hidden = !s.chrome_hidden;
+    s.session.stage.chrome_hidden = !s.session.stage.chrome_hidden;
     Needs::REBUILD
 }
 
@@ -1828,7 +1835,7 @@ pub(crate) fn poll_zoom_animation(s: &mut State, clock: f64, tx: &mut Tx) -> Nee
 }
 
 pub(crate) fn poll_stage_motion(s: &mut State, clock: f64) -> Needs {
-    let held = |s: &State| s.stage_anim.is_some_and(|a| a.held);
+    let held = |s: &State| s.session.stage.anim.is_some_and(|a| a.held);
     let mut retargeted = false;
     if let Measured::Measured(room) = s.stage_room() {
         let target = StageTarget {
@@ -1840,17 +1847,17 @@ pub(crate) fn poll_stage_motion(s: &mut State, clock: f64) -> Needs {
         if held(s) && s.panel_swipe.is_none() {
             release_panel(s, clock, 0.0, 0.0);
         }
-        if !held(s) && !same_target(&target, &s.stage_target) {
+        if !held(s) && !same_target(&target, &s.session.stage.target) {
             s.retarget_stage(target, clock);
             retargeted = true;
         }
     }
-    let Some(anim) = s.stage_anim else {
+    let Some(anim) = s.session.stage.anim else {
         return Needs::rebuild_if(retargeted);
     };
     let done = anim.done(clock);
     if done {
-        s.stage_anim = None;
+        s.session.stage.anim = None;
         let aspect = s.preview_aspect();
         s.change_view(s.view_how_now(), |z| z.reclamp(aspect));
     }

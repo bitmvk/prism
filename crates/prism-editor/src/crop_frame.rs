@@ -246,7 +246,7 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let entering = !s.session.view.crop.framed.is_some_and(|(at, _, _)| at == id);
-    if (!entering && (s.base_crop_view != Some(CropView::Crop(id)) || s.stage_anim.is_some()))
+    if (!entering && (s.base_crop_view != Some(CropView::Crop(id)) || s.session.stage.anim.is_some()))
         || s.canvas_drag.is_some()
         || s.session.view.gesture_running()
         || s.session.view.animation().is_some()

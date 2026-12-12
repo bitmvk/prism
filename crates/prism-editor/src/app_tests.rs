@@ -258,21 +258,21 @@ pub(super) fn element_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 }
 
 pub(super) fn stage_settled(s: &State) -> bool {
-    let t = &s.stage_target;
+    let t = &s.session.stage.target;
     let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.5);
-    s.stage_anim.is_none_or(|a| a.held)
+    s.session.stage.anim.is_none_or(|a| a.held)
         && (t.stage().is_none()
             || (near(&t.chrome, &chrome_target(s, s.safe_bottom_pt())) && near(&t.covers, &covers_target(s))))
 }
 
 pub(super) fn past_stage_motion(rt: &mut Runtime<State>) {
     for _ in 0..300 {
-        if rt.state.stage_anim.is_some_and(|a| a.held) || stage_settled(&rt.state) {
+        if rt.state.session.stage.anim.is_some_and(|a| a.held) || stage_settled(&rt.state) {
             return;
         }
         rt.frame(1.0 / 60.0);
     }
-    panic!("the stage never settled: {:?}", rt.state.stage_target);
+    panic!("the stage never settled: {:?}", rt.state.session.stage.target);
 }
 
 pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {

@@ -19,7 +19,7 @@ fn has(rt: &Rt, key: &str) -> bool {
 fn photo_state(rt: &Rt) -> (bool, bool, f32, [f32; 2], bool) {
     let s = &rt.state;
     (
-        s.chrome_hidden,
+        s.session.stage.chrome_hidden,
         s.pending_chrome_toggle.is_some(),
         s.zoom().zoom,
         s.zoom().pan,
@@ -202,7 +202,7 @@ fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
         let shell = element_rect(&rt, "panel-shell");
         let pill = element_rect(&rt, "reset-zoom");
         assert!(pill[1] + pill[3] <= shell[1] + 0.5, "{pill:?} over {shell:?}");
-        if rt.state.stage_anim.is_some() && shell[3] > 40.0 {
+        if rt.state.session.stage.anim.is_some() && shell[3] > 40.0 {
             at = Some((shell[0] + shell[2] * 0.5, shell[1] + 20.0));
             break;
         }
@@ -216,7 +216,7 @@ fn a_tap_on_the_stack_panel_while_it_opens_over_a_zoomed_photo_stays_on_it() {
     assert_eq!(photo_state(&rt), before);
     settled(&mut rt);
     assert!(rt.state.zoom().is_zoomed(), "still zoomed");
-    assert!(!rt.state.chrome_hidden && rt.state.pending_chrome_toggle.is_none());
+    assert!(!rt.state.session.stage.chrome_hidden && rt.state.pending_chrome_toggle.is_none());
     assert_eq!(panel_view(&rt.state), PanelView::Stack);
 }
 
@@ -330,7 +330,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
 
     tap_at(&mut rt, above);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(!rt.state.chrome_hidden && rt.state.pending_chrome_toggle.is_none());
+    assert!(!rt.state.session.stage.chrome_hidden && rt.state.pending_chrome_toggle.is_none());
     rt.frame(1.0);
     tap_at(&mut rt, above);
     rt.frame(0.05);
@@ -340,13 +340,13 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
         !rt.state.zoom().is_zoomed(),
         "a double-tap off the photo doesn't zoom"
     );
-    assert!(!rt.state.chrome_hidden);
+    assert!(!rt.state.session.stage.chrome_hidden);
 
     rt.frame(1.0);
     tap_at(&mut rt, stage[1] + photo[1] + photo[3] * 0.5);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(
-        rt.state.chrome_hidden,
+        rt.state.session.stage.chrome_hidden,
         "a tap on the photo hides the controls"
     );
     settle(&mut rt, "hidden", idle);
@@ -356,7 +356,7 @@ fn only_a_tap_on_the_photo_hides_the_controls_or_zooms() {
     tap_at(&mut rt, stage[1] + photo[1] * 0.5);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(
-        !rt.state.chrome_hidden,
+        !rt.state.session.stage.chrome_hidden,
         "a tap off the photo shows them while hidden"
     );
     assert!(!rt.state.zoom().is_zoomed());
@@ -398,14 +398,14 @@ fn photo_taps_hide_and_show(rt: &mut Rt, what: &str) {
     let view = (rt.state.zoom().zoom, rt.state.zoom().pan);
     let (on, off) = on_and_off_the_photo(rt);
     tap_xy(rt, off);
-    assert!(!rt.state.chrome_hidden, "{what}: off the photo, no hide");
+    assert!(!rt.state.session.stage.chrome_hidden, "{what}: off the photo, no hide");
     tap_xy(rt, on);
-    assert!(rt.state.chrome_hidden, "{what}: on the photo, hidden");
+    assert!(rt.state.session.stage.chrome_hidden, "{what}: on the photo, hidden");
     settle(rt, "hidden", idle);
     let (_, off) = on_and_off_the_photo(rt);
     tap_xy(rt, off);
     assert!(
-        !rt.state.chrome_hidden,
+        !rt.state.session.stage.chrome_hidden,
         "{what}: shown again from off the photo"
     );
     settle(rt, "shown", idle);
@@ -442,7 +442,7 @@ fn photo_taps_neither_hide_nor_zoom_in_crop_or_guided() {
         let (on, off) = on_and_off_the_photo(rt);
         for p in [on, off] {
             tap_xy(rt, p);
-            assert!(!rt.state.chrome_hidden, "{what}: no hide at {p:?}");
+            assert!(!rt.state.session.stage.chrome_hidden, "{what}: no hide at {p:?}");
             assert!(rt.state.pending_chrome_toggle.is_none());
         }
     };
@@ -471,7 +471,7 @@ fn a_double_tap_needs_both_taps_on_the_photo() {
     settle(&mut rt, "no zoom", idle);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(!rt.state.zoom().is_zoomed(), "no zoom");
-    assert!(!rt.state.chrome_hidden);
+    assert!(!rt.state.session.stage.chrome_hidden);
 
     rt.frame(1.0);
     rt.pointer_down(on.0, on.1);
@@ -1071,7 +1071,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     rt.frame(1.0);
     tap_xy(&mut rt, on_above);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert!(!rt.state.chrome_hidden && !rt.state.zoom().is_zoomed());
+    assert!(!rt.state.session.stage.chrome_hidden && !rt.state.zoom().is_zoomed());
     settled(&mut rt);
 
     tap(&mut rt, "tool-builtin.tone");
@@ -1089,16 +1089,16 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     settled(&mut rt);
     assert!(rt.state.zoom().is_zoomed(), "double-tap zoom");
-    assert!(!rt.state.chrome_hidden);
+    assert!(!rt.state.session.stage.chrome_hidden);
     rt.update(|s, _| s.reset_zoom());
     settled(&mut rt);
 
     rt.frame(1.0);
     tap_xy(&mut rt, on);
-    assert!(rt.state.chrome_hidden);
+    assert!(rt.state.session.stage.chrome_hidden);
     let (_, off) = on_and_off_the_photo(&mut rt);
     tap_xy(&mut rt, off);
-    assert!(!rt.state.chrome_hidden);
+    assert!(!rt.state.session.stage.chrome_hidden);
     settled(&mut rt);
 
     for open in ["stack", "tool-all"] {
@@ -1108,7 +1108,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
         let (_, off) = on_and_off_the_photo(&mut rt);
         tap_xy(&mut rt, off);
         assert_eq!(panel_view(&rt.state), PanelView::Hidden, "{open}");
-        assert!(!rt.state.chrome_hidden, "{open}");
+        assert!(!rt.state.session.stage.chrome_hidden, "{open}");
         settled(&mut rt);
     }
 
@@ -1123,7 +1123,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
     tap_xy(&mut rt, off);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    assert!(!rt.state.masks.layer_selected() && !rt.state.chrome_hidden);
+    assert!(!rt.state.masks.layer_selected() && !rt.state.session.stage.chrome_hidden);
     tap(&mut rt, crate::masks::CURRENT);
     assert!(matches!(panel_view(&rt.state), PanelView::MaskLayers(_)));
     let (_, off) = on_and_off_the_photo(&mut rt);
@@ -1523,7 +1523,7 @@ fn in_mask_mode_the_photo_at_fit_eases_when_the_bar_comes_and_goes() {
     };
     for hide in [true, false] {
         rt.frame(1.0);
-        rt.update(|s, _| s.chrome_hidden = hide);
+        rt.update(|s, _| s.session.stage.chrome_hidden = hide);
         let (mut eased, mut last) = (0, top(&rt));
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -1535,7 +1535,7 @@ fn in_mask_mode_the_photo_at_fit_eases_when_the_bar_comes_and_goes() {
             last = y;
         }
         assert!(eased >= 3, "hide {hide}: the fit eased over {eased} frames");
-        assert!(rt.state.stage_anim.is_none(), "and landed");
+        assert!(rt.state.session.stage.anim.is_none(), "and landed");
     }
 }
 
@@ -1593,14 +1593,14 @@ fn the_desktop_layout_swaps_the_phone_chrome_for_side_panels_and_pointer_control
         settled(rt);
     };
     tap_photo(&mut rt);
-    assert!(!rt.state.chrome_hidden, "a tap hides nothing");
+    assert!(!rt.state.session.stage.chrome_hidden, "a tap hides nothing");
 
     tap(&mut rt, "desk-add-builtin.tone");
     settled(&mut rt);
     let PanelView::Tool(id) = panel_view(&rt.state) else {
         panic!("Tone opens")
     };
-    assert!(rt.state.stage_anim.is_none());
+    assert!(rt.state.session.stage.anim.is_none());
     tap_photo(&mut rt);
     assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "a tap leaves the panel");
 
@@ -1647,10 +1647,10 @@ fn switching_layouts_mid_gesture_leaves_nothing_stuck() {
     rt.pointer_up(cx, cy);
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(rt.state.chrome_hidden, "the phone's tap hid the controls");
+    assert!(rt.state.session.stage.chrome_hidden, "the phone's tap hid the controls");
     set(&mut rt, Layout::Desktop);
     settled(&mut rt);
-    assert!(!rt.state.chrome_hidden, "shown again");
+    assert!(!rt.state.session.stage.chrome_hidden, "shown again");
     assert!(has(&rt, "undo"));
 
     set(&mut rt, Layout::Phone);

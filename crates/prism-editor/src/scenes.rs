@@ -265,7 +265,7 @@ pub fn scene_photo(s: &mut State) {
     if std::env::var("PRISM_SNAP_PANEL_BOTTOM").is_ok() {
         s.snap_panel_bottom = true;
     }
-    s.stage_target = StageTarget::default();
+    s.session.stage.target = StageTarget::default();
 }
 
 pub fn scene_library(s: &mut State) {

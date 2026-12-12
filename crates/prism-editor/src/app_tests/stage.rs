@@ -2396,14 +2396,14 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
 
     tap(&mut rt, "tool-builtin.tone");
     assert!(
-        rt.state.stage_anim.is_some(),
+        rt.state.session.stage.anim.is_some(),
         "opening panel starts stage resize animation"
     );
     let mut saw_live_transform = false;
     for step in 0..25 {
         rt.frame(1.0 / 60.0);
         assert_photo_visible_this_frame(&rt, &format!("open panel frame {step}"));
-        if rt.state.stage_anim.is_some()
+        if rt.state.session.stage.anim.is_some()
             && ((rt.state.zoom_live_scale.get() - 1.0).abs() > 0.01
                 || rt.state.zoom_live_offset.get()[1].abs() > 1.0)
         {
@@ -2415,7 +2415,7 @@ fn photo_stage_resize_animates_smoothly_without_per_frame_renders() {
         "photo layers animate via GPU live_scale/live_offset during panel resize"
     );
     assert!(
-        rt.state.stage_anim.is_none(),
+        rt.state.session.stage.anim.is_none(),
         "stage resize animation settled"
     );
     assert_eq!(
@@ -2478,9 +2478,9 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
 
     tap_photo(&mut rt);
     assert!(rt.state.pending_chrome_toggle.is_some(), "tap is pending");
-    assert!(!rt.state.chrome_hidden, "deferred until the window elapses");
+    assert!(!rt.state.session.stage.chrome_hidden, "deferred until the window elapses");
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(rt.state.chrome_hidden, "the tap hid the controls");
+    assert!(rt.state.session.stage.chrome_hidden, "the tap hid the controls");
     settle(&mut rt, "controls hidden", idle);
     for key in ["library", "tools", "tool-row", "undo"] {
         assert!(!shown(&rt, key), "`{key}` hidden");
@@ -2500,7 +2500,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     rt.pointer_up(cx, cy);
     settle(&mut rt, "double-tap zoom in", idle);
     assert!(rt.state.zoom().is_zoomed(), "double-tap zoomed in");
-    assert!(rt.state.chrome_hidden, "a double-tap is not a toggle");
+    assert!(rt.state.session.stage.chrome_hidden, "a double-tap is not a toggle");
     assert!(!shown(&rt, "reset-zoom"), "no zoom pill while hidden");
 
     rt.frame(1.0);
@@ -2508,13 +2508,13 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     rt.pointer_move(cx - 40.0, cy);
     rt.pointer_up(cx - 40.0, cy);
     settle(&mut rt, "pan", idle);
-    assert!(rt.state.chrome_hidden, "a pan is not a toggle");
+    assert!(rt.state.session.stage.chrome_hidden, "a pan is not a toggle");
     let (zoom, pan) = (rt.state.zoom().zoom, rt.state.zoom().pan);
     assert!(pan[0] < -1.0, "panned left: {pan:?}");
 
     tap_photo(&mut rt);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
-    assert!(!rt.state.chrome_hidden, "the tap showed the controls");
+    assert!(!rt.state.session.stage.chrome_hidden, "the tap showed the controls");
     settle(&mut rt, "controls shown", idle);
     for key in ["library", "tools", "undo"] {
         assert!(shown(&rt, key), "`{key}` shown");
@@ -2558,7 +2558,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        !rt.state.chrome_hidden && (rt.state.zoom().zoom, rt.state.zoom().pan) == view,
+        !rt.state.session.stage.chrome_hidden && (rt.state.zoom().zoom, rt.state.zoom().pan) == view,
         "single tap must not hide the controls while Crop & Rotate handles are active"
     );
 
@@ -2579,7 +2579,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom().is_zoomed() && !rt.state.chrome_hidden,
+        rt.state.zoom().is_zoomed() && !rt.state.session.stage.chrome_hidden,
         "single tap must not hide the controls while eyedropper is armed"
     );
 
@@ -2596,7 +2596,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
     rt.frame(1.0 / 60.0);
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert!(
-        rt.state.zoom().is_zoomed() && !rt.state.chrome_hidden,
+        rt.state.zoom().is_zoomed() && !rt.state.session.stage.chrome_hidden,
         "single tap must not hide the controls while brush mask screen is active"
     );
 }

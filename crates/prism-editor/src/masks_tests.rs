@@ -1284,20 +1284,20 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     tap_at(&mut rt, c);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    assert!(!rt.state.chrome_hidden);
+    assert!(!rt.state.session.stage.chrome_hidden);
     settled(&mut rt);
     rt.frame(1.0);
     tap_at(&mut rt, c);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.chrome_hidden);
+    assert!(rt.state.session.stage.chrome_hidden);
     assert!(!has(&rt, "mask-rail") && !has(&rt, "mask-header"));
     assert!(!has(&rt, &format!("mask-pin-{}", mask.number())));
     rt.frame(1.0);
     tap_at(&mut rt, c);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     rt.frame(1.0 / 60.0);
-    assert!(!rt.state.chrome_hidden);
+    assert!(!rt.state.session.stage.chrome_hidden);
     element_rect(&rt, "mask-rail");
 
     tap(&mut rt, "tool-builtin.tone");
@@ -1330,7 +1330,7 @@ fn a_selected_layer_owns_the_photo_with_its_overlay_on() {
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.1);
     settled(&mut rt);
-    assert!(!rt.state.chrome_hidden);
+    assert!(!rt.state.session.stage.chrome_hidden);
     assert_eq!(strokes(&rt.state).len(), 1);
     drag(&mut rt, p, (p.0 + 60.0, p.1));
     settled(&mut rt);
@@ -3562,13 +3562,13 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    assert!(!rt.state.chrome_hidden);
+    assert!(!rt.state.session.stage.chrome_hidden);
     settled(&mut rt);
     let p = on_photo(&rt, [0.1, 0.9]);
     tap_at(&mut rt, p);
     rt.frame(crate::DOUBLE_TAP_WINDOW_SECS + 0.05);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.chrome_hidden);
+    assert!(rt.state.session.stage.chrome_hidden);
     assert!(!has(&rt, "mask-layers-header") && !has(&rt, "mask-rail"));
 }
 
