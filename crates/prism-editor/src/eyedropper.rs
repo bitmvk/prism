@@ -1,11 +1,11 @@
 use prism_core::tool::Caller;
 use crate::document::{Progress};
-use prism_core::render::{Cancel, NEVER_STALE, Render, Working};
+use prism_core::render::{Cancel, InputInItsFrame, LinearIn, NEVER_STALE, Pixels, Render, Target};
 use crate::gpu_image::GpuImage;
 use crate::masks::{self, Mapping, full};
 use crate::{
     Ctl, PREVIEW_LONG_EDGE, PanelView, StageLayout, State, ToastKind, current_value,
-    guard, history, input_record, panel_view, set_param_value, widgets,
+    guard, history, panel_view, set_param_value, widgets,
 };
 use prism_core::Engine;
 use prism_core::color::{Primaries, WorkingSpace, rgb_matrix};
@@ -203,7 +203,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     let Some(inst) = s.find_instance(id).filter(|_| !s.open_in_flight) else {
         return;
     };
-    let prefix = input_record(rec, inst);
+    let rec = rec.clone();
     let (epochs, open_gens) = (s.eyedropper.epoch.clone(), s.open_gen.clone());
     let job = Job {
         epoch: epochs.load(Ordering::SeqCst),
@@ -218,7 +218,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         let rgb = guard(
             move || {
                 let superseded = || epochs.load(Ordering::SeqCst) != epoch || open_gens.load(Ordering::SeqCst) != open_gen;
-                sample_color(&eng, &prefix, pos, binned, &superseded)
+                sample_color(&eng, &rec, InputInItsFrame(id), pos, binned, &superseded)
             },
             |e| e,
         );
@@ -226,10 +226,13 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
     });
 }
 
-fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool, stale: Cancel) -> Result<[f32; 3], String> {
+fn sample_color<T>(eng: &Engine, rec: &EditRecord, input: T, pos: Pt, binned: bool, stale: Cancel) -> Result<[f32; 3], String>
+where
+    T: Target<Output = Pixels<LinearIn>>,
+{
     let err = crate::render::render_failure;
     let frame = eng
-        .render_size(rec, RenderRequest::full(RenderScale::SOURCE))
+        .render_size_of(rec, RenderRequest::full(RenderScale::SOURCE), input)
         .map_err(err)?;
     let long = eng.source_size(rec).map_err(err)?.long_edge().max(1) as f32;
     let scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
@@ -246,7 +249,7 @@ fn sample_color(eng: &Engine, rec: &EditRecord, pos: Pt, binned: bool, stale: Ca
     if binned {
         req = req.binned();
     }
-    let (px, _) = eng.render(rec, &Render::preview(req, stale), Working).map_err(err)?;
+    let (px, _) = eng.render(rec, &Render::preview(req, stale), input).map_err(err)?;
     let n = px.data.len().max(1) as f32;
     let mut rgb = [0.0; 3];
     for p in &px.data {
@@ -635,12 +638,11 @@ pub(crate) fn scene(s: &mut State) {
     let (Some(eng), Some(map)) = (s.engine.clone(), mapping(s, id)) else {
         return;
     };
-    let (Some(rec), Some(inst)) = (s.doc.rec_with_pending(eng.registry()), s.find_instance(id)) else {
+    let Some(rec) = s.doc.rec_with_pending(eng.registry()) else {
         return;
     };
-    let input = input_record(rec, inst);
     let pos = Pt::new(0.5, 0.5);
-    let rgb = sample_color(&eng, &input, pos, false, NEVER_STALE).ok();
+    let rgb = sample_color(&eng, rec, InputInItsFrame(id), pos, false, NEVER_STALE).ok();
     if let Some(a) = &mut s.eyedropper.armed {
         a.sample = Some(Sample {
             map,

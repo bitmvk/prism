@@ -501,7 +501,7 @@ fn a_pick_on_a_highlight_above_one_returns_it_above_one() {
     let (eng, rec) = (s.engine.as_ref().unwrap(), s.doc.rec().unwrap());
     let tone = rec.stack()[0].id();
     let pos = Pt::new(0.5, 0.3);
-    let picked = sample_color(eng, rec, pos, false, prism_core::render::NEVER_STALE).unwrap();
+    let picked = sample_color(eng, rec, prism_core::render::Working, pos, false, prism_core::render::NEVER_STALE).unwrap();
     let truth = sample(&rt, Stage::After(tone), pos);
     assert!(picked.iter().all(|&c| c > 1.0), "{picked:?}");
     assert!(close(picked, truth), "{picked:?} vs {truth:?}");

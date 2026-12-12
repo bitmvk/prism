@@ -15,11 +15,6 @@ pub(crate) fn entries_rendered_before<'a>(rec: &'a EditRecord, inst: &Instance) 
     before.unwrap_or_else(|| rec.stack().iter().collect())
 }
 
-pub(crate) fn input_record(rec: &EditRecord, inst: &Instance) -> EditRecord {
-    let stack = entries_rendered_before(rec, inst).into_iter().cloned().collect();
-    rec.with_stack(stack)
-}
-
 pub(crate) fn mask_path<'a>(rec: &'a EditRecord, inst: &Instance) -> Vec<(&'a [StackEntry], usize)> {
     let found = walk_entries(rec.stack(), |n, slot| match n {
         Node::Instance(i, Role::Tool) if i.id() == inst.id() => {
@@ -37,19 +32,6 @@ pub(crate) fn stack_at(level: (&[StackEntry], usize)) -> &MaskStack {
         StackEntry::Masked(m) => m,
         StackEntry::Tool(_) => unreachable!("a mask path only holds mask stacks"),
     }
-}
-
-pub(crate) fn enclosing_masks(rec: &EditRecord, inst: &Instance) -> (Vec<InstanceId>, EditRecord) {
-    let path = mask_path(rec, inst);
-    let ids = path.iter().map(|&l| stack_at(l).id()).collect();
-    let mut inner = Vec::new();
-    for &(entries, i) in path.iter().rev() {
-        let m = stack_at((entries, i));
-        let mut out = entries[..i].to_vec();
-        out.push(StackEntry::Masked(m.clone().with_entries(inner)));
-        inner = out;
-    }
-    (ids, rec.with_stack(inner))
 }
 
 pub(crate) fn topmost(s: &State, tool: &ToolId) -> Option<InstanceId> {

@@ -1,5 +1,5 @@
 use prism_core::tool::Caller;
-use prism_core::render::{Cancel, Coverage, Display, Render, Working};
+use prism_core::render::{Cancel, CoverageInItsFrame, Display, InputInItsFrame, Render};
 use prism_core::RenderScale;
 use super::*;
 
@@ -1332,9 +1332,9 @@ pub(crate) fn render_curve_histogram(
     binned: bool,
     stale: Cancel,
 ) -> Result<widgets::CurveHistogram, String> {
-    let prefix = input_record(rec, inst);
+    let input = InputInItsFrame(inst.id());
     let frame = eng
-        .render_size(&prefix, RenderRequest::full(RenderScale::SOURCE))
+        .render_size_of(rec, RenderRequest::full(RenderScale::SOURCE), input)
         .map_err(|e| e.to_string())?;
     let fit_proxy_scale = RenderScale::fitting(PREVIEW_LONG_EDGE, frame);
     let hist_scale = RenderScale::fitting(HISTOGRAM_LONG_EDGE, frame);
@@ -1342,13 +1342,11 @@ pub(crate) fn render_curve_histogram(
     if binned {
         req = req.binned();
     }
-    let final_linear = Working;
-    let (px, _) = eng.render(&prefix, &Render::preview(req, stale), final_linear).map_err(render_failure)?;
-    let (masks, masks_rec) = enclosing_masks(rec, inst);
+    let (px, _) = eng.render(rec, &Render::preview(req, stale), input).map_err(render_failure)?;
     let mut weights: Option<Vec<f32>> = None;
-    for id in masks {
+    for level in mask_path(rec, inst) {
         let ((size, mask), _) = eng
-            .render(&masks_rec, &Render::preview(req, stale), Coverage(id))
+            .render(rec, &Render::preview(req, stale), CoverageInItsFrame(stack_at(level).id()))
             .map_err(render_failure)?;
         if (size.w, size.h) != (px.size.w, px.size.h) {
             return Err(HIST_SIZE_MISMATCH.into());

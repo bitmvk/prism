@@ -1,7 +1,7 @@
 use prism_core::tool::Caller;
 use crate::{Change, Progress, Quality};
 use prism_core::RenderScale;
-use prism_core::render::{Coverage, Render, Working};
+use prism_core::render::{Coverage, Render};
 use super::*;
 use crate::history::Dir;
 use crate::app_tests::{
@@ -1413,14 +1413,14 @@ fn a_masked_curves_histogram_counts_only_the_masked_region() {
         let s = &rt.state;
         let eng = s.engine.as_ref().unwrap();
         let rec = s.doc.rec_with_pending(eng.registry()).unwrap();
-        let input = crate::input_record(rec, s.find_instance(id).unwrap());
+        let input = prism_core::render::InputInItsFrame(id);
         let long = eng
-            .render_size(&input, RenderRequest::full(RenderScale::SOURCE))
+            .render_size_of(rec, RenderRequest::full(RenderScale::SOURCE), input)
             .unwrap()
             .long_edge() as f32;
         let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
             .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
-        let (px, _) = eng.render(&input, &Render::preview(req, prism_core::render::NEVER_STALE), Working).unwrap();
+        let (px, _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), input).unwrap();
         let ((_, m), _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(mask)).unwrap();
         assert_eq!(m.len(), px.data.len());
         let whole = vec![1.0; m.len()];
@@ -1485,21 +1485,21 @@ fn masked_luma(
     eng: &Engine,
     rec: &EditRecord,
     curve: &Instance,
-    mask_rec: &EditRecord,
     masks: &[InstanceId],
 ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
     let hist = crate::render_curve_histogram(eng, rec, curve, false, prism_core::render::NEVER_STALE).unwrap();
-    let input = crate::input_record(rec, curve);
+    let input = prism_core::render::InputInItsFrame(curve.id());
     let long = eng
-        .render_size(&input, RenderRequest::full(RenderScale::SOURCE))
+        .render_size_of(rec, RenderRequest::full(RenderScale::SOURCE), input)
         .unwrap()
         .long_edge() as f32;
     let req = RenderRequest::full(RenderScale::new((crate::HISTOGRAM_LONG_EDGE / long).min(1.0)))
         .develop_at(RenderScale::new((PREVIEW_LONG_EDGE / long).min(1.0)));
-    let (px, _) = eng.render(&input, &Render::preview(req, prism_core::render::NEVER_STALE), Working).unwrap();
+    let (px, _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), input).unwrap();
     let mut w = vec![1.0f32; px.data.len()];
     for &id in masks {
-        let ((_, m), _) = eng.render(mask_rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(id)).unwrap();
+        let in_its_frame = prism_core::render::CoverageInItsFrame(id);
+        let ((_, m), _) = eng.render(rec, &Render::preview(req, prism_core::render::NEVER_STALE), in_its_frame).unwrap();
         assert_eq!(m.len(), w.len());
         w.iter_mut().zip(&m).for_each(|(w, m)| *w *= m);
     }
@@ -1534,10 +1534,10 @@ fn nested_masks_weight_a_histogram_by_their_product() {
     let outer = mask_of_layer(&mut rec, a, vec![StackEntry::Masked(inner.clone())]);
     let (outer_id, inner_id) = (outer.id(), inner.id());
     rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(outer)]));
-    let (hist, both, whole) = masked_luma(&eng, &rec, &curve, &rec, &[outer_id, inner_id]);
+    let (hist, both, whole) = masked_luma(&eng, &rec, &curve, &[outer_id, inner_id]);
     assert!(distance(&hist, &both) < 1e-3, "the product of both masks");
-    let (_, only_inner, _) = masked_luma(&eng, &rec, &curve, &rec, &[inner_id]);
-    let (_, only_outer, _) = masked_luma(&eng, &rec, &curve, &rec, &[outer_id]);
+    let (_, only_inner, _) = masked_luma(&eng, &rec, &curve, &[inner_id]);
+    let (_, only_outer, _) = masked_luma(&eng, &rec, &curve, &[outer_id]);
     assert!(
         distance(&hist, &only_inner) > 0.5,
         "not the inner mask alone"
@@ -1574,8 +1574,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
         ParamValue::Rect(Rect::new(Pt::new(10.0, 10.0), Pt::new(70.0, 80.0))),
     )
     .unwrap();
-    let (_, mask_rec) = crate::enclosing_masks(&rec, &curve);
-    let (hist, masked, whole) = masked_luma(&eng, &rec, &curve, &mask_rec, &[mask]);
+    let (hist, masked, whole) = masked_luma(&eng, &rec, &curve, &[mask]);
     assert!(
         distance(&hist, &masked) < 1e-3,
         "weighted in the frame the curve sees"
@@ -1583,7 +1582,8 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     assert!(distance(&hist, &whole) > 1.0);
     let req = RenderRequest::full(RenderScale::new(0.5));
     let cropped = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(mask)).unwrap().0.0;
-    let uncropped = eng.render(&mask_rec, &Render::preview(req, prism_core::render::NEVER_STALE), Coverage(mask)).unwrap().0.0;
+    let in_its_frame = prism_core::render::CoverageInItsFrame(mask);
+    let uncropped = eng.render(&rec, &Render::preview(req, prism_core::render::NEVER_STALE), in_its_frame).unwrap().0.0;
     assert_ne!((cropped.w, cropped.h), (uncropped.w, uncropped.h));
 }
 
@@ -1598,7 +1598,7 @@ fn a_disabled_mask_still_weights_its_histogram() {
     m.enabled = false;
     let mask = m.id();
     rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(m)]));
-    let (hist, masked, whole) = masked_luma(&eng, &rec, &curve, &rec, &[mask]);
+    let (hist, masked, whole) = masked_luma(&eng, &rec, &curve, &[mask]);
     assert!(distance(&hist, &masked) < 1e-3);
     assert!(distance(&hist, &whole) > 1.0);
 }

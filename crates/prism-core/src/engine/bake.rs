@@ -20,10 +20,7 @@ impl Engine {
         let Some(bake) = def.callbacks.bake().cloned() else {
             return Err(EngineError::NoBake(def.id.clone()));
         };
-        let stop = match rec.mask_holding(inst) {
-            Some(ms) => Stop::Before(ms.id),
-            None => Stop::Before(inst),
-        };
+        let stop = Stop::Before(inst).in_record(rec);
         let mut size_read = Recorded::new((), crate::tool::ParamReads::Paths(Vec::new()), Default::default());
         let (stopped, ctx) = self.planned(rec, |res| {
             let src = self.source(rec)?;

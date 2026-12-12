@@ -17,11 +17,16 @@ impl Engine {
     }
 
     pub fn render_size(&self, rec: &EditRecord, req: RenderRequest) -> Result<Size> {
+        self.render_size_of(rec, req, crate::render::Working)
+    }
+
+    pub fn render_size_of<T: crate::render::Target>(&self, rec: &EditRecord, req: RenderRequest, into: T) -> Result<Size> {
+        let stop = into.stop().0.map(|s| s.in_record(rec));
         let (src, view) = self.resolve_render_source(rec, req)?;
         self.planned(rec, |res| {
             let layout = RenderCtx::final_render(self).layout(res, &src, view.scale)?;
             let long = src.size.long_edge() as f32;
-            Ok(Self::out_region(layout.final_frame, long, view).size())
+            Ok(Self::out_region(crate::exec::frame_at(&layout, stop, src.size), long, view).size())
         })
     }
 

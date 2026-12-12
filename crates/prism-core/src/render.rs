@@ -219,7 +219,7 @@ pub struct Working;
 #[cfg(any(test, feature = "test-util"))]
 pub struct WorkingAt(pub Stage);
 
-pub struct StopAt(Option<Stop>);
+pub struct StopAt(pub(crate) Option<Stop>);
 
 pub struct Run<'r, 'e> {
     eng: &'e Engine,
@@ -361,7 +361,7 @@ impl Target for MaskOverlay {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct CoverageInItsFrame(pub InstanceId);
+pub struct CoverageInItsFrame(pub InstanceId);
 
 impl sealed::Sealed for CoverageInItsFrame {}
 impl Target for CoverageInItsFrame {
@@ -373,6 +373,22 @@ impl Target for CoverageInItsFrame {
 
     fn collect(self, run: Run) -> Result<(Size, Vec<f32>)> {
         run.tiles_unencoded(|p| p[0])
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct InputInItsFrame(pub InstanceId);
+
+impl sealed::Sealed for InputInItsFrame {}
+impl Target for InputInItsFrame {
+    type Output = Pixels<LinearIn>;
+
+    fn stop(&self) -> StopAt {
+        StopAt(Some(Stop::Before(self.0)))
+    }
+
+    fn collect(self, run: Run) -> Result<Pixels<LinearIn>> {
+        Working.collect(run)
     }
 }
 
@@ -453,7 +469,7 @@ impl Engine {
         render: &Render,
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
-        let StopAt(stop) = into.stop();
+        let stop = into.stop().0.map(|s| s.in_record(rec));
         if let Some(id) = stop.and_then(Stop::mask)
             && index_holding_mask(rec.stack(), id).is_none()
         {
@@ -480,7 +496,7 @@ impl Engine {
         src: Arc<SourceImage>,
         into: T,
     ) -> Result<(T::Output, RenderStats)> {
-        let StopAt(stop) = into.stop();
+        let stop = into.stop().0.map(|s| s.in_record(rec));
         let view = render.view.reading(src.size, src.size);
         self.render_with(rec, render, src, view, stop, into)
     }

@@ -112,6 +112,16 @@ impl Stop {
         matches!(self, Stop::Before(_) | Stop::MaskOf(_) | Stop::MaskInItsFrame(_)) && self.at() == Some(id)
     }
 
+    pub(crate) fn in_record(self, rec: &EditRecord) -> Self {
+        match self {
+            Stop::Before(id) => match rec.mask_holding(id) {
+                Some(ms) => Stop::Before(ms.id),
+                None => self,
+            },
+            other => other,
+        }
+    }
+
     pub(crate) fn is_after(self, id: InstanceId) -> bool {
         self == Stop::After(id)
     }
@@ -361,13 +371,16 @@ impl Pass {
     }
 
     pub(crate) fn out_frame(&self) -> FrameExtent {
-        let layout = &self.plan.layout;
-        match self.stop {
-            None | Some(Stop::MaskOf(_)) => layout.final_frame,
-            Some(Stop::BeforeStack { .. }) => source_frame(self.src.size),
-            Some(Stop::After(id)) => layout.frames_out.get(&id).copied().unwrap_or_else(|| layout.frame_of(id)),
-            Some(Stop::Before(id) | Stop::MaskInItsFrame(id)) => layout.frame_of(id),
-        }
+        frame_at(&self.plan.layout, self.stop, self.src.size)
+    }
+}
+
+pub(crate) fn frame_at(layout: &Layout, stop: Option<Stop>, source: Size) -> FrameExtent {
+    match stop {
+        None | Some(Stop::MaskOf(_)) => layout.final_frame,
+        Some(Stop::BeforeStack { .. }) => source_frame(source),
+        Some(Stop::After(id)) => layout.frames_out.get(&id).copied().unwrap_or_else(|| layout.frame_of(id)),
+        Some(Stop::Before(id) | Stop::MaskInItsFrame(id)) => layout.frame_of(id),
     }
 }
 
