@@ -67,7 +67,7 @@ impl GpuImage {
     }
 
     pub(crate) fn crop(&self, rect: [u32; 4], placed: Option<Arc<EditRecord>>) -> Self {
-        self.crop_all(&[rect], placed).pop().unwrap_or_else(Self::new)
+        self.crop_all(&[rect], placed).pop().unwrap_or_default()
     }
 
     pub(crate) fn crop_all(&self, rects: &[[u32; 4]], placed: Option<Arc<EditRecord>>) -> Vec<Self> {
