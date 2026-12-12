@@ -303,9 +303,9 @@ fn a_zoomed_drag_with_the_histogram_shown_publishes_the_look_of_what_lands_on_sc
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.frame_px);
+        let z200 = 2.0 * s.zoom().one_to_one_zoom(s.session.shown.frame_px);
         let mut zoomed = s.zoom();
-        zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+        zoomed.zoom_at(z200, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px);
         s.set_view(zoomed.transform(), crate::session::view::How::SettledWithoutRendering);
         s.render(Quality::Final);
     });

@@ -343,11 +343,11 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
         crate::set_param_value(s, id, &path, ParamValue::Rect(half), Progress::Completed);
     });
     settled(&mut rt);
-    let frame = rt.state.frame_px;
+    let frame = rt.state.session.shown.frame_px;
     undo(&mut rt);
-    assert_ne!(rt.state.frame_px, frame, "back to the whole frame");
+    assert_ne!(rt.state.session.shown.frame_px, frame, "back to the whole frame");
     redo(&mut rt);
-    assert_eq!(rt.state.frame_px, frame);
+    assert_eq!(rt.state.session.shown.frame_px, frame);
     for _ in 0..3 {
         undo(&mut rt);
     }
@@ -356,7 +356,7 @@ fn undo_refreshes_the_crop_the_zoomed_tiles_and_the_histogram() {
     let id = tone(&mut rt, 1.0);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [180.0, 180.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [180.0, 180.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     undo(&mut rt);

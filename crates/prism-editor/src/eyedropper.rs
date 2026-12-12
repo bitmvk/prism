@@ -219,7 +219,7 @@ fn request(s: &mut State, id: InstanceId, pos: Pt, pick: Option<Pick>) {
         tool: inst.tool().clone(),
         pick,
     };
-    let binned = s.uses_binned_stage;
+    let binned = s.session.shown.uses_binned_stage;
     s.eyedropper.req.request(move || {
         let epoch = job.epoch;
         let rgb = guard(
@@ -406,7 +406,7 @@ fn request_preview(s: &mut State, tx: &mut Tx) -> bool {
     }
     s.eyedropper.last_preview_start_clock = Some(s.clock);
     crate::test_seam::note(crate::test_seam::Seen::EyedropperPreviewStarted);
-    let binned = s.uses_binned_stage;
+    let binned = s.session.shown.uses_binned_stage;
     s.eyedropper.preview_req.request(move || {
         let epoch = job.epoch;
         let img = guard(
@@ -583,7 +583,7 @@ impl Ctl<'_> {
 
 pub(crate) fn input(s: &State, lay: &StageLayout) -> Option<El> {
     let a = armed(s)?;
-    if s.base_crop_view != crate::crop_view(s) {
+    if s.session.shown.base_crop_view != crate::crop_view(s) {
         return None;
     }
     let aspect = lay.aspect;

@@ -137,7 +137,7 @@ fn request_for_the_open_tool(s: &mut State) {
     }
     let rec = rec.clone();
     let life: SessionLife = s.session.life();
-    let binned = s.uses_binned_stage;
+    let binned = s.session.shown.uses_binned_stage;
     let hists = &mut s.session.jobs.curve_histograms;
     crate::test_seam::note(crate::test_seam::Seen::CurveHistogramRequested);
     hists.in_flight = Some(key);

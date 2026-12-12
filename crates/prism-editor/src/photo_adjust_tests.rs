@@ -130,7 +130,7 @@ fn zoomed_drags_adjust_or_pan_by_the_setting() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
     });
     settled(&mut rt);
     let ((cx, cy), w) = stage(&rt);

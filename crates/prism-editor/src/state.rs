@@ -53,12 +53,7 @@ pub struct State {
     pub(crate) scene_pending: Option<fn(&mut State)>,
     pub(crate) live_edit: Option<InstanceId>,
     pub(crate) wake: crate::jobs::AppWake,
-    pub(crate) embedded_session: crate::session::SessionId,
-    pub(crate) open_stage: OpenStage,
-    pub(crate) uses_binned_stage: bool,
     pub(crate) opening: Option<crate::session::Opening>,
-    pub(crate) render_in_flight: Option<u64>,
-    pub(crate) show_render_indicator: bool,
     pub(crate) clock: f64,
     pub(crate) photo_adjust: photo_adjust::PhotoAdjust,
     pub(crate) metrics: crate::frame_metrics::FrameMetrics,
@@ -73,11 +68,6 @@ pub struct State {
     pub(crate) overlay_live_rect: Live<[f32; 4]>,
     pub(crate) view_geometry: RefCell<crate::gpu_image::ViewGeometry>,
     pub(crate) tile_worker: tiles::TileWorker,
-    pub(crate) frame_px: (u32, u32),
-    pub(crate) base_frame_px: (u32, u32),
-    pub(crate) fit_preview_rev: DrawnVersion,
-    pub(crate) fit_requested: (u64, DrawnVersion),
-    pub(crate) fit_heal_rev: Option<(DrawnVersion, Option<CropView>)>,
     pub(crate) rows_cache: Cell<Option<(RowsKey, Option<Rows>)>>,
     pub(crate) toasts: chrome::Toasts,
     pub(crate) selected: Option<InstanceId>,
@@ -112,13 +102,10 @@ pub struct State {
     pub(crate) value_entry: value_entry::ValueEntry,
     pub(crate) rename: rename::Renaming,
     pub(crate) instance_menu: bool,
-    pub(crate) base_crop_view: Option<CropView>,
-    pub(crate) base_rec: Option<Arc<EditRecord>>,
     pub(crate) vignette_source: RefCell<Option<(prism_core::edit::SourceRef, DrawnVersion, EngineEpoch, String)>>,
     pub(crate) hook_failures: RefCell<crate::hook_failures::HookFailures>,
     pub(crate) lens_warp_available: RefCell<Option<(prism_core::edit::SourceRef, EngineEpoch, [bool; 2])>>,
     pub(crate) prefix_sig_cache: RefCell<Option<CachedPrefixSig>>,
-    pub(crate) shown_crop_view: Option<CropView>,
     pub(crate) preview_asks: crate::preview::Preview,
     pub(crate) icons: HashMap<String, Pixels>,
     pub(crate) layout: Layout,
@@ -218,12 +205,7 @@ impl State {
             scene_pending: None,
             live_edit: None,
             wake: wake.clone(),
-            embedded_session: crate::session::SessionId::default(),
-            open_stage: OpenStage::None,
-            uses_binned_stage: false,
             opening: None,
-            render_in_flight: None,
-            show_render_indicator: false,
             clock: 0.0,
             photo_adjust: photo_adjust::PhotoAdjust::default(),
             metrics: crate::frame_metrics::FrameMetrics::default(),
@@ -238,11 +220,6 @@ impl State {
             overlay_live_rect: Live::new([0.0; 4]),
             view_geometry: RefCell::default(),
             tile_worker: tiles::TileWorker::new(&wake),
-            frame_px: (0, 0),
-            base_frame_px: (0, 0),
-            fit_preview_rev: DrawnVersion::default(),
-            fit_requested: (0, DrawnVersion::default()),
-            fit_heal_rev: None,
             rows_cache: Cell::new(None),
             toasts: chrome::Toasts::default(),
             selected: None,
@@ -270,13 +247,10 @@ impl State {
             value_entry: value_entry::ValueEntry::default(),
             rename: rename::Renaming::default(),
             instance_menu: false,
-            base_crop_view: None,
-            base_rec: None,
             vignette_source: RefCell::new(None),
             hook_failures: RefCell::default(),
             lens_warp_available: RefCell::new(None),
             prefix_sig_cache: RefCell::new(None),
-            shown_crop_view: None,
             preview_asks: crate::preview::Preview::default(),
             icons,
             layout: Layout::Phone,
@@ -374,21 +348,7 @@ impl State {
         self.close_other_panels();
         self.end_drags();
         self.tile_worker.cancel();
-        self.embedded_session = crate::session::SessionId::default();
-        self.open_stage = OpenStage::None;
-        self.uses_binned_stage = false;
         self.preview_asks.forget();
-        self.render_in_flight = None;
-        self.show_render_indicator = false;
-        self.frame_px = (0, 0);
-        self.base_frame_px = (0, 0);
-        self.fit_preview_rev = DrawnVersion::default();
-        self.fit_requested = (0, DrawnVersion::default());
-        self.fit_heal_rev = None;
-        self.base_crop_view = None;
-        self.base_rec = None;
-        self.session.view.crop.settle = None;
-        self.shown_crop_view = None;
     }
 
     pub(crate) fn find_instance(&self, id: InstanceId) -> Option<&Instance> {

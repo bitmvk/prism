@@ -573,7 +573,7 @@ impl State {
     }
 
     fn render_the_fit_an_animation_ends_at(&mut self) {
-        if self.session.doc.rec().is_some() && (self.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview) {
+        if self.session.doc.rec().is_some() && (self.session.shown.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview) {
             self.render_fit(Quality::Final);
         }
     }
@@ -737,20 +737,20 @@ impl State {
             && self.session.doc.rec().is_some()
             && self.engine.get().is_some()
             && self.effective_tile_zoom().is_zoomed()
-            && self.base_crop_view == next_crop_view
-            && self.base_frame_px.0 > 0
-            && self.base_frame_px.1 > 0
+            && self.session.shown.base_crop_view == next_crop_view
+            && self.session.shown.base_frame_px.0 > 0
+            && self.session.shown.base_frame_px.1 > 0
         {
-            self.shown_crop_view = next_crop_view;
-            let refit = (self.session.jobs.rendered.is_pending() && self.fit_preview_rev != self.session.doc.drawn_version())
+            self.session.shown.shown_crop_view = next_crop_view;
+            let refit = (self.session.jobs.rendered.is_pending() && self.session.shown.fit_preview_rev != self.session.doc.drawn_version())
                 || self.base_shows_other_geometry(self.preview_record().as_deref());
             let Some(ticket) = self.ask_a_final_while_zoomed(next_crop_view, crate::preview::Route::Tiles) else {
                 return;
             };
-            self.render_in_flight = None;
+            self.session.shown.render_in_flight = None;
             self.schedule_tiles(tiles::TileNamespace::Edited, Quality::Final);
             if refit {
-                let binned = self.uses_binned_stage;
+                let binned = self.session.shown.uses_binned_stage;
                 let edit_rev = self.session.doc.drawn_version();
                 self.request_fit_render(
                     crate::render::FitOf::TheDocument,
@@ -820,14 +820,14 @@ impl State {
             self.animate_reset_zoom(tx);
             return;
         }
-        let target = self.zoom().one_to_one_zoom(self.frame_px);
+        let target = self.zoom().one_to_one_zoom(self.session.shown.frame_px);
         self.animate_zoom_to(target, anchor, aspect, tx);
     }
 
     pub(crate) fn animate_zoom_to(&mut self, target: f32, anchor: [f32; 2], aspect: f32, tx: &mut Tx) {
         let (to_zoom, to_pan) = self
             .zoom()
-            .compute_zoom_at(target, anchor, aspect, self.frame_px);
+            .compute_zoom_at(target, anchor, aspect, self.session.shown.frame_px);
         if to_zoom <= 1.001 {
             self.set_view(ViewTransform::FIT, How::ComesToRestAndRenders);
             return;
@@ -888,7 +888,7 @@ impl State {
         if self.session.doc.rec().is_none() {
             return;
         }
-        if self.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview {
+        if self.session.shown.fit_preview_rev != self.session.doc.drawn_version() || !self.has_preview {
             self.render(Quality::Final);
         } else {
             self.preview_asks.supersede();
@@ -996,7 +996,7 @@ pub(crate) fn handle_photo_drag(s: &mut State, d: &mut Drag, aspect: f32, tx: &m
                 s.session.drags.double_tap = Some(dtd);
                 let base = s.zoom().with_zoom_pan(dtd.start_zoom, dtd.start_pan);
                 let (next_zoom, next_pan) =
-                    base.compute_zoom_at(dtd.start_zoom * factor, dtd.anchor, aspect, s.frame_px);
+                    base.compute_zoom_at(dtd.start_zoom * factor, dtd.anchor, aspect, s.session.shown.frame_px);
                 if next_zoom <= 1.001 {
                     let stage = s.zoom().stage_size();
                     let a = [dtd.anchor[0] - stage[0] * 0.5, dtd.anchor[1] - stage[1] * 0.5];
@@ -1209,7 +1209,7 @@ pub(crate) fn handle_photo_magnify(s: &mut State, e: MagnifyEvent, aspect: f32, 
     if how == How::ComesToRestAndRenders {
         tx.instant();
     }
-    let frame_px = s.frame_px;
+    let frame_px = s.session.shown.frame_px;
     s.change_view(how, |z| z.zoom_at(z.zoom * factor, [e.x, e.y], aspect, frame_px));
     if how == How::GestureStep {
         if was_zoomed == s.zoom().is_zoomed() && !was_anim && !was_holding {
@@ -1355,7 +1355,7 @@ pub(crate) fn tool_canvas(s: &State, lay: &StageLayout, hide_visuals: bool) -> O
     let inst = s.find_instance(id)?;
     let def = eng.registry().tool(inst.tool())?;
     let specs = visible_specs(s, id, def);
-    if !inst.enabled() || s.base_crop_view != crop_view(s) {
+    if !inst.enabled() || s.session.shown.base_crop_view != crop_view(s) {
         return None;
     }
     let ctx = s.tool_ctx_cached(eng, inst)?;
@@ -1442,8 +1442,8 @@ pub(crate) fn photo_stage(
                     .transition(Transition::none())
                     .a11y_hidden(),
             );
-            let display_frame = s.base_frame_px;
-            let display_crop = s.base_crop_view;
+            let display_frame = s.session.shown.base_frame_px;
+            let display_crop = s.session.shown.base_crop_view;
             if display_frame.0 > 0 && display_frame.1 > 0 {
                 let pyramid = tiles::Pyramid::new(display_frame);
                 let visible_uv = baked_zoom.visible_uv(aspect);
@@ -1522,7 +1522,7 @@ pub(crate) fn photo_stage(
                             scale_layer,
                             lvl,
                             tiles::TileNamespace::Edited,
-                            s.fit_preview_rev,
+                            s.session.shown.fit_preview_rev,
                             false,
                         );
                     }
@@ -1530,7 +1530,7 @@ pub(crate) fn photo_stage(
                         scale_layer,
                         target_level,
                         tiles::TileNamespace::Edited,
-                        s.fit_preview_rev,
+                        s.session.shown.fit_preview_rev,
                         false,
                     );
                 }
@@ -1680,7 +1680,7 @@ pub(crate) fn photo_stage(
     preview = preview.children(photo_adjust::overlay(s));
     if s.has_preview
         && !s.session.stage.chrome_hidden
-        && (s.show_render_indicator || s.waiting_on_open_or_export())
+        && (s.session.shown.show_render_indicator || s.waiting_on_open_or_export())
     {
         let indicator = takes_presses(el())
             .key("render-indicator")
@@ -1701,7 +1701,7 @@ pub(crate) fn photo_stage(
         && !s.session.view.animation().is_some_and(|a| a.to_fit)
     {
         let reset_label = if baked_zoom.is_zoomed() {
-            format!("{}% · Fit", baked_zoom.display_percent(s.frame_px))
+            format!("{}% · Fit", baked_zoom.display_percent(s.session.shown.frame_px))
         } else {
             "Fit".into()
         };

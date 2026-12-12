@@ -892,7 +892,7 @@ fn painting_under_rotation_and_zoom_lands_under_the_finger() {
     raise_geometry(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [150.0, 160.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [150.0, 160.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let p = element_rect(&rt, "preview");
@@ -933,7 +933,7 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
     rt.update(|s, _| {
         s.masks.view.as_mut().unwrap().place = None;
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.6, [180.0, 180.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(1.6, [180.0, 180.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let before_steps = steps(&rt.state);
@@ -1270,7 +1270,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     rt.state.settings.photo_drag = crate::settings::PhotoDrag::AdjustWhenNotZoomed;
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [180.0, 180.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [180.0, 180.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let pan = rt.state.zoom().pan;
@@ -1473,7 +1473,7 @@ fn done_and_back_leave_and_undo_works_inside_the_mode() {
     let mask = adjust(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [100.0, 100.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [100.0, 100.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let zoom = (rt.state.zoom().zoom, rt.state.zoom().pan);
@@ -3434,7 +3434,7 @@ fn a_zoomed_hold_in_mask_mode_turns_only_the_selected_mask_off() {
     settled(&mut rt);
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [195.0, 300.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [195.0, 300.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     let tiles = |rt: &mut Rt, ns: TileNamespace| {
         settle(rt, "tiles", |s| idle(s) && s.visible_tiles_fresh(ns));

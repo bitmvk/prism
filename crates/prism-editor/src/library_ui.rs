@@ -1331,7 +1331,7 @@ fn leave_editor(s: &mut State) {
     if let (Some(id), Some(rec), Some(key)) = (s.lib.editing, s.session.doc.rec(), &s.session.photo.key) {
         let edited = !rec.stack().is_empty();
         s.lib.library.note_opened(id, key, edited);
-        if s.has_preview && s.base_crop_view.is_none() {
+        if s.has_preview && s.session.shown.base_crop_view.is_none() {
             let writer = s.lib.library.renew_thumbs(id);
             let key = library_thumb_key(id);
             let bucket = s.lib.thumbs.bucket(&key);

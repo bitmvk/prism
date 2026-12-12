@@ -114,7 +114,7 @@ fn while_armed_one_finger_samples_and_two_still_zoom() {
     tap(&mut rt, "tool-builtin.white_balance");
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let id = rt.state.session.doc.pending().unwrap().id();
@@ -581,7 +581,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     rt.update(|s, _| {
         s.set_selected(Some(id));
         let aspect = s.preview_aspect();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [150.0, 150.0], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), crate::session::view::How::ComesToRestAndRenders); }
     });
     settled(&mut rt);
     let p = element_rect(&rt, "preview");

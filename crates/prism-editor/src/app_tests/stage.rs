@@ -222,24 +222,24 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed geometry", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let before = rt.state.frame_px;
+    let before = rt.state.session.shown.frame_px;
 
     rt.update(|s, _| set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Progress::Completed));
     settle(&mut rt, "rotated while zoomed", |s| {
         idle(s)
-            && s.frame_px != before
-            && s.base_frame_px == s.frame_px
+            && s.session.shown.frame_px != before
+            && s.session.shown.base_frame_px == s.session.shown.frame_px
             && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
 
     assert_eq!(
-        rt.state.frame_px,
+        rt.state.session.shown.frame_px,
         (before.1, before.0),
         "rotate 90° swaps the output frame"
     );
@@ -247,7 +247,7 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     assert!(!vis.is_empty());
     for slot in &vis {
         assert!(rt.state.session.rendered.tiles.get(slot).is_some(), "fresh rotated tile");
-        assert_eq!(slot.frame_px, rt.state.frame_px);
+        assert_eq!(slot.frame_px, rt.state.session.shown.frame_px);
     }
     let max = max_pan(&rt.state);
     assert!(
@@ -282,12 +282,12 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     settle(&mut rt, "cropped", idle);
     close_panel(&mut rt);
     settle(&mut rt, "cropped preview", idle);
-    let cropped_frame = rt.state.frame_px;
+    let cropped_frame = rt.state.session.shown.frame_px;
 
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed crop", |s| {
@@ -298,7 +298,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     settle(&mut rt, "uncropped base and tiles", |s| {
         idle(s)
             && crop_view(s) == Some(CropView::Crop(id))
-            && s.base_crop_view == Some(CropView::Crop(id))
+            && s.session.shown.base_crop_view == Some(CropView::Crop(id))
             && s.zoom().is_zoomed()
             && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
@@ -311,12 +311,12 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
         .render_size(Caller::Plan, &uncropped, RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
     assert_eq!(
-        rt.state.frame_px,
+        rt.state.session.shown.frame_px,
         (want_frame.w, want_frame.h),
         "the uncropped frame replaced the cropped one"
     );
     assert_ne!(
-        rt.state.frame_px, cropped_frame,
+        rt.state.session.shown.frame_px, cropped_frame,
         "the crop did change the frame"
     );
     let base_aspect = rt
@@ -333,7 +333,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     assert!(!vis.is_empty());
     for slot in &vis {
         assert!(rt.state.session.rendered.tiles.get(slot).is_some(), "uncropped tile");
-        assert_eq!(slot.frame_px, rt.state.frame_px);
+        assert_eq!(slot.frame_px, rt.state.session.shown.frame_px);
     }
 }
 
@@ -347,30 +347,30 @@ fn panning_before_the_rotated_fit_lands_still_refreshes_the_base() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed geometry", |s| {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    let before = rt.state.frame_px;
+    let before = rt.state.session.shown.frame_px;
 
     rt.update(|s, _| {
         set_param_value(s, id, &rotate90, ParamValue::Enum("90".into()), Progress::Completed);
         assert!(s.session.jobs.rendered.is_pending(), "fit refresh started immediately");
-        assert_eq!(s.frame_px, before, "frame_px waits for the new fit base");
+        assert_eq!(s.session.shown.frame_px, before, "frame_px waits for the new fit base");
         let aspect = s.preview_aspect();
         { let mut by_hand = s.zoom(); by_hand.pan_by(20.0, 10.0, aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "base refreshed for the rotated frame", |s| {
         idle(s)
-            && s.frame_px == (before.1, before.0)
-            && s.base_frame_px == s.frame_px
+            && s.session.shown.frame_px == (before.1, before.0)
+            && s.session.shown.base_frame_px == s.session.shown.frame_px
             && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
-    assert_eq!(rt.state.frame_px, (before.1, before.0));
-    assert_eq!(rt.state.base_frame_px, rt.state.frame_px);
+    assert_eq!(rt.state.session.shown.frame_px, (before.1, before.0));
+    assert_eq!(rt.state.session.shown.base_frame_px, rt.state.session.shown.frame_px);
     let (w, h) = rt.state.preview.with_rgba(|w, h, _| (w, h)).unwrap();
     let want = before.1 as f32 / before.0 as f32;
     assert!(
@@ -390,7 +390,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(3.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
     settle(&mut rt, "zoomed", |s| {
@@ -410,7 +410,7 @@ fn panning_before_the_crop_view_fit_lands_still_shows_the_overlay() {
         |s| {
             idle(s)
                 && crop_view(s) == Some(CropView::Crop(id))
-                && s.base_crop_view == Some(CropView::Crop(id))
+                && s.session.shown.base_crop_view == Some(CropView::Crop(id))
         },
     );
     rt.frame(0.0);
@@ -486,7 +486,7 @@ fn pan_stays_clamped_when_the_panel_toggles() {
     rt.update(|s, _| {
         let aspect = s.preview_aspect();
         let stage = s.zoom().stage_size();
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(6.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(6.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         { let mut by_hand = s.zoom(); by_hand.pan_by(0.0, 1e6, aspect); s.set_view(by_hand.transform(), s.view_how_now()); }
         s.render(Quality::Final);
     });
@@ -550,7 +550,7 @@ fn on_canvas_handles_map_correctly_when_zoomed_and_panned() {
     rt.frame(0.0);
 
     let aspect = rt.state.preview_aspect();
-    let frame_px = rt.state.frame_px;
+    let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
         { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
@@ -823,7 +823,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     );
 
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)), "crop & Rotate open: the preview is the straightened photo without the crop");
-    assert_eq!(rt.state.frame_px, (320, 200));
+    assert_eq!(rt.state.session.shown.frame_px, (320, 200));
     let frame = Rect::new(Pt::new(0.0, 0.0), Pt::new(1.0, 200.0 / 320.0));
     let (pcx, pcy) = rt.find("preview").expect("preview");
     let [ow, oh] = rt.state.zoom().stage_size();
@@ -835,7 +835,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     rt.frame(1.0);
     rt.pointer_down(hx, hy);
     rt.pointer_move(hx + 10.0, hy + 6.0);
-    rt.update(|s, _| s.frame_px = (200, 320));
+    rt.update(|s, _| s.session.shown.frame_px = (200, 320));
     rt.pointer_move(hx + 20.0, hy + 12.0);
     rt.pointer_up(hx + 20.0, hy + 12.0);
     settle(&mut rt, "corner drag", idle);
@@ -861,7 +861,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     rt.frame(0.0);
     settle(&mut rt, "geometry tab render", idle);
     assert_eq!(crop_view(&rt.state), None);
-    assert!(rt.state.frame_px.0 < 320, "{:?}", rt.state.frame_px);
+    assert!(rt.state.session.shown.frame_px.0 < 320, "{:?}", rt.state.session.shown.frame_px);
 }
 
 #[test]
@@ -1042,7 +1042,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     for (i, slot) in orig_slots.iter().enumerate() {
         let orig_tile = rt.state.session.rendered.tiles.get(slot).unwrap();
         assert_eq!(
-            slot.frame_px, rt.state.frame_px,
+            slot.frame_px, rt.state.session.shown.frame_px,
             "zoomed original keeps the geometry frame"
         );
         let orig_bytes = orig_tile.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -1164,7 +1164,7 @@ fn zoom_clamps_at_3200_percent_and_pill_shows_real_percentage() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
-    let frame_px = rt.state.frame_px;
+    let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
 
@@ -1280,7 +1280,7 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
     rt.frame(1.0 / 60.0);
 
     let aspect = rt.state.preview_aspect();
-    let frame_px = rt.state.frame_px;
+    let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
     let pyramid = tiles::Pyramid::new(frame_px);
@@ -1427,7 +1427,7 @@ fn high_zoom_draws_no_pixel_grid() {
     let mut rt = big_opened();
     rt.frame(1.0 / 60.0);
     let aspect = rt.state.preview_aspect();
-    let frame_px = rt.state.frame_px;
+    let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
     let centre = [stage[0] * 0.5, stage[1] * 0.5];
     for mult in [6.0f32, 16.0, 32.0] {
@@ -1472,7 +1472,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     rt.frame(0.0);
 
     let aspect = rt.state.preview_aspect();
-    let frame_px = rt.state.frame_px;
+    let frame_px = rt.state.session.shown.frame_px;
     let stage = rt.state.zoom().stage_size();
     let z1600 = rt.state.zoom().one_to_one_zoom(frame_px) * 16.0;
     let fit = rt.state.zoom().fit_rect(stage[0], stage[1], aspect);
@@ -1502,7 +1502,7 @@ fn on_canvas_handles_hit_test_and_drag_accurately_at_1600_percent() {
     });
     settle(&mut rt, "1600% crop view", idle);
     rt.frame(0.0);
-    let pct = rt.state.zoom().display_percent(rt.state.frame_px);
+    let pct = rt.state.zoom().display_percent(rt.state.session.shown.frame_px);
     assert!((1590..=1610).contains(&pct), "framed at {pct}%");
 
     let (pcx, pcy) = rt.find("preview").expect("preview");
@@ -1591,7 +1591,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
             let aspect = rt.state.preview_aspect();
             rt.update(|s, _| {
                 let mut by_hand = s.zoom();
-                by_hand.zoom_at(1.005, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px);
+                by_hand.zoom_at(1.005, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px);
                 s.set_view(by_hand.transform(), s.view_how_now());
             });
             rt.frame(1.0 / 60.0);
@@ -1674,7 +1674,7 @@ fn double_tap_alternates_20_of_20_across_intervals_positions_pinches_and_pans() 
             "round {round}: original-badge must not appear on double-tap"
         );
         if expect_zoomed {
-            let expected_100 = rt.state.zoom().one_to_one_zoom(rt.state.frame_px);
+            let expected_100 = rt.state.zoom().one_to_one_zoom(rt.state.session.shown.frame_px);
             assert!(
                 (rt.state.zoom().zoom - expected_100).abs() < 1e-3,
                 "round {round}: double-tap from fit targets 100% ({expected_100}), got {}",
@@ -1705,11 +1705,11 @@ fn zoom_animation_double_tap_and_reset_pill_reach_exact_target_without_per_frame
     let anchor = [px + 35.0, py - 20.0];
     let anchor_local = [anchor[0] - prev_rect[0], anchor[1] - prev_rect[1]];
     let aspect = rt.state.preview_aspect();
-    let expected_100 = rt.state.zoom().one_to_one_zoom(rt.state.frame_px);
+    let expected_100 = rt.state.zoom().one_to_one_zoom(rt.state.session.shown.frame_px);
     let (expected_z, expected_pan) =
         rt.state
             .zoom()
-            .compute_zoom_at(expected_100, anchor_local, aspect, rt.state.frame_px);
+            .compute_zoom_at(expected_100, anchor_local, aspect, rt.state.session.shown.frame_px);
 
     rt.frame(1.0);
     rt.pointer_down(anchor[0], anchor[1]);
@@ -1824,8 +1824,8 @@ fn zoom_animation_rebakes_when_the_preview_aspect_changes() {
         rt.frame(1.0 / 60.0);
     }
     rt.update(|s, _| {
-        let (w, h) = s.frame_px;
-        s.frame_px = (h, w);
+        let (w, h) = s.session.shown.frame_px;
+        s.session.shown.frame_px = (h, w);
     });
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
@@ -2533,7 +2533,7 @@ fn single_tap_does_not_hide_the_controls_while_canvas_tools_or_eyedropper_take_t
         rt.update(|s, _| {
             let aspect = s.preview_aspect();
             let stage = s.zoom().stage_size();
-            { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+            { let mut by_hand = s.zoom(); by_hand.zoom_at(2.5, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
         });
         rt.frame(1.0 / 60.0);
     };
@@ -2610,7 +2610,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
         let id = rt.state.selected.expect("geometry selected");
         rt.frame(0.0);
         settle(&mut rt, "crop view", |s| {
-            idle(s) && s.base_crop_view == Some(CropView::Crop(id))
+            idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
         });
         rt.frame(0.0);
         assert!(rt.find(&format!("on-canvas-{}", id.number())).is_some());
@@ -2753,13 +2753,13 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
-    settle(&mut rt, "left the crop view", |s| idle(s) && s.base_crop_view.is_none());
+    settle(&mut rt, "left the crop view", |s| idle(s) && s.session.shown.base_crop_view.is_none());
     assert!(!rt.state.zoom().is_zoomed());
     rt.update(|s, _| crate::editor::select_instance(s, id));
     rt.frame(0.0);
     assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)));
     assert_ne!(
-        rt.state.base_crop_view,
+        rt.state.session.shown.base_crop_view,
         Some(CropView::Crop(id)),
         "the uncropped photo is still rendering"
     );
@@ -2768,7 +2768,7 @@ fn re_entering_the_crop_view_frames_the_box_at_once() {
         !crate::gpu_image::preview_fills(&rt.state),
         "no white around the cropped photo mid-switch"
     );
-    settle(&mut rt, "uncropped photo", |s| idle(s) && s.base_crop_view == Some(CropView::Crop(id)));
+    settle(&mut rt, "uncropped photo", |s| idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id)));
     assert_framed(&rt, id, "once it lands");
 }
 
@@ -3011,15 +3011,15 @@ fn a_pinch_out_at_the_full_frame_writes_and_renders_nothing() {
         rt.magnify_event(MagnifyEvent::new(deltas[0]).at(x, y).phase(GesturePhase::Began));
         for d in &deltas[1..] {
             rt.frame(1.0 / 60.0);
-            rendered |= rt.state.render_in_flight.is_some();
+            rendered |= rt.state.session.shown.render_in_flight.is_some();
             rt.magnify_event(MagnifyEvent::new(*d).at(x, y).phase(GesturePhase::Moved));
         }
         rt.frame(1.0 / 60.0);
-        rendered |= rt.state.render_in_flight.is_some();
+        rendered |= rt.state.session.shown.render_in_flight.is_some();
         rt.magnify_event(MagnifyEvent::new(0.0).at(x, y).phase(GesturePhase::Ended));
         for _ in 0..3000 {
             rt.frame(1.0 / 60.0);
-            rendered |= rt.state.render_in_flight.is_some();
+            rendered |= rt.state.session.shown.render_in_flight.is_some();
             if idle(&rt.state) {
                 break;
             }
@@ -3225,7 +3225,7 @@ fn the_crop_view_renders_sharp_tiles_once_the_user_is_done() {
         idle(s) && s.visible_tiles_fresh(tiles::TileNamespace::Edited)
     });
     let aspect = rt.state.preview_aspect();
-    let pyramid = tiles::Pyramid::new(rt.state.base_frame_px);
+    let pyramid = tiles::Pyramid::new(rt.state.session.shown.base_frame_px);
     assert!(
         pyramid.target_level(rt.state.zoom().displayed_width_px(aspect)) > 0,
         "zoomed past the coarsest tile level"
@@ -3564,11 +3564,11 @@ fn entering_the_crop_view_frames_a_small_crop() {
     let (id, _, _) = open_crop(&mut rt, crop);
     tap(&mut rt, &format!("tab-{}-geometry", id.number()));
     settle(&mut rt, "geometry tab", |s| {
-        idle(s) && s.base_crop_view == crop_view(s)
+        idle(s) && s.session.shown.base_crop_view == crop_view(s)
     });
     tap(&mut rt, &format!("tab-{}-crop", id.number()));
     settle(&mut rt, "crop view again", |s| {
-        idle(s) && s.base_crop_view == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
     });
     rt.frame(0.0);
     assert_framed(&rt, id, "a small crop on entry");
@@ -3658,7 +3658,7 @@ fn dragging_a_full_frame_crop_box_writes_nothing() {
     let id = rt.state.selected.expect("geometry selected");
     rt.frame(0.0);
     settle(&mut rt, "crop view", |s| {
-        idle(s) && s.base_crop_view == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
     });
     rt.frame(0.0);
     let before = crop_rect_of(&rt, id);
@@ -3700,12 +3700,12 @@ fn committing_a_crop_shows_the_cropped_preview_at_once() {
         s.session.picks.open_tab(id, geometry_tab);
         assert_eq!(crop_view(s), None);
         assert!(s.show_rough_crop(id), "the rough crop applies");
-        assert_eq!(s.base_crop_view, None);
-        assert_eq!(s.frame_px, (160, 128));
+        assert_eq!(s.session.shown.base_crop_view, None);
+        assert_eq!(s.session.shown.frame_px, (160, 128));
     });
     let (w, h, rough) = rt.state.preview.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
     assert_eq!((w, h), (160, 128), "the crop box's share of the preview");
-    rt.update(|s, _| s.shown_crop_view = Some(CropView::Crop(id)));
+    rt.update(|s, _| s.session.shown.shown_crop_view = Some(CropView::Crop(id)));
     rt.frame(1.0 / 60.0);
     settle(&mut rt, "cropped render", idle);
     let (fw, fh, real) = rt.state.preview.to_rgba(&crate::readback::OffTheUiThread::checked_by_a_test()).unwrap();
@@ -3771,10 +3771,10 @@ fn zooming_out_after_a_tilted_constrained_crop_refit_whose_fit_render_was_dedupe
     rt.update(|s, _| s.reset_zoom());
     settle(&mut rt, "zoomed out", idle);
     let s = &rt.state;
-    assert_eq!(s.fit_preview_rev, s.session.doc.drawn_version(), "the fit layer is current");
-    assert_eq!(s.base_crop_view, Some(CropView::Crop(id)));
+    assert_eq!(s.session.shown.fit_preview_rev, s.session.doc.drawn_version(), "the fit layer is current");
+    assert_eq!(s.session.shown.base_crop_view, Some(CropView::Crop(id)));
     assert!(
-        s.base_rec == s.preview_record(),
+        s.session.shown.base_rec == s.preview_record(),
         "the fit base shows the refit crop view"
     );
 }
@@ -3879,17 +3879,17 @@ fn a_crop_view_with_a_lost_base_render_heals() {
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
     rt.update(|s, _| {
-        s.base_crop_view = None;
-        s.fit_heal_rev = None;
+        s.session.shown.base_crop_view = None;
+        s.session.shown.fit_heal_rev = None;
     });
     assert!(!rt.state.session.jobs.rendered.is_pending());
     let landed = crate::test_seam::fits_applied().len();
     settle(&mut rt, "healed", |s| {
-        idle(s) && s.base_crop_view == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
     });
     assert!(crate::test_seam::fits_applied().len() > landed, "poll re-rendered the fit");
     assert_eq!(
-        rt.state.fit_heal_rev,
+        rt.state.session.shown.fit_heal_rev,
         Some((rt.state.session.doc.drawn_version(), Some(CropView::Crop(id))))
     );
 }

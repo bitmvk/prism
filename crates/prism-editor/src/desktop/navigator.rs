@@ -24,7 +24,7 @@ impl Preset {
     }
 
     fn zoom(self, s: &State) -> f32 {
-        let one = s.zoom().one_to_one_zoom(s.frame_px);
+        let one = s.zoom().one_to_one_zoom(s.session.shown.frame_px);
         match self {
             Preset::Fit => 1.0,
             Preset::OneToOne => one,
@@ -58,7 +58,7 @@ fn body(s: &State, width: f32) -> El {
     } else {
         (width, width / aspect)
     };
-    let percent = s.zoom().display_percent(s.frame_px);
+    let percent = s.zoom().display_percent(s.session.shown.frame_px);
     let presets = Preset::ALL.into_iter().fold(
         row().w_full().h(PRESET_H).gap(4.0).center_y().mb(6.0),
         |r, p| {

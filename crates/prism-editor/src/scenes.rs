@@ -156,7 +156,7 @@ pub fn scene_photo(s: &mut State) {
         tap_tool(s, &ToolId::new("builtin.white_balance"));
         eyedropper::scene(s);
     }
-    s.shown_crop_view = crop_view(s);
+    s.session.shown.shown_crop_view = crop_view(s);
     let ticket = s.preview_asks.supersede();
     s.clear_render_busy();
     let p = render_preview(
@@ -164,16 +164,16 @@ pub fn scene_photo(s: &mut State) {
         &s.preview_record().unwrap(),
         ticket.0,
         Quality::Final,
-        s.shown_crop_view,
+        s.session.shown.shown_crop_view,
         s.session.doc.drawn_version(),
     )
     .expect("render");
     s.set_preview(p.image);
-    s.frame_px = p.frame_px;
-    s.base_frame_px = p.frame_px;
-    s.fit_preview_rev = s.session.doc.drawn_version();
-    s.base_crop_view = s.shown_crop_view;
-    s.base_rec = p.rec;
+    s.session.shown.frame_px = p.frame_px;
+    s.session.shown.base_frame_px = p.frame_px;
+    s.session.shown.fit_preview_rev = s.session.doc.drawn_version();
+    s.session.shown.base_crop_view = s.session.shown.shown_crop_view;
+    s.session.shown.base_rec = p.rec;
     s.has_preview = true;
     if std::env::var("PRISM_SNAP_INSTANCES").is_ok() {
         add_tool(s, &ToolId::new("builtin.tone"));
@@ -207,9 +207,9 @@ pub fn scene_photo(s: &mut State) {
         s.set_selected(None);
         s.show_stack = false;
         s.geometry.sync_layout([370.0, 680.0], 2.0, [0.0; 4]);
-        let (aspect, frame_px) = (s.preview_aspect(), s.frame_px);
+        let (aspect, frame_px) = (s.preview_aspect(), s.session.shown.frame_px);
         s.change_view(crate::session::view::How::SettledWithoutRendering, |zoom| zoom.zoom_at(z, [185.0, 340.0], aspect, frame_px));
-        let pyramid = tiles::Pyramid::new(s.frame_px);
+        let pyramid = tiles::Pyramid::new(s.session.shown.frame_px);
         let level = pyramid.target_level(s.zoom().displayed_width_px(aspect));
         let scale = prism_core::RenderScale::new(pyramid.level_scale(level));
         let develop = prism_core::RenderScale::new(pyramid.proxy_scale_for(level));
@@ -219,7 +219,7 @@ pub fn scene_photo(s: &mut State) {
         let protected = s.visible_tile_slots(tiles::TileNamespace::Edited);
         let job = tiles::TileBatchJob {
             eng: eng.clone(),
-            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: s.shown_crop_view, frame_px: s.frame_px, level },
+            grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: s.session.shown.shown_crop_view, frame_px: s.session.shown.frame_px, level },
             version: s.session.doc.drawn_version(),
             generation: ticket.0,
             tx0,
@@ -245,8 +245,8 @@ pub fn scene_photo(s: &mut State) {
                     tp.image,
                     tp.uv,
                     &protected,
-                    s.base_crop_view,
-                    s.base_frame_px,
+                    s.session.shown.base_crop_view,
+                    s.session.shown.base_frame_px,
                     s.session.doc.drawn_version(),
                 );
             }

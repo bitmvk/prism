@@ -114,6 +114,24 @@ pub(crate) struct Session {
     pub(crate) stage: crate::stage::OnStage,
     pub(crate) drags: Drags,
     pub(crate) taps: Taps,
+    pub(crate) shown: ShownPreview,
+}
+
+#[derive(Default)]
+pub(crate) struct ShownPreview {
+    pub(crate) frame_px: (u32, u32),
+    pub(crate) base_frame_px: (u32, u32),
+    pub(crate) fit_preview_rev: crate::document::DrawnVersion,
+    pub(crate) fit_requested: (u64, crate::document::DrawnVersion),
+    pub(crate) fit_heal_rev: Option<(crate::document::DrawnVersion, Option<crate::stage::CropView>)>,
+    pub(crate) base_crop_view: Option<crate::stage::CropView>,
+    pub(crate) base_rec: Option<Arc<prism_core::EditRecord>>,
+    pub(crate) shown_crop_view: Option<crate::stage::CropView>,
+    pub(crate) open_stage: crate::open::OpenStage,
+    pub(crate) uses_binned_stage: bool,
+    pub(crate) embedded_session: SessionId,
+    pub(crate) render_in_flight: Option<u64>,
+    pub(crate) show_render_indicator: bool,
 }
 
 #[derive(Default)]
@@ -154,6 +172,7 @@ impl Session {
             stage: Default::default(),
             drags: Default::default(),
             taps: Default::default(),
+            shown: Default::default(),
         }
     }
 
@@ -230,7 +249,7 @@ impl Session {
         };
         let mut doc = Document::default();
         doc.open(o.rec);
-        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default(), tool_ctx: Default::default(), stage: Default::default(), drags: Default::default(), taps: Default::default() }, o.contexts_not_followed)
+        (Self { doc, photo, jobs: opening.next_jobs, picks: Default::default(), published: Default::default(), view: Default::default(), original: Default::default(), guides: Default::default(), rendered: Default::default(), tool_ctx: Default::default(), stage: Default::default(), drags: Default::default(), taps: Default::default(), shown: Default::default() }, o.contexts_not_followed)
     }
 }
 

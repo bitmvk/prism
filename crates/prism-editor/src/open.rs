@@ -3,8 +3,9 @@ use crate::document::DrawnVersion;
 use super::*;
 use crate::session::SessionLife;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum OpenStage {
+    #[default]
     None,
     Embedded,
     Binned,
@@ -107,8 +108,8 @@ impl OpenErr {
 
 impl State {
     pub(crate) fn set_open_stage(&mut self, stage: OpenStage) {
-        if self.open_stage != stage {
-            self.open_stage = stage;
+        if self.session.shown.open_stage != stage {
+            self.session.shown.open_stage = stage;
             if stage != OpenStage::None {
                 crate::test_seam::note(crate::test_seam::Seen::OpenStage(stage));
             }
@@ -203,8 +204,8 @@ impl State {
         library_ui::save_now(self);
         self.preview_asks.supersede();
         let embedded_preview_on_screen =
-            self.open_stage == OpenStage::Embedded && self.embedded_session == o.session_id && self.has_preview;
-        let emb_frame_px = self.frame_px;
+            self.session.shown.open_stage == OpenStage::Embedded && self.session.shown.embedded_session == o.session_id && self.has_preview;
+        let emb_frame_px = self.session.shown.frame_px;
         let use_binned_stage = o.use_binned_stage;
         let session_id = o.session_id;
         self.clear_the_screen_around_the_session();
@@ -213,14 +214,14 @@ impl State {
         self.report_contexts_not_followed(not_followed);
         if embedded_preview_on_screen {
             self.has_preview = true;
-            self.frame_px = emb_frame_px;
-            self.base_frame_px = emb_frame_px;
-            self.open_stage = OpenStage::Embedded;
-            self.embedded_session = session_id;
+            self.session.shown.frame_px = emb_frame_px;
+            self.session.shown.base_frame_px = emb_frame_px;
+            self.session.shown.open_stage = OpenStage::Embedded;
+            self.session.shown.embedded_session = session_id;
         } else {
             self.has_preview = false;
         }
-        self.uses_binned_stage = use_binned_stage;
+        self.session.shown.uses_binned_stage = use_binned_stage;
         self.render(Quality::Final);
         library_ui::opened(self, library_photo);
     }

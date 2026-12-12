@@ -1262,7 +1262,7 @@ fn request_overlay(s: &mut State) {
     }
     let Some(rec) = s.session.doc.snapshot() else { return };
     let (epochs, life) = (s.masks.epoch.clone(), s.session.life());
-    let binned = s.uses_binned_stage;
+    let binned = s.session.shown.uses_binned_stage;
     let edit_rev = s.session.doc.drawn_version();
     s.masks.requested = Some((key, edit_rev));
     s.masks.overlay_req.request(move || {
@@ -1565,7 +1565,7 @@ fn poll_pins(s: &mut State) -> bool {
         changed = true;
     }
     let idle = !s.session.jobs.rendered.is_pending()
-        && s.render_in_flight.is_none()
+        && s.session.shown.render_in_flight.is_none()
         && !s.masks.overlay_req.is_pending()
         && !s.masks.pin_req.is_pending();
     if let Some(key) = render
@@ -1579,7 +1579,7 @@ fn poll_pins(s: &mut State) -> bool {
 fn request_pin(s: &mut State, key: PinKey, eng: Arc<Engine>) {
     let Some(rec) = s.session.doc.snapshot() else { return };
     let life = s.session.life();
-    let binned = s.uses_binned_stage;
+    let binned = s.session.shown.uses_binned_stage;
     s.masks.pin_asked = Some(key);
     s.masks.pin_req.request(move || {
         guard(

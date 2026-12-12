@@ -225,10 +225,10 @@ pub(super) fn idle_but(held: InFlight) -> impl Fn(&State) -> bool {
 }
 
 pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<tiles::TileRef> {
-    if !s.zoom().is_zoomed() || s.base_frame_px.0 == 0 || s.base_frame_px.1 == 0 {
+    if !s.zoom().is_zoomed() || s.session.shown.base_frame_px.0 == 0 || s.session.shown.base_frame_px.1 == 0 {
         return Vec::new();
     }
-    let pyramid = tiles::Pyramid::new(s.base_frame_px);
+    let pyramid = tiles::Pyramid::new(s.session.shown.base_frame_px);
     let aspect = s.preview_aspect();
     let uv = s.zoom().visible_uv(aspect);
     let level = pyramid.target_level(s.zoom().displayed_width_px(aspect));
@@ -238,8 +238,8 @@ pub(super) fn current_visible_tiles(s: &State, ns: tiles::TileNamespace) -> Vec<
         for tx in tx0..=tx1 {
             out.push(tiles::TileRef {
                 namespace: ns,
-                crop: s.base_crop_view,
-                frame_px: s.base_frame_px,
+                crop: s.session.shown.base_crop_view,
+                frame_px: s.session.shown.base_frame_px,
                 level,
                 tx,
                 ty,
@@ -790,7 +790,7 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
     let id = rt.state.selected.expect("geometry selected");
     tap(rt, &format!("tab-{}-geometry", id.number()));
     settle(rt, "geometry tab preview", |s| {
-        idle(s) && s.base_crop_view == crop_view(s)
+        idle(s) && s.session.shown.base_crop_view == crop_view(s)
     });
     id
 }
@@ -798,7 +798,7 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
 pub(super) fn open_guided_panel(rt: &mut Runtime<State>, id: InstanceId) {
     tap(rt, &format!("guides-open-{}", id.number()));
     settle(rt, "guided panel", |s| {
-        idle(s) && s.session.guides.open_instance() == Some(id) && s.base_crop_view == crop_view(s)
+        idle(s) && s.session.guides.open_instance() == Some(id) && s.session.shown.base_crop_view == crop_view(s)
     });
     rt.frame(0.0);
 }
@@ -861,7 +861,7 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], [f32
     settle(rt, "cropped", idle);
     rt.frame(0.0);
     settle(rt, "crop view render", |s| {
-        idle(s) && s.base_crop_view == Some(CropView::Crop(id))
+        idle(s) && s.session.shown.base_crop_view == Some(CropView::Crop(id))
     });
     rt.frame(0.0);
     let stage = element_rect(rt, "preview");

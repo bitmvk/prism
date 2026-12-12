@@ -272,7 +272,7 @@ fn the_navigator_zooms_to_presets_and_its_frame_moves_the_view() {
     assert!(!shown(&rt, "desk-nav-viewport"), "no viewport at fit");
     tap(&mut rt, "desk-nav-100");
     settled_view(&mut rt);
-    let one = rt.state.zoom().one_to_one_zoom(rt.state.frame_px);
+    let one = rt.state.zoom().one_to_one_zoom(rt.state.session.shown.frame_px);
     assert!(
         (rt.state.zoom().zoom - one).abs() < 0.01,
         "100% is one to one"

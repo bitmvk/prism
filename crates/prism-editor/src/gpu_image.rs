@@ -184,7 +184,7 @@ pub(crate) struct FrameFacts<'s> {
 impl<'s> FrameFacts<'s> {
     pub(crate) fn of(s: &'s State) -> Self {
         Self {
-            fit_fills_the_crop_view: s.base_crop_view == crop_view(s),
+            fit_fills_the_crop_view: s.session.shown.base_crop_view == crop_view(s),
             mask_overlay: crate::masks::overlay_shown(s),
         }
     }

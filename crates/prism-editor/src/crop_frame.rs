@@ -192,7 +192,7 @@ fn framed(s: &State, uv: [f32; 4], aspect: f32) -> (f32, [f32; 2]) {
     }
     let z = ((stage[0] - 2.0 * inset) / bw)
         .min((stage[1] - 2.0 * inset) / bh)
-        .clamp(1.0, s.zoom().max_zoom(s.frame_px).max(1.0));
+        .clamp(1.0, s.zoom().max_zoom(s.session.shown.frame_px).max(1.0));
     if z <= 1.001 {
         return (1.0, [0.0, 0.0]);
     }
@@ -246,7 +246,7 @@ pub(crate) fn keep_framed(s: &mut State, tx: &mut Tx) -> bool {
         return false;
     };
     let entering = !s.session.view.crop.framed.is_some_and(|(at, _, _)| at == id);
-    if (!entering && (s.base_crop_view != Some(CropView::Crop(id)) || s.session.stage.anim.is_some()))
+    if (!entering && (s.session.shown.base_crop_view != Some(CropView::Crop(id)) || s.session.stage.anim.is_some()))
         || s.canvas_drag.is_some()
         || s.session.view.gesture_running()
         || s.session.view.animation().is_some()

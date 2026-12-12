@@ -125,7 +125,7 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     let aspect = rt.state.preview_aspect();
     let stage = rt.state.zoom().stage_size();
     rt.update(|s, _| {
-        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
+        { let mut by_hand = s.zoom(); by_hand.zoom_at(2.0, [stage[0] * 0.5, stage[1] * 0.5], aspect, s.session.shown.frame_px); s.set_view(by_hand.transform(), s.view_how_now()); }
     });
     rt.frame(1.0 / 60.0);
     let fit_hit = rt
