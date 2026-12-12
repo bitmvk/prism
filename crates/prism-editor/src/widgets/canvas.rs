@@ -37,8 +37,7 @@ impl Target {
         .filter(|(_, p)| {
             frame.width() > 0.0
                 && frame.height() > 0.0
-                && img.size.width > 0.0
-                && img.size.height > 0.0
+                && !img.size.is_empty()
                 && p.x.is_finite()
                 && p.y.is_finite()
         })
@@ -390,7 +389,7 @@ fn crop_drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: StageRec
 }
 
 fn drag_point(cd: &CanvasDrag, dx: f32, dy: f32, frame: Rect, img: StageRect) -> Option<Pt> {
-    if img.size.width <= 0.0 || img.size.height <= 0.0 {
+    if img.size.is_empty() {
         return None;
     }
     Some(clamp_point(
@@ -652,7 +651,7 @@ pub(crate) fn image_to_local(p: Pt, frame: Rect, img: StageRect) -> StagePt {
 }
 
 pub(crate) fn local_to_image(x: f32, y: f32, frame: Rect, img: StageRect) -> Pt {
-    if img.size.width <= 0.0 || img.size.height <= 0.0 {
+    if img.size.is_empty() {
         return frame.min;
     }
     Pt::new(

@@ -345,7 +345,7 @@ pub(crate) fn pinch(s: &mut State, id: InstanceId, e: MagnifyEvent, tx: &mut Tx)
 fn pinch_point(s: &State, at: StagePt, frame: Rect, r: Rect) -> Option<Pt> {
     let stage = s.zoom().stage_size();
     let img = s.zoom().image_rect(stage, crate::geometry::Aspect::width_per_height(frame.width(), frame.height()));
-    if !(img.size.width > 0.0 && img.size.height > 0.0 && at.x.is_finite() && at.y.is_finite()) {
+    if img.size.is_empty() || !(at.x.is_finite() && at.y.is_finite()) {
         return None;
     }
     let p = crate::widgets::local_to_image(at.x, at.y, frame, img);

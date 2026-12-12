@@ -405,7 +405,7 @@ pub(crate) fn guide_screen_segments(
 
 pub(crate) fn line_range(a: StagePt, b: StagePt, r: StageRect) -> Option<(f32, f32)> {
     let d = b - a;
-    if d.length() < 1e-3 || r.size.width <= 0.0 || r.size.height <= 0.0 {
+    if d.length() < 1e-3 || r.size.is_empty() {
         return None;
     }
     let (mut t0, mut t1) = (f32::NEG_INFINITY, f32::INFINITY);
@@ -520,7 +520,7 @@ pub(crate) fn nearest_guide_endpoint(
 }
 
 pub(crate) fn screen_to_output(x: f32, y: f32, img: StageRect, out_frame: Rect) -> Option<Pt> {
-    if img.size.width <= 0.0 || img.size.height <= 0.0 {
+    if img.size.is_empty() {
         return None;
     }
     Some(Pt::new(

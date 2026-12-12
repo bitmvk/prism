@@ -1620,7 +1620,7 @@ impl Mapping {
     }
 
     pub(crate) fn to_tool(&self, eng: &Engine, at: StagePt, img: StageRect) -> Option<Pt> {
-        if img.size.width <= 0.0 || img.size.height <= 0.0 {
+        if img.size.is_empty() {
             return None;
         }
         let p = Pt::new(

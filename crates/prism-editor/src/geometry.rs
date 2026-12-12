@@ -127,7 +127,7 @@ impl StageSize {
     }
 
     pub(crate) fn is_empty(self) -> bool {
-        self.width <= 0.0 || self.height <= 0.0
+        !(self.width > 0.0 && self.height > 0.0)
     }
 }
 
@@ -290,3 +290,7 @@ impl UvRect {
         self.u0 < other.u1 && other.u0 < self.u1 && self.v0 < other.v1 && other.v0 < self.v1
     }
 }
+
+#[cfg(test)]
+#[path = "geometry_tests.rs"]
+mod tests;
