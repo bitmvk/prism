@@ -420,7 +420,7 @@ impl TileCache {
     #[cfg(test)]
     pub(crate) fn set_budget(&mut self, budget_bytes: usize) {
         self.budget_bytes = budget_bytes.max(1);
-        self.evict_to_budget(&HashSet::new(), None, (0, 0), DrawnVersion::default());
+        self.evict_to_budget(&OnScreen::nothing());
     }
 
     #[cfg(test)]
@@ -508,10 +508,7 @@ impl TileCache {
         frame_px: (u32, u32),
         level: u8,
         edit_rev: DrawnVersion,
-        on_screen: &HashSet<TileRef>,
-        active_crop_view: Option<CropView>,
-        active_frame_px: (u32, u32),
-        active_edit_rev: DrawnVersion,
+        on_screen: &OnScreen,
     ) -> usize {
         let ready_slots: Vec<TileRef> = self
             .staged
@@ -529,7 +526,8 @@ impl TileCache {
         let mut committed = 0usize;
         for slot in ready_slots {
             if let Some(tile) = self.staged.remove(&slot) {
-                self.insert_entry(slot, tile.edit_rev, tile.image, tile.uv, on_screen.contains(&slot));
+                let shown = on_screen.shows(&slot, tile.uv);
+                self.insert_entry(slot, tile.edit_rev, tile.image, tile.uv, shown);
                 committed += 1;
             }
         }
@@ -540,12 +538,7 @@ impl TileCache {
                 && tile.edit_rev < edit_rev)
         });
         if committed > 0 {
-            self.evict_to_budget(
-                on_screen,
-                active_crop_view,
-                active_frame_px,
-                active_edit_rev,
-            );
+            self.evict_to_budget(on_screen);
         }
         committed
     }
@@ -581,7 +574,7 @@ impl TileCache {
         edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
-        on_screen: bool,
+        shown: bool,
     ) {
         let (w, h) = image.size();
         if w == 0 || h == 0 {
@@ -596,7 +589,7 @@ impl TileCache {
                 self.total_bytes = self.total_bytes.saturating_sub(existing.bytes);
                 Arrival::SwapsIn
             }
-            None if on_screen && slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv) => {
+            None if shown && slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv) => {
                 Arrival::FadesInFromItsFirstDrawnFrame(std::cell::OnceCell::new())
             }
             None => Arrival::SwapsIn,
@@ -616,52 +609,29 @@ impl TileCache {
     }
 
     fn another_level_covers(&self, slot: &TileRef, uv: [f32; 4]) -> bool {
-        let overlaps = |a: [f32; 4], b: [f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
         let pyramid = Pyramid::new(slot.frame_px);
         let grid = |level| TileGrid { namespace: slot.namespace, crop: slot.crop, frame_px: slot.frame_px, level };
         (0..=pyramid.max_level).filter(|&level| level != slot.level).any(|level| {
             let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, uv);
             (ty0..=ty1).any(|ty| {
-                (tx0..=tx1).any(|tx| self.entries.get(&grid(level).tile(tx, ty)).is_some_and(|t| overlaps(t.uv, uv)))
+                (tx0..=tx1).any(|tx| self.entries.get(&grid(level).tile(tx, ty)).is_some_and(|t| uv_rects_overlap(t.uv, uv)))
             })
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn insert(
-        &mut self,
-        slot: TileRef,
-        edit_rev: DrawnVersion,
-        image: GpuImage,
-        uv: [f32; 4],
-        on_screen: &HashSet<TileRef>,
-        active_crop_view: Option<CropView>,
-        active_frame_px: (u32, u32),
-        active_edit_rev: DrawnVersion,
-    ) {
-        self.insert_entry(slot, edit_rev, image, uv, on_screen.contains(&slot));
-        self.evict_to_budget(
-            on_screen,
-            active_crop_view,
-            active_frame_px,
-            active_edit_rev,
-        );
+    pub(crate) fn insert(&mut self, slot: TileRef, edit_rev: DrawnVersion, image: GpuImage, uv: [f32; 4], on_screen: &OnScreen) {
+        self.insert_entry(slot, edit_rev, image, uv, on_screen.shows(&slot, uv));
+        self.evict_to_budget(on_screen);
     }
 
-    fn evict_to_budget(
-        &mut self,
-        protected: &HashSet<TileRef>,
-        active_crop_view: Option<CropView>,
-        active_frame_px: (u32, u32),
-        active_edit_rev: DrawnVersion,
-    ) {
+    fn evict_to_budget(&mut self, on_screen: &OnScreen) {
         if self.total_bytes <= self.budget_bytes {
             return;
         }
         let tier_of = |slot: &TileRef, tile: &CachedTile| {
-            if protected.contains(slot) {
+            if on_screen.protected.contains(slot) {
                 EvictionTier::Protected
-            } else if slot.crop == active_crop_view && slot.frame_px == active_frame_px && tile.edit_rev == active_edit_rev {
+            } else if slot.crop == on_screen.crop && slot.frame_px == on_screen.frame_px && tile.edit_rev == on_screen.drawn {
                 EvictionTier::CurrentUnprotected
             } else {
                 EvictionTier::StaleUnprotected
@@ -1143,4 +1113,29 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
             (job.at.tile.namespace == TileNamespace::Edited).then(|| job.rec.clone()),
         ),
     })
+}
+
+fn uv_rects_overlap(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+pub(crate) struct OnScreen {
+    pub(crate) protected: HashSet<TileRef>,
+    pub(crate) crop: Option<CropView>,
+    pub(crate) frame_px: (u32, u32),
+    pub(crate) drawn: DrawnVersion,
+    pub(crate) visible_uv: Option<[f32; 4]>,
+}
+
+impl OnScreen {
+    #[cfg(test)]
+    fn nothing() -> Self {
+        Self { protected: HashSet::new(), crop: None, frame_px: (0, 0), drawn: DrawnVersion::default(), visible_uv: None }
+    }
+
+    fn shows(&self, slot: &TileRef, uv: [f32; 4]) -> bool {
+        slot.crop == self.crop
+            && slot.frame_px == self.frame_px
+            && self.visible_uv.is_some_and(|visible| uv_rects_overlap(uv, visible))
+    }
 }

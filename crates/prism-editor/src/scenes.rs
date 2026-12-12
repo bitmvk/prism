@@ -216,7 +216,7 @@ pub fn scene_photo(s: &mut State) {
         let visible_uv = s.zoom().visible_uv(aspect);
         let (tx0, tx1, ty0, ty1) = pyramid.visible_tile_range(level, visible_uv);
         let rec = s.preview_record().unwrap();
-        let protected = s.visible_tile_slots(tiles::TileNamespace::Edited);
+        let on_screen = s.on_screen_tiles(tiles::TileNamespace::Edited);
         let job = tiles::TileBatchJob {
             eng: eng.clone(),
             grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: s.session.shown.shown_crop_view, frame_px: s.session.shown.frame_px, level },
@@ -244,10 +244,7 @@ pub fn scene_photo(s: &mut State) {
                     s.session.doc.drawn_version(),
                     tp.image,
                     tp.uv,
-                    &protected,
-                    s.session.shown.base_crop_view,
-                    s.session.shown.base_frame_px,
-                    s.session.doc.drawn_version(),
+                    &on_screen,
                 );
             }
         }

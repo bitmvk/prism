@@ -116,7 +116,19 @@ impl State {
         out
     }
 
-    pub(crate) fn visible_tile_slots(&self, ns: tiles::TileNamespace) -> HashSet<tiles::TileRef> {
+    pub(crate) fn on_screen_tiles(&self, ns: tiles::TileNamespace) -> tiles::OnScreen {
+        let z = self.effective_tile_zoom();
+        let (w, h) = self.session.shown.base_frame_px;
+        tiles::OnScreen {
+            protected: self.visible_tile_slots(ns),
+            crop: self.session.shown.base_crop_view,
+            frame_px: (w, h),
+            drawn: self.session.doc.drawn_version(),
+            visible_uv: (z.is_zoomed() && w > 0 && h > 0).then(|| z.visible_uv(w as f32 / h as f32)),
+        }
+    }
+
+    fn visible_tile_slots(&self, ns: tiles::TileNamespace) -> HashSet<tiles::TileRef> {
         let mut out = HashSet::new();
         let z = self.effective_tile_zoom();
         if !z.is_zoomed() || self.session.shown.base_frame_px.0 == 0 || self.session.shown.base_frame_px.1 == 0 {
@@ -2030,17 +2042,14 @@ fn land_tiles(s: &mut State) -> Needs {
                 let vis_slots =
                     s.visible_tile_list(batch.grid.namespace, batch.grid.crop, batch.grid.frame_px, batch.grid.level);
                 if s.session.rendered.tiles.visible_set_ready(&vis_slots, batch.version) {
-                    let protected = s.visible_tile_slots(batch.grid.namespace);
+                    let on_screen = s.on_screen_tiles(batch.grid.namespace);
                     let committed = s.session.rendered.tiles.commit_level_rev(
                         batch.grid.namespace,
                         batch.grid.crop,
                         batch.grid.frame_px,
                         batch.grid.level,
                         batch.version,
-                        &protected,
-                        s.session.shown.base_crop_view,
-                        s.session.shown.base_frame_px,
-                        s.session.doc.drawn_version(),
+                        &on_screen,
                     );
                     if committed > 0 && batch.grid.namespace == tiles::TileNamespace::Edited {
                         if batch.is_visible {

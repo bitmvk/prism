@@ -1346,10 +1346,7 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             [0.0, 0.0, 0.1, 0.1],
-            &protected,
-            None,
-            (4000, 3000),
-            newer,
+            &on_screen(protected.clone(), newer),
         );
         assert!(
             cache.total_bytes() <= cache.budget_bytes(),
@@ -1377,6 +1374,10 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
     assert!(cache.len() <= 2);
 }
 
+fn on_screen(protected: HashSet<tiles::TileRef>, drawn: crate::document::DrawnVersion) -> tiles::OnScreen {
+    tiles::OnScreen { protected, crop: None, frame_px: (4000, 3000), drawn, visible_uv: Some([0.0, 0.0, 1.0, 1.0]) }
+}
+
 #[test]
 fn eviction_takes_stale_tiles_oldest_first_then_current_ones_oldest_first() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
@@ -1390,10 +1391,7 @@ fn eviction_takes_stale_tiles_oldest_first_then_current_ones_oldest_first() {
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             [0.0, 0.0, 0.1, 0.1],
-            &HashSet::new(),
-            None,
-            (4000, 3000),
-            current,
+            &on_screen(HashSet::new(), current),
         );
         kept(&cache)
     };
@@ -1421,10 +1419,7 @@ fn a_tile_fades_in_only_where_no_other_level_of_its_view_covers_it() {
             version,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             uv,
-            &HashSet::from([tile]),
-            None,
-            frame_px,
-            version,
+            &on_screen(HashSet::from([tile]), version),
         );
         cache.get(&tile).unwrap().arrival.fades_in()
     };
@@ -1718,17 +1713,14 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
             .session.rendered.tiles
             .visible_set_ready(&vis_slots, staged_rev)
     );
-    let protected = rt.state.visible_tile_slots(tiles::TileNamespace::Edited);
+    let on_screen = tiles::OnScreen { drawn: staged_rev, ..rt.state.on_screen_tiles(tiles::TileNamespace::Edited) };
     let committed = rt.state.session.rendered.tiles.commit_level_rev(
         tiles::TileNamespace::Edited,
         crop_v,
         frame_px,
         level,
         staged_rev,
-        &protected,
-        crop_v,
-        frame_px,
-        staged_rev,
+        &on_screen,
     );
     assert_eq!(committed, vis_slots.len());
     rt.frame(1.0 / 60.0);
@@ -3598,10 +3590,7 @@ fn a_new_tile_fades_in_from_the_first_frame_that_draws_it() {
         version,
         gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
         [0.0, 0.0, 0.1, 0.1],
-        &HashSet::from([slot]),
-        None,
-        (4000, 3000),
-        version,
+        &on_screen(HashSet::from([slot]), version),
     );
     let arrival = &cache.get(&slot).unwrap().arrival;
     assert!(arrival.fades_in());
@@ -3625,12 +3614,26 @@ fn a_tile_committed_off_screen_swaps_in_when_panned_into_view() {
         version,
         gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
         [0.0, 0.0, 0.1, 0.1],
-        &HashSet::from([elsewhere]),
-        None,
-        (4000, 3000),
-        version,
+        &tiles::OnScreen { visible_uv: Some([0.5, 0.5, 1.0, 1.0]), ..on_screen(HashSet::from([elsewhere]), version) },
     );
     assert!(!cache.get(&slot).unwrap().arrival.fades_in(), "a prefetched tile is already there when it comes into view");
+}
+
+#[test]
+fn a_tile_of_a_level_no_visible_slot_names_fades_in_where_its_area_is_on_screen() {
+    let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
+    let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
+    let fallback = tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: (4000, 3000), level: 1, tx: 0, ty: 0 };
+    let target_level_slot = tiles::TileRef { level: 3, ..fallback };
+    let version = crate::document::DrawnVersion::next();
+    cache.insert(
+        fallback,
+        version,
+        gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
+        [0.0, 0.0, 0.5, 0.5],
+        &tiles::OnScreen { visible_uv: Some([0.1, 0.1, 0.2, 0.2]), ..on_screen(HashSet::from([target_level_slot]), version) },
+    );
+    assert!(cache.get(&fallback).unwrap().arrival.fades_in(), "a fallback level drawn over the visible area fades in");
 }
 
 #[test]
@@ -3651,10 +3654,7 @@ fn only_new_tile_coverage_fades_in() {
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             [0.0, 0.0, 0.1, 0.1],
-            &HashSet::from([slot]),
-            None,
-            (4000, 3000),
-            rev,
+            &on_screen(HashSet::from([slot]), rev),
         );
     };
     let (first, second) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
