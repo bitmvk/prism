@@ -185,7 +185,7 @@ fn undo_is_bounded_in_steps_and_stroke_memory() {
             erase: false,
         };
         let eng = s.engine.clone().expect("an engine");
-        let mut session = crate::session::Session::none(None);
+        let mut session = crate::session::Session::none(&crate::jobs::AppWake::default());
         session.doc.open(s.session.doc.rec().expect("an open photo").clone());
         for i in 0..6 {
             let strokes = ParamValue::from(vec![stroke.clone()]);

@@ -168,7 +168,7 @@ fn a_decode_failure_keeps_the_open_photo_and_its_source_until_another_lands() {
 #[test]
 fn a_superseded_open_never_wipes_the_newer_photos_source() {
     let eng = make_engine(prism_core::testing::gpu()).expect("GPU");
-    let session = crate::session::Session::none(None);
+    let session = crate::session::Session::none(&crate::jobs::AppWake::default());
     let superseded = session.life();
     let current = open_photo_here(&eng, &superseded, FileHandle::from_bytes("a.png", photo_png())).expect("open");
     assert_eq!(eng.source_count(), 1);
@@ -192,9 +192,9 @@ fn a_superseded_open_result_is_ignored() {
     let mut rt = opened();
     let before = rt.state.preview.with_rgba(|_, _, b| b.to_vec()).unwrap();
     let kept = rt.state.session.doc.rec().unwrap().source().id.clone();
-    let stale_gen = rt.state.opening.insert(crate::session::Opening::new(None, None)).id();
+    let stale_gen = rt.state.opening.insert(crate::session::Opening::new(&crate::jobs::AppWake::default(), None)).id();
     rt.update(|s, _| {
-        s.opening = Some(crate::session::Opening::new(s.waker.as_ref(), None));
+        s.opening = Some(crate::session::Opening::new(&s.wake, None));
     });
     let stale_rec = EditRecord::new(SourceRef {
         id: SourceId("stale".into()),

@@ -1,9 +1,54 @@
-use rune::Waker;
+use rune::{Latest, Waker};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 pub(crate) type Job<T> = Box<dyn FnOnce() -> Result<T, String> + Send>;
+
+#[derive(Clone, Default)]
+pub(crate) struct AppWake(Arc<Mutex<Option<Waker>>>);
+
+impl AppWake {
+    pub(crate) fn attach(&self, waker: Waker) {
+        *lock(&self.0) = Some(waker);
+    }
+
+    pub(crate) fn wake(&self) {
+        let attached = lock(&self.0).clone();
+        if let Some(wake) = attached {
+            wake();
+        }
+    }
+
+    pub(crate) fn waker(&self) -> Waker {
+        let app = self.clone();
+        Arc::new(move || app.wake())
+    }
+
+    pub(crate) fn background<T: Send + 'static>(&self) -> Background<T> {
+        Background(Latest::new(self.waker()))
+    }
+}
+
+pub(crate) struct Background<T: Send + 'static>(Latest<T>);
+
+impl<T: Send + 'static> Background<T> {
+    pub(crate) fn request(&self, work: impl FnOnce() -> T + Send + 'static) {
+        self.0.request((), crate::test_seam::carried(move |()| work()));
+    }
+
+    pub(crate) fn take(&self) -> Option<T> {
+        self.0.take()
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        self.0.is_pending()
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.0.cancel();
+    }
+}
 
 struct Shared<T> {
     queue: Mutex<VecDeque<(String, Job<T>)>>,

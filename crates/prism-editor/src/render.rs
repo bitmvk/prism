@@ -452,7 +452,7 @@ impl State {
         if track_slow {
             self.note_render_started(generation);
         }
-        self.session.jobs.rendered.request((), crate::test_seam::carried(move |_| {
+        self.session.jobs.rendered.request(move || {
             guard(
                 move || {
                     let superseded = || !wanted.still(ticket);
@@ -478,7 +478,7 @@ impl State {
                 },
                 |e| e,
             )
-        }));
+        });
     }
 
     pub(crate) fn schedule_full_proxy_upgrade(&mut self) {
@@ -496,7 +496,7 @@ impl State {
         let next_crop_view = self.base_crop_view;
         let life = self.session.life();
         let drag_long_edge = self.drag_long_edge();
-        self.session.jobs.proxy_upgrade.request((), crate::test_seam::carried(move |_| {
+        self.session.jobs.proxy_upgrade.request(move || {
             guard(
                 move || {
                     if life.ended() {
@@ -531,7 +531,7 @@ impl State {
                 },
                 |e| e,
             )
-        }));
+        });
     }
 
     pub(crate) fn note_render_started(&mut self, tag: u64) {
@@ -833,7 +833,7 @@ impl State {
         if self.holding_original {
             self.note_render_started(generation);
         }
-        self.session.jobs.original_rendered.request((), move |_| {
+        self.session.jobs.original_rendered.request(move || {
             guard(
                 move || {
                     if gens.load(Ordering::SeqCst) != generation

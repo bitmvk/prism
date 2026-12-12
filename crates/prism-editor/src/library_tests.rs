@@ -241,9 +241,7 @@ fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> R
             s.settings = s.app_data.settings();
         }
         s.lib = LibraryUi::new(dir, media);
-        if let Some(w) = s.waker.clone() {
-            s.lib.set_waker(w);
-        }
+        s.lib.set_waker(s.wake.waker());
     });
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());

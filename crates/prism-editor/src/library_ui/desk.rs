@@ -450,9 +450,7 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
 pub(crate) fn scene(s: &mut State, folder: &str) {
     s.app_data = crate::app_data::AppData::load(None);
     s.lib = LibraryUi::new(None, s.lib.media.clone());
-    if let Some(w) = s.waker.clone() {
-        s.lib.set_waker(w);
-    }
+    s.lib.set_waker(s.wake.waker());
     let mut found = Vec::new();
     scan(Path::new(folder), 0, &mut found);
     add(s, &found);

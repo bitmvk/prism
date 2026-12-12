@@ -36,9 +36,7 @@ fn with_store(rt: &mut Rt, name: &str, empty: bool) {
     let dir = std::env::temp_dir().join(format!("prism-ai-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut ai = AiMasks::new(Some(&dir));
-    if let Some(w) = rt.state.waker.clone() {
-        ai.set_waker(w);
-    }
+    ai.set_waker(rt.state.wake.waker());
     rt.state.ai = ai;
     if !empty {
         install(&mut rt.state, MODEL_ID, "Brightness");

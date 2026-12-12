@@ -13,7 +13,7 @@ fn stale_render_answers_never_reach_the_preview() {
         s.preview_asks.supersede();
     });
     rt.update(|s, _| {
-        s.session.jobs.rendered.request((), move |_| {
+        s.session.jobs.rendered.request(move || {
             Ok(PreviewOut {
                 generation: stale,
                 quality: Quality::Final,
@@ -104,7 +104,7 @@ fn a_late_interactive_frame_never_replaces_the_final() {
 
     assert!(interactive_gen < rt.state.preview_asks.current().0, "the superseded interactive answer lands late: it must not overwrite the final frame, nor start the settle fallback that would render the photo again");
     rt.update(|s, _| {
-        s.session.jobs.rendered.request((), move |_| {
+        s.session.jobs.rendered.request(move || {
             Ok(PreviewOut {
                 generation: interactive_gen,
                 quality: Quality::Interactive,
@@ -237,7 +237,7 @@ fn a_slider_drag_renders_coarse_and_its_release_renders_final() {
 fn a_panicking_worker_surfaces_an_error_instead_of_hanging() {
     let mut rt = opened();
     rt.update(|s, _| {
-        s.session.jobs.rendered.request((), move |_| {
+        s.session.jobs.rendered.request(move || {
             guard(
                 || -> Result<PreviewOut, String> { panic!("worker exploded") },
                 |e| e,
@@ -1448,7 +1448,7 @@ fn a_tile_batch_copies_its_tiles_in_one_submit() {
     let level = pyramid.max_level;
     let (gx, gy) = pyramid.grid_dims(level);
     assert!(gx * gy > 1, "the batch holds several tiles");
-    let session = crate::session::Session::none(None);
+    let session = crate::session::Session::none(&crate::jobs::AppWake::default());
     let job = tiles::TileBatchJob {
         eng: eng.clone(),
         grid: tiles::TileGrid { namespace: tiles::TileNamespace::Edited, crop: None, frame_px, level },
@@ -1572,7 +1572,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
             binned: false,
             rec: rec_arc.clone(),
             session_id: crate::session::SessionId::default(),
-            life: crate::session::Session::none(None).life(),
+            life: crate::session::Session::none(&crate::jobs::AppWake::default()).life(),
             is_visible: true,
             is_coarse_pass: false,
             quality: Quality::Final,
@@ -1893,7 +1893,7 @@ fn fit_layer_and_tiles_stay_consistent() {
     let crop_v = rt.state.base_crop_view;
     rt.update(|s, _| {
         s.render_in_flight = Some(fake_gen);
-        s.session.jobs.rendered.request((), move |_| {
+        s.session.jobs.rendered.request(move || {
             Ok(PreviewOut {
                 generation: fake_gen,
                 quality: Quality::Final,
@@ -2537,7 +2537,7 @@ fn late_quick_low_res_never_overwrites_final_at_fit_or_zoom() {
     for stale_gen in [current_gen, current_gen.saturating_sub(1)] {
         rt.update(|s, _| {
             let rev = s.session.doc.drawn_version();
-            s.session.jobs.rendered.request((), move |_| {
+            s.session.jobs.rendered.request(move || {
                 Ok(PreviewOut {
                     generation: stale_gen,
                     quality: Quality::Quick,
@@ -3813,7 +3813,7 @@ fn batches_landed_on(worker: &tiles::TileWorker) -> Vec<Result<tiles::TileBatchR
 #[test]
 fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
     let rt = opened();
-    let photo = crate::session::Session::none(None);
+    let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let worker = Arc::new(tiles::TileWorker::default());
     let first_start = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let cancel_it = worker.clone();
@@ -3838,7 +3838,7 @@ fn a_tile_batch_abandoned_and_then_kept_is_rendered_again() {
 #[test]
 fn the_tile_worker_survives_a_panicking_waker() {
     let rt = opened();
-    let photo = crate::session::Session::none(None);
+    let photo = crate::session::Session::none(&crate::jobs::AppWake::default());
     let worker = tiles::TileWorker::default();
     worker.set_waker(Arc::new(|| panic!("a waker that panics")));
     worker.set_jobs(vec![a_whole_level_batch(&rt, &photo)]);
@@ -3851,10 +3851,10 @@ fn the_tile_worker_survives_a_panicking_waker() {
 fn tile_jobs_queued_for_another_photo_while_the_worker_runs_a_batch_are_rendered() {
     let rt = opened();
     let worker = tiles::TileWorker::default();
-    let photo_a = crate::session::Session::none(None);
+    let photo_a = crate::session::Session::none(&crate::jobs::AppWake::default());
     worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_a)]);
     drop(photo_a);
-    let photo_b = crate::session::Session::none(None);
+    let photo_b = crate::session::Session::none(&crate::jobs::AppWake::default());
     worker.set_jobs(vec![a_whole_level_batch(&rt, &photo_b)]);
     let landed = batches_landed_on(&worker);
     assert!(

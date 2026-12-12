@@ -61,9 +61,7 @@ fn with_sources(rt: &mut Rt, name: &str, web: HashMap<String, Vec<u8>>) -> std::
     let dir = temp_app_dir(&format!("sources-{name}"));
     let mut sources = ToolSources::new(Some(&dir));
     sources.fetch = fake(web);
-    if let Some(w) = rt.state.waker.clone() {
-        sources.set_waker(w);
-    }
+    sources.set_waker(rt.state.wake.waker());
     rt.state.sources = sources;
     dir
 }

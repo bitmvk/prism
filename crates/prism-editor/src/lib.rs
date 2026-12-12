@@ -38,8 +38,7 @@ use tool_row::{tool_bar, tool_label};
 use document::{Change, Progress};
 
 fn setup(s: &mut State, waker: Waker) {
-    s.waker = Some(waker.clone());
-    s.session = session::Session::none(Some(&waker));
+    s.wake.attach(waker.clone());
     s.startup.set_waker(waker.clone());
     s.tile_worker.set_waker(waker.clone());
     s.masks.set_waker(waker.clone());

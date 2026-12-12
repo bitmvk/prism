@@ -135,20 +135,21 @@ impl State {
         self.lib.screen = library_ui::Screen::Editor;
         let raw_tools = self.raw_tools();
         self.stop_rendering_the_photo_being_replaced();
-        let opening = self.opening.insert(crate::session::Opening::new(self.waker.as_ref(), persistence.library_photo));
+        let opening = self.opening.insert(crate::session::Opening::new(&self.wake, persistence.library_photo));
         let life = opening.life();
-        let (embedded_slot, waker) = (opening.embedded.clone(), self.waker.clone());
+        let (embedded_slot, wake) = (opening.embedded.clone(), self.wake.clone());
         let platform = self.lib.media.clone();
         let store = persistence.store;
         let session_id = life.id();
-        opening.opened.request(handle, move |h| {
+        opening.opened.request(move || {
+            let h = handle;
             guard(
                 move || {
                     open_photo_with(
                         &eng,
                         &life,
                         &embedded_slot,
-                        waker.as_ref(),
+                        &wake,
                         store.as_ref(),
                         &raw_tools,
                         Some(platform.as_ref()),
@@ -196,7 +197,7 @@ impl State {
             Some(opening) if opening.id() == o.session_id => opening,
             other => {
                 self.opening = other;
-                crate::session::Opening::new(self.waker.as_ref(), None)
+                crate::session::Opening::new(&self.wake, None)
             }
         };
         let library_photo = opening.library_photo();
@@ -227,7 +228,7 @@ impl State {
 
     pub(crate) fn end_session(&mut self) {
         self.preview_asks.supersede();
-        self.session = crate::session::Session::none(self.waker.as_ref());
+        self.session = crate::session::Session::none(&self.wake);
         self.opening = None;
         self.clear_render_busy();
         self.clear_original_busy();
@@ -262,7 +263,7 @@ pub(crate) fn open_photo_here(eng: &Engine, life: &SessionLife, handle: FileHand
         eng,
         life,
         &slot,
-        None,
+        &crate::jobs::AppWake::default(),
         &Unsaved,
         &DEFAULT_RAW_TOOLS,
         None,
@@ -288,7 +289,7 @@ fn publish_embedded_preview_unless_edited(
     store: &dyn EditStore,
     life: &SessionLife,
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
-    waker: Option<&Waker>,
+    wake: &crate::jobs::AppWake,
 ) {
     let session_id = life.id();
     let saved = store.load(&source.id).ok().flatten().and_then(|s| eng.admit(s).ok());
@@ -309,9 +310,7 @@ fn publish_embedded_preview_unless_edited(
             h,
             rgba,
         });
-        if let Some(w) = waker {
-            w();
-        }
+        wake.wake();
     }
 }
 
@@ -320,7 +319,7 @@ pub(crate) fn open_photo_with(
     eng: &Engine,
     life: &SessionLife,
     embedded_slot: &Mutex<Option<EmbeddedOut>>,
-    waker: Option<&Waker>,
+    wake: &crate::jobs::AppWake,
     store: &dyn EditStore,
     raw_tools: &[&str],
     platform: Option<&dyn media::Media>,
@@ -353,7 +352,7 @@ pub(crate) fn open_photo_with(
         store,
         life,
         embedded_slot,
-        waker,
+        wake,
     );
     bail_if_superseded(life)?;
     let (size, source, rec, contexts_not_followed) = open_bytes(eng, bytes.clone(), store, &key, raw_tools, platform, Caller::Plan)

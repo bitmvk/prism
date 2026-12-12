@@ -51,7 +51,7 @@ pub struct State {
     pub(crate) startup: Latest<Result<Arc<Engine>, String>>,
     pub(crate) scene_pending: Option<fn(&mut State)>,
     pub(crate) live_edit: Option<InstanceId>,
-    pub(crate) waker: Option<Waker>,
+    pub(crate) wake: crate::jobs::AppWake,
     pub(crate) embedded_session: crate::session::SessionId,
     pub(crate) open_stage: OpenStage,
     pub(crate) uses_binned_stage: bool,
@@ -224,6 +224,7 @@ impl State {
             }
         }
         let no_storage = !cfg!(test) && app_data.dir().is_none();
+        let wake = crate::jobs::AppWake::default();
         let mut s = Self {
             settings: app_data.settings(),
             ai: crate::ai_masks::AiMasks::new(app_data.dir()),
@@ -233,13 +234,13 @@ impl State {
             ai_bench: crate::ai_bench::Bench::new(app_data.dir()),
             lib: library_ui::LibraryUi::new(app_data.dir(), media),
             engine: None,
-            session: crate::session::Session::none(None),
+            session: crate::session::Session::none(&wake),
             exporting: Default::default(),
             export_form: Default::default(),
             startup: Latest::default(),
             scene_pending: None,
             live_edit: None,
-            waker: None,
+            wake,
             embedded_session: crate::session::SessionId::default(),
             open_stage: OpenStage::None,
             uses_binned_stage: false,

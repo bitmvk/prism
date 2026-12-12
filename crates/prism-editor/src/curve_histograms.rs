@@ -4,7 +4,7 @@ use crate::state::ToolInputKey;
 use crate::widgets::CurveHistogram;
 use crate::{PanelView, State, guard, panel_view};
 use prism_core::edit::InstanceId;
-use rune::{Latest, Waker};
+
 use std::collections::HashMap;
 
 struct Cached {
@@ -19,19 +19,20 @@ struct Rendered {
     hist: CurveHistogram,
 }
 
-#[derive(Default)]
 pub(crate) struct CurveHistograms {
-    job: Latest<Result<Rendered, String>>,
+    job: crate::jobs::Background<Result<Rendered, String>>,
     in_flight: Option<ToolInputKey>,
     failed: Option<ToolInputKey>,
     cached: HashMap<(InstanceId, bool), Cached>,
 }
 
 impl CurveHistograms {
-    pub(crate) fn new(waker: Option<&Waker>) -> Self {
+    pub(crate) fn new(wake: &crate::jobs::AppWake) -> Self {
         Self {
-            job: waker.map_or_else(Latest::default, |w| Latest::new(w.clone())),
-            ..Self::default()
+            job: wake.background(),
+            in_flight: None,
+            failed: None,
+            cached: HashMap::new(),
         }
     }
 
@@ -150,7 +151,7 @@ fn request_for_the_open_tool(s: &mut State) {
     let hists = &mut s.session.jobs.curve_histograms;
     crate::test_seam::note(crate::test_seam::Seen::CurveHistogramRequested);
     hists.in_flight = Some(key);
-    hists.job.request((), move |_| {
+    hists.job.request(move || {
         guard(
             move || {
                 let superseded = || life.ended();
@@ -169,7 +170,7 @@ mod tests {
     #[test]
     fn a_tool_reload_lets_a_failed_histogram_be_asked_for_again() {
         let eng = crate::app_tests::engine_with(Vec::new());
-        let mut session = Session::none(None);
+        let mut session = Session::none(&crate::jobs::AppWake::default());
         let key = crate::state::ToolInputKey { session_id: session.id(), id: prism_core::edit::InstanceId::for_test(1), prefix_sig: 0 };
         session.jobs.curve_histograms.failed = Some(key);
         session.follow_a_tool_reload(&eng);

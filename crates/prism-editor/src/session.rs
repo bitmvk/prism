@@ -5,7 +5,7 @@ use crate::document::Document;
 use crate::open::{EmbeddedOut, OpenErr, Opened, ProxyUpgradeOut};
 use crate::render::{PreviewOut, SLOW_RENDER_MS};
 use prism_core::edit::SourceId;
-use rune::{Latest, Waker};
+use crate::jobs::{AppWake, Background};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -49,25 +49,22 @@ impl SessionLife {
 
 pub(crate) struct SessionJobs {
     life: SessionLife,
-    pub(crate) rendered: Latest<Result<PreviewOut, String>>,
-    pub(crate) proxy_upgrade: Latest<Result<ProxyUpgradeOut, String>>,
+    pub(crate) rendered: Background<Result<PreviewOut, String>>,
+    pub(crate) proxy_upgrade: Background<Result<ProxyUpgradeOut, String>>,
     pub(crate) slow_render: ClockDebounce<u64>,
-    pub(crate) original_rendered: Latest<Result<PreviewOut, String>>,
+    pub(crate) original_rendered: Background<Result<PreviewOut, String>>,
     pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
 }
 
 impl SessionJobs {
-    fn new(waker: Option<&Waker>) -> Self {
-        fn job<T: Send + 'static>(waker: Option<&Waker>) -> Latest<T> {
-            waker.map_or_else(Latest::default, |w| Latest::new(w.clone()))
-        }
+    fn new(wake: &AppWake) -> Self {
         Self {
             life: SessionLife::begin(),
-            rendered: job(waker),
-            proxy_upgrade: job(waker),
+            rendered: wake.background(),
+            proxy_upgrade: wake.background(),
             slow_render: ClockDebounce::after(Duration::from_millis(SLOW_RENDER_MS)),
-            original_rendered: job(waker),
-            curve_histograms: crate::curve_histograms::CurveHistograms::new(waker),
+            original_rendered: wake.background(),
+            curve_histograms: crate::curve_histograms::CurveHistograms::new(wake),
         }
     }
 }
@@ -101,11 +98,11 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn none(waker: Option<&Waker>) -> Self {
+    pub(crate) fn none(wake: &AppWake) -> Self {
         Self {
             doc: Document::default(),
             photo: OpenPhoto::default(),
-            jobs: SessionJobs::new(waker),
+            jobs: SessionJobs::new(wake),
             picks: Default::default(),
             published: Default::default(),
         }
@@ -190,16 +187,16 @@ impl Session {
 
 pub(crate) struct Opening {
     next_jobs: SessionJobs,
-    pub(crate) opened: Latest<Result<Opened, OpenErr>>,
+    pub(crate) opened: Background<Result<Opened, OpenErr>>,
     pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
     library_photo: Option<u64>,
 }
 
 impl Opening {
-    pub(crate) fn new(waker: Option<&Waker>, library_photo: Option<u64>) -> Self {
+    pub(crate) fn new(wake: &AppWake, library_photo: Option<u64>) -> Self {
         Self {
-            next_jobs: SessionJobs::new(waker),
-            opened: waker.map_or_else(Latest::default, |w| Latest::new(w.clone())),
+            next_jobs: SessionJobs::new(wake),
+            opened: wake.background(),
             embedded: Arc::default(),
             library_photo,
         }
@@ -224,8 +221,8 @@ mod tests {
 
     #[test]
     fn an_opening_leaves_the_open_session_alive_and_its_life_becomes_the_landed_sessions() {
-        let session = Session::none(None);
-        let opening = Opening::new(None, None);
+        let session = Session::none(&AppWake::default());
+        let opening = Opening::new(&AppWake::default(), None);
         let (before, next) = (session.life(), opening.life());
         assert!(!before.ended(), "work for the open photo goes on while another opens");
         assert_ne!(before.id(), next.id());
@@ -236,7 +233,7 @@ mod tests {
 
     #[test]
     fn dropping_an_opening_that_never_landed_ends_its_life() {
-        let opening = Opening::new(None, None);
+        let opening = Opening::new(&AppWake::default(), None);
         let life = opening.life();
         drop(opening);
         assert!(life.ended(), "a superseded or failed open's work sees it is over");
@@ -246,7 +243,7 @@ mod tests {
     fn a_pending_tool_whose_definition_a_reload_removed_is_dropped_with_its_picks() {
         const GONE: &str = "t.removed_by_the_reload";
         let with_it = crate::app_tests::engine_with(vec![crate::app_tests::test_tool(GONE, Vec::new())]);
-        let mut session = Session::none(None);
+        let mut session = Session::none(&AppWake::default());
         let source = prism_core::edit::SourceRef { id: prism_core::edit::SourceId("session".into()), content_hash: 0 };
         session.doc.open(prism_core::EditRecord::new(source));
         let def = with_it.registry().tool(&prism_core::ToolId::new(GONE)).unwrap().clone();
@@ -261,7 +258,7 @@ mod tests {
 
     #[test]
     fn dropping_a_session_ends_its_life() {
-        let session = Session::none(None);
+        let session = Session::none(&AppWake::default());
         let life = session.life();
         drop(session);
         assert!(life.ended());
