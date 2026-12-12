@@ -61,18 +61,24 @@ enum JobKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cancel {
+    TheGridsLoads,
     Loads,
     Everything,
 }
 
 impl Cancel {
-    fn cancels(self, kind: JobKind) -> bool {
-        self == Self::Everything || kind == JobKind::LoadsPixels
+    fn cancels(self, job: &JobKey) -> bool {
+        match self {
+            Self::TheGridsLoads => job.kind == JobKind::LoadsPixels && job.slot == Slot::Grid,
+            Self::Loads => job.kind == JobKind::LoadsPixels,
+            Self::Everything => true,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct JobKey {
+    slot: Slot,
     key: ThumbKey,
     kind: JobKind,
     generation: u64,
@@ -80,8 +86,8 @@ struct JobKey {
 }
 
 impl JobKey {
-    fn load(key: ThumbKey, generation: u64, bucket: u32) -> Self {
-        Self { key, kind: JobKind::LoadsPixels, generation, bucket }
+    fn load(slot: Slot, key: ThumbKey, generation: u64, bucket: u32) -> Self {
+        Self { slot, key, kind: JobKind::LoadsPixels, generation, bucket }
     }
 }
 
@@ -130,6 +136,26 @@ impl Entry {
     fn bucket(&self) -> u32 {
         self.wanted_px.map_or(THUMB_BUCKETS[0], library::thumb_bucket)
     }
+
+    fn next_load(&self, requeued: Option<Requeued>) -> NextLoad {
+        let loaded = self.held.map(|h| h.bucket);
+        if loaded.is_some_and(|b| b >= self.bucket()) {
+            return NextLoad::Nothing;
+        }
+        if self.queued.is_some() {
+            return NextLoad::AlreadyQueued;
+        }
+        if self.failed.is_some() && requeued != Some(Requeued::ForItsRetry) {
+            return NextLoad::Nothing;
+        }
+        NextLoad::Bucket(if loaded.is_none() { THUMB_BUCKETS[0] } else { self.bucket() })
+    }
+}
+
+enum NextLoad {
+    Nothing,
+    AlreadyQueued,
+    Bucket(u32),
 }
 
 #[derive(Default)]
@@ -146,7 +172,7 @@ struct Preview {
     entry: Entry,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Slot {
     Grid,
     Preview,
@@ -161,8 +187,8 @@ pub(crate) struct Thumbs {
     next_generation: Cell<u64>,
     demand: RefCell<Demand>,
     preview: RefCell<Option<Preview>>,
-    requeue: Vec<(ThumbKey, Requeued)>,
-    retries: HashMap<ThumbKey, f64>,
+    requeue: Vec<(Slot, ThumbKey, Requeued)>,
+    retries: HashMap<(Slot, ThumbKey), f64>,
     bytes: usize,
     recency: BTreeMap<u64, ThumbKey>,
     next_use: u64,
@@ -275,7 +301,7 @@ impl Thumbs {
     }
 
     fn drop_queued_jobs_of(&mut self, key: &ThumbKey, cancel: Cancel) {
-        let kept = |k: &JobKey| k.key != *key || !cancel.cancels(k.kind);
+        let kept = |k: &JobKey| k.key != *key || !cancel.cancels(k);
         self.to_develop.retain(|(k, ..)| kept(k));
         self.develops.with_queue(|q| q.retain(|(k, _)| kept(k)));
         self.jobs.with_queue(|q| q.retain(|(k, _)| kept(k)));
@@ -288,20 +314,20 @@ impl Thumbs {
         entry.queued = Some(JobKind::RewritesTheFile);
         entry.failed = None;
         entry.develop_failures = 0;
-        self.retries.remove(&key);
+        self.drop_retries_of(&key);
         self.drop_queued_jobs_of(&key, Cancel::Everything);
         if let Some(p) = self.preview.get_mut().as_mut().filter(|p| p.key == key) {
             p.entry = Entry { pixels: p.entry.pixels.clone(), wanted_px: p.entry.wanted_px, ..Entry::new(next_generation(&self.next_generation)) };
         }
-        let job_key = JobKey { key, kind: JobKind::RewritesTheFile, generation, bucket };
+        let job_key = JobKey { slot: Slot::Grid, key, kind: JobKind::RewritesTheFile, generation, bucket };
         self.jobs.with_queue(|q| q.push_front((job_key, Box::new(move || job().map(Loaded::Done)))));
     }
 
     pub(crate) fn queue_due_retries(&mut self, clock: f64) -> Option<Duration> {
-        let due: Vec<ThumbKey> = (self.retries.iter()).filter(|(_, at)| **at <= clock).map(|(k, _)| k.clone()).collect();
-        for key in due {
-            self.retries.remove(&key);
-            self.requeue.push((key, Requeued::ForItsRetry));
+        let due: Vec<(Slot, ThumbKey)> = (self.retries.iter()).filter(|(_, at)| **at <= clock).map(|(k, _)| k.clone()).collect();
+        for (slot, key) in due {
+            self.retries.remove(&(slot, key.clone()));
+            self.requeue.push((slot, key, Requeued::ForItsRetry));
         }
         let next = self.retries.values().copied().reduce(f64::min)?;
         Some(Duration::from_secs_f64(next - clock))
@@ -311,9 +337,19 @@ impl Thumbs {
         self.retries.values().any(|at| *at <= clock)
     }
 
-    fn retry_after(&mut self, key: &ThumbKey, wait: Duration, clock: f64, tx: &mut Tx) {
-        self.retries.insert(key.clone(), clock + wait.as_secs_f64());
+    fn retry_after(&mut self, slot: Slot, key: &ThumbKey, wait: Duration, clock: f64, tx: &mut Tx) {
+        self.retries.insert((slot, key.clone()), clock + wait.as_secs_f64());
         tx.wake_after(wait);
+    }
+
+    fn drop_retries_of(&mut self, key: &ThumbKey) {
+        self.retries.retain(|(_, k), _| k != key);
+    }
+
+    fn drop_the_preview(&mut self) {
+        *self.preview.get_mut() = None;
+        self.retries.retain(|(slot, _), _| *slot == Slot::Grid);
+        self.requeue.retain(|(slot, ..)| *slot == Slot::Grid);
     }
 
     pub(crate) fn queue_wanted(&mut self, job: impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>) {
@@ -321,12 +357,14 @@ impl Thumbs {
         if std::mem::take(&mut demand.changed) {
             *lock(&self.on_screen) = demand.since_the_view_build.clone();
         }
-        if std::mem::take(&mut demand.built) && !demand.preview_asked {
-            *self.preview.get_mut() = None;
-        }
+        let the_preview_went = std::mem::take(&mut demand.built) && !demand.preview_asked;
         let demanded = std::mem::take(&mut demand.asked);
-        let requeued = std::mem::take(&mut self.requeue);
-        let preview = self.preview_job(&job);
+        if the_preview_went {
+            self.drop_the_preview();
+        }
+        let (for_the_preview, requeued): (Vec<_>, Vec<_>) = std::mem::take(&mut self.requeue).into_iter().partition(|(slot, ..)| *slot == Slot::Preview);
+        let preview = self.preview_job(&job, for_the_preview.into_iter().map(|(_, k, why)| (k, why)));
+        let requeued: Vec<(ThumbKey, Requeued)> = requeued.into_iter().map(|(_, k, why)| (k, why)).collect();
         if demanded.is_empty() && requeued.is_empty() && preview.is_none() {
             return;
         }
@@ -360,28 +398,19 @@ impl Thumbs {
                 entry.wanted_px = Some(px);
             }
             let px = entry.wanted_px.unwrap_or(0.0);
-            let bucket = library::thumb_bucket(px);
-            let loaded = entry.held.map(|h| h.bucket);
-            if loaded.is_some_and(|b| b >= bucket) {
-                continue;
-            }
-            if entry.queued.is_some() {
-                front.push(key);
-                continue;
-            }
-            if entry.failed.is_some() && requeued != Some(Requeued::ForItsRetry) {
-                continue;
-            }
-            let b = if loaded.is_none() {
-                THUMB_BUCKETS[0]
-            } else {
-                bucket
+            let b = match entry.next_load(requeued) {
+                NextLoad::Nothing => continue,
+                NextLoad::AlreadyQueued => {
+                    front.push(key);
+                    continue;
+                }
+                NextLoad::Bucket(b) => b,
             };
             if let Some(j) = job(&key, b, needed(px, b)) {
                 let entry = self.entry(&key);
                 entry.queued = Some(JobKind::LoadsPixels);
                 let generation = entry.generation;
-                new.push((JobKey::load(key, generation, b), j));
+                new.push((JobKey::load(Slot::Grid, key, generation, b), j));
             }
         }
         let dropped = self.jobs.with_queue(|q| {
@@ -410,30 +439,33 @@ impl Thumbs {
         self.evict();
     }
 
-    fn preview_job(&mut self, job: &impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>) -> Option<(JobKey, Job<Loaded>)> {
+    fn preview_job(
+        &mut self,
+        job: &impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>,
+        requeued: impl Iterator<Item = (ThumbKey, Requeued)>,
+    ) -> Option<(JobKey, Job<Loaded>)> {
         let p = self.preview.get_mut().as_mut()?;
+        let requeued = requeued.filter(|(k, _)| *k == p.key).map(|(_, why)| why).reduce(|a, b| if a == Requeued::ForItsRetry { a } else { b });
         if self.entries.get_mut().get(&p.key).is_some_and(|e| e.queued.is_some()) {
             return None;
         }
         let e = &mut p.entry;
         let px = e.wanted_px?;
-        let bucket = library::thumb_bucket(px);
-        let loaded = e.held.map(|h| h.bucket);
-        if e.queued.is_some() || e.failed.is_some() || loaded.is_some_and(|b| b >= bucket) {
+        let NextLoad::Bucket(b) = e.next_load(requeued) else {
             return None;
-        }
-        let b = if loaded.is_none() { THUMB_BUCKETS[0] } else { bucket };
+        };
         let j = job(&p.key, b, needed(px, b))?;
         e.queued = Some(JobKind::LoadsPixels);
-        Some((JobKey::load(p.key.clone(), e.generation, b), j))
+        Some((JobKey::load(Slot::Preview, p.key.clone(), e.generation, b), j))
     }
 
     fn slot_of(&mut self, job: &JobKey) -> Option<Slot> {
         let current = |e: &Entry| e.generation == job.generation;
-        if self.preview.get_mut().as_ref().is_some_and(|p| p.key == job.key && current(&p.entry)) {
-            return Some(Slot::Preview);
-        }
-        self.entries.get_mut().get(&job.key).filter(|e| current(e)).map(|_| Slot::Grid)
+        let is_current = match job.slot {
+            Slot::Preview => self.preview.get_mut().as_ref().is_some_and(|p| p.key == job.key && current(&p.entry)),
+            Slot::Grid => self.entries.get_mut().get(&job.key).is_some_and(current),
+        };
+        is_current.then_some(job.slot)
     }
 
     fn entry_in(&mut self, slot: Slot, key: &ThumbKey) -> &mut Entry {
@@ -483,13 +515,11 @@ impl Thumbs {
                 self.note_failure(slot, &key, "its raw can't be developed yet", clock, tx);
             } else {
                 entry.failed = None;
-                if slot == Slot::Grid {
-                    self.retries.remove(&key);
-                }
+                self.retries.remove(&(slot, key.clone()));
             }
             self.show(slot, &key, t, loaded, &mut landed);
-            if slot == Slot::Grid && self.entry(&key).bucket() > loaded {
-                self.requeue.push((key, Requeued::ForASharperBucket));
+            if self.entry_in(slot, &key).bucket() > loaded {
+                self.requeue.push((slot, key, Requeued::ForASharperBucket));
             }
         }
         self.evict();
@@ -524,12 +554,8 @@ impl Thumbs {
             };
             let key = job.key;
             let Some(d) = develop.clone() else {
-                let entry = self.entry_in(slot, &key);
-                entry.queued = None;
-                match slot {
-                    Slot::Grid => self.retry_after(&key, WAIT_FOR_A_BUSY_ENGINE, clock, tx),
-                    Slot::Preview => entry.failed = Some(Failed { tries: 1 }),
-                }
+                self.entry_in(slot, &key).queued = None;
+                self.retry_after(slot, &key, WAIT_FOR_A_BUSY_ENGINE, clock, tx);
                 continue;
             };
             let entry = self.entry_in(slot, &key);
@@ -537,7 +563,7 @@ impl Thumbs {
             entry.queued = Some(JobKind::LoadsPixels);
             let last = entry.develop_failures + 1 >= MAX_THUMB_DEVELOP_TRIES;
             let on_screen = self.on_screen.clone();
-            let job = JobKey::load(key.clone(), job.generation, bucket);
+            let job = JobKey::load(slot, key.clone(), job.generation, bucket);
             self.develops.push_back(
                 job,
                 Box::new(move || {
@@ -566,15 +592,12 @@ impl Thumbs {
         if tries == 1 {
             eprintln!("prism: no thumbnail for {key} yet: {e}");
         }
-        if slot == Slot::Preview {
-            return;
-        }
         if tries > MAX_THUMB_RETRIES {
             eprintln!("prism: no thumbnail for {key} after {MAX_THUMB_RETRIES} retries: {e}");
             return;
         }
         let wait = THUMB_RETRY_FIRST_DELAY.saturating_mul(1 << (tries - 1)).min(THUMB_RETRY_MAX);
-        self.retry_after(key, wait, clock, tx);
+        self.retry_after(slot, key, wait, clock, tx);
     }
 
     fn evict(&mut self) {
@@ -590,9 +613,6 @@ impl Thumbs {
     }
 
     fn forget_the_pixels_of(&mut self, key: &ThumbKey) {
-        if self.preview.get_mut().as_ref().is_some_and(|p| p.key == *key) {
-            *self.preview.get_mut() = None;
-        }
         let Some(entry) = self.entries.get_mut().get_mut(key) else {
             return;
         };
@@ -608,13 +628,13 @@ impl Thumbs {
             return;
         }
         self.entries.get_mut().remove(key);
-        self.retries.remove(key);
-        self.drop_queued_jobs_of(key, Cancel::Loads);
+        self.retries.remove(&(Slot::Grid, key.clone()));
+        self.drop_queued_jobs_of(key, Cancel::TheGridsLoads);
     }
 
     pub(crate) fn remove(&mut self, key: &ThumbKey) {
         if self.preview.get_mut().as_ref().is_some_and(|p| p.key == *key) {
-            *self.preview.get_mut() = None;
+            self.drop_the_preview();
         }
         let Some(entry) = self.entries.get_mut().remove(key) else {
             return;
@@ -625,7 +645,7 @@ impl Thumbs {
         if let Some(used) = entry.last_used {
             self.recency.remove(&used);
         }
-        self.retries.remove(key);
+        self.drop_retries_of(key);
         if entry.queued.is_some() || self.to_develop.iter().any(|(k, ..)| k.key == *key) {
             self.drop_queued_jobs_of(key, Cancel::Everything);
         }
@@ -637,7 +657,7 @@ impl Thumbs {
         entry.failed = None;
         entry.develop_failures = 0;
         entry.pixels.set(0, 0, Vec::new());
-        self.retries.remove(key);
+        self.retries.remove(&(Slot::Grid, key.clone()));
         if let Some(held) = held {
             self.bytes -= held.bytes;
         }
@@ -658,7 +678,7 @@ impl Thumbs {
 
     #[cfg(test)]
     pub(crate) fn waits_for_its_retry(&self, key: &ThumbKey) -> bool {
-        self.retries.contains_key(key)
+        self.retries.contains_key(&(Slot::Grid, key.clone()))
     }
 
     #[cfg(test)]
@@ -667,7 +687,7 @@ impl Thumbs {
     }
 
     pub(crate) fn keep_a_budget_while_a_photo_is_open(&mut self) {
-        self.jobs.with_queue(|q| q.retain(|(k, _)| !Cancel::Loads.cancels(k.kind)));
+        self.jobs.with_queue(|q| q.retain(|(k, _)| !Cancel::Loads.cancels(k)));
         self.develops.clear();
         self.to_develop.clear();
         lock(&self.on_screen).clear();
@@ -676,7 +696,7 @@ impl Thumbs {
         self.requeue.clear();
         self.retries.clear();
         for e in self.entries.get_mut().values_mut() {
-            e.queued = e.queued.filter(|&kind| !Cancel::Loads.cancels(kind));
+            e.queued = e.queued.filter(|&kind| kind == JobKind::RewritesTheFile);
             e.failed = None;
             e.develop_failures = 0;
         }
@@ -924,6 +944,41 @@ mod tests {
         t.a_view_build_begins();
         t.queue_wanted(sized);
         assert!(t.preview.borrow().is_none(), "a build without the preview lets its image go");
+    }
+
+    #[test]
+    fn a_preview_whose_first_develop_finds_the_engine_busy_sharpens_once_the_engine_is_free() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let stand_in = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+            Some(Box::new(|| {
+                let develop: DevelopFn = Box::new(|_, b| Ok(Some(Thumb { width: b, height: 1, rgba: vec![0; b as usize * 4] })));
+                Ok(Loaded::Develop(Some(thumb(3)), develop))
+            }))
+        };
+        let width = |px: &Pixels| px.with_rgba(|w, _, _| w);
+        t.a_view_build_begins();
+        let preview = t.record_preview_demand(&PHOTO, 2048.0);
+        t.queue_wanted(stand_in);
+        land_until(&mut t, "the stand-in", |t, _| !t.to_develop.is_empty());
+        assert_eq!(width(&preview), Some(1), "the stand-in shows while it waits");
+        let mut tx = Tx::default();
+        t.queue_develops(0.0, None, &mut tx);
+        let free = Develop::for_a_test();
+        let mut clock = 0.0;
+        for _ in 0..2000 {
+            clock += THUMB_RETRY_FIRST_DELAY.as_secs_f64();
+            t.a_view_build_begins();
+            let _ = t.record_preview_demand(&PHOTO, 2048.0);
+            t.queue_due_retries(clock);
+            t.queue_wanted(stand_in);
+            t.land(clock, &mut tx);
+            t.queue_develops(clock, Some(free.clone()), &mut tx);
+            if width(&preview) == Some(2048) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("the preview never sharpened");
     }
 
     #[test]

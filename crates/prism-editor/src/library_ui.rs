@@ -540,6 +540,17 @@ impl Develop {
     }
 }
 
+#[cfg(test)]
+impl Develop {
+    pub(crate) fn for_a_test() -> Self {
+        let keyed = crate::render::make_engine(crate::render::own_gpu().expect("tests have a GPU")).expect("an engine for the test");
+        Self {
+            ctx: library_batch::Ctx { eng: Arc::new(keyed.engine), raw_tools: Vec::new(), platform: None },
+            life: crate::session::SessionLife::begin(),
+        }
+    }
+}
+
 fn stand_in(
     media: &dyn Media,
     uri: &str,

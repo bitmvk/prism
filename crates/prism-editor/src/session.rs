@@ -29,7 +29,7 @@ pub(crate) struct SessionLife {
 }
 
 impl SessionLife {
-    fn begin() -> Self {
+    pub(crate) fn begin() -> Self {
         Self {
             id: SessionId::next(),
             ended: Arc::new(AtomicBool::new(false)),
