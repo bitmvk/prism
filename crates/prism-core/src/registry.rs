@@ -57,8 +57,10 @@ pub trait Extension {
 pub struct Registry {
     tools: BTreeMap<ToolId, ValidatedTool>,
     limits: DeviceLimits,
-    failed_migrations: Arc<crate::lock::Leaf<std::collections::HashMap<crate::edit::InstanceId, FailedMigration>>>,
+    failed_migrations: Arc<crate::lock::Leaf<std::collections::HashSet<FailedMigration>>>,
 }
+
+const MIGRATION_FAILURES_REMEMBERED: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct FailedMigration {
@@ -198,7 +200,7 @@ impl Registry {
         if inst.tool_version < def.version {
             use crate::util::ContentHash;
             let attempt = FailedMigration { instance_content: (*inst).content_hash(), definition_content: def.content_key() };
-            if self.failed_migrations.lock().get(&inst.id()) == Some(&attempt) {
+            if self.failed_migrations.lock().contains(&attempt) {
                 return;
             }
             let params = match def.callbacks.migrate(inst.tool_version, inst.params.clone()) {
@@ -206,18 +208,25 @@ impl Registry {
                 HookOutcome::Value(params) => params,
                 HookOutcome::Failed(failure) => {
                     if failure.fault.explained_by_its_inputs() {
-                        self.failed_migrations.lock().insert(inst.id(), attempt);
+                        self.remember_failed_migration(attempt);
                     }
                     return;
                 }
             };
-            self.failed_migrations.lock().remove(&inst.id());
             inst.params = params;
             inst.tool_version = def.version;
         }
         if inst.tool_version == def.version {
             def.params.resolve_enum_indices(&mut inst.params);
         }
+    }
+
+    fn remember_failed_migration(&self, attempt: FailedMigration) {
+        let mut remembered = self.failed_migrations.lock();
+        if remembered.len() >= MIGRATION_FAILURES_REMEMBERED {
+            remembered.clear();
+        }
+        remembered.insert(attempt);
     }
 
     pub fn new(limits: DeviceLimits) -> Self {
@@ -786,11 +795,35 @@ mod tests {
         assert_eq!(ran(), 2, "a changed instance runs its migration again");
         rec.edit(&reg, |_| ());
         assert_eq!(ran(), 2);
-        assert_eq!(reg.failed_migrations.lock().len(), 1, "one memo entry per instance, whatever its contents were");
         let mut reg = reg;
         reg.replace_tool(failing_migration_tool(runs.clone(), crate::tool::HookFault::Errored, "return { changed = true }")).unwrap();
         rec.edit(&reg, |_| ());
         assert_eq!(ran(), 3, "a changed definition runs it again");
+    }
+
+    #[test]
+    fn two_records_whose_instances_share_an_id_each_keep_their_failed_migration() {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (reg, mut first, id) = migrating(runs.clone(), crate::tool::HookFault::Errored);
+        let mut second = first.clone();
+        second.edit(&reg, |rec| rec.find_mut(id).unwrap().enabled = false);
+        let ran = || runs.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(ran(), 2, "each record's instance failed once");
+        for _ in 0..3 {
+            first.edit(&reg, |_| ());
+            second.edit(&reg, |_| ());
+        }
+        assert_eq!(ran(), 2, "neither record's failure clears the other's");
+    }
+
+    #[test]
+    fn the_migration_memo_forgets_everything_once_it_holds_its_limit() {
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (reg, mut rec, id) = migrating(runs.clone(), crate::tool::HookFault::Errored);
+        let others = (0..MIGRATION_FAILURES_REMEMBERED as u64 - 1).map(|n| FailedMigration { instance_content: n, definition_content: u64::MAX });
+        reg.failed_migrations.lock().extend(others);
+        rec.edit(&reg, |rec| rec.find_mut(id).unwrap().enabled = false);
+        assert_eq!(reg.failed_migrations.lock().len(), 1, "full, so it was cleared before the new failure was kept");
     }
 
     #[test]
