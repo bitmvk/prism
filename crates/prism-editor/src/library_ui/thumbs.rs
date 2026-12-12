@@ -1,6 +1,6 @@
 use super::Develop;
 use crate::jobs::{AppWake, Job, Jobs};
-use crate::library::{self, THUMB_BUCKETS};
+use crate::library::{self, PhotoId, THUMB_BUCKETS};
 use crate::media::Thumb;
 use rune::Pixels;
 use std::cell::{Cell, RefCell};
@@ -31,7 +31,7 @@ pub(crate) type DevelopFn = Box<dyn FnOnce(&Develop, u32) -> Result<Option<Thumb
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ThumbKey {
-    Library(u64),
+    Library(PhotoId),
     Media(String),
 }
 
@@ -634,7 +634,7 @@ impl Thumbs {
 mod tests {
     use super::*;
 
-    const PHOTO: ThumbKey = ThumbKey::Library(1);
+    const PHOTO: ThumbKey = ThumbKey::Library(PhotoId::numbered(1));
 
     fn thumb(v: u8) -> Thumb {
         Thumb {
@@ -772,19 +772,19 @@ mod tests {
         let mut t = Thumbs::new(&AppWake::default());
         let remembered = 1000;
         for id in 0..remembered {
-            let _ = t.record_demand(&ThumbKey::Library(id), 0.0);
+            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 0.0);
         }
         t.queue_wanted(|_, _, _| None);
         let before = crate::test_seam::count(crate::test_seam::Seen::ThumbnailEntryTouched);
         let visible = 6;
         for id in 0..visible {
-            let _ = t.record_demand(&ThumbKey::Library(id), 0.0);
+            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 0.0);
         }
         t.queue_wanted(|_, _, _| None);
         let touched = crate::test_seam::count(crate::test_seam::Seen::ThumbnailEntryTouched) - before;
         assert_eq!(touched, visible as usize);
         assert_eq!(t.recency.len(), remembered as usize, "every key is still remembered");
-        assert_eq!(t.recency.values().next_back(), Some(&ThumbKey::Library(visible - 1)), "the latest demanded is the most recent");
+        assert_eq!(t.recency.values().next_back(), Some(&ThumbKey::Library(PhotoId::numbered(visible - 1))), "the latest demanded is the most recent");
     }
 
     #[test]
@@ -793,14 +793,14 @@ mod tests {
         t.a_view_build_begins();
         let many = 100;
         for id in 0..many {
-            let _ = t.record_demand(&ThumbKey::Library(id), 0.0);
+            let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(id)), 0.0);
         }
         t.queue_wanted(|_, _, _| None);
         assert_eq!(lock(&t.on_screen).len(), many as usize, "more than a fixed count are on screen");
         t.a_view_build_begins();
-        let _ = t.record_demand(&ThumbKey::Library(many), 0.0);
+        let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(many)), 0.0);
         t.queue_wanted(|_, _, _| None);
-        assert_eq!(*lock(&t.on_screen), HashSet::from([ThumbKey::Library(many)]));
+        assert_eq!(*lock(&t.on_screen), HashSet::from([ThumbKey::Library(PhotoId::numbered(many))]));
         t.a_view_build_begins();
         t.queue_wanted(|_, _, _| None);
         assert!(lock(&t.on_screen).is_empty(), "a build that shows no thumbnail leaves none on screen");
@@ -837,7 +837,7 @@ mod tests {
     fn opening_a_photo_keeps_the_most_recent_thumbnails_within_a_budget() {
         let mut t = Thumbs::new(&AppWake::default());
         let big = THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN / 4;
-        let ids = 0..8u64;
+        let ids = (0..8u64).map(PhotoId::numbered);
         for id in ids.clone() {
             let key = ThumbKey::Library(id);
             let _ = t.record_demand(&key, 0.0);
@@ -847,8 +847,8 @@ mod tests {
         }
         t.keep_a_budget_while_a_photo_is_open();
         assert!(t.bytes <= THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN);
-        let kept: Vec<u64> = ids.filter(|id| t.loaded_bucket(&ThumbKey::Library(*id)).is_some()).collect();
-        assert_eq!(kept, [4, 5, 6, 7], "the most recently used are kept");
+        let kept: Vec<PhotoId> = ids.filter(|id| t.loaded_bucket(&ThumbKey::Library(*id)).is_some()).collect();
+        assert_eq!(kept, [4, 5, 6, 7].map(PhotoId::numbered), "the most recently used are kept");
         assert!(!t.in_flight());
     }
 

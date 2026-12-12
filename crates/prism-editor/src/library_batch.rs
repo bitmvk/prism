@@ -102,13 +102,13 @@ pub(crate) enum Done {
         warning: bool,
     },
     Pasted {
-        id: u64,
+        id: crate::library::PhotoId,
         key: SourceId,
         rec: Box<EditRecord>,
         thumb: Thumb,
     },
     Unedited {
-        id: u64,
+        id: crate::library::PhotoId,
         thumb: Result<Thumb, String>,
     },
 }
@@ -175,7 +175,7 @@ pub(crate) fn export_job(
 
 pub(crate) fn paste_job(
     ctx: Ctx,
-    id: u64,
+    id: crate::library::PhotoId,
     handle: FileHandle,
     store: Arc<dyn EditStore>,
     copied: Arc<Copied>,
@@ -206,7 +206,7 @@ pub(crate) fn paste_job(
 }
 
 pub(crate) fn unedited_job(
-    id: u64,
+    id: crate::library::PhotoId,
     thumb: impl FnOnce() -> Result<Thumb, String> + Send + 'static,
 ) -> Job<Done> {
     Box::new(move || Ok(Done::Unedited { id, thumb: thumb() }))

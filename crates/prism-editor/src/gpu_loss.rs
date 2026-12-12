@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(crate) struct GpuLoss {
     pub(crate) skips: BTreeMap<(SourceId, InstanceId), ToolId>,
-    reopen: Option<(u64, InstanceId)>,
+    reopen: Option<(crate::library::PhotoId, InstanceId)>,
 }
 
 const BUILTIN_ID_PREFIX: &str = "builtin.";

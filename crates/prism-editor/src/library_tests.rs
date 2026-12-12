@@ -1,5 +1,5 @@
 use super::*;
-use crate::library::THUMB_BUCKETS;
+use crate::library::{PhotoId, THUMB_BUCKETS};
 use crate::library_ui::{LibraryConfirm, LibraryUi, Screen, ThumbKey};
 use crate::media::{Access, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::app_tests::{idle, settle, tap, toast_text};
@@ -284,7 +284,7 @@ fn visible_uris(s: &State) -> Vec<String> {
     p.visible.iter().map(|&i| items[i].uri.clone()).collect()
 }
 
-fn photo_id(s: &State, uri: &str) -> u64 {
+fn photo_id(s: &State, uri: &str) -> PhotoId {
     s.lib
         .library
         .photos()
@@ -410,7 +410,7 @@ fn the_picker_shows_albums_filters_and_imports_several_without_edits() {
 }
 
 fn element_pixels(rt: &Rt, key: &str) -> (u32, u32) {
-    let id: u64 = key.rsplit('-').next().unwrap().parse().unwrap();
+    let id = PhotoId::numbered(key.rsplit('-').next().unwrap().parse().unwrap());
     let px = rt.state.lib_thumb(id).expect("thumbnail requested");
     px.with_rgba(|w, h, _| (w, h)).unwrap_or((0, 0))
 }
@@ -644,7 +644,7 @@ fn library_photos_are_selected_and_removed_without_touching_the_originals() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
     tap(&mut rt, "library-select");
     assert!(!has(&rt, "library-add"));
     tap(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
@@ -813,7 +813,7 @@ fn returning_from_a_photo_shows_the_thumbnails_kept_without_reading_them_again()
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
     let (a, c) = (photo_id(&rt.state, "fake:a"), photo_id(&rt.state, "fake:c"));
-    let shown = |rt: &Rt, id: u64| thumb_size(rt, &ThumbKey::Library(id)).is_some_and(|(w, _)| w > 0);
+    let shown = |rt: &Rt, id: PhotoId| thumb_size(rt, &ThumbKey::Library(id)).is_some_and(|(w, _)| w > 0);
     settle(&mut rt, "both thumbnails", |s| idle(s) && [a, c].iter().all(|&id| s.lib_thumb(id).and_then(|px| px.with_rgba(|w, _, _| w)).is_some_and(|w| w > 0)));
     tap(&mut rt, &ThumbKey::Library(a).cell_key());
     settle(&mut rt, "open", |s| s.has_preview && idle(s));
@@ -1091,7 +1091,7 @@ fn thumb_size(rt: &Rt, key: &ThumbKey) -> Option<(u32, u32)> {
     rt.state.lib_thumb_key(key)?.with_rgba(|w, h, _| (w, h))
 }
 
-fn aspect(rt: &Rt, id: u64) -> Option<f32> {
+fn aspect(rt: &Rt, id: PhotoId) -> Option<f32> {
     rt.state.lib.library.get(id)?.aspect
 }
 
@@ -1161,7 +1161,7 @@ fn raw_and_jpeg_thumbnails_are_upright_in_the_picker_and_the_library() {
         .collect();
     import(&mut rt, &raws);
     settle(&mut rt, "imported", idle);
-    let lib: Vec<(u64, String)> = rt
+    let lib: Vec<(PhotoId, String)> = rt
         .state
         .lib
         .library
@@ -1190,7 +1190,7 @@ fn the_library_lays_photos_out_uncropped_at_their_own_aspect() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:b", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
     wait_for(&mut rt, "aspect ratios", |rt| {
         ids.iter().all(|id| aspect(rt, *id).is_some())
     });
@@ -1229,7 +1229,7 @@ fn a_long_press_starts_selecting_and_select_all_and_back_end_it() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
     long_press(&mut rt, &ThumbKey::Library(ids[1]).cell_key());
     assert!(rt.state.lib.selecting);
     assert_eq!(rt.state.lib.selection.ids(), [ids[1]]);
@@ -1250,7 +1250,7 @@ fn back_in_the_library_closes_the_open_confirmation_before_it_ends_selecting() {
     let mut rt = app_on(phone(), None);
     import(&mut rt, &["fake:a", "fake:c"]);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
     long_press(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
     tap(&mut rt, "library-reset");
     assert_eq!(rt.state.lib.confirm, Some(LibraryConfirm::Reset));
@@ -1744,20 +1744,20 @@ fn tools(st: &[prism_core::edit::StackEntry]) -> Vec<String> {
         .collect()
 }
 
-fn saved(rt: &Rt, id: u64) -> Option<prism_core::edit::EditRecord> {
+fn saved(rt: &Rt, id: PhotoId) -> Option<prism_core::edit::EditRecord> {
     let p = rt.state.lib.library.get(id)?;
     let key = crate::library::Library::record_of(p)?.to_string();
     let saved = rt.state.lib.library.store().load(&SourceId(key)).unwrap()?;
     Some(crate::app_tests::engine_with(Vec::new()).admit(saved).unwrap())
 }
 
-fn edited_library(dir: &std::path::Path) -> (Rt, [u64; 3]) {
+fn edited_library(dir: &std::path::Path) -> (Rt, [PhotoId; 3]) {
     let mut rt = app_on(phone(), Some(dir));
     let ids = edited_library_on(&mut rt);
     (rt, ids)
 }
 
-fn edited_library_on(rt: &mut Rt) -> [u64; 3] {
+fn edited_library_on(rt: &mut Rt) -> [PhotoId; 3] {
     import(rt, &["fake:a", "fake:c", "fake:d"]);
     settle(rt, "imported", idle);
     open_from_library(rt, "fake:a");
@@ -1768,7 +1768,7 @@ fn edited_library_on(rt: &mut Rt) -> [u64; 3] {
     ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u))
 }
 
-fn copy_and_select(rt: &mut Rt, from: u64, to: &[u64]) {
+fn copy_and_select(rt: &mut Rt, from: PhotoId, to: &[PhotoId]) {
     long_press(rt, &ThumbKey::Library(from).cell_key());
     tap(rt, "library-copy");
     assert!(rt.state.lib.copied.is_some(), "{}", toast_text(&rt.state));
@@ -1828,6 +1828,27 @@ fn a_paste_the_engine_refuses_fails_that_photo_only() {
     for id in [a, c] {
         assert!(!rt.state.lib.library.get(id).unwrap().edited);
     }
+}
+
+#[test]
+fn a_photo_the_batch_cannot_start_is_counted_as_skipped() {
+    let dir = temp_dir("paste-engine-gone");
+    let media = phone();
+    let mut rt = app_on(media.clone(), Some(&dir));
+    let [a, c, d] = edited_library_on(&mut rt);
+    copy_and_select(&mut rt, a, &[c, d]);
+    media.hold(&["fake:c", "fake:d"]);
+    tap(&mut rt, "library-paste");
+    settle(&mut rt, "the first photo under way", |_| {
+        !media.held.lock().unwrap().is_empty()
+    });
+    rt.state.engine.lose();
+    media.release();
+    settle(&mut rt, "finished", |s| s.lib.batch.is_none());
+    let msg = toast_text(&rt.state);
+    assert!(msg.contains("Pasted edits onto 1 photo, 1 skipped"), "the photo with no engine to paste is skipped, not dropped: {msg}");
+    assert!(!rt.state.lib.library.get(d).unwrap().edited, "{msg}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1913,7 +1934,7 @@ fn orf_item(uri: &str, o: u16) -> (MediaItem, Vec<u8>) {
     )
 }
 
-fn shown_thumb(rt: &Rt, id: u64) -> Option<image::RgbaImage> {
+fn shown_thumb(rt: &Rt, id: PhotoId) -> Option<image::RgbaImage> {
     rt.state
         .lib_thumb(id)?
         .with_rgba(|w, h, px| image::RgbaImage::from_raw(w, h, px.to_vec()))?
@@ -1936,7 +1957,7 @@ fn raw_tiles_show_previews_their_decoder_does_not_extract() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn give_edits(rt: &mut Rt, id: u64, rec: &prism_core::edit::EditRecord) {
+fn give_edits(rt: &mut Rt, id: PhotoId, rec: &prism_core::edit::EditRecord) {
     let rec = rec.clone();
     rt.update(move |s, _| {
         let key = SourceId(format!("test-source-{id}"));
@@ -2055,7 +2076,7 @@ fn a_reset_removes_edits_even_when_no_thumbnail_can_be_made() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn tile_bucket(rt: &Rt, id: u64, aspect: f32, scale: f32) -> u32 {
+fn tile_bucket(rt: &Rt, id: PhotoId, aspect: f32, scale: f32) -> u32 {
     let [_, _, w, h] = rect_of(rt, &ThumbKey::Library(id).cell_key());
     let px = w.max(h * aspect).max(h.max(w / aspect)) * scale;
     crate::library::thumb_bucket(px)
@@ -2179,7 +2200,7 @@ fn flight_library(name: &str) -> (Rt, std::path::PathBuf) {
     (rt, dir)
 }
 
-fn shown_tile(rt: &mut Rt, id: u64) -> [f32; 4] {
+fn shown_tile(rt: &mut Rt, id: PhotoId) -> [f32; 4] {
     let tile_key = ThumbKey::Library(id).cell_key();
     rt.update(|_, tx| tx.scroll_center(ThumbKey::Library(id).cell_key()));
     wait_for(rt, "its tile and thumbnail", |rt| {
@@ -2350,8 +2371,8 @@ fn dngs_without_a_preview_are_developed_for_their_tiles_and_resets() {
     let started = std::time::Instant::now();
     import(&mut rt, &all);
     settle(&mut rt, "imported", idle);
-    let ids: Vec<u64> = uris.iter().map(|u| photo_id(&rt.state, u)).collect();
-    let developed = |rt: &Rt, id: u64| {
+    let ids: Vec<PhotoId> = uris.iter().map(|u| photo_id(&rt.state, u)).collect();
+    let developed = |rt: &Rt, id: PhotoId| {
         let key = ThumbKey::Library(id);
         rt.state.lib_thumb_bucket(&key).is_some_and(|b| b > 0)
             && thumb_size(rt, &key).is_some_and(|(w, h)| w.max(h) >= THUMB_BUCKETS[0])
@@ -2601,7 +2622,7 @@ fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
     let mut rt = app_on(media.clone(), None);
     import(&mut rt, &["fake:a", "fake:b"]);
     settle(&mut rt, "imported", idle);
-    let old: Vec<u64> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
+    let old: Vec<PhotoId> = rt.state.lib.library.photos().iter().map(|p| p.id).collect();
     wait_for(&mut rt, "aspect ratios", |rt| old.iter().all(|id| aspect(rt, *id).is_some()));
     rt.frame(1.0);
     let before = [tile_of(&rt, "fake:a"), tile_of(&rt, "fake:b")];
@@ -2625,7 +2646,7 @@ fn an_import_joins_the_library_at_once_when_its_last_header_is_read() {
     media.release();
     let shown = |rt: &Rt| many.iter().any(|u| tile_of(rt, u).is_some());
     let toasts = wait_with_toasts(&mut rt, "the import shown", shown);
-    let ids: Vec<u64> = many.iter().map(|u| photo_id(&rt.state, u)).collect();
+    let ids: Vec<PhotoId> = many.iter().map(|u| photo_id(&rt.state, u)).collect();
     assert!(ids.iter().all(|id| aspect(&rt, *id).is_some()), "every shape was read first");
     assert_eq!(toasts.last().map(String::as_str), Some("Imported 70 photos"));
 }
@@ -2760,7 +2781,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     assert!(has(&rt, "desk-lib-opened"));
     assert!(has(&rt, "desk-lib-selection-bar"));
 
-    let order: Vec<u64> = crate::library_ui::desk::shown(&rt.state)
+    let order: Vec<PhotoId> = crate::library_ui::desk::shown(&rt.state)
         .iter()
         .map(|p| p.id)
         .collect();

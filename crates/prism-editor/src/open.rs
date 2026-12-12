@@ -25,7 +25,7 @@ impl EditStore for Unsaved {
 
 pub(crate) struct Persistence {
     store: Arc<dyn EditStore>,
-    library_photo: Option<u64>,
+    library_photo: Option<crate::library::PhotoId>,
 }
 
 impl Persistence {
@@ -33,7 +33,7 @@ impl Persistence {
         Self { store: Arc::new(Unsaved), library_photo: None }
     }
 
-    pub(crate) fn in_the_library(library: &crate::library::Library, photo: u64) -> Self {
+    pub(crate) fn in_the_library(library: &crate::library::Library, photo: crate::library::PhotoId) -> Self {
         Self { store: library.store_for(photo), library_photo: Some(photo) }
     }
 

@@ -2,7 +2,7 @@ use crate::autosave::{Autosave, SaveDue};
 use crate::document::ContentVersion;
 use crate::bento::{self, Band, Layout};
 use crate::jobs::{AppWake, Background, Job, Jobs};
-use crate::library::{self, FailureCause, Library, Photo, THUMB_BUCKETS, Written};
+use crate::library::{self, FailureCause, Library, Photo, PhotoId, THUMB_BUCKETS, Written};
 use crate::library_batch::{self, Copied, Done, LeftOut};
 use crate::media::{self, Access, Album, Exists, Media, MediaItem, MediaKind, Thumb};
 use crate::{
@@ -153,8 +153,8 @@ impl Picker {
 }
 
 struct Placing {
-    ids: Vec<u64>,
-    waiting: HashSet<u64>,
+    ids: Vec<PhotoId>,
+    waiting: HashSet<PhotoId>,
     toast: Option<String>,
 }
 
@@ -163,17 +163,17 @@ struct Bento {
     layout: Layout,
     key: u64,
     bands: Rc<Vec<Band>>,
-    ids: Rc<Vec<u64>>,
+    ids: Rc<Vec<PhotoId>>,
 }
 
 #[derive(Default)]
 pub(crate) struct Selection {
-    order: Vec<u64>,
-    set: HashSet<u64>,
+    order: Vec<PhotoId>,
+    set: HashSet<PhotoId>,
 }
 
 impl Selection {
-    pub(crate) fn ids(&self) -> &[u64] {
+    pub(crate) fn ids(&self) -> &[PhotoId] {
         &self.order
     }
 
@@ -185,17 +185,17 @@ impl Selection {
         self.order.is_empty()
     }
 
-    pub(crate) fn contains(&self, id: u64) -> bool {
+    pub(crate) fn contains(&self, id: PhotoId) -> bool {
         self.set.contains(&id)
     }
 
-    fn insert(&mut self, id: u64) {
+    fn insert(&mut self, id: PhotoId) {
         if self.set.insert(id) {
             self.order.push(id);
         }
     }
 
-    fn toggle(&mut self, id: u64) {
+    fn toggle(&mut self, id: PhotoId) {
         if self.set.remove(&id) {
             self.order.retain(|x| *x != id);
         } else {
@@ -203,7 +203,7 @@ impl Selection {
         }
     }
 
-    fn set_all(&mut self, ids: impl IntoIterator<Item = u64>) {
+    fn set_all(&mut self, ids: impl IntoIterator<Item = PhotoId>) {
         self.clear();
         for id in ids {
             self.insert(id);
@@ -227,12 +227,18 @@ pub(crate) enum BatchKind {
     Reset,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotStarted {
+    StoppedBeforeItsTurn,
+    EngineGone,
+}
+
 pub(crate) struct Batch {
     pub(crate) kind: BatchKind,
-    todo: VecDeque<u64>,
+    todo: VecDeque<PhotoId>,
     pub(crate) total: usize,
     pub(crate) done: usize,
-    skipped: usize,
+    skipped: Vec<NotStarted>,
     failed: Vec<String>,
     warnings: usize,
     in_flight: usize,
@@ -243,7 +249,7 @@ pub(crate) struct Batch {
 
 impl Batch {
     fn handled(&self) -> usize {
-        self.done + self.skipped + self.failed.len()
+        self.done + self.skipped.len() + self.failed.len()
     }
 
     fn has_room_for_a_job(&self) -> bool {
@@ -266,14 +272,14 @@ pub(crate) struct LibraryUi {
     pub(crate) toast_areas: crate::chrome::ToastAreas,
     pub(crate) library: Library,
     pub(crate) media: Arc<dyn Media>,
-    pub(crate) editing: Option<u64>,
+    pub(crate) editing: Option<PhotoId>,
     pub(crate) picking_folder: bool,
     pub(crate) settings: crate::settings_ui::Nav,
-    pending_open: Option<u64>,
+    pending_open: Option<PhotoId>,
     autosave: Autosave,
-    pub(crate) missing: HashSet<u64>,
-    unknown: HashSet<u64>,
-    missing_check: Background<Vec<(u64, Exists)>>,
+    pub(crate) missing: HashSet<PhotoId>,
+    unknown: HashSet<PhotoId>,
+    missing_check: Background<Vec<(PhotoId, Exists)>>,
     recheck: Option<f64>,
     recheck_wait: f64,
     checked: (Access, u64),
@@ -282,14 +288,14 @@ pub(crate) struct LibraryUi {
     pub(crate) confirm: Option<LibraryConfirm>,
     pub(crate) copied: Option<Arc<Copied>>,
     pub(crate) batch: Option<Batch>,
-    batch_jobs: Jobs<u64, Done>,
-    aspect_todo: VecDeque<u64>,
-    aspect_asked: HashSet<u64>,
-    aspect_jobs: Jobs<String, Vec<(u64, Option<f32>)>>,
-    aspect_reading: Vec<u64>,
+    batch_jobs: Jobs<PhotoId, Done>,
+    aspect_todo: VecDeque<PhotoId>,
+    aspect_asked: HashSet<PhotoId>,
+    aspect_jobs: Jobs<String, Vec<(PhotoId, Option<f32>)>>,
+    aspect_reading: Vec<PhotoId>,
     placing: Vec<Placing>,
     placed_toasts: Vec<String>,
-    aspect_found: Vec<(u64, f32)>,
+    aspect_found: Vec<(PhotoId, f32)>,
     aspect_committed: Option<f64>,
     bento: RefCell<Bento>,
     access_asked: bool,
@@ -348,7 +354,7 @@ impl LibraryUi {
             restore_scroll: None,
         };
         ui.check_originals();
-        let unknown: Vec<u64> = ui
+        let unknown: Vec<PhotoId> = ui
             .library
             .photos()
             .iter()
@@ -370,8 +376,8 @@ impl LibraryUi {
         self.screen = screen;
     }
 
-    fn want_aspects(&mut self, ids: &[u64], first: bool) {
-        let new: Vec<u64> = ids
+    fn want_aspects(&mut self, ids: &[PhotoId], first: bool) {
+        let new: Vec<PhotoId> = ids
             .iter()
             .copied()
             .filter(|id| self.aspect_asked.insert(*id))
@@ -418,9 +424,9 @@ impl LibraryUi {
         );
     }
 
-    fn place(&mut self, ids: &[u64], toast: Option<String>) -> Option<String> {
+    fn place(&mut self, ids: &[PhotoId], toast: Option<String>) -> Option<String> {
         let library = &self.library;
-        let waiting: HashSet<u64> = ids
+        let waiting: HashSet<PhotoId> = ids
             .iter()
             .copied()
             .filter(|id| library.get(*id).is_some_and(|p| p.aspect.is_none()))
@@ -436,7 +442,7 @@ impl LibraryUi {
         None
     }
 
-    fn land_aspects(&mut self, read: Vec<(u64, Option<f32>)>) {
+    fn land_aspects(&mut self, read: Vec<(PhotoId, Option<f32>)>) {
         self.aspect_reading.clear();
         for (id, aspect) in read {
             for p in &mut self.placing {
@@ -472,7 +478,7 @@ impl LibraryUi {
         self.placing.len() != before
     }
 
-    fn held(&self) -> HashSet<u64> {
+    fn held(&self) -> HashSet<PhotoId> {
         self.placing.iter().flat_map(|p| p.ids.iter().copied()).collect()
     }
 
@@ -496,7 +502,7 @@ impl LibraryUi {
         true
     }
 
-    fn bento_bands(&self) -> (Rc<Vec<Band>>, Rc<Vec<u64>>) {
+    fn bento_bands(&self) -> (Rc<Vec<Band>>, Rc<Vec<PhotoId>>) {
         let b = self.bento.borrow();
         (b.bands.clone(), b.ids.clone())
     }
@@ -532,7 +538,7 @@ impl LibraryUi {
     }
 
     fn check_originals(&mut self) {
-        let photos: Vec<(u64, String)> = self
+        let photos: Vec<(PhotoId, String)> = self
             .library
             .photos()
             .iter()
@@ -560,7 +566,7 @@ impl LibraryUi {
     }
 
     #[cfg(test)]
-    pub(crate) fn unknown(&self) -> &HashSet<u64> {
+    pub(crate) fn unknown(&self) -> &HashSet<PhotoId> {
         &self.unknown
     }
 
@@ -607,10 +613,10 @@ impl LibraryUi {
 fn originals_exist(
     media: &dyn Media,
     originals: Option<&Path>,
-    photos: &[(u64, String)],
-) -> Vec<(u64, Exists)> {
+    photos: &[(PhotoId, String)],
+) -> Vec<(PhotoId, Exists)> {
     let mut out = Vec::with_capacity(photos.len());
-    let mut asked: Vec<(u64, String)> = Vec::new();
+    let mut asked: Vec<(PhotoId, String)> = Vec::new();
     for (id, uri) in photos {
         match (Library::copy_name(uri), originals) {
             (Some(name), Some(dir)) => out.push((*id, media::file_exists(&dir.join(name)))),
@@ -911,12 +917,12 @@ pub(crate) fn chrome_in(e: El, dy: f32) -> El {
         .transition_motion(flight_curve(), flight_curve())
 }
 
-fn flight_id(id: u64) -> String {
+fn flight_id(id: PhotoId) -> String {
     format!("photo-{id}")
 }
 
 pub(crate) struct Flight {
-    id: u64,
+    id: PhotoId,
     image: Pixels,
     aspect: f32,
     lands: f64,
@@ -1055,7 +1061,7 @@ fn queue_save(s: &mut State, again: bool) {
     s.lib.library.save_record(id, &rec, s.session.doc.content_version());
 }
 
-pub(crate) fn open_photo(s: &mut State, id: u64) {
+pub(crate) fn open_photo(s: &mut State, id: PhotoId) {
     let Some(photo) = s.lib.library.get(id) else {
         return;
     };
@@ -1113,11 +1119,11 @@ pub(crate) fn open_photo(s: &mut State, id: u64) {
     s.lib.thumbs.keep_a_budget_while_a_photo_is_open();
 }
 
-fn photo_on_stage(s: &State) -> Option<u64> {
+fn photo_on_stage(s: &State) -> Option<PhotoId> {
     s.lib.editing.or(s.opening.as_ref().and_then(|o| o.library_photo()))
 }
 
-pub(crate) fn opened(s: &mut State, library_photo: Option<u64>) {
+pub(crate) fn opened(s: &mut State, library_photo: Option<PhotoId>) {
     s.lib.editing = library_photo;
     s.lib.autosave.opened(s.session.doc.content_version(), s.clock);
     if let (Some(id), Some(rec)) = (library_photo, s.session.doc.rec())
@@ -1242,7 +1248,7 @@ fn delete_selected(s: &mut State) {
     );
 }
 
-fn long_press_photo(s: &mut State, id: u64) {
+fn long_press_photo(s: &mut State, id: PhotoId) {
     if s.lib.batch.is_some() {
         return;
     }
@@ -1253,7 +1259,7 @@ fn long_press_photo(s: &mut State, id: u64) {
     s.lib.selection.insert(id);
 }
 
-fn toggle_selected(s: &mut State, id: u64) {
+fn toggle_selected(s: &mut State, id: PhotoId) {
     s.lib.selection.toggle(id);
 }
 
@@ -1309,7 +1315,7 @@ fn copy_edits(s: &mut State) {
     }
 }
 
-fn batch_targets(s: &State) -> Vec<u64> {
+fn batch_targets(s: &State) -> Vec<PhotoId> {
     s.lib
         .library
         .photos()
@@ -1441,7 +1447,7 @@ fn start_batch(s: &mut State, kind: BatchKind) {
         total: ids.len(),
         todo: ids.into(),
         done: 0,
-        skipped: 0,
+        skipped: Vec::new(),
         failed: Vec::new(),
         warnings: 0,
         in_flight: 0,
@@ -1454,10 +1460,10 @@ fn start_batch(s: &mut State, kind: BatchKind) {
 }
 
 fn start_jobs_while_there_is_room(s: &mut State) {
-    while s.lib.batch.as_ref().is_some_and(Batch::has_room_for_a_job) && next_job(s) {}
+    while s.lib.batch.as_ref().is_some_and(Batch::has_room_for_a_job) && start_or_skip_the_next_photo(s) {}
 }
 
-fn next_job(s: &mut State) -> bool {
+fn start_or_skip_the_next_photo(s: &mut State) -> bool {
     let ctx = s.engine.cloned().map(|eng| library_batch::Ctx {
         eng,
         raw_tools: s.raw_tools(),
@@ -1485,14 +1491,19 @@ fn next_job(s: &mut State) -> bool {
         },
     );
     let store = lib.library.store_for(id);
-    let job = match (b.kind, ctx, &b.copied) {
-        (BatchKind::Export, Some(ctx), _) => {
+    let job = match (b.kind, ctx) {
+        (BatchKind::Export, Some(ctx)) => {
             library_batch::export_job(ctx, handle, store, choice, lib.media.clone(), location)
         }
-        (BatchKind::Paste, Some(ctx), Some(c)) => {
-            library_batch::paste_job(ctx, id, handle, store, c.clone())
+        (BatchKind::Paste, Some(ctx)) => {
+            let copied = b.copied.clone().expect("a paste batch starts only with edits copied");
+            library_batch::paste_job(ctx, id, handle, store, copied)
         }
-        (BatchKind::Reset, _, _) => {
+        (BatchKind::Export | BatchKind::Paste, None) => {
+            b.skipped.push(NotStarted::EngineGone);
+            return true;
+        }
+        (BatchKind::Reset, _) => {
             let bucket = lib.thumbs.bucket(&ThumbKey::Library(id));
             let make = original_thumb(
                 lib.media.clone(),
@@ -1503,7 +1514,6 @@ fn next_job(s: &mut State) -> bool {
             );
             library_batch::unedited_job(id, move || made_now(make()?, develop.as_ref(), bucket))
         }
-        _ => return false,
     };
     b.in_flight += 1;
     lib.batch_jobs.push_back(id, job);
@@ -1527,8 +1537,8 @@ fn stop_batch(s: &mut State) {
     let Some(b) = s.lib.batch.as_mut() else {
         return;
     };
-    b.skipped += b.todo.len();
-    b.todo.clear();
+    let stopped = b.todo.drain(..).map(|_| NotStarted::StoppedBeforeItsTurn);
+    b.skipped.extend(stopped);
     finish_batch_if_done(s);
 }
 
@@ -1567,8 +1577,8 @@ fn finish_batch_if_done(s: &mut State) {
     if b.heic_as_jpeg && n > 0 {
         msg += " as JPEG (this phone can't write HEIC)";
     }
-    if b.skipped > 0 {
-        msg += &format!(", {} skipped", b.skipped);
+    if !b.skipped.is_empty() {
+        msg += &format!(", {} skipped", b.skipped.len());
     }
     if b.warnings > 0 {
         msg += &format!(
@@ -1630,7 +1640,7 @@ fn land_batch(s: &mut State) -> bool {
             Ok(Done::Unedited { id, thumb }) => {
                 b.done += 1;
                 let reset = s.lib.library.reset_edits(id);
-                let others: Vec<u64> = reset
+                let others: Vec<PhotoId> = reset
                     .into_iter()
                     .filter(|x| *x != id && !b.todo.contains(x))
                     .collect();
@@ -1682,7 +1692,7 @@ fn land_batch(s: &mut State) -> bool {
     true
 }
 
-fn drop_thumb(s: &mut State, id: u64, e: String) {
+fn drop_thumb(s: &mut State, id: PhotoId, e: String) {
     let key = ThumbKey::Library(id);
     s.lib.thumbs.blank(&key);
     let writer = s.lib.library.renew_thumbs(id);
@@ -1697,7 +1707,7 @@ fn drop_thumb(s: &mut State, id: u64, e: String) {
     );
 }
 
-fn show_thumb(s: &mut State, id: u64, thumb: Thumb) {
+fn show_thumb(s: &mut State, id: PhotoId, thumb: Thumb) {
     let writer = s.lib.library.renew_thumbs(id);
     let key = ThumbKey::Library(id);
     let kept = library::thumb_bucket(thumb.width.max(thumb.height) as f32);
@@ -3121,13 +3131,13 @@ impl State {
         self.lib.thumbs.pixels_of(key)
     }
 
-    pub(crate) fn lib_thumb(&self, id: u64) -> Option<Pixels> {
+    pub(crate) fn lib_thumb(&self, id: PhotoId) -> Option<Pixels> {
         self.lib.thumbs.pixels_of(&ThumbKey::Library(id))
     }
 }
 
 #[cfg(test)]
-pub(crate) fn source_of(s: &State, id: u64) -> Option<prism_core::edit::SourceId> {
+pub(crate) fn source_of(s: &State, id: PhotoId) -> Option<prism_core::edit::SourceId> {
     s.lib
         .library
         .get(id)?

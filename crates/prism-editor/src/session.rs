@@ -279,11 +279,11 @@ pub(crate) struct Opening {
     next_jobs: SessionJobs,
     pub(crate) opened: Background<Result<Opened, OpenErr>>,
     pub(crate) embedded: Arc<Mutex<Option<EmbeddedOut>>>,
-    library_photo: Option<u64>,
+    library_photo: Option<crate::library::PhotoId>,
 }
 
 impl Opening {
-    pub(crate) fn new(wake: &AppWake, library_photo: Option<u64>) -> Self {
+    pub(crate) fn new(wake: &AppWake, library_photo: Option<crate::library::PhotoId>) -> Self {
         Self {
             next_jobs: SessionJobs::new(wake),
             opened: wake.background(),
@@ -300,7 +300,7 @@ impl Opening {
         self.next_jobs.life.clone()
     }
 
-    pub(crate) fn library_photo(&self) -> Option<u64> {
+    pub(crate) fn library_photo(&self) -> Option<crate::library::PhotoId> {
         self.library_photo
     }
 }

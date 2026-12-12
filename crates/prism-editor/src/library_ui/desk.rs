@@ -166,15 +166,15 @@ pub(crate) struct Desk {
     pub(crate) query: TextEdit,
     pub(crate) group: Group,
     pub(crate) sort: Sort,
-    pub(crate) focus: Option<u64>,
-    anchor: Option<u64>,
+    pub(crate) focus: Option<PhotoId>,
+    anchor: Option<PhotoId>,
     pub(crate) preview: bool,
     collapsed: HashSet<String>,
     scans: Jobs<String, Vec<(String, String)>>,
     scanned: bool,
-    meta: HashMap<u64, Meta>,
-    meta_asked: HashSet<u64>,
-    meta_jobs: Jobs<String, (u64, Meta)>,
+    meta: HashMap<PhotoId, Meta>,
+    meta_asked: HashSet<PhotoId>,
+    meta_jobs: Jobs<PhotoId, (PhotoId, Meta)>,
 }
 
 impl Desk {
@@ -386,7 +386,7 @@ fn unlink_folder(s: &mut State, folder: &str) {
     );
 }
 
-fn add(s: &mut State, found: &[(String, String)]) -> Vec<u64> {
+fn add(s: &mut State, found: &[(String, String)]) -> Vec<PhotoId> {
     let ids = s.lib.library.import(found, now_secs());
     s.lib.want_aspects(&ids, true);
     ids
@@ -432,7 +432,7 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
         })
         .collect();
     add(s, &found);
-    let ids: Vec<u64> = found
+    let ids: Vec<PhotoId> = found
         .iter()
         .filter_map(|(uri, _)| s.lib.library.id_of(uri))
         .collect();
@@ -455,7 +455,7 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
         s.toast_what_happened(e, ToastKind::Error);
     }
     s.lib.desk.scanned = true;
-    let ids: Vec<u64> = shown(s).iter().take(3).map(|p| p.id).collect();
+    let ids: Vec<PhotoId> = shown(s).iter().take(3).map(|p| p.id).collect();
     s.lib.selection.set_all(ids.iter().copied());
     s.lib.desk.focus = ids.first().copied();
 }
@@ -490,7 +490,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
             changed = true;
         }
     }
-    let wanted: Vec<(u64, String)> = s
+    let wanted: Vec<(PhotoId, String)> = s
         .lib
         .library
         .photos()
@@ -504,7 +504,7 @@ pub(crate) fn poll(s: &mut State) -> bool {
         s.lib
             .desk
             .meta_jobs
-            .push_back(id.to_string(), Box::new(move || Ok((id, read_meta(&uri)))));
+            .push_back(id, Box::new(move || Ok((id, read_meta(&uri)))));
     }
     changed
 }
@@ -564,10 +564,10 @@ pub(crate) fn shown(s: &State) -> Vec<&Photo> {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Item {
     Day { label: String, count: usize },
-    Row { h: f32, tiles: Vec<(u64, f32, f32)> },
+    Row { h: f32, tiles: Vec<(PhotoId, f32, f32)> },
 }
 
-pub(crate) fn justify(aspects: &[(u64, f32)], width: f32, target: f32, gap: f32) -> Vec<Item> {
+pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: f32) -> Vec<Item> {
     let mut rows = Vec::new();
     let mut start = 0;
     while start < aspects.len() {
@@ -603,7 +603,7 @@ pub(crate) fn justify(aspects: &[(u64, f32)], width: f32, target: f32, gap: f32)
 fn items(s: &State, photos: &[&Photo], width: f32) -> Vec<Item> {
     let aspect = |p: &Photo| p.aspect.unwrap_or(UNKNOWN_ASPECT).clamp(0.3, 4.0);
     if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
-        let a: Vec<(u64, f32)> = photos.iter().map(|p| (p.id, aspect(p))).collect();
+        let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, aspect(p))).collect();
         return justify(&a, width, ROW_TARGET_H, GAP);
     }
     let mut out = Vec::new();
@@ -618,15 +618,15 @@ fn items(s: &State, photos: &[&Photo], width: f32) -> Vec<Item> {
             label: day_label(day * 86_400),
             count: j - i,
         });
-        let a: Vec<(u64, f32)> = photos[i..j].iter().map(|p| (p.id, aspect(p))).collect();
+        let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, aspect(p))).collect();
         out.extend(justify(&a, width, ROW_TARGET_H, GAP));
         i = j;
     }
     out
 }
 
-pub(crate) fn press_photo(s: &mut State, id: u64, mods: rune::Mods) {
-    let order: Vec<u64> = shown(s).iter().map(|p| p.id).collect();
+pub(crate) fn press_photo(s: &mut State, id: PhotoId, mods: rune::Mods) {
+    let order: Vec<PhotoId> = shown(s).iter().map(|p| p.id).collect();
     if mods.shift
         && let Some(anchor) = s.lib.desk.anchor
         && let (Some(a), Some(b)) = (
@@ -647,7 +647,7 @@ pub(crate) fn press_photo(s: &mut State, id: u64, mods: rune::Mods) {
 }
 
 fn step_focus(s: &mut State, by: isize) {
-    let order: Vec<u64> = shown(s).iter().map(|p| p.id).collect();
+    let order: Vec<PhotoId> = shown(s).iter().map(|p| p.id).collect();
     if order.is_empty() {
         return;
     }
@@ -674,7 +674,7 @@ pub(crate) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command(c) if c.eq_ignore_ascii_case(&'o') => open_files(s, tx),
         Key::Command(c) if c.eq_ignore_ascii_case(&'f') => tx.focus("desk-lib-search", true),
         Key::Command(c) if c.eq_ignore_ascii_case(&'a') => {
-            let ids: Vec<u64> = shown(s).iter().map(|p| p.id).collect();
+            let ids: Vec<PhotoId> = shown(s).iter().map(|p| p.id).collect();
             s.lib.selection.set_all(ids);
         }
         Key::Escape if s.lib.desk.preview => s.lib.desk.preview = false,
@@ -1281,7 +1281,7 @@ fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> El {
     c
 }
 
-fn photo_menu(s: &mut State, id: u64, at: rune::PointerPress, tx: &mut Tx) {
+fn photo_menu(s: &mut State, id: PhotoId, at: rune::PointerPress, tx: &mut Tx) {
     if !s.lib.selection.contains(id) {
         press_photo(s, id, rune::Mods::default());
     }
@@ -1313,7 +1313,7 @@ fn photo_menu(s: &mut State, id: u64, at: rune::PointerPress, tx: &mut Tx) {
     );
 }
 
-fn show_in_folder(s: &mut State, id: u64, tx: &mut Tx) {
+fn show_in_folder(s: &mut State, id: PhotoId, tx: &mut Tx) {
     let Some(dir) = s
         .lib
         .library
@@ -1370,9 +1370,10 @@ fn grid(s: &State, photos: &[&Photo], scale: f32) -> El {
                     ROW_TARGET_H,
                     move |_: &State, i| match key_items.get(i) {
                         Some(Item::Day { label, .. }) => format!("desk-lib-day-{label}").into(),
-                        Some(Item::Row { tiles, .. }) => {
-                            format!("desk-lib-row-{}", tiles.first().map_or(0, |t| t.0)).into()
-                        }
+                        Some(Item::Row { tiles, .. }) => match tiles.first() {
+                            Some(first) => format!("desk-lib-row-{}", first.0).into(),
+                            None => format!("desk-lib-item-{i}").into(),
+                        },
                         None => format!("desk-lib-item-{i}").into(),
                     },
                     move |s: &State, i| match build_items.get(i) {
@@ -1787,7 +1788,7 @@ mod tests {
 
     #[test]
     fn rows_fill_the_width_and_the_last_row_keeps_its_height() {
-        let a = [(1, 1.5), (2, 1.5), (3, 1.0), (4, 1.0)];
+        let a = [(1, 1.5), (2, 1.5), (3, 1.0), (4, 1.0)].map(|(id, aspect)| (PhotoId::numbered(id), aspect));
         let rows = justify(&a, 400.0, 100.0, 4.0);
         let Item::Row { h, tiles } = &rows[0] else {
             panic!()
