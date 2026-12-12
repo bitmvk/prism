@@ -14,10 +14,9 @@ pub(super) fn gpu_image(w: u32, h: u32, rgba: &[u8]) -> GpuImage {
 }
 
 pub(super) fn drawn_photos(rt: &Runtime<State>) -> Vec<([f32; 4], [f32; 4])> {
-    let shown = crate::gpu_image::shown_images(&rt.state);
     rt.effect_slots()
         .filter_map(|slot| {
-            let image = shown.get(&slot.mark)?;
+            let image = crate::gpu_image::shown_image(&rt.state, slot.mark)?;
             let rect = if slot.data[1] > 0.5 {
                 let (w, h) = image.size();
                 crate::gpu_image::fit_rect(slot.rect, w as f32 / h.max(1) as f32)
@@ -728,11 +727,10 @@ fn assert_photo_visible_this_frame(rt: &Runtime<State>, context: &str) {
         );
     }
 
-    let shown = crate::gpu_image::shown_images(&rt.state);
     let mut photo_instances = 0usize;
     let mut full_opacity_photo = false;
     for slot in rt.effect_slots() {
-        let Some(tex) = shown.get(&slot.mark) else {
+        let Some(tex) = crate::gpu_image::shown_image(&rt.state, slot.mark) else {
             continue;
         };
         let r = slot.rect;

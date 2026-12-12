@@ -1047,9 +1047,9 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let tile_b = tiles::render_tile(&eng, &make_job(tx + 1, ty)).unwrap();
         let tile_c = tiles::render_tile(&eng, &make_job(tx, ty + 1)).unwrap();
 
-        let ra = tile_a.px_rect;
-        let rb = tile_b.px_rect;
-        let rc = tile_c.px_rect;
+        let ra = make_job(tx, ty).px_rect;
+        let rb = make_job(tx + 1, ty).px_rect;
+        let rc = make_job(tx, ty + 1).px_rect;
         assert_eq!(tile_a.image.size(), (ra[2], ra[3]));
         assert_eq!(tile_b.image.size(), (rb[2], rb[3]));
         assert_eq!(tile_c.image.size(), (rc[2], rc[3]));
@@ -1348,7 +1348,6 @@ fn pyramid_tile_cache_enforces_lru_byte_budget() {
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             [0.0, 0.0, 0.1, 0.1],
-            [i * tiles::TILE_PX, 0, tiles::TILE_PX, tiles::TILE_PX],
             &protected,
             None,
             (4000, 3000),
@@ -1393,7 +1392,6 @@ fn eviction_takes_stale_tiles_oldest_first_then_current_ones_oldest_first() {
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             [0.0, 0.0, 0.1, 0.1],
-            [tx * tiles::TILE_PX, 0, tiles::TILE_PX, tiles::TILE_PX],
             &HashSet::new(),
             None,
             (4000, 3000),
@@ -1425,13 +1423,12 @@ fn a_tile_fades_in_only_where_no_other_level_of_its_view_covers_it() {
             version,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             uv,
-            pyramid.tile_px_rect(tile.level, tile.tx, tile.ty).unwrap(),
             &HashSet::new(),
             None,
             frame_px,
             version,
         );
-        cache.get(&tile).unwrap().fades_in_over_fit
+        cache.get(&tile).unwrap().fading_in_since.is_some()
     };
     assert!(put(&mut cache, grid(coarse).tile(0, 0)), "the first coverage fades in");
     assert!(!put(&mut cache, grid(pyramid.max_level).tile(0, 0)), "a finer tile under a coarse one swaps in");
@@ -1686,7 +1683,6 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
                 edit_rev: staged_rev,
                 image: gpu_image(tw, th, &vec![240u8; (tw * th * 4) as usize]),
                 uv: cur.uv,
-                px_rect: cur.px_rect,
             },
         );
     }
@@ -1715,7 +1711,6 @@ fn during_edit_at_zoom_no_frame_shows_mixed_tile_revs() {
                 edit_rev: staged_rev,
                 image: gpu_image(tw, th, &vec![240u8; (tw * th * 4) as usize]),
                 uv: cur.uv,
-                px_rect: cur.px_rect,
             },
         );
     }
@@ -3478,11 +3473,10 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
     }
     let map = eng.output_map(Caller::Plan, &before, &after).unwrap().expect("a geometry map");
     let warp = Warp::new(&map).expect("the tilt moves pixels");
-    let rect = [0.0, 0.0, 320.0, 200.0];
     let all = WARP_CELLS * WARP_CELLS * 6;
-    let dropped = warp.mesh(rect, [0.0, 0.0, 1.0, 1.0], false).len();
+    let dropped = warp.mesh_in_its_frame([0.0, 0.0, 1.0, 1.0], false).len();
     assert!(dropped < all, "the tilted corners miss the old image: {dropped} of {all}");
-    assert_eq!(warp.mesh(rect, [0.0, 0.0, 1.0, 1.0], true).len(), all, "filled: every cell");
+    assert_eq!(warp.mesh_in_its_frame([0.0, 0.0, 1.0, 1.0], true).len(), all, "filled: every cell");
 }
 
 #[test]
@@ -3584,7 +3578,6 @@ fn only_new_tile_coverage_fades_in() {
             rev,
             gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]),
             [0.0, 0.0, 0.1, 0.1],
-            [0, 0, tiles::TILE_PX, tiles::TILE_PX],
             &HashSet::new(),
             None,
             (4000, 3000),
@@ -3593,19 +3586,19 @@ fn only_new_tile_coverage_fades_in() {
     };
     let (first, second) = (crate::document::DrawnVersion::next(), crate::document::DrawnVersion::next());
     put(&mut cache, slot, first);
-    assert!(cache.get(&slot).unwrap().fades_in_over_fit, "new coverage fades in");
+    assert!(cache.get(&slot).unwrap().fading_in_since.is_some(), "new coverage fades in");
     put(&mut cache, slot, second);
-    assert!(!cache.get(&slot).unwrap().fades_in_over_fit, "a replacement swaps in at once");
+    assert!(!cache.get(&slot).unwrap().fading_in_since.is_some(), "a replacement swaps in at once");
     let finer = tiles::TileRef { level: 3, ..slot };
     put(&mut cache, finer, second);
-    assert!(!cache.get(&finer).unwrap().fades_in_over_fit, "another level already covers it");
+    assert!(!cache.get(&finer).unwrap().fading_in_since.is_some(), "another level already covers it");
     let original = tiles::TileRef {
         namespace: tiles::TileNamespace::Original,
         tx: 5,
         ..slot
     };
     put(&mut cache, original, second);
-    assert!(!cache.get(&original).unwrap().fades_in_over_fit, "the held original swaps in");
+    assert!(!cache.get(&original).unwrap().fading_in_since.is_some(), "the held original swaps in");
 }
 
 #[test]

@@ -1,5 +1,6 @@
 use prism_core::tool::Caller;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
@@ -105,7 +106,7 @@ impl GpuImage {
             .map_or((0, 0), |s| (s.tex.width(), s.tex.height()))
     }
 
-    fn mark(&self) -> Option<u32> {
+    pub(crate) fn mark(&self) -> Option<u32> {
         self.0.as_ref().map(|s| s.mark)
     }
 
@@ -161,12 +162,12 @@ pub(crate) struct ShownImage {
     tex: wgpu::Texture,
     uv: [f32; 4],
     warp: Option<Arc<Warp>>,
-    fades_in: bool,
+    fading_in_since: Option<Instant>,
     fills: bool,
     drawn: Drawn,
 }
 
-const FADE_SECS: f32 = 0.15;
+const FADE: Duration = Duration::from_millis(150);
 
 impl ShownImage {
     #[cfg(test)]
@@ -175,45 +176,34 @@ impl ShownImage {
     }
 }
 
-pub(crate) fn shown_images(s: &State) -> HashMap<u32, ShownImage> {
-    let mut out = HashMap::new();
+pub(crate) fn shown_image(s: &State, mark: u32) -> Option<ShownImage> {
     let fills = s.base_crop_view == crop_view(s);
-    let mut add_drawn = |img: &GpuImage, uv: [f32; 4], fades_in: bool, warps: bool, drawn: Drawn| {
-        if let Some(sh) = &img.0 {
-            let warp = sh.placed.as_ref().filter(|_| warps).and_then(|r| s.warp_for(r));
-            out.insert(
-                sh.mark,
-                ShownImage {
-                    tex: sh.tex.clone(),
-                    uv,
-                    warp,
-                    fades_in,
-                    fills,
-                    drawn,
-                },
-            );
-        }
+    let shown = |img: &GpuImage, uv: [f32; 4], fading_in_since: Option<Instant>, warps: bool, drawn: Drawn| {
+        let sh = img.0.as_ref().filter(|sh| sh.mark == mark)?;
+        Some(ShownImage {
+            tex: sh.tex.clone(),
+            uv,
+            warp: sh.placed.as_ref().filter(|_| warps).and_then(|r| s.warp_for(r)),
+            fading_in_since,
+            fills,
+            drawn,
+        })
     };
-    if let Some(overlay) = crate::masks::overlay_shown(s) {
-        add_drawn(overlay, [0.0, 0.0, 1.0, 1.0], false, false, Drawn::OverWhatIsBelow);
-    }
-    let mut add = |img: &GpuImage, uv: [f32; 4], fades_in: bool, warps: bool| {
-        add_drawn(img, uv, fades_in, warps, Drawn::Opaque);
+    let whole = [0.0, 0.0, 1.0, 1.0];
+    let overlay = || crate::masks::overlay_shown(s).and_then(|o| shown(o, whole, None, false, Drawn::OverWhatIsBelow));
+    let preview = || shown(&s.preview, whole, None, true, Drawn::Opaque);
+    let original = || s.original_fit.as_ref().and_then(|o| shown(&o.pixels, whole, None, o.without.is_some(), Drawn::Opaque));
+    let tile = || {
+        let tile = s.tile_cache.showing(mark)?;
+        shown(&tile.pixels, tile.uv, tile.fading_in_since, true, Drawn::Opaque)
     };
-    add(&s.preview, [0.0, 0.0, 1.0, 1.0], false, true);
-    if let Some(o) = &s.original_fit {
-        add(&o.pixels, [0.0, 0.0, 1.0, 1.0], false, o.without.is_some());
-    }
-    for tile in s.tile_cache.tiles() {
-        add(&tile.pixels, tile.uv, tile.fades_in_over_fit, true);
-    }
-    out
+    overlay().or_else(preview).or_else(original).or_else(tile)
 }
 
 #[cfg(test)]
 pub(crate) fn drawn_over_what_is_below(s: &State, img: &GpuImage) -> bool {
-    shown_images(s)
-        .get(&img.mark().unwrap_or(u32::MAX))
+    img.mark()
+        .and_then(|mark| shown_image(s, mark))
         .is_some_and(|i| i.drawn == Drawn::OverWhatIsBelow && i.warp.is_none())
 }
 
@@ -224,17 +214,13 @@ pub(crate) fn preview_warp(s: &State) -> Option<Arc<Warp>> {
 
 #[cfg(test)]
 pub(crate) fn preview_fills(s: &State) -> bool {
-    shown_images(s)
-        .get(&s.preview.mark().unwrap_or(u32::MAX))
-        .is_some_and(|i| i.fills)
+    s.preview.mark().and_then(|mark| shown_image(s, mark)).is_some_and(|i| i.fills)
 }
 
 #[cfg(test)]
 pub(crate) fn original_fit_warped(s: &State) -> bool {
     let Some(o) = &s.original_fit else { return false };
-    shown_images(s)
-        .get(&o.pixels.mark().unwrap_or(u32::MAX))
-        .is_some_and(|i| i.warp.is_some())
+    o.pixels.mark().and_then(|mark| shown_image(s, mark)).is_some_and(|i| i.warp.is_some())
 }
 
 pub(crate) const WARP_CELLS: usize = 24;
@@ -266,7 +252,7 @@ impl Warp {
         self.from[j * (WARP_CELLS + 1) + i]
     }
 
-    pub(crate) fn mesh(&self, rect: [f32; 4], uv: [f32; 4], fill: bool) -> Vec<[f32; 4]> {
+    pub(crate) fn mesh_in_its_frame(&self, uv: [f32; 4], fill: bool) -> Vec<[f32; 4]> {
         let n = WARP_CELLS;
         let at = |i: usize, j: usize| {
             let mut q = self.from[j * (n + 1) + i];
@@ -274,7 +260,7 @@ impl Warp {
                 q = [-1e6, -1e6];
             }
             let (gx, gy) = (i as f32 / n as f32, j as f32 / n as f32);
-            [rect[0] + gx * rect[2], rect[1] + gy * rect[3], q[0], q[1]]
+            [gx, gy, q[0], q[1]]
         };
         let mut out = Vec::new();
         for j in 0..n {
@@ -322,7 +308,7 @@ fn clip_pos(p: vec2f) -> vec4f {
     return V(clip_pos(u.rect.xy + c * u.rect.zw), part.xy + c * part.zw);
 }
 @vertex fn vs_mesh(@location(0) p: vec2f, @location(1) q: vec2f) -> V {
-    return V(clip_pos(p), q);
+    return V(clip_pos(u.rect.xy + p * u.rect.zw), q);
 }
 fn srgb_decode(x: vec3f) -> vec3f {
     return select(pow((x + 0.055) / 1.055, vec3f(2.4)), x / 12.92, x <= vec3f(0.04045));
@@ -400,21 +386,24 @@ pub(crate) struct PhotoCompositor {
     key: Option<DeviceKey>,
     gpu: Option<Gpu>,
     shared: Option<GpuContext>,
-    born: HashMap<u32, Instant>,
+    fading_until: Option<Instant>,
 }
 
-impl PhotoCompositor {
-    fn opacity(&self, mark: u32, now: Instant) -> f32 {
-        self.born.get(&mark).map_or(1.0, |t| {
-            (now.duration_since(*t).as_secs_f32() / FADE_SECS).min(1.0)
-        })
-    }
+fn fade_in_opacity(since: Option<Instant>, now: Instant) -> f32 {
+    since.map_or(1.0, |t| (now.duration_since(t).as_secs_f32() / FADE.as_secs_f32()).min(1.0))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct DrawSite {
+    mark: u32,
+    nth_in_the_frame: u32,
 }
 
 struct Gpu {
     layout: wgpu::BindGroupLayout,
     pipelines: Vec<(wgpu::TextureFormat, Pipelines)>,
-    slots: HashMap<u32, Slot>,
+    slots: HashMap<DrawSite, Slot>,
+    drawn_this_frame: HashSet<DrawSite>,
 }
 
 struct Pipelines {
@@ -431,7 +420,8 @@ struct Slot {
 
 struct SlotMesh {
     warp: Arc<Warp>,
-    frame: [f32; 4],
+    uv: [f32; 4],
+    fill: bool,
     vertices: wgpu::Buffer,
     count: u32,
 }
@@ -469,6 +459,7 @@ impl Gpu {
             layout,
             pipelines: Vec::new(),
             slots: HashMap::new(),
+            drawn_this_frame: HashSet::new(),
         }
     }
 
@@ -530,6 +521,23 @@ impl Gpu {
         self.pipelines.len() - 1
     }
 
+    fn begin_frame(&mut self) {
+        self.drawn_this_frame.clear();
+    }
+
+    fn end_frame(&mut self) {
+        let drawn = &self.drawn_this_frame;
+        self.slots.retain(|site, _| drawn.contains(site));
+    }
+
+    fn next_site_of(&mut self, mark: u32) -> DrawSite {
+        let mut site = DrawSite { mark, nth_in_the_frame: 0 };
+        while !self.drawn_this_frame.insert(site) {
+            site.nth_in_the_frame += 1;
+        }
+        site
+    }
+
     fn draw(
         &mut self,
         device: &wgpu::Device,
@@ -540,8 +548,10 @@ impl Gpu {
         opacity: f32,
     ) {
         let tex = &image.tex;
+        let drawn_at = self.next_site_of(site.mark);
         let layout = &self.layout;
-        let slot = self.slots.entry(site.mark).or_insert_with(|| {
+        let slot = self.slots.entry(drawn_at).or_insert_with(|| {
+            crate::test_seam::note(crate::test_seam::Seen::PhotoBufferMade);
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("photo"),
                 size: UNIFORM_BYTES,
@@ -584,16 +594,19 @@ impl Gpu {
             };
             Some((w, frame))
         });
+        let fill = fit && image.fills;
         let mesh = warp.map(|(w, frame)| {
             let cached = slot
                 .mesh
                 .as_ref()
-                .is_some_and(|m| Arc::ptr_eq(&m.warp, w) && m.frame == frame);
+                .is_some_and(|m| Arc::ptr_eq(&m.warp, w) && m.uv == image.uv && m.fill == fill);
             if !cached {
-                let mesh = w.mesh(frame, image.uv, fit && image.fills);
+                crate::test_seam::note(crate::test_seam::Seen::PhotoBufferMade);
+                let mesh = w.mesh_in_its_frame(image.uv, fill);
                 slot.mesh = Some(SlotMesh {
                     warp: w.clone(),
-                    frame,
+                    uv: image.uv,
+                    fill,
                     vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("photo warp"),
                         contents: bytemuck::cast_slice(&mesh),
@@ -603,12 +616,12 @@ impl Gpu {
                 });
             }
             let m = slot.mesh.as_ref().expect("set above");
-            (m.vertices.clone(), m.count)
+            (m.vertices.clone(), m.count, frame)
         });
         let (rect, part) = match &mesh {
-            Some(_) => {
+            Some((_, _, frame)) => {
                 let [u0, v0, u1, v1] = image.uv;
-                (i.rect, [u0, v0, u1 - u0, v1 - v0])
+                (*frame, [u0, v0, u1 - u0, v1 - v0])
             }
             None if fit => (
                 fit_rect(i.rect, tex.width() as f32 / tex.height().max(1) as f32),
@@ -637,8 +650,8 @@ impl Gpu {
             Drawn::OverWhatIsBelow => over,
         };
         match mesh {
-            Some((_, 0)) => {}
-            Some((vertices, count)) => {
+            Some((_, 0, _)) => {}
+            Some((vertices, count, _)) => {
                 pass.set_pipeline(warped);
                 pass.set_bind_group(0, &group, &[]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
@@ -676,39 +689,31 @@ impl Compositor<State> for PhotoCompositor {
             f.rt.state
                 .gpu_arrived(shared, vulkan || !cfg!(target_os = "android"));
         }
-        let shown = shown_images(&f.rt.state);
         let now = Instant::now();
-        self.born.retain(|mark, _| shown.contains_key(mark));
-        for (mark, image) in &shown {
-            if image.fades_in {
-                self.born.entry(*mark).or_insert(now);
-            }
-        }
-        let fade_opacity_by_mark: HashMap<u32, f32> = self
-            .born
-            .keys()
-            .map(|m| (*m, self.opacity(*m, now)))
-            .collect();
         let gpu = self.gpu.as_mut().expect("made above");
-        gpu.slots.retain(|mark, _| shown.contains_key(mark));
         let (device, queue) = (f.device, f.queue);
         let clear = f.rt.clear_color();
         f.ui.set_fade_stops(f.rt.fade_stops());
         f.ui.prepare(device, queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
-        let mut seen = HashSet::new();
+        let state = &f.rt.state;
+        let mut fading_until = None;
+        gpu.begin_frame();
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
-            if let Some(image) = shown.get(&site.mark)
-                && seen.insert(site.mark)
-            {
-                let opacity = fade_opacity_by_mark.get(&site.mark).copied().unwrap_or(1.0);
-                gpu.draw(device, queue, pass, site, image, opacity);
+            let Some(image) = shown_image(state, site.mark) else {
+                return;
+            };
+            let opacity = fade_in_opacity(image.fading_in_since, now);
+            if opacity < 1.0 {
+                fading_until = fading_until.max(image.fading_in_since.map(|t| t + FADE));
             }
+            gpu.draw(device, queue, pass, site, &image, opacity);
         });
+        gpu.end_frame();
+        self.fading_until = fading_until;
     }
 
     fn animating(&self) -> bool {
-        let now = Instant::now();
-        self.born.keys().any(|m| self.opacity(*m, now) < 1.0)
+        self.fading_until.is_some_and(|until| Instant::now() < until)
     }
 
     fn release_gpu(&mut self) {
@@ -793,6 +798,147 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TARGET: (u32, u32) = (64, 32);
+    const LEFT_SITE: [f32; 4] = [0.0, 0.0, 16.0, 16.0];
+    const RIGHT_SITE: [f32; 4] = [40.0, 8.0, 16.0, 16.0];
+
+    struct Target {
+        gpu: GpuContext,
+        tex: wgpu::Texture,
+        photo: Gpu,
+    }
+
+    impl Target {
+        fn new() -> Self {
+            let gpu = prism_core::testing::gpu();
+            let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("compositor test target"),
+                size: wgpu::Extent3d { width: TARGET.0, height: TARGET.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let photo = Gpu::new(&gpu.device);
+            Self { gpu, tex, photo }
+        }
+
+        fn frame(&mut self, image: &ShownImage, mark: u32, rects: &[[f32; 4]]) {
+            let instances: Vec<rune::render::Instance> = rects
+                .iter()
+                .map(|&rect| {
+                    let mut i: rune::render::Instance = bytemuck::Zeroable::zeroed();
+                    i.rect = rect;
+                    i.clip = [0.0, 0.0, TARGET.0 as f32, TARGET.1 as f32];
+                    i
+                })
+                .collect();
+            let view = self.tex.create_view(&Default::default());
+            let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+            self.photo.begin_frame();
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("compositor test"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    })],
+                    ..Default::default()
+                });
+                for (index, instance) in instances.iter().enumerate() {
+                    let site = EffectSite {
+                        index: index as u32,
+                        instance,
+                        mark,
+                        data: [0.0; 4],
+                        scale: 1.0,
+                        opacity: 1.0,
+                        slant: 0.0,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        origin: [0.0, 0.0],
+                        size: [TARGET.0, TARGET.1],
+                        scissor: [0, 0, TARGET.0, TARGET.1],
+                        in_layer: false,
+                        srgb_blend: false,
+                        backdrop: None,
+                        fade_stops: [0.0, 0.0],
+                    };
+                    self.photo.draw(&self.gpu.device, &self.gpu.queue, &mut pass, &site, image, 1.0);
+                }
+            }
+            self.photo.end_frame();
+            self.gpu.queue.submit([encoder.finish()]);
+        }
+
+        fn alpha_at(&self, x: u32, y: u32) -> u8 {
+            let rgba = prism_core::gpu::read_texture_raw(&self.gpu, &self.tex).expect("the target reads back");
+            rgba[((y * TARGET.0 + x) * 4 + 3) as usize]
+        }
+    }
+
+    fn shown(image: &GpuImage, warp: Option<Arc<Warp>>) -> ShownImage {
+        ShownImage {
+            tex: image.0.as_ref().expect("an uploaded image").tex.clone(),
+            uv: [0.0, 0.0, 1.0, 1.0],
+            warp,
+            fading_in_since: None,
+            fills: false,
+            drawn: Drawn::Opaque,
+        }
+    }
+
+    fn an_unmoving_warp() -> Arc<Warp> {
+        let n = WARP_CELLS;
+        let from = (0..=n).flat_map(|j| (0..=n).map(move |i| [i as f32 / n as f32, j as f32 / n as f32])).collect();
+        Arc::new(Warp { aspect: 1.0, from })
+    }
+
+    fn photo_buffers_made() -> usize {
+        crate::test_seam::count(crate::test_seam::Seen::PhotoBufferMade)
+    }
+
+    #[test]
+    fn the_same_image_at_two_sites_shows_at_both() {
+        let mut target = Target::new();
+        let image = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let mark = image.mark().expect("an uploaded image has a mark");
+        target.frame(&shown(&image, None), mark, &[LEFT_SITE, RIGHT_SITE]);
+        assert_eq!(target.alpha_at(8, 8), 255, "the first site shows the image");
+        assert_eq!(target.alpha_at(48, 16), 255, "the second site shows it too");
+        assert_eq!(target.alpha_at(28, 16), 0, "nothing between the sites");
+    }
+
+    #[test]
+    fn a_frame_with_nothing_changed_makes_no_buffer() {
+        let mut target = Target::new();
+        let image = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let mark = image.mark().expect("an uploaded image has a mark");
+        let image = shown(&image, None);
+        target.frame(&image, mark, &[LEFT_SITE, RIGHT_SITE]);
+        let first = photo_buffers_made();
+        assert!(first > 0, "the first frame makes the sites' buffers");
+        target.frame(&image, mark, &[LEFT_SITE, RIGHT_SITE]);
+        assert_eq!(photo_buffers_made(), first, "the second frame reuses them");
+    }
+
+    #[test]
+    fn a_warped_image_that_moves_keeps_its_mesh() {
+        let mut target = Target::new();
+        let image = GpuImage::upload(&target.gpu, 4, 4, &[255u8; 4 * 4 * 4]);
+        let mark = image.mark().expect("an uploaded image has a mark");
+        let image = shown(&image, Some(an_unmoving_warp()));
+        target.frame(&image, mark, &[LEFT_SITE]);
+        let first = photo_buffers_made();
+        target.frame(&image, mark, &[RIGHT_SITE]);
+        assert_eq!(photo_buffers_made(), first, "the frame rect is a uniform, so a zoom step makes no vertex buffer");
+        assert_eq!(target.alpha_at(48, 16), 255, "the mesh is drawn at the new rect");
+        assert_eq!(target.alpha_at(8, 8), 0, "and not at the old one");
+    }
 
     #[test]
     fn photo_shader_validates_and_its_pipelines_build() {

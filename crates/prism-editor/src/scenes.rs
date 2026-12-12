@@ -244,7 +244,6 @@ pub fn scene_photo(s: &mut State) {
                     s.session.doc.drawn_version(),
                     tp.image,
                     tp.uv,
-                    tp.px_rect,
                     &protected,
                     s.base_crop_view,
                     s.base_frame_px,

@@ -6,6 +6,7 @@ use prism_core::engine::RenderRequest;
 use prism_core::{Region, RenderScale};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Instant;
 
 use crate::gpu_image::GpuImage;
 use crate::{CropView, PREVIEW_LONG_EDGE, Quality, guard};
@@ -58,18 +59,15 @@ pub(crate) struct CachedTile {
     pub edit_rev: DrawnVersion,
     pub pixels: GpuImage,
     pub uv: [f32; 4],
-    pub frame_px: (u32, u32),
-    pub px_rect: [u32; 4],
     pub bytes: usize,
     pub last_used: u64,
-    pub fades_in_over_fit: bool,
+    pub fading_in_since: Option<Instant>,
 }
 
 pub(crate) struct StagedTile {
     pub edit_rev: DrawnVersion,
     pub image: GpuImage,
     pub uv: [f32; 4],
-    pub px_rect: [u32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -303,8 +301,82 @@ impl<T> ByNamespace<T> {
     }
 }
 
+#[derive(Default)]
+struct CachedTiles {
+    by_slot: ByNamespace<CachedTile>,
+    by_mark: HashMap<u32, TileRef>,
+}
+
+impl CachedTiles {
+    fn get(&self, slot: &TileRef) -> Option<&CachedTile> {
+        self.by_slot.get(slot)
+    }
+
+    fn showing(&self, mark: u32) -> Option<&CachedTile> {
+        self.by_slot.get(self.by_mark.get(&mark)?)
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (&TileRef, &CachedTile)> {
+        self.by_slot.iter()
+    }
+
+    fn len(&self) -> usize {
+        self.by_slot.len()
+    }
+
+    fn insert(&mut self, slot: TileRef, tile: CachedTile) {
+        self.remove(&slot);
+        if let Some(mark) = tile.pixels.mark() {
+            self.by_mark.insert(mark, slot);
+        }
+        self.by_slot.insert(slot, tile);
+    }
+
+    fn remove(&mut self, slot: &TileRef) -> Option<CachedTile> {
+        let tile = self.by_slot.remove(slot)?;
+        Self::forget_mark(&mut self.by_mark, &tile);
+        Some(tile)
+    }
+
+    fn forget_mark(by_mark: &mut HashMap<u32, TileRef>, tile: &CachedTile) {
+        if let Some(mark) = tile.pixels.mark() {
+            by_mark.remove(&mark);
+        }
+    }
+
+    fn take_namespace(&mut self, ns: TileNamespace) -> HashMap<TileRef, CachedTile> {
+        let taken = self.by_slot.take_namespace(ns);
+        for tile in taken.values() {
+            Self::forget_mark(&mut self.by_mark, tile);
+        }
+        taken
+    }
+
+    fn retain_edited(&mut self, mut keep: impl FnMut(&TileRef, &CachedTile) -> bool) {
+        let by_mark = &mut self.by_mark;
+        self.by_slot.of_mut(TileNamespace::Edited).retain(|slot, tile| {
+            let kept = keep(slot, tile);
+            if !kept {
+                Self::forget_mark(by_mark, tile);
+            }
+            kept
+        });
+    }
+
+    fn touch(&mut self, slot: &TileRef, now: u64) {
+        if let Some(t) = self.by_slot.get_mut(slot) {
+            t.last_used = now;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_slot.clear();
+        self.by_mark.clear();
+    }
+}
+
 pub(crate) struct TileCache {
-    entries: ByNamespace<CachedTile>,
+    entries: CachedTiles,
     staged: ByNamespace<StagedTile>,
     total_bytes: usize,
     budget_bytes: usize,
@@ -320,7 +392,7 @@ impl Default for TileCache {
 impl TileCache {
     pub(crate) fn with_budget(budget_bytes: usize) -> Self {
         Self {
-            entries: ByNamespace::default(),
+            entries: CachedTiles::default(),
             staged: ByNamespace::default(),
             total_bytes: 0,
             budget_bytes: budget_bytes.max(TILE_PX as usize * TILE_PX as usize * 4),
@@ -371,8 +443,8 @@ impl TileCache {
         self.entries.get(slot)
     }
 
-    pub(crate) fn tiles(&self) -> impl Iterator<Item = &CachedTile> {
-        self.entries.iter().map(|(_, t)| t)
+    pub(crate) fn showing(&self, mark: u32) -> Option<&CachedTile> {
+        self.entries.showing(mark)
     }
 
     pub(crate) fn has_fresh(&self, slot: &TileRef, edit_rev: DrawnVersion) -> bool {
@@ -446,7 +518,7 @@ impl TileCache {
         let mut committed = 0usize;
         for slot in ready_slots {
             if let Some(tile) = self.staged.remove(&slot) {
-                self.insert_entry(slot, tile.edit_rev, tile.image, tile.uv, tile.px_rect);
+                self.insert_entry(slot, tile.edit_rev, tile.image, tile.uv);
                 committed += 1;
             }
         }
@@ -473,12 +545,13 @@ impl TileCache {
         frame_px: (u32, u32),
         min_rev: DrawnVersion,
     ) {
-        self.entries.of_mut(TileNamespace::Edited).retain(|slot, tile| {
+        let total_bytes = &mut self.total_bytes;
+        self.entries.retain_edited(|slot, tile| {
             if slot.crop == crop_view
                 && slot.frame_px == frame_px
                 && tile.edit_rev < min_rev
             {
-                self.total_bytes = self.total_bytes.saturating_sub(tile.bytes);
+                *total_bytes = total_bytes.saturating_sub(tile.bytes);
                 false
             } else {
                 true
@@ -488,10 +561,7 @@ impl TileCache {
 
     pub(crate) fn touch(&mut self, slot: &TileRef) {
         self.clock = self.clock.wrapping_add(1);
-        let now = self.clock;
-        if let Some(t) = self.entries.get_mut(slot) {
-            t.last_used = now;
-        }
+        self.entries.touch(slot, self.clock);
     }
 
     fn insert_entry(
@@ -500,7 +570,6 @@ impl TileCache {
         edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
-        px_rect: [u32; 4],
     ) {
         let (w, h) = image.size();
         if w == 0 || h == 0 {
@@ -509,40 +578,26 @@ impl TileCache {
         let bytes = w as usize * h as usize * 4;
         self.clock = self.clock.wrapping_add(1);
         let now = self.clock;
-        if let Some(existing) = self.entries.get_mut(&slot) {
-            if edit_rev < existing.edit_rev {
-                return;
+        let fading_in_since = match self.entries.get(&slot) {
+            Some(existing) if edit_rev < existing.edit_rev => return,
+            Some(existing) => {
+                self.total_bytes = self.total_bytes.saturating_sub(existing.bytes);
+                None
             }
-            self.total_bytes = self
-                .total_bytes
-                .saturating_sub(existing.bytes)
-                .saturating_add(bytes);
-            existing.pixels = image;
-            existing.edit_rev = edit_rev;
-            existing.uv = uv;
-            existing.frame_px = slot.frame_px;
-            existing.px_rect = px_rect;
-            existing.bytes = bytes;
-            existing.last_used = now;
-            existing.fades_in_over_fit = false;
-        } else {
-            let pixels = image;
-            let fades_in_over_fit = slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv);
-            self.total_bytes = self.total_bytes.saturating_add(bytes);
-            self.entries.insert(
-                slot,
-                CachedTile {
-                    edit_rev,
-                    pixels,
-                    uv,
-                    frame_px: slot.frame_px,
-                    px_rect,
-                    bytes,
-                    last_used: now,
-                    fades_in_over_fit,
-                },
-            );
-        }
+            None => (slot.namespace == TileNamespace::Edited && !self.another_level_covers(&slot, uv)).then(Instant::now),
+        };
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.insert(
+            slot,
+            CachedTile {
+                edit_rev,
+                pixels: image,
+                uv,
+                bytes,
+                last_used: now,
+                fading_in_since,
+            },
+        );
     }
 
     fn another_level_covers(&self, slot: &TileRef, uv: [f32; 4]) -> bool {
@@ -564,13 +619,12 @@ impl TileCache {
         edit_rev: DrawnVersion,
         image: GpuImage,
         uv: [f32; 4],
-        px_rect: [u32; 4],
         protected: &HashSet<TileRef>,
         active_crop_view: Option<CropView>,
         active_frame_px: (u32, u32),
         active_edit_rev: DrawnVersion,
     ) {
-        self.insert_entry(slot, edit_rev, image, uv, px_rect);
+        self.insert_entry(slot, edit_rev, image, uv);
         self.evict_to_budget(
             protected,
             active_crop_view,
@@ -663,7 +717,6 @@ impl TileBatchJob {
 
 pub(crate) struct TileResult {
     pub at: VersionedTile,
-    pub px_rect: [u32; 4],
     pub uv: [f32; 4],
     pub image: GpuImage,
 }
@@ -1038,9 +1091,8 @@ pub(crate) fn render_tile_batch_unless(
     let tiles = placements
         .into_iter()
         .zip(images)
-        .map(|((tx, ty, px_rect, uv), image)| TileResult {
+        .map(|((tx, ty, _, uv), image)| TileResult {
             at: VersionedTile { tile: job.grid.tile(tx, ty), version: job.version },
-            px_rect,
             uv,
             image,
         })
@@ -1069,7 +1121,6 @@ pub(crate) fn render_tile(eng: &Engine, job: &TileJob) -> Result<TileResult, Str
         .map_err(|e| e.to_string())?;
     Ok(TileResult {
         at: job.at,
-        px_rect: job.px_rect,
         uv: job.uv,
         image: GpuImage::of(
             eng.gpu(),

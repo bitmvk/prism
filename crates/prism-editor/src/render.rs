@@ -1851,7 +1851,6 @@ fn land_tiles(s: &mut State) -> Needs {
                             edit_rev: tile.at.version,
                             image: tile.image,
                             uv: tile.uv,
-                            px_rect: tile.px_rect,
                         },
                     );
                 }

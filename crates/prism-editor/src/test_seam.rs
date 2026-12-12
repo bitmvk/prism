@@ -19,6 +19,7 @@ pub(crate) enum Seen {
     PreviewPixelsPublished,
     PreviewLookPublished,
     ReadBack { width: u32, height: u32 },
+    PhotoBufferMade,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

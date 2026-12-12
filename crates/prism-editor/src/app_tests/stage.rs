@@ -247,8 +247,8 @@ fn rotating_while_zoomed_rebuilds_the_tile_for_the_new_frame() {
     let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!vis.is_empty());
     for slot in &vis {
-        let tile = rt.state.tile_cache.get(slot).expect("fresh rotated tile");
-        assert_eq!(tile.frame_px, rt.state.frame_px);
+        assert!(rt.state.tile_cache.get(slot).is_some(), "fresh rotated tile");
+        assert_eq!(slot.frame_px, rt.state.frame_px);
     }
     let max = max_pan(&rt.state);
     assert!(
@@ -334,8 +334,8 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     let vis = current_visible_tiles(&rt.state, tiles::TileNamespace::Edited);
     assert!(!vis.is_empty());
     for slot in &vis {
-        let tile = rt.state.tile_cache.get(slot).expect("uncropped tile");
-        assert_eq!(tile.frame_px, rt.state.frame_px);
+        assert!(rt.state.tile_cache.get(slot).is_some(), "uncropped tile");
+        assert_eq!(slot.frame_px, rt.state.frame_px);
     }
 }
 
@@ -1048,7 +1048,7 @@ fn press_and_hold_while_zoomed_shows_same_roi_with_only_geometry_enabled() {
     for (i, slot) in orig_slots.iter().enumerate() {
         let orig_tile = rt.state.tile_cache.get(slot).unwrap();
         assert_eq!(
-            orig_tile.frame_px, rt.state.frame_px,
+            slot.frame_px, rt.state.frame_px,
             "zoomed original keeps the geometry frame"
         );
         let orig_bytes = orig_tile.pixels.with_rgba(|_, _, b| b.to_vec()).unwrap();
@@ -1304,10 +1304,9 @@ fn above_100_percent_renders_nothing_new_and_uses_nearest_sampling() {
             .find(|e| e.key.as_deref() == Some("preview-fit") && !e.exiting)
             .expect("preview-fit element");
         let fr = fit_el.rect.map(|v| v * s);
-        let shown = crate::gpu_image::shown_images(&rt.state);
         rt.effect_slots()
             .filter(|slot| {
-                if !shown.contains_key(&slot.mark) {
+                if crate::gpu_image::shown_image(&rt.state, slot.mark).is_none() {
                     return false;
                 }
                 let r = slot.rect;
