@@ -36,13 +36,6 @@ pub(crate) struct PhotoTap {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ThumbTap {
-    pub(crate) slider_key: String,
-    pub(crate) released_secs: f64,
-    pub(crate) x_pt: f32,
-}
-
-#[derive(Clone, Debug)]
 pub(crate) struct MatrixTap {
     pub(crate) cell_key: String,
     pub(crate) at_secs: f64,
@@ -163,8 +156,7 @@ pub struct State {
     pub(crate) panel_swipe: Option<PanelSwipe>,
     pub(crate) last_tool: Option<ToolId>,
     pub(crate) panel_scroll: std::rc::Rc<Cell<PanelScroll>>,
-    pub(crate) slider_thumb_tap: Option<ThumbTap>,
-    pub(crate) slider_press_secs: f64,
+    pub(crate) slider_taps: widgets::SliderThumbTaps,
     pub(crate) matrix_last_tap: Option<MatrixTap>,
     pub(crate) value_entry: value_entry::ValueEntry,
     pub(crate) rename: rename::Renaming,
@@ -354,8 +346,7 @@ impl State {
             panel_swipe: None,
             last_tool: None,
             panel_scroll: std::rc::Rc::new(Cell::new(PanelScroll::default())),
-            slider_thumb_tap: None,
-            slider_press_secs: 0.0,
+            slider_taps: Default::default(),
             matrix_last_tap: None,
             value_entry: value_entry::ValueEntry::default(),
             rename: rename::Renaming::default(),
@@ -415,7 +406,7 @@ impl State {
         self.drag_moved.clear();
         self.axis_lock.clear();
         self.panel_fling.stop();
-        self.slider_thumb_tap = None;
+        self.slider_taps.forget();
         self.matrix_last_tap = None;
         self.photo_adjust.clear();
         crate::history::gesture_settled(self);

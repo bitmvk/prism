@@ -269,17 +269,40 @@ pub(crate) fn is_on_slider_thumb(x: f32, thumb_x: f32) -> bool {
     (x - thumb_x).abs() <= SLIDER_THUMB_HIT_R
 }
 
-pub(crate) fn is_thumb_double_tap(
-    last: Option<&crate::state::ThumbTap>,
-    key: &str,
-    now: f64,
-    x: f32,
-) -> bool {
-    last.is_some_and(|t| {
-        t.slider_key == key
-            && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.released_secs))
-            && (x - t.x_pt).abs() <= SLIDER_THUMB_HIT_R
-    })
+#[derive(Default)]
+pub(crate) struct SliderThumbTaps {
+    pressed_secs: f64,
+    released: Option<ThumbTap>,
+}
+
+struct ThumbTap {
+    slider_key: String,
+    released_secs: f64,
+    x_pt: f32,
+}
+
+impl SliderThumbTaps {
+    fn press_is_a_double_tap(&mut self, key: &str, now: f64, x: f32) -> bool {
+        self.released.take().is_some_and(|t| {
+            t.slider_key == key
+                && (0.0..=DOUBLE_TAP_WINDOW_SECS).contains(&(now - t.released_secs))
+                && (x - t.x_pt).abs() <= SLIDER_THUMB_HIT_R
+        })
+    }
+
+    fn pressed(&mut self, now: f64) {
+        self.pressed_secs = now;
+    }
+
+    fn released_on_the_thumb(&mut self, key: &str, now: f64, x: f32) {
+        if now - self.pressed_secs <= DOUBLE_TAP_WINDOW_SECS {
+            self.released = Some(ThumbTap { slider_key: key.to_string(), released_secs: now, x_pt: x });
+        }
+    }
+
+    pub(crate) fn forget(&mut self) {
+        self.released = None;
+    }
 }
 
 pub(crate) fn in_track_zone(y: f32, track_h: f32) -> bool {
@@ -574,8 +597,8 @@ pub(crate) fn slider_with_track(
                     let thumb_x = thumb_x_for(cur, d.w);
                     let on_thumb = is_on_slider_thumb(d.x, thumb_x);
                     let now = tx.clock().max(s.clock);
-                    let last = s.slider_thumb_tap.take();
-                    if on_thumb && is_thumb_double_tap(last.as_ref(), &key, now, d.x) {
+                    let double_tap = s.slider_taps.press_is_a_double_tap(&key, now, d.x);
+                    if on_thumb && double_tap {
                         set_param(s, id, &drag_path, default, Progress::Completed);
                         d.data = f32::NAN;
                         return;
@@ -585,7 +608,7 @@ pub(crate) fn slider_with_track(
                         return;
                     }
                     d.data = cur;
-                    s.slider_press_secs = now;
+                    s.slider_taps.pressed(now);
                     axis_down(s, &key);
                 }
                 Phase::Move => {
@@ -625,13 +648,7 @@ pub(crate) fn slider_with_track(
                     if on_thumb && !(latched && dragged) && dx.abs() < THUMB_TAP_SLOP {
                         restore(s);
                         let now = tx.clock().max(s.clock);
-                        if now - s.slider_press_secs <= DOUBLE_TAP_WINDOW_SECS {
-                            s.slider_thumb_tap = Some(crate::state::ThumbTap {
-                                slider_key: key.clone(),
-                                released_secs: now,
-                                x_pt: press_x,
-                            });
-                        }
+                        s.slider_taps.released_on_the_thumb(&key, now, press_x);
                         return;
                     }
                     if !dragged {
