@@ -242,9 +242,10 @@ impl HeldUntilTheirImportIsRead {
         released
     }
 
-    fn unread(&self) -> impl Iterator<Item = PhotoId> + '_ {
-        self.imports
-            .iter()
+    fn unread_together_imports_first(&self) -> impl Iterator<Item = PhotoId> + '_ {
+        let placing_by = |placing| self.imports.iter().filter(move |import| import.placing == placing);
+        placing_by(Placing::Together)
+            .chain(placing_by(Placing::PieceByPieceInOrder))
             .flat_map(|import| import.added.iter().filter(|p| import.unread.contains(p)))
             .copied()
     }
@@ -959,7 +960,7 @@ impl Library {
     }
 
     pub(crate) fn held_with_aspect_unread(&self) -> impl Iterator<Item = PhotoId> + '_ {
-        self.held.unread()
+        self.held.unread_together_imports_first()
     }
 
     pub(crate) fn place_with_aspects_read(&mut self, read: &[(PhotoId, Option<f32>)]) -> bool {

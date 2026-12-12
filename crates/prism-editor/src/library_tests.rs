@@ -2813,6 +2813,28 @@ fn a_large_import_shows_its_first_piece_at_once_and_says_it_was_imported_when_al
 }
 
 #[test]
+fn a_small_import_made_during_a_large_one_is_placed_after_at_most_the_job_already_running() {
+    let per_job = crate::library::PHOTOS_PLACED_TOGETHER;
+    let (media, uris) = numbered_photos(4 * per_job + 2);
+    let (large, small) = uris.split_at(4 * per_job);
+    let mut rt = app_on(media.clone(), None);
+    media.hold(&[large[0].as_str()]);
+    pick_and_import(&mut rt, large);
+    wait_for(&mut rt, "the first job running", |_| !media.held.lock().unwrap().is_empty());
+    pick_and_import(&mut rt, small);
+    media.release();
+    let placed = |rt: &Rt, uris: &[String]| {
+        uris.iter().filter(|u| !rt.state.lib.library.is_held(photo_id(&rt.state, u))).count()
+    };
+    wait_for(&mut rt, "the small import placed", |rt| placed(rt, small) == small.len());
+    assert!(
+        placed(&rt, large) <= 2 * per_job - small.len(),
+        "{} of the large import were placed first",
+        placed(&rt, large)
+    );
+}
+
+#[test]
 fn unreadable_headers_and_failed_reads_still_show_the_photos() {
     let media = phone();
     media.items.lock().unwrap().extend([
