@@ -460,3 +460,20 @@ fn undo_after_a_tool_update_brings_its_instances_back_at_the_new_version() {
     assert_eq!(rec.find(id).unwrap().tool_version, installed);
     assert!(rt.state.engine.as_ref().unwrap().skipped(rec).is_empty());
 }
+
+#[test]
+fn two_undos_then_two_redos_with_a_stand_in_show_the_restored_tool() {
+    let mut rt = opened();
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("builtin.grain")));
+    settled(&mut rt);
+    close_panel(&mut rt);
+    let id = tone(&mut rt, 1.0);
+    undo(&mut rt);
+    let stand_in = rt.state.doc.pending().expect("a stand-in opens for the undone tool").id();
+    undo(&mut rt);
+    assert_eq!(rt.state.doc.pending().map(|p| p.id()), Some(stand_in), "the stand-in stays open");
+    redo(&mut rt);
+    redo(&mut rt);
+    assert_eq!(panel_view(&rt.state), PanelView::Tool(id), "the restored tool replaces its stand-in");
+    assert!(rt.state.doc.pending().is_none());
+}

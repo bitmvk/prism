@@ -60,10 +60,6 @@ impl History {
         self.pending_stand_in = Some((pending, selected));
     }
 
-    fn restored_selection(&mut self, pending: Option<InstanceId>) -> Option<InstanceId> {
-        let (stand_in, selected) = self.pending_stand_in.take()?;
-        (pending == Some(stand_in)).then_some(selected)
-    }
 
     fn steps(&self, dir: Dir) -> &Vec<Step> {
         match dir {
@@ -251,12 +247,7 @@ fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Registry) -> bool)
     s.end_original_hold();
     eyedropper::drop_answers(s);
     masks::restored(s);
-    let restored = s
-        .doc
-        .history_mut()
-        .restored_selection(pending)
-        .filter(|id| s.find_instance(*id).is_some());
-    if let Some(id) = restored {
+    if let Some(id) = take_the_tool_a_stand_in_was_standing_for(s, pending) {
         s.doc.drop_pending();
         s.promote_pending(id);
     } else if s.doc.pending().is_none()
@@ -277,6 +268,16 @@ fn restore(s: &mut State, change: impl FnOnce(&mut Document, &Registry) -> bool)
         s.guide_selected = selected;
     }
     s.render_document();
+}
+
+fn take_the_tool_a_stand_in_was_standing_for(s: &mut State, pending: Option<InstanceId>) -> Option<InstanceId> {
+    let (stand_in, selected) = s.doc.history().pending_stand_in?;
+    let still_standing_in = pending == Some(stand_in) && s.doc.pending().map(|p| p.id()) == Some(stand_in);
+    let resolved = still_standing_in && s.find_instance(selected).is_some();
+    if resolved || !still_standing_in {
+        s.doc.history_mut().pending_stand_in = None;
+    }
+    resolved.then_some(selected)
 }
 
 pub(crate) fn can_step(s: &State, dir: Dir) -> bool {
