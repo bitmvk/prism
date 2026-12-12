@@ -139,6 +139,7 @@ pub(crate) struct Drags {
     pub(crate) geometry: Option<Arc<prism_core::EditRecord>>,
     pub(crate) stack: Option<crate::stack_panel::StackDrag>,
     pub(crate) double_tap: Option<crate::stage::DoubleTapDrag>,
+    pub(crate) photo: Option<crate::photo_gesture::PhotoGesture>,
 }
 
 

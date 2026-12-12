@@ -28,12 +28,6 @@ pub(crate) enum GestureStepped {
     AsBefore,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct PanDrag {
-    pub(crate) start_pan: Option<[f32; 2]>,
-    pub(crate) moved: bool,
-}
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct CropFraming {
     pub(crate) framed: Option<(InstanceId, [f32; 4], [f32; 2])>,
@@ -85,7 +79,6 @@ pub(crate) struct View {
     gesture: bool,
     gesture_moved: bool,
     anim: Option<ZoomAnim>,
-    pub(crate) pan_drag: PanDrag,
     pub(crate) crop: CropFraming,
     pub(crate) cropping: CroppingOfTheOpenTool,
 }
@@ -98,7 +91,6 @@ impl Default for View {
             gesture: false,
             gesture_moved: false,
             anim: None,
-            pan_drag: PanDrag::default(),
             crop: CropFraming::default(),
             cropping: CroppingOfTheOpenTool::default(),
         }

@@ -280,6 +280,7 @@ mod needs;
 mod export;
 mod export_ui;
 mod pending_guides;
+mod photo_gesture;
 mod photo_taps;
 mod photo_adjust;
 mod rename;
