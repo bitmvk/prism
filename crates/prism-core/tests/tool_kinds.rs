@@ -1,6 +1,6 @@
 use prism_core::geom::{Rect, Size};
 use prism_core::package::PackageError;
-use prism_core::tool::{Ctx, ReachPx, ToolDef};
+use prism_core::tool::{Caller, Ctx, ReachPx, ToolDef};
 use prism_core::{DeviceLimits, RegisterError, Registry};
 
 fn package(kind: &str, extra_params: &str, files: &[(&str, &str)]) -> ToolDef {
@@ -109,10 +109,10 @@ fn a_tools_reach_is_the_sum_of_its_running_passes_reaches_in_render_px() {
     );
     let half = Ctx::new(0.5, Size::new(100, 100), Rect::default());
     let p = def.default_params();
-    assert_eq!(def.reach(&p, &half).unwrap(), ReachPx { x: 2, y: 2 }, "4 source px at half size, from the pass that runs");
+    assert_eq!(def.reach(Caller::Plan, &p, &half).unwrap(), ReachPx { x: 2, y: 2 }, "4 source px at half size, from the pass that runs");
     let wide = p.with("radius", 3.0f32);
     assert_eq!(
-        def.reach(&wide, &half).unwrap(),
+        def.reach(Caller::Plan, &wide, &half).unwrap(),
         ReachPx { x: 2 + 4, y: 2 },
         "1 render px plus twice 3 source px at half size, along x only"
     );

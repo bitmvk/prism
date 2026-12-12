@@ -6,7 +6,7 @@ use prism_core::params::{
     ColorRamp, Curve, ParamError, ParamKind, ParamPath, ParamSpec, ParamValue, ParamWrites, Params, PathError,
     RangeVal, Stroke, StrokePoint, WheelVal,
 };
-use prism_core::tool::{
+use prism_core::tool::{Caller, 
     Callbacks, Ctx, Icon, InputKind, OnChangeFn, Placement, ToolDef, ToolKind, ToolOutput,
 };
 use prism_core::{Size, ToolId};
@@ -222,7 +222,7 @@ fn apply_param_validates_against_the_schema() {
     let mut p = def.default_params();
     let before = p.clone();
     let err = |path_s: &str, v: ParamValue| {
-        def.apply_param(&mut p.clone(), &ctx(), &path(path_s), v)
+        def.apply_param(Caller::Plan, &mut p.clone(), &ctx(), &path(path_s), v)
             .unwrap_err()
     };
     assert!(matches!(
@@ -270,9 +270,9 @@ fn apply_param_validates_against_the_schema() {
     assert!(
         matches!(err("group", bad_group), ParamError::OutOfRange { path, .. } if path == "group.y")
     );
-    def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(-10.0))
+    def.apply_param(Caller::Plan, &mut p, &ctx(), &path("a"), ParamValue::Float(-10.0))
         .expect("range ends are included");
-    def.apply_param(&mut p, &ctx(), &path("list.1"), ParamValue::Float(1.0))
+    def.apply_param(Caller::Plan, &mut p, &ctx(), &path("list.1"), ParamValue::Float(1.0))
         .unwrap();
     assert_eq!(p.at_as::<f32>(param_path!("a")), Some(-10.0));
     assert_eq!(p.at_as::<f32>(param_path!("list.1")), Some(1.0));
@@ -291,7 +291,7 @@ fn partial_struct_values_fail_without_panicking() {
             .collect(),
     );
     let err = def
-        .apply_param(&mut p, &ctx(), &path("group"), partial)
+        .apply_param(Caller::Plan, &mut p, &ctx(), &path("group"), partial)
         .unwrap_err();
     assert!(
         matches!(err, ParamError::MissingField { ref path } if path == "group.y"),
@@ -299,7 +299,7 @@ fn partial_struct_values_fail_without_panicking() {
     );
     assert_eq!(p, before, "a failed write changes nothing");
 
-    let bad_on_change_writes_a_partial_group = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
+    let bad_on_change_writes_a_partial_group = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: Caller, p: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         let Some(ParamValue::Struct(mut group)) = p.at(param_path!("group")).cloned() else {
             unreachable!("the tool has a group")
         };
@@ -309,7 +309,7 @@ fn partial_struct_values_fail_without_panicking() {
     let mut p = bad_on_change_writes_a_partial_group.default_params();
     let before = p.clone();
     let err = bad_on_change_writes_a_partial_group
-        .apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
+        .apply_param(Caller::Plan, &mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
         .unwrap_err();
     assert!(
         matches!(err, ParamError::OnChangeWrote { ref write, .. } if matches!(**write, ParamError::MissingField { ref path } if path == "group.y")),
@@ -394,6 +394,7 @@ fn compound_float_values_must_be_finite() {
     let before = params.clone();
     let err = def
         .apply_param(
+            Caller::Plan,
             &mut params,
             &ctx(),
             &path("rect"),
@@ -413,6 +414,7 @@ fn integer_bounds_compare_without_losing_precision() {
     let mut params = def.default_params();
     let err = def
         .apply_param(
+            Caller::Plan,
             &mut params,
             &ctx(),
             &path("count"),
@@ -424,6 +426,7 @@ fn integer_bounds_compare_without_losing_precision() {
         "2^24 + 1 must not round down to the maximum: {err:?}"
     );
     def.apply_param(
+        Caller::Plan,
         &mut params,
         &ctx(),
         &path("count"),
@@ -435,13 +438,13 @@ fn integer_bounds_compare_without_losing_precision() {
 
 #[test]
 fn an_on_change_write_past_a_lists_end_refuses_the_choice_and_its_other_writes() {
-    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
+    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: Caller, _: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         Ok(ParamWrites::new().with(path("b"), 2.0f32).with(path("list.7"), 0.25f32))
     })));
     let mut p = def.default_params();
     let before = p.clone();
     let err = def
-        .apply_param(&mut p, &ctx(), &path("list.1"), ParamValue::Float(0.5))
+        .apply_param(Caller::Plan, &mut p, &ctx(), &path("list.1"), ParamValue::Float(0.5))
         .unwrap_err();
     assert!(
         matches!(err, ParamError::OnChangeWrote { ref write, .. } if matches!(**write, ParamError::UnknownPath(ref at) if at == "list.7")),
@@ -452,12 +455,12 @@ fn an_on_change_write_past_a_lists_end_refuses_the_choice_and_its_other_writes()
 
 #[test]
 fn writes_that_overlap_are_refused() {
-    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|p: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
+    let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: Caller, p: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         let group = p.at(param_path!("group")).cloned().expect("the tool has a group");
         Ok(ParamWrites::new().with(path("group"), group).with(path("group.x"), 0.25f32))
     })));
     let mut p = def.default_params();
-    let err = def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(1.0)).unwrap_err();
+    let err = def.apply_param(Caller::Plan, &mut p, &ctx(), &path("a"), ParamValue::Float(1.0)).unwrap_err();
     assert!(
         matches!(err, ParamError::OnChangeWrote { ref write, .. } if matches!(**write, ParamError::OverlappingWrites { .. })),
         "{err:?}"
@@ -471,7 +474,7 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
     let seen = calls.clone();
     let seen_before = held_before.clone();
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
-        move |p: &Params, cx: &Ctx, changed: &ParamPath, was: Option<&ParamValue>| {
+        move |_: Caller, p: &Params, cx: &Ctx, changed: &ParamPath, was: Option<&ParamValue>| {
             seen.lock().unwrap().push(changed.to_string());
             seen_before.lock().unwrap().push(was.cloned());
             assert_eq!(cx.frame.height(), 0.75, "on_change gets the caller's ctx");
@@ -487,7 +490,7 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
         },
     )));
     let mut p = def.default_params();
-    def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(4.0))
+    def.apply_param(Caller::Plan, &mut p, &ctx(), &path("a"), ParamValue::Float(4.0))
         .unwrap();
     assert_eq!(*calls.lock().unwrap(), vec!["a".to_string()]);
     assert_eq!(
@@ -501,14 +504,14 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
         "the linked value was written"
     );
 
-    def.apply_param(&mut p, &ctx(), &path("group.x"), ParamValue::Float(0.5))
+    def.apply_param(Caller::Plan, &mut p, &ctx(), &path("group.x"), ParamValue::Float(0.5))
         .unwrap();
     assert_eq!(
         *calls.lock().unwrap(),
         vec!["a".to_string(), "group.x".to_string()],
         "one call per write, nested paths passed as written"
     );
-    let _ = def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(99.0));
+    let _ = def.apply_param(Caller::Plan, &mut p, &ctx(), &path("a"), ParamValue::Float(99.0));
     assert_eq!(
         calls.lock().unwrap().len(),
         2,
@@ -519,7 +522,7 @@ fn on_change_runs_exactly_once_with_the_changed_path_and_does_not_cascade() {
 #[test]
 fn on_change_may_rewrite_the_changed_value_and_an_out_of_range_write_refuses_the_choice() {
     let def = tool_with_a_b_mode_group_and_list(Some(Arc::new(
-        |_: &Params, _: &Ctx, changed: &ParamPath, _: Option<&ParamValue>| {
+        |_: Caller, _: &Params, _: &Ctx, changed: &ParamPath, _: Option<&ParamValue>| {
             let mut writes = ParamWrites::new();
             if changed == param_path!("a") {
                 writes.push(path("a"), 0.0f32);
@@ -529,18 +532,18 @@ fn on_change_may_rewrite_the_changed_value_and_an_out_of_range_write_refuses_the
         },
     )));
     let mut p = def.default_params();
-    def.apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(3.0))
+    def.apply_param(Caller::Plan, &mut p, &ctx(), &path("a"), ParamValue::Float(3.0))
         .unwrap();
     assert_eq!(p.at_as::<f32>(param_path!("a")), Some(0.0), "the hook's write to the changed value wins");
     assert_eq!(p.at_as::<OptionKey>(param_path!("mode")), Some("three".into()), "other writes are kept");
 
-    let bad_on_change_writes_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
+    let bad_on_change_writes_b_out_of_range = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: Caller, _: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         Ok(ParamWrites::new().with(path("b"), 1000.0f32))
     })));
     let mut p = bad_on_change_writes_b_out_of_range.default_params();
     let before = p.clone();
     let e = bad_on_change_writes_b_out_of_range
-        .apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
+        .apply_param(Caller::Plan, &mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
         .unwrap_err();
     assert!(
         matches!(e, ParamError::OnChangeWrote { ref write, .. } if matches!(**write, ParamError::OutOfRange { ref path, .. } if path == "b")),
@@ -554,13 +557,13 @@ fn on_change_may_rewrite_the_changed_value_and_an_out_of_range_write_refuses_the
 
 #[test]
 fn a_failing_on_change_refuses_the_write_and_leaves_params_untouched() {
-    let failing = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
+    let failing = tool_with_a_b_mode_group_and_list(Some(Arc::new(|_: Caller, _: &Params, _: &Ctx, _: &ParamPath, _: Option<&ParamValue>| {
         Err("the hook could not run".into())
     })));
     let mut p = failing.default_params();
     let before = p.clone();
     let err = failing
-        .apply_param(&mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
+        .apply_param(Caller::Plan, &mut p, &ctx(), &path("a"), ParamValue::Float(1.0))
         .unwrap_err();
     assert!(
         matches!(err, ParamError::HookFailed { ref reason, .. } if reason == "the hook could not run"),
@@ -573,7 +576,7 @@ fn a_failing_on_change_refuses_the_write_and_leaves_params_untouched() {
 fn tools_without_on_change_just_write() {
     let def = tool_with_a_b_mode_group_and_list(None);
     let mut p = def.default_params();
-    def.apply_param(&mut p, &ctx(), &path("mode"), ParamValue::Enum("two".into()))
+    def.apply_param(Caller::Plan, &mut p, &ctx(), &path("mode"), ParamValue::Enum("two".into()))
         .unwrap();
     assert_eq!(p.at_as::<OptionKey>(param_path!("mode")), Some("two".into()));
 }

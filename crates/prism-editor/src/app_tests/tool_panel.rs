@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
@@ -2823,7 +2824,7 @@ fn aspect_picker_grid_orientation_320dp_layout_and_a11y_roles() {
         let orientation = prism_core::params::OptionKey::from(orientation);
         def.params.write_computed_value(&mut p, param_path!("crop.orientation"), ParamValue::Enum(orientation)).unwrap();
         let ctx = Ctx::new(1.0, prism_core::Size::new(1, 1), prism_core::Rect::from_size(1.0, 0.625));
-        def.callbacks.framings(&p, &ctx).defined().unwrap().unwrap()["4_5"]
+        def.callbacks.framings(Caller::Gesture, &p, &ctx).defined().unwrap().unwrap()["4_5"]
     };
     let (land, port) = (four_by_five("landscape"), four_by_five("portrait"));
     let (lw, lh) = widgets::aspect_box_dims(land.width_over_height, land.landscape, 20.0);

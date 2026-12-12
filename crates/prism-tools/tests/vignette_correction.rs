@@ -1,6 +1,7 @@
 mod common;
 mod vignette_reference;
 
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use common::{Photo, add_photo, engine, mosaic_texels_source, px, raw_vignette_status, render, srgb_decode};
@@ -644,9 +645,9 @@ fn each_switch_turns_its_own_correction_off_and_v1_corrected_vignetting_only() {
     for bits in 0..8u32 {
         let (v, d, ca) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
         let p = switched(v, d, ca);
-        let parts = common::value(def.callbacks.lens_warp(&p));
+        let parts = common::value(def.callbacks.lens_warp(Caller::Plan, &p));
         assert_eq!((parts.distortion, parts.chromatic_aberration), (d, ca), "{p:?}");
-        assert_eq!(common::value(def.callbacks.identity(&p)), !v, "only vignetting changes pixels in place");
+        assert_eq!(common::value(def.callbacks.identity(Caller::Plan, &p)), !v, "only vignetting changes pixels in place");
     }
     let v1 = prism_core::Params::default();
     assert_eq!(common::value(def.callbacks.migrate(1, v1)), switched(true, false, false));

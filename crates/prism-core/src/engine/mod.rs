@@ -35,7 +35,7 @@ use crate::params::{BlobRef, ParamValue, Params};
 use crate::raw::Original;
 use crate::registry::Registry;
 use crate::tool::{
-    Advisory, BakeCtx, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, Hook, HookOutcome, InputKind,
+    Advisory, BakeCtx, Caller, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, Hook, HookOutcome, InputKind,
     ProbeValue, Recorded, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::exec::{instance_failed, tool_failed};
@@ -180,13 +180,13 @@ impl OutputMap {
         self.to_frame[0] / self.to_frame[1]
     }
 
-    pub fn to_from(&self, uv: [f32; 2]) -> std::result::Result<[f32; 2], crate::tool::HookFailure> {
+    pub fn to_from(&self, caller: Caller, uv: [f32; 2]) -> std::result::Result<[f32; 2], crate::tool::HookFailure> {
         let mut p = Pt::new(uv[0] * self.to_frame[0], uv[1] * self.to_frame[1]);
         for s in self.undo.iter().rev() {
-            p = s.def.map_to_input(&s.params, &s.ctx, p)?;
+            p = s.def.map_to_input(caller, &s.params, &s.ctx, p)?;
         }
         for s in &self.redo {
-            p = s.def.map_to_output(&s.params, &s.ctx, p)?;
+            p = s.def.map_to_output(caller, &s.params, &s.ctx, p)?;
         }
         Ok([p.x / self.from_frame[0], p.y / self.from_frame[1]])
     }

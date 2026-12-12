@@ -13,7 +13,7 @@ use prism_core::geom::{Rect, Size};
 use prism_core::params::{ParamKind, ParamPath, ParamSchema, ParamSpec, ParamValue, Params, StrokeEdit};
 use prism_core::io::{GainMap, LensInfo, LensWarp};
 use prism_core::tool::{
-    BakeCtx, Baked, Blob, Ctx, FrameProbe, Handle, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx,
+    BakeCtx, Baked, Blob, Caller, Ctx, FrameProbe, Handle, Hook, HookError, HookFault, HookResult, HostCapability, LuauScript, ProbeCtx,
     ProbeValue, Recorded, ToolDef,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -34,13 +34,13 @@ pub const PROBE_STEPS: Steps = Steps(10_000_000);
 pub const ON_CHANGE_STEPS: Steps = Steps(2_000_000);
 pub const MIGRATE_STEPS: Steps = Steps(2_000_000);
 pub const BAKE_STEPS: Steps = Steps(1_000_000_000);
-pub const A_WORKER_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER: Duration = Duration::from_secs(120);
-pub const A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER: Duration = Duration::from_secs(2);
+pub const A_PLAN_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER: Duration = Duration::from_secs(120);
+pub const A_GESTURE_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER: Duration = Duration::from_secs(2);
 
-fn stopped_at_a_step_after(hook: Hook) -> Duration {
-    match hook {
-        Hook::Probe | Hook::Bake | Hook::BakeSize | Hook::Migrate => A_WORKER_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER,
-        _ => A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER,
+fn stopped_at_a_step_after(caller: Caller) -> Duration {
+    match caller {
+        Caller::Plan => A_PLAN_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER,
+        Caller::Gesture => A_GESTURE_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER,
     }
 }
 pub const MEMORY_LIMIT: usize = 16 << 20;
@@ -191,7 +191,7 @@ struct Vm {
 
 impl Vm {
     fn metered<R>(&self, f: impl FnOnce() -> R) -> R {
-        self.meter.metered(self.limits.steps_per_call, A_WORKER_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, f)
+        self.meter.metered(self.limits.steps_per_call, A_PLAN_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, f)
     }
 
     fn describe(&self, e: &mlua::Error) -> String {
@@ -322,14 +322,13 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
         bake_vm: Mutex::new(None),
         bake_limits,
         host,
-        stalled: def.callbacks.stalled().clone(),
     });
     let cb = &mut def.callbacks;
     for &hook in &has {
         let s = s.clone();
         match hook {
-            Hook::Reach => cb.set_reach(Arc::new(move |p, ctx, pass| {
-                s.call(hook, |a, f| {
+            Hook::Reach => cb.set_reach(Arc::new(move |caller, p, ctx, pass| {
+                s.call(caller, hook, |a, f| {
                     let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, pass))?;
                     conv(values::length_from_lua(&r, "reach"))
                 })
@@ -337,7 +336,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             Hook::BakeSize => cb.set_bake_size(Arc::new(move |p, ctx| {
                 let log = values::ReadLog::default();
                 let host_reads = bake::HostReadLog::default();
-                let value = s.call(hook, |a, f| {
+                let value = s.call(Caller::Plan, hook, |a, f| {
                     let args = (values::recording_reads(a.lua, &s.specs, a.read_only_params(p)?, &log)?, a.ctx(ctx)?);
                     a.lua.set_app_data(bake::BakeState {
                         ml: s.host.ml_for(ctx),
@@ -351,11 +350,11 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 Ok(Recorded::new(value, log.reads(), host_reads.reads()))
             })),
             Hook::Inverse | Hook::Forward => {
-                let map: prism_core::tool::MapFn = Arc::new(move |p, ctx| {
-                    s.call(hook, |a, f| a.point_map(hook, f, p, ctx).map(drop))?;
+                let map: prism_core::tool::MapFn = Arc::new(move |caller, p, ctx| {
+                    s.call(caller, hook, |a, f| a.point_map(hook, f, p, ctx).map(drop))?;
                     let (s, p, ctx) = (s.clone(), p.clone(), ctx.clone());
                     let built: prism_core::tool::PointMap = Arc::new(move |points| {
-                        s.call(hook, |a, f| {
+                        s.call(caller, hook, |a, f| {
                             let point_map = a.point_map(hook, f, &p, &ctx)?;
                             (points.iter())
                                 .map(|&pt| conv(pt_from_lua(&point_map.call::<Value>(pt_to_lua(pt))?, hook.name())))
@@ -370,14 +369,14 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     cb.set_forward(map);
                 }
             }
-            Hook::Bounds => cb.set_bounds(Arc::new(move |p, ctx, rect| {
-                s.call(hook, |a, f| {
+            Hook::Bounds => cb.set_bounds(Arc::new(move |caller, p, ctx, rect| {
+                s.call(caller, hook, |a, f| {
                     let args = (a.read_only_params(p)?, a.ctx(ctx)?, values::rect_to_lua(a.lua, rect)?);
                     conv(values::rect_from_lua(&f.call::<Value>(args)?, "bounds"))
                 })
             })),
-            Hook::Handles => cb.set_handles(Arc::new(move |p, ctx| {
-                s.call(hook, |a, f| {
+            Hook::Handles => cb.set_handles(Arc::new(move |caller, p, ctx| {
+                s.call(caller, hook, |a, f| {
                     let args = (a.read_only_params(p)?, a.ctx(ctx)?);
                     let seen = a.cache.inputs;
                     if let Some((at, outcome)) = &a.cache.handles
@@ -392,16 +391,16 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     outcome
                 })
             })),
-            Hook::Drag => cb.set_drag(Arc::new(move |p, ctx, id, at| {
-                s.call(hook, |a, f| {
+            Hook::Drag => cb.set_drag(Arc::new(move |caller, p, ctx, id, at| {
+                s.call(caller, hook, |a, f| {
                     let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, id, pt_to_lua(at)))?;
                     conv(values::writes_from_lua(a.lua, a.specs, &r, p, "drag"))
                 })
             })),
             Hook::Stroke => {
                 let key = strokes_param(&s.specs).expect("checked by load_hooks").to_string();
-                cb.set_stroke(Arc::new(move |p, ctx, ev| {
-                    let add = s.call(hook, |a, f| {
+                cb.set_stroke(Arc::new(move |caller, p, ctx, ev| {
+                    let add = s.call(caller, hook, |a, f| {
                         let others = a.read_only_params_without(p, &key)?;
                         let r = f.call::<Value>((others, a.ctx(ctx)?, values::stroke_to_lua(a.lua, ev)?))?;
                         conv(values::stroke_add_from_lua(&r))
@@ -414,21 +413,21 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     s.specs.edit_strokes(p, &key, edit).map_err(|e| format!("stroke: {e}").into())
                 }))
             }
-            Hook::OnChange => cb.set_on_change(Arc::new(move |p, ctx, path: &ParamPath, was| {
-                s.call_metered(hook, ON_CHANGE_STEPS, |a, f| {
+            Hook::OnChange => cb.set_on_change(Arc::new(move |caller, p, ctx, path: &ParamPath, was| {
+                s.call_metered(caller, hook, ON_CHANGE_STEPS, |a, f| {
                     let was = values::read_only_value(a.lua, a.specs, path, was)?;
                     let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?, path.to_string(), was))?;
                     conv(values::writes_from_lua(a.lua, a.specs, &r, p, "on_change"))
                 })
             })),
-            Hook::LensWarp => cb.set_lens_warp(Arc::new(move |p| {
-                s.call(hook, |a, f| {
+            Hook::LensWarp => cb.set_lens_warp(Arc::new(move |caller, p| {
+                s.call(caller, hook, |a, f| {
                     let r = f.call::<Value>(a.read_only_params(p)?)?;
                     conv(values::lens_warp_from_lua(&r))
                 })
             })),
-            Hook::Identity => cb.set_identity(Arc::new(move |p| {
-                s.call(hook, |a, f| match f.call::<Value>(a.read_only_params(p)?)? {
+            Hook::Identity => cb.set_identity(Arc::new(move |caller, p| {
+                s.call(caller, hook, |a, f| match f.call::<Value>(a.read_only_params(p)?)? {
                     Value::Boolean(b) => Ok(b),
                     v => conv(Err(format!("identity: expected a boolean, got {}", values::type_of(&v)))),
                 })
@@ -436,7 +435,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             Hook::Migrate => cb.set_migrate(prism_core::tool::Migrations {
                 steps_from: migration_steps_from.clone(),
                 run: Arc::new(move |from, p| {
-                    s.with_vm(hook, MIGRATE_STEPS, |a, _, migrations| {
+                    s.with_vm(Caller::Plan, MIGRATE_STEPS, |a, _, migrations| {
                         let tree = params_to_lua(a.lua, a.specs, &p)?;
                         migrations.run(a.lua, from, &tree)?;
                         conv(values::migrated_params_from_lua(a.specs, &tree, &p))
@@ -447,7 +446,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 let needed: Option<prism_core::tool::ProbeNeededFn> = has.contains(&Hook::ProbeNeeded).then(|| {
                     let s = s.clone();
                     let needed: prism_core::tool::ProbeNeededFn = Arc::new(move |p, ctx| {
-                        s.call(Hook::ProbeNeeded, |a, f| match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
+                        s.call(Caller::Plan, Hook::ProbeNeeded, |a, f| match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
                             Value::Boolean(b) => Ok(b),
                             v => conv(Err(format!("probe_needed: expected a boolean, got {}", values::type_of(&v)))),
                         })
@@ -458,7 +457,7 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     needed,
                     compute: Arc::new(move |p, pc: &ProbeCtx| {
                         let log = values::ReadLog::default();
-                        let value = s.call_metered(hook, PROBE_STEPS, |a, f| {
+                        let value = s.call_metered(Caller::Plan, hook, PROBE_STEPS, |a, f| {
                             let img = match pc.input.size.w * pc.input.size.h {
                                 0 => Value::Nil,
                                 _ => Value::UserData(a.lua.create_userdata(bake::Image::input(pc.input.clone()))?),
@@ -477,8 +476,8 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                 });
             }
             Hook::ProbeNeeded => {}
-            Hook::Status => cb.set_status(Arc::new(move |p, ctx, probe| {
-                s.call(hook, |a, f| {
+            Hook::Status => cb.set_status(Arc::new(move |caller, p, ctx, probe| {
+                s.call(caller, hook, |a, f| {
                     let args = (a.read_only_params(p)?, a.ctx(ctx)?);
                     let seen = a.cache.inputs;
                     if let Some((at, at_probe, outcome)) = &a.cache.status
@@ -502,22 +501,22 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     outcome
                 })
             })),
-            Hook::Pick => cb.set_pick(Arc::new(move |p, ctx, xyz, raw| {
-                s.call(hook, |a, f| {
+            Hook::Pick => cb.set_pick(Arc::new(move |caller, p, ctx, xyz, raw| {
+                s.call(caller, hook, |a, f| {
                     let args = (a.read_only_params(p)?, a.ctx(ctx)?, values::vec3_to_lua(xyz), raw);
                     let r = f.call::<mlua::MultiValue>(args)?;
                     conv(values::picked_from_lua(a.lua, a.specs, &r, p))
                 })
             })),
-            Hook::Uncropped => cb.set_uncropped(Arc::new(move |p| {
-                s.call(hook, |a, f| {
+            Hook::Uncropped => cb.set_uncropped(Arc::new(move |caller, p| {
+                s.call(caller, hook, |a, f| {
                     let r = f.call::<Value>(a.read_only_params(p)?)?;
                     conv(values::writes_from_lua(a.lua, a.specs, &r, p, hook.name()))
                 })
             })),
             Hook::Cropping | Hook::Cropped | Hook::OnCtxChange => {
-                let writes: prism_core::tool::WritesFn = Arc::new(move |p, ctx| {
-                    s.call(hook, |a, f| {
+                let writes: prism_core::tool::WritesFn = Arc::new(move |caller, p, ctx| {
+                    s.call(caller, hook, |a, f| {
                         let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
                         conv(values::writes_from_lua(a.lua, a.specs, &r, p, hook.name()))
                     })
@@ -528,15 +527,15 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
                     _ => cb.set_on_ctx_change(writes),
                 }
             }
-            Hook::FillBlocked => cb.set_fill_blocked(Arc::new(move |p, ctx| {
-                s.call(hook, |a, f| match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
+            Hook::FillBlocked => cb.set_fill_blocked(Arc::new(move |caller, p, ctx| {
+                s.call(caller, hook, |a, f| match f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))? {
                     Value::Nil => Ok(None),
                     Value::String(t) => Ok(Some(t.to_str()?.to_string())),
                     v => conv(Err(format!("fill_blocked: expected a string or nil, got {}", values::type_of(&v)))),
                 })
             })),
-            Hook::Framings => cb.set_framings(Arc::new(move |p, ctx| {
-                s.call(hook, |a, f| {
+            Hook::Framings => cb.set_framings(Arc::new(move |caller, p, ctx| {
+                s.call(caller, hook, |a, f| {
                     let r = f.call::<Value>((a.read_only_params(p)?, a.ctx(ctx)?))?;
                     conv(values::framings_from_lua(&r))
                 })
@@ -615,45 +614,28 @@ struct Script {
     bake_vm: Mutex<Option<Vm>>,
     bake_limits: Limits,
     host: Host,
-    stalled: Arc<prism_core::tool::StalledHooks>,
 }
 
 impl Script {
-    fn call<R>(&self, hook: Hook, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> HookResult<R> {
-        self.call_metered(hook, HOOK_STEPS, f)
+    fn call<R>(&self, caller: Caller, hook: Hook, f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>) -> HookResult<R> {
+        self.call_metered(caller, hook, HOOK_STEPS, f)
     }
 
     fn call_metered<R>(
         &self,
+        caller: Caller,
         hook: Hook,
         budget: Steps,
         f: impl FnOnce(&mut Args, &Function) -> mlua::Result<R>,
     ) -> HookResult<R> {
-        self.with_vm(hook, budget, |a, hooks, _| {
+        self.with_vm(caller, budget, |a, hooks, _| {
             f(a, hooks.get(&hook).expect("a callback is attached only for a hook the script defines"))
         })
     }
 
     fn with_vm<R>(
         &self,
-        hook: Hook,
-        budget: Steps,
-        f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
-    ) -> HookResult<R> {
-        let on_the_ui_thread = stopped_at_a_step_after(hook) == A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER;
-        if on_the_ui_thread && let Some(stalled) = self.stalled.stalled(hook) {
-            return Err(stalled);
-        }
-        let outcome = self.call_in_a_vm(hook, budget, f);
-        if on_the_ui_thread && let Err(e) = &outcome {
-            self.stalled.note(hook, e);
-        }
-        outcome
-    }
-
-    fn call_in_a_vm<R>(
-        &self,
-        hook: Hook,
+        caller: Caller,
         budget: Steps,
         f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
     ) -> HookResult<R> {
@@ -666,7 +648,7 @@ impl Script {
             lens_profiles: &self.host.lens_profiles,
         };
         let (hooks, migrations) = (&vm.hooks, &vm.migrations);
-        vm.meter.metered(budget, stopped_at_a_step_after(hook), || f(&mut args, hooks, migrations))
+        vm.meter.metered(budget, stopped_at_a_step_after(caller), || f(&mut args, hooks, migrations))
             .map_err(|e| hook_error(&e, vm.limits.heap_bytes))
     }
 

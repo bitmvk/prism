@@ -1,6 +1,7 @@
 mod common;
 mod white_balance_reference;
 
+use prism_core::tool::Caller;
 use common::{Rng, hook_ctx, value};
 use prism_core::params::{ParamValue, Params};
 use prism_core::param_path;
@@ -16,7 +17,7 @@ fn white_balance() -> ToolDef {
 fn pick_without_as_shot_white(def: &ToolDef, rgb: [f32; 3], raw: bool) -> Picked {
     let ctx = Ctx::new(1.0, Size::new(600, 400), Rect::from_size(1.0, 2.0 / 3.0));
     let xyz = WorkingSpace::default().to_xyz_d65().apply(rgb.map(f64::from)).map(|v| v as f32);
-    def.pick(&def.default_params(), &ctx, xyz, raw).defined().unwrap().unwrap()
+    def.pick(Caller::Plan, &def.default_params(), &ctx, xyz, raw).defined().unwrap().unwrap()
 }
 
 fn light(def: &ToolDef, rgb: [f32; 3]) -> (f32, f32) {
@@ -66,7 +67,7 @@ fn too_dark_too_bright_and_clipped_colours_are_refused() {
 fn a_pick_finds_the_light_the_core_colour_reference_finds_within_a_thousandth_mired() {
     use prism_core::color::{Cct, Primaries, WorkingSpace, rgb_matrix};
     let def = white_balance();
-    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| value(def.pick(p, c, xyz, raw));
+    let pick = |p: &Params, c: &Ctx, xyz: [f32; 3], raw: bool| value(def.pick(Caller::Plan, p, c, xyz, raw));
     assert_eq!(def.pick, Some(param_path!("temperature").clone()));
     let working = WorkingSpace::default();
     let to_xyz = working.to_xyz_d65();

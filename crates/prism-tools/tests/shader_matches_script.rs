@@ -1,4 +1,5 @@
 mod common;
+use prism_core::tool::Caller;
 use common::*;
 use prism_core::params::{ParamKind, ParamSpec};
 use prism_core::render::{Render, Stage, WorkingAt};
@@ -111,7 +112,7 @@ fn worst_disagreement_in_texels(eng: &Engine, def: &ToolDef, variant: &Variant) 
     let centres: Vec<Pt> = (0..out.h)
         .flat_map(|y| (0..out.w).map(move |x| Pt::new((x as f32 + 0.5) / texels_per_pt, (y as f32 + 0.5) / texels_per_pt)))
         .collect();
-    let scripted = value(def.callbacks.inverse_each(&variant.params, &ctx, &centres));
+    let scripted = value(def.callbacks.inverse_each(Caller::Plan, &variant.params, &ctx, &centres));
     let (mut worst, mut compared) = (0.0f32, 0);
     for (i, script_pt) in scripted.into_iter().enumerate() {
         let script_texel = Pt::new(script_pt.x * texels_per_pt - 0.5, script_pt.y * texels_per_pt - 0.5);

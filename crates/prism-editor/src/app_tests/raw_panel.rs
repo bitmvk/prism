@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use super::*;
 
 #[test]
@@ -620,7 +621,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     let ctx = fresh.tool_ctx(&rec, raw.tools[0].id()).unwrap();
     let def = fresh.registry().tool(&raw.tools[0].tool).unwrap();
     assert_eq!(
-        def.callbacks.status(&raw.tools[0].params, &ctx, None).defined().unwrap().flatten().as_deref(),
+        def.callbacks.status(Caller::Gesture, &raw.tools[0].params, &ctx, None).defined().unwrap().flatten().as_deref(),
         Some("Lens profile: Testmaker TM 50mm f/2 (imported)")
     );
     rt.update(|s, _| s.set_engine(eng.clone()));
@@ -716,7 +717,7 @@ fn v5_geometry_refits_under_a_lens_warp_as_before() {
 #[test]
 fn a_lens_switch_whose_on_change_fails_changes_nothing_and_says_so() {
     let mut vignette = crate::app_tests::builtin_variant(VIGNETTE_CORRECTION);
-    vignette.callbacks.set_on_change(Arc::new(|_, _, _, _| Err("the hook broke".into())));
+    vignette.callbacks.set_on_change(Arc::new(|_, _, _, _, _| Err("the hook broke".into())));
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.is_some());

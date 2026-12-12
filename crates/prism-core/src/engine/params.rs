@@ -15,6 +15,7 @@ impl Engine {
 
     pub fn set_param(
         &self,
+        caller: crate::tool::Caller,
         rec: &mut EditRecord,
         id: InstanceId,
         path: &crate::params::ParamPath,
@@ -28,7 +29,7 @@ impl Engine {
         };
         rec.edit(&self.registry, |rec| {
             let inst = rec.find_mut(id).expect("found above");
-            def.apply_param_with(&mut inst.params, path, value, || {
+            def.apply_param_with(caller, &mut inst.params, path, value, || {
                 ctx.expect("set_param builds the context whenever the tool has on_change")
             })
         })?;

@@ -1,4 +1,5 @@
 mod common;
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use common::*;
@@ -366,7 +367,7 @@ fn brush_strokes_from_the_stroke_callback() {
             at: Pt::new(x, 0.375),
             pressure: 1.0,
         };
-        value(def.callbacks.stroke(&mut src.params, &ctx, ev));
+        value(def.callbacks.stroke(Caller::Plan, &mut src.params, &ctx, ev));
     }
     let exp = inst(&eng, &mut rec, "builtin.tone", |p| {
         set_field(p, "tone", "exposure", 2.0f32)

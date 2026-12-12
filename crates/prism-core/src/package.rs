@@ -914,7 +914,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
         let needs = def.check_hooks().unwrap_err();
         assert!(needs.contains("needs `uncropped`, `cropping` and `framings`"), "{needs}");
         let mut undeclared = cropping("", "").unwrap();
-        undeclared.callbacks.set_cropped(std::sync::Arc::new(|_, _| Ok(Default::default())));
+        undeclared.callbacks.set_cropped(std::sync::Arc::new(|_, _, _| Ok(Default::default())));
         assert!(undeclared.check_hooks().unwrap_err().contains("need `[kind.crop]`"));
     }
 
@@ -958,7 +958,7 @@ kind = { list = { default_len = 0, LINES_MAX item = { struct = { fields = [
         }
         assert!(top.check_hooks().unwrap_err().contains("`pick` in tool.toml"));
         let mut hook = with("").unwrap();
-        hook.callbacks.set_pick(std::sync::Arc::new(|_, _, _, _| Ok(Default::default())));
+        hook.callbacks.set_pick(std::sync::Arc::new(|_, _, _, _, _| Ok(Default::default())));
         assert!(hook.check_hooks().unwrap_err().contains("`pick` in tool.luau"));
         hook.pick = Some(param_path!("amount").clone());
         assert!(hook.check_hooks().is_ok());

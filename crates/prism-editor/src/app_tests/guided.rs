@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::param_path;
 const GUIDE_MAX: usize = 4;
 use super::*;
@@ -9,7 +10,7 @@ fn guide_mapping(rt: &Runtime<State>, id: InstanceId) -> (Params, Ctx, Rect, [f3
     let def = eng.registry().tool(&inst.tool).unwrap();
     let ctx = eng.tool_ctx(rec, id).unwrap();
     let params = inst.params.clone();
-    let crop = def.callbacks.bounds(&params, &ctx, ctx.frame).defined().unwrap().unwrap();
+    let crop = def.callbacks.bounds(Caller::Gesture, &params, &ctx, ctx.frame).defined().unwrap().unwrap();
     let out_frame = Rect::from_size(crop.width(), crop.height());
     let preview = element_rect(rt, "preview");
     let img = rt
@@ -30,7 +31,7 @@ fn first_guide_segment(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f32; 
     let inst = rt.state.find_instance(id).unwrap();
     let def = eng.registry().tool(&inst.tool).unwrap();
     let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
-        def.callbacks.forward(&params, &ctx, at).defined().unwrap()
+        def.callbacks.forward(Caller::Gesture, &params, &ctx, at).defined().unwrap()
     });
     let (a, b) = segments[0].expect("guide 0 is shown");
     let preview = element_rect(rt, "preview");
@@ -47,7 +48,7 @@ fn guide_segment_on_photo(rt: &Runtime<State>, id: InstanceId) -> ([f32; 2], [f3
     let def = eng.registry().tool(&inst.tool).unwrap();
     let preview = element_rect(rt, "preview");
     let segments = guide_screen_segments(&instance_guides(&rt.state, inst), out_frame, img, |at| {
-        def.callbacks.forward(&params, &ctx, at).defined().unwrap()
+        def.callbacks.forward(Caller::Gesture, &params, &ctx, at).defined().unwrap()
     });
     let (a, b) = segments
         .into_iter()
@@ -145,7 +146,7 @@ fn guided_upright_ui_arms_draws_four_deletes_and_clears() {
         .unwrap()
         .clone();
     let expected = clamp_to_frame(
-        def.callbacks.inverse(&params_before, &ctx, out).defined().unwrap().unwrap(),
+        def.callbacks.inverse(Caller::Gesture, &params_before, &ctx, out).defined().unwrap().unwrap(),
         ctx.frame,
     );
     rt.frame(1.0);
@@ -745,7 +746,7 @@ fn input_under(rt: &Runtime<State>, id: InstanceId, at: [f32; 2]) -> Pt {
         .tool(&rt.state.find_instance(id).unwrap().tool)
         .unwrap()
         .clone();
-    clamp_to_frame(def.callbacks.inverse(&params, &ctx, out).defined().unwrap().unwrap(), ctx.frame)
+    clamp_to_frame(def.callbacks.inverse(Caller::Gesture, &params, &ctx, out).defined().unwrap().unwrap(), ctx.frame)
 }
 
 fn shown_guides(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {

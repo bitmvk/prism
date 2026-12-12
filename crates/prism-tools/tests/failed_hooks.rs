@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use prism_core::edit::StackEntry;
-use prism_core::tool::ToolDef;
+use prism_core::tool::{Caller, ToolDef};
 use prism_core::{Engine, ParamValue};
 
 const MANIFEST: &str = r#"
@@ -101,7 +101,7 @@ fn a_canvas_hook_that_keeps_failing_does_not_stop_the_tool_rendering() {
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     set_amount(&eng, &mut rec, 0.25);
     for _ in 0..10 {
-        eng.handles(&rec, id).unwrap_err();
+        eng.handles(Caller::Plan, &rec, id).unwrap_err();
     }
     assert!(max_diff(&render(&eng, &rec), &without) > 0.1, "the tool still renders");
 }
@@ -127,7 +127,7 @@ fn a_render_with_a_failing_tool_asks_its_reach_once() {
     let mut def = halo_fails_above_half();
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let counted = calls.clone();
-    def.callbacks.set_reach(std::sync::Arc::new(move |p, _, _| {
+    def.callbacks.set_reach(std::sync::Arc::new(move |_, p, _, _| {
         counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match p.at_as::<f32>(prism_core::param_path!("amount")) {
             Some(amount) if amount > 0.5 => Err("no reach above half".to_string().into()),
@@ -153,8 +153,8 @@ fn a_canvas_call_after_a_failed_render_leaves_the_row_failed() {
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(inst)));
     set_amount(&eng, &mut rec, 0.75);
     render(&eng, &rec);
-    eng.handles(&rec, id).unwrap_err();
-    eng.screen_to_tool(&rec, id, prism_core::Pt::new(0.5, 0.5)).unwrap();
+    eng.handles(Caller::Plan, &rec, id).unwrap_err();
+    eng.screen_to_tool(Caller::Plan, &rec, id, prism_core::Pt::new(0.5, 0.5)).unwrap();
     assert!(eng.remembered_failure(&rec, id).is_some(), "calls that never asked the failing hook do not clear it");
 }
 
@@ -189,7 +189,7 @@ fn dragging_another_tools_slider_through_abandoned_frames_leaves_the_failed_row_
 #[test]
 fn an_export_in_which_a_tool_failed_is_refused_and_names_the_tool() {
     let mut def = halo_fails_above_half();
-    def.callbacks.set_reach(std::sync::Arc::new(|_, ctx, _| match ctx.scale {
+    def.callbacks.set_reach(std::sync::Arc::new(|_, _, ctx, _| match ctx.scale {
         s if s > 0.9 => Err("no reach at full resolution".to_string().into()),
         _ => Ok(prism_core::tool::Length::RenderPx(2.0)),
     }));
@@ -266,7 +266,7 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
         pass.reach = Some(prism_core::tool::Reach { length: prism_core::tool::ReachLength::Hook, along: Default::default() });
     }
     const SOURCE_SCALE: f32 = 1.0;
-    def.callbacks.set_reach(std::sync::Arc::new(|_, ctx, _| match ctx.scale {
+    def.callbacks.set_reach(std::sync::Arc::new(|_, _, ctx, _| match ctx.scale {
         s if s >= SOURCE_SCALE => Err("no reach at source scale".to_string().into()),
         _ => Ok(prism_core::tool::Length::RenderPx(2.0)),
     }));
@@ -290,7 +290,7 @@ fn a_demosaic_whose_reach_fails_only_at_source_scale_fails_the_plan_not_a_tile()
 fn a_geometry_tool_whose_inverse_map_errors_is_skipped_and_marked_and_refuses_export() {
     let mut def = common::builtin_variant("builtin.geometry");
     def.id = prism_core::ToolId::new("test.geometry_without_a_map");
-    def.callbacks.set_inverse(std::sync::Arc::new(|_, _| Err("no inverse map".to_string().into())));
+    def.callbacks.set_inverse(std::sync::Arc::new(|_, _, _| Err("no inverse map".to_string().into())));
     let eng = engine_with(&def);
     let mut rec = pattern_record(&eng, "geometry-without-a-map");
     let without = render(&eng, &rec);

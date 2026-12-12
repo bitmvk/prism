@@ -1,4 +1,5 @@
 mod common;
+use prism_core::tool::Caller;
 use prism_core::param_path;
 use common::*;
 use prism_core::color::{Cct, Chromaticity, Primaries, bradford, cct_to_xy, rgb_matrix};
@@ -35,7 +36,7 @@ fn source(eng: &Engine, name: &str, data: Vec<[f32; 4]>, as_shot: Option<Cct>) -
 }
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, key: &str, v: ParamValue) {
-    eng.set_param(rec, id, &ParamPath::parse(key).unwrap(), v)
+    eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(key).unwrap(), v)
         .unwrap_or_else(|e| panic!("set {key}: {e}"));
 }
 
@@ -310,9 +311,9 @@ fn a_v2_white_balance_is_left_alone_and_a_change_to_nothing_it_links_writes_noth
     let mut shot = hook_ctx(1.0);
     shot.as_shot = Some(DAYLIGHT);
     let unrelated = prism_core::ParamPath::key("nothing");
-    assert!(value(def.callbacks.on_change(&v2, &shot, &unrelated, None)).is_empty());
+    assert!(value(def.callbacks.on_change(Caller::Plan, &v2, &shot, &unrelated, None)).is_empty());
     let custom_elsewhere = v2.clone().with("temperature", 3900.0f32);
-    let writes = value(def.callbacks.on_change(&custom_elsewhere, &shot, param_path!("temperature"), Some(&ParamValue::Float(4100.0))));
+    let writes = value(def.callbacks.on_change(Caller::Plan, &custom_elsewhere, &shot, param_path!("temperature"), Some(&ParamValue::Float(4100.0))));
     let mut after = custom_elsewhere.clone();
     def.params.apply_writes(&mut after, &writes).unwrap();
     assert_eq!(after, custom_elsewhere, "a custom white away from the as-shot one stays as set");

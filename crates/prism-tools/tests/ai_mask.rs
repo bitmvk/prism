@@ -1,4 +1,5 @@
 mod common;
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render};
 use common::*;
@@ -524,7 +525,7 @@ fn clearing_a_baked_blob_through_set_param_drops_the_blob() {
     let (_, src) = add_subject(&eng, &mut rec, false, |_| {});
     eng.rebake(&mut rec, src).unwrap();
     assert_eq!(rec.blobs().len(), 1);
-    eng.set_param(&mut rec, src, prism_core::param_path!("bitmap"), ParamValue::Blob(None)).unwrap();
+    eng.set_param(Caller::Plan, &mut rec, src, prism_core::param_path!("bitmap"), ParamValue::Blob(None)).unwrap();
     assert!(rec.blobs().is_empty(), "the blob no param references is gone");
 }
 

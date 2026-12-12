@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use crate::document::{Progress};
 use prism_core::render::{Cancel, NEVER_STALE, Render, Working};
 use crate::gpu_image::GpuImage;
@@ -466,7 +467,7 @@ fn apply_hook(s: &mut State, eng: &Engine, id: InstanceId, tool: &ToolId, xyz: [
     let (Some(ctx), Some(inst)) = (s.instance_ctx(id), s.find_instance(id)) else {
         return;
     };
-    let Some(picked) = s.hook_value(&def, def.pick(&inst.params, &ctx, xyz.map(|v| v as f32), raw)) else {
+    let Some(picked) = s.hook_value(&def, def.pick(Caller::Gesture, &inst.params, &ctx, xyz.map(|v| v as f32), raw)) else {
         return;
     };
     if let Some(msg) = picked.message {

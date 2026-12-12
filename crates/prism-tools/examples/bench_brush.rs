@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::param_path;
 use prism_core::render::{Display, Render};
@@ -98,6 +99,7 @@ fn main() {
     
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     eng.set_param(
+        Caller::Plan,
         &mut rec,
         exposure_id,
         param_path!("tone.exposure"),

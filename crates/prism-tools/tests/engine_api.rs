@@ -1,4 +1,5 @@
 mod common;
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Display, Encoded, Render};
 use prism_core::param_path;
@@ -155,7 +156,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     def.id = prism_core::ToolId::new("test.raw.highlight_clip");
     let seen: Arc<std::sync::Mutex<Option<Ctx>>> = Arc::new(std::sync::Mutex::default());
     let seen_cb = seen.clone();
-    def.callbacks.set_on_change(Arc::new(move |_, ctx, _path, _was| {
+    def.callbacks.set_on_change(Arc::new(move |_, _, ctx, _path, _was| {
         *seen_cb.lock().unwrap() = Some(ctx.clone());
         Ok(prism_core::params::ParamWrites::new())
     }));
@@ -178,6 +179,7 @@ fn raw_block_instances_have_a_source_frame_context() {
     assert_eq!(ctx.frame, eng.tool_ctx(&rec, demosaic).unwrap().frame);
 
     eng.set_param(
+        Caller::Plan,
         &mut rec,
         clip_id,
         param_path!("threshold"),
@@ -400,7 +402,7 @@ fn output_map_lines_up_two_records_through_their_geometry() {
     let map = eng.output_map(&plain, &rotated).unwrap().unwrap();
     assert!(!map.is_identity());
     assert!((map.to_aspect() - H as f32 / W as f32).abs() < 1e-5);
-    let from = map.to_from([0.25, 0.1]).unwrap();
+    let from = map.to_from(Caller::Plan, [0.25, 0.1]).unwrap();
     assert!(close(from, [0.1, 0.75]), "{from:?}");
 
     let mut cropped = plain.clone();
@@ -410,11 +412,11 @@ fn output_map_lines_up_two_records_through_their_geometry() {
         set_field(p, "crop", "rect", Rect::new(Pt::new(0.25, 0.125), Pt::new(0.75, 0.625)));
     });
     let map = eng.output_map(&plain, &cropped).unwrap().unwrap();
-    assert!(close(map.to_from([0.0, 0.0]).unwrap(), [0.25, 0.125 / 0.75]));
-    assert!(close(map.to_from([1.0, 1.0]).unwrap(), [0.75, 0.625 / 0.75]));
+    assert!(close(map.to_from(Caller::Plan, [0.0, 0.0]).unwrap(), [0.25, 0.125 / 0.75]));
+    assert!(close(map.to_from(Caller::Plan, [1.0, 1.0]).unwrap(), [0.75, 0.625 / 0.75]));
     let map = eng.output_map(&cropped, &plain).unwrap().unwrap();
-    assert!(close(map.to_from([0.25, 0.125 / 0.75]).unwrap(), [0.0, 0.0]));
-    assert!(close(map.to_from([0.0, 0.0]).unwrap(), [-0.5, -0.25]));
+    assert!(close(map.to_from(Caller::Plan, [0.25, 0.125 / 0.75]).unwrap(), [0.0, 0.0]));
+    assert!(close(map.to_from(Caller::Plan, [0.0, 0.0]).unwrap(), [-0.5, -0.25]));
 
     let other = pattern_record(&eng, "output-map-other");
     assert!(eng.output_map(&plain, &other).unwrap().is_none());
@@ -450,14 +452,14 @@ fn handles_map_through_geometry_above_and_back() {
         set_field(p, "crop", "rotate90", prism_core::params::OptionKey::new("90"));
     });
 
-    let hs = eng.handles(&rec, src_id).unwrap();
+    let hs = eng.handles(Caller::Plan, &rec, src_id).unwrap();
     let start = hs.iter().find(|h| h.id == "start").unwrap().at;
     assert!(
         (start.x - 0.325).abs() < 1e-4 && (start.y - 0.15).abs() < 1e-4,
         "after crop the start is at (0.15, 0.175) in a 0.5×0.5 frame; rotating 90° clockwise \
          sends (x, y) to (0.5 - y, x) = (0.325, 0.15): {start:?}"
     );
-    let back = eng.screen_to_tool(&rec, src_id, start).unwrap();
+    let back = eng.screen_to_tool(Caller::Plan, &rec, src_id, start).unwrap();
     assert!(
         (back.x - 0.4).abs() < 1e-4 && (back.y - 0.3).abs() < 1e-4,
         "{back:?}"
@@ -471,7 +473,7 @@ fn handles_map_through_geometry_above_and_back() {
         .clone();
     let ctx = eng.tool_ctx(&rec, geom_id).unwrap();
     rec.edit(eng.registry(), |rec| {
-        value(def.drag(&mut rec.find_mut(geom_id).unwrap().params, &ctx, "br", Pt::new(0.5, 0.5)))
+        value(def.drag(Caller::Plan, &mut rec.find_mut(geom_id).unwrap().params, &ctx, "br", Pt::new(0.5, 0.5)))
     });
     assert_eq!(
         eng.render_size(&rec, RenderRequest::full(RenderScale::SOURCE)).unwrap(),

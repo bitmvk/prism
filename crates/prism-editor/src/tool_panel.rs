@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use super::*;
 
 pub(crate) type CachedToolCtx = (crate::state::ToolInputKey, Ctx);
@@ -841,7 +842,7 @@ pub(crate) fn fill_toggle(s: &State, id: InstanceId, path: &ParamPath, label: &s
         .zip(s.doc.rec())
         .and_then(|(eng, _)| {
             let ctx = s.tool_ctx_cached(eng, inst)?;
-            s.hook_value(def, def.callbacks.fill_blocked(&inst.params, &ctx))
+            s.hook_value(def, def.callbacks.fill_blocked(Caller::Gesture, &inst.params, &ctx))
         })
         .flatten();
     Some(widgets::toggle(id, path, label, on, blocked.is_some(), blocked.as_deref()))

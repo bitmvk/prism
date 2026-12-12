@@ -1,4 +1,5 @@
 mod common;
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
@@ -145,6 +146,7 @@ fn real_raw_files_have_a_plausible_as_shot_white() {
         let id = inst.id();
         rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, prism_core::edit::StackEntry::Tool(inst)));
         eng.set_param(
+            Caller::Plan,
             &mut rec,
             id,
             param_path!("mode"),

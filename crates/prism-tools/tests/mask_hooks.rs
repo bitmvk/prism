@@ -1,5 +1,6 @@
 mod common;
 
+use prism_core::tool::Caller;
 use common::*;
 use prism_core::Params;
 use prism_core::geom::Pt;
@@ -11,7 +12,7 @@ fn mask_tool(id: &str) -> ToolDef {
 }
 
 fn feather_reach(def: &ToolDef, radius: f32, scale: f32) -> u32 {
-    let ReachPx { x, y } = def.reach(&def.default_params().with("radius", radius), &hook_ctx(scale)).unwrap();
+    let ReachPx { x, y } = def.reach(Caller::Plan, &def.default_params().with("radius", radius), &hook_ctx(scale)).unwrap();
     assert_eq!(x, y, "a feather reaches as far across as down");
     x
 }
@@ -37,7 +38,7 @@ fn a_feather_reaches_no_less_as_its_radius_or_the_render_scale_grows() {
 }
 
 fn handles(def: &ToolDef, p: &Params) -> Vec<Handle> {
-    value(def.callbacks.handles(p, &hook_ctx(0.25)))
+    value(def.callbacks.handles(Caller::Plan, p, &hook_ctx(0.25)))
 }
 
 fn handle(def: &ToolDef, p: &Params, id: &str) -> Handle {
@@ -46,7 +47,7 @@ fn handle(def: &ToolDef, p: &Params, id: &str) -> Handle {
 
 fn dragged(def: &ToolDef, p: &Params, id: &str, to: Pt) -> Params {
     let mut q = p.clone();
-    value(def.drag(&mut q, &hook_ctx(0.25), id, to));
+    value(def.drag(Caller::Plan, &mut q, &hook_ctx(0.25), id, to));
     q
 }
 
@@ -192,7 +193,7 @@ fn strokes_of(p: &Params) -> Vec<Stroke> {
 
 fn stroked(def: &ToolDef, p: &Params, phase: Phase, at: Pt, pressure: f32) -> Params {
     let mut q = p.clone();
-    value(def.callbacks.stroke(&mut q, &hook_ctx(0.25), StrokeEvent { phase, at, pressure }));
+    value(def.callbacks.stroke(Caller::Plan, &mut q, &hook_ctx(0.25), StrokeEvent { phase, at, pressure }));
     q
 }
 

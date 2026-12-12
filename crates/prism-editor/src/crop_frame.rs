@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use crate::document::{Progress};
 use crate::{
     CropView, GesturePhase, InstanceId, MagnifyEvent, ParamValue, Params, Pt,
@@ -20,7 +21,7 @@ impl State {
         let inst = self.find_instance(id)?;
         let def = self.cropping_tool(id)?;
         let ctx = self.tool_ctx_cached(eng, inst)?;
-        self.hook_value(def, def.cropping(&inst.params, &ctx))
+        self.hook_value(def, def.cropping(Caller::Gesture, &inst.params, &ctx))
     }
 
     pub(crate) fn drawn_instance(&self, id: InstanceId) -> Option<Cow<'_, Instance>> {
@@ -105,7 +106,7 @@ pub(crate) fn leave(s: &mut State, id: InstanceId) {
     let Some(ctx) = s.tool_ctx_cached(eng, inst) else {
         return;
     };
-    let Some(writes) = s.hook_value(def, def.cropped(&inst.params, &ctx)) else {
+    let Some(writes) = s.hook_value(def, def.cropped(Caller::Gesture, &inst.params, &ctx)) else {
         return;
     };
     if writes.is_empty() {
@@ -145,10 +146,10 @@ fn crop_box(s: &State, id: InstanceId) -> Option<(Rect, Rect)> {
     let def = s.cropping_tool(id)?;
     let ctx = s.tool_ctx_cached(eng, inst)?;
     let drawn = s.drawn_instance(id)?;
-    let uncropped = s.hook_value(def, def.uncropped(&drawn.params))?;
-    let frame = s.hook_value(def, def.callbacks.bounds(&uncropped, &ctx, ctx.frame))?;
+    let uncropped = s.hook_value(def, def.uncropped(Caller::Gesture, &drawn.params))?;
+    let frame = s.hook_value(def, def.callbacks.bounds(Caller::Gesture, &uncropped, &ctx, ctx.frame))?;
     let rect = s
-        .hook_value(def, def.callbacks.handles(&drawn.params, &ctx))?
+        .hook_value(def, def.callbacks.handles(Caller::Gesture, &drawn.params, &ctx))?
         .into_iter()
         .find_map(|h| match h.shape {
             HandleShape::Rect(r) => Some(r),

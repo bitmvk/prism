@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use crate::{Change, Progress, Quality};
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Render, Working};
@@ -1566,6 +1567,7 @@ fn a_crop_after_the_mask_leaves_the_masked_histogram_whole() {
     let gid = geometry.id();
     rec.edit(eng.registry(), |rec| rec.set_stack(vec![StackEntry::Masked(m), StackEntry::Tool(geometry)]));
     eng.set_param(
+        Caller::Gesture,
         &mut rec,
         gid,
         param_path!("crop.rect"),

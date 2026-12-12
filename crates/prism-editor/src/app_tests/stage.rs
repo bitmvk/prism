@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::param_path;
 use super::*;
@@ -307,7 +308,7 @@ fn opening_geometry_while_zoomed_refreshes_the_base_and_tile() {
     let eng = rt.state.engine.clone().unwrap();
     let mut uncropped = rt.state.doc.rec().cloned().unwrap();
     edit_behind_the_apps_back(&mut uncropped, |rec| rec.find_mut(id).unwrap().params =
-        rt.state.cropping_tool(id).unwrap().uncropped(&rt.state.find_instance(id).unwrap().params).defined().unwrap().unwrap());
+        rt.state.cropping_tool(id).unwrap().uncropped(Caller::Gesture, &rt.state.find_instance(id).unwrap().params).defined().unwrap().unwrap());
     let want_frame = eng
         .render_size(&uncropped, RenderRequest::full(RenderScale::SOURCE))
         .unwrap();
@@ -2841,10 +2842,10 @@ fn the_crop_view_ignores_constrain_and_keeps_the_picture_in_its_box() {
             s.find_instance(id).unwrap().params.clone()
         };
         let def = eng.registry().tool(&s.find_instance(id).unwrap().tool).unwrap();
-        let out = def.callbacks.bounds(&p, &ctx, ctx.frame).defined().unwrap().unwrap();
+        let out = def.callbacks.bounds(Caller::Gesture, &p, &ctx, ctx.frame).defined().unwrap().unwrap();
         let (w, h) = (out.width(), out.height());
         [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]
-            .map(|(x, y)| def.callbacks.inverse(&p, &ctx, Pt::new(x, y)).defined().unwrap().unwrap())
+            .map(|(x, y)| def.callbacks.inverse(Caller::Gesture, &p, &ctx, Pt::new(x, y)).defined().unwrap().unwrap())
     };
     let close = |a: [Pt; 4], b: [Pt; 4]| {
         a.iter()

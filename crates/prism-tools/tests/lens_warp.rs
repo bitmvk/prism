@@ -1,5 +1,6 @@
 mod common;
 
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::param_path;
@@ -211,7 +212,7 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     );
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
-    eng.set_param(&mut rec, id, param_path!("geometry.constrain"), on)
+    eng.set_param(Caller::Plan, &mut rec, id, param_path!("geometry.constrain"), on)
         .unwrap();
     let inst = rec.find(id).unwrap();
     let scale = inst.params.at_as::<f32>(param_path!("geometry.scale")).unwrap();
@@ -227,7 +228,7 @@ fn constrained_geometry_crops_out_the_blank_corners() {
     let mut rec = record(&eng, "warp-constrain-none", Some(pincushion()));
     let id = push(&eng, &mut rec, "builtin.geometry", |_| {});
     let on = ParamValue::Bool(true);
-    eng.set_param(&mut rec, id, param_path!("geometry.constrain"), on)
+    eng.set_param(Caller::Plan, &mut rec, id, param_path!("geometry.constrain"), on)
         .unwrap();
     let scale = rec
         .find(id)

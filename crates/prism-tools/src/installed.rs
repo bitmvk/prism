@@ -359,6 +359,7 @@ pub fn pack(files: &Files) -> (Vec<u8>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prism_core::tool::Caller;
     use crate::sources::Requires;
     use prism_core::package::PACKAGE_FORMAT;
 
@@ -524,7 +525,7 @@ mod tests {
         let def = loaded[0].1.as_ref().unwrap().def();
         let p = def.default_params().with("size", 2.0f32);
         let ctx = prism_core::tool::Ctx::new(1.5, prism_core::geom::Size::new(10, 10), Default::default());
-        assert_eq!(def.callbacks.status(&p, &ctx, None).defined().unwrap(), Some(Some("grain 9".into())));
+        assert_eq!(def.callbacks.status(Caller::Plan, &p, &ctx, None).defined().unwrap(), Some(Some("grain 9".into())));
         let _ = std::fs::remove_dir_all(store.dir());
     }
 
@@ -568,7 +569,7 @@ mod tests {
         crate::attach_hooks(&mut geo).unwrap();
         let ctx = prism_core::tool::Ctx::new(1.0, prism_core::geom::Size::new(10, 10), Default::default());
         let pt = prism_core::geom::Pt::new(0.25, 0.25);
-        let mapped = geo.callbacks.inverse(&geo.default_params(), &ctx, pt).defined().unwrap().unwrap();
+        let mapped = geo.callbacks.inverse(Caller::Plan, &geo.default_params(), &ctx, pt).defined().unwrap().unwrap();
         assert_eq!(mapped, prism_core::geom::Pt::new(9.0, 9.0), "the package's own inverse");
         let mut broken = ToolDef::from_files(&files("return {")).unwrap();
         assert!(crate::attach_hooks(&mut broken).is_err());

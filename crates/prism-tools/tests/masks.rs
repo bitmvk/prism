@@ -1,4 +1,5 @@
 mod common;
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Encoded, Render, Rgb8};
 use prism_core::param_path;
@@ -796,7 +797,7 @@ impl<'a> Canvas<'a> {
         let i = self.rec.find(self.id).unwrap();
         let def = self.eng.registry().tool(&i.tool).unwrap();
         let ctx = self.eng.tool_ctx(&self.rec, self.id).unwrap();
-        value(def.callbacks.handles(&i.params, &ctx))
+        value(def.callbacks.handles(Caller::Plan, &i.params, &ctx))
     }
 
     fn at(&self, id: &str) -> Pt {
@@ -808,6 +809,7 @@ impl<'a> Canvas<'a> {
         let def: &prism_core::ToolDef = self.eng.registry().tool(&ToolId(tool.0)).unwrap();
         let ctx = self.eng.tool_ctx(&self.rec, self.id).unwrap();
         self.rec.edit(self.eng.registry(), |rec| value(def.drag(
+            Caller::Plan,
             &mut rec.find_mut(self.id).unwrap().params,
             &ctx,
             id,

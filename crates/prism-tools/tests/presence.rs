@@ -1,6 +1,7 @@
 mod common;
 mod presence_reference;
 
+use prism_core::tool::Caller;
 use common::*;
 use prism_core::Params;
 use prism_core::geom::Size;
@@ -23,7 +24,7 @@ fn presence_params(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32) -> Pa
 }
 
 fn halo(def: &ToolDef, dehaze: f32, texture: f32, clarity: f32, scale: f32) -> u32 {
-    let ReachPx { x, y } = def.reach(&presence_params(def, dehaze, texture, clarity), &hook_ctx(scale)).unwrap();
+    let ReachPx { x, y } = def.reach(Caller::Plan, &presence_params(def, dehaze, texture, clarity), &hook_ctx(scale)).unwrap();
     assert_eq!(x, y, "presence reaches as far across as down");
     x
 }

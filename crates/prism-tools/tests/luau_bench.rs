@@ -1,4 +1,5 @@
 mod common;
+use prism_core::tool::Caller;
 use prism_core::color::WorkingSpace;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::params::{ParamValue, Params};
@@ -44,8 +45,8 @@ fn hook_calls() {
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let spot = example("spotlight");
     let p = spot.default_params();
-    let handles = |p: &prism_core::Params, c: &Ctx| spot.callbacks.handles(p, c).defined().unwrap().unwrap();
-    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| spot.drag(p, c, id, at).defined().unwrap().unwrap();
+    let handles = |p: &prism_core::Params, c: &Ctx| spot.callbacks.handles(Caller::Gesture, p, c).defined().unwrap().unwrap();
+    let drag = |p: &mut prism_core::Params, c: &Ctx, id: &str, at: Pt| spot.drag(Caller::Gesture, p, c, id, at).defined().unwrap().unwrap();
     let t_handles = per_call(20_000, || {
         std::hint::black_box(handles(&p, &ctx));
     });
@@ -57,7 +58,7 @@ fn hook_calls() {
         drag(&mut q, &ctx, if i.is_multiple_of(2) { "center" } else { "edge" }, Pt::new(x, 0.4));
     });
     let (pres, pp) = presence();
-    let halo = |p: &prism_core::Params, c: &Ctx| pres.reach(p, c).unwrap();
+    let halo = |p: &prism_core::Params, c: &Ctx| pres.reach(Caller::Plan, p, c).unwrap();
     let t_halo = per_call(20_000, || {
         std::hint::black_box(halo(&pp, &ctx));
     });
@@ -176,7 +177,7 @@ fn guide(start: Pt, end: Pt) -> ParamValue {
 fn luau_on_change(def: &ToolDef) -> impl Fn(&mut Params, &Ctx, &prism_core::ParamPath) + '_ {
     |p, c, path| {
         let unchanged = p.at(path).cloned();
-        let writes = value(def.callbacks.on_change(p, c, path, unchanged.as_ref()));
+        let writes = value(def.callbacks.on_change(Caller::Gesture, p, c, path, unchanged.as_ref()));
         def.params.apply_writes(p, &writes).unwrap_or_else(|e| panic!("{}'s on_change wrote {e}", def.name));
     }
 }
@@ -187,10 +188,10 @@ fn geometry_hook_calls() {
     let c = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let geometry = common::builtin_variant("builtin.geometry");
     let cb = &geometry.callbacks;
-    let inverse = |p: &Params, c: &Ctx, at: Pt| value(cb.inverse(p, c, at));
-    let forward = |p: &Params, c: &Ctx, at: Pt| value(cb.forward(p, c, at));
-    let handles = |p: &Params, c: &Ctx| value(cb.handles(p, c));
-    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| value(geometry.drag(p, c, id, at));
+    let inverse = |p: &Params, c: &Ctx, at: Pt| value(cb.inverse(Caller::Gesture, p, c, at));
+    let forward = |p: &Params, c: &Ctx, at: Pt| value(cb.forward(Caller::Gesture, p, c, at));
+    let handles = |p: &Params, c: &Ctx| value(cb.handles(Caller::Gesture, p, c));
+    let drag = |p: &mut Params, c: &Ctx, id: &str, at: Pt| value(geometry.drag(Caller::Gesture, p, c, id, at));
     let mut p = geometry.default_params();
     for (key, v) in [("vertical", 20.0f32), ("horizontal", -10.0), ("rotate", 5.0), ("distortion", 15.0), ("scale", 130.0)] {
         set_field(&mut p, "geometry", key, v);
@@ -214,7 +215,7 @@ fn geometry_hook_calls() {
     luau_only(
         "geometry inverse, 36 region samples, params changing every call",
         per_call(2_000, || {
-            std::hint::black_box(value(cb.inverse_each(next_params(), &c, &region_samples)));
+            std::hint::black_box(value(cb.inverse_each(Caller::Plan, next_params(), &c, &region_samples)));
         }),
     );
     let mut i = 0u32;

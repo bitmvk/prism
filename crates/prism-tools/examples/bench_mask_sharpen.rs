@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Coverage, Encoded, Render};
 use prism_core::param_path;
@@ -83,6 +84,7 @@ fn main() {
     
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Masked(ms)));
     eng.set_param(
+        Caller::Plan,
         &mut rec,
         tone_id,
         param_path!("tone.exposure"),
@@ -94,6 +96,7 @@ fn main() {
     rec.edit(eng.registry(), |rec| rec.push(prism_core::Place::Stack, StackEntry::Tool(sharpen)));
     let set_amount = |rec: &mut EditRecord, v: f32| {
         eng.set_param(
+            Caller::Plan,
             rec,
             sharpen_id,
             param_path!("amount"),

@@ -179,7 +179,7 @@ fn the_sandbox_has_only_the_safe_libraries() {
         "#,
     )
     .unwrap();
-    assert_eq!(render_px(def.callbacks.reach(&def.default_params(), &ctx(), "p")), 7.0);
+    assert_eq!(render_px(def.callbacks.reach(Caller::Plan, &def.default_params(), &ctx(), "p")), 7.0);
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn a_hook_that_writes_nothing_leaves_every_param() {
     );
     p.set("mask", ParamValue::Blob(Some(prism_core::params::BlobRef("m1".into()))));
     let before = p.clone();
-    value(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+    value(def.drag(Caller::Plan, &mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
     assert_eq!(p, before);
 }
 
@@ -257,7 +257,7 @@ fn hooks_see_and_write_plain_values() {
     .unwrap();
     let mut p = def.default_params();
     p.set("ramp", ParamValue::Gradient(Default::default()));
-    value(def.drag(&mut p, &ctx(), "c", Pt::new(0.3, 0.4)));
+    value(def.drag(Caller::Plan, &mut p, &ctx(), "c", Pt::new(0.3, 0.4)));
     assert_eq!(p.at_as::<Pt>(param_path!("center")), Some(Pt::new(0.3, 0.4)));
     assert_eq!(p.at_as::<[f32; 3]>(param_path!("tone")), Some([0.2, 0.4, 0.6]));
     let b = Rect::new(Pt::new(0.1, 0.2), Pt::new(0.3, 0.4 / 0.75));
@@ -313,7 +313,7 @@ fn a_bad_write_leaves_the_params_and_reports() {
         let def = tool(&id, &format!("return {{ drag = function(p) return {writes} end }}")).unwrap();
         let mut p = def.default_params();
         let before = p.clone();
-        let reason = failure(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+        let reason = failure(def.drag(Caller::Plan, &mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
         assert_eq!(p, before, "{writes}");
         assert!(reason.contains(want), "{writes}: {reason}");
     }
@@ -330,10 +330,10 @@ fn prism_clamped_keeps_a_number_in_its_params_range() {
     )
     .unwrap();
     let mut p = def.default_params();
-    value(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+    value(def.drag(Caller::Plan, &mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
     assert_eq!(p.at_as::<f32>(param_path!("amount")), Some(-1.0));
     assert_eq!(p.at_as::<f32>(param_path!("band.hue")), Some(360.0));
-    let e = failure(def.drag(&mut p, &ctx(), "bad", Pt::new(0.0, 0.0)));
+    let e = failure(def.drag(Caller::Plan, &mut p, &ctx(), "bad", Pt::new(0.0, 0.0)));
     assert!(e.contains("`mode` is not a number param"), "{e}");
 }
 
@@ -365,7 +365,7 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
         "#,
     )
     .unwrap();
-    let reach = |p: &Params| render_px(def.callbacks.reach(p, &ctx(), "p"));
+    let reach = |p: &Params| render_px(def.callbacks.reach(Caller::Plan, p, &ctx(), "p"));
     let a = def.default_params().with("amount", 0.5f32);
     let mut b = a.clone().with("count", 3).with("amount", -0.1f32);
     b.remove(&prism_core::ParamPath::key("model"));
@@ -374,7 +374,7 @@ fn read_only_hooks_get_a_frozen_up_to_date_table() {
         assert_eq!(reach(&b), 7990.0);
     }
     let mut c = a.clone();
-    value(def.drag(&mut c, &ctx(), "x", Pt::new(0.0, 0.0)));
+    value(def.drag(Caller::Plan, &mut c, &ctx(), "x", Pt::new(0.0, 0.0)));
     assert_eq!(c.at_as::<f32>(param_path!("amount")), Some(0.25));
     assert_eq!(reach(&a), 1050.0, "a drag's writes change its params, not the cached table");
     assert_eq!(reach(&c), 1025.0);
@@ -416,7 +416,7 @@ fn ctx_is_cached_until_it_changes() {
         (&with_data, 1050),
     ];
     for (i, (c, want)) in calls.into_iter().enumerate() {
-        assert_eq!(render_px(def.callbacks.reach(&p, c, "p")), want as f32, "call {i}");
+        assert_eq!(render_px(def.callbacks.reach(Caller::Plan, &p, c, "p")), want as f32, "call {i}");
     }
 }
 
@@ -452,10 +452,10 @@ fn geometry_handles_and_strokes_convert() {
     )
     .unwrap();
     let (cb, p) = (&def.callbacks, def.default_params());
-    assert_eq!(value(cb.inverse(&p, &ctx(), Pt::new(0.25, 0.1))), Pt::new(0.5, 0.6));
+    assert_eq!(value(cb.inverse(Caller::Plan, &p, &ctx(), Pt::new(0.25, 0.1))), Pt::new(0.5, 0.6));
     let r = Rect::from_size(1.0, 0.5);
-    assert_eq!(value(cb.bounds(&p, &ctx(), r)), Rect::from_size(0.5, 0.5));
-    let h = value(cb.handles(&p, &ctx()));
+    assert_eq!(value(cb.bounds(Caller::Plan, &p, &ctx(), r)), Rect::from_size(0.5, 0.5));
+    let h = value(cb.handles(Caller::Plan, &p, &ctx()));
     let shapes: Vec<_> = h.iter().map(|h| h.shape.clone()).collect();
     assert_eq!(
         shapes,
@@ -469,10 +469,10 @@ fn geometry_handles_and_strokes_convert() {
     assert_eq!(h[0].at, Pt::new(0.5, 0.25));
     let mut q = p.clone();
     let ev = |phase, x: f32| StrokeEvent { phase, at: Pt::new(x, 0.1), pressure: 0.5 };
-    value(cb.stroke(&mut q, &ctx(), ev(Phase::Move, 0.1)));
+    value(cb.stroke(Caller::Plan, &mut q, &ctx(), ev(Phase::Move, 0.1)));
     assert_eq!(q, p, "a move before any stroke adds nothing");
     for (phase, x) in [(Phase::Begin, 0.7), (Phase::Move, 0.2), (Phase::End, 0.3), (Phase::Begin, 0.4)] {
-        value(cb.stroke(&mut q, &ctx(), ev(phase, x)));
+        value(cb.stroke(Caller::Plan, &mut q, &ctx(), ev(phase, x)));
     }
     let strokes = q.at_as::<Vec<prism_core::params::Stroke>>(param_path!("strokes")).unwrap();
     let amount = p.at_as::<f32>(param_path!("amount")).unwrap();
@@ -481,7 +481,7 @@ fn geometry_handles_and_strokes_convert() {
     assert_eq!(strokes[0].points, [point(0.7, 0.1, 0.5), point(0.4, 0.2, 1.0)]);
     assert_eq!((strokes[0].radius, strokes[1].points.len()), (amount, 1));
     assert_eq!(q.len(), p.len(), "nothing else changes");
-    assert!(value(cb.identity(&p)));
+    assert!(value(cb.identity(Caller::Plan, &p)));
     assert_eq!(value(cb.bake_size(&p, &ctx())).value, 512);
     assert!(!cb.defines(Hook::Forward) && !cb.defines(Hook::Drag));
 }
@@ -504,25 +504,25 @@ fn a_point_map_is_built_once_for_the_params_and_ctx_it_was_built_from() {
     )
     .unwrap();
     let (cb, p) = (&def.callbacks, def.default_params());
-    let builds = || render_px(cb.reach(&p, &ctx(), "p"));
+    let builds = || render_px(cb.reach(Caller::Plan, &p, &ctx(), "p"));
     let samples = [Pt::new(0.0, 0.0), Pt::new(0.5, 0.25), Pt::new(1.0, 0.75)];
-    let shifted = value(cb.inverse_each(&p, &ctx(), &samples));
+    let shifted = value(cb.inverse_each(Caller::Plan, &p, &ctx(), &samples));
     assert_eq!(shifted.len(), samples.len(), "one point out for every point in");
     assert_eq!(builds(), 1.0, "a batch builds the map once");
-    let _ = value(cb.inverse(&p, &ctx(), Pt::new(0.1, 0.1)));
+    let _ = value(cb.inverse(Caller::Plan, &p, &ctx(), Pt::new(0.1, 0.1)));
     assert_eq!(builds(), 1.0, "the same params and ctx reuse the built map");
     let moved = p.clone().with("amount", 0.9f32);
-    assert_eq!(value(cb.inverse(&moved, &ctx(), Pt::new(0.0, 0.0))), Pt::new(0.9, 0.0));
+    assert_eq!(value(cb.inverse(Caller::Plan, &moved, &ctx(), Pt::new(0.0, 0.0))), Pt::new(0.9, 0.0));
     assert_eq!(builds(), 2.0, "new params build a new map");
     let scaled = Ctx::new(0.25, ctx().source_size, ctx().frame);
-    let _ = value(cb.inverse(&moved, &scaled, Pt::new(0.0, 0.0)));
+    let _ = value(cb.inverse(Caller::Plan, &moved, &scaled, Pt::new(0.0, 0.0)));
     assert_eq!(builds(), 3.0, "a new ctx builds a new map");
 }
 
 #[test]
 fn a_map_hook_that_returns_a_point_instead_of_a_point_map_fails() {
     let def = tool("t.old_map", "return { inverse = function(p, ctx) return vector.zero end }").unwrap();
-    let reason = failure(def.callbacks.inverse(&def.default_params(), &ctx(), Pt::new(0.0, 0.0)));
+    let reason = failure(def.callbacks.inverse(Caller::Plan, &def.default_params(), &ctx(), Pt::new(0.0, 0.0)));
     assert!(reason.contains("expected the function that maps one point"), "{reason}");
 }
 
@@ -549,22 +549,22 @@ fn handles_and_status_run_once_for_the_same_inputs_even_when_they_fail() {
     .unwrap();
     let cb = &def.callbacks;
     let p = def.default_params();
-    let runs = |p: &Params| render_px(cb.reach(p, &ctx(), "p"));
-    let _ = value(cb.handles(&p, &ctx()));
-    let _ = value(cb.handles(&p, &ctx()));
+    let runs = |p: &Params| render_px(cb.reach(Caller::Plan, p, &ctx(), "p"));
+    let _ = value(cb.handles(Caller::Plan, &p, &ctx()));
+    let _ = value(cb.handles(Caller::Plan, &p, &ctx()));
     assert_eq!(runs(&p), 100.0, "the second call reuses the outcome");
     let failing = p.clone().with("amount", 0.9f32);
-    failure(cb.handles(&failing, &ctx()));
-    failure(cb.handles(&failing, &ctx()));
+    failure(cb.handles(Caller::Plan, &failing, &ctx()));
+    failure(cb.handles(Caller::Plan, &failing, &ctx()));
     assert_eq!(runs(&failing), 200.0, "a failure its inputs explain is reused too");
-    let _ = value(cb.handles(&p, &ctx()));
+    let _ = value(cb.handles(Caller::Plan, &p, &ctx()));
     assert_eq!(runs(&p), 300.0, "inputs that change back run the hook again");
 
     let probe = prism_core::tool::ProbeValue::default();
-    assert_eq!(value(cb.status(&p, &ctx(), None)), None);
-    assert_eq!(value(cb.status(&p, &ctx(), None)), None);
-    assert_eq!(value(cb.status(&p, &ctx(), Some(&probe))).as_deref(), Some("probed"));
-    assert_eq!(value(cb.status(&p, &ctx(), Some(&probe))).as_deref(), Some("probed"));
+    assert_eq!(value(cb.status(Caller::Plan, &p, &ctx(), None)), None);
+    assert_eq!(value(cb.status(Caller::Plan, &p, &ctx(), None)), None);
+    assert_eq!(value(cb.status(Caller::Plan, &p, &ctx(), Some(&probe))).as_deref(), Some("probed"));
+    assert_eq!(value(cb.status(Caller::Plan, &p, &ctx(), Some(&probe))).as_deref(), Some("probed"));
     assert_eq!(runs(&p), 302.0, "status reruns only when its probe changes");
 }
 
@@ -582,7 +582,7 @@ fn a_bad_stroke_result_adds_nothing() {
         let mut p = def.default_params();
         let before = p.clone();
         let ev = StrokeEvent { phase: Phase::Begin, at: Pt::new(0.0, 0.0), pressure: 1.0 };
-        let reason = failure(def.callbacks.stroke(&mut p, &ctx(), ev));
+        let reason = failure(def.callbacks.stroke(Caller::Plan, &mut p, &ctx(), ev));
         assert_eq!(p, before, "{ret}");
         assert!(reason.contains(want), "{ret}: {reason}");
     }
@@ -603,7 +603,7 @@ fn lens_warp_names_the_parts() {
         "return { lens_warp = function(p) if p.amount > 0.9 then return 1 end return { distortion = p.on } end }",
     )
     .unwrap();
-    let f = |p: &Params| def.callbacks.lens_warp(p);
+    let f = |p: &Params| def.callbacks.lens_warp(Caller::Plan, p);
     let p = def.default_params();
     let parts = |distortion| LensWarpParts { distortion, chromatic_aberration: false };
     assert_eq!(value(f(&p.clone().with("on", true))), parts(true));
@@ -619,7 +619,7 @@ fn on_change_gets_the_path() {
     )
     .unwrap();
     let mut p = def.default_params();
-    def.apply_param(&mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(180.0)).unwrap();
+    def.apply_param(Caller::Plan, &mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(180.0)).unwrap();
     assert_eq!(p.at_as::<f32>(param_path!("amount")), Some(0.5));
 }
 
@@ -631,7 +631,7 @@ fn on_change_may_write_the_path_that_changed_and_its_write_wins() {
     )
     .unwrap();
     let mut p = def.default_params();
-    def.apply_param(&mut p, &ctx(), param_path!("amount"), ParamValue::Float(0.375)).unwrap();
+    def.apply_param(Caller::Plan, &mut p, &ctx(), param_path!("amount"), ParamValue::Float(0.375)).unwrap();
     assert_eq!(p.at_as::<f32>(param_path!("amount")), Some(0.75));
     assert_eq!(p.at_as::<i32>(param_path!("count")), Some(4));
 }
@@ -641,7 +641,7 @@ fn an_on_change_write_that_fails_its_check_refuses_the_choice() {
     let def = tool("t.change_range", "return { on_change = function(p) return { amount = 3 } end }").unwrap();
     let mut p = def.default_params();
     let before = p.clone();
-    let err = def.apply_param(&mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(90.0)).unwrap_err();
+    let err = def.apply_param(Caller::Plan, &mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(90.0)).unwrap_err();
     assert!(matches!(err, prism_core::params::ParamError::OnChangeWrote { .. }), "{err}");
     assert!(err.to_string().contains("`amount`: 3 is outside -1..=1"), "{err}");
     assert_eq!(p, before, "neither the user's choice nor the hook's writes land");
@@ -652,7 +652,7 @@ fn an_on_change_write_of_the_wrong_kind_fails_the_hook() {
     let def = tool("t.change_bad", "return { on_change = function(p) return { amount = 'loud' } end }").unwrap();
     let mut p = def.default_params();
     let before = p.clone();
-    let err = def.apply_param(&mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(90.0)).unwrap_err();
+    let err = def.apply_param(Caller::Plan, &mut p, &ctx(), param_path!("band.hue"), ParamValue::Float(90.0)).unwrap_err();
     assert!(matches!(err, prism_core::params::ParamError::HookFailed { .. }), "{err}");
     assert_eq!(p, before, "neither the user's write nor the proposal lands");
 }
@@ -663,8 +663,8 @@ fn on_change_has_a_larger_budget_than_drag() {
     let spin = format!("function(p) for i = 1, {steps} do end return {{}} end");
     let def = tool("t.change_slow", &format!("return {{ on_change = {spin}, drag = {spin} }}")).unwrap();
     let mut p = def.default_params();
-    def.apply_param(&mut p, &ctx(), param_path!("amount"), ParamValue::Float(1.0)).unwrap();
-    let reason = failure(def.drag(&mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
+    def.apply_param(Caller::Plan, &mut p, &ctx(), param_path!("amount"), ParamValue::Float(1.0)).unwrap();
+    let reason = failure(def.drag(Caller::Plan, &mut p, &ctx(), "x", Pt::new(0.0, 0.0)));
     assert!(reason.contains(&format!("budget of {} steps", HOOK_STEPS.0)), "{reason}");
 }
 
@@ -686,9 +686,9 @@ fn the_budget_stops_a_hook_at_the_same_step_however_busy_the_machine_is() {
         })
         .collect();
     for _ in 0..20 {
-        value(under.callbacks.handles(&p, &ctx()));
+        value(under.callbacks.handles(Caller::Plan, &p, &ctx()));
         let over = tool("t.over", &loop_of(HOOK_STEPS.0 + 64)).unwrap();
-        let HookOutcome::Failed(f) = over.callbacks.handles(&p, &ctx()) else { panic!("past the budget fails") };
+        let HookOutcome::Failed(f) = over.callbacks.handles(Caller::Plan, &p, &ctx()) else { panic!("past the budget fails") };
         assert_eq!(f.fault, prism_core::tool::HookFault::OverBudget, "{f:?}");
     }
     busy.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -757,15 +757,15 @@ fn a_runaway_hook_is_stopped_and_fails() {
     )
     .unwrap();
     let p = def.default_params();
-    let HookOutcome::Failed(slow) = def.callbacks.reach(&p, &ctx(), "p") else { panic!("the runaway reach fails") };
+    let HookOutcome::Failed(slow) = def.callbacks.reach(Caller::Plan, &p, &ctx(), "p") else { panic!("the runaway reach fails") };
     assert!(slow.reason.contains(&format!("ran past its budget of {} steps", HOOK_STEPS.0)), "{slow}");
     assert_eq!(slow.fault, prism_core::tool::HookFault::OverBudget, "a spent budget is told apart from an error: {slow:?}");
-    let HookOutcome::Failed(big) = def.callbacks.handles(&p, &ctx()) else { panic!("the greedy handles fail") };
+    let HookOutcome::Failed(big) = def.callbacks.handles(Caller::Plan, &p, &ctx()) else { panic!("the greedy handles fail") };
     assert!(big.reason.contains("used more than 16 MB of memory") && big.fault == prism_core::tool::HookFault::OutOfMemory, "{big:?}");
 }
 
 #[test]
-fn a_ui_thread_hook_whose_steps_are_slow_is_stopped_by_its_time_limit() {
+fn a_gesture_hook_whose_steps_are_slow_is_stopped_by_its_time_limit() {
     let def = tool(
         "t.slow_steps",
         "return { handles = function()\n\
@@ -774,13 +774,13 @@ fn a_ui_thread_hook_whose_steps_are_slow_is_stopped_by_its_time_limit() {
     )
     .unwrap();
     let started = std::time::Instant::now();
-    let HookOutcome::Failed(stopped) = def.callbacks.handles(&def.default_params(), &ctx()) else { panic!("the slow handles fail") };
+    let HookOutcome::Failed(stopped) = def.callbacks.handles(Caller::Gesture, &def.default_params(), &ctx()) else { panic!("the slow handles fail") };
     assert_eq!(stopped.fault, prism_core::tool::HookFault::TimedOut, "{stopped:?}");
-    assert!(started.elapsed() < 3 * A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, "stopped after {:?}", started.elapsed());
+    assert!(started.elapsed() < 3 * A_GESTURE_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, "stopped after {:?}", started.elapsed());
 }
 
 #[test]
-fn a_ui_hook_that_reaches_its_time_limit_is_not_called_again_until_the_gesture_ends() {
+fn a_gesture_hook_that_reaches_its_time_limit_is_not_called_again_until_the_gesture_ends() {
     let def = tool(
         "t.stalls",
         "local calls = 0\n\
@@ -795,27 +795,25 @@ fn a_ui_hook_that_reaches_its_time_limit_is_not_called_again_until_the_gesture_e
     )
     .unwrap();
     let mut p = def.default_params();
-    let mut drag_to = |x: f32| {
+    let mut drag_to = |caller: Caller, x: f32| {
         let started = std::time::Instant::now();
-        let HookOutcome::Failed(failed) = def.drag(&mut p, &ctx(), "h", Pt::new(x, 0.0)) else { panic!("the drag fails") };
+        let HookOutcome::Failed(failed) = def.drag(caller, &mut p, &ctx(), "h", Pt::new(x, 0.0)) else { panic!("the drag fails") };
         (failed, started.elapsed())
     };
-    assert!(drag_to(-1.0).0.reason.contains("call 1"));
-    assert!(drag_to(-1.0).0.reason.contains("call 2"), "a script error does not stall the hook");
-    let (slow, took) = drag_to(1.0);
+    assert!(drag_to(Caller::Gesture, -1.0).0.reason.contains("call 1"));
+    assert!(drag_to(Caller::Gesture, -1.0).0.reason.contains("call 2"), "a script error does not stall the hook");
+    let (slow, took) = drag_to(Caller::Gesture, 1.0);
     assert_eq!(slow.fault, prism_core::tool::HookFault::TimedOut, "{slow:?}");
-    assert!(took >= A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, "{took:?}");
-    let (stalled, took) = drag_to(-1.0);
+    assert!(took >= A_GESTURE_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER, "{took:?}");
+    let (stalled, took) = drag_to(Caller::Gesture, -1.0);
     assert_eq!(stalled, slow, "the rest of the gesture reports the stalled outcome");
-    assert!(took < A_UI_THREAD_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER / 10, "a stalled hook is not called: {took:?}");
-    assert_eq!(value(def.callbacks.handles(&def.default_params(), &ctx())), vec![], "only the hook that stalled is stalled");
-    def.callbacks.stalled().end_gesture();
-    assert!(drag_to(-1.0).0.reason.contains("call 4"), "a new gesture calls the hook again");
-    let timed_out = prism_core::tool::HookError { reason: "ran longer".into(), fault: prism_core::tool::HookFault::TimedOut };
-    def.callbacks.stalled().note(prism_core::tool::Hook::Drag, &timed_out);
-    assert!(def.callbacks.stalled().stalled(prism_core::tool::Hook::Drag).is_some());
+    assert!(took < A_GESTURE_SCRIPT_IS_STOPPED_AT_A_STEP_AFTER / 10, "a stalled hook is not called: {took:?}");
+    assert!(drag_to(Caller::Plan, -1.0).0.reason.contains("call 4"), "a plan-time call never consults the stalled set");
+    assert_eq!(value(def.callbacks.handles(Caller::Gesture, &def.default_params(), &ctx())), vec![], "only the hook that stalled is stalled");
     let fresh = tool("t.stalls", "return { drag = function() error('replaced') end }").unwrap();
-    assert!(failure(fresh.drag(&mut def.default_params(), &ctx(), "h", Pt::new(1.0, 0.0))).contains("replaced"), "a replaced definition starts unstalled");
+    assert!(failure(fresh.drag(Caller::Gesture, &mut def.default_params(), &ctx(), "h", Pt::new(1.0, 0.0))).contains("replaced"), "a replaced definition starts unstalled");
+    def.callbacks.stalled().end_gesture();
+    assert!(drag_to(Caller::Gesture, -1.0).0.reason.contains("call 5"), "a new gesture calls the hook again");
 }
 
 #[test]
@@ -834,9 +832,9 @@ fn errors_name_the_authors_line_at_o2() {
                  handles = function(p) return grow(p.center) end,\n\
                }";
     let def = tool("t.lines", src).unwrap();
-    let reason = failure(def.callbacks.reach(&def.default_params(), &ctx(), "p"));
+    let reason = failure(def.callbacks.reach(Caller::Plan, &def.default_params(), &ctx(), "p"));
     assert!(reason.starts_with("tool.luau:3: too big"), "{reason}");
-    let reason = failure(def.callbacks.handles(&def.default_params(), &ctx()));
+    let reason = failure(def.callbacks.handles(Caller::Plan, &def.default_params(), &ctx()));
     assert!(reason.starts_with("tool.luau:8: attempt to perform arithmetic"), "{reason}");
 }
 
@@ -845,7 +843,7 @@ fn native_loops_still_stop() {
     assert!(native_code(), "the test machine runs native code (x86-64 with AVX, or arm64)");
     let spin = "local x = 0\nfor i = 1, math.huge do x = (x + i * 0.5) % 7 end\nreturn x";
     let def = tool("t.native", &format!("return {{ reach = function() {spin} end }}")).unwrap();
-    let reason = failure(def.callbacks.reach(&def.default_params(), &ctx(), "p"));
+    let reason = failure(def.callbacks.reach(Caller::Plan, &def.default_params(), &ctx(), "p"));
     assert!(reason.contains(&format!("ran past its budget of {} steps", HOOK_STEPS.0)), "{reason}");
 
     let src = format!("return {{ bake = function() {spin} end }}");
@@ -876,7 +874,7 @@ fn native_loops_still_stop() {
 fn each_thread_gets_its_own_vm_up_to_the_cap() {
     let def = tool("t.threads", "local calls = 0\nreturn { reach = function() calls += 1; return { render_px = calls } end }").unwrap();
     let p = def.default_params();
-    let call = || render_px(def.callbacks.reach(&p, &ctx(), "p")) as u32;
+    let call = || render_px(def.callbacks.reach(Caller::Plan, &p, &ctx(), "p")) as u32;
     assert_eq!((call(), call(), call()), (1, 2, 3), "this thread keeps its VM");
     let firsts: Vec<u32> = (0..2 * MAX_VMS).map(|_| std::thread::scope(|s| s.spawn(call).join().unwrap())).collect();
     assert_eq!(firsts.iter().filter(|n| **n == 1).count(), MAX_VMS - 1, "{firsts:?}");
@@ -895,9 +893,9 @@ fn a_hook_that_fails_for_some_values_runs_for_the_others_however_often_it_failed
     let mut above = def.default_params();
     above.set("amount", 0.75f32);
     for _ in 0..20 {
-        assert!(failure(def.callbacks.reach(&above, &ctx(), "p")).ends_with("too far"));
+        assert!(failure(def.callbacks.reach(Caller::Plan, &above, &ctx(), "p")).ends_with("too far"));
     }
-    assert_eq!(render_px(def.callbacks.reach(&below, &ctx(), "p")), 2.0);
+    assert_eq!(render_px(def.callbacks.reach(Caller::Plan, &below, &ctx(), "p")), 2.0);
 }
 
 use prism_core::color::WorkingSpace;
@@ -1185,7 +1183,7 @@ fn bake_functions_work_only_in_bake() {
         "#,
     )
     .unwrap();
-    assert_eq!(render_px(def.callbacks.reach(&def.default_params(), &ctx(), "p")), 1.0);
+    assert_eq!(render_px(def.callbacks.reach(Caller::Plan, &def.default_params(), &ctx(), "p")), 1.0);
     assert_eq!(bake(&def).unwrap(), vec![]);
 }
 
@@ -1351,7 +1349,7 @@ fn a_bake_doesnt_hold_up_the_other_hooks() {
         let running = s.spawn(|| bake(&def));
         std::thread::sleep(Duration::from_millis(50));
         let t = Instant::now();
-        assert_eq!(render_px(def.callbacks.reach(&def.default_params(), &ctx(), "p")), 2.0);
+        assert_eq!(render_px(def.callbacks.reach(Caller::Plan, &def.default_params(), &ctx(), "p")), 2.0);
         assert!(t.elapsed() < Duration::from_millis(100));
         running.join().unwrap().unwrap();
     });
@@ -1522,7 +1520,7 @@ fn status_gets_the_probe_stat() {
         "#,
     )
     .unwrap();
-    let status = |p: &Params, probe: Option<&ProbeValue>| def.callbacks.status(p, &ctx(), probe);
+    let status = |p: &Params, probe: Option<&ProbeValue>| def.callbacks.status(Caller::Plan, p, &ctx(), probe);
     let p = def.default_params();
     assert_eq!(value(status(&p, None)).as_deref(), Some("no probe"));
     assert_eq!(value(status(&p.clone().with("on", true), None)), None, "nil is no status");
@@ -1543,8 +1541,8 @@ fn status_and_pick_have_the_hook_budget() {
     .unwrap();
     let p = def.default_params();
     let budget = format!("ran past its budget of {} steps", HOOK_STEPS.0);
-    assert!(failure(def.callbacks.status(&p, &ctx(), None)).contains(&budget));
-    assert!(failure(def.pick(&p, &ctx(), [0.2; 3], false)).contains(&budget));
+    assert!(failure(def.callbacks.status(Caller::Plan, &p, &ctx(), None)).contains(&budget));
+    assert!(failure(def.pick(Caller::Plan, &p, &ctx(), [0.2; 3], false)).contains(&budget));
 }
 
 #[test]
@@ -1562,7 +1560,7 @@ fn pick_returns_checked_writes_or_a_message() {
         "#,
     )
     .unwrap();
-    let pick = |p: &Params, xyz: [f32; 3], raw: bool| def.pick(p, &ctx(), xyz, raw);
+    let pick = |p: &Params, xyz: [f32; 3], raw: bool| def.pick(Caller::Plan, p, &ctx(), xyz, raw);
     let p = def.default_params().with("count", 3);
     let r = value(pick(&p, [0.5, 0.3, 0.25], true));
     assert_eq!(r.message, None);
@@ -1633,7 +1631,7 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     attach(&mut def, &host).unwrap();
     let read = |c: &Ctx, id: &str| {
         let mut p = def.default_params();
-        value(def.drag(&mut p, c, id, Pt::new(0.0, 0.0)));
+        value(def.drag(Caller::Plan, &mut p, c, id, Pt::new(0.0, 0.0)));
         text(&p)
     };
 
@@ -1662,7 +1660,7 @@ fn ctx_lens_data_is_converted_once_on_first_read() {
     assert_eq!(read(&c, "shading"), "2 1 2 3 2 0 1 6 1.5");
     assert_eq!(read(&c, "same"), "true", "a field once read is kept");
     assert_eq!(read(&c, "meta"), "false", "the metatable is hidden");
-    let e = failure(def.drag(&mut def.default_params(), &c, "write", Pt::new(0.0, 0.0)));
+    let e = failure(def.drag(Caller::Plan, &mut def.default_params(), &c, "write", Pt::new(0.0, 0.0)));
     assert!(e.contains("readonly"), "{e}");
 }
 
@@ -1687,7 +1685,7 @@ fn a_slow_lens_profile_lookup_is_not_charged_to_the_hook() {
     let mut c = ctx();
     c.lens = Some(Arc::new(LensInfo { lens_model: "50mm".into(), ..LensInfo::default() }));
     let mut p = def.default_params();
-    value(def.drag(&mut p, &c, "profile", Pt::new(0.0, 0.0)));
+    value(def.drag(Caller::Plan, &mut p, &c, "profile", Pt::new(0.0, 0.0)));
     assert_eq!(text(&p), "Slow/-0.25/50005000");
 }
 
@@ -1726,7 +1724,7 @@ fn maths_primitives_give_the_apps_answers() {
     .unwrap();
     let run = |id: &str, x: f32| {
         let mut p = def.default_params();
-        value(def.drag(&mut p, &ctx(), id, Pt::new(x, 0.0)));
+        value(def.drag(Caller::Plan, &mut p, &ctx(), id, Pt::new(x, 0.0)));
         p
     };
     let m = |id: &str| run(id, 0.0).at_as::<Mat3>(param_path!("matrix")).unwrap();
@@ -1766,7 +1764,7 @@ fn a_capability_the_tool_does_not_declare_is_an_error_when_used() {
     attach(&mut def, &host).unwrap();
     let mut c = ctx();
     c.lens = Some(Arc::new(LensInfo::default()));
-    let e = failure(def.drag(&mut def.default_params(), &c, "x", Pt::new(0.0, 0.0)));
+    let e = failure(def.drag(Caller::Plan, &mut def.default_params(), &c, "x", Pt::new(0.0, 0.0)));
     assert!(e.contains("does not list `lens_profiles`"), "{e}");
     let mut def = unattached("t.undeclared_ml", "return { bake_size = function() return prism.ml.input_size({ model = 'm' }) end }").unwrap();
     attach(&mut def, &host).unwrap();

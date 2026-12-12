@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use super::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -208,7 +209,7 @@ pub(crate) fn apply_choices(
     }
     let mut chosen = params.clone();
     for (path, value) in choices {
-        def.apply_param_with(&mut chosen, path, value.clone(), || {
+        def.apply_param_with(Caller::Gesture, &mut chosen, path, value.clone(), || {
             ctx_for_on_change.cloned().expect("checked above: a tool with on_change has its context")
         })?;
     }
@@ -295,7 +296,7 @@ pub(crate) fn follow_a_changed_context(eng: &Engine, rec: &mut RecordEdit<'_>) {
         let Some(def) = eng.registry().tool(&i.tool) else {
             continue;
         };
-        if let HookOutcome::Value(followed) = def.on_ctx_change(&i.params, &ctx) {
+        if let HookOutcome::Value(followed) = def.on_ctx_change(Caller::Gesture, &i.params, &ctx) {
             i.params = followed;
         }
     }

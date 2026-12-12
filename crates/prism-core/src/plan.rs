@@ -7,7 +7,7 @@ use crate::scale::ReadScale;
 use crate::params::BlobRef;
 use crate::resolve::{PlanFailure, Resolved};
 use crate::host::HostData;
-use crate::tool::{Blob, Ctx, HookOutcome, PointMap, ReachPx, ToolDef};
+use crate::tool::{Blob, Caller, Ctx, HookOutcome, PointMap, ReachPx, ToolDef};
 use crate::cache::{DevelopInputs, Key, LayoutKey, UniformsKey};
 use crate::wgsl::{BlobLookup, BlobTexels, LUT_SIZE, LutFn, Resources, SerializeCtx, serialize_params};
 use std::collections::HashMap;
@@ -127,7 +127,7 @@ impl Layout {
                     if !res.noop(inst) {
                         let def = res.def(inst)?;
                         let ctx = self.ctx(def, frame, self.scale);
-                        match def.frame_bounds(&inst.params, &ctx, frame.rect()) {
+                        match def.frame_bounds(Caller::Plan, &inst.params, &ctx, frame.rect()) {
                             Ok(Some(r)) => frame = FrameExtent::bounded_by(r),
                             Ok(None) => {}
                             Err(failure) => self.failed.push(res.fail_in_plan(inst, failure)),
@@ -174,11 +174,11 @@ impl Layout {
             scales.push((ReachAt::SourceScale, ReadScale::SOURCE));
         }
         for (at, scale) in scales {
-            let reach = def.reach(&inst.params, &self.ctx_of(def, id, scale))?;
+            let reach = def.reach(Caller::Plan, &inst.params, &self.ctx_of(def, id, scale))?;
             self.planned.reach.insert((id, at), reach);
         }
         if def.is_geometry() {
-            match def.callbacks.inverse_map(&inst.params, &self.ctx_of(def, id, self.scale)) {
+            match def.callbacks.inverse_map(Caller::Plan, &inst.params, &self.ctx_of(def, id, self.scale)) {
                 HookOutcome::Value(map) => drop(self.planned.inverse.insert(id, map)),
                 HookOutcome::Failed(failure) => return Err(failure),
                 HookOutcome::NotDefined => unreachable!("registration refuses a geometry tool without an inverse hook"),
@@ -264,7 +264,7 @@ fn lens_warp_of(res: &Resolved, src: &SourceImage, raw_tools: usize, failed: &mu
     };
     for t in raw.tools.iter().take(raw_tools).filter(|t| res.runs(t)) {
         let def = res.def(t)?;
-        match def.callbacks.lens_warp(&t.params) {
+        match def.callbacks.lens_warp(Caller::Plan, &t.params) {
             HookOutcome::NotDefined => continue,
             HookOutcome::Value(parts) => return Ok(crate::warp::select(w, parts)),
             HookOutcome::Failed(failure) => failed.push(res.fail_in_plan(t, failure)),

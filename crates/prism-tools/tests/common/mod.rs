@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{
@@ -294,7 +295,7 @@ pub fn export_file(eng: &Engine, rec: &EditRecord, path: &std::path::Path, fmt: 
 
 pub fn raw_vignette_status(ctx: &prism_core::tool::Ctx, probe: Option<&prism_core::tool::ProbeValue>) -> Option<String> {
     let def = prism_tools::builtin("builtin.raw.vignette").def();
-    def.callbacks.status(&def.default_params(), ctx, probe).defined().unwrap().flatten()
+    def.callbacks.status(Caller::Plan, &def.default_params(), ctx, probe).defined().unwrap().flatten()
 }
 
 pub fn upper_extension(path: &std::path::Path) -> Option<String> {

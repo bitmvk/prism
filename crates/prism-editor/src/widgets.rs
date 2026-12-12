@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use crate::document::{Progress};
 use crate::value_entry::{self, Units, ValueField};
 use crate::{
@@ -3386,7 +3387,7 @@ pub(crate) fn aspect_picker(
             let inst = state.find_instance(id)?;
             let def = state.cropping_tool(id)?;
             let ctx = state.tool_ctx_cached(eng, inst)?;
-            state.hook_value(def, def.callbacks.framings(&inst.params, &ctx))
+            state.hook_value(def, def.callbacks.framings(Caller::Gesture, &inst.params, &ctx))
         })
         .unwrap_or_default();
     let framing = |key: &OptionKey| framings.get(key.as_str()).copied();

@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use crate::{Change, Progress, Quality};
 use super::*;
 use crate::history::Dir;
@@ -610,7 +611,7 @@ fn white_balance_picks_its_own_input_in_the_stack_and_in_a_mask() {
     let def = rt.state.engine.as_ref().unwrap().registry().tool(&ToolId::new("builtin.white_balance")).unwrap();
     let xyz = working.to_xyz_d65().apply(input.map(f64::from)).map(|v| v as f32);
     let ctx = rt.state.instance_ctx(id).unwrap();
-    let picked = def.pick(&def.default_params(), &ctx, xyz, false).defined().unwrap().unwrap();
+    let picked = def.pick(Caller::Gesture, &def.default_params(), &ctx, xyz, false).defined().unwrap().unwrap();
     let mut want = def.default_params();
     def.params.apply_writes(&mut want, &picked.writes).unwrap();
     let (t, n) = (want.at_as::<f32>(param_path!("temperature")).unwrap(), want.at_as::<f32>(param_path!("tint")).unwrap());

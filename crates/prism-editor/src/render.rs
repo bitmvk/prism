@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::render::{Cancel, Coverage, Display, Render, Working};
 use prism_core::RenderScale;
 use super::*;
@@ -677,7 +678,7 @@ impl State {
         if def.crop_controls().is_none() {
             return false;
         }
-        let bounds = |p: &Params, ctx: &Ctx, frame: Rect| def.callbacks.bounds(p, ctx, frame).defined().ok().flatten();
+        let bounds = |p: &Params, ctx: &Ctx, frame: Rect| def.callbacks.bounds(Caller::Gesture, p, ctx, frame).defined().ok().flatten();
         let (Ok(ctx), Ok(frame)) = (
             eng.tool_ctx(rec, id),
             eng.render_size(rec, RenderRequest::full(RenderScale::SOURCE)),
@@ -685,9 +686,9 @@ impl State {
             return false;
         };
         let (Some(uncropped), Some(crop), Some(shown)) = (
-            def.uncropped(&inst.params).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
+            def.uncropped(Caller::Gesture, &inst.params).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
             bounds(&inst.params, &ctx, ctx.frame),
-            def.cropping(&inst.params, &ctx).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
+            def.cropping(Caller::Gesture, &inst.params, &ctx).defined().ok().flatten().and_then(|view| bounds(&view, &ctx, ctx.frame)),
         ) else {
             return false;
         };

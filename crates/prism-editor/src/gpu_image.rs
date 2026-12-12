@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -235,7 +236,7 @@ impl Warp {
         let n = WARP_CELLS;
         let from = (0..=n)
             .flat_map(|j| (0..=n).map(move |i| [i as f32 / n as f32, j as f32 / n as f32]))
-            .map(|uv| map.to_from(uv))
+            .map(|uv| map.to_from(Caller::Gesture, uv))
             .collect::<Result<_, _>>()
             .ok()?;
         Some(Self {

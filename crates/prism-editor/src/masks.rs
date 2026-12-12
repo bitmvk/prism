@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use crate::document::{Change, Progress};
 use prism_core::render::{Cancel, Coverage, MaskOverlay, NEVER_STALE, Render};
 use crate::render::{SUPERSEDED, render_failure};
@@ -1657,7 +1658,7 @@ impl Mapping {
             (at[0] - img[0]) / img[2] * self.frame_pt.width(),
             (at[1] - img[1]) / img[3] * self.frame_pt.height(),
         );
-        let p = eng.screen_to_tool(&self.rec, self.id, p).ok()?;
+        let p = eng.screen_to_tool(Caller::Gesture, &self.rec, self.id, p).ok()?;
         (p.x.is_finite() && p.y.is_finite()).then_some(p)
     }
 
@@ -1666,7 +1667,7 @@ impl Mapping {
     }
 
     fn handles(&self, eng: &Engine, img: [f32; 4]) -> Vec<(String, [f32; 2])> {
-        let handles = eng.handles(&self.rec, self.id).unwrap_or_default();
+        let handles = eng.handles(Caller::Gesture, &self.rec, self.id).unwrap_or_default();
         handles
             .into_iter()
             .map(|h| (h.id, self.to_screen(h.at, img)))
@@ -1828,7 +1829,7 @@ fn stroke_point(
         pressure: FULL_PRESSURE,
     };
     let def = st.def.clone();
-    let stroked = def.callbacks.stroke(&mut st.scratch, &st.ctx, ev);
+    let stroked = def.callbacks.stroke(Caller::Gesture, &mut st.scratch, &st.ctx, ev);
     st.dirty = true;
     if s.hook_value(&def, stroked).is_none()
         && let Some(v) = &mut s.masks.view
@@ -2012,7 +2013,7 @@ fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Result<P
     let to = h
         .map
         .to_tool(eng, [h.press_screen_pt[0] + by[0], h.press_screen_pt[1] + by[1]], h.img)?;
-    let drag = |p: &mut Params, id: &str, at: Pt| h.def.drag(p, &h.ctx, id, at).defined().map(drop);
+    let drag = |p: &mut Params, id: &str, at: Pt| h.def.drag(Caller::Gesture, p, &h.ctx, id, at).defined().map(drop);
     let mut p = h.start.clone();
     if let Some(id) = &h.id {
         return Some(drag(&mut p, id, to).map(|()| p));

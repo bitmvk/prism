@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use super::*;
@@ -1026,7 +1027,7 @@ fn pyramid_adjacent_tiles_match_union_render_seamlessly() {
         let id = inst.id();
         rec.edit(eng.registry(), |rec| rec.insert(Place::Stack, idx, StackEntry::Tool(inst)));
         for (path, val) in params {
-            eng.set_param(&mut rec, id, &ParamPath::parse(path).unwrap(), val)
+            eng.set_param(Caller::Gesture, &mut rec, id, &ParamPath::parse(path).unwrap(), val)
                 .unwrap();
         }
     }
@@ -1542,6 +1543,7 @@ fn pyramid_50mp_synthetic_raw_1_to_1_screen_fill_benchmark() {
     let exp_id = exp_inst.id();
     edited_rec.edit(eng.registry(), |rec| rec.insert(Place::Stack, idx, StackEntry::Tool(exp_inst)));
     eng.set_param(
+        Caller::Gesture,
         &mut edited_rec,
         exp_id,
         param_path!("tone.exposure"),
@@ -2803,6 +2805,7 @@ fn raw_without_embedded_preview_and_saved_edits_both_skip_stage_1_cleanly() {
     let exp_id = exp_inst.id();
     saved_rec.edit(eng.registry(), |rec| rec.push(Place::Stack, StackEntry::Tool(exp_inst)));
     eng.set_param(
+        Caller::Gesture,
         &mut saved_rec,
         exp_id,
         param_path!("tone.exposure"),
@@ -3409,7 +3412,7 @@ fn a_warped_fit_layer_fills_its_whole_frame() {
         ("geometry.constrain", ParamValue::Bool(false)),
         ("geometry.rotate", ParamValue::Float(20.0)),
     ] {
-        eng.set_param(&mut after, id, &ParamPath::parse(path).unwrap(), v).unwrap();
+        eng.set_param(Caller::Gesture, &mut after, id, &ParamPath::parse(path).unwrap(), v).unwrap();
     }
     let map = eng.output_map(&before, &after).unwrap().expect("a geometry map");
     let warp = Warp::new(&map).expect("the tilt moves pixels");

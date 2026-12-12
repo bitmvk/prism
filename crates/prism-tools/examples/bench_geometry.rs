@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::RenderScale;
 use prism_core::render::{Encoded, Render};
 use prism_core::edit::{EditRecord, InstanceId, SourceId, StackEntry};
@@ -31,7 +32,7 @@ fn add_tool(eng: &Engine, rec: &mut EditRecord, id: &str) -> InstanceId {
 
 fn set(eng: &Engine, rec: &mut EditRecord, id: InstanceId, path: &str, v: ParamValue) -> f64 {
     let t = Instant::now();
-    eng.set_param(rec, id, &ParamPath::parse(path).unwrap(), v)
+    eng.set_param(Caller::Plan, rec, id, &ParamPath::parse(path).unwrap(), v)
         .unwrap_or_else(|e| panic!("set {path}: {e}"));
     t.elapsed().as_secs_f64() * 1000.0
 }
@@ -254,7 +255,7 @@ fn main() {
             let mut r = rec.clone();
             let def = eng.registry().tool(&rec.find(geom).unwrap().tool).unwrap();
             if crop_view
-                && let prism_core::tool::HookOutcome::Value(p) = def.uncropped(&rec.find(geom).unwrap().params)
+                && let prism_core::tool::HookOutcome::Value(p) = def.uncropped(Caller::Plan, &rec.find(geom).unwrap().params)
             {
                 r.edit(eng.registry(), |r| r.find_mut(geom).unwrap().params = p);
             }

@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use prism_core::param_path;
 use prism_core::geom::{Pt, Rect, Size};
 use prism_core::tool::{Ctx, HandleShape};
@@ -43,7 +44,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
 
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let mut p = def.default_params();
-    let handles = cb.handles(&p, &ctx).defined().unwrap().unwrap();
+    let handles = cb.handles(Caller::Gesture, &p, &ctx).defined().unwrap().unwrap();
     let c = Pt::new(0.5, 1.0 / 3.0);
     assert_eq!(handles.len(), 2);
     assert_eq!((handles[0].id.as_str(), handles[0].at), ("center", c));
@@ -51,7 +52,7 @@ fn the_spotlight_example_installs_and_its_hooks_run() {
     assert!(matches!(handles[0].shape, HandleShape::Ellipse { rx, .. } if (rx - r).abs() < 1e-6));
     assert_eq!(handles[1].shape, HandleShape::Line(c));
 
-    let drag = |p: &mut prism_core::params::Params, c: &Ctx, id: &str, at: Pt| def.drag(p, c, id, at).defined().unwrap().unwrap();
+    let drag = |p: &mut prism_core::params::Params, c: &Ctx, id: &str, at: Pt| def.drag(Caller::Gesture, p, c, id, at).defined().unwrap().unwrap();
     drag(&mut p, &ctx, "center", Pt::new(0.25, 0.5));
     let center = p.at_as::<Pt>(param_path!("center")).unwrap();
     assert!(center.dist(Pt::new(0.25, 0.75)) < 1e-6, "{center:?}");

@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use super::*;
 
 pub(crate) const GUIDE_FLASH_SECS: f64 = 0.6;
@@ -163,7 +164,7 @@ pub(crate) fn guided_panel(s: &State, inst: &Instance) -> PanelParts {
             Some((def, ctx))
         });
     let shown = |at: Pt| match &map {
-        Some((def, ctx)) => s.hook_value(def, def.callbacks.forward(&inst.params, ctx, at)).unwrap_or(at),
+        Some((def, ctx)) => s.hook_value(def, def.callbacks.forward(Caller::Gesture, &inst.params, ctx, at)).unwrap_or(at),
         None => at,
     };
     for (i, guide) in guides.iter().enumerate() {
@@ -503,10 +504,10 @@ pub(crate) fn guide_canvas(
         None => (guides.clone(), inst.params.clone()),
     };
     let out_frame = s
-        .hook_defined(&def, def.callbacks.bounds(&draw_params, &ctx, ctx.frame))?
+        .hook_defined(&def, def.callbacks.bounds(Caller::Gesture, &draw_params, &ctx, ctx.frame))?
         .map(|r| Rect::from_size(r.width().max(1e-4), r.height().max(1e-4)))
         .unwrap_or(ctx.frame);
-    let forward_of = |params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(params, &ctx, at));
+    let forward_of = |params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(Caller::Gesture, params, &ctx, at));
     let drawn: Vec<Option<(Pt, Pt)>> = (draw_guides.iter())
         .map(|guide| Some((forward_of(&draw_params, guide.start)?, forward_of(&draw_params, guide.end)?)))
         .collect();
@@ -590,10 +591,10 @@ pub(crate) fn guide_canvas(
     let drag_ctx = ctx.clone();
     let inverse_def = def.clone();
     let inverse_at = move |s: &State, params: &Params, out: Pt| {
-        let at = s.hook_value(&inverse_def, inverse_def.callbacks.inverse(params, &drag_ctx, out))?;
+        let at = s.hook_value(&inverse_def, inverse_def.callbacks.inverse(Caller::Gesture, params, &drag_ctx, out))?;
         Some(clamp_to_frame(at, drag_ctx.frame))
     };
-    let forward_at = move |s: &State, params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(params, &ctx, at));
+    let forward_at = move |s: &State, params: &Params, at: Pt| s.hook_value(&def, def.callbacks.forward(Caller::Gesture, params, &ctx, at));
     let input = el()
         .key(format!("guide-canvas-{}", id.number()))
         .absolute(0.0, 0.0)

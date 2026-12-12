@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use super::*;
 
 pub(crate) const HOLD_ORIGINAL_MS: u64 = 300;
@@ -848,7 +849,7 @@ pub(crate) enum CropView {
 impl CropView {
     pub(crate) fn params(self, def: &ToolDef, p: &Params) -> HookOutcome<Params> {
         match self {
-            CropView::Crop(_) => def.uncropped(p),
+            CropView::Crop(_) => def.uncropped(Caller::Gesture, p),
         }
     }
 

@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use super::*;
 
 impl State {
@@ -459,7 +460,7 @@ pub(crate) fn raw_vignette_row(s: &State, eng: &Engine, rec: &EditRecord) -> Opt
                 }),
             };
             let probe = inst.and_then(|i| eng.frame_probe_value(rec, i.id()).ok().flatten());
-            match s.hook_defined(def, def.callbacks.status(&params, &ctx, probe.as_deref())) {
+            match s.hook_defined(def, def.callbacks.status(Caller::Gesture, &params, &ctx, probe.as_deref())) {
                 Some(Some(Some(text))) => {
                     s.vignette_source
                         .replace(Some((rec.source.clone(), s.doc.version(), text.clone())));

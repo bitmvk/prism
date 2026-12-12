@@ -51,8 +51,8 @@ impl Engine {
         Self::geometry_steps(res, layout, &stack[top + 1..])
     }
 
-    fn forward(res: &Resolved, i: &Instance, ctx: &Ctx, p: Pt) -> Result<Pt> {
-        res.def(i)?.map_to_output(&i.params, ctx, p).map_err(|failure| instance_failed(i, failure))
+    fn forward(caller: Caller, res: &Resolved, i: &Instance, ctx: &Ctx, p: Pt) -> Result<Pt> {
+        res.def(i)?.map_to_output(caller, &i.params, ctx, p).map_err(|failure| instance_failed(i, failure))
     }
 
     pub(super) fn source_layout(&self, res: &Resolved) -> Result<Arc<Layout>> {
@@ -60,11 +60,11 @@ impl Engine {
         RenderCtx::final_render(self).layout(res, &src, ReadScale::SOURCE)
     }
 
-    pub fn handles(&self, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
-        self.planned(rec, |res| self.handles_in(res, inst))
+    pub fn handles(&self, caller: Caller, rec: &EditRecord, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
+        self.planned(rec, |res| self.handles_in(caller, res, inst))
     }
 
-    fn handles_in(&self, res: &Resolved, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
+    fn handles_in(&self, caller: Caller, res: &Resolved, inst: InstanceId) -> Result<Vec<ScreenHandle>> {
         let rec = res.record();
         let i = rec.find(inst).ok_or(EngineError::UnknownInstance(inst))?;
         let def = res.def(i)?;
@@ -73,7 +73,7 @@ impl Engine {
         }
         let layout = self.source_layout(res)?;
         let after = Self::geometry_after(res, &layout, inst)?;
-        let handles = match def.callbacks.handles(&i.params, &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
+        let handles = match def.callbacks.handles(caller, &i.params, &layout.ctx_of(def, inst, ReadScale::SOURCE)) {
             HookOutcome::Value(h) => h,
             HookOutcome::NotDefined => Vec::new(),
             HookOutcome::Failed(failure) => return Err(tool_failed(def, failure)),
@@ -82,7 +82,7 @@ impl Engine {
         for h in handles {
             let mut at = h.at;
             for (g, ctx) in &after {
-                at = Self::forward(res, g, ctx, at)?;
+                at = Self::forward(caller, res, g, ctx, at)?;
             }
             out.push(ScreenHandle {
                 id: h.id,
@@ -93,13 +93,13 @@ impl Engine {
         Ok(out)
     }
 
-    pub fn screen_to_tool(&self, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
+    pub fn screen_to_tool(&self, caller: Caller, rec: &EditRecord, inst: InstanceId, pos: Pt) -> Result<Pt> {
         self.planned(rec, |res| {
             let layout = self.source_layout(res)?;
             let after = Self::geometry_after(res, &layout, inst)?;
             let mut p = pos;
             for (g, ctx) in after.iter().rev() {
-                p = res.def(g)?.map_to_input(&g.params, ctx, p).map_err(|failure| instance_failed(g, failure))?;
+                p = res.def(g)?.map_to_input(caller, &g.params, ctx, p).map_err(|failure| instance_failed(g, failure))?;
             }
             Ok(p)
         })

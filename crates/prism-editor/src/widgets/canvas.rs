@@ -1,3 +1,4 @@
+use prism_core::tool::Caller;
 use crate::document::{Progress};
 use super::*;
 use crate::crop_frame::shown_value;
@@ -113,17 +114,17 @@ pub(crate) fn on_canvas(
     };
     let tool_ctx = Ctx::new(1.0, Size::new(1, 1), frame);
     let uncropped = match def.crop_controls() {
-        Some(_) => s.hook_value(def, def.uncropped(&inst.params)),
+        Some(_) => s.hook_value(def, def.uncropped(Caller::Gesture, &inst.params)),
         None => None,
     };
     let is_geom_crop =
         uncropped.is_some() && targets.iter().any(|t| matches!(t.kind, TargetKind::Rect));
     let display_frame = match &uncropped {
-        Some(p) if is_geom_crop => s.hook_defined(def, def.callbacks.bounds(p, &tool_ctx, frame))?.unwrap_or(frame),
+        Some(p) if is_geom_crop => s.hook_defined(def, def.callbacks.bounds(Caller::Gesture, p, &tool_ctx, frame))?.unwrap_or(frame),
         _ => frame,
     };
     if is_geom_crop
-        && let Some(handles) = s.hook_defined(def, def.callbacks.handles(&inst.params, &tool_ctx))?
+        && let Some(handles) = s.hook_defined(def, def.callbacks.handles(Caller::Gesture, &inst.params, &tool_ctx))?
         && let Some(eff_r) = handles
             .into_iter()
             .find_map(|h| match h.shape {
@@ -421,7 +422,7 @@ fn apply_geometry_crop_drag(
     let tool_ctx = real_ctx.as_ref().unwrap_or(tool_ctx);
     let tool = s.find_instance(id)?.tool.clone();
     crate::crop_frame::write_crop_rect(s, &tool, &mut params, cd.start_val.clone())?;
-    s.hook_value(def, def.drag(&mut params, tool_ctx, crop_handle_id(cd.comp), p))?;
+    s.hook_value(def, def.drag(Caller::Gesture, &mut params, tool_ctx, crop_handle_id(cd.comp), p))?;
     params.at(&def.crop_controls()?.rect).cloned()
 }
 
