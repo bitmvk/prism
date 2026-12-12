@@ -898,7 +898,7 @@ fn files_picked_while_photos_are_selected_join_the_import() {
     open_picker(&mut rt);
     tap(&mut rt, "pick-fake:a");
     rt.update(|s, _| {
-        crate::library_ui::copy_picked(
+        crate::library_ui::picker::copy_picked(
             s,
             vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))],
         )
@@ -2741,7 +2741,7 @@ fn a_desktop_library_opens_a_folder_and_reads_its_photos_where_they_are() {
     assert!(has(&rt, "desk-lib-open-folder") && has(&rt, "desk-lib-open-files"));
 
     let r = root.clone();
-    rt.update(move |s, _| crate::library_ui::desk::link_folder(s, r));
+    rt.update(move |s, _| crate::library_ui::desk::scan::link_folder(s, r));
     settle(&mut rt, "folder read and placed", |s| s.lib.library.photos().len() == 2 && !s.lib.library.holds_any());
     rt.frame(1.0 / 60.0);
     let mut uris = library_uris(&rt.state);
@@ -2771,11 +2771,11 @@ fn a_photo_added_on_the_desk_is_held_out_of_the_grid_until_its_aspect_is_read() 
     let mut rt = desk_on(media.clone());
     let paths = |uris: [&str; 2]| uris.map(std::path::PathBuf::from).to_vec();
     let placed = paths(["fake:c", "fake:d"]);
-    rt.update(move |s, _| crate::library_ui::desk::opened_files(s, &placed));
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &placed));
     settle(&mut rt, "the first photos placed", |s| !s.lib.library.holds_any());
     media.hold(&["fake:a", "fake:b"]);
     let held = paths(["fake:a", "fake:b"]);
-    rt.update(move |s, _| crate::library_ui::desk::opened_files(s, &held));
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &held));
     rt.frame(1.0 / 60.0);
     let a = photo_id(&rt.state, "fake:a");
     assert!(rt.state.lib.library.is_held(a), "its aspect is still being read");
@@ -2803,7 +2803,7 @@ fn a_second_desk_library_frame_with_nothing_changed_walks_no_photos_and_lays_out
     use crate::test_seam::Seen::{DeskCountsComputed, DeskRowsLaidOut, LibraryShownComputed};
     let mut rt = desk_on(phone());
     let paths: Vec<std::path::PathBuf> = ["fake:a", "fake:b", "fake:c"].map(std::path::PathBuf::from).to_vec();
-    rt.update(move |s, _| crate::library_ui::desk::opened_files(s, &paths));
+    rt.update(move |s, _| crate::library_ui::desk::scan::opened_files(s, &paths));
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any() && idle(s));
     rt.frame(1.0 / 60.0);
     let before = (walks(LibraryShownComputed), walks(DeskCountsComputed), walks(DeskRowsLaidOut));
@@ -2855,7 +2855,7 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
         .collect();
     rt.update(move |s, _| {
         s.lib.library.import(&[("fake:b".into(), "b.dng".into())], 0);
-        crate::library_ui::desk::opened_files(s, &paths);
+        crate::library_ui::desk::scan::opened_files(s, &paths);
     });
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
     assert_eq!(rt.state.lib.selection.len(), 4, "the opened files come selected");

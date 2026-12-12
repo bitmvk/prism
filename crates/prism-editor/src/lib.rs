@@ -60,10 +60,10 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
     let scale = cx.env().scale.max(0.5);
     match s.lib.screen() {
         library_ui::Screen::Library if !s.phone() => {
-            return library_ui::desk::view(s, cx.safe_area(), scale);
+            return library_ui::desk::screen::view(s, cx.safe_area(), scale);
         }
-        library_ui::Screen::Library => return library_ui::library_view(s, cx.safe_area(), scale),
-        library_ui::Screen::Picker => return library_ui::picker_view(s, cx.safe_area()),
+        library_ui::Screen::Library => return library_ui::screen::library_view(s, cx.safe_area(), scale),
+        library_ui::Screen::Picker => return library_ui::picker::picker_view(s, cx.safe_area()),
         library_ui::Screen::Settings => return settings_ui::view(s, cx.safe_area()),
         library_ui::Screen::Editor if !s.phone() => return desktop::view(s, cx),
         library_ui::Screen::Editor => {}

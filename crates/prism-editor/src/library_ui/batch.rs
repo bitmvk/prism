@@ -1,0 +1,549 @@
+use super::*;
+
+pub(super) const BATCH_FAILURES_NAMED: usize = 3;
+pub(super) const BATCH_JOBS_AT_ONCE: usize = 1;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BatchKind {
+    Export,
+    Paste,
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotStarted {
+    StoppedBeforeItsTurn,
+    EngineGone,
+}
+
+pub(crate) struct Batch {
+    pub(crate) kind: BatchKind,
+    pub(super) todo: VecDeque<PhotoId>,
+    pub(crate) total: usize,
+    pub(crate) done: usize,
+    pub(super) skipped: Vec<NotStarted>,
+    pub(super) failed: Vec<String>,
+    pub(super) warnings: usize,
+    pub(super) in_flight: usize,
+    pub(super) copied: Option<Arc<Copied>>,
+    pub(super) also_reset: usize,
+    pub(super) heic_as_jpeg: bool,
+}
+
+impl Batch {
+    pub(super) fn handled(&self) -> usize {
+        self.done + self.skipped.len() + self.failed.len()
+    }
+
+    pub(super) fn has_room_for_a_job(&self) -> bool {
+        self.in_flight < BATCH_JOBS_AT_ONCE
+    }
+
+    #[cfg(test)]
+    pub(crate) fn jobs_built(&self) -> usize {
+        self.in_flight
+    }
+
+    #[cfg(test)]
+    pub(crate) fn not_started(&self) -> usize {
+        self.todo.len()
+    }
+}
+
+pub(super) fn copy_edits(s: &mut State) {
+    let [id] = s.lib.selection.ids()[..] else {
+        return;
+    };
+    let Some(p) = s.lib.library.get(id) else {
+        return;
+    };
+    let Some(eng) = s.engine.cloned() else {
+        return;
+    };
+    let name = p.name.clone();
+    let rec = match Library::record_of(p) {
+        Some(key) => (s.lib.library.store_for(id))
+            .load(&prism_core::edit::SourceId(key.to_string()))
+            .map_err(|e| e.to_string())
+            .and_then(|saved| {
+                saved
+                    .map(|saved| eng.admit(saved).map_err(|e| e.to_string()))
+                    .transpose()
+            }),
+        None => Ok(None),
+    };
+    match rec {
+        Ok(rec) => match rec.as_ref().and_then(|rec| Copied::of(eng.registry(), rec)) {
+            Some(c) => {
+                s.lib.copied = Some(Arc::new(c));
+                s.lib.selection.clear();
+                s.toast_what_happened(
+                    format!("Copied the edits of {name}: select photos to paste them on"),
+                    ToastKind::Info,
+                );
+            }
+            None if rec.is_some_and(|r| !r.stack().is_empty()) => s.toast_what_happened(
+                format!("The edits of {name} need their own photo and can't be pasted"),
+                ToastKind::Info,
+            ),
+            None => s.toast_what_happened(format!("{name} has no edits to copy"), ToastKind::Info),
+        },
+        Err(e) => s.toast_what_happened(format!("Can't read the edits: {e}"), ToastKind::Error),
+    }
+}
+
+pub(super) fn batch_targets(s: &State) -> Vec<PhotoId> {
+    s.lib
+        .library
+        .photos()
+        .iter()
+        .map(|p| p.id)
+        .filter(|&id| s.lib.selection.contains(id) && !s.lib.missing.contains(&id))
+        .collect()
+}
+
+pub(super) fn batch_verb(kind: BatchKind) -> &'static str {
+    match kind {
+        BatchKind::Export => "the export",
+        BatchKind::Paste => "pasting",
+        BatchKind::Reset => "the reset",
+    }
+}
+
+pub(super) fn ask_paste(s: &mut State) {
+    if s.lib.selection.is_empty() || s.lib.copied.is_none() {
+        return;
+    }
+    let edited = batch_targets(s)
+        .into_iter()
+        .filter(|&id| s.lib.library.get(id).is_some_and(|p| p.edited))
+        .count();
+    if edited > 0 {
+        s.lib.confirm = Some(LibraryConfirm::Paste { edited });
+    } else {
+        start_batch(s, BatchKind::Paste);
+    }
+}
+
+pub(super) fn ask_export(s: &mut State) {
+    if s.lib.selection.is_empty() {
+        return;
+    }
+    let missing = missing_tools(s);
+    if missing > 0 {
+        s.lib.confirm = Some(LibraryConfirm::Export { missing_tools: missing });
+    } else {
+        start_batch(s, BatchKind::Export);
+    }
+}
+
+pub(super) fn missing_tools(s: &State) -> usize {
+    let Some(eng) = s.engine.get() else {
+        return 0;
+    };
+    batch_targets(s)
+        .into_iter()
+        .filter_map(|id| {
+            let p = s.lib.library.get(id).filter(|p| p.edited)?;
+            let key = prism_core::edit::SourceId(Library::record_of(p)?.to_string());
+            let saved = s.lib.library.store_for(id).load(&key).ok().flatten()?;
+            eng.admit(saved).ok()
+        })
+        .map(|rec| eng.skipped(&rec).len())
+        .sum()
+}
+
+pub(super) fn batch_choice(s: &State) -> (crate::export::ExportChoice, bool) {
+    let mut c = s.settings.export_choice();
+    let fallback =
+        c.format == crate::export::FileFormat::Heic && !s.lib.media.heic_supported();
+    if fallback {
+        c.format = crate::export::FileFormat::Jpeg;
+    }
+    (c, fallback)
+}
+
+pub(crate) fn exporting(s: &State) -> bool {
+    s.lib.batch.as_ref().is_some_and(|b| b.kind == BatchKind::Export)
+}
+
+pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
+    s.lib.confirm = None;
+    if s.lib.batch.is_some() {
+        return;
+    }
+    if s.engine.get().is_none() && kind != BatchKind::Reset {
+        s.toast_what_happened(
+            "Prism is still starting, try again in a moment",
+            ToastKind::Info,
+        );
+        return;
+    }
+    if kind == BatchKind::Export && s.export_running() {
+        s.toast_what_happened("An export is still running", ToastKind::Info);
+        return;
+    }
+    if s.finishing_export() {
+        s.toast_work_going_on("Finishing export…");
+        return;
+    }
+    let copied = match kind {
+        BatchKind::Paste => match &s.lib.copied {
+            Some(c) => Some(c.clone()),
+            None => return,
+        },
+        BatchKind::Export | BatchKind::Reset => None,
+    };
+    let mut ids = batch_targets(s);
+    let missing = s.lib.selection.len() - ids.len();
+    if kind == BatchKind::Reset {
+        ids.retain(|&id| s.lib.library.get(id).is_some_and(|p| p.edited));
+    }
+    let selected = s.lib.selection.len();
+    stop_selecting(s);
+    if ids.is_empty() {
+        let msg = if missing == selected {
+            "The selected originals are missing"
+        } else {
+            "The selected photos have no edits"
+        };
+        s.toast_what_happened(msg, ToastKind::Info);
+        return;
+    }
+    if missing > 0 {
+        s.toast_what_happened(
+            format!(
+                "Skipping {missing} photo{} whose original is missing",
+                plural(missing)
+            ),
+            ToastKind::Info,
+        );
+    }
+    s.lib.batch = Some(Batch {
+        kind,
+        total: ids.len(),
+        todo: ids.into(),
+        done: 0,
+        skipped: Vec::new(),
+        failed: Vec::new(),
+        warnings: 0,
+        in_flight: 0,
+        copied,
+        also_reset: 0,
+        heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
+    });
+    start_jobs_while_there_is_room(s);
+    finish_batch_if_done(s);
+}
+
+pub(super) fn start_jobs_while_there_is_room(s: &mut State) {
+    while s.lib.batch.as_ref().is_some_and(Batch::has_room_for_a_job) && start_or_skip_the_next_photo(s) {}
+}
+
+pub(super) fn start_or_skip_the_next_photo(s: &mut State) -> bool {
+    let ctx = s.engine.cloned().map(|eng| library_batch::Ctx {
+        eng,
+        raw_tools: s.raw_tools(),
+        platform: Some(s.lib.media.clone()),
+    });
+    let develop = Develop::of(s);
+    let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
+    let lib = &mut s.lib;
+    let Some(b) = lib.batch.as_mut() else {
+        return false;
+    };
+    let Some(id) = b.todo.pop_front() else {
+        return false;
+    };
+    let Some(p) = lib.library.get(id) else {
+        b.failed.push("a photo was removed".into());
+        return true;
+    };
+    let handle = FileHandle::from_provider(
+        p.name.clone(),
+        Original {
+            media: lib.media.clone(),
+            originals: lib.library.originals_dir(),
+            uri: p.uri.clone(),
+        },
+    );
+    let store = lib.library.store_for(id);
+    let job = match (b.kind, ctx) {
+        (BatchKind::Export, Some(ctx)) => {
+            library_batch::export_job(ctx, handle, store, choice, lib.media.clone(), location)
+        }
+        (BatchKind::Paste, Some(ctx)) => {
+            let copied = b.copied.clone().expect("a paste batch starts only with edits copied");
+            library_batch::paste_job(ctx, id, handle, store, copied)
+        }
+        (BatchKind::Export | BatchKind::Paste, None) => {
+            b.skipped.push(NotStarted::EngineGone);
+            return true;
+        }
+        (BatchKind::Reset, _) => {
+            let bucket = lib.thumbs.bucket(&ThumbKey::Library(id));
+            let make = original_thumb(
+                lib.media.clone(),
+                lib.library.originals_dir(),
+                p,
+                bucket,
+                bucket,
+            );
+            library_batch::unedited_job(id, move || made_now(make()?, develop.as_ref(), bucket))
+        }
+    };
+    b.in_flight += 1;
+    lib.batch_jobs.push_back(id, job);
+    true
+}
+
+pub(super) fn made_now(made: Loaded, develop: Option<&Develop>, bucket: u32) -> Result<Thumb, String> {
+    let busy = || "its raw can't be developed yet".to_string();
+    match made {
+        Loaded::Done(t) => Ok(t),
+        Loaded::Develop(shown, f) => match develop.map(|d| f(d, bucket)) {
+            Some(Ok(Some(t))) => Ok(t),
+            Some(Err(e)) => shown.ok_or(e),
+            Some(Ok(None)) | None => Err(busy()),
+        },
+        Loaded::Interim(_) | Loaded::Skipped => Err(busy()),
+    }
+}
+
+pub(super) fn stop_batch(s: &mut State) {
+    let Some(b) = s.lib.batch.as_mut() else {
+        return;
+    };
+    let stopped = b.todo.drain(..).map(|_| NotStarted::StoppedBeforeItsTurn);
+    b.skipped.extend(stopped);
+    finish_batch_if_done(s);
+}
+
+pub(super) fn failures(failed: &[String]) -> String {
+    let mut out = failed[..failed.len().min(BATCH_FAILURES_NAMED)].join("; ");
+    if failed.len() > BATCH_FAILURES_NAMED {
+        out += &format!(" and {} more", failed.len() - BATCH_FAILURES_NAMED);
+    }
+    out
+}
+
+pub(super) fn finish_batch_if_done(s: &mut State) {
+    let Some(b) = &s.lib.batch else {
+        return;
+    };
+    if !b.todo.is_empty() || b.in_flight > 0 {
+        return;
+    }
+    let b = s.lib.batch.take().expect("checked");
+    let n = b.done;
+    let mut msg = match b.kind {
+        BatchKind::Export => format!("Exported {n} photo{}", plural(n)),
+        BatchKind::Paste => format!("Pasted edits onto {n} photo{}", plural(n)),
+        BatchKind::Reset => {
+            s.lib.library.save();
+            format!("Reset the edits of {n} photo{}", plural(n))
+        }
+    };
+    if b.also_reset > 0 {
+        let k = b.also_reset;
+        msg += &format!(
+            " and {k} more sharing {} file",
+            if n + k == 2 { "the same" } else { "their" }
+        );
+    }
+    if b.heic_as_jpeg && n > 0 {
+        msg += " as JPEG (this phone can't write HEIC)";
+    }
+    if !b.skipped.is_empty() {
+        msg += &format!(", {} skipped", b.skipped.len());
+    }
+    if b.warnings > 0 {
+        msg += &format!(
+            ", {} without everything (see Settings › Export)",
+            b.warnings
+        );
+    }
+    let left_out = b
+        .copied
+        .as_ref()
+        .filter(|_| n > 0)
+        .and_then(|c| LeftOut::message(c.left_out));
+    if let Some(l) = left_out {
+        msg += &format!(". {l}");
+    }
+    if b.failed.is_empty() {
+        s.toast_what_happened(msg, ToastKind::Info);
+    } else {
+        let f = b.failed.len();
+        s.toast_what_happened(
+            format!("{msg}; {f} failed: {}", failures(&b.failed)),
+            ToastKind::Error,
+        );
+    }
+}
+
+pub(super) fn land_batch(s: &mut State) -> bool {
+    let done = s.lib.batch_jobs.take_done();
+    if done.is_empty() {
+        return false;
+    }
+    for (id, r) in done {
+        let Some(b) = s.lib.batch.as_mut() else {
+            break;
+        };
+        assert!(b.in_flight > 0, "a batch job landed that the batch never started");
+        b.in_flight -= 1;
+        match r {
+            Ok(Done::Exported { warning }) => {
+                b.done += 1;
+                b.warnings += usize::from(warning);
+            }
+            Ok(Done::Pasted { id, .. } | Done::Unedited { id, .. })
+                if s.lib.library.get(id).is_none() =>
+            {
+                b.failed.push("a photo was removed".into());
+            }
+            Ok(Done::Pasted {
+                id,
+                key,
+                rec,
+                thumb,
+            }) => {
+                b.done += 1;
+                s.lib.library.note_opened(id, &key, true);
+                s.lib.library.save_record(id, &Arc::new(*rec), ContentVersion::default());
+                show_thumb(s, id, thumb);
+            }
+            Ok(Done::Unedited { id, thumb }) => {
+                b.done += 1;
+                let reset = s.lib.library.reset_edits(id);
+                let others: Vec<PhotoId> = reset
+                    .into_iter()
+                    .filter(|x| *x != id && !b.todo.contains(x))
+                    .collect();
+                b.also_reset += others.len();
+                match thumb {
+                    Ok(thumb) => show_thumb(s, id, thumb),
+                    Err(e) => {
+                        eprintln!("prism: no thumbnail of photo {id} after its reset: {e}");
+                        drop_thumb(s, id, e);
+                    }
+                }
+                for other in others {
+                    let develop = Develop::of(s);
+                    if let Some(p) = s.lib.library.get(other) {
+                        let key = ThumbKey::Library(other);
+                        let bucket = s.lib.thumbs.bucket(&key);
+                        let make = original_thumb(
+                            s.lib.media.clone(),
+                            s.lib.library.originals_dir(),
+                            p,
+                            bucket,
+                            bucket,
+                        );
+                        let writer = s.lib.library.renew_thumbs(other);
+                        s.lib.thumbs.blank(&key);
+                        s.lib.thumbs.push_front(
+                            key,
+                            bucket,
+                            Box::new(move || {
+                                writer.remove();
+                                let t = made_now(make()?, develop.as_ref(), bucket)?;
+                                writer.write(&t, bucket)?;
+                                Ok(t)
+                            }),
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                let name = s.lib.library.get(id).map_or_else(|| "a photo".to_string(), |p| p.name.clone());
+                if let Some(b) = s.lib.batch.as_mut() {
+                    b.failed.push(format!("{name}: {e}"));
+                }
+            }
+        }
+    }
+    start_jobs_while_there_is_room(s);
+    finish_batch_if_done(s);
+    true
+}
+
+pub(super) fn drop_thumb(s: &mut State, id: PhotoId, e: String) {
+    let key = ThumbKey::Library(id);
+    s.lib.thumbs.blank(&key);
+    let writer = s.lib.library.renew_thumbs(id);
+    let bucket = s.lib.thumbs.bucket(&key);
+    s.lib.thumbs.push_front(
+        key,
+        bucket,
+        Box::new(move || {
+            writer.remove();
+            Err(e)
+        }),
+    );
+}
+
+pub(super) fn show_thumb(s: &mut State, id: PhotoId, thumb: Thumb) {
+    let writer = s.lib.library.renew_thumbs(id);
+    let key = ThumbKey::Library(id);
+    let kept = library::thumb_bucket(thumb.width.max(thumb.height) as f32);
+    s.lib.thumbs.push_front(
+        key,
+        kept,
+        Box::new(move || {
+            writer.replace(&thumb, kept)?;
+            Ok(thumb)
+        }),
+    );
+}
+
+pub(super) fn reset_selected(s: &mut State) {
+    start_batch(s, BatchKind::Reset);
+}
+
+pub(super) fn batch_bar(b: &Batch) -> El {
+    let t = tok::theme(true);
+    let what = match b.kind {
+        BatchKind::Export => "Exporting",
+        BatchKind::Paste => "Pasting edits",
+        BatchKind::Reset => "Resetting edits",
+    };
+    let at = (b.handled() + 1).min(b.total);
+    let frac = b.handled() as f32 / b.total.max(1) as f32;
+    col()
+        .key("library-batch")
+        .pin(Some(16.0), None, Some(16.0), Some(20.0))
+        .padding(12.0)
+        .gap(8.0)
+        .radius(16.0)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .paint_order(20)
+        .role("status")
+        .label(format!("{what} {at} of {}", b.total))
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .child(
+                    text(format!("{what} {at} of {}…", b.total))
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .a11y_hidden(),
+                )
+                .child(spacer())
+                .child(
+                    text_button("library-batch-stop", "Stop")
+                        .h(32.0)
+                        .on_press(stop_batch),
+                ),
+        )
+        .child(
+            el().w_full().h(4.0).radius(2.0).fill(t.card_border).child(
+                el().w_frac(frac.clamp(0.0, 1.0))
+                    .h_full()
+                    .radius(2.0)
+                    .fill(tok::accent(0, true)),
+            ),
+        )
+}

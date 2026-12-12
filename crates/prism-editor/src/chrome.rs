@@ -1188,7 +1188,7 @@ fn toast_area(s: &State) -> ToastArea {
     match (s.lib.screen(), s.phone()) {
         (Screen::Editor, false) => within(areas.stage),
         (Screen::Library, false) => within(areas.desk_library_centre),
-        (Screen::Library, true) if crate::library_ui::access_banner_shown(s) => {
+        (Screen::Library, true) if crate::library_ui::screen::access_banner_shown(s) => {
             match areas.library_access_banner {
                 Measured::Measured([_, y, _, h]) => ToastArea::Below { y: y + h },
                 Measured::Unmeasured => ToastArea::UnderTheTopBar,

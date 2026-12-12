@@ -1,0 +1,1121 @@
+use super::*;
+
+pub(super) const SIDEBAR_W: f32 = 236.0;
+pub(super) const INFO_W: f32 = 284.0;
+pub(super) const TOOLBAR_H: f32 = 44.0;
+pub(super) const STATUS_H: f32 = 26.0;
+pub(super) const SIDE_ROW_H: f32 = 26.0;
+pub(super) const SIDE_PAD: f32 = 12.0;
+pub(super) const ROW_TARGET_H: f32 = 170.0;
+pub(super) const GAP: f32 = 4.0;
+pub(super) const DAY_H: f32 = 36.0;
+pub(super) const GRID_PAD: f32 = 14.0;
+pub(super) const DESK_PREVIEW_PX: f32 = 2048.0;
+pub(super) const FONT: TextStyle = TextStyle::new(12.5, 400.0);
+pub(super) const FONT_STRONG: TextStyle = TextStyle::new(12.5, 600.0);
+pub(super) const SMALL: TextStyle = TextStyle::new(11.5, 400.0);
+pub(super) const SECTION: TextStyle = TextStyle::new(11.0, 600.0);
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Item {
+    Day { label: String, count: usize },
+    Row { h: f32, tiles: Vec<(PhotoId, f32, f32)> },
+}
+
+pub(crate) fn justify(aspects: &[(PhotoId, f32)], width: f32, target: f32, gap: f32) -> Vec<Item> {
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while start < aspects.len() {
+        let mut end = start;
+        let mut sum = 0.0;
+        while end < aspects.len() {
+            sum += aspects[end].1;
+            end += 1;
+            let gaps = gap * (end - start - 1) as f32;
+            if sum * target + gaps >= width {
+                break;
+            }
+        }
+        let gaps = gap * (end - start - 1) as f32;
+        let full = sum * target + gaps >= width;
+        let h = if full { (width - gaps) / sum } else { target };
+        let mut x = 0.0;
+        let tiles = aspects[start..end]
+            .iter()
+            .map(|&(id, a)| {
+                let w = a * h;
+                let t = (id, x, w);
+                x += w + gap;
+                t
+            })
+            .collect();
+        rows.push(Item::Row { h, tiles });
+        start = end;
+    }
+    rows
+}
+
+pub(super) fn items(s: &State, shown: &[PhotoId], width: f32) -> Vec<Item> {
+    let lib = &s.lib.library;
+    let photos: Vec<&Photo> = shown.iter().filter_map(|&id| lib.get(id)).collect();
+    if s.lib.desk.group == Group::None || s.lib.desk.sort != Sort::Taken {
+        let a: Vec<(PhotoId, f32)> = photos.iter().map(|p| (p.id, p.desk_aspect())).collect();
+        return justify(&a, width, ROW_TARGET_H, GAP);
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < photos.len() {
+        let day = when_of(lib, photos[i]).div_euclid(86_400);
+        let mut j = i;
+        while j < photos.len() && when_of(lib, photos[j]).div_euclid(86_400) == day {
+            j += 1;
+        }
+        out.push(Item::Day {
+            label: day_label(day * 86_400),
+            count: j - i,
+        });
+        let a: Vec<(PhotoId, f32)> = photos[i..j].iter().map(|p| (p.id, p.desk_aspect())).collect();
+        out.extend(justify(&a, width, ROW_TARGET_H, GAP));
+        i = j;
+    }
+    out
+}
+
+pub(super) fn hover_fill() -> Color {
+    Color::WHITE.alpha(0.06)
+}
+
+pub(super) fn selected_fill() -> Color {
+    tok::accent(0, true).alpha(0.22)
+}
+
+pub(super) fn section(title: &str) -> El {
+    let t = tok::theme(true);
+    row().w_full().h(28.0).px(SIDE_PAD).center_y().child(
+        text(title.to_string())
+            .font(SECTION)
+            .color(t.text_secondary)
+            .grow(1.0),
+    )
+}
+
+pub(super) fn side_row(
+    s: &State,
+    key: String,
+    icon_id: &str,
+    label: String,
+    count: Option<usize>,
+    on: bool,
+    indent: f32,
+) -> El {
+    let t = tok::theme(true);
+    row()
+        .key(key)
+        .w_full()
+        .h(SIDE_ROW_H)
+        .pl(SIDE_PAD + indent)
+        .pr(SIDE_PAD)
+        .gap(8.0)
+        .center_y()
+        .radius(5.0)
+        .fill(if on {
+            selected_fill()
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(hover_fill())
+        .role("button")
+        .checked(on)
+        .label(label.clone())
+        .child(icon(s, icon_id, 14.0).opacity(0.8).a11y_hidden())
+        .child(
+            text(label)
+                .font(FONT)
+                .color(t.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .a11y_hidden(),
+        )
+        .children(count.map(|n| {
+            text(n.to_string())
+                .font(SMALL)
+                .color(t.text_secondary)
+                .a11y_hidden()
+        }))
+}
+
+pub(super) fn open_button(s: &State, key: &str, icon_id: &str, label: &str, chord: &str) -> El {
+    let t = tok::theme(true);
+    row()
+        .key(key.to_string())
+        .w_full()
+        .h(30.0)
+        .px(10.0)
+        .gap(8.0)
+        .center_y()
+        .radius(6.0)
+        .fill(Color::WHITE.alpha(0.05))
+        .border(1.0, Color::WHITE.alpha(0.08))
+        .hover(Color::WHITE.alpha(0.1))
+        .role("button")
+        .label(label.to_string())
+        .help(format!("{label} ({chord})"))
+        .child(icon(s, icon_id, 15.0).a11y_hidden())
+        .child(
+            text(label.to_string())
+                .font(FONT_STRONG)
+                .color(t.text)
+                .grow(1.0)
+                .a11y_hidden(),
+        )
+        .child(
+            text(chord.to_string())
+                .font(SMALL)
+                .color(t.text_secondary)
+                .a11y_hidden(),
+        )
+}
+
+pub(super) fn sidebar(s: &State) -> El {
+    let t = tok::theme(true);
+    let counts = counts(s);
+    let folders = s.app_data.linked_folders();
+    let current = &s.lib.desk.collection;
+    let pick = |c: Collection| move |s: &mut State| s.lib.desk.collection = c.clone();
+    let mut list = col()
+        .key("desk-lib-sidebar-list")
+        .w_full()
+        .gap(1.0)
+        .px(6.0)
+        .child(section("LIBRARY"))
+        .child(
+            side_row(
+                s,
+                "desk-lib-all".into(),
+                "ui:grid",
+                "All photos".into(),
+                Some(counts.all),
+                *current == Collection::All,
+                0.0,
+            )
+            .on_press(pick(Collection::All)),
+        )
+        .child(
+            side_row(
+                s,
+                "desk-lib-edited".into(),
+                "ui:edit",
+                "Edited".into(),
+                Some(counts.edited),
+                *current == Collection::Edited,
+                0.0,
+            )
+            .on_press(pick(Collection::Edited)),
+        )
+        .child(
+            side_row(
+                s,
+                "desk-lib-recent".into(),
+                "ui:history",
+                "Recently added".into(),
+                Some(counts.recent),
+                *current == Collection::Recent,
+                0.0,
+            )
+            .on_press(pick(Collection::Recent)),
+        )
+        .child(
+            row().w_full().child(section("FOLDERS").grow(1.0)).child(
+                el().key("desk-lib-add-folder")
+                    .size(22.0, 22.0)
+                    .mr(6.0)
+                    .radius(5.0)
+                    .center()
+                    .hover(hover_fill())
+                    .role("button")
+                    .label("Open folder")
+                    .help("Open folder (Ctrl+Shift+O)")
+                    .child(icon(s, "ui:add", 13.0).a11y_hidden())
+                    .on_press(open_folder),
+            ),
+        );
+    if folders.is_empty() {
+        list = list.child(
+            text("Open a folder to keep its photos here. Prism reads them in place.")
+                .font(SMALL)
+                .color(t.text_secondary)
+                .px(SIDE_PAD)
+                .py(4.0)
+                .wrap(),
+        );
+    }
+    for FolderCount { folder: f, photos: count, subfolders: subs } in &counts.folders {
+        let count = *count;
+        let open = !s.lib.desk.collapsed.contains(f);
+        let folder = f.clone();
+        let toggle_key = f.clone();
+        let mut head = side_row(
+            s,
+            format!("desk-lib-folder-{}", folder_name(f)),
+            "ui:folder",
+            folder_name(f),
+            Some(count),
+            *current == Collection::Folder(f.clone()),
+            0.0,
+        )
+        .help(f.clone())
+        .on_press(pick(Collection::Folder(folder.clone())))
+        .on_secondary_press(move |_: &mut State, at: rune::PointerPress, tx: &mut Tx| {
+            let folder = folder.clone();
+            tx.popup_menu(
+                crate::desktop::context_menu([(
+                    "unlink",
+                    "Stop watching this folder".into(),
+                    true,
+                )]),
+                at,
+                move |s: &mut State, picked: Option<&str>, _: &mut Tx| {
+                    if picked == Some("unlink") {
+                        unlink_folder(s, &folder);
+                    }
+                },
+            );
+        });
+        if !subs.is_empty() {
+            head = head.child(
+                el().key(format!("desk-lib-folder-toggle-{}", folder_name(f)))
+                    .size(18.0, 18.0)
+                    .center()
+                    .rotate(if open {
+                        0.0
+                    } else {
+                        -std::f32::consts::FRAC_PI_2
+                    })
+                    .role("button")
+                    .label(if open { "Collapse" } else { "Expand" })
+                    .child(icon(s, "ui:chevron", 11.0).opacity(0.7).a11y_hidden())
+                    .on_press(move |s: &mut State| {
+                        let c = &mut s.lib.desk.collapsed;
+                        if !c.remove(&toggle_key) {
+                            c.insert(toggle_key.clone());
+                        }
+                    }),
+            );
+        }
+        list = list.child(head);
+        if open {
+            for (sub, n) in subs {
+                list = list.child(
+                    side_row(
+                        s,
+                        format!("desk-lib-folder-{}", folder_name(sub)),
+                        "ui:folder",
+                        folder_name(sub),
+                        Some(*n),
+                        *current == Collection::Folder(sub.clone()),
+                        16.0,
+                    )
+                    .on_press(pick(Collection::Folder(sub.clone()))),
+                );
+            }
+        }
+    }
+    if counts.opened > 0 {
+        list = list.child(section("OPENED FILES")).child(
+            side_row(
+                s,
+                "desk-lib-opened".into(),
+                "ui:image",
+                "Opened files".into(),
+                Some(counts.opened),
+                *current == Collection::Opened,
+                0.0,
+            )
+            .on_press(pick(Collection::Opened)),
+        );
+    }
+    col()
+        .key("desk-lib-sidebar")
+        .w(SIDEBAR_W)
+        .h_full()
+        .fill(t.card)
+        .child(
+            col()
+                .w_full()
+                .padding(10.0)
+                .gap(6.0)
+                .child(
+                    open_button(
+                        s,
+                        "desk-lib-open-folder",
+                        "ui:folder",
+                        "Open folder…",
+                        "Ctrl+Shift+O",
+                    )
+                    .on_press(open_folder),
+                )
+                .child(
+                    open_button(
+                        s,
+                        "desk-lib-open-files",
+                        "ui:image",
+                        "Open files…",
+                        "Ctrl+O",
+                    )
+                    .on_press(open_files),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .pb(10.0)
+                .child(list)
+                .scroll(ScrollSpec::default()),
+        )
+        .child(
+            row().w_full().h(36.0).px(10.0).center_y().child(
+                row()
+                    .key("library-settings")
+                    .h(28.0)
+                    .px(8.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(5.0)
+                    .hover(hover_fill())
+                    .role("button")
+                    .label("Settings")
+                    .child(icon(s, "ui:settings", 14.0).a11y_hidden())
+                    .child(text("Settings").font(FONT).color(t.text).a11y_hidden())
+                    .on_press(crate::settings_ui::open),
+            ),
+        )
+}
+
+pub(super) fn collection_title(s: &State) -> String {
+    match &s.lib.desk.collection {
+        Collection::All => "All photos".into(),
+        Collection::Edited => "Edited".into(),
+        Collection::Recent => "Recently added".into(),
+        Collection::Opened => "Opened files".into(),
+        Collection::Folder(f) => {
+            let roots = s.app_data.linked_folders();
+            match roots.iter().find(|r| *r != f && under(f, r)) {
+                Some(root) => format!("{} › {}", folder_name(root), folder_name(f)),
+                None => folder_name(f),
+            }
+        }
+    }
+}
+
+pub(super) fn chip(key: String, label: &str, on: bool) -> El {
+    let t = tok::theme(true);
+    el().key(key)
+        .h(24.0)
+        .px(10.0)
+        .center()
+        .radius(12.0)
+        .fill(if on {
+            tok::accent(0, true)
+        } else {
+            Color::WHITE.alpha(0.06)
+        })
+        .hover(if on {
+            tok::accent(0, true)
+        } else {
+            hover_fill()
+        })
+        .role("button")
+        .checked(on)
+        .label(label.to_string())
+        .child(
+            text(label.to_string())
+                .font(SMALL)
+                .color(if on { Color::WHITE } else { t.text })
+                .a11y_hidden(),
+        )
+}
+
+pub(super) fn toolbar(s: &State, shown: usize) -> El {
+    let t = tok::theme(true);
+    let search = row()
+        .key("desk-lib-search-box")
+        .w(240.0)
+        .h(28.0)
+        .px(8.0)
+        .gap(6.0)
+        .center_y()
+        .radius(6.0)
+        .fill(t.bg)
+        .border(1.0, Color::WHITE.alpha(0.1))
+        .child(icon(s, "ui:search", 13.0).opacity(0.6).a11y_hidden())
+        .child(
+            text_input(&s.lib.desk.query, FONT)
+                .key("desk-lib-search")
+                .single_line()
+                .label("Search photos")
+                .placeholder("Search name, camera, lens", t.text_secondary)
+                .color(t.text)
+                .grow(1.0)
+                .on_edit(|s: &mut State| &mut s.lib.desk.query),
+        );
+    let counts = counts(s);
+    let mut chips = row().gap(6.0).center_y();
+    for (c, n) in Chip::ALL.into_iter().zip(counts.chips_in_collection) {
+        chips = chips.child(
+            chip(
+                format!("desk-lib-chip-{}", c.title().to_lowercase()),
+                &format!("{} {n}", c.title()),
+                s.lib.desk.chip == c,
+            )
+            .on_press(move |s: &mut State| s.lib.desk.chip = c),
+        );
+    }
+    let group = s.lib.desk.group;
+    let sort = s.lib.desk.sort;
+    let toggle = |key: &str, label: String, help: &str| {
+        row()
+            .key(key.to_string())
+            .h(26.0)
+            .px(8.0)
+            .center_y()
+            .radius(5.0)
+            .hover(hover_fill())
+            .role("button")
+            .label(label.clone())
+            .help(help.to_string())
+            .child(
+                text(label)
+                    .font(SMALL)
+                    .color(t.text_secondary)
+                    .a11y_hidden(),
+            )
+    };
+    col()
+        .key("desk-lib-toolbar")
+        .w_full()
+        .child(
+            row()
+                .w_full()
+                .h(TOOLBAR_H)
+                .px(GRID_PAD)
+                .gap(12.0)
+                .center_y()
+                .child(
+                    text(collection_title(s))
+                        .key("desk-lib-title")
+                        .font(TextStyle::new(15.0, 600.0))
+                        .color(t.text)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{shown} photo{}", plural(shown)))
+                        .font(SMALL)
+                        .color(t.text_secondary),
+                )
+                .child(search),
+        )
+        .child(
+            row()
+                .w_full()
+                .h(34.0)
+                .px(GRID_PAD)
+                .gap(8.0)
+                .center_y()
+                .child(chips)
+                .child(el().grow(1.0))
+                .child(
+                    toggle(
+                        "desk-lib-group",
+                        format!(
+                            "Group: {}",
+                            if group == Group::Day { "Day" } else { "None" }
+                        ),
+                        "Click to switch grouping",
+                    )
+                    .on_press(move |s: &mut State| {
+                        s.lib.desk.group = if group == Group::Day {
+                            Group::None
+                        } else {
+                            Group::Day
+                        }
+                    }),
+                )
+                .child(
+                    toggle(
+                        "desk-lib-sort",
+                        format!("Sort: {}", sort.title()),
+                        "Click to change the order",
+                    )
+                    .on_press(move |s: &mut State| s.lib.desk.sort = sort.next()),
+                ),
+        )
+}
+
+pub(super) fn tile(s: &State, p: &Photo, x: f32, w: f32, h: f32, scale: f32) -> El {
+    let t = tok::theme(true);
+    let id = p.id;
+    let px = s
+        .lib
+        .thumbs
+        .record_demand(&ThumbKey::Library(id), w.max(h) * scale);
+    let selected = s.lib.selection.contains(id);
+    let focused = s.lib.desk.focus == Some(id);
+    let missing = s.lib.missing.contains(&id);
+    let mut c = el()
+        .key(ThumbKey::Library(id).cell_key())
+        .pin(Some(x), Some(0.0), None, None)
+        .size(w, h)
+        .radius(3.0)
+        .clip_rounded(3.0)
+        .role("button")
+        .checked(selected)
+        .label(p.name.clone())
+        .opacity(if missing { 0.45 } else { 1.0 })
+        .child(
+            el().w_full()
+                .h_full()
+                .fill(t.card)
+                .pixels_fit(&px, SurfaceFit::Fill)
+                .a11y_hidden(),
+        )
+        .on_press(move |s: &mut State, tx: &mut Tx| press_photo(s, id, tx.mods()))
+        .on_double_press(move |s: &mut State| open_photo(s, id))
+        .on_secondary_press(move |s: &mut State, at: rune::PointerPress, tx: &mut Tx| {
+            photo_menu(s, id, at, tx)
+        });
+    if is_raw(&p.name) {
+        c = c.child(
+            el().pin(Some(6.0), Some(6.0), None, None)
+                .px(5.0)
+                .py(1.0)
+                .radius(3.0)
+                .fill(Color::BLACK.alpha(0.6))
+                .child(
+                    text("RAW")
+                        .font(TextStyle::new(9.5, 700.0))
+                        .color(Color::WHITE),
+                )
+                .a11y_hidden(),
+        );
+    }
+    if p.edited {
+        c = c.child(
+            el().pin(None, None, Some(6.0), Some(6.0))
+                .size(18.0, 18.0)
+                .radius(9.0)
+                .center()
+                .fill(Color::BLACK.alpha(0.6))
+                .child(icon(s, "ui:edit", 11.0))
+                .a11y_hidden(),
+        );
+    }
+    if selected || focused {
+        c = c.child(
+            el().key(format!("lib-photo-ring-{id}"))
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .radius(3.0)
+                .border(
+                    if selected { 2.5 } else { 1.5 },
+                    if selected {
+                        tok::accent(0, true)
+                    } else {
+                        Color::WHITE.alpha(0.7)
+                    },
+                )
+                .a11y_hidden(),
+        );
+    }
+    c
+}
+
+pub(super) fn photo_menu(s: &mut State, id: PhotoId, at: rune::PointerPress, tx: &mut Tx) {
+    if !s.lib.selection.contains(id) {
+        press_photo(s, id, rune::Mods::default());
+    }
+    let n = s.lib.selection.len();
+    let menu = crate::desktop::context_menu([
+        ("edit", "Edit".to_string(), true),
+        ("show", "Show in folder".to_string(), true),
+        ("-", String::new(), true),
+        ("copy", "Copy edits".to_string(), n == 1),
+        ("paste", "Paste edits".to_string(), s.lib.copied.is_some()),
+        ("reset", "Reset edits".to_string(), true),
+        ("-", String::new(), true),
+        ("export", "Export…".to_string(), !s.export_running()),
+        ("remove", "Remove from library".to_string(), true),
+    ]);
+    tx.popup_menu(
+        menu,
+        at,
+        move |s: &mut State, picked: Option<&str>, tx: &mut Tx| match picked {
+            Some("edit") => open_photo(s, id),
+            Some("show") => show_in_folder(s, id, tx),
+            Some("copy") => copy_edits(s),
+            Some("paste") => ask_paste(s),
+            Some("reset") => s.lib.confirm = Some(LibraryConfirm::Reset),
+            Some("export") => ask_export(s),
+            Some("remove") => s.lib.confirm = Some(LibraryConfirm::Delete),
+            _ => {}
+        },
+    );
+}
+
+pub(super) fn show_in_folder(s: &mut State, id: PhotoId, tx: &mut Tx) {
+    let Some(dir) = s
+        .lib
+        .library
+        .get(id)
+        .and_then(|p| Path::new(&p.uri).parent().map(Path::to_path_buf))
+    else {
+        return;
+    };
+    if let Err(e) = tx.open_url(&format!("file://{}", dir.display())) {
+        s.toast_what_happened(format!("Can't show the folder: {e}"), ToastKind::Error);
+    }
+}
+
+pub(super) fn grid(s: &State, shown: &Versioned<Vec<PhotoId>>, scale: f32) -> El {
+    let width = rune::memo::layout_size("desk-lib-grid-scroll")
+        .map(|sz| sz[0] - 2.0 * GRID_PAD)
+        .filter(|w| *w > 1.0)
+        .unwrap_or(800.0);
+    let items = s
+        .lib
+        .desk
+        .rows
+        .get((shown.version(), width.to_bits(), s.lib.desk.group), || items(s, shown, width));
+    let key_items = items.clone();
+    let build_items = items.clone();
+    col()
+        .key("desk-lib-grid-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(
+            col()
+                .key("desk-lib-grid")
+                .w_full()
+                .growth(GrowthSpec::default())
+                .px(GRID_PAD)
+                .pb(72.0)
+                .virtual_rows(
+                    items.len(),
+                    ROW_TARGET_H,
+                    move |_: &State, i| match key_items.get(i) {
+                        Some(Item::Day { label, .. }) => format!("desk-lib-day-{label}").into(),
+                        Some(Item::Row { tiles, .. }) => match tiles.first() {
+                            Some(first) => format!("desk-lib-row-{}", first.0).into(),
+                            None => format!("desk-lib-item-{i}").into(),
+                        },
+                        None => format!("desk-lib-item-{i}").into(),
+                    },
+                    move |s: &State, i| match build_items.get(i) {
+                        Some(Item::Day { label, count }) => day_head(label, *count),
+                        Some(Item::Row { h, tiles }) => {
+                            let mut r = el().w_full().h(h + GAP);
+                            for &(id, x, w) in tiles {
+                                if let Some(p) = s.lib.library.get(id) {
+                                    r = r.child(tile(s, p, x, w, *h, scale));
+                                }
+                            }
+                            r
+                        }
+                        None => el(),
+                    },
+                )
+                .virtual_rows_version(items.version()),
+        )
+}
+
+pub(super) fn day_head(label: &str, count: usize) -> El {
+    let t = tok::theme(true);
+    row()
+        .w_full()
+        .h(DAY_H)
+        .gap(8.0)
+        .center_y()
+        .child(text(label.to_string()).font(FONT_STRONG).color(t.text))
+        .child(
+            text(format!("{count} photo{}", plural(count)))
+                .font(SMALL)
+                .color(t.text_secondary),
+        )
+}
+
+pub(super) fn selection_bar(s: &State) -> Option<El> {
+    let n = s.lib.selection.len();
+    if n < 2 || s.lib.batch.is_some() {
+        return None;
+    }
+    let t = tok::theme(true);
+    let action = |key: &str, label: &str, enabled: bool| {
+        el().key(key.to_string())
+            .h(28.0)
+            .px(10.0)
+            .center()
+            .radius(5.0)
+            .hover(hover_fill())
+            .opacity(if enabled { 1.0 } else { 0.4 })
+            .role("button")
+            .label(label.to_string())
+            .child(
+                text(label.to_string())
+                    .font(FONT)
+                    .color(t.text)
+                    .a11y_hidden(),
+            )
+    };
+    Some(
+        row()
+            .key("desk-lib-selection-bar")
+            .h(40.0)
+            .px(10.0)
+            .gap(2.0)
+            .center_y()
+            .radius(10.0)
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .paint_order(20)
+            .child(
+                text(format!("{n} selected"))
+                    .font(FONT_STRONG)
+                    .color(t.text)
+                    .px(6.0),
+            )
+            .child(el().w(1.0).h(20.0).fill(t.separator).a11y_hidden())
+            .child(
+                action("desk-lib-sel-paste", "Paste edits", s.lib.copied.is_some())
+                    .on_press(ask_paste),
+            )
+            .child(
+                action("desk-lib-sel-reset", "Reset", true).on_press(|s: &mut State| {
+                    s.lib.confirm = Some(LibraryConfirm::Reset);
+                }),
+            )
+            .child(
+                action("desk-lib-sel-export", "Export…", !s.export_running()).on_press(ask_export),
+            )
+            .child(
+                action("desk-lib-sel-remove", "Remove", true).on_press(|s: &mut State| {
+                    s.lib.confirm = Some(LibraryConfirm::Delete);
+                }),
+            )
+            .child(
+                el().key("desk-lib-sel-clear")
+                    .size(26.0, 26.0)
+                    .center()
+                    .radius(5.0)
+                    .hover(hover_fill())
+                    .role("button")
+                    .label("Clear selection")
+                    .help("Clear selection (Esc)")
+                    .child(icon(s, "ui:close", 12.0).a11y_hidden())
+                    .on_press(|s: &mut State| s.lib.selection.clear()),
+            ),
+    )
+    .map(|bar| {
+        row()
+            .pin(Some(0.0), None, Some(0.0), Some(14.0))
+            .justify_center()
+            .paint_order(20)
+            .child(bar)
+    })
+}
+
+pub(super) fn info_line(label: &str, value: String) -> El {
+    let t = tok::theme(true);
+    row()
+        .w_full()
+        .gap(8.0)
+        .child(
+            text(label.to_string())
+                .font(SMALL)
+                .color(t.text_secondary)
+                .w(64.0),
+        )
+        .child(
+            text(value)
+                .font(SMALL)
+                .color(t.text)
+                .grow(1.0)
+                .min_w(0.0)
+                .wrap(),
+        )
+}
+
+pub(super) fn info_panel(s: &State, scale: f32) -> El {
+    let t = tok::theme(true);
+    let panel = col()
+        .key("desk-lib-info")
+        .w(INFO_W)
+        .h_full()
+        .fill(t.card)
+        .padding(14.0)
+        .gap(10.0);
+    let Some(p) = s.lib.desk.focus.and_then(|id| s.lib.library.get(id)) else {
+        return panel.child(
+            text("Select a photo to see its details.")
+                .font(FONT)
+                .color(t.text_secondary)
+                .wrap(),
+        );
+    };
+    let id = p.id;
+    let w = INFO_W - 28.0;
+    let aspect = p.desk_aspect();
+    let px = s
+        .lib
+        .thumbs
+        .record_demand(&ThumbKey::Library(id), w * scale);
+    let meta = meta_of(s, p);
+    let mut lines = col().w_full().gap(6.0);
+    if let Some(m) = meta {
+        if let Some(taken) = m.taken {
+            lines = lines.child(info_line("Taken", when_label(taken)));
+        }
+        if let Some(c) = m.camera() {
+            lines = lines.child(info_line("Camera", c));
+        }
+        if let Some(l) = m.shot.as_ref().and_then(|x| x.lens.clone()) {
+            lines = lines.child(info_line("Lens", l));
+        }
+        if let Some(e) = m.exposure() {
+            lines = lines.child(info_line("Exposure", e));
+        }
+        if let Some((pw, ph)) = m.shot.as_ref().and_then(|x| x.pixels) {
+            lines = lines.child(info_line(
+                "Size",
+                format!(
+                    "{pw} × {ph} · {:.0} MP",
+                    pw as f32 * ph as f32 / 1_000_000.0
+                ),
+            ));
+        }
+        let ext = Path::new(&p.name)
+            .extension()
+            .map_or_else(String::new, |x| x.to_string_lossy().to_uppercase());
+        lines = lines.child(info_line(
+            "File",
+            format!("{ext} · {:.1} MB", m.bytes as f32 / 1_048_576.0),
+        ));
+    }
+    if let Some(dir) = Path::new(&p.uri).parent() {
+        lines = lines.child(info_line("Folder", dir.display().to_string()));
+    }
+    let button = |key: &str, label: &str, primary: bool| {
+        crate::value_entry::dialog_button(crate::Look::Pointer, key, label, primary).w_full()
+    };
+    panel
+        .child(
+            el().key("desk-lib-info-preview")
+                .w(w)
+                .h(w / aspect)
+                .radius(4.0)
+                .fill(t.bg)
+                .pixels_fit(&px, SurfaceFit::Fit),
+        )
+        .child(
+            text(p.name.clone())
+                .key("desk-lib-info-name")
+                .font(FONT_STRONG)
+                .color(t.text)
+                .truncate(),
+        )
+        .child(
+            text(if p.edited { "Edited" } else { "Not edited" })
+                .font(SMALL)
+                .color(if p.edited {
+                    tok::accent(0, true)
+                } else {
+                    t.text_secondary
+                }),
+        )
+        .child(lines)
+        .child(el().grow(1.0))
+        .child(
+            button("desk-lib-info-edit", "Edit photo", true)
+                .on_press(move |s: &mut State| open_photo(s, id)),
+        )
+        .child(
+            button("desk-lib-info-show", "Show in folder", false)
+                .on_press(move |s: &mut State, tx: &mut Tx| show_in_folder(s, id, tx)),
+        )
+        .child(
+            button("desk-lib-info-export", "Export…", false).on_press(move |s: &mut State| {
+                s.lib.selection.set_all([id]);
+                ask_export(s);
+            }),
+        )
+}
+
+pub(super) fn status_bar(s: &State, shown: usize) -> El {
+    let t = tok::theme(true);
+    let n = s.lib.selection.len();
+    let mut left = format!("{shown} photo{}", plural(shown));
+    if n > 0 {
+        left.push_str(&format!(" · {n} selected"));
+    }
+    if s.lib.desk.scans.busy() {
+        left.push_str(" · reading folders…");
+    }
+    row()
+        .key("desk-lib-status")
+        .w_full()
+        .h(STATUS_H)
+        .px(GRID_PAD)
+        .gap(16.0)
+        .center_y()
+        .fill(t.card)
+        .child(text(left).font(SMALL).color(t.text_secondary))
+        .child(el().grow(1.0))
+        .child(
+            text("Click selects · Shift/Ctrl+click adds · Double-click or Enter edits · Space previews")
+                .font(SMALL)
+                .color(t.text_secondary.alpha(0.8))
+                .truncate()
+                .min_w(0.0),
+        )
+}
+
+pub(super) fn empty(s: &State) -> El {
+    let t = tok::theme(true);
+    col()
+        .key("desk-lib-empty")
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(14.0)
+        .child(
+            text("Open a folder or some photos")
+                .font(TextStyle::new(17.0, 600.0))
+                .color(t.text),
+        )
+        .child(
+            text(
+                "Prism reads them where they are and keeps your edits beside them in its library.",
+            )
+            .font(FONT)
+            .color(t.text_secondary),
+        )
+        .child(
+            row()
+                .gap(10.0)
+                .child(
+                    crate::value_entry::dialog_button(
+                        crate::Look::Pointer,
+                        "desk-lib-empty-folder",
+                        "Open folder…",
+                        true,
+                    )
+                    .on_press(open_folder),
+                )
+                .child(
+                    crate::value_entry::dialog_button(
+                        crate::Look::Pointer,
+                        "desk-lib-empty-files",
+                        "Open files…",
+                        false,
+                    )
+                    .on_press(open_files),
+                ),
+        )
+        .children((!s.lib.library.photos().is_empty()).then(|| {
+            text("Nothing here matches. Try another collection, chip or search.")
+                .font(SMALL)
+                .color(t.text_secondary)
+        }))
+}
+
+pub(super) fn preview(s: &State) -> Option<[El; 2]> {
+    if !s.lib.desk.preview {
+        return None;
+    }
+    let p = s.lib.desk.focus.and_then(|id| s.lib.library.get(id))?;
+    let px = s.lib.thumbs.record_preview_demand(&ThumbKey::Library(p.id), DESK_PREVIEW_PX);
+    let card = col()
+        .key("desk-lib-preview")
+        .w_full()
+        .h_full()
+        .padding(24.0)
+        .gap(10.0)
+        .items_center()
+        .role("dialog")
+        .label(p.name.clone())
+        .child(
+            el().w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .pixels_fit(&px, SurfaceFit::Fit),
+        )
+        .child(
+            text(format!(
+                "{} · ←/→ next · Enter edits · Space or Esc closes",
+                p.name
+            ))
+            .font(SMALL)
+            .color(Color::WHITE.alpha(0.8)),
+        )
+        .modal(true, |s: &mut State| s.lib.desk.preview = false);
+    Some(crate::modal_layers(
+        crate::Look::Pointer,
+        "desk-lib-preview",
+        crate::Scrim::Viewer,
+        card,
+        [0.0; 2],
+    ))
+}
+
+pub(crate) fn view(s: &State, area: [f32; 4], scale: f32) -> El {
+    let t = tok::theme(true);
+    let photos = shown(s);
+    let body = if photos.is_empty() {
+        empty(s)
+    } else {
+        grid(s, &photos, scale)
+    };
+    let mut centre = el()
+        .key("desk-lib-centre")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .child(toolbar(s, photos.len()))
+                .child(body),
+        );
+    if let Some(b) = &s.lib.batch {
+        centre = centre.child(batch_bar(b));
+    } else if let Some(bar) = selection_bar(s) {
+        centre = centre.child(bar);
+    }
+    let main = row()
+        .key("desk-lib-main")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(sidebar(s))
+        .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
+        .child(crate::chrome::measures_toast_area(centre, crate::chrome::ToastAreaPart::DeskLibraryCentre))
+        .child(el().w(1.0).h_full().fill(t.separator).a11y_hidden())
+        .child(info_panel(s, scale));
+    let mut out = col()
+        .key("desk-library")
+        .w_full()
+        .h_full()
+        .pt(area[0])
+        .fill(t.bg)
+        .child(main)
+        .child(status_bar(s, photos.len()))
+        .children(confirm_layers(s, area));
+    if let Some(layers) = preview(s) {
+        out = out.children(layers);
+    }
+    out
+}

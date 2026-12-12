@@ -451,7 +451,7 @@ impl State {
     }
 
     pub(crate) fn export_running(&self) -> bool {
-        self.exporting.of().is_some() || library_ui::exporting(self)
+        self.exporting.of().is_some() || library_ui::batch::exporting(self)
     }
 
     pub(crate) fn open_export_panel(&mut self) {

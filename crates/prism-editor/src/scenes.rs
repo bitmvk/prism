@@ -268,6 +268,6 @@ pub fn scene_photo(s: &mut State) {
 
 pub fn scene_library(s: &mut State) {
     if let Ok(folder) = std::env::var("PRISM_SNAP_FOLDER") {
-        library_ui::desk::scene(s, &folder);
+        library_ui::desk::scan::scene(s, &folder);
     }
 }
