@@ -167,10 +167,10 @@ impl<'a> Exec<'a> {
                 StackEntry::Tool(inst) if stop == Some(Stop::Before(inst.id())) => return Ok(Flow::Stopped(img)),
                 StackEntry::Tool(inst) if self.res.noop(inst) => i += 1,
                 StackEntry::Tool(inst) => {
-                    let def = self.res.def(inst)?;
+                    let def = self.res.tool(inst)?;
                     let pixel = is_pixel_run(def, inst);
                     let joins = |t: &Instance| -> Result<bool> {
-                        let d = self.res.def(t)?;
+                        let d = self.res.tool(t)?;
                         Ok(if pixel { is_pixel_run(d, t) } else { d.is_geometry() })
                     };
                     let has_room = |group: &[&Instance]| !pixel || group.len() < MAX_FUSED;

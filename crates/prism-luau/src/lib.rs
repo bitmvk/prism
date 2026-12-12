@@ -351,17 +351,20 @@ fn attach_limited(def: &mut ToolDef, host: &Host, bake_limits: Limits) -> Result
             })),
             Hook::Inverse | Hook::Forward => {
                 let map: prism_core::tool::MapFn = Arc::new(move |caller, p, ctx| {
-                    s.call(caller, hook, |a, f| a.point_map(hook, f, p, ctx).map(drop))?;
-                    let (s, p, ctx) = (s.clone(), p.clone(), ctx.clone());
-                    let built: prism_core::tool::PointMap = Arc::new(move |points| {
-                        s.call(caller, hook, |a, f| {
-                            let point_map = a.point_map(hook, f, &p, &ctx)?;
+                    let (built_in, point_map) = s.with_vm_numbered(AnyVm, caller, HOOK_STEPS, |a, hooks, _| {
+                        let build = hooks.get(&hook).expect("a callback is attached only for a hook the script defines");
+                        a.point_map(hook, build, p, ctx)
+                    })?;
+                    let s = s.clone();
+                    let planned: prism_core::tool::PointMap = Arc::new(move |points| {
+                        let (_, mapped) = s.with_vm_numbered(built_in, caller, HOOK_STEPS, |_, _, _| {
                             (points.iter())
                                 .map(|&pt| conv(pt_from_lua(&point_map.call::<Value>(pt_to_lua(pt))?, hook.name())))
                                 .collect()
-                        })
+                        })?;
+                        Ok(mapped)
                     });
-                    Ok(built)
+                    Ok(planned)
                 });
                 if hook == Hook::Inverse {
                     cb.set_inverse(map);
@@ -639,38 +642,57 @@ impl Script {
         budget: Steps,
         f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
     ) -> HookResult<R> {
-        let mut lease = self.lease()?;
+        let lease = self.lease(AnyVm)?;
+        Self::in_lease(lease, &self.specs, &self.host, caller, budget, f).map(|(_, r)| r)
+    }
+
+    fn with_vm_numbered<R>(
+        &self,
+        which: impl WhichVm,
+        caller: Caller,
+        budget: Steps,
+        f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
+    ) -> HookResult<(VmNumber, R)> {
+        let lease = self.lease(which)?;
+        Self::in_lease(lease, &self.specs, &self.host, caller, budget, f)
+    }
+
+    fn in_lease<R>(
+        mut lease: VmLease<'_>,
+        specs: &ParamSchema,
+        host: &Host,
+        caller: Caller,
+        budget: Steps,
+        f: impl FnOnce(&mut Args, &HashMap<Hook, Function>, &Migrations) -> mlua::Result<R>,
+    ) -> HookResult<(VmNumber, R)> {
+        let number = lease.number;
         let vm = lease.vm.as_mut().expect("held until dropped");
         let mut args = Args {
             lua: &vm.lua,
-            specs: &self.specs,
+            specs,
             cache: &mut vm.cache,
-            lens_profiles: &self.host.lens_profiles,
+            lens_profiles: &host.lens_profiles,
         };
         let (hooks, migrations) = (&vm.hooks, &vm.migrations);
         vm.meter.metered(budget, stopped_at_a_step_after(caller), || f(&mut args, hooks, migrations))
+            .map(|r| (number, r))
             .map_err(|e| hook_error(&e, vm.limits.heap_bytes))
     }
 
-    fn lease(&self) -> HookResult<VmLease<'_>> {
-        let me = std::thread::current().id();
+    fn lease(&self, which: impl WhichVm) -> HookResult<VmLease<'_>> {
         let pool = &self.pool;
         let mut st = pool.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let idle = match st.idle.iter().position(|(t, _)| *t == me) {
-                Some(i) => Some(i),
-                None if st.made >= MAX_VMS => st.idle.len().checked_sub(1),
-                None => None,
-            };
-            if let Some(i) = idle {
-                let vm = st.idle.swap_remove(i).1;
-                return Ok(VmLease { pool, vm: Some(vm) });
+            if let Some(i) = which.idle_one(&st) {
+                let (_, number, vm) = st.idle.swap_remove(i);
+                return Ok(VmLease { pool, number, vm: Some(vm) });
             }
-            if st.made < MAX_VMS {
+            if which.may_make_one() && st.made < MAX_VMS {
+                let number = VmNumber(st.made);
                 st.made += 1;
                 drop(st);
                 return match load(&self.luau, &self.specs, HOOK_LIMITS) {
-                    Ok(vm) => Ok(VmLease { pool, vm: Some(vm) }),
+                    Ok(vm) => Ok(VmLease { pool, number, vm: Some(vm) }),
                     Err(e) => {
                         pool.state.lock().unwrap_or_else(|e| e.into_inner()).made -= 1;
                         Err(HookError { reason: format!("{}'s Luau did not load: {e}", self.name), fault: HookFault::DidNotLoad })
@@ -722,14 +744,51 @@ struct Pool {
 }
 
 struct PoolState {
-    idle: Vec<(ThreadId, Vm)>,
+    idle: Vec<(ThreadId, VmNumber, Vm)>,
     made: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VmNumber(usize);
+
+trait WhichVm {
+    fn idle_one(&self, st: &PoolState) -> Option<usize>;
+
+    fn may_make_one(&self) -> bool;
+}
+
+struct AnyVm;
+
+impl WhichVm for AnyVm {
+    fn idle_one(&self, st: &PoolState) -> Option<usize> {
+        let me = std::thread::current().id();
+        match st.idle.iter().position(|(t, _, _)| *t == me) {
+            Some(i) => Some(i),
+            None if st.made >= MAX_VMS => st.idle.len().checked_sub(1),
+            None => None,
+        }
+    }
+
+    fn may_make_one(&self) -> bool {
+        true
+    }
+}
+
+impl WhichVm for VmNumber {
+    fn idle_one(&self, st: &PoolState) -> Option<usize> {
+        assert!(self.0 < st.made, "a pool never drops a VM it made, so a numbered VM is always there to wait for");
+        st.idle.iter().position(|(_, n, _)| n == self)
+    }
+
+    fn may_make_one(&self) -> bool {
+        false
+    }
 }
 
 impl Pool {
     fn new(vm: Vm) -> Self {
         let state = PoolState {
-            idle: vec![(std::thread::current().id(), vm)],
+            idle: vec![(std::thread::current().id(), VmNumber(0), vm)],
             made: 1,
         };
         Self {
@@ -741,6 +800,7 @@ impl Pool {
 
 struct VmLease<'a> {
     pool: &'a Pool,
+    number: VmNumber,
     vm: Option<Vm>,
 }
 
@@ -748,7 +808,7 @@ impl Drop for VmLease<'_> {
     fn drop(&mut self) {
         if let Some(vm) = self.vm.take() {
             let mut st = self.pool.state.lock().unwrap_or_else(|e| e.into_inner());
-            st.idle.push((std::thread::current().id(), vm));
+            st.idle.push((std::thread::current().id(), self.number, vm));
             drop(st);
             self.pool.freed.notify_one();
         }

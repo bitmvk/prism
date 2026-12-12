@@ -483,35 +483,37 @@ fn handles_map_through_geometry_above_and_back() {
 
 fn bake_tool() -> ToolDef {
     ToolDef {
-        id: prism_core::ToolId::new("test.bake_mask"),
-        version: 1,
-        name: "Baked".into(),
-        icon: Icon::Raster(vec![0x89, b'P', b'N', b'G']),
-        input: InputKind::Rgb,
-        output: ToolOutput::Mask,
-        placement: Placement::Middle,
-        category: None,
-        gesture: true,
-        advisories: vec![],
-        identity: prism_core::tool::Identity::Never,
-        option_icons: Default::default(),
-        icon_from: None,
-        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
-        luau: None,
-        bake: None,
-        pick: None,
-        params: vec![ParamSpec {
-            key: "bits".into(),
-            label: "Bits".into(),
-            kind: ParamKind::Blob,
-            hidden: false,
+        tool: prism_core::tool::Tool {
+            id: prism_core::ToolId::new("test.bake_mask"),
+            version: 1,
+            name: "Baked".into(),
+            icon: Icon::Raster(vec![0x89, b'P', b'N', b'G']),
+            input: InputKind::Rgb,
+            output: ToolOutput::Mask,
+            placement: Placement::Middle,
+            category: None,
             gesture: true,
-        }].into(),
-        kind: ToolKind::Pixel {
-            wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
-                   if (p.bits == 0u) { return 0.0; }\n\
-                   return blob_bits_sample(ctx.pos, ctx.frame).r;\n}"
-                .into(),
+            advisories: vec![],
+            identity: prism_core::tool::Identity::Never,
+            option_icons: Default::default(),
+            icon_from: None,
+            loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            luau: None,
+            bake: None,
+            pick: None,
+            params: vec![ParamSpec {
+                key: "bits".into(),
+                label: "Bits".into(),
+                kind: ParamKind::Blob,
+                hidden: false,
+                gesture: true,
+            }].into(),
+            kind: ToolKind::Pixel {
+                wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
+                       if (p.bits == 0u) { return 0.0; }\n\
+                       return blob_bits_sample(ctx.pos, ctx.frame).r;\n}"
+                    .into(),
+            },
         },
         callbacks: {
             let mut callbacks = Callbacks::default();
@@ -674,7 +676,7 @@ fn migrate_upgrades_old_params() {
     let mut def = bake_tool();
     def.id = prism_core::ToolId::new("test.renamed");
     def.version = 2;
-    let mut specs = def.params.into_specs();
+    let mut specs = def.params.clone().into_specs();
     specs.push(ParamSpec {
         key: "strength".into(),
         label: "Strength".into(),
@@ -874,29 +876,31 @@ fn mobile_limits_reject_large_workgroups() {
         reach: None,
     };
     let tool = |wg: &str| ToolDef {
-        id: prism_core::ToolId::new("test.big"),
-        version: 1,
-        name: "Big".into(),
-        icon: Icon::Svg("<svg/>".into()),
-        input: InputKind::Rgb,
-        output: ToolOutput::Image,
-        placement: Placement::Late,
-        category: None,
-        gesture: true,
-        advisories: vec![],
-        identity: prism_core::tool::Identity::Never,
-        option_icons: Default::default(),
-        icon_from: None,
-        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
-        luau: None,
-        bake: None,
-        pick: None,
-        params: vec![].into(),
-        kind: ToolKind::Filter(FilterGraph {
-            passes: vec![pass(wg)],
-            output: "out".into(),
-            pixel: None,
-        }),
+        tool: prism_core::tool::Tool {
+            id: prism_core::ToolId::new("test.big"),
+            version: 1,
+            name: "Big".into(),
+            icon: Icon::Svg("<svg/>".into()),
+            input: InputKind::Rgb,
+            output: ToolOutput::Image,
+            placement: Placement::Late,
+            category: None,
+            gesture: true,
+            advisories: vec![],
+            identity: prism_core::tool::Identity::Never,
+            option_icons: Default::default(),
+            icon_from: None,
+            loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            luau: None,
+            bake: None,
+            pick: None,
+            params: vec![].into(),
+            kind: ToolKind::Filter(FilterGraph {
+                passes: vec![pass(wg)],
+                output: "out".into(),
+                pixel: None,
+            }),
+        },
         callbacks: Default::default(),
     };
     assert!(matches!(

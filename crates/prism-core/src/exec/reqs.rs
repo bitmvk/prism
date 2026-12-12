@@ -46,7 +46,7 @@ fn region_edge_samples(r: Region, fout: FrameExtent, k: f32) -> Vec<Pt> {
     samples
 }
 
-pub(crate) fn tool_failed(def: &ToolDef, failure: HookFailure) -> EngineError {
+pub(crate) fn tool_failed(def: &Tool, failure: HookFailure) -> EngineError {
     EngineError::Tool { tool: def.id.clone(), failure: ToolFailure::Hook(failure) }
 }
 
@@ -70,7 +70,7 @@ impl<'a> Exec<'a> {
         if self.res.noop(inst) {
             return Ok(r);
         }
-        let def = self.res.def(inst)?;
+        let def = self.res.tool(inst)?;
         let fin = self.pass.plan.layout.frame_of(inst.id);
         let fout = self.pass.plan.layout.frames_out[&inst.id];
         let bound = self.padded_px(fin, self.pass.scale);
@@ -117,7 +117,7 @@ impl<'a> Exec<'a> {
         let guided = self.range_guided();
         let radius = self.range_radius(self.range_ratio());
         for l in mask.layers.iter().filter(|l| self.res.runs(&l.source)) {
-            let def = self.res.def(&l.source)?;
+            let def = self.res.tool(&l.source)?;
             if guided && matches!(def.kind, ToolKind::RangeMask { .. }) {
                 need = need.union(r.expand(2 * radius));
             } else {
@@ -150,7 +150,7 @@ impl<'a> Exec<'a> {
         } else {
             match e {
                 StackEntry::Tool(inst) => {
-                    let def = self.res.def(inst)?;
+                    let def = self.res.tool(inst)?;
                     let whole_fits_one_tile = whole && bound.w.max(bound.h) <= self.eng.max_tile() as i32;
                     match &def.kind {
                         ToolKind::Geometry(_) if whole_fits_one_tile => bound,

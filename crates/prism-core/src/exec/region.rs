@@ -15,7 +15,7 @@ impl FrameExtent {
     }
 }
 
-pub(crate) fn sees_captured_frame(def: &crate::tool::ToolDef) -> bool {
+pub(crate) fn sees_captured_frame(def: &crate::tool::Tool) -> bool {
     def.input == crate::tool::InputKind::Mosaic || matches!(def.kind, ToolKind::Demosaic(_))
 }
 

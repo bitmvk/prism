@@ -37,58 +37,60 @@ fn tool_with_a_b_mode_group_and_list(on_change: Option<OnChangeFn>) -> ToolDef {
         callbacks.set_on_change(on_change);
     }
     ToolDef {
-        id: ToolId::new("test.linked"),
-        version: 1,
-        name: "Linked".into(),
-        icon: Icon::Svg("<svg/>".into()),
-        input: InputKind::Rgb,
-        output: ToolOutput::Image,
-        placement: Placement::Middle,
-        category: None,
-        gesture: true,
-        advisories: vec![],
-        identity: prism_core::tool::Identity::Never,
-        option_icons: Default::default(),
-        icon_from: None,
-        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
-        luau: None,
-        bake: None,
-        pick: None,
-        params: vec![
-            spec("a", float(0.0, -10.0, 10.0)),
-            spec("b", float(0.0, 0.0, 100.0)),
-            spec(
-                "mode",
-                ParamKind::Enum {
-                    default: "one".into(),
-                    options: vec![
-                        EnumOption::new("one", "One"),
-                        EnumOption::new("two", "Two"),
-                        EnumOption::new("three", "Three"),
-                    ],
-                    icons: Vec::new(),
-                },
-            ),
-            spec(
-                "group",
-                ParamKind::Struct {
-                    fields: vec![
-                        spec("x", float(0.0, -1.0, 1.0)),
-                        spec("y", float(0.0, -1.0, 1.0)),
-                    ],
-                },
-            ),
-            spec(
-                "list",
-                ParamKind::List {
-                    item: Box::new(float(0.0, 0.0, 1.0)),
-                    default_len: 2,
-                    max_len: None,
-                },
-            ),
-        ].into(),
-        kind: ToolKind::Pixel {
-            wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),
+        tool: prism_core::tool::Tool {
+            id: ToolId::new("test.linked"),
+            version: 1,
+            name: "Linked".into(),
+            icon: Icon::Svg("<svg/>".into()),
+            input: InputKind::Rgb,
+            output: ToolOutput::Image,
+            placement: Placement::Middle,
+            category: None,
+            gesture: true,
+            advisories: vec![],
+            identity: prism_core::tool::Identity::Never,
+            option_icons: Default::default(),
+            icon_from: None,
+            loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            luau: None,
+            bake: None,
+            pick: None,
+            params: vec![
+                spec("a", float(0.0, -10.0, 10.0)),
+                spec("b", float(0.0, 0.0, 100.0)),
+                spec(
+                    "mode",
+                    ParamKind::Enum {
+                        default: "one".into(),
+                        options: vec![
+                            EnumOption::new("one", "One"),
+                            EnumOption::new("two", "Two"),
+                            EnumOption::new("three", "Three"),
+                        ],
+                        icons: Vec::new(),
+                    },
+                ),
+                spec(
+                    "group",
+                    ParamKind::Struct {
+                        fields: vec![
+                            spec("x", float(0.0, -1.0, 1.0)),
+                            spec("y", float(0.0, -1.0, 1.0)),
+                        ],
+                    },
+                ),
+                spec(
+                    "list",
+                    ParamKind::List {
+                        item: Box::new(float(0.0, 0.0, 1.0)),
+                        default_len: 2,
+                        max_len: None,
+                    },
+                ),
+            ].into(),
+            kind: ToolKind::Pixel {
+                wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> vec4f { return px; }".into(),
+            },
         },
         callbacks,
     }

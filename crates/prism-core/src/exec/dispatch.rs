@@ -111,7 +111,7 @@ impl<'a> Exec<'a> {
         self.pass.stats.dispatches += 1;
     }
 
-    pub(super) fn tool_binds(&self, defs: &[(Arc<ToolDef>, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
+    pub(super) fn tool_binds(&self, defs: &[(&Tool, &Instance)]) -> (Vec<(wgpu::Buffer, BufferRange)>, Vec<Img>) {
         use crate::wgsl::ToolTexture;
         let mut bufs = Vec::new();
         let mut textures = Vec::new();
@@ -131,7 +131,7 @@ impl<'a> Exec<'a> {
     }
 
     pub(super) fn g1<'b>(
-        defs: &[(Arc<ToolDef>, &Instance)],
+        defs: &[(&Tool, &Instance)],
         bufs: &'b [(wgpu::Buffer, BufferRange)],
         textures: &'b [Img],
     ) -> Vec<Res<'b>> {
@@ -164,9 +164,9 @@ impl<'a> Exec<'a> {
         mask_out: bool,
         scale: ReadScale,
     ) -> Result<Img> {
-        let defs: Vec<(Arc<ToolDef>, &Instance)> = tools
+        let defs: Vec<(&Tool, &Instance)> = tools
             .iter()
-            .map(|i| Ok((self.res.def(i)?.clone(), *i)))
+            .map(|i| Ok((self.res.tool(i)?, *i)))
             .collect::<Result<Vec<_>>>()?;
         let fmt = if mosaic || mask_out {
             wgpu::TextureFormat::R32Float
@@ -180,7 +180,7 @@ impl<'a> Exec<'a> {
         };
         let unit = self.eng.unit(key, || {
             pixel_unit(
-                &defs.iter().map(|(d, _)| d.as_ref()).collect::<Vec<_>>(),
+                &defs.iter().map(|(d, _)| *d).collect::<Vec<_>>(),
                 fmt,
                 mask_out,
             )
@@ -217,12 +217,12 @@ impl<'a> Exec<'a> {
         out_frame: FrameExtent,
         out_region: Region,
     ) -> Result<FramePixels> {
-        let defs: Vec<(Arc<ToolDef>, &Instance)> = tools
+        let defs: Vec<(&Tool, &Instance)> = tools
             .iter()
-            .map(|i| Ok((self.res.def(i)?.clone(), *i)))
+            .map(|i| Ok((self.res.tool(i)?, *i)))
             .collect::<Result<Vec<_>>>()?;
         let unit = self.eng.unit(ShaderUnitKey::Geometry(ToolVersion::all(&defs)), || {
-            geometry_unit(&defs.iter().map(|(d, _)| d.as_ref()).collect::<Vec<_>>())
+            geometry_unit(&defs.iter().map(|(d, _)| *d).collect::<Vec<_>>())
         })?;
         let size = out_region.size();
         let out = self.texture(size, crate::wgsl::WORKING, "geometry");
@@ -261,9 +261,9 @@ impl<'a> Exec<'a> {
         mask: Option<&Img>,
         scale: ReadScale,
     ) -> Result<Img> {
-        let def = self.res.def(inst)?.clone();
+        let def = self.res.tool(inst)?;
         let graph = def.kind.graph().expect("validation admits only filter-graph tools where a graph runs");
-        let defs = vec![(def.clone(), inst)];
+        let defs = vec![(def, inst)];
         let (bufs, blobs) = self.tool_binds(&defs);
         let mut inter: HashMap<String, Img> = HashMap::new();
         let mut site = self.site_of(input, scale);
@@ -287,10 +287,10 @@ impl<'a> Exec<'a> {
                 continue;
             }
             let key = ShaderUnitKey::Pass {
-                tool: ToolVersion::of(&def),
+                tool: ToolVersion::of(def),
                 pass: pass.name.clone(),
             };
-            let unit = self.eng.unit(key, || pass_unit(&def, graph, pass))?;
+            let unit = self.eng.unit(key, || pass_unit(def, graph, pass))?;
             let size = {
                 let s = input.img.size;
                 let f = |v: u32| ((v as f32 * pass.writes.scale).ceil() as u32).max(1);

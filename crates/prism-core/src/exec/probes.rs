@@ -58,7 +58,7 @@ impl<'a> Exec<'a> {
         let pass = &self.pass;
         let layout = pass.plan.layout.clone();
         let src = pass.src.clone();
-        for site in probe_sites(self.res, &src, &layout, pass.stop, None)? {
+        for site in self.res.probe_sites(&src, &layout, pass.stop)? {
             let id = site.inst.id();
             let inst = site.inst;
             let outcome = match self.eng.caches.probe_outcome(&site.site_key, &inst.params, &self.ctx.hold) {

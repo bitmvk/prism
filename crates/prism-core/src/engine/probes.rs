@@ -3,7 +3,7 @@ use super::*;
 const PROBE_LONG_EDGE: f32 = 128.0;
 
 pub(crate) struct ProbeSite<'r> {
-    pub(crate) probe: &'r FrameProbe,
+    pub(crate) probe: ProbeRunAtExecution<'r>,
     pub(crate) inst: &'r Instance,
     pub(crate) input: Stop,
     pub(crate) key: Key<ProbeInputKey>,
@@ -77,7 +77,7 @@ impl<'r> ProbeWalk<'_, 'r> {
             return Ok(());
         }
         let ctx = self.layout.ctx_of(def, inst.id(), self.probe_scale);
-        let key = Engine::probe_input_key_for_entries(self.src, self.res, raw_key, entries_key, self.layout.host_data.generation());
+        let key = Engine::probe_input_key_for_entries(self.src, self.res.run_view(), raw_key, entries_key, self.layout.host_data.generation());
         let needed = match probe.needed(&inst.params, &ctx) {
             HookOutcome::Value(needed) => needed,
             HookOutcome::NotDefined => true,
@@ -87,7 +87,7 @@ impl<'r> ProbeWalk<'_, 'r> {
             }
         };
         let site_key = key.derive((inst.id(), &def.id, def.content_key(), needed));
-        self.found.push(ProbeSite { probe, inst, input, key, site_key, needed, ctx });
+        self.found.push(ProbeSite { probe: ProbeRunAtExecution::of(probe), inst, input, key, site_key, needed, ctx });
         Ok(())
     }
 }
@@ -155,7 +155,7 @@ pub(crate) fn probe_scale_for(src: &SourceImage) -> ReadScale {
 impl Engine {
     pub(crate) fn probe_input_key_for_entries(
         src: &SourceImage,
-        res: &Resolved,
+        res: RunView,
         raw_key: u64,
         entries_key: u64,
         data_gen: u64,

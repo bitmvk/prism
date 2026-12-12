@@ -35,11 +35,11 @@ use crate::params::{BlobRef, ParamValue, Params};
 use crate::raw::Original;
 use crate::registry::Registry;
 use crate::tool::{
-    Advisory, BakeCtx, Caller, Blob, BlobData, CpuImage, Ctx, FrameProbe, HandleShape, Hook, HookOutcome, InputKind,
+    Advisory, BakeCtx, Caller, Blob, BlobData, CpuImage, Ctx, FrameProbe, ProbeRunAtExecution, HandleShape, Hook, HookOutcome, InputKind,
     ProbeValue, Recorded, ToolDef, ToolId, ToolKind, ToolOutput,
 };
 use crate::exec::{instance_failed, tool_failed};
-use crate::resolve::{NOTHING_RENDERED, Resolved, Skip, SkipRule, Skipped};
+use crate::resolve::{NOTHING_RENDERED, Resolved, RunView, Skip, SkipRule, Skipped};
 use crate::cache::{AtlasKey, Caches, DataKey, DevelopInputs, Hold, Key, LutKey, ProbeInputKey, ProbeOutcome, ProbeSiteKey};
 pub use crate::cache::{DESKTOP_CACHE_TOTAL, PHONE_CACHE_TOTAL};
 use crate::plan::{Layout, LayoutAt, Uniforms};
@@ -395,42 +395,44 @@ mod tests {
             }),
         });
         ToolDef {
-            id: ToolId::new("test.host_data_probe"),
-            version: 1,
-            name: "Host Data Probe".into(),
-            icon: Icon::Svg("<svg/>".into()),
-            input: InputKind::Rgb,
-            output: ToolOutput::Image,
-            placement: Placement::Middle,
-            category: None,
-            gesture: true,
-            advisories: vec![],
-            identity: crate::tool::Identity::Never,
-            option_icons: Default::default(),
-            icon_from: None,
-            loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
-            luau: None,
-            bake: None,
-            pick: None,
-            params: vec![].into(),
-            kind: ToolKind::Filter(FilterGraph {
-                passes: vec![Pass {
-                    name: "add_probe".into(),
-                    form: crate::tool::PassForm::Raw(crate::tool::PassWrites::EveryTexel),
-                    wgsl: "@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) { let dims = textureDimensions(core_out); if (id.x >= dims.x || id.y >= dims.y) { return; } let px = textureLoad(core_input, vec2i(id.xy), 0); textureStore(core_out, vec2i(id.xy), vec4f(px.rgb + vec3f(core_probe().x), px.a)); }".into(),
-                    reads: vec![],
-                    writes: TexDecl {
-                        name: "out".into(),
-                        scale: 1.0,
-                        format: TexFormat::Rgba32f,
-                    },
-                    when: vec![],
-                    fallback: None,
-                    reach: None,
-                }],
-                output: "out".into(),
-                pixel: None,
-            }),
+            tool: crate::tool::Tool {
+                id: ToolId::new("test.host_data_probe"),
+                version: 1,
+                name: "Host Data Probe".into(),
+                icon: Icon::Svg("<svg/>".into()),
+                input: InputKind::Rgb,
+                output: ToolOutput::Image,
+                placement: Placement::Middle,
+                category: None,
+                gesture: true,
+                advisories: vec![],
+                identity: crate::tool::Identity::Never,
+                option_icons: Default::default(),
+                icon_from: None,
+                loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
+                luau: None,
+                bake: None,
+                pick: None,
+                params: vec![].into(),
+                kind: ToolKind::Filter(FilterGraph {
+                    passes: vec![Pass {
+                        name: "add_probe".into(),
+                        form: crate::tool::PassForm::Raw(crate::tool::PassWrites::EveryTexel),
+                        wgsl: "@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) { let dims = textureDimensions(core_out); if (id.x >= dims.x || id.y >= dims.y) { return; } let px = textureLoad(core_input, vec2i(id.xy), 0); textureStore(core_out, vec2i(id.xy), vec4f(px.rgb + vec3f(core_probe().x), px.a)); }".into(),
+                        reads: vec![],
+                        writes: TexDecl {
+                            name: "out".into(),
+                            scale: 1.0,
+                            format: TexFormat::Rgba32f,
+                        },
+                        when: vec![],
+                        fallback: None,
+                        reach: None,
+                    }],
+                    output: "out".into(),
+                    pixel: None,
+                }),
+            },
             callbacks,
         }
     }
@@ -507,8 +509,8 @@ mod tests {
         assert_ne!(base_key_g1, fresh_base_key, "base_key must include host_data generation");
         assert_ne!(proxy_key_g1, fresh_proxy_key, "proxy_key must include host_data generation");
         assert_ne!(
-            Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), NOTHING_RENDERED, g1),
-            Engine::probe_input_key_for_entries(&src, &res, res.raw_key(), NOTHING_RENDERED, g2),
+            Engine::probe_input_key_for_entries(&src, res.run_view(), res.raw_key(), NOTHING_RENDERED, g1),
+            Engine::probe_input_key_for_entries(&src, res.run_view(), res.raw_key(), NOTHING_RENDERED, g2),
             "probe_input_key must include host_data generation"
         );
         drop((fresh_direct_ctx, fresh_proxy_ctx));

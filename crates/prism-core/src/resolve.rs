@@ -1,7 +1,7 @@
 use crate::edit::{EditRecord, Instance, InstanceId, Mask, MaskLayer, MaskStack, Node, Role, StackEntry};
 use crate::registry::Registry;
 use crate::render::IdentityTools;
-use crate::tool::{ToolDef, ToolId};
+use crate::tool::{Tool, ToolDef, ToolId};
 use crate::util::{ContentHash, mix};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -141,15 +141,19 @@ impl<'r> Resolved<'r> {
         self.rec
     }
 
+    pub(crate) fn run_view(&'r self) -> RunView<'r> {
+        RunView(self)
+    }
+
     pub(crate) fn def(&self, inst: &Instance) -> crate::error::Result<&Arc<ToolDef>> {
-        self.tool(inst.id())
+        self.resolved(inst.id())
             .def
             .as_ref()
             .ok_or_else(|| crate::error::EngineError::UnknownTool(inst.tool.clone()))
     }
 
     pub(crate) fn runs(&self, inst: &Instance) -> bool {
-        self.tool(inst.id()).runs && !self.failed_in_plan(inst.id())
+        self.resolved(inst.id()).runs && !self.failed_in_plan(inst.id())
     }
 
     fn failed_in_plan(&self, id: InstanceId) -> bool {
@@ -169,11 +173,11 @@ impl<'r> Resolved<'r> {
     }
 
     pub(crate) fn cannot_run(&self, inst: &Instance) -> Option<Skip> {
-        self.tool(inst.id()).cannot_run
+        self.resolved(inst.id()).cannot_run
     }
 
     pub(crate) fn noop(&self, inst: &Instance) -> bool {
-        self.tool(inst.id()).noop || self.failed_in_plan(inst.id())
+        self.resolved(inst.id()).noop || self.failed_in_plan(inst.id())
     }
 
     pub(crate) fn entry_noop(&self, e: &StackEntry) -> bool {
@@ -191,7 +195,7 @@ impl<'r> Resolved<'r> {
         Ok(!self.noop(inst) && self.def(inst)?.is_geometry())
     }
 
-    fn tool(&self, id: InstanceId) -> &ResolvedTool {
+    fn resolved(&self, id: InstanceId) -> &ResolvedTool {
         self.tools
             .get(&id)
             .expect("a resolved record knows every instance of the record it resolved")
@@ -278,7 +282,7 @@ impl<'r> Resolved<'r> {
         for v in params.values() {
             v.for_each_blob_ref(&mut |r| blob_contents.push(self.rec.blobs().content_of(r)));
         }
-        let runs = self.tool(i.id()).runs;
+        let runs = self.resolved(i.id()).runs;
         let key = (i.id(), tool, tool_version, runs, params, opacity, blend, blob_contents).content_hash();
         self.insert(i.id(), key)
     }
@@ -322,6 +326,83 @@ impl<'r> Resolved<'r> {
             self.add_entries(entries),
         );
         self.insert(ms.id(), key)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RunView<'r>(&'r Resolved<'r>);
+
+impl<'r> RunView<'r> {
+    pub(crate) fn record(self) -> &'r EditRecord {
+        self.0.rec
+    }
+
+    pub(crate) fn tool(self, inst: &Instance) -> crate::error::Result<&'r Tool> {
+        self.0.def(inst).map(|def| &def.tool)
+    }
+
+    pub(crate) fn runs(self, inst: &Instance) -> bool {
+        self.0.runs(inst)
+    }
+
+    pub(crate) fn noop(self, inst: &Instance) -> bool {
+        self.0.noop(inst)
+    }
+
+    pub(crate) fn entries_noop(self, entries: &[StackEntry]) -> bool {
+        self.0.entries_noop(entries)
+    }
+
+    pub(crate) fn changes_geometry(self, inst: &Instance) -> crate::error::Result<bool> {
+        self.0.changes_geometry(inst)
+    }
+
+    pub(crate) fn fail_in_plan(self, inst: &Instance, failure: impl Into<crate::error::ToolFailure>) -> PlanFailure {
+        self.0.fail_in_plan(inst, failure)
+    }
+
+    pub(crate) fn instance_key(self, i: &Instance) -> u64 {
+        self.0.instance_key(i)
+    }
+
+    pub(crate) fn entry_key(self, e: &StackEntry) -> u64 {
+        self.0.entry_key(e)
+    }
+
+    pub(crate) fn raw_key(self) -> u64 {
+        self.0.raw_key
+    }
+
+    pub(crate) fn working_key(self) -> u64 {
+        self.0.working_key()
+    }
+
+    pub(crate) fn raw_tool_count(self) -> usize {
+        self.0.raw_tool_count()
+    }
+
+    pub(crate) fn key_rendered_before(self, id: InstanceId) -> u64 {
+        self.0.key_rendered_before(id)
+    }
+
+    pub(crate) fn plan_pass(
+        self,
+        ctx: &crate::render::RenderCtx,
+        src: Arc<crate::io::SourceImage>,
+        view: crate::engine::ReadView,
+        stop: Option<crate::exec::Stop>,
+        switches: crate::exec::Switches,
+    ) -> crate::error::Result<crate::exec::Pass> {
+        crate::exec::Pass::new(ctx, self.0, src, view, stop, switches)
+    }
+
+    pub(crate) fn probe_sites(
+        self,
+        src: &crate::io::SourceImage,
+        layout: &crate::plan::Layout,
+        stop: Option<crate::exec::Stop>,
+    ) -> crate::error::Result<Vec<crate::engine::ProbeSite<'r>>> {
+        crate::engine::probe_sites(self.0, src, layout, stop, None)
     }
 }
 

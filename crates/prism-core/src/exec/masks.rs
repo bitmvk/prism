@@ -48,7 +48,7 @@ impl<'a> Exec<'a> {
         &mut self,
         ms: &MaskStack,
         inst: &Instance,
-        def: &Arc<ToolDef>,
+        def: &Tool,
         input: &FramePixels,
         input_key: Option<&Key<FrameKey>>,
     ) -> Result<Img> {
@@ -84,7 +84,7 @@ impl<'a> Exec<'a> {
     fn run_dabs(
         &mut self,
         inst: &Instance,
-        def: &Arc<ToolDef>,
+        def: &Tool,
         param: &str,
         input: &FramePixels,
     ) -> Result<Img> {
@@ -123,7 +123,7 @@ impl<'a> Exec<'a> {
             self.work.copy(&c.img, &acc, [0, 0]);
             done = c.dabs.len();
         }
-        let defs = [(def.clone(), inst)];
+        let defs = [(def, inst)];
         let unit = self.eng.unit(ShaderUnitKey::Dabs(ToolVersion::of(def)), || dab_unit(def))?;
         let (bufs, blobs) = self.tool_binds(&defs);
         while done < dabs.len() {
@@ -175,9 +175,10 @@ impl<'a> Exec<'a> {
     ) -> Result<Img> {
         let mut acc: Option<Img> = None;
         let site = self.site_of(input, self.pass.scale);
-        for layer in mask.layers.iter().filter(|l| !self.res.noop(&l.source)) {
-            let def = self.res.def(&layer.source)?.clone();
-            let m = self.mask_source(ms, &layer.source, &def, input, input_key)?;
+        let res = self.res;
+        for layer in mask.layers.iter().filter(|l| !res.noop(&l.source)) {
+            let def = self.res.tool(&layer.source)?;
+            let m = self.mask_source(ms, &layer.source, def, input, input_key)?;
             let out = self.texture(input.img.size,
                 wgpu::TextureFormat::R32Float,
                 "mask",
@@ -205,7 +206,8 @@ impl<'a> Exec<'a> {
                 "empty mask",
             ),
         };
-        for m in mask.modifiers.iter().filter(|m| !self.res.noop(m)) {
+        let res = self.res;
+        for m in mask.modifiers.iter().filter(|m| !res.noop(m)) {
             acc = self.run_graph(m, input, Some(&acc), self.pass.scale)?;
         }
         Ok(acc)

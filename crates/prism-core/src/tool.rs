@@ -1219,6 +1219,19 @@ impl Callbacks {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ProbeRunAtExecution<'p>(&'p FrameProbe);
+
+impl<'p> ProbeRunAtExecution<'p> {
+    pub(crate) fn of(probe: &'p FrameProbe) -> Self {
+        Self(probe)
+    }
+
+    pub(crate) fn compute(self, p: &Params, pc: &ProbeCtx) -> Recorded<Result<ProbeValue, HookFailure>> {
+        self.0.compute(p, pc)
+    }
+}
+
 impl FrameProbe {
     pub fn needed(&self, p: &Params, ctx: &Ctx) -> HookOutcome<bool> {
         match &self.needed {
@@ -1249,6 +1262,26 @@ impl std::fmt::Debug for Callbacks {
 
 #[derive(Clone, Debug)]
 pub struct ToolDef {
+    pub tool: Tool,
+    pub callbacks: Callbacks,
+}
+
+impl std::ops::Deref for ToolDef {
+    type Target = Tool;
+
+    fn deref(&self) -> &Tool {
+        &self.tool
+    }
+}
+
+impl std::ops::DerefMut for ToolDef {
+    fn deref_mut(&mut self) -> &mut Tool {
+        &mut self.tool
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Tool {
     pub id: ToolId,
     pub version: u32,
     pub name: String,
@@ -1268,7 +1301,6 @@ pub struct ToolDef {
     pub bake: Option<BakeMode>,
     pub pick: Option<ParamPath>,
     pub kind: ToolKind,
-    pub callbacks: Callbacks,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1303,11 +1335,86 @@ impl HostCapability {
     }
 }
 
-impl ToolDef {
+impl Tool {
     pub fn default_params(&self) -> Params {
         self.params.defaults().clone()
     }
 
+    pub fn is_geometry(&self) -> bool {
+        matches!(self.kind, ToolKind::Geometry(_))
+    }
+
+    pub fn content_key(&self) -> u64 {
+        let script = self.luau.as_ref().map(|l| l.source.as_str());
+        (&self.id, self.version, script, self.params.defaults()).content_hash()
+    }
+
+    pub fn changes_frame(&self) -> bool {
+        matches!(&self.kind, ToolKind::Geometry(g) if g.frame == FrameEffect::Changes)
+    }
+
+    pub fn icon_file(&self, params: &Params) -> Option<&str> {
+        let path = self.icon_from.as_ref()?;
+        let ParamKind::Enum {
+            default,
+            options,
+            icons,
+        } = self.params.kind_at(path)?
+        else {
+            return None;
+        };
+        let chosen = match params.at(path) {
+            Some(ParamValue::Enum(k)) => k,
+            _ => default,
+        };
+        icons.get(crate::params::option_index(options, chosen)?).map(String::as_str)
+    }
+
+    pub fn uses_pixel_fast_path(&self, params: &Params) -> bool {
+        let ToolKind::Filter(g) = &self.kind else {
+            return false;
+        };
+        g.pixel.is_some()
+            && (g.passes.iter())
+                .filter(|p| !g.pixel_covers(p))
+                .all(|p| !self.pass_enabled(p, params))
+    }
+
+    pub(crate) fn brush(&self) -> Option<&BrushDef> {
+        match &self.kind {
+            ToolKind::Brush(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pass_enabled(&self, pass: &Pass, params: &Params) -> bool {
+        pass.when.is_empty()
+            || pass
+                .when
+                .iter()
+                .any(|path| !self.params.is_default_at(params, path))
+    }
+
+    pub fn check_param(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
+        self.params.check(path, value)
+    }
+
+    pub fn crop_controls(&self) -> Option<&CropControls> {
+        match &self.kind {
+            ToolKind::Geometry(g) => g.crop.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn line_guides(&self) -> Option<&LineGuides> {
+        match &self.kind {
+            ToolKind::Geometry(g) => g.guides.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+impl ToolDef {
     pub fn reports_identity(&self, caller: Caller, params: &Params) -> Result<bool, HookFailure> {
         match self.identity {
             Identity::Never => Ok(false),
@@ -1374,19 +1481,6 @@ impl ToolDef {
         }
     }
 
-    pub fn is_geometry(&self) -> bool {
-        matches!(self.kind, ToolKind::Geometry(_))
-    }
-
-    pub fn content_key(&self) -> u64 {
-        let script = self.luau.as_ref().map(|l| l.source.as_str());
-        (&self.id, self.version, script, self.params.defaults()).content_hash()
-    }
-
-    pub fn changes_frame(&self) -> bool {
-        matches!(&self.kind, ToolKind::Geometry(g) if g.frame == FrameEffect::Changes)
-    }
-
     pub fn frame_bounds(&self, caller: Caller, params: &Params, ctx: &Ctx, frame: Rect) -> Result<Option<Rect>, HookFailure> {
         if !self.changes_frame() {
             return Ok(None);
@@ -1396,33 +1490,6 @@ impl ToolDef {
             HookOutcome::Failed(f) => Err(f),
             HookOutcome::NotDefined => unreachable!("registration refuses a frame-changing tool without a bounds callback"),
         }
-    }
-
-    pub fn icon_file(&self, params: &Params) -> Option<&str> {
-        let path = self.icon_from.as_ref()?;
-        let ParamKind::Enum {
-            default,
-            options,
-            icons,
-        } = self.params.kind_at(path)?
-        else {
-            return None;
-        };
-        let chosen = match params.at(path) {
-            Some(ParamValue::Enum(k)) => k,
-            _ => default,
-        };
-        icons.get(crate::params::option_index(options, chosen)?).map(String::as_str)
-    }
-
-    pub fn uses_pixel_fast_path(&self, params: &Params) -> bool {
-        let ToolKind::Filter(g) = &self.kind else {
-            return false;
-        };
-        g.pixel.is_some()
-            && (g.passes.iter())
-                .filter(|p| !g.pixel_covers(p))
-                .all(|p| !self.pass_enabled(p, params))
     }
 
     pub fn reach(&self, caller: Caller, params: &Params, ctx: &Ctx) -> Result<ReachPx, HookFailure> {
@@ -1455,25 +1522,6 @@ impl ToolDef {
             }
         }
         Ok(total)
-    }
-
-    pub(crate) fn brush(&self) -> Option<&BrushDef> {
-        match &self.kind {
-            ToolKind::Brush(b) => Some(b),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn pass_enabled(&self, pass: &Pass, params: &Params) -> bool {
-        pass.when.is_empty()
-            || pass
-                .when
-                .iter()
-                .any(|path| !self.params.is_default_at(params, path))
-    }
-
-    pub fn check_param(&self, path: &ParamPath, value: &ParamValue) -> Result<(), ParamError> {
-        self.params.check(path, value)
     }
 
     pub fn apply_param(
@@ -1549,20 +1597,6 @@ impl ToolDef {
         })
     }
 
-    pub fn crop_controls(&self) -> Option<&CropControls> {
-        match &self.kind {
-            ToolKind::Geometry(g) => g.crop.as_ref(),
-            _ => None,
-        }
-    }
-
-    pub fn line_guides(&self) -> Option<&LineGuides> {
-        match &self.kind {
-            ToolKind::Geometry(g) => g.guides.as_ref(),
-            _ => None,
-        }
-    }
-
     pub fn pick(&self, caller: Caller, p: &Params, ctx: &Ctx, xyz: [f32; 3], raw: bool) -> HookOutcome<Picked> {
         self.callbacks.pick(caller, p, ctx, xyz, raw).and_then(|picked| {
             let mut checked = p.clone();
@@ -1572,7 +1606,6 @@ impl ToolDef {
             }
         })
     }
-
 }
 
 #[cfg(test)]

@@ -82,7 +82,7 @@ impl PlannedHooks {
 
 impl Layout {
     pub(crate) fn key_for(res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: &HostData) -> Key<LayoutKey> {
-        DevelopInputs::of(src, res, host_data.generation()).key((res.stack_key(), at.scale.bits(), at.raw_tools))
+        DevelopInputs::of(src, res.run_view(), host_data.generation()).key((res.stack_key(), at.scale.bits(), at.raw_tools))
     }
 
     pub(crate) fn build(res: &Resolved, src: &SourceImage, at: LayoutAt, host_data: HostData) -> Result<Self> {

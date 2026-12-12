@@ -520,6 +520,33 @@ fn a_point_map_is_built_once_for_the_params_and_ctx_it_was_built_from() {
 }
 
 #[test]
+fn a_planned_point_map_keeps_mapping_for_its_own_params_after_other_calls_change_the_vms_inputs() {
+    let def = tool(
+        "t.planned_map",
+        r#"
+        local builds = 0
+        return {
+          inverse = function(p, ctx)
+            builds += 1
+            local shift = p.amount
+            return function(pt) return pt + vector.create(shift, 0) end
+          end,
+          reach = function(p, ctx) return { render_px = builds } end,
+        }
+        "#,
+    )
+    .unwrap();
+    let (cb, p) = (&def.callbacks, def.default_params().with("amount", 0.5f32));
+    let builds = || render_px(cb.reach(Caller::Plan, &p, &ctx(), "p"));
+    let HookOutcome::Value(planned) = cb.inverse_map(Caller::Plan, &p, &ctx()) else { panic!("the map is planned") };
+    let moved = p.clone().with("amount", -0.5f32);
+    assert_eq!(value(cb.inverse(Caller::Gesture, &moved, &ctx(), Pt::new(0.0, 0.0))), Pt::new(-0.5, 0.0));
+    let before_the_tile = builds();
+    assert_eq!(planned(&[Pt::new(0.0, 0.0)]).unwrap(), vec![Pt::new(0.5, 0.0)], "the planned map still maps for the params it was planned with");
+    assert_eq!(builds(), before_the_tile, "and it never rebuilds the map, whatever the VM saw since");
+}
+
+#[test]
 fn a_map_hook_that_returns_a_point_instead_of_a_point_map_fails() {
     let def = tool("t.old_map", "return { inverse = function(p, ctx) return vector.zero end }").unwrap();
     let reason = failure(def.callbacks.inverse(Caller::Plan, &def.default_params(), &ctx(), Pt::new(0.0, 0.0)));

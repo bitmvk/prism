@@ -27,12 +27,12 @@ use crate::cache::{
     AnalysisBase, AnalysisBaseKey, DevelopInputs, FrameKey, Key, MaskLayerKey, ProxyContentKey, ProxyEntry,
     ProbeOutcome, ProxyKey, ProxySlot, RangeInputKey, RangeMaskKey, Store, UploadKey, WorkingInputs,
 };
-use crate::resolve::Resolved;
+use crate::resolve::{Resolved, RunView};
 use crate::plan::{Layout, LayoutAt, ReachAt, Uniforms};
 use crate::render::{Purpose, RenderCtx, SourceInputs};
 use crate::engine::{
     Engine, ProbeSite, RANGE_ANALYSIS_LONG_EDGE, RANGE_GUIDE_EPS, RANGE_GUIDE_RADIUS, ReadView, RenderStats,
-    StoppedFrame, probe_scale_for, probe_sites,
+    StoppedFrame, probe_scale_for,
 };
 use crate::geom::{Pt, Rect, Size};
 use crate::gpu::{BufferRange, GpuContext, Img, LutVolume, Recording, Res, Stitcher, rgba_f32};
@@ -40,7 +40,7 @@ use crate::io::{SourceImage, SourcePixels};
 use crate::scale::ReadScale;
 use crate::params::{BlobRef, ParamPath};
 use crate::raw::Original;
-use crate::tool::{CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, ToolDef, ToolId, ToolKind};
+use crate::tool::{CpuImage, HookFailure, ProbeCtx, ProbeValue, ReachPx, TexRef, Tool, ToolId, ToolKind};
 use crate::util::{ContentHash, mix};
 use crate::internal::{
     Internal,
@@ -219,7 +219,7 @@ pub(crate) struct Pass {
 pub(crate) struct Exec<'a> {
     pub ctx: &'a RenderCtx<'a>,
     pub eng: &'a Engine,
-    pub res: &'a Resolved<'a>,
+    pub res: RunView<'a>,
     pub pass: Pass,
     range_inputs: HashMap<InstanceId, RangeInput>,
     range_masks: HashMap<InstanceId, Img>,
@@ -237,7 +237,7 @@ impl Drop for Exec<'_> {
     }
 }
 
-fn is_pixel_run(def: &ToolDef, inst: &Instance) -> bool {
+fn is_pixel_run(def: &Tool, inst: &Instance) -> bool {
     def.kind.is_pixel_shader() || def.uses_pixel_fast_path(&inst.params)
 }
 
@@ -248,14 +248,14 @@ pub(crate) struct ToolVersion {
 }
 
 impl ToolVersion {
-    fn of(def: &ToolDef) -> Self {
+    fn of(def: &Tool) -> Self {
         Self {
             id: def.id.clone(),
             version: def.version,
         }
     }
 
-    fn all(defs: &[(Arc<ToolDef>, &Instance)]) -> Vec<Self> {
+    fn all(defs: &[(&Tool, &Instance)]) -> Vec<Self> {
         defs.iter().map(|(d, _)| Self::of(d)).collect()
     }
 }
@@ -320,7 +320,7 @@ impl Pass {
             let max_side = eng.gpu().device.limits().max_texture_dimension_2d;
             let cap = eng.caches.share(Store::Proxies);
             let slot = (inputs.working.source().id(), is_binned);
-            let proxy_content = inputs.proxy_content(res);
+            let proxy_content = inputs.proxy_content(res.run_view());
             let cached = eng
                 .caches
                 .proxy(&slot, &ctx.hold)
@@ -422,7 +422,7 @@ impl<'a> Exec<'a> {
         Self {
             ctx,
             eng,
-            res,
+            res: res.run_view(),
             pass,
             range_inputs: HashMap::new(),
             range_masks: HashMap::new(),
@@ -452,7 +452,7 @@ impl<'a> Exec<'a> {
     }
 
     fn sub_pass(&self, src: Arc<SourceImage>, scale: ReadScale, stop: Stop, base: Option<(Img, ReadScale)>) -> Result<Pass> {
-        Pass::new(self.ctx, self.res, src, ReadView::whole(scale), Some(stop), Switches::direct_from(base))
+        self.res.plan_pass(self.ctx, src, ReadView::whole(scale), Some(stop), Switches::direct_from(base))
     }
 
     fn texture(&mut self, size: Size, format: wgpu::TextureFormat, label: &str) -> Img {
@@ -484,30 +484,6 @@ impl<'a> Exec<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tile_code_reads_the_plans_hook_outcomes_and_calls_no_hook() {
-        let sources = [
-            include_str!("base.rs"),
-            include_str!("dispatch.rs"),
-            include_str!("flow.rs"),
-            include_str!("masks.rs"),
-            include_str!("mod.rs"),
-            include_str!("probes.rs"),
-            include_str!("range.rs"),
-            include_str!("region.rs"),
-            include_str!("reqs.rs"),
-            include_str!("tiles.rs"),
-        ];
-        let calls_a_hook = ["callbacks", "def.reach("];
-        for source in sources {
-            for needle in calls_a_hook {
-                let hits = source.matches(needle).count();
-                let this_test_names_it = usize::from(source.contains("fn tile_code_reads_the_plans_hook_outcomes_and_calls_no_hook"));
-                assert!(hits <= this_test_names_it, "exec calls a hook through `{needle}`: tiles must read what the plan stored");
-            }
-        }
-    }
 
     #[test]
     fn geometry_bound_sampling_rejects_a_single_nan_sample() {

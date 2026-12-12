@@ -12,7 +12,7 @@ use crate::gpu::{Stitcher, TileTarget, rgba_f32};
 use crate::io::SourceImage;
 use crate::cache::{Key, ProxyContentKey, WorkingInputs};
 use crate::exec::proxy_content_key;
-use crate::resolve::Resolved;
+use crate::resolve::{Resolved, RunView};
 use std::sync::{Arc, OnceLock};
 use crate::lock::{Leaf, TurnClass};
 
@@ -58,7 +58,7 @@ pub(crate) struct SourceInputs {
 }
 
 impl SourceInputs {
-    pub(crate) fn proxy_content(&self, res: &Resolved) -> &Key<ProxyContentKey> {
+    pub(crate) fn proxy_content(&self, res: RunView) -> &Key<ProxyContentKey> {
         self.proxy_content.get_or_init(|| proxy_content_key(&self.working, res))
     }
 }
@@ -99,7 +99,7 @@ impl<'a> RenderCtx<'a> {
         let inputs = Arc::new(SourceInputs {
             src: src.clone(),
             record_key,
-            working: WorkingInputs::of(src, res, self.host_data.generation()),
+            working: WorkingInputs::of(src, res.run_view(), self.host_data.generation()),
             proxy_content: OnceLock::new(),
         });
         sources.push(inputs.clone());

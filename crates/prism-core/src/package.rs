@@ -632,25 +632,27 @@ impl ToolDef {
         }
         let callbacks = Callbacks::default();
         Ok(ToolDef {
-            id: ToolId(m.id),
-            version: m.version,
-            name: m.name,
-            icon,
-            input: m.input,
-            output: m.output,
-            placement: m.placement,
-            category: m.category,
-            gesture: m.gesture,
-            advisories: m.advisories,
-            params: schema,
-            identity: m.identity,
-            option_icons,
-            icon_from: m.icon_from,
-            loop_budget,
-            luau,
-            bake: m.bake,
-            pick: m.pick,
-            kind,
+            tool: crate::tool::Tool {
+                id: ToolId(m.id),
+                version: m.version,
+                name: m.name,
+                icon,
+                input: m.input,
+                output: m.output,
+                placement: m.placement,
+                category: m.category,
+                gesture: m.gesture,
+                advisories: m.advisories,
+                params: schema,
+                identity: m.identity,
+                option_icons,
+                icon_from: m.icon_from,
+                loop_budget,
+                luau,
+                bake: m.bake,
+                pick: m.pick,
+                kind,
+            },
             callbacks,
         })
     }
@@ -801,7 +803,7 @@ writes = { name = "out", format = "rgba32f" }
         assert_eq!(def.luau, Some(LuauScript { needs: Vec::new(), source: "return {}".into() }));
         assert!(with("", false).unwrap().luau.is_none());
         let needs_ml = "[luau]\nneeds = [\"ml\"]\n";
-        assert_eq!(with(needs_ml, true).unwrap().luau.unwrap().needs, [crate::tool::HostCapability::Ml]);
+        assert_eq!(with(needs_ml, true).unwrap().tool.luau.unwrap().needs, [crate::tool::HostCapability::Ml]);
         assert!(matches!(with(needs_ml, false), Err(PackageError::MissingFile(_))), "needs without a script");
         let api = ["[luau]", "api = 1"].join("\n");
         assert!(with(&api, true).is_err(), "the Luau API number is gone with the package format");

@@ -5,7 +5,7 @@ use super::{
     ShaderError, prelude, check_tool_names, line_marker, mangle_names, tool_decls, validate,
     validate_module, without_comments,
 };
-use crate::tool::{FilterGraph, Pass, PassForm, TexFormat, TexRef, ToolDef, ToolKind};
+use crate::tool::{FilterGraph, Pass, PassForm, TexFormat, TexRef, Tool, ToolKind};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -171,7 +171,7 @@ fn validate_tool_unit(
     g1: Vec<Bind>,
     g2: Vec<Bind>,
     entry: &str,
-    tools: &[&ToolDef],
+    tools: &[&Tool],
 ) -> Result<ShaderUnit, ShaderError> {
     let module = validate(&src)?;
     let bound = module
@@ -255,7 +255,7 @@ fn check_tool_text(wgsl: &str, label: &str) -> Result<(), ShaderError> {
 }
 
 fn tool_block(
-    def: &ToolDef,
+    def: &Tool,
     i: usize,
     base: u32,
     body: &str,
@@ -275,7 +275,7 @@ fn tool_block(
 }
 
 pub fn pixel_unit(
-    tools: &[&ToolDef],
+    tools: &[&Tool],
     out: wgpu::TextureFormat,
     mask_out: bool,
 ) -> Result<ShaderUnit, ShaderError> {
@@ -314,7 +314,7 @@ pub fn pixel_unit(
     validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", tools)
 }
 
-pub(crate) fn dab_unit(def: &ToolDef) -> Result<ShaderUnit, ShaderError> {
+pub(crate) fn dab_unit(def: &Tool) -> Result<ShaderUnit, ShaderError> {
     let Some(brush) = def.brush() else {
         return Err(ShaderError::from(format!("{} is not a brush", def.id)));
     };
@@ -341,7 +341,7 @@ pub(crate) fn dab_unit(def: &ToolDef) -> Result<ShaderUnit, ShaderError> {
     validate_tool_unit(src, g1, outputs.map(|(_, b)| b).to_vec(), "core_main", &[def])
 }
 
-pub fn geometry_unit(tools: &[&ToolDef]) -> Result<ShaderUnit, ShaderError> {
+pub fn geometry_unit(tools: &[&Tool]) -> Result<ShaderUnit, ShaderError> {
     let mut src = format!("{}\n{}", line_marker(1, "<prelude>"), prelude());
     let mut g1 = Vec::new();
     for (i, def) in tools.iter().enumerate() {
@@ -388,7 +388,7 @@ fn decl_of<'a>(graph: &'a FilterGraph, name: &str) -> Option<&'a crate::tool::Te
         .find(|w| w.name == name)
 }
 
-pub fn pass_unit(def: &ToolDef, graph: &FilterGraph, pass: &Pass) -> Result<ShaderUnit, ShaderError> {
+pub fn pass_unit(def: &Tool, graph: &FilterGraph, pass: &Pass) -> Result<ShaderUnit, ShaderError> {
     check_tool_text(&pass.wgsl, &format!("{} pass {}", def.id, pass.name))?;
     let form = pass.form;
     let uniform = match form {

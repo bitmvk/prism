@@ -219,29 +219,31 @@ fn the_core_bitmap_mask_equals_its_former_definition_so_saved_masks_load() {
     use prism_core::params::{ParamKind, ParamSpec};
     use prism_core::tool::*;
     let old = ToolDef {
-        id: ToolId::new(prism_core::registry::BITMAP_MASK),
-        version: 1,
-        name: "Bitmap mask".into(),
-        icon: Icon::Svg(r#"<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="currentColor"/></svg>"#.into()),
-        input: InputKind::Rgb,
-        output: ToolOutput::Mask,
-        placement: Placement::Middle,
-        category: None,
-        gesture: true,
-        advisories: vec![],
-        params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, hidden: false, gesture: true }].into(),
-        identity: prism_core::tool::Identity::Never,
-        option_icons: Default::default(),
-        icon_from: None,
-        loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
-        luau: None,
-        bake: None,
-        pick: None,
-        kind: ToolKind::Pixel {
-            wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
-                   \x20   if (p.bitmap == 0u) { return 0.0; }\n\
-                   \x20   return blob_bitmap_sample(ctx.pos, ctx.frame).r;\n}\n"
-                .into(),
+        tool: prism_core::tool::Tool {
+            id: ToolId::new(prism_core::registry::BITMAP_MASK),
+            version: 1,
+            name: "Bitmap mask".into(),
+            icon: Icon::Svg(r#"<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" fill="currentColor"/></svg>"#.into()),
+            input: InputKind::Rgb,
+            output: ToolOutput::Mask,
+            placement: Placement::Middle,
+            category: None,
+            gesture: true,
+            advisories: vec![],
+            params: vec![ParamSpec { key: "bitmap".into(), label: "Bitmap".into(), kind: ParamKind::Blob, hidden: false, gesture: true }].into(),
+            identity: prism_core::tool::Identity::Never,
+            option_icons: Default::default(),
+            icon_from: None,
+            loop_budget: prism_core::wgsl::budget::DEFAULT_LOOP_BUDGET,
+            luau: None,
+            bake: None,
+            pick: None,
+            kind: ToolKind::Pixel {
+                wgsl: "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 {\n\
+                       \x20   if (p.bitmap == 0u) { return 0.0; }\n\
+                       \x20   return blob_bitmap_sample(ctx.pos, ctx.frame).r;\n}\n"
+                    .into(),
+            },
         },
         callbacks: Callbacks::default(),
     };

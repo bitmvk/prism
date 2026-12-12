@@ -262,7 +262,7 @@ impl Registry {
     pub fn add_tool(&mut self, def: ToolDef) -> Result<(), RegisterError> {
         refuse_core_id(&def)?;
         if self.tools.contains_key(&def.id) {
-            return Err(RegisterError::Duplicate(def.id));
+            return Err(RegisterError::Duplicate(def.tool.id));
         }
         self.add(ValidatedTool::new(def)?)
     }
@@ -694,27 +694,29 @@ mod tests {
     fn pixel(id: &str, output: ToolOutput, range_mask: bool) -> ToolDef {
         let wgsl = "fn apply(px: vec4f, ctx: PixelCtx, p: Params) -> f32 { return px.r; }".to_string();
         ToolDef {
-            id: ToolId::new(id),
-            version: 1,
-            name: id.into(),
-            icon: Icon::Svg("<svg/>".into()),
-            input: InputKind::Rgb,
-            output,
-            placement: Placement::Middle,
-            category: None,
-            gesture: true,
-            advisories: vec![],
-            params: vec![].into(),
-            identity: crate::tool::Identity::Never,
-            option_icons: Default::default(),
-            icon_from: None,
-            loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
-            luau: None,
-            bake: None,
-            pick: None,
-            kind: match range_mask {
-                true => ToolKind::RangeMask { wgsl },
-                false => ToolKind::Pixel { wgsl },
+            tool: crate::tool::Tool {
+                id: ToolId::new(id),
+                version: 1,
+                name: id.into(),
+                icon: Icon::Svg("<svg/>".into()),
+                input: InputKind::Rgb,
+                output,
+                placement: Placement::Middle,
+                category: None,
+                gesture: true,
+                advisories: vec![],
+                params: vec![].into(),
+                identity: crate::tool::Identity::Never,
+                option_icons: Default::default(),
+                icon_from: None,
+                loop_budget: crate::wgsl::budget::DEFAULT_LOOP_BUDGET,
+                luau: None,
+                bake: None,
+                pick: None,
+                kind: match range_mask {
+                    true => ToolKind::RangeMask { wgsl },
+                    false => ToolKind::Pixel { wgsl },
+                },
             },
             callbacks: Callbacks::default(),
         }

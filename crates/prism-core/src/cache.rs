@@ -3,7 +3,7 @@ use crate::gpu::{Img, LutVolume, ScratchPool};
 use crate::io::SourceImage;
 use crate::edit::BlobContent;
 use crate::plan::{Layout, Uniforms};
-use crate::resolve::Resolved;
+use crate::resolve::RunView;
 use crate::error::{ToolFailure, ToolFailures};
 use crate::params::Params;
 use crate::tool::{CpuImage, ParamReads, ProbeValue, Recorded};
@@ -100,7 +100,7 @@ pub(crate) struct WorkingInputs {
 }
 
 impl WorkingInputs {
-    pub(crate) fn of(src: &SourceImage, res: &Resolved, data_gen: u64) -> Self {
+    pub(crate) fn of(src: &SourceImage, res: RunView, data_gen: u64) -> Self {
         let source = SourceInputs::of(src);
         let hash = mix(source.hash, (data_gen, res.working_key()).content_hash());
         Self { source, hash }
@@ -129,11 +129,11 @@ pub(crate) struct DevelopInputs {
 }
 
 impl DevelopInputs {
-    pub(crate) fn of(src: &SourceImage, res: &Resolved, data_gen: u64) -> Self {
+    pub(crate) fn of(src: &SourceImage, res: RunView, data_gen: u64) -> Self {
         Self::with_raw_key(src, res, res.raw_key(), data_gen)
     }
 
-    pub(crate) fn with_raw_key(src: &SourceImage, res: &Resolved, raw_key: u64, data_gen: u64) -> Self {
+    pub(crate) fn with_raw_key(src: &SourceImage, res: RunView, raw_key: u64, data_gen: u64) -> Self {
         WorkingInputs::of(src, res, data_gen).developed_by(raw_key)
     }
 
