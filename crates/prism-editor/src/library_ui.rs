@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use prism_core::edit::{EditRecord, SourceId};
 use prism_core::io::{EditStore, IoError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub(crate) mod desk;
 
@@ -47,11 +47,7 @@ const MAX_QUEUED_THUMB_JOBS: usize = 240;
 const THUMB_LOADER_THREADS: usize = 3;
 const THUMBS_COUNTED_ON_SCREEN: usize = 64;
 const MAX_THUMB_DEVELOP_TRIES: u32 = 3;
-const THUMB_RETRY_FIRST_DELAY: Duration = if cfg!(test) {
-    Duration::from_millis(20)
-} else {
-    Duration::from_secs(1)
-};
+const THUMB_RETRY_FIRST_DELAY: Duration = Duration::from_secs(1);
 const THUMB_RETRY_MAX: Duration = Duration::from_secs(60);
 const ACCESS_RECHECK_INTERVAL: Duration = Duration::from_millis(600);
 const MISSING_RECHECK_FIRST_DELAY_SECS: f64 = 5.0;
@@ -245,7 +241,7 @@ pub(crate) struct Thumbs {
     sizes: HashMap<String, (usize, u32)>,
     bytes: usize,
     order: VecDeque<String>,
-    failed: HashMap<String, (u32, Instant)>,
+    failed: HashMap<String, (u32, f64)>,
     gens: HashMap<String, u64>,
 }
 
@@ -339,6 +335,7 @@ impl Thumbs {
 
     fn queue_wanted(
         &mut self,
+        clock: f64,
         job: impl Fn(&str, u32, u32) -> Option<Job<Loaded>>,
     ) -> Option<Duration> {
         let wanted = std::mem::take(&mut *self.wanted.borrow_mut());
@@ -355,8 +352,8 @@ impl Thumbs {
             *p = p.max(px);
         }
         keys.reverse();
-        let now = Instant::now();
         let mut retry: Option<Duration> = None;
+        let mut waiting_out_a_retry: Vec<(String, f32)> = Vec::new();
         let mut front: Vec<String> = Vec::new();
         let mut new: Vec<(String, Job<Loaded>)> = Vec::new();
         for key in keys {
@@ -373,11 +370,12 @@ impl Thumbs {
                 front.push(key);
                 continue;
             }
-            if let Some((_, at)) = self.failed.get(&key)
-                && *at > now
+            if let Some(&(_, at)) = self.failed.get(&key)
+                && at > clock
             {
-                let wait = *at - now;
+                let wait = Duration::from_secs_f64(at - clock);
                 retry = Some(retry.map_or(wait, |r| r.min(wait)));
+                waiting_out_a_retry.push((key, px));
                 continue;
             }
             let b = if loaded.is_none() {
@@ -414,10 +412,11 @@ impl Thumbs {
             }
         }
         self.evict();
+        self.wanted.borrow_mut().extend(waiting_out_a_retry);
         retry
     }
 
-    fn land(&mut self) -> (bool, Vec<(String, u32, u32)>) {
+    fn land(&mut self, clock: f64) -> (bool, Vec<(String, u32, u32)>) {
         let mut done = self.jobs.take_done();
         let developed = self.develops.take_done();
         let developed_keys: HashSet<String> = developed.iter().map(|(k, _)| k.clone()).collect();
@@ -451,13 +450,13 @@ impl Thumbs {
                 }
                 Err(e) => {
                     self.queued.remove(&key);
-                    self.note_failure(&key, &e);
+                    self.note_failure(&key, &e, clock);
                     continue;
                 }
             };
             self.queued.remove(&key);
             if loaded == 0 {
-                self.note_failure(&key, "its raw can't be developed yet");
+                self.note_failure(&key, "its raw can't be developed yet", clock);
             } else {
                 self.failed.remove(&key);
             }
@@ -488,11 +487,11 @@ impl Thumbs {
         }
     }
 
-    fn queue_develops(&mut self, develop: Option<Develop>) {
+    fn queue_develops(&mut self, clock: f64, develop: Option<Develop>) {
         for (key, generation, shown, f) in std::mem::take(&mut self.to_develop) {
             let Some(d) = develop.clone() else {
                 self.queued.remove(&key);
-                self.note_failure(&key, "the engine is busy");
+                self.note_failure(&key, "the engine is busy", clock);
                 let px = self.want.get(&key).copied().unwrap_or(0.0);
                 self.wanted.borrow_mut().push((key, px));
                 continue;
@@ -523,7 +522,7 @@ impl Thumbs {
         }
     }
 
-    fn note_failure(&mut self, key: &str, e: &str) {
+    fn note_failure(&mut self, key: &str, e: &str, clock: f64) {
         let tries = self.failed.get(key).map_or(0, |f| f.0) + 1;
         let wait = THUMB_RETRY_FIRST_DELAY
             .saturating_mul(1 << (tries - 1).min(16))
@@ -532,7 +531,7 @@ impl Thumbs {
             eprintln!("prism: no thumbnail for {key} yet: {e}");
         }
         self.failed
-            .insert(key.to_string(), (tries, Instant::now() + wait));
+            .insert(key.to_string(), (tries, clock + wait.as_secs_f64()));
     }
 
     fn evict(&mut self) {
@@ -617,7 +616,7 @@ pub(crate) struct LibraryUi {
     placing: Vec<Placing>,
     placed_toasts: Vec<String>,
     aspect_found: Vec<(u64, f32)>,
-    aspect_committed: Option<Instant>,
+    aspect_committed: Option<f64>,
     bento: RefCell<Bento>,
     access_asked: bool,
     copying: Jobs<Vec<(String, String)>>,
@@ -800,7 +799,7 @@ impl LibraryUi {
         self.placing.iter().flat_map(|p| p.ids.iter().copied()).collect()
     }
 
-    fn commit_aspects(&mut self, tx: &mut Tx) -> bool {
+    fn commit_aspects(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let placed = self.release_placed();
         if self.aspect_found.is_empty() {
             return placed;
@@ -808,7 +807,7 @@ impl LibraryUi {
         if let Some(at) = self.aspect_committed
             && !placed
         {
-            let since = at.elapsed();
+            let since = Duration::from_secs_f64((clock - at).max(0.0));
             if since < ASPECT_COMMIT_INTERVAL {
                 tx.wake_after(ASPECT_COMMIT_INTERVAL - since);
                 return false;
@@ -816,7 +815,7 @@ impl LibraryUi {
         }
         self.library
             .set_aspects(&std::mem::take(&mut self.aspect_found));
-        self.aspect_committed = Some(Instant::now());
+        self.aspect_committed = Some(clock);
         true
     }
 
@@ -2144,15 +2143,15 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     }
     autosave(s, clock, tx);
     changed |= poll_flight(s, clock, tx);
-    let (any, landed) = s.lib.thumbs.land();
+    let (any, landed) = s.lib.thumbs.land(clock);
     changed |= any;
     let media = s.lib.media.clone();
     let originals = s.lib.library.originals_dir();
     let develop = Develop::of(s);
-    s.lib.thumbs.queue_develops(develop);
+    s.lib.thumbs.queue_develops(clock, develop);
     let (lib, picker) = (&s.lib.library, &s.lib.picker);
     let ready = lib.thumbs_ready();
-    let retry = s.lib.thumbs.queue_wanted(|key, bucket, need| {
+    let retry = s.lib.thumbs.queue_wanted(clock, |key, bucket, need| {
         if !ready {
             return None;
         }
@@ -2202,7 +2201,7 @@ pub(crate) fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= land_batch(s);
     changed |= crate::settings_ui::land_folder_pick(s, tx);
     s.lib.read_aspects();
-    changed |= s.lib.commit_aspects(tx);
+    changed |= s.lib.commit_aspects(clock, tx);
     for t in std::mem::take(&mut s.lib.placed_toasts) {
         s.show_toast(t, ToastKind::Info);
     }
@@ -3521,7 +3520,7 @@ mod thumbs_tests {
 
     fn land_until(t: &mut Thumbs, what: &str, done: impl Fn(&Thumbs, bool) -> bool) {
         for _ in 0..2000 {
-            let (any, _) = t.land();
+            let (any, _) = t.land(0.0);
             if done(t, any) {
                 return;
             }
@@ -3536,7 +3535,7 @@ mod thumbs_tests {
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let wait = std::sync::Mutex::new(Some(wait));
         let _ = t.get("l:1", 0.0);
-        t.queue_wanted(|_, _, _| {
+        t.queue_wanted(0.0, |_, _, _| {
             let wait = wait.lock().unwrap().take()?;
             Some(Box::new(move || {
                 let _ = wait.recv();
@@ -3573,17 +3572,39 @@ mod thumbs_tests {
                 }))
             }
         };
-        t.queue_wanted(job(&asked));
+        t.queue_wanted(0.0, job(&asked));
         land_until(&mut t, "the small one", |t, _| t.sizes.contains_key("l:1"));
         assert_eq!(px.with_rgba(|w, _, _| w), Some(512));
-        t.queue_wanted(job(&asked));
+        t.queue_wanted(0.0, job(&asked));
         land_until(&mut t, "the sharp one", |t, _| {
             t.sizes.get("l:1").is_some_and(|&(_, b)| b == 2048)
         });
         assert_eq!(px.with_rgba(|w, _, _| w), Some(2048), "the same image, sharper");
         let _ = t.get("l:1", 1500.0);
-        t.queue_wanted(job(&asked));
+        t.queue_wanted(0.0, job(&asked));
         assert_eq!(*asked.lock().unwrap(), [512, 2048]);
+    }
+
+    #[test]
+    fn a_thumbnail_that_failed_is_asked_for_again_once_its_retry_is_due_without_the_view_asking() {
+        let mut t = Thumbs::default();
+        let _ = t.get("l:1", 0.0);
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let failing = |asked: &std::sync::Arc<std::sync::atomic::AtomicU32>| {
+            let asked = asked.clone();
+            move |_: &str, _: u32, _: u32| -> Option<Job<Loaded>> {
+                asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(Box::new(|| Err("not yet".into())))
+            }
+        };
+        t.queue_wanted(0.0, failing(&asked));
+        land_until(&mut t, "the failure", |t, _| t.failed.contains_key("l:1"));
+        let due = THUMB_RETRY_FIRST_DELAY.as_secs_f64();
+        let _ = t.get("l:1", 0.0);
+        assert_eq!(t.queue_wanted(0.0, failing(&asked)), Some(THUMB_RETRY_FIRST_DELAY), "it waits out its retry");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+        t.queue_wanted(due, failing(&asked));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "the retry runs when it is due");
     }
 
     #[test]
