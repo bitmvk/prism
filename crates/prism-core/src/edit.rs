@@ -165,6 +165,23 @@ impl Instance {
         Ok(with)
     }
 
+    pub fn held_params(&self) -> HeldParams {
+        HeldParams {
+            id: self.id,
+            tool: self.tool.clone(),
+            params: self.params.clone(),
+        }
+    }
+
+    pub fn put_back(&mut self, held: HeldParams) {
+        assert_eq!(
+            (self.id, &self.tool),
+            (held.id, &held.tool),
+            "params are put back on the instance and tool that held them"
+        );
+        self.params = held.params;
+    }
+
     pub(crate) fn adopt_migration_to(&mut self, def: &ToolDef, migrated: Params) {
         self.assert_is_an_instance_of(def);
         self.params = migrated;
@@ -249,6 +266,19 @@ impl Instance {
             None => (self.params.values())
                 .for_each(|v| v.for_each_blob_ref(&mut |r| f(r, BlobBinding::UnregisteredTool))),
         }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldParams {
+    id: InstanceId,
+    tool: ToolId,
+    params: Params,
+}
+
+impl HeldParams {
+    pub fn params(&self) -> &Params {
+        &self.params
     }
 }
 

@@ -13,7 +13,7 @@ use crate::{
     value_entry, widgets, choose_in_record, report_refusal_of,
 };
 use prism_core::edit::{
-    Combine, EditRecord, InstanceId, Mask, MaskLayer, MaskStack, Node, RecordEdit, StackEntry,
+    Combine, EditRecord, HeldParams, InstanceId, Mask, MaskLayer, MaskStack, Node, RecordEdit, StackEntry,
     index_of_entry, walk_entries,
 };
 use prism_core::util::ContentHash;
@@ -277,7 +277,7 @@ struct HandleDrag {
     map: Mapping,
     def: Arc<ToolDef>,
     ctx: Ctx,
-    start: Params,
+    start: HeldParams,
     press_screen_pt: [f32; 2],
     img: [f32; 4],
     moved: bool,
@@ -1947,7 +1947,7 @@ fn begin_handle(s: &mut State, d: &Drag, aspect: f32) -> bool {
     else {
         return false;
     };
-    let start = l.source.params().clone();
+    let start = l.source.held_params();
     let (id, at) = match hit.map(|i| handles[i].clone()) {
         Some((id, at)) => (Some(id), at),
         None => (None, [d.x, d.y]),
@@ -1974,7 +1974,7 @@ fn dragged_params(h: &HandleDrag, eng: &Engine, by: [f32; 2]) -> Option<Result<P
         .map
         .to_tool(eng, [h.press_screen_pt[0] + by[0], h.press_screen_pt[1] + by[1]], h.img)?;
     let drag = |p: &mut Params, id: &str, at: Pt| h.def.drag(Caller::Gesture, p, &h.ctx, id, at).defined().map(drop);
-    let mut p = h.start.clone();
+    let mut p = h.start.params().clone();
     if let Some(id) = &h.id {
         return Some(drag(&mut p, id, to).map(|()| p));
     }
@@ -2044,14 +2044,10 @@ fn cancel_handle(s: &mut State) {
     let Some(h) = s.masks.view.as_mut().and_then(|v| v.handle.take()) else {
         return;
     };
-    if h.moved
-        && let Some(eng) = s.engine.clone()
-    {
+    if h.moved {
         s.apply(Change::COMPLETED, |rec| {
-            if let Some(i) = rec.find_mut(h.layer)
-                && let Some(def) = eng.registry().tool(i.tool())
-            {
-                i.set_params(def, h.start).expect("a handle's start params passed the schema check when they were written");
+            if let Some(i) = rec.find_mut(h.layer) {
+                i.put_back(h.start);
             }
         });
     }

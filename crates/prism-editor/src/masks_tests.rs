@@ -849,6 +849,39 @@ fn gradient_handles_follow_the_finger_under_rotation_and_zoom() {
 }
 
 #[test]
+fn a_second_finger_cancels_a_handle_drag_on_a_layer_holding_an_out_of_range_param_and_puts_its_params_back() {
+    const OUT_OF_RANGE_FEATHER: f32 = 250.0;
+    let mut rt = opened();
+    add(&mut rt, "builtin.mask.radial");
+    rt.update(|s, _| s.masks.view.as_mut().unwrap().place = None);
+    let layer = layer_of(&rt.state);
+    rt.update(|s, _| {
+        crate::app_tests::edit_behind_the_apps_back(s.session.doc.record_behind_the_apps_back(), |rec| {
+            let inst = rec.find_mut(layer).unwrap();
+            *inst = inst.with_saved_params(|p| p.set("feather", OUT_OF_RANGE_FEATHER));
+        })
+    });
+    settled(&mut rt);
+    let params = |rt: &Rt| rt.state.find_instance(layer).unwrap().params().clone();
+    let before = params(&rt);
+    let from = handle_at(&rt, "center");
+    rt.touch(1, TouchPhase::Started, from.0, from.1, 0.0);
+    rt.frame(1.0 / 60.0);
+    for i in 1..=4 {
+        rt.touch(1, TouchPhase::Moved, from.0 + 10.0 * i as f32, from.1, 0.02 * f64::from(i));
+        crate::app_tests::frame_and_let_jobs_land(&mut rt, 1.0 / 60.0);
+    }
+    assert_ne!(params(&rt), before, "the centre moved while the feather stayed out of range");
+    rt.touch(2, TouchPhase::Started, from.0 + 100.0, from.1 + 100.0, 0.1);
+    rt.frame(1.0 / 60.0);
+    rt.touch(2, TouchPhase::Ended, from.0 + 100.0, from.1 + 100.0, 0.12);
+    rt.touch(1, TouchPhase::Ended, from.0 + 40.0, from.1, 0.14);
+    rt.frame(1.0 / 60.0);
+    settled(&mut rt);
+    assert_eq!(params(&rt), before, "the cancelled drag puts back the params as loaded");
+}
+
+#[test]
 fn a_drag_places_a_gradient_just_added() {
     let mut rt = opened();
     add(&mut rt, "builtin.mask.linear");
