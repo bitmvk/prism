@@ -103,11 +103,11 @@ fn body(s: &State, width: f32) -> El {
         .label("Navigator")
         .help("Click or drag to move the view")
         .cursor(Cursor::Pointer);
-    if let Some(sc) = scopes(s) {
+    if let Some(thumb) = scopes(s).and_then(|sc| sc.thumb) {
         frame = frame.child(
             el().size(w, h)
                 .absolute(0.0, 0.0)
-                .pixels(&sc.thumb)
+                .pixels(&thumb)
                 .a11y_hidden(),
         );
     }

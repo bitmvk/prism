@@ -191,6 +191,25 @@ fn a_settled_preview_under_the_clipping_overlay_reads_back_its_full_pixels_once_
 }
 
 #[test]
+fn only_what_shows_the_look_is_built_from_it_and_a_new_scope_is_built_without_reading_back_again() {
+    use crate::desktop::scopes::{Mode, clip_overlay, scopes};
+    let mut rt = opened_on_the_desktop();
+    let shown = scopes(&rt.state).expect("the desktop shows the look");
+    assert!(shown.thumb.is_some(), "the navigator's picture of the look");
+    assert!(Mode::ALL.iter().all(|&m| shown.graph(m).is_none()), "the histogram needs no scope image");
+    assert!(clip_overlay(&rt.state).is_none(), "no overlay while clipping is hidden");
+    let readbacks = crate::test_seam::readbacks().len();
+    let looks = looks_published();
+    rt.update(|s, _| s.scope.mode = Mode::Parade);
+    settle(&mut rt, "the parade is built", idle);
+    let shown = scopes(&rt.state).unwrap();
+    assert!(shown.graph(Mode::Parade).is_some(), "the shown scope is built from the published look");
+    assert!(shown.graph(Mode::Wave).is_none() && shown.graph(Mode::Vector).is_none(), "scopes not shown are not built");
+    assert_eq!(crate::test_seam::readbacks().len(), readbacks, "nothing is read back again");
+    assert_eq!(looks_published(), looks, "the same look");
+}
+
+#[test]
 fn a_look_sampled_from_full_pixels_equals_the_look_sampled_on_the_gpu() {
     let rt = opened();
     let (w, h) = (515u32, 300u32);
@@ -238,7 +257,7 @@ fn a_drag_with_the_histogram_shown_publishes_one_per_frame_and_reads_back_only_t
     const DRAG_FRAMES: u32 = 8;
     let mut rt = opened();
     rt.update(|s, _| crate::editor::set_layout(s, crate::state::Layout::Desktop));
-    assert!(crate::desktop::scopes::look_is_shown(&rt.state), "the desktop shows the histogram by default");
+    assert!(crate::desktop::scopes::look_consumers(&rt.state).any(), "the desktop shows the histogram by default");
     let fits = || crate::test_seam::fits_applied().len();
     let (mut looks, mut pixels, mut readbacks, mut fitted) = (0, 0, 0, 0);
     let mut fitted_during_the_drag = 0;
@@ -270,7 +289,7 @@ fn a_drag_with_the_histogram_hidden_publishes_none() {
         crate::editor::set_layout(s, crate::state::Layout::Desktop);
         s.sides.toggle_all();
     });
-    assert!(!crate::desktop::scopes::look_is_shown(&rt.state));
+    assert!(!crate::desktop::scopes::look_consumers(&rt.state).any());
     let mut at_first_frame = None;
     drag_exposure_for(&mut rt, DRAG_FRAMES, |_, frame| {
         let now = (looks_published(), crate::test_seam::readbacks().len());

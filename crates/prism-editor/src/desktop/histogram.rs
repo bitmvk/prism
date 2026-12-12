@@ -80,16 +80,12 @@ fn graph(sc: &Scopes, mode: Mode, channel: Channel, width: f32) -> El {
                 .shape_with(move |[w, h], _| curves.shape(w, h))
         }
         Mode::Wave | Mode::Parade => {
-            let px = if mode == Mode::Wave {
-                &sc.wave
-            } else {
-                &sc.parade
-            };
             let thirds = mode == Mode::Parade;
-            el().w(width)
-                .h(HEIGHT)
-                .a11y_hidden()
-                .child(el().w(width).h(HEIGHT).absolute(0.0, 0.0).pixels(px))
+            let mut graph = el().w(width).h(HEIGHT).a11y_hidden();
+            if let Some(px) = sc.graph(mode) {
+                graph = graph.child(el().w(width).h(HEIGHT).absolute(0.0, 0.0).pixels(px));
+            }
+            graph
                 .child(
                     el().w(width)
                         .h(HEIGHT)
@@ -99,9 +95,12 @@ fn graph(sc: &Scopes, mode: Mode, channel: Channel, width: f32) -> El {
         }
         Mode::Vector => {
             let side = HEIGHT - 8.0;
+            let mut scope = el().size(side, side);
+            if let Some(px) = sc.graph(mode) {
+                scope = scope.child(el().size(side, side).absolute(0.0, 0.0).pixels(px));
+            }
             el().w(width).h(HEIGHT).center().a11y_hidden().child(
-                el().size(side, side)
-                    .child(el().size(side, side).absolute(0.0, 0.0).pixels(&sc.vector))
+                scope
                     .child(
                         el().size(side, side)
                             .absolute(0.0, 0.0)

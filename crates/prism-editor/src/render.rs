@@ -1385,6 +1385,7 @@ pub(crate) enum InFlight {
     Tiles,
     Preview,
     ProxyUpgrade,
+    LookBuild,
     Original,
     CurveHistograms,
     PreviewSettle,
@@ -1464,6 +1465,10 @@ const POLLED: &[Polled] = &[
     Polled {
         poll: |s, _| land_the_proxy_upgrade(s),
         in_flight: While(InFlight::ProxyUpgrade, |s| s.session.jobs.proxy_upgrade.in_flight() || s.uses_binned_stage),
+    },
+    Polled {
+        poll: |s, _| crate::desktop::scopes::build_what_the_look_shows(s),
+        in_flight: While(InFlight::LookBuild, |s| s.session.jobs.look_builds.in_flight()),
     },
     Polled {
         poll: |s, _| land_the_original(s),

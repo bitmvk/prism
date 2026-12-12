@@ -56,6 +56,7 @@ pub(crate) struct SessionJobs {
     pub(crate) slow_render: ClockDebounce<u64>,
     pub(crate) original_rendered: Background<Result<PreviewOut, String>>,
     pub(crate) curve_histograms: crate::curve_histograms::CurveHistograms,
+    pub(crate) look_builds: Background<crate::desktop::scopes::BuiltFromTheLook>,
 }
 
 impl SessionJobs {
@@ -67,6 +68,7 @@ impl SessionJobs {
             slow_render: ClockDebounce::after(Duration::from_millis(SLOW_RENDER_MS)),
             original_rendered: wake.background(),
             curve_histograms: crate::curve_histograms::CurveHistograms::new(wake),
+            look_builds: wake.background(),
         }
     }
 }

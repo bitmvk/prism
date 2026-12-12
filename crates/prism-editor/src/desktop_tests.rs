@@ -318,6 +318,8 @@ fn the_scope_switches_views_and_j_paints_clipping_on_the_photo() {
     assert!(!shown(&rt, "desk-clip-overlay"));
     press(&mut rt, Key::Text("j".into()), Mods::default());
     assert!(rt.state.scope.show_shadows && rt.state.scope.show_highlights);
+    settle(&mut rt, "the overlay is built off the UI thread", crate::app_tests::idle);
+    rt.frame(1.0);
     assert!(shown(&rt, "desk-clip-overlay"));
     tap(&mut rt, "desk-clip-highlights");
     tap(&mut rt, "desk-clip-shadows");

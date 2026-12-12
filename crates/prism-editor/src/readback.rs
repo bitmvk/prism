@@ -2,6 +2,7 @@ use crate::document::DrawnVersion;
 use crate::editor::{Histogram, histogram_of};
 use crate::gpu_image::GpuImage;
 use crate::CropView;
+use crate::desktop::scopes::{BuiltFromTheLook, ClipSource, LookConsumers};
 use crate::render::Quality;
 use prism_core::Engine;
 use std::cell::Cell;
@@ -111,13 +112,13 @@ impl PreviewLook {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadbacksWanted {
     Nothing,
-    Look,
-    PixelsAndTheirLook,
+    Look(LookConsumers),
+    PixelsAndTheirLook(LookConsumers),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PreviewConsumers {
-    pub(crate) look_now: bool,
+    pub(crate) shown: LookConsumers,
     pub(crate) look_once_settled: bool,
     pub(crate) full_pixels: bool,
 }
@@ -126,9 +127,9 @@ impl ReadbacksWanted {
     pub(crate) fn for_a_preview(quality: Quality, consumers: PreviewConsumers) -> Self {
         let settled = quality == Quality::Final;
         if settled && consumers.full_pixels {
-            Self::PixelsAndTheirLook
-        } else if consumers.look_now || (settled && consumers.look_once_settled) {
-            Self::Look
+            Self::PixelsAndTheirLook(consumers.shown)
+        } else if consumers.shown.any() || (settled && consumers.look_once_settled) {
+            Self::Look(consumers.shown)
         } else {
             Self::Nothing
         }
@@ -139,6 +140,7 @@ impl ReadbacksWanted {
 pub(crate) struct Readbacks {
     pub(crate) look: Option<Arc<PreviewLook>>,
     pub(crate) pixels: Option<Arc<PreviewPixels>>,
+    pub(crate) built: Option<BuiltFromTheLook>,
 }
 
 impl Readbacks {
@@ -150,14 +152,18 @@ impl Readbacks {
         wanted: ReadbacksWanted,
         worker: &OffTheUiThread,
     ) -> Self {
-        match wanted {
-            ReadbacksWanted::Nothing => Self::default(),
-            ReadbacksWanted::Look => Self { look: PreviewLook::read(eng, image, edit_rev, crop_view, worker), pixels: None },
-            ReadbacksWanted::PixelsAndTheirLook => {
+        let (look, pixels, shown) = match wanted {
+            ReadbacksWanted::Nothing => return Self::default(),
+            ReadbacksWanted::Look(shown) => (PreviewLook::read(eng, image, edit_rev, crop_view, worker), None, shown),
+            ReadbacksWanted::PixelsAndTheirLook(shown) => {
                 let pixels = PreviewPixels::read(image, edit_rev, crop_view, worker);
-                Self { look: pixels.as_deref().and_then(PreviewLook::sampled_from), pixels }
+                (pixels.as_deref().and_then(PreviewLook::sampled_from), pixels, shown)
             }
-        }
+        };
+        let built = look.as_ref().filter(|_| shown.any()).map(|look| {
+            BuiltFromTheLook::build(ClipSource::of(look, pixels.as_ref()), look.clone(), shown, worker)
+        });
+        Self { look, pixels, built }
     }
 }
 
@@ -165,7 +171,7 @@ impl Readbacks {
 pub(crate) struct Published {
     pub(crate) look: Option<Arc<PreviewLook>>,
     pub(crate) pixels: Option<Arc<PreviewPixels>>,
-    pub(crate) scopes: crate::desktop::scopes::Derived,
+    pub(crate) built: Option<BuiltFromTheLook>,
 }
 
 impl Published {
@@ -177,6 +183,9 @@ impl Published {
         if let Some(pixels) = readbacks.pixels {
             crate::test_seam::note(crate::test_seam::Seen::PreviewPixelsPublished);
             self.pixels = Some(pixels);
+        }
+        if let Some(built) = readbacks.built {
+            self.built = Some(built);
         }
     }
 }
