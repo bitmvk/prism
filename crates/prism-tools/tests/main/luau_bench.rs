@@ -42,7 +42,7 @@ fn presence() -> (ToolDef, Params) {
 }
 
 #[test]
-#[ignore = "prints timings: cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture"]
+#[ignore = "prints timings: cargo test --release -p prism-tools --test main luau_bench:: -- --ignored --nocapture"]
 fn hook_calls() {
     let ctx = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let spot = example("spotlight");
@@ -148,7 +148,7 @@ end }
 "#;
 
 #[test]
-#[ignore = "prints timings: cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture"]
+#[ignore = "prints timings: cargo test --release -p prism-tools --test main luau_bench:: -- --ignored --nocapture"]
 fn bake_loop_1mp() {
     let mut def = ToolDef::from_files(&|n| match n {
         "tool.toml" => Some(bake_toml().as_bytes().to_vec()),
@@ -221,7 +221,7 @@ fn luau_on_change(def: &ToolDef) -> impl Fn(&mut Params, &Ctx, &prism_core::Para
 }
 
 #[test]
-#[ignore = "prints timings: cargo test --release -p prism-tools --test luau_bench -- --ignored --nocapture"]
+#[ignore = "prints timings: cargo test --release -p prism-tools --test main luau_bench:: -- --ignored --nocapture"]
 fn geometry_hook_calls() {
     let c = Ctx::new(0.25, Size::new(6000, 4000), Rect::from_size(1.0, 2.0 / 3.0));
     let geometry = common::builtin_variant("builtin.geometry");

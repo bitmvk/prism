@@ -48,7 +48,7 @@ fn queries() -> [(&'static str, LensInfo); 3] {
 }
 
 #[test]
-#[ignore = "prints timings: cargo test --release -p prism-tools --test lens_lookup -- --ignored --nocapture"]
+#[ignore = "prints timings: cargo test --release -p prism-tools --test main lens_lookup:: -- --ignored --nocapture"]
 fn lens_lookup_timings() {
     let _ = lensfun::db();
     for (name, info) in queries() {
