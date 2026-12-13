@@ -49,7 +49,7 @@ pub(crate) struct SettingsWriter {
     writer: Jobs<SettingsFile, u64>,
     not_on_disk_yet: HashMap<SettingsFile, HeldWrite>,
     next_seq: u64,
-    failed: Option<FailedWrite>,
+    failed: HashMap<SettingsFile, FailedWrite>,
 }
 
 impl SettingsWriter {
@@ -58,29 +58,15 @@ impl SettingsWriter {
             writer: wake.pool(SETTINGS_WRITER_THREAD, 1),
             not_on_disk_yet: HashMap::new(),
             next_seq: 0,
-            failed: None,
+            failed: HashMap::new(),
         }
     }
 
     pub(crate) fn write(&mut self, file: SettingsFile, write: impl Fn() -> Result<(), String> + Send + Sync + 'static) {
         self.next_seq += 1;
         let held = HeldWrite { seq: self.next_seq, write: Arc::new(write) };
-        self.queue(file, &held);
+        queue(&self.writer, file, &held);
         self.not_on_disk_yet.insert(file, held);
-    }
-
-    fn queue(&self, file: SettingsFile, held: &HeldWrite) {
-        let (seq, write) = (held.seq, held.write.clone());
-        self.writer.push_back(
-            file,
-            Box::new(move || {
-                crate::test_seam::note(crate::test_seam::Seen::SettingsFileWritten {
-                    file,
-                    on_the_writer_thread: std::thread::current().name() == Some(SETTINGS_WRITER_THREAD),
-                });
-                write().map(|()| seq)
-            }),
-        );
     }
 
     pub(crate) fn owes_a_write(&self) -> bool {
@@ -102,13 +88,13 @@ impl SettingsWriter {
                     if self.not_on_disk_yet.get(&file).is_some_and(|h| h.seq == seq) {
                         self.not_on_disk_yet.remove(&file);
                     }
-                    if self.not_on_disk_yet.is_empty() {
-                        self.failed = None;
+                    if !self.not_on_disk_yet.contains_key(&file) {
+                        self.failed.remove(&file);
                     }
                 }
                 Err(why) => {
                     let message = file.failure_message(&why);
-                    if self.write_failed(why, clock) == FailureCause::New {
+                    if self.write_failed(file, why, clock) == FailureCause::New {
                         failed_for_the_first_time.push(message);
                     }
                 }
@@ -117,26 +103,31 @@ impl SettingsWriter {
         failed_for_the_first_time
     }
 
-    fn write_failed(&mut self, why: String, clock: f64) -> FailureCause {
-        let cause = match self.failed.as_ref().is_some_and(|f| f.why == why) {
+    fn write_failed(&mut self, file: SettingsFile, why: String, clock: f64) -> FailureCause {
+        let cause = match self.failed.get(&file).is_some_and(|f| f.why == why) {
             true => FailureCause::AlreadyReported,
             false => FailureCause::New,
         };
-        self.failed = Some(FailedWrite { why, retry_at: Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS) });
+        self.failed.insert(file, FailedWrite { why, retry_at: Some(clock + RETRY_A_FAILED_SAVE_AFTER_SECS) });
         cause
     }
 
     fn retry_the_writes_not_on_disk(&mut self, clock: f64) -> Option<Duration> {
-        let failed = self.failed.as_mut()?;
-        let retry_at = failed.retry_at?;
-        if clock < retry_at {
-            return Some(Duration::from_secs_f64(retry_at - clock));
+        let mut next_retry_in: Option<f64> = None;
+        for (file, failed) in &mut self.failed {
+            let Some(retry_at) = failed.retry_at else {
+                continue;
+            };
+            if clock < retry_at {
+                next_retry_in = Some(next_retry_in.map_or(retry_at - clock, |n| n.min(retry_at - clock)));
+                continue;
+            }
+            failed.retry_at = None;
+            if let Some(held) = self.not_on_disk_yet.get(file) {
+                queue(&self.writer, *file, held);
+            }
         }
-        failed.retry_at = None;
-        for (file, held) in &self.not_on_disk_yet {
-            self.queue(*file, held);
-        }
-        None
+        next_retry_in.map(Duration::from_secs_f64)
     }
 
     pub(crate) fn finish_the_writes_before_exit(&mut self) {
@@ -180,6 +171,20 @@ impl SettingsWriter {
     }
 }
 
+fn queue(writer: &Jobs<SettingsFile, u64>, file: SettingsFile, held: &HeldWrite) {
+    let (seq, write) = (held.seq, held.write.clone());
+    writer.push_back(
+        file,
+        Box::new(move || {
+            crate::test_seam::note(crate::test_seam::Seen::SettingsFileWritten {
+                file,
+                on_the_writer_thread: std::thread::current().name() == Some(SETTINGS_WRITER_THREAD),
+            });
+            write().map(|()| seq)
+        }),
+    );
+}
+
 pub(crate) fn poll(s: &mut crate::State, clock: f64, tx: &mut rune::Tx) -> crate::needs::Needs {
     let landed = s.app_data.writer.land(clock);
     if let Some(wait) = landed.retry_after {
@@ -196,6 +201,7 @@ pub(crate) fn poll(s: &mut crate::State, clock: f64, tx: &mut rune::Tx) -> crate
 mod tests {
     use super::*;
     use crate::State;
+    use crate::jobs::AppWake;
     use crate::test_seam::{self, Seen};
 
     fn app_dir(name: &str) -> std::path::PathBuf {
@@ -250,6 +256,47 @@ mod tests {
         assert!((1..=2).contains(&writes), "{writes} writes for ten changes");
         assert_eq!(s.data_on_disk().settings().keep_location, s.settings.keep_location);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn a_write_that_fails_while(fails: &Arc<std::sync::atomic::AtomicBool>) -> impl Fn() -> Result<(), String> + Send + Sync + 'static {
+        let fails = fails.clone();
+        move || match fails.load(std::sync::atomic::Ordering::SeqCst) {
+            true => Err("the disk is full".to_string()),
+            false => Ok(()),
+        }
+    }
+
+    #[test]
+    fn each_settings_file_tells_its_own_failure_and_clears_it_when_its_own_file_lands() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut writer = SettingsWriter::new(&AppWake::default());
+        let tool_sources_fail = Arc::new(AtomicBool::new(true));
+        let settings_fail = Arc::new(AtomicBool::new(true));
+        let told = |file: SettingsFile| vec![file.failure_message("the disk is full")];
+
+        writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
+        assert_eq!(writer.flush(0.0), told(SettingsFile::ToolSources));
+        writer.write(SettingsFile::Settings, a_write_that_fails_while(&settings_fail));
+        assert_eq!(writer.flush(0.0), told(SettingsFile::Settings), "told while the tool sources fail for the same reason");
+
+        settings_fail.store(false, Ordering::SeqCst);
+        writer.write(SettingsFile::Settings, a_write_that_fails_while(&settings_fail));
+        assert!(writer.flush(0.0).is_empty());
+        settings_fail.store(true, Ordering::SeqCst);
+        writer.write(SettingsFile::Settings, a_write_that_fails_while(&settings_fail));
+        writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
+        assert_eq!(
+            writer.flush(0.0),
+            told(SettingsFile::Settings),
+            "the settings failure cleared when its file landed; the tool sources one did not"
+        );
+
+        tool_sources_fail.store(false, Ordering::SeqCst);
+        writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
+        assert!(writer.flush(0.0).is_empty());
+        tool_sources_fail.store(true, Ordering::SeqCst);
+        writer.write(SettingsFile::ToolSources, a_write_that_fails_while(&tool_sources_fail));
+        assert_eq!(writer.flush(0.0), told(SettingsFile::ToolSources));
     }
 
     #[test]
