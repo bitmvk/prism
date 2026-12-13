@@ -63,7 +63,7 @@ pub(crate) fn tap_off_name(rt: &mut Rt, key: &str) {
 
 pub(crate) fn enter_mode(rt: &mut Rt) {
     if !rt.state.masks.open() {
-        tap(rt, "tool-masks");
+        tap(rt, crate::tool_row::keys::MASKS_TOOL);
     }
     settled(rt);
 }
@@ -267,7 +267,7 @@ fn exposure() -> ParamPath {
 fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from_the_sheet() {
     let mut rt = opened();
     tap(&mut rt, "tool-builtin.tone");
-    tap(&mut rt, "tool-masks");
+    tap(&mut rt, crate::tool_row::keys::MASKS_TOOL);
     settled(&mut rt);
     assert!(rt.state.masks.open());
     assert!(rt.state.session.doc.pending().is_none(), "the editor's panel closed");
@@ -276,7 +276,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     assert!(!crate::tool_row_shown(&rt.state));
     for key in [
         "tool-builtin.tone",
-        "tool-row",
+        crate::tool_row::keys::TOOL_ROW,
         CURRENT,
         "mask-thumbs",
         "mask-row",
@@ -329,7 +329,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     );
     element_rect(&rt, CURRENT);
     element_rect(&rt, &crate::masks::keys::mask_thumb(m.id()));
-    assert!(!has(&rt, "tool-row"));
+    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW));
     adjust(&mut rt);
     assert!(crate::tool_row_shown(&rt.state));
     element_rect(&rt, "tool-builtin.tone");
@@ -337,7 +337,7 @@ fn entering_without_masks_shows_only_the_rail_and_its_new_mask_makes_a_mask_from
     done(&mut rt);
     let id = new_mask(&mut rt);
     done(&mut rt);
-    tap(&mut rt, "tool-masks");
+    tap(&mut rt, crate::tool_row::keys::MASKS_TOOL);
     settled(&mut rt);
     assert_eq!(rt.state.masks.open_mask(), Some(id));
     assert_eq!(rt.state.masks.adjusted(), Some(id));
@@ -1241,7 +1241,7 @@ fn a_selected_mask_is_edited_by_the_tool_row_with_no_label_naming_it() {
     adjust(&mut rt);
     assert!(has(&rt, "tool-builtin.tone"));
     let mask = rt.state.masks.adjusted().expect("the mask is selected");
-    for key in ["tool-builtin.geometry", "tool-masks", "tool-raw"] {
+    for key in ["tool-builtin.geometry", crate::tool_row::keys::MASKS_TOOL, crate::tool_row::keys::RAW_TOOL] {
         assert!(!has(&rt, key), "{key}");
     }
     let entries = |rt: &Rt| {
@@ -2328,7 +2328,7 @@ fn the_mask_header_is_its_own_and_fits_a_narrow_phone() {
         ],
     );
     let b = element_rect(&rt, "stack");
-    let row = element_rect(&rt, "tool-row");
+    let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
     assert!(b[1] >= row[1] && b[0] >= 0.0 && b[0] + b[2] <= 320.5, "{b:?} in {row:?}");
     assert!(element_rect(&rt, "mask-header")[1] < 0.5, "the header stays at the top; the rail spans the window under the tool row");
     assert_rail_spans_the_window(&rt);
@@ -2372,7 +2372,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         settled(&mut rt);
         rt.frame(1.0);
         let rail = element_rect(&rt, "mask-rail-host");
-        let row = element_rect(&rt, "tool-row");
+        let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
         assert!((rail[3] - RAIL_H).abs() < 0.5, "{size:?}: {rail:?}");
         assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "{size:?}: {row:?} on {rail:?}");
         assert!((rail[1] + rail[3] - size.1).abs() < 0.5, "{size:?}: {rail:?}");
@@ -2400,7 +2400,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
             .filter(|e| {
                 e.key
                     .as_deref()
-                    .is_some_and(|k| k.starts_with("tool-") && k != "tool-row")
+                    .is_some_and(|k| k.starts_with("tool-") && k != crate::tool_row::keys::TOOL_ROW)
             })
             .map(|e| e.rect[0])
             .collect();
@@ -2410,7 +2410,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         settled(&mut rt);
         rt.frame(1.0);
         assert!(layers_open(&rt.state) && has(&rt, "mask-layers-header"));
-        assert!(!has(&rt, "tool-row") && !has(&rt, "tool-builtin.tone"), "{size:?}");
+        assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW) && !has(&rt, "tool-builtin.tone"), "{size:?}");
         assert_eq!(element_rect(&rt, "mask-rail-host"), rail, "{size:?}");
         let shell = element_rect(&rt, "panel-shell");
         assert!((shell[1] + shell[3] - rail[1]).abs() < 0.5, "{size:?}: {shell:?}");
@@ -2457,7 +2457,7 @@ fn the_rail_sits_under_the_tool_row_and_the_layers_panel_covers_the_row() {
         settled(&mut rt);
         rt.frame(1.0);
         assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-        assert_eq!(element_rect(&rt, "tool-row"), row, "{size:?}");
+        assert_eq!(element_rect(&rt, crate::tool_row::keys::TOOL_ROW), row, "{size:?}");
     }
 
     let mut rt = opened_at((320.0, 700.0));
@@ -2756,7 +2756,7 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     settled(&mut rt);
     rt.frame(1.0);
     let view = crate::panel_view(&rt.state);
-    assert!(!has(&rt, "tool-row"), "a layer's panel covers the tools: {view:?}");
+    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "a layer's panel covers the tools: {view:?}");
     assert!(lit(&rt), "the mask is lit for a layer's panel: {view:?}");
     tap(&mut rt, CURRENT);
     assert!(layers_open(&rt.state), "from a layer: back to Layers");
@@ -2768,7 +2768,7 @@ fn the_selected_mask_toggles_the_layers_level_without_a_flash() {
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
     assert_eq!(rt.state.masks.adjusted(), Some(first));
-    assert!(has(&rt, "tool-row"));
+    assert!(has(&rt, crate::tool_row::keys::TOOL_ROW));
     no_flash(&rt, "closing Layers");
     assert_eq!(steps(&rt.state), edits, "no edit");
 
@@ -2784,7 +2784,7 @@ fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
     settled(&mut rt);
     rt.frame(1.0);
     assert!(rt.state.masks.layer_selected());
-    assert!(!has(&rt, "tool-row") && has(&rt, CURRENT));
+    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW) && has(&rt, CURRENT));
     assert_rail_spans_the_window(&rt);
     let id = layer_of(&rt.state);
     let panel = element_rect(&rt, &crate::masks::keys::panel_layer(id));
@@ -2804,7 +2804,7 @@ fn a_selected_layers_panel_covers_the_tool_row_and_back_returns_to_its_mask() {
     assert!(rt.state.masks.open(), "Back stays in Mask mode");
     assert_eq!(rt.state.masks.adjusted(), Some(mask));
     assert!(layers_open(&rt.state), "the Layers panel");
-    assert!(!has(&rt, "tool-row"), "Layers covers the tools too");
+    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "Layers covers the tools too");
     escape(&mut rt);
     settled(&mut rt);
     assert!(rt.state.masks.open(), "Back closes the Layers panel");
@@ -2868,7 +2868,7 @@ fn back_in_mask_mode_closes_what_is_open_before_leaving() {
     assert!(matches!(crate::panel_view(&rt.state), PanelView::Tool(_)));
     back(&mut rt, "tool panel");
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden);
-    for (cell, view) in [("stack", PanelView::Stack), ("tool-all", PanelView::Tools)] {
+    for (cell, view) in [("stack", PanelView::Stack), (crate::tool_row::keys::ALL_TOOLS, PanelView::Tools)] {
         tap(&mut rt, cell);
         settled(&mut rt);
         assert_eq!(crate::panel_view(&rt.state), view);
@@ -3047,7 +3047,7 @@ fn the_rail_runs_through_the_bottom_inset_under_the_tool_row() {
     adjust(&mut rt);
     settled(&mut rt);
     rt.frame(1.0);
-    let row = element_rect(&rt, "tool-row");
+    let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
     assert!((row[3] - crate::TOOL_ROW_H).abs() < 0.5, "no inset in the row: {row:?}");
     assert!((row[1] + row[3] - host[1]).abs() < 0.5, "{row:?} {host:?}");
 }
@@ -3552,7 +3552,7 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
     let mut rt = opened_at((390.0, 844.0));
     rt.set_safe_area([0.0, 0.0, 24.0, 0.0]);
     enter_mode(&mut rt);
-    for key in ["tool-layers", CURRENT, "tool-row", "stack"] {
+    for key in ["tool-layers", CURRENT, crate::tool_row::keys::TOOL_ROW, "stack"] {
         assert!(!has(&rt, key), "no mask: no {key}");
     }
     add(&mut rt, "builtin.mask.radial");
@@ -3560,14 +3560,14 @@ fn stack_leads_a_masks_tool_row_and_layers_is_the_rails() {
     rt.frame(1.0);
     assert!(!has(&rt, "tool-layers"));
     let stack = element_rect(&rt, "stack");
-    let row = element_rect(&rt, "tool-row");
+    let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
     assert!(stack[0] - row[0] < 12.0, "{stack:?} leads {row:?}");
     let cells: Vec<(String, [f32; 4])> = rt
         .elements()
         .into_iter()
         .filter(|e| !e.exiting && e.rect[1] >= row[1] - 1.0 && e.rect[1] < row[1] + row[3])
         .filter_map(|e| Some((e.key?, e.rect)))
-        .filter(|(k, _)| k.starts_with("tool-") && k != "tool-row")
+        .filter(|(k, _)| k.starts_with("tool-") && k != crate::tool_row::keys::TOOL_ROW)
         .collect();
     assert!(!cells.is_empty());
     for (key, r) in cells {
@@ -3595,7 +3595,7 @@ fn only_one_panel_shows_at_a_time_and_the_selected_mask_toggles_layers() {
     tap(&mut rt, CURRENT);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
     assert!(rt.state.session.doc.pending().is_none() && rt.state.open_committed_tool().is_none());
-    for (cell, view) in [("stack", PanelView::Stack), ("tool-all", PanelView::Tools)] {
+    for (cell, view) in [("stack", PanelView::Stack), (crate::tool_row::keys::ALL_TOOLS, PanelView::Tools)] {
         if cell == "stack" {
             toggle_stack(&mut rt);
         } else {
@@ -3649,7 +3649,7 @@ fn a_layer_rows_edit_button_opens_its_panel_and_back_returns_to_layers() {
     tap(&mut rt, &crate::masks::keys::mask_layer_edit(first));
     assert_eq!(crate::panel_view(&rt.state), PanelView::Layer(first));
     assert_eq!(rt.state.masks.open_layer(), Some(first));
-    assert!(!has(&rt, "tool-row"), "the layer's panel covers the tool row");
+    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "the layer's panel covers the tool row");
     assert!(has(&rt, "mask-rail"), "over the rail");
     escape(&mut rt);
     assert_eq!(crate::panel_view(&rt.state), PanelView::MaskLayers(mask));
@@ -3736,7 +3736,7 @@ fn back_returns_to_layers_closes_them_then_leaves_the_mode() {
 fn the_masks_cell_has_a_dot_while_a_mask_exists() {
     let mut rt = opened();
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "tool-masks") && !has(&rt, "in-stack-masks"));
+    assert!(has(&rt, crate::tool_row::keys::MASKS_TOOL) && !has(&rt, "in-stack-masks"));
     new_mask(&mut rt);
     leave(&mut rt.state);
     settled(&mut rt);
@@ -3790,7 +3790,7 @@ fn a_pull_up_on_a_masks_tool_row_opens_layers() {
     pull_up(&mut rt, "stack", &short, 0.3);
     assert_eq!(crate::panel_view(&rt.state), PanelView::Hidden, "drops back");
     settled(&mut rt);
-    assert!(has(&rt, "tool-row"));
+    assert!(has(&rt, crate::tool_row::keys::TOOL_ROW));
 
     let (x, y) = rt.find("stack").unwrap();
     rt.frame(1.0);
@@ -3801,13 +3801,13 @@ fn a_pull_up_on_a_masks_tool_row_opens_layers() {
         rt.frame(1.0 / 60.0);
     }
     assert!(layers_open(&rt.state), "Layers opens under the finger");
-    assert!(has(&rt, "tool-row"), "the row holds while the finger does");
+    assert!(has(&rt, crate::tool_row::keys::TOOL_ROW), "the row holds while the finger does");
     rt.frame(0.3);
     rt.pointer_up(x, y - 320.0);
     rt.frame(1.0 / 60.0);
     assert!(layers_open(&rt.state));
     settled(&mut rt);
-    assert!(!has(&rt, "tool-row"), "Layers covers the row");
+    assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "Layers covers the row");
 }
 
 #[test]

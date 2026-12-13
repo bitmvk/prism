@@ -177,7 +177,7 @@ impl Ctl<'_> {
             .radius(12.0)
             .hover(t.hover)
             .press(t.press)
-            .into_button(crate::tool_panel::keys::guides_open(id), format!("Guided Upright, {detail}"), ButtonFeel::Plain).el()
+            .into_button(keys::guides_open(id), format!("Guided Upright, {detail}"), ButtonFeel::Plain).el()
             .child(icon(self.state, UiIcon::Edit, 20.0).a11y_hidden())
             .child(
                 col()
@@ -190,7 +190,7 @@ impl Ctl<'_> {
                             .center_y()
                             .child(text("Guided Upright").font(type_::BODY).color(t.text))
                             .children((!guides.is_empty()).then(|| {
-                                el().key(crate::tool_panel::keys::guides_dot(id))
+                                el().key(keys::guides_dot(id))
                                     .size(8.0, 8.0)
                                     .radius(4.0)
                                     .fill(tok::accent(0, true))
@@ -607,7 +607,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
         let name = instance_name(eng, rec, inst);
         let is_current = current == Some(id);
         let option = row()
-            .key(crate::tool_panel::keys::instance_option(id))
+            .key(keys::instance_option(id))
             .grow(1.0)
             .min_w(0.0)
             .h(STACK_ROW_H)
@@ -639,7 +639,7 @@ pub(crate) fn instance_menu(s: &State) -> Option<[El; 2]> {
                 .child(
                     entry_button(
                         s,
-                        crate::tool_panel::keys::instance_delete(id),
+                        keys::instance_delete(id),
                         UiIcon::Remove,
                         &format!("Delete {name}"),
                     )
@@ -694,7 +694,7 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         _ => def.name.clone(),
     };
     let title = text(title_text.clone())
-        .key(crate::tool_panel::keys::tool_header_title(id))
+        .key(keys::tool_header_title(id))
         .font(type_::TITLE)
         .color(t.text)
         .min_w(0.0)
@@ -730,21 +730,21 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
         title.pl(6.0)
     };
     row()
-        .key(crate::tool_panel::keys::tool_header(id))
+        .key(keys::tool_header(id))
         .w_full()
         .h(PANEL_HEADER_H)
         .gap(2.0)
         .center_y()
         .child(
             icon(s, IconId::of_instance(def, inst), 24.0)
-                .key(crate::tool_panel::keys::tool_header_icon(id))
+                .key(keys::tool_header_icon(id))
                 .transition(Transition::none()),
         )
         .child(row().grow(1.0).min_w(0.0).center_y().child(title))
         .child(
             panel_button(
                 s,
-                crate::tool_panel::keys::add_instance(id),
+                keys::add_instance(id),
                 UiIcon::Add,
                 &format!("Add another {}", def.name),
             )
@@ -758,14 +758,14 @@ pub(crate) fn instance_header(s: &State, def: &ToolDef, inst: &Instance) -> El {
             }),
         )
         .child(
-            panel_button(s, crate::tool_panel::keys::reset(id), UiIcon::Reset, "Reset")
+            panel_button(s, keys::reset(id), UiIcon::Reset, "Reset")
                 .opacity(if is_pending { 0.38 } else { 1.0 })
                 .on_press(move |s: &mut State| reset_entry(s, id)),
         )
         .child(
             panel_button(
                 s,
-                crate::tool_panel::keys::toggle_tool(id),
+                keys::toggle_tool(id),
                 if inst.enabled() { UiIcon::On } else { UiIcon::Off },
                 "Enable or disable",
             )
@@ -788,7 +788,7 @@ pub(crate) fn tool_panel(
         return Some(guided_panel(s, inst));
     }
     let ctl = Ctl::new(k, id, width, scale, s);
-    let mut c = col().key(crate::tool_panel::keys::panel_tool(id)).w_full();
+    let mut c = col().key(keys::panel_tool(id)).w_full();
     if white_balance::is_white_balance(inst.tool()) {
         c = c.child(white_balance::rows(s, def, id, width));
     }
@@ -803,7 +803,7 @@ pub(crate) fn tool_panel(
             .filter(|(_, spec)| !spec.hidden)
             .map(|(n, spec)| {
                 let selected = open.as_deref() == Some(spec.key.as_str());
-                segment_button(format!("tab-{}-{}", id.number(), spec.key), &spec.label, selected)
+                segment_button(keys::tab(id, &spec.key), &spec.label, selected)
                     .on_press(move |s: &mut State| {
                         pending_guides::after_settled(s, move |s| {
                             s.session.picks.open_tab(id, n);
@@ -1135,6 +1135,10 @@ impl State {
 
 pub(crate) mod keys {
     use prism_core::edit::InstanceId;
+
+    pub(crate) fn tab(id: InstanceId, section: &str) -> String {
+        format!("tab-{}-{section}", id.number())
+    }
 
     pub(crate) fn add_instance(id: InstanceId) -> String {
         format!("add-instance-{}", id.number())

@@ -841,7 +841,7 @@ fn the_original_fit_shares_the_edits_preview_proxy() {
     assert_eq!(eng.debug_stats().direct_develops, direct_develops, "the original reads the developed base the edit preview left, not the source");
     assert_eq!(eng.debug_stats().proxy_builds, builds, "and builds no proxy of its own");
 
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }

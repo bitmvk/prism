@@ -523,8 +523,8 @@ fn draggable(
 
 fn editable_pin(s: &State, look: El, name: &str, id: &str, index: usize, n: usize) -> El {
     let key = match id {
-        MASKS_CELL => "tool-masks".to_string(),
-        _ => format!("tool-{id}"),
+        MASKS_CELL => keys::MASKS_TOOL.to_string(),
+        _ => keys::tool(&id),
     };
     let unpin = id.to_string();
     let mut cell = draggable(s, key, look, name.to_string(), id, Source::Row(index), n)
@@ -644,7 +644,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         bar = bar.child(pulls_up(
             tool_cell(
                 s,
-                "tool-raw".into(),
+                keys::RAW_TOOL.into(),
                 UiIcon::Raw,
                 "RAW",
                 "RAW settings",
@@ -663,8 +663,8 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         };
         let (icon_id, label, name) = cell.look();
         let key = match cell {
-            Cell::Masks => "tool-masks".to_string(),
-            Cell::Tool(def) => format!("tool-{}", def.id),
+            Cell::Masks => keys::MASKS_TOOL.to_string(),
+            Cell::Tool(def) => keys::tool(&def.id),
         };
         let b = match *cell {
             Cell::Masks => {
@@ -708,7 +708,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         .on_scroll_offset(move |at: rune::ScrollPos| scroll.set(at.offset[0]));
     let all = tool_cell(
         s,
-        "tool-all".into(),
+        keys::ALL_TOOLS.into(),
         UiIcon::Grid,
         "All",
         "All tools",
@@ -721,7 +721,7 @@ pub(crate) fn tool_bar(s: &State, eng: &Engine, rec: &EditRecord, bottom: f32) -
         .center_y()
         .child(bar)
         .child(pulls_up(all));
-    crate::bottom_row("tool-row", cells, bottom)
+    crate::bottom_row(keys::TOOL_ROW, cells, bottom)
 }
 
 fn row_geom(s: &State) -> RowGeom {
@@ -854,7 +854,7 @@ fn browser(s: &State, eng: &Engine) -> El {
         let (icon_id, label, name) = cell.look();
         let id = cell.id().to_string();
         cells = cells.child(
-            tool_cell(s, format!("browse-{id}"), icon_id, label, name, false)
+            tool_cell(s, keys::browse(&id), icon_id, label, name, false)
                 .w_full()
                 .on_press(move |s: &mut State| open_cell(s, &id)),
         );
@@ -932,7 +932,7 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
         let id = cell.id();
         let look = tool_cell(s, "look".into(), icon_id, label, name, false);
         let pin = id.to_string();
-        let (key, label) = (format!("browse-{id}"), format!("Pin {name} to the tool row"));
+        let (key, label) = (keys::browse(&id), format!("Pin {name} to the tool row"));
         let cell = draggable(s, key.clone(), look, label.clone(), id, Source::List, n);
         list = list.child(cell.w_full().into_button(key, label, ButtonFeel::Plain).el().on_press(move |s: &mut State| {
             if s.pins.press_skip.take().as_deref() != Some(pin.as_str()) {
@@ -946,3 +946,18 @@ fn unpinned_list(s: &State, eng: &Engine) -> El {
 #[cfg(test)]
 #[path = "tool_row_tests.rs"]
 mod tests;
+
+pub(crate) mod keys {
+    pub(crate) const TOOL_ROW: &str = "tool-row";
+    pub(crate) const ALL_TOOLS: &str = "tool-all";
+    pub(crate) const MASKS_TOOL: &str = "tool-masks";
+    pub(crate) const RAW_TOOL: &str = "tool-raw";
+
+    pub(crate) fn tool(id: &impl std::fmt::Display) -> String {
+        format!("tool-{id}")
+    }
+
+    pub(crate) fn browse(id: &impl std::fmt::Display) -> String {
+        format!("browse-{id}")
+    }
+}

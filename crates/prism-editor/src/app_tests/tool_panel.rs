@@ -1120,7 +1120,7 @@ fn constrain_is_disabled_with_a_hint_when_400_percent_cannot_cover() {
         "Constrain is off for uncoverable settings"
     );
     let key = param_key(id, &constrain);
-    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
     rt.frame(0.0);
     assert!(rt.find(&key).is_some(), "Constrain switch");
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
@@ -1296,7 +1296,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     assert!(instances(&rt.state).is_empty());
     for section in ["tone", "levels"] {
         assert!(
-            rt.find(&format!("tab-{}-{section}", id.number())).is_none(),
+            rt.find(&crate::tool_panel::keys::tab(id, &section)).is_none(),
             "no {section} tab"
         );
     }
@@ -2675,7 +2675,7 @@ fn constrain_switch_appears_only_in_geometry_section() {
         "Crop & Rotate has no Constrain crop switch"
     );
 
-    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
     rt.frame(1.0 / 60.0);
     assert!(
         rt.find(&toggle_key).is_some(),

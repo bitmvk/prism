@@ -393,7 +393,7 @@ fn opening_a_new_photo_resets_the_geometry_panel_tab() {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(&mut rt, "geometry added", idle);
     let first = rt.state.open_committed_tool().expect("geometry selected");
-    tap(&mut rt, &format!("tab-{}-geometry", first.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(first, "geometry"));
     rt.frame(0.0);
     assert_eq!(rt.state.session.picks.tab(first), Some(1), "Geometry tab is open");
 
@@ -695,7 +695,7 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
     let bottom_inset = 24.0;
     rt.set_safe_area([0.0, 0.0, bottom_inset, 0.0]);
     rt.frame(0.5);
-    let row = element_rect(&rt, "tool-row");
+    let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
     assert_eq!(
         row[1] + row[3],
         844.0,
@@ -714,7 +714,7 @@ fn the_tool_row_stays_at_the_bottom_while_panels_open_resize_and_close() {
             rt.frame(1.0 / 60.0);
             animated |= rt.state.session.stage.anim.is_some();
             assert_eq!(
-                element_rect(rt, "tool-row"),
+                element_rect(rt, crate::tool_row::keys::TOOL_ROW),
                 row,
                 "{what}, frame {frame}: the tool row moved"
             );

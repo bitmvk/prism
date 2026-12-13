@@ -155,14 +155,14 @@ fn toast_auto_dismisses_and_compact_controls_keep_touch_targets() {
     let tab_el = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(format!("tab-{}-crop", geom_id.number()).as_str()))
+        .find(|e| e.key.as_deref() == Some(crate::tool_panel::keys::tab(geom_id, "crop").as_str()))
         .expect("geometry crop tab");
     assert!(
         tab_el.rect[3] >= 44.0,
         "segmented tab keeps >= 44 dp touch target: {:?}",
         tab_el.rect
     );
-    tap(&mut rt, &format!("tab-{}-geometry", geom_id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(geom_id, "geometry"));
     rt.frame(1.0 / 60.0);
     let toggle_key = param_key(
         geom_id,
@@ -204,7 +204,7 @@ fn tool_row_labels_fit_their_cells() {
     let rt = opened();
     let eng = rt.state.engine.cloned().unwrap();
     for def in tool_order(&eng) {
-        let cell = element_rect(&rt, &format!("tool-{}", def.id));
+        let cell = element_rect(&rt, &crate::tool_row::keys::tool(&def.id));
         let label = rt
             .elements()
             .into_iter()
@@ -345,14 +345,14 @@ fn entering_mask_mode_moves_the_rail_the_row_and_the_photo_as_one() {
     crate::masks::tests::done(&mut rt);
     rt.frame(0.5);
     let start = drawn_photo(&rt);
-    let row_start = element_rect(&rt, "tool-row")[1];
-    tap(&mut rt, "tool-masks");
+    let row_start = element_rect(&rt, crate::tool_row::keys::TOOL_ROW)[1];
+    tap(&mut rt, crate::tool_row::keys::MASKS_TOOL);
     assert!(rt.state.masks.open());
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no panel opens");
-    let mut frames = vec![(drawn_photo(&rt), element_rect(&rt, "tool-row")[1])];
+    let mut frames = vec![(drawn_photo(&rt), element_rect(&rt, crate::tool_row::keys::TOOL_ROW)[1])];
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
-        let row = element_rect(&rt, "tool-row");
+        let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
         let rail = element_rect(&rt, "mask-rail-host");
         assert!((row[1] + row[3] - rail[1]).abs() < 0.5, "the rail rides under the row");
         frames.push((drawn_photo(&rt), row[1]));

@@ -339,10 +339,10 @@ pub(super) fn close_panel(rt: &mut Runtime<State>) {
     let tool_of = |id: InstanceId| s.find_instance(id).expect("open instance").tool().0.clone();
     let key = match panel_view(s) {
         PanelView::Hidden => return,
-        PanelView::Tool(id) => format!("tool-{}", tool_of(id)),
+        PanelView::Tool(id) => crate::tool_row::keys::tool(&tool_of(id)),
         PanelView::Stack => "stack".into(),
-        PanelView::Raw => "tool-raw".into(),
-        PanelView::Tools => "tool-all".into(),
+        PanelView::Raw => crate::tool_row::keys::RAW_TOOL.into(),
+        PanelView::Tools => crate::tool_row::keys::ALL_TOOLS.into(),
         PanelView::Layer(_) | PanelView::MaskFeather(_) | PanelView::MaskLayers(_) => {
             while masks::covers_tools(&rt.state) && rt.find(masks::CURRENT).is_some() {
                 tap(rt, masks::CURRENT);
@@ -775,7 +775,7 @@ pub(super) fn open_geometry_tab(rt: &mut Runtime<State>) -> InstanceId {
     rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
     settle(rt, "geometry added", idle);
     let id = rt.state.open_committed_tool().expect("geometry selected");
-    tap(rt, &format!("tab-{}-geometry", id.number()));
+    tap(rt, &crate::tool_panel::keys::tab(id, "geometry"));
     settle(rt, "geometry tab preview", |s| {
         idle(s) && s.session.shown.fit.crop_view() == crop_view(s)
     });
@@ -947,7 +947,7 @@ fn leave(rt: &mut Runtime<State>, id: InstanceId, how: Leave) {
             rt.key(KeyEvent::from(Key::Escape));
             rt.frame(1.0 / 60.0);
         }
-        Leave::ToolRow => tap(rt, "tool-all"),
+        Leave::ToolRow => tap(rt, crate::tool_row::keys::ALL_TOOLS),
         Leave::Swipe => {
             let h = element_rect(rt, "panel-header");
             let (x, y) = (h[0] + h[2] * 0.5, h[1] + h[3] * 0.5);

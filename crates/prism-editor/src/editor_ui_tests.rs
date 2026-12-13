@@ -76,14 +76,14 @@ fn zoom_in(rt: &mut Rt, zoom: f32) {
 }
 
 fn row_cells(rt: &Rt) -> Vec<(f32, String)> {
-    let row = element_rect(rt, "tool-row");
+    let row = element_rect(rt, crate::tool_row::keys::TOOL_ROW);
     let mut cells: Vec<(f32, String)> = rt
         .elements()
         .into_iter()
         .filter(|e| !e.exiting && e.rect[1] >= row[1] - 1.0)
         .filter_map(|e| {
             let key = e.key?;
-            (key == "stack" || key.starts_with("tool-builtin.") || key == "tool-all")
+            (key == "stack" || key.starts_with("tool-builtin.") || key == crate::tool_row::keys::ALL_TOOLS)
                 .then_some((e.rect[0], key))
         })
         .collect();
@@ -100,7 +100,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     zoom_in(&mut rt, 2.0);
     assert!(can_toggle_chrome(&rt.state));
     tap_background(&mut rt, "header");
-    tap_background(&mut rt, "tool-row");
+    tap_background(&mut rt, crate::tool_row::keys::TOOL_ROW);
 
     toggle_stack(&mut rt);
     settled(&mut rt);
@@ -118,7 +118,7 @@ fn a_tap_on_a_panel_bar_or_dialog_never_reaches_the_photo() {
     assert!(rt.state.instance_menu, "the menu stayed open");
     rt.update(|s, _| s.instance_menu = false);
 
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     tap_background(&mut rt, "panel-shell");
 
@@ -586,7 +586,7 @@ fn every_panel_pins_its_header() {
     let mut rt = opened_at((390.0, 600.0));
     toggle_stack(&mut rt);
     assert_pinned_header(&mut rt, "stack-header");
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_pinned_header(&mut rt, "tools-header");
 
     let id = crate::app_tests::open_geometry_tab(&mut rt);
@@ -596,7 +596,7 @@ fn every_panel_pins_its_header() {
     let mut rt = opened_at((390.0, 600.0));
     crate::app_tests::open_via(&mut rt, "raw.dng", crate::app_tests::synthetic_dng(96, 64));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     assert_eq!(panel_view(&rt.state), PanelView::Raw);
     assert_pinned_header(&mut rt, "raw-header");
     tap(&mut rt, "raw-lens-profiles");
@@ -1104,7 +1104,7 @@ fn a_tap_on_the_photo_or_the_stage_closes_the_open_panel_and_nothing_else() {
     assert!(!rt.state.session.stage.chrome_hidden);
     settled(&mut rt);
 
-    for open in ["stack", "tool-all"] {
+    for open in ["stack", crate::tool_row::keys::ALL_TOOLS] {
         tap(&mut rt, open);
         settled(&mut rt);
         assert_ne!(panel_view(&rt.state), PanelView::Hidden, "{open}");
@@ -1164,7 +1164,7 @@ fn a_mask_layers_panel_covers_the_tool_row_down_to_the_rail() {
         let layer = crate::masks::tests::add(&mut rt, tool);
         settled(&mut rt);
         assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
-        assert!(!has(&rt, "tool-row"), "{tool}: no tool row under it");
+        assert!(!has(&rt, crate::tool_row::keys::TOOL_ROW), "{tool}: no tool row under it");
         let shell = element_rect(&rt, "panel-shell");
         let rail = element_rect(&rt, "mask-rail-host");
         assert!(
@@ -1178,7 +1178,7 @@ fn a_mask_layers_panel_covers_the_tool_row_down_to_the_rail() {
         settled(&mut rt);
         assert_eq!(panel_view(&rt.state), PanelView::Hidden, "{tool}");
         assert!(!rt.state.masks.layer_selected());
-        let row = element_rect(&rt, "tool-row");
+        let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
         assert!((row[1] + row[3] - rail[1]).abs() < 1.0, "{tool}: {row:?} on {rail:?}");
     }
 }
@@ -1193,7 +1193,7 @@ fn a_tool_tapped_under_a_layers_panel_edits_the_open_mask() {
     let layer = crate::masks::tests::add(&mut rt, "builtin.mask.radial");
     let mask = rt.state.masks.open_mask().unwrap();
     assert_eq!(panel_view(&rt.state), PanelView::Layer(layer));
-    for key in ["tool-masks", "tool-builtin.geometry", "tool-raw"] {
+    for key in [crate::tool_row::keys::MASKS_TOOL, "tool-builtin.geometry", crate::tool_row::keys::RAW_TOOL] {
         assert!(rt.find(key).is_none(), "{key}");
     }
     tap(&mut rt, "tool-builtin.tone");
@@ -1350,7 +1350,7 @@ fn a_panel_swiped_down_by_its_header_closes() {
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
     settled(&mut rt);
 
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     tap(&mut rt, "pins-edit");
     assert!(rt.state.pins.is_editing());
@@ -1550,7 +1550,7 @@ fn in_mask_mode_the_photo_fits_between_the_header_and_the_tool_row() {
     rt.state.close_panels();
     settled(&mut rt);
     let header = element_rect(&rt, "mask-header");
-    let row = element_rect(&rt, "tool-row");
+    let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
     let (photo, _) = photo_rect(&mut rt);
     assert!(photo[1] >= header[1] + header[3] - 0.5, "{photo:?} under {header:?}");
     assert!(photo[1] + photo[3] <= row[1] + 0.5, "{photo:?} above {row:?}");

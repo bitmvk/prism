@@ -263,7 +263,7 @@ fn undo_keeps_a_pending_geometry_tools_guided_panel_open() {
     tap(&mut rt, "tool-builtin.geometry");
     settled(&mut rt);
     let geometry = rt.state.session.doc.pending().expect("a pending Geometry").id();
-    tap(&mut rt, &format!("tab-{}-geometry", geometry.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(geometry, "geometry"));
     settled(&mut rt);
     tap(&mut rt, &crate::tool_panel::keys::guides_open(geometry));
     settled(&mut rt);

@@ -82,7 +82,7 @@ fn raw_mosaic_offers_demosaic_choice() {
 
     rt.frame(0.0);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     assert_eq!(panel_view(&rt.state), PanelView::Raw);
     settle(&mut rt, "raw render", idle);
     close_panel(&mut rt);
@@ -131,7 +131,7 @@ fn raw_panel_toggles_vignette_correction_and_names_its_source() {
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     assert_eq!(panel_view(&rt.state), PanelView::Raw);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
@@ -205,7 +205,7 @@ fn vignette_correction_reports_an_empty_estimate_as_unavailable() {
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
@@ -244,7 +244,7 @@ fn vignette_correction_is_on_for_newly_opened_raws() {
         0,
         "part of the opened record"
     );
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
@@ -355,7 +355,7 @@ fn lens_switches_follow_the_files_data_and_a_constrained_crop_follows_the_lens()
         })
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
@@ -543,7 +543,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     });
     settle(&mut rt, "render", |s| s.has_preview && idle(s));
     let steps = |rt: &Runtime<State>| rt.state.session.doc.history().len(history::Dir::Undo);
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }
@@ -762,7 +762,7 @@ fn a_failed_vignette_probe_shows_its_reason_on_the_vignetting_row() {
     rt.state.engine.put(crate::app_tests::keyed_engine_with(vec![vignette]));
     open_via(&mut rt, "new.dng", synthetic_dng(400, 300));
     settle(&mut rt, "raw open", |s| s.has_preview && idle(s));
-    tap(&mut rt, "tool-raw");
+    tap(&mut rt, crate::tool_row::keys::RAW_TOOL);
     for _ in 0..60 {
         rt.frame(1.0 / 60.0);
     }

@@ -2499,7 +2499,7 @@ fn photos_fly_between_their_tile_and_the_stage() {
     let start = element(&rt, "stage-photo");
     assert_near(start.rect, tile, "flies from its tile");
     assert!(element(&rt, "header").opacity < 0.5, "the header fades in");
-    assert!(has(&rt, "tool-row"), "the tool row's place");
+    assert!(has(&rt, crate::tool_row::keys::TOOL_ROW), "the tool row's place");
     rt.frame(f64::from(crate::library_ui::FLIGHT_SECS) / 2.0);
     let (mid, to) = {
         let e = element(&rt, "stage-photo");
@@ -3702,7 +3702,7 @@ fn switching_the_crop_view_redraws_without_queueing_a_save() {
     let (content, drawn) = (rt.state.session.doc.content_version(), rt.state.session.doc.drawn_version());
     let shown = crate::stage::crop_view(&rt.state);
     let other_tab = if shown.is_some() { "geometry" } else { "crop" };
-    tap(&mut rt, &format!("tab-{}-{other_tab}", geometry.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(geometry, &other_tab));
     settle(&mut rt, "crop view", idle);
     assert_ne!(crate::stage::crop_view(&rt.state), shown, "the tab switched the crop view");
     assert_ne!(rt.state.session.doc.drawn_version(), drawn, "the crop view redraws the photo");

@@ -23,20 +23,20 @@ fn row_keys(rt: &Runtime<State>) -> Vec<String> {
         .filter_map(|e| {
             let key = e.key.as_deref()?;
             let cell =
-                key.starts_with("tool-builtin.") || ["tool-masks", "tool-raw"].contains(&key);
+                key.starts_with("tool-builtin.") || [crate::tool_row::keys::MASKS_TOOL, crate::tool_row::keys::RAW_TOOL].contains(&key);
             (cell && e.target[1] >= row[1] - 1.0).then(|| (e.target[0], key.to_string()))
         })
         .collect();
     cells.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let all = has(rt, "tool-all").then(|| "tool-all".to_string());
+    let all = has(rt, crate::tool_row::keys::ALL_TOOLS).then(|| crate::tool_row::keys::ALL_TOOLS.to_string());
     cells.into_iter().map(|(_, k)| k).chain(all).collect()
 }
 
 fn default_row() -> Vec<String> {
     DEFAULT_PINS
         .iter()
-        .map(|p| format!("tool-{p}"))
-        .chain(["tool-all".to_string()])
+        .map(|p| crate::tool_row::keys::tool(&p))
+        .chain([crate::tool_row::keys::ALL_TOOLS.to_string()])
         .collect()
 }
 
@@ -74,7 +74,7 @@ fn the_row_shows_the_default_pins_then_all() {
     let all = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("tool-all"))
+        .find(|e| e.key.as_deref() == Some(crate::tool_row::keys::ALL_TOOLS))
         .unwrap();
     assert_eq!(all.label.as_deref(), Some("All tools"));
 }
@@ -107,7 +107,7 @@ fn selected_tab(rt: &Rt) -> String {
 #[test]
 fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     let mut rt = opened();
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
     settled(&mut rt);
 
@@ -160,12 +160,12 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
     }
     assert_ne!(rt.state.panel(), crate::EditorPanel::Tools);
 
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden);
 
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     tap(&mut rt, "tools-tab-Masking");
     tap(&mut rt, "browse-masks");
@@ -176,7 +176,7 @@ fn all_opens_the_browser_by_category_and_opens_tools_from_it() {
 #[test]
 fn the_selected_tabs_underline_slides_to_the_next_tab() {
     let mut rt = opened();
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     let from = element_rect(&rt, "tools-tab-line");
     tap(&mut rt, "tools-tab-Effects");
@@ -200,12 +200,12 @@ fn the_selected_tabs_underline_slides_to_the_next_tab() {
 #[test]
 fn the_browsers_cells_fill_the_panels_width_evenly() {
     let mut rt = opened();
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     let panel = element_rect(&rt, "panel-tools");
     let cells: Vec<[f32; 4]> = grid_keys(&rt)
         .iter()
-        .map(|id| element_rect(&rt, &format!("browse-{id}")))
+        .map(|id| element_rect(&rt, &crate::tool_row::keys::browse(&id)))
         .collect();
     let first_row: Vec<&[f32; 4]> = cells.iter().filter(|c| c[1] == cells[0][1]).collect();
     assert!(first_row.len() >= 5, "{} columns", first_row.len());
@@ -257,7 +257,7 @@ fn calm(rt: &mut Rt) {
 }
 
 fn edit_pins(rt: &mut Rt) {
-    tap(rt, "tool-all");
+    tap(rt, crate::tool_row::keys::ALL_TOOLS);
     settled(rt);
     tap(rt, "pins-edit");
     assert!(rt.state.pins.editing);
@@ -333,7 +333,7 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     }
     rt.frame(1.0 / 60.0);
 
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     assert!(has(&rt, "browse-builtin.hsl"));
     assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
@@ -345,10 +345,10 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
         grid_keys(&rt),
         ["builtin.grain", "builtin.tone", "builtin.vignette"]
     );
-    for key in ["tool-builtin.hsl", "tool-masks"] {
+    for key in ["tool-builtin.hsl", crate::tool_row::keys::MASKS_TOOL] {
         assert!(wiggles(&mut rt, key), "{key} wiggles");
     }
-    for key in ["stack", "tool-all"] {
+    for key in ["stack", crate::tool_row::keys::ALL_TOOLS] {
         if has(&rt, key) {
             assert!(!wiggles(&mut rt, key), "{key} stays still");
         }
@@ -375,7 +375,7 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     assert!(has(&rt, "tools-tabs"));
     assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
     tap(&mut rt, "pins-edit");
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     calm(&mut rt);
     assert!(!rt.state.pins.editing);
     assert!(!wiggles(&mut rt, "tool-builtin.hsl"));
@@ -430,7 +430,7 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     let pins = rt.state.data_on_disk().settings().pinned_tools.unwrap();
     let want: Vec<String> = row
         .iter()
-        .filter(|k| *k != "tool-all")
+        .filter(|k| *k != crate::tool_row::keys::ALL_TOOLS)
         .map(|k| k.strip_prefix("tool-").unwrap().to_string())
         .collect();
     assert_eq!(pins, want);
@@ -587,7 +587,7 @@ fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
     let mut rt = opened();
     edit_pins(&mut rt);
     let tools = element_rect(&rt, "tools");
-    let last = format!("tool-{}", DEFAULT_PINS[DEFAULT_PINS.len() - 1]);
+    let last = crate::tool_row::keys::tool(&DEFAULT_PINS[DEFAULT_PINS.len() - 1]);
     let hidden = |rt: &Rt, key: &str| {
         let r = element_rect(rt, key);
         r[0] + r[2] > tools[0] + tools[2] + 0.5 || r[0] < tools[0] - 0.5
@@ -613,7 +613,7 @@ fn a_lifted_cell_near_an_end_scrolls_the_hidden_cells_into_view() {
         "dropped near the end: {row:?}"
     );
 
-    let key = format!("tool-{}", DEFAULT_PINS[DEFAULT_PINS.len() - 1]);
+    let key = crate::tool_row::keys::tool(&DEFAULT_PINS[DEFAULT_PINS.len() - 1]);
     let (x, y) = lift(&mut rt, &key);
     let edge = tools[0] + 10.0;
     glide(&mut rt, (x, y), (edge, y), 10);
@@ -697,10 +697,10 @@ fn a_mask_adjustments_row_and_browser_leave_out_masks_and_geometry_and_have_no_e
     crate::masks::tests::adjust(&mut rt);
     let row: Vec<String> = default_row()
         .into_iter()
-        .filter(|k| k != "tool-masks" && k != "tool-builtin.geometry")
+        .filter(|k| k != crate::tool_row::keys::MASKS_TOOL && k != "tool-builtin.geometry")
         .collect();
     assert_eq!(row_keys(&rt), row);
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
     let grid = grid_keys(&rt);
     assert!(
@@ -723,7 +723,7 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
         "tool-builtin.color_grading",
         "tool-builtin.tone_curve",
         "tool-builtin.tone",
-        "tool-all",
+        crate::tool_row::keys::ALL_TOOLS,
     ] {
         tap(&mut rt, key);
         settled(&mut rt);
@@ -753,24 +753,24 @@ fn tool_row_panels_have_no_close_button_and_stay_within_a_third_of_the_window() 
 fn all_closes_an_open_tool_that_is_not_pinned() {
     let mut rt = opened();
     rt.update(|s, _| toggle_pin(s, "builtin.grain"));
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     tap(&mut rt, "tools-tab-Effects");
     tap(&mut rt, "browse-builtin.grain");
     assert!(matches!(panel_view(&rt.state), PanelView::Tool(_)));
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "All closed Grain");
 
     tap(&mut rt, "tool-builtin.tone");
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     assert_eq!(panel_view(&rt.state), PanelView::Tools);
 }
 
 #[test]
 fn all_stays_at_the_trailing_edge() {
     let rt = opened();
-    let row = element_rect(&rt, "tool-row");
-    let all = element_rect(&rt, "tool-all");
+    let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
+    let all = element_rect(&rt, crate::tool_row::keys::ALL_TOOLS);
     assert!(
         (all[0] + all[2] - (row[0] + row[2])).abs() < 8.0,
         "All at {all:?} in {row:?}"
@@ -816,7 +816,7 @@ fn unknown_pins_survive_edits_and_duplicates_collapse() {
             "tool-builtin.tone",
             "tool-builtin.geometry",
             "tool-builtin.hsl",
-            "tool-all"
+            crate::tool_row::keys::ALL_TOOLS
         ]
     );
 }
@@ -839,7 +839,7 @@ fn a_tool_without_a_category_shows_under_all_only() {
     let mut def = crate::app_tests::test_tool("test.extra", vec![amount]);
     def.category = None;
     rt.state.engine.put(crate::app_tests::keyed_engine_with(vec![def]));
-    tap(&mut rt, "tool-all");
+    tap(&mut rt, crate::tool_row::keys::ALL_TOOLS);
     settled(&mut rt);
     assert!(has(&rt, "browse-test.extra"));
     for tab in ["tools-tab-Light", "tools-tab-Color", "tools-tab-Effects"] {
@@ -1036,12 +1036,12 @@ fn climb(step: f32, n: usize) -> Vec<f32> {
 #[test]
 fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     let mut rt = opened();
-    let row = element_rect(&rt, "tool-row");
+    let row = element_rect(&rt, crate::tool_row::keys::TOOL_ROW);
     pull_up(&mut rt, "tool-builtin.tone", &climb(8.0, 20), 0.3);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no tool used yet");
     assert!(rt.state.panel_swipe.is_none());
     settled(&mut rt);
-    assert_eq!(element_rect(&rt, "tool-row"), row, "the row stays put");
+    assert_eq!(element_rect(&rt, crate::tool_row::keys::TOOL_ROW), row, "the row stays put");
 
     tap(&mut rt, "tool-builtin.tone");
     settled(&mut rt);
@@ -1072,7 +1072,7 @@ fn a_pull_up_on_the_tool_row_opens_the_last_tool_used() {
     rt.frame(1.0 / 60.0);
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "drops back");
     settled(&mut rt);
-    assert_eq!(element_rect(&rt, "tool-row"), row);
+    assert_eq!(element_rect(&rt, crate::tool_row::keys::TOOL_ROW), row);
 
     let far = (open[3] * 0.6 / 8.0).ceil() as usize;
     pull_up(&mut rt, "stack", &climb(8.0, far), 0.3);

@@ -449,7 +449,7 @@ fn reopening_an_unedited_pending_geometry_starts_on_crop_and_rotate() {
     rt.update(|s, _| tap_tool(s, &ToolId::new("builtin.geometry")));
     rt.frame(0.0);
     let id = rt.state.session.doc.pending().expect("pending geometry").id();
-    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
     assert_eq!(rt.state.session.picks.tab(id), Some(1), "Geometry tab is open");
 
     close_panel(&mut rt);
@@ -776,7 +776,7 @@ fn dragging_straighten_updates_the_geometry_rotate_slider() {
 
     rt.wheel_xy(px, py, 0.0, 2000.0);
     rt.frame(1.0);
-    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
     rt.frame(0.0);
     assert!(rt.find(&param_key(id, &straighten)).is_none());
     assert!(rt.find(&param_key(id, &rotate)).is_some(), "Rotate slider");
@@ -860,7 +860,7 @@ fn the_crop_box_maps_onto_the_uncropped_preview() {
     );
     assert_eq!(r.max, crop.max, "the opposite corner stayed");
 
-    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
     rt.frame(0.0);
     settle(&mut rt, "geometry tab render", idle);
     assert_eq!(crop_view(&rt.state), None);
@@ -2508,7 +2508,7 @@ fn single_tap_hides_and_shows_the_controls_keeping_zoom_and_pan() {
     rt.frame(DOUBLE_TAP_WINDOW_SECS + 0.05);
     assert!(rt.state.session.stage.chrome_hidden, "the tap hid the controls");
     settle(&mut rt, "controls hidden", idle);
-    for key in ["library", "tools", "tool-row", "undo"] {
+    for key in ["library", "tools", crate::tool_row::keys::TOOL_ROW, "undo"] {
         assert!(!shown(&rt, key), "`{key}` hidden");
     }
     assert!(!rt.state.zoom().is_zoomed(), "hiding never zooms");
@@ -2662,7 +2662,7 @@ fn crop_handles_keep_half_their_touch_area_inside_the_photo_stage() {
             (fit[0] - (stage[0] + img.origin.x)).abs() < 0.5 && (fit[2] - img.size.width).abs() < 0.5,
             "{size:?}: photo {fit:?} vs inset fit {img:?}"
         );
-        tap(&mut rt, &format!("tab-{}-geometry", id.number()));
+        tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
         rt.frame(0.0);
         let stage = element_rect(&rt, "preview");
         let img = rt
@@ -3588,11 +3588,11 @@ fn entering_the_crop_view_frames_a_small_crop() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.4, 0.2), Pt::new(0.6, 0.4));
     let (id, _, _) = open_crop(&mut rt, crop);
-    tap(&mut rt, &format!("tab-{}-geometry", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "geometry"));
     settle(&mut rt, "geometry tab", |s| {
         idle(s) && s.session.shown.fit.crop_view() == crop_view(s)
     });
-    tap(&mut rt, &format!("tab-{}-crop", id.number()));
+    tap(&mut rt, &crate::tool_panel::keys::tab(id, "crop"));
     settle(&mut rt, "crop view again", |s| {
         idle(s) && s.session.shown.fit.crop_view() == Some(CropView::Crop(id))
     });

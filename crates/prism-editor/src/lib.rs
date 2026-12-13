@@ -120,7 +120,7 @@ fn screen(s: &State, cx: &mut Cx<State>) -> El {
         }
         (Some(eng), Some(rec)) => Some(tool_bar(s, eng, rec, bottom)),
         _ if s.open_in_flight() => Some(library_ui::chrome_in(
-            bottom_row("tool-row", row().w_full().h(TOOL_ROW_H), bottom),
+            bottom_row(crate::tool_row::keys::TOOL_ROW, row().w_full().h(TOOL_ROW_H), bottom),
             12.0,
         )),
         _ => None,
