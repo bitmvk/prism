@@ -176,6 +176,7 @@ pub fn app<S: Shell>() -> rune::App<State> {
     rune::App::new(app_spec::<S>())
         .compositor(PhotoCompositor::default())
         .on_popup_menu(desktop::on_popup_menu)
+        .on_close(|s, _| s.app_data.writer.finish_the_writes_before_exit())
         .settle_ready(LONGEST_WAIT_FOR_A_CAPTURE_TO_SETTLE, |s| !s.anything_in_flight())
 }
 
@@ -268,6 +269,7 @@ mod ramp_bakes;
 mod rename;
 mod settings;
 mod settings_ui;
+mod settings_writer;
 mod stack_move;
 mod test_seam;
 mod tiles;

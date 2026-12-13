@@ -127,7 +127,7 @@ impl State {
         } else {
             app_data::default_dir(media.as_ref())
         };
-        let mut s = Self::with_media(app_data::AppData::load(dir.as_deref()), media);
+        let mut s = Self::with_media(dir.as_deref(), media);
         s.layout = S::LAYOUT;
         s
     }
@@ -169,15 +169,16 @@ impl State {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_data(app_data: app_data::AppData) -> Self {
-        Self::with_media(app_data, media::for_tests())
+    pub(crate) fn with_data_in(dir: &std::path::Path) -> Self {
+        Self::with_media(Some(dir), media::for_tests())
     }
 
-    pub(crate) fn with_media(app_data: app_data::AppData, media: Arc<dyn media::Media>) -> Self {
+    pub(crate) fn with_media(dir: Option<&std::path::Path>, media: Arc<dyn media::Media>) -> Self {
         crate::readback::mark_this_as_the_ui_thread();
         let icons = crate::Icons::with_the_built_in_ones();
-        let no_storage = !cfg!(test) && app_data.dir().is_none();
         let wake = crate::jobs::AppWake::default();
+        let app_data = app_data::AppData::load(dir, &wake);
+        let no_storage = !cfg!(test) && app_data.dir().is_none();
         let mut s = Self {
             settings: app_data.settings(),
             ai: crate::ai_masks::AiMasks::new(app_data.dir(), &wake),

@@ -1571,6 +1571,7 @@ pub(crate) enum InFlight {
     AiMasks,
     AiBench,
     ToolSources,
+    SettingsWrite,
     ValueEntryTap,
     ChromeToggle,
     ZoomAnimation,
@@ -1626,6 +1627,10 @@ const POLLED: &[Polled] = &[
     Polled { poll: |s, _| ai_masks::poll(s), owes: |s| s.ai.in_flight().then_some(InFlight::AiMasks) },
     Polled { poll: |s, _| crate::ai_bench::poll(s), owes: |s| s.ai_bench.in_flight().then_some(InFlight::AiBench) },
     Polled { poll: |s, _| crate::tool_sources::poll(s), owes: |s| s.sources.in_flight().then_some(InFlight::ToolSources) },
+    Polled {
+        poll: |s, p| crate::settings_writer::poll(s, p.clock, p.tx),
+        owes: |s| s.app_data.writer.owes_a_write().then_some(InFlight::SettingsWrite),
+    },
     Polled { poll: |s, _| pending_guides::poll(s), owes: WAITS_ONLY_FOR_THE_USER },
     Polled {
         poll: |s, p| value_entry::open_a_single_tap_whose_window_passed(s, p.clock),

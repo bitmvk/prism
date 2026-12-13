@@ -277,7 +277,7 @@ fn app_at(media: Arc<FakeMedia>, dir: Option<&std::path::Path>, scale: f32) -> R
     let mut rt = rune::App::new(crate::app_tests::phone_app()).headless_runtime((390.0, 844.0), Env::new(true, scale));
     rt.update(|s, _| {
         if let Some(dir) = dir {
-            s.app_data = app_data::AppData::load(Some(dir));
+            s.app_data = app_data::AppData::load(Some(dir), &s.wake);
             s.settings = s.app_data.settings();
         }
         s.lib = LibraryUi::new(dir, media, &s.wake);
@@ -731,11 +731,8 @@ fn settings_change_and_are_kept() {
     assert_eq!(st.photo_drag, settings::PhotoDrag::AdjustWhenNotZoomed);
     assert!(!st.raw_vignette_correction);
     assert!(st.keep_location);
-    assert_eq!(
-        &app_data::AppData::load(Some(&dir)).settings(),
-        st,
-        "kept on disk"
-    );
+    let st = st.clone();
+    assert_eq!(rt.state.data_on_disk().settings(), st, "kept on disk");
     escape(&mut rt);
     assert_eq!(rt.state.lib.screen(), Screen::Settings, "Back goes to the list first");
     escape(&mut rt);
@@ -3147,7 +3144,7 @@ fn the_empty_state_of_a_folder_whose_photos_are_all_held_says_they_are_being_rea
     media.hold(&[uris[0].as_str(), uris[1].as_str()]);
     let found: Vec<(String, String)> = uris.iter().map(|u| (u.clone(), "a.png".into())).collect();
     rt.update(move |s, _| {
-        s.app_data.set_linked_folders(std::slice::from_ref(&folder)).unwrap();
+        s.app_data.set_linked_folders(std::slice::from_ref(&folder));
         s.lib.desk.collection = crate::library_ui::desk::Collection::Folder(folder);
         s.lib.library.import(&found, 0, crate::library::OncePlaced::Nothing);
     });
@@ -3173,7 +3170,7 @@ fn two_linked_folders_with_one_name_each_have_their_own_row() {
     let found: Vec<(String, String)> = photos.iter().map(|u| (u.clone(), "a.png".to_string())).collect();
     let linked = folders.clone();
     rt.update(move |s, _| {
-        s.app_data.set_linked_folders(&linked).unwrap();
+        s.app_data.set_linked_folders(&linked);
         s.lib.library.import(&found, 0, crate::library::OncePlaced::Nothing);
     });
     settle(&mut rt, "placed", |s| !s.lib.library.holds_any());
@@ -3195,7 +3192,7 @@ fn a_subfolder_counts_the_photos_being_read_under_it_as_its_folder_does() {
     let mut rt = desk_on(media.clone());
     let first = vec![(placed.clone(), "a.png".to_string())];
     rt.update(move |s, _| {
-        s.app_data.set_linked_folders(std::slice::from_ref(&folder)).unwrap();
+        s.app_data.set_linked_folders(std::slice::from_ref(&folder));
         s.lib.library.import(&first, 0, crate::library::OncePlaced::Nothing);
     });
     settle(&mut rt, "the first photo placed", |s| !s.lib.library.holds_any());

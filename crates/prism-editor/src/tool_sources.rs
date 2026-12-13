@@ -143,19 +143,13 @@ impl ToolSources {
         }
     }
 
-    fn save(&self) {
-        let Some(file) = &self.file else { return };
+    fn kept(&self) -> Option<(PathBuf, Kept)> {
         let kept = Kept {
             sources: self.sources.clone(),
             names: self.names.clone(),
             warned: self.warned,
         };
-        let Ok(json) = serde_json::to_vec_pretty(&kept) else {
-            return;
-        };
-        if let Err(e) = write_atomically(file, &json) {
-            eprintln!("prism: can't keep the tool sources: {e}");
-        }
+        Some((self.file.clone()?, kept))
     }
 
     pub(crate) fn source(&self, address: &str) -> Option<&Source> {
@@ -176,7 +170,7 @@ impl ToolSources {
         }
     }
 
-    fn learn<'a>(&mut self, tools: impl Iterator<Item = (&'a str, &'a str)>) {
+    fn learn<'a>(&mut self, tools: impl Iterator<Item = (&'a str, &'a str)>) -> bool {
         let mut changed = false;
         for (id, name) in tools {
             if self.names.get(id).map(String::as_str) != Some(name) {
@@ -184,9 +178,7 @@ impl ToolSources {
                 changed = true;
             }
         }
-        if changed {
-            self.save();
-        }
+        changed
     }
 }
 
@@ -219,9 +211,22 @@ impl ToolSet {
 }
 
 fn write_atomically(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
     let tmp = file.with_extension("json.tmp");
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, file)
+}
+
+fn keep(s: &mut State) {
+    let Some((file, kept)) = s.sources.kept() else {
+        return;
+    };
+    s.app_data.writer.write(crate::settings_writer::SettingsFile::ToolSources, move || {
+        let json = serde_json::to_vec_pretty(&kept).map_err(|e| e.to_string())?;
+        write_atomically(&file, &json).map_err(|e| e.to_string())
+    });
 }
 
 pub(crate) fn now() -> u64 {
@@ -372,13 +377,12 @@ fn land_check(s: &mut State, address: String, index: Index) {
         return;
     }
     s.sources.failed.remove(&address);
-    s.sources
-        .learn(index.tools.iter().map(|e| (e.id.as_str(), e.name.as_str())));
+    s.sources.learn(index.tools.iter().map(|e| (e.id.as_str(), e.name.as_str())));
     if let Some(src) = s.sources.source_mut(&address) {
         src.index = Some(index);
         src.checked = Some(now());
     }
-    s.sources.save();
+    keep(s);
 }
 
 pub(crate) fn open_add(s: &mut State) {
@@ -443,15 +447,14 @@ pub(crate) fn add(s: &mut State) {
 
 fn add_source(s: &mut State, address: Address, index: Index) {
     let text = address.text();
-    s.sources
-        .learn(index.tools.iter().map(|e| (e.id.as_str(), e.name.as_str())));
+    s.sources.learn(index.tools.iter().map(|e| (e.id.as_str(), e.name.as_str())));
     s.sources.sources.push(Source {
         address: text.clone(),
         on: true,
         index: Some(index),
         checked: Some(now()),
     });
-    s.sources.save();
+    keep(s);
     s.sources.adding = None;
     s.lib.settings.dialog = None;
     s.lib.settings.source = Some(text);
@@ -462,7 +465,7 @@ pub(crate) fn set_on(s: &mut State, address: &str, on: bool) {
         return;
     };
     src.on = on;
-    s.sources.save();
+    keep(s);
     reload(s);
     if on {
         check_due(s);
@@ -479,7 +482,7 @@ pub(crate) fn remove(s: &mut State, address: &str) {
         s.toast_what_happened(format!("Couldn't delete its tools: {e}"), ToastKind::Error);
     }
     s.sources.sources.retain(|src| src.address != address);
-    s.sources.save();
+    keep(s);
     s.lib.settings.source = None;
     reload(s);
 }
@@ -576,8 +579,9 @@ pub(crate) fn reload_to(s: &mut State, reloaded: prism_core::engine::KeyedEngine
 }
 
 pub(crate) fn learn_tools(s: &mut State, eng: &Engine) {
-    s.sources
-        .learn(eng.registry().tools().map(|d| (d.id.0.as_str(), d.name.as_str())));
+    if s.sources.learn(eng.registry().tools().map(|d| (d.id.0.as_str(), d.name.as_str()))) {
+        keep(s);
+    }
 }
 
 pub(crate) fn poll(s: &mut State) -> crate::needs::Needs {

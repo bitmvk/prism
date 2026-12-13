@@ -48,9 +48,7 @@ pub(crate) fn link_folder(s: &mut State, folder: PathBuf) {
     if !folders.contains(&folder) {
         folders.push(folder.clone());
         folders.sort();
-        if let Err(e) = s.app_data.set_linked_folders(&folders) {
-            s.toast_what_happened(format!("Can't remember the folder: {e}"), ToastKind::Error);
-        }
+        s.app_data.set_linked_folders(&folders);
     }
     s.lib.desk.collection = Collection::Folder(folder.clone());
     scan_folder(s, folder);
@@ -59,9 +57,7 @@ pub(crate) fn link_folder(s: &mut State, folder: PathBuf) {
 pub(super) fn unlink_folder(s: &mut State, folder: &str) {
     let mut folders = s.app_data.linked_folders().to_vec();
     folders.retain(|f| f != folder);
-    if let Err(e) = s.app_data.set_linked_folders(&folders) {
-        s.toast_what_happened(format!("Can't forget the folder: {e}"), ToastKind::Error);
-    }
+    s.app_data.set_linked_folders(&folders);
     if matches!(&s.lib.desk.collection, Collection::Folder(f) if under(&folder_prefix(f), folder) || f == folder)
     {
         s.lib.desk.collection = Collection::All;
@@ -128,7 +124,7 @@ pub(crate) fn opened_files(s: &mut State, paths: &[PathBuf]) {
 }
 
 pub(crate) fn scene(s: &mut State, folder: &str) {
-    s.app_data = crate::app_data::AppData::load(None);
+    s.app_data = crate::app_data::AppData::load(None, &s.wake);
     s.lib = LibraryUi::new(None, s.lib.media.clone(), &s.wake);
     let mut found = Vec::new();
     scan(Path::new(folder), 0, &mut found);
@@ -142,9 +138,7 @@ pub(crate) fn scene(s: &mut State, folder: &str) {
         s.lib.library.save();
     }
     s.lib.library.place_pieces_read();
-    if let Err(e) = s.app_data.set_linked_folders(&[folder.to_string()]) {
-        s.toast_what_happened(e, ToastKind::Error);
-    }
+    s.app_data.set_linked_folders(&[folder.to_string()]);
     s.lib.desk.scanned = true;
     let ids: Vec<PhotoId> = shown(s).ids().into_iter().take(3).collect();
     s.lib.selection.set_all(ids.iter().copied());

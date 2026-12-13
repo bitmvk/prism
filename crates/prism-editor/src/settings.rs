@@ -2,7 +2,7 @@ use crate::export::{
     BitDepthChoice, ColorSpaceChoice, ExportChoice, ExportLocation, ExportQuality, FileFormat,
     SharpenChoice, SizeChoice,
 };
-use crate::{State, ToastKind};
+use crate::State;
 use prism_ml::Accelerator;
 use rune::prefs::{Prefs, PrefsError};
 use serde::{Deserialize, Serialize};
@@ -97,8 +97,7 @@ impl Settings {
         }
     }
 
-    pub(crate) fn store_changed_fields(&self, p: &mut Prefs) -> Result<(), PrefsError> {
-        let stored = Self::load(p);
+    pub(crate) fn store_changed_fields(&self, stored: &Self, p: &mut Prefs) -> Result<(), PrefsError> {
         if self.photo_drag != stored.photo_drag {
             p.set(PHOTO_DRAG, &self.photo_drag)?;
         }
@@ -253,9 +252,7 @@ fn refine_key(r: Refine) -> &'static str {
 }
 
 pub(crate) fn save(s: &mut State) {
-    if let Err(e) = s.app_data.save_settings(&s.settings) {
-        s.toast_what_happened(format!("Couldn't save settings: {e}"), ToastKind::Error);
-    }
+    s.app_data.save_settings(&s.settings);
 }
 
 #[cfg(test)]
@@ -275,7 +272,7 @@ mod tests {
         changed.raw_vignette_correction = false;
         changed.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
         changed.unapplied_guides = UnappliedGuides::Discard;
-        changed.store_changed_fields(&mut p).unwrap();
+        changed.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(
             p.get::<String>(UNAPPLIED_GUIDES).as_deref(),
             Some("discard")
@@ -286,7 +283,7 @@ mod tests {
         p.set(EXPORT_QUALITY, &"newer").unwrap();
         let mut s = Settings::load(&p);
         s.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
-        s.store_changed_fields(&mut p).unwrap();
+        s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(
             p.get::<String>(EXPORT_QUALITY).as_deref(),
             Some("newer"),
@@ -348,7 +345,7 @@ mod tests {
         );
         s.ai_targets
             .insert("m:tflite:npu".into(), vec![(Npu, true)]);
-        s.store_changed_fields(&mut p).unwrap();
+        s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert_eq!(
             Settings::load(&p).ai_targets["m:tflite:gpu"],
@@ -362,10 +359,10 @@ mod tests {
         let mut s = Settings::load(&p);
         assert_eq!(s.ai_matting, None);
         s.ai_matting = Some("modnet-512".into());
-        s.store_changed_fields(&mut p).unwrap();
+        s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(Settings::load(&p).ai_matting.as_deref(), Some("modnet-512"));
         s.ai_matting = None;
-        s.store_changed_fields(&mut p).unwrap();
+        s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(Settings::load(&p).ai_matting, None);
     }
 
@@ -375,13 +372,13 @@ mod tests {
             let mut p = Prefs::memory();
             let mut s = Settings::load(&p);
             s.ai_refine = r;
-            s.store_changed_fields(&mut p).unwrap();
+            s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
             assert_eq!(Settings::load(&p).ai_refine, r);
         }
         let mut p = Prefs::memory();
         let mut s = Settings::load(&p);
         s.ai_refine = Refine::TwoPassMatting;
-        s.store_changed_fields(&mut p).unwrap();
+        s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(
             p.get::<String>(AI_REFINE).as_deref(),
             Some("two_pass_matting")
@@ -406,7 +403,7 @@ mod tests {
         assert!(s.keep_location);
         assert_eq!(s.export_format, FileFormat::Png);
         s.photo_drag = PhotoDrag::AdjustWhenNotZoomed;
-        s.store_changed_fields(&mut p).unwrap();
+        s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(Settings::load(&Prefs::at(&path)), s);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -427,7 +424,7 @@ mod tests {
             uri: "content://tree/x".into(),
             name: "Exports".into(),
         };
-        s.store_changed_fields(&mut p).unwrap();
+        s.store_changed_fields(&Settings::load(&p), &mut p).unwrap();
         assert_eq!(Settings::load(&p), s);
         assert_eq!(p.get::<String>(EXPORT_FORMAT).as_deref(), Some("jxl"));
         assert_eq!(p.get::<String>(EXPORT_QUALITY).as_deref(), Some("lossless"));

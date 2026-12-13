@@ -2111,7 +2111,7 @@ fn the_first_layer_warning_asks_before_a_layer_acts_as_add() {
 fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
     let dir = temp_app_dir("first-layer-warning");
     let mut rt = opened();
-    rt.update(|s, _| s.app_data = crate::app_data::AppData::load(Some(&dir)));
+    rt.update(|s, _| s.app_data = crate::app_data::AppData::load(Some(&dir), &s.wake));
     let ids = subtracting_second_layer(&mut rt);
     let before = combines(&rt.state);
     let checked = |rt: &Rt| confirm_of(&rt.state).map(|c| c.dont_show);
@@ -2138,7 +2138,7 @@ fn dont_show_again_turns_the_first_layer_warning_off_for_good() {
     assert!(!mask_of(&rt.state).mask.layers[0].source.enabled());
     assert!(rt.state.app_data.hide_first_layer_warning());
     assert!(
-        crate::app_data::AppData::load(Some(&dir)).hide_first_layer_warning(),
+        rt.state.data_on_disk().hide_first_layer_warning(),
         "persisted"
     );
 

@@ -29,6 +29,7 @@ pub(crate) enum Seen {
     DeskRowsLaidOut,
     LibraryMediaUseComputed,
     LibrarySaveQueued,
+    SettingsFileWritten { file: crate::settings_writer::SettingsFile, on_the_writer_thread: bool },
     MaskNamesComputed,
     HistoryLabelsListed,
     DeskHistogramShaped,

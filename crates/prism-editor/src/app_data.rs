@@ -1,8 +1,12 @@
 use crate::settings::Settings;
 use prism_core::Engine;
 use prism_tools::lensfun::{self, Db};
-use rune::prefs::Prefs;
+use crate::jobs::AppWake;
+use crate::settings_writer::{SettingsFile, SettingsWriter};
+use rune::prefs::{Prefs, PrefsError};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 const SETTINGS_FILE: &str = "settings.json";
 const ANDROID_MANIFEST_PACKAGE: &str = "app.prism.editor";
@@ -32,17 +36,72 @@ pub(crate) struct LensProfileFile {
     pub(crate) profiles: Result<Db, String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+struct KeptSettings {
+    settings: Settings,
+    hide_first_layer_warning: bool,
+    model_secs: HashMap<String, f32>,
+    linked_folders: Vec<String>,
+}
+
+impl KeptSettings {
+    fn load(p: &Prefs) -> Self {
+        Self {
+            settings: Settings::load(p),
+            hide_first_layer_warning: p.get(HIDE_FIRST_LAYER_WARNING_KEY).unwrap_or(false),
+            model_secs: p.get(AI_MODEL_SECS_KEY).unwrap_or_default(),
+            linked_folders: p.get(LINKED_FOLDERS_KEY).unwrap_or_default(),
+        }
+    }
+
+    fn store_changed_fields(&self, stored: &Self, p: &mut Prefs) -> Result<(), PrefsError> {
+        self.settings.store_changed_fields(&stored.settings, p)?;
+        if self.hide_first_layer_warning != stored.hide_first_layer_warning {
+            p.set(HIDE_FIRST_LAYER_WARNING_KEY, &self.hide_first_layer_warning)?;
+        }
+        if self.model_secs != stored.model_secs {
+            p.set(AI_MODEL_SECS_KEY, &self.model_secs)?;
+        }
+        if self.linked_folders != stored.linked_folders {
+            p.set(LINKED_FOLDERS_KEY, &self.linked_folders)?;
+        }
+        Ok(())
+    }
+}
+
+struct SettingsOnDisk {
+    prefs: Prefs,
+    written: KeptSettings,
+}
+
+impl SettingsOnDisk {
+    fn write(&mut self, wanted: &KeptSettings) -> Result<(), String> {
+        wanted
+            .store_changed_fields(&self.written, &mut self.prefs)
+            .map_err(|e| e.to_string())?;
+        self.written = wanted.clone();
+        Ok(())
+    }
+}
+
 pub(crate) struct AppData {
     dir: Option<PathBuf>,
-    settings: Prefs,
-    linked_folders: Vec<String>,
+    kept: KeptSettings,
+    on_disk: Option<Arc<Mutex<SettingsOnDisk>>>,
+    pub(crate) writer: SettingsWriter,
     lens_profiles: Vec<LensProfileFile>,
 }
 
 impl AppData {
-    pub(crate) fn load(dir: Option<&Path>) -> Self {
+    pub(crate) fn load(dir: Option<&Path>, wake: &AppWake) -> Self {
         let Some(dir) = dir else {
-            return Self::with(None, Prefs::memory(), Vec::new());
+            return Self {
+                dir: None,
+                kept: KeptSettings::default(),
+                on_disk: None,
+                writer: SettingsWriter::new(wake),
+                lens_profiles: Vec::new(),
+            };
         };
         let mut lens_profiles: Vec<LensProfileFile> = std::fs::read_dir(dir.join(LENS_DIR))
             .into_iter()
@@ -59,12 +118,25 @@ impl AppData {
             })
             .collect();
         lens_profiles.sort_by(|a, b| a.name.cmp(&b.name));
-        Self::with(Some(dir.to_path_buf()), Prefs::at(dir.join(SETTINGS_FILE)), lens_profiles)
+        let prefs = Prefs::at(dir.join(SETTINGS_FILE));
+        let kept = KeptSettings::load(&prefs);
+        Self {
+            dir: Some(dir.to_path_buf()),
+            on_disk: Some(Arc::new(Mutex::new(SettingsOnDisk { prefs, written: kept.clone() }))),
+            kept,
+            writer: SettingsWriter::new(wake),
+            lens_profiles,
+        }
     }
 
-    fn with(dir: Option<PathBuf>, settings: Prefs, lens_profiles: Vec<LensProfileFile>) -> Self {
-        let linked_folders = settings.get(LINKED_FOLDERS_KEY).unwrap_or_default();
-        Self { dir, settings, linked_folders, lens_profiles }
+    fn write_the_kept_settings(&mut self) {
+        let Some(on_disk) = self.on_disk.clone() else {
+            return;
+        };
+        let wanted = self.kept.clone();
+        self.writer.write(SettingsFile::Settings, move || {
+            on_disk.lock().unwrap_or_else(|p| p.into_inner()).write(&wanted)
+        });
     }
 
     pub(crate) fn dir(&self) -> Option<&Path> {
@@ -72,46 +144,42 @@ impl AppData {
     }
 
     pub(crate) fn hide_first_layer_warning(&self) -> bool {
-        self.settings.get(HIDE_FIRST_LAYER_WARNING_KEY).unwrap_or(false)
+        self.kept.hide_first_layer_warning
     }
 
-    pub(crate) fn set_hide_first_layer_warning(&mut self) -> Result<(), String> {
-        self.settings
-            .set(HIDE_FIRST_LAYER_WARNING_KEY, &true)
-            .map_err(|e| e.to_string())
+    pub(crate) fn set_hide_first_layer_warning(&mut self) {
+        self.kept.hide_first_layer_warning = true;
+        self.write_the_kept_settings();
     }
 
     pub(crate) fn model_secs(&self, id: &str) -> Option<f32> {
-        let all: std::collections::HashMap<String, f32> = self.settings.get(AI_MODEL_SECS_KEY)?;
-        all.get(id).copied()
+        self.kept.model_secs.get(id).copied()
     }
 
-    pub(crate) fn set_model_secs(&mut self, id: &str, secs: f32) -> Result<(), String> {
-        let mut all: std::collections::HashMap<String, f32> =
-            self.settings.get(AI_MODEL_SECS_KEY).unwrap_or_default();
-        all.insert(id.to_string(), secs);
-        self.settings.set(AI_MODEL_SECS_KEY, &all).map_err(|e| e.to_string())
+    pub(crate) fn set_model_secs(&mut self, id: &str, secs: f32) {
+        self.kept.model_secs.insert(id.to_string(), secs);
+        self.write_the_kept_settings();
     }
 
     pub(crate) fn linked_folders(&self) -> &[String] {
-        &self.linked_folders
+        &self.kept.linked_folders
     }
 
-    pub(crate) fn set_linked_folders(&mut self, folders: &[String]) -> Result<(), String> {
-        self.linked_folders = folders.to_vec();
-        self.settings
-            .set(LINKED_FOLDERS_KEY, &self.linked_folders)
-            .map_err(|e| e.to_string())
+    pub(crate) fn set_linked_folders(&mut self, folders: &[String]) {
+        self.kept.linked_folders = folders.to_vec();
+        self.write_the_kept_settings();
     }
 
     pub(crate) fn settings(&self) -> Settings {
-        Settings::load(&self.settings)
+        self.kept.settings.clone()
     }
 
-    pub(crate) fn save_settings(&mut self, settings: &Settings) -> Result<(), String> {
-        settings
-            .store_changed_fields(&mut self.settings)
-            .map_err(|e| e.to_string())
+    pub(crate) fn save_settings(&mut self, settings: &Settings) {
+        if self.kept.settings == *settings {
+            return;
+        }
+        self.kept.settings = settings.clone();
+        self.write_the_kept_settings();
     }
 
     pub(crate) fn lens_profiles(&self) -> &[LensProfileFile] {
@@ -216,6 +284,15 @@ fn file_name(picked: &str) -> String {
 }
 
 #[cfg(test)]
+impl crate::State {
+    pub(crate) fn data_on_disk(&mut self) -> AppData {
+        let failed = self.app_data.writer.flush(self.clock);
+        assert!(failed.is_empty(), "the settings were written: {failed:?}");
+        AppData::load(self.app_data.dir(), &AppWake::default())
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -234,20 +311,21 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let mut data = AppData::load(Some(&dir));
+        let wake = AppWake::default();
+        let mut data = AppData::load(Some(&dir), &wake);
         assert_eq!(data.settings(), Settings::default());
         let set = Settings {
             photo_drag: PhotoDrag::AdjustWhenNotZoomed,
             pinned_tools: Some(vec!["builtin.hsl".into(), "masks".into()]),
             ..Settings::default()
         };
-        data.save_settings(&set).unwrap();
-        assert_eq!(AppData::load(Some(&dir)).settings(), set);
+        data.save_settings(&set);
+        assert!(data.writer.flush(0.0).is_empty());
+        assert_eq!(AppData::load(Some(&dir), &wake).settings(), set);
 
-        data.settings
-            .set(crate::settings::PHOTO_DRAG, &"sideways")
-            .unwrap();
-        let back = AppData::load(Some(&dir)).settings();
+        let mut raw = Prefs::at(dir.join(SETTINGS_FILE));
+        raw.set(crate::settings::PHOTO_DRAG, &"sideways").unwrap();
+        let back = AppData::load(Some(&dir), &wake).settings();
         assert_eq!(back.photo_drag, PhotoDrag::default());
         assert_eq!(back.pinned_tools, set.pinned_tools);
         let _ = std::fs::remove_dir_all(&dir);
@@ -275,7 +353,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let sentinel = dir.join("settings.json");
         std::fs::write(&sentinel, b"{}").unwrap();
-        let mut data = AppData::load(Some(&dir));
+        let mut data = AppData::load(Some(&dir), &AppWake::default());
         data.add_lens_profile("ok.xml", SAMPLE_XML.as_bytes())
             .unwrap();
         assert!(data.remove_lens_profile("../settings.json").is_ok());
@@ -303,7 +381,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&regular, lens_dir.join("link.xml")).unwrap();
 
-        let data = AppData::load(Some(&dir));
+        let data = AppData::load(Some(&dir), &AppWake::default());
         let names: Vec<&str> = data
             .lens_profiles()
             .iter()

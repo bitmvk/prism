@@ -459,7 +459,8 @@ fn testmaker_raw(eng: &Engine, id: &str) -> (prism_core::Source, EditRecord) {
 fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     use crate::app_data::AppData;
     let dir = crate::masks::tests::temp_app_dir("app-data");
-    let mut data = AppData::load(Some(&dir));
+    let wake = crate::jobs::AppWake::default();
+    let mut data = AppData::load(Some(&dir), &wake);
     assert!(data.lens_profiles().is_empty());
     assert!(!data.hide_first_layer_warning());
 
@@ -487,10 +488,11 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
         .unwrap();
     data.add_lens_profile("a.xml", lens_xml(-0.5).as_bytes())
         .unwrap();
-    data.set_hide_first_layer_warning().unwrap();
+    data.set_hide_first_layer_warning();
+    assert!(data.writer.flush(0.0).is_empty());
 
     std::fs::write(dir.join("lens-profiles/broken.xml"), "<lensdatabase>").unwrap();
-    let mut data = AppData::load(Some(&dir));
+    let mut data = AppData::load(Some(&dir), &wake);
     let names: Vec<&str> = data
         .lens_profiles()
         .iter()
@@ -507,7 +509,7 @@ fn app_data_keeps_lens_profiles_and_settings_in_its_folder() {
     data.remove_lens_profile("broken.xml").unwrap();
     data.remove_lens_profile("a.xml").unwrap();
     assert!(!dir.join("lens-profiles/a.xml").exists());
-    let data = AppData::load(Some(&dir));
+    let data = AppData::load(Some(&dir), &wake);
     let names: Vec<&str> = data
         .lens_profiles()
         .iter()
@@ -524,7 +526,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     let mut rt = runtime();
     rt.frame(0.0);
     settle(&mut rt, "engine", |s| s.engine.get().is_some());
-    rt.update(|s, _| s.app_data = AppData::load(Some(&dir)));
+    rt.update(|s, _| s.app_data = AppData::load(Some(&dir), &s.wake));
     let eng = rt.state.engine.cloned().unwrap();
     let (source, rec) = testmaker_raw(&eng, "raw-testmaker");
     rt.update(|s, _| {
@@ -621,7 +623,7 @@ fn raw_panel_imports_and_deletes_lens_profiles() {
     let fresh = make_engine(prism_core::testing::gpu()).unwrap();
     let (_source, rec) = testmaker_raw(&fresh.engine, "raw-testmaker-2");
     rt.update(|s, _| {
-        s.app_data = AppData::load(Some(&dir));
+        s.app_data = AppData::load(Some(&dir), &s.wake);
         s.set_engine(fresh);
     });
     let fresh = rt.state.engine.cloned().unwrap();

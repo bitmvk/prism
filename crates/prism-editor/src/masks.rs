@@ -1006,10 +1006,8 @@ fn confirm_first_layer(s: &mut State) {
     let Some(c) = s.masks.view.as_mut().and_then(View::take_first_layer_confirm) else {
         return;
     };
-    if c.dont_show
-        && let Err(e) = s.app_data.set_hide_first_layer_warning()
-    {
-        s.toast_what_happened(format!("Couldn't save the setting: {e}"), ToastKind::Error);
+    if c.dont_show {
+        s.app_data.set_hide_first_layer_warning();
     }
     apply_change(s, c.change);
 }

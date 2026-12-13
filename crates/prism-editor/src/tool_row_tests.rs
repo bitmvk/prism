@@ -327,7 +327,7 @@ fn over(rt: &Rt) -> Option<Over> {
 fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     let dir = temp_dir("edit");
     let mut rt = opened();
-    rt.state.app_data = AppData::load(Some(&dir));
+    rt.state.app_data = AppData::load(Some(&dir), &rt.state.wake);
     for id in ["builtin.vignette", "builtin.grain", "builtin.tone"] {
         rt.update(|s, _| toggle_pin(s, id));
     }
@@ -366,7 +366,7 @@ fn edit_mode_lists_the_unpinned_tools_by_name_and_wiggles_the_rows_pins() {
     row.extend(["tool-builtin.grain".to_string(), all]);
     assert_eq!(row_keys(&rt), row);
     assert_eq!(grid_keys(&rt), ["builtin.tone", "builtin.vignette"]);
-    let stored = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
+    let stored = rt.state.data_on_disk().settings().pinned_tools.unwrap();
     assert_eq!(stored.last().map(String::as_str), Some("builtin.grain"));
 
     tap(&mut rt, "pins-edit");
@@ -394,7 +394,7 @@ fn with_every_tool_pinned_the_list_says_how_to_unpin() {
 fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     let dir = temp_dir("drag");
     let mut rt = opened();
-    rt.state.app_data = AppData::load(Some(&dir));
+    rt.state.app_data = AppData::load(Some(&dir), &rt.state.wake);
     rt.frame(1.0 / 60.0);
     edit_pins(&mut rt);
 
@@ -427,7 +427,7 @@ fn a_long_press_lifts_a_pinned_cell_and_dragging_moves_it_along_the_row() {
     assert!(rt.state.pins.editing, "still editing");
 
     tap(&mut rt, "pins-edit");
-    let pins = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
+    let pins = rt.state.data_on_disk().settings().pinned_tools.unwrap();
     let want: Vec<String> = row
         .iter()
         .filter(|k| *k != "tool-all")
@@ -483,7 +483,7 @@ fn a_dropped_cell_slides_into_its_slot() {
 fn a_pinned_cell_dragged_into_the_browser_is_unpinned() {
     let dir = temp_dir("unpin");
     let mut rt = opened();
-    rt.state.app_data = AppData::load(Some(&dir));
+    rt.state.app_data = AppData::load(Some(&dir), &rt.state.wake);
     rt.frame(1.0 / 60.0);
     edit_pins(&mut rt);
     let wb = element_rect(&rt, "tool-builtin.white_balance");
@@ -507,7 +507,7 @@ fn a_pinned_cell_dragged_into_the_browser_is_unpinned() {
     row.retain(|k| k != "tool-builtin.geometry");
     assert_eq!(row_keys(&rt), row);
     assert_eq!(grid_keys(&rt), ["builtin.geometry"]);
-    let stored = AppData::load(Some(&dir)).settings().pinned_tools.unwrap();
+    let stored = rt.state.data_on_disk().settings().pinned_tools.unwrap();
     assert!(
         !stored.iter().any(|p| p == "builtin.geometry"),
         "{stored:?}"
@@ -853,14 +853,15 @@ fn a_tool_without_a_category_shows_under_all_only() {
 #[test]
 fn a_new_launch_reads_the_stored_settings() {
     let dir = temp_dir("launch");
-    let mut data = AppData::load(Some(&dir));
+    let mut data = AppData::load(Some(&dir), &crate::jobs::AppWake::default());
     let set = crate::settings::Settings {
         photo_drag: crate::settings::PhotoDrag::AdjustWhenNotZoomed,
         pinned_tools: Some(vec!["builtin.hsl".into()]),
         ..Default::default()
     };
-    data.save_settings(&set).unwrap();
-    let s = State::with_data(AppData::load(Some(&dir)));
+    data.save_settings(&set);
+    assert!(data.writer.flush(0.0).is_empty());
+    let s = State::with_data_in(&dir);
     assert_eq!(s.settings, set);
     assert_eq!(pins(&s), ["builtin.hsl"]);
     let _ = std::fs::remove_dir_all(&dir);

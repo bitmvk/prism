@@ -268,7 +268,7 @@ fn land(s: &mut State, b: Landed) {
     if b.blobs.is_ok() {
         let secs = (s.clock - req.started_clock) as f32;
         if secs > 0.0 {
-            let _ = s.app_data.set_model_secs(&req.ask.timing_key, secs);
+            s.app_data.set_model_secs(&req.ask.timing_key, secs);
         }
     }
     if b.session_id != s.session.id() {
