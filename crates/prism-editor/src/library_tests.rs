@@ -3599,6 +3599,8 @@ fn desktop_library_clicks_select_like_a_file_browser_and_enter_edits() {
     assert_eq!(rt.state.lib.selection.len(), 4, "the opened files come selected");
     assert!(has(&rt, "desk-lib-opened"));
     assert!(has(&rt, "desk-lib-selection-bar"));
+    let paste = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("desk-lib-sel-paste")).expect("the paste button");
+    assert_eq!(paste.opacity, crate::UNAVAILABLE_OPACITY, "with no edits copied, paste has the one unavailable look");
 
     let order = crate::library_ui::desk::shown(&rt.state).ids();
     tap(&mut rt, &ThumbKey::Library(order[0]).cell_key());

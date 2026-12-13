@@ -509,6 +509,34 @@ fn settings_offers_the_performance_test() {
 }
 
 #[test]
+fn a_model_this_device_cannot_run_is_dimmed_once_with_its_download_disabled_inside() {
+    let mut rt = rune::App::new(crate::app_tests::phone_app())
+        .headless_runtime((390.0, 844.0), rune::Env::new(true, 3.0));
+    with_store(&mut rt, "cannot-run", false);
+    let other_format = match prism_ml::Format::NATIVE {
+        prism_ml::Format::Onnx => "tflite",
+        prism_ml::Format::Tflite => "onnx",
+    };
+    let entry: CatalogEntry = serde_json::from_value(serde_json::json!({
+        "id": "elsewhere", "name": "Elsewhere", "kind": "subject", "format": other_format,
+        "input": {"sizes": [32, 64]}, "output": {"activation": "sigmoid"},
+        "url": "-", "sha256": SHA, "bytes": 1
+    }))
+    .unwrap();
+    rt.state.ai.catalog = CatalogState::Loaded(Catalog { version: 1, models: vec![entry] });
+    tap(&mut rt, "library-settings");
+    tap(&mut rt, "settings-cat-ai");
+    let opacity_of = |key: &str| {
+        rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.opacity).expect(key)
+    };
+    assert_eq!(opacity_of("settings-ai-model-elsewhere"), crate::UNAVAILABLE_OPACITY, "the row is dimmed");
+    assert_eq!(opacity_of("settings-ai-download-elsewhere"), crate::UNAVAILABLE_OPACITY, "the button inside, not twice");
+    let before = rt.state.ai.download_progress("elsewhere").is_some();
+    tap(&mut rt, "settings-ai-download-elsewhere");
+    assert_eq!(rt.state.ai.download_progress("elsewhere").is_some(), before, "and it does not download");
+}
+
+#[test]
 fn a_model_with_a_newer_catalog_file_offers_update() {
     for (extra, update) in [(1, true), (0, false)] {
         let mut rt = rune::App::new(crate::app_tests::phone_app())

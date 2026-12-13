@@ -604,7 +604,7 @@ fn model_row(
         (None, Some(_), _) => remove(owned),
         (None, None, Some(_)) if !runs => {
             row_button(key("download"), "Download", Some(Tone::Plain))
-                .unavailable()
+                .disabled(true)
         }
         (None, None, Some(e)) => row_button(key("download"), "Download", Some(Tone::Plain))
             .on_press(move |s: &mut State| download(s, e.clone())),

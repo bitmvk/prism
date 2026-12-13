@@ -1,3 +1,4 @@
+use crate::chrome::Unavailable;
 use crate::{IntoButton, DeskFeel};
 use super::*;
 use crate::desktop::selected_fill;
@@ -737,7 +738,7 @@ pub(super) fn selection_bar(s: &State) -> Option<El> {
             .px(10.0)
             .center()
             .radius(5.0)
-            .opacity(if enabled { 1.0 } else { 0.4 })
+            .shown_unavailable(!enabled)
             .into_button(key.to_string(), label.to_string(), DeskFeel::Row)
             .el()
             .child(
