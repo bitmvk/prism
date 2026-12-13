@@ -419,17 +419,17 @@ impl Ctl<'_> {
             }
             (K::Range { default, .. }, V::Range(r)) => {
                 let pick = self.eyedropper(label, kind, path, eyedropper::Size::Label);
-                widgets::range(self, widgets::Param { path: path, label, value: *r, default: *default }, pick)
+                widgets::range(self, widgets::Param { path, label, value: *r, default: *default }, pick)
             }
             (K::Wheel { default }, V::Wheel(w)) => {
-                widgets::wheel(self, widgets::Param { path: path, label, value: *w, default: *default })
+                widgets::wheel(self, widgets::Param { path, label, value: *w, default: *default })
             }
             (K::Curve { default, periodic }, V::Curve(c)) => {
-                widgets::curve(self, widgets::Param { path: path, label, value: c, default }, *periodic)
+                widgets::curve(self, widgets::Param { path, label, value: c, default }, *periodic)
             }
             (K::Color { default, .. }, V::Color(c)) => {
                 let pick = self.eyedropper(label, kind, path, eyedropper::Size::Row);
-                widgets::color(self, widgets::Param { path: path, label, value: *c, default: *default }, pick)
+                widgets::color(self, widgets::Param { path, label, value: *c, default: *default }, pick)
             }
             (K::Point { .. }, V::Point(_)) | (K::Rect { .. }, V::Rect(_)) => self.group(
                 label,
@@ -442,7 +442,7 @@ impl Ctl<'_> {
                 ],
             ),
             (K::Matrix3 { default }, V::Matrix3(m)) => {
-                widgets::matrix3(self, widgets::Param { path: path, label, value: *m, default: *default })
+                widgets::matrix3(self, widgets::Param { path, label, value: *m, default: *default })
             }
             (K::Struct { fields }, V::Struct(map)) => {
                 let items = fields
@@ -458,7 +458,7 @@ impl Ctl<'_> {
                     && let K::Struct { fields } = item.as_ref()
                     && all_shown_fields_are_floats(fields)
                 {
-                    widgets::band_group(self, widgets::Bands { path: path, names: &names, fields, items })
+                    widgets::band_group(self, widgets::Bands { path, names: &names, fields, items })
                 } else {
                     let items = names
                         .into_iter()

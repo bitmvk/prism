@@ -874,7 +874,7 @@ pub(crate) struct Param<'a, V> {
 }
 
 pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
-    let (id, width, scale, fit) = (ctl.id, ctl.width, ctl.scale, ctl.fit);
+    let (width, fit) = (ctl.width, ctl.fit);
     let Param { path, label, value, default } = p;
     let t = tok::theme(true);
     let size = wheel_size(width);
@@ -893,13 +893,13 @@ pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
                 .w_full()
                 .py(4.0)
                 .justify_center()
-                .child(wheel_disc(&ctl.state.ramps, id, path, label, value, default, size, scale)),
+                .child(wheel_disc(ctl, path, label, value, default, size)),
         )
-        .children(wheel_sliders(&ctl.state.ramps, id, path, value, default, width, scale, fit))
+        .children(wheel_sliders(ctl, path, value, default, width, fit))
 }
 
 pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[WheelEntry]) -> El {
-    let (state, id, width, scale) = (ctl.state, ctl.id, ctl.width, ctl.scale);
+    let (state, id, width) = (ctl.state, ctl.id, ctl.width);
     let room = crate::panel_room(state);
     let t = tok::theme(true);
     let group = group_key(parent);
@@ -959,17 +959,15 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
         selector = selector.child(tab);
     }
     let entry = &wheels[pick];
-    let sliders = |width: f32, fit: SliderFit| wheel_sliders(&state.ramps, id, entry.path, entry.value, entry.default, width, scale, fit);
+    let sliders = |width: f32, fit: SliderFit| wheel_sliders(ctl, entry.path, entry.value, entry.default, width, fit);
     let disc = |size: f32| {
         wheel_disc(
-            &state.ramps,
-            id,
-            &entry.path,
-            &entry.label,
+            ctl,
+            entry.path,
+            entry.label,
             entry.value,
             entry.default,
             size,
-            scale,
         )
     };
     let group = col().w_full().child(selector);
@@ -1012,7 +1010,8 @@ pub(crate) fn wheel_group(ctl: &Ctl, parent: Option<&ParamPath>, wheels: &[Wheel
 const HUE_RANGE: (f32, f32) = (0.0, 360.0);
 const LUMINANCE_RANGE: (f32, f32) = (-1.0, 1.0);
 
-fn wheel_sliders(ramps: &RampBakes, id: InstanceId, path: &ParamPath, value: WheelVal, default: WheelVal, width: f32, scale: f32, fit: SliderFit) -> [El; 3] {
+fn wheel_sliders(ctl: &Ctl, path: &ParamPath, value: WheelVal, default: WheelVal, width: f32, fit: SliderFit) -> [El; 3] {
+    let (ramps, id, scale) = (&ctl.state.ramps, ctl.id, ctl.scale);
     let hue_dim = if value.sat == 0.0 { HUE_IDLE_OPACITY } else { 1.0 };
     [
         slider(Slider {
@@ -1082,15 +1081,14 @@ fn wheel_size(width: f32) -> f32 {
 }
 
 fn wheel_disc(
-    ramps: &RampBakes,
-    id: InstanceId,
+    ctl: &Ctl,
     path: &ParamPath,
     label: &str,
     value: WheelVal,
     default: WheelVal,
     size: f32,
-    scale: f32,
 ) -> El {
+    let (ramps, id, scale) = (&ctl.state.ramps, ctl.id, ctl.scale);
     let key = param_key(id, path);
     let disc_path = path.clone();
     let px = (size * scale.clamp(0.5, 6.0)).round().max(16.0) as u32;
@@ -1924,8 +1922,8 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
     let mut selector = row().w_full().gap(6.0).center_y();
     for (i, entry) in curves.iter().enumerate() {
         let selected = i == pick;
-        let short = curve_short_label(&entry.key, &entry.label);
-        let style = curve_style(&entry.key, &entry.label, entry.periodic);
+        let short = curve_short_label(entry.key, entry.label);
+        let style = curve_style(entry.key, entry.label, entry.periodic);
         let modified = entry.value != entry.default;
         let group_key = group.clone();
 
@@ -1995,11 +1993,11 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
     }
 
     let entry = &curves[pick];
-    let stroke = match curve_style(&entry.key, &entry.label, entry.periodic) {
+    let stroke = match curve_style(entry.key, entry.label, entry.periodic) {
         CurveStyle::Channel(c) => c,
         _ => t.text,
     };
-    let hist_kind = curve_hist_kind(&entry.key, &entry.label, entry.periodic);
+    let hist_kind = curve_hist_kind(entry.key, entry.label, entry.periodic);
     let hist = state.curve_histogram_for(id);
     let graph_h = curve_graph_h(width)
         .min(room - CURVE_GROUP_CHROME)
@@ -2010,7 +2008,7 @@ pub(crate) fn curve_group(ctl: &Ctl, parent: Option<&ParamPath>, curves: &[Curve
         .child(selector.scroll_x())
         .child(curve_with_style(
             ctl,
-            Param { path: &entry.path, label: &entry.label, value: &entry.value, default: &entry.default },
+            Param { path: entry.path, label: entry.label, value: entry.value, default: entry.default },
             entry.periodic,
             CurveLook {
                 stroke,
