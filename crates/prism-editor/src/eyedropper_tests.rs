@@ -391,7 +391,7 @@ fn a_mask_layer_previews_the_pick_under_the_finger() {
 
         tap(
             &mut rt,
-            &crate::eyedropper::keys::button(id, &if tool.ends_with("color") {
+            &crate::eyedropper::keys::button(id, if tool.ends_with("color") {
                     "color"
                 } else {
                     "range"

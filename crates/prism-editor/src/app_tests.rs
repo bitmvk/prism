@@ -862,7 +862,7 @@ fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], crat
 fn switch_on(rt: &mut Runtime<State>, key: &str) -> bool {
     rt.frame(1.0);
     let row = element_rect(rt, key);
-    let knob = element_rect(rt, &crate::widgets::keys::knob(&key));
+    let knob = element_rect(rt, &crate::widgets::keys::knob(key));
     knob[0] + knob[2] * 0.5 > row[0] + row[2] - 25.0
 }
 

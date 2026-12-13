@@ -758,7 +758,7 @@ pub(crate) fn switch_track(key: &str, checked: bool) -> El {
         inset
     };
     let knob = el()
-        .key(keys::knob(&key))
+        .key(keys::knob(key))
         .size(knob_d, knob_d)
         .absolute(knob_x, inset)
         .radius(knob_d * 0.5)
@@ -775,7 +775,7 @@ pub(crate) fn switch_track(key: &str, checked: bool) -> El {
         })
         .frame_motion(MotionCurve::tween(0.18, Easing::EASE_OUT))
         .a11y_hidden();
-    el().key(keys::track(&key))
+    el().key(keys::track(key))
         .size(track_w, track_h)
         .radius(track_h * 0.5)
         .fill(if checked { accent } else { t.control_off })

@@ -248,9 +248,9 @@ fn edge_refinement_is_a_radio_list_that_fits_a_narrow_phone() {
         v["children"].as_array()?.iter().find_map(|c| find(c, key))
     }
     let check = |rt: &Rt, prefix: &str, chosen: Refine| {
-        let list = crate::app_tests::element_rect(rt, &crate::settings_ui::keys::list(&prefix));
+        let list = crate::app_tests::element_rect(rt, &crate::settings_ui::keys::list(prefix));
         let json = rt.accessibility_json();
-        let group = find(&json, &crate::settings_ui::keys::list(&prefix)).expect("the list's a11y node");
+        let group = find(&json, &crate::settings_ui::keys::list(prefix)).expect("the list's a11y node");
         assert_eq!(group["role"], "radio-group");
         let mut bottom = list[1];
         for (k, label, r) in ROWS {

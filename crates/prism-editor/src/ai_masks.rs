@@ -510,7 +510,7 @@ impl EdgeChoice {
         [
             text(self.title).font(type_::TITLE).color(t.text).pt(8.0),
             text(self.about).font(type_::LABEL).color(t.text_secondary).wrap(),
-            col().key(crate::settings_ui::keys::list(&key)).w_full().role("radiogroup").label(self.title).children(rows),
+            col().key(crate::settings_ui::keys::list(key)).w_full().role("radiogroup").label(self.title).children(rows),
         ]
     }
 }

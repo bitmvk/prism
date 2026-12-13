@@ -3702,7 +3702,7 @@ fn switching_the_crop_view_redraws_without_queueing_a_save() {
     let (content, drawn) = (rt.state.session.doc.content_version(), rt.state.session.doc.drawn_version());
     let shown = crate::stage::crop_view(&rt.state);
     let other_tab = if shown.is_some() { "geometry" } else { "crop" };
-    tap(&mut rt, &crate::tool_panel::keys::tab(geometry, &other_tab));
+    tap(&mut rt, &crate::tool_panel::keys::tab(geometry, other_tab));
     settle(&mut rt, "crop view", idle);
     assert_ne!(crate::stage::crop_view(&rt.state), shown, "the tab switched the crop view");
     assert_ne!(rt.state.session.doc.drawn_version(), drawn, "the crop view redraws the photo");

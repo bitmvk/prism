@@ -95,7 +95,7 @@ pub(crate) fn add(rt: &mut Rt, tool: &str) -> InstanceId {
 pub(crate) fn add_picking(rt: &mut Rt, tool: &str) -> InstanceId {
     let id = add(rt, tool);
     let key = if tool.ends_with("color") { "color" } else { "range" };
-    tap(rt, &crate::eyedropper::keys::button(id, &key));
+    tap(rt, &crate::eyedropper::keys::button(id, key));
     assert!(eyedropper::any_armed(&rt.state), "{tool}: its button arms the eyedropper");
     id
 }

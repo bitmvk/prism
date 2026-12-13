@@ -423,7 +423,7 @@ fn lines(key: &str, title: &str, detail: Option<String>, color: Color) -> El {
         )
         .children(detail.map(|d| {
             text(d)
-                .key(keys::detail(&key))
+                .key(keys::detail(key))
                 .font(ROW_DETAIL)
                 .color(t.text_secondary)
                 .wrap()
@@ -483,7 +483,7 @@ pub(crate) fn unavailable_row(key: &str, title: &str, why: impl Into<String>) ->
                 .child(text(title.to_string()).font(ROW_TITLE).color(t.text).a11y_hidden())
                 .child(
                     text(why)
-                        .key(keys::na(&key))
+                        .key(keys::na(key))
                         .font(ROW_DETAIL)
                         .color(t.text_secondary)
                         .role("note")

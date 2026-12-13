@@ -1296,7 +1296,7 @@ fn tone_and_presence_show_their_sections_and_edit_via_set_param() {
     assert!(instances(&rt.state).is_empty());
     for section in ["tone", "levels"] {
         assert!(
-            rt.find(&crate::tool_panel::keys::tab(id, &section)).is_none(),
+            rt.find(&crate::tool_panel::keys::tab(id, section)).is_none(),
             "no {section} tab"
         );
     }
