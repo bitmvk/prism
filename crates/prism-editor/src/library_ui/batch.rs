@@ -16,10 +16,10 @@ pub(crate) enum NotStarted {
 }
 
 impl NotStarted {
-    fn summary(self, n: usize) -> String {
+    fn phrase(self, n: usize) -> String {
         match self {
-            Self::StoppedBeforeItsTurn => format!(", {n} skipped"),
-            Self::TheGpuCannotStart => format!(", {n} skipped because the GPU is unavailable"),
+            Self::StoppedBeforeItsTurn => format!("{n} skipped"),
+            Self::TheGpuCannotStart => format!("{n} skipped because the GPU is unavailable"),
         }
     }
 }
@@ -376,53 +376,47 @@ pub(super) fn finish_batch_if_done(s: &mut State) {
         return;
     }
     let b = s.lib.batch.take().expect("checked");
+    if b.kind == BatchKind::Reset {
+        s.lib.library.save();
+    }
+    let (msg, kind) = finish_message(&b, b.copied.as_ref().map(|c| c.left_out));
+    s.toast_what_happened(msg, kind);
+}
+
+fn finish_message(b: &Batch, left_out: Option<LeftOut>) -> (String, ToastKind) {
     let n = b.done;
-    let mut msg = match b.kind {
+    let mut what_was_done = match b.kind {
         BatchKind::Export => format!("Exported {n} photo{}", plural(n)),
         BatchKind::Paste => format!("Pasted edits onto {n} photo{}", plural(n)),
-        BatchKind::Reset => {
-            s.lib.library.save();
-            format!("Reset the edits of {n} photo{}", plural(n))
-        }
+        BatchKind::Reset => format!("Reset the edits of {n} photo{}", plural(n)),
     };
     if b.also_reset > 0 {
         let k = b.also_reset;
-        msg += &format!(
+        what_was_done += &format!(
             " and {k} more sharing {} file",
             if n + k == 2 { "the same" } else { "their" }
         );
     }
     if b.heic_as_jpeg && n > 0 {
-        msg += " as JPEG (this phone can't write HEIC)";
+        what_was_done += " as JPEG (this phone can't write HEIC)";
     }
+    let mut outcomes = vec![what_was_done];
     for why in [NotStarted::StoppedBeforeItsTurn, NotStarted::TheGpuCannotStart] {
         let n = b.skipped.iter().filter(|&&s| s == why).count();
         if n > 0 {
-            msg += &why.summary(n);
+            outcomes.push(why.phrase(n));
         }
     }
     if b.warnings > 0 {
-        msg += &format!(
-            ", {} without everything (see Settings › Export)",
-            b.warnings
-        );
+        outcomes.push(format!("{} without everything (see Settings › Export)", b.warnings));
     }
-    let left_out = b
-        .copied
-        .as_ref()
-        .filter(|_| n > 0)
-        .and_then(|c| LeftOut::message(c.left_out));
-    if let Some(l) = left_out {
+    let mut msg = outcomes.join(", ");
+    if let Some(l) = left_out.filter(|_| n > 0).and_then(LeftOut::message) {
         msg += &format!(". {l}");
     }
-    if b.failed.is_empty() {
-        s.toast_what_happened(msg, ToastKind::Info);
-    } else {
-        let f = b.failed.len();
-        s.toast_what_happened(
-            format!("{msg}; {f} failed: {}", failures(&b.failed)),
-            ToastKind::Error,
-        );
+    match b.failed.len() {
+        0 => (msg, ToastKind::Info),
+        f => (format!("{msg}; {f} failed: {}", failures(&b.failed)), ToastKind::Error),
     }
 }
 
@@ -599,4 +593,60 @@ pub(super) fn batch_bar(b: &Batch) -> El {
                     .fill(tok::accent(0, true)),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn finished(kind: BatchKind, done: usize) -> Batch {
+        Batch {
+            kind,
+            todo: VecDeque::new(),
+            total: 0,
+            done,
+            skipped: Vec::new(),
+            failed: Vec::new(),
+            warnings: 0,
+            in_flight: 0,
+            copied: None,
+            also_reset: 0,
+            heic_as_jpeg: false,
+            without_the_engine: WithoutTheEngine::Waits,
+        }
+    }
+
+    #[test]
+    fn a_finished_batch_names_every_outcome_in_one_list() {
+        let mut export = finished(BatchKind::Export, 3);
+        export.heic_as_jpeg = true;
+        export.skipped = vec![NotStarted::StoppedBeforeItsTurn, NotStarted::TheGpuCannotStart, NotStarted::StoppedBeforeItsTurn];
+        export.warnings = 1;
+        export.failed = vec!["a.jpg: gone".into()];
+        assert_eq!(
+            finish_message(&export, None),
+            (
+                "Exported 3 photos as JPEG (this phone can't write HEIC), 2 skipped, \
+                 1 skipped because the GPU is unavailable, 1 without everything (see Settings › Export); \
+                 1 failed: a.jpg: gone"
+                    .to_string(),
+                ToastKind::Error
+            )
+        );
+        let mut paste = finished(BatchKind::Paste, 2);
+        paste.skipped = vec![NotStarted::StoppedBeforeItsTurn];
+        assert_eq!(
+            finish_message(&paste, Some(LeftOut { masks: 1, tools: 0 })),
+            (
+                "Pasted edits onto 2 photos, 1 skipped. 1 mask needs its own photo and weren't pasted".to_string(),
+                ToastKind::Info
+            )
+        );
+        let mut reset = finished(BatchKind::Reset, 1);
+        reset.also_reset = 1;
+        assert_eq!(
+            finish_message(&reset, None),
+            ("Reset the edits of 1 photo and 1 more sharing the same file".to_string(), ToastKind::Info)
+        );
+    }
 }
