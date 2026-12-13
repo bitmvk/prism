@@ -97,6 +97,7 @@ struct Entry {
     held: Option<Held>,
     last_used: Option<u64>,
     failed: Option<Failed>,
+    its_last_series_gave_up: bool,
     develop_failures: u32,
     generation: u64,
     kept_only_for_its_rewrite: bool,
@@ -130,12 +131,22 @@ impl TileImage {
 
 impl Entry {
     fn image(&self) -> TileImage {
-        TileImage { pixels: self.pixels.clone(), could_not_load: matches!(self.failed, Some(Failed::GaveUp)) }
+        TileImage { pixels: self.pixels.clone(), could_not_load: self.its_last_series_gave_up }
     }
 
     fn forget_its_failures(&mut self) {
-        self.failed = None;
+        self.loaded();
         self.develop_failures = 0;
+    }
+
+    fn loaded(&mut self) {
+        self.failed = None;
+        self.its_last_series_gave_up = false;
+    }
+
+    fn gives_up(&mut self) {
+        self.failed = Some(Failed::GaveUp);
+        self.its_last_series_gave_up = true;
     }
 }
 
@@ -148,6 +159,7 @@ impl Entry {
             held: None,
             last_used: None,
             failed: None,
+            its_last_series_gave_up: false,
             develop_failures: 0,
             generation,
             kept_only_for_its_rewrite: false,
@@ -322,10 +334,7 @@ impl Thumbs {
             demand.changed = true;
         }
         drop(demand);
-        let stayed_in_view = lock(&self.on_screen).contains(key);
-        let mut image = Self::entry_mut(&mut self.entries.borrow_mut(), &self.next_generation, key).image();
-        image.could_not_load &= stayed_in_view;
-        image
+        Self::entry_mut(&mut self.entries.borrow_mut(), &self.next_generation, key).image()
     }
 
     pub(crate) fn shown(&self, key: &ThumbKey) -> Option<Pixels> {
@@ -604,7 +613,7 @@ impl Thumbs {
             if loaded == BELOW_EVERY_BUCKET {
                 self.note_failure(slot, &key, "its raw can't be developed yet", clock, tx);
             } else {
-                entry.failed = None;
+                entry.loaded();
             }
             self.show(slot, &key, t, loaded, &mut landed);
         }
@@ -687,7 +696,7 @@ impl Thumbs {
         }
         if tries > MAX_THUMB_RETRIES {
             eprintln!("prism: no thumbnail for {key} after {MAX_THUMB_RETRIES} retries: {e}");
-            entry.failed = Some(Failed::GaveUp);
+            entry.gives_up();
             return;
         }
         let wait = THUMB_RETRY_FIRST_DELAY.saturating_mul(1 << (tries - 1)).min(THUMB_RETRY_MAX);
@@ -1203,13 +1212,50 @@ mod tests {
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), tries, "looking at a tile that gave up does not ask again");
         t.a_view_build_begins();
         t.queue_wanted(clock, &mut Tx::default(), &failing);
-        assert!(!look(&mut t), "scrolled back, it is loading again");
+        assert!(look(&mut t), "scrolled back, it is loading again and still says it could not load");
         t.queue_wanted(clock, &mut Tx::default(), &failing);
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), tries, "not at once");
         assert!(t.a_retry_is_due(clock + THUMB_RETRY_FIRST_DELAY.as_secs_f64()), "but after the first retry delay");
         let _ = look(&mut t);
         t.queue_wanted(clock + THUMB_RETRY_FIRST_DELAY.as_secs_f64(), &mut Tx::default(), &failing);
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), tries + 1, "scrolled away and back it is asked for again");
+    }
+
+    #[test]
+    fn a_tile_that_gave_up_says_it_could_not_load_through_its_next_series_until_a_load_succeeds() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let loads = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let job = {
+            let loads = loads.clone();
+            move |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> {
+                let loads = loads.load(std::sync::atomic::Ordering::SeqCst);
+                Some(Box::new(move || if loads { Ok(Loaded::Done(thumb(7))) } else { Err("never".into()) }))
+            }
+        };
+        let look = |t: &mut Thumbs| {
+            t.a_view_build_begins();
+            t.record_demand(&PHOTO, 0.0).could_not_load
+        };
+        let mut clock = 0.0;
+        while !look(&mut t) {
+            t.queue_wanted(clock, &mut Tx::default(), &job);
+            land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+            clock += THUMB_RETRY_MAX.as_secs_f64();
+        }
+        t.a_view_build_begins();
+        t.queue_wanted(clock, &mut Tx::default(), &job);
+        assert!(look(&mut t), "back on screen it still says it could not load");
+        t.queue_wanted(clock, &mut Tx::default(), &job);
+        assert!(t.waits_for_its_retry(&PHOTO), "a new series has begun");
+        clock += THUMB_RETRY_FIRST_DELAY.as_secs_f64();
+        t.queue_wanted(clock, &mut Tx::default(), &job);
+        land_until(&mut t, "the first retry of the new series fails", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+        assert!(look(&mut t), "a failed retry of the new series still says so");
+        loads.store(true, std::sync::atomic::Ordering::SeqCst);
+        clock += THUMB_RETRY_MAX.as_secs_f64();
+        t.queue_wanted(clock, &mut Tx::default(), &job);
+        land_until(&mut t, "the load", |t, _| shown(t, &PHOTO) == Some(7));
+        assert!(!look(&mut t), "once it loads it no longer says it could not load");
     }
 
     #[test]
