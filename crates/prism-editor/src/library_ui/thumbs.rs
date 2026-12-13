@@ -457,6 +457,9 @@ impl Thumbs {
             if demanded_px.is_some() {
                 self.touch(&key);
             }
+            if self.the_other_slot_loads(Slot::Grid, &key) {
+                continue;
+            }
             let Some(entry) = self.entries.get_mut().get_mut(&key) else {
                 continue;
             };
@@ -510,11 +513,19 @@ impl Thumbs {
         lock(&self.on_screen).iter().filter(|k| entries.get(k).is_some_and(|e| e.owes_a_load_unasked(clock))).cloned().collect()
     }
 
+    fn the_other_slot_loads(&mut self, slot: Slot, key: &ThumbKey) -> bool {
+        match slot {
+            Slot::Preview => self.entries.get_mut().get(key).is_some_and(|e| e.queued.is_some()),
+            Slot::Grid => self.preview.get_mut().as_ref().is_some_and(|p| p.key == *key && p.entry.queued.is_some()),
+        }
+    }
+
     fn preview_job(&mut self, clock: f64, job: &impl Fn(&ThumbKey, u32, u32) -> Option<Job<Loaded>>) -> Option<(JobKey, Job<Loaded>)> {
-        let p = self.preview.get_mut().as_mut()?;
-        if self.entries.get_mut().get(&p.key).is_some_and(|e| e.queued.is_some()) {
+        let key = self.preview.get_mut().as_ref()?.key.clone();
+        if self.the_other_slot_loads(Slot::Preview, &key) {
             return None;
         }
+        let p = self.preview.get_mut().as_mut()?;
         let e = &mut p.entry;
         let px = e.wanted_px?;
         let NextLoad::Bucket(b) = e.next_load(clock) else {
@@ -1087,6 +1098,24 @@ mod tests {
     }
 
     #[test]
+    fn a_key_the_preview_and_the_grid_both_want_is_loaded_once_at_a_time() {
+        let mut t = Thumbs::new(&AppWake::default());
+        let asked = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let counted = asked.clone();
+        let job = move |_: &ThumbKey, b: u32, _: u32| -> Option<Job<Loaded>> {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Box::new(move || Ok(Loaded::Done(Thumb { width: b, height: 1, rgba: vec![0; b as usize * 4] }))))
+        };
+        let _go = occupy_every_loader(&mut t);
+        t.a_view_build_begins();
+        let _ = t.record_preview_demand(&PHOTO, 2048.0);
+        let _ = t.record_demand(&PHOTO, 300.0);
+        t.queue_wanted(0.0, &mut Tx::default(), &job);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "the grid does not load what the preview is loading");
+        assert!(t.entries.borrow()[&PHOTO].queued.is_none());
+    }
+
+    #[test]
     fn a_thumbnail_that_keeps_failing_is_retried_a_bounded_number_of_times() {
         let mut t = Thumbs::new(&AppWake::default());
         let _ = t.record_demand(&PHOTO, 0.0);
@@ -1232,6 +1261,9 @@ mod tests {
         t.queue_wanted(0.0, &mut Tx::default(), sized);
         for _ in 0..2000 {
             t.land(0.0, &mut Tx::default());
+            t.a_view_build_begins();
+            let _ = t.record_demand(&PHOTO, 300.0);
+            let _ = t.record_preview_demand(&PHOTO, 2048.0);
             t.queue_wanted(0.0, &mut Tx::default(), sized);
             if preview.with_rgba(|w, _, _| w) == Some(2048) && t.loaded_bucket(&PHOTO).is_some() {
                 break;
@@ -1311,7 +1343,7 @@ mod tests {
     }
 
     #[test]
-    fn a_job_dropped_from_a_full_queue_unqueues_only_the_slot_it_belongs_to() {
+    fn a_preview_job_dropped_from_a_full_queue_is_asked_for_again_and_its_tile_waits_for_it() {
         let mut t = Thumbs::new(&AppWake::default());
         let go = occupy_every_loader(&mut t);
         let never = |_: &ThumbKey, _: u32, _: u32| -> Option<Job<Loaded>> { Some(Box::new(|| Ok(Loaded::Skipped))) };
@@ -1327,9 +1359,9 @@ mod tests {
         t.queue_wanted(0.0, &mut Tx::default(), never);
         let queued = |t: &Thumbs, slot: Slot| t.jobs.with_queue(|q| q.iter().any(|(k, _)| k.key == PHOTO && k.slot == slot));
         assert!(!queued(&t, Slot::Preview), "the preview's job was dropped");
-        assert!(queued(&t, Slot::Grid), "the tile's job is still queued");
         assert!(t.preview.borrow().as_ref().unwrap().entry.queued.is_none(), "the preview will be asked for again");
-        assert!(t.entries.borrow()[&PHOTO].queued.is_some(), "the tile is not asked for twice");
+        assert!(!queued(&t, Slot::Grid), "the tile waited for the preview's load");
+        assert!(t.entries.borrow()[&PHOTO].queued.is_none(), "so it is not left marked queued");
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
         }
