@@ -24,7 +24,7 @@ rune.workspace = true
 rune-kit.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
-resvg = "0.45"
+resvg = { version = "0.50", default-features = false, features = ["raster-images"] }
 image.workspace = true
 serde.workspace = true
 serde_json.workspace = true

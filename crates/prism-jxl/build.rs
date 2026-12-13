@@ -93,9 +93,10 @@ fn main() {
     }
     cfg.arg("-DJPEGXL_ENABLE_SKCMS=ON")
         .arg("-DJPEGXL_BUNDLE_LIBPNG=OFF");
-    let skipped_simd_targets: &[&str] = match arch.as_str() {
-        "x86_64" => &["AVX3", "AVX3_DL", "AVX3_ZEN4", "AVX3_SPR"],
-        "aarch64" => &["SVE", "SVE2", "SVE_256", "SVE2_128"],
+    let skipped_simd_targets: &[&str] = match (arch.as_str(), os.as_str()) {
+        ("x86_64", _) => &["AVX3", "AVX3_DL", "AVX3_ZEN4", "AVX3_SPR"],
+        ("aarch64", "android") => &["SVE", "SVE2", "SVE_256", "SVE2_128", "NEON", "NEON_BF16"],
+        ("aarch64", _) => &["SVE", "SVE2", "SVE_256", "SVE2_128"],
         _ => &[],
     };
     for t in skipped_simd_targets {
