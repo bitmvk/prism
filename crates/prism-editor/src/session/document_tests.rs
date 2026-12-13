@@ -193,3 +193,22 @@ fn a_drawn_version_watch_sees_the_document_draw_anew_from_another_thread() {
     doc.redraw();
     assert!(seen_on_a_worker(watch), "a redraw moves the drawn version past the one asked for");
 }
+
+#[test]
+fn a_step_drawn_by_an_overlay_advances_the_overlay_version_and_not_the_drawn_one() {
+    let eng = crate::app_tests::engine_with(Vec::new());
+    let (mut doc, ids) = opened_with(&eng, &["builtin.tone"]);
+    let tone = ids[0];
+    let step = |doc: &mut Document, progress: Progress, opacity: f32| {
+        with_no_pending_tool_to_follow(doc.apply(&eng, Change::recorded(progress), |rec| rec.find_mut(tone).unwrap().set_opacity(opacity)))
+            .expect("an open photo");
+    };
+    let (drawn, overlay) = (doc.drawn_version(), doc.overlay_drawn_version());
+    step(&mut doc, Progress::GestureStepDrawnByAnOverlay, 0.2);
+    assert_eq!(doc.drawn_version(), drawn, "the overlay drew it, so nothing else redraws");
+    assert_ne!(doc.overlay_drawn_version(), overlay, "what the overlay draws moved on");
+    let overlay = doc.overlay_drawn_version();
+    step(&mut doc, Progress::GestureStep, 0.3);
+    assert_ne!(doc.drawn_version(), drawn);
+    assert_eq!(doc.overlay_drawn_version(), overlay, "only overlay steps advance it");
+}

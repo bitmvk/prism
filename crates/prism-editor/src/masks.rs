@@ -1,6 +1,6 @@
 use crate::UiIcon;
 use crate::geometry::{StagePt, StageRect, StageSize, UvPt};
-use crate::document::DrawnVersion;
+use crate::document::{DrawnVersion, OverlayDrawnVersion};
 use crate::jobs::{AppWake, Background};
 use crate::document::ContentVersion;
 use crate::kept::{Kept, Versioned};
@@ -132,7 +132,7 @@ pub(crate) struct Masks {
     cursor: Live<[f32; 2]>,
     pins: HashMap<InstanceId, Pin>,
     pin_keys: Vec<PinKey>,
-    pin_keys_of: Option<(DrawnVersion, u64, crate::session::SessionId)>,
+    pin_keys_of: Option<(DrawnVersion, OverlayDrawnVersion, crate::session::SessionId)>,
     pin_req: Background<Result<Pin, String>>,
     pin_asked: Option<PinKey>,
     names: Kept<ContentVersion, MaskNames>,
@@ -247,7 +247,6 @@ struct View {
     stroke: Option<LiveStroke>,
     handle: Option<HandleDrag>,
     place: Option<InstanceId>,
-    live_rev: u64,
     revealed: Option<InstanceId>,
 }
 
@@ -256,7 +255,7 @@ struct OverlayKey {
     epoch: u64,
     mask: InstanceId,
     content: u64,
-    live_rev: u64,
+    overlay_drawn: OverlayDrawnVersion,
     long_edge: u32,
 }
 
@@ -778,7 +777,6 @@ pub(crate) fn enter(s: &mut State, mask: Option<InstanceId>) {
             stroke: None,
             handle: None,
             place: None,
-            live_rev: 0,
             revealed: None,
         });
     }
@@ -1256,7 +1254,7 @@ fn wanted_overlay(s: &State) -> Option<OverlayKey> {
         epoch: s.masks.epoch.load(Ordering::SeqCst),
         mask,
         content: content_of(s, mask)?,
-        live_rev: s.masks.view.as_ref().map_or(0, |v| v.live_rev),
+        overlay_drawn: s.session.doc.overlay_drawn_version(),
         long_edge: if s.session.doc.history().in_gesture() {
             s.drag_long_edge() as u32
         } else {
@@ -1587,8 +1585,7 @@ pub(crate) fn top_masks(rec: &EditRecord) -> impl DoubleEndedIterator<Item = &Ma
 
 fn pin_keys(s: &mut State) -> &[PinKey] {
     let session_id = s.session.id();
-    let live_rev = s.masks.view.as_ref().map_or(0, |v| v.live_rev);
-    let of = Some((s.session.doc.drawn_version(), live_rev, session_id));
+    let of = Some((s.session.doc.drawn_version(), s.session.doc.overlay_drawn_version(), session_id));
     if s.masks.pin_keys_of != of {
         s.masks.pin_keys = match (s.engine.get(), s.session.doc.rec()) {
             (Some(eng), Some(rec)) => top_masks(rec)
@@ -1749,11 +1746,7 @@ fn edit_live(s: &mut State, f: impl FnOnce(&mut RecordEdit<'_>)) {
         return;
     }
     let Some(eng) = s.engine.cloned() else { return };
-    if s.session.apply(&eng, Change::recorded(Progress::GestureStepDrawnByAnOverlay), f).is_some()
-        && let Some(v) = &mut s.masks.view
-    {
-        v.live_rev += 1;
-    }
+    let _ = s.session.apply(&eng, Change::recorded(Progress::GestureStepDrawnByAnOverlay), f);
 }
 
 fn brush_radius_pt(params: &Params, zoom: &crate::ZoomView, stage: StageSize, aspect: crate::geometry::Aspect) -> f32 {

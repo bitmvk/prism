@@ -90,6 +90,9 @@ impl DrawnVersion {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct OverlayDrawnVersion(u64);
+
 #[derive(Clone, Default)]
 pub(crate) struct DrawnVersionWatch(Arc<AtomicU64>);
 
@@ -190,6 +193,7 @@ pub(crate) struct Document {
     history: History,
     content: ContentVersion,
     drawn: DrawnVersionWatch,
+    overlay_drawn: OverlayDrawnVersion,
     gesture_running: bool,
     gesture_start: Option<GestureStart>,
     with_pending: OnceCell<Arc<EditRecord>>,
@@ -227,6 +231,10 @@ impl Document {
 
     pub(crate) fn drawn_version(&self) -> DrawnVersion {
         self.drawn.now()
+    }
+
+    pub(crate) fn overlay_drawn_version(&self) -> OverlayDrawnVersion {
+        self.overlay_drawn
     }
 
     pub(crate) fn drawn_version_watch(&self) -> DrawnVersionWatch {
@@ -312,7 +320,10 @@ impl Document {
         }
         match (before, change.progress) {
             (Some(before), _) => self.complete_gesture(&before),
-            (None, Progress::GestureStepDrawnByAnOverlay) => self.content = ContentVersion::next(),
+            (None, Progress::GestureStepDrawnByAnOverlay) => {
+                self.content = ContentVersion::next();
+                self.overlay_drawn = OverlayDrawnVersion(next_version());
+            }
             (None, _) => {
                 self.content = ContentVersion::next();
                 self.drawn.advance();
