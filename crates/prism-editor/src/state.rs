@@ -510,9 +510,24 @@ pub(crate) struct EngineAtEpoch<'a> {
     pub(crate) epoch: EngineEpoch,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EngineIs {
+    Starting,
+    Running,
+    CannotStart,
+}
+
+#[derive(Default)]
+enum EngineState {
+    #[default]
+    Starting,
+    Running(HeldEngine),
+    CannotStart,
+}
+
 #[derive(Default)]
 pub(crate) struct EngineSlot {
-    held: Option<HeldEngine>,
+    state: EngineState,
     epoch: EngineEpoch,
 }
 
@@ -522,8 +537,35 @@ struct HeldEngine {
 }
 
 impl EngineSlot {
+    fn held(&self) -> Option<&HeldEngine> {
+        match &self.state {
+            EngineState::Running(held) => Some(held),
+            EngineState::Starting | EngineState::CannotStart => None,
+        }
+    }
+
     pub(crate) fn get(&self) -> Option<&Arc<Engine>> {
-        self.held.as_ref().map(|held| &held.engine)
+        self.held().map(|held| &held.engine)
+    }
+
+    pub(crate) fn is(&self) -> EngineIs {
+        match self.state {
+            EngineState::Starting => EngineIs::Starting,
+            EngineState::Running(_) => EngineIs::Running,
+            EngineState::CannotStart => EngineIs::CannotStart,
+        }
+    }
+
+    pub(crate) fn starting(&mut self) {
+        if self.get().is_none() {
+            self.state = EngineState::Starting;
+        }
+    }
+
+    pub(crate) fn cannot_start(&mut self) {
+        if self.get().is_none() {
+            self.state = EngineState::CannotStart;
+        }
     }
 
     pub(crate) fn cloned(&self) -> Option<Arc<Engine>> {
@@ -539,12 +581,12 @@ impl EngineSlot {
     }
 
     pub(crate) fn put(&mut self, prism_core::engine::KeyedEngine { engine, host_data }: prism_core::engine::KeyedEngine) {
-        self.held = Some(HeldEngine { engine: Arc::new(engine), host_data });
+        self.state = EngineState::Running(HeldEngine { engine: Arc::new(engine), host_data });
         self.its_output_changed();
     }
 
     pub(crate) fn lose(&mut self) {
-        self.held = None;
+        self.state = EngineState::Starting;
         self.its_output_changed();
     }
 
@@ -555,7 +597,7 @@ impl EngineSlot {
 
 impl State {
     pub(crate) fn change_the_engines_host_data(&mut self, change: impl FnOnce(&Self, &Engine, &HostDataKey), follow: impl FnOnce(&mut Self)) {
-        let Some(held) = &self.engine.held else {
+        let Some(held) = self.engine.held() else {
             return;
         };
         change(self, &held.engine, &held.host_data);

@@ -1971,6 +1971,41 @@ fn a_batch_waiting_for_an_engine_that_cannot_start_ends_with_the_photos_not_star
 }
 
 #[test]
+fn a_batch_started_while_the_engine_cannot_start_ends_at_once_with_its_photos_skipped() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    import(&mut rt, &["fake:a", "fake:c", "fake:d"]);
+    settle(&mut rt, "imported", idle);
+    rt.update(|s, _| {
+        s.engine.lose();
+        s.gpu_arrived(crate::render::own_gpu().unwrap(), false);
+    });
+    assert_eq!(rt.state.engine.is(), crate::state::EngineIs::CannotStart);
+    let ids = ["fake:a", "fake:c", "fake:d"].map(|u| photo_id(&rt.state, u));
+    long_press(&mut rt, &ThumbKey::Library(ids[0]).cell_key());
+    for id in &ids[1..] {
+        tap(&mut rt, &ThumbKey::Library(*id).cell_key());
+    }
+    tap(&mut rt, "library-export");
+    assert!(rt.state.lib.batch.is_none(), "the batch ends at once");
+    assert_eq!(toast_text(&rt.state), "Exported 0 photos, 3 skipped because the GPU is unavailable");
+}
+
+#[test]
+fn a_batch_waits_for_a_gpu_that_does_not_come_at_most_its_limit_by_the_app_clock() {
+    let media = phone();
+    let mut rt = app_on(media.clone(), None);
+    export_three_and_wait_for_a_lost_engine(&mut rt, &media);
+    let limit = crate::library_ui::batch::A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.as_secs_f64();
+    rt.frame(limit - 1.0);
+    assert!(rt.state.lib.batch.is_some(), "it still waits within the limit");
+    rt.frame(1.5);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.lib.batch.is_none(), "past the limit it ends");
+    assert_eq!(toast_text(&rt.state), "Exported 1 photo, 2 skipped because the GPU is unavailable");
+}
+
+#[test]
 fn a_photo_whose_job_loses_the_engine_goes_back_to_the_batch_and_is_exported_once_the_engine_returns() {
     let media = phone();
     let mut rt = app_on(media.clone(), None);

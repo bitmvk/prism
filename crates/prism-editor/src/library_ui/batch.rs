@@ -30,11 +30,7 @@ pub(crate) enum Run {
     StopPressed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WithoutTheEngine {
-    Waits,
-    Ends,
-}
+pub(crate) const A_BATCH_WAITS_FOR_THE_GPU_AT_MOST: Duration = Duration::from_secs(30);
 
 pub(crate) struct Batch {
     pub(crate) kind: BatchKind,
@@ -48,7 +44,7 @@ pub(crate) struct Batch {
     pub(super) copied: Option<Arc<Copied>>,
     pub(super) also_reset: usize,
     pub(super) heic_as_jpeg: bool,
-    pub(super) without_the_engine: WithoutTheEngine,
+    pub(super) waits_for_the_gpu_since: Option<f64>,
     pub(super) run: Run,
 }
 
@@ -197,7 +193,7 @@ pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
     if s.lib.batch.is_some() {
         return;
     }
-    if s.engine.get().is_none() && kind != BatchKind::Reset {
+    if s.engine.is() == crate::state::EngineIs::Starting && kind != BatchKind::Reset {
         s.toast_what_happened(
             "Prism is still starting, try again in a moment",
             ToastKind::Info,
@@ -256,7 +252,7 @@ pub(super) fn start_batch(s: &mut State, kind: BatchKind) {
         copied,
         also_reset: 0,
         heic_as_jpeg: kind == BatchKind::Export && batch_choice(s).1,
-        without_the_engine: WithoutTheEngine::Waits,
+        waits_for_the_gpu_since: None,
         run: Run::Going,
     });
     start_jobs_while_there_is_room(s);
@@ -279,6 +275,7 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
     });
     let develop = Develop::of(s);
     let (choice, location) = (batch_choice(s).0, s.settings.export_location.clone());
+    let (clock, engine_cannot_start) = (s.clock, s.engine.is() == crate::state::EngineIs::CannotStart);
     let lib = &mut s.lib;
     let Some(b) = lib.batch.as_mut().filter(|b| b.run == Run::Going) else {
         return false;
@@ -308,14 +305,16 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
             let copied = b.copied.clone().expect("a paste batch starts only with edits copied");
             library_batch::paste_job(ctx, id, handle, store, copied)
         }
-        (BatchKind::Export | BatchKind::Paste, None) => match b.without_the_engine {
-            WithoutTheEngine::Waits => return false,
-            WithoutTheEngine::Ends => {
-                b.todo.pop_front();
-                b.skipped.push(NotStarted::TheGpuCannotStart);
-                return true;
+        (BatchKind::Export | BatchKind::Paste, None) => {
+            let since = *b.waits_for_the_gpu_since.get_or_insert(clock);
+            let waited_long_enough = clock - since >= A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.as_secs_f64();
+            if !engine_cannot_start && !waited_long_enough {
+                return false;
             }
-        },
+            b.todo.pop_front();
+            b.skipped.push(NotStarted::TheGpuCannotStart);
+            return true;
+        }
         (BatchKind::Reset, _) => {
             let bucket = lib.thumbs.bucket(&ThumbKey::Library(id));
             let make = original_thumb(
@@ -330,6 +329,7 @@ pub(super) fn start_or_count_the_next_photo(s: &mut State) -> bool {
     };
     b.todo.pop_front();
     b.in_flight += 1;
+    b.waits_for_the_gpu_since = None;
     lib.batch_jobs.push_back(id, job);
     true
 }
@@ -350,13 +350,6 @@ pub(super) fn made_now(made: Loaded, develop: Option<&Develop>, bucket: u32) -> 
 pub(crate) fn start_the_waiting_batch(s: &mut State) {
     start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
-}
-
-pub(crate) fn end_the_batch_waiting_for_an_engine_that_cannot_start(s: &mut State) {
-    if let Some(b) = s.lib.batch.as_mut() {
-        b.without_the_engine = WithoutTheEngine::Ends;
-    }
-    start_the_waiting_batch(s);
 }
 
 pub(super) fn stop_batch(s: &mut State) {
@@ -429,10 +422,14 @@ fn finish_message(b: &Batch, left_out: Option<LeftOut>) -> (String, ToastKind) {
     }
 }
 
-pub(super) fn poll_batch(s: &mut State) -> bool {
+pub(super) fn poll_batch(s: &mut State, tx: &mut Tx) -> bool {
     let landed = land_batch(s);
     let moved_on = start_jobs_while_there_is_room(s);
     finish_batch_if_done(s);
+    if let Some(since) = s.lib.batch.as_ref().and_then(|b| b.waits_for_the_gpu_since) {
+        let waited = Duration::from_secs_f64((s.clock - since).max(0.0));
+        tx.wake_after(A_BATCH_WAITS_FOR_THE_GPU_AT_MOST.saturating_sub(waited));
+    }
     landed || moved_on
 }
 
@@ -624,7 +621,7 @@ mod tests {
             copied: None,
             also_reset: 0,
             heic_as_jpeg: false,
-            without_the_engine: WithoutTheEngine::Waits,
+            waits_for_the_gpu_since: None,
             run: Run::Going,
         }
     }

@@ -1186,10 +1186,12 @@ impl State {
 
     fn engine_cannot_start(&mut self, why: impl std::fmt::Display) {
         self.toast_what_happened(format!("GPU unavailable: {why}"), ToastKind::Error);
-        library_ui::batch::end_the_batch_waiting_for_an_engine_that_cannot_start(self);
+        self.engine.cannot_start();
+        library_ui::batch::start_the_waiting_batch(self);
     }
 
     pub(crate) fn start_engine(&mut self, gpu: GpuContext) {
+        self.engine.starting();
         let tools = self.sources.tool_set();
         self.startup.request(move || {
             guard(move || {
@@ -1636,7 +1638,7 @@ const POLLED: &[Polled] = &[
     Polled { poll: |s, p| poll_panel_fling(s, p.clock, p.tx), owes: |s| s.panel_fling.running().then_some(InFlight::PanelFling) },
     Polled { poll: |s, p| library_ui::poll(s, p.clock, p.tx), owes: library_ui::owes },
     Polled {
-        poll: |s, _| library_ui::poll_the_batch(s),
+        poll: |s, p| library_ui::poll_the_batch(s, p.tx),
         owes: |s| library_ui::a_batch_waits_for_the_engine(s).then_some(InFlight::BatchWaitsForTheEngine),
     },
     Polled { poll: |s, p| crate::bakes::poll(s, p.tx), owes: |s| s.bakes.in_flight().then_some(InFlight::Bakes) },

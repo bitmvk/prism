@@ -968,8 +968,8 @@ pub(crate) fn develop_the_waiting_thumbnails(s: &mut State) {
     s.lib.thumbs.queue_develops(develop);
 }
 
-pub(crate) fn poll_the_batch(s: &mut State) -> crate::needs::Needs {
-    crate::needs::Needs::rebuild_if(poll_batch(s))
+pub(crate) fn poll_the_batch(s: &mut State, tx: &mut Tx) -> crate::needs::Needs {
+    crate::needs::Needs::rebuild_if(poll_batch(s, tx))
 }
 
 pub(crate) fn a_batch_waits_for_the_engine(s: &State) -> bool {
