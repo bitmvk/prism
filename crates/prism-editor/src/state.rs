@@ -347,7 +347,7 @@ impl State {
     }
 
     fn a_tool_or_panel_is_open(&self) -> bool {
-        self.session.doc.open_tool().id().is_some() || self.panel != EditorPanel::Closed
+        crate::chrome::panel_view(self) != crate::chrome::PanelView::Hidden
     }
 
     pub(crate) fn close_the_panels_beside_the_tool(&mut self) {

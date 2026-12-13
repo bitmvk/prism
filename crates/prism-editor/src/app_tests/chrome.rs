@@ -537,7 +537,7 @@ fn the_photo_keeps_one_margin_from_every_edge() {
 }
 
 #[test]
-fn back_closes_an_open_tool_whose_tool_left_the_registry_and_stays_in_the_editor() {
+fn back_with_an_open_tool_whose_tool_left_the_registry_leaves_the_editor_in_one_press() {
     let mut rt = opened_with((390.0, 844.0), vec![test_tool("test.leaving", vec![])]);
     rt.update(|s, _| add_tool(s, &ToolId::new("test.leaving")));
     settle(&mut rt, "the tool is in", idle);
@@ -547,7 +547,32 @@ fn back_closes_an_open_tool_whose_tool_left_the_registry_and_stays_in_the_editor
     builtins_only.install(&prism_tools::Builtins).unwrap();
     land_a_tool_reload(&mut rt, open.with_registry(builtins_only));
     assert_eq!(panel_view(&rt.state), PanelView::Hidden, "its panel is hidden");
-    assert!(rt.state.open_tool_id().is_some(), "but the tool is still open");
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lib.screen(), library_ui::Screen::Library, "Back leaves the editor: nothing it could close shows");
+}
+
+#[test]
+fn back_with_a_tool_open_and_no_engine_leaves_the_editor_in_one_press() {
+    let mut rt = opened();
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    settle(&mut rt, "the tool is in", idle);
+    assert!(rt.state.open_tool_id().is_some(), "the tool is open");
+    rt.state.engine.lose();
+    assert_eq!(panel_view(&rt.state), PanelView::Hidden, "no engine shows no panel");
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.lib.screen(), library_ui::Screen::Library);
+}
+
+#[test]
+fn back_with_the_desktop_sides_hidden_still_closes_the_open_tool_first() {
+    let mut rt = opened_then_switched_to((1200.0, 800.0), crate::state::Layout::Desktop);
+    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.tone")));
+    settle(&mut rt, "the tool is in", idle);
+    rt.update(|s, _| s.desk.sides.toggle_all());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.open_tool_id().is_some(), "the tool is open behind the hidden sides");
     rt.key(KeyEvent::from(Key::Escape));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.open_tool_id(), None, "Back closes the tool");
