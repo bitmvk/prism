@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 pub fn gpu() -> GpuContext {
     static GPU: OnceLock<GpuContext> = OnceLock::new();
-    GPU.get_or_init(|| GpuContext::headless().expect("tests need a GPU adapter (lavapipe is fine)"))
+    GPU.get_or_init(|| GpuContext::headless().expect("tests need a GPU adapter (lavapipe is fine)").shared_by_every_test_of_the_process())
         .clone()
 }
 

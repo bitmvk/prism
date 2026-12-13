@@ -70,6 +70,7 @@ pub struct GpuContext {
     pub queue: wgpu::Queue,
     device_lost: Arc<std::sync::atomic::AtomicBool>,
     counters: Arc<GpuCounters>,
+    shared_by_every_test_of_the_process: bool,
 }
 
 impl GpuContext {
@@ -88,6 +89,7 @@ impl GpuContext {
             queue,
             device_lost: lost,
             counters: Arc::default(),
+            shared_by_every_test_of_the_process: false,
         }
     }
 
@@ -97,6 +99,7 @@ impl GpuContext {
             queue,
             device_lost: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             counters: Arc::default(),
+            shared_by_every_test_of_the_process: false,
         }
     }
 
@@ -186,7 +189,16 @@ impl GpuContext {
         self.queue.submit(commands);
     }
 
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn shared_by_every_test_of_the_process(self) -> Self {
+        Self { shared_by_every_test_of_the_process: true, ..self }
+    }
+
     pub fn mark_lost(&self) {
+        assert!(
+            !self.shared_by_every_test_of_the_process,
+            "the GPU every test of the process shares is never lost, or every later test sees it lost: a test that loses its GPU runs on_an_engine_of_its_own, on a GpuContext::headless() of its own"
+        );
         self.device_lost.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -1375,6 +1387,12 @@ impl Drop for Recording<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[should_panic(expected = "on_an_engine_of_its_own")]
+    fn marking_the_gpu_every_test_shares_lost_panics_naming_on_an_engine_of_its_own() {
+        crate::testing::gpu().mark_lost();
+    }
+
     use super::*;
     use crate::edit::{SourceId, SourceRef};
 
