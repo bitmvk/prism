@@ -837,9 +837,13 @@ fn guides_of(rt: &Runtime<State>, id: InstanceId) -> Vec<Guide> {
 }
 
 fn open_crop(rt: &mut Runtime<State>, crop: Rect) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
-    rt.update(|s, _| add_tool(s, &ToolId::new("builtin.geometry")));
-    settle(rt, "geometry added", idle);
-    let id = rt.state.open_committed_tool().expect("geometry selected");
+    open_crop_of(rt, "builtin.geometry", crop)
+}
+
+fn open_crop_of(rt: &mut Runtime<State>, tool: &str, crop: Rect) -> (InstanceId, [f32; 2], crate::geometry::StageRect) {
+    rt.update(|s, _| add_tool(s, &ToolId::new(tool)));
+    settle(rt, "the crop tool added", idle);
+    let id = rt.state.open_committed_tool().expect("the crop tool selected");
     rt.update(|s, _| {
         let path = |k: &str| param_path!("crop").clone().field(k);
         set_param_value(s, id, &path("aspect"), ParamValue::Enum("free".into()), Progress::Completed);

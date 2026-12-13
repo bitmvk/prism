@@ -63,9 +63,17 @@ pub fn geometry_panel(s: &State, width: f32, scale: f32) -> Option<Panel> {
     tool_panel(s, id, width, scale)
 }
 
+const THE_BUILT_IN_CROPPING_TOOL: &str = "builtin.geometry";
+
 pub fn cropping_tool_id(s: &State) -> Option<ToolId> {
-    let eng = s.engine.get()?;
-    eng.registry().tools().find(|t| t.crop_controls().is_some()).map(|t| t.id.clone())
+    let registry = s.engine.get()?.registry();
+    let crops = |t: &&prism_core::tool::ToolDef| t.crop_controls().is_some();
+    let built_in = registry.tool(&ToolId::new(THE_BUILT_IN_CROPPING_TOOL)).filter(crops);
+    built_in.or_else(|| registry.tools().find(crops)).map(|t| t.id.clone())
+}
+
+pub(crate) fn the_cropping_tool_is_open(s: &State) -> bool {
+    crate::stage::the_open_crop_tool(s).is_some_and(|(_, def)| Some(&def.id) == cropping_tool_id(s).as_ref())
 }
 
 pub fn stack_panel(s: &State) -> Option<Panel> {

@@ -828,17 +828,18 @@ fn scrolling_the_desktop_stack_list_does_not_rebuild_the_view_for_the_name_rows_
 }
 
 #[test]
-fn a_second_tool_with_crop_controls_does_not_select_the_geometry_tab() {
+fn a_tool_with_crop_controls_whose_id_sorts_first_crops_on_the_stage_but_does_not_take_the_geometry_tab() {
     let mut rt = desk();
     let mut second = crate::app_tests::builtin_variant("builtin.geometry");
-    second.id = ToolId::new("test.second_geometry");
+    second.id = ToolId::new("aaa.second_geometry");
     rt.update(|s, _| s.engine.put(crate::app_tests::keyed_engine_with(vec![second])));
     rt.frame(0.0);
-    rt.update(|s, _| crate::add_tool(s, &ToolId::new("test.second_geometry")));
+    assert_eq!(crate::editor::cropping_tool_id(&rt.state), Some(ToolId::new("builtin.geometry")), "the built-in stays the cropping tool");
+    rt.update(|s, _| crate::add_tool(s, &ToolId::new("aaa.second_geometry")));
     settle(&mut rt, "the second crop tool is in", crate::app_tests::idle);
     let open = rt.state.open_committed_tool().expect("the second crop tool is open");
-    assert!(rt.state.cropping_tool(open).is_some(), "it has crop controls");
-    assert!(crate::stage::the_open_crop_tool(&rt.state).is_none(), "it is not the cropping tool");
+    let (cropping, _) = crate::stage::the_open_crop_tool(&rt.state).expect("its crop controls give it the crop view");
+    assert_eq!(cropping, open);
     assert_eq!(tabs::Tab::of(&rt.state), tabs::Tab::Edit);
 }
 

@@ -888,8 +888,7 @@ pub(crate) fn the_open_crop_tool(s: &State) -> Option<(InstanceId, &ToolDef)> {
     let PanelView::Tool(id) = panel_view(s) else {
         return None;
     };
-    let def = s.cropping_tool(id)?;
-    (Some(&def.id) == crate::editor::cropping_tool_id(s).as_ref()).then_some((id, def))
+    Some((id, s.cropping_tool(id)?))
 }
 
 pub(crate) fn crop_view(s: &State) -> Option<CropView> {

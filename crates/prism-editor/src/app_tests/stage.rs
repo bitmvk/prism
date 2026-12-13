@@ -2857,6 +2857,28 @@ fn a_reloaded_engine_works_out_the_crop_view_and_its_record_again() {
 }
 
 #[test]
+fn a_second_tool_with_crop_controls_gets_the_crop_frame_and_its_drag_on_the_stage() {
+    let mut second = builtin_variant("builtin.geometry");
+    second.id = ToolId::new("aaa.second_geometry");
+    let mut rt = opened_with((390.0, 844.0), vec![second]);
+    let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));
+    let (id, origin, img) = open_crop_of(&mut rt, "aaa.second_geometry", crop);
+    assert_eq!(rt.state.find_instance(id).unwrap().tool(), &ToolId::new("aaa.second_geometry"));
+    assert_eq!(crop_view(&rt.state), Some(CropView::Crop(id)), "the stage shows its crop frame");
+    let (x, y) = crop_centre_on_screen(origin, img, crop);
+    rt.frame(1.0);
+    rt.pointer_down(x, y);
+    rt.pointer_move(x + 15.0, y + 5.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x + 30.0, y + 10.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x + 30.0, y + 10.0);
+    settle(&mut rt, "crop moved", idle);
+    let r = crop_rect_of(&rt, id);
+    assert!(r.min.x < crop.min.x - 1e-3 && r.min.y < crop.min.y - 1e-3, "a drag on the stage moves its crop: {r:?}");
+}
+
+#[test]
 fn a_one_finger_drag_in_the_crop_view_moves_the_crop() {
     let mut rt = opened();
     let crop = Rect::new(Pt::new(0.3, 0.2), Pt::new(0.6, 0.4));

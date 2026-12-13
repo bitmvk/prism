@@ -24,9 +24,9 @@ impl Tab {
         } else if s.masks.open() {
             Tab::Masks
         } else {
-            match crate::stage::the_open_crop_tool(s) {
-                Some(_) => Tab::Geometry,
-                None => Tab::Edit,
+            match crate::editor::the_cropping_tool_is_open(s) {
+                true => Tab::Geometry,
+                false => Tab::Edit,
             }
         }
     }
