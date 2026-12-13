@@ -830,6 +830,10 @@ impl Thumbs {
         for e in self.entries.get_mut().values_mut() {
             e.queued = e.queued.filter(|&kind| kind == JobKind::RewritesTheFile);
         }
+        self.keep_within_the_open_photo_budget();
+    }
+
+    pub(crate) fn keep_within_the_open_photo_budget(&mut self) {
         self.evict_until(|t| t.bytes <= THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN);
     }
 }

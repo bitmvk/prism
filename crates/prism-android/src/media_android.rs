@@ -5,7 +5,7 @@ use jni::objects::{
 };
 use jni::{JNIEnv, JavaVM};
 use prism_editor::editor::platform::{
-    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, Thumb, i420, media_store_id,
+    Access, Exists, ExportImage, ExportLocation, Media, MediaItem, MemoryWarnings, Thumb, i420, media_store_id,
     parse_media_store, sort_newest_first, unique_name,
 };
 use rune::{FileHandle, FileHandleProvider};
@@ -17,6 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static BRIDGE: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
 
 static ACTIVITY_RESUMES: AtomicU64 = AtomicU64::new(0);
+
+static MEMORY_WARNINGS: MemoryWarnings = MemoryWarnings::new();
 
 const ANDROID_UIDS_PER_USER: u32 = 100_000;
 
@@ -52,6 +54,14 @@ pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeResumed<'local>(
     _class: JClass<'local>,
 ) {
     ACTIVITY_RESUMES.fetch_add(1, Ordering::SeqCst);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_prism_editor_PrismMedia_nativeMemoryRanLow<'local>(
+    _env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) {
+    MEMORY_WARNINGS.memory_ran_low();
 }
 
 fn with_bridge<R>(
@@ -184,6 +194,10 @@ impl Media for MediaStore {
 
     fn resumes(&self) -> u64 {
         ACTIVITY_RESUMES.load(Ordering::SeqCst)
+    }
+
+    fn memory_warnings(&self) -> Option<&MemoryWarnings> {
+        Some(&MEMORY_WARNINGS)
     }
 
     fn files_dir(&self) -> Option<PathBuf> {

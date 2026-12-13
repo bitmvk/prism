@@ -12,7 +12,7 @@ pub mod platform {
     pub use crate::export::{ExportLocation, i420, unique_name};
     pub use crate::media::host as host_media;
     pub use crate::media::{
-        Access, Exists, Media, MediaItem, MediaKind, Thumb, media_store_id, parse_media_store,
+        Access, Exists, Media, MediaItem, MediaKind, MemoryWarnings, Thumb, media_store_id, parse_media_store,
         sort_newest_first,
     };
     pub use prism_core::ExportImage;

@@ -20,6 +20,17 @@ class PrismActivity : RuneActivity() {
         PrismMedia.resumed()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        PrismMedia.memoryRanLow()
+    }
+
+    @Deprecated("Superseded by onTrimMemory on the platform")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        PrismMedia.memoryRanLow()
+    }
+
     @Deprecated("Activity result API of the platform")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (!PrismMedia.onActivityResult(requestCode, resultCode, data)) {

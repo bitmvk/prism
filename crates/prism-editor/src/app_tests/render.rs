@@ -1409,6 +1409,22 @@ fn eviction_takes_stale_tiles_oldest_first_then_current_ones_oldest_first() {
 }
 
 #[test]
+fn trimming_the_tile_cache_keeps_only_the_protected_tiles() {
+    let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
+    let mut cache = tiles::TileCache::with_budget(tile_bytes * 8);
+    let slot = |tx: u32| tiles::TileRef { namespace: tiles::TileNamespace::Edited, crop: None, frame_px: ImageSize::new(4000, 3000), level: 2, tx, ty: 0 };
+    let drawn = crate::document::DrawnVersion::next();
+    for tx in 0..4 {
+        let image = gpu_image(tiles::TILE_PX, tiles::TILE_PX, &vec![128u8; tile_bytes]);
+        cache.insert(slot(tx), drawn, image, UvRect::new(0.0, 0.0, 0.1, 0.1), &on_screen(HashSet::new(), drawn));
+    }
+    cache.drop_the_unprotected(&[slot(1), slot(3)].into());
+    let kept: Vec<u32> = (0..4).filter(|&tx| cache.get(&slot(tx)).is_some()).collect();
+    assert_eq!(kept, [1, 3]);
+    assert_eq!(cache.total_bytes(), 2 * tile_bytes, "the dropped tiles' bytes are given back");
+}
+
+#[test]
 fn a_tile_fades_in_only_where_no_other_level_of_its_view_covers_it() {
     let tile_bytes = (tiles::TILE_PX as usize) * (tiles::TILE_PX as usize) * 4;
     let mut cache = tiles::TileCache::with_budget(tile_bytes * 64);

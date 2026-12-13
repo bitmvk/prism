@@ -42,6 +42,9 @@ object PrismMedia {
     @JvmStatic
     private external fun nativeResumed()
 
+    @JvmStatic
+    private external fun nativeMemoryRanLow()
+
     fun attach(a: Activity) {
         activity = a
         appContext = a.applicationContext
@@ -50,6 +53,10 @@ object PrismMedia {
 
     fun resumed() {
         nativeResumed()
+    }
+
+    fun memoryRanLow() {
+        nativeMemoryRanLow()
     }
 
     fun detach(a: Activity) {

@@ -160,6 +160,34 @@ pub struct Thumb {
     pub rgba: Vec<u8>,
 }
 
+#[derive(Default)]
+pub struct MemoryWarnings {
+    told: std::sync::atomic::AtomicU64,
+    wake: std::sync::Mutex<Option<rune::Waker>>,
+}
+
+impl MemoryWarnings {
+    pub const fn new() -> Self {
+        Self { told: std::sync::atomic::AtomicU64::new(0), wake: std::sync::Mutex::new(None) }
+    }
+
+    pub fn memory_ran_low(&self) {
+        self.told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let wake = self.wake.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    pub(crate) fn told(&self) -> u64 {
+        self.told.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn wake_with(&self, wake: rune::Waker) {
+        *self.wake.lock().unwrap_or_else(|p| p.into_inner()) = Some(wake);
+    }
+}
+
 pub trait Media: Send + Sync {
     fn access(&self) -> Access;
     fn request_access(&self) {}
@@ -171,6 +199,9 @@ pub trait Media: Send + Sync {
     }
     fn resumes(&self) -> u64 {
         0
+    }
+    fn memory_warnings(&self) -> Option<&MemoryWarnings> {
+        None
     }
     fn items(&self) -> Result<Vec<MediaItem>, String>;
     fn open(&self, uri: &str, name: &str) -> Result<FileHandle, String>;
@@ -667,12 +698,16 @@ impl Media for NoMedia {
 #[derive(Default)]
 pub(crate) struct TestMedia {
     pub(crate) exports: ExportSink,
+    pub(crate) memory_warnings: MemoryWarnings,
 }
 
 #[cfg(test)]
 impl Media for TestMedia {
     fn access(&self) -> Access {
         Access::Full
+    }
+    fn memory_warnings(&self) -> Option<&MemoryWarnings> {
+        Some(&self.memory_warnings)
     }
     fn items(&self) -> Result<Vec<MediaItem>, String> {
         Ok(Vec::new())

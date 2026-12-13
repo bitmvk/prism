@@ -1631,6 +1631,7 @@ const POLLED: &[Polled] = &[
         owes: |s| s.app_data.writer.owes_a_write().then_some(InFlight::SettingsWrite),
     },
     Polled { poll: |s, _| pending_guides::poll(s), owes: WAITS_ONLY_FOR_THE_USER },
+    Polled { poll: |s, _| crate::lifecycle::trim_once_memory_ran_low(s), owes: ONLY_REACTS_WITHIN_THE_POLL },
     Polled {
         poll: |s, p| value_entry::open_a_single_tap_whose_window_passed(s, p.clock),
         owes: |s| s.matrix_taps.waits_out_a_single_tap().then_some(InFlight::ValueEntryTap),

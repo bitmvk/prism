@@ -407,6 +407,10 @@ impl LibraryUi {
         committed
     }
 
+    pub(crate) fn trim_the_thumbnails_to_their_open_photo_budget(&mut self) {
+        self.thumbs.keep_within_the_open_photo_budget();
+    }
+
     pub(crate) fn put_the_read_aspects_on_disk(&mut self, clock: f64) {
         if !self.aspect_found.is_empty() {
             self.aspect_commits.took_its_turn(clock);

@@ -619,6 +619,15 @@ impl TileCache {
         self.evict_to_budget(on_screen);
     }
 
+    pub(crate) fn drop_the_unprotected(&mut self, protected: &HashSet<TileRef>) {
+        let unprotected: Vec<TileRef> = self.entries.iter().map(|(slot, _)| *slot).filter(|slot| !protected.contains(slot)).collect();
+        for slot in unprotected {
+            if let Some(removed) = self.entries.remove(&slot) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
+        }
+    }
+
     fn evict_to_budget(&mut self, on_screen: &OnScreen) {
         if self.total_bytes <= self.budget_bytes {
             return;

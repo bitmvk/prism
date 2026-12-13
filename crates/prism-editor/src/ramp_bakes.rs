@@ -68,6 +68,10 @@ impl RampBakes {
         pixels
     }
 
+    pub(crate) fn forget_the_bakes(&self) {
+        self.baked.borrow_mut().clear();
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.baked.borrow().len()

@@ -3799,7 +3799,8 @@ fn closing_puts_an_edit_inside_the_autosave_delay_a_failed_record_and_a_failed_s
 
 #[test]
 fn pausing_or_stopping_the_app_puts_a_drag_step_younger_than_the_autosave_delay_on_disk() {
-    let lifecycle: [(&str, fn(&mut Rt)); 2] = [
+    type TheAppGoesAway = fn(&mut Rt);
+    let lifecycle: [(&str, TheAppGoesAway); 2] = [
         ("pause", |rt| rt.window_focus(false)),
         ("stop", |rt| rt.set_live_visible(false)),
     ];
