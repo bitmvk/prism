@@ -1270,6 +1270,98 @@ fn edits_follow_the_library_entry_when_another_app_changes_the_file() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+struct RemovedWhileItsSaveWaits {
+    save_waits: std::sync::mpsc::Sender<()>,
+    record: std::path::PathBuf,
+}
+
+fn remove_an_edited_photo_while_its_save_waits(
+    rt: &mut Rt,
+    dir: &std::path::Path,
+) -> RemovedWhileItsSaveWaits {
+    import(rt, &["fake:a", "fake:c"]);
+    settle(rt, "imported", idle);
+    open_from_library(rt, "fake:a");
+    let a = rt.state.lib.editing.expect("editing the library photo");
+    let key = rt.state.session.doc.rec().unwrap().source().id.clone();
+    let save_waits = rt.state.lib.library.hold_the_writer_until_dropped();
+    edit_exposure(rt, 1.0);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        crate::library_ui::picker::copy_picked(
+            s,
+            vec![FileHandle::from_bytes("x.png".to_string(), png(20, 20, 3))],
+        )
+    });
+    let_the_batch_and_copy_jobs_run(rt);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        (rt.state.lib.screen(), rt.state.lib.editing),
+        (Screen::Library, Some(a)),
+        "the copy landing shows the library while the photo stays open"
+    );
+    tap(rt, "library-select");
+    tap(rt, &ThumbKey::Library(a).cell_key());
+    tap(rt, "library-delete");
+    tap(rt, "delete-ok");
+    assert!(!library_uris(&rt.state).contains(&"fake:a".to_string()));
+    assert_eq!(
+        rt.state.lib.editing, None,
+        "the removed photo is not edited"
+    );
+    let record = prism_core::io::CatalogStore {
+        dir: dir.join("library/edits"),
+    }
+    .path_for(&key);
+    RemovedWhileItsSaveWaits { save_waits, record }
+}
+
+fn import_again_unedited_and_with_no_record_once_written(
+    rt: &mut Rt,
+    removed: RemovedWhileItsSaveWaits,
+    dir: &std::path::Path,
+) {
+    import(rt, &["fake:a"]);
+    assert_eq!(rt.state.lib.screen(), Screen::Editor);
+    settle(rt, "the photo imported again opens", |s| {
+        s.has_preview && s.session.doc.rec().is_some()
+    });
+    assert!(
+        rt.state.session.doc.rec().unwrap().stack().is_empty(),
+        "the photo imported again opens without the removed photo's edits"
+    );
+    drop(removed.save_waits);
+    settle(rt, "written", idle);
+    rt.state.lib.library.flush();
+    assert!(
+        !removed.record.exists(),
+        "the removed photo's record is deleted once the writes drain"
+    );
+    let b = photo_id(&rt.state, "fake:a");
+    assert!(!on_disk(dir).get(b).unwrap().edited);
+    assert!(!record_on_disk(dir, b));
+}
+
+#[test]
+fn a_removed_photos_waiting_save_gives_none_of_its_edits_to_the_photo_imported_again() {
+    let dir = temp_dir("removed-save-waits");
+    let mut rt = app_on(phone(), Some(&dir));
+    let removed = remove_an_edited_photo_while_its_save_waits(&mut rt, &dir);
+    import_again_unedited_and_with_no_record_once_written(&mut rt, removed, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pause_after_a_photo_is_removed_puts_none_of_its_waiting_edits_on_disk() {
+    let dir = temp_dir("removed-save-waits-pause");
+    let mut rt = app_on(phone(), Some(&dir));
+    let removed = remove_an_edited_photo_while_its_save_waits(&mut rt, &dir);
+    rt.window_focus(false);
+    rt.window_focus(true);
+    import_again_unedited_and_with_no_record_once_written(&mut rt, removed, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_export_still_rendering_when_the_editor_is_left_finishes() {
     let media = phone();

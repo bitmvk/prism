@@ -1245,6 +1245,9 @@ fn delete_selected(s: &mut State) {
     s.lib.confirm = None;
     let n = s.lib.selection.len();
     let ids = s.lib.selection.ids().to_vec();
+    if photo_on_stage(s).is_some_and(|id| ids.contains(&id)) {
+        close_the_removed_photo_unsaved(s);
+    }
     for id in ids {
         s.lib.library.remove(id);
         s.lib.missing.remove(&id);
@@ -1256,6 +1259,11 @@ fn delete_selected(s: &mut State) {
         format!("Removed {n} photo{} from the library", plural(n)),
         ToastKind::Info,
     );
+}
+
+fn close_the_removed_photo_unsaved(s: &mut State) {
+    s.end_session();
+    s.lib.autosave = Autosave::default();
 }
 
 fn long_press_photo(s: &mut State, id: PhotoId) {

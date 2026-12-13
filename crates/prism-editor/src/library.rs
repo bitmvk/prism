@@ -1211,19 +1211,24 @@ impl Library {
         }
     }
 
-    fn record_key(&self, photo: PhotoId, rec: &EditRecord) -> SourceId {
-        self.get(photo)
-            .and_then(|p| p.source.clone())
-            .map_or_else(|| rec.source().id.clone(), SourceId)
+    fn record_key_of_a_photo_held(&self, photo: PhotoId, rec: &EditRecord) -> Option<SourceId> {
+        let p = self.get(photo)?;
+        Some(
+            p.source
+                .clone()
+                .map_or_else(|| rec.source().id.clone(), SourceId),
+        )
     }
 
     pub(crate) fn has_edits_not_on_disk(&self, photo: PhotoId, rec: &EditRecord) -> bool {
-        self.store.holds_unwritten(&self.record_key(photo, rec))
+        self.record_key_of_a_photo_held(photo, rec)
+            .is_some_and(|key| self.store.holds_unwritten(&key))
     }
 
     pub(crate) fn save_record(&self, photo: PhotoId, rec: &Arc<EditRecord>, rev: ContentVersion) {
-        let key = self.record_key(photo, rec);
-        self.queue_record_write(key, rec, Some(SessionSave { photo, rev }));
+        if let Some(key) = self.record_key_of_a_photo_held(photo, rec) {
+            self.queue_record_write(key, rec, Some(SessionSave { photo, rev }));
+        }
     }
 
     fn queue_record_write(
@@ -1894,6 +1899,37 @@ mod tests {
     }
 
     #[test]
+    fn a_save_of_a_photo_the_library_no_longer_holds_saves_nothing_and_keeps_its_removal() {
+        let dir = temp_dir("save-after-remove");
+        let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
+        lib.import(&[pair("a")], 0, OncePlaced::Nothing);
+        let rec = record("photo-a");
+        lib.note_opened(PhotoId(1), &rec.source().id, true);
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
+        lib.flush();
+        let release = lib.hold_the_writer_until_dropped();
+        lib.remove(PhotoId(1));
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), ContentVersion::next());
+        assert!(
+            lib.store().load(&rec.source().id).unwrap().is_none(),
+            "the removal still answers loads"
+        );
+        drop(release);
+        lib.flush();
+        assert!(
+            CatalogStore {
+                dir: dir.join("library").join(EDITS_DIR),
+            }
+            .load(&rec.source().id)
+            .unwrap()
+            .is_none(),
+            "the record is deleted"
+        );
+        assert_eq!(lib.records_not_on_disk_yet(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn thumbnails_are_kept_per_bucket_and_made_from_larger_ones() {
         let dir = temp_dir("buckets");
         let mut lib = Library::load(Some(&dir), &crate::jobs::AppWake::default());
@@ -2323,15 +2359,18 @@ mod tests {
         let writer = lib.thumb_writer(PhotoId(1));
         let rec = record("photo-a");
         lib.note_opened(PhotoId(1), &rec.source().id, true);
+        lib.note_opened(PhotoId(2), &rec.source().id, false);
+        let release = lib.hold_the_writer_until_dropped();
+        let rev = ContentVersion::next();
+        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), rev);
         lib.remove(PhotoId(1));
+        drop(release);
         let t = crate::media::Thumb {
             width: 1,
             height: 1,
             rgba: vec![9; 4],
         };
         writer.write(&t, 512).unwrap();
-        let rev = ContentVersion::next();
-        lib.save_record(PhotoId(1), &Arc::new(rec.clone()), rev);
         let done = lib.flush();
         assert!(
             done.contains(&(
