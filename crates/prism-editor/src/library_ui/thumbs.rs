@@ -857,9 +857,9 @@ mod tests {
         px.with_rgba(|_, _, rgba| rgba.first().copied()).flatten()
     }
 
-    fn land_until(t: &mut Thumbs, what: &str, done: impl Fn(&Thumbs, bool) -> bool) {
+    fn land_until(t: &mut Thumbs, clock: f64, what: &str, done: impl Fn(&Thumbs, bool) -> bool) {
         for _ in 0..2000 {
-            let (any, _) = t.land(0.0, &mut Tx::default());
+            let (any, _) = t.land(clock, &mut Tx::default());
             if done(t, any) {
                 return;
             }
@@ -881,12 +881,12 @@ mod tests {
                 Ok(Loaded::Done(thumb(10)))
             }))
         });
-        land_until(&mut t, "the old job to start", |t, _| {
+        land_until(&mut t, 0.0, "the old job to start", |t, _| {
             t.jobs.with_queue(|q| q.is_empty())
         });
         t.push_front(PHOTO, 512, Box::new(|| Ok(thumb(200))));
         go.send(()).unwrap();
-        land_until(&mut t, "the new thumbnail", |t, _| {
+        land_until(&mut t, 0.0, "the new thumbnail", |t, _| {
             assert_ne!(shown(t, &PHOTO), Some(10), "the stale one is never shown");
             shown(t, &PHOTO) == Some(200)
         });
@@ -906,7 +906,7 @@ mod tests {
                 Ok(Loaded::Skipped)
             }))
         });
-        land_until(t, "every loader to be busy", |t, _| t.jobs.with_queue(|q| q.is_empty()));
+        land_until(t, 0.0, "every loader to be busy", |t, _| t.jobs.with_queue(|q| q.is_empty()));
         go
     }
 
@@ -930,7 +930,7 @@ mod tests {
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
         }
-        land_until(&mut t, "the rewrite", |t, _| !t.jobs.busy());
+        land_until(&mut t, 0.0, "the rewrite", |t, _| !t.jobs.busy());
         assert!(rewritten.load(std::sync::atomic::Ordering::SeqCst));
         assert!(t.entries.borrow().is_empty(), "the slot kept only for its rewrite goes once it lands");
         assert_eq!(t.bytes, 0);
@@ -953,7 +953,7 @@ mod tests {
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
         }
-        land_until(&mut t, "the rewrite", |t, _| !t.jobs.busy());
+        land_until(&mut t, 0.0, "the rewrite", |t, _| !t.jobs.busy());
         assert!(t.entries.borrow().is_empty());
     }
 
@@ -983,7 +983,7 @@ mod tests {
         for _ in 0..THUMB_LOADER_THREADS {
             go.send(()).unwrap();
         }
-        land_until(&mut t, "the rewrite", |t, _| shown(t, &PHOTO) == Some(7));
+        land_until(&mut t, 0.0, "the rewrite", |t, _| shown(t, &PHOTO) == Some(7));
     }
 
     #[test]
@@ -1005,10 +1005,10 @@ mod tests {
             }
         };
         t.queue_wanted(0.0, &mut Tx::default(), job(&asked));
-        land_until(&mut t, "the small one", |t, _| t.loaded_bucket(&PHOTO).is_some());
+        land_until(&mut t, 0.0, "the small one", |t, _| t.loaded_bucket(&PHOTO).is_some());
         assert_eq!(px.with_rgba(|w, _, _| w), Some(512));
         t.queue_wanted(0.0, &mut Tx::default(), job(&asked));
-        land_until(&mut t, "the sharp one", |t, _| {
+        land_until(&mut t, 0.0, "the sharp one", |t, _| {
             t.loaded_bucket(&PHOTO) == Some(2048)
         });
         assert_eq!(px.with_rgba(|w, _, _| w), Some(2048), "the same image, sharper");
@@ -1030,7 +1030,7 @@ mod tests {
             }
         };
         t.queue_wanted(0.0, &mut Tx::default(), failing(&asked));
-        land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].failed.is_some());
+        land_until(&mut t, 0.0, "the failure", |t, _| t.entries.borrow()[&PHOTO].failed.is_some());
         let due = THUMB_RETRY_FIRST_DELAY.as_secs_f64();
         let touched = crate::test_seam::count(crate::test_seam::Seen::ThumbnailEntryTouched);
         assert!(!t.a_retry_is_due(0.0), "it waits out its retry");
@@ -1066,10 +1066,10 @@ mod tests {
         let job = fails_once_let_go(wait);
         let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(0.0, &mut Tx::default(), &job);
-        land_until(&mut t, "the load to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
+        land_until(&mut t, 0.0, "the load to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
         t.follow(Showing::APhoto);
         go.send(()).unwrap();
-        land_until(&mut t, "the failure", |t, _| !t.jobs.busy());
+        land_until(&mut t, 0.0, "the failure", |t, _| !t.jobs.busy());
         assert!(t.waits_for_its_retry(&PHOTO), "the failure is recorded while a photo is open");
         t.follow(Showing::TheLibrary);
         let _ = t.record_demand(&PHOTO, 0.0);
@@ -1077,7 +1077,7 @@ mod tests {
         assert!(t.jobs.with_queue(|q| q.is_empty()) && !t.jobs.busy(), "not before its retry is due");
         let due = THUMB_RETRY_FIRST_DELAY.as_secs_f64();
         t.queue_wanted(due, &mut Tx::default(), &job);
-        land_until(&mut t, "the load asked for again", |t, _| shown(t, &PHOTO) == Some(4));
+        land_until(&mut t, 0.0, "the load asked for again", |t, _| shown(t, &PHOTO) == Some(4));
     }
 
     #[test]
@@ -1087,12 +1087,12 @@ mod tests {
         t.a_view_build_begins();
         let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(0.0, &mut Tx::default(), fails_once_let_go(wait));
-        land_until(&mut t, "the load to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
+        land_until(&mut t, 0.0, "the load to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
         t.a_view_build_begins();
         let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(2)), 0.0);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         go.send(()).unwrap();
-        land_until(&mut t, "the failure", |t, _| !t.jobs.busy());
+        land_until(&mut t, 0.0, "the failure", |t, _| !t.jobs.busy());
         assert!(t.waits_for_its_retry(&PHOTO), "the failure is recorded off screen");
         assert!(!t.a_retry_is_due(THUMB_RETRY_MAX.as_secs_f64()), "and owes no retry while off screen");
     }
@@ -1105,12 +1105,12 @@ mod tests {
         t.a_view_build_begins();
         let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(0.0, &mut Tx::default(), &job);
-        land_until(&mut t, "the load to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
+        land_until(&mut t, 0.0, "the load to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
         t.a_view_build_begins();
         let _ = t.record_demand(&ThumbKey::Library(PhotoId::numbered(2)), 0.0);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         go.send(()).unwrap();
-        land_until(&mut t, "the failure off screen", |t, _| !t.jobs.busy());
+        land_until(&mut t, 0.0, "the failure off screen", |t, _| !t.jobs.busy());
         let back = THUMB_RETRY_FIRST_DELAY.as_secs_f64() * 0.25;
         t.a_view_build_begins();
         let _ = t.record_demand(&PHOTO, 0.0);
@@ -1122,7 +1122,7 @@ mod tests {
         t.a_view_build_begins();
         let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(due, &mut Tx::default(), &job);
-        land_until(&mut t, "the retry loads it", |t, _| shown(t, &PHOTO) == Some(4));
+        land_until(&mut t, 0.0, "the retry loads it", |t, _| shown(t, &PHOTO) == Some(4));
     }
 
     #[test]
@@ -1154,7 +1154,7 @@ mod tests {
         t.a_view_build_begins();
         let preview = t.record_preview_demand(&PHOTO, 2048.0).pixels;
         t.queue_wanted(0.0, &mut Tx::default(), &job);
-        land_until(&mut t, "the preview's failure", |t, _| t.preview.borrow().as_ref().unwrap().entry.failed.is_some());
+        land_until(&mut t, 0.0, "the preview's failure", |t, _| t.preview.borrow().as_ref().unwrap().entry.failed.is_some());
         let _ = look(&mut t);
         t.queue_wanted(0.0, &mut Tx::default(), &job);
         assert!(t.entries.borrow()[&PHOTO].queued.is_some(), "the tile's load is queued");
@@ -1163,10 +1163,10 @@ mod tests {
         t.queue_wanted(due, &mut Tx::default(), &job);
         assert!(t.a_retry_is_due(due), "the retry stays due while it cannot be queued");
         go.send(()).unwrap();
-        land_until(&mut t, "the tile", |t, _| t.loaded_bucket(&PHOTO).is_some());
+        land_until(&mut t, 0.0, "the tile", |t, _| t.loaded_bucket(&PHOTO).is_some());
         let _ = look(&mut t);
         t.queue_wanted(due, &mut Tx::default(), &job);
-        land_until(&mut t, "the preview's retry", |_, _| preview.with_rgba(|w, _, _| w) == Some(512));
+        land_until(&mut t, 0.0, "the preview's retry", |_, _| preview.with_rgba(|w, _, _| w) == Some(512));
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
@@ -1202,7 +1202,7 @@ mod tests {
         t.queue_wanted(0.0, &mut Tx::default(), &failing);
         for tried in 1..=MAX_THUMB_RETRIES + 1 {
             let gave_up = tried > MAX_THUMB_RETRIES;
-            land_until(&mut t, "the failure", |t, _| match t.entries.borrow()[&PHOTO].failed {
+            land_until(&mut t, 0.0, "the failure", |t, _| match t.entries.borrow()[&PHOTO].failed {
                 Some(Failed::WaitsForARetry { tries, .. }) => !gave_up && tries == tried,
                 Some(Failed::GaveUp) => gave_up,
                 None => false,
@@ -1230,7 +1230,7 @@ mod tests {
         let mut clock = 0.0;
         while !look(&mut t) {
             t.queue_wanted(clock, &mut Tx::default(), &failing);
-            land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+            land_until(&mut t, 0.0, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
             clock += THUMB_RETRY_MAX.as_secs_f64();
         }
         let tries = asked.load(std::sync::atomic::Ordering::SeqCst);
@@ -1273,7 +1273,7 @@ mod tests {
                 break;
             }
             t.queue_wanted(clock, &mut Tx::default(), &job);
-            land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+            land_until(&mut t, 0.0, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
             clock += THUMB_RETRY_MAX.as_secs_f64();
         }
         assert!(look(&mut t), "blank, the tile that gave up says it could not load");
@@ -1284,7 +1284,7 @@ mod tests {
         t.queue_wanted(clock, &mut Tx::default(), &job);
         clock += THUMB_RETRY_FIRST_DELAY.as_secs_f64();
         t.queue_wanted(clock, &mut Tx::default(), &job);
-        land_until(&mut t, "the stand-in", |t, _| shown(t, &PHOTO) == Some(3));
+        land_until(&mut t, 0.0, "the stand-in", |t, _| shown(t, &PHOTO) == Some(3));
         assert!(!look(&mut t), "the stand-in is shown without the could-not-load alert");
     }
 
@@ -1306,7 +1306,7 @@ mod tests {
         let mut clock = 0.0;
         while !look(&mut t) {
             t.queue_wanted(clock, &mut Tx::default(), &job);
-            land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+            land_until(&mut t, 0.0, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
             clock += THUMB_RETRY_MAX.as_secs_f64();
         }
         t.a_view_build_begins();
@@ -1316,12 +1316,12 @@ mod tests {
         assert!(t.waits_for_its_retry(&PHOTO), "a new series has begun");
         clock += THUMB_RETRY_FIRST_DELAY.as_secs_f64();
         t.queue_wanted(clock, &mut Tx::default(), &job);
-        land_until(&mut t, "the first retry of the new series fails", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+        land_until(&mut t, 0.0, "the first retry of the new series fails", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
         assert!(look(&mut t), "a failed retry of the new series still says so");
         loads.store(true, std::sync::atomic::Ordering::SeqCst);
         clock += THUMB_RETRY_MAX.as_secs_f64();
         t.queue_wanted(clock, &mut Tx::default(), &job);
-        land_until(&mut t, "the load", |t, _| shown(t, &PHOTO) == Some(7));
+        land_until(&mut t, 0.0, "the load", |t, _| shown(t, &PHOTO) == Some(7));
         assert!(!look(&mut t), "once it loads it no longer says it could not load");
     }
 
@@ -1349,7 +1349,7 @@ mod tests {
             if now_asked > asked_before {
                 assert!(clock - last_asked_at >= THUMB_RETRY_FIRST_DELAY.as_secs_f64() - 1e-9, "asked again {}s after the last", clock - last_asked_at);
                 (last_asked_at, asked_before) = (clock, now_asked);
-                land_until(&mut t, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
+                land_until(&mut t, clock, "the failure", |t, _| t.entries.borrow()[&PHOTO].queued.is_none());
             }
             if gave_up {
                 break;
@@ -1442,7 +1442,7 @@ mod tests {
         t.a_view_build_begins();
         let preview = t.record_preview_demand(&PHOTO, 2048.0).pixels;
         t.queue_wanted(0.0, &mut Tx::default(), stand_in);
-        land_until(&mut t, "the stand-in", |t, _| !t.to_develop.is_empty());
+        land_until(&mut t, 0.0, "the stand-in", |t, _| !t.to_develop.is_empty());
         assert_eq!(width(&preview), Some(1), "the stand-in shows while it waits");
         let mut tx = Tx::default();
         t.queue_develops(Developer::NotYet);
@@ -1484,7 +1484,7 @@ mod tests {
         };
         let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(0.0, &mut Tx::default(), stand_in);
-        land_until(&mut t, "the stand-in", |t, _| !t.to_develop.is_empty());
+        land_until(&mut t, 0.0, "the stand-in", |t, _| !t.to_develop.is_empty());
         t.queue_develops(Developer::NotYet);
         assert!(t.in_flight(), "an engine that may still come is waited for");
         t.queue_develops(Developer::NoneComing);
@@ -1512,12 +1512,12 @@ mod tests {
             t.a_view_build_begins();
             let _ = t.record_demand(&PHOTO, 600.0);
             t.queue_wanted(clock, &mut Tx::default(), decode(&decoded));
-            land_until(&mut t, "the decode", |t, _| !t.to_develop.is_empty());
+            land_until(&mut t, 0.0, "the decode", |t, _| !t.to_develop.is_empty());
             t.queue_develops(Developer::NotYet);
         }
         assert_eq!(decoded.load(std::sync::atomic::Ordering::SeqCst), 1, "decoded once while the engine is busy");
         t.queue_develops(Developer::Ready(Develop::for_a_test()));
-        land_until(&mut t, "the develop", |t, _| t.loaded_bucket(&PHOTO).is_some_and(|b| b > BELOW_EVERY_BUCKET));
+        land_until(&mut t, 0.0, "the develop", |t, _| t.loaded_bucket(&PHOTO).is_some_and(|b| b > BELOW_EVERY_BUCKET));
         assert_eq!(decoded.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
@@ -1564,10 +1564,10 @@ mod tests {
         };
         let _ = t.record_demand(&PHOTO, 1500.0);
         t.queue_wanted(0.0, &mut Tx::default(), job);
-        land_until(&mut t, "the first pass to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
+        land_until(&mut t, 0.0, "the first pass to start", |t, _| t.jobs.with_queue(|q| q.is_empty()));
         t.follow(Showing::APhoto);
         go.send(()).unwrap();
-        land_until(&mut t, "the first pass", |t, _| t.loaded_bucket(&PHOTO).is_some());
+        land_until(&mut t, 0.0, "the first pass", |t, _| t.loaded_bucket(&PHOTO).is_some());
         t.queue_wanted(0.0, &mut Tx::default(), job);
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1, "no sharper copy is asked for while the photo is open");
         assert!(!t.jobs.busy());
@@ -1597,7 +1597,7 @@ mod tests {
             let _ = t.record_demand(key, 0.0);
         }
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| Some(Box::new(|| Ok(Loaded::Done(thumb(9))))));
-        land_until(&mut t, "both", |t, _| t.loaded_bucket(&PHOTO).is_some() && t.loaded_bucket(&off).is_some());
+        land_until(&mut t, 0.0, "both", |t, _| t.loaded_bucket(&PHOTO).is_some() && t.loaded_bucket(&off).is_some());
         t.a_view_build_begins();
         let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
@@ -1617,7 +1617,7 @@ mod tests {
             let _ = t.record_demand(&key, 0.0);
             t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
             t.push_front(key.clone(), 512, Box::new(move || Ok(Thumb { width: 1, height: 1, rgba: vec![0; big] })));
-            land_until(&mut t, "the thumbnail", |t, _| t.loaded_bucket(&key).is_some());
+            land_until(&mut t, 0.0, "the thumbnail", |t, _| t.loaded_bucket(&key).is_some());
         }
         t.follow(Showing::APhoto);
         assert!(t.bytes <= THUMB_BYTES_KEPT_WHILE_A_PHOTO_IS_OPEN);
@@ -1632,7 +1632,7 @@ mod tests {
         let _ = t.record_demand(&PHOTO, 0.0);
         t.queue_wanted(0.0, &mut Tx::default(), |_, _, _| None);
         t.push_front(PHOTO, 512, Box::new(|| Ok(thumb(1))));
-        land_until(&mut t, "the thumbnail", |t, _| t.loaded_bucket(&PHOTO).is_some());
+        land_until(&mut t, 0.0, "the thumbnail", |t, _| t.loaded_bucket(&PHOTO).is_some());
         t.remove(&PHOTO);
         assert!(t.entries.borrow().is_empty());
         assert!(t.recency.is_empty());
