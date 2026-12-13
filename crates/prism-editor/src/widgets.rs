@@ -891,7 +891,7 @@ pub(crate) fn wheel(ctl: &Ctl, p: Param<WheelVal>) -> El {
             text(label.to_string())
                 .font(type_::SECTION)
                 .color(t.text_secondary),
-            text(format!("{:.0}° · {:.0}%", value.hue, value.sat * 100.0))
+            text(wheel_readout(&value))
                 .font(type_::LABEL)
                 .color(t.text_secondary),
         ))
@@ -1072,6 +1072,10 @@ fn wheel_hue_track(ramps: &RampBakes, width: f32, scale: f32) -> Pixels {
         ((GRADIENT_BAR_H * scale).round() as u32).clamp(4, 48),
     ];
     ramps.get(Ramp::WheelHueTrack, size, |w, h| bake_horizontal_gradient(w, h, |t| wheel_color(t * 360.0, 1.0)))
+}
+
+fn wheel_readout(value: &WheelVal) -> String {
+    format!("{} · {}", ValueFormat::WHOLE_DEGREES.label(value.hue), ValueFormat::WHOLE_PERCENT_OF_ONE.label(value.sat))
 }
 
 pub(crate) fn wheel_swatch_key(id: InstanceId, parent: Option<&ParamPath>, index: usize) -> String {
@@ -3322,6 +3326,12 @@ fn group_key(parent: Option<&ParamPath>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wheel_readout_shows_whole_degrees_and_a_whole_percent() {
+        let value = WheelVal { hue: 212.4, sat: 0.256, ..WheelVal::default() };
+        assert_eq!(wheel_readout(&value), "212° · 26%");
+    }
 
     #[test]
     fn axis_decision_lies_past_runes_touch_slop_because_rune_hands_over_only_sideways_starts() {

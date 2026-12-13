@@ -58,6 +58,13 @@ impl ValueFormat {
 
     pub(crate) const TENTH_PERCENT_OF_ONE: Self = Self::percent_of_one(1);
 
+    pub(crate) const WHOLE_DEGREES: Self = Self {
+        unit: ParamUnit::Degrees,
+        shown_per_stored: 1.0,
+        decimals: 0,
+        sign: Sign::OnlyWhenNegative,
+    };
+
     const fn percent_of_one(decimals: usize) -> Self {
         Self {
             unit: ParamUnit::Percent,
